@@ -30,6 +30,156 @@ pub fn storage_payload_fingerprint<T: Serialize>(payload: &T) -> Result<String, 
         .collect())
 }
 
+/// Budget the controller grants one storage command envelope. Bounded so a
+/// hung provider call cannot hold the workflow forever, while comfortably
+/// above the storage fence renewal cadence (5s renewal, 15s lease TTL) and
+/// any single LVM command, so a legitimate command is never truncated.
+pub const STORAGE_COMMAND_DEADLINE: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Render `now + budget` in the fixed RFC 3339 UTC shape (`YYYY-MM-DDTHH:MM:SSZ`)
+/// the command envelope carries. Returns `None` when the arithmetic exceeds
+/// the supported range so callers fail closed instead of emitting a malformed
+/// deadline.
+pub fn storage_command_deadline(now: SystemTime, budget: std::time::Duration) -> Option<String> {
+    let end = now.checked_add(budget)?.duration_since(UNIX_EPOCH).ok()?;
+    format_unix_seconds_rfc3339(end.as_secs())
+}
+
+/// Whether a command envelope deadline is a well-formed RFC 3339 UTC stamp
+/// in the fixed shape the controller emits. Distinct from expiry: a malformed
+/// deadline is a decisive protocol violation, while a well-formed past
+/// deadline is an unknown outcome.
+pub fn storage_command_deadline_is_valid(deadline: &str) -> bool {
+    parse_rfc3339_utc(deadline).is_some()
+}
+
+/// Remaining time until a command envelope deadline. Returns `None` when the
+/// deadline is malformed or already in the past, so the executor can fail the
+/// command closed as an unknown outcome instead of executing stale work.
+pub fn storage_command_deadline_remaining(
+    deadline: &str,
+    now: SystemTime,
+) -> Option<std::time::Duration> {
+    let target = std::time::Duration::from_secs(parse_rfc3339_utc(deadline)?);
+    let current = now.duration_since(UNIX_EPOCH).ok()?;
+    target.checked_sub(current)
+}
+
+fn format_unix_seconds_rfc3339(seconds: u64) -> Option<String> {
+    const MAX_UNIX_SECONDS: u64 = 253_402_300_799; // 9999-12-31T23:59:59Z
+    if seconds > MAX_UNIX_SECONDS {
+        return None;
+    }
+    let days = (seconds / 86_400) as i64;
+    let mut remainder = seconds % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    let hour = remainder / 3_600;
+    remainder %= 3_600;
+    let minute = remainder / 60;
+    let second = remainder % 60;
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"
+    ))
+}
+
+/// Howard Hinnant's well-known civil-calendar algorithm: days since
+/// 1970-01-01 to (year, month, day).
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let adjusted_year = if month <= 2 { year - 1 } else { year };
+    let era = if adjusted_year >= 0 {
+        adjusted_year
+    } else {
+        adjusted_year - 399
+    } / 400;
+    let year_of_era = adjusted_year - era * 400;
+    let month_prime = i64::from(month) + 9;
+    let day_of_year = (153 * (month_prime % 12) + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// Inverse of [`days_from_civil`].
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let shifted = days + 719_468;
+    let era = if shifted >= 0 {
+        shifted
+    } else {
+        shifted - 146_096
+    } / 146_097;
+    let day_of_era = shifted - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    };
+    (
+        if month <= 2 { year + 1 } else { year },
+        month as u32,
+        day as u32,
+    )
+}
+
+/// Parse the fixed RFC 3339 UTC shape (`YYYY-MM-DDTHH:MM:SSZ`) into seconds
+/// since the Unix epoch. Returns `None` for any other shape or an invalid
+/// calendar value so deadline handling fails closed.
+fn parse_rfc3339_utc(value: &str) -> Option<u64> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+        || bytes[19] != b'Z'
+    {
+        return None;
+    }
+    let year = fixed_digits(bytes, 0, 4)?;
+    let month = fixed_digits(bytes, 5, 2)?;
+    let day = fixed_digits(bytes, 8, 2)?;
+    let hour = fixed_digits(bytes, 11, 2)?;
+    let minute = fixed_digits(bytes, 14, 2)?;
+    let second = fixed_digits(bytes, 17, 2)?;
+    if !(1..=12).contains(&month) {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        _ => 28,
+    };
+    if day == 0 || day > days_in_month || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let days = days_from_civil(i64::from(year), month, day);
+    if days < 0 {
+        return None;
+    }
+    Some(
+        days as u64 * 86_400 + u64::from(hour) * 3_600 + u64::from(minute) * 60 + u64::from(second),
+    )
+}
+
+fn fixed_digits(bytes: &[u8], start: usize, len: usize) -> Option<u32> {
+    let mut value = 0u32;
+    for digit in bytes.iter().skip(start).take(len) {
+        let digit = digit.checked_sub(b'0')?;
+        if digit > 9 {
+            return None;
+        }
+        value = value * 10 + u32::from(digit);
+    }
+    Some(value)
+}
+
 /// Durable local acceptance journal used by the storage executor boundary.
 /// The controller remains authoritative; this journal only fences replay and
 /// records executor outcomes before a process restart can lose them.
@@ -1852,6 +2002,45 @@ mod tests {
         let vgs =
             r#"{"report":[{"vg":[{"vg_name":"o3k-test-vg","vg_size":"10000","vg_free":"4000"}]}]}"#;
         assert_eq!(parse_vgs(vgs).expect("vgs")[0].free_bytes, 4000);
+    }
+
+    #[test]
+    fn command_deadline_round_trips_and_detects_expiry() {
+        let now = SystemTime::now();
+        let deadline =
+            storage_command_deadline(now, std::time::Duration::from_secs(60)).expect("deadline");
+        assert_eq!(deadline.len(), 20);
+        assert!(storage_command_deadline_is_valid(&deadline));
+        let remaining = storage_command_deadline_remaining(&deadline, now).expect("remaining time");
+        assert!(remaining <= std::time::Duration::from_secs(60));
+        assert!(remaining > std::time::Duration::from_secs(59));
+        assert!(
+            storage_command_deadline_remaining(
+                &deadline,
+                now + std::time::Duration::from_secs(120)
+            )
+            .is_none(),
+            "a past deadline must not yield remaining time"
+        );
+    }
+
+    #[test]
+    fn command_deadline_helpers_fail_closed_on_malformed_values() {
+        for bad in [
+            "",
+            "not-a-date",
+            "2099-01-01 00:00:00",
+            "2099-01-01T00:00:00+00:00",
+            "2099-13-01T00:00:00Z",
+            "2099-01-32T00:00:00Z",
+            "2099-01-01T24:00:00Z",
+        ] {
+            assert!(!storage_command_deadline_is_valid(bad), "{bad:?}");
+            assert!(
+                storage_command_deadline_remaining(bad, SystemTime::now()).is_none(),
+                "{bad:?}"
+            );
+        }
     }
 
     #[tokio::test]

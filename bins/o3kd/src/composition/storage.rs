@@ -101,6 +101,26 @@ fn native_lvm_reference(
     Ok(reference)
 }
 
+/// Bounded lifetime for one storage command envelope. Chosen well above the
+/// storage fence renewal cadence (5s renewal, 15s lease TTL) and any single
+/// LVM command so a legitimate command is never truncated, while a hung
+/// executor can hold the workflow for at most one envelope lifetime before
+/// the outcome is recorded as unknown.
+pub(crate) const STORAGE_COMMAND_DEADLINE: Duration = o3k_storage::STORAGE_COMMAND_DEADLINE;
+
+/// Per-request controller timeout for the storage executor. Slightly above
+/// the envelope deadline so an executor-side expiry returns the durably
+/// recorded UnknownOutcome instead of the RPC failing first; a timed-out RPC
+/// itself maps to the same observe-before-retry semantics.
+pub(crate) const STORAGE_EXECUTOR_REQUEST_TIMEOUT: Duration = Duration::from_secs(330);
+
+/// Fresh bounded deadline for one native storage command intent. The same
+/// budget bounds the executor-side provider mutation.
+fn native_storage_command_deadline() -> Result<String, String> {
+    o3k_storage::storage_command_deadline(std::time::SystemTime::now(), STORAGE_COMMAND_DEADLINE)
+        .ok_or_else(|| "storage command deadline out of representable range".to_owned())
+}
+
 impl RemoteStorageProvider {
     pub(crate) fn from_env(
         agent_id: String,
@@ -213,7 +233,11 @@ impl RemoteStorageProvider {
                 fencing_token,
                 target_agent_id: self.agent_id.clone(),
                 target_agent_epoch: self.agent_epoch.clone(),
-                deadline: "2099-01-01T00:00:00Z".into(),
+                deadline: o3k_storage::storage_command_deadline(
+                    std::time::SystemTime::now(),
+                    STORAGE_COMMAND_DEADLINE,
+                )
+                .ok_or(o3k_storage::StorageProviderError::Unavailable)?,
                 trace_id: "o3kd-storage".into(),
                 action,
                 canonical_payload_fingerprint: fingerprint,
@@ -226,7 +250,8 @@ impl RemoteStorageProvider {
                 .map_err(|_| o3k_storage::StorageProviderError::InvalidRequest)?;
         }
         let endpoint = tonic::transport::Endpoint::from_shared(self.endpoint.clone())
-            .map_err(|_| o3k_storage::StorageProviderError::Unavailable)?;
+            .map_err(|_| o3k_storage::StorageProviderError::Unavailable)?
+            .timeout(STORAGE_EXECUTOR_REQUEST_TIMEOUT);
         let tls = tonic::transport::ClientTlsConfig::new()
             .ca_certificate(tonic::transport::Certificate::from_pem(self.ca.clone()))
             .identity(tonic::transport::Identity::from_pem(
@@ -1111,7 +1136,7 @@ impl o3k_api::NativeVolumeWorkflow for NativeStorageVolumeWorkflow {
                 record.volume.generation.saturating_add(1)
             ),
             trace_id: "o3kd-native-volume".into(),
-            deadline: "2099-01-01T00:00:00Z".into(),
+            deadline: native_storage_command_deadline()?,
         };
         self.workflow
             .create(intent)
@@ -1149,7 +1174,7 @@ impl o3k_api::NativeVolumeWorkflow for NativeStorageVolumeWorkflow {
                 record.volume.generation.saturating_add(1)
             ),
             trace_id: "o3kd-native-volume".into(),
-            deadline: "2099-01-01T00:00:00Z".into(),
+            deadline: native_storage_command_deadline()?,
         };
         self.workflow
             .delete(intent)
