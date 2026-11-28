@@ -253,6 +253,48 @@ fn unix_time_millis() -> u64 {
         .map_or(0, |duration| duration.as_millis() as u64)
 }
 
+type DurableAdmissionMetadata = (
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeMap<String, bool>,
+);
+
+/// Parse durable admission authority before rehydrating the live registry.
+fn durable_admission_metadata(
+    bootstrap: &o3k_store::BootstrapStateRecord,
+) -> Result<DurableAdmissionMetadata, std::io::Error> {
+    let enrolled: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&bootstrap.enrolled_agents).map_err(|error| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("invalid durable bootstrap enrolled_agents: {error}"),
+            )
+        })?;
+    let epochs: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&bootstrap.enrolled_agent_epochs).map_err(|error| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("invalid durable bootstrap enrolled_agent_epochs: {error}"),
+            )
+        })?;
+    let revoked: std::collections::BTreeMap<String, bool> =
+        serde_json::from_str(&bootstrap.revoked_agents).map_err(|error| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("invalid durable bootstrap revoked_agents: {error}"),
+            )
+        })?;
+    for agent_id in enrolled.keys() {
+        if !revoked.get(agent_id).copied().unwrap_or(false) && !epochs.contains_key(agent_id) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("missing durable epoch for enrolled agent {agent_id}"),
+            ));
+        }
+    }
+    Ok((enrolled, epochs, revoked))
+}
+
 /// Resolve the native LVM provider configuration from the three `O3K_LVM_*`
 #[cfg(test)]
 mod drain_test_support;
@@ -1215,12 +1257,7 @@ pub async fn build_composition_with_guard(
     // only certificate fingerprints, so no private or certificate material is
     // loaded at restart and environment configuration cannot override it.
     if let Some(bootstrap) = store.get_bootstrap_state("default").await? {
-        let enrolled: std::collections::BTreeMap<String, String> =
-            serde_json::from_str(&bootstrap.enrolled_agents).unwrap_or_default();
-        let epochs: std::collections::BTreeMap<String, String> =
-            serde_json::from_str(&bootstrap.enrolled_agent_epochs).unwrap_or_default();
-        let revoked: std::collections::BTreeMap<String, bool> =
-            serde_json::from_str(&bootstrap.revoked_agents).unwrap_or_default();
+        let (enrolled, epochs, revoked) = durable_admission_metadata(&bootstrap)?;
         for (agent_id, fingerprint) in enrolled {
             if revoked.get(&agent_id).copied().unwrap_or(false) {
                 tracing::info!(agent_id = %agent_id, "not rehydrating revoked compute identity");
@@ -1230,18 +1267,12 @@ pub async fn build_composition_with_guard(
                 tracing::warn!(agent_id = %agent_id, "ignoring malformed durable compute certificate fingerprint");
                 continue;
             };
-            if let Some(epoch) = epochs.get(&agent_id) {
-                registry
-                    .authorize_agent_fingerprint_with_epoch(&agent_id, bytes, epoch)
-                    .await?;
-            } else {
-                // Pre-migration records have no epoch metadata. Preserve
-                // compatibility for those records until the next join writes
-                // the additive metadata.
-                registry
-                    .authorize_agent_fingerprint(&agent_id, bytes)
-                    .await?;
-            }
+            let Some(epoch) = epochs.get(&agent_id) else {
+                return Err(format!("missing durable epoch for enrolled agent {agent_id}").into());
+            };
+            registry
+                .authorize_agent_fingerprint_with_epoch(&agent_id, bytes, epoch)
+                .await?;
         }
     }
     // The console-log consumer keeps its own durable liveness handle: the
@@ -2446,8 +2477,8 @@ mod pp4_endpoint_lifecycle;
 #[cfg(test)]
 mod tests {
     use super::{
-        DaemonCreateResolver, NetworkBindingProjector, locations_from_declarations,
-        placement_consumer_ids,
+        DaemonCreateResolver, NetworkBindingProjector, durable_admission_metadata,
+        locations_from_declarations, placement_consumer_ids,
     };
     use crate::composition::compute::validate_inspect_probe_paths;
     use o3k_compute::PortBindingProjector;
@@ -2455,6 +2486,46 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
     use uuid::Uuid;
+
+    #[test]
+    fn corrupt_durable_admission_metadata_fails_closed() {
+        let mut bootstrap = o3k_store::BootstrapStateRecord {
+            state_id: "default".into(),
+            generation: 3,
+            phase: "ready".into(),
+            cloud_identity_id: "cloud".into(),
+            cloud_profile_id: "default".into(),
+            enrolled_agents: r#"{"host-a":"fingerprint"}"#.into(),
+            enrolled_agent_epochs: r#"{"host-a":"epoch-1"}"#.into(),
+            revoked_agents: r#"{"host-a":true}"#.into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+        };
+        for (field, value) in [
+            ("enrolled_agents", "not-json"),
+            ("enrolled_agents", "[\"host-a\"]"),
+            ("enrolled_agent_epochs", "not-json"),
+            ("enrolled_agent_epochs", "[\"epoch-1\"]"),
+            ("revoked_agents", "not-json"),
+            ("revoked_agents", "[\"host-a\"]"),
+        ] {
+            match field {
+                "enrolled_agents" => bootstrap.enrolled_agents = value.into(),
+                "enrolled_agent_epochs" => bootstrap.enrolled_agent_epochs = value.into(),
+                "revoked_agents" => bootstrap.revoked_agents = value.into(),
+                _ => unreachable!(),
+            }
+            assert!(
+                durable_admission_metadata(&bootstrap).is_err(),
+                "{field} value should fail closed: {value}"
+            );
+            bootstrap.enrolled_agents = r#"{"host-a":"fingerprint"}"#.into();
+            bootstrap.enrolled_agent_epochs = r#"{"host-a":"epoch-1"}"#.into();
+            bootstrap.revoked_agents = r#"{"host-a":true}"#.into();
+        }
+        bootstrap.enrolled_agent_epochs = "{}".into();
+        bootstrap.revoked_agents = r#"{"host-a":false}"#.into();
+        assert!(durable_admission_metadata(&bootstrap).is_err());
+    }
 
     #[derive(Clone, Default)]
     struct RecordingNetworkDispatcher {
