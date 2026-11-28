@@ -304,14 +304,17 @@ if [[ -n "$NETWORK_BINARY" ]]; then
   [[ -x "$NETWORK_BINARY" ]] || { echo "network binary is not executable: $NETWORK_BINARY" >&2; exit 1; }
 fi
 # Native storage is an EA-only root execution boundary. It is deliberately
-# opt-in: an operator must name a dedicated VG and thin pool before any
-# privileged storage service is installed or enabled. C1 and non-EA installs
-# never inspect or mutate this path.
+# opt-in: the operator creates a dedicated VG and thin pool on a disposable
+# device and exports them as O3K_LVM_VOLUME_GROUP/O3K_LVM_THIN_POOL before any
+# privileged storage service is installed or enabled. The installer claims
+# that scope for O3K by applying the provider namespace scope tags
+# (o3k_storage_<hex>/o3k_pool_<hex>) the executor's ownership validation
+# requires; C1 and non-EA installs never inspect or mutate this path.
 STORAGE_ENABLED=0
 if [[ "$EA_INSTALL" == 1 && "$PROFILE" == libvirt && -n "${O3K_LVM_VOLUME_GROUP:-}" && -n "${O3K_LVM_THIN_POOL:-}" ]]; then
   STORAGE_ENABLED=1
   [[ "$O3K_LVM_VOLUME_GROUP" =~ ^[A-Za-z0-9_.+~-]+$ && "$O3K_LVM_THIN_POOL" =~ ^[A-Za-z0-9_.+~-]+$ ]] || {
-    echo "LVM volume group and thin pool names contain unsupported characters" >&2
+    echo "O3K_LVM_VOLUME_GROUP/O3K_LVM_THIN_POOL must name a dedicated VG and thin pool using supported characters" >&2
     exit 2
   }
   if [[ -z "$STORAGE_BINARY" ]]; then
@@ -727,6 +730,10 @@ if [[ "$PROFILE" == libvirt && -n "$NETWORK_BINARY" ]]; then
   fi
 fi
 if [[ "$STORAGE_ENABLED" == 1 ]]; then
+  # Provider namespace shared by the executor environment and the LVM scope
+  # tags below; both must derive from one value so the executor's
+  # ForeignResource validation accepts what the installer claims.
+  storage_namespace="o3k"
   install_owned_file "$STORAGE_BINARY" "$PREFIX/bin/o3k-storage-bin" bin/o3k-storage-bin 0755
   install_owned_file "$ROOT_DIR/packaging/o3k-storage.service" "$PREFIX/share/o3k/o3k-storage.service" share/o3k/o3k-storage.service 0644
   if [[ $EUID -eq 0 ]]; then
@@ -749,7 +756,7 @@ if [[ "$STORAGE_ENABLED" == 1 ]]; then
     if [[ ! -f "$CONFIG_DIR/storage/o3k-storage.env" ]]; then
       umask 077
       storage_agent_id="$(cat "$TLS_DIR/agent-id")"
-      printf 'O3K_STORAGE_LISTEN=127.0.0.1:9444\nO3K_STORAGE_JOURNAL=/var/lib/o3k/storage/journal.json\nO3K_STORAGE_AGENT_ID=%s\nO3K_STORAGE_AGENT_EPOCH=1\nO3K_STORAGE_VOLUME_GROUP=%s\nO3K_STORAGE_THIN_POOL=%s\nO3K_STORAGE_NAMESPACE=o3k\nO3K_STORAGE_TLS_CERT=%s/server.pem\nO3K_STORAGE_TLS_KEY=%s/server-key.pem\nO3K_STORAGE_TLS_CLIENT_CA=%s/ca.pem\nO3K_STORAGE_CONTROLLER_IDENTITY=urn:o3k:compute:agent:%s\n' "$storage_agent_id" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" "$TLS_DIR" "$TLS_DIR" "$TLS_DIR" "$storage_agent_id" >"$CONFIG_DIR/storage/o3k-storage.env"
+      printf 'O3K_STORAGE_LISTEN=127.0.0.1:9444\nO3K_STORAGE_JOURNAL=/var/lib/o3k/storage/journal.json\nO3K_STORAGE_AGENT_ID=%s\nO3K_STORAGE_AGENT_EPOCH=1\nO3K_STORAGE_VOLUME_GROUP=%s\nO3K_STORAGE_THIN_POOL=%s\nO3K_STORAGE_NAMESPACE=%s\nO3K_STORAGE_TLS_CERT=%s/server.pem\nO3K_STORAGE_TLS_KEY=%s/server-key.pem\nO3K_STORAGE_TLS_CLIENT_CA=%s/ca.pem\nO3K_STORAGE_CONTROLLER_IDENTITY=urn:o3k:compute:agent:%s\n' "$storage_agent_id" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" "$storage_namespace" "$TLS_DIR" "$TLS_DIR" "$TLS_DIR" "$storage_agent_id" >"$CONFIG_DIR/storage/o3k-storage.env"
       chmod 0600 "$CONFIG_DIR/storage/o3k-storage.env"
     fi
     # Keep the executor's device access limited to the operator-selected VG;
@@ -797,6 +804,26 @@ EOF
     }
     [[ -n "$storage_pool_mapper" ]] || {
       echo "storage installer: configured thin pool is not active" >&2
+      exit 1
+    }
+    # Claim the operator-selected scope for O3K before the executor starts:
+    # the provider's verify_scope rejects any VG/thin pool without these
+    # namespace scope tags (ForeignResource) and never tags scope objects
+    # itself. The digest matches scope_marker(): sha256 over the raw
+    # namespace bytes. vgchange/lvchange --addtag is idempotent for an
+    # already-present tag; tags are only ever added — never removed — and no
+    # other VG/LV is touched.
+    storage_scope_hex="$(printf %s "$storage_namespace" | sha256sum | awk '{print $1}')"
+    [[ "$storage_scope_hex" =~ ^[0-9a-f]{64}$ ]] || {
+      echo "storage installer: unable to compute the provider namespace digest" >&2
+      exit 1
+    }
+    vgchange --addtag "o3k_storage_${storage_scope_hex}" "$O3K_LVM_VOLUME_GROUP" >/dev/null || {
+      echo "storage installer: unable to apply the O3K storage scope tag to VG $O3K_LVM_VOLUME_GROUP" >&2
+      exit 1
+    }
+    lvchange --addtag "o3k_pool_${storage_scope_hex}" "$O3K_LVM_VOLUME_GROUP/$O3K_LVM_THIN_POOL" >/dev/null || {
+      echo "storage installer: unable to apply the O3K pool scope tag to $O3K_LVM_VOLUME_GROUP/$O3K_LVM_THIN_POOL" >&2
       exit 1
     }
     # LVM exposes the active pool and its data/metadata LVs as mapper nodes.

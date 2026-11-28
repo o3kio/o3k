@@ -88,7 +88,7 @@ install_tools = wrapper.index('apt-get install -y $APT_PACKAGES')
 executable_check = wrapper.index('release bundle executable verification failed')
 service_start = wrapper.index('systemctl enable --now libvirtd')
 assert integrity < ea_preflight < install_tools < executable_check < service_start
-assert 'openssh-client binutils libvirt-daemon-system' in wrapper
+assert 'openssh-client binutils coreutils libvirt-daemon-system' in wrapper
 release_builder = (root / "packaging/make-release.sh").read_text()
 binary_builder = (root / "scripts/build-release-binaries-debian12.sh").read_text()
 assert 'baseline binary is missing: $BINARIES_DIR/o3k-enrollment-issuer' in release_builder
@@ -123,6 +123,27 @@ grep -Fq 'DeviceAllow=block-device-mapper rw' "$ROOT/packaging/install.sh"
 grep -Fq 'dmsetup info --noheadings --columns --options name' "$ROOT/packaging/install.sh"
 grep -Fq 'storage_pool_mapper}_tmeta' "$ROOT/packaging/install.sh"
 ! grep -Fq 'storage_pool_mapper}-tpool' "$ROOT/packaging/install.sh"
+# The installer claims the operator-selected VG/thin pool for O3K with the
+# provider namespace scope tags (scope_marker: sha256 of the raw namespace).
+grep -Fq 'storage_namespace="o3k"' "$ROOT/packaging/install.sh"
+grep -Fq 'printf %s "$storage_namespace" | sha256sum' "$ROOT/packaging/install.sh"
+grep -Fq 'vgchange --addtag "o3k_storage_${storage_scope_hex}"' "$ROOT/packaging/install.sh"
+grep -Fq 'lvchange --addtag "o3k_pool_${storage_scope_hex}"' "$ROOT/packaging/install.sh"
+# The tags must be applied before the executor service starts: verify_scope
+# rejects an untagged VG/pool as ForeignResource.
+python3 - "$ROOT/packaging/install.sh" <<'PY'
+from pathlib import Path
+import sys
+
+installer = Path(sys.argv[1]).read_text()
+vg_tag = installer.index('vgchange --addtag "o3k_storage_${storage_scope_hex}"')
+pool_tag = installer.index('lvchange --addtag "o3k_pool_${storage_scope_hex}"')
+service_start = installer.index('systemctl enable --now o3k-storage.service')
+assert vg_tag < pool_tag < service_start
+PY
+# scope_marker() digest for the default executor namespace "o3k".
+[[ "$(printf %s o3k | sha256sum | awk '{print $1}')" == "57998bfb2d2157322c5cc8d1025fe01edf9f08baa6524dacc97923b371915951" ]]
+grep -Fq 'coreutils' "$WRAPPER"
 grep -Fq 'ReadWritePaths=/var/lib/o3k/storage /etc/lvm/archive /etc/lvm/backup /run/lock/lvm /run/lvm' "$ROOT/packaging/o3k-storage.service"
 grep -Fq 'update_storage_epoch "$AGENT_EPOCH"' "$WRAPPER"
 python3 - "$WRAPPER" <<'PY'
