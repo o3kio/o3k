@@ -295,7 +295,6 @@ fn durable_admission_metadata(
     Ok((enrolled, epochs, revoked))
 }
 
-/// Resolve the native LVM provider configuration from the three `O3K_LVM_*`
 #[cfg(test)]
 mod drain_test_support;
 #[cfg(test)]

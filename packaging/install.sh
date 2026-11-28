@@ -835,21 +835,6 @@ if ! grep -q '^O3K_DATA_DIR=' "$ENV_FILE"; then
   printf 'O3K_DATA_DIR=%q\n' "$DATA_DIR" >>"$ENV_FILE"
   chmod 0600 "$ENV_FILE"
 fi
-# The controller and the privileged executor are separate processes.  Keep
-# the controller-side native provider bound to the same operator-selected
-# LVM scope as the executor; the executor's EnvironmentFile is not inherited
-# by o3kd.  Write these values only for the explicitly enabled EA storage
-# profile so C1 and non-storage installs remain unchanged.  Replace any
-# previous generated values to keep upgrades idempotent while preserving
-# unrelated operator configuration.
-if [[ "$STORAGE_ENABLED" == 1 ]]; then
-  storage_env_tmp="$ENV_FILE.tmp-$$"
-  awk '!/^O3K_LVM_(VOLUME_GROUP|THIN_POOL|PROVIDER_NAMESPACE)=/' "$ENV_FILE" >"$storage_env_tmp"
-  printf 'O3K_LVM_VOLUME_GROUP=%q\nO3K_LVM_THIN_POOL=%q\nO3K_LVM_PROVIDER_NAMESPACE=o3k\n' \
-    "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" >>"$storage_env_tmp"
-  chmod 0600 "$storage_env_tmp"
-  mv -f -- "$storage_env_tmp" "$ENV_FILE"
-fi
 if [[ "$EA_INSTALL" == 1 ]]; then
   command -v pg_lsclusters >/dev/null 2>&1 \
     || { echo "pg_lsclusters is required for Early Access PostgreSQL admission" >&2; exit 1; }
