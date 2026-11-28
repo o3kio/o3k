@@ -42,6 +42,21 @@ Status: Active execution plan; not qualification evidence. Updated after protect
   compromised executor process (root plus `CAP_SYS_ADMIN`) could open any
   device-mapper node. Follow-up hardening direction: narrow per-device grants
   regenerated as `o3k-v-*` mapper nodes appear, or a non-root executor.
+- **Aborted storage stage recovery (campaign finding `ea241127c-dev1`).** The
+  install ownership manifest is written only after the storage block, so an
+  abort during storage configuration (e.g. the fixed `dmsetup` VG/LV
+  resolution defect) leaves installed files without a manifest:
+  `packaging/uninstall.sh` refuses to run ("refusing to remove files without
+  an installation ownership manifest"), and EA fresh-target admission
+  intentionally refuses re-install on existing state. Operators must remove
+  the partial state manually before retrying: `/usr/local/bin/{o3kd,o3k,o3k-compute,o3k-network,o3k-storage-bin,o3k-enrollment-issuer}`,
+  `/usr/local/share/o3k`, `/usr/local/libexec/o3k-sync-storage-epoch`,
+  `/etc/sudoers.d/o3k-sync-storage-epoch`, `/etc/o3k`, `/var/lib/o3k`,
+  `/etc/systemd/system/o3k-*.service{,.d}` (then `systemctl daemon-reload`).
+  Related gap: `/etc/o3k/storage` is not in the purge config ledger, so even a
+  manifest-carrying purge preserves it. Follow-up: uninstall/purge support
+  for pre-manifest abort state and the storage config subtree (no uninstall
+  rewrite is part of this fix).
 
 ## Smallest falsification checks and scope widening
 

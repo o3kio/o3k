@@ -120,7 +120,12 @@ grep -Fq 'DeviceAllow=/dev/mapper/control rw' "$ROOT/packaging/o3k-storage.servi
 grep -Fq 'pvs --noheadings --options pv_name --select' "$ROOT/packaging/install.sh"
 grep -Fq 'DeviceAllow=%s rw' "$ROOT/packaging/install.sh"
 grep -Fq 'DeviceAllow=block-device-mapper rw' "$ROOT/packaging/install.sh"
-grep -Fq 'dmsetup info --noheadings --columns --options name' "$ROOT/packaging/install.sh"
+# Thin-pool dm resolution must go through lvs (lv_dm_path): stock dmsetup
+# rejects the VG/LV syntax (ea241127c-dev1/10-install root cause).
+grep -Fq 'lvs --noheadings --options lv_dm_path --select' "$ROOT/packaging/install.sh"
+grep -Fq 'dmsetup info --noheadings --columns --options name "$storage_pool_path"' "$ROOT/packaging/install.sh"
+! grep -Fq 'dmsetup info --noheadings --columns --options name "$O3K_LVM_VOLUME_GROUP"' "$ROOT/packaging/install.sh"
+bash "$ROOT/tests/ea-storage-pool-resolution.sh"
 grep -Fq 'storage_pool_mapper}_tmeta' "$ROOT/packaging/install.sh"
 ! grep -Fq 'storage_pool_mapper}-tpool' "$ROOT/packaging/install.sh"
 # The installer claims the operator-selected VG/thin pool for O3K with the

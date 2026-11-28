@@ -791,14 +791,25 @@ EOF
     while IFS= read -r storage_pv_path; do
       printf 'DeviceAllow=%s rw\n' "$storage_pv_path" >> /etc/systemd/system/o3k-storage.service.d/lvm-devices.conf
     done <<<"$storage_pv_paths"
-    # Thin-pool activation also opens its exact dm mapper nodes. Resolve the
-    # escaped mapper name from dmsetup and authorize only this pool plus its
-    # data/metadata devices. Tenant thin LVs are created after installation;
-    # systemd does not support wildcards in /dev path DeviceAllow entries, so
-    # authorize the device-mapper kernel class for those future nodes. The
-    # executor still validates every provider reference against this dedicated
-    # VG/thin-pool and rejects foreign state.
-    storage_pool_mapper="$(dmsetup info --noheadings --columns --options name "$O3K_LVM_VOLUME_GROUP/$O3K_LVM_THIN_POOL" 2>/dev/null | awk 'NF {print $1}')" || {
+    # Thin-pool activation also opens its exact dm mapper nodes. dmsetup does
+    # not accept VG/LV syntax on stock Ubuntu 24.04/Debian 12, so ask LVM for
+    # the pool's own dm device path (lv_dm_path — never hand-construct a
+    # /dev/mapper name: LVM escapes hyphens by doubling them) and resolve the
+    # escaped mapper name from that device node. Authorize only this pool plus
+    # its data/metadata devices. Tenant thin LVs are created after
+    # installation; systemd does not support wildcards in /dev path DeviceAllow
+    # entries, so authorize the device-mapper kernel class for those future
+    # nodes. The executor still validates every provider reference against
+    # this dedicated VG/thin-pool and rejects foreign state.
+    storage_pool_path="$(lvs --noheadings --options lv_dm_path --select "vg_name='${O3K_LVM_VOLUME_GROUP}' && lv_name='${O3K_LVM_THIN_POOL}'" 2>/dev/null | awk 'NF {print $1}')" || {
+      echo "storage installer: unable to resolve thin-pool device path" >&2
+      exit 1
+    }
+    [[ -n "$storage_pool_path" && -b "$storage_pool_path" ]] || {
+      echo "storage installer: configured thin pool is not active" >&2
+      exit 1
+    }
+    storage_pool_mapper="$(dmsetup info --noheadings --columns --options name "$storage_pool_path" 2>/dev/null | awk 'NF {print $1}')" || {
       echo "storage installer: unable to resolve thin-pool mapper device" >&2
       exit 1
     }
