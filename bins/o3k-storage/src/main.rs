@@ -647,3 +647,375 @@ mod deadline_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod replay_tests {
+    use super::Executor;
+    use o3k_domain::{
+        StorageAction, StorageCommandEnvelope, StorageCommandPayload, StorageObservation,
+        StorageOperationState, StorageVolumeCommandPayload, VolumeId,
+    };
+    use o3k_storage::{
+        LvmCommandError, LvmCommandOutput, LvmCommandRunner, LvmConfig, LvmStorageProvider,
+        StorageJournal, storage_command_deadline, storage_payload_fingerprint,
+    };
+    use sha2::Digest as _;
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, SystemTime};
+    use uuid::Uuid;
+
+    const NAMESPACE: &str = "testlab";
+    const VOLUME_GROUP: &str = "o3k-test-vg";
+    const THIN_POOL: &str = "o3k-thin";
+
+    type RecordedCalls = Arc<Mutex<Vec<(String, Vec<String>)>>>;
+    type Script = Arc<Mutex<VecDeque<ScriptedStep>>>;
+
+    /// One expected provider call and its canned response, consumed strictly
+    /// in order; a mismatch panics the test instead of silently drifting.
+    struct ScriptedStep {
+        program: &'static str,
+        args: Vec<String>,
+        response: Result<LvmCommandOutput, LvmCommandError>,
+    }
+
+    /// Records every invocation so mutation counts are observable, and plays
+    /// back the scripted read/create/read sequence of one create_volume.
+    #[derive(Clone, Default)]
+    struct CountingRunner {
+        calls: RecordedCalls,
+        script: Script,
+    }
+
+    impl CountingRunner {
+        fn mutation_calls(&self) -> usize {
+            self.calls
+                .lock()
+                .expect("calls")
+                .iter()
+                .filter(|(program, _)| program == "lvcreate")
+                .count()
+        }
+
+        fn assert_script_consumed(&self) {
+            assert!(
+                self.script
+                    .lock()
+                    .map(|script| script.is_empty())
+                    .unwrap_or(false),
+                "the first execution must consume the full success script"
+            );
+        }
+    }
+
+    #[tonic::async_trait]
+    impl LvmCommandRunner for CountingRunner {
+        async fn run(
+            &self,
+            program: &str,
+            args: &[String],
+        ) -> Result<LvmCommandOutput, LvmCommandError> {
+            self.calls
+                .lock()
+                .map_err(|_| LvmCommandError::Failed)?
+                .push((program.to_owned(), args.to_vec()));
+            let step = self
+                .script
+                .lock()
+                .map_err(|_| LvmCommandError::Failed)?
+                .pop_front()
+                .ok_or(LvmCommandError::Failed)?;
+            assert_eq!(program, step.program, "unexpected provider program");
+            assert_eq!(args, step.args.as_slice(), "unexpected provider arguments");
+            step.response
+        }
+    }
+
+    const VGS_ARGS: &[&str] = &[
+        "--reportformat",
+        "json",
+        "--units",
+        "b",
+        "--nosuffix",
+        "--options",
+        "vg_name,vg_size,vg_free,vg_tags",
+    ];
+    const LVS_ARGS: &[&str] = &[
+        "--reportformat",
+        "json",
+        "--units",
+        "b",
+        "--nosuffix",
+        "--options",
+        "lv_name,lv_size,lv_tags,lv_attr,vg_name",
+    ];
+    const LVS_SELECT_ARGS: &[&str] = &[
+        "--reportformat",
+        "json",
+        "--units",
+        "b",
+        "--nosuffix",
+        "--options",
+        "lv_name,lv_size,lv_tags,lv_attr,vg_name",
+        "--select",
+        "lv_name!~^o3k-s-",
+    ];
+
+    /// Same scheme the provider uses for `LvmStorageProvider::volume_marker`.
+    fn volume_marker(volume_id: VolumeId, project_id: &str) -> String {
+        let mut digest = sha2::Sha256::new();
+        digest.update(NAMESPACE.as_bytes());
+        digest.update([0u8]);
+        digest.update(volume_id.as_uuid().as_bytes());
+        digest.update([0u8]);
+        digest.update(project_id.as_bytes());
+        let hex: String = digest
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!("o3k_volume_owner_{hex}")
+    }
+
+    /// Same scheme the provider uses for `LvmStorageProvider::scope_marker`.
+    fn scope_marker(kind: &str) -> String {
+        let mut digest = sha2::Sha256::new();
+        digest.update(NAMESPACE.as_bytes());
+        let hex: String = digest
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!("o3k_{kind}_{hex}")
+    }
+
+    fn ok(body: String) -> Result<LvmCommandOutput, LvmCommandError> {
+        Ok(LvmCommandOutput {
+            status: 0,
+            stdout: body,
+        })
+    }
+
+    fn step(
+        program: &'static str,
+        args: &[&str],
+        response: Result<LvmCommandOutput, LvmCommandError>,
+    ) -> ScriptedStep {
+        ScriptedStep {
+            program,
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            response,
+        }
+    }
+
+    fn vgs_json(tags: &str) -> String {
+        format!(
+            r#"{{"report":[{{"vg":[{{"vg_name":"{VOLUME_GROUP}","vg_size":"10000","vg_free":"4000","vg_tags":"{tags}"}}]}}]}}"#
+        )
+    }
+
+    fn lv_json(name: &str, tags: &str, attr: &str) -> String {
+        format!(
+            r#"{{"lv_name":"{name}","lv_size":"4096","lv_tags":"{tags}","lv_attr":"{attr}","vg_name":"{VOLUME_GROUP}"}}"#
+        )
+    }
+
+    fn lvs_json(entries: &[String]) -> String {
+        format!(r#"{{"report":[{{"lv":[{}]}}]}}"#, entries.join(","))
+    }
+
+    /// The exact seven-call sequence of one successful create_volume:
+    /// scope check, pool check, absent-select, lvcreate, then re-observe.
+    fn success_script(volume_id: VolumeId, project_id: &str) -> Vec<ScriptedStep> {
+        let lv_name = format!("o3k-v-{}", volume_id.as_uuid().simple());
+        let marker = volume_marker(volume_id, project_id);
+        vec![
+            step("vgs", VGS_ARGS, ok(vgs_json(&scope_marker("storage")))),
+            step(
+                "lvs",
+                LVS_ARGS,
+                ok(lvs_json(&[lv_json(
+                    THIN_POOL,
+                    &scope_marker("pool"),
+                    "twi-aotz--",
+                )])),
+            ),
+            step("lvs", LVS_SELECT_ARGS, ok(lvs_json(&[]))),
+            step(
+                "lvcreate",
+                &[
+                    "--type",
+                    "thin",
+                    "--name",
+                    &lv_name,
+                    "--virtualsize",
+                    "4096B",
+                    "--addtag",
+                    &marker,
+                    &format!("{VOLUME_GROUP}/{THIN_POOL}"),
+                ],
+                ok(String::new()),
+            ),
+            step("vgs", VGS_ARGS, ok(vgs_json(&scope_marker("storage")))),
+            step(
+                "lvs",
+                LVS_ARGS,
+                ok(lvs_json(&[lv_json(
+                    THIN_POOL,
+                    &scope_marker("pool"),
+                    "twi-aotz--",
+                )])),
+            ),
+            step(
+                "lvs",
+                LVS_SELECT_ARGS,
+                ok(lvs_json(&[lv_json(&lv_name, &marker, "Vwi-aotz--")])),
+            ),
+        ]
+    }
+
+    fn command(
+        volume_id: VolumeId,
+        project_id: &str,
+    ) -> (StorageCommandEnvelope, StorageCommandPayload, String) {
+        let payload = StorageCommandPayload::Volume(StorageVolumeCommandPayload {
+            volume_id,
+            project_id: project_id.to_owned(),
+            size_bytes: 4096,
+            generation: 1,
+        });
+        let fingerprint = storage_payload_fingerprint(&payload).expect("fingerprint");
+        let envelope = StorageCommandEnvelope {
+            protocol_version: 1,
+            command_id: Uuid::new_v4(),
+            operation_id: Uuid::new_v4(),
+            idempotency_key: format!("replay-{}", Uuid::new_v4()),
+            resource_id: volume_id.to_string(),
+            resource_generation: 1,
+            project_id: project_id.to_owned(),
+            controller_epoch: 1,
+            fencing_token: 1,
+            target_agent_id: "storage-a".to_owned(),
+            target_agent_epoch: "epoch-1".to_owned(),
+            deadline: storage_command_deadline(SystemTime::now(), Duration::from_secs(300))
+                .expect("deadline renders"),
+            trace_id: "replay-test".to_owned(),
+            action: StorageAction::CreateVolume,
+            canonical_payload_fingerprint: fingerprint,
+        };
+        let lv_name = format!("o3k-v-{}", volume_id.as_uuid().simple());
+        (envelope, payload, lv_name)
+    }
+
+    fn executor_with(
+        journal: &Arc<StorageJournal>,
+        runner: CountingRunner,
+    ) -> Executor<CountingRunner> {
+        let provider = LvmStorageProvider::with_runner(
+            LvmConfig {
+                volume_group: VOLUME_GROUP.to_owned(),
+                thin_pool: THIN_POOL.to_owned(),
+                provider_namespace: NAMESPACE.to_owned(),
+            },
+            runner,
+        )
+        .expect("provider config");
+        Executor::<CountingRunner> {
+            journal: journal.clone(),
+            agent_id: "storage-a".to_owned(),
+            agent_epoch: "epoch-1".to_owned(),
+            provider: Arc::new(provider),
+            controller_identity: "urn:o3k:compute:agent:storage-a".to_owned(),
+        }
+    }
+
+    fn observation(
+        response: tonic::Response<o3k_controller_protocol::storage::ExecuteResponse>,
+    ) -> StorageObservation {
+        let bytes = response
+            .into_inner()
+            .observation
+            .expect("observation present")
+            .observation_json;
+        serde_json::from_slice(&bytes).expect("observation decodes")
+    }
+
+    #[tokio::test]
+    async fn succeeded_command_replay_returns_recorded_outcome_without_remutation() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let journal_path = temp.path().join("journal.json");
+        let volume_id = VolumeId::from_uuid(Uuid::new_v4());
+        let project_id = "project-a";
+        let (envelope, payload, lv_name) = command(volume_id, project_id);
+
+        // First execution crosses the provider and records terminal Succeeded.
+        let journal = Arc::new(StorageJournal::open(&journal_path).expect("journal"));
+        let first_runner = CountingRunner {
+            script: Arc::new(Mutex::new(success_script(volume_id, project_id).into())),
+            ..Default::default()
+        };
+        let executor = executor_with(&journal, first_runner.clone());
+        let first = observation(
+            executor
+                .dispatch_command(envelope.clone(), payload.clone())
+                .await
+                .expect("first dispatch"),
+        );
+        assert_eq!(first.operation_state, StorageOperationState::Succeeded);
+        assert_eq!(
+            first.provider_resource_id.as_deref(),
+            Some(lv_name.as_str())
+        );
+        assert_eq!(
+            first_runner.mutation_calls(),
+            1,
+            "the first execution performs exactly one lvcreate"
+        );
+        first_runner.assert_script_consumed();
+
+        // Replaying the identical envelope in-process is served by the
+        // journal and must not re-enter the provider.
+        let second = observation(
+            executor
+                .dispatch_command(envelope.clone(), payload.clone())
+                .await
+                .expect("in-process replay"),
+        );
+        assert_eq!(second.operation_state, StorageOperationState::Succeeded);
+        assert_eq!(
+            second.observation_sequence, first.observation_sequence,
+            "replay returns the recorded terminal observation verbatim"
+        );
+        assert_eq!(
+            first_runner.mutation_calls(),
+            1,
+            "in-process replay must not re-mutate"
+        );
+        first_runner.assert_script_consumed();
+
+        // After a restart the reopened journal remains the authority: the
+        // fresh executor instance serves the recorded outcome alone.
+        let restarted_journal =
+            Arc::new(StorageJournal::open(&journal_path).expect("journal reopen"));
+        let restarted_runner = CountingRunner::default();
+        let restarted = executor_with(&restarted_journal, restarted_runner.clone());
+        let third = observation(
+            restarted
+                .dispatch_command(envelope, payload)
+                .await
+                .expect("replay after restart"),
+        );
+        assert_eq!(third.operation_state, StorageOperationState::Succeeded);
+        assert!(
+            restarted_runner.calls.lock().expect("calls").is_empty(),
+            "a reopened journal must serve the replay without any provider call"
+        );
+        assert_eq!(
+            first_runner.mutation_calls(),
+            1,
+            "replays must never accumulate extra mutations"
+        );
+    }
+}
