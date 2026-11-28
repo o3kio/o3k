@@ -3313,6 +3313,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agent_command_idempotency_conflict_is_detected() -> Result<(), Box<dyn Error>> {
+        let store = SqliteStore::connect("sqlite::memory:").await?;
+        let resource = ResourceRecord {
+            id: Uuid::now_v7(),
+            kind: "volume".to_owned(),
+            project_id: "project-a".to_owned(),
+            generation: 1,
+            observed_generation: 1,
+            desired_state: "available".to_owned(),
+            observed_state: "available".to_owned(),
+            provider_id: None,
+        };
+        let operation = OperationRecord {
+            id: Uuid::now_v7(),
+            resource_id: resource.id,
+            kind: "storage:volume".to_owned(),
+            state: OperationState::Pending,
+            provider_operation_id: None,
+            error_category: None,
+            error_message: None,
+        };
+        store
+            .insert_resource_and_operation(&resource, &operation, None)
+            .await?;
+        let command = AgentCommandRecord {
+            command_id: "command-1".to_owned(),
+            idempotency_key: "volume-create-1".to_owned(),
+            operation_id: operation.id,
+            resource_id: resource.id,
+            agent_id: "agent-1".to_owned(),
+            agent_epoch: "epoch-1".to_owned(),
+            payload_fingerprint_sha256: "a".repeat(64),
+            payload: b"command-payload".to_vec(),
+            state: AgentCommandState::Pending,
+            accepted_sequence: 0,
+            last_sequence: 0,
+            provider_operation_id: None,
+            provider_resource_id: None,
+        };
+        assert_eq!(store.insert_agent_command(&command).await?, command);
+        // An identical retry is idempotent and returns the durable record.
+        assert_eq!(store.insert_agent_command(&command).await?, command);
+
+        // The same idempotency key with a different identity must conflict
+        // decisively, not insert a second row or surface a generic
+        // already-exists that a caller could mistake for an ack.
+        let different_payload = AgentCommandRecord {
+            payload_fingerprint_sha256: "b".repeat(64),
+            payload: b"different-payload".to_vec(),
+            ..command.clone()
+        };
+        assert!(matches!(
+            store.insert_agent_command(&different_payload).await,
+            Err(StoreError::Corrupt(_))
+        ));
+        let different_command = AgentCommandRecord {
+            command_id: "command-2".to_owned(),
+            ..different_payload
+        };
+        assert!(matches!(
+            store.insert_agent_command(&different_command).await,
+            Err(StoreError::Corrupt(_))
+        ));
+        assert_eq!(
+            store
+                .get_agent_command_by_idempotency_key(&command.idempotency_key)
+                .await?,
+            command
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn native_volume_command_can_terminalize_after_projection_is_inserted()
     -> Result<(), Box<dyn Error>> {
         // Native storage commands carry a foreign key to the compatibility

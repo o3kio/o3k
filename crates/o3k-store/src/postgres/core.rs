@@ -1518,7 +1518,7 @@ impl DurableStore for PostgresStore {
     ) -> Result<AgentCommandRecord, StoreError> {
         let operation_id_str = command.operation_id.to_string();
         let resource_id_str = command.resource_id.to_string();
-        sqlx::query(
+        let result = sqlx::query(
             "INSERT INTO agent_commands (command_id, idempotency_key, operation_id, resource_id, agent_id, agent_epoch, payload_fingerprint_sha256, payload, state, accepted_sequence, last_sequence, provider_operation_id, provider_resource_id, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
         )
@@ -1536,10 +1536,36 @@ impl DurableStore for PostgresStore {
         .bind(&command.provider_operation_id)
         .bind(&command.provider_resource_id)
         .execute(&self.pool)
-        .await
-        .map_err(map_pg_error)?;
+        .await;
 
-        self.get_agent_command(&command.command_id).await
+        match result {
+            Ok(_) => self.get_agent_command(&command.command_id).await,
+            // Unique violation on the idempotency key is an insert race or an
+            // exact retry. Re-read the durable row and re-compare the full
+            // identity, exactly like the SQLite backend: only an identical
+            // retry returns the existing record, anything else conflicts.
+            Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("23505") => {
+                let existing = self
+                    .get_agent_command_by_idempotency_key(&command.idempotency_key)
+                    .await?;
+                if existing.command_id == command.command_id
+                    && existing.operation_id == command.operation_id
+                    && existing.resource_id == command.resource_id
+                    && existing.agent_id == command.agent_id
+                    && existing.agent_epoch == command.agent_epoch
+                    && existing.payload_fingerprint_sha256 == command.payload_fingerprint_sha256
+                    && existing.payload == command.payload
+                {
+                    Ok(existing)
+                } else {
+                    Err(StoreError::Corrupt(
+                        "agent command idempotency identity conflicts with durable state"
+                            .to_owned(),
+                    ))
+                }
+            }
+            Err(error) => Err(StoreError::Database(error)),
+        }
     }
 
     async fn get_agent_command(&self, command_id: &str) -> Result<AgentCommandRecord, StoreError> {
