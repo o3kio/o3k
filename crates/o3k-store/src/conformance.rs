@@ -661,6 +661,43 @@ pub async fn test_durable_store_operations<S: StoreUnderTest>(store: Arc<S>) {
             .resource_id,
         volume_id
     );
+    store
+        .insert_agent_command(&AgentCommandRecord {
+            command_id: Uuid::now_v7().to_string(),
+            idempotency_key: Uuid::now_v7().to_string(),
+            operation_id: volume_operation_id,
+            resource_id: volume_id,
+            agent_id: "volume-agent".to_owned(),
+            agent_epoch: "epoch-1".to_owned(),
+            payload_fingerprint_sha256: "a".repeat(64),
+            payload: b"canonical volume command".to_vec(),
+            state: AgentCommandState::Pending,
+            accepted_sequence: 0,
+            last_sequence: 0,
+            provider_operation_id: None,
+            provider_resource_id: None,
+        })
+        .await
+        .expect("canonical volume agent command reference");
+
+    let mismatched_command = store
+        .insert_agent_command(&AgentCommandRecord {
+            command_id: Uuid::now_v7().to_string(),
+            idempotency_key: Uuid::now_v7().to_string(),
+            operation_id: volume_operation_id,
+            resource_id: Uuid::now_v7(),
+            agent_id: "volume-agent".to_owned(),
+            agent_epoch: "epoch-1".to_owned(),
+            payload_fingerprint_sha256: "b".repeat(64),
+            payload: b"mismatched volume command".to_vec(),
+            state: AgentCommandState::Pending,
+            accepted_sequence: 0,
+            last_sequence: 0,
+            provider_operation_id: None,
+            provider_resource_id: None,
+        })
+        .await;
+    assert!(mismatched_command.is_err());
 
     let missing_resource_error = store
         .insert_operation(&OperationRecord {
