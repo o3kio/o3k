@@ -223,6 +223,8 @@ impl StorageExecutor for Executor {
         };
         let mut terminal = observation;
         terminal.observation_sequence = 2;
+        terminal.error_category = result.as_ref().err().map(storage_error_category);
+        terminal.redacted_message = result.as_ref().err().map(|error| error.to_string());
         terminal.operation_state = if result.is_ok() {
             o3k_domain::StorageOperationState::Succeeded
         } else if result
@@ -252,6 +254,26 @@ impl StorageExecutor for Executor {
             }),
             error: String::new(),
         }))
+    }
+}
+
+fn storage_error_category(
+    error: &o3k_storage::StorageProviderError,
+) -> o3k_domain::StorageErrorCategory {
+    use o3k_domain::StorageErrorCategory as Category;
+    use o3k_storage::StorageProviderError as ProviderError;
+
+    match error {
+        ProviderError::InvalidRequest | ProviderError::InvalidConfiguration => {
+            Category::InvalidRequest
+        }
+        ProviderError::NotFound => Category::NotFound,
+        ProviderError::ForeignResource => Category::OwnershipAmbiguity,
+        ProviderError::Capacity => Category::CapacityExhausted,
+        ProviderError::Unavailable => Category::TransientUnavailable,
+        ProviderError::UnknownOutcome => Category::UnknownOutcome,
+        ProviderError::CommandFailed => Category::TerminalProvider,
+        ProviderError::Conflict => Category::Conflict,
     }
 }
 
@@ -296,4 +318,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .serve(address)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::storage_error_category;
+    use o3k_domain::StorageErrorCategory as Category;
+    use o3k_storage::StorageProviderError as ProviderError;
+
+    #[test]
+    fn executor_error_categories_are_stable_and_redacted() {
+        let cases = [
+            (ProviderError::InvalidRequest, Category::InvalidRequest),
+            (
+                ProviderError::InvalidConfiguration,
+                Category::InvalidRequest,
+            ),
+            (ProviderError::NotFound, Category::NotFound),
+            (ProviderError::ForeignResource, Category::OwnershipAmbiguity),
+            (ProviderError::Capacity, Category::CapacityExhausted),
+            (ProviderError::Unavailable, Category::TransientUnavailable),
+            (ProviderError::UnknownOutcome, Category::UnknownOutcome),
+            (ProviderError::CommandFailed, Category::TerminalProvider),
+            (ProviderError::Conflict, Category::Conflict),
+        ];
+
+        for (error, expected) in cases {
+            assert_eq!(storage_error_category(&error), expected);
+            let message = error.to_string();
+            assert!(!message.contains("/dev/"));
+            assert!(!message.contains("project"));
+        }
+    }
 }
