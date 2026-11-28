@@ -59,6 +59,8 @@
     "migrations/0054_enrollment_grant_epoch.sql": "e771719c54e569fb5fc1dbdba7f2f810542ccf60eba25c7e9c55d03a8676a53b",
     "migrations/0055_enrollment_results.sql": "1cd778bbde6e9e71791792862edb4c808dad55d12053ea408b597273a4f29d86",
     "migrations/0056_bootstrap_agent_epochs.sql": "e73dd97353448c7700f1d9835b5ea5c0f9913fdffd790f69b20671797ec09b76",
+    "migrations/0057_canonical_volume_operation_reference.sql": "d4d3c8d966e14c5d353323d38f1c5aca29f207298787c9a0415a78db508b0c76",
+    "migrations/0058_agent_command_operation_resource.sql": "c975b9a74a4c89f8c5f404aeafe6a01e1e4e5b92aa8ad645b4de3ba76e89a8d1",
     "migrations_postgres/0001_initial.sql": "f462a76803a706b0fcd7a83050672e00599da654aa8910f467fca63de1b31d56",
     "migrations_postgres/0002_coordination.sql": "74bb6f71c6023e879ae45adaf7c044f657e977d5152a078ca545263ec65932d6",
     "migrations_postgres/0003_network_intents.sql": "b14343337e1e74fba60cfe1c174fea0b7587bcf4b987ae03853f7e0b1edf36ce",
@@ -97,7 +99,9 @@
     "migrations_postgres/0036_network_plan_work.sql": "a8fb16d7329a1f1d7aa54f16f2171a7db4033a3c2965f04cff51031e7aa91269",
     "migrations_postgres/0037_enrollment_grant_epoch.sql": "54b1365fb35a9465d1c82302ff449da43db3397b5c6044aa35a05ed87758a213",
     "migrations_postgres/0038_enrollment_results.sql": "536cc5206c13cdedb14452756a37afa008fe8fe58fe00753e42b3ce3d3e32563",
-    "migrations_postgres/0039_bootstrap_agent_epochs.sql": "f8d5611a3fce76563a2c9f2a9e2ac5b1640822108044b5a028b5264b4c7442a9"
+    "migrations_postgres/0039_bootstrap_agent_epochs.sql": "f8d5611a3fce76563a2c9f2a9e2ac5b1640822108044b5a028b5264b4c7442a9",
+    "migrations_postgres/0057_canonical_volume_operation_reference.sql": "b6f5e38ac33a3f4b636754bfff62e9ce7999ac6f0f3bd561965385eee1b2edcb",
+    "migrations_postgres/0058_agent_command_operation_resource.sql": "cf89d76570a9a15468dc537fe2a174da46a29226ff66aa355201387e4bf3a9d0"
   },
   "repositories": [
     {
@@ -1872,7 +1876,7 @@
           "kind": "table",
           "schema": "main",
           "name": "agent_commands",
-          "definition_sha256": "f890a102199f96b525ae5e1c1d098c7597bc18bd17006c61f40f2111628f55e0"
+          "definition_sha256": "8437e1d5a4947409ca5f8803a2f8e7d2e3afc7617c960ce978953377e9849788"
         },
         {
           "kind": "table",
@@ -1943,8 +1947,20 @@
         {
           "kind": "trigger",
           "schema": "main",
+          "name": "agent_commands.agent_commands_update_validate_operation_resource",
+          "definition_sha256": "abfd33dcd430cebdb3dc2c52c99902aa95787b49f0119b18ea6c0126af2fe4b3"
+        },
+        {
+          "kind": "trigger",
+          "schema": "main",
+          "name": "agent_commands.agent_commands_validate_operation_resource",
+          "definition_sha256": "17d69cb4f1495053c284ae9516c67677577d859ae088c4bf6215c5478b4ed49f"
+        },
+        {
+          "kind": "trigger",
+          "schema": "main",
           "name": "operations.operations_validate_resource_reference",
-          "definition_sha256": "e2c2272c23bfd906b71706da09ab24956729523788bc6ad7f7f27466e2a59500"
+          "definition_sha256": "3a33079d167e68971e6401f1c1838c7fdef55673046badc83e13a111cdd34ce2"
         }
       ],
       "postgres_objects": [
@@ -2017,6 +2033,12 @@
         {
           "kind": "trigger",
           "schema": "public",
+          "name": "agent_commands.agent_commands_validate_operation_resource",
+          "definition_sha256": "896ecf46da94d9b3c57ba22c1b35eeeea453f58e7327515832c8ca0185351595"
+        },
+        {
+          "kind": "trigger",
+          "schema": "public",
           "name": "operations.operations_validate_resource_reference",
           "definition_sha256": "db4b3e34f0d914e003edbe0dda6644c8b1d92eec8d0d549996dc7ed5a472e097"
         },
@@ -2029,8 +2051,14 @@
         {
           "kind": "function",
           "schema": "public",
+          "name": "o3k_validate_agent_command_operation_resource()",
+          "definition_sha256": "a7a78b5bd86879df83a4496c6e14169947015f00aa3f5c88b68183a60f78458c"
+        },
+        {
+          "kind": "function",
+          "schema": "public",
           "name": "o3k_validate_operation_resource_reference()",
-          "definition_sha256": "0fbbf7f442006c46330a7526823bf44e6b5f7b5ae00ab8e1f4754bbcafa9b727"
+          "definition_sha256": "5c186cd86d0c0637e758ee729e6499b06c24eabbcba4ffbf73c917713ee59382"
         }
       ],
       "migration_ids": [
@@ -2047,7 +2075,9 @@
         "0025_canonical_operation_metadata",
         "0036_network_plan_work",
         "0038_canonical_operation_integrity",
-        "0053_network_plan_work"
+        "0053_network_plan_work",
+        "0057_canonical_volume_operation_reference",
+        "0058_agent_command_operation_resource"
       ]
     },
     {
@@ -2398,7 +2428,9 @@
         "0053_network_plan_work",
         "0054_enrollment_grant_epoch",
         "0055_enrollment_results",
-        "0056_bootstrap_agent_epochs"
+        "0056_bootstrap_agent_epochs",
+        "0057_canonical_volume_operation_reference",
+        "0058_agent_command_operation_resource"
       ]
     },
     {

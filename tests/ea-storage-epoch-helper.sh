@@ -42,6 +42,9 @@ EOF
 chmod +x "$bin/mv"
 PATH="$bin:/usr/bin:/bin" O3K_HELPER_SYSTEMCTL_LOG="$root/systemctl.log" O3K_EPOCH_HELPER_TEST=1 O3K_EPOCH_HELPER_ROOT="$root" bash packaging/o3k-sync-storage-epoch retry-epoch
 [ "$(cat "$root/o3kd.env")" = 'O3K_STORAGE_AGENT_EPOCH=retry-epoch' ]
+[ "$(grep -c '^O3K_STORAGE_AGENT_EPOCH=' "$root/storage/o3k-storage.env")" -eq 1 ]
+[ "$(grep -c '^O3K_STORAGE_AGENT_EPOCH=' "$root/o3kd.env")" -eq 1 ]
+grep -qx 'O3K_STORAGE_AGENT_EPOCH=retry-epoch' "$root/storage/o3k-storage.env"
 grep -qx 'O3K_COMPUTE_AGENT_EPOCH=retry-epoch' "$root/o3k-compute.env"
 [ "$(wc -l < "$root/systemctl.log")" -eq 3 ]
 

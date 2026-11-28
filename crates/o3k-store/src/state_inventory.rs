@@ -1222,6 +1222,10 @@ impl MigrationTree {
 #[cfg(test)]
 const GENERIC_FUNCTION_OWNERS: &[(&str, &str)] = &[
     ("o3k_delete_generic_resource_operations", "operations"),
+    (
+        "o3k_validate_agent_command_operation_resource",
+        "operations",
+    ),
     ("o3k_validate_operation_resource_reference", "operations"),
 ];
 
@@ -1529,7 +1533,17 @@ fn apply_alter_table_action(
             return Ok(());
         }
         AlterTableAction::DropConstraint { .. } => unreachable!("handled above"),
-        AlterTableAction::RenameTable => return Ok(()),
+        AlterTableAction::RenameTable { to } => {
+            if let Some(definition) = scanned.definitions.remove(table) {
+                let renamed = definition.replacen(
+                    &format!("CREATE TABLE {table}"),
+                    &format!("CREATE TABLE {to}"),
+                    1,
+                );
+                scanned.definitions.insert(to, renamed);
+            }
+            return Ok(());
+        }
     }
     scanned.definitions.insert(
         table.to_owned(),
@@ -2409,10 +2423,11 @@ enum AlterTableAction {
     DropConstraint {
         name: String,
     },
-    /// `ALTER TABLE ... RENAME TO`; the parsed tree does not move definitions
-    /// between names (no reviewed PostgreSQL migration uses it, and the SQLite
-    /// baseline is read from the live catalog).
-    RenameTable,
+    /// `ALTER TABLE ... RENAME TO`; the migration inventory follows the table
+    /// definition to its new identifier.
+    RenameTable {
+        to: String,
+    },
 }
 
 /// Returns `(table, action)` for every effect of every `ALTER TABLE` statement
@@ -2542,7 +2557,12 @@ fn classify_alter_action(
     }
     if is_keyword(tokens, start, "rename") {
         if is_keyword(tokens, start + 1, "to") {
-            return Ok(AlterTableAction::RenameTable);
+            let to = tokens
+                .get(start + 2)
+                .ok_or_else(|| "ALTER TABLE RENAME TO has no target table".to_owned())?;
+            return Ok(AlterTableAction::RenameTable {
+                to: to.text.to_ascii_lowercase(),
+            });
         }
         let mut at = start + 1;
         if is_keyword(tokens, at, "column") {
@@ -4573,6 +4593,12 @@ DROP TABLE delta;
         ));
         assert!(has_object(
             operations,
+            "sqlite_objects",
+            "trigger",
+            "agent_commands.agent_commands_validate_operation_resource"
+        ));
+        assert!(has_object(
+            operations,
             "postgres_objects",
             "index",
             "operations_resource_idx"
@@ -4594,6 +4620,12 @@ DROP TABLE delta;
             "postgres_objects",
             "function",
             "o3k_validate_operation_resource_reference()"
+        ));
+        assert!(has_object(
+            operations,
+            "postgres_objects",
+            "function",
+            "o3k_validate_agent_command_operation_resource()"
         ));
         assert!(has_object(
             operations,
@@ -4793,6 +4825,19 @@ DROP TABLE delta;
         assert_eq!(
             edited.definitions.get("demo").map(String::as_str),
             Some("CREATE TABLE demo (id TEXT,new_name TEXT)")
+        );
+
+        let renamed = parsed_probe_tree(
+            "o3k-state-inventory-rename-table",
+            "SQLite",
+            "CREATE TABLE demo (id TEXT, legacy TEXT REFERENCES resources(id));\n\
+             ALTER TABLE demo RENAME TO demo_legacy;\n\
+             DROP TABLE demo_legacy;\n\
+             CREATE TABLE demo (id TEXT);\n",
+        )?;
+        assert_eq!(
+            renamed.definitions.get("demo").map(String::as_str),
+            Some("CREATE TABLE demo (id TEXT)")
         );
         Ok(())
     }
