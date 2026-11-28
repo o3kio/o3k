@@ -9,10 +9,10 @@ use uuid::Uuid;
 
 use o3k_kernel::{LimitKey, LimitValue, OwnershipScope, ResourceAmount, ScopeId, ScopeKind};
 use o3k_store::{
-    DurableStore, ImageMetadataRecord, ImageRepository, NetworkRecord, NetworkRepository,
-    OperationRecord, OperationState, PlacementAllocationRecord, PlacementInventoryRecord,
-    PlacementRepository, PlacementResourceRecord, PortRecord, PostgresStore, QuotaRepository,
-    ResourceRecord, StoreError, SubnetRecord,
+    AgentCommandRecord, AgentCommandState, DurableStore, ImageMetadataRecord, ImageRepository,
+    NetworkRecord, NetworkRepository, OperationRecord, OperationState, PlacementAllocationRecord,
+    PlacementInventoryRecord, PlacementRepository, PlacementResourceRecord, PortRecord,
+    PostgresStore, QuotaRepository, ResourceRecord, StoreError, SubnetRecord,
 };
 
 async fn prepare_test_database(database_url: &str) -> Option<PgConnection> {
@@ -39,6 +39,78 @@ async fn get_test_store() -> Option<(String, PostgresStore, PgConnection)> {
     let database_guard = prepare_test_database(&url).await?;
     let store = PostgresStore::connect(&url).await.ok()?;
     Some((url, store, database_guard))
+}
+
+#[tokio::test]
+async fn test_postgres_agent_command_resource_is_operation_fenced() {
+    let (database_url, store, _database_guard) = match get_test_store().await {
+        Some(test_store) => test_store,
+        None => {
+            eprintln!("Skipping PostgreSQL agent-command scope test: O3K_DATABASE_URL unavailable");
+            return;
+        }
+    };
+    let resource_id = Uuid::now_v7();
+    let operation_id = Uuid::now_v7();
+    let command_id = format!("cmd-{}", Uuid::now_v7());
+    store
+        .insert_resource(&ResourceRecord {
+            id: resource_id,
+            kind: "compute_instance".to_owned(),
+            project_id: "project-a".to_owned(),
+            generation: 1,
+            observed_generation: 0,
+            desired_state: "active".to_owned(),
+            observed_state: "building".to_owned(),
+            provider_id: None,
+        })
+        .await
+        .expect("resource");
+    store
+        .insert_operation(&OperationRecord {
+            id: operation_id,
+            resource_id,
+            kind: "lifecycle:create".to_owned(),
+            state: OperationState::Pending,
+            provider_operation_id: None,
+            error_category: None,
+            error_message: None,
+        })
+        .await
+        .expect("operation");
+    store
+        .insert_agent_command(&AgentCommandRecord {
+            command_id: command_id.clone(),
+            idempotency_key: format!("idem-{}", Uuid::now_v7()),
+            operation_id,
+            resource_id,
+            agent_id: "agent-a".to_owned(),
+            agent_epoch: "epoch-a".to_owned(),
+            payload_fingerprint_sha256: "a".repeat(64),
+            payload: b"command".to_vec(),
+            state: AgentCommandState::Pending,
+            accepted_sequence: 0,
+            last_sequence: 0,
+            provider_operation_id: None,
+            provider_resource_id: None,
+        })
+        .await
+        .expect("agent command");
+
+    let mut connection = PgConnection::connect(&database_url)
+        .await
+        .expect("connection");
+    let error = sqlx::query("UPDATE agent_commands SET resource_id = $1 WHERE command_id = $2")
+        .bind(Uuid::now_v7().to_string())
+        .bind(command_id)
+        .execute(&mut connection)
+        .await
+        .expect_err("mismatched agent command update must fail");
+    assert!(
+        error
+            .to_string()
+            .contains("agent command operation resource mismatch")
+    );
 }
 
 #[tokio::test]

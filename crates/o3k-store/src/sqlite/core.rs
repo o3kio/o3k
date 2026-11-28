@@ -110,7 +110,8 @@ pub(super) async fn migrate_operation_resource_scope(pool: &SqlitePool) -> Resul
                     SELECT RAISE(ABORT, 'operation resource not found')
                     WHERE NOT EXISTS (SELECT 1 FROM resources WHERE id = NEW.resource_id)
                       AND NOT EXISTS (SELECT 1 FROM canonical_networks WHERE id = NEW.resource_id)
-                      AND NOT EXISTS (SELECT 1 FROM canonical_address_realms WHERE id = NEW.resource_id);
+                      AND NOT EXISTS (SELECT 1 FROM canonical_address_realms WHERE id = NEW.resource_id)
+                      AND NOT EXISTS (SELECT 1 FROM native_volumes WHERE id = NEW.resource_id);
                 END"#,
         )
         .execute(&mut *connection)
@@ -118,6 +119,18 @@ pub(super) async fn migrate_operation_resource_scope(pool: &SqlitePool) -> Resul
         .map_err(StoreError::Database)?;
         return Ok(());
     }
+
+    // This trigger references operations while the legacy table is rebuilt.
+    // Drop it for the swap, then restore it after the canonical operation
+    // table and its reference guard are in place.
+    sqlx::query("DROP TRIGGER IF EXISTS agent_commands_validate_operation_resource")
+        .execute(&mut *connection)
+        .await
+        .map_err(StoreError::Database)?;
+    sqlx::query("DROP TRIGGER IF EXISTS agent_commands_update_validate_operation_resource")
+        .execute(&mut *connection)
+        .await
+        .map_err(StoreError::Database)?;
 
     sqlx::query("PRAGMA foreign_keys = OFF")
         .execute(&mut *connection)
@@ -215,7 +228,36 @@ pub(super) async fn migrate_operation_resource_scope(pool: &SqlitePool) -> Resul
                     SELECT RAISE(ABORT, 'operation resource not found')
                     WHERE NOT EXISTS (SELECT 1 FROM resources WHERE id = NEW.resource_id)
                       AND NOT EXISTS (SELECT 1 FROM canonical_networks WHERE id = NEW.resource_id)
-                      AND NOT EXISTS (SELECT 1 FROM canonical_address_realms WHERE id = NEW.resource_id);
+                      AND NOT EXISTS (SELECT 1 FROM canonical_address_realms WHERE id = NEW.resource_id)
+                      AND NOT EXISTS (SELECT 1 FROM native_volumes WHERE id = NEW.resource_id);
+                END"#,
+        )
+        .execute(&mut *connection)
+        .await
+        .map_err(StoreError::Database)?;
+        sqlx::query(
+            r#"CREATE TRIGGER agent_commands_validate_operation_resource
+                BEFORE INSERT ON agent_commands
+                BEGIN
+                    SELECT RAISE(ABORT, 'agent command operation resource mismatch')
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM operations
+                        WHERE id = NEW.operation_id AND resource_id = NEW.resource_id
+                    );
+                END"#,
+        )
+        .execute(&mut *connection)
+        .await
+        .map_err(StoreError::Database)?;
+        sqlx::query(
+            r#"CREATE TRIGGER agent_commands_update_validate_operation_resource
+                BEFORE UPDATE OF operation_id, resource_id ON agent_commands
+                BEGIN
+                    SELECT RAISE(ABORT, 'agent command operation resource mismatch')
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM operations
+                        WHERE id = NEW.operation_id AND resource_id = NEW.resource_id
+                    );
                 END"#,
         )
         .execute(&mut *connection)
@@ -3022,11 +3064,79 @@ mod release_tests {
         BackupWriterExclusion, PrivateBackupStage, cleanup_backup_stage, is_sqlite_busy,
         release_abandoned_transaction,
     };
-    use crate::{SqliteStore, StoreError};
+    use crate::{
+        AgentCommandRecord, AgentCommandState, DurableStore, OperationRecord, OperationState,
+        ResourceRecord, SqliteStore, StoreError,
+    };
     use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
     use std::{fs, str::FromStr, time::Duration};
 
     struct TestDirectory(std::path::PathBuf);
+
+    #[tokio::test]
+    async fn agent_command_resource_cannot_drift_from_operation() {
+        let store = SqliteStore::connect("sqlite::memory:")
+            .await
+            .expect("store");
+        let resource_id = uuid::Uuid::now_v7();
+        let operation_id = uuid::Uuid::now_v7();
+        let command_id = format!("cmd-{}", uuid::Uuid::now_v7());
+        store
+            .insert_resource(&ResourceRecord {
+                id: resource_id,
+                kind: "compute_instance".to_owned(),
+                project_id: "project-a".to_owned(),
+                generation: 1,
+                observed_generation: 0,
+                desired_state: "active".to_owned(),
+                observed_state: "building".to_owned(),
+                provider_id: None,
+            })
+            .await
+            .expect("resource");
+        store
+            .insert_operation(&OperationRecord {
+                id: operation_id,
+                resource_id,
+                kind: "lifecycle:create".to_owned(),
+                state: OperationState::Pending,
+                provider_operation_id: None,
+                error_category: None,
+                error_message: None,
+            })
+            .await
+            .expect("operation");
+        store
+            .insert_agent_command(&AgentCommandRecord {
+                command_id: command_id.clone(),
+                idempotency_key: format!("idem-{}", uuid::Uuid::now_v7()),
+                operation_id,
+                resource_id,
+                agent_id: "agent-a".to_owned(),
+                agent_epoch: "epoch-a".to_owned(),
+                payload_fingerprint_sha256: "a".repeat(64),
+                payload: b"command".to_vec(),
+                state: AgentCommandState::Pending,
+                accepted_sequence: 0,
+                last_sequence: 0,
+                provider_operation_id: None,
+                provider_resource_id: None,
+            })
+            .await
+            .expect("agent command");
+
+        let error = sqlx::query("UPDATE agent_commands SET resource_id = ? WHERE command_id = ?")
+            .bind(uuid::Uuid::now_v7().to_string())
+            .bind(command_id)
+            .execute(&store.pool)
+            .await
+            .expect_err("mismatched agent command update must fail");
+        assert!(
+            error
+                .to_string()
+                .contains("agent command operation resource mismatch")
+        );
+    }
 
     impl TestDirectory {
         fn new() -> Self {
