@@ -727,7 +727,7 @@ if [[ "$PROFILE" == libvirt && -n "$NETWORK_BINARY" ]]; then
   fi
 fi
 if [[ "$STORAGE_ENABLED" == 1 ]]; then
-  install_owned_file "$STORAGE_BINARY" "$PREFIX/bin/o3k-storage-bin" bin/o3k-storage 0755
+  install_owned_file "$STORAGE_BINARY" "$PREFIX/bin/o3k-storage-bin" bin/o3k-storage-bin 0755
   install_owned_file "$ROOT_DIR/packaging/o3k-storage.service" "$PREFIX/share/o3k/o3k-storage.service" share/o3k/o3k-storage.service 0644
   if [[ $EUID -eq 0 ]]; then
     install -d -o root -g root -m 0755 /usr/local/libexec
@@ -737,7 +737,7 @@ if [[ "$STORAGE_ENABLED" == 1 ]]; then
     test "$(stat -c '%u:%a' /usr/local/libexec/o3k-sync-storage-epoch)" = "0:755"
     test "$(stat -c '%u:%a' /etc/sudoers.d/o3k-sync-storage-epoch)" = "0:440"
   fi
-  INSTALLED_FILES+=(bin/o3k-storage share/o3k/o3k-storage.service)
+  INSTALLED_FILES+=(bin/o3k-storage-bin share/o3k/o3k-storage.service)
   if [[ $EUID -eq 0 ]]; then
     install -d -o root -g root -m 0700 /var/lib/o3k/storage
     install -d -o root -g o3k -m 0750 "$CONFIG_DIR/storage"
@@ -795,7 +795,10 @@ EOF
       echo "storage installer: configured thin pool is not active" >&2
       exit 1
     }
-    for storage_mapper in "$storage_pool_mapper" "${storage_pool_mapper}-tpool" "${storage_pool_mapper}_tdata" "${storage_pool_mapper}_tmeta"; do
+    # LVM exposes the active pool and its data/metadata LVs as mapper nodes.
+    # The thin-pool target name is not itself a device-mapper node; asking for
+    # a synthetic "-tpool" path rejects valid active pools on Ubuntu 24.04.
+    for storage_mapper in "$storage_pool_mapper" "${storage_pool_mapper}_tdata" "${storage_pool_mapper}_tmeta"; do
       [[ -b "/dev/mapper/$storage_mapper" ]] || {
         echo "storage installer: thin-pool mapper device is unavailable" >&2
         exit 1
@@ -826,6 +829,21 @@ if ! grep -q '^O3K_DATA_DIR=' "$ENV_FILE"; then
   umask 077
   printf 'O3K_DATA_DIR=%q\n' "$DATA_DIR" >>"$ENV_FILE"
   chmod 0600 "$ENV_FILE"
+fi
+# The controller and the privileged executor are separate processes.  Keep
+# the controller-side native provider bound to the same operator-selected
+# LVM scope as the executor; the executor's EnvironmentFile is not inherited
+# by o3kd.  Write these values only for the explicitly enabled EA storage
+# profile so C1 and non-storage installs remain unchanged.  Replace any
+# previous generated values to keep upgrades idempotent while preserving
+# unrelated operator configuration.
+if [[ "$STORAGE_ENABLED" == 1 ]]; then
+  storage_env_tmp="$ENV_FILE.tmp-$$"
+  awk '!/^O3K_LVM_(VOLUME_GROUP|THIN_POOL|PROVIDER_NAMESPACE)=/' "$ENV_FILE" >"$storage_env_tmp"
+  printf 'O3K_LVM_VOLUME_GROUP=%q\nO3K_LVM_THIN_POOL=%q\nO3K_LVM_PROVIDER_NAMESPACE=o3k\n' \
+    "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" >>"$storage_env_tmp"
+  chmod 0600 "$storage_env_tmp"
+  mv -f -- "$storage_env_tmp" "$ENV_FILE"
 fi
 if [[ "$EA_INSTALL" == 1 ]]; then
   command -v pg_lsclusters >/dev/null 2>&1 \
