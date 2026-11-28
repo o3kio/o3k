@@ -110,7 +110,8 @@ pub(super) async fn migrate_operation_resource_scope(pool: &SqlitePool) -> Resul
                     SELECT RAISE(ABORT, 'operation resource not found')
                     WHERE NOT EXISTS (SELECT 1 FROM resources WHERE id = NEW.resource_id)
                       AND NOT EXISTS (SELECT 1 FROM canonical_networks WHERE id = NEW.resource_id)
-                      AND NOT EXISTS (SELECT 1 FROM canonical_address_realms WHERE id = NEW.resource_id);
+                      AND NOT EXISTS (SELECT 1 FROM canonical_address_realms WHERE id = NEW.resource_id)
+                      AND NOT EXISTS (SELECT 1 FROM native_volumes WHERE id = NEW.resource_id);
                 END"#,
         )
         .execute(&mut *connection)
@@ -215,7 +216,8 @@ pub(super) async fn migrate_operation_resource_scope(pool: &SqlitePool) -> Resul
                     SELECT RAISE(ABORT, 'operation resource not found')
                     WHERE NOT EXISTS (SELECT 1 FROM resources WHERE id = NEW.resource_id)
                       AND NOT EXISTS (SELECT 1 FROM canonical_networks WHERE id = NEW.resource_id)
-                      AND NOT EXISTS (SELECT 1 FROM canonical_address_realms WHERE id = NEW.resource_id);
+                      AND NOT EXISTS (SELECT 1 FROM canonical_address_realms WHERE id = NEW.resource_id)
+                      AND NOT EXISTS (SELECT 1 FROM native_volumes WHERE id = NEW.resource_id);
                 END"#,
         )
         .execute(&mut *connection)
