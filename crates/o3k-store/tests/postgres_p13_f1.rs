@@ -7,7 +7,7 @@ use o3k_store::{
     CanonicalAddressPoolRecord, CanonicalAddressRealmRecord, CanonicalEndpointRecord,
     CanonicalNetworkRecord, CanonicalRealmBindingRecord, DurableStore,
     FabricHostTransportIdentityRecord, NetworkPlanWorkRecord, NetworkPlanWorkState,
-    NetworkRepository, PortRecord, PostgresStore, StoreError, SubnetRecord,
+    NetworkRepository, PlacementRepository, PortRecord, PostgresStore, StoreError, SubnetRecord,
 };
 use sqlx::{
     Connection, PgPool, Row,
@@ -18,6 +18,49 @@ use uuid::Uuid;
 fn database_url() -> String {
     std::env::var("O3K_DATABASE_URL")
         .expect("O3K_DATABASE_URL must be set for P13.1F1 PostgreSQL conformance")
+}
+
+#[tokio::test]
+#[ignore = "requires the configured PostgreSQL conformance database"]
+async fn postgres_p13_f1_provider_reenrollment_recovers_stale_id_and_rejects_node_collision() {
+    let url = database_url();
+    let _database_guard = acquire_database_guard(&url).await;
+    let pool = fresh_pool(&url).await;
+    let store = PostgresStore::connect_pool(pool.clone())
+        .await
+        .expect("run canonical migrations");
+
+    sqlx::query(
+        "INSERT INTO placement_providers (id, node_id, state, generation) VALUES ($1, $2, 'Unavailable', 7)",
+    )
+    .bind("compute-agent")
+    .bind("stale-node-id")
+    .execute(&pool)
+    .await
+    .expect("seed stale canonical provider row");
+
+    let recovered = store
+        .register_provider("compute-agent", &[])
+        .await
+        .expect("canonical id re-enrollment must recover stale mapping");
+    assert_eq!(recovered.id, "compute-agent");
+    assert_eq!(recovered.node_id, "compute-agent");
+    assert_eq!(recovered.generation, 8);
+
+    sqlx::query(
+        "INSERT INTO placement_providers (id, node_id, state, generation) VALUES ($1, $2, 'Enabled', 1)",
+    )
+    .bind("other-provider")
+    .bind("owned-node-id")
+    .execute(&pool)
+    .await
+    .expect("seed independently owned node id");
+
+    let err = store
+        .register_provider("owned-node-id", &[])
+        .await
+        .expect_err("a different provider's node id must remain unique");
+    assert!(matches!(err, StoreError::Database(_)));
 }
 
 /// Acquires a session-level advisory lock on the shared PostgreSQL test
