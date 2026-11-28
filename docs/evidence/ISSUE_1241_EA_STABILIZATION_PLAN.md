@@ -29,6 +29,20 @@ Status: Active execution plan; not qualification evidence. Updated after protect
 - **Known uncertainties:** focused independent human review has been requested against protected main `166ff450f8c721f6ac6396eee77ee324e17c8441`; post-merge CI is still running; no authenticated RC artifact or §8 campaign evidence exists yet. A separate integrated review found that packaged `o3kd` cannot execute the native LVM path under its installed service identity; this is an open storage acceptance blocker and requires implementation of the already-accepted ADR-0169 executor boundary.
 - **Non-goals:** PP.5/PP.6/PP.7 certification, S5/S10/S20/K-min/K-full, five-host support, HA, automatic evacuation, live migration, advanced DR, broad OpenStack parity, and unrelated feature work.
 
+## Residual risks
+
+- **Storage executor device-mapper class grant.** The EA installer grants the
+  storage executor systemd unit `DeviceAllow=block-device-mapper rw` because
+  tenant `o3k-v-*` thin-LV mapper nodes are created only after the unit
+  starts and systemd `DeviceAllow` has no `/dev` path wildcards. The RPC
+  surface provably cannot address foreign storage: the executor validates
+  every provider reference against the dedicated, scope-tagged VG/thin pool
+  before any mutation (compensating control, now backed by the scripted-runner
+  rejection tests in `crates/o3k-storage`). Accepted residual risk: a
+  compromised executor process (root plus `CAP_SYS_ADMIN`) could open any
+  device-mapper node. Follow-up hardening direction: narrow per-device grants
+  regenerated as `o3k-v-*` mapper nodes appear, or a non-root executor.
+
 ## Smallest falsification checks and scope widening
 
 - Current source checks: `bash tests/ea-installer-contract.sh`; `cargo test -p o3k-store --all-features deleted_executable_identity_fails_closed`; `cargo test -p o3k-image --all-features`.
