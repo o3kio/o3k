@@ -795,7 +795,10 @@ EOF
       echo "storage installer: configured thin pool is not active" >&2
       exit 1
     }
-    for storage_mapper in "$storage_pool_mapper" "${storage_pool_mapper}-tpool" "${storage_pool_mapper}_tdata" "${storage_pool_mapper}_tmeta"; do
+    # LVM exposes the active pool and its data/metadata LVs as mapper nodes.
+    # The thin-pool target name is not itself a device-mapper node; asking for
+    # a synthetic "-tpool" path rejects valid active pools on Ubuntu 24.04.
+    for storage_mapper in "$storage_pool_mapper" "${storage_pool_mapper}_tdata" "${storage_pool_mapper}_tmeta"; do
       [[ -b "/dev/mapper/$storage_mapper" ]] || {
         echo "storage installer: thin-pool mapper device is unavailable" >&2
         exit 1
