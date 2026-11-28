@@ -74,8 +74,8 @@ use crate::{
     NetworkRepository, ObservationUpdate, OperationRecord, OperationState,
     PlacementAllocationRecord, PlacementIntentRecord, PlacementInventoryRecord,
     PlacementRepository, PlacementResourceRecord, PortRecord, ProviderReference, ResourceRecord,
-    StoreError, SubnetRecord, VolumeAttachmentRecord, VolumeAttachmentRepository,
-    quota::QuotaRepository,
+    StorageRepository, StoreError, SubnetRecord, VolumeAttachmentRecord,
+    VolumeAttachmentRepository, VolumeRecord, quota::QuotaRepository,
 };
 use o3k_kernel::{
     LimitKey, LimitValue, OwnershipScope, ReservationState, ResourceAmount, ScopeId, ScopeKind,
@@ -86,6 +86,7 @@ pub trait StoreUnderTest:
     + IdentityRepository
     + KeypairRepository
     + VolumeAttachmentRepository
+    + StorageRepository
     + ImageRepository
     + NetworkRepository
     + PlacementRepository
@@ -103,6 +104,7 @@ impl<T> StoreUnderTest for T where
         + IdentityRepository
         + KeypairRepository
         + VolumeAttachmentRepository
+        + StorageRepository
         + ImageRepository
         + NetworkRepository
         + PlacementRepository
@@ -612,6 +614,103 @@ pub async fn test_durable_store_operations<S: StoreUnderTest>(store: Arc<S>) {
         error_message: None,
     };
     store.insert_operation(&op).await.expect("insert_operation");
+
+    // Native volume rows are canonical resources. A storage workflow must be
+    // able to persist its operation without inventing a generic-resource row.
+    let volume_id = Uuid::now_v7();
+    store
+        .insert_volume(&VolumeRecord {
+            volume: o3k_domain::Volume {
+                id: o3k_domain::VolumeId::from_uuid(volume_id),
+                project_id: format!("proj-{}", Uuid::now_v7()),
+                name: "conformance-volume".to_owned(),
+                description: String::new(),
+                metadata: Default::default(),
+                availability_zone: None,
+                size_bytes: 1024 * 1024,
+                volume_type: "lvmdriver-1".to_owned(),
+                backend_id: "local".to_owned(),
+                execution_scope: o3k_domain::StorageExecutionScope::Host("local".to_owned()),
+                state: o3k_domain::VolumeState::Requested,
+                generation: 1,
+                operation_id: None,
+                provider_reference: None,
+            },
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+        })
+        .await
+        .expect("insert canonical volume");
+    let volume_operation_id = Uuid::now_v7();
+    store
+        .insert_operation(&OperationRecord {
+            id: volume_operation_id,
+            resource_id: volume_id,
+            kind: "storage:volume".to_owned(),
+            state: OperationState::Pending,
+            provider_operation_id: None,
+            error_category: None,
+            error_message: None,
+        })
+        .await
+        .expect("canonical volume operation reference");
+    assert_eq!(
+        store
+            .get_operation(volume_operation_id)
+            .await
+            .unwrap()
+            .resource_id,
+        volume_id
+    );
+    store
+        .insert_agent_command(&AgentCommandRecord {
+            command_id: Uuid::now_v7().to_string(),
+            idempotency_key: Uuid::now_v7().to_string(),
+            operation_id: volume_operation_id,
+            resource_id: volume_id,
+            agent_id: "volume-agent".to_owned(),
+            agent_epoch: "epoch-1".to_owned(),
+            payload_fingerprint_sha256: "a".repeat(64),
+            payload: b"canonical volume command".to_vec(),
+            state: AgentCommandState::Pending,
+            accepted_sequence: 0,
+            last_sequence: 0,
+            provider_operation_id: None,
+            provider_resource_id: None,
+        })
+        .await
+        .expect("canonical volume agent command reference");
+
+    let mismatched_command = store
+        .insert_agent_command(&AgentCommandRecord {
+            command_id: Uuid::now_v7().to_string(),
+            idempotency_key: Uuid::now_v7().to_string(),
+            operation_id: volume_operation_id,
+            resource_id: Uuid::now_v7(),
+            agent_id: "volume-agent".to_owned(),
+            agent_epoch: "epoch-1".to_owned(),
+            payload_fingerprint_sha256: "b".repeat(64),
+            payload: b"mismatched volume command".to_vec(),
+            state: AgentCommandState::Pending,
+            accepted_sequence: 0,
+            last_sequence: 0,
+            provider_operation_id: None,
+            provider_resource_id: None,
+        })
+        .await;
+    assert!(mismatched_command.is_err());
+
+    let missing_resource_error = store
+        .insert_operation(&OperationRecord {
+            id: Uuid::now_v7(),
+            resource_id: Uuid::now_v7(),
+            kind: "storage:volume".to_owned(),
+            state: OperationState::Pending,
+            provider_operation_id: None,
+            error_category: None,
+            error_message: None,
+        })
+        .await;
+    assert!(missing_resource_error.is_err());
 
     let fetched = store.get_operation(op_id).await.expect("get_operation");
     assert_eq!(fetched.id, op_id);
