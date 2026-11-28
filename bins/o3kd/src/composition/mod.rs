@@ -253,37 +253,46 @@ fn unix_time_millis() -> u64 {
         .map_or(0, |duration| duration.as_millis() as u64)
 }
 
+type DurableAdmissionMetadata = (
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeMap<String, bool>,
+);
+
 /// Parse durable admission authority before rehydrating the live registry.
 fn durable_admission_metadata(
     bootstrap: &o3k_store::BootstrapStateRecord,
-) -> Result<
-    (
-        std::collections::BTreeMap<String, String>,
-        std::collections::BTreeMap<String, String>,
-        std::collections::BTreeMap<String, bool>,
-    ),
-    std::io::Error,
-> {
-    Ok((
+) -> Result<DurableAdmissionMetadata, std::io::Error> {
+    let enrolled: std::collections::BTreeMap<String, String> =
         serde_json::from_str(&bootstrap.enrolled_agents).map_err(|error| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("invalid durable bootstrap enrolled_agents: {error}"),
             )
-        })?,
+        })?;
+    let epochs: std::collections::BTreeMap<String, String> =
         serde_json::from_str(&bootstrap.enrolled_agent_epochs).map_err(|error| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("invalid durable bootstrap enrolled_agent_epochs: {error}"),
             )
-        })?,
+        })?;
+    let revoked: std::collections::BTreeMap<String, bool> =
         serde_json::from_str(&bootstrap.revoked_agents).map_err(|error| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("invalid durable bootstrap revoked_agents: {error}"),
             )
-        })?,
-    ))
+        })?;
+    for agent_id in enrolled.keys() {
+        if !revoked.get(agent_id).copied().unwrap_or(false) && !epochs.contains_key(agent_id) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("missing durable epoch for enrolled agent {agent_id}"),
+            ));
+        }
+    }
+    Ok((enrolled, epochs, revoked))
 }
 
 /// Resolve the native LVM provider configuration from the three `O3K_LVM_*`
@@ -1258,18 +1267,12 @@ pub async fn build_composition_with_guard(
                 tracing::warn!(agent_id = %agent_id, "ignoring malformed durable compute certificate fingerprint");
                 continue;
             };
-            if let Some(epoch) = epochs.get(&agent_id) {
-                registry
-                    .authorize_agent_fingerprint_with_epoch(&agent_id, bytes, epoch)
-                    .await?;
-            } else {
-                // Pre-migration records have no epoch metadata. Preserve
-                // compatibility for those records until the next join writes
-                // the additive metadata.
-                registry
-                    .authorize_agent_fingerprint(&agent_id, bytes)
-                    .await?;
-            }
+            let Some(epoch) = epochs.get(&agent_id) else {
+                return Err(format!("missing durable epoch for enrolled agent {agent_id}").into());
+            };
+            registry
+                .authorize_agent_fingerprint_with_epoch(&agent_id, bytes, epoch)
+                .await?;
         }
     }
     // The console-log consumer keeps its own durable liveness handle: the
@@ -2519,6 +2522,9 @@ mod tests {
             bootstrap.enrolled_agent_epochs = r#"{"host-a":"epoch-1"}"#.into();
             bootstrap.revoked_agents = r#"{"host-a":true}"#.into();
         }
+        bootstrap.enrolled_agent_epochs = "{}".into();
+        bootstrap.revoked_agents = r#"{"host-a":false}"#.into();
+        assert!(durable_admission_metadata(&bootstrap).is_err());
     }
 
     #[derive(Clone, Default)]
