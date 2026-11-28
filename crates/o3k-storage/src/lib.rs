@@ -1912,6 +1912,7 @@ struct LvmVgJson {
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
     use std::sync::Mutex;
     use uuid::Uuid;
 
@@ -1937,6 +1938,163 @@ mod tests {
                 .map_err(|_| LvmCommandError::Failed)?
                 .clone()
                 .ok_or(LvmCommandError::Failed)
+        }
+    }
+
+    /// One expected provider call and its canned response. Entries are
+    /// consumed strictly in order; `assert_consumed` fails the test when the
+    /// provider issued fewer calls than scripted, so a validation change that
+    /// skips an ownership probe cannot pass silently.
+    struct ScriptedResponse {
+        program: &'static str,
+        args: Vec<String>,
+        response: Result<LvmCommandOutput, LvmCommandError>,
+    }
+
+    #[derive(Default)]
+    struct ScriptedRunner {
+        calls: Mutex<Vec<(String, Vec<String>)>>,
+        script: Mutex<VecDeque<ScriptedResponse>>,
+    }
+
+    impl ScriptedRunner {
+        fn assert_consumed(&self) {
+            assert!(
+                self.script
+                    .lock()
+                    .map(|script| script.is_empty())
+                    .unwrap_or(false),
+                "the provider must consume every scripted command in order"
+            );
+        }
+    }
+
+    #[async_trait]
+    impl LvmCommandRunner for ScriptedRunner {
+        async fn run(
+            &self,
+            program: &str,
+            args: &[String],
+        ) -> Result<LvmCommandOutput, LvmCommandError> {
+            self.calls
+                .lock()
+                .map_err(|_| LvmCommandError::Failed)?
+                .push((program.to_owned(), args.to_vec()));
+            let expected = self
+                .script
+                .lock()
+                .map_err(|_| LvmCommandError::Failed)?
+                .pop_front()
+                .ok_or(LvmCommandError::Failed)?;
+            assert_eq!(program, expected.program, "unexpected provider program");
+            assert_eq!(
+                args,
+                expected.args.as_slice(),
+                "unexpected provider arguments"
+            );
+            expected.response
+        }
+    }
+
+    const VGS_ARGS: &[&str] = &[
+        "--reportformat",
+        "json",
+        "--units",
+        "b",
+        "--nosuffix",
+        "--options",
+        "vg_name,vg_size,vg_free,vg_tags",
+    ];
+    const LVS_ARGS: &[&str] = &[
+        "--reportformat",
+        "json",
+        "--units",
+        "b",
+        "--nosuffix",
+        "--options",
+        "lv_name,lv_size,lv_tags,lv_attr,vg_name",
+    ];
+    const LVS_SELECT_ARGS: &[&str] = &[
+        "--reportformat",
+        "json",
+        "--units",
+        "b",
+        "--nosuffix",
+        "--options",
+        "lv_name,lv_size,lv_tags,lv_attr,vg_name",
+        "--select",
+        "lv_name!~^o3k-s-",
+    ];
+
+    fn scripted_args(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    fn ok_json(body: String) -> Result<LvmCommandOutput, LvmCommandError> {
+        Ok(LvmCommandOutput {
+            status: 0,
+            stdout: body,
+        })
+    }
+
+    fn vgs_report(tags: &str) -> String {
+        format!(
+            r#"{{"report":[{{"vg":[{{"vg_name":"o3k-test-vg","vg_size":"10000","vg_free":"4000","vg_tags":"{tags}"}}]}}]}}"#
+        )
+    }
+
+    fn lv_entry(name: &str, tags: &str, attr: &str) -> String {
+        format!(
+            r#"{{"lv_name":"{name}","lv_size":"4096","lv_tags":"{tags}","lv_attr":"{attr}","vg_name":"o3k-test-vg"}}"#
+        )
+    }
+
+    fn lvs_report(entries: &[String]) -> String {
+        format!(r#"{{"report":[{{"lv":[{}]}}]}}"#, entries.join(","))
+    }
+
+    fn scripted_provider(script: Vec<ScriptedResponse>) -> LvmStorageProvider<ScriptedRunner> {
+        LvmStorageProvider::with_runner(
+            config(),
+            ScriptedRunner {
+                calls: Mutex::new(Vec::new()),
+                script: Mutex::new(script.into_iter().collect()),
+            },
+        )
+        .expect("valid config")
+    }
+
+    /// A `verify_scope` that passes: VG carries the storage scope tag and the
+    /// thin pool carries the pool tag with a thin-pool `lv_attr`.
+    fn valid_scope_entries(provider: &LvmStorageProvider<ScriptedRunner>) -> Vec<String> {
+        vec![lv_entry(
+            "o3k-thin",
+            &provider.scope_marker("pool"),
+            "twi-aotz--",
+        )]
+    }
+
+    fn vgs_with_storage_tag(provider: &LvmStorageProvider<ScriptedRunner>) -> ScriptedResponse {
+        ScriptedResponse {
+            program: "vgs",
+            args: scripted_args(VGS_ARGS),
+            response: ok_json(vgs_report(&provider.scope_marker("storage"))),
+        }
+    }
+
+    fn thin_pool_check(entries: Vec<String>) -> ScriptedResponse {
+        ScriptedResponse {
+            program: "lvs",
+            args: scripted_args(LVS_ARGS),
+            response: ok_json(lvs_report(&entries)),
+        }
+    }
+
+    fn owned_lv_select(entries: Vec<String>) -> ScriptedResponse {
+        ScriptedResponse {
+            program: "lvs",
+            args: scripted_args(LVS_SELECT_ARGS),
+            response: ok_json(lvs_report(&entries)),
         }
     }
 
@@ -2057,5 +2215,128 @@ mod tests {
         // The fake output is deliberately not used as ownership evidence here;
         // this test only ensures invalid fixture markers fail closed.
         assert!(provider.create_volume(&volume()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn scope_vg_without_storage_tag_is_foreign() {
+        let provider = scripted_provider(vec![ScriptedResponse {
+            program: "vgs",
+            args: scripted_args(VGS_ARGS),
+            response: ok_json(vgs_report("foreign_tag,other")),
+        }]);
+
+        let error = provider
+            .inspect_volume(&volume())
+            .await
+            .expect_err("a VG without the storage scope tag must be foreign");
+
+        assert_eq!(error, StorageProviderError::ForeignResource);
+        provider.runner.assert_consumed();
+    }
+
+    #[tokio::test]
+    async fn thin_pool_without_pool_tag_is_foreign() {
+        // Markers are pure functions of the provider config; a throwaway
+        // provider computes them without touching the scripted runner.
+        let markers = scripted_provider(Vec::new());
+        let provider = scripted_provider(vec![
+            vgs_with_storage_tag(&markers),
+            thin_pool_check(vec![lv_entry("o3k-thin", "unrelated_tag", "twi-aotz--")]),
+        ]);
+
+        let error = provider
+            .inspect_volume(&volume())
+            .await
+            .expect_err("a thin pool without the pool scope tag must be foreign");
+
+        assert_eq!(error, StorageProviderError::ForeignResource);
+        provider.runner.assert_consumed();
+    }
+
+    #[tokio::test]
+    async fn thin_pool_with_non_thin_lv_attr_is_foreign() {
+        let markers = scripted_provider(Vec::new());
+        let provider = scripted_provider(vec![
+            vgs_with_storage_tag(&markers),
+            thin_pool_check(vec![lv_entry(
+                "o3k-thin",
+                &markers.scope_marker("pool"),
+                "Vwi-aotz--",
+            )]),
+        ]);
+
+        let error = provider
+            .inspect_volume(&volume())
+            .await
+            .expect_err("a non-thin-pool lv_attr must be foreign");
+
+        assert_eq!(error, StorageProviderError::ForeignResource);
+        provider.runner.assert_consumed();
+    }
+
+    #[tokio::test]
+    async fn owned_lv_with_valid_marker_but_wrong_name_is_foreign() {
+        let markers = scripted_provider(Vec::new());
+        let provider = scripted_provider(vec![
+            vgs_with_storage_tag(&markers),
+            thin_pool_check(valid_scope_entries(&markers)),
+            owned_lv_select(vec![lv_entry(
+                "not-an-o3k-volume",
+                &markers.volume_marker(volume().volume_id, "project-a"),
+                "Vwi-aotz--",
+            )]),
+        ]);
+
+        let error = provider
+            .inspect_volume(&volume())
+            .await
+            .expect_err("a marker on a non o3k-v- name must be foreign");
+
+        assert_eq!(error, StorageProviderError::ForeignResource);
+        provider.runner.assert_consumed();
+    }
+
+    #[tokio::test]
+    async fn duplicate_volume_markers_conflict() {
+        let markers = scripted_provider(Vec::new());
+        let marker = markers.volume_marker(volume().volume_id, "project-a");
+        let provider = scripted_provider(vec![
+            vgs_with_storage_tag(&markers),
+            thin_pool_check(valid_scope_entries(&markers)),
+            owned_lv_select(vec![
+                lv_entry("o3k-v-dup-a", &marker, "Vwi-aotz--"),
+                lv_entry("o3k-v-dup-b", &marker, "Vwi-aotz--"),
+            ]),
+        ]);
+
+        let error = provider
+            .inspect_volume(&volume())
+            .await
+            .expect_err("duplicate ownership markers must conflict");
+
+        assert_eq!(error, StorageProviderError::Conflict);
+        provider.runner.assert_consumed();
+    }
+
+    #[tokio::test]
+    async fn another_project_marker_is_not_found() {
+        let markers = scripted_provider(Vec::new());
+        let provider = scripted_provider(vec![
+            vgs_with_storage_tag(&markers),
+            thin_pool_check(valid_scope_entries(&markers)),
+            owned_lv_select(vec![lv_entry(
+                "o3k-v-00000000000000000000000000000007",
+                &markers.volume_marker(volume().volume_id, "project-b"),
+                "Vwi-aotz--",
+            )]),
+        ]);
+
+        let error = provider
+            .inspect_volume(&volume())
+            .await
+            .expect_err("another project's marker must not resolve this volume");
+
+        assert_eq!(error, StorageProviderError::NotFound);
+        provider.runner.assert_consumed();
     }
 }
