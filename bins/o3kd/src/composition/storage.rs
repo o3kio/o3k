@@ -74,6 +74,20 @@ fn context_matches_call(
         && envelope.canonical_payload_fingerprint == fingerprint
 }
 
+/// Map an executor RPC status to the provider error the storage workflow
+/// acts on.  `FailedPrecondition` is the executor's decisive signal for a
+/// stale fence or an idempotency-key identity conflict: it must surface as a
+/// conflict, never as unknown-outcome, or the workflow could converge a real
+/// conflict to success-by-observation.  Everything else (transport failure,
+/// RPC deadline expiry) keeps the unknown-outcome semantics the workflow
+/// already handles by observing before retrying.
+fn executor_status_to_provider_error(status: &tonic::Status) -> StorageProviderError {
+    match status.code() {
+        tonic::Code::FailedPrecondition => StorageProviderError::Conflict,
+        _ => StorageProviderError::Unavailable,
+    }
+}
+
 fn native_lvm_reference(
     resource_id: String,
 ) -> Result<o3k_domain::StorageProviderReference, StorageProviderError> {
@@ -235,7 +249,7 @@ impl RemoteStorageProvider {
                     .map_err(|_| o3k_storage::StorageProviderError::InvalidRequest)?,
             })
             .await
-            .map_err(|_| o3k_storage::StorageProviderError::Unavailable)?
+            .map_err(|status| executor_status_to_provider_error(&status))?
             .into_inner();
         let bytes = response
             .observation
@@ -1280,11 +1294,48 @@ pub(crate) fn storage_intent_epoch(epoch: &o3k_store::ControllerEpoch) -> u64 {
 #[cfg(test)]
 mod remote_protocol_tests {
     use super::{
-        context_matches_call, inject_wire_fencing_token, native_lvm_reference,
-        remote_idempotency_key,
+        context_matches_call, executor_status_to_provider_error, inject_wire_fencing_token,
+        native_lvm_reference, remote_idempotency_key,
     };
     use o3k_domain::{StorageAction, StorageCommandEnvelope};
     use uuid::Uuid;
+
+    #[test]
+    fn failed_precondition_is_a_conflict_not_unknown_outcome() {
+        let stale_fence = executor_status_to_provider_error(&tonic::Status::failed_precondition(
+            "storage command fence is stale",
+        ));
+        assert_eq!(stale_fence, o3k_storage::StorageProviderError::Conflict);
+        assert!(
+            !stale_fence.is_unknown_outcome(),
+            "a stale executor fence must not converge through unknown-outcome handling"
+        );
+        let idempotency_conflict =
+            executor_status_to_provider_error(&tonic::Status::failed_precondition(
+                "storage idempotency key conflicts with an existing command",
+            ));
+        assert_eq!(
+            idempotency_conflict,
+            o3k_storage::StorageProviderError::Conflict
+        );
+        assert!(!idempotency_conflict.is_unknown_outcome());
+    }
+
+    #[test]
+    fn transport_and_deadline_failures_remain_unknown_outcome() {
+        for status in [
+            tonic::Status::unavailable("executor connection refused"),
+            tonic::Status::deadline_exceeded("executor RPC deadline exceeded"),
+            tonic::Status::unknown("executor closed the stream"),
+        ] {
+            let error = executor_status_to_provider_error(&status);
+            assert_eq!(error, o3k_storage::StorageProviderError::Unavailable);
+            assert!(
+                error.is_unknown_outcome(),
+                "{status:?} must keep observe-before-retry semantics"
+            );
+        }
+    }
 
     #[test]
     fn action_is_part_of_stable_retry_identity() {
