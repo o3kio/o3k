@@ -34,6 +34,7 @@ EA_BASE_IMAGE=$tmp/noble.img
 EA_BASE_SHA256=$(printf '0%.0s' {1..64})
 EA_DOMAIN_PREFIX=o3k-ea-test-
 EA_HOSTS=3
+EA_LVM_DISK_GIB=20
 EOF
 state="$tmp/images/test-campaign/.ea-owned"
 cat >"$state" <<EOF
@@ -43,11 +44,22 @@ network=o3k-ea-test-net
 network_uuid=00000000-0000-4000-8000-000000000001
 pool=o3k-ea-test-pool
 pool_uuid=00000000-0000-4000-8000-000000000002
-host_a=o3k-ea-test-a|11111111-1111-4111-8111-111111111111|$tmp/images/test-campaign/o3k-ea-test-a.qcow2|$tmp/images/test-campaign/o3k-ea-test-a-seed.iso
-host_b=o3k-ea-test-b|22222222-2222-4222-8222-222222222222|$tmp/images/test-campaign/o3k-ea-test-b.qcow2|$tmp/images/test-campaign/o3k-ea-test-b-seed.iso
-host_c=o3k-ea-test-c|33333333-3333-4333-8333-333333333333|$tmp/images/test-campaign/o3k-ea-test-c.qcow2|$tmp/images/test-campaign/o3k-ea-test-c-seed.iso
+host_a=o3k-ea-test-a|11111111-1111-4111-8111-111111111111|$tmp/images/test-campaign/o3k-ea-test-a.qcow2|$tmp/images/test-campaign/o3k-ea-test-a-seed.iso|$tmp/images/test-campaign/o3k-ea-test-a-lvm.qcow2
+host_b=o3k-ea-test-b|22222222-2222-4222-8222-222222222222|$tmp/images/test-campaign/o3k-ea-test-b.qcow2|$tmp/images/test-campaign/o3k-ea-test-b-seed.iso|$tmp/images/test-campaign/o3k-ea-test-b-lvm.qcow2
+host_c=o3k-ea-test-c|33333333-3333-4333-8333-333333333333|$tmp/images/test-campaign/o3k-ea-test-c.qcow2|$tmp/images/test-campaign/o3k-ea-test-c-seed.iso|$tmp/images/test-campaign/o3k-ea-test-c-lvm.qcow2
 EOF
 chmod 0600 "$state"
+good_a="$(sed -n 's/^host_a=//p' "$state")"
+
+# A stale ownership record field count must be rejected before any deletion.
+sed -i "s#^host_a=.*#host_a=${good_a%|*}#" "$state"
+if output="$(PATH="$tmp/bin:$PATH" EA_CONFIG_FILE="$tmp/config" "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh" cleanup 2>&1)"; then
+  echo "cleanup accepted a stale ownership record field count" >&2
+  exit 1
+fi
+grep -Fq 'unexpected ownership record field count for host a' <<<"$output"
+[[ -f "$state" ]] || { echo "rejected cleanup removed the ownership marker" >&2; exit 1; }
+sed -i "s#^host_a=.*#host_a=$good_a#" "$state"
 
 if output="$(PATH="$tmp/bin:$PATH" FAKE_NETWORK_UUID=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa \
   EA_CONFIG_FILE="$tmp/config" "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh" cleanup 2>&1)"; then
