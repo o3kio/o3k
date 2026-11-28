@@ -14,21 +14,21 @@ tmpdir=$root/storage
 tmp=$(mktemp "$tmpdir/.epoch.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 sed "s/^O3K_STORAGE_AGENT_EPOCH=.*/O3K_STORAGE_AGENT_EPOCH=$epoch/" "$storage" >"$tmp"
-grep -q '^O3K_STORAGE_AGENT_EPOCH=' "$tmp" || exit 1
+if ! grep -q '^O3K_STORAGE_AGENT_EPOCH=' "$tmp"; then
+  printf 'O3K_STORAGE_AGENT_EPOCH=%s\n' "$epoch" >>"$tmp"
+fi
 chmod --reference="$storage" "$tmp"
 chown --reference="$storage" "$tmp"
 sync -f "$tmp"
-mv -f "$tmp" "$storage"
 tmp2=$(mktemp "$root/.epoch.XXXXXX")
 trap 'rm -f "$tmp" "$tmp2"' EXIT
 sed "s/^O3K_STORAGE_AGENT_EPOCH=.*/O3K_STORAGE_AGENT_EPOCH=$epoch/" "$daemon" >"$tmp2"
-grep -q '^O3K_STORAGE_AGENT_EPOCH=' "$tmp2" || exit 1
+if ! grep -q '^O3K_STORAGE_AGENT_EPOCH=' "$tmp2"; then
+  printf 'O3K_STORAGE_AGENT_EPOCH=%s\n' "$epoch" >>"$tmp2"
+fi
 chmod --reference="$daemon" "$tmp2"
 chown --reference="$daemon" "$tmp2"
 sync -f "$tmp2"
-mv -f "$tmp2" "$daemon"
-sync -f "$root/storage"
-sync -f "$root"
 if [ -f "$compute" ]; then
   tmp3=$(mktemp "$root/.epoch.XXXXXX")
   trap 'rm -f "$tmp" "$tmp2" "$tmp3"' EXIT
@@ -41,6 +41,16 @@ if [ -f "$compute" ]; then
   chmod --reference="$compute" "$tmp3"
   chown --reference="$compute" "$tmp3"
   sync -f "$tmp3"
+fi
+# All replacement files are fully staged and durable before any target is
+# replaced. A failure between replacements leaves complete old/new files and
+# is safely converged by the next invocation; this is not a power-loss
+# atomicity guarantee across filesystems.
+mv -f "$tmp" "$storage"
+mv -f "$tmp2" "$daemon"
+sync -f "$root/storage"
+sync -f "$root"
+if [ -f "$compute" ]; then
   mv -f "$tmp3" "$compute"
   sync -f "$root"
 fi

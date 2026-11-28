@@ -754,13 +754,54 @@ if [[ "$STORAGE_ENABLED" == 1 ]]; then
     fi
     # Keep the executor's device access limited to the operator-selected VG;
     # the service's closed device policy otherwise denies all block devices.
-    # The mapper glob covers thin LVs created after installation.
+    # systemd DeviceAllow does not support path globs, so authorize only the
+    # exact PV nodes resolved below. LVM metadata operations use these nodes
+    # and /dev/mapper/control; guest/VM attachment never grants the executor
+    # broad access to unrelated dm devices.
     install -d -o root -g root -m 0755 /etc/systemd/system/o3k-storage.service.d
+    # DevicePolicy=closed also hides the physical PV(s) that LVM must open
+    # while creating/removing thin LVs. Resolve them from the operator-selected
+    # VG rather than allowing all block devices. A VG with no discoverable PV
+    # is unsafe to install because the executor would not have a complete,
+    # bounded device policy.
+    storage_pv_paths="$(pvs --noheadings --options pv_name --select "vg_name=${O3K_LVM_VOLUME_GROUP}" 2>/dev/null | awk 'NF {print $1}')" || {
+      echo "storage installer: unable to resolve physical volumes for VG $O3K_LVM_VOLUME_GROUP" >&2
+      exit 1
+    }
+    [[ -n "$storage_pv_paths" ]] || {
+      echo "storage installer: configured VG $O3K_LVM_VOLUME_GROUP has no physical volume" >&2
+      exit 1
+    }
+    while IFS= read -r storage_pv_path; do
+      [[ "$storage_pv_path" == /dev/* && -b "$storage_pv_path" ]] || {
+        echo "storage installer: configured VG resolved an invalid physical volume" >&2
+        exit 1
+      }
+    done <<<"$storage_pv_paths"
     cat > /etc/systemd/system/o3k-storage.service.d/lvm-devices.conf <<EOF
 [Service]
-DeviceAllow=/dev/$O3K_LVM_VOLUME_GROUP/* rw
-DeviceAllow=/dev/mapper/${O3K_LVM_VOLUME_GROUP}-* rw
 EOF
+    while IFS= read -r storage_pv_path; do
+      printf 'DeviceAllow=%s rw\n' "$storage_pv_path" >> /etc/systemd/system/o3k-storage.service.d/lvm-devices.conf
+    done <<<"$storage_pv_paths"
+    # Thin-pool activation also opens its exact dm mapper nodes. Resolve the
+    # escaped mapper name from dmsetup and authorize only this pool plus its
+    # data/metadata devices; never authorize the dm major globally.
+    storage_pool_mapper="$(dmsetup info --noheadings --columns --options name "$O3K_LVM_VOLUME_GROUP/$O3K_LVM_THIN_POOL" 2>/dev/null | awk 'NF {print $1}')" || {
+      echo "storage installer: unable to resolve thin-pool mapper device" >&2
+      exit 1
+    }
+    [[ -n "$storage_pool_mapper" ]] || {
+      echo "storage installer: configured thin pool is not active" >&2
+      exit 1
+    }
+    for storage_mapper in "$storage_pool_mapper" "${storage_pool_mapper}-tpool" "${storage_pool_mapper}_tdata" "${storage_pool_mapper}_tmeta"; do
+      [[ -b "/dev/mapper/$storage_mapper" ]] || {
+        echo "storage installer: thin-pool mapper device is unavailable" >&2
+        exit 1
+      }
+      printf 'DeviceAllow=/dev/mapper/%s rw\n' "$storage_mapper" >> /etc/systemd/system/o3k-storage.service.d/lvm-devices.conf
+    done
     chmod 0644 /etc/systemd/system/o3k-storage.service.d/lvm-devices.conf
     systemctl daemon-reload
   fi
