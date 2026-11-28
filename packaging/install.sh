@@ -727,7 +727,7 @@ if [[ "$PROFILE" == libvirt && -n "$NETWORK_BINARY" ]]; then
   fi
 fi
 if [[ "$STORAGE_ENABLED" == 1 ]]; then
-  install_owned_file "$STORAGE_BINARY" "$PREFIX/bin/o3k-storage-bin" bin/o3k-storage 0755
+  install_owned_file "$STORAGE_BINARY" "$PREFIX/bin/o3k-storage-bin" bin/o3k-storage-bin 0755
   install_owned_file "$ROOT_DIR/packaging/o3k-storage.service" "$PREFIX/share/o3k/o3k-storage.service" share/o3k/o3k-storage.service 0644
   if [[ $EUID -eq 0 ]]; then
     install -d -o root -g root -m 0755 /usr/local/libexec
@@ -737,7 +737,7 @@ if [[ "$STORAGE_ENABLED" == 1 ]]; then
     test "$(stat -c '%u:%a' /usr/local/libexec/o3k-sync-storage-epoch)" = "0:755"
     test "$(stat -c '%u:%a' /etc/sudoers.d/o3k-sync-storage-epoch)" = "0:440"
   fi
-  INSTALLED_FILES+=(bin/o3k-storage share/o3k/o3k-storage.service)
+  INSTALLED_FILES+=(bin/o3k-storage-bin share/o3k/o3k-storage.service)
   if [[ $EUID -eq 0 ]]; then
     install -d -o root -g root -m 0700 /var/lib/o3k/storage
     install -d -o root -g o3k -m 0750 "$CONFIG_DIR/storage"
