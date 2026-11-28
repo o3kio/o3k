@@ -223,8 +223,8 @@ impl PlacementRepository for PostgresStore {
         let row = sqlx::query(
             "INSERT INTO placement_providers (id, node_id, state, generation)
              VALUES ($1, $1, 'Enabled', 1)
-             ON CONFLICT (node_id) DO UPDATE
-             SET state = 'Enabled', generation = placement_providers.generation + 1
+             ON CONFLICT (id) DO UPDATE
+             SET node_id = EXCLUDED.node_id, state = 'Enabled', generation = placement_providers.generation + 1
              RETURNING id, node_id, state, generation",
         )
         .bind(node_id)
@@ -276,8 +276,8 @@ impl PlacementRepository for PostgresStore {
         let row = sqlx::query(
             "INSERT INTO placement_providers (id, node_id, state, generation)
              VALUES ($1, $1, 'Enabled', 1)
-             ON CONFLICT (node_id) DO UPDATE
-             SET state = 'Enabled', generation = placement_providers.generation + 1
+             ON CONFLICT (id) DO UPDATE
+             SET node_id = EXCLUDED.node_id, state = 'Enabled', generation = placement_providers.generation + 1
              RETURNING id, generation",
         )
         .bind(node_id)
@@ -435,8 +435,8 @@ impl PlacementRepository for PostgresStore {
         let row = sqlx::query(
             "INSERT INTO placement_providers (id, node_id, state, generation)
              VALUES ($1, $1, $2, 1)
-             ON CONFLICT (node_id) DO UPDATE
-             SET state = CASE
+             ON CONFLICT (id) DO UPDATE
+             SET node_id = EXCLUDED.node_id, state = CASE
                      WHEN placement_providers.state IN ('Draining', 'Deleted')
                           AND EXCLUDED.state = 'Enabled'
                      THEN placement_providers.state
