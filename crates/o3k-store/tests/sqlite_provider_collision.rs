@@ -1,0 +1,157 @@
+//! SQLite registration-collision guarantees (#1241, SPEC-0052 §8).
+//!
+//! `register_provider` derives the canonical provider id from the presented
+//! node id, so a *foreign* collision — one agent presenting the node id owned
+//! by another provider's row — is only reachable when the durable mapping is
+//! divergent (a stale node_id on an existing row). The fixtures below create
+//! that divergence with raw SQL, the same convention as the PostgreSQL
+//! sibling conformance test `postgres_p13_f1`.
+//!
+//! SQLite keeps `INSERT OR IGNORE` keyed on the provider id: the foreign
+//! insert is swallowed by the node_id UNIQUE constraint, no row is created or
+//! modified, and the failure only surfaces at read time as
+//! `StoreError::PlacementProviderNotFound`. These tests pin that fail-closed
+//! behavior: the owner row must be bit-for-bit untouched and a later
+//! legitimate re-registration by the owner's canonical id must still work.
+
+use std::path::PathBuf;
+use std::str::FromStr;
+
+use o3k_store::{SqliteStore, StoreError};
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+use uuid::Uuid;
+
+struct DatabaseCleanup(PathBuf);
+
+impl Drop for DatabaseCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(self.0.with_extension("sqlite-wal"));
+        let _ = std::fs::remove_file(self.0.with_extension("sqlite-shm"));
+    }
+}
+
+async fn connect_store() -> Result<(SqliteStore, DatabaseCleanup, String), StoreError> {
+    let path = std::env::temp_dir().join(format!("o3k-1241-collision-{}.sqlite", Uuid::now_v7()));
+    let cleanup = DatabaseCleanup(path.clone());
+    let url = format!("sqlite://{}", path.display());
+    let store = SqliteStore::connect(&url).await?;
+    Ok((store, cleanup, url))
+}
+
+/// Opens a one-off helper pool for raw fixture/verification SQL against the
+/// same file, because `SqliteStore` does not expose its pool.
+async fn raw_pool(url: &str) -> Result<SqlitePool, StoreError> {
+    SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(SqliteConnectOptions::from_str(url).map_err(StoreError::Database)?)
+        .await
+        .map_err(StoreError::Database)
+}
+
+#[tokio::test]
+async fn sqlite_provider_collision_fails_closed_and_preserves_owner() -> Result<(), StoreError> {
+    let (store, _cleanup, url) = connect_store().await?;
+    let raw = raw_pool(&url).await?;
+
+    let registered = store.register_provider("provider-alpha", &[]).await?;
+    assert_eq!(registered.id, "provider-alpha");
+    assert_eq!(registered.node_id, "provider-alpha");
+    assert_eq!(registered.state, "Enabled");
+    assert_eq!(registered.generation, 1);
+
+    // Diverge alpha's durable mapping to a node id a foreign agent will
+    // present later (e.g. the host was repurposed while the control plane
+    // kept the canonical row).
+    sqlx::query(
+        "UPDATE placement_providers SET node_id = 'shared-node', state = 'Enabled', generation = 4 \
+         WHERE id = 'provider-alpha'",
+    )
+    .execute(&raw)
+    .await
+    .map_err(StoreError::Database)?;
+
+    let collision = store.register_provider("shared-node", &[]).await;
+    match collision {
+        Err(err) => assert!(
+            matches!(err, StoreError::PlacementProviderNotFound),
+            "foreign collision must fail closed without creating a row: {err:?}"
+        ),
+        Ok(record) => {
+            return Err(StoreError::Corrupt(format!(
+                "foreign node-id registration unexpectedly succeeded: {record:?}"
+            )));
+        }
+    }
+
+    let owner = store
+        .get_provider("provider-alpha")
+        .await?
+        .ok_or_else(|| StoreError::Corrupt("owner provider row vanished".to_owned()))?;
+    assert_eq!(owner.id, "provider-alpha");
+    assert_eq!(owner.node_id, "shared-node");
+    assert_eq!(owner.state, "Enabled");
+    assert_eq!(owner.generation, 4);
+    assert!(
+        store.get_provider("shared-node").await?.is_none(),
+        "the colliding registration must not leave a provider row behind"
+    );
+
+    // The legitimate owner can still re-register by its canonical id. SQLite
+    // does not repair the stale node_id here (unlike the PostgreSQL upsert);
+    // the pinned guarantee is that the row survives the collision intact.
+    let re_registered = store.register_provider("provider-alpha", &[]).await?;
+    assert_eq!(re_registered.generation, 5);
+    assert_eq!(re_registered.node_id, "shared-node");
+    assert_eq!(re_registered.state, "Enabled");
+
+    raw.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_provider_collision_preserves_draining_and_deleted_holders() -> Result<(), StoreError>
+{
+    let (store, _cleanup, url) = connect_store().await?;
+    let raw = raw_pool(&url).await?;
+
+    for (id, node_id, state, generation) in [
+        ("draining-agent", "drain-node", "Draining", 5),
+        ("deleted-agent", "gone-node", "Deleted", 9),
+    ] {
+        sqlx::query(
+            "INSERT INTO placement_providers (id, node_id, state, generation) VALUES (?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(node_id)
+        .bind(state)
+        .bind(generation)
+        .execute(&raw)
+        .await
+        .map_err(StoreError::Database)?;
+
+        let collision = store.register_provider(node_id, &[]).await;
+        match collision {
+            Err(err) => assert!(
+                matches!(err, StoreError::PlacementProviderNotFound),
+                "collision against a {state} holder must fail closed: {err:?}"
+            ),
+            Ok(record) => {
+                return Err(StoreError::Corrupt(format!(
+                    "collision against a {state} holder unexpectedly succeeded: {record:?}"
+                )));
+            }
+        }
+
+        let holder = store
+            .get_provider(id)
+            .await?
+            .ok_or_else(|| StoreError::Corrupt(format!("{id} row vanished")))?;
+        assert_eq!(holder.node_id, node_id);
+        assert_eq!(holder.state, state);
+        assert_eq!(holder.generation, generation as u64);
+    }
+
+    raw.close().await;
+    Ok(())
+}
