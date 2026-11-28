@@ -48,6 +48,9 @@ validate_config() {
   [[ "$EA_HOSTS" == 1 || "$EA_HOSTS" == 3 ]] || {
     echo "EA_HOSTS must be 1 or 3" >&2; exit 2;
   }
+  [[ "${EA_LVM_DISK_GIB:-}" =~ ^[1-9][0-9]*$ ]] || {
+    echo "EA_LVM_DISK_GIB must be a positive integer number of GiB" >&2; exit 2;
+  }
   python3 - "$EA_NETWORK_CIDR" "$EA_NETWORK_GATEWAY" "$EA_DHCP_START" "$EA_DHCP_END" <<'PY'
 import ipaddress
 import sys
@@ -230,12 +233,13 @@ provision() {
   [[ -c /dev/kvm ]] || { echo "/dev/kvm is unavailable" >&2; exit 1; }
   [[ ! -e "$STATE" ]] || { echo "campaign marker already exists; use inventory or cleanup first" >&2; exit 1; }
   for letter in a b c; do
-    local domain disk seed hostkey ip user_pub
+    local domain disk seed lvmdisk hostkey ip user_pub
     domain="${EA_DOMAIN_PREFIX}${letter}"
     disk="$EA_POOL_ROOT/${domain}.qcow2"
     seed="$EA_POOL_ROOT/${domain}-seed.iso"
+    lvmdisk="$EA_POOL_ROOT/${domain}-lvm.qcow2"
     hostkey="$EA_POOL_ROOT/.${domain}-hostkey"
-    [[ ! -e "$disk" && ! -e "$seed" && ! -e "$hostkey" ]] || {
+    [[ ! -e "$disk" && ! -e "$seed" && ! -e "$lvmdisk" && ! -e "$hostkey" ]] || {
       echo "refusing preexisting campaign file for $domain" >&2; exit 1;
     }
     if virsh dominfo "$domain" >/dev/null 2>&1; then
@@ -270,12 +274,13 @@ pool_uuid=$EA_POOL_UUID
 EOF
   )"
   for letter in a b c; do
-    local domain disk seed uuid
+    local domain disk seed lvmdisk uuid
     domain="${EA_DOMAIN_PREFIX}${letter}"
     disk="$EA_POOL_ROOT/${domain}.qcow2"
     seed="$EA_POOL_ROOT/${domain}-seed.iso"
+    lvmdisk="$EA_POOL_ROOT/${domain}-lvm.qcow2"
     uuid="${host_uuids[$letter]}"
-    state_contents+=$'\n'"host_${letter}=${domain}|${uuid}|${disk}|${seed}"
+    state_contents+=$'\n'"host_${letter}=${domain}|${uuid}|${disk}|${seed}|${lvmdisk}"
   done
   printf '%s\n' "$state_contents" >"$STATE"
   chmod 0600 "$STATE"
@@ -290,10 +295,11 @@ EOF
   : >"$KNOWN_HOSTS"
   chmod 0600 "$KNOWN_HOSTS"
   for letter in "${hosts[@]}"; do
-    local domain disk seed hostkey hostpub hostcfg userdata metadata uuid ram_mb
+    local domain disk seed lvmdisk hostkey hostpub hostcfg userdata metadata uuid ram_mb
     domain="${EA_DOMAIN_PREFIX}${letter}"
     disk="$EA_POOL_ROOT/${domain}.qcow2"
     seed="$EA_POOL_ROOT/${domain}-seed.iso"
+    lvmdisk="$EA_POOL_ROOT/${domain}-lvm.qcow2"
     hostkey="$EA_POOL_ROOT/.${domain}-hostkey"
     hostpub="$hostkey.pub"
     hostcfg="$EA_POOL_ROOT/.${domain}-cloud.cfg"
@@ -312,6 +318,9 @@ EOF
       --upload "$hostcfg:/etc/cloud/cloud.cfg.d/99-o3k-preserve-hostkey.cfg" \
       --run-command 'chown root:root /etc/ssh/ssh_host_ed25519_key /etc/cloud/cloud.cfg.d/99-o3k-preserve-hostkey.cfg && chmod 0600 /etc/ssh/ssh_host_ed25519_key && chmod 0644 /etc/cloud/cloud.cfg.d/99-o3k-preserve-hostkey.cfg'
     sudo chown "$(id -u):$(id -g)" "$disk"
+    # Standalone data disk (no backing file) reserved for the in-guest LVM
+    # thin pool; it appears as /dev/vdb so /dev/vda stays the cloud image.
+    qemu-img create -q -f qcow2 "$lvmdisk" "${EA_LVM_DISK_GIB}G"
     printf '%s %s\n' "$domain" "$(awk '{print $1, $2}' "$hostpub")" >>"$KNOWN_HOSTS"
     rm -f -- "$hostkey" "$hostpub" "$hostcfg"
 
@@ -340,6 +349,7 @@ EOF
     rm -f -- "$userdata" "$metadata"
     virt-install --connect qemu:///system --name "$domain" --uuid "$uuid" --import \
       --ram "$ram_mb" --vcpus 4 --disk "path=$disk,format=qcow2,bus=virtio" \
+      --disk "path=$lvmdisk,format=qcow2,bus=virtio" \
       --disk "path=$seed,device=cdrom" --network "network=$EA_NETWORK,model=virtio" \
       --os-variant ubuntu24.04 --cpu host-passthrough --graphics none --noautoconsole --quiet
     ip="$(lookup_ip "$domain")"
@@ -362,13 +372,17 @@ cleanup() {
   owned || { echo "refusing cleanup: campaign ownership marker is missing or mismatched" >&2; exit 1; }
   verify_cleanup_ids || { echo "refusing cleanup: network/pool ownership mismatch" >&2; exit 1; }
   for letter in a b c; do
-    local record domain expected_uuid disk seed current_uuid sources
+    local record domain expected_uuid disk seed lvmdisk extra current_uuid sources
     record="$(sed -n "s/^host_${letter}=//p" "$STATE")"
     [[ -n "$record" ]] || { echo "incomplete ownership record for host $letter" >&2; exit 1; }
-    IFS='|' read -r domain expected_uuid disk seed <<<"$record"
+    IFS='|' read -r domain expected_uuid disk seed lvmdisk extra <<<"$record"
+    [[ -n "$lvmdisk" && -z "$extra" ]] || {
+      echo "unexpected ownership record field count for host $letter" >&2; exit 1;
+    }
     [[ "$domain" == "${EA_DOMAIN_PREFIX}${letter}" \
       && "$disk" == "$EA_POOL_ROOT/$domain.qcow2" \
-      && "$seed" == "$EA_POOL_ROOT/$domain-seed.iso" ]] || {
+      && "$seed" == "$EA_POOL_ROOT/$domain-seed.iso" \
+      && "$lvmdisk" == "$EA_POOL_ROOT/$domain-lvm.qcow2" ]] || {
       echo "ownership record path/name mismatch for host $letter" >&2; exit 1;
     }
     if virsh dominfo "$domain" >/dev/null 2>&1; then
@@ -377,25 +391,27 @@ cleanup() {
         echo "refusing domain UUID mismatch for $domain" >&2; exit 1;
       }
       sources="$(virsh domblklist "$domain" --details | awk 'NR>2 && $4!="" {print $4}')"
-      if ! grep -Fxq "$disk" <<<"$sources" || ! grep -Fxq "$seed" <<<"$sources"; then
+      if ! grep -Fxq "$disk" <<<"$sources" || ! grep -Fxq "$seed" <<<"$sources" \
+        || ! grep -Fxq "$lvmdisk" <<<"$sources"; then
         echo "refusing cleanup: $domain storage mapping differs from ownership record" >&2; exit 1;
       fi
     fi
   done
   for letter in a b c; do
-    local record domain expected_uuid disk seed
+    local record domain expected_uuid disk seed lvmdisk
     record="$(sed -n "s/^host_${letter}=//p" "$STATE")"
-    IFS='|' read -r domain expected_uuid disk seed <<<"$record"
+    IFS='|' read -r domain expected_uuid disk seed lvmdisk <<<"$record"
     if virsh dominfo "$domain" >/dev/null 2>&1; then
       virsh destroy "$domain" >/dev/null 2>&1 || true
       virsh undefine "$domain" >/dev/null
     fi
     [[ ! -e "$disk" ]] || rm -- "$disk"
+    [[ ! -e "$lvmdisk" ]] || rm -- "$lvmdisk"
     [[ ! -e "$seed" ]] || rm -- "$seed"
     [[ ! -e "$EA_POOL_ROOT/.$domain-hostkey" ]] || rm -f -- "$EA_POOL_ROOT/.$domain-hostkey" "$EA_POOL_ROOT/.$domain-hostkey.pub"
   done
   rm -f -- "$STATE" "$SSH_KEY" "$SSH_KEY.pub" "$KNOWN_HOSTS"
-  echo "Only recorded EA domains and their recorded campaign disks/seeds were removed; pool/network and evidence remain."
+  echo "Only recorded EA domains and their recorded campaign disks, LVM data disks, and seeds were removed; pool/network and evidence remain."
 }
 
 case "${1:-}" in
