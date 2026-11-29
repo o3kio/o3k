@@ -390,6 +390,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             volume_group: env::var("O3K_STORAGE_VOLUME_GROUP")?,
             thin_pool: env::var("O3K_STORAGE_THIN_POOL")?,
             provider_namespace: env::var("O3K_STORAGE_NAMESPACE").unwrap_or_else(|_| "o3k".into()),
+            ownership_secret: std::fs::read_to_string(env::var("O3K_STORAGE_OWNERSHIP_KEY_FILE")?)?
+                .trim()
+                .to_owned(),
         })?),
         controller_identity: env::var("O3K_STORAGE_CONTROLLER_IDENTITY")?,
     };
@@ -494,6 +497,7 @@ mod deadline_tests {
                 volume_group: "o3k-test-vg".to_owned(),
                 thin_pool: "o3k-thin".to_owned(),
                 provider_namespace: "testlab".to_owned(),
+                ownership_secret: "test-secret".to_owned(),
             },
             runner.clone(),
         )
@@ -931,6 +935,7 @@ mod replay_tests {
                 volume_group: VOLUME_GROUP.to_owned(),
                 thin_pool: THIN_POOL.to_owned(),
                 provider_namespace: NAMESPACE.to_owned(),
+                ownership_secret: "test-secret".to_owned(),
             },
             runner,
         )
@@ -1111,6 +1116,7 @@ mod replay_tests {
                 volume_group: VOLUME_GROUP.to_owned(),
                 thin_pool: THIN_POOL.to_owned(),
                 provider_namespace: NAMESPACE.to_owned(),
+                ownership_secret: "test-secret".to_owned(),
             },
             runner.clone(),
         )
@@ -1203,6 +1209,7 @@ mod replay_tests {
                 volume_group: VOLUME_GROUP.to_owned(),
                 thin_pool: THIN_POOL.to_owned(),
                 provider_namespace: NAMESPACE.to_owned(),
+                ownership_secret: "test-secret".to_owned(),
             },
             ForeignScopeRunner,
         )

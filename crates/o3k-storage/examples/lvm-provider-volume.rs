@@ -34,6 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         volume_group: required("O3K_LVM_VOLUME_GROUP")?,
         thin_pool: required("O3K_LVM_THIN_POOL")?,
         provider_namespace: required("O3K_LVM_PROVIDER_NAMESPACE")?,
+        ownership_secret: required("O3K_LVM_OWNERSHIP_SECRET")?,
     })?;
 
     let artifact = match action.as_str() {

@@ -1126,6 +1126,9 @@ pub struct LvmConfig {
     pub volume_group: String,
     pub thin_pool: String,
     pub provider_namespace: String,
+    /// Installation-local secret used to authenticate backend ownership tags.
+    /// Public namespace/project/resource values alone are never sufficient.
+    pub ownership_secret: String,
 }
 
 impl LvmConfig {
@@ -1134,6 +1137,7 @@ impl LvmConfig {
             &self.volume_group,
             &self.thin_pool,
             &self.provider_namespace,
+            &self.ownership_secret,
         ] {
             if value.is_empty()
                 || value.len() > 128
@@ -1415,6 +1419,8 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
         let mut digest = Sha256::new();
         digest.update(self.config.provider_namespace.as_bytes());
         digest.update([0]);
+        digest.update(self.config.ownership_secret.as_bytes());
+        digest.update([0]);
         digest.update(volume_id.as_uuid().as_bytes());
         digest.update([0]);
         digest.update(project_id.as_bytes());
@@ -1437,6 +1443,8 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
         let mut digest = Sha256::new();
         digest.update(self.config.provider_namespace.as_bytes());
         digest.update([0]);
+        digest.update(self.config.ownership_secret.as_bytes());
+        digest.update([0]);
         digest.update(volume_id.as_uuid().as_bytes());
         digest.update([0]);
         digest.update(project_id.as_bytes());
@@ -1451,6 +1459,8 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
     fn scope_marker(&self, kind: &str) -> String {
         let mut digest = Sha256::new();
         digest.update(self.config.provider_namespace.as_bytes());
+        digest.update([0]);
+        digest.update(self.config.ownership_secret.as_bytes());
         let hex = digest
             .finalize()
             .iter()
@@ -2109,6 +2119,7 @@ mod tests {
             volume_group: "o3k-test-vg".to_owned(),
             thin_pool: "o3k-thin".to_owned(),
             provider_namespace: "testlab".to_owned(),
+            ownership_secret: "test-secret".to_owned(),
         }
     }
 
@@ -2342,6 +2353,41 @@ mod tests {
             .await
             .expect_err("another project's marker must not resolve this volume");
 
+        assert_eq!(error, StorageProviderError::NotFound);
+        provider.runner.assert_consumed();
+    }
+
+    #[tokio::test]
+    async fn forged_public_namespace_marker_is_not_owned() {
+        let markers = scripted_provider(Vec::new());
+        let mut public_digest = Sha256::new();
+        public_digest.update(markers.config.provider_namespace.as_bytes());
+        public_digest.update([0]);
+        public_digest.update(volume().volume_id.as_uuid().as_bytes());
+        public_digest.update([0]);
+        public_digest.update(volume().project_id.as_bytes());
+        let public_marker = format!(
+            "o3k_volume_owner_{}",
+            public_digest
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        );
+        let provider = scripted_provider(vec![
+            vgs_with_storage_tag(&markers),
+            thin_pool_check(valid_scope_entries(&markers)),
+            owned_lv_select(vec![lv_entry(
+                "o3k-v-00000000000000000000000000000007",
+                &public_marker,
+                "Vwi-aotz--",
+            )]),
+        ]);
+
+        let error = provider
+            .inspect_volume(&volume())
+            .await
+            .expect_err("public deterministic marker must not prove ownership");
         assert_eq!(error, StorageProviderError::NotFound);
         provider.runner.assert_consumed();
     }
