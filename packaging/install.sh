@@ -838,13 +838,30 @@ EOF
     # installation identity, provider namespace, and scope kind. vgchange/lvchange --addtag is idempotent for an
     # already-present tag; tags are only ever added — never removed — and no
     # other VG/LV is touched.
+    # A retry must use the exact durable storage scope selected by the
+    # original installation. Refuse to tag a newly selected foreign VG/pool.
+    if [[ -f "$CONFIG_DIR/storage/o3k-storage.env" && ! -L "$CONFIG_DIR/storage/o3k-storage.env" ]]; then
+      for pair in \
+        "O3K_STORAGE_VOLUME_GROUP=$O3K_LVM_VOLUME_GROUP" \
+        "O3K_STORAGE_THIN_POOL=$O3K_LVM_THIN_POOL" \
+        "O3K_STORAGE_NAMESPACE=$storage_namespace" \
+        "O3K_STORAGE_OWNERSHIP_KEY_FILE=$CONFIG_DIR/storage/ownership.key" \
+        "O3K_STORAGE_INSTALLATION_ID_FILE=$CONFIG_DIR/installation-identity.json"; do
+        key="${pair%%=*}"; expected="${pair#*=}"
+        actual="$(awk -F= -v key="$key" '$1 == key {sub(/^[^=]*=/, ""); print; exit}' "$CONFIG_DIR/storage/o3k-storage.env")"
+        [[ "$actual" == "$expected" ]] || {
+          echo "storage installer: existing storage scope conflicts with selected configuration: $key" >&2
+          exit 2
+        }
+      done
+    fi
     storage_scope_hex="$(python3 - "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" "$storage_namespace" <<'PY'
 import hashlib, hmac, json, sys
 identity = json.load(open(sys.argv[1], encoding='utf-8'))['installation_id']
 secret = open(sys.argv[2], encoding='utf-8').read().strip().encode()
 namespace = sys.argv[3].encode()
 kind = b'storage'
-value = hmac.new(secret, identity.encode() + b'\\0' + namespace + b'\\0' + kind + b'\\0', hashlib.sha256).hexdigest()
+value = hmac.new(secret, identity.encode() + b'\0' + namespace + b'\0' + kind + b'\0', hashlib.sha256).hexdigest()
 print(value)
 PY
 )"

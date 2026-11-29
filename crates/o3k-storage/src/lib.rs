@@ -2449,5 +2449,13 @@ mod tests {
             first.scope_marker("storage"),
             foreign.scope_marker("storage")
         );
+        assert_eq!(
+            first.volume_marker(volume().volume_id, "project-a"),
+            "o3k_volume_owner_1098fbb51a6f62025f9022b49ea3cd36c39468a7b45273ebc7c88953850509c2"
+        );
+        assert_eq!(
+            first.scope_marker("storage"),
+            "o3k_storage_6662ae62cc4ee7869250669f8912d13ef1a867b6e2f80d18e04329f446731d90"
+        );
     }
 }
