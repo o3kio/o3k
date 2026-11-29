@@ -241,6 +241,7 @@ PY
     if [[ "$EA_EXISTING" == 1 ]]; then
       o3k_check_storage_admission existing "$CONFIG_DIR" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" o3k || exit 2
     fi
+    if [[ "$EA_EXISTING" == 1 ]]; then
     # Existing EA retries must have a complete, immutable storage scope before
     # any payload/system or LVM mutation.  Missing, replaced, malformed, or
     # ledger-divergent state is ambiguous and therefore fails closed.
