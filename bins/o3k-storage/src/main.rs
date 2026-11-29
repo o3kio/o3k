@@ -396,8 +396,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let metadata = std::fs::symlink_metadata(&path)?;
                 if !metadata.file_type().is_file()
                     || metadata.uid() != 0
-                    || metadata.gid() == 0
-                    || metadata.mode() & 0o037 != 0
+                    || metadata.gid() != 0
+                    || metadata.mode() & 0o077 != 0
                     || metadata.mode() & 0o600 != 0o600
                 {
                     return Err(std::io::Error::new(

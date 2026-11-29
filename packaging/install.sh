@@ -730,6 +730,13 @@ if [[ "$PROFILE" == libvirt && -n "$NETWORK_BINARY" ]]; then
     install -d -o o3k-network -g o3k-network -m 0700 "$DATA_DIR/network"
   fi
 fi
+if [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 0 ]]; then
+  "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
+    || { echo "Early Access installation-local trust provisioning failed before storage scope admission" >&2; exit 1; }
+elif [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 1 ]]; then
+  "$PREFIX/bin/o3k" installation-local-verify --data-root "$DATA_DIR" \
+    || { echo "existing Early Access installation-local trust verification failed before storage scope admission" >&2; exit 1; }
+fi
 if [[ "$STORAGE_ENABLED" == 1 ]]; then
   # Provider namespace shared by the executor environment and the LVM scope
   # tags below; both must derive from one value so the executor's
@@ -761,8 +768,31 @@ if [[ "$STORAGE_ENABLED" == 1 ]]; then
     if [[ ! -e "$CONFIG_DIR/storage/ownership.key" ]]; then
       umask 077
       openssl rand -hex 32 >"$CONFIG_DIR/storage/ownership.key"
-      chown root:o3k "$CONFIG_DIR/storage/ownership.key"
-      chmod 0640 "$CONFIG_DIR/storage/ownership.key"
+      chown root:root "$CONFIG_DIR/storage/ownership.key"
+      chmod 0600 "$CONFIG_DIR/storage/ownership.key"
+    fi
+    if [[ "$EA_EXISTING" == 1 ]]; then
+      [[ -f "$CONFIG_DIR/storage/ownership.key" && ! -L "$CONFIG_DIR/storage/ownership.key" && -f "$CONFIG_DIR/storage/o3k-storage.env" && ! -L "$CONFIG_DIR/storage/o3k-storage.env" ]] || {
+        echo "existing Early Access installation is missing durable storage ownership state" >&2
+        exit 2
+      }
+      [[ "$(stat -c '%u:%g:%a' "$CONFIG_DIR/storage/ownership.key")" == "0:0:600" ]] || {
+        echo "existing storage ownership key has unsafe owner/group/mode" >&2
+        exit 2
+      }
+      python3 - "$CONFIG_DIR/.o3k-config-files" "$CONFIG_DIR" <<'PY'
+import hashlib, pathlib, sys
+ledger, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+if not ledger.is_file(): raise SystemExit('missing configuration ledger')
+rows = {}
+for line in ledger.read_text().splitlines():
+    parts = line.split('\t')
+    if len(parts) == 3 and parts[0] == 'o3k-config-file-v1': rows[parts[1]] = parts[2]
+for rel in ('installation-identity.json','storage/ownership.key','storage/o3k-storage.env'):
+    path = root / rel
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if rows.get(rel) != digest: raise SystemExit(f'ledger mismatch: {rel}')
+PY
     fi
     if [[ ! -f "$CONFIG_DIR/storage/o3k-storage.env" ]]; then
       umask 077
@@ -974,13 +1004,6 @@ if [[ "$EA_INSTALL" == 1 ]]; then
     printf 'O3K_DATABASE_URL=postgresql://o3k@%%2Fvar%%2Frun%%2Fpostgresql/o3k\n' >>"$ENV_FILE"
   fi
   chmod 0600 "$ENV_FILE"
-  if [[ "$EA_EXISTING" == 1 ]]; then
-    "$PREFIX/bin/o3k" installation-local-verify --data-root "$DATA_DIR" \
-      || { echo "existing Early Access installation-local trust verification failed" >&2; exit 1; }
-  else
-    "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
-      || { echo "Early Access installation-local trust provisioning failed" >&2; exit 1; }
-  fi
 fi
 if [[ "$PROFILE" == libvirt ]]; then
   for file in ca.pem server.pem server-key.pem agent.pem agent-key.pem agent-id agent-fingerprint; do
