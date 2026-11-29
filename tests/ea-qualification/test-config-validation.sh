@@ -3,8 +3,11 @@ set -Eeuo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 config="$(mktemp)"
-trap 'rm -f -- "$config"' EXIT
-cat >"$config" <<'EOF'
+root="$(mktemp -d)"
+trap 'rm -f -- "$config"; rm -rf -- "$root"' EXIT
+mkdir -p "$root/campaign"
+: >"$root/noble.img"
+cat >"$config" <<EOF
 EA_RUN_ID=test-campaign
 EA_NETWORK='bad" network'
 EA_NETWORK_UUID=00000000-0000-4000-8000-000000000001
@@ -15,12 +18,13 @@ EA_DHCP_START=10.253.240.100
 EA_DHCP_END=10.253.240.199
 EA_POOL=o3k-ea-test-pool
 EA_POOL_UUID=00000000-0000-4000-8000-000000000002
-EA_IMAGE_ROOT=/tmp/o3k-testlab
-EA_POOL_ROOT=/tmp/o3k-testlab/campaign
-EA_BASE_IMAGE=/tmp/noble.img
+EA_IMAGE_ROOT=$root
+EA_POOL_ROOT=$root/campaign
+EA_BASE_IMAGE=$root/noble.img
 EA_BASE_SHA256=0000000000000000000000000000000000000000000000000000000000000000
 EA_DOMAIN_PREFIX=o3k-ea-test-
 EA_HOSTS=3
+EA_LVM_DISK_GIB=20
 EOF
 
 if output="$(EA_CONFIG_FILE="$config" "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh" inventory 2>&1)"; then
@@ -51,4 +55,27 @@ if output="$(EA_CONFIG_FILE="$config" "$ROOT_DIR/tests/ea-qualification/ea-testl
   exit 1
 fi
 grep -Fq 'qualification network must use the supported /24 prefix' <<<"$output"
+
+sed -i 's#10.253.0.0/16#10.253.240.0/24#' "$config"
+for bad_gib in 0 -5 20G abc; do
+  sed -i "s/^EA_LVM_DISK_GIB=.*/EA_LVM_DISK_GIB=$bad_gib/" "$config"
+  if output="$(EA_CONFIG_FILE="$config" "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh" inventory 2>&1)"; then
+    echo "invalid EA_LVM_DISK_GIB value was accepted: $bad_gib" >&2
+    exit 1
+  fi
+  grep -Fq 'EA_LVM_DISK_GIB must be a positive integer' <<<"$output"
+done
+
+sed -i '/^EA_LVM_DISK_GIB=/d' "$config"
+if output="$(EA_CONFIG_FILE="$config" "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh" inventory 2>&1)"; then
+  echo "config without EA_LVM_DISK_GIB was accepted" >&2
+  exit 1
+fi
+grep -Fq 'EA_LVM_DISK_GIB must be a positive integer' <<<"$output"
+
+printf 'EA_LVM_DISK_GIB=25\n' >>"$config"
+if ! EA_CONFIG_FILE="$config" "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh" inventory >/dev/null 2>&1; then
+  echo "valid config with EA_LVM_DISK_GIB was rejected" >&2
+  exit 1
+fi
 echo "EA qualification config validation: PASS"
