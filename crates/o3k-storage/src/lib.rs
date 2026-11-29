@@ -1418,31 +1418,37 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
         format!("o3k-s-{}", id.as_uuid().simple())
     }
 
-    fn ownership_mac(&self, parts: &[&[u8]]) -> String {
+    fn ownership_mac(&self, parts: &[&[u8]]) -> Result<String, StorageProviderError> {
         let mut mac = Hmac::<Sha256>::new_from_slice(self.config.ownership_secret.as_bytes())
-            .expect("validated non-empty ownership secret");
+            .map_err(|_| StorageProviderError::InvalidConfiguration)?;
         mac.update(self.config.installation_id.as_bytes());
         mac.update(&[0]);
         for part in parts {
             mac.update(part);
             mac.update(&[0]);
         }
-        mac.finalize()
+        Ok(mac
+            .finalize()
             .into_bytes()
             .iter()
             .map(|byte| format!("{byte:02x}"))
-            .collect()
+            .collect())
     }
 
-    fn marker(&self, volume_id: VolumeId, project_id: &str, generation: u64) -> String {
+    fn marker(
+        &self,
+        volume_id: VolumeId,
+        project_id: &str,
+        generation: u64,
+    ) -> Result<String, StorageProviderError> {
         let generation = generation.to_be_bytes();
         let hex = self.ownership_mac(&[
             self.config.provider_namespace.as_bytes(),
             volume_id.as_uuid().as_bytes(),
             project_id.as_bytes(),
             &generation,
-        ]);
-        format!("o3k_owner_{hex}")
+        ])?;
+        Ok(format!("o3k_owner_{hex}"))
     }
 
     /// Volume ownership is stable across canonical lifecycle revisions. The
@@ -1450,18 +1456,23 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
     /// of the provider object's ownership identity; otherwise an Available
     /// volume could no longer be inspected or deleted after its canonical
     /// generation advanced from the create revision.
-    fn volume_marker(&self, volume_id: VolumeId, project_id: &str) -> String {
+    fn volume_marker(
+        &self,
+        volume_id: VolumeId,
+        project_id: &str,
+    ) -> Result<String, StorageProviderError> {
         let hex = self.ownership_mac(&[
             self.config.provider_namespace.as_bytes(),
             volume_id.as_uuid().as_bytes(),
             project_id.as_bytes(),
-        ]);
-        format!("o3k_volume_owner_{hex}")
+        ])?;
+        Ok(format!("o3k_volume_owner_{hex}"))
     }
 
-    fn scope_marker(&self, kind: &str) -> String {
-        let hex = self.ownership_mac(&[self.config.provider_namespace.as_bytes(), kind.as_bytes()]);
-        format!("o3k_{kind}_{hex}")
+    fn scope_marker(&self, kind: &str) -> Result<String, StorageProviderError> {
+        let hex =
+            self.ownership_mac(&[self.config.provider_namespace.as_bytes(), kind.as_bytes()])?;
+        Ok(format!("o3k_{kind}_{hex}"))
     }
 
     async fn verify_scope(&self) -> Result<LvmVg, StorageProviderError>
@@ -1482,14 +1493,12 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
                 ]),
             )
             .await?;
+        let storage_scope = self.scope_marker("storage")?;
         let volume_group = parse_vgs(&output.stdout)?
             .into_iter()
             .find(|entry| {
                 entry.vg_name == self.config.volume_group
-                    && entry
-                        .tags
-                        .iter()
-                        .any(|tag| tag == &self.scope_marker("storage"))
+                    && entry.tags.iter().any(|tag| tag == &storage_scope)
             })
             .ok_or(StorageProviderError::ForeignResource)?;
 
@@ -1507,14 +1516,12 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
                 ]),
             )
             .await?;
+        let pool_scope = self.scope_marker("pool")?;
         let thin_pool = parse_lvs(&output.stdout)?.into_iter().any(|entry| {
             entry.lv_name == self.config.thin_pool
                 && entry.vg_name == self.config.volume_group
                 && entry.lv_attr.starts_with('t')
-                && entry
-                    .tags
-                    .iter()
-                    .any(|tag| tag == &self.scope_marker("pool"))
+                && entry.tags.iter().any(|tag| tag == &pool_scope)
         });
         if !thin_pool {
             return Err(StorageProviderError::ForeignResource);
@@ -1548,7 +1555,7 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
                 ]),
             )
             .await?;
-        let marker = self.volume_marker(volume_id, project_id);
+        let marker = self.volume_marker(volume_id, project_id)?;
         let entries = parse_lvs(&output.stdout)?;
         let expected_name = self.lv_name(volume_id);
         let matches = entries
@@ -1622,7 +1629,7 @@ where
             Err(StorageProviderError::NotFound) => {}
             Err(error) => return Err(error),
         }
-        let marker = self.volume_marker(request.volume_id, &request.project_id);
+        let marker = self.volume_marker(request.volume_id, &request.project_id)?;
         let name = self.lv_name(request.volume_id);
         let size = format!("{}B", request.size_bytes);
         self.checked_command(
@@ -1758,7 +1765,7 @@ where
             request.volume_id,
             &request.project_id,
             request.source_generation,
-        );
+        )?;
         self.checked_command(
             "lvcreate",
             &self.run_args(&[
@@ -1808,7 +1815,7 @@ where
             request.volume_id,
             &request.project_id,
             request.source_generation,
-        );
+        )?;
         let name = self.snapshot_name(request.snapshot_id);
         let owned = parse_lvs(&output.stdout)?.into_iter().any(|entry| {
             entry.lv_name == name
@@ -2088,12 +2095,19 @@ mod tests {
         .expect("valid config")
     }
 
+    fn must_marker(result: Result<String, StorageProviderError>) -> String {
+        match result {
+            Ok(value) => value,
+            Err(_) => unreachable!("test configuration must produce a marker"),
+        }
+    }
+
     /// A `verify_scope` that passes: VG carries the storage scope tag and the
     /// thin pool carries the pool tag with a thin-pool `lv_attr`.
     fn valid_scope_entries(provider: &LvmStorageProvider<ScriptedRunner>) -> Vec<String> {
         vec![lv_entry(
             "o3k-thin",
-            &provider.scope_marker("pool"),
+            &must_marker(provider.scope_marker("pool")),
             "twi-aotz--",
         )]
     }
@@ -2102,7 +2116,7 @@ mod tests {
         ScriptedResponse {
             program: "vgs",
             args: scripted_args(VGS_ARGS),
-            response: ok_json(vgs_report(&provider.scope_marker("storage"))),
+            response: ok_json(vgs_report(&must_marker(provider.scope_marker("storage")))),
         }
     }
 
@@ -2286,7 +2300,7 @@ mod tests {
             vgs_with_storage_tag(&markers),
             thin_pool_check(vec![lv_entry(
                 "o3k-thin",
-                &markers.scope_marker("pool"),
+                &must_marker(markers.scope_marker("pool")),
                 "Vwi-aotz--",
             )]),
         ]);
@@ -2308,7 +2322,7 @@ mod tests {
             thin_pool_check(valid_scope_entries(&markers)),
             owned_lv_select(vec![lv_entry(
                 "not-an-o3k-volume",
-                &markers.volume_marker(volume().volume_id, "project-a"),
+                &must_marker(markers.volume_marker(volume().volume_id, "project-a")),
                 "Vwi-aotz--",
             )]),
         ]);
@@ -2325,7 +2339,7 @@ mod tests {
     #[tokio::test]
     async fn duplicate_volume_markers_conflict() {
         let markers = scripted_provider(Vec::new());
-        let marker = markers.volume_marker(volume().volume_id, "project-a");
+        let marker = must_marker(markers.volume_marker(volume().volume_id, "project-a"));
         let provider = scripted_provider(vec![
             vgs_with_storage_tag(&markers),
             thin_pool_check(valid_scope_entries(&markers)),
@@ -2347,7 +2361,7 @@ mod tests {
     #[tokio::test]
     async fn conflicting_owner_tags_are_foreign() {
         let markers = scripted_provider(Vec::new());
-        let marker = markers.volume_marker(volume().volume_id, "project-a");
+        let marker = must_marker(markers.volume_marker(volume().volume_id, "project-a"));
         let provider = scripted_provider(vec![
             vgs_with_storage_tag(&markers),
             thin_pool_check(valid_scope_entries(&markers)),
@@ -2372,7 +2386,7 @@ mod tests {
             thin_pool_check(valid_scope_entries(&markers)),
             owned_lv_select(vec![lv_entry(
                 "o3k-v-00000000000000000000000000000007",
-                &markers.volume_marker(volume().volume_id, "project-b"),
+                &must_marker(markers.volume_marker(volume().volume_id, "project-b")),
                 "Vwi-aotz--",
             )]),
         ]);
@@ -2446,15 +2460,15 @@ mod tests {
             foreign.volume_marker(volume().volume_id, "project-a")
         );
         assert_ne!(
-            first.scope_marker("storage"),
-            foreign.scope_marker("storage")
+            must_marker(first.scope_marker("storage")),
+            must_marker(foreign.scope_marker("storage"))
         );
         assert_eq!(
-            first.volume_marker(volume().volume_id, "project-a"),
+            must_marker(first.volume_marker(volume().volume_id, "project-a")),
             "o3k_volume_owner_1098fbb51a6f62025f9022b49ea3cd36c39468a7b45273ebc7c88953850509c2"
         );
         assert_eq!(
-            first.scope_marker("storage"),
+            must_marker(first.scope_marker("storage")),
             "o3k_storage_6662ae62cc4ee7869250669f8912d13ef1a867b6e2f80d18e04329f446731d90"
         );
     }
