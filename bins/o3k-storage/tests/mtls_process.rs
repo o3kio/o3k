@@ -12,8 +12,9 @@ use std::{
     fs,
     net::TcpListener,
     os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::process::CommandExt,
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
     time::Duration,
 };
 use tempfile::TempDir;
@@ -214,6 +215,36 @@ fn storage_identity(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     (key, installation)
 }
 
+fn stop_executor(child: &mut std::process::Child) {
+    let process_group = format!("-{}", child.id());
+    let status = Command::new("sudo")
+        .args(["-n", "kill", "-TERM", "--"])
+        .arg(&process_group)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("sudo terminate executor process group");
+    assert!(
+        status.success(),
+        "executor process-group termination failed"
+    );
+    let _ = child.wait();
+    for _ in 0..20 {
+        let status = Command::new("sudo")
+            .args(["-n", "kill", "-0", "--"])
+            .arg(&process_group)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("sudo probe executor process group");
+        if !status.success() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("executor process group remained after termination");
+}
+
 fn tls(root: &Path, with_client: bool, foreign: bool) -> ClientTlsConfig {
     let cert = if foreign { "foreign.pem" } else { "client.pem" };
     let key = if foreign {
@@ -293,6 +324,7 @@ async fn process_executor_enforces_ca_signed_client_certificates() {
     let binary = env!("CARGO_BIN_EXE_o3k-storage-bin");
     let journal = root.path().join("journal.json");
     let mut child = Command::new("sudo")
+        .process_group(0)
         .args(["-n", "-E", binary])
         .env("O3K_STORAGE_LISTEN", format!("127.0.0.1:{port}"))
         .env("O3K_STORAGE_JOURNAL", &journal)
@@ -352,8 +384,7 @@ async fn process_executor_enforces_ca_signed_client_certificates() {
         result.is_err(),
         "malformed command must be rejected after TLS authentication"
     );
-    child.kill().unwrap();
-    let _ = child.wait();
+    stop_executor(&mut child);
 }
 
 #[tokio::test]
@@ -377,6 +408,7 @@ async fn process_executor_rejects_conflicting_and_stale_duplicate_commands() {
 
     let binary = env!("CARGO_BIN_EXE_o3k-storage-bin");
     let mut child = Command::new("sudo")
+        .process_group(0)
         .args(["-n", "-E", binary])
         .env("O3K_STORAGE_LISTEN", format!("127.0.0.1:{port}"))
         .env("O3K_STORAGE_JOURNAL", &journal_path)
@@ -425,6 +457,5 @@ async fn process_executor_rejects_conflicting_and_stale_duplicate_commands() {
         .await
         .unwrap_err();
     assert_eq!(conflict.code(), tonic::Code::FailedPrecondition);
-    child.kill().unwrap();
-    let _ = child.wait();
+    stop_executor(&mut child);
 }
