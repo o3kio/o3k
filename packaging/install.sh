@@ -198,6 +198,69 @@ PY
       echo "Early Access requires an empty fresh state directory: $DATA_DIR" >&2
       exit 1
     fi
+    # A fresh EA admission must not consume a half-published storage
+    # ownership transaction.  Check both directory entries and symlinks before
+    # installing any payload or touching the host; recovery is an explicit
+    # clean rebuild and never deletes foreign state.
+    for storage_identity_path in \
+      "$CONFIG_DIR/installation-identity.json" \
+      "$CONFIG_DIR/storage/ownership.key" \
+      "$CONFIG_DIR/storage/o3k-storage.env"; do
+      if [[ -e "$storage_identity_path" || -L "$storage_identity_path" ]]; then
+        echo "pre-existing Early Access storage identity transaction blocks fresh admission: $storage_identity_path" >&2
+        exit 2
+      fi
+    done
+  else
+    # Existing EA retries must have a complete, immutable storage scope before
+    # any payload/system or LVM mutation.  Missing, replaced, malformed, or
+    # ledger-divergent state is ambiguous and therefore fails closed.
+    for storage_identity_path in \
+      "$CONFIG_DIR/installation-identity.json" \
+      "$CONFIG_DIR/storage/ownership.key" \
+      "$CONFIG_DIR/storage/o3k-storage.env" \
+      "$CONFIG_DIR/.o3k-config-files"; do
+      [[ -f "$storage_identity_path" && ! -L "$storage_identity_path" ]] || {
+        echo "existing Early Access installation has incomplete storage ownership state: $storage_identity_path" >&2
+        exit 2
+      }
+    done
+    [[ "$(stat -c '%u:%g:%a' "$CONFIG_DIR/storage/ownership.key" 2>/dev/null)" == "0:0:600" ]] || {
+      echo "existing storage ownership key has unsafe owner/group/mode" >&2
+      exit 2
+    }
+    grep -Fqx "O3K_STORAGE_VOLUME_GROUP=$O3K_LVM_VOLUME_GROUP" "$CONFIG_DIR/storage/o3k-storage.env" || {
+      echo "existing storage scope VG differs from requested VG" >&2
+      exit 2
+    }
+    grep -Fqx "O3K_STORAGE_THIN_POOL=$O3K_LVM_THIN_POOL" "$CONFIG_DIR/storage/o3k-storage.env" || {
+      echo "existing storage scope thin pool differs from requested thin pool" >&2
+      exit 2
+    }
+    grep -Fqx "O3K_STORAGE_NAMESPACE=o3k" "$CONFIG_DIR/storage/o3k-storage.env" || {
+      echo "existing storage scope namespace differs from Early Access authority" >&2
+      exit 2
+    }
+    grep -Fqx "O3K_STORAGE_OWNERSHIP_KEY_FILE=$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env" || {
+      echo "existing storage scope key binding differs from installation" >&2
+      exit 2
+    }
+    grep -Fqx "O3K_STORAGE_INSTALLATION_ID_FILE=$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/o3k-storage.env" || {
+      echo "existing storage scope identity binding differs from installation" >&2
+      exit 2
+    }
+    python3 - "$CONFIG_DIR/.o3k-config-files" "$CONFIG_DIR" <<'PY'
+import hashlib, pathlib, sys
+ledger, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+rows = {}
+for line in ledger.read_text().splitlines():
+    parts = line.split('\t')
+    if len(parts) == 3 and parts[0] == 'o3k-config-file-v1': rows[parts[1]] = parts[2]
+for rel in ('installation-identity.json','storage/ownership.key','storage/o3k-storage.env'):
+    path = root / rel
+    if rows.get(rel) != hashlib.sha256(path.read_bytes()).hexdigest():
+        raise SystemExit(f'ledger mismatch: {rel}')
+PY
   fi
 fi
 bundle_missing_binary() {
@@ -731,20 +794,6 @@ if [[ "$PROFILE" == libvirt && -n "$NETWORK_BINARY" ]]; then
   fi
 fi
 if [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 0 ]]; then
-  # A partial EA transaction is never treated as a fresh install. Any
-  # storage ownership artifact without the complete identity tuple requires
-  # the documented clean-rebuild boundary and must stop before provider work.
-  storage_identity_artifacts=0
-  for storage_identity_path in \
-    "$CONFIG_DIR/installation-identity.json" \
-    "$CONFIG_DIR/storage/ownership.key" \
-    "$CONFIG_DIR/storage/o3k-storage.env"; do
-    [[ -e "$storage_identity_path" ]] && storage_identity_artifacts=$((storage_identity_artifacts + 1))
-  done
-  if (( storage_identity_artifacts > 0 )); then
-    echo "pre-existing Early Access storage identity transaction blocks fresh admission" >&2
-    exit 2
-  fi
   "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
     || { echo "Early Access installation-local trust provisioning failed before storage scope admission" >&2; exit 1; }
 elif [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 1 ]]; then
