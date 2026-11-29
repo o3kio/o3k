@@ -50,7 +50,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let outcome = provider.inspect_volume(&volume).await;
             match outcome {
                 Err(o3k_storage::StorageProviderError::NotFound)
-                | Err(o3k_storage::StorageProviderError::ForeignResource) => {
+                | Err(o3k_storage::StorageProviderError::ForeignResource)
+                | Err(o3k_storage::StorageProviderError::Conflict) => {
                     json!({"action": "inspect-foreign", "status": "passed", "rejected": true})
                 }
                 Ok(_) => return Err("provider accepted a foreign volume identity".into()),

@@ -12,6 +12,9 @@ set -euo pipefail
 : "${O3K_LVM_INSTALLATION_ID:?installation identity}"
 : "${O3K_LVM_VOLUME_ID:?UUID to probe}"
 : "${O3K_LVM_PROJECT_ID:?project identity to probe}"
+: "${O3K_LVM_WRONG_INSTALLATION_ID:?different installation identity for the forged-tag case}"
+: "${O3K_LVM_WRONG_VOLUME_ID:?UUID for a foreign LV carrying a forged marker}"
+: "${O3K_LVM_WRONG_PROJECT_ID:?different project identity for the resource-identity case}"
 
 snapshot() {
     lvs --reportformat json --units b --nosuffix \
@@ -23,24 +26,40 @@ snapshot() {
 before=$(mktemp)
 after=$(mktemp)
 trap 'rm -f "$before" "$after"' EXIT
-snapshot >"$before"
 
-O3K_LVM_PROVIDER_ACTION=inspect-foreign \
-    "$O3K_LVM_BINARY" >/dev/null
+run_case() {
+    local label="$1"
+    shift
+    snapshot >"$before"
+    env "$@" O3K_LVM_PROVIDER_ACTION=inspect-foreign "$O3K_LVM_BINARY" >/dev/null
+    # Rejection must happen before lvremove; a successful delete is a failure.
+    if env "$@" O3K_LVM_PROVIDER_ACTION=delete "$O3K_LVM_BINARY" >/dev/null 2>&1; then
+        echo "$label: foreign delete unexpectedly succeeded" >&2
+        exit 1
+    fi
+    snapshot >"$after"
+    if ! cmp -s "$before" "$after"; then
+        echo "$label: foreign LVM state changed during rejected inspect/delete" >&2
+        diff -u "$before" "$after" >&2 || true
+        exit 1
+    fi
+}
 
-# A forged/conflicting marker must not authorize destructive cleanup.  The
-# delete action is expected to fail before lvremove; preserve its status and
-# reject any successful delete explicitly.
-if O3K_LVM_PROVIDER_ACTION=delete "$O3K_LVM_BINARY" >/dev/null 2>&1; then
-    echo "foreign delete unexpectedly succeeded" >&2
-    exit 1
-fi
-
-snapshot >"$after"
-if ! cmp -s "$before" "$after"; then
-    echo "foreign LVM state changed during rejected inspect/delete" >&2
-    diff -u "$before" "$after" >&2 || true
-    exit 1
-fi
+# The operator pre-creates three disposable fixtures in this VG:
+#
+# * forged-tag: a foreign LV carrying a public/deterministic-looking marker;
+#   this case is probed with a different installation identity.
+# * wrong-resource: an LV whose marker belongs to the installation but whose
+#   LV name/resource identity is different; probe with WRONG_VOLUME_ID or
+#   WRONG_PROJECT_ID as appropriate.
+# * conflicting: one LV carrying the expected ownership marker plus a second
+#   o3k_owner_/o3k_volume_owner_ marker.  The provider must return Conflict.
+#
+# No fixture creation, tag mutation, or cleanup is performed here.
+run_case forged-tag O3K_LVM_INSTALLATION_ID="$O3K_LVM_WRONG_INSTALLATION_ID" \
+    O3K_LVM_VOLUME_ID="$O3K_LVM_VOLUME_ID"
+run_case wrong-resource O3K_LVM_VOLUME_ID="$O3K_LVM_WRONG_VOLUME_ID" \
+    O3K_LVM_PROJECT_ID="$O3K_LVM_WRONG_PROJECT_ID"
+run_case conflicting O3K_LVM_VOLUME_ID="$O3K_LVM_VOLUME_ID"
 
 printf '%s\n' '{"artifact_type":"lvm-foreign-falsification","schema_version":1,"status":"passed","foreign_mutations":0}'
