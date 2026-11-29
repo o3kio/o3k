@@ -923,8 +923,8 @@ fn backend_inspect(uri: &str, name: &str) -> Result<DomainInspection, LibvirtErr
         tracing::warn!(%error, domain = %name, "libvirt inspect connect failed");
     })?;
     let domain = Domain::lookup_by_name(&connection, name).map_err(|error| {
-        let detail =
-            libvirt_provider_error(ErrorCategory::NotFound, "domain_lookup_by_name", error);
+        let category = inspect_lookup_error_category(error.code());
+        let detail = libvirt_provider_error(category, "domain_lookup_by_name", error);
         tracing::warn!(domain = %name, "libvirt inspect domain lookup failed");
         detail
     })?;
@@ -1135,6 +1135,15 @@ fn backend_attach_disk(
 #[cfg(feature = "libvirt")]
 fn is_absent_domain(code: virt::error::ErrorNumber) -> bool {
     code == virt::error::ErrorNumber::NoDomain
+}
+
+#[cfg(feature = "libvirt")]
+fn inspect_lookup_error_category(code: virt::error::ErrorNumber) -> ErrorCategory {
+    if is_absent_domain(code) {
+        ErrorCategory::NotFound
+    } else {
+        ErrorCategory::ConnectionLost
+    }
 }
 
 /// Classify the domain lookup for a detach: present, absence-proven absent,
@@ -1804,6 +1813,28 @@ mod tests {
             ErrorNumber::Rpc,
         ] {
             assert!(!is_absent_domain(code), "{code:?} must not read as absence");
+        }
+    }
+
+    #[cfg(feature = "libvirt")]
+    #[test]
+    fn inspect_lookup_classifies_only_no_domain_as_not_found() {
+        use virt::error::ErrorNumber;
+        assert_eq!(
+            inspect_lookup_error_category(ErrorNumber::NoDomain),
+            ErrorCategory::NotFound
+        );
+        for code in [
+            ErrorNumber::InternalError,
+            ErrorNumber::NoConnect,
+            ErrorNumber::AuthFailed,
+            ErrorNumber::Rpc,
+        ] {
+            assert_eq!(
+                inspect_lookup_error_category(code),
+                ErrorCategory::ConnectionLost,
+                "{code:?} must remain an unknown outcome"
+            );
         }
     }
 
