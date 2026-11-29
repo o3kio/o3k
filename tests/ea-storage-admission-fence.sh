@@ -2,6 +2,9 @@
 # Executable contract for the EA storage admission fence.  This deliberately
 # uses disposable files and LVM command stubs: no host LVM metadata is touched.
 set -Eeuo pipefail
+if [[ "$(id -u)" != 0 ]]; then
+  exec sudo -n bash "$0" "$@"
+fi
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -11,7 +14,6 @@ export WORK
 printf 'foreign-vg:untagged\nforeign-pool:untagged\n' >"$VG_STATE"
 mkdir -p "$CONFIG_DIR/storage" "$WORK/bin"
 source "$ROOT/packaging/ea-storage-admission.sh"
-export O3K_STORAGE_ADMISSION_TEST_OWNER=1
 printf '0\n' >"$WORK/invocations"
 for command in vgchange lvchange; do
   cat >"$WORK/bin/$command" <<'EOF'
