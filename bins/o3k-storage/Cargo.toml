@@ -21,6 +21,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+hmac.workspace = true
 o3k-controller-protocol = { path = "../../crates/o3k-controller-protocol" }
 o3k-reconciler = { path = "../../crates/o3k-reconciler" }
 tempfile.workspace = true

@@ -2347,6 +2347,7 @@ name = "o3k-storage-bin"
 version = "0.4.1-rc.1"
 dependencies = [
  "hex",
+ "hmac 0.12.1",
  "o3k-controller-protocol",
  "o3k-domain",
  "o3k-reconciler",
