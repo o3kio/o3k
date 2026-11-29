@@ -1472,6 +1472,72 @@ mod remote_protocol_tests {
         );
     }
 
+    fn volume_intent(
+        action_key: &str,
+    ) -> o3k_reconciler::storage_volume_workflow::StorageVolumeIntent {
+        o3k_reconciler::storage_volume_workflow::StorageVolumeIntent {
+            volume_id: o3k_domain::VolumeId::from_uuid(Uuid::from_u128(71)),
+            project_id: "project-a".into(),
+            size_bytes: 4096,
+            generation: 4,
+            controller_epoch: 3,
+            target_agent_id: "compute-agent".into(),
+            target_agent_epoch: "1".into(),
+            idempotency_key: format!("volume-{action_key}"),
+            trace_id: "trace".into(),
+            deadline: "2099-01-01T00:00:00Z".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn volume_observe_context_passes_the_provider_action_binding() {
+        let provider = remote_provider_test_double();
+        let request = o3k_storage::StorageVolumeRequest {
+            volume_id: o3k_domain::VolumeId::from_uuid(Uuid::from_u128(71)),
+            project_id: "project-a".into(),
+            size_bytes: 4096,
+            generation: 4,
+        };
+        // The persisted DeleteVolume envelope can never serve as an inspect
+        // context: the provider's action binding must keep rejecting it.
+        let delete_context = {
+            let envelope = volume_intent("delete")
+                .envelope(o3k_domain::StorageAction::DeleteVolume)
+                .expect("delete envelope");
+            o3k_storage::StorageExecutionContext { envelope }
+        };
+        let mismatched = provider
+            .inspect_volume_with_context(&request, &delete_context)
+            .await;
+        assert!(
+            matches!(
+                mismatched,
+                Err(o3k_storage::StorageProviderError::InvalidRequest)
+            ),
+            "a DeleteVolume envelope as inspect context must be rejected, got {mismatched:?}"
+        );
+
+        // The workflow's fresh observe context binds InspectVolume and passes
+        // the binding; the call then fails only on transport setup (the junk
+        // test TLS material), never on the command identity.  Pre-fix there
+        // was no such context: the observe reused the DeleteVolume envelope
+        // and was rejected before any terminal outcome (cycle-7 stuck
+        // Pending delete).
+        let observe = volume_intent("delete")
+            .observe_context("pre-delete")
+            .expect("observe context");
+        let accepted = provider
+            .inspect_volume_with_context(&request, &observe)
+            .await;
+        assert!(
+            matches!(
+                accepted,
+                Err(o3k_storage::StorageProviderError::InvalidConfiguration)
+            ),
+            "the observe context must pass the action binding and fail only on transport, got {accepted:?}"
+        );
+    }
+
     fn workflow_attachment_intent() -> o3k_reconciler::storage_workflow::StorageAttachmentIntent {
         o3k_reconciler::storage_workflow::StorageAttachmentIntent {
             attachment_id: o3k_domain::VolumeAttachmentId::from_uuid(Uuid::from_u128(51)),
