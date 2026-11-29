@@ -390,6 +390,59 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             volume_group: env::var("O3K_STORAGE_VOLUME_GROUP")?,
             thin_pool: env::var("O3K_STORAGE_THIN_POOL")?,
             provider_namespace: env::var("O3K_STORAGE_NAMESPACE").unwrap_or_else(|_| "o3k".into()),
+            ownership_secret: {
+                use std::os::unix::fs::MetadataExt;
+                let path = env::var("O3K_STORAGE_OWNERSHIP_KEY_FILE")?;
+                let metadata = std::fs::symlink_metadata(&path)?;
+                if !metadata.file_type().is_file()
+                    || metadata.uid() != 0
+                    || metadata.gid() != 0
+                    || metadata.mode() & 0o077 != 0
+                    || metadata.mode() & 0o600 != 0o600
+                {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "invalid storage ownership key posture",
+                    )
+                    .into());
+                }
+                let secret = std::fs::read_to_string(path)?.trim().to_owned();
+                if secret.len() != 64 || !secret.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "invalid storage ownership key format",
+                    )
+                    .into());
+                }
+                secret
+            },
+            installation_id: serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(
+                {
+                    let path = env::var("O3K_STORAGE_INSTALLATION_ID_FILE")?;
+                    use std::os::unix::fs::MetadataExt;
+                    let metadata = std::fs::symlink_metadata(&path)?;
+                    if !metadata.file_type().is_file()
+                        || metadata.uid() != 0
+                        || metadata.mode() & 0o022 != 0
+                    {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "invalid installation identity posture",
+                        )
+                        .into());
+                    }
+                    path
+                },
+            )?)?
+            .get("installation_id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "installation identity has no installation_id",
+                )
+            })?
+            .to_owned(),
         })?),
         controller_identity: env::var("O3K_STORAGE_CONTROLLER_IDENTITY")?,
     };
@@ -494,6 +547,8 @@ mod deadline_tests {
                 volume_group: "o3k-test-vg".to_owned(),
                 thin_pool: "o3k-thin".to_owned(),
                 provider_namespace: "testlab".to_owned(),
+                ownership_secret: "test-secret".to_owned(),
+                installation_id: "test-installation".to_owned(),
             },
             runner.clone(),
         )
@@ -653,6 +708,7 @@ mod deadline_tests {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod replay_tests {
     use super::Executor;
+    use hmac::{Hmac, Mac};
     use o3k_domain::{
         StorageAction, StorageAttachmentCommandPayload, StorageCommandEnvelope,
         StorageCommandPayload, StorageObservation, StorageOperationState,
@@ -662,7 +718,7 @@ mod replay_tests {
         LvmCommandError, LvmCommandOutput, LvmCommandRunner, LvmConfig, LvmStorageProvider,
         StorageJournal, storage_command_deadline, storage_payload_fingerprint,
     };
-    use sha2::Digest as _;
+    use sha2::Sha256;
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime};
@@ -778,14 +834,18 @@ mod replay_tests {
 
     /// Same scheme the provider uses for `LvmStorageProvider::volume_marker`.
     fn volume_marker(volume_id: VolumeId, project_id: &str) -> String {
-        let mut digest = sha2::Sha256::new();
-        digest.update(NAMESPACE.as_bytes());
-        digest.update([0u8]);
-        digest.update(volume_id.as_uuid().as_bytes());
-        digest.update([0u8]);
-        digest.update(project_id.as_bytes());
-        let hex: String = digest
+        let mut mac = Hmac::<Sha256>::new_from_slice(b"test-secret").expect("test key");
+        mac.update(b"test-installation");
+        mac.update(&[0]);
+        mac.update(NAMESPACE.as_bytes());
+        mac.update(&[0]);
+        mac.update(volume_id.as_uuid().as_bytes());
+        mac.update(&[0]);
+        mac.update(project_id.as_bytes());
+        mac.update(&[0]);
+        let hex: String = mac
             .finalize()
+            .into_bytes()
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
@@ -794,10 +854,16 @@ mod replay_tests {
 
     /// Same scheme the provider uses for `LvmStorageProvider::scope_marker`.
     fn scope_marker(kind: &str) -> String {
-        let mut digest = sha2::Sha256::new();
-        digest.update(NAMESPACE.as_bytes());
-        let hex: String = digest
+        let mut mac = Hmac::<Sha256>::new_from_slice(b"test-secret").expect("test key");
+        mac.update(b"test-installation");
+        mac.update(&[0]);
+        mac.update(NAMESPACE.as_bytes());
+        mac.update(&[0]);
+        mac.update(kind.as_bytes());
+        mac.update(&[0]);
+        let hex: String = mac
             .finalize()
+            .into_bytes()
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
@@ -931,6 +997,8 @@ mod replay_tests {
                 volume_group: VOLUME_GROUP.to_owned(),
                 thin_pool: THIN_POOL.to_owned(),
                 provider_namespace: NAMESPACE.to_owned(),
+                ownership_secret: "test-secret".to_owned(),
+                installation_id: "test-installation".to_owned(),
             },
             runner,
         )
@@ -1111,6 +1179,8 @@ mod replay_tests {
                 volume_group: VOLUME_GROUP.to_owned(),
                 thin_pool: THIN_POOL.to_owned(),
                 provider_namespace: NAMESPACE.to_owned(),
+                ownership_secret: "test-secret".to_owned(),
+                installation_id: "test-installation".to_owned(),
             },
             runner.clone(),
         )
@@ -1203,6 +1273,8 @@ mod replay_tests {
                 volume_group: VOLUME_GROUP.to_owned(),
                 thin_pool: THIN_POOL.to_owned(),
                 provider_namespace: NAMESPACE.to_owned(),
+                ownership_secret: "test-secret".to_owned(),
+                installation_id: "test-installation".to_owned(),
             },
             ForeignScopeRunner,
         )

@@ -11,6 +11,7 @@ PROMOTE_WORKFLOW="$ROOT/.github/workflows/promote-ea-release.yml"
 PROMOTE_SCRIPT="$ROOT/packaging/promote-ea-release.sh"
 
 bash -n "$WRAPPER" "$INSTALLER" "$PREFLIGHT" "$RELEASE"
+bash -n "$ROOT/packaging/ea-storage-admission.sh"
 bash -n "$ROOT/packaging/config-env.sh" "$ROOT/tests/config-env.sh"
 bash "$ROOT/tests/config-env.sh"
 grep -Fq 'postgresql-16' "$WRAPPER"
@@ -129,11 +130,13 @@ bash "$ROOT/tests/ea-storage-pool-resolution.sh"
 grep -Fq 'storage_pool_mapper}_tmeta' "$ROOT/packaging/install.sh"
 ! grep -Fq 'storage_pool_mapper}-tpool' "$ROOT/packaging/install.sh"
 # The installer claims the operator-selected VG/thin pool for O3K with the
-# provider namespace scope tags (scope_marker: sha256 of the raw namespace).
+# installation-bound HMAC scope tags (scope_marker: key + installation ID).
 grep -Fq 'storage_namespace="o3k"' "$ROOT/packaging/install.sh"
-grep -Fq 'printf %s "$storage_namespace" | sha256sum' "$ROOT/packaging/install.sh"
+grep -Fq "hmac.new(secret, identity.encode() + b'\\0' + namespace" "$ROOT/packaging/install.sh"
 grep -Fq 'vgchange --addtag "o3k_storage_${storage_scope_hex}"' "$ROOT/packaging/install.sh"
 grep -Fq 'lvchange --addtag "o3k_pool_${storage_scope_hex}"' "$ROOT/packaging/install.sh"
+grep -Fq '[[ -e "$storage_identity_path" || -L "$storage_identity_path" ]]' "$ROOT/packaging/install.sh"
+grep -Fq 'source "$(dirname "$0")/ea-storage-admission.sh"' "$ROOT/packaging/install.sh"
 # The tags must be applied before the executor service starts: verify_scope
 # rejects an untagged VG/pool as ForeignResource.
 python3 - "$ROOT/packaging/install.sh" <<'PY'
@@ -141,6 +144,9 @@ from pathlib import Path
 import sys
 
 installer = Path(sys.argv[1]).read_text()
+admission = installer.index('pre-existing Early Access storage identity transaction blocks fresh admission')
+payload = installer.index('bundle_missing_binary()')
+assert admission < payload
 vg_tag = installer.index('vgchange --addtag "o3k_storage_${storage_scope_hex}"')
 pool_tag = installer.index('lvchange --addtag "o3k_pool_${storage_scope_hex}"')
 service_start = installer.index('systemctl enable --now o3k-storage.service')

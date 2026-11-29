@@ -8,7 +8,15 @@ use o3k_domain::{
     VolumeId,
 };
 use o3k_storage::{StorageJournal, storage_payload_fingerprint};
-use std::{fs, net::TcpListener, path::Path, process::Command, time::Duration};
+use std::{
+    fs,
+    net::TcpListener,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::process::CommandExt,
+    path::Path,
+    process::{Command, Stdio},
+    time::Duration,
+};
 use tempfile::TempDir;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity};
 use uuid::Uuid;
@@ -172,6 +180,130 @@ fn certs() -> (TempDir, String) {
     (root, "spiffe://o3k/controller".into())
 }
 
+fn storage_identity(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let key = root.join("ownership.key");
+    fs::write(
+        &key,
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    )
+    .unwrap();
+    let mut key_permissions = fs::metadata(&key).unwrap().permissions();
+    key_permissions.set_mode(0o600);
+    fs::set_permissions(&key, key_permissions).unwrap();
+    if fs::metadata(&key).unwrap().uid() != 0 {
+        let status = Command::new("sudo")
+            .args(["-n", "chown", "root:root"])
+            .arg(&key)
+            .status()
+            .expect("sudo chown ownership key");
+        assert!(status.success(), "sudo chown ownership key failed");
+    }
+
+    let installation = root.join("installation.json");
+    fs::write(&installation, r#"{"installation_id":"test-installation"}"#).unwrap();
+    let mut installation_permissions = fs::metadata(&installation).unwrap().permissions();
+    installation_permissions.set_mode(0o600);
+    fs::set_permissions(&installation, installation_permissions).unwrap();
+    if fs::metadata(&installation).unwrap().uid() != 0 {
+        let status = Command::new("sudo")
+            .args(["-n", "chown", "root:root"])
+            .arg(&installation)
+            .status()
+            .expect("sudo chown installation identity");
+        assert!(status.success(), "sudo chown installation identity failed");
+    }
+    (key, installation)
+}
+
+fn storage_executor_command(
+    binary: &str,
+    root: &Path,
+    port: u16,
+    journal: &Path,
+    ownership_key: &Path,
+    installation_id: &Path,
+) -> Command {
+    let mut command = Command::new("sudo");
+    command
+        .process_group(0)
+        .arg("-n")
+        .arg("env")
+        .arg(format!("O3K_STORAGE_LISTEN=127.0.0.1:{port}"))
+        .arg(format!("O3K_STORAGE_JOURNAL={}", journal.display()))
+        .arg("O3K_STORAGE_AGENT_ID=agent-a")
+        .arg("O3K_STORAGE_AGENT_EPOCH=epoch-a")
+        .arg("O3K_STORAGE_VOLUME_GROUP=test-vg")
+        .arg("O3K_STORAGE_THIN_POOL=test-pool")
+        .arg(format!(
+            "O3K_STORAGE_OWNERSHIP_KEY_FILE={}",
+            ownership_key.display()
+        ))
+        .arg(format!(
+            "O3K_STORAGE_INSTALLATION_ID_FILE={}",
+            installation_id.display()
+        ))
+        .arg("O3K_STORAGE_CONTROLLER_IDENTITY=spiffe://o3k/controller")
+        .arg(format!(
+            "O3K_STORAGE_TLS_CERT={}",
+            root.join("server.pem").display()
+        ))
+        .arg(format!(
+            "O3K_STORAGE_TLS_KEY={}",
+            root.join("server-key.pem").display()
+        ))
+        .arg(format!(
+            "O3K_STORAGE_TLS_CLIENT_CA={}",
+            root.join("ca.pem").display()
+        ))
+        .arg(binary);
+    command
+}
+
+fn stop_executor(child: &mut std::process::Child) {
+    let process_group = format!("-{}", child.id());
+    let status = Command::new("sudo")
+        .args(["-n", "kill", "-TERM", "--"])
+        .arg(&process_group)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("sudo terminate executor process group");
+    let _ = child.wait();
+    if !status.success() {
+        let probe = Command::new("sudo")
+            .args(["-n", "kill", "-0", "--"])
+            .arg(&process_group)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("sudo probe executor process group after termination race");
+        assert!(
+            !probe.success(),
+            "executor process group remained after failed termination"
+        );
+        return;
+    }
+    let mut group_remains = true;
+    for _ in 0..20 {
+        let status = Command::new("sudo")
+            .args(["-n", "kill", "-0", "--"])
+            .arg(&process_group)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("sudo probe executor process group");
+        if !status.success() {
+            group_remains = false;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        !group_remains,
+        "executor process group remained after termination"
+    );
+}
+
 fn tls(root: &Path, with_client: bool, foreign: bool) -> ClientTlsConfig {
     let cert = if foreign { "foreign.pem" } else { "client.pem" };
     let key = if foreign {
@@ -242,6 +374,7 @@ fn valid_command(
 #[tokio::test]
 async fn process_executor_enforces_ca_signed_client_certificates() {
     let (root, _) = certs();
+    let (ownership_key, installation_id) = storage_identity(root.path());
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -249,19 +382,16 @@ async fn process_executor_enforces_ca_signed_client_certificates() {
         .port();
     let binary = env!("CARGO_BIN_EXE_o3k-storage-bin");
     let journal = root.path().join("journal.json");
-    let mut child = Command::new(binary)
-        .env("O3K_STORAGE_LISTEN", format!("127.0.0.1:{port}"))
-        .env("O3K_STORAGE_JOURNAL", &journal)
-        .env("O3K_STORAGE_AGENT_ID", "agent-a")
-        .env("O3K_STORAGE_AGENT_EPOCH", "epoch-a")
-        .env("O3K_STORAGE_VOLUME_GROUP", "test-vg")
-        .env("O3K_STORAGE_THIN_POOL", "test-pool")
-        .env("O3K_STORAGE_CONTROLLER_IDENTITY", "spiffe://o3k/controller")
-        .env("O3K_STORAGE_TLS_CERT", root.path().join("server.pem"))
-        .env("O3K_STORAGE_TLS_KEY", root.path().join("server-key.pem"))
-        .env("O3K_STORAGE_TLS_CLIENT_CA", root.path().join("ca.pem"))
-        .spawn()
-        .unwrap();
+    let mut child = storage_executor_command(
+        binary,
+        root.path(),
+        port,
+        &journal,
+        &ownership_key,
+        &installation_id,
+    )
+    .spawn()
+    .unwrap();
     for _ in 0..20 {
         if TcpListener::bind(("127.0.0.1", port)).is_err() {
             break;
@@ -306,13 +436,13 @@ async fn process_executor_enforces_ca_signed_client_certificates() {
         result.is_err(),
         "malformed command must be rejected after TLS authentication"
     );
-    child.kill().unwrap();
-    let _ = child.wait();
+    stop_executor(&mut child);
 }
 
 #[tokio::test]
 async fn process_executor_rejects_conflicting_and_stale_duplicate_commands() {
     let (root, _) = certs();
+    let (ownership_key, installation_id) = storage_identity(root.path());
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -329,19 +459,16 @@ async fn process_executor_rejects_conflicting_and_stale_duplicate_commands() {
     drop(journal);
 
     let binary = env!("CARGO_BIN_EXE_o3k-storage-bin");
-    let mut child = Command::new(binary)
-        .env("O3K_STORAGE_LISTEN", format!("127.0.0.1:{port}"))
-        .env("O3K_STORAGE_JOURNAL", &journal_path)
-        .env("O3K_STORAGE_AGENT_ID", "agent-a")
-        .env("O3K_STORAGE_AGENT_EPOCH", "epoch-a")
-        .env("O3K_STORAGE_VOLUME_GROUP", "test-vg")
-        .env("O3K_STORAGE_THIN_POOL", "test-pool")
-        .env("O3K_STORAGE_CONTROLLER_IDENTITY", "spiffe://o3k/controller")
-        .env("O3K_STORAGE_TLS_CERT", root.path().join("server.pem"))
-        .env("O3K_STORAGE_TLS_KEY", root.path().join("server-key.pem"))
-        .env("O3K_STORAGE_TLS_CLIENT_CA", root.path().join("ca.pem"))
-        .spawn()
-        .unwrap();
+    let mut child = storage_executor_command(
+        binary,
+        root.path(),
+        port,
+        &journal_path,
+        &ownership_key,
+        &installation_id,
+    )
+    .spawn()
+    .unwrap();
     for _ in 0..20 {
         if TcpListener::bind(("127.0.0.1", port)).is_err() {
             break;
@@ -375,6 +502,5 @@ async fn process_executor_rejects_conflicting_and_stale_duplicate_commands() {
         .await
         .unwrap_err();
     assert_eq!(conflict.code(), tonic::Code::FailedPrecondition);
-    child.kill().unwrap();
-    let _ = child.wait();
+    stop_executor(&mut child);
 }
