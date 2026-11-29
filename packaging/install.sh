@@ -878,6 +878,23 @@ if [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 0 ]]; then
 elif [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 1 ]]; then
   "$PREFIX/bin/o3k" installation-local-verify --data-root "$DATA_DIR" \
     || { echo "existing Early Access installation-local trust verification failed before storage scope admission" >&2; exit 1; }
+elif [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 2 ]]; then
+  identity_path="$CONFIG_DIR/installation-identity.json"
+  identity_key_path="$CONFIG_DIR/installation-local.key"
+  if [[ -e "$identity_path" || -e "$identity_key_path" ]]; then
+    [[ -f "$identity_path" && ! -L "$identity_path" && -f "$identity_key_path" && ! -L "$identity_key_path" ]] || {
+      echo "partial Early Access installation identity blocks storage admission" >&2; exit 2;
+    }
+    "$PREFIX/bin/o3k" installation-local-verify --data-root "$DATA_DIR" \
+      || { echo "interrupted Early Access installation identity verification failed before storage scope admission" >&2; exit 1; }
+  else
+    grep -Fqx "path=$identity_path" "$INSTALL_TRANSACTION" &&
+      grep -Fqx "path=$identity_key_path" "$INSTALL_TRANSACTION" || {
+        echo "transaction does not own missing Early Access identity files" >&2; exit 2;
+      }
+    "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
+      || { echo "interrupted Early Access installation-local trust provisioning failed before storage scope admission" >&2; exit 1; }
+  fi
 fi
 if [[ "$STORAGE_ENABLED" == 1 ]]; then
   # Provider namespace shared by the executor environment and the LVM scope
