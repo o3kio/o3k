@@ -708,6 +708,7 @@ mod deadline_tests {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod replay_tests {
     use super::Executor;
+    use hmac::{Hmac, Mac};
     use o3k_domain::{
         StorageAction, StorageAttachmentCommandPayload, StorageCommandEnvelope,
         StorageCommandPayload, StorageObservation, StorageOperationState,
@@ -717,7 +718,7 @@ mod replay_tests {
         LvmCommandError, LvmCommandOutput, LvmCommandRunner, LvmConfig, LvmStorageProvider,
         StorageJournal, storage_command_deadline, storage_payload_fingerprint,
     };
-    use sha2::Digest as _;
+    use sha2::Sha256;
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime};
@@ -833,14 +834,18 @@ mod replay_tests {
 
     /// Same scheme the provider uses for `LvmStorageProvider::volume_marker`.
     fn volume_marker(volume_id: VolumeId, project_id: &str) -> String {
-        let mut digest = sha2::Sha256::new();
-        digest.update(NAMESPACE.as_bytes());
-        digest.update([0u8]);
-        digest.update(volume_id.as_uuid().as_bytes());
-        digest.update([0u8]);
-        digest.update(project_id.as_bytes());
-        let hex: String = digest
+        let mut mac = Hmac::<Sha256>::new_from_slice(b"test-secret").expect("test key");
+        mac.update(b"test-installation");
+        mac.update(&[0]);
+        mac.update(NAMESPACE.as_bytes());
+        mac.update(&[0]);
+        mac.update(volume_id.as_uuid().as_bytes());
+        mac.update(&[0]);
+        mac.update(project_id.as_bytes());
+        mac.update(&[0]);
+        let hex: String = mac
             .finalize()
+            .into_bytes()
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
@@ -849,10 +854,16 @@ mod replay_tests {
 
     /// Same scheme the provider uses for `LvmStorageProvider::scope_marker`.
     fn scope_marker(kind: &str) -> String {
-        let mut digest = sha2::Sha256::new();
-        digest.update(NAMESPACE.as_bytes());
-        let hex: String = digest
+        let mut mac = Hmac::<Sha256>::new_from_slice(b"test-secret").expect("test key");
+        mac.update(b"test-installation");
+        mac.update(&[0]);
+        mac.update(NAMESPACE.as_bytes());
+        mac.update(&[0]);
+        mac.update(kind.as_bytes());
+        mac.update(&[0]);
+        let hex: String = mac
             .finalize()
+            .into_bytes()
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
