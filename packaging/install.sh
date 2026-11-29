@@ -834,11 +834,20 @@ EOF
     # Claim the operator-selected scope for O3K before the executor starts:
     # the provider's verify_scope rejects any VG/thin pool without these
     # namespace scope tags (ForeignResource) and never tags scope objects
-    # itself. The digest matches scope_marker(): sha256 over the raw
-    # namespace bytes. vgchange/lvchange --addtag is idempotent for an
+    # itself. The digest matches scope_marker(): HMAC-SHA256 over the
+    # installation identity, provider namespace, and scope kind. vgchange/lvchange --addtag is idempotent for an
     # already-present tag; tags are only ever added — never removed — and no
     # other VG/LV is touched.
-    storage_scope_hex="$(printf %s "$storage_namespace" | sha256sum | awk '{print $1}')"
+    storage_scope_hex="$(python3 - "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" "$storage_namespace" <<'PY'
+import hashlib, hmac, json, sys
+identity = json.load(open(sys.argv[1], encoding='utf-8'))['installation_id']
+secret = open(sys.argv[2], encoding='utf-8').read().strip().encode()
+namespace = sys.argv[3].encode()
+kind = b'storage'
+value = hmac.new(secret, identity.encode() + b'\\0' + namespace + b'\\0' + kind + b'\\0', hashlib.sha256).hexdigest()
+print(value)
+PY
+)"
     [[ "$storage_scope_hex" =~ ^[0-9a-f]{64}$ ]] || {
       echo "storage installer: unable to compute the provider namespace digest" >&2
       exit 1

@@ -397,7 +397,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if !metadata.file_type().is_file()
                     || metadata.uid() != 0
                     || metadata.gid() == 0
-                    || metadata.mode() & 0o077 != 0
+                    || metadata.mode() & 0o037 != 0
                     || metadata.mode() & 0o600 != 0o600
                 {
                     return Err(std::io::Error::new(
@@ -417,7 +417,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 secret
             },
             installation_id: serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(
-                env::var("O3K_STORAGE_INSTALLATION_ID_FILE")?,
+                {
+                    let path = env::var("O3K_STORAGE_INSTALLATION_ID_FILE")?;
+                    use std::os::unix::fs::MetadataExt;
+                    let metadata = std::fs::symlink_metadata(&path)?;
+                    if !metadata.file_type().is_file()
+                        || metadata.uid() != 0
+                        || metadata.gid() == 0
+                        || metadata.mode() & 0o077 != 0
+                    {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "invalid installation identity posture",
+                        )
+                        .into());
+                    }
+                    path
+                },
             )?)?
             .get("installation_id")
             .and_then(serde_json::Value::as_str)
