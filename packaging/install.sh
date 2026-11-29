@@ -1051,10 +1051,10 @@ EOF
     storage_scope_hex="$(python3 - "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" "$storage_namespace" <<'PY'
 import hashlib, hmac, json, sys
 identity = json.load(open(sys.argv[1], encoding='utf-8'))['installation_id']
-key = open(sys.argv[2], encoding='utf-8').read().strip().encode()
-namespace = sys.argv[3]
+secret = open(sys.argv[2], encoding='utf-8').read().strip().encode()
+namespace = sys.argv[3].encode()
 kind = b'storage'
-value = hmac.new(key, identity.encode() + b'\0' + namespace.encode() + b'\0' + kind + b'\0', hashlib.sha256).hexdigest()
+value = hmac.new(secret, identity.encode() + b'\0' + namespace + b'\0' + kind + b'\0', hashlib.sha256).hexdigest()
 print(value)
 PY
 )"
