@@ -1624,9 +1624,25 @@ where
         // consume provider capacity (or recreate a guest) after the delete
         // has already converged.  Fence the obsolete intent without touching
         // the already-terminal resource projection.
-        if operation.kind == "create"
-            && resource.observed_state == server_state_to_storage(ServerState::Deleted)
-        {
+        let create_superseded_by_delete = if operation.kind == "create" {
+            match o3k_store::server_state_from_storage(&resource.observed_state) {
+                Ok(ServerState::Deleted | ServerState::Deleting) => true,
+                Ok(_) => false,
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        operation_id=%operation.id,
+                        resource_id=%resource.id,
+                        resource_state=%resource.observed_state,
+                        "create reconciliation skipped: durable server state is undecodable"
+                    );
+                    return Err(ReconcileError::InvalidIntent);
+                }
+            }
+        } else {
+            false
+        };
+        if create_superseded_by_delete {
             self.store
                 .update_operation(
                     operation.id,
