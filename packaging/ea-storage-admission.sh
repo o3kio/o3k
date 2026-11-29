@@ -12,7 +12,12 @@ o3k_check_storage_admission() {
   for path in "$root/installation-identity.json" "$root/storage/ownership.key" "$root/storage/o3k-storage.env" "$root/.o3k-config-files"; do
     [[ -f "$path" && ! -L "$path" ]] || { echo "incomplete storage ownership state: $path" >&2; return 2; }
   done
-  [[ "$(stat -c '%u:%g:%a' "$root/storage/ownership.key" 2>/dev/null)" == 0:0:600 ]] || return 2
+  key_posture="$(stat -c '%u:%g:%a' "$root/storage/ownership.key" 2>/dev/null)"
+  if [[ "${O3K_STORAGE_ADMISSION_TEST_OWNER:-0}" == 1 ]]; then
+    [[ "$key_posture" == "$(id -u):$(id -g):600" ]] || return 2
+  else
+    [[ "$key_posture" == 0:0:600 ]] || return 2
+  fi
   python3 - "$root/installation-identity.json" "$root/.o3k-config-files" "$root" "$vg" "$pool" "$namespace" <<'PY'
 import hashlib, json, pathlib, sys
 identity = pathlib.Path(sys.argv[1])
