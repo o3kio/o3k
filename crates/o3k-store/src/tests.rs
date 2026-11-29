@@ -3376,6 +3376,14 @@ mod tests {
             store.insert_agent_command(&different_command).await,
             Err(StoreError::Corrupt(_))
         ));
+        let reused_command_id = AgentCommandRecord {
+            idempotency_key: "volume-create-2".to_owned(),
+            ..command.clone()
+        };
+        assert!(matches!(
+            store.insert_agent_command(&reused_command_id).await,
+            Err(StoreError::IdempotencyConflict)
+        ));
         assert_eq!(
             store
                 .get_agent_command_by_idempotency_key(&command.idempotency_key)

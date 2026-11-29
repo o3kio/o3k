@@ -111,6 +111,21 @@ async fn postgres_agent_command_idempotency_recompare_matches_sqlite() {
         "unexpected error: {error:?}"
     );
 
+    // Reusing a command ID for another idempotency key is a conflict, even
+    // though the colliding row is found by command ID rather than key.
+    let reused_command_id = AgentCommandRecord {
+        idempotency_key: "pg-volume-create-2".to_owned(),
+        ..command.clone()
+    };
+    let error = store
+        .insert_agent_command(&reused_command_id)
+        .await
+        .expect_err("command ID collision must be classified as a conflict");
+    assert!(
+        matches!(error, StoreError::IdempotencyConflict),
+        "unexpected error: {error:?}"
+    );
+
     // The durable row behind the idempotency key is unchanged.
     let existing = store
         .get_agent_command_by_idempotency_key(&command.idempotency_key)

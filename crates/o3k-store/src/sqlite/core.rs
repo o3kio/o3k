@@ -2518,9 +2518,22 @@ impl DurableStore for SqliteStore {
         match result {
             Ok(_) => Ok(command.clone()),
             Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
-                let existing = self
+                let existing = match self
                     .get_agent_command_by_idempotency_key(&command.idempotency_key)
-                    .await?;
+                    .await
+                {
+                    Ok(existing) => existing,
+                    Err(StoreError::OperationNotFound) => {
+                        return match self.get_agent_command(&command.command_id).await {
+                            Ok(_) => Err(StoreError::IdempotencyConflict),
+                            Err(StoreError::OperationNotFound) => {
+                                Err(StoreError::Database(sqlx::Error::Database(error)))
+                            }
+                            Err(error) => Err(error),
+                        };
+                    }
+                    Err(error) => return Err(error),
+                };
                 if existing.command_id == command.command_id
                     && existing.operation_id == command.operation_id
                     && existing.resource_id == command.resource_id
