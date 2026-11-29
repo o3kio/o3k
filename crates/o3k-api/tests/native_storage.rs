@@ -36,6 +36,7 @@ struct RecoveryProvider {
     observations_owned: Mutex<bool>,
     create_error: Option<StorageProviderError>,
     inspect_calls: AtomicUsize,
+    prepare_fail_once: std::sync::atomic::AtomicBool,
 }
 
 impl Default for RecoveryProvider {
@@ -45,6 +46,7 @@ impl Default for RecoveryProvider {
             observations_owned: Mutex::new(true),
             create_error: None,
             inspect_calls: AtomicUsize::default(),
+            prepare_fail_once: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -113,6 +115,14 @@ impl StorageProvider for RecoveryProvider {
         &self,
         request: &StorageAttachmentRequest,
     ) -> Result<PreparedAttachment, StorageProviderError> {
+        if self
+            .prepare_fail_once
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            // Models the release-blocking attach defect shape: a decisive
+            // provider rejection of the first attach command.
+            return Err(StorageProviderError::InvalidRequest);
+        }
         PreparedAttachment::from_provider(
             StorageProviderReference {
                 provider: "test".into(),
@@ -562,5 +572,238 @@ async fn delete_missing_volume_is_404_not_an_existence_oracle()
         )
         .await?;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+#[derive(Default)]
+struct TestAttachmentCompute {
+    attach_calls: AtomicUsize,
+}
+
+#[async_trait]
+impl o3k_reconciler::storage_workflow::ComputeAttachmentExecutor for TestAttachmentCompute {
+    async fn attach(
+        &self,
+        _attachment: &o3k_domain::VolumeAttachment,
+        _prepared: &PreparedAttachment,
+    ) -> Result<(), o3k_reconciler::storage_workflow::ComputeAttachmentError> {
+        self.attach_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn inspect(
+        &self,
+        _attachment: &o3k_domain::VolumeAttachment,
+    ) -> Result<bool, o3k_reconciler::storage_workflow::ComputeAttachmentError> {
+        Ok(false)
+    }
+
+    async fn detach(
+        &self,
+        _attachment: &o3k_domain::VolumeAttachment,
+    ) -> Result<(), o3k_reconciler::storage_workflow::ComputeAttachmentError> {
+        Ok(())
+    }
+}
+
+struct AcceptAllFence;
+
+#[async_trait]
+impl o3k_reconciler::storage_workflow::StorageControllerFence for AcceptAllFence {
+    async fn assert_current(
+        &self,
+        controller_epoch: u64,
+    ) -> Result<(), o3k_reconciler::storage_workflow::StorageWorkflowError> {
+        (controller_epoch > 0)
+            .then_some(())
+            .ok_or(o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence)
+    }
+}
+
+/// Mirrors the composition root's NativeAttachmentWorkflow: the intent comes
+/// from the durable record, the enrolled target agent id is symbolic, and the
+/// idempotency key is generation-scoped so a re-driven attempt gets a fresh
+/// durable command identity.
+struct NativeTestAttachmentWorkflow {
+    store: Arc<TestStore>,
+    inner: o3k_reconciler::storage_workflow::StorageAttachmentWorkflow<
+        TestStore,
+        RecoveryProvider,
+        TestAttachmentCompute,
+        AcceptAllFence,
+    >,
+}
+
+#[async_trait]
+impl o3k_api::NativeAttachmentWorkflow for NativeTestAttachmentWorkflow {
+    async fn attach(&self, attachment_id: Uuid) -> Result<(), String> {
+        let record = self
+            .store
+            .get_volume_attachment_v1(attachment_id)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "native attachment disappeared".to_owned())?;
+        let attachment = record.attachment;
+        self.inner
+            .attach(o3k_reconciler::storage_workflow::StorageAttachmentIntent {
+                attachment_id: attachment.id,
+                volume_id: attachment.volume_id,
+                server_id: attachment.server_id,
+                project_id: attachment.project_id.clone(),
+                access_mode: attachment.access_mode,
+                delete_on_termination: attachment.delete_on_termination,
+                controller_epoch: 7,
+                target_agent_id: "compute-agent".to_owned(),
+                target_agent_epoch: "1".to_owned(),
+                idempotency_key: format!(
+                    "native-attach:{}:{}",
+                    attachment.id, attachment.generation
+                ),
+                trace_id: format!("native-attach:{}", attachment.id),
+                deadline: "2099-01-01T00:00:00Z".to_owned(),
+            })
+            .await
+            .map(|_| ())
+            .map_err(|error| format!("{error:?}"))
+    }
+
+    async fn detach(&self, _attachment_id: Uuid) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn recover(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn native_attachment_failed_attach_can_be_retried_without_a_corpse()
+-> Result<(), Box<dyn std::error::Error>> {
+    let store = store().await?;
+    let server_id = Uuid::now_v7();
+    store
+        .insert_resource(&o3k_store::ResourceRecord {
+            id: server_id,
+            kind: "compute_instance".into(),
+            project_id: PROJECT.into(),
+            generation: 1,
+            observed_generation: 1,
+            desired_state: serde_json::to_string(&o3k_provider::CreateInstanceRequest {
+                operation_id: Uuid::now_v7(),
+                o3k_server_id: server_id,
+                project_id: PROJECT.into(),
+                name: "native-server".into(),
+                vcpus: 1,
+                memory_mib: 512,
+                flavor_id: Uuid::from_u128(1).to_string(),
+                disk_gib: 10,
+                image_id: Some(Uuid::now_v7().to_string()),
+                key_name: None,
+                keypair_id: None,
+                network_ids: Vec::new(),
+                placement_provider_id: Some("compute-1".into()),
+                placement_allocation_id: Some(Uuid::now_v7().to_string()),
+                config_drive: None,
+                idempotency_key: format!("create:{server_id}"),
+            })?,
+            observed_state: "ACTIVE".into(),
+            provider_id: None,
+        })
+        .await?;
+    let volume_id = VolumeId::new();
+    store
+        .insert_volume(&VolumeRecord {
+            volume: Volume {
+                id: volume_id,
+                project_id: PROJECT.into(),
+                name: "native".into(),
+                description: String::new(),
+                metadata: Default::default(),
+                availability_zone: None,
+                size_bytes: 1024 * 1024 * 1024,
+                volume_type: "lvm".into(),
+                backend_id: "local".into(),
+                execution_scope: StorageExecutionScope::Host("local".into()),
+                state: VolumeState::Available,
+                generation: 1,
+                operation_id: None,
+                provider_reference: None,
+            },
+            created_at: "2026-08-28T00:00:00.000".into(),
+        })
+        .await?;
+    let identity = TokenService::load(
+        store.clone(),
+        Secret::new("a-secure-signing-key-with-at-least-32-bytes".into()),
+        Duration::from_secs(3600),
+    )
+    .await?;
+    let compute = ComputeService::new_for_test(store.clone(), Arc::new(FakeComputeProvider::new()));
+    let provider = Arc::new(RecoveryProvider {
+        prepare_fail_once: std::sync::atomic::AtomicBool::new(true),
+        ..Default::default()
+    });
+    let workflow_store = store.clone();
+    let native_workflow = Arc::new(NativeTestAttachmentWorkflow {
+        store: workflow_store.clone(),
+        inner: o3k_reconciler::storage_workflow::StorageAttachmentWorkflow::new(
+            workflow_store,
+            provider.clone(),
+            Arc::new(TestAttachmentCompute::default()),
+            Arc::new(AcceptAllFence),
+        ),
+    });
+    let state = AppState::new()
+        .with_identity(identity)
+        .with_compute(compute)
+        .with_storage_store(store.clone())
+        .with_storage_provider(provider)
+        .with_native_attachment_workflow(native_workflow)
+        .with_volume_attachments_enabled(true);
+    state.set_ready(true);
+    let app = o3k_api::router_with_state(state);
+    let auth = token(&app).await?;
+    let request = serde_json::json!({"volume_attachment":{"volume_id": volume_id.to_string(), "delete_on_termination": false}});
+    let uri = format!("/v2.1/{PROJECT}/servers/{server_id}/os-volume_attachments");
+    let post = |body: String| {
+        let auth = auth.clone();
+        let uri = uri.clone();
+        Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header("x-auth-token", auth)
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+    };
+
+    // First attempt: the provider decisively rejects the attach command and
+    // the API fails closed with the durable failure.
+    let response = app.clone().oneshot(post(request.to_string())?).await?;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // Retry of the same volume+server attach: the workflow re-drives the
+    // failed record under a fresh command identity and converges.
+    let response = app.clone().oneshot(post(request.to_string())?).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+    let body: serde_json::Value = serde_json::from_slice(&body)?;
+    assert_eq!(body["volumeAttachment"]["serverId"], server_id.to_string());
+    assert_eq!(body["volumeAttachment"]["volumeId"], volume_id.to_string());
+
+    // Exactly one surviving attachment record, and it is attached.
+    let records = store.list_volume_attachments_v1(PROJECT).await?;
+    let live = records
+        .iter()
+        .filter(|record| record.attachment.volume_id == volume_id)
+        .collect::<Vec<_>>();
+    assert_eq!(live.len(), 1);
+    assert_eq!(
+        live[0].attachment.state,
+        o3k_domain::VolumeAttachmentState::Attached
+    );
+
+    // A further attach of the now in-use volume is a genuine conflict.
+    let response = app.oneshot(post(request.to_string())?).await?;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
     Ok(())
 }

@@ -598,7 +598,13 @@ impl VolumeAttachment {
                     | VolumeAttachmentState::Error
             ) | (
                 VolumeAttachmentState::Error,
-                VolumeAttachmentState::Detaching | VolumeAttachmentState::Deleted
+                VolumeAttachmentState::Detaching
+                    | VolumeAttachmentState::Deleted
+                    // A definitively failed attach may be re-attempted: the
+                    // workflow re-validates the full durable identity and
+                    // storage prepare is observe-first, so a retry never
+                    // depends on an uncompensated corpse.
+                    | VolumeAttachmentState::Preparing
             )
         );
         valid
@@ -730,6 +736,36 @@ mod tests {
             operation_id: None,
             provider_reference: None,
         }
+    }
+
+    #[test]
+    fn failed_attachment_may_be_reattempted() {
+        let attachment = VolumeAttachment {
+            id: VolumeAttachmentId::from_uuid(Uuid::from_u128(2)),
+            project_id: "project-a".to_owned(),
+            volume_id: VolumeId::from_uuid(Uuid::from_u128(1)),
+            server_id: Uuid::from_u128(3),
+            execution_scope: StorageExecutionScope::Host("host-a".to_owned()),
+            access_mode: AttachmentAccessMode::ReadWrite,
+            delete_on_termination: false,
+            state: VolumeAttachmentState::Error,
+            generation: 3,
+            operation_id: None,
+        };
+        // A definitively failed attach is re-driven by the workflow under a
+        // fresh command identity (the caller bumps the generation).
+        let mut preparing = attachment.clone();
+        preparing.state = VolumeAttachmentState::Preparing;
+        preparing.generation = 5;
+        assert!(attachment.clone().transition(preparing).is_ok());
+        // Deleted remains terminal.
+        let mut deleted = attachment;
+        deleted.state = VolumeAttachmentState::Deleted;
+        deleted.generation = 6;
+        let mut again = deleted.clone();
+        again.state = VolumeAttachmentState::Preparing;
+        again.generation = 7;
+        assert!(deleted.transition(again).is_err());
     }
 
     #[test]

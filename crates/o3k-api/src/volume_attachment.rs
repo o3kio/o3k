@@ -189,10 +189,43 @@ async fn create_native_attachment(
         },
         created_at: now_rfc3339(),
     };
-    store
-        .insert_volume_attachment_v1(&record)
-        .await
-        .map_err(|_| StatusCode::CONFLICT)?;
+    if store.insert_volume_attachment_v1(&record).await.is_err() {
+        // Compensated retry: the live-volume invariant makes the insert
+        // conflict while a previous attempt's record is still live.  A
+        // definitively failed (`error`) record for the same volume and
+        // server is re-driven under a fresh command identity instead of
+        // leaving a permanent 409 from an uncompensated corpse; the re-drive
+        // keeps the original record's parameters.  Any other live state is a
+        // genuine conflict.
+        let existing = store
+            .list_volume_attachments_v1(&record.attachment.project_id)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let failed = existing.iter().find(|candidate| {
+            candidate.attachment.volume_id == record.attachment.volume_id
+                && candidate.attachment.server_id == record.attachment.server_id
+                && candidate.attachment.state == VolumeAttachmentState::Error
+        });
+        let Some(failed) = failed else {
+            return Err(StatusCode::CONFLICT);
+        };
+        if let Some(workflow) = state.native_attachment_workflow.as_ref() {
+            if let Err(error) = workflow.attach(failed.attachment.id.as_uuid()).await {
+                tracing::warn!(
+                    attachment_id = %failed.attachment.id,
+                    error = ?error,
+                    "native attachment re-drive failed"
+                );
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+            return store
+                .get_volume_attachment_v1(failed.attachment.id.as_uuid())
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+                .ok_or(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
     // The durable V1 attachment is the canonical storage record.  The
     // generic resource row is only the existing operation-journal projection;
     // the workflow uses it as its foreign-key anchor before crossing either

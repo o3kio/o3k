@@ -213,7 +213,10 @@ where
             || record.attachment.delete_on_termination != intent.delete_on_termination
             || volume.volume.project_id != intent.project_id
             || volume.volume.state != VolumeState::Available
-            || record.attachment.state != VolumeAttachmentState::Reserved
+            || !matches!(
+                record.attachment.state,
+                VolumeAttachmentState::Reserved | VolumeAttachmentState::Error
+            )
         {
             return Err(StorageWorkflowError::InvalidIntent);
         }
@@ -1120,6 +1123,7 @@ mod tests {
 
     struct FakeStorage {
         prepare_unknown: AtomicBool,
+        prepare_fail: AtomicBool,
         prepare_calls: AtomicUsize,
     }
 
@@ -1164,6 +1168,11 @@ mod tests {
             self.prepare_calls.fetch_add(1, Ordering::SeqCst);
             if self.prepare_unknown.swap(false, Ordering::SeqCst) {
                 return Err(StorageProviderError::UnknownOutcome);
+            }
+            if self.prepare_fail.swap(false, Ordering::SeqCst) {
+                // Models the release-blocking defect shape: a decisive
+                // provider rejection of the attach command.
+                return Err(StorageProviderError::InvalidRequest);
             }
             PreparedAttachment::from_provider(
                 o3k_domain::StorageProviderReference {
@@ -1354,6 +1363,7 @@ mod tests {
             store,
             Arc::new(FakeStorage {
                 prepare_unknown: AtomicBool::new(prepare_unknown),
+                prepare_fail: AtomicBool::new(false),
                 prepare_calls: AtomicUsize::new(0),
             }),
             Arc::new(FakeCompute {
@@ -1488,6 +1498,60 @@ mod tests {
         let recovered = store.get_agent_command(&command.command_id).await.unwrap();
         let envelope = decode_command_envelope(&recovered.payload).unwrap();
         assert_eq!(envelope.controller_epoch, 7);
+    }
+
+    #[tokio::test]
+    async fn failed_attach_is_redriven_without_leaving_a_corpse() {
+        let (store, provider, compute, attachment) = fixture(false).await;
+        provider.prepare_fail.store(true, Ordering::SeqCst);
+        let workflow = StorageAttachmentWorkflow::new(
+            store.clone(),
+            provider.clone(),
+            compute.clone(),
+            Arc::new(AcceptFence),
+        );
+
+        // First attempt: the provider decisively rejects the command; the
+        // workflow must durably mark the attachment failed.
+        assert!(matches!(
+            workflow.attach(intent(&attachment)).await,
+            Err(StorageWorkflowError::Provider(
+                StorageProviderError::InvalidRequest
+            ))
+        ));
+        let failed = store
+            .get_volume_attachment_v1(attachment.id.as_uuid())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(failed.attachment.state, VolumeAttachmentState::Error);
+        let failed_command = store
+            .get_agent_command_by_idempotency_key("attach-once")
+            .await
+            .unwrap();
+        assert_eq!(failed_command.state, AgentCommandState::Failed);
+
+        // Retry with a fresh command identity re-drives the SAME durable
+        // record instead of leaving a permanent conflict.
+        let mut retry = intent(&attachment);
+        retry.idempotency_key = "attach-retry".to_owned();
+        let result = workflow.attach(retry).await.unwrap();
+        assert_eq!(result.command_state, AgentCommandState::Succeeded);
+        assert_eq!(result.attachment_state, VolumeAttachmentState::Attached);
+        assert_eq!(provider.prepare_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(compute.attach_calls.load(Ordering::SeqCst), 1);
+
+        // Exactly one attachment record survives, and it is the re-driven one.
+        let survivors = store
+            .list_volume_attachments_v1(&attachment.project_id)
+            .await
+            .unwrap();
+        assert_eq!(survivors.len(), 1);
+        assert_eq!(survivors[0].attachment.id, attachment.id);
+        assert_eq!(
+            survivors[0].attachment.state,
+            VolumeAttachmentState::Attached
+        );
     }
 
     #[tokio::test]

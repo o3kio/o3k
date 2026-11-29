@@ -1263,7 +1263,14 @@ pub(crate) fn native_storage_intent(
             .unwrap_or_else(|_| "local".to_owned()),
         target_agent_epoch: std::env::var("O3K_STORAGE_AGENT_EPOCH")
             .unwrap_or_else(|_| LOCAL_STORAGE_TARGET_AGENT_EPOCH.to_owned()),
-        idempotency_key: format!("native-{operation}:{}", attachment.id),
+        // The generation-scoped key gives every re-attempt of the same
+        // attachment (a failed attach is re-driven from its Error state) a
+        // fresh durable command identity: replaying the key replays that
+        // attempt's recorded outcome without resurrecting it.
+        idempotency_key: format!(
+            "native-{operation}:{}:{}",
+            attachment.id, attachment.generation
+        ),
         trace_id: format!("native-{operation}:{}", attachment.id),
         deadline: "2099-01-01T00:00:00.000".to_owned(),
     }
@@ -1286,6 +1293,7 @@ mod remote_protocol_tests {
     use uuid::Uuid;
 
     #[test]
+    #[allow(clippy::panic)]
     fn attachment_wire_payload_carries_typed_server_id_not_host_label() {
         let request = o3k_storage::StorageAttachmentRequest {
             attachment_id: o3k_domain::VolumeAttachmentId::from_uuid(Uuid::from_u128(41)),
