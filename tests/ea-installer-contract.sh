@@ -11,6 +11,7 @@ PROMOTE_WORKFLOW="$ROOT/.github/workflows/promote-ea-release.yml"
 PROMOTE_SCRIPT="$ROOT/packaging/promote-ea-release.sh"
 
 bash -n "$WRAPPER" "$INSTALLER" "$PREFLIGHT" "$RELEASE"
+bash -n "$ROOT/packaging/ea-storage-admission.sh"
 bash -n "$ROOT/packaging/config-env.sh" "$ROOT/tests/config-env.sh"
 bash "$ROOT/tests/config-env.sh"
 grep -Fq 'postgresql-16' "$WRAPPER"
@@ -135,6 +136,7 @@ grep -Fq 'hmac.new(key, identity.encode() + b'"'"'\0'"'"' + namespace.encode()' 
 grep -Fq 'vgchange --addtag "o3k_storage_${storage_scope_hex}"' "$ROOT/packaging/install.sh"
 grep -Fq 'lvchange --addtag "o3k_pool_${storage_scope_hex}"' "$ROOT/packaging/install.sh"
 grep -Fq '[[ -e "$storage_identity_path" || -L "$storage_identity_path" ]]' "$ROOT/packaging/install.sh"
+grep -Fq 'source "$(dirname "$0")/ea-storage-admission.sh"' "$ROOT/packaging/install.sh"
 # The tags must be applied before the executor service starts: verify_scope
 # rejects an untagged VG/pool as ForeignResource.
 python3 - "$ROOT/packaging/install.sh" <<'PY'

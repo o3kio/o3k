@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+source "$(dirname "$0")/ea-storage-admission.sh"
 PREFIX=/usr/local
 DATA_DIR=/var/lib/o3k
 CONFIG_DIR=/etc/o3k
@@ -198,6 +199,7 @@ PY
       echo "Early Access requires an empty fresh state directory: $DATA_DIR" >&2
       exit 1
     fi
+    o3k_check_storage_admission fresh "$CONFIG_DIR" "${O3K_LVM_VOLUME_GROUP:-}" "${O3K_LVM_THIN_POOL:-}" o3k
     # A fresh EA admission must not consume a half-published storage
     # ownership transaction.  Check both directory entries and symlinks before
     # installing any payload or touching the host; recovery is an explicit
@@ -212,6 +214,7 @@ PY
       fi
     done
   else
+    o3k_check_storage_admission existing "$CONFIG_DIR" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" o3k || exit 2
     # Existing EA retries must have a complete, immutable storage scope before
     # any payload/system or LVM mutation.  Missing, replaced, malformed, or
     # ledger-divergent state is ambiguous and therefore fails closed.
