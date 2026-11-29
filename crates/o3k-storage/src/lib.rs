@@ -1564,6 +1564,19 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
         let Some(entry) = matches.into_iter().next() else {
             return Err(StorageProviderError::NotFound);
         };
+        if entry
+            .tags
+            .iter()
+            .any(|tag| tag.starts_with("o3k_owner_") || tag.starts_with("o3k_volume_owner_"))
+            && entry
+                .tags
+                .iter()
+                .filter(|tag| tag.starts_with("o3k_owner_") || tag.starts_with("o3k_volume_owner_"))
+                .count()
+                != 1
+        {
+            return Err(StorageProviderError::Conflict);
+        }
         if entry.lv_name != expected_name {
             return Err(StorageProviderError::ForeignResource);
         }
@@ -2328,6 +2341,26 @@ mod tests {
             .expect_err("duplicate ownership markers must conflict");
 
         assert_eq!(error, StorageProviderError::Conflict);
+        provider.runner.assert_consumed();
+    }
+
+    #[tokio::test]
+    async fn conflicting_owner_tags_are_foreign() {
+        let markers = scripted_provider(Vec::new());
+        let marker = markers.volume_marker(volume().volume_id, "project-a");
+        let provider = scripted_provider(vec![
+            vgs_with_storage_tag(&markers),
+            thin_pool_check(valid_scope_entries(&markers)),
+            owned_lv_select(vec![lv_entry(
+                "o3k-v-00000000000000000000000000000007",
+                &format!("{marker},o3k_volume_owner_conflict"),
+                "Vwi-aotz--",
+            )]),
+        ]);
+        assert_eq!(
+            provider.inspect_volume(&volume()).await,
+            Err(StorageProviderError::Conflict)
+        );
         provider.runner.assert_consumed();
     }
 

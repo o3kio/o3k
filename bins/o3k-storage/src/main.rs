@@ -390,9 +390,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             volume_group: env::var("O3K_STORAGE_VOLUME_GROUP")?,
             thin_pool: env::var("O3K_STORAGE_THIN_POOL")?,
             provider_namespace: env::var("O3K_STORAGE_NAMESPACE").unwrap_or_else(|_| "o3k".into()),
-            ownership_secret: std::fs::read_to_string(env::var("O3K_STORAGE_OWNERSHIP_KEY_FILE")?)?
-                .trim()
-                .to_owned(),
+            ownership_secret: {
+                use std::os::unix::fs::MetadataExt;
+                let path = env::var("O3K_STORAGE_OWNERSHIP_KEY_FILE")?;
+                let metadata = std::fs::symlink_metadata(&path)?;
+                if !metadata.file_type().is_file()
+                    || metadata.uid() != 0
+                    || metadata.gid() == 0
+                    || metadata.mode() & 0o077 != 0
+                    || metadata.mode() & 0o600 != 0o600
+                {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "invalid storage ownership key posture",
+                    )
+                    .into());
+                }
+                let secret = std::fs::read_to_string(path)?.trim().to_owned();
+                if secret.len() != 64 || !secret.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "invalid storage ownership key format",
+                    )
+                    .into());
+                }
+                secret
+            },
             installation_id: serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(
                 env::var("O3K_STORAGE_INSTALLATION_ID_FILE")?,
             )?)?
