@@ -132,7 +132,7 @@ grep -Fq 'storage_pool_mapper}_tmeta' "$ROOT/packaging/install.sh"
 # The installer claims the operator-selected VG/thin pool for O3K with the
 # installation-bound HMAC scope tags (scope_marker: key + installation ID).
 grep -Fq 'storage_namespace="o3k"' "$ROOT/packaging/install.sh"
-grep -Fq 'hmac.new(key, identity.encode() + b'"'"'\0'"'"' + namespace.encode()' "$ROOT/packaging/install.sh"
+grep -Fq "hmac.new(secret, identity.encode() + b'\\0' + namespace" "$ROOT/packaging/install.sh"
 grep -Fq 'vgchange --addtag "o3k_storage_${storage_scope_hex}"' "$ROOT/packaging/install.sh"
 grep -Fq 'lvchange --addtag "o3k_pool_${storage_scope_hex}"' "$ROOT/packaging/install.sh"
 grep -Fq '[[ -e "$storage_identity_path" || -L "$storage_identity_path" ]]' "$ROOT/packaging/install.sh"
