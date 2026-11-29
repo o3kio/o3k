@@ -10,6 +10,7 @@ VG_STATE="$WORK/vg.state"
 export WORK
 printf 'foreign-vg:untagged\nforeign-pool:untagged\n' >"$VG_STATE"
 mkdir -p "$CONFIG_DIR/storage" "$WORK/bin"
+source "$ROOT/packaging/ea-storage-admission.sh"
 printf '0\n' >"$WORK/invocations"
 for command in vgchange lvchange; do
   cat >"$WORK/bin/$command" <<'EOF'
@@ -24,18 +25,7 @@ done
 # This mirrors the installer’s pre-LVM admission boundary and intentionally
 # invokes the real installer source for the ordering assertion below.
 guard() {
-  local path
-  for path in "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" \
-    "$CONFIG_DIR/storage/o3k-storage.env" "$CONFIG_DIR/.o3k-config-files"; do
-    [[ -f "$path" && ! -L "$path" ]] || return 2
-  done
-  [[ "$(stat -c '%u:%g:%a' "$CONFIG_DIR/storage/ownership.key")" == 0:0:600 ]] || return 2
-  grep -Fqx 'O3K_STORAGE_VOLUME_GROUP=owned-vg' "$CONFIG_DIR/storage/o3k-storage.env" || return 2
-  grep -Fqx 'O3K_STORAGE_THIN_POOL=owned-pool' "$CONFIG_DIR/storage/o3k-storage.env" || return 2
-  grep -Fqx 'O3K_STORAGE_NAMESPACE=o3k' "$CONFIG_DIR/storage/o3k-storage.env" || return 2
-  grep -Fqx "O3K_STORAGE_OWNERSHIP_KEY_FILE=$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env" || return 2
-  grep -Fqx "O3K_STORAGE_INSTALLATION_ID_FILE=$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/o3k-storage.env" || return 2
-  return 0
+  o3k_check_storage_admission existing "$CONFIG_DIR" owned-vg owned-pool o3k
 }
 mutate() { PATH="$WORK/bin:$PATH" vgchange --addtag forged owned-vg; PATH="$WORK/bin:$PATH" lvchange --addtag forged owned-vg/owned-pool; }
 assert_blocked() {
@@ -72,6 +62,14 @@ O3K_STORAGE_OWNERSHIP_KEY_FILE=$CONFIG_DIR/storage/ownership.key
 O3K_STORAGE_INSTALLATION_ID_FILE=$CONFIG_DIR/installation-identity.json
 EOF
 printf 'ledger\n' >"$CONFIG_DIR/.o3k-config-files"
+python3 - "$CONFIG_DIR" <<'PY'
+import hashlib, pathlib, sys
+r = pathlib.Path(sys.argv[1])
+rows = []
+for rel in ('installation-identity.json', 'storage/ownership.key', 'storage/o3k-storage.env'):
+    rows.append('o3k-config-file-v1\t%s\t%s' % (rel, hashlib.sha256((r / rel).read_bytes()).hexdigest()))
+(r / '.o3k-config-files').write_text('\n'.join(rows) + '\n')
+PY
 for case_name in replaced-identity malformed-identity alternate-vg alternate-pool; do
   case "$case_name" in
     replaced-identity) printf '{"installation_id":"other"}\n' >"$CONFIG_DIR/installation-identity.json" ;;
