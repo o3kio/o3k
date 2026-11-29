@@ -382,7 +382,14 @@ where
             || record.attachment.server_id != intent.server_id
             || record.attachment.access_mode != intent.access_mode
             || record.attachment.delete_on_termination != intent.delete_on_termination
-            || record.attachment.state != VolumeAttachmentState::Attached
+            // Attached is the normal release; Error covers a failed attach
+            // whose server is being deleted — the domain is gone, so the
+            // release drives Error -> Detaching (a legal transition) and
+            // terminates the storage side without a live compute domain.
+            || !matches!(
+                record.attachment.state,
+                VolumeAttachmentState::Attached | VolumeAttachmentState::Error
+            )
         {
             return Err(StorageWorkflowError::InvalidIntent);
         }
@@ -1567,6 +1574,54 @@ mod tests {
         assert_eq!(
             survivors[0].attachment.state,
             VolumeAttachmentState::Deleted
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_releases_a_failed_attachment_from_error() {
+        let (store, provider, compute, attachment) = fixture(false).await;
+        provider.prepare_fail.store(true, Ordering::SeqCst);
+        let workflow = StorageAttachmentWorkflow::new(
+            store.clone(),
+            provider.clone(),
+            compute.clone(),
+            Arc::new(AcceptFence),
+        );
+        assert!(matches!(
+            workflow.attach(intent(&attachment)).await,
+            Err(StorageWorkflowError::Provider(
+                StorageProviderError::InvalidRequest
+            ))
+        ));
+        assert_eq!(
+            store
+                .get_volume_attachment_v1(attachment.id.as_uuid())
+                .await
+                .unwrap()
+                .unwrap()
+                .attachment
+                .state,
+            VolumeAttachmentState::Error
+        );
+
+        // Server delete with a failed attachment: the release drives the
+        // Error record through the normal detach/terminate path (the domain
+        // is gone; the storage terminate is idempotent) instead of leaking.
+        let mut detach = intent(&attachment);
+        detach.idempotency_key = "detach-delete".to_owned();
+        let result = workflow.detach(detach).await.unwrap();
+        assert_eq!(result.command_state, AgentCommandState::Succeeded);
+        assert_eq!(result.attachment_state, VolumeAttachmentState::Deleted);
+        assert_eq!(provider.terminate_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            store
+                .get_volume(attachment.volume_id.as_uuid())
+                .await
+                .unwrap()
+                .unwrap()
+                .volume
+                .state,
+            VolumeState::Available
         );
     }
 

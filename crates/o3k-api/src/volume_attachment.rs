@@ -500,6 +500,11 @@ pub(crate) async fn delete_volume_attachment(
         {
             return compute_error(ComputeError::NotFound).into_response();
         }
+        // An already-released attachment (e.g. the server's delete released
+        // it) is an idempotent success, not a failure.
+        if record.attachment.state == VolumeAttachmentState::Deleted {
+            return StatusCode::NO_CONTENT.into_response();
+        }
         if let Some(workflow) = state.native_attachment_workflow.as_ref() {
             if workflow
                 .detach(record.attachment.id.as_uuid())

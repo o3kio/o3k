@@ -751,6 +751,11 @@ pub struct ComputeService {
     cinder: Option<Arc<dyn VolumeAttachmentProvider>>,
     attachments: AttachmentOrchestrator,
     binding_projector: Option<Arc<dyn PortBindingProjector>>,
+    /// Releases native volume attachments when a server reaches terminal
+    /// deletion. Wired by the composition root against the durable storage
+    /// attachment workflow; `None` leaves the delete path unchanged on
+    /// hosts without native storage.
+    volume_attachment_releaser: Option<Arc<dyn NativeVolumeAttachmentReleaser>>,
     /// Serializes the orphan-endpoint repair sweep (#1035) against the create
     /// paths that make a non-terminal server durably reference an existing
     /// port. Both the repair pass and the create's durable-intent persist take
@@ -777,6 +782,24 @@ pub struct ComputeService {
 
 #[derive(Clone)]
 pub struct ProviderBackend(Arc<dyn ComputeProvider>);
+
+/// Releases the native volume attachments of a server reaching terminal
+/// deletion. Implemented by the composition root against the durable
+/// storage attachment workflow, so a server delete drives each live
+/// attachment through the same fenced detach/terminate path as an explicit
+/// detach (observe-before-destructive, deterministic command identity so a
+/// replayed delete never double-detaches). A server delete releases
+/// attachments only — the volumes themselves are never deleted.
+#[async_trait]
+pub trait NativeVolumeAttachmentReleaser: Send + Sync {
+    /// Drive every live native volume attachment of `server_id` through the
+    /// storage release workflow and return once each has terminated.
+    async fn release_server_volume_attachments(
+        &self,
+        project_id: &str,
+        server_id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+}
 
 /// Projects terminal compute outcomes into the durable port binding state
 /// owned by the network control plane. Implementations are provided by the
@@ -2189,6 +2212,62 @@ mod tests {
             service.show_server("project-a", server.id).await,
             Err(ComputeError::NotFound)
         ));
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct RecordingVolumeReleaser {
+        calls: std::sync::Mutex<Vec<(String, Uuid)>>,
+    }
+
+    #[async_trait]
+    impl NativeVolumeAttachmentReleaser for RecordingVolumeReleaser {
+        async fn release_server_volume_attachments(
+            &self,
+            project_id: &str,
+            server_id: Uuid,
+        ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            self.calls
+                .lock()
+                .map_err(|_| std::io::Error::other("releaser lock poisoned"))?
+                .push((project_id.to_owned(), server_id));
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn delete_releases_native_volume_attachments_at_every_terminal_seat()
+    -> Result<(), ComputeError> {
+        let recorder = Arc::new(RecordingVolumeReleaser::default());
+        let service = service("delete-volume-release")
+            .await?
+            .with_volume_attachment_releaser(recorder.clone());
+        let flavor = service.flavors()[0].id;
+        let server = service
+            .create_server(
+                "project-a",
+                "server-with-volume".to_owned(),
+                "image-1".to_owned(),
+                flavor,
+                vec!["network-1".to_owned()],
+                "delete-volume-release".to_owned(),
+            )
+            .await?;
+
+        // Main provider-path terminal seat: the delete converged and the
+        // release ran for this server exactly once.
+        service.delete_server("project-a", server.id).await?;
+        // The retry seat (server already Deleted) replays the release so a
+        // delete that crashed mid-cleanup finishes it; the workflow-level
+        // command identity prevents a double-detach.
+        service.delete_server("project-a", server.id).await?;
+
+        let calls = recorder.calls.lock().map_err(|_| ComputeError::Conflict)?;
+        assert_eq!(calls.len(), 2, "main seat and retry seat each release once");
+        for (project_id, server_id) in calls.iter() {
+            assert_eq!(project_id, "project-a");
+            assert_eq!(*server_id, server.id.as_uuid());
+        }
         Ok(())
     }
 

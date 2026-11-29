@@ -807,3 +807,136 @@ async fn native_attachment_failed_attach_can_be_retried_without_a_corpse()
     assert_eq!(response.status(), StatusCode::CONFLICT);
     Ok(())
 }
+
+#[tokio::test]
+async fn native_attachment_delete_is_idempotent_after_release()
+-> Result<(), Box<dyn std::error::Error>> {
+    let store = store().await?;
+    let server_id = Uuid::now_v7();
+    store
+        .insert_resource(&o3k_store::ResourceRecord {
+            id: server_id,
+            kind: "compute_instance".into(),
+            project_id: PROJECT.into(),
+            generation: 1,
+            observed_generation: 1,
+            desired_state: serde_json::to_string(&o3k_provider::CreateInstanceRequest {
+                operation_id: Uuid::now_v7(),
+                o3k_server_id: server_id,
+                project_id: PROJECT.into(),
+                name: "native-server".into(),
+                vcpus: 1,
+                memory_mib: 512,
+                flavor_id: Uuid::from_u128(1).to_string(),
+                disk_gib: 10,
+                image_id: Some(Uuid::now_v7().to_string()),
+                key_name: None,
+                keypair_id: None,
+                network_ids: Vec::new(),
+                placement_provider_id: Some("compute-1".into()),
+                placement_allocation_id: Some(Uuid::now_v7().to_string()),
+                config_drive: None,
+                idempotency_key: format!("create:{server_id}"),
+            })?,
+            observed_state: "ACTIVE".into(),
+            provider_id: None,
+        })
+        .await?;
+    let volume_id = VolumeId::new();
+    store
+        .insert_volume(&VolumeRecord {
+            volume: Volume {
+                id: volume_id,
+                project_id: PROJECT.into(),
+                name: "native".into(),
+                description: String::new(),
+                metadata: Default::default(),
+                availability_zone: None,
+                size_bytes: 1024 * 1024 * 1024,
+                volume_type: "lvm".into(),
+                backend_id: "local".into(),
+                execution_scope: StorageExecutionScope::Host("local".into()),
+                state: VolumeState::Available,
+                generation: 1,
+                operation_id: None,
+                provider_reference: None,
+            },
+            created_at: "2026-08-28T00:00:00.000".into(),
+        })
+        .await?;
+    let identity = TokenService::load(
+        store.clone(),
+        Secret::new("a-secure-signing-key-with-at-least-32-bytes".into()),
+        Duration::from_secs(3600),
+    )
+    .await?;
+    let compute = ComputeService::new_for_test(store.clone(), Arc::new(FakeComputeProvider::new()));
+    let provider = Arc::new(RecoveryProvider::default());
+    let workflow_store = store.clone();
+    let native_workflow = Arc::new(NativeTestAttachmentWorkflow {
+        store: workflow_store.clone(),
+        inner: o3k_reconciler::storage_workflow::StorageAttachmentWorkflow::new(
+            workflow_store,
+            provider.clone(),
+            Arc::new(TestAttachmentCompute::default()),
+            Arc::new(AcceptAllFence),
+        ),
+    });
+    let state = AppState::new()
+        .with_identity(identity)
+        .with_compute(compute)
+        .with_storage_store(store.clone())
+        .with_storage_provider(provider)
+        .with_native_attachment_workflow(native_workflow)
+        .with_volume_attachments_enabled(true);
+    state.set_ready(true);
+    let app = o3k_api::router_with_state(state);
+    let auth = token(&app).await?;
+    let attach_uri = format!("/v2.1/{PROJECT}/servers/{server_id}/os-volume_attachments");
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(&attach_uri)
+                .header("x-auth-token", &auth)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"volume_attachment":{"volume_id": volume_id.to_string(), "delete_on_termination": false}}).to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+    let body: serde_json::Value = serde_json::from_slice(&body)?;
+    let attachment_id = body["volumeAttachment"]["attachment_id"]
+        .as_str()
+        .ok_or("missing attachment id")?
+        .to_owned();
+    let delete_uri = format!("{attach_uri}/{attachment_id}");
+
+    // Explicit detach on the (already deleted-domain) server converges, and
+    // repeating it after release is a clean idempotent success — never a 503.
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(&delete_uri)
+                .header("x-auth-token", &auth)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(&delete_uri)
+                .header("x-auth-token", &auth)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    Ok(())
+}

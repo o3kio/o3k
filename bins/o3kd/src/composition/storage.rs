@@ -1049,6 +1049,49 @@ impl o3k_reconciler::storage_workflow::ComputeAttachmentExecutor
     }
 }
 
+/// Server-delete release of native volume attachments: enumerates the
+/// server's live attachments from the durable store and drives each through
+/// the same fenced detach/terminate workflow as an explicit detach.  The
+/// workflow's deterministic command identity makes every call idempotent, so
+/// a replayed server delete replays recorded outcomes instead of
+/// double-detaching.  Releases attachments only — volumes are never deleted.
+pub(crate) struct NativeVolumeAttachmentReleaser {
+    pub(crate) store: Arc<o3k_store::O3kStore>,
+    pub(crate) workflow: Arc<dyn o3k_api::NativeAttachmentWorkflow>,
+}
+
+#[async_trait]
+impl o3k_compute::NativeVolumeAttachmentReleaser for NativeVolumeAttachmentReleaser {
+    async fn release_server_volume_attachments(
+        &self,
+        project_id: &str,
+        server_id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let records = self
+            .store
+            .list_volume_attachments_v1(project_id)
+            .await
+            .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> {
+                Box::new(std::io::Error::other(error.to_string()))
+            })?;
+        for record in records {
+            let attachment = &record.attachment;
+            if attachment.server_id != server_id
+                || attachment.state == o3k_domain::VolumeAttachmentState::Deleted
+            {
+                continue;
+            }
+            self.workflow
+                .detach(attachment.id.as_uuid())
+                .await
+                .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> {
+                    Box::new(std::io::Error::other(error))
+                })?;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct NativeStorageAttachmentWorkflow {
     pub(crate) store: Arc<o3k_store::O3kStore>,
     pub(crate) controller_epoch: u64,
@@ -1972,6 +2015,415 @@ mod storage_lease_drain_tests {
         drop(fence);
         drop(probe);
         std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+mod releaser_tests {
+    use super::NativeVolumeAttachmentReleaser as ReleaserImpl;
+    use async_trait::async_trait;
+    use o3k_api::NativeAttachmentWorkflow as _;
+    use o3k_compute::NativeVolumeAttachmentReleaser as _;
+    use o3k_domain::{
+        AttachmentAccessMode, StorageCapabilities, StorageExecutionScope, Volume, VolumeAttachment,
+        VolumeAttachmentId, VolumeAttachmentState, VolumeId, VolumeState,
+    };
+    use o3k_reconciler::storage_workflow::{
+        ComputeAttachmentError, ComputeAttachmentExecutor, StorageAttachmentIntent,
+        StorageAttachmentWorkflow, StorageControllerFence,
+    };
+    use o3k_storage::{
+        PreparedAttachment, StorageAttachmentObservation, StorageProvider, StorageProviderError,
+        StorageSnapshotObservation, StorageSnapshotRequest, StorageVolumeObservation,
+        StorageVolumeRequest,
+    };
+    use o3k_store::{DurableStore, O3kStore, ResourceRecord, StorageRepository, VolumeRecord};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use uuid::Uuid;
+
+    #[derive(Default)]
+    struct FakeStorage {
+        terminate_calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl StorageProvider for FakeStorage {
+        async fn capabilities(&self) -> Result<StorageCapabilities, StorageProviderError> {
+            Ok(StorageCapabilities {
+                create_volume: true,
+                snapshots: false,
+                attachment: true,
+                capacity_bytes: 1_000_000,
+                allocated_bytes: 0,
+                allocation_unit_bytes: 4096,
+            })
+        }
+
+        async fn create_volume(
+            &self,
+            _request: &StorageVolumeRequest,
+        ) -> Result<StorageVolumeObservation, StorageProviderError> {
+            unreachable!()
+        }
+
+        async fn inspect_volume(
+            &self,
+            _request: &StorageVolumeRequest,
+        ) -> Result<StorageVolumeObservation, StorageProviderError> {
+            unreachable!()
+        }
+
+        async fn delete_volume(
+            &self,
+            _request: &StorageVolumeRequest,
+        ) -> Result<(), StorageProviderError> {
+            unreachable!()
+        }
+
+        async fn prepare_attachment(
+            &self,
+            request: &o3k_storage::StorageAttachmentRequest,
+        ) -> Result<PreparedAttachment, StorageProviderError> {
+            PreparedAttachment::from_provider(
+                o3k_domain::StorageProviderReference {
+                    provider: "fake".to_owned(),
+                    resource_id: "owned-fake-volume".to_owned(),
+                },
+                "/dev/fake".to_owned(),
+                request.attachment_id,
+                request.volume_id,
+            )
+        }
+
+        async fn inspect_attachment(
+            &self,
+            request: &o3k_storage::StorageAttachmentRequest,
+        ) -> Result<StorageAttachmentObservation, StorageProviderError> {
+            Ok(StorageAttachmentObservation {
+                attachment_id: request.attachment_id,
+                volume_id: request.volume_id,
+                host_id: request.host_id.clone(),
+                attached: false,
+                provider_reference: o3k_domain::StorageProviderReference {
+                    provider: "fake".to_owned(),
+                    resource_id: "owned-fake-volume".to_owned(),
+                },
+            })
+        }
+
+        async fn terminate_attachment(
+            &self,
+            request: &o3k_storage::StorageAttachmentRequest,
+        ) -> Result<StorageAttachmentObservation, StorageProviderError> {
+            self.terminate_calls.fetch_add(1, Ordering::SeqCst);
+            self.inspect_attachment(request).await
+        }
+
+        async fn create_snapshot(
+            &self,
+            _request: &StorageSnapshotRequest,
+        ) -> Result<StorageSnapshotObservation, StorageProviderError> {
+            unreachable!()
+        }
+
+        async fn delete_snapshot(
+            &self,
+            _request: &StorageSnapshotRequest,
+        ) -> Result<(), StorageProviderError> {
+            unreachable!()
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeCompute {
+        detach_calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ComputeAttachmentExecutor for FakeCompute {
+        async fn attach(
+            &self,
+            _attachment: &VolumeAttachment,
+            _prepared: &PreparedAttachment,
+        ) -> Result<(), ComputeAttachmentError> {
+            Ok(())
+        }
+
+        async fn inspect(
+            &self,
+            _attachment: &VolumeAttachment,
+        ) -> Result<bool, ComputeAttachmentError> {
+            Ok(false)
+        }
+
+        async fn detach(
+            &self,
+            _attachment: &VolumeAttachment,
+        ) -> Result<(), ComputeAttachmentError> {
+            self.detach_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    struct AcceptFence;
+
+    #[async_trait]
+    impl StorageControllerFence for AcceptFence {
+        async fn assert_current(
+            &self,
+            controller_epoch: u64,
+        ) -> Result<(), o3k_reconciler::storage_workflow::StorageWorkflowError> {
+            (controller_epoch > 0)
+                .then_some(())
+                .ok_or(o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence)
+        }
+    }
+
+    /// Mirrors the composition root's NativeAttachmentWorkflow: the intent
+    /// comes from the durable record and the idempotency key is
+    /// generation-scoped.
+    struct TestAttachmentWorkflow {
+        store: Arc<O3kStore>,
+        inner: StorageAttachmentWorkflow<O3kStore, FakeStorage, FakeCompute, AcceptFence>,
+    }
+
+    #[async_trait]
+    impl o3k_api::NativeAttachmentWorkflow for TestAttachmentWorkflow {
+        async fn attach(&self, attachment_id: Uuid) -> Result<(), String> {
+            self.drive(attachment_id, "attach").await
+        }
+
+        async fn detach(&self, attachment_id: Uuid) -> Result<(), String> {
+            self.drive(attachment_id, "detach").await
+        }
+
+        async fn recover(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    impl TestAttachmentWorkflow {
+        async fn drive(&self, attachment_id: Uuid, operation: &str) -> Result<(), String> {
+            let record = self
+                .store
+                .get_volume_attachment_v1(attachment_id)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "attachment disappeared".to_owned())?;
+            let attachment = record.attachment;
+            let intent = StorageAttachmentIntent {
+                attachment_id: attachment.id,
+                volume_id: attachment.volume_id,
+                server_id: attachment.server_id,
+                project_id: attachment.project_id.clone(),
+                access_mode: attachment.access_mode,
+                delete_on_termination: attachment.delete_on_termination,
+                controller_epoch: 7,
+                target_agent_id: "compute-agent".to_owned(),
+                target_agent_epoch: "1".to_owned(),
+                idempotency_key: format!(
+                    "native-{operation}:{}:{}",
+                    attachment.id, attachment.generation
+                ),
+                trace_id: format!("native-{operation}:{}", attachment.id),
+                deadline: o3k_storage::storage_command_deadline(
+                    std::time::SystemTime::now(),
+                    o3k_storage::STORAGE_COMMAND_DEADLINE,
+                )
+                .ok_or_else(|| "deadline out of range".to_owned())?,
+            };
+            let result = if operation == "attach" {
+                self.inner.attach(intent).await
+            } else {
+                self.inner.detach(intent).await
+            };
+            result.map(|_| ()).map_err(|error| format!("{error:?}"))
+        }
+    }
+
+    fn volume(project_id: &str, id: Uuid) -> Volume {
+        Volume {
+            id: VolumeId::from_uuid(id),
+            project_id: project_id.to_owned(),
+            name: "volume".to_owned(),
+            description: String::new(),
+            metadata: std::collections::BTreeMap::new(),
+            availability_zone: None,
+            size_bytes: 4096,
+            volume_type: "lvm-thin".to_owned(),
+            backend_id: "backend-a".to_owned(),
+            execution_scope: StorageExecutionScope::Host("host-a".to_owned()),
+            state: VolumeState::Available,
+            generation: 1,
+            operation_id: None,
+            provider_reference: None,
+        }
+    }
+
+    fn attachment_record(
+        project_id: &str,
+        volume_id: VolumeId,
+        server_id: Uuid,
+        id: Uuid,
+        state: VolumeAttachmentState,
+    ) -> o3k_store::VolumeAttachmentRecordV1 {
+        o3k_store::VolumeAttachmentRecordV1 {
+            attachment: VolumeAttachment {
+                id: VolumeAttachmentId::from_uuid(id),
+                project_id: project_id.to_owned(),
+                volume_id,
+                server_id,
+                execution_scope: StorageExecutionScope::Host("host-a".to_owned()),
+                access_mode: AttachmentAccessMode::ReadWrite,
+                delete_on_termination: false,
+                state,
+                generation: 1,
+                operation_id: None,
+            },
+            created_at: "now".to_owned(),
+        }
+    }
+
+    async fn fixture() -> Result<
+        (
+            Arc<O3kStore>,
+            Arc<FakeStorage>,
+            Arc<FakeCompute>,
+            Arc<TestAttachmentWorkflow>,
+            Arc<ReleaserImpl>,
+        ),
+        Box<dyn std::error::Error>,
+    > {
+        let store = Arc::new(O3kStore::connect_sqlite_memory().await?);
+        let provider = Arc::new(FakeStorage::default());
+        let compute = Arc::new(FakeCompute::default());
+        let workflow = Arc::new(TestAttachmentWorkflow {
+            store: store.clone(),
+            inner: StorageAttachmentWorkflow::new(
+                store.clone(),
+                provider.clone(),
+                compute.clone(),
+                Arc::new(AcceptFence),
+            ),
+        });
+        let releaser = Arc::new(ReleaserImpl {
+            store: store.clone(),
+            workflow: workflow.clone(),
+        });
+        Ok((store, provider, compute, workflow, releaser))
+    }
+
+    #[tokio::test]
+    async fn server_delete_releases_attachments_once_and_leaves_others_untouched()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (store, provider, compute, workflow, releaser) = fixture().await?;
+        let server = Uuid::from_u128(90);
+        let other_server = Uuid::from_u128(91);
+
+        let owned = (Uuid::from_u128(80), Uuid::from_u128(81));
+        let other = (Uuid::from_u128(82), Uuid::from_u128(83));
+        let terminal = (Uuid::from_u128(84), Uuid::from_u128(85));
+
+        for (volume_id, attachment_id) in [owned, other, terminal] {
+            let volume_id = VolumeId::from_uuid(volume_id);
+            store
+                .insert_volume(&VolumeRecord {
+                    volume: volume("project-a", volume_id.as_uuid()),
+                    created_at: "now".to_owned(),
+                })
+                .await?;
+            let state = if attachment_id == terminal.1 {
+                VolumeAttachmentState::Deleted
+            } else {
+                VolumeAttachmentState::Reserved
+            };
+            let record = attachment_record(
+                "project-a",
+                volume_id,
+                if attachment_id == other.1 {
+                    other_server
+                } else {
+                    server
+                },
+                attachment_id,
+                state,
+            );
+            store.insert_volume_attachment_v1(&record).await?;
+            store
+                .insert_resource(&ResourceRecord {
+                    id: attachment_id,
+                    kind: "native_volume_attachment".to_owned(),
+                    project_id: "project-a".to_owned(),
+                    generation: 1,
+                    observed_generation: 1,
+                    desired_state: "attached".to_owned(),
+                    observed_state: "reserved".to_owned(),
+                    provider_id: None,
+                })
+                .await?;
+            if state == VolumeAttachmentState::Reserved {
+                workflow.attach(attachment_id).await?;
+            }
+        }
+
+        // Server delete: only this server's live attachment is released.
+        releaser
+            .release_server_volume_attachments("project-a", server)
+            .await
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+
+        let owned_record = store
+            .get_volume_attachment_v1(owned.1)
+            .await?
+            .expect("owned attachment");
+        assert_eq!(
+            owned_record.attachment.state,
+            VolumeAttachmentState::Deleted
+        );
+        assert_eq!(
+            store
+                .get_volume(owned.0)
+                .await?
+                .expect("owned volume")
+                .volume
+                .state,
+            VolumeState::Available
+        );
+        assert_eq!(provider.terminate_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(compute.detach_calls.load(Ordering::SeqCst), 1);
+
+        // Another server's attachment and the terminal record are untouched.
+        let other_record = store
+            .get_volume_attachment_v1(other.1)
+            .await?
+            .expect("other attachment");
+        assert_eq!(
+            other_record.attachment.state,
+            VolumeAttachmentState::Attached
+        );
+        assert_eq!(
+            store
+                .get_volume(other.0)
+                .await?
+                .expect("other volume")
+                .volume
+                .state,
+            VolumeState::InUse
+        );
+
+        // A replayed server delete finds no live attachment and double-detaches
+        // nothing.
+        releaser
+            .release_server_volume_attachments("project-a", server)
+            .await
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        assert_eq!(provider.terminate_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(compute.detach_calls.load(Ordering::SeqCst), 1);
         Ok(())
     }
 }

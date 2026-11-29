@@ -405,6 +405,7 @@ fn compute_error_at(error: ComputeError, _phase: &'static str) -> axum::response
         | ComputeError::Reconcile(_)
         | ComputeError::Provider(_)
         | ComputeError::EndpointRelease(_)
+        | ComputeError::VolumeAttachmentRelease(_)
         | ComputeError::Metering(_) => keystone_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Internal Server Error",
