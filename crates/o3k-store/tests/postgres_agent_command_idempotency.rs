@@ -111,6 +111,50 @@ async fn postgres_agent_command_idempotency_recompare_matches_sqlite() {
         "unexpected error: {error:?}"
     );
 
+    // The same idempotency key cannot be rebound to another canonical
+    // resource, even if that other resource and its operation both exist.
+    let other_resource_id = Uuid::now_v7();
+    let other_operation_id = Uuid::now_v7();
+    store
+        .insert_resource(&ResourceRecord {
+            id: other_resource_id,
+            kind: "volume".to_owned(),
+            project_id: "project-a".to_owned(),
+            generation: 1,
+            observed_generation: 1,
+            desired_state: "available".to_owned(),
+            observed_state: "available".to_owned(),
+            provider_id: None,
+        })
+        .await
+        .expect("other canonical resource");
+    store
+        .insert_operation(&OperationRecord {
+            id: other_operation_id,
+            resource_id: other_resource_id,
+            kind: "storage:volume".to_owned(),
+            state: OperationState::Pending,
+            provider_operation_id: None,
+            error_category: None,
+            error_message: None,
+        })
+        .await
+        .expect("other canonical operation");
+    let different_resource = AgentCommandRecord {
+        command_id: "pg-command-3".to_owned(),
+        operation_id: other_operation_id,
+        resource_id: other_resource_id,
+        ..command.clone()
+    };
+    let error = store
+        .insert_agent_command(&different_resource)
+        .await
+        .expect_err("an idempotency key cannot be rebound to another resource");
+    assert!(
+        matches!(error, StoreError::Corrupt(_)),
+        "unexpected error: {error:?}"
+    );
+
     // Reusing a command ID for another idempotency key is a conflict, even
     // though the colliding row is found by command ID rather than key.
     let reused_command_id = AgentCommandRecord {
