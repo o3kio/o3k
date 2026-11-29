@@ -4,14 +4,13 @@ set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WRAPPER="$ROOT/packaging/get-o3k.sh"
 INSTALLER="$ROOT/packaging/install.sh"
-TRANSACTION="$ROOT/packaging/installer-transaction.sh"
 PREFLIGHT="$ROOT/packaging/ea-preflight.sh"
 RELEASE="$ROOT/packaging/make-release.sh"
 WORKFLOW="$ROOT/.github/workflows/release.yml"
 PROMOTE_WORKFLOW="$ROOT/.github/workflows/promote-ea-release.yml"
 PROMOTE_SCRIPT="$ROOT/packaging/promote-ea-release.sh"
 
-bash -n "$WRAPPER" "$INSTALLER" "$PREFLIGHT" "$RELEASE" "$TRANSACTION"
+bash -n "$WRAPPER" "$INSTALLER" "$PREFLIGHT" "$RELEASE"
 bash -n "$ROOT/packaging/config-env.sh" "$ROOT/tests/config-env.sh"
 bash "$ROOT/tests/config-env.sh"
 grep -Fq 'postgresql-16' "$WRAPPER"
@@ -21,10 +20,6 @@ grep -Fq 'CREATE ROLE o3k LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NO
 grep -Fq 'CREATE DATABASE o3k OWNER o3k' "$INSTALLER"
 grep -Fq 'pg_isready' "$INSTALLER"
 grep -Fq 'installation-local-verify' "$INSTALLER"
-grep -Fq 'o3k-install-transaction-v1' "$TRANSACTION"
-grep -Fq 'o3k_transaction_validate' "$TRANSACTION"
-grep -Fq 'o3k_transaction_owns' "$TRANSACTION"
-grep -Fq 'o3k_transaction_complete' "$TRANSACTION"
 grep -Fq 'existing O3K configuration or TLS state blocks a fresh install' "$PREFLIGHT"
 grep -Fq 'existing O3K release files block a fresh install' "$PREFLIGHT"
 grep -Fq 'for identity in o3k o3k-compute o3k-network' "$PREFLIGHT"
@@ -131,7 +126,6 @@ grep -Fq 'lvs --noheadings --options lv_dm_path --select' "$ROOT/packaging/insta
 grep -Fq 'dmsetup info --noheadings --columns --options name "$storage_pool_path"' "$ROOT/packaging/install.sh"
 ! grep -Fq 'dmsetup info --noheadings --columns --options name "$O3K_LVM_VOLUME_GROUP"' "$ROOT/packaging/install.sh"
 bash "$ROOT/tests/ea-storage-pool-resolution.sh"
-bash "$ROOT/tests/ea-installer-transaction.sh"
 grep -Fq 'storage_pool_mapper}_tmeta' "$ROOT/packaging/install.sh"
 ! grep -Fq 'storage_pool_mapper}-tpool' "$ROOT/packaging/install.sh"
 # The installer claims the operator-selected VG/thin pool for O3K with the
@@ -155,11 +149,6 @@ vg_tag = installer.index('vgchange --addtag "o3k_storage_${storage_scope_hex}"')
 pool_tag = installer.index('lvchange --addtag "o3k_pool_${storage_scope_hex}"')
 service_start = installer.index('systemctl enable --now o3k-storage.service')
 assert vg_tag < pool_tag < service_start
-transaction = installer.index('o3k_transaction_begin')
-first_payload_ownership = installer.index('for path in "$DATA_DIR" "$CONFIG_DIR" "$LOG_DIR"; do mark_owned_dir')
-manifest_publish = installer.index('mv -f -- "$MANIFEST_TEMP" "$INSTALL_MANIFEST"')
-transaction_cleanup = installer.index('o3k_transaction_complete')
-assert transaction < first_payload_ownership < manifest_publish < transaction_cleanup
 PY
 # scope_marker() digest for the default executor namespace "o3k".
 [[ "$(printf %s o3k | sha256sum | awk '{print $1}')" == "57998bfb2d2157322c5cc8d1025fe01edf9f08baa6524dacc97923b371915951" ]]

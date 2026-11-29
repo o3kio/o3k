@@ -200,6 +200,7 @@ PY
     for path in "$PREFIX/share/o3k/release-manifest.json" "$PREFIX/share/o3k/.o3k-installed" \
       "$CONFIG_DIR/installation-policy.json" "$CONFIG_DIR/recovery-trust.json" \
       "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/installation-local.key" \
+      "$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env" \
       "$CONFIG_DIR/o3kd.env" "$CONFIG_DIR/admin-openrc" "$CONFIG_DIR/clouds.yaml" \
       "$CONFIG_DIR/.o3k-config-files" \
       "$CONFIG_DIR/storage/o3k-storage.env" "$CONFIG_DIR/storage/controller-client.pem" \
@@ -221,26 +222,69 @@ PY
       echo "Early Access requires an empty fresh state directory: $DATA_DIR" >&2
       exit 1
     fi
-  else
-    # A resumable transaction may have published only a prefix of the
-    # installation.  Accept only complete pairs; a lone identity/key,
-    # ownership key/env, or ledger is ambiguous and fails closed before any
-    # storage/LVM mutation.
-    { [[ -e "$CONFIG_DIR/installation-identity.json" && -e "$CONFIG_DIR/installation-local.key" ]] ||
-      [[ ! -e "$CONFIG_DIR/installation-identity.json" && ! -e "$CONFIG_DIR/installation-local.key" ]]; } || {
-      echo "partial Early Access identity state blocks retry" >&2; exit 2;
-    }
-    { [[ -e "$CONFIG_DIR/storage/ownership.key" && -e "$CONFIG_DIR/storage/o3k-storage.env" ]] ||
-      [[ ! -e "$CONFIG_DIR/storage/ownership.key" && ! -e "$CONFIG_DIR/storage/o3k-storage.env" ]]; } || {
-      echo "partial Early Access storage ownership state blocks retry" >&2; exit 2;
-    }
-    for state_path in "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/installation-local.key" \
-      "$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env" "$CONFIG_DIR/.o3k-config-files"; do
-      if [[ -e "$state_path" || -L "$state_path" ]]; then
-        [[ -f "$state_path" && ! -L "$state_path" ]] || { echo "unsafe interrupted state: $state_path" >&2; exit 2; }
-        grep -Fqx "path=$state_path" "$INSTALL_TRANSACTION" || { echo "unowned interrupted state: $state_path" >&2; exit 2; }
+    # A fresh EA admission must not consume a half-published storage
+    # ownership transaction.  Check both directory entries and symlinks before
+    # installing any payload or touching the host; recovery is an explicit
+    # clean rebuild and never deletes foreign state.
+    for storage_identity_path in \
+      "$CONFIG_DIR/installation-identity.json" \
+      "$CONFIG_DIR/storage/ownership.key" \
+      "$CONFIG_DIR/storage/o3k-storage.env"; do
+      if [[ -e "$storage_identity_path" || -L "$storage_identity_path" ]]; then
+        echo "pre-existing Early Access storage identity transaction blocks fresh admission: $storage_identity_path" >&2
+        exit 2
       fi
     done
+  else
+    # Existing EA retries must have a complete, immutable storage scope before
+    # any payload/system or LVM mutation.  Missing, replaced, malformed, or
+    # ledger-divergent state is ambiguous and therefore fails closed.
+    for storage_identity_path in \
+      "$CONFIG_DIR/installation-identity.json" \
+      "$CONFIG_DIR/storage/ownership.key" \
+      "$CONFIG_DIR/storage/o3k-storage.env" \
+      "$CONFIG_DIR/.o3k-config-files"; do
+      [[ -f "$storage_identity_path" && ! -L "$storage_identity_path" ]] || {
+        echo "existing Early Access installation has incomplete storage ownership state: $storage_identity_path" >&2
+        exit 2
+      }
+    done
+    [[ "$(stat -c '%u:%g:%a' "$CONFIG_DIR/storage/ownership.key" 2>/dev/null)" == "0:0:600" ]] || {
+      echo "existing storage ownership key has unsafe owner/group/mode" >&2
+      exit 2
+    }
+    grep -Fqx "O3K_STORAGE_VOLUME_GROUP=$O3K_LVM_VOLUME_GROUP" "$CONFIG_DIR/storage/o3k-storage.env" || {
+      echo "existing storage scope VG differs from requested VG" >&2
+      exit 2
+    }
+    grep -Fqx "O3K_STORAGE_THIN_POOL=$O3K_LVM_THIN_POOL" "$CONFIG_DIR/storage/o3k-storage.env" || {
+      echo "existing storage scope thin pool differs from requested thin pool" >&2
+      exit 2
+    }
+    grep -Fqx "O3K_STORAGE_NAMESPACE=o3k" "$CONFIG_DIR/storage/o3k-storage.env" || {
+      echo "existing storage scope namespace differs from Early Access authority" >&2
+      exit 2
+    }
+    grep -Fqx "O3K_STORAGE_OWNERSHIP_KEY_FILE=$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env" || {
+      echo "existing storage scope key binding differs from installation" >&2
+      exit 2
+    }
+    grep -Fqx "O3K_STORAGE_INSTALLATION_ID_FILE=$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/o3k-storage.env" || {
+      echo "existing storage scope identity binding differs from installation" >&2
+      exit 2
+    }
+    python3 - "$CONFIG_DIR/.o3k-config-files" "$CONFIG_DIR" <<'PY'
+import hashlib, pathlib, sys
+ledger, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+rows = {}
+for line in ledger.read_text().splitlines():
+    parts = line.split('\t')
+    if len(parts) == 3 and parts[0] == 'o3k-config-file-v1': rows[parts[1]] = parts[2]
+for rel in ('installation-identity.json','storage/ownership.key','storage/o3k-storage.env'):
+    path = root / rel
+    if rows.get(rel) != hashlib.sha256(path.read_bytes()).hexdigest():
+        raise SystemExit(f'ledger mismatch: {rel}')
+PY
   fi
 fi
 bundle_missing_binary() {
@@ -655,7 +699,7 @@ if [[ "$EA_INSTALL" == 1 ]]; then
     "$CONFIG_DIR/o3kd.env" "$CONFIG_DIR/admin-openrc" "$CONFIG_DIR/clouds.yaml"
     "$CONFIG_DIR/.o3k-config-files" "$CONFIG_DIR/installation-identity.json"
     "$CONFIG_DIR/installation-local.key"
-    "$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env" "$CONFIG_DIR/storage/controller-client.pem"
+    "$CONFIG_DIR/storage/o3k-storage.env" "$CONFIG_DIR/storage/controller-client.pem"
     "$CONFIG_DIR/storage/controller-client-key.pem"
     "/etc/systemd/system/o3k-storage.service.d/lvm-devices.conf"
     "/usr/local/libexec/o3k-sync-storage-epoch" "/etc/sudoers.d/o3k-sync-storage-epoch"
@@ -802,6 +846,13 @@ if [[ "$PROFILE" == libvirt && -n "$NETWORK_BINARY" ]]; then
     install -d -o o3k-network -g o3k-network -m 0700 "$DATA_DIR/network"
   fi
 fi
+if [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 0 ]]; then
+  "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
+    || { echo "Early Access installation-local trust provisioning failed before storage scope admission" >&2; exit 1; }
+elif [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 1 ]]; then
+  "$PREFIX/bin/o3k" installation-local-verify --data-root "$DATA_DIR" \
+    || { echo "existing Early Access installation-local trust verification failed before storage scope admission" >&2; exit 1; }
+fi
 if [[ "$STORAGE_ENABLED" == 1 ]]; then
   # Provider namespace shared by the executor environment and the LVM scope
   # tags below; both must derive from one value so the executor's
@@ -825,11 +876,47 @@ if [[ "$STORAGE_ENABLED" == 1 ]]; then
     # identity authority, but gets a narrowly scoped copy for group o3k.
     install -o o3k -g o3k -m 0640 "$TLS_DIR/agent.pem" "$CONFIG_DIR/storage/controller-client.pem"
     install -o o3k -g o3k -m 0640 "$TLS_DIR/agent-key.pem" "$CONFIG_DIR/storage/controller-client-key.pem"
+    if [[ -e "$CONFIG_DIR/storage/ownership.key" && ( ! -f "$CONFIG_DIR/storage/ownership.key" || -L "$CONFIG_DIR/storage/ownership.key" ) ]]; then
+      echo "refusing unsafe storage ownership key" >&2
+      exit 2
+    fi
+    if [[ ! -e "$CONFIG_DIR/storage/ownership.key" ]]; then
+      umask 077
+      openssl rand -hex 32 >"$CONFIG_DIR/storage/ownership.key"
+      chown root:root "$CONFIG_DIR/storage/ownership.key"
+      chmod 0600 "$CONFIG_DIR/storage/ownership.key"
+    fi
+    if [[ "$EA_EXISTING" == 1 ]]; then
+      [[ -f "$CONFIG_DIR/storage/ownership.key" && ! -L "$CONFIG_DIR/storage/ownership.key" && -f "$CONFIG_DIR/storage/o3k-storage.env" && ! -L "$CONFIG_DIR/storage/o3k-storage.env" ]] || {
+        echo "existing Early Access installation is missing durable storage ownership state" >&2
+        exit 2
+      }
+      [[ "$(stat -c '%u:%g:%a' "$CONFIG_DIR/storage/ownership.key")" == "0:0:600" ]] || {
+        echo "existing storage ownership key has unsafe owner/group/mode" >&2
+        exit 2
+      }
+      python3 - "$CONFIG_DIR/.o3k-config-files" "$CONFIG_DIR" <<'PY'
+import hashlib, pathlib, sys
+ledger, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+if not ledger.is_file(): raise SystemExit('missing configuration ledger')
+rows = {}
+for line in ledger.read_text().splitlines():
+    parts = line.split('\t')
+    if len(parts) == 3 and parts[0] == 'o3k-config-file-v1': rows[parts[1]] = parts[2]
+for rel in ('installation-identity.json','storage/ownership.key','storage/o3k-storage.env'):
+    path = root / rel
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if rows.get(rel) != digest: raise SystemExit(f'ledger mismatch: {rel}')
+PY
+    fi
     if [[ ! -f "$CONFIG_DIR/storage/o3k-storage.env" ]]; then
       umask 077
       storage_agent_id="$(cat "$TLS_DIR/agent-id")"
-      printf 'O3K_STORAGE_LISTEN=127.0.0.1:9444\nO3K_STORAGE_JOURNAL=/var/lib/o3k/storage/journal.json\nO3K_STORAGE_AGENT_ID=%s\nO3K_STORAGE_AGENT_EPOCH=1\nO3K_STORAGE_VOLUME_GROUP=%s\nO3K_STORAGE_THIN_POOL=%s\nO3K_STORAGE_NAMESPACE=%s\nO3K_STORAGE_TLS_CERT=%s/server.pem\nO3K_STORAGE_TLS_KEY=%s/server-key.pem\nO3K_STORAGE_TLS_CLIENT_CA=%s/ca.pem\nO3K_STORAGE_CONTROLLER_IDENTITY=urn:o3k:compute:agent:%s\n' "$storage_agent_id" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" "$storage_namespace" "$TLS_DIR" "$TLS_DIR" "$TLS_DIR" "$storage_agent_id" >"$CONFIG_DIR/storage/o3k-storage.env"
+      printf 'O3K_STORAGE_LISTEN=127.0.0.1:9444\nO3K_STORAGE_JOURNAL=/var/lib/o3k/storage/journal.json\nO3K_STORAGE_AGENT_ID=%s\nO3K_STORAGE_AGENT_EPOCH=1\nO3K_STORAGE_VOLUME_GROUP=%s\nO3K_STORAGE_THIN_POOL=%s\nO3K_STORAGE_NAMESPACE=%s\nO3K_STORAGE_OWNERSHIP_KEY_FILE=%s/storage/ownership.key\nO3K_STORAGE_INSTALLATION_ID_FILE=%s/installation-identity.json\nO3K_STORAGE_TLS_CERT=%s/server.pem\nO3K_STORAGE_TLS_KEY=%s/server-key.pem\nO3K_STORAGE_TLS_CLIENT_CA=%s/ca.pem\nO3K_STORAGE_CONTROLLER_IDENTITY=urn:o3k:compute:agent:%s\n' "$storage_agent_id" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" "$storage_namespace" "$CONFIG_DIR" "$CONFIG_DIR" "$TLS_DIR" "$TLS_DIR" "$TLS_DIR" "$storage_agent_id" >"$CONFIG_DIR/storage/o3k-storage.env"
       chmod 0600 "$CONFIG_DIR/storage/o3k-storage.env"
+    elif ! grep -Fqx "O3K_STORAGE_INSTALLATION_ID_FILE=$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/o3k-storage.env"; then
+      echo "existing storage environment lacks the current installation identity binding" >&2
+      exit 2
     fi
     # Keep the executor's device access limited to the operator-selected VG;
     # the service's closed device policy otherwise denies all block devices.
@@ -892,11 +979,37 @@ EOF
     # Claim the operator-selected scope for O3K before the executor starts:
     # the provider's verify_scope rejects any VG/thin pool without these
     # namespace scope tags (ForeignResource) and never tags scope objects
-    # itself. The digest matches scope_marker(): sha256 over the raw
-    # namespace bytes. vgchange/lvchange --addtag is idempotent for an
+    # itself. The digest matches scope_marker(): HMAC-SHA256 over the
+    # installation identity, provider namespace, and scope kind. vgchange/lvchange --addtag is idempotent for an
     # already-present tag; tags are only ever added — never removed — and no
     # other VG/LV is touched.
-    storage_scope_hex="$(printf %s "$storage_namespace" | sha256sum | awk '{print $1}')"
+    # A retry must use the exact durable storage scope selected by the
+    # original installation. Refuse to tag a newly selected foreign VG/pool.
+    if [[ -f "$CONFIG_DIR/storage/o3k-storage.env" && ! -L "$CONFIG_DIR/storage/o3k-storage.env" ]]; then
+      for pair in \
+        "O3K_STORAGE_VOLUME_GROUP=$O3K_LVM_VOLUME_GROUP" \
+        "O3K_STORAGE_THIN_POOL=$O3K_LVM_THIN_POOL" \
+        "O3K_STORAGE_NAMESPACE=$storage_namespace" \
+        "O3K_STORAGE_OWNERSHIP_KEY_FILE=$CONFIG_DIR/storage/ownership.key" \
+        "O3K_STORAGE_INSTALLATION_ID_FILE=$CONFIG_DIR/installation-identity.json"; do
+        key="${pair%%=*}"; expected="${pair#*=}"
+        actual="$(awk -F= -v key="$key" '$1 == key {sub(/^[^=]*=/, ""); print; exit}' "$CONFIG_DIR/storage/o3k-storage.env")"
+        [[ "$actual" == "$expected" ]] || {
+          echo "storage installer: existing storage scope conflicts with selected configuration: $key" >&2
+          exit 2
+        }
+      done
+    fi
+    storage_scope_hex="$(python3 - "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" "$storage_namespace" <<'PY'
+import hashlib, hmac, json, sys
+identity = json.load(open(sys.argv[1], encoding='utf-8'))['installation_id']
+key = open(sys.argv[2], encoding='utf-8').read().strip().encode()
+namespace = sys.argv[3]
+kind = b'storage'
+value = hmac.new(key, identity.encode() + b'\0' + namespace.encode() + b'\0' + kind + b'\0', hashlib.sha256).hexdigest()
+print(value)
+PY
+)"
     [[ "$storage_scope_hex" =~ ^[0-9a-f]{64}$ ]] || {
       echo "storage installer: unable to compute the provider namespace digest" >&2
       exit 1
@@ -1180,7 +1293,7 @@ fi
 CONFIG_FILE_LEDGER="$CONFIG_DIR/.o3k-config-files"
 config_file_specs=(o3kd.env admin-openrc clouds.yaml)
 if [[ "$EA_INSTALL" == 1 ]]; then
-  config_file_specs+=(installation-identity.json installation-local.key)
+  config_file_specs+=(installation-identity.json installation-local.key storage/ownership.key storage/o3k-storage.env)
 fi
 [[ -e "$CONFIG_DIR/o3kd.env.lock" ]] && config_file_specs+=(o3kd.env.lock)
 if [[ "$PROFILE" == libvirt ]]; then
@@ -1188,7 +1301,7 @@ if [[ "$PROFILE" == libvirt ]]; then
     tls/agent.pem tls/agent-key.pem tls/agent-id tls/agent-fingerprint)
 fi
 if [[ "$STORAGE_ENABLED" == 1 ]]; then
-  config_file_specs+=(storage/ownership.key storage/o3k-storage.env storage/controller-client.pem storage/controller-client-key.pem)
+  config_file_specs+=(storage/o3k-storage.env storage/controller-client.pem storage/controller-client-key.pem)
 fi
 # Client credentials for the public OpenStack CLI (issue #613 §9). Both files
 # are derived from the daemon environment on every run; the bootstrap password
