@@ -32,6 +32,26 @@ resume() {
   o3k_transaction_validate && o3k_transaction_owns bin/o3kd
 }
 
+# A crash before any atomic publication rename leaves a sibling temporary
+# file. Each such state must block retry instead of being treated as fresh.
+if ! declare -F o3k_transaction_reject_publication_temps >/dev/null; then
+  echo 'missing publication-temp fail-closed guard' >&2
+  exit 1
+fi
+CONFIG_LEDGER="$ROOT/config/.o3k-config-files"
+mkdir -p "$(dirname "$CONFIG_LEDGER")"
+for publication in "$MARKER" "$MANIFEST" "$CONFIG_LEDGER"; do
+  temporary="$publication.tmp-fault-injection"
+  printf 'foreign-temp-bytes\n' >"$temporary"
+  if o3k_transaction_reject_publication_temps "$MARKER" "$MANIFEST" "$CONFIG_LEDGER"; then
+    echo "orphan publication temp was treated as fresh state: $temporary" >&2
+    exit 1
+  fi
+  [[ "$(cat "$temporary")" == 'foreign-temp-bytes' ]]
+  [[ "$(cat "$FOREIGN")" == 'foreign-bytes' ]]
+  rm -- "$temporary"
+done
+
 # Failure before manifest publication leaves a resumable marker.
 begin "$RELEASE_ARTIFACT_SHA256"
 install -m 0755 /bin/true "$PREFIX/bin/o3kd"

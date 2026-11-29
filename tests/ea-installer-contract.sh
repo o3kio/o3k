@@ -144,6 +144,7 @@ from pathlib import Path
 import sys
 
 installer = Path(sys.argv[1]).read_text()
+assert installer.index('o3k_transaction_reject_publication_temps') < installer.index('o3k_transaction_begin')
 admission = installer.index('pre-existing Early Access storage identity transaction blocks fresh admission')
 payload = installer.index('bundle_missing_binary()')
 assert admission < payload

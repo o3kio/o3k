@@ -3,6 +3,19 @@
 # EA installation transaction primitives. This file is sourced by install.sh
 # and by the isolated fault-injection contract; it must not perform work when
 # executed directly.
+o3k_transaction_reject_publication_temps() {
+  local final temporary found=0
+  for final in "$@"; do
+    [[ -n "$final" ]] || return 1
+    for temporary in "$final".tmp-*; do
+      [[ -e "$temporary" || -L "$temporary" ]] || continue
+      echo "unpublished Early Access installation state blocks retry: $temporary" >&2
+      found=1
+    done
+  done
+  [[ "$found" == 0 ]]
+}
+
 o3k_transaction_validate() {
   [[ "$EA_INSTALL" == 1 ]] || return 0
   [[ -f "$INSTALL_TRANSACTION" && ! -L "$INSTALL_TRANSACTION" ]] || return 1

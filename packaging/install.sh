@@ -155,6 +155,13 @@ PY
   INSTALLED_RELEASE="$PREFIX/share/o3k/release-manifest.json"
   INSTALLED_LEDGER="$PREFIX/share/o3k/.o3k-installed"
   INSTALL_TRANSACTION="$PREFIX/share/o3k/.o3k-install-transaction"
+  INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
+  CONFIG_FILE_LEDGER="$CONFIG_DIR/.o3k-config-files"
+  if ! o3k_transaction_reject_publication_temps \
+    "$INSTALL_TRANSACTION" "$INSTALL_MANIFEST" "$CONFIG_FILE_LEDGER"; then
+    echo "unpublished Early Access state requires deterministic clean rebuild; refusing fresh admission" >&2
+    exit 2
+  fi
   if [[ -e "$INSTALLED_RELEASE" || -e "$INSTALLED_LEDGER" ]]; then
     [[ -f "$INSTALLED_RELEASE" && ! -L "$INSTALLED_RELEASE" \
       && -f "$INSTALLED_LEDGER" && ! -L "$INSTALLED_LEDGER" \
