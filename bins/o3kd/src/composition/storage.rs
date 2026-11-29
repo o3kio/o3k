@@ -76,14 +76,17 @@ fn context_matches_call(
 
 /// Map an executor RPC status to the provider error the storage workflow
 /// acts on.  `FailedPrecondition` is the executor's decisive signal for a
-/// stale fence or an idempotency-key identity conflict: it must surface as a
-/// conflict, never as unknown-outcome, or the workflow could converge a real
-/// conflict to success-by-observation.  Everything else (transport failure,
-/// RPC deadline expiry) keeps the unknown-outcome semantics the workflow
-/// already handles by observing before retrying.
+/// stale fence or an idempotency-key identity conflict; `InvalidArgument` is
+/// a decisive protocol violation (e.g. a malformed command deadline).  Both
+/// must surface as decisive errors, never as unknown-outcome, or the
+/// workflow could converge a real conflict to success-by-observation.
+/// Everything else (transport failure, RPC deadline expiry) keeps the
+/// unknown-outcome semantics the workflow already handles by observing
+/// before retrying.
 fn executor_status_to_provider_error(status: &tonic::Status) -> StorageProviderError {
     match status.code() {
         tonic::Code::FailedPrecondition => StorageProviderError::Conflict,
+        tonic::Code::InvalidArgument => StorageProviderError::InvalidRequest,
         _ => StorageProviderError::Unavailable,
     }
 }
@@ -1171,7 +1174,7 @@ impl o3k_api::NativeAttachmentWorkflow for NativeStorageAttachmentWorkflow {
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "native attachment disappeared".to_owned())?;
         let attachment = record.attachment;
-        let intent = native_storage_intent(&attachment, "attach", self.controller_epoch);
+        let intent = native_storage_intent(&attachment, "attach", self.controller_epoch)?;
         self.workflow
             .attach(intent)
             .await
@@ -1192,7 +1195,7 @@ impl o3k_api::NativeAttachmentWorkflow for NativeStorageAttachmentWorkflow {
                 &attachment,
                 "detach",
                 self.controller_epoch,
-            ))
+            )?)
             .await
             .map_err(|error| format!("{error:?}"))?;
         Ok(())
@@ -1250,8 +1253,8 @@ pub(crate) fn native_storage_intent(
     attachment: &o3k_domain::VolumeAttachment,
     operation: &str,
     controller_epoch: u64,
-) -> o3k_reconciler::storage_workflow::StorageAttachmentIntent {
-    o3k_reconciler::storage_workflow::StorageAttachmentIntent {
+) -> Result<o3k_reconciler::storage_workflow::StorageAttachmentIntent, String> {
+    Ok(o3k_reconciler::storage_workflow::StorageAttachmentIntent {
         attachment_id: attachment.id,
         volume_id: attachment.volume_id,
         server_id: attachment.server_id,
@@ -1272,8 +1275,16 @@ pub(crate) fn native_storage_intent(
             attachment.id, attachment.generation
         ),
         trace_id: format!("native-{operation}:{}", attachment.id),
-        deadline: "2099-01-01T00:00:00.000".to_owned(),
-    }
+        // Rendered through the same shared bounded constructor as every
+        // other storage command.  The executor rejects a malformed or
+        // unbounded literal before any terminal observation, and the
+        // workflow then converges the command to UnknownOutcome.
+        deadline: o3k_storage::storage_command_deadline(
+            std::time::SystemTime::now(),
+            STORAGE_COMMAND_DEADLINE,
+        )
+        .ok_or_else(|| "storage command deadline out of representable range".to_owned())?,
+    })
 }
 
 pub(crate) fn storage_intent_epoch(epoch: &o3k_store::ControllerEpoch) -> u64 {
@@ -1289,7 +1300,7 @@ mod remote_protocol_tests {
     use super::{
         RemoteStorageProvider, attachment_wire_payload, context_matches_call,
         executor_status_to_provider_error, inject_wire_fencing_token, native_lvm_reference,
-        remote_idempotency_key,
+        native_storage_intent, remote_idempotency_key,
     };
     use o3k_domain::{StorageAction, StorageCommandEnvelope, StorageCommandPayload};
     use o3k_storage::{StorageExecutionContext, StorageProvider};
@@ -1355,6 +1366,67 @@ mod remote_protocol_tests {
                 "{status:?} must keep observe-before-retry semantics"
             );
         }
+    }
+
+    #[test]
+    fn native_attachment_intent_renders_a_bounded_wellformed_deadline() {
+        let attachment = o3k_domain::VolumeAttachment {
+            id: o3k_domain::VolumeAttachmentId::from_uuid(Uuid::from_u128(61)),
+            project_id: "project-a".into(),
+            volume_id: o3k_domain::VolumeId::from_uuid(Uuid::from_u128(62)),
+            server_id: Uuid::from_u128(63),
+            execution_scope: o3k_domain::StorageExecutionScope::Host("local".into()),
+            access_mode: o3k_domain::AttachmentAccessMode::ReadWrite,
+            delete_on_termination: false,
+            state: o3k_domain::VolumeAttachmentState::Reserved,
+            generation: 1,
+            operation_id: None,
+        };
+        let before = std::time::SystemTime::now();
+        // The production constructor used by NativeStorageAttachmentWorkflow.
+        let attach = native_storage_intent(&attachment, "attach", 7).expect("attach intent");
+        let detach = native_storage_intent(&attachment, "detach", 7).expect("detach intent");
+        for intent in [attach, detach] {
+            assert!(
+                o3k_storage::storage_command_deadline_is_valid(&intent.deadline),
+                "deadline must satisfy the executor's strict RFC 3339 UTC shape: {:?}",
+                intent.deadline
+            );
+            let remaining =
+                o3k_storage::storage_command_deadline_remaining(&intent.deadline, before)
+                    .expect("deadline must still be in the future");
+            assert!(remaining <= o3k_storage::STORAGE_COMMAND_DEADLINE);
+            assert!(
+                remaining
+                    > o3k_storage::STORAGE_COMMAND_DEADLINE - std::time::Duration::from_secs(60),
+                "deadline must be a fresh bounded budget, not a far-future literal"
+            );
+            // The envelope the workflow persists must carry the same value.
+            let envelope = intent
+                .envelope(
+                    o3k_domain::StorageAction::PrepareAttachment,
+                    Uuid::from_u128(64),
+                    Uuid::from_u128(65),
+                    9,
+                )
+                .expect("envelope");
+            assert_eq!(envelope.deadline, intent.deadline);
+        }
+    }
+
+    #[test]
+    fn invalid_argument_is_decisive_not_unknown_outcome() {
+        // e.g. the executor's "invalid storage command deadline": a protocol
+        // violation that must fail decisively, never converge through the
+        // observe-before-retry path.
+        let error = executor_status_to_provider_error(&tonic::Status::invalid_argument(
+            "invalid storage command deadline",
+        ));
+        assert_eq!(error, o3k_storage::StorageProviderError::InvalidRequest);
+        assert!(
+            !error.is_unknown_outcome(),
+            "InvalidArgument must not enter the unknown-outcome path"
+        );
     }
 
     fn workflow_attachment_intent() -> o3k_reconciler::storage_workflow::StorageAttachmentIntent {

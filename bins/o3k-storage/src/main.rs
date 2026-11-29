@@ -1032,6 +1032,118 @@ mod replay_tests {
         );
     }
 
+    #[tokio::test]
+    async fn production_intent_prepare_attachment_reaches_provider_and_succeeds() {
+        let temp = Arc::new(tempfile::tempdir().expect("tempdir"));
+        let journal =
+            Arc::new(StorageJournal::open(temp.path().join("journal.json")).expect("journal"));
+        let volume_id = VolumeId::from_uuid(Uuid::new_v4());
+        let attachment_id = VolumeAttachmentId::from_uuid(Uuid::new_v4());
+        let server_id = Uuid::new_v4();
+        // Mirror the production native_storage_intent() construction: the
+        // generation-scoped key and the deadline rendered through the shared
+        // bounded constructor (o3kd's remote_protocol_tests pins the
+        // production constructor itself).  The malformed far-future literal
+        // the production path used to hardcode was rejected by the executor
+        // with InvalidArgument before any terminal observation.
+        let generation = 1;
+        let intent = o3k_reconciler::storage_workflow::StorageAttachmentIntent {
+            attachment_id,
+            volume_id,
+            server_id,
+            project_id: "project-a".to_owned(),
+            access_mode: o3k_domain::AttachmentAccessMode::ReadWrite,
+            delete_on_termination: false,
+            controller_epoch: 1,
+            target_agent_id: "compute-agent".to_owned(),
+            target_agent_epoch: "1".to_owned(),
+            idempotency_key: format!("native-attach:{attachment_id}:{generation}"),
+            trace_id: format!("native-attach:{attachment_id}"),
+            deadline: storage_command_deadline(
+                SystemTime::now(),
+                o3k_storage::STORAGE_COMMAND_DEADLINE,
+            )
+            .expect("deadline renders"),
+        };
+        let envelope = intent
+            .envelope(
+                StorageAction::PrepareAttachment,
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                generation,
+            )
+            .expect("envelope");
+        assert!(o3k_storage::storage_command_deadline_is_valid(
+            &envelope.deadline
+        ));
+        // The controller injects the live WorkLease fence before the RPC
+        // (inject_wire_fencing_token); the workflow persists token 0.
+        let mut envelope = envelope;
+        envelope.fencing_token = 1;
+        let payload = intent.payload(generation);
+
+        // The provider's prepare_attachment path: scope check, pool check,
+        // then the owned-LV select.
+        let lv_name = format!("o3k-v-{}", volume_id.as_uuid().simple());
+        let marker = volume_marker(volume_id, "project-a");
+        let runner = CountingRunner {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            script: Arc::new(Mutex::new(VecDeque::from(vec![
+                step("vgs", VGS_ARGS, ok(vgs_json(&scope_marker("storage")))),
+                step(
+                    "lvs",
+                    LVS_ARGS,
+                    ok(lvs_json(&[lv_json(
+                        THIN_POOL,
+                        &scope_marker("pool"),
+                        "twi-aotz--",
+                    )])),
+                ),
+                step(
+                    "lvs",
+                    LVS_SELECT_ARGS,
+                    ok(lvs_json(&[lv_json(&lv_name, &marker, "Vwi-aotz--")])),
+                ),
+            ]))),
+        };
+        let provider = LvmStorageProvider::with_runner(
+            LvmConfig {
+                volume_group: VOLUME_GROUP.to_owned(),
+                thin_pool: THIN_POOL.to_owned(),
+                provider_namespace: NAMESPACE.to_owned(),
+            },
+            runner.clone(),
+        )
+        .expect("provider config");
+        let executor = Executor::<CountingRunner> {
+            journal,
+            // The enrolled executor instance the envelope targets (the
+            // production controller and executor share this agent identity).
+            agent_id: "compute-agent".to_owned(),
+            agent_epoch: "1".to_owned(),
+            provider: Arc::new(provider),
+            controller_identity: "urn:o3k:compute:agent:storage-a".to_owned(),
+        };
+
+        let observation = observation_of(
+            executor
+                .dispatch_command(envelope, payload)
+                .await
+                .expect("dispatch"),
+        );
+
+        assert_eq!(
+            observation.operation_state,
+            StorageOperationState::Succeeded
+        );
+        assert_eq!(
+            observation.device_path.as_deref(),
+            Some(format!("/dev/{VOLUME_GROUP}/{lv_name}").as_str())
+        );
+        assert!(runner.mutation_calls() == 0, "prepare is read-only");
+        runner.assert_script_consumed();
+    }
+
     /// A runner whose VG carries no O3K scope tag: every provider call fails
     /// closed at verify_scope, proving the command reached the provider.
     #[derive(Clone, Default)]

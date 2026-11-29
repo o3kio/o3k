@@ -22,6 +22,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 o3k-controller-protocol = { path = "../../crates/o3k-controller-protocol" }
+o3k-reconciler = { path = "../../crates/o3k-reconciler" }
 tempfile.workspace = true
 uuid.workspace = true
 

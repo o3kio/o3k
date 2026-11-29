@@ -2348,6 +2348,7 @@ dependencies = [
  "hex",
  "o3k-controller-protocol",
  "o3k-domain",
+ "o3k-reconciler",
  "o3k-storage",
  "openssl",
  "rustls",
