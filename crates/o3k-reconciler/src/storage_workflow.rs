@@ -1139,6 +1139,7 @@ mod tests {
         prepare_unknown: AtomicBool,
         prepare_fail: AtomicBool,
         prepare_calls: AtomicUsize,
+        terminate_calls: AtomicUsize,
     }
 
     #[async_trait]
@@ -1219,6 +1220,7 @@ mod tests {
             &self,
             request: &StorageAttachmentRequest,
         ) -> Result<StorageAttachmentObservation, StorageProviderError> {
+            self.terminate_calls.fetch_add(1, Ordering::SeqCst);
             self.inspect_attachment(request).await
         }
 
@@ -1239,6 +1241,7 @@ mod tests {
 
     struct FakeCompute {
         attach_calls: AtomicUsize,
+        detach_calls: AtomicUsize,
         attached: AtomicBool,
     }
 
@@ -1287,6 +1290,7 @@ mod tests {
             &self,
             _attachment: &VolumeAttachment,
         ) -> Result<(), ComputeAttachmentError> {
+            self.detach_calls.fetch_add(1, Ordering::SeqCst);
             self.attached.store(false, Ordering::SeqCst);
             Ok(())
         }
@@ -1379,9 +1383,11 @@ mod tests {
                 prepare_unknown: AtomicBool::new(prepare_unknown),
                 prepare_fail: AtomicBool::new(false),
                 prepare_calls: AtomicUsize::new(0),
+                terminate_calls: AtomicUsize::new(0),
             }),
             Arc::new(FakeCompute {
                 attach_calls: AtomicUsize::new(0),
+                detach_calls: AtomicUsize::new(0),
                 attached: AtomicBool::new(false),
             }),
             attachment,
@@ -1512,6 +1518,56 @@ mod tests {
         let recovered = store.get_agent_command(&command.command_id).await.unwrap();
         let envelope = decode_command_envelope(&recovered.payload).unwrap();
         assert_eq!(envelope.controller_epoch, 7);
+    }
+
+    #[tokio::test]
+    async fn delete_detaches_once_releases_the_volume_and_replays_idempotently() {
+        let (store, provider, compute, attachment) = fixture(false).await;
+        let workflow = StorageAttachmentWorkflow::new(
+            store.clone(),
+            provider.clone(),
+            compute.clone(),
+            Arc::new(AcceptFence),
+        );
+        workflow.attach(intent(&attachment)).await.unwrap();
+
+        // Server delete: the compute side observes the already-destroyed
+        // domain as decisive absence (agent-level leniency) and the storage
+        // terminate runs exactly once, releasing the volume.
+        let mut detach = intent(&attachment);
+        detach.idempotency_key = "detach-delete".to_owned();
+        let result = workflow.detach(detach.clone()).await.unwrap();
+        assert_eq!(result.command_state, AgentCommandState::Succeeded);
+        assert_eq!(result.attachment_state, VolumeAttachmentState::Deleted);
+        assert_eq!(compute.detach_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(provider.terminate_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            store
+                .get_volume(attachment.volume_id.as_uuid())
+                .await
+                .unwrap()
+                .unwrap()
+                .volume
+                .state,
+            VolumeState::Available
+        );
+
+        // Repeating the delete replay returns the durable outcome without
+        // re-executing either side: no leak, exactly one terminate.
+        let replay = workflow.detach(detach).await.unwrap();
+        assert_eq!(replay.command_state, AgentCommandState::Succeeded);
+        assert_eq!(replay.attachment_state, VolumeAttachmentState::Deleted);
+        assert_eq!(compute.detach_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(provider.terminate_calls.load(Ordering::SeqCst), 1);
+        let survivors = store
+            .list_volume_attachments_v1(&attachment.project_id)
+            .await
+            .unwrap();
+        assert_eq!(survivors.len(), 1);
+        assert_eq!(
+            survivors[0].attachment.state,
+            VolumeAttachmentState::Deleted
+        );
     }
 
     #[tokio::test]

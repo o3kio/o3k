@@ -9,9 +9,10 @@ mod tests {
     use crate::runtime::{
         CommittedArtifact, CommittedCreateInputs, CreateDomainIdentity, NetworkAttachmentOwnership,
         StartupDomainRestore, StartupJournalRefresh, StartupTapRestore, VerifiedNetworkAttachment,
-        capacity_failure_result, create_disk_gib, definitive_create_failure_result,
-        definitive_failure_result, inspect_not_found_result, resolve_create_domain_spec,
-        restore_expected_running_domains_with_window, verify_owned_domain,
+        already_detached_result, capacity_failure_result, create_disk_gib,
+        definitive_create_failure_result, definitive_failure_result, inspect_not_found_result,
+        resolve_create_domain_spec, restore_expected_running_domains_with_window,
+        verify_owned_domain,
     };
     use crate::*;
     use async_trait::async_trait;
@@ -135,6 +136,42 @@ mod tests {
             vcpus: 1,
             xml: xml.to_owned(),
         }
+    }
+
+    #[test]
+    fn absent_domain_detach_is_observation_proven_already_detached() {
+        let device = proto::DetachDiskCommand {
+            volume_id: "volume-1".to_owned(),
+            attachment_id: "attachment-1".to_owned(),
+            driver_volume_type: "local".to_owned(),
+            target_iqn: String::new(),
+            target_portal: String::new(),
+            target_lun: 0,
+            device_path: String::new(),
+            multipath: false,
+            initiator: String::new(),
+        };
+        let result = already_detached_result(&device, "51fc4249-cdd8-414c-7e7e-000000000001");
+        // A domain that does not exist cannot hold the disk: the detach is
+        // a decisive success with an attached=false observation, so the
+        // storage workflow proceeds to terminate and release the volume
+        // instead of parking the attachment in `error`.
+        assert_eq!(result.state, proto::OperationState::Succeeded as i32);
+        assert_eq!(
+            result.error_category,
+            proto::ErrorCategory::Unspecified as i32
+        );
+        assert_eq!(result.resource_state, proto::ResourceState::Running as i32);
+        let observation = result.block_device.expect("block device observation");
+        assert!(!observation.attached);
+        assert!(!observation.found);
+        assert_eq!(observation.volume_id, "volume-1");
+        assert_eq!(observation.attachment_id, "attachment-1");
+        assert_eq!(observation.driver_volume_type, "local");
+        assert_eq!(
+            result.provider_resource_id,
+            o3k_libvirt::stable_domain_name("51fc4249-cdd8-414c-7e7e-000000000001")
+        );
     }
 
     #[test]

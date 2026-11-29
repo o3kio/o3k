@@ -1127,11 +1127,43 @@ fn backend_attach_disk(
     Ok(())
 }
 
+/// VIR_ERR_NO_DOMAIN is the only domain-lookup failure where absence is
+/// decisive: the named domain does not exist, so a teardown (disk detach)
+/// has nothing to act on and converges as already-complete.  Every other
+/// code — connection loss, internal errors — is an unknown outcome and must
+/// keep failing.
+#[cfg(feature = "libvirt")]
+fn is_absent_domain(code: virt::error::ErrorNumber) -> bool {
+    code == virt::error::ErrorNumber::NoDomain
+}
+
+/// Classify the domain lookup for a detach: present, absence-proven absent,
+/// or an unknown-outcome failure.
+#[cfg(feature = "libvirt")]
+fn detach_lookup_result(
+    result: Result<Domain, virt::error::Error>,
+) -> Result<Option<Domain>, LibvirtError> {
+    match result {
+        Ok(domain) => Ok(Some(domain)),
+        Err(error) if is_absent_domain(error.code()) => Ok(None),
+        Err(error) => Err(libvirt_provider_error(
+            ErrorCategory::ConnectionLost,
+            "domain_lookup_by_name",
+            error,
+        )),
+    }
+}
+
 #[cfg(feature = "libvirt")]
 fn backend_detach_disk(uri: &str, name: &str, volume_id: &str) -> Result<bool, LibvirtError> {
     let connection = open(uri)?;
-    let domain = Domain::lookup_by_name(&connection, name)
-        .map_err(|_| LibvirtError::new(ErrorCategory::NotFound, "domain was not found"))?;
+    let Some(domain) = detach_lookup_result(Domain::lookup_by_name(&connection, name))? else {
+        // The domain does not exist (e.g. server delete destroyed it before
+        // the storage detach dispatch): it cannot hold the disk, so the
+        // detach is observation-proven already complete.  Any other lookup
+        // failure is an unknown outcome and keeps failing.
+        return Ok(false);
+    };
     let xml = domain.get_xml_desc(0).map_err(|_| {
         LibvirtError::new(
             ErrorCategory::OperationFailed,
@@ -1754,6 +1786,25 @@ mod tests {
             ));
         }
         Ok(())
+    }
+
+    #[cfg(feature = "libvirt")]
+    #[test]
+    fn detach_absence_classifier_only_accepts_no_domain() {
+        use virt::error::ErrorNumber;
+        // VIR_ERR_NO_DOMAIN: the domain does not exist — absence is decisive
+        // for detach teardown.
+        assert!(is_absent_domain(ErrorNumber::NoDomain));
+        // Every other code is an unknown outcome and must keep failing:
+        // connection loss, internal errors, auth, RPC.
+        for code in [
+            ErrorNumber::InternalError,
+            ErrorNumber::NoConnect,
+            ErrorNumber::AuthFailed,
+            ErrorNumber::Rpc,
+        ] {
+            assert!(!is_absent_domain(code), "{code:?} must not read as absence");
+        }
     }
 
     #[test]
