@@ -239,6 +239,7 @@ fn stop_executor(child: &mut std::process::Child) {
         );
         return;
     }
+    let mut group_remains = true;
     for _ in 0..20 {
         let status = Command::new("sudo")
             .args(["-n", "kill", "-0", "--"])
@@ -248,11 +249,15 @@ fn stop_executor(child: &mut std::process::Child) {
             .status()
             .expect("sudo probe executor process group");
         if !status.success() {
-            return;
+            group_remains = false;
+            break;
         }
         std::thread::sleep(Duration::from_millis(25));
     }
-    panic!("executor process group remained after termination");
+    assert!(
+        !group_remains,
+        "executor process group remained after termination"
+    );
 }
 
 fn tls(root: &Path, with_client: bool, foreign: bool) -> ClientTlsConfig {
