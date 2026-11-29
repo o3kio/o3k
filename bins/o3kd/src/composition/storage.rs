@@ -1098,12 +1098,35 @@ impl o3k_compute::NativeVolumeAttachmentReleaser for NativeVolumeAttachmentRelea
             {
                 continue;
             }
-            self.workflow
-                .detach(attachment.id.as_uuid())
-                .await
-                .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> {
-                    Box::new(std::io::Error::other(error))
-                })?;
+            if let Err(error) = self.workflow.detach(attachment.id.as_uuid()).await {
+                // An unknown/in-flight detach is owned by the durable storage
+                // retry seat. Keep deleting the server; do not release the
+                // volume or erase the attachment's ownership while execution
+                // may still be running. A retry/reconciler will finish this
+                // attachment after observing the command outcome.
+                let current = self
+                    .store
+                    .get_volume_attachment_v1(attachment.id.as_uuid())
+                    .await
+                    .map_err(|store_error| -> Box<dyn std::error::Error + Send + Sync> {
+                        Box::new(std::io::Error::other(store_error.to_string()))
+                    })?;
+                if current.as_ref().is_some_and(|record| {
+                    matches!(
+                        record.attachment.state,
+                        o3k_domain::VolumeAttachmentState::Unknown
+                            | o3k_domain::VolumeAttachmentState::Detaching
+                    )
+                }) {
+                    tracing::warn!(
+                        attachment_id = %attachment.id,
+                        server_id = %server_id,
+                        "server delete deferred an in-flight native volume detach to reconciliation"
+                    );
+                    continue;
+                }
+                return Err(Box::new(std::io::Error::other(error)));
+            }
         }
         Ok(())
     }
@@ -2385,6 +2408,43 @@ mod releaser_tests {
         }
     }
 
+    struct DeferredDetachWorkflow {
+        store: Arc<O3kStore>,
+        inner: Arc<TestAttachmentWorkflow>,
+        deferred_attachment: Uuid,
+    }
+
+    #[async_trait]
+    impl o3k_api::NativeAttachmentWorkflow for DeferredDetachWorkflow {
+        async fn attach(&self, attachment_id: Uuid) -> Result<(), String> {
+            self.inner.attach(attachment_id).await
+        }
+
+        async fn detach(&self, attachment_id: Uuid) -> Result<(), String> {
+            if attachment_id == self.deferred_attachment {
+                let mut record = self
+                    .store
+                    .get_volume_attachment_v1(attachment_id)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| "attachment disappeared".to_owned())?;
+                let generation = record.attachment.generation;
+                record.attachment.state = VolumeAttachmentState::Detaching;
+                record.attachment.generation = generation.saturating_add(1);
+                self.store
+                    .update_volume_attachment_v1(generation, &record)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                return Err("detach outcome is unknown".to_owned());
+            }
+            self.inner.detach(attachment_id).await
+        }
+
+        async fn recover(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
     fn volume(project_id: &str, id: Uuid) -> Volume {
         Volume {
             id: VolumeId::from_uuid(id),
@@ -2563,6 +2623,91 @@ mod releaser_tests {
             .map_err(|error| std::io::Error::other(error.to_string()))?;
         assert_eq!(provider.terminate_calls.load(Ordering::SeqCst), 1);
         assert_eq!(compute.detach_calls.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn server_delete_defers_unknown_detach_to_reconciliation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (store, provider, compute, workflow, _) = fixture().await?;
+        let server = Uuid::from_u128(190);
+        let deferred = (Uuid::from_u128(180), Uuid::from_u128(181));
+        let releasable = (Uuid::from_u128(182), Uuid::from_u128(183));
+
+        for (volume_id, attachment_id) in [deferred, releasable] {
+            let volume_id = VolumeId::from_uuid(volume_id);
+            store
+                .insert_volume(&VolumeRecord {
+                    volume: volume("project-a", volume_id.as_uuid()),
+                    created_at: "now".to_owned(),
+                })
+                .await?;
+            let record = attachment_record(
+                "project-a",
+                volume_id,
+                server,
+                attachment_id,
+                VolumeAttachmentState::Reserved,
+            );
+            store.insert_volume_attachment_v1(&record).await?;
+            store
+                .insert_resource(&ResourceRecord {
+                    id: attachment_id,
+                    kind: "native_volume_attachment".to_owned(),
+                    project_id: "project-a".to_owned(),
+                    generation: 1,
+                    observed_generation: 1,
+                    desired_state: "attached".to_owned(),
+                    observed_state: "reserved".to_owned(),
+                    provider_id: None,
+                })
+                .await?;
+            workflow.attach(attachment_id).await?;
+        }
+
+        let deferred_workflow = Arc::new(DeferredDetachWorkflow {
+            store: store.clone(),
+            inner: workflow,
+            deferred_attachment: deferred.1,
+        });
+        let releaser = ReleaserImpl {
+            store: store.clone(),
+            workflow: deferred_workflow,
+        };
+        releaser
+            .release_server_volume_attachments("project-a", server)
+            .await
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+
+        assert_eq!(
+            store
+                .get_volume_attachment_v1(deferred.1)
+                .await?
+                .expect("deferred attachment")
+                .attachment
+                .state,
+            VolumeAttachmentState::Detaching
+        );
+        assert_eq!(
+            store
+                .get_volume(deferred.0)
+                .await?
+                .expect("deferred volume")
+                .volume
+                .state,
+            VolumeState::InUse
+        );
+        assert_eq!(
+            store
+                .get_volume_attachment_v1(releasable.1)
+                .await?
+                .expect("released attachment")
+                .attachment
+                .state,
+            VolumeAttachmentState::Deleted
+        );
+        assert_eq!(compute.detach_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(provider.terminate_calls.load(Ordering::SeqCst), 1);
         Ok(())
     }
 }
