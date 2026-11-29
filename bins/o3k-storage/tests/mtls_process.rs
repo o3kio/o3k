@@ -224,11 +224,21 @@ fn stop_executor(child: &mut std::process::Child) {
         .stderr(Stdio::null())
         .status()
         .expect("sudo terminate executor process group");
-    assert!(
-        status.success(),
-        "executor process-group termination failed"
-    );
     let _ = child.wait();
+    if !status.success() {
+        let probe = Command::new("sudo")
+            .args(["-n", "kill", "-0", "--"])
+            .arg(&process_group)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("sudo probe executor process group after termination race");
+        assert!(
+            !probe.success(),
+            "executor process group remained after failed termination"
+        );
+        return;
+    }
     for _ in 0..20 {
         let status = Command::new("sudo")
             .args(["-n", "kill", "-0", "--"])
