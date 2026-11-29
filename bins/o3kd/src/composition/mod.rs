@@ -2183,7 +2183,7 @@ pub async fn build_composition_with_guard(
             loop {
                 interval.tick().await;
                 if let Err(error) = workflow.recover().await {
-                    tracing::debug!(%error, "native storage recovery pass deferred");
+                    tracing::warn!(%error, "native storage recovery pass deferred");
                 }
             }
         }))

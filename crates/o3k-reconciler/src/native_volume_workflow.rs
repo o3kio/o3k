@@ -751,6 +751,34 @@ fn delete_outcome_is_confirmed_absent(
     matches!(observation, Err(StorageProviderError::NotFound))
 }
 
+/// Fresh InspectVolume observe context for a persisted volume command
+/// record: the envelope is rebuilt from the record's identity (not reused),
+/// with an observe-scoped durable identity.  Reusing the persisted envelope
+/// fails the provider's action binding (cycle 7) and strands recovery.
+fn intent_observe_context(
+    record: &StorageCommandRecord,
+    scope: &str,
+) -> Result<o3k_storage::StorageExecutionContext, NativeVolumeWorkflowError> {
+    let StorageCommandPayload::Volume(payload) = &record.payload else {
+        return Err(NativeVolumeWorkflowError::Invalid);
+    };
+    let envelope = crate::storage_volume_workflow::StorageVolumeIntent {
+        volume_id: payload.volume_id,
+        project_id: payload.project_id.clone(),
+        size_bytes: payload.size_bytes,
+        generation: payload.generation,
+        controller_epoch: record.envelope.controller_epoch,
+        target_agent_id: record.envelope.target_agent_id.clone(),
+        target_agent_epoch: record.envelope.target_agent_epoch.clone(),
+        idempotency_key: record.envelope.idempotency_key.clone(),
+        trace_id: record.envelope.trace_id.clone(),
+        deadline: record.envelope.deadline.clone(),
+    }
+    .observe_context(scope)
+    .map_err(|_| NativeVolumeWorkflowError::Invalid)?;
+    Ok(envelope)
+}
+
 impl<S, P, F> NativeVolumeWorkflow<S, P, F>
 where
     S: DurableStore + StorageRepository + BootstrapRepository + Send + Sync + 'static,
@@ -809,7 +837,7 @@ where
         command: &AgentCommandRecord,
         record: StorageCommandRecord,
     ) -> Result<(), NativeVolumeWorkflowError> {
-        let StorageCommandPayload::Volume(payload) = record.payload else {
+        let StorageCommandPayload::Volume(payload) = &record.payload else {
             return Ok(());
         };
         let request = StorageVolumeRequest {
@@ -830,9 +858,13 @@ where
             .assert_current(record.envelope.controller_epoch)
             .await
             .map_err(|_| NativeVolumeWorkflowError::StaleFence)?;
+        // Fresh observe context: the persisted mutation envelope fails the
+        // provider's action binding for an inspect (the same cycle-7 defect
+        // at the recovery seat).
+        let observe = intent_observe_context(&record, "recover")?;
         let observed = match self
             .provider
-            .inspect_volume_with_context(&request, &context)
+            .inspect_volume_with_context(&request, &observe)
             .await
         {
             Ok(observed) => observed,
@@ -845,13 +877,25 @@ where
                     .await
                 {
                     Ok(created) => created,
-                    Err(_) => return Ok(()),
+                    Err(error) => {
+                        // Not converged: the observe is retried on the next
+                        // recovery pass.  The error is redacted
+                        // category-level detail, never the payload.
+                        tracing::warn!(
+                            command_id = %command.command_id,
+                            resource_id = %command.resource_id,
+                            action = ?record.envelope.action,
+                            error = %error,
+                            "volume recovery create re-issue did not converge"
+                        );
+                        return Ok(());
+                    }
                 }
             }
             Err(StorageProviderError::NotFound)
                 if record.envelope.action == StorageAction::DeleteVolume =>
             {
-                self.converge_recovered_volume(&payload, StorageAction::DeleteVolume, None)
+                self.converge_recovered_volume(payload, StorageAction::DeleteVolume, None)
                     .await?;
                 self.store
                     .update_agent_command(
@@ -874,7 +918,20 @@ where
                     .await?;
                 return Ok(());
             }
-            Err(_) => return Ok(()),
+            Err(error) => {
+                // The observation is not decisive (not a category-level
+                // NotFound): leave the command for the next pass, but make
+                // the stall visible — a silent no-op here stranded deletes
+                // in unknown_outcome for the whole campaign pass (cycle 8).
+                tracing::warn!(
+                    command_id = %command.command_id,
+                    resource_id = %command.resource_id,
+                    action = ?record.envelope.action,
+                    error = %error,
+                    "volume recovery observation was not decisive; retrying next pass"
+                );
+                return Ok(());
+            }
         };
         let mut recovered_delete = false;
         let converged = match record.envelope.action {
@@ -904,13 +961,23 @@ where
                         .await
                     {
                         Ok(()) | Err(StorageProviderError::NotFound) => recovered_delete = true,
-                        Err(_) => return Ok(()),
+                        Err(error) => {
+                            tracing::warn!(
+                                command_id = %command.command_id,
+                                resource_id = %command.resource_id,
+                                action = ?record.envelope.action,
+                                error = %error,
+                                "volume recovery delete re-issue did not converge"
+                            );
+                            return Ok(());
+                        }
                     }
                 }
                 if recovered_delete {
+                    let confirm = intent_observe_context(&record, "recover-confirm")?;
                     matches!(
                         self.provider
-                            .inspect_volume_with_context(&request, &context)
+                            .inspect_volume_with_context(&request, &confirm)
                             .await,
                         Err(StorageProviderError::NotFound)
                     )
@@ -926,7 +993,7 @@ where
             } else {
                 None
             };
-            self.converge_recovered_volume(&payload, record.envelope.action, reference)
+            self.converge_recovered_volume(payload, record.envelope.action, reference)
                 .await?;
             self.store
                 .update_agent_command(

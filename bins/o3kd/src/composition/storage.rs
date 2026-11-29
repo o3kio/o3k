@@ -303,14 +303,31 @@ impl RemoteStorageProvider {
         observation
             .validate()
             .map_err(|_| o3k_storage::StorageProviderError::CommandFailed)?;
-        match observation.operation_state {
-            StorageOperationState::Succeeded => Ok(observation),
-            StorageOperationState::UnknownOutcome => {
-                Err(o3k_storage::StorageProviderError::UnknownOutcome)
-            }
-            StorageOperationState::Failed => Err(o3k_storage::StorageProviderError::CommandFailed),
-            _ => Err(o3k_storage::StorageProviderError::Unavailable),
+        observation_to_result(observation)
+    }
+}
+
+/// Map a wire observation to the provider result the storage workflow acts
+/// on.  A decisive `Failed` terminal carries the provider's error category:
+/// NotFound must survive the wire mapping (the delete workflow's observe and
+/// recovery arms converge on it — mapping every failure to CommandFailed
+/// stranded deletes in `unknown_outcome` forever, EA campaign cycle 8), while
+/// every other category stays a decisive CommandFailed.
+pub(crate) fn observation_to_result(
+    observation: StorageObservation,
+) -> Result<StorageObservation, o3k_storage::StorageProviderError> {
+    match observation.operation_state {
+        StorageOperationState::Succeeded => Ok(observation),
+        StorageOperationState::UnknownOutcome => {
+            Err(o3k_storage::StorageProviderError::UnknownOutcome)
         }
+        StorageOperationState::Failed => match observation.error_category {
+            Some(o3k_domain::StorageErrorCategory::NotFound) => {
+                Err(o3k_storage::StorageProviderError::NotFound)
+            }
+            _ => Err(o3k_storage::StorageProviderError::CommandFailed),
+        },
+        _ => Err(o3k_storage::StorageProviderError::Unavailable),
     }
 }
 
@@ -1343,7 +1360,7 @@ mod remote_protocol_tests {
     use super::{
         RemoteStorageProvider, attachment_wire_payload, context_matches_call,
         executor_status_to_provider_error, inject_wire_fencing_token, native_lvm_reference,
-        native_storage_intent, remote_idempotency_key,
+        native_storage_intent, observation_to_result, remote_idempotency_key,
     };
     use o3k_domain::{StorageAction, StorageCommandEnvelope, StorageCommandPayload};
     use o3k_storage::{StorageExecutionContext, StorageProvider};
@@ -1672,6 +1689,62 @@ mod remote_protocol_tests {
             ),
             "corrupted fingerprint must be rejected, got {error:?}"
         );
+    }
+
+    fn wire_observation(
+        state: o3k_domain::StorageOperationState,
+        category: Option<o3k_domain::StorageErrorCategory>,
+    ) -> o3k_domain::StorageObservation {
+        o3k_domain::StorageObservation {
+            agent_id: "compute-agent".into(),
+            agent_epoch: "1".into(),
+            resource_id: "volume-1".into(),
+            provider_resource_id: None,
+            operation_id: Uuid::from_u128(77),
+            resource_generation: 4,
+            observation_sequence: 2,
+            observed_at: "2026-11-29T00:00:00Z".into(),
+            operation_state: state,
+            resource_state: "unknown".into(),
+            error_category: category,
+            redacted_message: category.map(|value| format!("{value:?}")),
+            device_path: None,
+        }
+    }
+
+    #[test]
+    fn wire_failed_observation_preserves_the_not_found_category() {
+        // The executor records an absent volume as Failed + NotFound; the
+        // delete workflow's observe and recovery arms converge on
+        // StorageProviderError::NotFound.  Mapping every Failed terminal to
+        // CommandFailed stranded deletes in unknown_outcome forever (EA
+        // campaign cycle 8).
+        let absent = observation_to_result(wire_observation(
+            o3k_domain::StorageOperationState::Failed,
+            Some(o3k_domain::StorageErrorCategory::NotFound),
+        ));
+        assert_eq!(absent, Err(o3k_storage::StorageProviderError::NotFound));
+        let genuine = observation_to_result(wire_observation(
+            o3k_domain::StorageOperationState::Failed,
+            Some(o3k_domain::StorageErrorCategory::TerminalProvider),
+        ));
+        assert_eq!(
+            genuine,
+            Err(o3k_storage::StorageProviderError::CommandFailed)
+        );
+        let uncategorized = observation_to_result(wire_observation(
+            o3k_domain::StorageOperationState::Failed,
+            None,
+        ));
+        assert_eq!(
+            uncategorized,
+            Err(o3k_storage::StorageProviderError::CommandFailed)
+        );
+        let ok = observation_to_result(wire_observation(
+            o3k_domain::StorageOperationState::Succeeded,
+            None,
+        ));
+        assert!(ok.is_ok());
     }
 
     #[test]
@@ -2491,5 +2564,388 @@ mod releaser_tests {
         assert_eq!(provider.terminate_calls.load(Ordering::SeqCst), 1);
         assert_eq!(compute.detach_calls.load(Ordering::SeqCst), 1);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+mod wire_recovery_tests {
+    use super::RemoteStorageProvider;
+    use async_trait::async_trait;
+    use o3k_controller_protocol::storage::{
+        ExecuteResponse, StorageCommand,
+        storage_executor_server::{StorageExecutor, StorageExecutorServer},
+    };
+    use o3k_domain::StorageObservation as DomainObservation;
+    use o3k_domain::{
+        StorageAction, StorageCommandEnvelope, StorageErrorCategory, StorageOperationState,
+    };
+    use o3k_reconciler::native_volume_workflow::NativeVolumeWorkflow;
+    use o3k_reconciler::storage_volume_workflow::StorageVolumeIntent;
+    use o3k_store::{BootstrapRepository, DurableStore, O3kStore, StorageRepository};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tonic::transport::{Certificate, Identity, Server, ServerTlsConfig};
+    use tonic::{Request, Response, Status};
+    use uuid::Uuid;
+
+    /// Scripted executor reproducing the campaign cycle-8 sequence: the first
+    /// inspect finds the volume, the delete removes it, and every later
+    /// inspect reports decisive NotFound (the wire shape the controller must
+    /// converge on).
+    #[derive(Default)]
+    struct ScriptedExecutor {
+        inspect_calls: AtomicUsize,
+        volume_resource_id: String,
+    }
+
+    #[tonic::async_trait]
+    impl StorageExecutor for ScriptedExecutor {
+        async fn execute(
+            &self,
+            request: Request<StorageCommand>,
+        ) -> Result<Response<ExecuteResponse>, Status> {
+            let command = request.into_inner();
+            let envelope: StorageCommandEnvelope =
+                serde_json::from_slice(&command.envelope_json)
+                    .map_err(|_| Status::internal("envelope decode failed"))?;
+            let observation = match envelope.action {
+                StorageAction::InspectVolume => {
+                    if self.inspect_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        DomainObservation {
+                            operation_state: StorageOperationState::Succeeded,
+                            provider_resource_id: Some(self.volume_resource_id.clone()),
+                            resource_state: "available".to_owned(),
+                            error_category: None,
+                            redacted_message: None,
+                            ..wire_base(&envelope)
+                        }
+                    } else {
+                        DomainObservation {
+                            operation_state: StorageOperationState::Failed,
+                            provider_resource_id: None,
+                            resource_state: "unknown".to_owned(),
+                            error_category: Some(StorageErrorCategory::NotFound),
+                            redacted_message: Some("storage resource was not found".to_owned()),
+                            ..wire_base(&envelope)
+                        }
+                    }
+                }
+                StorageAction::DeleteVolume => DomainObservation {
+                    operation_state: StorageOperationState::Succeeded,
+                    provider_resource_id: Some(self.volume_resource_id.clone()),
+                    resource_state: "available".to_owned(),
+                    error_category: None,
+                    redacted_message: None,
+                    ..wire_base(&envelope)
+                },
+                other => {
+                    return Err(Status::unimplemented(format!("action {other:?}")));
+                }
+            };
+            let bytes = serde_json::to_vec(&observation)
+                .map_err(|_| Status::internal("observation encode failed"))?;
+            Ok(Response::new(ExecuteResponse {
+                observation: Some(o3k_controller_protocol::storage::StorageObservation {
+                    observation_json: bytes,
+                }),
+                error: String::new(),
+            }))
+        }
+    }
+
+    fn wire_base(envelope: &StorageCommandEnvelope) -> DomainObservation {
+        DomainObservation {
+            agent_id: envelope.target_agent_id.clone(),
+            agent_epoch: envelope.target_agent_epoch.clone(),
+            resource_id: envelope.resource_id.clone(),
+            provider_resource_id: None,
+            operation_id: envelope.operation_id,
+            resource_generation: envelope.resource_generation,
+            observation_sequence: 2,
+            observed_at: "2026-11-29T00:00:00Z".to_owned(),
+            operation_state: StorageOperationState::Succeeded,
+            resource_state: "unknown".to_owned(),
+            error_category: None,
+            redacted_message: None,
+            device_path: None,
+        }
+    }
+
+    struct AcceptFence;
+
+    #[async_trait]
+    impl o3k_reconciler::storage_workflow::StorageControllerFence for AcceptFence {
+        async fn assert_current(
+            &self,
+            controller_epoch: u64,
+        ) -> Result<(), o3k_reconciler::storage_workflow::StorageWorkflowError> {
+            (controller_epoch > 0)
+                .then_some(())
+                .ok_or(o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence)
+        }
+    }
+
+    fn fixtures() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/o3k-compute-agent/tests/fixtures")
+    }
+
+    async fn start_scripted_executor(volume_resource_id: String) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        drop(listener);
+        let identity = Identity::from_pem(
+            std::fs::read(fixtures().join("server-chain.pem")).expect("server cert"),
+            std::fs::read(fixtures().join("server-key.pem")).expect("server key"),
+        );
+        let client_ca =
+            Certificate::from_pem(std::fs::read(fixtures().join("ca.pem")).expect("ca"));
+        let tls = ServerTlsConfig::new()
+            .identity(identity)
+            .client_ca_root(client_ca)
+            .client_auth_optional(true);
+        tokio::spawn(async move {
+            let _ = Server::builder()
+                .tls_config(tls)
+                .expect("server tls config")
+                .add_service(StorageExecutorServer::new(ScriptedExecutor {
+                    inspect_calls: AtomicUsize::new(0),
+                    volume_resource_id,
+                }))
+                .serve(address)
+                .await;
+        });
+        format!("https://{address}")
+    }
+
+    fn remote_provider(endpoint: String) -> RemoteStorageProvider {
+        RemoteStorageProvider {
+            endpoint,
+            ca: std::fs::read(fixtures().join("ca.pem")).expect("ca"),
+            cert: std::fs::read(fixtures().join("agent.pem")).expect("agent cert"),
+            key: std::fs::read(fixtures().join("agent-key.pem")).expect("agent key"),
+            expected_server_name: "o3k-control-plane".to_owned(),
+            agent_id: "agent-a".to_owned(),
+            agent_epoch: "epoch-1".to_owned(),
+            controller_epoch: 1,
+            fencing_token: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+        }
+    }
+
+    async fn seeded_store(volume_id: Uuid) -> Arc<O3kStore> {
+        let store = Arc::new(O3kStore::connect_sqlite_memory().await.expect("store"));
+        store
+            .upsert_bootstrap_state(&o3k_store::BootstrapStateRecord {
+                state_id: "default".to_owned(),
+                generation: 1,
+                phase: "ready".to_owned(),
+                cloud_identity_id: "cloud".to_owned(),
+                cloud_profile_id: "ea".to_owned(),
+                enrolled_agents: r#"{"agent-a":"fp"}"#.to_owned(),
+                enrolled_agent_epochs: r#"{"agent-a":"epoch-1"}"#.to_owned(),
+                revoked_agents: "{}".to_owned(),
+                updated_at: "now".to_owned(),
+            })
+            .await
+            .expect("bootstrap");
+        store
+            .insert_resource(&o3k_store::ResourceRecord {
+                id: volume_id,
+                kind: "volume".to_owned(),
+                project_id: "project-a".to_owned(),
+                generation: 3,
+                observed_generation: 3,
+                desired_state: "requested".to_owned(),
+                observed_state: "available".to_owned(),
+                provider_id: None,
+            })
+            .await
+            .expect("resource projection");
+        store
+            .insert_volume(&o3k_store::VolumeRecord {
+                volume: o3k_domain::Volume {
+                    id: o3k_domain::VolumeId::from_uuid(volume_id),
+                    project_id: "project-a".to_owned(),
+                    name: "volume".to_owned(),
+                    description: String::new(),
+                    metadata: std::collections::BTreeMap::new(),
+                    availability_zone: None,
+                    size_bytes: 4096,
+                    volume_type: "lvm".to_owned(),
+                    backend_id: "local".to_owned(),
+                    execution_scope: o3k_domain::StorageExecutionScope::Host("agent-a".to_owned()),
+                    state: o3k_domain::VolumeState::Available,
+                    generation: 3,
+                    operation_id: None,
+                    provider_reference: Some(o3k_domain::StorageProviderReference {
+                        provider: "lvm".to_owned(),
+                        resource_id: format!("o3k-v-{}", volume_id.simple()),
+                    }),
+                },
+                created_at: "now".to_owned(),
+            })
+            .await
+            .expect("volume");
+        store
+    }
+
+    fn delete_intent(volume_id: Uuid, generation: u64) -> StorageVolumeIntent {
+        StorageVolumeIntent {
+            volume_id: o3k_domain::VolumeId::from_uuid(volume_id),
+            project_id: "project-a".to_owned(),
+            size_bytes: 4096,
+            generation,
+            controller_epoch: 1,
+            target_agent_id: "agent-a".to_owned(),
+            target_agent_epoch: "epoch-1".to_owned(),
+            idempotency_key: format!("volume-delete-{volume_id}-{generation}"),
+            trace_id: "wire-recovery-test".to_owned(),
+            deadline: o3k_storage::storage_command_deadline(
+                std::time::SystemTime::now(),
+                o3k_storage::STORAGE_COMMAND_DEADLINE,
+            )
+            .expect("deadline renders"),
+        }
+    }
+
+    #[tokio::test]
+    async fn wire_delete_converges_and_recovers_when_the_executor_confirms_absence() {
+        // Feature unification can leave rustls without a process-level
+        // provider in test builds; select the same one the daemons use.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let volume_id = Uuid::new_v4();
+        let store = seeded_store(volume_id).await;
+        let endpoint = start_scripted_executor(format!("o3k-v-{}", volume_id.simple())).await;
+        // Wait for the scripted executor to accept connections.
+        let mut connected = false;
+        for _ in 0..50 {
+            if std::net::TcpStream::connect(endpoint.trim_start_matches("https://")).is_ok() {
+                connected = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(connected, "scripted executor did not start");
+        let provider = Arc::new(remote_provider(endpoint));
+        let workflow = NativeVolumeWorkflow::new(store.clone(), provider, Arc::new(AcceptFence));
+
+        // Leg 1 — a delete whose post-delete confirm observes decisive
+        // NotFound converges in one pass: operation and command Succeeded,
+        // the volume row leaves deleting.
+        workflow
+            .delete(delete_intent(volume_id, 4))
+            .await
+            .expect("delete converges when the executor confirms absence");
+        let volume = store
+            .get_volume(volume_id)
+            .await
+            .expect("volume read")
+            .expect("volume present");
+        assert_eq!(volume.volume.state, o3k_domain::VolumeState::Deleted);
+        let record = store
+            .list_recoverable_agent_commands()
+            .await
+            .expect("recoverable listing");
+        assert!(
+            record.is_empty(),
+            "a converged delete leaves no recoverable command behind: {record:?}"
+        );
+
+        // Leg 2 — a delete command stranded in UnknownOutcome (the campaign
+        // state) converges through the recovery pass against the same
+        // absence-confirmed executor.
+        let stranded_id = Uuid::new_v4();
+        let stranded_store = seeded_store(stranded_id).await;
+        let stranded_endpoint =
+            start_scripted_executor(format!("o3k-v-{}", stranded_id.simple())).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let stranded_provider = Arc::new(remote_provider(stranded_endpoint));
+        let stranded_workflow = NativeVolumeWorkflow::new(
+            stranded_store.clone(),
+            stranded_provider,
+            Arc::new(AcceptFence),
+        );
+        let stranded_intent = delete_intent(stranded_id, 4);
+        let envelope = stranded_intent
+            .envelope(StorageAction::DeleteVolume)
+            .expect("envelope");
+        let operation_id = envelope.operation_id;
+        stranded_store
+            .insert_operation(&o3k_store::OperationRecord {
+                id: operation_id,
+                resource_id: stranded_id,
+                kind: "storage:volume".to_owned(),
+                state: o3k_store::OperationState::UnknownOutcome,
+                provider_operation_id: None,
+                error_category: Some("unknown_outcome".to_owned()),
+                error_message: Some("observe before retry".to_owned()),
+            })
+            .await
+            .expect("operation");
+        let fingerprint = envelope.canonical_payload_fingerprint.clone();
+        let payload = serde_json::to_vec(&o3k_domain::StorageCommandRecord {
+            envelope: envelope.clone(),
+            payload: stranded_intent.payload(),
+        })
+        .expect("record");
+        stranded_store
+            .insert_agent_command(&o3k_store::AgentCommandRecord {
+                command_id: envelope.command_id.to_string(),
+                idempotency_key: envelope.idempotency_key.clone(),
+                operation_id,
+                resource_id: stranded_id,
+                agent_id: "agent-a".to_owned(),
+                agent_epoch: "epoch-1".to_owned(),
+                payload_fingerprint_sha256: fingerprint,
+                payload,
+                state: o3k_store::AgentCommandState::UnknownOutcome,
+                accepted_sequence: 1,
+                last_sequence: 1,
+                provider_operation_id: None,
+                provider_resource_id: None,
+            })
+            .await
+            .expect("command");
+        // The stranded volume sits in deleting, as the campaign observed.
+        let mut deleting = stranded_store
+            .get_volume(stranded_id)
+            .await
+            .expect("volume read")
+            .expect("volume present");
+        deleting.volume.state = o3k_domain::VolumeState::Deleting;
+        stranded_store
+            .update_volume(deleting.volume.generation, &deleting)
+            .await
+            .expect("volume deleting");
+
+        stranded_workflow.recover().await.expect("recovery pass");
+
+        let operation = stranded_store
+            .get_operation(operation_id)
+            .await
+            .expect("operation read");
+        assert_eq!(
+            operation.state,
+            o3k_store::OperationState::Succeeded,
+            "the recovery pass converges the stranded delete operation"
+        );
+        let command = stranded_store
+            .get_agent_command(&envelope.command_id.to_string())
+            .await
+            .expect("command read");
+        assert_eq!(command.state, o3k_store::AgentCommandState::Succeeded);
+        let volume = stranded_store
+            .get_volume(stranded_id)
+            .await
+            .expect("volume read")
+            .expect("volume present");
+        assert_eq!(
+            volume.volume.state,
+            o3k_domain::VolumeState::Deleted,
+            "the volume row leaves deleting"
+        );
     }
 }
