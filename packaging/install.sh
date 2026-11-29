@@ -731,6 +731,20 @@ if [[ "$PROFILE" == libvirt && -n "$NETWORK_BINARY" ]]; then
   fi
 fi
 if [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 0 ]]; then
+  # A partial EA transaction is never treated as a fresh install. Any
+  # storage ownership artifact without the complete identity tuple requires
+  # the documented clean-rebuild boundary and must stop before provider work.
+  storage_identity_artifacts=0
+  for storage_identity_path in \
+    "$CONFIG_DIR/installation-identity.json" \
+    "$CONFIG_DIR/storage/ownership.key" \
+    "$CONFIG_DIR/storage/o3k-storage.env"; do
+    [[ -e "$storage_identity_path" ]] && storage_identity_artifacts=$((storage_identity_artifacts + 1))
+  done
+  if (( storage_identity_artifacts > 0 )); then
+    echo "pre-existing Early Access storage identity transaction blocks fresh admission" >&2
+    exit 2
+  fi
   "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
     || { echo "Early Access installation-local trust provisioning failed before storage scope admission" >&2; exit 1; }
 elif [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 1 ]]; then
