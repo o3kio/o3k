@@ -221,6 +221,26 @@ PY
       echo "Early Access requires an empty fresh state directory: $DATA_DIR" >&2
       exit 1
     fi
+  else
+    # A resumable transaction may have published only a prefix of the
+    # installation.  Accept only complete pairs; a lone identity/key,
+    # ownership key/env, or ledger is ambiguous and fails closed before any
+    # storage/LVM mutation.
+    { [[ -e "$CONFIG_DIR/installation-identity.json" && -e "$CONFIG_DIR/installation-local.key" ]] ||
+      [[ ! -e "$CONFIG_DIR/installation-identity.json" && ! -e "$CONFIG_DIR/installation-local.key" ]]; } || {
+      echo "partial Early Access identity state blocks retry" >&2; exit 2;
+    }
+    { [[ -e "$CONFIG_DIR/storage/ownership.key" && -e "$CONFIG_DIR/storage/o3k-storage.env" ]] ||
+      [[ ! -e "$CONFIG_DIR/storage/ownership.key" && ! -e "$CONFIG_DIR/storage/o3k-storage.env" ]]; } || {
+      echo "partial Early Access storage ownership state blocks retry" >&2; exit 2;
+    }
+    for state_path in "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/installation-local.key" \
+      "$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env" "$CONFIG_DIR/.o3k-config-files"; do
+      if [[ -e "$state_path" || -L "$state_path" ]]; then
+        [[ -f "$state_path" && ! -L "$state_path" ]] || { echo "unsafe interrupted state: $state_path" >&2; exit 2; }
+        grep -Fqx "path=$state_path" "$INSTALL_TRANSACTION" || { echo "unowned interrupted state: $state_path" >&2; exit 2; }
+      fi
+    done
   fi
 fi
 bundle_missing_binary() {
@@ -635,7 +655,7 @@ if [[ "$EA_INSTALL" == 1 ]]; then
     "$CONFIG_DIR/o3kd.env" "$CONFIG_DIR/admin-openrc" "$CONFIG_DIR/clouds.yaml"
     "$CONFIG_DIR/.o3k-config-files" "$CONFIG_DIR/installation-identity.json"
     "$CONFIG_DIR/installation-local.key"
-    "$CONFIG_DIR/storage/o3k-storage.env" "$CONFIG_DIR/storage/controller-client.pem"
+    "$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env" "$CONFIG_DIR/storage/controller-client.pem"
     "$CONFIG_DIR/storage/controller-client-key.pem"
     "/etc/systemd/system/o3k-storage.service.d/lvm-devices.conf"
     "/usr/local/libexec/o3k-sync-storage-epoch" "/etc/sudoers.d/o3k-sync-storage-epoch"
@@ -1168,7 +1188,7 @@ if [[ "$PROFILE" == libvirt ]]; then
     tls/agent.pem tls/agent-key.pem tls/agent-id tls/agent-fingerprint)
 fi
 if [[ "$STORAGE_ENABLED" == 1 ]]; then
-  config_file_specs+=(storage/o3k-storage.env storage/controller-client.pem storage/controller-client-key.pem)
+  config_file_specs+=(storage/ownership.key storage/o3k-storage.env storage/controller-client.pem storage/controller-client-key.pem)
 fi
 # Client credentials for the public OpenStack CLI (issue #613 §9). Both files
 # are derived from the daemon environment on every run; the bootstrap password
