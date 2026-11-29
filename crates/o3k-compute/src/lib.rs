@@ -2272,6 +2272,103 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deleted_server_is_not_resurrected_by_a_late_agent_observation()
+    -> Result<(), ComputeError> {
+        let service = service("observation-guard").await?;
+        let flavor = service.flavors()[0].id;
+        let server = service
+            .create_server(
+                "project-a",
+                "server".to_owned(),
+                "image-1".to_owned(),
+                flavor,
+                vec!["network-1".to_owned()],
+                "observation-guard".to_owned(),
+            )
+            .await?;
+        service.delete_server("project-a", server.id).await?;
+        let deleted = service.store.get_resource(server.id.as_uuid()).await?;
+        assert_eq!(
+            deleted.observed_state,
+            o3k_store::server_state_to_storage(o3k_domain::ServerState::Deleted)
+        );
+        let request: CreateInstanceRequest =
+            serde_json::from_str(&deleted.desired_state).map_err(|_| ComputeError::Conflict)?;
+
+        // The campaign shape: a late, re-sequenced ACTIVE observation from
+        // the create era arrives after the delete converged.  Bind it to a
+        // durable command for the create operation (the real create flow may
+        // already own one).
+        let (agent_id, agent_epoch, next_sequence) = match service
+            .store
+            .insert_agent_command(&o3k_store::AgentCommandRecord {
+                command_id: format!("command-{}", request.operation_id),
+                idempotency_key: request.idempotency_key.clone(),
+                operation_id: request.operation_id,
+                resource_id: request.o3k_server_id,
+                agent_id: "agent-1".to_owned(),
+                agent_epoch: "epoch-1".to_owned(),
+                payload_fingerprint_sha256: "0".repeat(64),
+                payload: Vec::new(),
+                state: o3k_store::AgentCommandState::Succeeded,
+                accepted_sequence: 1,
+                last_sequence: 1,
+                provider_operation_id: None,
+                provider_resource_id: None,
+            })
+            .await
+        {
+            Ok(_) => ("agent-1".to_owned(), "epoch-1".to_owned(), 2u64),
+            Err(StoreError::ResourceAlreadyExists) | Err(StoreError::IdempotencyConflict) => {
+                let command = service
+                    .store
+                    .get_agent_command_by_operation(request.operation_id)
+                    .await?;
+                let next = command.last_sequence.saturating_add(1).max(2);
+                (command.agent_id, command.agent_epoch, next)
+            }
+            Err(error) => return Err(ComputeError::Store(error)),
+        };
+        let observation = AgentObservation {
+            agent_id,
+            agent_epoch,
+            resource_id: request.o3k_server_id,
+            provider_resource_id: Some("agent-domain-1".to_owned()),
+            state: o3k_provider::InstanceState::Running,
+            operation_id: request.operation_id,
+            operation_state: AgentOperationState::Succeeded,
+            observation_sequence: next_sequence,
+            observed_at_unix_ms: 0,
+            redacted_message: None,
+            console_log_bytes: Vec::new(),
+            console_log_offset: 0,
+            console_log_complete: false,
+            console_log_truncated: false,
+            block_device: None,
+        };
+        service.apply_agent_observation(&observation).await?;
+
+        assert!(matches!(
+            service.show_server("project-a", server.id).await,
+            Err(ComputeError::NotFound)
+        ));
+        let after = service.store.get_resource(server.id.as_uuid()).await?;
+        assert_eq!(
+            after.observed_state,
+            o3k_store::server_state_to_storage(o3k_domain::ServerState::Deleted),
+            "a late create-era observation must not resurrect a deleted server"
+        );
+        assert!(matches!(
+            service
+                .store
+                .get_provider_reference(request.o3k_server_id, "compute-agent")
+                .await,
+            Err(StoreError::ProviderReferenceNotFound),
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn keypair_crud_is_user_scoped_and_server_validation_precedes_provider()
     -> Result<(), ComputeError> {
         let service = service("keypairs").await?;

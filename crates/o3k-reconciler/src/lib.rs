@@ -950,6 +950,25 @@ where
         }
         let observed_state = server_state_to_storage(ServerState::from(observation.state));
         let resource = self.store.get_resource(observation.resource_id).await?;
+        // The delete path is authoritative for the public lifecycle.  A late
+        // or re-sequenced observation from the create era must not resurrect
+        // a durably deleted (or deleting) server: the campaign cycle-7 host
+        // record came back ACTIVE with no libvirt domain and blocked flavor
+        // delete.  A Deleted observation itself still applies (idempotent).
+        if matches!(
+            o3k_store::server_state_from_storage(&resource.observed_state),
+            Ok(ServerState::Deleted) | Ok(ServerState::Deleting)
+        ) && observed_state != server_state_to_storage(ServerState::Deleted)
+        {
+            tracing::debug!(
+                operation_id=%observation.operation_id,
+                resource_id=%observation.resource_id,
+                resource_state=%resource.observed_state,
+                observation_state=%observed_state,
+                "agent observation skipped: server reached terminal deletion"
+            );
+            return Ok(());
+        }
         let provider_id = observation
             .provider_resource_id
             .as_deref()

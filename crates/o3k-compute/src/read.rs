@@ -480,6 +480,26 @@ impl ComputeService {
         // (it never closes), is idempotent, and is best-effort: it never fails
         // the GET.
         self.repair_metering_from_durable_state(resource.id).await;
+        // A server that reached — or is passing through — terminal deletion
+        // must never be resurrected by a stale non-terminal create operation:
+        // the re-drive below replays the create lifecycle and would
+        // re-project ACTIVE over the durable Deleted state (campaign cycle 7:
+        // the record came back ACTIVE with no libvirt domain and blocked
+        // flavor delete).  The delete path is the only write authority past
+        // this point.
+        let Ok(current) = self.store.get_resource(resource.id).await else {
+            return;
+        };
+        if matches!(
+            server_state_from_storage(&current.observed_state),
+            Ok(o3k_domain::ServerState::Deleted) | Ok(o3k_domain::ServerState::Deleting)
+        ) {
+            tracing::debug!(
+                resource_id = %resource.id,
+                "create convergence skipped: server reached terminal deletion"
+            );
+            return;
+        }
         let Ok(request) = serde_json::from_str::<CreateInstanceRequest>(&resource.desired_state)
         else {
             return;
