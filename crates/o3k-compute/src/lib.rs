@@ -8994,6 +8994,29 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn read_path_repair_skips_undecodable_durable_state()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use o3k_store::DurableStore as _;
+
+        let raw = Arc::new(o3k_store::testkit::open_memory().await?);
+        let corrupt_id = Uuid::now_v7();
+        raw.insert_resource(&metered_resource(corrupt_id, "NOT_A_SERVER_STATE"))
+            .await?;
+        let repo: Arc<dyn o3k_store::ComputeRepository> = raw.clone();
+        let observer = RecordingMeteringObserver::default();
+        let service = ComputeService::new_for_test(repo, Arc::new(FakeComputeProvider::new()))
+            .with_metering_observer(Arc::new(observer.clone()));
+
+        let corrupt = raw.get_resource(corrupt_id).await?;
+        service.drive_create_convergence(&corrupt).await;
+        assert!(
+            observer.states_for(&corrupt_id).is_empty(),
+            "undecodable durable state must not trigger create convergence or metering projection"
+        );
+        Ok(())
+    }
+
     /// A minimal durable compute-instance row used by read-path repair tests.
     /// The `desired_state` is deliberately not a valid create intent: the
     /// repair runs before the drive parses it, which is exactly the read-path

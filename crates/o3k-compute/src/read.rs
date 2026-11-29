@@ -490,15 +490,23 @@ impl ComputeService {
         let Ok(current) = self.store.get_resource(resource.id).await else {
             return;
         };
-        if matches!(
-            server_state_from_storage(&current.observed_state),
-            Ok(o3k_domain::ServerState::Deleted) | Ok(o3k_domain::ServerState::Deleting)
-        ) {
-            tracing::debug!(
-                resource_id = %resource.id,
-                "create convergence skipped: server reached terminal deletion"
-            );
-            return;
+        match server_state_from_storage(&current.observed_state) {
+            Ok(o3k_domain::ServerState::Deleted | o3k_domain::ServerState::Deleting) => {
+                tracing::debug!(
+                    resource_id = %resource.id,
+                    "create convergence skipped: server reached terminal deletion"
+                );
+                return;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    resource_id = %resource.id,
+                    "create convergence skipped: durable server state is undecodable"
+                );
+                return;
+            }
         }
         let Ok(request) = serde_json::from_str::<CreateInstanceRequest>(&resource.desired_state)
         else {

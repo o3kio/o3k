@@ -1165,6 +1165,56 @@ mod reconciler_tests {
     }
 
     #[tokio::test]
+    async fn agent_observation_fails_closed_on_undecodable_durable_state()
+    -> Result<(), ReconcileError> {
+        let (journal, store, _) = journal("agent-observation-corrupt-state", 2).await?;
+        let request = request();
+        let operation_id = journal.begin_create("project", &request).await?;
+        bind_observation_command(
+            &store,
+            operation_id,
+            request.o3k_server_id,
+            "agent-1",
+            "epoch-1",
+        )
+        .await?;
+        let resource = store.get_resource(request.o3k_server_id).await?;
+        store
+            .update_resource(
+                resource.id,
+                resource.generation,
+                &resource.desired_state,
+                "CORRUPT",
+                resource.generation,
+                None,
+            )
+            .await?;
+        let observation = AgentObservation {
+            agent_id: "agent-1".to_owned(),
+            agent_epoch: "epoch-1".to_owned(),
+            resource_id: request.o3k_server_id,
+            provider_resource_id: Some("agent-domain".to_owned()),
+            state: o3k_provider::InstanceState::Running,
+            operation_id,
+            operation_state: AgentOperationState::Succeeded,
+            observation_sequence: 1,
+            observed_at_unix_ms: 0,
+            redacted_message: None,
+            console_log_bytes: Vec::new(),
+            console_log_offset: 0,
+            console_log_complete: false,
+            console_log_truncated: false,
+            block_device: None,
+        };
+
+        journal.apply_agent_observation(&observation).await?;
+        let after = store.get_resource(request.o3k_server_id).await?;
+        assert_eq!(after.observed_state, "CORRUPT");
+        assert_eq!(after.provider_id, None);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn stale_agent_observation_cannot_regress_projected_state() -> Result<(), ReconcileError>
     {
         let (journal, store, _) = journal("agent-observation-order", 2).await?;
@@ -2582,6 +2632,65 @@ mod reconciler_tests {
                 .await?
                 .observed_state,
             server_state_to_storage(ServerState::Deleted)
+        );
+        assert_eq!(provider.instance_count(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stale_create_is_fenced_while_delete_is_in_progress() -> Result<(), ReconcileError> {
+        let (journal, store, provider) = journal("stale-create-during-delete", 2).await?;
+        let request = request();
+        let operation_id = journal.begin_create("project", &request).await?;
+        let resource = store.get_resource(request.o3k_server_id).await?;
+        store
+            .update_resource(
+                resource.id,
+                resource.generation,
+                &resource.desired_state,
+                server_state_to_storage(ServerState::Deleting),
+                resource.generation,
+                None,
+            )
+            .await?;
+
+        assert_eq!(
+            journal.reconcile_once(operation_id).await?,
+            OperationState::Failed
+        );
+        assert_eq!(
+            store
+                .get_resource(request.o3k_server_id)
+                .await?
+                .observed_state,
+            server_state_to_storage(ServerState::Deleting)
+        );
+        assert_eq!(provider.instance_count(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stale_create_fails_closed_on_undecodable_durable_state() -> Result<(), ReconcileError>
+    {
+        let (journal, store, provider) = journal("stale-create-corrupt-state", 2).await?;
+        let request = request();
+        let operation_id = journal.begin_create("project", &request).await?;
+        let resource = store.get_resource(request.o3k_server_id).await?;
+        store
+            .update_resource(
+                resource.id,
+                resource.generation,
+                &resource.desired_state,
+                "CORRUPT",
+                resource.generation,
+                None,
+            )
+            .await?;
+
+        assert!(journal.reconcile_once(operation_id).await.is_err());
+        assert_eq!(
+            store.get_operation(operation_id).await?.state,
+            OperationState::Pending
         );
         assert_eq!(provider.instance_count(), 0);
         Ok(())
