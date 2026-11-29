@@ -41,6 +41,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         volume_id,
         project_id: project_id.clone(),
         volume_generation: generation,
+        server_id: uuid::Uuid::new_v4(),
         host_id: required("O3K_LVM_HOST_ID")?,
         access_mode: AttachmentAccessMode::ReadWrite,
     };

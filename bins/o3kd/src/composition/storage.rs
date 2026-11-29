@@ -88,6 +88,21 @@ fn executor_status_to_provider_error(status: &tonic::Status) -> StorageProviderE
     }
 }
 
+/// Build the wire payload for an attachment command. The typed instance
+/// identity (`request.server_id`) is the only server value that crosses onto
+/// the wire; the opaque `host_id` label is never parsed into an identity.
+fn attachment_wire_payload(request: &StorageAttachmentRequest) -> StorageCommandPayload {
+    StorageCommandPayload::Attachment(StorageAttachmentCommandPayload {
+        attachment_id: request.attachment_id,
+        volume_id: request.volume_id,
+        server_id: request.server_id,
+        project_id: request.project_id.clone(),
+        access_mode: request.access_mode,
+        delete_on_termination: false,
+        volume_generation: request.volume_generation,
+    })
+}
+
 fn native_lvm_reference(
     resource_id: String,
 ) -> Result<o3k_domain::StorageProviderReference, StorageProviderError> {
@@ -390,18 +405,7 @@ impl StorageProvider for RemoteStorageProvider {
         request: &StorageAttachmentRequest,
         context: &o3k_storage::StorageExecutionContext,
     ) -> Result<PreparedAttachment, StorageProviderError> {
-        let payload = StorageCommandPayload::Attachment(StorageAttachmentCommandPayload {
-            attachment_id: request.attachment_id,
-            volume_id: request.volume_id,
-            server_id: request
-                .host_id
-                .parse()
-                .map_err(|_| StorageProviderError::InvalidRequest)?,
-            project_id: request.project_id.clone(),
-            access_mode: request.access_mode,
-            delete_on_termination: false,
-            volume_generation: request.volume_generation,
-        });
+        let payload = attachment_wire_payload(request);
         let o = self
             .execute_with_envelope(
                 StorageAction::PrepareAttachment,
@@ -428,18 +432,7 @@ impl StorageProvider for RemoteStorageProvider {
         request: &StorageAttachmentRequest,
         context: &o3k_storage::StorageExecutionContext,
     ) -> Result<StorageAttachmentObservation, StorageProviderError> {
-        let payload = StorageCommandPayload::Attachment(StorageAttachmentCommandPayload {
-            attachment_id: request.attachment_id,
-            volume_id: request.volume_id,
-            server_id: request
-                .host_id
-                .parse()
-                .map_err(|_| StorageProviderError::InvalidRequest)?,
-            project_id: request.project_id.clone(),
-            access_mode: request.access_mode,
-            delete_on_termination: false,
-            volume_generation: request.volume_generation,
-        });
+        let payload = attachment_wire_payload(request);
         let o = self
             .execute_with_envelope(
                 StorageAction::TerminateAttachment,
@@ -547,18 +540,7 @@ impl StorageProvider for RemoteStorageProvider {
         &self,
         request: &StorageAttachmentRequest,
     ) -> Result<PreparedAttachment, StorageProviderError> {
-        let payload = StorageCommandPayload::Attachment(StorageAttachmentCommandPayload {
-            attachment_id: request.attachment_id,
-            volume_id: request.volume_id,
-            server_id: request
-                .host_id
-                .parse()
-                .map_err(|_| StorageProviderError::InvalidRequest)?,
-            project_id: request.project_id.clone(),
-            access_mode: request.access_mode,
-            delete_on_termination: false,
-            volume_generation: request.volume_generation,
-        });
+        let payload = attachment_wire_payload(request);
         let o = self
             .execute(
                 StorageAction::PrepareAttachment,
@@ -582,18 +564,7 @@ impl StorageProvider for RemoteStorageProvider {
         &self,
         request: &StorageAttachmentRequest,
     ) -> Result<StorageAttachmentObservation, StorageProviderError> {
-        let payload = StorageCommandPayload::Attachment(StorageAttachmentCommandPayload {
-            attachment_id: request.attachment_id,
-            volume_id: request.volume_id,
-            server_id: request
-                .host_id
-                .parse()
-                .map_err(|_| StorageProviderError::InvalidRequest)?,
-            project_id: request.project_id.clone(),
-            access_mode: request.access_mode,
-            delete_on_termination: false,
-            volume_generation: request.volume_generation,
-        });
+        let payload = attachment_wire_payload(request);
         let o = self
             .execute(
                 StorageAction::Reconcile,
@@ -618,18 +589,7 @@ impl StorageProvider for RemoteStorageProvider {
         &self,
         request: &StorageAttachmentRequest,
     ) -> Result<StorageAttachmentObservation, StorageProviderError> {
-        let payload = StorageCommandPayload::Attachment(StorageAttachmentCommandPayload {
-            attachment_id: request.attachment_id,
-            volume_id: request.volume_id,
-            server_id: request
-                .host_id
-                .parse()
-                .map_err(|_| StorageProviderError::InvalidRequest)?,
-            project_id: request.project_id.clone(),
-            access_mode: request.access_mode,
-            delete_on_termination: false,
-            volume_generation: request.volume_generation,
-        });
+        let payload = attachment_wire_payload(request);
         let o = self
             .execute(
                 StorageAction::TerminateAttachment,
@@ -1319,11 +1279,33 @@ pub(crate) fn storage_intent_epoch(epoch: &o3k_store::ControllerEpoch) -> u64 {
 #[cfg(test)]
 mod remote_protocol_tests {
     use super::{
-        context_matches_call, executor_status_to_provider_error, inject_wire_fencing_token,
-        native_lvm_reference, remote_idempotency_key,
+        attachment_wire_payload, context_matches_call, executor_status_to_provider_error,
+        inject_wire_fencing_token, native_lvm_reference, remote_idempotency_key,
     };
-    use o3k_domain::{StorageAction, StorageCommandEnvelope};
+    use o3k_domain::{StorageAction, StorageCommandEnvelope, StorageCommandPayload};
     use uuid::Uuid;
+
+    #[test]
+    fn attachment_wire_payload_carries_typed_server_id_not_host_label() {
+        let request = o3k_storage::StorageAttachmentRequest {
+            attachment_id: o3k_domain::VolumeAttachmentId::from_uuid(Uuid::from_u128(41)),
+            volume_id: o3k_domain::VolumeId::from_uuid(Uuid::from_u128(42)),
+            project_id: "project-a".into(),
+            volume_generation: 3,
+            server_id: Uuid::from_u128(43),
+            // Symbolic enrolled executor id — parsing this as a UUID was the
+            // release-blocking attach defect.
+            host_id: "compute-agent".into(),
+            access_mode: o3k_domain::AttachmentAccessMode::ReadWrite,
+        };
+        match attachment_wire_payload(&request) {
+            StorageCommandPayload::Attachment(payload) => {
+                assert_eq!(payload.server_id, Uuid::from_u128(43));
+                assert_eq!(payload.volume_generation, 3);
+            }
+            _ => panic!("attachment payload expected"),
+        }
+    }
 
     #[test]
     fn failed_precondition_is_a_conflict_not_unknown_outcome() {

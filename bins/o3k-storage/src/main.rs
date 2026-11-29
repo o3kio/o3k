@@ -104,6 +104,7 @@ impl<R: LvmCommandRunner + Sync> Executor<R> {
                     volume_id: p.volume_id,
                     project_id: p.project_id,
                     volume_generation: p.volume_generation,
+                    server_id: p.server_id,
                     host_id: p.server_id.to_string(),
                     access_mode: p.access_mode,
                 };
@@ -653,8 +654,9 @@ mod deadline_tests {
 mod replay_tests {
     use super::Executor;
     use o3k_domain::{
-        StorageAction, StorageCommandEnvelope, StorageCommandPayload, StorageObservation,
-        StorageOperationState, StorageVolumeCommandPayload, VolumeId,
+        StorageAction, StorageAttachmentCommandPayload, StorageCommandEnvelope,
+        StorageCommandPayload, StorageObservation, StorageOperationState,
+        StorageVolumeCommandPayload, VolumeAttachmentId, VolumeId,
     };
     use o3k_storage::{
         LvmCommandError, LvmCommandOutput, LvmCommandRunner, LvmConfig, LvmStorageProvider,
@@ -672,6 +674,17 @@ mod replay_tests {
 
     type RecordedCalls = Arc<Mutex<Vec<(String, Vec<String>)>>>;
     type Script = Arc<Mutex<VecDeque<ScriptedStep>>>;
+
+    fn observation_of(
+        response: tonic::Response<o3k_controller_protocol::storage::ExecuteResponse>,
+    ) -> StorageObservation {
+        let bytes = response
+            .into_inner()
+            .observation
+            .expect("observation present")
+            .observation_json;
+        serde_json::from_slice(&bytes).expect("observation decodes")
+    }
 
     /// One expected provider call and its canned response, consumed strictly
     /// in order; a mismatch panics the test instead of silently drifting.
@@ -1016,6 +1029,95 @@ mod replay_tests {
             first_runner.mutation_calls(),
             1,
             "replays must never accumulate extra mutations"
+        );
+    }
+
+    /// A runner whose VG carries no O3K scope tag: every provider call fails
+    /// closed at verify_scope, proving the command reached the provider.
+    #[derive(Clone, Default)]
+    struct ForeignScopeRunner;
+
+    #[tonic::async_trait]
+    impl LvmCommandRunner for ForeignScopeRunner {
+        async fn run(
+            &self,
+            _program: &str,
+            _args: &[String],
+        ) -> Result<LvmCommandOutput, LvmCommandError> {
+            Ok(LvmCommandOutput {
+                status: 0,
+                stdout: r#"{"report":[{"vg":[{"vg_name":"o3k-test-vg","vg_size":"10000","vg_free":"4000","vg_tags":"foreign_tag"}]}]}"#.to_owned(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn attachment_command_with_typed_server_id_reaches_the_provider() {
+        let temp = Arc::new(tempfile::tempdir().expect("tempdir"));
+        let journal =
+            Arc::new(StorageJournal::open(temp.path().join("journal.json")).expect("journal"));
+        let server_id = Uuid::new_v4();
+        let attachment_id = VolumeAttachmentId::from_uuid(Uuid::new_v4());
+        let payload = StorageCommandPayload::Attachment(StorageAttachmentCommandPayload {
+            attachment_id,
+            volume_id: VolumeId::from_uuid(Uuid::new_v4()),
+            server_id,
+            project_id: "project-a".to_owned(),
+            access_mode: o3k_domain::AttachmentAccessMode::ReadWrite,
+            delete_on_termination: false,
+            volume_generation: 1,
+        });
+        let envelope = StorageCommandEnvelope {
+            protocol_version: 1,
+            command_id: Uuid::new_v4(),
+            operation_id: Uuid::new_v4(),
+            idempotency_key: format!("attachment-{attachment_id}"),
+            resource_id: attachment_id.to_string(),
+            resource_generation: 1,
+            project_id: "project-a".to_owned(),
+            controller_epoch: 1,
+            fencing_token: 1,
+            target_agent_id: "storage-a".to_owned(),
+            target_agent_epoch: "epoch-1".to_owned(),
+            deadline: storage_command_deadline(SystemTime::now(), Duration::from_secs(300))
+                .expect("deadline renders"),
+            trace_id: "attachment-dispatch".to_owned(),
+            action: StorageAction::PrepareAttachment,
+            canonical_payload_fingerprint: storage_payload_fingerprint(&payload)
+                .expect("fingerprint"),
+        };
+        let provider = LvmStorageProvider::with_runner(
+            LvmConfig {
+                volume_group: VOLUME_GROUP.to_owned(),
+                thin_pool: THIN_POOL.to_owned(),
+                provider_namespace: NAMESPACE.to_owned(),
+            },
+            ForeignScopeRunner,
+        )
+        .expect("provider config");
+        let executor = Executor::<ForeignScopeRunner> {
+            journal,
+            agent_id: "storage-a".to_owned(),
+            agent_epoch: "epoch-1".to_owned(),
+            provider: Arc::new(provider),
+            controller_identity: "urn:o3k:compute:agent:storage-a".to_owned(),
+        };
+
+        let observation = observation_of(
+            executor
+                .dispatch_command(envelope, payload)
+                .await
+                .expect("dispatch"),
+        );
+
+        // The typed server identity was accepted end to end and the provider
+        // was reached: verify_scope rejected the foreign VG with a decisive
+        // Failed outcome — never an identity/argument rejection and never
+        // success.
+        assert_eq!(observation.operation_state, StorageOperationState::Failed);
+        assert_eq!(
+            observation.error_category,
+            Some(o3k_domain::StorageErrorCategory::OwnershipAmbiguity)
         );
     }
 }

@@ -1037,6 +1037,11 @@ fn attachment_request(
         volume_id: attachment.volume_id,
         project_id: attachment.project_id.clone(),
         volume_generation,
+        // The typed instance identity is the durable server UUID; the
+        // symbolic target agent id is only an opaque host label.  Building
+        // the wire identity from the agent id (and parsing it back into a
+        // UUID) broke every native attach with InvalidRequest.
+        server_id: attachment.server_id,
         host_id: envelope.target_agent_id.clone(),
         access_mode: attachment.access_mode,
     }
@@ -1483,5 +1488,41 @@ mod tests {
         let recovered = store.get_agent_command(&command.command_id).await.unwrap();
         let envelope = decode_command_envelope(&recovered.payload).unwrap();
         assert_eq!(envelope.controller_epoch, 7);
+    }
+
+    #[tokio::test]
+    async fn attachment_request_carries_typed_instance_identity() {
+        let (_store, _provider, _compute, attachment) = fixture(false).await;
+        // The executor enrollment id is symbolic (never a UUID); the typed
+        // instance identity must come from the durable attachment record.
+        let envelope = StorageCommandEnvelope {
+            protocol_version: 1,
+            command_id: Uuid::new_v4(),
+            operation_id: Uuid::new_v4(),
+            idempotency_key: "attach-typed".to_owned(),
+            resource_id: attachment.id.to_string(),
+            resource_generation: attachment.generation,
+            project_id: attachment.project_id.clone(),
+            controller_epoch: 7,
+            fencing_token: 1,
+            target_agent_id: "compute-agent".to_owned(),
+            target_agent_epoch: "1".to_owned(),
+            deadline: "2026-08-19T00:00:00Z".to_owned(),
+            trace_id: "trace-typed".to_owned(),
+            action: StorageAction::PrepareAttachment,
+            canonical_payload_fingerprint: storage_payload_fingerprint(&attachment_payload(
+                &intent(&attachment),
+                1,
+            ))
+            .expect("fingerprint"),
+        };
+
+        let request = attachment_request(&attachment, 9, &envelope);
+
+        assert_eq!(request.server_id, attachment.server_id);
+        assert_eq!(request.host_id, "compute-agent");
+        let wire = attachment_payload(&intent(&attachment), 9);
+        assert_eq!(wire.server_id, attachment.server_id);
+        assert_eq!(wire.volume_generation, 9);
     }
 }

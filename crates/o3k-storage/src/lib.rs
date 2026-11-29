@@ -814,6 +814,12 @@ pub struct StorageAttachmentRequest {
     pub volume_id: VolumeId,
     pub project_id: String,
     pub volume_generation: u64,
+    /// Typed compute-instance identity.  This is the durable O3K server UUID
+    /// and the only value that may cross onto the storage command wire;
+    /// host/agent symbolic names are never parsed into it.
+    pub server_id: uuid::Uuid,
+    /// Opaque host/agent label for provider-side host bookkeeping.  Never
+    /// parse this into an identity.
     pub host_id: String,
     pub access_mode: AttachmentAccessMode,
 }
