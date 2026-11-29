@@ -39,6 +39,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
 
     let artifact = match action.as_str() {
+        "inspect" => {
+            let inspected = provider.inspect_volume(&volume).await?;
+            if !inspected.owned {
+                return Err("provider did not prove owned volume".into());
+            }
+            json!({"action": "inspect", "status": "passed"})
+        }
+        "inspect-foreign" => {
+            let outcome = provider.inspect_volume(&volume).await;
+            match outcome {
+                Err(o3k_storage::StorageProviderError::NotFound)
+                | Err(o3k_storage::StorageProviderError::ForeignResource) => {
+                    json!({"action": "inspect-foreign", "status": "passed", "rejected": true})
+                }
+                Ok(_) => return Err("provider accepted a foreign volume identity".into()),
+                Err(error) => {
+                    return Err(format!("unexpected foreign inspection result: {error}").into());
+                }
+            }
+        }
         "create" => {
             let created = provider.create_volume(&volume).await?;
             let inspected = provider.inspect_volume(&volume).await?;
