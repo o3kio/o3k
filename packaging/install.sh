@@ -753,7 +753,11 @@ if [[ "$STORAGE_ENABLED" == 1 ]]; then
     # identity authority, but gets a narrowly scoped copy for group o3k.
     install -o o3k -g o3k -m 0640 "$TLS_DIR/agent.pem" "$CONFIG_DIR/storage/controller-client.pem"
     install -o o3k -g o3k -m 0640 "$TLS_DIR/agent-key.pem" "$CONFIG_DIR/storage/controller-client-key.pem"
-    if [[ ! -f "$CONFIG_DIR/storage/ownership.key" ]]; then
+    if [[ -e "$CONFIG_DIR/storage/ownership.key" && ( ! -f "$CONFIG_DIR/storage/ownership.key" || -L "$CONFIG_DIR/storage/ownership.key" ) ]]; then
+      echo "refusing unsafe storage ownership key" >&2
+      exit 2
+    fi
+    if [[ ! -e "$CONFIG_DIR/storage/ownership.key" ]]; then
       umask 077
       openssl rand -hex 32 >"$CONFIG_DIR/storage/ownership.key"
       chown root:o3k "$CONFIG_DIR/storage/ownership.key"
@@ -762,7 +766,7 @@ if [[ "$STORAGE_ENABLED" == 1 ]]; then
     if [[ ! -f "$CONFIG_DIR/storage/o3k-storage.env" ]]; then
       umask 077
       storage_agent_id="$(cat "$TLS_DIR/agent-id")"
-      printf 'O3K_STORAGE_LISTEN=127.0.0.1:9444\nO3K_STORAGE_JOURNAL=/var/lib/o3k/storage/journal.json\nO3K_STORAGE_AGENT_ID=%s\nO3K_STORAGE_AGENT_EPOCH=1\nO3K_STORAGE_VOLUME_GROUP=%s\nO3K_STORAGE_THIN_POOL=%s\nO3K_STORAGE_NAMESPACE=%s\nO3K_STORAGE_OWNERSHIP_KEY_FILE=%s/storage/ownership.key\nO3K_STORAGE_TLS_CERT=%s/server.pem\nO3K_STORAGE_TLS_KEY=%s/server-key.pem\nO3K_STORAGE_TLS_CLIENT_CA=%s/ca.pem\nO3K_STORAGE_CONTROLLER_IDENTITY=urn:o3k:compute:agent:%s\n' "$storage_agent_id" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" "$storage_namespace" "$CONFIG_DIR" "$TLS_DIR" "$TLS_DIR" "$TLS_DIR" "$storage_agent_id" >"$CONFIG_DIR/storage/o3k-storage.env"
+      printf 'O3K_STORAGE_LISTEN=127.0.0.1:9444\nO3K_STORAGE_JOURNAL=/var/lib/o3k/storage/journal.json\nO3K_STORAGE_AGENT_ID=%s\nO3K_STORAGE_AGENT_EPOCH=1\nO3K_STORAGE_VOLUME_GROUP=%s\nO3K_STORAGE_THIN_POOL=%s\nO3K_STORAGE_NAMESPACE=%s\nO3K_STORAGE_OWNERSHIP_KEY_FILE=%s/storage/ownership.key\nO3K_STORAGE_INSTALLATION_ID_FILE=%s/installation-identity.json\nO3K_STORAGE_TLS_CERT=%s/server.pem\nO3K_STORAGE_TLS_KEY=%s/server-key.pem\nO3K_STORAGE_TLS_CLIENT_CA=%s/ca.pem\nO3K_STORAGE_CONTROLLER_IDENTITY=urn:o3k:compute:agent:%s\n' "$storage_agent_id" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" "$storage_namespace" "$CONFIG_DIR" "$CONFIG_DIR" "$TLS_DIR" "$TLS_DIR" "$TLS_DIR" "$storage_agent_id" >"$CONFIG_DIR/storage/o3k-storage.env"
       chmod 0600 "$CONFIG_DIR/storage/o3k-storage.env"
     fi
     # Keep the executor's device access limited to the operator-selected VG;
@@ -1104,7 +1108,7 @@ fi
 CONFIG_FILE_LEDGER="$CONFIG_DIR/.o3k-config-files"
 config_file_specs=(o3kd.env admin-openrc clouds.yaml)
 if [[ "$EA_INSTALL" == 1 ]]; then
-  config_file_specs+=(installation-identity.json installation-local.key)
+  config_file_specs+=(installation-identity.json installation-local.key storage/ownership.key storage/o3k-storage.env)
 fi
 [[ -e "$CONFIG_DIR/o3kd.env.lock" ]] && config_file_specs+=(o3kd.env.lock)
 if [[ "$PROFILE" == libvirt ]]; then

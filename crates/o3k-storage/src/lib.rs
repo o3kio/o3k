@@ -7,6 +7,7 @@
 //! `VolumeAttachment` state.
 
 use async_trait::async_trait;
+use hmac::{Hmac, Mac};
 use o3k_domain::{
     AttachmentAccessMode, SnapshotConsistency, SnapshotId, StorageCapabilities,
     StorageCommandEnvelope, StorageObservation, StorageOperationState, StorageProviderReference,
@@ -1129,6 +1130,7 @@ pub struct LvmConfig {
     /// Installation-local secret used to authenticate backend ownership tags.
     /// Public namespace/project/resource values alone are never sufficient.
     pub ownership_secret: String,
+    pub installation_id: String,
 }
 
 impl LvmConfig {
@@ -1138,6 +1140,7 @@ impl LvmConfig {
             &self.thin_pool,
             &self.provider_namespace,
             &self.ownership_secret,
+            &self.installation_id,
         ] {
             if value.is_empty()
                 || value.len() > 128
@@ -1415,22 +1418,30 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
         format!("o3k-s-{}", id.as_uuid().simple())
     }
 
-    fn marker(&self, volume_id: VolumeId, project_id: &str, generation: u64) -> String {
-        let mut digest = Sha256::new();
-        digest.update(self.config.provider_namespace.as_bytes());
-        digest.update([0]);
-        digest.update(self.config.ownership_secret.as_bytes());
-        digest.update([0]);
-        digest.update(volume_id.as_uuid().as_bytes());
-        digest.update([0]);
-        digest.update(project_id.as_bytes());
-        digest.update([0]);
-        digest.update(generation.to_be_bytes());
-        let hex = digest
-            .finalize()
+    fn ownership_mac(&self, parts: &[&[u8]]) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(self.config.ownership_secret.as_bytes())
+            .expect("validated non-empty ownership secret");
+        mac.update(self.config.installation_id.as_bytes());
+        mac.update(&[0]);
+        for part in parts {
+            mac.update(part);
+            mac.update(&[0]);
+        }
+        mac.finalize()
+            .into_bytes()
             .iter()
             .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+            .collect()
+    }
+
+    fn marker(&self, volume_id: VolumeId, project_id: &str, generation: u64) -> String {
+        let generation = generation.to_be_bytes();
+        let hex = self.ownership_mac(&[
+            self.config.provider_namespace.as_bytes(),
+            volume_id.as_uuid().as_bytes(),
+            project_id.as_bytes(),
+            &generation,
+        ]);
         format!("o3k_owner_{hex}")
     }
 
@@ -1440,32 +1451,16 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
     /// volume could no longer be inspected or deleted after its canonical
     /// generation advanced from the create revision.
     fn volume_marker(&self, volume_id: VolumeId, project_id: &str) -> String {
-        let mut digest = Sha256::new();
-        digest.update(self.config.provider_namespace.as_bytes());
-        digest.update([0]);
-        digest.update(self.config.ownership_secret.as_bytes());
-        digest.update([0]);
-        digest.update(volume_id.as_uuid().as_bytes());
-        digest.update([0]);
-        digest.update(project_id.as_bytes());
-        let hex = digest
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let hex = self.ownership_mac(&[
+            self.config.provider_namespace.as_bytes(),
+            volume_id.as_uuid().as_bytes(),
+            project_id.as_bytes(),
+        ]);
         format!("o3k_volume_owner_{hex}")
     }
 
     fn scope_marker(&self, kind: &str) -> String {
-        let mut digest = Sha256::new();
-        digest.update(self.config.provider_namespace.as_bytes());
-        digest.update([0]);
-        digest.update(self.config.ownership_secret.as_bytes());
-        let hex = digest
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let hex = self.ownership_mac(&[self.config.provider_namespace.as_bytes(), kind.as_bytes()]);
         format!("o3k_{kind}_{hex}")
     }
 
@@ -2120,6 +2115,7 @@ mod tests {
             thin_pool: "o3k-thin".to_owned(),
             provider_namespace: "testlab".to_owned(),
             ownership_secret: "test-secret".to_owned(),
+            installation_id: "test-installation".to_owned(),
         }
     }
 
@@ -2390,5 +2386,35 @@ mod tests {
             .expect_err("public deterministic marker must not prove ownership");
         assert_eq!(error, StorageProviderError::NotFound);
         provider.runner.assert_consumed();
+    }
+
+    #[test]
+    fn installation_identity_changes_every_ownership_marker() {
+        let first = LvmStorageProvider::with_runner(
+            config(),
+            ScriptedRunner {
+                calls: Mutex::new(Vec::new()),
+                script: Mutex::new(VecDeque::new()),
+            },
+        )
+        .expect("valid config");
+        let mut foreign_config = config();
+        foreign_config.installation_id = "foreign-installation".to_owned();
+        let foreign = LvmStorageProvider::with_runner(
+            foreign_config,
+            ScriptedRunner {
+                calls: Mutex::new(Vec::new()),
+                script: Mutex::new(VecDeque::new()),
+            },
+        )
+        .expect("valid config");
+        assert_ne!(
+            first.volume_marker(volume().volume_id, "project-a"),
+            foreign.volume_marker(volume().volume_id, "project-a")
+        );
+        assert_ne!(
+            first.scope_marker("storage"),
+            foreign.scope_marker("storage")
+        );
     }
 }

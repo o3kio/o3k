@@ -393,6 +393,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ownership_secret: std::fs::read_to_string(env::var("O3K_STORAGE_OWNERSHIP_KEY_FILE")?)?
                 .trim()
                 .to_owned(),
+            installation_id: serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(
+                env::var("O3K_STORAGE_INSTALLATION_ID_FILE")?,
+            )?)?
+            .get("installation_id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "installation identity has no installation_id",
+                )
+            })?
+            .to_owned(),
         })?),
         controller_identity: env::var("O3K_STORAGE_CONTROLLER_IDENTITY")?,
     };
@@ -498,6 +510,7 @@ mod deadline_tests {
                 thin_pool: "o3k-thin".to_owned(),
                 provider_namespace: "testlab".to_owned(),
                 ownership_secret: "test-secret".to_owned(),
+                installation_id: "test-installation".to_owned(),
             },
             runner.clone(),
         )
@@ -936,6 +949,7 @@ mod replay_tests {
                 thin_pool: THIN_POOL.to_owned(),
                 provider_namespace: NAMESPACE.to_owned(),
                 ownership_secret: "test-secret".to_owned(),
+                installation_id: "test-installation".to_owned(),
             },
             runner,
         )
@@ -1117,6 +1131,7 @@ mod replay_tests {
                 thin_pool: THIN_POOL.to_owned(),
                 provider_namespace: NAMESPACE.to_owned(),
                 ownership_secret: "test-secret".to_owned(),
+                installation_id: "test-installation".to_owned(),
             },
             runner.clone(),
         )
@@ -1210,6 +1225,7 @@ mod replay_tests {
                 thin_pool: THIN_POOL.to_owned(),
                 provider_namespace: NAMESPACE.to_owned(),
                 ownership_secret: "test-secret".to_owned(),
+                installation_id: "test-installation".to_owned(),
             },
             ForeignScopeRunner,
         )

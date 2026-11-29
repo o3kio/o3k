@@ -2331,6 +2331,7 @@ name = "o3k-storage"
 version = "0.4.1-rc.1"
 dependencies = [
  "async-trait",
+ "hmac 0.12.1",
  "o3k-domain",
  "rustix 0.38.44",
  "serde",
