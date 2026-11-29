@@ -62,8 +62,62 @@ impl StorageAttachmentIntent {
         Ok(())
     }
 
-    fn fingerprint(&self) -> Result<String, StorageWorkflowError> {
-        storage_payload_fingerprint(self).map_err(|_| StorageWorkflowError::InvalidIntent)
+    /// Canonical wire payload constructor: the single source of truth for
+    /// the payload bytes whose hash binds the persisted envelope.  The
+    /// domain contract requires `canonical_payload_fingerprint` to bind the
+    /// WIRE payload to the envelope — hashing any other encoding (e.g. the
+    /// intent) makes the provider's `context_matches_call` reject every
+    /// command before it reaches the executor.
+    pub fn payload(&self, volume_generation: u64) -> StorageCommandPayload {
+        StorageCommandPayload::Attachment(StorageAttachmentCommandPayload {
+            attachment_id: self.attachment_id,
+            volume_id: self.volume_id,
+            server_id: self.server_id,
+            project_id: self.project_id.clone(),
+            access_mode: self.access_mode,
+            delete_on_termination: self.delete_on_termination,
+            volume_generation,
+        })
+    }
+
+    /// Canonical envelope constructor.  The fingerprint is computed here,
+    /// over `payload(volume_generation)`, so the envelope and the exact wire
+    /// payload cannot drift apart.  `resource_generation` carries the volume
+    /// generation because the wire payload does: the executor and the
+    /// controller-side `context_matches_call` both require
+    /// `payload.volume_generation == envelope.resource_generation`.
+    pub fn envelope(
+        &self,
+        action: StorageAction,
+        command_id: Uuid,
+        operation_id: Uuid,
+        volume_generation: u64,
+    ) -> Result<StorageCommandEnvelope, StorageWorkflowError> {
+        self.validate()?;
+        let fingerprint = storage_payload_fingerprint(&self.payload(volume_generation))
+            .map_err(|_| StorageWorkflowError::InvalidIntent)?;
+        let envelope = StorageCommandEnvelope {
+            protocol_version: 1,
+            command_id,
+            operation_id,
+            idempotency_key: self.idempotency_key.clone(),
+            resource_id: self.attachment_id.to_string(),
+            resource_generation: volume_generation,
+            project_id: self.project_id.clone(),
+            controller_epoch: self.controller_epoch,
+            // The provider boundary fills the live WorkLease fence.
+            fencing_token: 0,
+            target_agent_id: self.target_agent_id.clone(),
+            target_agent_epoch: self.target_agent_epoch.clone(),
+            deadline: self.deadline.clone(),
+            trace_id: self.trace_id.clone(),
+            action,
+            canonical_payload_fingerprint: fingerprint,
+        };
+        envelope
+            .validate()
+            .map_err(|_| StorageWorkflowError::InvalidIntent)?;
+        Ok(envelope)
     }
 }
 
@@ -185,13 +239,12 @@ where
     ) -> Result<StorageWorkflowResult, StorageWorkflowError> {
         intent.validate()?;
         self.fence.assert_current(intent.controller_epoch).await?;
-        let fingerprint = intent.fingerprint()?;
         match self
             .store
             .get_agent_command_by_idempotency_key(&intent.idempotency_key)
             .await
         {
-            Ok(existing) => return self.replay_existing(&existing, &fingerprint).await,
+            Ok(existing) => return self.replay_existing(&existing, &intent).await,
             Err(StoreError::OperationNotFound) => {}
             Err(error) => return Err(StorageWorkflowError::Store(error)),
         }
@@ -228,20 +281,16 @@ where
 
         let operation_id = deterministic_storage_id("operation", &intent.idempotency_key);
         let command_id = deterministic_storage_id("command", &intent.idempotency_key);
-        let envelope = self.envelope(
-            &intent,
+        let volume_generation = volume.volume.generation;
+        let envelope = intent.envelope(
+            StorageAction::PrepareAttachment,
             command_id,
             operation_id,
-            record.attachment.generation,
-            fingerprint.clone(),
-            StorageAction::PrepareAttachment,
+            volume_generation,
         )?;
         let payload = serde_json::to_vec(&StorageCommandRecord {
             envelope: envelope.clone(),
-            payload: StorageCommandPayload::Attachment(attachment_payload(
-                &intent,
-                volume.volume.generation,
-            )),
+            payload: intent.payload(volume_generation),
         })
         .map_err(|_| StorageWorkflowError::InvalidIntent)?;
         self.store
@@ -264,7 +313,7 @@ where
                 resource_id: intent.attachment_id.as_uuid(),
                 agent_id: intent.target_agent_id.clone(),
                 agent_epoch: intent.target_agent_epoch.clone(),
-                payload_fingerprint_sha256: fingerprint,
+                payload_fingerprint_sha256: envelope.canonical_payload_fingerprint.clone(),
                 payload,
                 state: AgentCommandState::Pending,
                 accepted_sequence: 0,
@@ -314,13 +363,12 @@ where
     ) -> Result<StorageWorkflowResult, StorageWorkflowError> {
         intent.validate()?;
         self.fence.assert_current(intent.controller_epoch).await?;
-        let fingerprint = intent.fingerprint()?;
         match self
             .store
             .get_agent_command_by_idempotency_key(&intent.idempotency_key)
             .await
         {
-            Ok(existing) => return self.replay_existing(&existing, &fingerprint).await,
+            Ok(existing) => return self.replay_existing(&existing, &intent).await,
             Err(StoreError::OperationNotFound) => {}
             Err(error) => return Err(StorageWorkflowError::Store(error)),
         }
@@ -345,20 +393,16 @@ where
             .ok_or(StoreError::ResourceNotFound)?;
         let operation_id = deterministic_storage_id("operation", &intent.idempotency_key);
         let command_id = deterministic_storage_id("command", &intent.idempotency_key);
-        let envelope = self.envelope(
-            &intent,
+        let volume_generation = volume.volume.generation;
+        let envelope = intent.envelope(
+            StorageAction::TerminateAttachment,
             command_id,
             operation_id,
-            record.attachment.generation,
-            fingerprint.clone(),
-            StorageAction::TerminateAttachment,
+            volume_generation,
         )?;
         let payload = serde_json::to_vec(&StorageCommandRecord {
             envelope: envelope.clone(),
-            payload: StorageCommandPayload::Attachment(attachment_payload(
-                &intent,
-                volume.volume.generation,
-            )),
+            payload: intent.payload(volume_generation),
         })
         .map_err(|_| StorageWorkflowError::InvalidIntent)?;
         self.store
@@ -381,7 +425,7 @@ where
                 resource_id: intent.attachment_id.as_uuid(),
                 agent_id: intent.target_agent_id,
                 agent_epoch: intent.target_agent_epoch.clone(),
-                payload_fingerprint_sha256: fingerprint,
+                payload_fingerprint_sha256: envelope.canonical_payload_fingerprint.clone(),
                 payload,
                 state: AgentCommandState::Pending,
                 accepted_sequence: 0,
@@ -953,13 +997,31 @@ where
         Ok(())
     }
 
+    /// Replay the durable outcome of an equivalent earlier command.  The
+    /// equivalence check is anchored to the STORED wire payload, not to any
+    /// caller-side re-encoding: the stored fingerprint must match the stored
+    /// payload bytes, and the stored payload identity must match the intent.
     async fn replay_existing(
         &self,
         command: &AgentCommandRecord,
-        expected_fingerprint: &str,
+        intent: &StorageAttachmentIntent,
     ) -> Result<StorageWorkflowResult, StorageWorkflowError> {
-        if command.payload_fingerprint_sha256 != expected_fingerprint {
+        let stored: StorageCommandRecord = serde_json::from_slice(&command.payload)
+            .map_err(|_| StorageWorkflowError::InvalidIntent)?;
+        let persisted = storage_payload_fingerprint(&stored.payload)
+            .map_err(|_| StorageWorkflowError::InvalidIntent)?;
+        if command.payload_fingerprint_sha256 != persisted {
             return Err(StorageWorkflowError::IdempotencyConflict);
+        }
+        match &stored.payload {
+            StorageCommandPayload::Attachment(payload)
+                if payload.attachment_id == intent.attachment_id
+                    && payload.volume_id == intent.volume_id
+                    && payload.server_id == intent.server_id
+                    && payload.project_id == intent.project_id
+                    && payload.access_mode == intent.access_mode
+                    && payload.delete_on_termination == intent.delete_on_termination => {}
+            _ => return Err(StorageWorkflowError::IdempotencyConflict),
         }
         let attachment = self
             .store
@@ -972,39 +1034,6 @@ where
             command_state: command.state,
             attachment_state: attachment.attachment.state,
         })
-    }
-
-    fn envelope(
-        &self,
-        intent: &StorageAttachmentIntent,
-        command_id: Uuid,
-        operation_id: Uuid,
-        generation: u64,
-        fingerprint: String,
-        action: StorageAction,
-    ) -> Result<StorageCommandEnvelope, StorageWorkflowError> {
-        let envelope = StorageCommandEnvelope {
-            protocol_version: 1,
-            command_id,
-            operation_id,
-            idempotency_key: intent.idempotency_key.clone(),
-            resource_id: intent.attachment_id.to_string(),
-            resource_generation: generation,
-            project_id: intent.project_id.clone(),
-            controller_epoch: intent.controller_epoch,
-            // The provider boundary fills the live WorkLease fence.
-            fencing_token: 0,
-            target_agent_id: intent.target_agent_id.clone(),
-            target_agent_epoch: intent.target_agent_epoch.clone(),
-            deadline: intent.deadline.clone(),
-            trace_id: intent.trace_id.clone(),
-            action,
-            canonical_payload_fingerprint: fingerprint,
-        };
-        envelope
-            .validate()
-            .map_err(|_| StorageWorkflowError::InvalidIntent)?;
-        Ok(envelope)
     }
 }
 
@@ -1088,23 +1117,8 @@ fn decode_command_envelope(bytes: &[u8]) -> Result<StorageCommandEnvelope, Stora
         .map_err(|_| StorageWorkflowError::InvalidIntent)
 }
 
-fn attachment_payload(
-    intent: &StorageAttachmentIntent,
-    volume_generation: u64,
-) -> StorageAttachmentCommandPayload {
-    StorageAttachmentCommandPayload {
-        attachment_id: intent.attachment_id,
-        volume_id: intent.volume_id,
-        server_id: intent.server_id,
-        project_id: intent.project_id.clone(),
-        access_mode: intent.access_mode,
-        delete_on_termination: intent.delete_on_termination,
-        volume_generation,
-    }
-}
-
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::unwrap_used)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::*;
     use async_trait::async_trait;
@@ -1559,34 +1573,104 @@ mod tests {
         let (_store, _provider, _compute, attachment) = fixture(false).await;
         // The executor enrollment id is symbolic (never a UUID); the typed
         // instance identity must come from the durable attachment record.
-        let envelope = StorageCommandEnvelope {
-            protocol_version: 1,
-            command_id: Uuid::new_v4(),
-            operation_id: Uuid::new_v4(),
-            idempotency_key: "attach-typed".to_owned(),
-            resource_id: attachment.id.to_string(),
-            resource_generation: attachment.generation,
-            project_id: attachment.project_id.clone(),
-            controller_epoch: 7,
-            fencing_token: 1,
-            target_agent_id: "compute-agent".to_owned(),
-            target_agent_epoch: "1".to_owned(),
-            deadline: "2026-08-19T00:00:00Z".to_owned(),
-            trace_id: "trace-typed".to_owned(),
-            action: StorageAction::PrepareAttachment,
-            canonical_payload_fingerprint: storage_payload_fingerprint(&attachment_payload(
-                &intent(&attachment),
-                1,
-            ))
-            .expect("fingerprint"),
-        };
+        let mut intent = intent(&attachment);
+        intent.target_agent_id = "compute-agent".to_owned();
+        let envelope = intent
+            .envelope(
+                StorageAction::PrepareAttachment,
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                9,
+            )
+            .expect("envelope");
+        assert_eq!(envelope.target_agent_id, "compute-agent");
 
         let request = attachment_request(&attachment, 9, &envelope);
 
         assert_eq!(request.server_id, attachment.server_id);
         assert_eq!(request.host_id, "compute-agent");
-        let wire = attachment_payload(&intent(&attachment), 9);
-        assert_eq!(wire.server_id, attachment.server_id);
-        assert_eq!(wire.volume_generation, 9);
+        match intent.payload(9) {
+            StorageCommandPayload::Attachment(wire) => {
+                assert_eq!(wire.server_id, attachment.server_id);
+                assert_eq!(wire.volume_generation, 9);
+            }
+            _ => panic!("attachment payload expected"),
+        }
+    }
+
+    #[tokio::test]
+    async fn persisted_attach_command_binds_envelope_to_the_wire_payload() {
+        let (store, provider, compute, attachment) = fixture(false).await;
+        provider.prepare_fail.store(true, Ordering::SeqCst);
+        let workflow = StorageAttachmentWorkflow::new(
+            store.clone(),
+            provider.clone(),
+            compute.clone(),
+            Arc::new(AcceptFence),
+        );
+        // The attempt fails at the provider, but the command is durably
+        // persisted first — inspect its binding.
+        assert!(matches!(
+            workflow.attach(intent(&attachment)).await,
+            Err(StorageWorkflowError::Provider(
+                StorageProviderError::InvalidRequest
+            ))
+        ));
+        let command = store
+            .get_agent_command_by_idempotency_key("attach-once")
+            .await
+            .unwrap();
+        let record: StorageCommandRecord = serde_json::from_slice(&command.payload).unwrap();
+        let wire_hash = storage_payload_fingerprint(&record.payload).unwrap();
+        // The domain contract: canonical_payload_fingerprint binds the WIRE
+        // payload to the envelope.  Hashing the intent encoding (the old
+        // behavior) made the controller's context_matches_call reject every
+        // attach/detach before it reached the executor.
+        assert_eq!(record.envelope.canonical_payload_fingerprint, wire_hash);
+        assert_eq!(command.payload_fingerprint_sha256, wire_hash);
+        match record.payload {
+            StorageCommandPayload::Attachment(payload) => {
+                assert_eq!(
+                    payload.volume_generation,
+                    record.envelope.resource_generation
+                );
+            }
+            _ => panic!("attachment payload expected"),
+        }
+    }
+
+    #[tokio::test]
+    async fn persisted_detach_command_binds_envelope_to_the_wire_payload() {
+        let (store, provider, compute, attachment) = fixture(false).await;
+        let workflow = StorageAttachmentWorkflow::new(
+            store.clone(),
+            provider.clone(),
+            compute.clone(),
+            Arc::new(AcceptFence),
+        );
+        workflow.attach(intent(&attachment)).await.unwrap();
+        // Attach success projects the volume InUse, which bumps the volume
+        // generation: the detach envelope must bind the payload at THAT
+        // generation and carry it as resource_generation.
+        let mut detach = intent(&attachment);
+        detach.idempotency_key = "detach-once".to_owned();
+        let result = workflow.detach(detach).await.unwrap();
+        assert_eq!(result.attachment_state, VolumeAttachmentState::Deleted);
+        let command = store
+            .get_agent_command_by_idempotency_key("detach-once")
+            .await
+            .unwrap();
+        let record: StorageCommandRecord = serde_json::from_slice(&command.payload).unwrap();
+        let wire_hash = storage_payload_fingerprint(&record.payload).unwrap();
+        assert_eq!(record.envelope.canonical_payload_fingerprint, wire_hash);
+        match record.payload {
+            StorageCommandPayload::Attachment(payload) => {
+                assert_eq!(
+                    payload.volume_generation,
+                    record.envelope.resource_generation
+                );
+            }
+            _ => panic!("attachment payload expected"),
+        }
     }
 }

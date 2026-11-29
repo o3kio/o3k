@@ -1284,12 +1284,17 @@ pub(crate) fn storage_intent_epoch(epoch: &o3k_store::ControllerEpoch) -> u64 {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod remote_protocol_tests {
     use super::{
-        attachment_wire_payload, context_matches_call, executor_status_to_provider_error,
-        inject_wire_fencing_token, native_lvm_reference, remote_idempotency_key,
+        RemoteStorageProvider, attachment_wire_payload, context_matches_call,
+        executor_status_to_provider_error, inject_wire_fencing_token, native_lvm_reference,
+        remote_idempotency_key,
     };
     use o3k_domain::{StorageAction, StorageCommandEnvelope, StorageCommandPayload};
+    use o3k_storage::{StorageExecutionContext, StorageProvider};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
     use uuid::Uuid;
 
     #[test]
@@ -1350,6 +1355,142 @@ mod remote_protocol_tests {
                 "{status:?} must keep observe-before-retry semantics"
             );
         }
+    }
+
+    fn workflow_attachment_intent() -> o3k_reconciler::storage_workflow::StorageAttachmentIntent {
+        o3k_reconciler::storage_workflow::StorageAttachmentIntent {
+            attachment_id: o3k_domain::VolumeAttachmentId::from_uuid(Uuid::from_u128(51)),
+            volume_id: o3k_domain::VolumeId::from_uuid(Uuid::from_u128(52)),
+            server_id: Uuid::from_u128(53),
+            project_id: "project-a".into(),
+            access_mode: o3k_domain::AttachmentAccessMode::ReadWrite,
+            delete_on_termination: false,
+            controller_epoch: 3,
+            target_agent_id: "compute-agent".into(),
+            target_agent_epoch: "1".into(),
+            idempotency_key: "native-attach:x:1".into(),
+            trace_id: "trace".into(),
+            deadline: "2099-01-01T00:00:00Z".into(),
+        }
+    }
+
+    fn remote_provider_test_double() -> RemoteStorageProvider {
+        RemoteStorageProvider {
+            endpoint: "https://127.0.0.1:1".into(),
+            ca: Vec::new(),
+            cert: Vec::new(),
+            key: Vec::new(),
+            expected_server_name: "localhost".into(),
+            agent_id: "compute-agent".into(),
+            agent_epoch: "1".into(),
+            controller_epoch: 3,
+            fencing_token: Arc::new(AtomicU64::new(9)),
+        }
+    }
+
+    fn attachment_provider_request(
+        volume_generation: u64,
+    ) -> o3k_storage::StorageAttachmentRequest {
+        o3k_storage::StorageAttachmentRequest {
+            attachment_id: o3k_domain::VolumeAttachmentId::from_uuid(Uuid::from_u128(51)),
+            volume_id: o3k_domain::VolumeId::from_uuid(Uuid::from_u128(52)),
+            project_id: "project-a".into(),
+            volume_generation,
+            server_id: Uuid::from_u128(53),
+            host_id: "compute-agent".into(),
+            access_mode: o3k_domain::AttachmentAccessMode::ReadWrite,
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_provider_accepts_workflow_constructed_attachment_command() {
+        let intent = workflow_attachment_intent();
+        // The exact constructor the durable workflow persists.
+        let envelope = intent
+            .envelope(
+                StorageAction::PrepareAttachment,
+                Uuid::from_u128(54),
+                Uuid::from_u128(55),
+                4,
+            )
+            .expect("workflow envelope");
+        let provider = remote_provider_test_double();
+        let result = provider
+            .prepare_attachment_with_context(
+                &attachment_provider_request(4),
+                &StorageExecutionContext { envelope },
+            )
+            .await;
+        let error = match result {
+            Err(error) => error,
+            #[allow(clippy::panic)]
+            Ok(_) => panic!("the absent executor must fail the RPC"),
+        };
+        // The legitimately constructed command passed context_matches_call;
+        // the error comes from the intentionally unusable test TLS material
+        // (connector construction), which execute_with_envelope only reaches
+        // AFTER the envelope/payload binding check.
+        assert_eq!(
+            error,
+            o3k_storage::StorageProviderError::InvalidConfiguration,
+            "a workflow-constructed attach command must pass the identity binding and fail only on transport setup"
+        );
+        assert_ne!(error, o3k_storage::StorageProviderError::InvalidRequest);
+    }
+
+    #[tokio::test]
+    async fn remote_provider_rejects_tampered_attachment_command() {
+        let intent = workflow_attachment_intent();
+        let envelope = intent
+            .envelope(
+                StorageAction::PrepareAttachment,
+                Uuid::from_u128(54),
+                Uuid::from_u128(55),
+                4,
+            )
+            .expect("workflow envelope");
+        let provider = remote_provider_test_double();
+
+        // A payload rebuilt from a different volume generation no longer
+        // matches the persisted envelope.
+        let error = provider
+            .prepare_attachment_with_context(
+                &attachment_provider_request(99),
+                &StorageExecutionContext {
+                    envelope: envelope.clone(),
+                },
+            )
+            .await;
+        assert!(
+            matches!(
+                error,
+                Err(o3k_storage::StorageProviderError::InvalidRequest)
+            ),
+            "drifted payload must be rejected, got {error:?}"
+        );
+
+        // A corrupted envelope fingerprint is rejected even when the payload
+        // matches.
+        let mut corrupted = envelope;
+        let bytes = corrupted.canonical_payload_fingerprint.as_bytes();
+        let flipped = if bytes[0] == b'a' { b'b' } else { b'a' };
+        corrupted.canonical_payload_fingerprint =
+            format!("{flipped}{}", &corrupted.canonical_payload_fingerprint[1..]);
+        let error = provider
+            .prepare_attachment_with_context(
+                &attachment_provider_request(4),
+                &StorageExecutionContext {
+                    envelope: corrupted,
+                },
+            )
+            .await;
+        assert!(
+            matches!(
+                error,
+                Err(o3k_storage::StorageProviderError::InvalidRequest)
+            ),
+            "corrupted fingerprint must be rejected, got {error:?}"
+        );
     }
 
     #[test]
