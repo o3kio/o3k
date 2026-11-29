@@ -63,13 +63,20 @@ if resume bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 2>/de
   echo 'mismatched artifact resumed unexpectedly' >&2
   exit 1
 fi
+RELEASE_ARTIFACT_SHA256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
-# Successful publication clears the marker; a later retry is a completed
-# install, while foreign state remains byte-for-byte unchanged.
-printf 'o3k-installed-v1 prefix=%s\nbin/o3kd\n' "$PREFIX" >"$MANIFEST"
-rm -f -- "$MARKER"
-[[ ! -e "$MARKER" ]]
+# Manifest publication uses the same temporary-sibling + atomic-rename
+# sequence as the installer. A crash after the rename but before transaction
+# completion leaves a valid resumable marker.
+MANIFEST_TEMP="$MANIFEST.tmp-after-publication"
+printf 'o3k-installed-v1 prefix=%s\nbin/o3kd\n' "$PREFIX" >"$MANIFEST_TEMP"
+mv -f -- "$MANIFEST_TEMP" "$MANIFEST"
+resume "$RELEASE_ARTIFACT_SHA256"
+[[ -e "$MARKER" ]]
 [[ "$(cat "$FOREIGN")" == 'foreign-bytes' ]]
+o3k_transaction_complete
+[[ ! -e "$MARKER" ]]
+[[ -f "$MANIFEST" ]]
 
 # Post-manifest interruption remains resumable until final setup completes.
 begin "$RELEASE_ARTIFACT_SHA256"
