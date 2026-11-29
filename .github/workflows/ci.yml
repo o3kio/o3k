@@ -400,6 +400,8 @@ jobs:
           path: target/nextest/pr/junit.xml
       - name: P12.4 PostgreSQL conformance (mandatory)
         run: cargo test -p o3k-store --test postgres_p12_4 --all-features -- --ignored --nocapture
+      - name: PostgreSQL agent-command idempotency recompare (mandatory)
+        run: cargo test -p o3k-store --test postgres_agent_command_idempotency --all-features -- --ignored --nocapture
       - name: PP.6 PostgreSQL resource-pressure evidence (mandatory)
         env:
           O3K_PP6_PG_EVIDENCE_PATH: ${{ runner.temp }}/pp6-postgres-resource-pressure.json
