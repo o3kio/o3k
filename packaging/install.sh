@@ -236,6 +236,7 @@ PY
       fi
     done
   else
+    if [[ "$EA_EXISTING" == 1 ]]; then
     # Existing EA retries must have a complete, immutable storage scope before
     # any payload/system or LVM mutation.  Missing, replaced, malformed, or
     # ledger-divergent state is ambiguous and therefore fails closed.
@@ -285,6 +286,31 @@ for rel in ('installation-identity.json','storage/ownership.key','storage/o3k-st
     if rows.get(rel) != hashlib.sha256(path.read_bytes()).hexdigest():
         raise SystemExit(f'ledger mismatch: {rel}')
 PY
+    else
+      # A validated in-flight transaction may not have published storage
+      # state yet. Any state that is present must be complete and explicitly
+      # listed by the transaction marker; ambiguous partial state is blocked.
+      for state_path in "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/installation-local.key" \
+        "$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env" "$CONFIG_DIR/.o3k-config-files"; do
+        if [[ -e "$state_path" || -L "$state_path" ]]; then
+          [[ -f "$state_path" && ! -L "$state_path" ]] || { echo "unsafe interrupted state: $state_path" >&2; exit 2; }
+          grep -Fqx "path=$state_path" "$INSTALL_TRANSACTION" || { echo "unowned interrupted state: $state_path" >&2; exit 2; }
+        fi
+      done
+      { [[ -f "$CONFIG_DIR/installation-identity.json" && -f "$CONFIG_DIR/installation-local.key" ]] ||
+        [[ ! -e "$CONFIG_DIR/installation-identity.json" && ! -e "$CONFIG_DIR/installation-local.key" ]]; } || {
+        echo "partial interrupted installation identity" >&2; exit 2;
+      }
+      if [[ -e "$CONFIG_DIR/storage/o3k-storage.env" ]]; then
+        [[ -e "$CONFIG_DIR/storage/ownership.key" ]] || { echo "storage env without ownership key" >&2; exit 2; }
+        [[ "$(stat -c '%u:%g:%a' "$CONFIG_DIR/storage/ownership.key")" == "0:0:600" ]] || exit 2
+        grep -Fqx "O3K_STORAGE_VOLUME_GROUP=$O3K_LVM_VOLUME_GROUP" "$CONFIG_DIR/storage/o3k-storage.env" || exit 2
+        grep -Fqx "O3K_STORAGE_THIN_POOL=$O3K_LVM_THIN_POOL" "$CONFIG_DIR/storage/o3k-storage.env" || exit 2
+        grep -Fqx 'O3K_STORAGE_NAMESPACE=o3k' "$CONFIG_DIR/storage/o3k-storage.env" || exit 2
+        grep -Fqx "O3K_STORAGE_OWNERSHIP_KEY_FILE=$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env" || exit 2
+        grep -Fqx "O3K_STORAGE_INSTALLATION_ID_FILE=$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/o3k-storage.env" || exit 2
+      fi
+    fi
   fi
 fi
 bundle_missing_binary() {
