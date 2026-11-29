@@ -14,7 +14,7 @@ set -euo pipefail
 : "${O3K_LVM_PROJECT_ID:?project identity to probe}"
 : "${O3K_LVM_WRONG_INSTALLATION_ID:?different installation identity for the forged-tag case}"
 : "${O3K_LVM_WRONG_VOLUME_ID:?UUID for a foreign LV carrying a forged marker}"
-: "${O3K_LVM_WRONG_PROJECT_ID:?different project identity for the resource-identity case}"
+: "${O3K_LVM_WRONG_PROJECT_ID:?different project identity for the wrong-project case}"
 
 snapshot() {
     lvs --reportformat json --units b --nosuffix \
@@ -49,17 +49,18 @@ run_case() {
 #
 # * forged-tag: a foreign LV carrying a public/deterministic-looking marker;
 #   this case is probed with a different installation identity.
-# * wrong-resource: an LV whose marker belongs to the installation but whose
-#   LV name/resource identity is different; probe with WRONG_VOLUME_ID or
-#   WRONG_PROJECT_ID as appropriate.
+# * wrong-volume: an LV whose marker belongs to the installation but whose LV
+#   name/resource identity is different; probe with WRONG_VOLUME_ID.
+# * wrong-project: an LV whose marker belongs to the installation but whose
+#   project identity is different; probe with WRONG_PROJECT_ID.
 # * conflicting: one LV carrying the expected ownership marker plus a second
 #   o3k_owner_/o3k_volume_owner_ marker.  The provider must return Conflict.
 #
 # No fixture creation, tag mutation, or cleanup is performed here.
 run_case forged-tag O3K_LVM_INSTALLATION_ID="$O3K_LVM_WRONG_INSTALLATION_ID" \
     O3K_LVM_VOLUME_ID="$O3K_LVM_VOLUME_ID"
-run_case wrong-resource O3K_LVM_VOLUME_ID="$O3K_LVM_WRONG_VOLUME_ID" \
-    O3K_LVM_PROJECT_ID="$O3K_LVM_WRONG_PROJECT_ID"
+run_case wrong-volume O3K_LVM_VOLUME_ID="$O3K_LVM_WRONG_VOLUME_ID"
+run_case wrong-project O3K_LVM_PROJECT_ID="$O3K_LVM_WRONG_PROJECT_ID"
 run_case conflicting O3K_LVM_VOLUME_ID="$O3K_LVM_VOLUME_ID"
 
 printf '%s\n' '{"artifact_type":"lvm-foreign-falsification","schema_version":1,"status":"passed","foreign_mutations":0}'
