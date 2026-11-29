@@ -315,6 +315,22 @@ PY
         grep -Fqx "O3K_STORAGE_OWNERSHIP_KEY_FILE=$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env" || exit 2
         grep -Fqx "O3K_STORAGE_INSTALLATION_ID_FILE=$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/o3k-storage.env" || exit 2
       fi
+      if [[ -e "$CONFIG_DIR/.o3k-config-files" ]]; then
+        python3 - "$CONFIG_DIR/.o3k-config-files" "$CONFIG_DIR" <<'PY'
+import hashlib, pathlib, sys
+ledger, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+rows = {}
+for line in ledger.read_text().splitlines():
+    parts = line.split('\t')
+    if len(parts) != 3 or parts[0] != 'o3k-config-file-v1':
+        raise SystemExit('malformed configuration ownership ledger')
+    rows[parts[1]] = parts[2]
+for rel in ('installation-identity.json','storage/ownership.key','storage/o3k-storage.env'):
+    path = root / rel
+    if path.exists() and rows.get(rel) != hashlib.sha256(path.read_bytes()).hexdigest():
+        raise SystemExit(f'ledger mismatch: {rel}')
+PY
+      fi
     fi
   fi
 fi
@@ -1062,6 +1078,18 @@ PY
       echo "storage installer: unable to compute the provider namespace digest" >&2
       exit 1
     }
+    existing_vg_tags="$(vgs --noheadings --options tags --select "vg_name=${O3K_LVM_VOLUME_GROUP}" 2>/dev/null | tr ',' '\n' | awk 'NF {print $1}')"
+    while IFS= read -r existing_tag; do
+      [[ -z "$existing_tag" || "$existing_tag" == "o3k_storage_${storage_scope_hex}" ]] || {
+        echo "storage installer: selected VG has a conflicting O3K ownership tag" >&2; exit 2;
+      }
+    done <<<"$existing_vg_tags"
+    existing_pool_tags="$(lvs --noheadings --options tags --select "vg_name=${O3K_LVM_VOLUME_GROUP} && lv_name=${O3K_LVM_THIN_POOL}" 2>/dev/null | tr ',' '\n' | awk 'NF {print $1}')"
+    while IFS= read -r existing_tag; do
+      [[ -z "$existing_tag" || "$existing_tag" == "o3k_pool_${storage_scope_hex}" ]] || {
+        echo "storage installer: selected thin pool has a conflicting O3K ownership tag" >&2; exit 2;
+      }
+    done <<<"$existing_pool_tags"
     vgchange --addtag "o3k_storage_${storage_scope_hex}" "$O3K_LVM_VOLUME_GROUP" >/dev/null || {
       echo "storage installer: unable to apply the O3K storage scope tag to VG $O3K_LVM_VOLUME_GROUP" >&2
       exit 1
