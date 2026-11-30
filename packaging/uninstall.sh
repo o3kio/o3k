@@ -252,11 +252,35 @@ if [[ $PURGE -eq 1 ]]; then
       local relative="$1" target="$CONFIG_DIR/$1" expected actual
       [[ -f "$CONFIG_FILE_LEDGER" && ! -L "$CONFIG_FILE_LEDGER" ]] || return 1
       [[ -f "$target" && ! -L "$target" ]] || return 1
-      expected="$(awk -F $'\t' -v key="$relative" \
-        '$1 == "o3k-config-file-v1" && $2 == key { print $3; exit }' \
-        "$CONFIG_FILE_LEDGER")"
+      row="$(awk -F $'\t' -v key="$relative" \
+        '$2 == key { print $1 "\t" $3; exit }' "$CONFIG_FILE_LEDGER")"
+      marker="${row%%$'\t'*}"; expected="${row#*$'\t'}"
       [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || return 1
-      actual="$(sha256sum "$target" | awk '{print $1}')"
+      if [[ "$marker" == o3k-config-file-v2 && "$relative" == "o3kd.env" ]]; then
+        actual="$(python3 - "$target" <<'PY'
+from hashlib import sha256
+from pathlib import Path
+import re, sys
+content = Path(sys.argv[1]).read_bytes()
+content = re.sub(rb'(?m)^O3K_STORAGE_AGENT_EPOCH=[A-Za-z0-9_-]+(?:\r?\n|$)', b'O3K_STORAGE_AGENT_EPOCH=<epoch>\n', content, count=1)
+print(sha256(content).hexdigest())
+PY
+)"
+      elif [[ "$marker" == o3k-config-file-v2 && ( "$relative" == "o3k-compute.env" || "$relative" == "storage/o3k-storage.env" ) ]]; then
+        actual="$(python3 - "$target" "$relative" <<'PY'
+from hashlib import sha256
+from pathlib import Path
+import re, sys
+key = b'O3K_COMPUTE_AGENT_EPOCH' if sys.argv[2] == 'o3k-compute.env' else b'O3K_STORAGE_AGENT_EPOCH'
+content = Path(sys.argv[1]).read_bytes()
+content = re.sub(rb'(?m)^' + key + rb'=[A-Za-z0-9_-]+(?:\r?\n|$)', key + b'=<epoch>\n', content, count=1)
+print(sha256(content).hexdigest())
+PY
+)"
+      else
+        [[ "$marker" == o3k-config-file-v1 ]] || return 1
+        actual="$(sha256sum "$target" | awk '{print $1}')"
+      fi
       [[ "$actual" == "$expected" ]]
     }
     # Admin/testlab client credential files, the disposable testlab key, and

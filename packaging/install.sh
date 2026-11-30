@@ -292,10 +292,17 @@ ledger, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 rows = {}
 for line in ledger.read_text().splitlines():
     parts = line.split('\t')
-    if len(parts) == 3 and parts[0] == 'o3k-config-file-v1': rows[parts[1]] = parts[2]
+    if len(parts) == 3 and parts[0] in ('o3k-config-file-v1', 'o3k-config-file-v2'): rows[parts[1]] = parts
 for rel in ('installation-identity.json','storage/ownership.key','storage/o3k-storage.env'):
     path = root / rel
-    if rows.get(rel) != hashlib.sha256(path.read_bytes()).hexdigest():
+    row = rows.get(rel)
+    if row is None: raise SystemExit(f'ledger mismatch: {rel}')
+    marker, _, expected = row
+    content = path.read_bytes()
+    if marker == 'o3k-config-file-v2' and rel == 'storage/o3k-storage.env':
+        import re
+        content = re.sub(rb'(?m)^O3K_STORAGE_AGENT_EPOCH=[A-Za-z0-9_-]+(?:\r?\n|$)', b'O3K_STORAGE_AGENT_EPOCH=<epoch>\n', content, count=1)
+    if expected != hashlib.sha256(content).hexdigest():
         raise SystemExit(f'ledger mismatch: {rel}')
 PY
     else
@@ -329,13 +336,24 @@ ledger, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 rows = {}
 for line in ledger.read_text().splitlines():
     parts = line.split('\t')
-    if len(parts) != 3 or parts[0] != 'o3k-config-file-v1':
+    if len(parts) != 3 or parts[0] not in ('o3k-config-file-v1', 'o3k-config-file-v2'):
         raise SystemExit('malformed configuration ownership ledger')
-    rows[parts[1]] = parts[2]
+    if parts[0] == 'o3k-config-file-v2' and parts[1] not in ('storage/o3k-storage.env', 'o3kd.env', 'o3k-compute.env'):
+        raise SystemExit('v2 ledger entry is not an epoch configuration')
+    rows[parts[1]] = parts
 for rel in ('installation-identity.json','storage/ownership.key','storage/o3k-storage.env'):
     path = root / rel
-    if path.exists() and rows.get(rel) != hashlib.sha256(path.read_bytes()).hexdigest():
+    row = rows.get(rel)
+    if path.exists() and row is None:
         raise SystemExit(f'ledger mismatch: {rel}')
+    if path.exists() and row is not None:
+        marker, _, expected = row
+        content = path.read_bytes()
+        if marker == 'o3k-config-file-v2' and rel == 'storage/o3k-storage.env':
+            import re
+            content = re.sub(rb'(?m)^O3K_STORAGE_AGENT_EPOCH=[A-Za-z0-9_-]+(?:\r?\n|$)', b'O3K_STORAGE_AGENT_EPOCH=<epoch>\n', content, count=1)
+        if expected != hashlib.sha256(content).hexdigest():
+            raise SystemExit(f'ledger mismatch: {rel}')
 PY
       fi
     fi
@@ -971,17 +989,42 @@ if [[ "$STORAGE_ENABLED" == 1 ]]; then
         exit 2
       }
       python3 - "$CONFIG_DIR/.o3k-config-files" "$CONFIG_DIR" <<'PY'
-import hashlib, pathlib, sys
+import hashlib, pathlib, re, sys
 ledger, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 if not ledger.is_file(): raise SystemExit('missing configuration ledger')
 rows = {}
 for line in ledger.read_text().splitlines():
     parts = line.split('\t')
-    if len(parts) == 3 and parts[0] == 'o3k-config-file-v1': rows[parts[1]] = parts[2]
+    if len(parts) != 3 or parts[0] not in ('o3k-config-file-v1', 'o3k-config-file-v2'):
+        raise SystemExit('malformed configuration ledger')
+    marker, relative, digest = parts
+    if relative in rows or not re.fullmatch(r'[0-9a-f]{64}', digest):
+        raise SystemExit('malformed configuration ledger')
+    if marker == 'o3k-config-file-v2' and relative not in ('storage/o3k-storage.env', 'o3kd.env', 'o3k-compute.env'):
+        raise SystemExit('v2 ledger entry is not an epoch configuration')
+    rows[relative] = (marker, digest)
 for rel in ('installation-identity.json','storage/ownership.key','storage/o3k-storage.env'):
     path = root / rel
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    if rows.get(rel) != digest: raise SystemExit(f'ledger mismatch: {rel}')
+    if rel not in rows: raise SystemExit(f'ledger mismatch: {rel}')
+    marker, expected = rows[rel]
+    content = path.read_bytes()
+    if marker == 'o3k-config-file-v2':
+        key = b'O3K_STORAGE_AGENT_EPOCH='
+        lines = []
+        matches = 0
+        for line in content.splitlines(keepends=True):
+            if line.rstrip(b'\r\n').startswith(key):
+                value = line.rstrip(b'\r\n')[len(key):].decode('ascii', 'strict')
+                if not re.fullmatch(r'[A-Za-z0-9_-]+', value):
+                    raise SystemExit(f'invalid storage epoch: {rel}')
+                matches += 1
+                line = key + b'<epoch>\n'
+            lines.append(line)
+        if matches != 1:
+            raise SystemExit(f'invalid storage epoch configuration: {rel}')
+        content = b''.join(lines)
+    digest = hashlib.sha256(content).hexdigest()
+    if expected != digest: raise SystemExit(f'ledger mismatch: {rel}')
 PY
     fi
     if [[ ! -f "$CONFIG_DIR/storage/o3k-storage.env" ]]; then
