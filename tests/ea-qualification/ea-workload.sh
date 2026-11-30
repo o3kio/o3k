@@ -15,9 +15,19 @@ umask 077
 mkdir -p "$OUT"
 
 need() { command -v "$1" >/dev/null || { echo "missing command: $1" >&2; exit 2; }; }
-need openstack; need sha256sum; need virsh; need jq
+need openstack; need sha256sum; need virsh; need jq; need curl
 record() { printf '%s\n' "$*" >>"$OUT/events.log"; }
 oid() { openstack "$1" show "$2" -f value -c id; }
+cinder_api() {
+  : "${O3K_CINDER_ENDPOINT:?set O3K_CINDER_ENDPOINT to Cinder v3 endpoint}"
+  : "${OS_PROJECT_ID:?set OS_PROJECT_ID for the authenticated project}"
+  local token cfg rc
+  token="$(openstack token issue -f value -c id)"
+  cfg="$(mktemp)"; chmod 0600 "$cfg"
+  printf 'header = "X-Auth-Token: %s"\nheader = "Content-Type: application/json"\n' "$token" >"$cfg"
+  curl --config "$cfg" --fail --silent --show-error "$@"; rc=$?
+  rm -f -- "$cfg"; return "$rc"
+}
 wait_server() {
   local id="$1" want="$2" i status
   for i in $(seq 1 "${EA_WORKLOAD_WAIT_ATTEMPTS:-60}"); do
@@ -72,19 +82,26 @@ run() {
   openstack server reboot --hard "$server_id"
   wait_server "$server_id" ACTIVE
 
-  if openstack volume create --size "${EA_VOLUME_GIB:-1}" "$PREFIX-volume" -f json >"$OUT/volume-create.json"; then
-    volume_id="$(jq -r '.id' "$OUT/volume-create.json")"
+  local volume_json
+  if volume_json="$(cinder_api -X POST -d "{\"volume\":{\"size\":${EA_VOLUME_GIB:-1},\"name\":\"$PREFIX-volume\"}}" "$O3K_CINDER_ENDPOINT/$OS_PROJECT_ID/volumes")"; then
+    jq '{volume:{id:.volume.id,status:.volume.status,size:.volume.size,name:.volume.name}}' <<<"$volume_json" >"$OUT/volume-create.json"
+    volume_id="$(jq -r '.volume.id' "$OUT/volume-create.json")"
     printf '%s\n' "$volume_id" >"$OUT/volume.id"
-    openstack volume show "$volume_id" -f json >"$OUT/volume-created.json"
+    cp "$OUT/volume-create.json" "$OUT/volume-created.json"
     if openstack server add volume "$server_id" "$volume_id"; then
       openstack server show "$server_id" -f json >"$OUT/server-attached.json"
       openstack server remove volume "$server_id" "$volume_id" || true
-      openstack volume show "$volume_id" -f json >"$OUT/volume-detached.json"
+      cinder_api "$O3K_CINDER_ENDPOINT/$OS_PROJECT_ID/volumes/$volume_id" | jq '{volume:{id:.volume.id,status:.volume.status,size:.volume.size,name:.volume.name}}' >"$OUT/volume-detached.json"
     else
       record volume_attach_blocked
     fi
   else
     record native_volume_create_blocked
+  fi
+  if [[ "${EA_ATTACHMENT_RACE:-0}" == 1 && -n "${volume_id:-}" ]]; then
+    openstack server add volume "$server_id" "$volume_id" >/dev/null 2>&1 || true
+    if openstack server delete "$server_id" >"$OUT/delete-attached.out" 2>"$OUT/delete-attached.err"; then record delete_attached_accepted; else record delete_attached_rejected; fi
+    openstack server show "$server_id" -f json >"$OUT/delete-attached-server.json" 2>/dev/null || true
   fi
   record "server=$server_id network=$network_id volume=${volume_id:-unsupported}"
 }
@@ -96,12 +113,11 @@ cleanup() {
     openstack server remove volume "$id" "$(<"$OUT/volume.id")" >/dev/null 2>&1 || true
   fi
   if [[ -s "$OUT/server.id" ]]; then openstack server delete "$(<"$OUT/server.id")" >/dev/null 2>&1 || true; fi
-  if [[ -s "$OUT/volume.id" ]]; then openstack volume delete "$(<"$OUT/volume.id")" >/dev/null 2>&1 || true; fi
+  if [[ -s "$OUT/volume.id" && -n "${O3K_CINDER_ENDPOINT:-}" && -n "${OS_PROJECT_ID:-}" ]]; then cinder_api -X DELETE "$O3K_CINDER_ENDPOINT/$OS_PROJECT_ID/volumes/$(<"$OUT/volume.id")" >/dev/null 2>&1 || true; fi
   if [[ -s "$OUT/subnet.id" ]]; then openstack subnet delete "$(<"$OUT/subnet.id")" >/dev/null 2>&1 || true; fi
   if [[ -s "$OUT/network.id" ]]; then openstack network delete "$(<"$OUT/network.id")" >/dev/null 2>&1 || true; fi
   if [[ -s "$OUT/image.id" ]]; then openstack image delete "$(<"$OUT/image.id")" >/dev/null 2>&1 || true; fi
   openstack server list --name "$PREFIX" -f json >"$OUT/cleanup-servers.json" || true
-  openstack volume list --name "$PREFIX" -f json >"$OUT/cleanup-volumes.json" || true
   openstack network list --name "$PREFIX" -f json >"$OUT/cleanup-networks.json" || true
   record cleanup
 }
