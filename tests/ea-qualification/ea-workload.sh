@@ -1,0 +1,387 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# Small, campaign-owned EA workload journey.  This intentionally composes the
+# public OpenStack CLI and existing libvirt/LVM observers; it is not a test
+# framework.  Run after ea-testlab.sh provision and an authenticated EA install.
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+OUT="${EA_EVIDENCE_DIR:-$ROOT_DIR/target/ea-workload-evidence}"
+PREFIX="${EA_WORKLOAD_PREFIX:-o3k-ea-$(date -u +%Y%m%d%H%M%S)}"
+[[ "$PREFIX" =~ ^[A-Za-z0-9_.-]{1,48}$ && "$PREFIX" != *..* ]] || {
+  echo "invalid workload prefix" >&2; exit 2;
+}
+umask 077
+mkdir -p "$OUT"
+
+need() { command -v "$1" >/dev/null || { echo "missing command: $1" >&2; exit 2; }; }
+need openstack; need sha256sum; need virsh; need jq; need curl; need ssh
+record() { printf '%s\n' "$*" >>"$OUT/events.log"; }
+oid() { openstack "$1" show "$2" -f value -c id; }
+native_api() {
+  local token cfg rc
+  token="$(openstack token issue -f value -c id)"
+  cfg="$(mktemp)"; chmod 0600 "$cfg"
+  printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' "$token" >"$cfg"
+  if curl --config "$cfg" --fail-with-body --silent --show-error "$@"; then rc=0; else rc=$?; fi
+  rm -f -- "$cfg"
+  unset token
+  return "$rc"
+}
+compute_api() {
+  local token cfg rc
+  token="$(openstack token issue -f value -c id)"
+  cfg="$(mktemp)"; chmod 0600 "$cfg"
+  printf 'header = "X-Auth-Token: %s"\nheader = "Content-Type: application/json"\n' "$token" >"$cfg"
+  if curl --config "$cfg" --fail-with-body --silent --show-error "$@"; then rc=0; else rc=$?; fi
+  rm -f -- "$cfg"
+  unset token
+  return "$rc"
+}
+wait_native_state() {
+  local collection="$1" id="$2" wanted="$3" out="$4" i state
+  for i in $(seq 1 "${EA_WORKLOAD_WAIT_ATTEMPTS:-60}"); do
+    if native_api "${O3K_NATIVE_API_URL:-http://127.0.0.1:18080/o3k/v1}/volume/$collection/$id" >"$out" 2>/dev/null; then
+      state="$(jq -r '.status.state // empty' "$out")"
+      [[ "$state" == "$wanted" ]] && return 0
+      [[ "$state" == ERROR || "$state" == FAILED ]] && return 1
+    fi
+    sleep 2
+  done
+  return 1
+}
+wait_native_absent() {
+  local collection="$1" id="$2" out="$3" i
+  for i in $(seq 1 "${EA_WORKLOAD_WAIT_ATTEMPTS:-60}"); do
+    if native_api "${O3K_NATIVE_API_URL:-http://127.0.0.1:18080/o3k/v1}/volume/$collection/$id" >"$out" 2>/dev/null; then
+      sleep 2
+      continue
+    fi
+    if jq -e '.code == "RESOURCE_NOT_FOUND"' "$out" >/dev/null 2>&1; then return 0; fi
+    sleep 2
+  done
+  return 1
+}
+wait_server() {
+  local id="$1" want="$2" i status
+  for i in $(seq 1 "${EA_WORKLOAD_WAIT_ATTEMPTS:-60}"); do
+    status="$(openstack server show "$id" -f value -c status 2>/dev/null || true)"
+    [[ "$status" == "$want" ]] && return 0
+    [[ "$status" == ERROR ]] && return 1
+    sleep 5
+  done
+  return 1
+}
+wait_server_absent() {
+  local id="$1" out="$2" err="$3" i status
+  for i in $(seq 1 "${EA_WORKLOAD_WAIT_ATTEMPTS:-60}"); do
+    if openstack server show "$id" -f json >"$out" 2>"$err"; then
+      status="$(jq -r '.status // empty' "$out")"
+      [[ "$status" == DELETED ]] && return 0
+    elif grep -Eqi '404|not found|no server' "$err"; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+wait_openstack_absent() {
+  local resource="$1" id="$2" out="$3" err="$4" i
+  for i in $(seq 1 "${EA_WORKLOAD_WAIT_ATTEMPTS:-60}"); do
+    if [[ "$resource" == security-group ]]; then
+      if openstack security group show "$id" -f json >"$out" 2>"$err"; then sleep 2; elif grep -Eqi '404|not found|no such|no .* found|does not exist' "$err"; then return 0; else sleep 2; fi
+    elif [[ "$resource" == security-group-rule ]]; then
+      if openstack security group rule show "$id" -f json >"$out" 2>"$err"; then sleep 2; elif grep -Eqi '404|not found|no such|no .* found|does not exist' "$err"; then return 0; else sleep 2; fi
+    elif openstack "$resource" show "$id" -f json >"$out" 2>"$err"; then
+      sleep 2
+    elif grep -Eqi '404|not found|no such|no .* found|does not exist' "$err"; then
+      return 0
+    else
+      sleep 2
+    fi
+  done
+  return 1
+}
+wait_compute_agent_lease() {
+  local since="$1" log i
+  for i in $(seq 1 "${EA_AGENT_RECONNECT_ATTEMPTS:-45}"); do
+    log="$(sudo -n journalctl -u o3kd --since "$since" --no-pager -o cat 2>/dev/null || true)"
+    if grep -Fq '"message":"acquired agent stream lease"' <<<"$log" \
+      && grep -Fq '"agent_id":"compute-agent"' <<<"$log"; then
+      printf '%s\n' 'agent_stream_lease=acquired' >"$OUT/compute-agent-reconnect.txt"
+      return 0
+    fi
+    sleep 2
+  done
+  printf '%s\n' "$log" >"$OUT/compute-agent-reconnect.log"
+  echo 'controller did not reacquire the compute agent stream lease' >&2
+  return 1
+}
+guest_ip() {
+  openstack server show "$1" -f json | jq -r '[.addresses[][]? | if type == "string" then . else .addr? end] | map(select(type == "string" and test("^[0-9.]+$")))[0] // empty'
+}
+guest() {
+  : "${EA_GUEST_SSH_KEY:?set EA_GUEST_SSH_KEY for guest verification}"
+  : "${EA_GUEST_KNOWN_HOSTS:?set EA_GUEST_KNOWN_HOSTS with the pinned guest host key}"
+  : "${EA_GUEST_HOST_KEY_ALIAS:?set the pinned guest SSH host-key alias}"
+  local ip; ip="$(guest_ip "$1")"
+  if ! ssh-keygen -F "$EA_GUEST_HOST_KEY_ALIAS" -f "$EA_GUEST_KNOWN_HOSTS" >/dev/null; then
+    [[ "${EA_DEV_ISOLATED_KEYSCAN:-0}" == 1 ]] || { echo "pinned guest host key is missing: $EA_GUEST_HOST_KEY_ALIAS" >&2; return 1; }
+    local scan_file; scan_file="$(mktemp "$OUT/hostkey-scan.XXXXXX")"
+    : >"$OUT/hostkey-scan.stderr"
+    for _ in $(seq 1 "${EA_GUEST_SSH_WAIT_ATTEMPTS:-24}"); do
+      if ssh-keyscan -T 5 -t ed25519,ecdsa,rsa "$ip" 2>>"$OUT/hostkey-scan.stderr" \
+        | awk -v alias="$EA_GUEST_HOST_KEY_ALIAS" 'NF >= 3 && $1 !~ /^#/ {print alias, $2, $3}' >"$scan_file"; then :; fi
+      [[ -s "$scan_file" ]] && break
+      sleep 5
+    done
+    [[ -s "$scan_file" ]] || { rm -f -- "$scan_file"; echo 'guest SSH host key scan returned no keys' >&2; return 1; }
+    cat "$scan_file" >>"$EA_GUEST_KNOWN_HOSTS"
+    ssh-keygen -lf "$scan_file" >"$OUT/hostkey-scan-fingerprints.txt"
+    rm -f -- "$scan_file"
+    record 'hostkey_pin_source=first_observed_on_isolated_campaign_network (development_only)'
+  fi
+  # ACTIVE can precede the guest's network and SSH daemons.  Wait for the
+  # transport to answer before running the guest command once; retrying the
+  # command itself could repeat a mutating filesystem operation.
+  local ready_log; ready_log="$OUT/guest-ssh-ready.txt"
+  : >"$ready_log"
+  local reachable=0
+  for _ in $(seq 1 "${EA_GUEST_SSH_WAIT_ATTEMPTS:-24}"); do
+    if ssh-keyscan -T 5 -t ed25519,ecdsa,rsa "$ip" 2>>"$ready_log" \
+      | awk 'NF >= 3 && $1 !~ /^#/ {found=1} END {exit !found}'; then
+      reachable=1
+      break
+    fi
+    sleep 5
+  done
+  [[ "$reachable" == 1 ]] || { echo 'guest SSH transport did not become ready' >&2; return 1; }
+  ssh -i "$EA_GUEST_SSH_KEY" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$EA_GUEST_KNOWN_HOSTS" -o HostKeyAlias="$EA_GUEST_HOST_KEY_ALIAS" "${EA_GUEST_USER:-ubuntu}@$ip" "${@:2}"
+}
+
+readiness() {
+  # Never persist or print the bearer token; a successful exit is the auth proof.
+  openstack token issue >/dev/null
+  local native_base="${O3K_NATIVE_API_URL:-http://127.0.0.1:18080/o3k/v1}"
+  native_api "$native_base/services" >"$OUT/services.json"
+  native_api "$native_base/resource-types" >"$OUT/resource-types.json"
+  record readiness
+}
+
+run() {
+  trap cleanup EXIT
+  readiness
+  local image_file="${EA_IMAGE_FILE:-}" image_sha="${EA_IMAGE_SHA256:-}"
+  local flavor="${EA_FLAVOR:-test.medium}"
+  local network="${PREFIX}-network" server="${PREFIX}-server" security_group="${PREFIX}-ssh" image_id network_id server_id security_group_id volume_id attachment_id
+  local keypair="${PREFIX}-keypair"
+  [[ -n "$image_file" && "$image_sha" =~ ^[0-9a-f]{64}$ && -f "$image_file" && ! -L "$image_file" ]] || {
+    echo "set EA_IMAGE_FILE and its independently sourced EA_IMAGE_SHA256" >&2; exit 2;
+  }
+  : "${EA_GUEST_PUBLIC_KEY:?set EA_GUEST_PUBLIC_KEY to the workload SSH public key}"
+  : "${EA_SSH_SOURCE_CIDR:?set EA_SSH_SOURCE_CIDR to the isolated campaign host CIDR allowed to reach guest SSH}"
+  python3 -c 'import ipaddress,sys; n=ipaddress.ip_network(sys.argv[1], strict=True); assert n.version == 4 and n.prefixlen == 32' "$EA_SSH_SOURCE_CIDR" || {
+    echo 'EA_SSH_SOURCE_CIDR must be one isolated IPv4 host (/32)' >&2; exit 2;
+  }
+  [[ -f "$EA_GUEST_PUBLIC_KEY" && ! -L "$EA_GUEST_PUBLIC_KEY" ]] || {
+    echo 'workload public-key input must be a regular file' >&2; exit 2;
+  }
+  local user_data_args=()
+  if [[ -n "${EA_GUEST_USER_DATA:-}" ]]; then
+    [[ -f "$EA_GUEST_USER_DATA" && ! -L "$EA_GUEST_USER_DATA" ]] || { echo 'workload user-data input must be a regular file' >&2; exit 2; }
+    user_data_args=(--user-data "$EA_GUEST_USER_DATA")
+  fi
+  [[ "$(sha256sum "$image_file" | awk '{print $1}')" == "$image_sha" ]] || {
+    echo "workload image SHA-256 does not match the independently pinned digest" >&2; exit 1;
+  }
+  openstack image create "${PREFIX}-image" --file "$image_file" --disk-format qcow2 --container-format bare --private -f json >"$OUT/image-create.json"
+  image_id="$(jq -r '.id' "$OUT/image-create.json")"
+  openstack image show "$image_id" -f json >"$OUT/image.json"
+  printf '%s\n' "$image_id" >"$OUT/image.id"
+  printf '%s\n' "$image_sha" >"$OUT/image.sha256"
+  openstack keypair create --public-key "$EA_GUEST_PUBLIC_KEY" "$keypair" -f json >"$OUT/keypair-create.json"
+  printf '%s\n' "$keypair" >"$OUT/keypair.name"
+  openstack network create "$network" -f json >"$OUT/network-create.json"
+  network_id="$(jq -r '.id' "$OUT/network-create.json")"
+  printf '%s\n' "$network_id" >"$OUT/network.id"
+  openstack security group create "$security_group" --description 'O3K EA isolated workload SSH' -f json >"$OUT/security-group-create.json"
+  security_group_id="$(jq -er '.id' "$OUT/security-group-create.json")"
+  printf '%s\n' "$security_group_id" >"$OUT/security-group.id"
+  openstack security group rule create --protocol tcp --dst-port 22 --remote-ip "$EA_SSH_SOURCE_CIDR" "$security_group_id" -f json >"$OUT/security-group-ssh-rule.json"
+  jq -er '.id' "$OUT/security-group-ssh-rule.json" >"$OUT/security-group-rule.id"
+  openstack subnet create --network "$network_id" --subnet-range "${EA_WORKLOAD_CIDR:-192.0.2.0/24}" "${PREFIX}-subnet" -f json >"$OUT/subnet-create.json"
+  jq -e '.id | type == "string" and length > 0' "$OUT/subnet-create.json" >/dev/null
+  jq -r '.id' "$OUT/subnet-create.json" >"$OUT/subnet.id"
+  openstack server create --wait --image "$image_id" --flavor "$flavor" --network "$network_id" --security-group "$security_group_id" --key-name "$keypair" "${user_data_args[@]}" "$server" -f json >"$OUT/server-create.json"
+  server_id="$(jq -r '.id' "$OUT/server-create.json")"
+  printf '%s\n' "$server_id" >"$OUT/server.id"
+  wait_server "$server_id" ACTIVE || { openstack server show "$server_id" -f json >"$OUT/server-error.json"; exit 1; }
+  openstack server show "$server_id" -f json >"$OUT/server-active.json"
+  guest "$server_id" 'hostname; test -r /etc/os-release' >"$OUT/guest-connectivity.txt"
+
+  local volume_json native_base compute_base project_id
+  native_base="${O3K_NATIVE_API_URL:-http://127.0.0.1:18080/o3k/v1}"
+  project_id="$(openstack token issue -f value -c project_id)"
+  compute_base="${O3K_COMPUTE_ENDPOINT:-http://127.0.0.1:18080/v2.1/$project_id}"
+  if volume_json="$(native_api -H "Idempotency-Key: $PREFIX-volume-create" -X POST -d "{\"api_version\":\"o3k.io/v1\",\"kind\":\"volume:volume\",\"spec\":{\"size_bytes\":$(( ${EA_VOLUME_GIB:-1} * 1073741824 )),\"volume_type\":\"lvm-thin\",\"name\":\"$PREFIX-volume\"}}" "$native_base/volume/volumes")"; then
+    printf '%s\n' "$volume_json" >"$OUT/volume-create.json"
+    volume_id="$(jq -er '.resource_id // .resource.metadata.id // .metadata.id' "$OUT/volume-create.json")"
+    printf '%s\n' "$volume_id" >"$OUT/volume.id"
+    cp "$OUT/volume-create.json" "$OUT/volume-created.json"
+    wait_native_state volumes "$volume_id" available "$OUT/volume-available.json" || { record native_volume_not_available; exit 1; }
+    if ! compute_api -X POST -d "{\"volumeAttachment\":{\"volumeId\":\"$volume_id\"}}" \
+      "$compute_base/servers/$server_id/os-volume_attachments" \
+      >"$OUT/volume-attach-response.json" 2>"$OUT/volume-attach.stderr"; then
+      record volume_attach_failed
+      exit 1
+    fi
+    attachment_id="$(jq -er '.volumeAttachment.attachment_id // .volumeAttachment.id' "$OUT/volume-attach-response.json")"
+    printf '%s\n' "$attachment_id" >"$OUT/attachment.id"
+    compute_api "$compute_base/servers/$server_id/os-volume_attachments/$attachment_id" >"$OUT/attachment-attached.json" || { record native_attachment_not_attached; exit 1; }
+    openstack server show "$server_id" -f json >"$OUT/server-attached.json"
+    sudo virsh list --name >"$OUT/libvirt-domains-attached.txt"
+    sudo virsh domblklist "$(sudo virsh list --name | head -n1)" >"$OUT/libvirt-blocks-attached.txt" 2>"$OUT/libvirt-blocks-attached.stderr" || true
+    sudo virsh dumpxml "$(sudo virsh list --name | head -n1)" >"$OUT/libvirt-domain-attached.xml" 2>"$OUT/libvirt-domain-attached.stderr" || true
+    sudo lvs -o vg_name,lv_name,lv_path,lv_attr,lv_tags >"$OUT/lvm-after-attach.txt" 2>"$OUT/lvm-after-attach.stderr" || true
+    if ! guest "$server_id" 'set -eu; root=$(findmnt -no SOURCE /); rootpk=$(lsblk -no PKNAME "$root" | tr -d " "); disks=; for i in $(seq 1 30); do disks=$(lsblk -dn -o NAME,TYPE,SIZE | awk -v r="$rootpk" '\''$2=="disk" && $1!=r && ($3 ~ /G$|T$/) {print $1}'\''); [ -n "$disks" ] && break; sleep 2; done; lsblk -o NAME,TYPE,PKNAME,MOUNTPOINT,SERIAL,SIZE; printf "selected_disks=%s\\n" "$disks"; set -- $disks; test "$#" -eq 1; dev=/dev/$1; echo "formatting=$dev"; sudo mkfs.ext4 -F "$dev"; echo filesystem_created; sudo mkdir -p /mnt/o3k-ea; echo mountpoint_created; sudo mount "$dev" /mnt/o3k-ea; echo filesystem_mounted; printf o3k-ea-data | sudo tee /mnt/o3k-ea/data; echo data_written; sudo sha256sum /mnt/o3k-ea/data; sync; sudo umount /mnt/o3k-ea; echo filesystem_unmounted' >"$OUT/guest-write.txt" 2>"$OUT/guest-write.stderr"; then
+      record guest_volume_write_failed
+      exit 1
+    fi
+    grep -E '^[0-9a-f]{64}  ' "$OUT/guest-write.txt" | awk '{print $1}' | tail -1 >"$OUT/guest-write.sha256"
+    [[ "$(wc -c <"$OUT/guest-write.sha256")" == 65 ]] || { echo 'guest write checksum was not captured' >&2; exit 1; }
+    if ! compute_api -X DELETE "$compute_base/servers/$server_id/os-volume_attachments/$attachment_id" \
+      >"$OUT/volume-detach-response.json" 2>"$OUT/volume-detach.stderr"; then
+      record volume_detach_failed
+      exit 1
+    fi
+    wait_native_state volumes "$volume_id" available "$OUT/volume-detached.json" || { record native_volume_not_detached; exit 1; }
+    sudo -n systemctl restart o3k-storage.service || { echo 'storage restart failed' >&2; exit 1; }
+    local restart_marker; restart_marker="$(date --iso-8601=seconds)"
+    sudo -n systemctl restart o3kd.service || { echo 'controller restart failed' >&2; exit 1; }
+    sudo -n systemctl is-active --quiet o3k-storage.service || { echo 'storage did not recover' >&2; exit 1; }
+    sudo -n systemctl is-active --quiet o3kd.service || { echo 'controller did not recover' >&2; exit 1; }
+    wait_compute_agent_lease "$restart_marker" || { record compute_agent_reconnect_failed; exit 1; }
+    sudo -n systemctl show o3k-storage.service --property=ActiveState,SubState,ActiveEnterTimestamp >"$OUT/storage-restart-status.txt"
+    sudo -n systemctl show o3kd.service --property=ActiveState,SubState,ActiveEnterTimestamp >"$OUT/controller-restart-status.txt"
+    if ! compute_api -X POST -d "{\"volumeAttachment\":{\"volumeId\":\"$volume_id\"}}" \
+      "$compute_base/servers/$server_id/os-volume_attachments" \
+      >"$OUT/volume-reattach-response.json" 2>"$OUT/volume-reattach.stderr"; then
+      record volume_reattach_failed
+      exit 1
+    fi
+    attachment_id="$(jq -er '.volumeAttachment.attachment_id // .volumeAttachment.id' "$OUT/volume-reattach-response.json")"
+    printf '%s\n' "$attachment_id" >"$OUT/attachment.id"
+    compute_api "$compute_base/servers/$server_id/os-volume_attachments/$attachment_id" >"$OUT/attachment-reattached.json" || { record native_attachment_reattach_failed; exit 1; }
+    if ! guest "$server_id" 'set -eu; root=$(findmnt -no SOURCE /); rootpk=$(lsblk -no PKNAME "$root" | tr -d " "); disks=; for i in $(seq 1 30); do disks=$(lsblk -dn -o NAME,TYPE,SIZE | awk -v r="$rootpk" '\''$2=="disk" && $1!=r && ($3 ~ /G$|T$/) {print $1}'\''); [ -n "$disks" ] && break; sleep 2; done; lsblk -o NAME,TYPE,PKNAME,MOUNTPOINT,SERIAL,SIZE; printf "selected_disks=%s\\n" "$disks"; set -- $disks; test "$#" -eq 1; sudo mkdir -p /mnt/o3k-ea; sudo mount "/dev/$1" /mnt/o3k-ea; sudo sha256sum /mnt/o3k-ea/data; sudo umount /mnt/o3k-ea' >"$OUT/guest-reattach.txt" 2>"$OUT/guest-reattach.stderr"; then
+      record guest_volume_reattach_failed
+      exit 1
+    fi
+    grep -Fq "$(<"$OUT/guest-write.sha256")" "$OUT/guest-reattach.txt" || { echo 'guest checksum mismatch after reattach' >&2; exit 1; }
+    openstack server stop "$server_id"
+    wait_server "$server_id" SHUTOFF
+    openstack server show "$server_id" -f json >"$OUT/server-stopped.json"
+    openstack server start "$server_id"
+    wait_server "$server_id" ACTIVE
+    openstack server show "$server_id" -f json >"$OUT/server-started.json"
+    openstack server reboot --hard "$server_id"
+    wait_server "$server_id" ACTIVE
+    openstack server show "$server_id" -f json >"$OUT/server-rebooted.json"
+  else
+    record native_volume_create_failed
+    exit 1
+  fi
+  if [[ "${EA_ATTACHMENT_RACE:-0}" == 1 && -n "${volume_id:-}" ]]; then
+    # Race the supported Nova-compatible attachment detach operation against
+    # server deletion. Native volume state remains owned by O3K storage.
+    compute_api -X DELETE "$compute_base/servers/$server_id/os-volume_attachments/$attachment_id" \
+      >"$OUT/delete-attached-detach.out" 2>"$OUT/delete-attached-detach.err" &
+    local detach_pid=$!
+    if openstack server delete "$server_id" >"$OUT/delete-attached.out" 2>"$OUT/delete-attached.err"; then
+      record delete_during_detach_accepted
+    else
+      record delete_during_detach_rejected
+    fi
+    if wait "$detach_pid"; then record detach_during_delete_accepted; else record detach_during_delete_failed; fi
+    if ! wait_server_absent "$server_id" "$OUT/delete-attached-server.json" "$OUT/delete-attached-server.stderr"; then
+      record delete_during_detach_server_not_absent
+      exit 1
+    fi
+    if ! wait_native_absent volume_attachment "$attachment_id" "$OUT/delete-attached-final.json"; then
+      record delete_during_detach_attachment_not_absent
+      exit 1
+    fi
+    if ! wait_native_state volumes "$volume_id" available "$OUT/delete-attached-volume.json"; then
+      record delete_during_detach_volume_not_available
+      exit 1
+    fi
+  fi
+  record "server=$server_id network=$network_id volume=${volume_id:-unsupported}"
+}
+
+cleanup() {
+  local id cleanup_failed=0 native_base project_id compute_base
+  native_base="${O3K_NATIVE_API_URL:-http://127.0.0.1:18080/o3k/v1}"
+  project_id="$(openstack token issue -f value -c project_id 2>/dev/null || true)"
+  compute_base="${O3K_COMPUTE_ENDPOINT:-http://127.0.0.1:18080/v2.1/$project_id}"
+  if [[ -s "$OUT/attachment.id" ]]; then
+    id="$(<"$OUT/attachment.id")"
+    compute_api -X DELETE "$compute_base/servers/$(<"$OUT/server.id")/os-volume_attachments/$id" >"$OUT/cleanup-attachment-delete.json" 2>"$OUT/cleanup-attachment-delete.stderr" || true
+    if [[ -s "$OUT/volume.id" ]] && ! wait_native_state volumes "$(<"$OUT/volume.id")" available "$OUT/cleanup-volume-available.json"; then
+      cleanup_failed=1
+    fi
+  fi
+  if [[ -s "$OUT/server.id" ]]; then
+    id="$(<"$OUT/server.id")"
+    openstack server show "$id" -f json >"$OUT/server-before-cleanup.json" 2>/dev/null || true
+    openstack console log show --lines 100 "$id" >"$OUT/console-log-before-cleanup.txt" 2>/dev/null || true
+    openstack server delete "$id" >/dev/null 2>&1 || true
+    wait_server_absent "$id" "$OUT/cleanup-server-final.json" "$OUT/cleanup-server-final.stderr" || cleanup_failed=1
+  fi
+  if [[ -s "$OUT/volume.id" ]]; then
+    id="$(<"$OUT/volume.id")"
+    native_api -X DELETE "$native_base/volume/volumes/$id" >"$OUT/cleanup-volume-delete.json" 2>"$OUT/cleanup-volume-delete.stderr" || true
+    wait_native_absent volumes "$id" "$OUT/cleanup-volume-final.json" || cleanup_failed=1
+  fi
+  if [[ -s "$OUT/subnet.id" ]]; then
+    id="$(<"$OUT/subnet.id")"
+    openstack subnet delete "$id" >"$OUT/cleanup-subnet-delete.out" 2>"$OUT/cleanup-subnet-delete.err" || true
+    wait_openstack_absent subnet "$id" "$OUT/cleanup-subnet-final.json" "$OUT/cleanup-subnet-final.err" || cleanup_failed=1
+  fi
+  if [[ -s "$OUT/network.id" ]]; then
+    id="$(<"$OUT/network.id")"
+    openstack network delete "$id" >"$OUT/cleanup-network-delete.out" 2>"$OUT/cleanup-network-delete.err" || true
+    wait_openstack_absent network "$id" "$OUT/cleanup-network-final.json" "$OUT/cleanup-network-final.err" || cleanup_failed=1
+  fi
+  if [[ -s "$OUT/security-group.id" ]]; then
+    id="$(<"$OUT/security-group.id")"
+    if [[ -s "$OUT/security-group-rule.id" ]]; then
+      local rule_id; rule_id="$(<"$OUT/security-group-rule.id")"
+      openstack security group rule delete "$rule_id" >"$OUT/cleanup-security-group-rule-delete.out" 2>"$OUT/cleanup-security-group-rule-delete.err" || true
+      wait_openstack_absent security-group-rule "$rule_id" "$OUT/cleanup-security-group-rule-final.json" "$OUT/cleanup-security-group-rule-final.err" || cleanup_failed=1
+    fi
+    openstack security group delete "$id" >"$OUT/cleanup-security-group-delete.out" 2>"$OUT/cleanup-security-group-delete.err" || true
+    wait_openstack_absent security-group "$id" "$OUT/cleanup-security-group-final.json" "$OUT/cleanup-security-group-final.err" || cleanup_failed=1
+  fi
+  if [[ -s "$OUT/image.id" ]]; then
+    id="$(<"$OUT/image.id")"
+    openstack image delete "$id" >"$OUT/cleanup-image-delete.out" 2>"$OUT/cleanup-image-delete.err" || true
+    wait_openstack_absent image "$id" "$OUT/cleanup-image-final.json" "$OUT/cleanup-image-final.err" || cleanup_failed=1
+  fi
+  if [[ -s "$OUT/keypair.name" ]]; then
+    id="$(<"$OUT/keypair.name")"
+    openstack keypair delete "$id" >"$OUT/cleanup-keypair-delete.out" 2>"$OUT/cleanup-keypair-delete.err" || true
+    wait_openstack_absent keypair "$id" "$OUT/cleanup-keypair-final.json" "$OUT/cleanup-keypair-final.err" || cleanup_failed=1
+  fi
+  openstack server list --name "$PREFIX" -f json >"$OUT/cleanup-servers.json" || true
+  openstack network list --name "$PREFIX" -f json >"$OUT/cleanup-networks.json" || true
+  if [[ "$cleanup_failed" == 0 ]]; then
+    printf '%s\n' 'status=passed' >"$OUT/cleanup-result.txt"
+    record cleanup
+  else
+    printf '%s\n' 'status=failed' >"$OUT/cleanup-result.txt"
+    record cleanup_leak_or_timeout
+    return 1
+  fi
+}
+
+case "${1:-}" in readiness) readiness ;; run) run ;; cleanup) cleanup ;; *) echo "usage: $0 readiness|run|cleanup" >&2; exit 2 ;; esac

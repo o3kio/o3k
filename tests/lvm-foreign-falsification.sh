@@ -27,9 +27,20 @@ before=$(mktemp)
 after=$(mktemp)
 trap 'rm -f "$before" "$after"' EXIT
 
+selected_case=${O3K_LVM_FALSIFICATION_CASE:-all}
+case "$selected_case" in
+    all|forged-tag|wrong-volume|wrong-project|conflicting) ;;
+    *) echo "unsupported O3K_LVM_FALSIFICATION_CASE: $selected_case" >&2; exit 2 ;;
+esac
+case_count=0
+
 run_case() {
     local label="$1"
     shift
+    if [[ "$selected_case" != all && "$selected_case" != "$label" ]]; then
+        return 0
+    fi
+    case_count=$((case_count + 1))
     snapshot >"$before"
     # Inspection is the nondestructive gate. Refuse to try delete if the
     # provider accepts the fixture as owned; this keeps a failed falsification
@@ -75,4 +86,9 @@ run_case wrong-volume O3K_LVM_VOLUME_ID="$O3K_LVM_WRONG_VOLUME_ID"
 run_case wrong-project
 run_case conflicting O3K_LVM_VOLUME_ID="$O3K_LVM_VOLUME_ID"
 
-printf '%s\n' '{"artifact_type":"lvm-foreign-falsification","schema_version":1,"status":"passed","foreign_mutations":0}'
+if [[ "$case_count" -eq 0 ]]; then
+    echo "no foreign-state cases ran" >&2
+    exit 2
+fi
+
+printf '{"artifact_type":"lvm-foreign-falsification","schema_version":1,"status":"passed","foreign_mutations":0,"case_selection":"%s"}\n' "$selected_case"

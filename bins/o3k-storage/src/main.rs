@@ -434,7 +434,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     path
                 },
             )?)?
-            .get("installation_id")
+            .get("payload")
+            .and_then(serde_json::Value::as_object)
+            .and_then(|payload| payload.get("installation_id"))
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| {
                 std::io::Error::new(
@@ -467,6 +469,24 @@ mod tests {
     use super::storage_error_category;
     use o3k_domain::StorageErrorCategory as Category;
     use o3k_storage::StorageProviderError as ProviderError;
+
+    #[test]
+    fn installation_identity_uses_signed_payload() {
+        let value: serde_json::Value = serde_json::json!({
+            "payload": {"installation_id": "installation-a"},
+            "verification_key": "00",
+            "signature": "00"
+        });
+        assert_eq!(
+            value
+                .get("payload")
+                .and_then(serde_json::Value::as_object)
+                .and_then(|payload| payload.get("installation_id"))
+                .and_then(serde_json::Value::as_str),
+            Some("installation-a")
+        );
+        assert!(value.get("installation_id").is_none());
+    }
 
     #[test]
     fn executor_error_categories_are_stable_and_redacted() {

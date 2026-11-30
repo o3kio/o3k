@@ -318,6 +318,37 @@ impl DoctorDb for SqlxDoctorDb {
             .collect())
     }
 
+    async fn compute_instances_backend(
+        &self,
+        path: &Path,
+        use_postgres: bool,
+        postgres_url: Option<&str>,
+    ) -> Result<Vec<InstanceRow>, String> {
+        if !use_postgres {
+            return self.compute_instances(path).await;
+        }
+        let Some(url) = postgres_url else {
+            return Err("PostgreSQL coordination store URL is missing".to_owned());
+        };
+        let mut connection = Self::postgres_connection(url).await?;
+        let mut transaction = Self::postgres_read_only(&mut connection).await?;
+        let rows = sqlx::query(
+            "SELECT id, COALESCE(desired_state::jsonb->>'name', '') AS name, observed_state \
+             FROM resources WHERE kind = 'compute_instance' ORDER BY id",
+        )
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(|_| "compute instance query failed".to_owned())?;
+        Ok(rows
+            .into_iter()
+            .map(|row| InstanceRow {
+                id: row.get("id"),
+                name: row.get("name"),
+                observed_state: row.get("observed_state"),
+            })
+            .collect())
+    }
+
     async fn network_ports(&self, path: &Path) -> Result<Vec<PortRow>, String> {
         let mut connection = Self::read_only_connection(path).await?;
         let rows = sqlx::query(
