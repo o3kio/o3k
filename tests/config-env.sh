@@ -58,6 +58,25 @@ if o3k_verify_config_ledger "$work"; then
   echo 'non-epoch target edit unexpectedly passed semantic ledger' >&2
   exit 1
 fi
+compute_file="$work/o3k-compute.env"
+cat >"$compute_file" <<'EOF'
+O3K_COMPUTE_DATA_DIR=/var/lib/o3k/compute
+O3K_COMPUTE_PROFILE=libvirt
+EOF
+compute_digest="$(python3 - "$compute_file" <<'PY'
+from hashlib import sha256
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+print(sha256(p.read_bytes() + b"O3K_COMPUTE_AGENT_EPOCH=<epoch>\n").hexdigest())
+PY
+)"
+printf 'o3k-config-file-v2\to3k-compute.env\t%s\n' "$compute_digest" >"$work/.o3k-config-files"
+o3k_verify_config_ledger "$work"
+printf 'O3K_COMPUTE_AGENT_EPOCH=epoch-a\n' >>"$compute_file"
+o3k_verify_config_ledger "$work"
+sed -i 's/epoch-a/epoch-b/' "$compute_file"
+o3k_verify_config_ledger "$work"
 case_root="$work/cases"
 mkdir "$case_root"
 ln -s "$storage_file" "$case_root/symlink.env"

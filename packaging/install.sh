@@ -1009,7 +1009,8 @@ for rel in ('installation-identity.json','storage/ownership.key','storage/o3k-st
     marker, expected = rows[rel]
     content = path.read_bytes()
     if marker == 'o3k-config-file-v2':
-        key = b'O3K_STORAGE_AGENT_EPOCH='
+        key = (b'O3K_COMPUTE_AGENT_EPOCH=' if rel == 'o3k-compute.env'
+               else b'O3K_STORAGE_AGENT_EPOCH=')
         lines = []
         matches = 0
         for line in content.splitlines(keepends=True):
@@ -1583,7 +1584,9 @@ for line in content.splitlines(keepends=True):
         matches += 1
         line = key + b"<epoch>\n"
     lines.append(line)
-if matches != 1:
+if matches == 0 and key == b"O3K_COMPUTE_AGENT_EPOCH=":
+    lines.append(key + b"<epoch>\n")
+elif matches != 1:
     raise SystemExit(f"invalid epoch configuration: {path}")
 print(sha256(b"".join(lines)).hexdigest())
 PY

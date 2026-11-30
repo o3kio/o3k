@@ -273,7 +273,10 @@ from pathlib import Path
 import re, sys
 key = b'O3K_COMPUTE_AGENT_EPOCH' if sys.argv[2] == 'o3k-compute.env' else b'O3K_STORAGE_AGENT_EPOCH'
 content = Path(sys.argv[1]).read_bytes()
-content = re.sub(rb'(?m)^' + key + rb'=[A-Za-z0-9_-]+(?:\r?\n|$)', key + b'=<epoch>\n', content, count=1)
+pattern = rb'(?m)^' + key + rb'=[A-Za-z0-9_-]+(?:\r?\n|$)'
+content, matches = re.subn(pattern, key + b'=<epoch>\n', content, count=1)
+if matches == 0 and sys.argv[2] == 'o3k-compute.env':
+    content += key + b'=<epoch>\n'
 print(sha256(content).hexdigest())
 PY
 )"

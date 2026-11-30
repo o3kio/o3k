@@ -50,7 +50,9 @@ for line in ledger.read_text().splitlines():
                     raise SystemExit(f"refusing malformed epoch configuration: {relative}")
                 line_bytes = key + b"<epoch>\n"
             lines.append(line_bytes)
-        if matches != 1:
+        if matches == 0 and relative == "o3k-compute.env":
+            lines.append(key + b"<epoch>\n")
+        elif matches != 1:
             raise SystemExit(f"refusing malformed epoch configuration: {relative}")
         content = b"".join(lines)
     actual = hashlib.sha256(content).hexdigest()
