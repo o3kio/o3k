@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+if [[ "$EUID" != 0 ]]; then
+  command -v sudo >/dev/null || { echo "this test requires root or sudo" >&2; exit 2; }
+  exec sudo -- "$0" "$@"
+fi
 ROOT=$(mktemp -d)
 trap 'rm -rf -- "$ROOT"' EXIT
 mkdir -p "$ROOT/storage"
@@ -32,6 +36,21 @@ path = sys.argv[1]
 value = json.load(open(path))
 value["installation_id"] = value["payload"].pop("installation_id")
 json.dump(value, open(path, "w"))
+PY
+identity_digest=$(sha256sum "$identity" | awk '{print $1}')
+python3 - "$ROOT/.o3k-config-files" "$identity_digest" <<'PY'
+from pathlib import Path
+import sys
+ledger = Path(sys.argv[1])
+lines = ledger.read_text().splitlines()
+updated = []
+for line in lines:
+    fields = line.split("\t")
+    if len(fields) == 3 and fields[0] == "o3k-config-file-v1" and fields[1] == "installation-identity.json":
+        fields[2] = sys.argv[2]
+        line = "\t".join(fields)
+    updated.append(line)
+ledger.write_text("\n".join(updated) + "\n")
 PY
 if o3k_check_storage_admission existing "$ROOT" vg-test pool-test namespace-test 2>/dev/null; then
   echo "top-level identity envelope was accepted" >&2
