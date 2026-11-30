@@ -104,15 +104,18 @@ begin "$RELEASE_ARTIFACT_SHA256"
 printf 'phase=payload\n' >>"$MARKER"
 ! o3k_transaction_validate
 
-# Config paths are explicit transaction members; an unrelated path remains
-# unauthorized even while the interrupted marker is valid.
+# EA installation-local ownership state is recorded before publication, so a
+# crash after writing the key can resume the exact transaction. Unrelated
+# storage state remains unauthorized.
 rm -f -- "$MARKER"
-O3K_TRANSACTION_ALLOWED_PATHS=("$ROOT/config/o3kd.env")
+O3K_TRANSACTION_ALLOWED_PATHS=("$ROOT/config/storage/ownership.key" "$ROOT/config/storage/o3k-storage.env")
 o3k_transaction_begin
 o3k_transaction_record_paths
+mkdir -p "$ROOT/config/storage"
+printf 'installation-local-key\n' >"$ROOT/config/storage/ownership.key"
 o3k_transaction_validate
-o3k_transaction_owns "$ROOT/config/o3kd.env"
-! o3k_transaction_owns "$ROOT/config/operator.env"
+o3k_transaction_owns "$ROOT/config/storage/ownership.key"
+! o3k_transaction_owns "$ROOT/config/storage/operator.key"
 
 # The production boundary between begin and record_paths performs no payload
 # writes. An empty marker is therefore resumable as metadata, but cannot
