@@ -1524,8 +1524,32 @@ for relative in "${config_file_specs[@]}"; do
     rm -f -- "$ledger_tmp"
     exit 2
   }
-  printf 'o3k-config-file-v1\t%s\t%s\n' "$relative" \
-    "$(sha256sum "$CONFIG_DIR/$relative" | awk '{print $1}')" >>"$ledger_tmp"
+  if [[ "$relative" == "storage/o3k-storage.env" || "$relative" == "o3kd.env" || "$relative" == "o3k-compute.env" ]]; then
+    epoch_key=O3K_STORAGE_AGENT_EPOCH
+    [[ "$relative" == "o3k-compute.env" ]] && epoch_key=O3K_COMPUTE_AGENT_EPOCH
+    digest="$(python3 - "$CONFIG_DIR/$relative" "$epoch_key" <<'PY'
+from hashlib import sha256
+from pathlib import Path
+import sys
+path, key = Path(sys.argv[1]), sys.argv[2].encode() + b"="
+content = path.read_bytes()
+lines = []
+matches = 0
+for line in content.splitlines(keepends=True):
+    if line.rstrip(b"\r\n").startswith(key):
+        matches += 1
+        line = key + b"<epoch>\n"
+    lines.append(line)
+if matches != 1:
+    raise SystemExit(f"invalid epoch configuration: {path}")
+print(sha256(b"".join(lines)).hexdigest())
+PY
+)"
+    printf 'o3k-config-file-v2\t%s\t%s\n' "$relative" "$digest" >>"$ledger_tmp"
+  else
+    printf 'o3k-config-file-v1\t%s\t%s\n' "$relative" \
+      "$(sha256sum "$CONFIG_DIR/$relative" | awk '{print $1}')" >>"$ledger_tmp"
+  fi
 done
 # PRESERVE records this installer does not own. bootstrap-testlab.sh appends
 # testlab-key.pem and testlab-flavor-id to the same ledger; dropping them on

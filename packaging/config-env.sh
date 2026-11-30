@@ -14,20 +14,42 @@ if not ledger.exists():
     raise SystemExit(0)
 if ledger.is_symlink() or not ledger.is_file():
     raise SystemExit(f"refusing invalid configuration ownership ledger: {ledger}")
+seen = set()
+volatile = {
+    "storage/o3k-storage.env": "O3K_STORAGE_AGENT_EPOCH",
+    "o3kd.env": "O3K_STORAGE_AGENT_EPOCH",
+    "o3k-compute.env": "O3K_COMPUTE_AGENT_EPOCH",
+}
 for line in ledger.read_text().splitlines():
     fields = line.split("\t")
     if len(fields) != 3:
         raise SystemExit(f"refusing malformed configuration ownership ledger: {ledger}")
     marker, relative, digest = fields
     path = Path(relative)
-    if (marker != "o3k-config-file-v1" or path.is_absolute()
+    if (marker not in ("o3k-config-file-v1", "o3k-config-file-v2") or path.is_absolute()
             or ".." in path.parts or len(digest) != 64
             or any(ch not in "0123456789abcdef" for ch in digest)):
         raise SystemExit(f"refusing malformed configuration ownership ledger: {ledger}")
+    if relative in seen:
+        raise SystemExit(f"refusing duplicate configuration ownership ledger entry: {relative}")
+    seen.add(relative)
     target = root / path
     if target.is_symlink() or not target.is_file():
         raise SystemExit(f"refusing missing configuration file recorded in ledger: {relative}")
-    actual = hashlib.sha256(target.read_bytes()).hexdigest()
+    content = target.read_bytes()
+    if marker == "o3k-config-file-v2" and relative in volatile:
+        key = volatile[relative].encode() + b"="
+        lines = []
+        matches = 0
+        for line_bytes in content.splitlines(keepends=True):
+            if line_bytes.rstrip(b"\r\n").startswith(key):
+                matches += 1
+                line_bytes = key + b"<epoch>\n"
+            lines.append(line_bytes)
+        if matches != 1:
+            raise SystemExit(f"refusing malformed epoch configuration: {relative}")
+        content = b"".join(lines)
+    actual = hashlib.sha256(content).hexdigest()
     if actual != digest:
         raise SystemExit(f"refusing to overwrite operator-modified configuration file: {relative}")
 PY
