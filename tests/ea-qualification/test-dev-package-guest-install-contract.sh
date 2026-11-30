@@ -12,6 +12,8 @@ grep -Fq '_sqlx_migrations' "$script"
 grep -Fq 'o3k_storage_' "$script"
 grep -Fq 'o3k_pool_' "$script"
 grep -Fq 'doctor.json' "$script"
+grep -Fq -- '--user USER' "$script"
+grep -Fq '"$ssh_user@$target"' "$script"
 grep -Fq 'bundle manifest digest mismatch' "$script"
 grep -Fq "re.fullmatch(r'[0-9a-f]{64}'" "$script"
 if grep -Fq "overall_status" "$script"; then echo 'doctor aggregate status must not gate EA install' >&2; exit 1; fi
