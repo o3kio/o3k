@@ -58,6 +58,29 @@ if o3k_verify_config_ledger "$work"; then
   echo 'non-epoch target edit unexpectedly passed semantic ledger' >&2
   exit 1
 fi
+
+# The storage epoch in the control-plane env is added by the sync helper after
+# installation. Its semantic ledger therefore treats the missing value as the
+# canonical epoch, while still rejecting unrelated edits.
+daemon_digest="$(python3 - "$env_file" <<'PY'
+from hashlib import sha256
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+print(sha256(p.read_bytes() + b"O3K_STORAGE_AGENT_EPOCH=<epoch>\n").hexdigest())
+PY
+)"
+printf 'o3k-config-file-v2\to3kd.env\t%s\n' "$daemon_digest" >"$work/.o3k-config-files"
+o3k_verify_config_ledger "$work"
+printf 'O3K_STORAGE_AGENT_EPOCH=epoch-a\n' >>"$env_file"
+o3k_verify_config_ledger "$work"
+printf '\n# operator edit\n' >>"$env_file"
+if o3k_verify_config_ledger "$work"; then
+  echo 'modified daemon config unexpectedly passed semantic ledger' >&2
+  exit 1
+fi
+sed -i '/# operator edit/d' "$env_file"
+
 compute_file="$work/o3k-compute.env"
 cat >"$compute_file" <<'EOF'
 O3K_COMPUTE_DATA_DIR=/var/lib/o3k/compute

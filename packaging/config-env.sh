@@ -50,7 +50,7 @@ for line in ledger.read_text().splitlines():
                     raise SystemExit(f"refusing malformed epoch configuration: {relative}")
                 line_bytes = key + b"<epoch>\n"
             lines.append(line_bytes)
-        if matches == 0 and relative == "o3k-compute.env":
+        if matches == 0 and relative in ("o3k-compute.env", "o3kd.env"):
             lines.append(key + b"<epoch>\n")
         elif matches != 1:
             raise SystemExit(f"refusing malformed epoch configuration: {relative}")

@@ -1584,7 +1584,7 @@ for line in content.splitlines(keepends=True):
         matches += 1
         line = key + b"<epoch>\n"
     lines.append(line)
-if matches == 0 and key == b"O3K_COMPUTE_AGENT_EPOCH=":
+if matches == 0 and (key == b"O3K_COMPUTE_AGENT_EPOCH=" or path.name == "o3kd.env"):
     lines.append(key + b"<epoch>\n")
 elif matches != 1:
     raise SystemExit(f"invalid epoch configuration: {path}")
