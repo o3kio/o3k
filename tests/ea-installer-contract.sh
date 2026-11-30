@@ -153,6 +153,11 @@ vg_tag = installer.index('vgchange --addtag "o3k_storage_${storage_scope_hex}"')
 pool_tag = installer.index('lvchange --addtag "o3k_pool_${storage_scope_hex}"')
 service_start = installer.index('systemctl enable --now o3k-storage.service')
 assert vg_tag < pool_tag < service_start
+storage_block = installer.rindex('if [[ "$STORAGE_ENABLED" == 1 ]]; then', 0, pool_tag)
+agent_id = installer.index('storage_agent_id="$(cat "$TLS_DIR/agent-id")"', storage_block)
+existing_storage_env = installer.index('if [[ ! -f "$CONFIG_DIR/storage/o3k-storage.env" ]]', storage_block)
+controller_agent_use = installer.index('"O3K_STORAGE_AGENT_ID=$storage_agent_id"', existing_storage_env)
+assert storage_block < agent_id < existing_storage_env < controller_agent_use
 PY
 # scope_marker() digest for the default executor namespace "o3k".
 [[ "$(printf %s o3k | sha256sum | awk '{print $1}')" == "57998bfb2d2157322c5cc8d1025fe01edf9f08baa6524dacc97923b371915951" ]]
