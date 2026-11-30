@@ -304,14 +304,24 @@ mod tests {
     }
 
     /// The delete path's DHCP cleanup removes exactly the deleted port's
-    /// durable binding and leaves other ports' bindings untouched (the
-    /// supervisor is stopped only when the last binding is gone).
+    /// durable binding and leaves other ports' bindings untouched; the
+    /// managed supervisor is stopped before lease-file mutation and restarted
+    /// from the remaining bindings when any survive.
+    #[cfg(unix)]
     #[test]
     fn delete_cleanup_removes_only_the_ports_durable_binding()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = env::temp_dir().join(format!("o3k-compute-dhcp-delete-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let mut runtime = DhcpRuntime::open(&root, "/does/not/exist", "o3k-br0".to_owned())?;
+        let binary = root.join("fake-dnsmasq");
+        std::fs::create_dir_all(&root)?;
+        std::fs::write(
+            &binary,
+            "#!/bin/sh\nif [ \"$1\" = \"--test\" ]; then exit 0; fi\nexec sleep 300\n",
+        )?;
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))?;
+        let mut runtime = DhcpRuntime::open(&root, &binary, "o3k-br0".to_owned())?;
         runtime.service.configure(o3k_dhcp::DhcpConfig {
             subnet: "192.0.2.0/24".to_owned(),
             gateway: "192.0.2.1".parse()?,
@@ -330,6 +340,18 @@ mod tests {
                 address: address.parse()?,
             })?;
         }
+        std::fs::write(
+            runtime.service.managed_lease_path(),
+            "1 02:00:00:00:00:01 192.0.2.10 host-1 *\n2 02:00:00:00:00:02 192.0.2.11 host-2 *\n3 02:00:00:00:00:ff 192.0.2.99 foreign *\n",
+        )?;
+        runtime.supervisor = Some(runtime.service.start(&binary)?);
+        assert!(
+            runtime
+                .supervisor
+                .as_mut()
+                .expect("managed DHCP supervisor was started")
+                .is_running()?
+        );
 
         runtime.remove_ports(&["port-1".to_owned()])?;
 
@@ -341,6 +363,23 @@ mod tests {
             runtime.service.binding("port-2").is_some(),
             "another port's live binding must survive the delete"
         );
+        let leases = std::fs::read_to_string(runtime.service.managed_lease_path())?;
+        assert!(!leases.contains("02:00:00:00:00:01"));
+        assert!(leases.contains("02:00:00:00:00:02"));
+        assert!(leases.contains("02:00:00:00:00:ff"));
+        assert!(
+            runtime
+                .supervisor
+                .as_mut()
+                .expect("remaining bindings keep DHCP supervised")
+                .is_running()?
+        );
+
+        runtime.remove_ports(&["port-2".to_owned()])?;
+        let leases = std::fs::read_to_string(runtime.service.managed_lease_path())?;
+        assert!(!leases.contains("02:00:00:00:00:02"));
+        assert!(leases.contains("02:00:00:00:00:ff"));
+        assert!(runtime.supervisor.is_none());
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
