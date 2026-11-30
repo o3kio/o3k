@@ -22,6 +22,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         volume_group: required("O3K_LVM_VOLUME_GROUP")?,
         thin_pool: required("O3K_LVM_THIN_POOL")?,
         provider_namespace: required("O3K_LVM_PROVIDER_NAMESPACE")?,
+        ownership_secret: required("O3K_LVM_OWNERSHIP_SECRET")?,
+        installation_id: required("O3K_LVM_INSTALLATION_ID")?,
     })?;
     let volume = StorageVolumeRequest {
         volume_id,
@@ -41,6 +43,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         volume_id,
         project_id: project_id.clone(),
         volume_generation: generation,
+        server_id: uuid::Uuid::new_v4(),
         host_id: required("O3K_LVM_HOST_ID")?,
         access_mode: AttachmentAccessMode::ReadWrite,
     };

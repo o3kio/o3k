@@ -295,7 +295,6 @@ fn durable_admission_metadata(
     Ok((enrolled, epochs, revoked))
 }
 
-/// Resolve the native LVM provider configuration from the three `O3K_LVM_*`
 #[cfg(test)]
 mod drain_test_support;
 #[cfg(test)]
@@ -1904,6 +1903,19 @@ pub async fn build_composition_with_guard(
                 workflow,
             }) as Arc<dyn o3k_api::NativeAttachmentWorkflow>
         });
+    // Server delete releases native volume attachments through the same
+    // durable workflow as an explicit detach. The workflow's compute
+    // executor captured an earlier clone of the compute service; the
+    // releaser only needs the workflow handle, so wiring it here breaks no
+    // initialization order.
+    if let Some(workflow) = native_attachment_workflow.clone() {
+        compute_service = compute_service.with_volume_attachment_releaser(Arc::new(
+            super::composition::storage::NativeVolumeAttachmentReleaser {
+                store: store.clone(),
+                workflow,
+            },
+        ));
+    }
     let native_volume_workflow: Option<Arc<dyn o3k_api::NativeVolumeWorkflow>> =
         native_storage_provider.as_ref().and_then(|provider| {
             let storage_fence = storage_fence_for_drain.clone()?;
@@ -2171,7 +2183,7 @@ pub async fn build_composition_with_guard(
             loop {
                 interval.tick().await;
                 if let Err(error) = workflow.recover().await {
-                    tracing::debug!(%error, "native storage recovery pass deferred");
+                    tracing::warn!(%error, "native storage recovery pass deferred");
                 }
             }
         }))

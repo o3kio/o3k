@@ -1123,11 +1123,20 @@ impl CommandExecutor for LibvirtCommandExecutor {
                 Ok(result)
             }
             Some(proto::command::Action::DetachDisk(device)) => {
-                let inspection = self
-                    .adapter
-                    .inspect(name.clone())
-                    .await
-                    .map_err(agent_error)?;
+                let inspection = match self.adapter.inspect(name.clone()).await {
+                    Ok(inspection) => inspection,
+                    // Server delete destroys the domain before the storage
+                    // detach dispatch reaches the agent.  A domain that does
+                    // not exist cannot hold the disk: the absence is
+                    // decisive, so the detach succeeds as already-detached
+                    // and the workflow proceeds to the storage-side
+                    // terminate and releases the volume.  Any other lookup
+                    // error still fails.
+                    Err(error) if error.category == ErrorCategory::NotFound => {
+                        return Ok(already_detached_result(device, &command.resource_id));
+                    }
+                    Err(error) => return Err(agent_error(error)),
+                };
                 verify_owned_domain(&inspection, &command.resource_id)?;
                 let detached = self
                     .adapter
@@ -1202,6 +1211,39 @@ pub(crate) fn inspect_not_found_result(provider_resource_id: String) -> CommandE
         provider_resource_id,
         console_log: None,
         block_device: None,
+    }
+}
+
+/// Observation-proven already-detached result for a DetachDisk command whose
+/// domain no longer exists (server delete destroys the domain before the
+/// storage detach dispatch reaches the agent).  The shape matches a
+/// successful detach that found nothing attached: the workflow proceeds to
+/// the storage-side terminate and the volume is released instead of the
+/// attachment record parking in `error` and the volume leaking in `in_use`.
+pub(crate) fn already_detached_result(
+    device: &proto::DetachDiskCommand,
+    resource_id: &str,
+) -> CommandExecutionResult {
+    CommandExecutionResult {
+        state: proto::OperationState::Succeeded as i32,
+        error_category: proto::ErrorCategory::Unspecified as i32,
+        resource_state: proto::ResourceState::Running as i32,
+        redacted_message: "block device detached".to_owned(),
+        provider_resource_id: stable_domain_name(resource_id),
+        console_log: None,
+        block_device: Some(proto::BlockDeviceObservation {
+            volume_id: device.volume_id.clone(),
+            attachment_id: device.attachment_id.clone(),
+            driver_volume_type: device.driver_volume_type.clone(),
+            device_path: String::new(),
+            host_path: String::new(),
+            attached: false,
+            found: false,
+            initiator: device.initiator.clone(),
+            host_name: String::new(),
+            ip_address: String::new(),
+            iscsi_logged_in: false,
+        }),
     }
 }
 

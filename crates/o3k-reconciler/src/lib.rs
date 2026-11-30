@@ -950,6 +950,36 @@ where
         }
         let observed_state = server_state_to_storage(ServerState::from(observation.state));
         let resource = self.store.get_resource(observation.resource_id).await?;
+        // The delete path is authoritative for the public lifecycle.  A late
+        // or re-sequenced observation from the create era must not resurrect
+        // a durably deleted (or deleting) server: the campaign cycle-7 host
+        // record came back ACTIVE with no libvirt domain and blocked flavor
+        // delete.  A Deleted observation itself still applies (idempotent).
+        match o3k_store::server_state_from_storage(&resource.observed_state) {
+            Ok(ServerState::Deleted | ServerState::Deleting)
+                if observed_state != server_state_to_storage(ServerState::Deleted) =>
+            {
+                tracing::debug!(
+                    operation_id=%observation.operation_id,
+                    resource_id=%observation.resource_id,
+                    resource_state=%resource.observed_state,
+                    observation_state=%observed_state,
+                    "agent observation skipped: server reached terminal deletion"
+                );
+                return Ok(());
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    operation_id=%observation.operation_id,
+                    resource_id=%observation.resource_id,
+                    resource_state=%resource.observed_state,
+                    "agent observation skipped: durable server state is undecodable"
+                );
+                return Ok(());
+            }
+            _ => {}
+        }
         let provider_id = observation
             .provider_resource_id
             .as_deref()
@@ -1594,9 +1624,25 @@ where
         // consume provider capacity (or recreate a guest) after the delete
         // has already converged.  Fence the obsolete intent without touching
         // the already-terminal resource projection.
-        if operation.kind == "create"
-            && resource.observed_state == server_state_to_storage(ServerState::Deleted)
-        {
+        let create_superseded_by_delete = if operation.kind == "create" {
+            match o3k_store::server_state_from_storage(&resource.observed_state) {
+                Ok(ServerState::Deleted | ServerState::Deleting) => true,
+                Ok(_) => false,
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        operation_id=%operation.id,
+                        resource_id=%resource.id,
+                        resource_state=%resource.observed_state,
+                        "create reconciliation skipped: durable server state is undecodable"
+                    );
+                    return Err(ReconcileError::InvalidIntent);
+                }
+            }
+        } else {
+            false
+        };
+        if create_superseded_by_delete {
             self.store
                 .update_operation(
                     operation.id,

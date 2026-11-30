@@ -95,6 +95,8 @@ pub enum ComputeError {
     Metering(String),
     #[error("server network dependency release failed: {0}")]
     EndpointRelease(String),
+    #[error("server native volume attachment release failed: {0}")]
+    VolumeAttachmentRelease(String),
     #[error("compute service is unavailable or misconfigured")]
     Unavailable,
 }

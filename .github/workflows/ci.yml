@@ -400,6 +400,8 @@ jobs:
           path: target/nextest/pr/junit.xml
       - name: P12.4 PostgreSQL conformance (mandatory)
         run: cargo test -p o3k-store --test postgres_p12_4 --all-features -- --ignored --nocapture
+      - name: PostgreSQL agent-command idempotency recompare (mandatory)
+        run: cargo test -p o3k-store --test postgres_agent_command_idempotency --all-features -- --ignored --nocapture
       - name: PP.6 PostgreSQL resource-pressure evidence (mandatory)
         env:
           O3K_PP6_PG_EVIDENCE_PATH: ${{ runner.temp }}/pp6-postgres-resource-pressure.json
@@ -643,6 +645,8 @@ jobs:
         run: bash tests/pp4-araf-demo-contract.sh
       - name: Test PP.4 Core installer trust contract
         run: bash tests/pp4-core-installer-contract.sh
+      - name: Test EA storage admission LVM mutation fence
+        run: bash tests/ea-storage-admission-fence.sh
       - name: Test v2 release consumer trust negatives
         run: bash tests/release-consumer-trust.sh
   oci-identity-smoke:

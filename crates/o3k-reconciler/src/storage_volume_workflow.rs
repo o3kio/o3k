@@ -108,6 +108,31 @@ impl StorageVolumeIntent {
             canonical_payload_fingerprint: fingerprint,
         })
     }
+
+    /// Fresh read-only observation context for this intent.  The envelope
+    /// binds an InspectVolume command whose durable identity is scoped to the
+    /// observe action and `scope`, so it can never replay against — or
+    /// block — the mutation command (or an observe from another seat under
+    /// the same attempt) under the same idempotency key.  Reusing the
+    /// mutation's persisted envelope instead makes the provider's
+    /// `context_matches_call` reject the observe (envelope.action !=
+    /// InspectVolume) before any terminal outcome is recorded.
+    pub fn observe_context(
+        &self,
+        scope: &str,
+    ) -> Result<o3k_storage::StorageExecutionContext, StorageVolumeIntentError> {
+        let mut envelope = self.envelope(StorageAction::InspectVolume)?;
+        envelope.idempotency_key = format!("{}:observe:{scope}", envelope.idempotency_key);
+        envelope.command_id = Uuid::new_v5(
+            &Uuid::NAMESPACE_OID,
+            format!("{}:observe:{scope}:command", self.idempotency_key).as_bytes(),
+        );
+        envelope.operation_id = Uuid::new_v5(
+            &Uuid::NAMESPACE_OID,
+            format!("{}:observe:{scope}:operation", self.idempotency_key).as_bytes(),
+        );
+        Ok(o3k_storage::StorageExecutionContext { envelope })
+    }
 }
 
 #[cfg(test)]
@@ -128,6 +153,38 @@ mod tests {
             trace_id: "trace".into(),
             deadline: "2099-01-01T00:00:00Z".into(),
         }
+    }
+
+    #[test]
+    fn observe_context_binds_inspect_volume_with_scoped_identity() {
+        let base = intent();
+        let observe = base.observe_context("pre-delete").expect("observe");
+        assert_eq!(observe.envelope.action, StorageAction::InspectVolume);
+        // The observe can never replay against — or block — the mutation
+        // command under the same idempotency key.
+        assert_ne!(observe.envelope.idempotency_key, base.idempotency_key);
+        assert_eq!(
+            observe.envelope.idempotency_key,
+            format!("{}:observe:pre-delete", base.idempotency_key)
+        );
+        assert_ne!(
+            observe.envelope.command_id,
+            base.envelope(StorageAction::DeleteVolume)
+                .expect("delete")
+                .command_id
+        );
+        // Distinct seats get distinct observe identities.
+        let other = base.observe_context("post-delete").expect("observe");
+        assert_ne!(
+            observe.envelope.idempotency_key,
+            other.envelope.idempotency_key
+        );
+        // The fingerprint still binds the exact wire payload the provider
+        // will rebuild for the inspect request.
+        let wire_hash = storage_payload_fingerprint(&base.payload()).expect("wire hash");
+        assert_eq!(observe.envelope.canonical_payload_fingerprint, wire_hash);
+        assert_eq!(observe.envelope.resource_generation, base.generation);
+        assert!(observe.envelope.validate().is_ok());
     }
 
     #[test]

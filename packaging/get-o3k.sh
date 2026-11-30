@@ -742,7 +742,7 @@ fi
 # ---- host dependencies (the one place apt is allowed) -------------------------
 # Run only after the exact artifact and bundle have been authenticated.
 printf 'installing host dependencies (apt)\n'
-APT_PACKAGES="ca-certificates curl openssl openssh-client binutils libvirt-daemon-system libvirt-clients qemu-utils iproute2 dnsmasq-base polkitd genisoimage python3 python3-openstackclient"
+APT_PACKAGES="ca-certificates curl openssl openssh-client binutils coreutils libvirt-daemon-system libvirt-clients qemu-utils iproute2 dnsmasq-base polkitd genisoimage python3 python3-openstackclient"
 case "$ID:$VERSION_CODENAME" in
   ubuntu:noble) APT_PACKAGES="$APT_PACKAGES qemu-kvm" ;;
   debian:bookworm) APT_PACKAGES="$APT_PACKAGES qemu-system-x86" ;;

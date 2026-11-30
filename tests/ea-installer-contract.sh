@@ -11,6 +11,7 @@ PROMOTE_WORKFLOW="$ROOT/.github/workflows/promote-ea-release.yml"
 PROMOTE_SCRIPT="$ROOT/packaging/promote-ea-release.sh"
 
 bash -n "$WRAPPER" "$INSTALLER" "$PREFLIGHT" "$RELEASE"
+bash -n "$ROOT/packaging/ea-storage-admission.sh"
 bash -n "$ROOT/packaging/config-env.sh" "$ROOT/tests/config-env.sh"
 bash "$ROOT/tests/config-env.sh"
 grep -Fq 'postgresql-16' "$WRAPPER"
@@ -88,7 +89,7 @@ install_tools = wrapper.index('apt-get install -y $APT_PACKAGES')
 executable_check = wrapper.index('release bundle executable verification failed')
 service_start = wrapper.index('systemctl enable --now libvirtd')
 assert integrity < ea_preflight < install_tools < executable_check < service_start
-assert 'openssh-client binutils libvirt-daemon-system' in wrapper
+assert 'openssh-client binutils coreutils libvirt-daemon-system' in wrapper
 release_builder = (root / "packaging/make-release.sh").read_text()
 binary_builder = (root / "scripts/build-release-binaries-debian12.sh").read_text()
 assert 'baseline binary is missing: $BINARIES_DIR/o3k-enrollment-issuer' in release_builder
@@ -105,10 +106,6 @@ bash "$ROOT/packaging/get-o3k-worker/sync.sh" --check
 grep -Fq 'O3K_ENROLLMENT_LISTEN_ADDR=127.0.0.1:19443' "$ROOT/packaging/install.sh"
 grep -Fq 'O3K_ENROLLMENT_SIGNER' "$ROOT/packaging/install.sh"
 grep -Fq 'O3K_STORAGE_CONTROLLER_IDENTITY=' "$ROOT/packaging/install.sh"
-grep -Fq 'O3K_LVM_VOLUME_GROUP=%q' "$ROOT/packaging/install.sh"
-grep -Fq 'O3K_LVM_THIN_POOL=%q' "$ROOT/packaging/install.sh"
-grep -Fq 'O3K_LVM_PROVIDER_NAMESPACE=o3k' "$ROOT/packaging/install.sh"
-grep -Fq 'The controller and the privileged executor are separate processes' "$ROOT/packaging/install.sh"
 grep -Fq 'controller-client-key.pem' "$ROOT/packaging/install.sh"
 grep -Fq 'o3k-sync-storage-epoch' "$ROOT/packaging/install.sh" "$ROOT/bins/o3k/src/native_cli.rs"
 grep -Fq 'install -d -o root -g root -m 0755 /usr/local/libexec' "$ROOT/packaging/install.sh"
@@ -124,9 +121,40 @@ grep -Fq 'DeviceAllow=/dev/mapper/control rw' "$ROOT/packaging/o3k-storage.servi
 grep -Fq 'pvs --noheadings --options pv_name --select' "$ROOT/packaging/install.sh"
 grep -Fq 'DeviceAllow=%s rw' "$ROOT/packaging/install.sh"
 grep -Fq 'DeviceAllow=block-device-mapper rw' "$ROOT/packaging/install.sh"
-grep -Fq 'dmsetup info --noheadings --columns --options name' "$ROOT/packaging/install.sh"
+# Thin-pool dm resolution must go through lvs (lv_dm_path): stock dmsetup
+# rejects the VG/LV syntax (ea241127c-dev1/10-install root cause).
+grep -Fq 'lvs --noheadings --options lv_dm_path --select' "$ROOT/packaging/install.sh"
+grep -Fq 'dmsetup info --noheadings --columns --options name "$storage_pool_path"' "$ROOT/packaging/install.sh"
+! grep -Fq 'dmsetup info --noheadings --columns --options name "$O3K_LVM_VOLUME_GROUP"' "$ROOT/packaging/install.sh"
+bash "$ROOT/tests/ea-storage-pool-resolution.sh"
 grep -Fq 'storage_pool_mapper}_tmeta' "$ROOT/packaging/install.sh"
 ! grep -Fq 'storage_pool_mapper}-tpool' "$ROOT/packaging/install.sh"
+# The installer claims the operator-selected VG/thin pool for O3K with the
+# installation-bound HMAC scope tags (scope_marker: key + installation ID).
+grep -Fq 'storage_namespace="o3k"' "$ROOT/packaging/install.sh"
+grep -Fq "hmac.new(secret, identity.encode() + b'\\0' + namespace" "$ROOT/packaging/install.sh"
+grep -Fq 'vgchange --addtag "o3k_storage_${storage_scope_hex}"' "$ROOT/packaging/install.sh"
+grep -Fq 'lvchange --addtag "o3k_pool_${storage_scope_hex}"' "$ROOT/packaging/install.sh"
+grep -Fq '[[ -e "$storage_identity_path" || -L "$storage_identity_path" ]]' "$ROOT/packaging/install.sh"
+grep -Fq 'source "$(dirname "$0")/ea-storage-admission.sh"' "$ROOT/packaging/install.sh"
+# The tags must be applied before the executor service starts: verify_scope
+# rejects an untagged VG/pool as ForeignResource.
+python3 - "$ROOT/packaging/install.sh" <<'PY'
+from pathlib import Path
+import sys
+
+installer = Path(sys.argv[1]).read_text()
+admission = installer.index('pre-existing Early Access storage identity transaction blocks fresh admission')
+payload = installer.index('bundle_missing_binary()')
+assert admission < payload
+vg_tag = installer.index('vgchange --addtag "o3k_storage_${storage_scope_hex}"')
+pool_tag = installer.index('lvchange --addtag "o3k_pool_${storage_scope_hex}"')
+service_start = installer.index('systemctl enable --now o3k-storage.service')
+assert vg_tag < pool_tag < service_start
+PY
+# scope_marker() digest for the default executor namespace "o3k".
+[[ "$(printf %s o3k | sha256sum | awk '{print $1}')" == "57998bfb2d2157322c5cc8d1025fe01edf9f08baa6524dacc97923b371915951" ]]
+grep -Fq 'coreutils' "$WRAPPER"
 grep -Fq 'ReadWritePaths=/var/lib/o3k/storage /etc/lvm/archive /etc/lvm/backup /run/lock/lvm /run/lvm' "$ROOT/packaging/o3k-storage.service"
 grep -Fq 'update_storage_epoch "$AGENT_EPOCH"' "$WRAPPER"
 python3 - "$WRAPPER" <<'PY'

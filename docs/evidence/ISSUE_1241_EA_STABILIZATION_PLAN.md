@@ -22,12 +22,41 @@ Status: Active execution plan; not qualification evidence. Updated after protect
 
 - **Cargo packages/binaries:** release build targets `o3kd`, `o3k`, `o3k-compute-bin` with `libvirt`, and `o3k-network-bin`; focused review/test targets include `o3k-store` and `o3k-image`. No guest-side source builds.
 - **Expected repository files:** existing EA installer and release files under `packaging/`, `.github/workflows/release.yml`, operator/release docs, and a campaign-owned `tests/ea-qualification/` harness plus `docs/evidence/` records. Rust source changes are limited to a reproduced blocker and its regression test. Unrelated untracked files in the shared worktree are out of scope.
-- **Provider/database assumptions:** real KVM/libvirt and authenticated host agents; PostgreSQL 16 on the control-plane guest; tenant workloads use nested KVM. SQLite remains the portable default outside this selected EA profile.
+- **Provider/database assumptions:** real KVM/libvirt and authenticated host agents; PostgreSQL 16 on the control-plane guest; tenant workloads use nested KVM. SQLite remains the portable default outside this selected EA profile. For native storage, the operator creates a dedicated VG and thin pool on a disposable device and exports them as `O3K_LVM_VOLUME_GROUP`/`O3K_LVM_THIN_POOL`; the installer claims that scope for O3K by applying the provider namespace scope tags (`o3k_storage_<sha256(namespace)>` on the VG, `o3k_pool_<sha256(namespace)>` on the pool) that the executor's `verify_scope` ownership validation requires, before the executor service starts.
 - **Cross-service dependencies/compensation:** canonical enrollment and Placement before scheduling; persist operations before provider effects; observe after uncertain outcomes; cleanup only O3K-owned resources and preserve foreign state.
 - **Evidence tier:** exact authenticated release candidate; real nested-host installation and workload paths; campaigns A–E; machine-readable, redacted, replayable evidence bound to release version/source/artifact/SBOM/provenance/signature and environment. Candidate evidence does not transfer to changed artifact bytes.
 - **Required tests/checks:** installer contract and negative tests, package-level regression tests for any changed Rust code, worker snapshot checks, bundle/signature verification, package checks before the workspace gate, protected CI and release workflow, then all SPEC-0052 campaigns against the exact artifact.
 - **Known uncertainties:** focused independent human review has been requested against protected main `166ff450f8c721f6ac6396eee77ee324e17c8441`; post-merge CI is still running; no authenticated RC artifact or §8 campaign evidence exists yet. A separate integrated review found that packaged `o3kd` cannot execute the native LVM path under its installed service identity; this is an open storage acceptance blocker and requires implementation of the already-accepted ADR-0169 executor boundary.
 - **Non-goals:** PP.5/PP.6/PP.7 certification, S5/S10/S20/K-min/K-full, five-host support, HA, automatic evacuation, live migration, advanced DR, broad OpenStack parity, and unrelated feature work.
+
+## Residual risks
+
+- **Storage executor device-mapper class grant.** The EA installer grants the
+  storage executor systemd unit `DeviceAllow=block-device-mapper rw` because
+  tenant `o3k-v-*` thin-LV mapper nodes are created only after the unit
+  starts and systemd `DeviceAllow` has no `/dev` path wildcards. The RPC
+  surface provably cannot address foreign storage: the executor validates
+  every provider reference against the dedicated, scope-tagged VG/thin pool
+  before any mutation (compensating control, now backed by the scripted-runner
+  rejection tests in `crates/o3k-storage`). Accepted residual risk: a
+  compromised executor process (root plus `CAP_SYS_ADMIN`) could open any
+  device-mapper node. Follow-up hardening direction: narrow per-device grants
+  regenerated as `o3k-v-*` mapper nodes appear, or a non-root executor.
+- **Aborted storage stage recovery (campaign finding `ea241127c-dev1`).** The
+  install ownership manifest is written only after the storage block, so an
+  abort during storage configuration (e.g. the fixed `dmsetup` VG/LV
+  resolution defect) leaves installed files without a manifest:
+  `packaging/uninstall.sh` refuses to run ("refusing to remove files without
+  an installation ownership manifest"), and EA fresh-target admission
+  intentionally refuses re-install on existing state. Operators must remove
+  the partial state manually before retrying: `/usr/local/bin/{o3kd,o3k,o3k-compute,o3k-network,o3k-storage-bin,o3k-enrollment-issuer}`,
+  `/usr/local/share/o3k`, `/usr/local/libexec/o3k-sync-storage-epoch`,
+  `/etc/sudoers.d/o3k-sync-storage-epoch`, `/etc/o3k`, `/var/lib/o3k`,
+  `/etc/systemd/system/o3k-*.service{,.d}` (then `systemctl daemon-reload`).
+  Related gap: `/etc/o3k/storage` is not in the purge config ledger, so even a
+  manifest-carrying purge preserves it. Follow-up: uninstall/purge support
+  for pre-manifest abort state and the storage config subtree (no uninstall
+  rewrite is part of this fix).
 
 ## Smallest falsification checks and scope widening
 

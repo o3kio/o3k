@@ -7,6 +7,7 @@
 //! `VolumeAttachment` state.
 
 use async_trait::async_trait;
+use hmac::{Hmac, Mac};
 use o3k_domain::{
     AttachmentAccessMode, SnapshotConsistency, SnapshotId, StorageCapabilities,
     StorageCommandEnvelope, StorageObservation, StorageOperationState, StorageProviderReference,
@@ -28,6 +29,156 @@ pub fn storage_payload_fingerprint<T: Serialize>(payload: &T) -> Result<String, 
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect())
+}
+
+/// Budget the controller grants one storage command envelope. Bounded so a
+/// hung provider call cannot hold the workflow forever, while comfortably
+/// above the storage fence renewal cadence (5s renewal, 15s lease TTL) and
+/// any single LVM command, so a legitimate command is never truncated.
+pub const STORAGE_COMMAND_DEADLINE: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Render `now + budget` in the fixed RFC 3339 UTC shape (`YYYY-MM-DDTHH:MM:SSZ`)
+/// the command envelope carries. Returns `None` when the arithmetic exceeds
+/// the supported range so callers fail closed instead of emitting a malformed
+/// deadline.
+pub fn storage_command_deadline(now: SystemTime, budget: std::time::Duration) -> Option<String> {
+    let end = now.checked_add(budget)?.duration_since(UNIX_EPOCH).ok()?;
+    format_unix_seconds_rfc3339(end.as_secs())
+}
+
+/// Whether a command envelope deadline is a well-formed RFC 3339 UTC stamp
+/// in the fixed shape the controller emits. Distinct from expiry: a malformed
+/// deadline is a decisive protocol violation, while a well-formed past
+/// deadline is an unknown outcome.
+pub fn storage_command_deadline_is_valid(deadline: &str) -> bool {
+    parse_rfc3339_utc(deadline).is_some()
+}
+
+/// Remaining time until a command envelope deadline. Returns `None` when the
+/// deadline is malformed or already in the past, so the executor can fail the
+/// command closed as an unknown outcome instead of executing stale work.
+pub fn storage_command_deadline_remaining(
+    deadline: &str,
+    now: SystemTime,
+) -> Option<std::time::Duration> {
+    let target = std::time::Duration::from_secs(parse_rfc3339_utc(deadline)?);
+    let current = now.duration_since(UNIX_EPOCH).ok()?;
+    target.checked_sub(current)
+}
+
+fn format_unix_seconds_rfc3339(seconds: u64) -> Option<String> {
+    const MAX_UNIX_SECONDS: u64 = 253_402_300_799; // 9999-12-31T23:59:59Z
+    if seconds > MAX_UNIX_SECONDS {
+        return None;
+    }
+    let days = (seconds / 86_400) as i64;
+    let mut remainder = seconds % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    let hour = remainder / 3_600;
+    remainder %= 3_600;
+    let minute = remainder / 60;
+    let second = remainder % 60;
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"
+    ))
+}
+
+/// Howard Hinnant's well-known civil-calendar algorithm: days since
+/// 1970-01-01 to (year, month, day).
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let adjusted_year = if month <= 2 { year - 1 } else { year };
+    let era = if adjusted_year >= 0 {
+        adjusted_year
+    } else {
+        adjusted_year - 399
+    } / 400;
+    let year_of_era = adjusted_year - era * 400;
+    let month_prime = i64::from(month) + 9;
+    let day_of_year = (153 * (month_prime % 12) + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// Inverse of [`days_from_civil`].
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let shifted = days + 719_468;
+    let era = if shifted >= 0 {
+        shifted
+    } else {
+        shifted - 146_096
+    } / 146_097;
+    let day_of_era = shifted - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    };
+    (
+        if month <= 2 { year + 1 } else { year },
+        month as u32,
+        day as u32,
+    )
+}
+
+/// Parse the fixed RFC 3339 UTC shape (`YYYY-MM-DDTHH:MM:SSZ`) into seconds
+/// since the Unix epoch. Returns `None` for any other shape or an invalid
+/// calendar value so deadline handling fails closed.
+fn parse_rfc3339_utc(value: &str) -> Option<u64> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+        || bytes[19] != b'Z'
+    {
+        return None;
+    }
+    let year = fixed_digits(bytes, 0, 4)?;
+    let month = fixed_digits(bytes, 5, 2)?;
+    let day = fixed_digits(bytes, 8, 2)?;
+    let hour = fixed_digits(bytes, 11, 2)?;
+    let minute = fixed_digits(bytes, 14, 2)?;
+    let second = fixed_digits(bytes, 17, 2)?;
+    if !(1..=12).contains(&month) {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        _ => 28,
+    };
+    if day == 0 || day > days_in_month || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let days = days_from_civil(i64::from(year), month, day);
+    if days < 0 {
+        return None;
+    }
+    Some(
+        days as u64 * 86_400 + u64::from(hour) * 3_600 + u64::from(minute) * 60 + u64::from(second),
+    )
+}
+
+fn fixed_digits(bytes: &[u8], start: usize, len: usize) -> Option<u32> {
+    let mut value = 0u32;
+    for digit in bytes.iter().skip(start).take(len) {
+        let digit = digit.checked_sub(b'0')?;
+        if digit > 9 {
+            return None;
+        }
+        value = value * 10 + u32::from(digit);
+    }
+    Some(value)
 }
 
 /// Durable local acceptance journal used by the storage executor boundary.
@@ -664,6 +815,12 @@ pub struct StorageAttachmentRequest {
     pub volume_id: VolumeId,
     pub project_id: String,
     pub volume_generation: u64,
+    /// Typed compute-instance identity.  This is the durable O3K server UUID
+    /// and the only value that may cross onto the storage command wire;
+    /// host/agent symbolic names are never parsed into it.
+    pub server_id: uuid::Uuid,
+    /// Opaque host/agent label for provider-side host bookkeeping.  Never
+    /// parse this into an identity.
     pub host_id: String,
     pub access_mode: AttachmentAccessMode,
 }
@@ -970,6 +1127,10 @@ pub struct LvmConfig {
     pub volume_group: String,
     pub thin_pool: String,
     pub provider_namespace: String,
+    /// Installation-local secret used to authenticate backend ownership tags.
+    /// Public namespace/project/resource values alone are never sufficient.
+    pub ownership_secret: String,
+    pub installation_id: String,
 }
 
 impl LvmConfig {
@@ -978,6 +1139,8 @@ impl LvmConfig {
             &self.volume_group,
             &self.thin_pool,
             &self.provider_namespace,
+            &self.ownership_secret,
+            &self.installation_id,
         ] {
             if value.is_empty()
                 || value.len() > 128
@@ -1255,21 +1418,37 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
         format!("o3k-s-{}", id.as_uuid().simple())
     }
 
-    fn marker(&self, volume_id: VolumeId, project_id: &str, generation: u64) -> String {
-        let mut digest = Sha256::new();
-        digest.update(self.config.provider_namespace.as_bytes());
-        digest.update([0]);
-        digest.update(volume_id.as_uuid().as_bytes());
-        digest.update([0]);
-        digest.update(project_id.as_bytes());
-        digest.update([0]);
-        digest.update(generation.to_be_bytes());
-        let hex = digest
+    fn ownership_mac(&self, parts: &[&[u8]]) -> Result<String, StorageProviderError> {
+        let mut mac = Hmac::<Sha256>::new_from_slice(self.config.ownership_secret.as_bytes())
+            .map_err(|_| StorageProviderError::InvalidConfiguration)?;
+        mac.update(self.config.installation_id.as_bytes());
+        mac.update(&[0]);
+        for part in parts {
+            mac.update(part);
+            mac.update(&[0]);
+        }
+        Ok(mac
             .finalize()
+            .into_bytes()
             .iter()
             .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
-        format!("o3k_owner_{hex}")
+            .collect())
+    }
+
+    fn marker(
+        &self,
+        volume_id: VolumeId,
+        project_id: &str,
+        generation: u64,
+    ) -> Result<String, StorageProviderError> {
+        let generation = generation.to_be_bytes();
+        let hex = self.ownership_mac(&[
+            self.config.provider_namespace.as_bytes(),
+            volume_id.as_uuid().as_bytes(),
+            project_id.as_bytes(),
+            &generation,
+        ])?;
+        Ok(format!("o3k_owner_{hex}"))
     }
 
     /// Volume ownership is stable across canonical lifecycle revisions. The
@@ -1277,30 +1456,23 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
     /// of the provider object's ownership identity; otherwise an Available
     /// volume could no longer be inspected or deleted after its canonical
     /// generation advanced from the create revision.
-    fn volume_marker(&self, volume_id: VolumeId, project_id: &str) -> String {
-        let mut digest = Sha256::new();
-        digest.update(self.config.provider_namespace.as_bytes());
-        digest.update([0]);
-        digest.update(volume_id.as_uuid().as_bytes());
-        digest.update([0]);
-        digest.update(project_id.as_bytes());
-        let hex = digest
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
-        format!("o3k_volume_owner_{hex}")
+    fn volume_marker(
+        &self,
+        volume_id: VolumeId,
+        project_id: &str,
+    ) -> Result<String, StorageProviderError> {
+        let hex = self.ownership_mac(&[
+            self.config.provider_namespace.as_bytes(),
+            volume_id.as_uuid().as_bytes(),
+            project_id.as_bytes(),
+        ])?;
+        Ok(format!("o3k_volume_owner_{hex}"))
     }
 
-    fn scope_marker(&self, kind: &str) -> String {
-        let mut digest = Sha256::new();
-        digest.update(self.config.provider_namespace.as_bytes());
-        let hex = digest
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
-        format!("o3k_{kind}_{hex}")
+    fn scope_marker(&self, kind: &str) -> Result<String, StorageProviderError> {
+        let hex =
+            self.ownership_mac(&[self.config.provider_namespace.as_bytes(), kind.as_bytes()])?;
+        Ok(format!("o3k_{kind}_{hex}"))
     }
 
     async fn verify_scope(&self) -> Result<LvmVg, StorageProviderError>
@@ -1321,14 +1493,12 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
                 ]),
             )
             .await?;
+        let storage_scope = self.scope_marker("storage")?;
         let volume_group = parse_vgs(&output.stdout)?
             .into_iter()
             .find(|entry| {
                 entry.vg_name == self.config.volume_group
-                    && entry
-                        .tags
-                        .iter()
-                        .any(|tag| tag == &self.scope_marker("storage"))
+                    && entry.tags.iter().any(|tag| tag == &storage_scope)
             })
             .ok_or(StorageProviderError::ForeignResource)?;
 
@@ -1346,14 +1516,12 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
                 ]),
             )
             .await?;
+        let pool_scope = self.scope_marker("pool")?;
         let thin_pool = parse_lvs(&output.stdout)?.into_iter().any(|entry| {
             entry.lv_name == self.config.thin_pool
                 && entry.vg_name == self.config.volume_group
                 && entry.lv_attr.starts_with('t')
-                && entry
-                    .tags
-                    .iter()
-                    .any(|tag| tag == &self.scope_marker("pool"))
+                && entry.tags.iter().any(|tag| tag == &pool_scope)
         });
         if !thin_pool {
             return Err(StorageProviderError::ForeignResource);
@@ -1387,7 +1555,7 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
                 ]),
             )
             .await?;
-        let marker = self.volume_marker(volume_id, project_id);
+        let marker = self.volume_marker(volume_id, project_id)?;
         let entries = parse_lvs(&output.stdout)?;
         let expected_name = self.lv_name(volume_id);
         let matches = entries
@@ -1403,6 +1571,19 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
         let Some(entry) = matches.into_iter().next() else {
             return Err(StorageProviderError::NotFound);
         };
+        if entry
+            .tags
+            .iter()
+            .any(|tag| tag.starts_with("o3k_owner_") || tag.starts_with("o3k_volume_owner_"))
+            && entry
+                .tags
+                .iter()
+                .filter(|tag| tag.starts_with("o3k_owner_") || tag.starts_with("o3k_volume_owner_"))
+                .count()
+                != 1
+        {
+            return Err(StorageProviderError::Conflict);
+        }
         if entry.lv_name != expected_name {
             return Err(StorageProviderError::ForeignResource);
         }
@@ -1448,7 +1629,7 @@ where
             Err(StorageProviderError::NotFound) => {}
             Err(error) => return Err(error),
         }
-        let marker = self.volume_marker(request.volume_id, &request.project_id);
+        let marker = self.volume_marker(request.volume_id, &request.project_id)?;
         let name = self.lv_name(request.volume_id);
         let size = format!("{}B", request.size_bytes);
         self.checked_command(
@@ -1584,7 +1765,7 @@ where
             request.volume_id,
             &request.project_id,
             request.source_generation,
-        );
+        )?;
         self.checked_command(
             "lvcreate",
             &self.run_args(&[
@@ -1634,7 +1815,7 @@ where
             request.volume_id,
             &request.project_id,
             request.source_generation,
-        );
+        )?;
         let name = self.snapshot_name(request.snapshot_id);
         let owned = parse_lvs(&output.stdout)?.into_iter().any(|entry| {
             entry.lv_name == name
@@ -1762,6 +1943,7 @@ struct LvmVgJson {
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
     use std::sync::Mutex;
     use uuid::Uuid;
 
@@ -1790,11 +1972,177 @@ mod tests {
         }
     }
 
+    /// One expected provider call and its canned response. Entries are
+    /// consumed strictly in order; `assert_consumed` fails the test when the
+    /// provider issued fewer calls than scripted, so a validation change that
+    /// skips an ownership probe cannot pass silently.
+    struct ScriptedResponse {
+        program: &'static str,
+        args: Vec<String>,
+        response: Result<LvmCommandOutput, LvmCommandError>,
+    }
+
+    #[derive(Default)]
+    struct ScriptedRunner {
+        calls: Mutex<Vec<(String, Vec<String>)>>,
+        script: Mutex<VecDeque<ScriptedResponse>>,
+    }
+
+    impl ScriptedRunner {
+        fn assert_consumed(&self) {
+            assert!(
+                self.script
+                    .lock()
+                    .map(|script| script.is_empty())
+                    .unwrap_or(false),
+                "the provider must consume every scripted command in order"
+            );
+        }
+    }
+
+    #[async_trait]
+    impl LvmCommandRunner for ScriptedRunner {
+        async fn run(
+            &self,
+            program: &str,
+            args: &[String],
+        ) -> Result<LvmCommandOutput, LvmCommandError> {
+            self.calls
+                .lock()
+                .map_err(|_| LvmCommandError::Failed)?
+                .push((program.to_owned(), args.to_vec()));
+            let expected = self
+                .script
+                .lock()
+                .map_err(|_| LvmCommandError::Failed)?
+                .pop_front()
+                .ok_or(LvmCommandError::Failed)?;
+            assert_eq!(program, expected.program, "unexpected provider program");
+            assert_eq!(
+                args,
+                expected.args.as_slice(),
+                "unexpected provider arguments"
+            );
+            expected.response
+        }
+    }
+
+    const VGS_ARGS: &[&str] = &[
+        "--reportformat",
+        "json",
+        "--units",
+        "b",
+        "--nosuffix",
+        "--options",
+        "vg_name,vg_size,vg_free,vg_tags",
+    ];
+    const LVS_ARGS: &[&str] = &[
+        "--reportformat",
+        "json",
+        "--units",
+        "b",
+        "--nosuffix",
+        "--options",
+        "lv_name,lv_size,lv_tags,lv_attr,vg_name",
+    ];
+    const LVS_SELECT_ARGS: &[&str] = &[
+        "--reportformat",
+        "json",
+        "--units",
+        "b",
+        "--nosuffix",
+        "--options",
+        "lv_name,lv_size,lv_tags,lv_attr,vg_name",
+        "--select",
+        "lv_name!~^o3k-s-",
+    ];
+
+    fn scripted_args(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    fn ok_json(body: String) -> Result<LvmCommandOutput, LvmCommandError> {
+        Ok(LvmCommandOutput {
+            status: 0,
+            stdout: body,
+        })
+    }
+
+    fn vgs_report(tags: &str) -> String {
+        format!(
+            r#"{{"report":[{{"vg":[{{"vg_name":"o3k-test-vg","vg_size":"10000","vg_free":"4000","vg_tags":"{tags}"}}]}}]}}"#
+        )
+    }
+
+    fn lv_entry(name: &str, tags: &str, attr: &str) -> String {
+        format!(
+            r#"{{"lv_name":"{name}","lv_size":"4096","lv_tags":"{tags}","lv_attr":"{attr}","vg_name":"o3k-test-vg"}}"#
+        )
+    }
+
+    fn lvs_report(entries: &[String]) -> String {
+        format!(r#"{{"report":[{{"lv":[{}]}}]}}"#, entries.join(","))
+    }
+
+    fn scripted_provider(script: Vec<ScriptedResponse>) -> LvmStorageProvider<ScriptedRunner> {
+        LvmStorageProvider::with_runner(
+            config(),
+            ScriptedRunner {
+                calls: Mutex::new(Vec::new()),
+                script: Mutex::new(script.into_iter().collect()),
+            },
+        )
+        .expect("valid config")
+    }
+
+    fn must_marker(result: Result<String, StorageProviderError>) -> String {
+        match result {
+            Ok(value) => value,
+            Err(_) => unreachable!("test configuration must produce a marker"),
+        }
+    }
+
+    /// A `verify_scope` that passes: VG carries the storage scope tag and the
+    /// thin pool carries the pool tag with a thin-pool `lv_attr`.
+    fn valid_scope_entries(provider: &LvmStorageProvider<ScriptedRunner>) -> Vec<String> {
+        vec![lv_entry(
+            "o3k-thin",
+            &must_marker(provider.scope_marker("pool")),
+            "twi-aotz--",
+        )]
+    }
+
+    fn vgs_with_storage_tag(provider: &LvmStorageProvider<ScriptedRunner>) -> ScriptedResponse {
+        ScriptedResponse {
+            program: "vgs",
+            args: scripted_args(VGS_ARGS),
+            response: ok_json(vgs_report(&must_marker(provider.scope_marker("storage")))),
+        }
+    }
+
+    fn thin_pool_check(entries: Vec<String>) -> ScriptedResponse {
+        ScriptedResponse {
+            program: "lvs",
+            args: scripted_args(LVS_ARGS),
+            response: ok_json(lvs_report(&entries)),
+        }
+    }
+
+    fn owned_lv_select(entries: Vec<String>) -> ScriptedResponse {
+        ScriptedResponse {
+            program: "lvs",
+            args: scripted_args(LVS_SELECT_ARGS),
+            response: ok_json(lvs_report(&entries)),
+        }
+    }
+
     fn config() -> LvmConfig {
         LvmConfig {
             volume_group: "o3k-test-vg".to_owned(),
             thin_pool: "o3k-thin".to_owned(),
             provider_namespace: "testlab".to_owned(),
+            ownership_secret: "test-secret".to_owned(),
+            installation_id: "test-installation".to_owned(),
         }
     }
 
@@ -1854,6 +2202,45 @@ mod tests {
         assert_eq!(parse_vgs(vgs).expect("vgs")[0].free_bytes, 4000);
     }
 
+    #[test]
+    fn command_deadline_round_trips_and_detects_expiry() {
+        let now = SystemTime::now();
+        let deadline =
+            storage_command_deadline(now, std::time::Duration::from_secs(60)).expect("deadline");
+        assert_eq!(deadline.len(), 20);
+        assert!(storage_command_deadline_is_valid(&deadline));
+        let remaining = storage_command_deadline_remaining(&deadline, now).expect("remaining time");
+        assert!(remaining <= std::time::Duration::from_secs(60));
+        assert!(remaining > std::time::Duration::from_secs(59));
+        assert!(
+            storage_command_deadline_remaining(
+                &deadline,
+                now + std::time::Duration::from_secs(120)
+            )
+            .is_none(),
+            "a past deadline must not yield remaining time"
+        );
+    }
+
+    #[test]
+    fn command_deadline_helpers_fail_closed_on_malformed_values() {
+        for bad in [
+            "",
+            "not-a-date",
+            "2099-01-01 00:00:00",
+            "2099-01-01T00:00:00+00:00",
+            "2099-13-01T00:00:00Z",
+            "2099-01-32T00:00:00Z",
+            "2099-01-01T24:00:00Z",
+        ] {
+            assert!(!storage_command_deadline_is_valid(bad), "{bad:?}");
+            assert!(
+                storage_command_deadline_remaining(bad, SystemTime::now()).is_none(),
+                "{bad:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn create_command_uses_thin_pool_and_ownership_marker() {
         let output = r#"{"report":[{"lv":[{"lv_name":"o3k-v-00000000000000000000000000000007","lv_size":"4096","lv_tags":"o3k_owner_8a1d0b1c3ef2edc9a6c0f2da22d50ee1d3f4fb5b8f2f13b3b7d1e07a4a5b4c9d","vg_name":"o3k-test-vg"}]}]}"#;
@@ -1868,5 +2255,221 @@ mod tests {
         // The fake output is deliberately not used as ownership evidence here;
         // this test only ensures invalid fixture markers fail closed.
         assert!(provider.create_volume(&volume()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn scope_vg_without_storage_tag_is_foreign() {
+        let provider = scripted_provider(vec![ScriptedResponse {
+            program: "vgs",
+            args: scripted_args(VGS_ARGS),
+            response: ok_json(vgs_report("foreign_tag,other")),
+        }]);
+
+        let error = provider
+            .inspect_volume(&volume())
+            .await
+            .expect_err("a VG without the storage scope tag must be foreign");
+
+        assert_eq!(error, StorageProviderError::ForeignResource);
+        provider.runner.assert_consumed();
+    }
+
+    #[tokio::test]
+    async fn thin_pool_without_pool_tag_is_foreign() {
+        // Markers are pure functions of the provider config; a throwaway
+        // provider computes them without touching the scripted runner.
+        let markers = scripted_provider(Vec::new());
+        let provider = scripted_provider(vec![
+            vgs_with_storage_tag(&markers),
+            thin_pool_check(vec![lv_entry("o3k-thin", "unrelated_tag", "twi-aotz--")]),
+        ]);
+
+        let error = provider
+            .inspect_volume(&volume())
+            .await
+            .expect_err("a thin pool without the pool scope tag must be foreign");
+
+        assert_eq!(error, StorageProviderError::ForeignResource);
+        provider.runner.assert_consumed();
+    }
+
+    #[tokio::test]
+    async fn thin_pool_with_non_thin_lv_attr_is_foreign() {
+        let markers = scripted_provider(Vec::new());
+        let provider = scripted_provider(vec![
+            vgs_with_storage_tag(&markers),
+            thin_pool_check(vec![lv_entry(
+                "o3k-thin",
+                &must_marker(markers.scope_marker("pool")),
+                "Vwi-aotz--",
+            )]),
+        ]);
+
+        let error = provider
+            .inspect_volume(&volume())
+            .await
+            .expect_err("a non-thin-pool lv_attr must be foreign");
+
+        assert_eq!(error, StorageProviderError::ForeignResource);
+        provider.runner.assert_consumed();
+    }
+
+    #[tokio::test]
+    async fn owned_lv_with_valid_marker_but_wrong_name_is_foreign() {
+        let markers = scripted_provider(Vec::new());
+        let provider = scripted_provider(vec![
+            vgs_with_storage_tag(&markers),
+            thin_pool_check(valid_scope_entries(&markers)),
+            owned_lv_select(vec![lv_entry(
+                "not-an-o3k-volume",
+                &must_marker(markers.volume_marker(volume().volume_id, "project-a")),
+                "Vwi-aotz--",
+            )]),
+        ]);
+
+        let error = provider
+            .inspect_volume(&volume())
+            .await
+            .expect_err("a marker on a non o3k-v- name must be foreign");
+
+        assert_eq!(error, StorageProviderError::ForeignResource);
+        provider.runner.assert_consumed();
+    }
+
+    #[tokio::test]
+    async fn duplicate_volume_markers_conflict() {
+        let markers = scripted_provider(Vec::new());
+        let marker = must_marker(markers.volume_marker(volume().volume_id, "project-a"));
+        let provider = scripted_provider(vec![
+            vgs_with_storage_tag(&markers),
+            thin_pool_check(valid_scope_entries(&markers)),
+            owned_lv_select(vec![
+                lv_entry("o3k-v-dup-a", &marker, "Vwi-aotz--"),
+                lv_entry("o3k-v-dup-b", &marker, "Vwi-aotz--"),
+            ]),
+        ]);
+
+        let error = provider
+            .inspect_volume(&volume())
+            .await
+            .expect_err("duplicate ownership markers must conflict");
+
+        assert_eq!(error, StorageProviderError::Conflict);
+        provider.runner.assert_consumed();
+    }
+
+    #[tokio::test]
+    async fn conflicting_owner_tags_are_foreign() {
+        let markers = scripted_provider(Vec::new());
+        let marker = must_marker(markers.volume_marker(volume().volume_id, "project-a"));
+        let provider = scripted_provider(vec![
+            vgs_with_storage_tag(&markers),
+            thin_pool_check(valid_scope_entries(&markers)),
+            owned_lv_select(vec![lv_entry(
+                "o3k-v-00000000000000000000000000000007",
+                &format!("{marker},o3k_volume_owner_conflict"),
+                "Vwi-aotz--",
+            )]),
+        ]);
+        assert_eq!(
+            provider.inspect_volume(&volume()).await,
+            Err(StorageProviderError::Conflict)
+        );
+        provider.runner.assert_consumed();
+    }
+
+    #[tokio::test]
+    async fn another_project_marker_is_not_found() {
+        let markers = scripted_provider(Vec::new());
+        let provider = scripted_provider(vec![
+            vgs_with_storage_tag(&markers),
+            thin_pool_check(valid_scope_entries(&markers)),
+            owned_lv_select(vec![lv_entry(
+                "o3k-v-00000000000000000000000000000007",
+                &must_marker(markers.volume_marker(volume().volume_id, "project-b")),
+                "Vwi-aotz--",
+            )]),
+        ]);
+
+        let error = provider
+            .inspect_volume(&volume())
+            .await
+            .expect_err("another project's marker must not resolve this volume");
+
+        assert_eq!(error, StorageProviderError::NotFound);
+        provider.runner.assert_consumed();
+    }
+
+    #[tokio::test]
+    async fn forged_public_namespace_marker_is_not_owned() {
+        let markers = scripted_provider(Vec::new());
+        let mut public_digest = Sha256::new();
+        public_digest.update(markers.config.provider_namespace.as_bytes());
+        public_digest.update([0]);
+        public_digest.update(volume().volume_id.as_uuid().as_bytes());
+        public_digest.update([0]);
+        public_digest.update(volume().project_id.as_bytes());
+        let public_marker = format!(
+            "o3k_volume_owner_{}",
+            public_digest
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        );
+        let provider = scripted_provider(vec![
+            vgs_with_storage_tag(&markers),
+            thin_pool_check(valid_scope_entries(&markers)),
+            owned_lv_select(vec![lv_entry(
+                "o3k-v-00000000000000000000000000000007",
+                &public_marker,
+                "Vwi-aotz--",
+            )]),
+        ]);
+
+        let error = provider
+            .inspect_volume(&volume())
+            .await
+            .expect_err("public deterministic marker must not prove ownership");
+        assert_eq!(error, StorageProviderError::NotFound);
+        provider.runner.assert_consumed();
+    }
+
+    #[test]
+    fn installation_identity_changes_every_ownership_marker() {
+        let first = LvmStorageProvider::with_runner(
+            config(),
+            ScriptedRunner {
+                calls: Mutex::new(Vec::new()),
+                script: Mutex::new(VecDeque::new()),
+            },
+        )
+        .expect("valid config");
+        let mut foreign_config = config();
+        foreign_config.installation_id = "foreign-installation".to_owned();
+        let foreign = LvmStorageProvider::with_runner(
+            foreign_config,
+            ScriptedRunner {
+                calls: Mutex::new(Vec::new()),
+                script: Mutex::new(VecDeque::new()),
+            },
+        )
+        .expect("valid config");
+        assert_ne!(
+            first.volume_marker(volume().volume_id, "project-a"),
+            foreign.volume_marker(volume().volume_id, "project-a")
+        );
+        assert_ne!(
+            must_marker(first.scope_marker("storage")),
+            must_marker(foreign.scope_marker("storage"))
+        );
+        assert_eq!(
+            must_marker(first.volume_marker(volume().volume_id, "project-a")),
+            "o3k_volume_owner_1098fbb51a6f62025f9022b49ea3cd36c39468a7b45273ebc7c88953850509c2"
+        );
+        assert_eq!(
+            must_marker(first.scope_marker("storage")),
+            "o3k_storage_6662ae62cc4ee7869250669f8912d13ef1a867b6e2f80d18e04329f446731d90"
+        );
     }
 }

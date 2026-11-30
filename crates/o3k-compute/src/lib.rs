@@ -751,6 +751,11 @@ pub struct ComputeService {
     cinder: Option<Arc<dyn VolumeAttachmentProvider>>,
     attachments: AttachmentOrchestrator,
     binding_projector: Option<Arc<dyn PortBindingProjector>>,
+    /// Releases native volume attachments when a server reaches terminal
+    /// deletion. Wired by the composition root against the durable storage
+    /// attachment workflow; `None` leaves the delete path unchanged on
+    /// hosts without native storage.
+    volume_attachment_releaser: Option<Arc<dyn NativeVolumeAttachmentReleaser>>,
     /// Serializes the orphan-endpoint repair sweep (#1035) against the create
     /// paths that make a non-terminal server durably reference an existing
     /// port. Both the repair pass and the create's durable-intent persist take
@@ -777,6 +782,24 @@ pub struct ComputeService {
 
 #[derive(Clone)]
 pub struct ProviderBackend(Arc<dyn ComputeProvider>);
+
+/// Releases the native volume attachments of a server reaching terminal
+/// deletion. Implemented by the composition root against the durable
+/// storage attachment workflow, so a server delete drives each live
+/// attachment through the same fenced detach/terminate path as an explicit
+/// detach (observe-before-destructive, deterministic command identity so a
+/// replayed delete never double-detaches). A server delete releases
+/// attachments only — the volumes themselves are never deleted.
+#[async_trait]
+pub trait NativeVolumeAttachmentReleaser: Send + Sync {
+    /// Drive every live native volume attachment of `server_id` through the
+    /// storage release workflow and return once each has terminated.
+    async fn release_server_volume_attachments(
+        &self,
+        project_id: &str,
+        server_id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+}
 
 /// Projects terminal compute outcomes into the durable port binding state
 /// owned by the network control plane. Implementations are provided by the
@@ -2188,6 +2211,159 @@ mod tests {
         assert!(matches!(
             service.show_server("project-a", server.id).await,
             Err(ComputeError::NotFound)
+        ));
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct RecordingVolumeReleaser {
+        calls: std::sync::Mutex<Vec<(String, Uuid)>>,
+    }
+
+    #[async_trait]
+    impl NativeVolumeAttachmentReleaser for RecordingVolumeReleaser {
+        async fn release_server_volume_attachments(
+            &self,
+            project_id: &str,
+            server_id: Uuid,
+        ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            self.calls
+                .lock()
+                .map_err(|_| std::io::Error::other("releaser lock poisoned"))?
+                .push((project_id.to_owned(), server_id));
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn delete_releases_native_volume_attachments_at_every_terminal_seat()
+    -> Result<(), ComputeError> {
+        let recorder = Arc::new(RecordingVolumeReleaser::default());
+        let service = service("delete-volume-release")
+            .await?
+            .with_volume_attachment_releaser(recorder.clone());
+        let flavor = service.flavors()[0].id;
+        let server = service
+            .create_server(
+                "project-a",
+                "server-with-volume".to_owned(),
+                "image-1".to_owned(),
+                flavor,
+                vec!["network-1".to_owned()],
+                "delete-volume-release".to_owned(),
+            )
+            .await?;
+
+        // Main provider-path terminal seat: the delete converged and the
+        // release ran for this server exactly once.
+        service.delete_server("project-a", server.id).await?;
+        // The retry seat (server already Deleted) replays the release so a
+        // delete that crashed mid-cleanup finishes it; the workflow-level
+        // command identity prevents a double-detach.
+        service.delete_server("project-a", server.id).await?;
+
+        let calls = recorder.calls.lock().map_err(|_| ComputeError::Conflict)?;
+        assert_eq!(calls.len(), 2, "main seat and retry seat each release once");
+        for (project_id, server_id) in calls.iter() {
+            assert_eq!(project_id, "project-a");
+            assert_eq!(*server_id, server.id.as_uuid());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn deleted_server_is_not_resurrected_by_a_late_agent_observation()
+    -> Result<(), ComputeError> {
+        let service = service("observation-guard").await?;
+        let flavor = service.flavors()[0].id;
+        let server = service
+            .create_server(
+                "project-a",
+                "server".to_owned(),
+                "image-1".to_owned(),
+                flavor,
+                vec!["network-1".to_owned()],
+                "observation-guard".to_owned(),
+            )
+            .await?;
+        service.delete_server("project-a", server.id).await?;
+        let deleted = service.store.get_resource(server.id.as_uuid()).await?;
+        assert_eq!(
+            deleted.observed_state,
+            o3k_store::server_state_to_storage(o3k_domain::ServerState::Deleted)
+        );
+        let request: CreateInstanceRequest =
+            serde_json::from_str(&deleted.desired_state).map_err(|_| ComputeError::Conflict)?;
+
+        // The campaign shape: a late, re-sequenced ACTIVE observation from
+        // the create era arrives after the delete converged.  Bind it to a
+        // durable command for the create operation (the real create flow may
+        // already own one).
+        let (agent_id, agent_epoch, next_sequence) = match service
+            .store
+            .insert_agent_command(&o3k_store::AgentCommandRecord {
+                command_id: format!("command-{}", request.operation_id),
+                idempotency_key: request.idempotency_key.clone(),
+                operation_id: request.operation_id,
+                resource_id: request.o3k_server_id,
+                agent_id: "agent-1".to_owned(),
+                agent_epoch: "epoch-1".to_owned(),
+                payload_fingerprint_sha256: "0".repeat(64),
+                payload: Vec::new(),
+                state: o3k_store::AgentCommandState::Succeeded,
+                accepted_sequence: 1,
+                last_sequence: 1,
+                provider_operation_id: None,
+                provider_resource_id: None,
+            })
+            .await
+        {
+            Ok(_) => ("agent-1".to_owned(), "epoch-1".to_owned(), 2u64),
+            Err(StoreError::ResourceAlreadyExists) | Err(StoreError::IdempotencyConflict) => {
+                let command = service
+                    .store
+                    .get_agent_command_by_operation(request.operation_id)
+                    .await?;
+                let next = command.last_sequence.saturating_add(1).max(2);
+                (command.agent_id, command.agent_epoch, next)
+            }
+            Err(error) => return Err(ComputeError::Store(error)),
+        };
+        let observation = AgentObservation {
+            agent_id,
+            agent_epoch,
+            resource_id: request.o3k_server_id,
+            provider_resource_id: Some("agent-domain-1".to_owned()),
+            state: o3k_provider::InstanceState::Running,
+            operation_id: request.operation_id,
+            operation_state: AgentOperationState::Succeeded,
+            observation_sequence: next_sequence,
+            observed_at_unix_ms: 0,
+            redacted_message: None,
+            console_log_bytes: Vec::new(),
+            console_log_offset: 0,
+            console_log_complete: false,
+            console_log_truncated: false,
+            block_device: None,
+        };
+        service.apply_agent_observation(&observation).await?;
+
+        assert!(matches!(
+            service.show_server("project-a", server.id).await,
+            Err(ComputeError::NotFound)
+        ));
+        let after = service.store.get_resource(server.id.as_uuid()).await?;
+        assert_eq!(
+            after.observed_state,
+            o3k_store::server_state_to_storage(o3k_domain::ServerState::Deleted),
+            "a late create-era observation must not resurrect a deleted server"
+        );
+        assert!(matches!(
+            service
+                .store
+                .get_provider_reference(request.o3k_server_id, "compute-agent")
+                .await,
+            Err(StoreError::ProviderReferenceNotFound),
         ));
         Ok(())
     }
@@ -8814,6 +8990,29 @@ mod tests {
             observer.states_for(&active_id),
             vec!["ACTIVE".to_owned()],
             "a consuming durable state must be repaired by a read"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn read_path_repair_skips_undecodable_durable_state()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use o3k_store::DurableStore as _;
+
+        let raw = Arc::new(o3k_store::testkit::open_memory().await?);
+        let corrupt_id = Uuid::now_v7();
+        raw.insert_resource(&metered_resource(corrupt_id, "NOT_A_SERVER_STATE"))
+            .await?;
+        let repo: Arc<dyn o3k_store::ComputeRepository> = raw.clone();
+        let observer = RecordingMeteringObserver::default();
+        let service = ComputeService::new_for_test(repo, Arc::new(FakeComputeProvider::new()))
+            .with_metering_observer(Arc::new(observer.clone()));
+
+        let corrupt = raw.get_resource(corrupt_id).await?;
+        service.drive_create_convergence(&corrupt).await;
+        assert!(
+            observer.states_for(&corrupt_id).is_empty(),
+            "undecodable durable state must not trigger create convergence or metering projection"
         );
         Ok(())
     }

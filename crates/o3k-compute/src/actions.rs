@@ -433,6 +433,7 @@ impl ComputeService {
             // finish cleanup that a transient failure left behind, and it
             // reports the outcome so the caller can retry again.
             self.release_server_endpoints_from_intent(&intent).await?;
+            self.release_volume_attachments(project_id, id).await?;
             self.cleanup_config_drive_best_effort(&id.as_uuid().to_string());
             let _ = self
                 .store
@@ -547,6 +548,7 @@ impl ComputeService {
                 o3k_store::OperationState::Succeeded,
             )
             .await?;
+            self.release_volume_attachments(project_id, id).await?;
             let _ = self
                 .store
                 .release_reservation_for_operation(&intent.operation_id.to_string())
@@ -644,11 +646,31 @@ impl ComputeService {
             o3k_store::OperationState::Succeeded,
         )
         .await?;
+        self.release_volume_attachments(project_id, id).await?;
         let _ = self
             .store
             .release_reservation_for_operation(&intent.operation_id.to_string())
             .await;
         Ok(o3k_store::OperationState::Succeeded)
+    }
+
+    /// Releases the server's live native volume attachments through the
+    /// composition-provided storage workflow. A failure fails the delete
+    /// mutation (the durable delete stays terminal; a replay of the delete
+    /// retries the release here) — the same ownership convention as the
+    /// server-owned endpoint release.
+    pub(super) async fn release_volume_attachments(
+        &self,
+        project_id: &str,
+        id: ServerId,
+    ) -> Result<(), ComputeError> {
+        if let Some(releaser) = self.volume_attachment_releaser.as_ref() {
+            releaser
+                .release_server_volume_attachments(project_id, id.as_uuid())
+                .await
+                .map_err(|error| ComputeError::VolumeAttachmentRelease(error.to_string()))?;
+        }
+        Ok(())
     }
 
     pub(super) async fn release_placement_allocation(

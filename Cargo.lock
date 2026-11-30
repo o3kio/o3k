@@ -2311,6 +2311,7 @@ name = "o3k-storage"
 version = "0.4.1-rc.1"
 dependencies = [
  "async-trait",
+ "hmac 0.12.1",
  "o3k-domain",
  "rustix 0.38.44",
  "serde",
@@ -2326,8 +2327,10 @@ name = "o3k-storage-bin"
 version = "0.4.1-rc.1"
 dependencies = [
  "hex",
+ "hmac 0.12.1",
  "o3k-controller-protocol",
  "o3k-domain",
+ "o3k-reconciler",
  "o3k-storage",
  "openssl",
  "rustls",
@@ -2401,6 +2404,7 @@ dependencies = [
  "o3k-store",
  "reqwest",
  "rustix 0.38.44",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",

@@ -43,6 +43,7 @@ impl ComputeService {
             scheduler: None,
             agent_registry: None,
             cinder: None,
+            volume_attachment_releaser: None,
             attachments,
             binding_projector: None,
             orphan_repair_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -139,6 +140,17 @@ impl ComputeService {
         self.cinder = Some(provider.clone());
         self.attachments =
             AttachmentOrchestrator::new(self.store.clone(), self.provider.clone(), Some(provider));
+        self
+    }
+
+    /// Wires the native volume attachment release that runs when a server
+    /// reaches terminal deletion. Without it the delete path is unchanged
+    /// (hosts without native storage).
+    pub fn with_volume_attachment_releaser(
+        mut self,
+        releaser: Arc<dyn crate::NativeVolumeAttachmentReleaser>,
+    ) -> Self {
+        self.volume_attachment_releaser = Some(releaser);
         self
     }
 

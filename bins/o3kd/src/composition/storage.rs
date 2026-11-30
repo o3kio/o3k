@@ -74,6 +74,38 @@ fn context_matches_call(
         && envelope.canonical_payload_fingerprint == fingerprint
 }
 
+/// Map an executor RPC status to the provider error the storage workflow
+/// acts on.  `FailedPrecondition` is the executor's decisive signal for a
+/// stale fence or an idempotency-key identity conflict; `InvalidArgument` is
+/// a decisive protocol violation (e.g. a malformed command deadline).  Both
+/// must surface as decisive errors, never as unknown-outcome, or the
+/// workflow could converge a real conflict to success-by-observation.
+/// Everything else (transport failure, RPC deadline expiry) keeps the
+/// unknown-outcome semantics the workflow already handles by observing
+/// before retrying.
+fn executor_status_to_provider_error(status: &tonic::Status) -> StorageProviderError {
+    match status.code() {
+        tonic::Code::FailedPrecondition => StorageProviderError::Conflict,
+        tonic::Code::InvalidArgument => StorageProviderError::InvalidRequest,
+        _ => StorageProviderError::Unavailable,
+    }
+}
+
+/// Build the wire payload for an attachment command. The typed instance
+/// identity (`request.server_id`) is the only server value that crosses onto
+/// the wire; the opaque `host_id` label is never parsed into an identity.
+fn attachment_wire_payload(request: &StorageAttachmentRequest) -> StorageCommandPayload {
+    StorageCommandPayload::Attachment(StorageAttachmentCommandPayload {
+        attachment_id: request.attachment_id,
+        volume_id: request.volume_id,
+        server_id: request.server_id,
+        project_id: request.project_id.clone(),
+        access_mode: request.access_mode,
+        delete_on_termination: false,
+        volume_generation: request.volume_generation,
+    })
+}
+
 fn native_lvm_reference(
     resource_id: String,
 ) -> Result<o3k_domain::StorageProviderReference, StorageProviderError> {
@@ -85,6 +117,26 @@ fn native_lvm_reference(
         .validate()
         .map_err(|_| StorageProviderError::CommandFailed)?;
     Ok(reference)
+}
+
+/// Bounded lifetime for one storage command envelope. Chosen well above the
+/// storage fence renewal cadence (5s renewal, 15s lease TTL) and any single
+/// LVM command so a legitimate command is never truncated, while a hung
+/// executor can hold the workflow for at most one envelope lifetime before
+/// the outcome is recorded as unknown.
+pub(crate) const STORAGE_COMMAND_DEADLINE: Duration = o3k_storage::STORAGE_COMMAND_DEADLINE;
+
+/// Per-request controller timeout for the storage executor. Slightly above
+/// the envelope deadline so an executor-side expiry returns the durably
+/// recorded UnknownOutcome instead of the RPC failing first; a timed-out RPC
+/// itself maps to the same observe-before-retry semantics.
+pub(crate) const STORAGE_EXECUTOR_REQUEST_TIMEOUT: Duration = Duration::from_secs(330);
+
+/// Fresh bounded deadline for one native storage command intent. The same
+/// budget bounds the executor-side provider mutation.
+fn native_storage_command_deadline() -> Result<String, String> {
+    o3k_storage::storage_command_deadline(std::time::SystemTime::now(), STORAGE_COMMAND_DEADLINE)
+        .ok_or_else(|| "storage command deadline out of representable range".to_owned())
 }
 
 impl RemoteStorageProvider {
@@ -199,7 +251,11 @@ impl RemoteStorageProvider {
                 fencing_token,
                 target_agent_id: self.agent_id.clone(),
                 target_agent_epoch: self.agent_epoch.clone(),
-                deadline: "2099-01-01T00:00:00Z".into(),
+                deadline: o3k_storage::storage_command_deadline(
+                    std::time::SystemTime::now(),
+                    STORAGE_COMMAND_DEADLINE,
+                )
+                .ok_or(o3k_storage::StorageProviderError::Unavailable)?,
                 trace_id: "o3kd-storage".into(),
                 action,
                 canonical_payload_fingerprint: fingerprint,
@@ -212,7 +268,8 @@ impl RemoteStorageProvider {
                 .map_err(|_| o3k_storage::StorageProviderError::InvalidRequest)?;
         }
         let endpoint = tonic::transport::Endpoint::from_shared(self.endpoint.clone())
-            .map_err(|_| o3k_storage::StorageProviderError::Unavailable)?;
+            .map_err(|_| o3k_storage::StorageProviderError::Unavailable)?
+            .timeout(STORAGE_EXECUTOR_REQUEST_TIMEOUT);
         let tls = tonic::transport::ClientTlsConfig::new()
             .ca_certificate(tonic::transport::Certificate::from_pem(self.ca.clone()))
             .identity(tonic::transport::Identity::from_pem(
@@ -235,7 +292,7 @@ impl RemoteStorageProvider {
                     .map_err(|_| o3k_storage::StorageProviderError::InvalidRequest)?,
             })
             .await
-            .map_err(|_| o3k_storage::StorageProviderError::Unavailable)?
+            .map_err(|status| executor_status_to_provider_error(&status))?
             .into_inner();
         let bytes = response
             .observation
@@ -246,14 +303,31 @@ impl RemoteStorageProvider {
         observation
             .validate()
             .map_err(|_| o3k_storage::StorageProviderError::CommandFailed)?;
-        match observation.operation_state {
-            StorageOperationState::Succeeded => Ok(observation),
-            StorageOperationState::UnknownOutcome => {
-                Err(o3k_storage::StorageProviderError::UnknownOutcome)
-            }
-            StorageOperationState::Failed => Err(o3k_storage::StorageProviderError::CommandFailed),
-            _ => Err(o3k_storage::StorageProviderError::Unavailable),
+        observation_to_result(observation)
+    }
+}
+
+/// Map a wire observation to the provider result the storage workflow acts
+/// on.  A decisive `Failed` terminal carries the provider's error category:
+/// NotFound must survive the wire mapping (the delete workflow's observe and
+/// recovery arms converge on it — mapping every failure to CommandFailed
+/// stranded deletes in `unknown_outcome` forever, EA campaign cycle 8), while
+/// every other category stays a decisive CommandFailed.
+pub(crate) fn observation_to_result(
+    observation: StorageObservation,
+) -> Result<StorageObservation, o3k_storage::StorageProviderError> {
+    match observation.operation_state {
+        StorageOperationState::Succeeded => Ok(observation),
+        StorageOperationState::UnknownOutcome => {
+            Err(o3k_storage::StorageProviderError::UnknownOutcome)
         }
+        StorageOperationState::Failed => match observation.error_category {
+            Some(o3k_domain::StorageErrorCategory::NotFound) => {
+                Err(o3k_storage::StorageProviderError::NotFound)
+            }
+            _ => Err(o3k_storage::StorageProviderError::CommandFailed),
+        },
+        _ => Err(o3k_storage::StorageProviderError::Unavailable),
     }
 }
 
@@ -351,18 +425,7 @@ impl StorageProvider for RemoteStorageProvider {
         request: &StorageAttachmentRequest,
         context: &o3k_storage::StorageExecutionContext,
     ) -> Result<PreparedAttachment, StorageProviderError> {
-        let payload = StorageCommandPayload::Attachment(StorageAttachmentCommandPayload {
-            attachment_id: request.attachment_id,
-            volume_id: request.volume_id,
-            server_id: request
-                .host_id
-                .parse()
-                .map_err(|_| StorageProviderError::InvalidRequest)?,
-            project_id: request.project_id.clone(),
-            access_mode: request.access_mode,
-            delete_on_termination: false,
-            volume_generation: request.volume_generation,
-        });
+        let payload = attachment_wire_payload(request);
         let o = self
             .execute_with_envelope(
                 StorageAction::PrepareAttachment,
@@ -389,18 +452,7 @@ impl StorageProvider for RemoteStorageProvider {
         request: &StorageAttachmentRequest,
         context: &o3k_storage::StorageExecutionContext,
     ) -> Result<StorageAttachmentObservation, StorageProviderError> {
-        let payload = StorageCommandPayload::Attachment(StorageAttachmentCommandPayload {
-            attachment_id: request.attachment_id,
-            volume_id: request.volume_id,
-            server_id: request
-                .host_id
-                .parse()
-                .map_err(|_| StorageProviderError::InvalidRequest)?,
-            project_id: request.project_id.clone(),
-            access_mode: request.access_mode,
-            delete_on_termination: false,
-            volume_generation: request.volume_generation,
-        });
+        let payload = attachment_wire_payload(request);
         let o = self
             .execute_with_envelope(
                 StorageAction::TerminateAttachment,
@@ -508,18 +560,7 @@ impl StorageProvider for RemoteStorageProvider {
         &self,
         request: &StorageAttachmentRequest,
     ) -> Result<PreparedAttachment, StorageProviderError> {
-        let payload = StorageCommandPayload::Attachment(StorageAttachmentCommandPayload {
-            attachment_id: request.attachment_id,
-            volume_id: request.volume_id,
-            server_id: request
-                .host_id
-                .parse()
-                .map_err(|_| StorageProviderError::InvalidRequest)?,
-            project_id: request.project_id.clone(),
-            access_mode: request.access_mode,
-            delete_on_termination: false,
-            volume_generation: request.volume_generation,
-        });
+        let payload = attachment_wire_payload(request);
         let o = self
             .execute(
                 StorageAction::PrepareAttachment,
@@ -543,18 +584,7 @@ impl StorageProvider for RemoteStorageProvider {
         &self,
         request: &StorageAttachmentRequest,
     ) -> Result<StorageAttachmentObservation, StorageProviderError> {
-        let payload = StorageCommandPayload::Attachment(StorageAttachmentCommandPayload {
-            attachment_id: request.attachment_id,
-            volume_id: request.volume_id,
-            server_id: request
-                .host_id
-                .parse()
-                .map_err(|_| StorageProviderError::InvalidRequest)?,
-            project_id: request.project_id.clone(),
-            access_mode: request.access_mode,
-            delete_on_termination: false,
-            volume_generation: request.volume_generation,
-        });
+        let payload = attachment_wire_payload(request);
         let o = self
             .execute(
                 StorageAction::Reconcile,
@@ -579,18 +609,7 @@ impl StorageProvider for RemoteStorageProvider {
         &self,
         request: &StorageAttachmentRequest,
     ) -> Result<StorageAttachmentObservation, StorageProviderError> {
-        let payload = StorageCommandPayload::Attachment(StorageAttachmentCommandPayload {
-            attachment_id: request.attachment_id,
-            volume_id: request.volume_id,
-            server_id: request
-                .host_id
-                .parse()
-                .map_err(|_| StorageProviderError::InvalidRequest)?,
-            project_id: request.project_id.clone(),
-            access_mode: request.access_mode,
-            delete_on_termination: false,
-            volume_generation: request.volume_generation,
-        });
+        let payload = attachment_wire_payload(request);
         let o = self
             .execute(
                 StorageAction::TerminateAttachment,
@@ -1047,6 +1066,72 @@ impl o3k_reconciler::storage_workflow::ComputeAttachmentExecutor
     }
 }
 
+/// Server-delete release of native volume attachments: enumerates the
+/// server's live attachments from the durable store and drives each through
+/// the same fenced detach/terminate workflow as an explicit detach.  The
+/// workflow's deterministic command identity makes every call idempotent, so
+/// a replayed server delete replays recorded outcomes instead of
+/// double-detaching.  Releases attachments only — volumes are never deleted.
+pub(crate) struct NativeVolumeAttachmentReleaser {
+    pub(crate) store: Arc<o3k_store::O3kStore>,
+    pub(crate) workflow: Arc<dyn o3k_api::NativeAttachmentWorkflow>,
+}
+
+#[async_trait]
+impl o3k_compute::NativeVolumeAttachmentReleaser for NativeVolumeAttachmentReleaser {
+    async fn release_server_volume_attachments(
+        &self,
+        project_id: &str,
+        server_id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let records = self
+            .store
+            .list_volume_attachments_v1(project_id)
+            .await
+            .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> {
+                Box::new(std::io::Error::other(error.to_string()))
+            })?;
+        for record in records {
+            let attachment = &record.attachment;
+            if attachment.server_id != server_id
+                || attachment.state == o3k_domain::VolumeAttachmentState::Deleted
+            {
+                continue;
+            }
+            if let Err(error) = self.workflow.detach(attachment.id.as_uuid()).await {
+                // An unknown/in-flight detach is owned by the durable storage
+                // retry seat. Keep deleting the server; do not release the
+                // volume or erase the attachment's ownership while execution
+                // may still be running. A retry/reconciler will finish this
+                // attachment after observing the command outcome.
+                let current = self
+                    .store
+                    .get_volume_attachment_v1(attachment.id.as_uuid())
+                    .await
+                    .map_err(|store_error| -> Box<dyn std::error::Error + Send + Sync> {
+                        Box::new(std::io::Error::other(store_error.to_string()))
+                    })?;
+                if current.as_ref().is_some_and(|record| {
+                    matches!(
+                        record.attachment.state,
+                        o3k_domain::VolumeAttachmentState::Unknown
+                            | o3k_domain::VolumeAttachmentState::Detaching
+                    )
+                }) {
+                    tracing::warn!(
+                        attachment_id = %attachment.id,
+                        server_id = %server_id,
+                        "server delete deferred an in-flight native volume detach to reconciliation"
+                    );
+                    continue;
+                }
+                return Err(Box::new(std::io::Error::other(error)));
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct NativeStorageAttachmentWorkflow {
     pub(crate) store: Arc<o3k_store::O3kStore>,
     pub(crate) controller_epoch: u64,
@@ -1097,7 +1182,7 @@ impl o3k_api::NativeVolumeWorkflow for NativeStorageVolumeWorkflow {
                 record.volume.generation.saturating_add(1)
             ),
             trace_id: "o3kd-native-volume".into(),
-            deadline: "2099-01-01T00:00:00Z".into(),
+            deadline: native_storage_command_deadline()?,
         };
         self.workflow
             .create(intent)
@@ -1135,7 +1220,7 @@ impl o3k_api::NativeVolumeWorkflow for NativeStorageVolumeWorkflow {
                 record.volume.generation.saturating_add(1)
             ),
             trace_id: "o3kd-native-volume".into(),
-            deadline: "2099-01-01T00:00:00Z".into(),
+            deadline: native_storage_command_deadline()?,
         };
         self.workflow
             .delete(intent)
@@ -1172,7 +1257,7 @@ impl o3k_api::NativeAttachmentWorkflow for NativeStorageAttachmentWorkflow {
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "native attachment disappeared".to_owned())?;
         let attachment = record.attachment;
-        let intent = native_storage_intent(&attachment, "attach", self.controller_epoch);
+        let intent = native_storage_intent(&attachment, "attach", self.controller_epoch)?;
         self.workflow
             .attach(intent)
             .await
@@ -1193,7 +1278,7 @@ impl o3k_api::NativeAttachmentWorkflow for NativeStorageAttachmentWorkflow {
                 &attachment,
                 "detach",
                 self.controller_epoch,
-            ))
+            )?)
             .await
             .map_err(|error| format!("{error:?}"))?;
         Ok(())
@@ -1251,8 +1336,8 @@ pub(crate) fn native_storage_intent(
     attachment: &o3k_domain::VolumeAttachment,
     operation: &str,
     controller_epoch: u64,
-) -> o3k_reconciler::storage_workflow::StorageAttachmentIntent {
-    o3k_reconciler::storage_workflow::StorageAttachmentIntent {
+) -> Result<o3k_reconciler::storage_workflow::StorageAttachmentIntent, String> {
+    Ok(o3k_reconciler::storage_workflow::StorageAttachmentIntent {
         attachment_id: attachment.id,
         volume_id: attachment.volume_id,
         server_id: attachment.server_id,
@@ -1264,10 +1349,25 @@ pub(crate) fn native_storage_intent(
             .unwrap_or_else(|_| "local".to_owned()),
         target_agent_epoch: std::env::var("O3K_STORAGE_AGENT_EPOCH")
             .unwrap_or_else(|_| LOCAL_STORAGE_TARGET_AGENT_EPOCH.to_owned()),
-        idempotency_key: format!("native-{operation}:{}", attachment.id),
+        // The generation-scoped key gives every re-attempt of the same
+        // attachment (a failed attach is re-driven from its Error state) a
+        // fresh durable command identity: replaying the key replays that
+        // attempt's recorded outcome without resurrecting it.
+        idempotency_key: format!(
+            "native-{operation}:{}:{}",
+            attachment.id, attachment.generation
+        ),
         trace_id: format!("native-{operation}:{}", attachment.id),
-        deadline: "2099-01-01T00:00:00.000".to_owned(),
-    }
+        // Rendered through the same shared bounded constructor as every
+        // other storage command.  The executor rejects a malformed or
+        // unbounded literal before any terminal observation, and the
+        // workflow then converges the command to UnknownOutcome.
+        deadline: o3k_storage::storage_command_deadline(
+            std::time::SystemTime::now(),
+            STORAGE_COMMAND_DEADLINE,
+        )
+        .ok_or_else(|| "storage command deadline out of representable range".to_owned())?,
+    })
 }
 
 pub(crate) fn storage_intent_epoch(epoch: &o3k_store::ControllerEpoch) -> u64 {
@@ -1278,13 +1378,397 @@ pub(crate) fn storage_intent_epoch(epoch: &o3k_store::ControllerEpoch) -> u64 {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod remote_protocol_tests {
     use super::{
-        context_matches_call, inject_wire_fencing_token, native_lvm_reference,
-        remote_idempotency_key,
+        RemoteStorageProvider, attachment_wire_payload, context_matches_call,
+        executor_status_to_provider_error, inject_wire_fencing_token, native_lvm_reference,
+        native_storage_intent, observation_to_result, remote_idempotency_key,
     };
-    use o3k_domain::{StorageAction, StorageCommandEnvelope};
+    use o3k_domain::{StorageAction, StorageCommandEnvelope, StorageCommandPayload};
+    use o3k_storage::{StorageExecutionContext, StorageProvider};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
     use uuid::Uuid;
+
+    #[test]
+    #[allow(clippy::panic)]
+    fn attachment_wire_payload_carries_typed_server_id_not_host_label() {
+        let request = o3k_storage::StorageAttachmentRequest {
+            attachment_id: o3k_domain::VolumeAttachmentId::from_uuid(Uuid::from_u128(41)),
+            volume_id: o3k_domain::VolumeId::from_uuid(Uuid::from_u128(42)),
+            project_id: "project-a".into(),
+            volume_generation: 3,
+            server_id: Uuid::from_u128(43),
+            // Symbolic enrolled executor id — parsing this as a UUID was the
+            // release-blocking attach defect.
+            host_id: "compute-agent".into(),
+            access_mode: o3k_domain::AttachmentAccessMode::ReadWrite,
+        };
+        match attachment_wire_payload(&request) {
+            StorageCommandPayload::Attachment(payload) => {
+                assert_eq!(payload.server_id, Uuid::from_u128(43));
+                assert_eq!(payload.volume_generation, 3);
+            }
+            _ => panic!("attachment payload expected"),
+        }
+    }
+
+    #[test]
+    fn failed_precondition_is_a_conflict_not_unknown_outcome() {
+        let stale_fence = executor_status_to_provider_error(&tonic::Status::failed_precondition(
+            "storage command fence is stale",
+        ));
+        assert_eq!(stale_fence, o3k_storage::StorageProviderError::Conflict);
+        assert!(
+            !stale_fence.is_unknown_outcome(),
+            "a stale executor fence must not converge through unknown-outcome handling"
+        );
+        let idempotency_conflict =
+            executor_status_to_provider_error(&tonic::Status::failed_precondition(
+                "storage idempotency key conflicts with an existing command",
+            ));
+        assert_eq!(
+            idempotency_conflict,
+            o3k_storage::StorageProviderError::Conflict
+        );
+        assert!(!idempotency_conflict.is_unknown_outcome());
+    }
+
+    #[test]
+    fn transport_and_deadline_failures_remain_unknown_outcome() {
+        for status in [
+            tonic::Status::unavailable("executor connection refused"),
+            tonic::Status::deadline_exceeded("executor RPC deadline exceeded"),
+            tonic::Status::unknown("executor closed the stream"),
+        ] {
+            let error = executor_status_to_provider_error(&status);
+            assert_eq!(error, o3k_storage::StorageProviderError::Unavailable);
+            assert!(
+                error.is_unknown_outcome(),
+                "{status:?} must keep observe-before-retry semantics"
+            );
+        }
+    }
+
+    #[test]
+    fn native_attachment_intent_renders_a_bounded_wellformed_deadline() {
+        let attachment = o3k_domain::VolumeAttachment {
+            id: o3k_domain::VolumeAttachmentId::from_uuid(Uuid::from_u128(61)),
+            project_id: "project-a".into(),
+            volume_id: o3k_domain::VolumeId::from_uuid(Uuid::from_u128(62)),
+            server_id: Uuid::from_u128(63),
+            execution_scope: o3k_domain::StorageExecutionScope::Host("local".into()),
+            access_mode: o3k_domain::AttachmentAccessMode::ReadWrite,
+            delete_on_termination: false,
+            state: o3k_domain::VolumeAttachmentState::Reserved,
+            generation: 1,
+            operation_id: None,
+        };
+        let before = std::time::SystemTime::now();
+        // The production constructor used by NativeStorageAttachmentWorkflow.
+        let attach = native_storage_intent(&attachment, "attach", 7).expect("attach intent");
+        let detach = native_storage_intent(&attachment, "detach", 7).expect("detach intent");
+        for intent in [attach, detach] {
+            assert!(
+                o3k_storage::storage_command_deadline_is_valid(&intent.deadline),
+                "deadline must satisfy the executor's strict RFC 3339 UTC shape: {:?}",
+                intent.deadline
+            );
+            let remaining =
+                o3k_storage::storage_command_deadline_remaining(&intent.deadline, before)
+                    .expect("deadline must still be in the future");
+            assert!(remaining <= o3k_storage::STORAGE_COMMAND_DEADLINE);
+            assert!(
+                remaining
+                    > o3k_storage::STORAGE_COMMAND_DEADLINE - std::time::Duration::from_secs(60),
+                "deadline must be a fresh bounded budget, not a far-future literal"
+            );
+            // The envelope the workflow persists must carry the same value.
+            let envelope = intent
+                .envelope(
+                    o3k_domain::StorageAction::PrepareAttachment,
+                    Uuid::from_u128(64),
+                    Uuid::from_u128(65),
+                    9,
+                )
+                .expect("envelope");
+            assert_eq!(envelope.deadline, intent.deadline);
+        }
+    }
+
+    #[test]
+    fn invalid_argument_is_decisive_not_unknown_outcome() {
+        // e.g. the executor's "invalid storage command deadline": a protocol
+        // violation that must fail decisively, never converge through the
+        // observe-before-retry path.
+        let error = executor_status_to_provider_error(&tonic::Status::invalid_argument(
+            "invalid storage command deadline",
+        ));
+        assert_eq!(error, o3k_storage::StorageProviderError::InvalidRequest);
+        assert!(
+            !error.is_unknown_outcome(),
+            "InvalidArgument must not enter the unknown-outcome path"
+        );
+    }
+
+    fn volume_intent(
+        action_key: &str,
+    ) -> o3k_reconciler::storage_volume_workflow::StorageVolumeIntent {
+        o3k_reconciler::storage_volume_workflow::StorageVolumeIntent {
+            volume_id: o3k_domain::VolumeId::from_uuid(Uuid::from_u128(71)),
+            project_id: "project-a".into(),
+            size_bytes: 4096,
+            generation: 4,
+            controller_epoch: 3,
+            target_agent_id: "compute-agent".into(),
+            target_agent_epoch: "1".into(),
+            idempotency_key: format!("volume-{action_key}"),
+            trace_id: "trace".into(),
+            deadline: "2099-01-01T00:00:00Z".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn volume_observe_context_passes_the_provider_action_binding() {
+        let provider = remote_provider_test_double();
+        let request = o3k_storage::StorageVolumeRequest {
+            volume_id: o3k_domain::VolumeId::from_uuid(Uuid::from_u128(71)),
+            project_id: "project-a".into(),
+            size_bytes: 4096,
+            generation: 4,
+        };
+        // The persisted DeleteVolume envelope can never serve as an inspect
+        // context: the provider's action binding must keep rejecting it.
+        let delete_context = {
+            let envelope = volume_intent("delete")
+                .envelope(o3k_domain::StorageAction::DeleteVolume)
+                .expect("delete envelope");
+            o3k_storage::StorageExecutionContext { envelope }
+        };
+        let mismatched = provider
+            .inspect_volume_with_context(&request, &delete_context)
+            .await;
+        assert!(
+            matches!(
+                mismatched,
+                Err(o3k_storage::StorageProviderError::InvalidRequest)
+            ),
+            "a DeleteVolume envelope as inspect context must be rejected, got {mismatched:?}"
+        );
+
+        // The workflow's fresh observe context binds InspectVolume and passes
+        // the binding; the call then fails only on transport setup (the junk
+        // test TLS material), never on the command identity.  Pre-fix there
+        // was no such context: the observe reused the DeleteVolume envelope
+        // and was rejected before any terminal outcome (cycle-7 stuck
+        // Pending delete).
+        let observe = volume_intent("delete")
+            .observe_context("pre-delete")
+            .expect("observe context");
+        let accepted = provider
+            .inspect_volume_with_context(&request, &observe)
+            .await;
+        assert!(
+            matches!(
+                accepted,
+                Err(o3k_storage::StorageProviderError::InvalidConfiguration)
+            ),
+            "the observe context must pass the action binding and fail only on transport, got {accepted:?}"
+        );
+    }
+
+    fn workflow_attachment_intent() -> o3k_reconciler::storage_workflow::StorageAttachmentIntent {
+        o3k_reconciler::storage_workflow::StorageAttachmentIntent {
+            attachment_id: o3k_domain::VolumeAttachmentId::from_uuid(Uuid::from_u128(51)),
+            volume_id: o3k_domain::VolumeId::from_uuid(Uuid::from_u128(52)),
+            server_id: Uuid::from_u128(53),
+            project_id: "project-a".into(),
+            access_mode: o3k_domain::AttachmentAccessMode::ReadWrite,
+            delete_on_termination: false,
+            controller_epoch: 3,
+            target_agent_id: "compute-agent".into(),
+            target_agent_epoch: "1".into(),
+            idempotency_key: "native-attach:x:1".into(),
+            trace_id: "trace".into(),
+            deadline: "2099-01-01T00:00:00Z".into(),
+        }
+    }
+
+    fn remote_provider_test_double() -> RemoteStorageProvider {
+        RemoteStorageProvider {
+            endpoint: "https://127.0.0.1:1".into(),
+            ca: Vec::new(),
+            cert: Vec::new(),
+            key: Vec::new(),
+            expected_server_name: "localhost".into(),
+            agent_id: "compute-agent".into(),
+            agent_epoch: "1".into(),
+            controller_epoch: 3,
+            fencing_token: Arc::new(AtomicU64::new(9)),
+        }
+    }
+
+    fn attachment_provider_request(
+        volume_generation: u64,
+    ) -> o3k_storage::StorageAttachmentRequest {
+        o3k_storage::StorageAttachmentRequest {
+            attachment_id: o3k_domain::VolumeAttachmentId::from_uuid(Uuid::from_u128(51)),
+            volume_id: o3k_domain::VolumeId::from_uuid(Uuid::from_u128(52)),
+            project_id: "project-a".into(),
+            volume_generation,
+            server_id: Uuid::from_u128(53),
+            host_id: "compute-agent".into(),
+            access_mode: o3k_domain::AttachmentAccessMode::ReadWrite,
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_provider_accepts_workflow_constructed_attachment_command() {
+        let intent = workflow_attachment_intent();
+        // The exact constructor the durable workflow persists.
+        let envelope = intent
+            .envelope(
+                StorageAction::PrepareAttachment,
+                Uuid::from_u128(54),
+                Uuid::from_u128(55),
+                4,
+            )
+            .expect("workflow envelope");
+        let provider = remote_provider_test_double();
+        let result = provider
+            .prepare_attachment_with_context(
+                &attachment_provider_request(4),
+                &StorageExecutionContext { envelope },
+            )
+            .await;
+        let error = match result {
+            Err(error) => error,
+            #[allow(clippy::panic)]
+            Ok(_) => panic!("the absent executor must fail the RPC"),
+        };
+        // The legitimately constructed command passed context_matches_call;
+        // the error comes from the intentionally unusable test TLS material
+        // (connector construction), which execute_with_envelope only reaches
+        // AFTER the envelope/payload binding check.
+        assert_eq!(
+            error,
+            o3k_storage::StorageProviderError::InvalidConfiguration,
+            "a workflow-constructed attach command must pass the identity binding and fail only on transport setup"
+        );
+        assert_ne!(error, o3k_storage::StorageProviderError::InvalidRequest);
+    }
+
+    #[tokio::test]
+    async fn remote_provider_rejects_tampered_attachment_command() {
+        let intent = workflow_attachment_intent();
+        let envelope = intent
+            .envelope(
+                StorageAction::PrepareAttachment,
+                Uuid::from_u128(54),
+                Uuid::from_u128(55),
+                4,
+            )
+            .expect("workflow envelope");
+        let provider = remote_provider_test_double();
+
+        // A payload rebuilt from a different volume generation no longer
+        // matches the persisted envelope.
+        let error = provider
+            .prepare_attachment_with_context(
+                &attachment_provider_request(99),
+                &StorageExecutionContext {
+                    envelope: envelope.clone(),
+                },
+            )
+            .await;
+        assert!(
+            matches!(
+                error,
+                Err(o3k_storage::StorageProviderError::InvalidRequest)
+            ),
+            "drifted payload must be rejected, got {error:?}"
+        );
+
+        // A corrupted envelope fingerprint is rejected even when the payload
+        // matches.
+        let mut corrupted = envelope;
+        let bytes = corrupted.canonical_payload_fingerprint.as_bytes();
+        let flipped = if bytes[0] == b'a' { b'b' } else { b'a' };
+        corrupted.canonical_payload_fingerprint =
+            format!("{flipped}{}", &corrupted.canonical_payload_fingerprint[1..]);
+        let error = provider
+            .prepare_attachment_with_context(
+                &attachment_provider_request(4),
+                &StorageExecutionContext {
+                    envelope: corrupted,
+                },
+            )
+            .await;
+        assert!(
+            matches!(
+                error,
+                Err(o3k_storage::StorageProviderError::InvalidRequest)
+            ),
+            "corrupted fingerprint must be rejected, got {error:?}"
+        );
+    }
+
+    fn wire_observation(
+        state: o3k_domain::StorageOperationState,
+        category: Option<o3k_domain::StorageErrorCategory>,
+    ) -> o3k_domain::StorageObservation {
+        o3k_domain::StorageObservation {
+            agent_id: "compute-agent".into(),
+            agent_epoch: "1".into(),
+            resource_id: "volume-1".into(),
+            provider_resource_id: None,
+            operation_id: Uuid::from_u128(77),
+            resource_generation: 4,
+            observation_sequence: 2,
+            observed_at: "2026-11-29T00:00:00Z".into(),
+            operation_state: state,
+            resource_state: "unknown".into(),
+            error_category: category,
+            redacted_message: category.map(|value| format!("{value:?}")),
+            device_path: None,
+        }
+    }
+
+    #[test]
+    fn wire_failed_observation_preserves_the_not_found_category() {
+        // The executor records an absent volume as Failed + NotFound; the
+        // delete workflow's observe and recovery arms converge on
+        // StorageProviderError::NotFound.  Mapping every Failed terminal to
+        // CommandFailed stranded deletes in unknown_outcome forever (EA
+        // campaign cycle 8).
+        let absent = observation_to_result(wire_observation(
+            o3k_domain::StorageOperationState::Failed,
+            Some(o3k_domain::StorageErrorCategory::NotFound),
+        ));
+        assert_eq!(absent, Err(o3k_storage::StorageProviderError::NotFound));
+        let genuine = observation_to_result(wire_observation(
+            o3k_domain::StorageOperationState::Failed,
+            Some(o3k_domain::StorageErrorCategory::TerminalProvider),
+        ));
+        assert_eq!(
+            genuine,
+            Err(o3k_storage::StorageProviderError::CommandFailed)
+        );
+        let uncategorized = observation_to_result(wire_observation(
+            o3k_domain::StorageOperationState::Failed,
+            None,
+        ));
+        assert_eq!(
+            uncategorized,
+            Err(o3k_storage::StorageProviderError::CommandFailed)
+        );
+        let ok = observation_to_result(wire_observation(
+            o3k_domain::StorageOperationState::Succeeded,
+            None,
+        ));
+        assert!(ok.is_ok());
+    }
 
     #[test]
     fn action_is_part_of_stable_retry_identity() {
@@ -1694,5 +2178,919 @@ mod storage_lease_drain_tests {
         drop(probe);
         std::fs::remove_dir_all(root)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+mod releaser_tests {
+    use super::NativeVolumeAttachmentReleaser as ReleaserImpl;
+    use async_trait::async_trait;
+    use o3k_api::NativeAttachmentWorkflow as _;
+    use o3k_compute::NativeVolumeAttachmentReleaser as _;
+    use o3k_domain::{
+        AttachmentAccessMode, StorageCapabilities, StorageExecutionScope, Volume, VolumeAttachment,
+        VolumeAttachmentId, VolumeAttachmentState, VolumeId, VolumeState,
+    };
+    use o3k_reconciler::storage_workflow::{
+        ComputeAttachmentError, ComputeAttachmentExecutor, StorageAttachmentIntent,
+        StorageAttachmentWorkflow, StorageControllerFence,
+    };
+    use o3k_storage::{
+        PreparedAttachment, StorageAttachmentObservation, StorageProvider, StorageProviderError,
+        StorageSnapshotObservation, StorageSnapshotRequest, StorageVolumeObservation,
+        StorageVolumeRequest,
+    };
+    use o3k_store::{DurableStore, O3kStore, ResourceRecord, StorageRepository, VolumeRecord};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use uuid::Uuid;
+
+    #[derive(Default)]
+    struct FakeStorage {
+        terminate_calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl StorageProvider for FakeStorage {
+        async fn capabilities(&self) -> Result<StorageCapabilities, StorageProviderError> {
+            Ok(StorageCapabilities {
+                create_volume: true,
+                snapshots: false,
+                attachment: true,
+                capacity_bytes: 1_000_000,
+                allocated_bytes: 0,
+                allocation_unit_bytes: 4096,
+            })
+        }
+
+        async fn create_volume(
+            &self,
+            _request: &StorageVolumeRequest,
+        ) -> Result<StorageVolumeObservation, StorageProviderError> {
+            unreachable!()
+        }
+
+        async fn inspect_volume(
+            &self,
+            _request: &StorageVolumeRequest,
+        ) -> Result<StorageVolumeObservation, StorageProviderError> {
+            unreachable!()
+        }
+
+        async fn delete_volume(
+            &self,
+            _request: &StorageVolumeRequest,
+        ) -> Result<(), StorageProviderError> {
+            unreachable!()
+        }
+
+        async fn prepare_attachment(
+            &self,
+            request: &o3k_storage::StorageAttachmentRequest,
+        ) -> Result<PreparedAttachment, StorageProviderError> {
+            PreparedAttachment::from_provider(
+                o3k_domain::StorageProviderReference {
+                    provider: "fake".to_owned(),
+                    resource_id: "owned-fake-volume".to_owned(),
+                },
+                "/dev/fake".to_owned(),
+                request.attachment_id,
+                request.volume_id,
+            )
+        }
+
+        async fn inspect_attachment(
+            &self,
+            request: &o3k_storage::StorageAttachmentRequest,
+        ) -> Result<StorageAttachmentObservation, StorageProviderError> {
+            Ok(StorageAttachmentObservation {
+                attachment_id: request.attachment_id,
+                volume_id: request.volume_id,
+                host_id: request.host_id.clone(),
+                attached: false,
+                provider_reference: o3k_domain::StorageProviderReference {
+                    provider: "fake".to_owned(),
+                    resource_id: "owned-fake-volume".to_owned(),
+                },
+            })
+        }
+
+        async fn terminate_attachment(
+            &self,
+            request: &o3k_storage::StorageAttachmentRequest,
+        ) -> Result<StorageAttachmentObservation, StorageProviderError> {
+            self.terminate_calls.fetch_add(1, Ordering::SeqCst);
+            self.inspect_attachment(request).await
+        }
+
+        async fn create_snapshot(
+            &self,
+            _request: &StorageSnapshotRequest,
+        ) -> Result<StorageSnapshotObservation, StorageProviderError> {
+            unreachable!()
+        }
+
+        async fn delete_snapshot(
+            &self,
+            _request: &StorageSnapshotRequest,
+        ) -> Result<(), StorageProviderError> {
+            unreachable!()
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeCompute {
+        detach_calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ComputeAttachmentExecutor for FakeCompute {
+        async fn attach(
+            &self,
+            _attachment: &VolumeAttachment,
+            _prepared: &PreparedAttachment,
+        ) -> Result<(), ComputeAttachmentError> {
+            Ok(())
+        }
+
+        async fn inspect(
+            &self,
+            _attachment: &VolumeAttachment,
+        ) -> Result<bool, ComputeAttachmentError> {
+            Ok(false)
+        }
+
+        async fn detach(
+            &self,
+            _attachment: &VolumeAttachment,
+        ) -> Result<(), ComputeAttachmentError> {
+            self.detach_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    struct AcceptFence;
+
+    #[async_trait]
+    impl StorageControllerFence for AcceptFence {
+        async fn assert_current(
+            &self,
+            controller_epoch: u64,
+        ) -> Result<(), o3k_reconciler::storage_workflow::StorageWorkflowError> {
+            (controller_epoch > 0)
+                .then_some(())
+                .ok_or(o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence)
+        }
+    }
+
+    /// Mirrors the composition root's NativeAttachmentWorkflow: the intent
+    /// comes from the durable record and the idempotency key is
+    /// generation-scoped.
+    struct TestAttachmentWorkflow {
+        store: Arc<O3kStore>,
+        inner: StorageAttachmentWorkflow<O3kStore, FakeStorage, FakeCompute, AcceptFence>,
+    }
+
+    #[async_trait]
+    impl o3k_api::NativeAttachmentWorkflow for TestAttachmentWorkflow {
+        async fn attach(&self, attachment_id: Uuid) -> Result<(), String> {
+            self.drive(attachment_id, "attach").await
+        }
+
+        async fn detach(&self, attachment_id: Uuid) -> Result<(), String> {
+            self.drive(attachment_id, "detach").await
+        }
+
+        async fn recover(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    impl TestAttachmentWorkflow {
+        async fn drive(&self, attachment_id: Uuid, operation: &str) -> Result<(), String> {
+            let record = self
+                .store
+                .get_volume_attachment_v1(attachment_id)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "attachment disappeared".to_owned())?;
+            let attachment = record.attachment;
+            let intent = StorageAttachmentIntent {
+                attachment_id: attachment.id,
+                volume_id: attachment.volume_id,
+                server_id: attachment.server_id,
+                project_id: attachment.project_id.clone(),
+                access_mode: attachment.access_mode,
+                delete_on_termination: attachment.delete_on_termination,
+                controller_epoch: 7,
+                target_agent_id: "compute-agent".to_owned(),
+                target_agent_epoch: "1".to_owned(),
+                idempotency_key: format!(
+                    "native-{operation}:{}:{}",
+                    attachment.id, attachment.generation
+                ),
+                trace_id: format!("native-{operation}:{}", attachment.id),
+                deadline: o3k_storage::storage_command_deadline(
+                    std::time::SystemTime::now(),
+                    o3k_storage::STORAGE_COMMAND_DEADLINE,
+                )
+                .ok_or_else(|| "deadline out of range".to_owned())?,
+            };
+            let result = if operation == "attach" {
+                self.inner.attach(intent).await
+            } else {
+                self.inner.detach(intent).await
+            };
+            result.map(|_| ()).map_err(|error| format!("{error:?}"))
+        }
+    }
+
+    struct DeferredDetachWorkflow {
+        store: Arc<O3kStore>,
+        inner: Arc<TestAttachmentWorkflow>,
+        deferred_attachment: Uuid,
+    }
+
+    #[async_trait]
+    impl o3k_api::NativeAttachmentWorkflow for DeferredDetachWorkflow {
+        async fn attach(&self, attachment_id: Uuid) -> Result<(), String> {
+            self.inner.attach(attachment_id).await
+        }
+
+        async fn detach(&self, attachment_id: Uuid) -> Result<(), String> {
+            if attachment_id == self.deferred_attachment {
+                let mut record = self
+                    .store
+                    .get_volume_attachment_v1(attachment_id)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| "attachment disappeared".to_owned())?;
+                let generation = record.attachment.generation;
+                record.attachment.state = VolumeAttachmentState::Detaching;
+                record.attachment.generation = generation.saturating_add(1);
+                self.store
+                    .update_volume_attachment_v1(generation, &record)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                return Err("detach outcome is unknown".to_owned());
+            }
+            self.inner.detach(attachment_id).await
+        }
+
+        async fn recover(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn volume(project_id: &str, id: Uuid) -> Volume {
+        Volume {
+            id: VolumeId::from_uuid(id),
+            project_id: project_id.to_owned(),
+            name: "volume".to_owned(),
+            description: String::new(),
+            metadata: std::collections::BTreeMap::new(),
+            availability_zone: None,
+            size_bytes: 4096,
+            volume_type: "lvm-thin".to_owned(),
+            backend_id: "backend-a".to_owned(),
+            execution_scope: StorageExecutionScope::Host("host-a".to_owned()),
+            state: VolumeState::Available,
+            generation: 1,
+            operation_id: None,
+            provider_reference: None,
+        }
+    }
+
+    fn attachment_record(
+        project_id: &str,
+        volume_id: VolumeId,
+        server_id: Uuid,
+        id: Uuid,
+        state: VolumeAttachmentState,
+    ) -> o3k_store::VolumeAttachmentRecordV1 {
+        o3k_store::VolumeAttachmentRecordV1 {
+            attachment: VolumeAttachment {
+                id: VolumeAttachmentId::from_uuid(id),
+                project_id: project_id.to_owned(),
+                volume_id,
+                server_id,
+                execution_scope: StorageExecutionScope::Host("host-a".to_owned()),
+                access_mode: AttachmentAccessMode::ReadWrite,
+                delete_on_termination: false,
+                state,
+                generation: 1,
+                operation_id: None,
+            },
+            created_at: "now".to_owned(),
+        }
+    }
+
+    async fn fixture() -> Result<
+        (
+            Arc<O3kStore>,
+            Arc<FakeStorage>,
+            Arc<FakeCompute>,
+            Arc<TestAttachmentWorkflow>,
+            Arc<ReleaserImpl>,
+        ),
+        Box<dyn std::error::Error>,
+    > {
+        let store = Arc::new(O3kStore::connect_sqlite_memory().await?);
+        let provider = Arc::new(FakeStorage::default());
+        let compute = Arc::new(FakeCompute::default());
+        let workflow = Arc::new(TestAttachmentWorkflow {
+            store: store.clone(),
+            inner: StorageAttachmentWorkflow::new(
+                store.clone(),
+                provider.clone(),
+                compute.clone(),
+                Arc::new(AcceptFence),
+            ),
+        });
+        let releaser = Arc::new(ReleaserImpl {
+            store: store.clone(),
+            workflow: workflow.clone(),
+        });
+        Ok((store, provider, compute, workflow, releaser))
+    }
+
+    #[tokio::test]
+    async fn server_delete_releases_attachments_once_and_leaves_others_untouched()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (store, provider, compute, workflow, releaser) = fixture().await?;
+        let server = Uuid::from_u128(90);
+        let other_server = Uuid::from_u128(91);
+
+        let owned = (Uuid::from_u128(80), Uuid::from_u128(81));
+        let other = (Uuid::from_u128(82), Uuid::from_u128(83));
+        let terminal = (Uuid::from_u128(84), Uuid::from_u128(85));
+
+        for (volume_id, attachment_id) in [owned, other, terminal] {
+            let volume_id = VolumeId::from_uuid(volume_id);
+            store
+                .insert_volume(&VolumeRecord {
+                    volume: volume("project-a", volume_id.as_uuid()),
+                    created_at: "now".to_owned(),
+                })
+                .await?;
+            let state = if attachment_id == terminal.1 {
+                VolumeAttachmentState::Deleted
+            } else {
+                VolumeAttachmentState::Reserved
+            };
+            let record = attachment_record(
+                "project-a",
+                volume_id,
+                if attachment_id == other.1 {
+                    other_server
+                } else {
+                    server
+                },
+                attachment_id,
+                state,
+            );
+            store.insert_volume_attachment_v1(&record).await?;
+            store
+                .insert_resource(&ResourceRecord {
+                    id: attachment_id,
+                    kind: "native_volume_attachment".to_owned(),
+                    project_id: "project-a".to_owned(),
+                    generation: 1,
+                    observed_generation: 1,
+                    desired_state: "attached".to_owned(),
+                    observed_state: "reserved".to_owned(),
+                    provider_id: None,
+                })
+                .await?;
+            if state == VolumeAttachmentState::Reserved {
+                workflow.attach(attachment_id).await?;
+            }
+        }
+
+        // Server delete: only this server's live attachment is released.
+        releaser
+            .release_server_volume_attachments("project-a", server)
+            .await
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+
+        let owned_record = store
+            .get_volume_attachment_v1(owned.1)
+            .await?
+            .expect("owned attachment");
+        assert_eq!(
+            owned_record.attachment.state,
+            VolumeAttachmentState::Deleted
+        );
+        assert_eq!(
+            store
+                .get_volume(owned.0)
+                .await?
+                .expect("owned volume")
+                .volume
+                .state,
+            VolumeState::Available
+        );
+        assert_eq!(provider.terminate_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(compute.detach_calls.load(Ordering::SeqCst), 1);
+
+        // Another server's attachment and the terminal record are untouched.
+        let other_record = store
+            .get_volume_attachment_v1(other.1)
+            .await?
+            .expect("other attachment");
+        assert_eq!(
+            other_record.attachment.state,
+            VolumeAttachmentState::Attached
+        );
+        assert_eq!(
+            store
+                .get_volume(other.0)
+                .await?
+                .expect("other volume")
+                .volume
+                .state,
+            VolumeState::InUse
+        );
+
+        // A replayed server delete finds no live attachment and double-detaches
+        // nothing.
+        releaser
+            .release_server_volume_attachments("project-a", server)
+            .await
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        assert_eq!(provider.terminate_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(compute.detach_calls.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn server_delete_defers_unknown_detach_to_reconciliation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (store, provider, compute, workflow, _) = fixture().await?;
+        let server = Uuid::from_u128(190);
+        let deferred = (Uuid::from_u128(180), Uuid::from_u128(181));
+        let releasable = (Uuid::from_u128(182), Uuid::from_u128(183));
+
+        for (volume_id, attachment_id) in [deferred, releasable] {
+            let volume_id = VolumeId::from_uuid(volume_id);
+            store
+                .insert_volume(&VolumeRecord {
+                    volume: volume("project-a", volume_id.as_uuid()),
+                    created_at: "now".to_owned(),
+                })
+                .await?;
+            let record = attachment_record(
+                "project-a",
+                volume_id,
+                server,
+                attachment_id,
+                VolumeAttachmentState::Reserved,
+            );
+            store.insert_volume_attachment_v1(&record).await?;
+            store
+                .insert_resource(&ResourceRecord {
+                    id: attachment_id,
+                    kind: "native_volume_attachment".to_owned(),
+                    project_id: "project-a".to_owned(),
+                    generation: 1,
+                    observed_generation: 1,
+                    desired_state: "attached".to_owned(),
+                    observed_state: "reserved".to_owned(),
+                    provider_id: None,
+                })
+                .await?;
+            workflow.attach(attachment_id).await?;
+        }
+
+        let deferred_workflow = Arc::new(DeferredDetachWorkflow {
+            store: store.clone(),
+            inner: workflow,
+            deferred_attachment: deferred.1,
+        });
+        let releaser = ReleaserImpl {
+            store: store.clone(),
+            workflow: deferred_workflow,
+        };
+        releaser
+            .release_server_volume_attachments("project-a", server)
+            .await
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+
+        assert_eq!(
+            store
+                .get_volume_attachment_v1(deferred.1)
+                .await?
+                .expect("deferred attachment")
+                .attachment
+                .state,
+            VolumeAttachmentState::Detaching
+        );
+        assert_eq!(
+            store
+                .get_volume(deferred.0)
+                .await?
+                .expect("deferred volume")
+                .volume
+                .state,
+            VolumeState::InUse
+        );
+        assert_eq!(
+            store
+                .get_volume_attachment_v1(releasable.1)
+                .await?
+                .expect("released attachment")
+                .attachment
+                .state,
+            VolumeAttachmentState::Deleted
+        );
+        assert_eq!(compute.detach_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(provider.terminate_calls.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+mod wire_recovery_tests {
+    use super::RemoteStorageProvider;
+    use async_trait::async_trait;
+    use o3k_controller_protocol::storage::{
+        ExecuteResponse, StorageCommand,
+        storage_executor_server::{StorageExecutor, StorageExecutorServer},
+    };
+    use o3k_domain::StorageObservation as DomainObservation;
+    use o3k_domain::{
+        StorageAction, StorageCommandEnvelope, StorageErrorCategory, StorageOperationState,
+    };
+    use o3k_reconciler::native_volume_workflow::NativeVolumeWorkflow;
+    use o3k_reconciler::storage_volume_workflow::StorageVolumeIntent;
+    use o3k_store::{BootstrapRepository, DurableStore, O3kStore, StorageRepository};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tonic::transport::{Certificate, Identity, Server, ServerTlsConfig};
+    use tonic::{Request, Response, Status};
+    use uuid::Uuid;
+
+    /// Scripted executor reproducing the campaign cycle-8 sequence: the first
+    /// inspect finds the volume, the delete removes it, and every later
+    /// inspect reports decisive NotFound (the wire shape the controller must
+    /// converge on).
+    #[derive(Default)]
+    struct ScriptedExecutor {
+        inspect_calls: AtomicUsize,
+        volume_resource_id: String,
+    }
+
+    #[tonic::async_trait]
+    impl StorageExecutor for ScriptedExecutor {
+        async fn execute(
+            &self,
+            request: Request<StorageCommand>,
+        ) -> Result<Response<ExecuteResponse>, Status> {
+            let command = request.into_inner();
+            let envelope: StorageCommandEnvelope =
+                serde_json::from_slice(&command.envelope_json)
+                    .map_err(|_| Status::internal("envelope decode failed"))?;
+            let observation = match envelope.action {
+                StorageAction::InspectVolume => {
+                    if self.inspect_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        DomainObservation {
+                            operation_state: StorageOperationState::Succeeded,
+                            provider_resource_id: Some(self.volume_resource_id.clone()),
+                            resource_state: "available".to_owned(),
+                            error_category: None,
+                            redacted_message: None,
+                            ..wire_base(&envelope)
+                        }
+                    } else {
+                        DomainObservation {
+                            operation_state: StorageOperationState::Failed,
+                            provider_resource_id: None,
+                            resource_state: "unknown".to_owned(),
+                            error_category: Some(StorageErrorCategory::NotFound),
+                            redacted_message: Some("storage resource was not found".to_owned()),
+                            ..wire_base(&envelope)
+                        }
+                    }
+                }
+                StorageAction::DeleteVolume => DomainObservation {
+                    operation_state: StorageOperationState::Succeeded,
+                    provider_resource_id: Some(self.volume_resource_id.clone()),
+                    resource_state: "available".to_owned(),
+                    error_category: None,
+                    redacted_message: None,
+                    ..wire_base(&envelope)
+                },
+                other => {
+                    return Err(Status::unimplemented(format!("action {other:?}")));
+                }
+            };
+            let bytes = serde_json::to_vec(&observation)
+                .map_err(|_| Status::internal("observation encode failed"))?;
+            Ok(Response::new(ExecuteResponse {
+                observation: Some(o3k_controller_protocol::storage::StorageObservation {
+                    observation_json: bytes,
+                }),
+                error: String::new(),
+            }))
+        }
+    }
+
+    fn wire_base(envelope: &StorageCommandEnvelope) -> DomainObservation {
+        DomainObservation {
+            agent_id: envelope.target_agent_id.clone(),
+            agent_epoch: envelope.target_agent_epoch.clone(),
+            resource_id: envelope.resource_id.clone(),
+            provider_resource_id: None,
+            operation_id: envelope.operation_id,
+            resource_generation: envelope.resource_generation,
+            observation_sequence: 2,
+            observed_at: "2026-11-29T00:00:00Z".to_owned(),
+            operation_state: StorageOperationState::Succeeded,
+            resource_state: "unknown".to_owned(),
+            error_category: None,
+            redacted_message: None,
+            device_path: None,
+        }
+    }
+
+    struct AcceptFence;
+
+    #[async_trait]
+    impl o3k_reconciler::storage_workflow::StorageControllerFence for AcceptFence {
+        async fn assert_current(
+            &self,
+            controller_epoch: u64,
+        ) -> Result<(), o3k_reconciler::storage_workflow::StorageWorkflowError> {
+            (controller_epoch > 0)
+                .then_some(())
+                .ok_or(o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence)
+        }
+    }
+
+    fn fixtures() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/o3k-compute-agent/tests/fixtures")
+    }
+
+    async fn start_scripted_executor(volume_resource_id: String) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        drop(listener);
+        let identity = Identity::from_pem(
+            std::fs::read(fixtures().join("server-chain.pem")).expect("server cert"),
+            std::fs::read(fixtures().join("server-key.pem")).expect("server key"),
+        );
+        let client_ca =
+            Certificate::from_pem(std::fs::read(fixtures().join("ca.pem")).expect("ca"));
+        let tls = ServerTlsConfig::new()
+            .identity(identity)
+            .client_ca_root(client_ca)
+            .client_auth_optional(true);
+        tokio::spawn(async move {
+            let _ = Server::builder()
+                .tls_config(tls)
+                .expect("server tls config")
+                .add_service(StorageExecutorServer::new(ScriptedExecutor {
+                    inspect_calls: AtomicUsize::new(0),
+                    volume_resource_id,
+                }))
+                .serve(address)
+                .await;
+        });
+        format!("https://{address}")
+    }
+
+    fn remote_provider(endpoint: String) -> RemoteStorageProvider {
+        RemoteStorageProvider {
+            endpoint,
+            ca: std::fs::read(fixtures().join("ca.pem")).expect("ca"),
+            cert: std::fs::read(fixtures().join("agent.pem")).expect("agent cert"),
+            key: std::fs::read(fixtures().join("agent-key.pem")).expect("agent key"),
+            expected_server_name: "o3k-control-plane".to_owned(),
+            agent_id: "agent-a".to_owned(),
+            agent_epoch: "epoch-1".to_owned(),
+            controller_epoch: 1,
+            fencing_token: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+        }
+    }
+
+    async fn seeded_store(volume_id: Uuid) -> Arc<O3kStore> {
+        let store = Arc::new(O3kStore::connect_sqlite_memory().await.expect("store"));
+        store
+            .upsert_bootstrap_state(&o3k_store::BootstrapStateRecord {
+                state_id: "default".to_owned(),
+                generation: 1,
+                phase: "ready".to_owned(),
+                cloud_identity_id: "cloud".to_owned(),
+                cloud_profile_id: "ea".to_owned(),
+                enrolled_agents: r#"{"agent-a":"fp"}"#.to_owned(),
+                enrolled_agent_epochs: r#"{"agent-a":"epoch-1"}"#.to_owned(),
+                revoked_agents: "{}".to_owned(),
+                updated_at: "now".to_owned(),
+            })
+            .await
+            .expect("bootstrap");
+        store
+            .insert_resource(&o3k_store::ResourceRecord {
+                id: volume_id,
+                kind: "volume".to_owned(),
+                project_id: "project-a".to_owned(),
+                generation: 3,
+                observed_generation: 3,
+                desired_state: "requested".to_owned(),
+                observed_state: "available".to_owned(),
+                provider_id: None,
+            })
+            .await
+            .expect("resource projection");
+        store
+            .insert_volume(&o3k_store::VolumeRecord {
+                volume: o3k_domain::Volume {
+                    id: o3k_domain::VolumeId::from_uuid(volume_id),
+                    project_id: "project-a".to_owned(),
+                    name: "volume".to_owned(),
+                    description: String::new(),
+                    metadata: std::collections::BTreeMap::new(),
+                    availability_zone: None,
+                    size_bytes: 4096,
+                    volume_type: "lvm".to_owned(),
+                    backend_id: "local".to_owned(),
+                    execution_scope: o3k_domain::StorageExecutionScope::Host("agent-a".to_owned()),
+                    state: o3k_domain::VolumeState::Available,
+                    generation: 3,
+                    operation_id: None,
+                    provider_reference: Some(o3k_domain::StorageProviderReference {
+                        provider: "lvm".to_owned(),
+                        resource_id: format!("o3k-v-{}", volume_id.simple()),
+                    }),
+                },
+                created_at: "now".to_owned(),
+            })
+            .await
+            .expect("volume");
+        store
+    }
+
+    fn delete_intent(volume_id: Uuid, generation: u64) -> StorageVolumeIntent {
+        StorageVolumeIntent {
+            volume_id: o3k_domain::VolumeId::from_uuid(volume_id),
+            project_id: "project-a".to_owned(),
+            size_bytes: 4096,
+            generation,
+            controller_epoch: 1,
+            target_agent_id: "agent-a".to_owned(),
+            target_agent_epoch: "epoch-1".to_owned(),
+            idempotency_key: format!("volume-delete-{volume_id}-{generation}"),
+            trace_id: "wire-recovery-test".to_owned(),
+            deadline: o3k_storage::storage_command_deadline(
+                std::time::SystemTime::now(),
+                o3k_storage::STORAGE_COMMAND_DEADLINE,
+            )
+            .expect("deadline renders"),
+        }
+    }
+
+    #[tokio::test]
+    async fn wire_delete_converges_and_recovers_when_the_executor_confirms_absence() {
+        // Feature unification can leave rustls without a process-level
+        // provider in test builds; select the same one the daemons use.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let volume_id = Uuid::new_v4();
+        let store = seeded_store(volume_id).await;
+        let endpoint = start_scripted_executor(format!("o3k-v-{}", volume_id.simple())).await;
+        // Wait for the scripted executor to accept connections.
+        let mut connected = false;
+        for _ in 0..50 {
+            if std::net::TcpStream::connect(endpoint.trim_start_matches("https://")).is_ok() {
+                connected = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(connected, "scripted executor did not start");
+        let provider = Arc::new(remote_provider(endpoint));
+        let workflow = NativeVolumeWorkflow::new(store.clone(), provider, Arc::new(AcceptFence));
+
+        // Leg 1 — a delete whose post-delete confirm observes decisive
+        // NotFound converges in one pass: operation and command Succeeded,
+        // the volume row leaves deleting.
+        workflow
+            .delete(delete_intent(volume_id, 4))
+            .await
+            .expect("delete converges when the executor confirms absence");
+        let volume = store
+            .get_volume(volume_id)
+            .await
+            .expect("volume read")
+            .expect("volume present");
+        assert_eq!(volume.volume.state, o3k_domain::VolumeState::Deleted);
+        let record = store
+            .list_recoverable_agent_commands()
+            .await
+            .expect("recoverable listing");
+        assert!(
+            record.is_empty(),
+            "a converged delete leaves no recoverable command behind: {record:?}"
+        );
+
+        // Leg 2 — a delete command stranded in UnknownOutcome (the campaign
+        // state) converges through the recovery pass against the same
+        // absence-confirmed executor.
+        let stranded_id = Uuid::new_v4();
+        let stranded_store = seeded_store(stranded_id).await;
+        let stranded_endpoint =
+            start_scripted_executor(format!("o3k-v-{}", stranded_id.simple())).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let stranded_provider = Arc::new(remote_provider(stranded_endpoint));
+        let stranded_workflow = NativeVolumeWorkflow::new(
+            stranded_store.clone(),
+            stranded_provider,
+            Arc::new(AcceptFence),
+        );
+        let stranded_intent = delete_intent(stranded_id, 4);
+        let envelope = stranded_intent
+            .envelope(StorageAction::DeleteVolume)
+            .expect("envelope");
+        let operation_id = envelope.operation_id;
+        stranded_store
+            .insert_operation(&o3k_store::OperationRecord {
+                id: operation_id,
+                resource_id: stranded_id,
+                kind: "storage:volume".to_owned(),
+                state: o3k_store::OperationState::UnknownOutcome,
+                provider_operation_id: None,
+                error_category: Some("unknown_outcome".to_owned()),
+                error_message: Some("observe before retry".to_owned()),
+            })
+            .await
+            .expect("operation");
+        let fingerprint = envelope.canonical_payload_fingerprint.clone();
+        let payload = serde_json::to_vec(&o3k_domain::StorageCommandRecord {
+            envelope: envelope.clone(),
+            payload: stranded_intent.payload(),
+        })
+        .expect("record");
+        stranded_store
+            .insert_agent_command(&o3k_store::AgentCommandRecord {
+                command_id: envelope.command_id.to_string(),
+                idempotency_key: envelope.idempotency_key.clone(),
+                operation_id,
+                resource_id: stranded_id,
+                agent_id: "agent-a".to_owned(),
+                agent_epoch: "epoch-1".to_owned(),
+                payload_fingerprint_sha256: fingerprint,
+                payload,
+                state: o3k_store::AgentCommandState::UnknownOutcome,
+                accepted_sequence: 1,
+                last_sequence: 1,
+                provider_operation_id: None,
+                provider_resource_id: None,
+            })
+            .await
+            .expect("command");
+        // The stranded volume sits in deleting, as the campaign observed.
+        let mut deleting = stranded_store
+            .get_volume(stranded_id)
+            .await
+            .expect("volume read")
+            .expect("volume present");
+        deleting.volume.state = o3k_domain::VolumeState::Deleting;
+        stranded_store
+            .update_volume(deleting.volume.generation, &deleting)
+            .await
+            .expect("volume deleting");
+
+        stranded_workflow.recover().await.expect("recovery pass");
+
+        let operation = stranded_store
+            .get_operation(operation_id)
+            .await
+            .expect("operation read");
+        assert_eq!(
+            operation.state,
+            o3k_store::OperationState::Succeeded,
+            "the recovery pass converges the stranded delete operation"
+        );
+        let command = stranded_store
+            .get_agent_command(&envelope.command_id.to_string())
+            .await
+            .expect("command read");
+        assert_eq!(command.state, o3k_store::AgentCommandState::Succeeded);
+        let volume = stranded_store
+            .get_volume(stranded_id)
+            .await
+            .expect("volume read")
+            .expect("volume present");
+        assert_eq!(
+            volume.volume.state,
+            o3k_domain::VolumeState::Deleted,
+            "the volume row leaves deleting"
+        );
     }
 }

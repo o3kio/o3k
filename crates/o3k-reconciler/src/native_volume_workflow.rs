@@ -96,6 +96,8 @@ mod tests {
         foreign: bool,
         unknown_create: bool,
         inspect_unavailable_once: Mutex<bool>,
+        /// Envelope action of every with-context call, in dispatch order.
+        context_actions: Mutex<Vec<o3k_domain::StorageAction>>,
     }
     #[async_trait]
     impl StorageProvider for FakeProvider {
@@ -109,6 +111,42 @@ mod tests {
                 allocation_unit_bytes: 1,
             })
         }
+        async fn create_volume_with_context(
+            &self,
+            request: &StorageVolumeRequest,
+            context: &o3k_storage::StorageExecutionContext,
+        ) -> Result<o3k_storage::StorageVolumeObservation, StorageProviderError> {
+            self.context_actions
+                .lock()
+                .unwrap()
+                .push(context.envelope.action);
+            self.create_volume(request).await
+        }
+
+        async fn delete_volume_with_context(
+            &self,
+            request: &StorageVolumeRequest,
+            context: &o3k_storage::StorageExecutionContext,
+        ) -> Result<(), StorageProviderError> {
+            self.context_actions
+                .lock()
+                .unwrap()
+                .push(context.envelope.action);
+            self.delete_volume(request).await
+        }
+
+        async fn inspect_volume_with_context(
+            &self,
+            request: &StorageVolumeRequest,
+            context: &o3k_storage::StorageExecutionContext,
+        ) -> Result<o3k_storage::StorageVolumeObservation, StorageProviderError> {
+            self.context_actions
+                .lock()
+                .unwrap()
+                .push(context.envelope.action);
+            self.inspect_volume(request).await
+        }
+
         async fn create_volume(
             &self,
             request: &StorageVolumeRequest,
@@ -272,6 +310,7 @@ mod tests {
             foreign,
             unknown_create,
             inspect_unavailable_once: Mutex::new(false),
+            context_actions: Mutex::new(Vec::new()),
         });
         let fence = Arc::new(FakeFence {
             begins: Default::default(),
@@ -354,6 +393,72 @@ mod tests {
         );
         assert_eq!(fence.begins.load(std::sync::atomic::Ordering::SeqCst), 2);
         assert_eq!(fence.ends.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn delete_observes_with_fresh_inspect_contexts_and_replays_without_remutation() {
+        let (store, provider, _fence, workflow, id) = workflow_fixture(false, false).await;
+        workflow
+            .create(intent(id, "create", 2))
+            .await
+            .expect("create");
+        assert_eq!(
+            provider.context_actions.lock().unwrap().as_slice(),
+            &[o3k_domain::StorageAction::CreateVolume]
+        );
+
+        // Delete: observe-before-mutation inspect and post-delete confirmation
+        // must both bind FRESH InspectVolume envelopes — the persisted
+        // DeleteVolume envelope fails the provider's action binding (the
+        // cycle-7 stuck-Pending defect).
+        // Create transitions Requested(1) -> Creating(2) -> Available(3), so
+        // the delete intent carries generation 4.
+        workflow
+            .delete(intent(id, "delete", 4))
+            .await
+            .expect("delete");
+        assert_eq!(
+            provider.context_actions.lock().unwrap().as_slice(),
+            &[
+                o3k_domain::StorageAction::CreateVolume,
+                o3k_domain::StorageAction::InspectVolume,
+                o3k_domain::StorageAction::DeleteVolume,
+                o3k_domain::StorageAction::InspectVolume,
+            ]
+        );
+        assert_eq!(
+            provider.deletes.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        let volume = store
+            .get_volume(id.as_uuid())
+            .await
+            .unwrap()
+            .expect("volume");
+        assert_eq!(volume.volume.state, VolumeState::Deleted);
+
+        // A replayed delete resolves from the durable command and never
+        // re-mutates: no second provider delete, no new dispatches.
+        // A retry replays the same durable command identity: same key, same
+        // generation.  The recorded Succeeded outcome resolves before any
+        // provider dispatch, so nothing re-mutates.
+        workflow
+            .delete(intent(id, "delete", 4))
+            .await
+            .expect("delete replay");
+        assert_eq!(
+            provider.deletes.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            provider.context_actions.lock().unwrap().as_slice(),
+            &[
+                o3k_domain::StorageAction::CreateVolume,
+                o3k_domain::StorageAction::InspectVolume,
+                o3k_domain::StorageAction::DeleteVolume,
+                o3k_domain::StorageAction::InspectVolume,
+            ]
+        );
     }
 
     #[tokio::test]
@@ -646,6 +751,34 @@ fn delete_outcome_is_confirmed_absent(
     matches!(observation, Err(StorageProviderError::NotFound))
 }
 
+/// Fresh InspectVolume observe context for a persisted volume command
+/// record: the envelope is rebuilt from the record's identity (not reused),
+/// with an observe-scoped durable identity.  Reusing the persisted envelope
+/// fails the provider's action binding (cycle 7) and strands recovery.
+fn intent_observe_context(
+    record: &StorageCommandRecord,
+    scope: &str,
+) -> Result<o3k_storage::StorageExecutionContext, NativeVolumeWorkflowError> {
+    let StorageCommandPayload::Volume(payload) = &record.payload else {
+        return Err(NativeVolumeWorkflowError::Invalid);
+    };
+    let envelope = crate::storage_volume_workflow::StorageVolumeIntent {
+        volume_id: payload.volume_id,
+        project_id: payload.project_id.clone(),
+        size_bytes: payload.size_bytes,
+        generation: payload.generation,
+        controller_epoch: record.envelope.controller_epoch,
+        target_agent_id: record.envelope.target_agent_id.clone(),
+        target_agent_epoch: record.envelope.target_agent_epoch.clone(),
+        idempotency_key: record.envelope.idempotency_key.clone(),
+        trace_id: record.envelope.trace_id.clone(),
+        deadline: record.envelope.deadline.clone(),
+    }
+    .observe_context(scope)
+    .map_err(|_| NativeVolumeWorkflowError::Invalid)?;
+    Ok(envelope)
+}
+
 impl<S, P, F> NativeVolumeWorkflow<S, P, F>
 where
     S: DurableStore + StorageRepository + BootstrapRepository + Send + Sync + 'static,
@@ -704,7 +837,7 @@ where
         command: &AgentCommandRecord,
         record: StorageCommandRecord,
     ) -> Result<(), NativeVolumeWorkflowError> {
-        let StorageCommandPayload::Volume(payload) = record.payload else {
+        let StorageCommandPayload::Volume(payload) = &record.payload else {
             return Ok(());
         };
         let request = StorageVolumeRequest {
@@ -725,9 +858,13 @@ where
             .assert_current(record.envelope.controller_epoch)
             .await
             .map_err(|_| NativeVolumeWorkflowError::StaleFence)?;
+        // Fresh observe context: the persisted mutation envelope fails the
+        // provider's action binding for an inspect (the same cycle-7 defect
+        // at the recovery seat).
+        let observe = intent_observe_context(&record, "recover")?;
         let observed = match self
             .provider
-            .inspect_volume_with_context(&request, &context)
+            .inspect_volume_with_context(&request, &observe)
             .await
         {
             Ok(observed) => observed,
@@ -740,13 +877,25 @@ where
                     .await
                 {
                     Ok(created) => created,
-                    Err(_) => return Ok(()),
+                    Err(error) => {
+                        // Not converged: the observe is retried on the next
+                        // recovery pass.  The error is redacted
+                        // category-level detail, never the payload.
+                        tracing::warn!(
+                            command_id = %command.command_id,
+                            resource_id = %command.resource_id,
+                            action = ?record.envelope.action,
+                            error = %error,
+                            "volume recovery create re-issue did not converge"
+                        );
+                        return Ok(());
+                    }
                 }
             }
             Err(StorageProviderError::NotFound)
                 if record.envelope.action == StorageAction::DeleteVolume =>
             {
-                self.converge_recovered_volume(&payload, StorageAction::DeleteVolume, None)
+                self.converge_recovered_volume(payload, StorageAction::DeleteVolume, None)
                     .await?;
                 self.store
                     .update_agent_command(
@@ -769,7 +918,20 @@ where
                     .await?;
                 return Ok(());
             }
-            Err(_) => return Ok(()),
+            Err(error) => {
+                // The observation is not decisive (not a category-level
+                // NotFound): leave the command for the next pass, but make
+                // the stall visible — a silent no-op here stranded deletes
+                // in unknown_outcome for the whole campaign pass (cycle 8).
+                tracing::warn!(
+                    command_id = %command.command_id,
+                    resource_id = %command.resource_id,
+                    action = ?record.envelope.action,
+                    error = %error,
+                    "volume recovery observation was not decisive; retrying next pass"
+                );
+                return Ok(());
+            }
         };
         let mut recovered_delete = false;
         let converged = match record.envelope.action {
@@ -799,13 +961,23 @@ where
                         .await
                     {
                         Ok(()) | Err(StorageProviderError::NotFound) => recovered_delete = true,
-                        Err(_) => return Ok(()),
+                        Err(error) => {
+                            tracing::warn!(
+                                command_id = %command.command_id,
+                                resource_id = %command.resource_id,
+                                action = ?record.envelope.action,
+                                error = %error,
+                                "volume recovery delete re-issue did not converge"
+                            );
+                            return Ok(());
+                        }
                     }
                 }
                 if recovered_delete {
+                    let confirm = intent_observe_context(&record, "recover-confirm")?;
                     matches!(
                         self.provider
-                            .inspect_volume_with_context(&request, &context)
+                            .inspect_volume_with_context(&request, &confirm)
                             .await,
                         Err(StorageProviderError::NotFound)
                     )
@@ -821,7 +993,7 @@ where
             } else {
                 None
             };
-            self.converge_recovered_volume(&payload, record.envelope.action, reference)
+            self.converge_recovered_volume(payload, record.envelope.action, reference)
                 .await?;
             self.store
                 .update_agent_command(
@@ -1068,9 +1240,16 @@ where
             let Some(expected) = current.volume.provider_reference.as_ref() else {
                 return Err(NativeVolumeWorkflowError::ProviderReferenceMismatch);
             };
+            // Observe-before-mutation with a FRESH InspectVolume context:
+            // the persisted DeleteVolume envelope fails the provider's
+            // action binding (cycle-7 defect), which parked the command
+            // Pending forever.
+            let observe = intent
+                .observe_context("pre-delete")
+                .map_err(|_| NativeVolumeWorkflowError::Invalid)?;
             match self
                 .provider
-                .inspect_volume_with_context(&request, &context)
+                .inspect_volume_with_context(&request, &observe)
                 .await
             {
                 Ok(observed)
@@ -1129,9 +1308,15 @@ where
                     Ok(()) | Err(StorageProviderError::NotFound) => {}
                     Err(error) => return Err(error.into()),
                 }
+                // Fresh observe context (see the pre-delete seat): the
+                // confirmation inspect must bind InspectVolume, never the
+                // persisted DeleteVolume envelope.
+                let observe = intent
+                    .observe_context("post-delete")
+                    .map_err(|_| NativeVolumeWorkflowError::Invalid)?;
                 match self
                     .provider
-                    .inspect_volume_with_context(&request, &context)
+                    .inspect_volume_with_context(&request, &observe)
                     .await
                 {
                     Err(StorageProviderError::NotFound) => Ok((None, true)),
@@ -1209,9 +1394,12 @@ where
                         Some("observe before retry"),
                     )
                     .await?;
+                let observe = intent
+                    .observe_context("recover")
+                    .map_err(|_| NativeVolumeWorkflowError::Invalid)?;
                 let observed = self
                     .provider
-                    .inspect_volume_with_context(&request, &context)
+                    .inspect_volume_with_context(&request, &observe)
                     .await;
                 let observed_reference = if matches!(action, StorageAction::CreateVolume) {
                     observed
