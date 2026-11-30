@@ -351,6 +351,14 @@ rollback restores the pre-upgrade database snapshot together with the old
 binary set. No migration is reversible, so a schema-changing rollback is
 always a restore, never a down-migration.
 
+Early Access installation records an atomic `.o3k-install-transaction` marker
+before payload and configuration mutation. If an install is interrupted before
+`.o3k-installed` is published, a retry may resume only when the marker's
+prefix, authenticated artifact digest, profile, and authority match exactly.
+Malformed or mismatched markers fail closed; the installer never treats a
+partial footprint as a fresh target or removes foreign state. Successful
+publication of `.o3k-installed` removes the transaction marker.
+
 Failure recovery: a failure in any phase aborts with no mutation before the
 backup exists, restores the old binaries on a partial switch, or restores the
 pre-upgrade database plus binaries after a migration failure. One automatic

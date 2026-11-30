@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# Isolated failure-injection contract for the EA ownership transaction. This
+# models the installer publication boundary without touching /etc, /usr/local,
+# systemd, LVM, or a real installation.
+ROOT="$(mktemp -d)"
+trap 'rm -rf -- "$ROOT"' EXIT
+PREFIX="$ROOT/prefix"
+mkdir -p "$PREFIX/share/o3k"
+MARKER="$PREFIX/share/o3k/.o3k-install-transaction"
+MANIFEST="$PREFIX/share/o3k/.o3k-installed"
+FOREIGN="$PREFIX/bin/foreign"
+mkdir -p "$PREFIX/bin"
+printf 'foreign-bytes\n' >"$FOREIGN"
+
+EA_INSTALL=1
+O3K_TRANSACTION_TESTING=1
+RELEASE_ARTIFACT_SHA256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+INSTALL_TRANSACTION="$MARKER"
+O3K_TRANSACTION_ALLOWED_PATHS=(bin/o3kd)
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/packaging/installer-transaction.sh"
+
+begin() {
+  RELEASE_ARTIFACT_SHA256="$1"
+  o3k_transaction_begin
+  o3k_transaction_record_paths
+}
+
+resume() {
+  RELEASE_ARTIFACT_SHA256="$1"
+  o3k_transaction_validate && o3k_transaction_owns bin/o3kd
+}
+
+# A crash before any atomic publication rename leaves a sibling temporary
+# file. Each such state must block retry instead of being treated as fresh.
+if ! declare -F o3k_transaction_reject_publication_temps >/dev/null; then
+  echo 'missing publication-temp fail-closed guard' >&2
+  exit 1
+fi
+CONFIG_LEDGER="$ROOT/config/.o3k-config-files"
+mkdir -p "$(dirname "$CONFIG_LEDGER")"
+for publication in "$MARKER" "$MANIFEST" "$CONFIG_LEDGER"; do
+  temporary="$publication.tmp-fault-injection"
+  printf 'foreign-temp-bytes\n' >"$temporary"
+  if o3k_transaction_reject_publication_temps "$MARKER" "$MANIFEST" "$CONFIG_LEDGER"; then
+    echo "orphan publication temp was treated as fresh state: $temporary" >&2
+    exit 1
+  fi
+  [[ "$(cat "$temporary")" == 'foreign-temp-bytes' ]]
+  [[ "$(cat "$FOREIGN")" == 'foreign-bytes' ]]
+  rm -- "$temporary"
+done
+
+# Failure before manifest publication leaves a resumable marker.
+begin "$RELEASE_ARTIFACT_SHA256"
+install -m 0755 /bin/true "$PREFIX/bin/o3kd"
+resume "$RELEASE_ARTIFACT_SHA256"
+[[ ! -e "$MANIFEST" ]]
+
+# A different authenticated artifact cannot resume the partial transaction.
+if resume bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 2>/dev/null; then
+  echo 'mismatched artifact resumed unexpectedly' >&2
+  exit 1
+fi
+RELEASE_ARTIFACT_SHA256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+# Manifest publication uses the same temporary-sibling + atomic-rename
+# sequence as the installer. A crash after the rename but before transaction
+# completion leaves a valid resumable marker.
+MANIFEST_TEMP="$MANIFEST.tmp-after-publication"
+printf 'o3k-installed-v1 prefix=%s\nbin/o3kd\n' "$PREFIX" >"$MANIFEST_TEMP"
+mv -f -- "$MANIFEST_TEMP" "$MANIFEST"
+resume "$RELEASE_ARTIFACT_SHA256"
+[[ -e "$MARKER" ]]
+[[ "$(cat "$FOREIGN")" == 'foreign-bytes' ]]
+o3k_transaction_complete
+[[ ! -e "$MARKER" ]]
+[[ -f "$MANIFEST" ]]
+
+# Post-manifest interruption remains resumable until final setup completes.
+begin "$RELEASE_ARTIFACT_SHA256"
+printf 'o3k-installed-v1 prefix=%s\nbin/o3kd\n' "$PREFIX" >"$MANIFEST"
+resume "$RELEASE_ARTIFACT_SHA256"
+! o3k_transaction_owns late-path
+printf 'unexpected=record\n' >>"$MARKER"
+! o3k_transaction_validate
+rm -f -- "$MARKER" "$MANIFEST"
+
+# Symlink and duplicate/malformed records fail closed and cannot authorize a
+# late path.
+ln -s "$FOREIGN" "$MARKER"
+! o3k_transaction_begin
+rm -f -- "$MARKER"
+RELEASE_ARTIFACT_SHA256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+begin "$RELEASE_ARTIFACT_SHA256"
+printf 'path=bin/o3kd\n' >>"$MARKER"
+! o3k_transaction_validate
+
+# Every structural record is singleton; duplicate authority lines cannot
+# widen the transaction's admission or ownership boundary.
+rm -f -- "$MARKER"
+begin "$RELEASE_ARTIFACT_SHA256"
+printf 'phase=payload\n' >>"$MARKER"
+! o3k_transaction_validate
+
+# Config paths are explicit transaction members; an unrelated path remains
+# unauthorized even while the interrupted marker is valid.
+rm -f -- "$MARKER"
+O3K_TRANSACTION_ALLOWED_PATHS=("$ROOT/config/o3kd.env")
+o3k_transaction_begin
+o3k_transaction_record_paths
+o3k_transaction_validate
+o3k_transaction_owns "$ROOT/config/o3kd.env"
+! o3k_transaction_owns "$ROOT/config/operator.env"
+
+# The production boundary between begin and record_paths performs no payload
+# writes. An empty marker is therefore resumable as metadata, but cannot
+# authorize an existing payload until the allowlist is atomically recorded.
+rm -f -- "$MARKER"
+rm -f -- "$PREFIX/bin/o3kd"
+O3K_TRANSACTION_ALLOWED_PATHS=(bin/o3kd)
+o3k_transaction_begin
+o3k_transaction_validate
+[[ ! -e "$PREFIX/bin/o3kd" ]]
+[[ "$(cat "$FOREIGN")" == 'foreign-bytes' ]]
+o3k_transaction_record_paths
+resume "$RELEASE_ARTIFACT_SHA256"
+
+echo 'EA installer transaction fault-injection: PASS'
