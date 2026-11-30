@@ -810,6 +810,8 @@ where
                 .update_volume_attachment_v1(record.attachment.generation, &attached)
                 .await?
         };
+        self.project_attachment_resource_state(&record, "attached", "attached")
+            .await?;
         self.project_volume_state(&record, VolumeState::InUse)
             .await?;
         let command = self
@@ -874,6 +876,8 @@ where
                 .update_volume_attachment_v1(record.attachment.generation, &deleted)
                 .await?
         };
+        self.project_attachment_resource_state(&record, "deleted", "deleted")
+            .await?;
         let command = self
             .store
             .update_agent_command(
@@ -900,6 +904,42 @@ where
             command_state: command.state,
             attachment_state: record.attachment.state,
         })
+    }
+
+    /// Keep the generic resource projection used by reconciliation aligned
+    /// with the canonical attachment lifecycle. The VolumeAttachment record
+    /// remains authoritative; this row is the durable operation-journal
+    /// anchor and must not retain an actionable `attached` intent after the
+    /// provider and canonical attachment have converged to `deleted`.
+    async fn project_attachment_resource_state(
+        &self,
+        record: &VolumeAttachmentRecordV1,
+        desired_state: &str,
+        observed_state: &str,
+    ) -> Result<(), StorageWorkflowError> {
+        let resource_id = record.attachment.id.as_uuid();
+        let resource = self.store.get_resource(resource_id).await?;
+        if resource.desired_state == desired_state
+            && resource.observed_state == observed_state
+            && resource.provider_id.is_none()
+        {
+            return Ok(());
+        }
+        let observed_generation = resource
+            .generation
+            .checked_add(1)
+            .ok_or(StorageWorkflowError::StaleGeneration)?;
+        self.store
+            .update_resource(
+                resource_id,
+                resource.generation,
+                desired_state,
+                observed_state,
+                observed_generation,
+                None,
+            )
+            .await?;
+        Ok(())
     }
 
     async fn project_volume_state(
@@ -1416,6 +1456,9 @@ mod tests {
         assert_eq!(first.attachment_state, VolumeAttachmentState::Attached);
         assert_eq!(provider.prepare_calls.load(Ordering::SeqCst), 1);
         assert_eq!(compute.attach_calls.load(Ordering::SeqCst), 1);
+        let projected = store.get_resource(attachment.id.as_uuid()).await.unwrap();
+        assert_eq!(projected.desired_state, "attached");
+        assert_eq!(projected.observed_state, "attached");
         assert_eq!(
             store
                 .get_volume(attachment.volume_id.as_uuid())
@@ -1575,6 +1618,17 @@ mod tests {
             survivors[0].attachment.state,
             VolumeAttachmentState::Deleted
         );
+        let projected = store.get_resource(attachment.id.as_uuid()).await.unwrap();
+        assert_eq!(projected.desired_state, "deleted");
+        assert_eq!(projected.observed_state, "deleted");
+        assert_eq!(projected.provider_id, None);
+        let reconciled = store
+            .list_resources_for_reconciliation("native_volume_attachment")
+            .await
+            .unwrap();
+        assert_eq!(reconciled.len(), 1);
+        assert_eq!(reconciled[0].desired_state, "deleted");
+        assert_eq!(reconciled[0].observed_state, "deleted");
     }
 
     #[tokio::test]
