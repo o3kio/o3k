@@ -330,6 +330,10 @@ mod tests {
                 address: address.parse()?,
             })?;
         }
+        std::fs::write(
+            runtime.service.managed_lease_path(),
+            "1 02:00:00:00:00:01 192.0.2.10 host-1 *\n2 02:00:00:00:00:02 192.0.2.11 host-2 *\n3 02:00:00:00:00:ff 192.0.2.99 foreign *\n",
+        )?;
 
         runtime.remove_ports(&["port-1".to_owned()])?;
 
@@ -341,6 +345,15 @@ mod tests {
             runtime.service.binding("port-2").is_some(),
             "another port's live binding must survive the delete"
         );
+        let leases = std::fs::read_to_string(runtime.service.managed_lease_path())?;
+        assert!(!leases.contains("02:00:00:00:00:01"));
+        assert!(leases.contains("02:00:00:00:00:02"));
+        assert!(leases.contains("02:00:00:00:00:ff"));
+
+        runtime.remove_ports(&["port-2".to_owned()])?;
+        let leases = std::fs::read_to_string(runtime.service.managed_lease_path())?;
+        assert!(!leases.contains("02:00:00:00:00:02"));
+        assert!(leases.contains("02:00:00:00:00:ff"));
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

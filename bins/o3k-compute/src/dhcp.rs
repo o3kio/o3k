@@ -143,9 +143,18 @@ impl DhcpRuntime {
     }
 
     pub(super) fn remove_ports(&mut self, ports: &[String]) -> Result<(), AgentError> {
+        // dnsmasq owns writes to its lease file while serving. Stop it before
+        // changing managed leases, then reload it with the remaining bindings
+        // below. This prevents a deleted port's lease from blocking reuse of
+        // its canonical fixed address by a later port.
+        if let Some(supervisor) = self.supervisor.as_mut() {
+            supervisor
+                .stop()
+                .map_err(|_| AgentError::Protocol("DHCP stop failed".to_owned()))?;
+        }
         for port in ports {
             self.service
-                .remove_binding(port)
+                .remove_binding_and_lease(port)
                 .map_err(|_| AgentError::Protocol("DHCP binding cleanup failed".to_owned()))?;
         }
         if self.service.configuration().is_none() {
@@ -162,7 +171,7 @@ impl DhcpRuntime {
                 .map(|binding| binding.port_id.clone())
                 .collect::<Vec<_>>()
             {
-                let _ = self.service.remove_binding(&port_id);
+                let _ = self.service.remove_binding_and_lease(&port_id);
             }
             return Ok(());
         }
@@ -170,11 +179,7 @@ impl DhcpRuntime {
             .write_config()
             .map_err(|_| AgentError::Protocol("DHCP configuration cleanup failed".to_owned()))?;
         if self.service.bindings().next().is_none() {
-            if let Some(mut supervisor) = self.supervisor.take() {
-                supervisor
-                    .stop()
-                    .map_err(|_| AgentError::Protocol("DHCP stop failed".to_owned()))?;
-            }
+            self.supervisor.take();
             // The flat bridge is single-subnet per occupied lifetime. With no
             // bindings left, return it to unbound state so a later attachment
             // with a different subnet (for example the P15.7 journey network
