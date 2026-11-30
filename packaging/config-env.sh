@@ -6,6 +6,7 @@ o3k_verify_config_ledger() {
 from pathlib import Path
 import hashlib
 import os
+import re
 import sys
 
 root = Path(sys.argv[1])
@@ -44,6 +45,9 @@ for line in ledger.read_text().splitlines():
         for line_bytes in content.splitlines(keepends=True):
             if line_bytes.rstrip(b"\r\n").startswith(key):
                 matches += 1
+                value = line_bytes.rstrip(b"\r\n")[len(key):].decode("ascii", "strict")
+                if not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+                    raise SystemExit(f"refusing malformed epoch configuration: {relative}")
                 line_bytes = key + b"<epoch>\n"
             lines.append(line_bytes)
         if matches != 1:
