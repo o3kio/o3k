@@ -200,7 +200,11 @@ fn storage_identity(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     }
 
     let installation = root.join("installation.json");
-    fs::write(&installation, r#"{"installation_id":"test-installation"}"#).unwrap();
+    fs::write(
+        &installation,
+        r#"{"payload":{"installation_id":"00000000-0000-4000-8000-000000000001"}}"#,
+    )
+    .unwrap();
     let mut installation_permissions = fs::metadata(&installation).unwrap().permissions();
     installation_permissions.set_mode(0o600);
     fs::set_permissions(&installation, installation_permissions).unwrap();
