@@ -752,7 +752,7 @@ if [[ "$EA_INSTALL" == 1 ]]; then
   O3K_TRANSACTION_ALLOWED_PATHS+=(
     "$CONFIG_DIR/o3kd.env" "$CONFIG_DIR/admin-openrc" "$CONFIG_DIR/clouds.yaml"
     "$CONFIG_DIR/.o3k-config-files" "$CONFIG_DIR/installation-identity.json"
-    "$CONFIG_DIR/installation-local.key"
+    "$CONFIG_DIR/installation-local.key" "$CONFIG_DIR/storage/ownership.key"
     "$CONFIG_DIR/storage/o3k-storage.env" "$CONFIG_DIR/storage/controller-client.pem"
     "$CONFIG_DIR/storage/controller-client-key.pem"
     "/etc/systemd/system/o3k-storage.service.d/lvm-devices.conf"
