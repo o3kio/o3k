@@ -168,8 +168,8 @@ run() {
   }
   : "${EA_GUEST_PUBLIC_KEY:?set EA_GUEST_PUBLIC_KEY to the workload SSH public key}"
   : "${EA_SSH_SOURCE_CIDR:?set EA_SSH_SOURCE_CIDR to the isolated campaign host CIDR allowed to reach guest SSH}"
-  python3 -c 'import ipaddress,sys; n=ipaddress.ip_network(sys.argv[1], strict=True); assert n.version == 4' "$EA_SSH_SOURCE_CIDR" || {
-    echo 'EA_SSH_SOURCE_CIDR must be a valid IPv4 CIDR' >&2; exit 2;
+  python3 -c 'import ipaddress,sys; n=ipaddress.ip_network(sys.argv[1], strict=True); assert n.version == 4 and n.prefixlen == 32' "$EA_SSH_SOURCE_CIDR" || {
+    echo 'EA_SSH_SOURCE_CIDR must be one isolated IPv4 host (/32)' >&2; exit 2;
   }
   [[ -f "$EA_GUEST_PUBLIC_KEY" && ! -L "$EA_GUEST_PUBLIC_KEY" ]] || {
     echo 'workload public-key input must be a regular file' >&2; exit 2;
