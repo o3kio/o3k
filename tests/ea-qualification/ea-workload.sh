@@ -90,6 +90,8 @@ wait_openstack_absent() {
   for i in $(seq 1 "${EA_WORKLOAD_WAIT_ATTEMPTS:-60}"); do
     if [[ "$resource" == security-group ]]; then
       if openstack security group show "$id" -f json >"$out" 2>"$err"; then sleep 2; elif grep -Eqi '404|not found|no such|no .* found|does not exist' "$err"; then return 0; else sleep 2; fi
+    elif [[ "$resource" == security-group-rule ]]; then
+      if openstack security group rule show "$id" -f json >"$out" 2>"$err"; then sleep 2; elif grep -Eqi '404|not found|no such|no .* found|does not exist' "$err"; then return 0; else sleep 2; fi
     elif openstack "$resource" show "$id" -f json >"$out" 2>"$err"; then
       sleep 2
     elif grep -Eqi '404|not found|no such|no .* found|does not exist' "$err"; then
@@ -206,6 +208,7 @@ run() {
   security_group_id="$(jq -er '.id' "$OUT/security-group-create.json")"
   printf '%s\n' "$security_group_id" >"$OUT/security-group.id"
   openstack security group rule create --protocol tcp --dst-port 22 --remote-ip "$EA_SSH_SOURCE_CIDR" "$security_group_id" -f json >"$OUT/security-group-ssh-rule.json"
+  jq -er '.id' "$OUT/security-group-ssh-rule.json" >"$OUT/security-group-rule.id"
   openstack subnet create --network "$network_id" --subnet-range "${EA_WORKLOAD_CIDR:-192.0.2.0/24}" "${PREFIX}-subnet" -f json >"$OUT/subnet-create.json"
   jq -e '.id | type == "string" and length > 0' "$OUT/subnet-create.json" >/dev/null
   jq -r '.id' "$OUT/subnet-create.json" >"$OUT/subnet.id"
@@ -351,6 +354,11 @@ cleanup() {
   fi
   if [[ -s "$OUT/security-group.id" ]]; then
     id="$(<"$OUT/security-group.id")"
+    if [[ -s "$OUT/security-group-rule.id" ]]; then
+      local rule_id; rule_id="$(<"$OUT/security-group-rule.id")"
+      openstack security group rule delete "$rule_id" >"$OUT/cleanup-security-group-rule-delete.out" 2>"$OUT/cleanup-security-group-rule-delete.err" || true
+      wait_openstack_absent security-group-rule "$rule_id" "$OUT/cleanup-security-group-rule-final.json" "$OUT/cleanup-security-group-rule-final.err" || cleanup_failed=1
+    fi
     openstack security group delete "$id" >"$OUT/cleanup-security-group-delete.out" 2>"$OUT/cleanup-security-group-delete.err" || true
     wait_openstack_absent security-group "$id" "$OUT/cleanup-security-group-final.json" "$OUT/cleanup-security-group-final.err" || cleanup_failed=1
   fi
