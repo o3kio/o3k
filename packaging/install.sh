@@ -925,6 +925,10 @@ elif [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 2 ]]; then
   fi
 fi
 if [[ "$STORAGE_ENABLED" == 1 ]]; then
+  # This is needed both when the storage environment is first published and
+  # when an interrupted installer resumes after that publication.
+  storage_agent_id="$(cat "$TLS_DIR/agent-id")"
+  [[ -n "$storage_agent_id" ]] || { echo "storage TLS agent identity is empty" >&2; exit 2; }
   # Provider namespace shared by the executor environment and the LVM scope
   # tags below; both must derive from one value so the executor's
   # ForeignResource validation accepts what the installer claims.
@@ -982,7 +986,6 @@ PY
     fi
     if [[ ! -f "$CONFIG_DIR/storage/o3k-storage.env" ]]; then
       umask 077
-      storage_agent_id="$(cat "$TLS_DIR/agent-id")"
       printf 'O3K_STORAGE_LISTEN=127.0.0.1:9444\nO3K_STORAGE_JOURNAL=/var/lib/o3k/storage/journal.json\nO3K_STORAGE_AGENT_ID=%s\nO3K_STORAGE_AGENT_EPOCH=1\nO3K_STORAGE_VOLUME_GROUP=%s\nO3K_STORAGE_THIN_POOL=%s\nO3K_STORAGE_NAMESPACE=%s\nO3K_STORAGE_OWNERSHIP_KEY_FILE=%s/storage/ownership.key\nO3K_STORAGE_INSTALLATION_ID_FILE=%s/installation-identity.json\nO3K_STORAGE_TLS_CERT=%s/server.pem\nO3K_STORAGE_TLS_KEY=%s/server-key.pem\nO3K_STORAGE_TLS_CLIENT_CA=%s/ca.pem\nO3K_STORAGE_CONTROLLER_IDENTITY=urn:o3k:compute:agent:%s\n' "$storage_agent_id" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" "$storage_namespace" "$CONFIG_DIR" "$CONFIG_DIR" "$TLS_DIR" "$TLS_DIR" "$TLS_DIR" "$storage_agent_id" >"$CONFIG_DIR/storage/o3k-storage.env"
       chmod 0600 "$CONFIG_DIR/storage/o3k-storage.env"
     elif ! grep -Fqx "O3K_STORAGE_INSTALLATION_ID_FILE=$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/o3k-storage.env"; then
