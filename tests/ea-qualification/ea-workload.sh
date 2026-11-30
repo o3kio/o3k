@@ -78,7 +78,9 @@ wait_server_absent() {
 wait_openstack_absent() {
   local resource="$1" id="$2" out="$3" err="$4" i
   for i in $(seq 1 "${EA_WORKLOAD_WAIT_ATTEMPTS:-60}"); do
-    if openstack "$resource" show "$id" -f json >"$out" 2>"$err"; then
+    if [[ "$resource" == security-group ]]; then
+      if openstack security group show "$id" -f json >"$out" 2>"$err"; then sleep 2; elif grep -Eqi '404|not found|no such|no .* found|does not exist' "$err"; then return 0; else sleep 2; fi
+    elif openstack "$resource" show "$id" -f json >"$out" 2>"$err"; then
       sleep 2
     elif grep -Eqi '404|not found|no such|no .* found|does not exist' "$err"; then
       return 0
@@ -159,12 +161,16 @@ run() {
   readiness
   local image_file="${EA_IMAGE_FILE:-}" image_sha="${EA_IMAGE_SHA256:-}"
   local flavor="${EA_FLAVOR:-test.medium}"
-  local network="${PREFIX}-network" server="${PREFIX}-server" image_id network_id server_id volume_id attachment_id
+  local network="${PREFIX}-network" server="${PREFIX}-server" security_group="${PREFIX}-ssh" image_id network_id server_id security_group_id volume_id attachment_id
   local keypair="${PREFIX}-keypair"
   [[ -n "$image_file" && "$image_sha" =~ ^[0-9a-f]{64}$ && -f "$image_file" && ! -L "$image_file" ]] || {
     echo "set EA_IMAGE_FILE and its independently sourced EA_IMAGE_SHA256" >&2; exit 2;
   }
   : "${EA_GUEST_PUBLIC_KEY:?set EA_GUEST_PUBLIC_KEY to the workload SSH public key}"
+  : "${EA_SSH_SOURCE_CIDR:?set EA_SSH_SOURCE_CIDR to the isolated campaign host CIDR allowed to reach guest SSH}"
+  python3 -c 'import ipaddress,sys; n=ipaddress.ip_network(sys.argv[1], strict=True); assert n.version == 4' "$EA_SSH_SOURCE_CIDR" || {
+    echo 'EA_SSH_SOURCE_CIDR must be a valid IPv4 CIDR' >&2; exit 2;
+  }
   [[ -f "$EA_GUEST_PUBLIC_KEY" && ! -L "$EA_GUEST_PUBLIC_KEY" ]] || {
     echo 'workload public-key input must be a regular file' >&2; exit 2;
   }
@@ -186,10 +192,14 @@ run() {
   openstack network create "$network" -f json >"$OUT/network-create.json"
   network_id="$(jq -r '.id' "$OUT/network-create.json")"
   printf '%s\n' "$network_id" >"$OUT/network.id"
+  openstack security group create "$security_group" --description 'O3K EA isolated workload SSH' -f json >"$OUT/security-group-create.json"
+  security_group_id="$(jq -er '.id' "$OUT/security-group-create.json")"
+  printf '%s\n' "$security_group_id" >"$OUT/security-group.id"
+  openstack security group rule create --protocol tcp --dst-port 22 --remote-ip "$EA_SSH_SOURCE_CIDR" "$security_group_id" -f json >"$OUT/security-group-ssh-rule.json"
   openstack subnet create --network "$network_id" --subnet-range "${EA_WORKLOAD_CIDR:-192.0.2.0/24}" "${PREFIX}-subnet" -f json >"$OUT/subnet-create.json"
   jq -e '.id | type == "string" and length > 0' "$OUT/subnet-create.json" >/dev/null
   jq -r '.id' "$OUT/subnet-create.json" >"$OUT/subnet.id"
-  openstack server create --wait --image "$image_id" --flavor "$flavor" --network "$network_id" --key-name "$keypair" "${user_data_args[@]}" "$server" -f json >"$OUT/server-create.json"
+  openstack server create --wait --image "$image_id" --flavor "$flavor" --network "$network_id" --security-group "$security_group_id" --key-name "$keypair" "${user_data_args[@]}" "$server" -f json >"$OUT/server-create.json"
   server_id="$(jq -r '.id' "$OUT/server-create.json")"
   printf '%s\n' "$server_id" >"$OUT/server.id"
   wait_server "$server_id" ACTIVE || { openstack server show "$server_id" -f json >"$OUT/server-error.json"; exit 1; }
@@ -322,6 +332,11 @@ cleanup() {
     id="$(<"$OUT/network.id")"
     openstack network delete "$id" >"$OUT/cleanup-network-delete.out" 2>"$OUT/cleanup-network-delete.err" || true
     wait_openstack_absent network "$id" "$OUT/cleanup-network-final.json" "$OUT/cleanup-network-final.err" || cleanup_failed=1
+  fi
+  if [[ -s "$OUT/security-group.id" ]]; then
+    id="$(<"$OUT/security-group.id")"
+    openstack security group delete "$id" >"$OUT/cleanup-security-group-delete.out" 2>"$OUT/cleanup-security-group-delete.err" || true
+    wait_openstack_absent security-group "$id" "$OUT/cleanup-security-group-final.json" "$OUT/cleanup-security-group-final.err" || cleanup_failed=1
   fi
   if [[ -s "$OUT/image.id" ]]; then
     id="$(<"$OUT/image.id")"

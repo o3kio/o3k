@@ -51,7 +51,7 @@ test "$(sha256sum "$archive" | awk '{print $1}')" = "$expected" || die 'archive 
 test "$(sha256sum /var/tmp/o3k-ea-public-key | awk '{print $1}')" = "$expected_key" || die 'guest key fingerprint mismatch'
 openssl pkeyutl -verify -pubin -inkey /var/tmp/o3k-ea-public-key -rawin -in /var/tmp/o3k-ea-statement -sigfile /var/tmp/o3k-ea-signature >/dev/null 2>&1 || die 'admission signature invalid'
 python3 - /var/tmp/o3k-ea-statement "$expected" "$expected_installer" <<'PY'
-import json,sys
+import json,re,sys
 def u(p):
  d={}
  for k,v in p:
@@ -61,8 +61,8 @@ def u(p):
 s=json.load(open(sys.argv[1]),object_pairs_hook=u)
 fields=('source_sha','tree_id','archive_sha256','bundle_manifest_sha256','installer_sha256','release_acceptance')
 if set(s) != set(fields) or s['archive_sha256'] != sys.argv[2] or s['installer_sha256'] != sys.argv[3] or s['release_acceptance'] is not False: raise SystemExit('statement binding mismatch')
-if not all(isinstance(s[k],str) and len(s[k])==40 for k in ('source_sha','tree_id')): raise SystemExit('statement source identity invalid')
-if not all(isinstance(s[k],str) and len(s[k])==64 for k in ('archive_sha256','bundle_manifest_sha256','installer_sha256')): raise SystemExit('statement digest invalid')
+if not all(isinstance(s[k],str) and re.fullmatch(r'[0-9a-f]{40}',s[k]) for k in ('source_sha','tree_id')): raise SystemExit('statement source identity invalid')
+if not all(isinstance(s[k],str) and re.fullmatch(r'[0-9a-f]{64}',s[k]) for k in ('archive_sha256','bundle_manifest_sha256','installer_sha256')): raise SystemExit('statement digest invalid')
 PY
 stage=$(mktemp -d /var/tmp/o3k-ea-install.XXXXXX)
 cleanup(){ rm -rf -- "$stage" "$archive" /var/tmp/o3k-ea-statement /var/tmp/o3k-ea-signature /var/tmp/o3k-ea-public-key; }
@@ -82,6 +82,18 @@ PY
 tar -xzf "$archive" -C "$stage" --no-same-owner --no-same-permissions
 bundle=$(find "$stage" -mindepth 1 -maxdepth 1 -type d -name 'o3k-*' -print -quit)
 test -n "$bundle" && test -x "$bundle/packaging/install.sh" || die 'verified installer missing'
+python3 - /var/tmp/o3k-ea-statement "$bundle/manifest.json" <<'PY'
+import hashlib,json,sys
+def unique(pairs):
+ d={}
+ for k,v in pairs:
+  if k in d: raise SystemExit('duplicate statement key')
+  d[k]=v
+ return d
+s=json.load(open(sys.argv[1]),object_pairs_hook=unique)
+digest=hashlib.sha256(open(sys.argv[2],'rb').read()).hexdigest()
+if digest != s['bundle_manifest_sha256']: raise SystemExit('bundle manifest digest mismatch')
+PY
 bash "$bundle/packaging/verify-release-bundle.sh" "$bundle" --integrity-only >/dev/null || die 'bundle integrity failed'
 test "$(sha256sum "$bundle/packaging/install.sh" | awk '{print $1}')" = "$expected_installer" || die 'installer digest mismatch'
 python3 - "$bundle/manifest.json" <<'PY'
