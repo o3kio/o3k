@@ -54,7 +54,7 @@ done
 
 # Build a complete disposable scope, then exercise replaced/malformed identity
 # and alternate VG/pool bindings. The key posture is root:root 0600.
-printf '{"installation_id":"install-1"}\n' >"$CONFIG_DIR/installation-identity.json"
+printf '{"payload":{"installation_id":"install-1"},"verification_key":"00","signature":"00"}\n' >"$CONFIG_DIR/installation-identity.json"
 printf '%064d\n' 0 | tr '0' 'a' >"$CONFIG_DIR/storage/ownership.key"
 chmod 0600 "$CONFIG_DIR/storage/ownership.key"
 cat >"$CONFIG_DIR/storage/o3k-storage.env" <<EOF
@@ -80,7 +80,7 @@ guard
 [[ ! -s "$WORK/invocations" ]] || { echo 'valid admission invoked LVM' >&2; exit 1; }
 for case_name in replaced-identity malformed-identity replaced-key stale-ledger alternate-vg alternate-pool; do
   case "$case_name" in
-    replaced-identity) printf '{"installation_id":"other"}\n' >"$CONFIG_DIR/installation-identity.json" ;;
+    replaced-identity) printf '{"payload":{"installation_id":"other"},"verification_key":"00","signature":"00"}\n' >"$CONFIG_DIR/installation-identity.json" ;;
     malformed-identity) printf '{not-json}\n' >"$CONFIG_DIR/installation-identity.json" ;;
     replaced-key) printf '%064d\n' 1 | tr '0' 'b' >"$CONFIG_DIR/storage/ownership.key" ;;
     stale-ledger) printf 'o3k-config-file-v1\tstorage/ownership.key\tdeadbeef\n' >"$CONFIG_DIR/.o3k-config-files" ;;
@@ -89,7 +89,7 @@ for case_name in replaced-identity malformed-identity replaced-key stale-ledger 
   esac
   : >"$WORK/invocations"
   assert_blocked "$case_name" guard
-  printf '{"installation_id":"install-1"}\n' >"$CONFIG_DIR/installation-identity.json"
+  printf '{"payload":{"installation_id":"install-1"},"verification_key":"00","signature":"00"}\n' >"$CONFIG_DIR/installation-identity.json"
   printf '%064d\n' 0 | tr '0' 'a' >"$CONFIG_DIR/storage/ownership.key"
   chmod 0600 "$CONFIG_DIR/storage/ownership.key"
   sed -i 's/foreign-vg/owned-vg/; s/foreign-pool/owned-pool/' "$CONFIG_DIR/storage/o3k-storage.env"
