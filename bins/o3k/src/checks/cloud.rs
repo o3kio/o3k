@@ -59,7 +59,11 @@ pub async fn check_testvm_status(ctx: &Context) -> Check {
             "no bootstrap test-vm resources",
         );
     }
-    let instances = match ctx.db.compute_instances(&ctx.database_path()).await {
+    let instances = match ctx
+        .db
+        .compute_instances_backend(&ctx.database_path(), ctx.is_postgres(), ctx.database_url())
+        .await
+    {
         Ok(instances) => instances,
         Err(_) => {
             return database_read_failure(

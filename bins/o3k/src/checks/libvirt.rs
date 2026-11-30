@@ -122,7 +122,11 @@ pub async fn check_domains_consistent(ctx: &Context) -> Check {
     if not_libvirt_profile(ctx) {
         return profile_not_applicable("libvirt.domains_consistent", Category::Libvirt);
     }
-    let instances = match ctx.db.compute_instances(&ctx.database_path()).await {
+    let instances = match ctx
+        .db
+        .compute_instances_backend(&ctx.database_path(), ctx.is_postgres(), ctx.database_url())
+        .await
+    {
         Ok(instances) => instances,
         Err(_) => {
             return database_read_failure(
@@ -311,5 +315,21 @@ mod tests {
         );
         let check = check_domains_consistent(&ctx).await;
         assert_eq!(check.status, CheckStatus::NotApplicable);
+    }
+
+    #[tokio::test]
+    async fn domains_consistent_fails_closed_when_postgres_url_is_missing() {
+        let mut ctx = context_with(
+            FakeExec::healthy(),
+            FakeHttp::healthy(),
+            FakeDb::healthy(),
+            true,
+            true,
+        );
+        ctx.o3kd_env
+            .insert("O3K_DATABASE_BACKEND".to_owned(), "postgres".to_owned());
+        let check = check_domains_consistent(&ctx).await;
+        assert_eq!(check.status, CheckStatus::Fail);
+        assert!(check.summary.contains("database"));
     }
 }

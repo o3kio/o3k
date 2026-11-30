@@ -401,7 +401,11 @@ pub async fn check_ownership_records(ctx: &Context) -> Check {
             .with_actions(vec!["ls -l /var/lib/o3k/compute/network".to_owned()]);
         }
     };
-    let instances = match ctx.db.compute_instances(&ctx.database_path()).await {
+    let instances = match ctx
+        .db
+        .compute_instances_backend(&ctx.database_path(), ctx.is_postgres(), ctx.database_url())
+        .await
+    {
         Ok(instances) => instances,
         Err(_) => {
             return database_read_failure(

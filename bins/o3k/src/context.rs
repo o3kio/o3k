@@ -128,8 +128,9 @@ pub trait HttpClient: Send + Sync {
     }
 }
 
-/// Database seam: strictly read-only SQLite access. Every method takes the
-/// database path so a single seam instance serves any data directory.
+/// Database seam: strictly read-only access to the configured store. Every
+/// method takes the database path so a single seam instance serves any data
+/// directory; PostgreSQL-specific probes also receive the configured URL.
 #[async_trait]
 pub trait DoctorDb: Send + Sync {
     /// `PRAGMA journal_mode` as a scalar.
@@ -149,6 +150,17 @@ pub trait DoctorDb: Send + Sync {
     /// Compute instances (`resources` rows of kind `compute_instance`) with
     /// their display name extracted from the durable desired state.
     async fn compute_instances(&self, path: &Path) -> Result<Vec<InstanceRow>, String>;
+    /// Compute instances from the configured backend. The default preserves
+    /// the SQLite seam used by existing fakes and callers.
+    async fn compute_instances_backend(
+        &self,
+        path: &Path,
+        use_postgres: bool,
+        postgres_url: Option<&str>,
+    ) -> Result<Vec<InstanceRow>, String> {
+        let _ = (use_postgres, postgres_url);
+        self.compute_instances(path).await
+    }
     /// All rows of `network_ports`.
     async fn network_ports(&self, path: &Path) -> Result<Vec<PortRow>, String>;
     /// A read-only `SELECT 1` against the configured PostgreSQL store.

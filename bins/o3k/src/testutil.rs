@@ -605,6 +605,18 @@ impl DoctorDb for FakeDb {
         Ok(self.instances.clone())
     }
 
+    async fn compute_instances_backend(
+        &self,
+        path: &Path,
+        use_postgres: bool,
+        postgres_url: Option<&str>,
+    ) -> Result<Vec<InstanceRow>, String> {
+        if use_postgres && postgres_url.is_none() {
+            return Err("PostgreSQL coordination store URL is missing".to_owned());
+        }
+        self.compute_instances(path).await
+    }
+
     async fn network_ports(&self, _path: &Path) -> Result<Vec<PortRow>, String> {
         if let Some(error) = self.read_failure("network_ports") {
             return Err(error);
