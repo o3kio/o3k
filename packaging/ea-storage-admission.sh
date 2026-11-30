@@ -23,7 +23,8 @@ try:
     value = json.loads(identity.read_text())
 except (OSError, ValueError) as error:
     raise SystemExit(f'malformed installation identity: {error}')
-if not isinstance(value, dict) or not isinstance(value.get('installation_id'), str) or not value['installation_id']:
+payload = value.get('payload') if isinstance(value, dict) else None
+if not isinstance(payload, dict) or not isinstance(payload.get('installation_id'), str) or not payload['installation_id']:
     raise SystemExit('installation identity lacks installation_id')
 env = (root / 'storage/o3k-storage.env').read_text().splitlines()
 expected = {
