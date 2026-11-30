@@ -78,6 +78,15 @@ PY
 write_ledger
 guard
 [[ ! -s "$WORK/invocations" ]] || { echo 'valid admission invoked LVM' >&2; exit 1; }
+[[ "$(o3k_storage_scope_digest "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" o3k storage)" == 7fee3726251273b2ed428e09c7f7c28658fa557aa75b21f10eaf3cfbfb5ca302 ]] || {
+  echo 'storage scope digest does not match the executor contract' >&2; exit 1;
+}
+[[ "$(o3k_storage_scope_digest "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" o3k pool)" == 65c895adb05d902d5b78b075540467c60ebe5113218c3358ff07f40b560b96ce ]] || {
+  echo 'thin-pool scope digest does not match the executor contract' >&2; exit 1;
+}
+[[ "$(o3k_storage_scope_digest "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" o3k storage)" != "$(o3k_storage_scope_digest "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" o3k pool)" ]] || {
+  echo 'VG and thin-pool scope digests unexpectedly match' >&2; exit 1;
+}
 for case_name in replaced-identity malformed-identity replaced-key stale-ledger alternate-vg alternate-pool; do
   case "$case_name" in
     replaced-identity) printf '{"payload":{"installation_id":"other"},"verification_key":"00","signature":"00"}\n' >"$CONFIG_DIR/installation-identity.json" ;;
@@ -102,5 +111,8 @@ import sys
 s = Path(sys.argv[1]).read_text()
 assert s.index('pre-existing Early Access storage identity transaction blocks fresh admission') < s.index('vgchange --addtag')
 assert '[[ -e "$storage_identity_path" || -L "$storage_identity_path" ]]' in s
+assert '"o3k_storage_${storage_scope_hex}"' in s
+assert '"o3k_pool_${pool_scope_hex}"' in s
+assert 'lvchange --addtag "o3k_pool_${pool_scope_hex}"' in s
 PY
 echo 'EA storage admission fence: PASS (zero stubbed LVM mutations; foreign state unchanged)'

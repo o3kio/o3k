@@ -1,6 +1,25 @@
 #!/usr/bin/env bash
 # Sourced by install.sh; this is the authoritative pre-LVM storage admission
 # boundary. Arguments: mode config-dir selected-vg selected-pool namespace.
+o3k_storage_scope_digest() {
+  local identity_file="$1" ownership_key_file="$2" namespace="$3" kind="$4"
+  [[ "$kind" == storage || "$kind" == pool ]] || return 2
+  python3 - "$identity_file" "$ownership_key_file" "$namespace" "$kind" <<'PY'
+import hashlib, hmac, json, pathlib, sys
+identity = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))
+payload = identity.get('payload') if isinstance(identity, dict) else None
+installation_id = payload.get('installation_id') if isinstance(payload, dict) else None
+if not isinstance(installation_id, str) or not installation_id:
+    raise SystemExit('installation identity lacks installation_id')
+secret = pathlib.Path(sys.argv[2]).read_text(encoding='utf-8').strip().encode()
+namespace = sys.argv[3].encode()
+kind = sys.argv[4].encode()
+if len(secret) != 64:
+    raise SystemExit('storage ownership key has invalid length')
+print(hmac.new(secret, installation_id.encode() + b'\0' + namespace + b'\0' + kind + b'\0', hashlib.sha256).hexdigest())
+PY
+}
+
 o3k_check_storage_admission() {
   local mode="$1" root="$2" vg="$3" pool="$4" namespace="$5" path
   if [[ "$mode" == fresh ]]; then

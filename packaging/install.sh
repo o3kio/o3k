@@ -1071,18 +1071,16 @@ EOF
         }
       done
     fi
-    storage_scope_hex="$(python3 - "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" "$storage_namespace" <<'PY'
-import hashlib, hmac, json, sys
-identity = json.load(open(sys.argv[1], encoding='utf-8'))['payload']['installation_id']
-secret = open(sys.argv[2], encoding='utf-8').read().strip().encode()
-namespace = sys.argv[3].encode()
-kind = b'storage'
-value = hmac.new(secret, identity.encode() + b'\0' + namespace + b'\0' + kind + b'\0', hashlib.sha256).hexdigest()
-print(value)
-PY
-)"
-    [[ "$storage_scope_hex" =~ ^[0-9a-f]{64}$ ]] || {
-      echo "storage installer: unable to compute the provider namespace digest" >&2
+    storage_scope_hex="$(o3k_storage_scope_digest "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" "$storage_namespace" storage)" || {
+      echo "storage installer: unable to compute the provider storage scope digest" >&2
+      exit 1
+    }
+    pool_scope_hex="$(o3k_storage_scope_digest "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" "$storage_namespace" pool)" || {
+      echo "storage installer: unable to compute the provider pool scope digest" >&2
+      exit 1
+    }
+    [[ "$storage_scope_hex" =~ ^[0-9a-f]{64}$ && "$pool_scope_hex" =~ ^[0-9a-f]{64}$ ]] || {
+      echo "storage installer: unable to compute valid provider scope digests" >&2
       exit 1
     }
     existing_vg_tags="$(vgs --noheadings --options tags --select "vg_name=${O3K_LVM_VOLUME_GROUP}" 2>/dev/null | tr ',' '\n' | awk 'NF {print $1}')"
@@ -1093,7 +1091,7 @@ PY
     done <<<"$existing_vg_tags"
     existing_pool_tags="$(lvs --noheadings --options tags --select "vg_name=${O3K_LVM_VOLUME_GROUP} && lv_name=${O3K_LVM_THIN_POOL}" 2>/dev/null | tr ',' '\n' | awk 'NF {print $1}')"
     while IFS= read -r existing_tag; do
-      [[ -z "$existing_tag" || "$existing_tag" == "o3k_pool_${storage_scope_hex}" ]] || {
+      [[ -z "$existing_tag" || "$existing_tag" == "o3k_pool_${pool_scope_hex}" ]] || {
         echo "storage installer: selected thin pool has a conflicting O3K ownership tag" >&2; exit 2;
       }
     done <<<"$existing_pool_tags"
@@ -1101,7 +1099,7 @@ PY
       echo "storage installer: unable to apply the O3K storage scope tag to VG $O3K_LVM_VOLUME_GROUP" >&2
       exit 1
     }
-    lvchange --addtag "o3k_pool_${storage_scope_hex}" "$O3K_LVM_VOLUME_GROUP/$O3K_LVM_THIN_POOL" >/dev/null || {
+    lvchange --addtag "o3k_pool_${pool_scope_hex}" "$O3K_LVM_VOLUME_GROUP/$O3K_LVM_THIN_POOL" >/dev/null || {
       echo "storage installer: unable to apply the O3K pool scope tag to $O3K_LVM_VOLUME_GROUP/$O3K_LVM_THIN_POOL" >&2
       exit 1
     }
