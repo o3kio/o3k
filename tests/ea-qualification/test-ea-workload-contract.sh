@@ -5,10 +5,10 @@ script="$root/tests/ea-qualification/ea-workload.sh"
 bash -n "$script"
 grep -Fq 'Authorization: Bearer' "$script"
 grep -Fq 'volume/volumes' "$script"
-grep -Fq 'volume/volume_attachment' "$script"
+grep -Fq 'os-volume_attachments' "$script"
 grep -Fq 'EA_ATTACHMENT_RACE' "$script"
 grep -Fq 'delete_during_detach_accepted' "$script"
-grep -Fq 'native_api -X DELETE "$native_base/volume/volume_attachment/$attachment_id"' "$script"
+grep -Fq 'compute_api -X DELETE "$compute_base/servers/$server_id/os-volume_attachments/$attachment_id"' "$script"
 grep -Fq 'wait_native_absent volumes' "$script"
 grep -Fq 'wait_native_absent volume_attachment' "$script"
 grep -Fq 'wait_server_absent' "$script"
@@ -33,7 +33,7 @@ grep -Fq 'systemctl restart o3k-storage.service' "$script"
 grep -Fq 'systemctl restart o3kd.service' "$script"
 grep -Fq 'systemctl is-active' "$script"
 grep -Fq 'wait_compute_agent_lease' "$script"
-if grep -Eq 'O3K_CINDER_ENDPOINT|openstack volume (create|show|delete|list)' "$script"; then exit 1; fi
+if grep -Eq 'O3K_CINDER_ENDPOINT|volume/volume_attachment|openstack volume (create|show|delete|list)' "$script"; then exit 1; fi
 if grep -Fq 'openstack server add volume' "$script"; then exit 1; fi
 if grep -Eq 'token issue[^;]*\.json' "$script"; then exit 1; fi
 echo 'EA workload contract: PASS'

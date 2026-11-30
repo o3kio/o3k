@@ -28,6 +28,16 @@ native_api() {
   unset token
   return "$rc"
 }
+compute_api() {
+  local token cfg rc
+  token="$(openstack token issue -f value -c id)"
+  cfg="$(mktemp)"; chmod 0600 "$cfg"
+  printf 'header = "X-Auth-Token: %s"\nheader = "Content-Type: application/json"\n' "$token" >"$cfg"
+  if curl --config "$cfg" --fail-with-body --silent --show-error "$@"; then rc=0; else rc=$?; fi
+  rm -f -- "$cfg"
+  unset token
+  return "$rc"
+}
 wait_native_state() {
   local collection="$1" id="$2" wanted="$3" out="$4" i state
   for i in $(seq 1 "${EA_WORKLOAD_WAIT_ATTEMPTS:-60}"); do
@@ -206,23 +216,25 @@ run() {
   openstack server show "$server_id" -f json >"$OUT/server-active.json"
   guest "$server_id" 'hostname; test -r /etc/os-release' >"$OUT/guest-connectivity.txt"
 
-  local volume_json native_base
+  local volume_json native_base compute_base project_id
   native_base="${O3K_NATIVE_API_URL:-http://127.0.0.1:18080/o3k/v1}"
+  project_id="$(openstack token issue -f value -c project_id)"
+  compute_base="${O3K_COMPUTE_ENDPOINT:-http://127.0.0.1:18080/v2.1/$project_id}"
   if volume_json="$(native_api -H "Idempotency-Key: $PREFIX-volume-create" -X POST -d "{\"api_version\":\"o3k.io/v1\",\"kind\":\"volume:volume\",\"spec\":{\"size_bytes\":$(( ${EA_VOLUME_GIB:-1} * 1073741824 )),\"volume_type\":\"lvm-thin\",\"name\":\"$PREFIX-volume\"}}" "$native_base/volume/volumes")"; then
     printf '%s\n' "$volume_json" >"$OUT/volume-create.json"
     volume_id="$(jq -er '.resource_id // .resource.metadata.id // .metadata.id' "$OUT/volume-create.json")"
     printf '%s\n' "$volume_id" >"$OUT/volume.id"
     cp "$OUT/volume-create.json" "$OUT/volume-created.json"
     wait_native_state volumes "$volume_id" available "$OUT/volume-available.json" || { record native_volume_not_available; exit 1; }
-    if ! native_api -H "Idempotency-Key: $PREFIX-attach-1" -X POST -d "{\"api_version\":\"o3k.io/v1\",\"kind\":\"volume:volume_attachment\",\"spec\":{\"source\":{\"server_id\":\"$server_id\",\"volume_id\":\"$volume_id\"}}}" \
-      "$native_base/volume/volume_attachment" \
+    if ! compute_api -X POST -d "{\"volumeAttachment\":{\"volumeId\":\"$volume_id\"}}" \
+      "$compute_base/servers/$server_id/os-volume_attachments" \
       >"$OUT/volume-attach-response.json" 2>"$OUT/volume-attach.stderr"; then
       record volume_attach_failed
       exit 1
     fi
-    attachment_id="$(jq -er '.resource_id // .resource.metadata.id // .metadata.id' "$OUT/volume-attach-response.json")"
+    attachment_id="$(jq -er '.volumeAttachment.attachment_id // .volumeAttachment.id' "$OUT/volume-attach-response.json")"
     printf '%s\n' "$attachment_id" >"$OUT/attachment.id"
-    wait_native_state volume_attachment "$attachment_id" attached "$OUT/attachment-attached.json" || { record native_attachment_not_attached; exit 1; }
+    compute_api "$compute_base/servers/$server_id/os-volume_attachments/$attachment_id" >"$OUT/attachment-attached.json" || { record native_attachment_not_attached; exit 1; }
     openstack server show "$server_id" -f json >"$OUT/server-attached.json"
     sudo virsh list --name >"$OUT/libvirt-domains-attached.txt"
     sudo virsh domblklist "$(sudo virsh list --name | head -n1)" >"$OUT/libvirt-blocks-attached.txt" 2>"$OUT/libvirt-blocks-attached.stderr" || true
@@ -234,7 +246,7 @@ run() {
     fi
     grep -E '^[0-9a-f]{64}  ' "$OUT/guest-write.txt" | awk '{print $1}' | tail -1 >"$OUT/guest-write.sha256"
     [[ "$(wc -c <"$OUT/guest-write.sha256")" == 65 ]] || { echo 'guest write checksum was not captured' >&2; exit 1; }
-    if ! native_api -X DELETE "$native_base/volume/volume_attachment/$attachment_id" \
+    if ! compute_api -X DELETE "$compute_base/servers/$server_id/os-volume_attachments/$attachment_id" \
       >"$OUT/volume-detach-response.json" 2>"$OUT/volume-detach.stderr"; then
       record volume_detach_failed
       exit 1
@@ -248,15 +260,15 @@ run() {
     wait_compute_agent_lease "$restart_marker" || { record compute_agent_reconnect_failed; exit 1; }
     sudo -n systemctl show o3k-storage.service --property=ActiveState,SubState,ActiveEnterTimestamp >"$OUT/storage-restart-status.txt"
     sudo -n systemctl show o3kd.service --property=ActiveState,SubState,ActiveEnterTimestamp >"$OUT/controller-restart-status.txt"
-    if ! native_api -H "Idempotency-Key: $PREFIX-attach-2" -X POST -d "{\"api_version\":\"o3k.io/v1\",\"kind\":\"volume:volume_attachment\",\"spec\":{\"source\":{\"server_id\":\"$server_id\",\"volume_id\":\"$volume_id\"}}}" \
-      "$native_base/volume/volume_attachment" \
+    if ! compute_api -X POST -d "{\"volumeAttachment\":{\"volumeId\":\"$volume_id\"}}" \
+      "$compute_base/servers/$server_id/os-volume_attachments" \
       >"$OUT/volume-reattach-response.json" 2>"$OUT/volume-reattach.stderr"; then
       record volume_reattach_failed
       exit 1
     fi
-    attachment_id="$(jq -er '.resource_id // .resource.metadata.id // .metadata.id' "$OUT/volume-reattach-response.json")"
+    attachment_id="$(jq -er '.volumeAttachment.attachment_id // .volumeAttachment.id' "$OUT/volume-reattach-response.json")"
     printf '%s\n' "$attachment_id" >"$OUT/attachment.id"
-    wait_native_state volume_attachment "$attachment_id" attached "$OUT/attachment-reattached.json" || { record native_attachment_reattach_failed; exit 1; }
+    compute_api "$compute_base/servers/$server_id/os-volume_attachments/$attachment_id" >"$OUT/attachment-reattached.json" || { record native_attachment_reattach_failed; exit 1; }
     if ! guest "$server_id" 'set -eu; root=$(findmnt -no SOURCE /); rootpk=$(lsblk -no PKNAME "$root" | tr -d " "); disks=; for i in $(seq 1 30); do disks=$(lsblk -dn -o NAME,TYPE,SIZE | awk -v r="$rootpk" '\''$2=="disk" && $1!=r && ($3 ~ /G$|T$/) {print $1}'\''); [ -n "$disks" ] && break; sleep 2; done; lsblk -o NAME,TYPE,PKNAME,MOUNTPOINT,SERIAL,SIZE; printf "selected_disks=%s\\n" "$disks"; set -- $disks; test "$#" -eq 1; sudo mkdir -p /mnt/o3k-ea; sudo mount "/dev/$1" /mnt/o3k-ea; sudo sha256sum /mnt/o3k-ea/data; sudo umount /mnt/o3k-ea' >"$OUT/guest-reattach.txt" 2>"$OUT/guest-reattach.stderr"; then
       record guest_volume_reattach_failed
       exit 1
@@ -264,19 +276,21 @@ run() {
     grep -Fq "$(<"$OUT/guest-write.sha256")" "$OUT/guest-reattach.txt" || { echo 'guest checksum mismatch after reattach' >&2; exit 1; }
     openstack server stop "$server_id"
     wait_server "$server_id" SHUTOFF
+    openstack server show "$server_id" -f json >"$OUT/server-stopped.json"
     openstack server start "$server_id"
     wait_server "$server_id" ACTIVE
+    openstack server show "$server_id" -f json >"$OUT/server-started.json"
     openstack server reboot --hard "$server_id"
     wait_server "$server_id" ACTIVE
+    openstack server show "$server_id" -f json >"$OUT/server-rebooted.json"
   else
     record native_volume_create_failed
     exit 1
   fi
   if [[ "${EA_ATTACHMENT_RACE:-0}" == 1 && -n "${volume_id:-}" ]]; then
-    # Race the supported native detach operation against server deletion.
-    # The Nova volume command targets the external Cinder compatibility
-    # surface and cannot exercise an O3K-native attachment.
-    native_api -X DELETE "$native_base/volume/volume_attachment/$attachment_id" \
+    # Race the supported Nova-compatible attachment detach operation against
+    # server deletion. Native volume state remains owned by O3K storage.
+    compute_api -X DELETE "$compute_base/servers/$server_id/os-volume_attachments/$attachment_id" \
       >"$OUT/delete-attached-detach.out" 2>"$OUT/delete-attached-detach.err" &
     local detach_pid=$!
     if openstack server delete "$server_id" >"$OUT/delete-attached.out" 2>"$OUT/delete-attached.err"; then
@@ -302,11 +316,13 @@ run() {
 }
 
 cleanup() {
-  local id cleanup_failed=0 native_base
+  local id cleanup_failed=0 native_base project_id compute_base
   native_base="${O3K_NATIVE_API_URL:-http://127.0.0.1:18080/o3k/v1}"
+  project_id="$(openstack token issue -f value -c project_id 2>/dev/null || true)"
+  compute_base="${O3K_COMPUTE_ENDPOINT:-http://127.0.0.1:18080/v2.1/$project_id}"
   if [[ -s "$OUT/attachment.id" ]]; then
     id="$(<"$OUT/attachment.id")"
-    native_api -X DELETE "$native_base/volume/volume_attachment/$id" >"$OUT/cleanup-attachment-delete.json" 2>"$OUT/cleanup-attachment-delete.stderr" || true
+    compute_api -X DELETE "$compute_base/servers/$(<"$OUT/server.id")/os-volume_attachments/$id" >"$OUT/cleanup-attachment-delete.json" 2>"$OUT/cleanup-attachment-delete.stderr" || true
     if [[ -s "$OUT/volume.id" ]] && ! wait_native_state volumes "$(<"$OUT/volume.id")" available "$OUT/cleanup-volume-available.json"; then
       cleanup_failed=1
     fi
