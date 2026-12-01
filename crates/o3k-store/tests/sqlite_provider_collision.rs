@@ -74,7 +74,7 @@ async fn sqlite_provider_collision_fails_closed_and_preserves_owner() -> Result<
     let collision = store.register_provider("shared-node", &[]).await;
     match collision {
         Err(err) => assert!(
-            matches!(err, StoreError::PlacementProviderNotFound),
+            matches!(err, StoreError::ProviderReferenceAlreadyExists),
             "foreign collision must fail closed without creating a row: {err:?}"
         ),
         Ok(record) => {
@@ -133,7 +133,7 @@ async fn sqlite_provider_collision_preserves_draining_and_deleted_holders() -> R
         let collision = store.register_provider(node_id, &[]).await;
         match collision {
             Err(err) => assert!(
-                matches!(err, StoreError::PlacementProviderNotFound),
+                matches!(err, StoreError::ProviderReferenceAlreadyExists),
                 "collision against a {state} holder must fail closed: {err:?}"
             ),
             Ok(record) => {
