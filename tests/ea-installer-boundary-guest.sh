@@ -4,6 +4,7 @@ set -Eeuo pipefail
 # Real-host driver for #1268. It intentionally refuses to allocate a guest
 # unless the operator explicitly authorizes disposable TestLab resources.
 : "${O3K_EA_GUEST_IMAGE:?set O3K_EA_GUEST_IMAGE to an Ubuntu 24.04 image}"
+: "${O3K_EA_GUEST_IMAGE_SHA256:?set the expected Ubuntu 24.04 image SHA-256}"
 : "${O3K_EA_ARTIFACT:?set O3K_EA_ARTIFACT to the source-bound installer artifact}"
 : "${O3K_EA_STATEMENT:?set O3K_EA_STATEMENT to the signed admission statement}"
 : "${O3K_EA_SIGNATURE:?set O3K_EA_SIGNATURE to the admission signature}"
@@ -41,6 +42,13 @@ command -v uuidgen >/dev/null || { echo 'NOT_RUN: uuidgen unavailable' >&2; exit
 [[ -f "$O3K_EA_GUEST_IMAGE" && -f "$O3K_EA_ARTIFACT" && -f "$O3K_EA_STATEMENT" &&
   -f "$O3K_EA_SIGNATURE" && -f "$O3K_EA_PUBLIC_KEY" ]] || {
   echo 'NOT_RUN: guest image or authenticated artifact missing' >&2; exit 78;
+}
+[[ "$O3K_EA_GUEST_IMAGE_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || {
+  echo 'NOT_RUN: expected guest image digest is malformed' >&2; exit 78;
+}
+guest_image_sha="$(sha256sum "$O3K_EA_GUEST_IMAGE" | awk '{print $1}')"
+[[ "$guest_image_sha" == "${O3K_EA_GUEST_IMAGE_SHA256,,}" ]] || {
+  echo 'NOT_RUN: guest image digest mismatch' >&2; exit 78;
 }
 [[ "$O3K_EA_EXPECTED_SHA256" =~ ^[0-9a-fA-F]{64}$ && "$O3K_EA_SOURCE_SHA" =~ ^[0-9a-fA-F]{40,64}$ && "$O3K_EA_TREE_SHA" =~ ^[0-9a-fA-F]{40,64}$ ]] || {
   echo 'NOT_RUN: source-bound digest/source/tree inputs are malformed' >&2; exit 78;
@@ -98,6 +106,7 @@ PY
 root_base="${O3K_EA_EVIDENCE_DIR:-$PWD/ea-installer-boundary-evidence}"
 mkdir -p -- "$root_base"
 root="$(mktemp -d "$root_base/run-XXXXXX")" || { echo 'NOT_RUN: unable to allocate unique evidence directory' >&2; exit 78; }
+printf 'image=%s\nimage_sha256=%s\n' "$O3K_EA_GUEST_IMAGE" "$guest_image_sha" >"$root/guest-image-binding"
 name="o3kint-1268-${RANDOM}-${RANDOM}"
 storage_vg="o3k${RANDOM}${RANDOM}"
 storage_pool=o3kpool
