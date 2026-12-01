@@ -1130,21 +1130,54 @@ impl PlacementRepository for PostgresStore {
         .bind(&provider.state)
         .bind(provider.generation as i64)
         .execute(&mut *tx)
-        .await
-        .map_err(StoreError::Database)?;
+        .await;
+        let inserted = match inserted {
+            Ok(result) => result,
+            Err(error) => {
+                drop(tx);
+                log_provider_registration_failure(
+                    self,
+                    "import_provider.insert",
+                    &provider.node_id,
+                    &error,
+                )
+                .await;
+                return Err(StoreError::Database(error));
+            }
+        };
         if inserted.rows_affected() != 1 {
+            drop(tx);
+            tracing::warn!(
+                target: "o3k.placement.registration",
+                operation = "import_provider.insert",
+                requested_provider_id = %provider.id,
+                requested_node_id = %provider.node_id,
+                error_kind = "identity_conflict",
+                transaction_outcome = "rolled_back",
+                "provider import rejected"
+            );
             return Err(StoreError::ProviderReferenceAlreadyExists);
         }
 
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE placement_providers SET parent_provider_id = $1, location = $2 WHERE id = $3",
         )
         .bind(&provider.parent_provider_id)
         .bind(&provider.location)
         .bind(&provider.id)
         .execute(&mut *tx)
-        .await
-        .map_err(StoreError::Database)?;
+        .await;
+        if let Err(error) = updated {
+            drop(tx);
+            log_provider_registration_failure(
+                self,
+                "import_provider.metadata",
+                &provider.node_id,
+                &error,
+            )
+            .await;
+            return Err(StoreError::Database(error));
+        }
         sqlx::query("DELETE FROM placement_provider_traits WHERE provider_id = $1")
             .bind(&provider.id)
             .execute(&mut *tx)
@@ -1170,7 +1203,7 @@ impl PlacementRepository for PostgresStore {
         }
 
         for inv in &provider.inventories {
-            sqlx::query(
+            let result = sqlx::query(
                 "INSERT INTO placement_inventories (provider_id, resource_class, total, reserved, allocation_ratio, used)
                  VALUES ($1, $2, $3, $4, $5, $6)
                  ON CONFLICT (provider_id, resource_class) DO UPDATE
@@ -1183,11 +1216,30 @@ impl PlacementRepository for PostgresStore {
             .bind(inv.allocation_ratio)
             .bind(inv.used as i64)
             .execute(&mut *tx)
-            .await
-            .map_err(StoreError::Database)?;
+            .await;
+            if let Err(error) = result {
+                drop(tx);
+                log_provider_registration_failure(
+                    self,
+                    "import_provider.inventory",
+                    &provider.node_id,
+                    &error,
+                )
+                .await;
+                return Err(StoreError::Database(error));
+            }
         }
 
-        tx.commit().await.map_err(StoreError::Database)?;
+        if let Err(error) = tx.commit().await {
+            log_provider_registration_failure(
+                self,
+                "import_provider.commit",
+                &provider.node_id,
+                &error,
+            )
+            .await;
+            return Err(StoreError::Database(error));
+        }
         Ok(())
     }
 }
