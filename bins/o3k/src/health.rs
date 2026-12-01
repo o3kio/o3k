@@ -435,6 +435,13 @@ mod tests {
     };
 
     fn tls_fixture(response: &'static [u8]) -> (String, tempfile::TempDir, thread::JoinHandle<()>) {
+        tls_fixture_with_delay(response, std::time::Duration::ZERO)
+    }
+
+    fn tls_fixture_with_delay(
+        response: &'static [u8],
+        delay: std::time::Duration,
+    ) -> (String, tempfile::TempDir, thread::JoinHandle<()>) {
         use openssl::{
             asn1::Asn1Time,
             hash::MessageDigest,
@@ -478,6 +485,7 @@ mod tests {
             };
             let mut request = [0u8; 1024];
             let _ = stream.read(&mut request);
+            thread::sleep(delay);
             stream.write_all(response).unwrap();
             let _ = stream.shutdown();
         });
@@ -611,6 +619,21 @@ mod tests {
         assert!(
             super::tls_get_with_ca(&url, None, Some(&malformed_dir.path().join("ca.pem"))).is_err()
         );
+        join.join().unwrap();
+    }
+
+    #[test]
+    fn tls_get_read_timeout_is_bounded() {
+        let _guard = ca_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (url, dir, join) = tls_fixture_with_delay(
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+            std::time::Duration::from_secs(4),
+        );
+        let started = std::time::Instant::now();
+        assert!(super::tls_get_with_ca(&url, None, Some(&dir.path().join("ca.pem"))).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(4));
         join.join().unwrap();
     }
 }
