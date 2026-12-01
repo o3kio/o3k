@@ -258,7 +258,9 @@ for service in postgresql o3kd o3k-compute o3k-storage; do
   systemctl is-active "$service" 2>/dev/null || true
 done
 printf '%s\n' 'pg_isready_begin'; pg_isready 2>&1 || true
-printf 'api_readiness='; curl -fsS --max-time 5 http://127.0.0.1:8774/health 2>/dev/null | tr '\n' ' ' || true; printf '\n'
+if curl -fsS --max-time 5 http://127.0.0.1:18080/healthz >/dev/null 2>&1; then printf 'api_readiness_status=0\n'; else printf 'api_readiness_status=1\n'; fi
+if count=$(sudo -n -u postgres psql -d o3k -Atqc 'select count(*) from _sqlx_migrations' 2>/dev/null) && [[ "$count" =~ ^[0-9]+$ ]]; then printf 'migration_status=0\nmigration_count=%s\n' "$count"; else printf 'migration_status=1\nmigration_count=unknown\n'; fi
+if test -f /etc/o3k/storage/o3k-storage.env; then printf '%s\n' storage_scope_begin; grep -E '^O3K_STORAGE_(VOLUME_GROUP|THIN_POOL|NAMESPACE|INSTALLATION_ID_FILE)=' /etc/o3k/storage/o3k-storage.env || true; printf '%s\n' storage_scope_end; fi
 REMOTE_STATE
 }
 
@@ -270,6 +272,11 @@ require_boundary_evidence() {
   grep -Fq 'release_manifest_begin' "$evidence" || return 1
   grep -Fq 'service=postgresql state=' "$evidence" || return 1
   grep -Fq 'pg_isready' "$evidence" || return 1
+  grep -Fq 'api_readiness_status=0' "$evidence" || return 1
+  grep -Fq 'migration_status=0' "$evidence" || return 1
+  grep -Eq '^migration_count=[1-9][0-9]*$' "$evidence" || return 1
+  grep -Fq storage_scope_begin "$evidence" || return 1
+  grep -Fq O3K_STORAGE_VOLUME_GROUP= "$evidence" || return 1
 }
 "${remote[@]}" 'mkdir -p "$HOME/o3k-ea-1268"'
 scp "${scp_opts[@]}" "$O3K_EA_ARTIFACT" "eaoperator@$ip:$HOME/o3k-ea-1268/artifact" 
@@ -309,19 +316,21 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   set -e
   printf 'retry_status=%s\n' "$retry_status" >>"$boundary_root/status"
   capture_guest_state "$boundary_root/state-after-retry.txt"
+  "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-after-retry.tgz" || retry_status=99
   if [[ "$retry_status" == 0 ]]; then
     require_boundary_evidence "$boundary_root/state-after-retry.txt" || retry_status=99
   fi
   if [[ "$retry_status" == 0 ]]; then
+    printf 'result=PASS\n' >>"$boundary_root/status"
     "$O3K_EA_VALIDATE_SCRIPT" "$boundary_root" || retry_status=99
   fi
   if [[ "$retry_status" == 0 ]]; then
-    printf 'result=PASS\n' >>"$boundary_root/status"
+    :
   else
+    sed -i '/^result=/d' "$boundary_root/status"
     printf 'result=FAIL\n' >>"$boundary_root/status"
     campaign_failed=1
   fi
-  "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-after-retry.tgz" || true
 done
 if [[ "$campaign_failed" == 1 ]]; then
   echo 'FAIL: one or more publication boundaries failed; evidence retained' >&2

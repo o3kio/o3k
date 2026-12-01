@@ -25,6 +25,12 @@ require_line="$(grep -n 'require_boundary_evidence \"\$boundary_root/state-after
   echo 'retry evidence must be captured before validation' >&2
   exit 1
 }
+archive_line="$(grep -n 'state-after-retry.tgz' "$driver" | tail -1 | cut -d: -f1)"
+validate_line="$(grep -n 'O3K_EA_VALIDATE_SCRIPT' "$driver" | tail -1 | cut -d: -f1)"
+[[ -n "$archive_line" && -n "$validate_line" && "$archive_line" -lt "$validate_line" ]] || { echo 'archive must precede validation' >&2; exit 1; }
+grep -Fq 'http://127.0.0.1:18080/healthz' "$driver"
+grep -Fq 'migration_count=' "$driver"
+grep -Fq 'storage_scope_begin' "$driver"
 grep -Fq 'provision_phase=prepared' "$driver"
 grep -Fq 'virsh -c qemu:///system undefine "$name"' "$driver"
 grep -Fq 'provision_phase=running' "$driver"
