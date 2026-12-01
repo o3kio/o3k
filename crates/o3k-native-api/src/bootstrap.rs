@@ -88,7 +88,11 @@ pub trait BootstrapWorkflow: Send + Sync {
         request: InitRequest,
         bootstrap_secret: Option<&str>,
     ) -> Result<InitResponse, BootstrapFailure>;
-    async fn join(&self, request: JoinRequest) -> Result<JoinResponse, BootstrapFailure>;
+    async fn join(
+        &self,
+        request: JoinRequest,
+        request_id: &str,
+    ) -> Result<JoinResponse, BootstrapFailure>;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -140,12 +144,13 @@ pub async fn init(State(state): State<NativeApiState>, request: Request) -> Resp
 
 pub async fn join(
     State(state): State<NativeApiState>,
+    request_id: crate::auth::RequestId,
     Json(request): Json<JoinRequest>,
 ) -> Response {
     let Some(workflow) = state.bootstrap_workflow.as_ref() else {
         return fail(BootstrapFailure::Unavailable);
     };
-    match workflow.join(request).await {
+    match workflow.join(request, &request_id.0).await {
         Ok(response) => Json(response).into_response(),
         Err(error) => fail(error),
     }
@@ -174,7 +179,11 @@ mod tests {
             Err(BootstrapFailure::Internal)
         }
 
-        async fn join(&self, _request: JoinRequest) -> Result<JoinResponse, BootstrapFailure> {
+        async fn join(
+            &self,
+            _request: JoinRequest,
+            _request_id: &str,
+        ) -> Result<JoinResponse, BootstrapFailure> {
             Err(BootstrapFailure::Unauthorized)
         }
     }

@@ -576,7 +576,11 @@ impl BootstrapWorkflow for BootstrapAdapter {
         })
     }
 
-    async fn join(&self, request: JoinRequest) -> Result<JoinResponse, BootstrapFailure> {
+    async fn join(
+        &self,
+        request: JoinRequest,
+        request_id: &str,
+    ) -> Result<JoinResponse, BootstrapFailure> {
         if request.agent_id.trim().is_empty()
             || request.agent_epoch.trim().is_empty()
             || request.enrollment_token.trim().is_empty()
@@ -761,6 +765,7 @@ impl BootstrapWorkflow for BootstrapAdapter {
                         canonical_node_id = %request.agent_id,
                         agent_principal = %request.agent_id,
                         agent_epoch = %request.agent_epoch,
+                        request_id,
                         controller_instance_id = ?std::env::var("O3K_CONTROLLER_INSTANCE_ID").ok(),
                         process_id = std::process::id(),
                         enrollment_order = "agent_reprojection_before_building_block_readiness",
@@ -773,6 +778,7 @@ impl BootstrapWorkflow for BootstrapAdapter {
                         canonical_node_id = %request.agent_id,
                         agent_principal = %request.agent_id,
                         agent_epoch = %request.agent_epoch,
+                        request_id,
                         controller_instance_id = ?std::env::var("O3K_CONTROLLER_INSTANCE_ID").ok(),
                         process_id = std::process::id(),
                         transaction_outcome = "replay_registration_rejected",
@@ -856,6 +862,7 @@ impl BootstrapWorkflow for BootstrapAdapter {
             agent_principal = %request.agent_id,
             agent_epoch = %request.agent_epoch,
             enrollment_grant_id = ?grant_id,
+            request_id,
             certificate_fingerprint = %fingerprint,
             controller_instance_id = ?controller_instance_id,
             process_id = std::process::id(),
@@ -912,6 +919,7 @@ impl BootstrapWorkflow for BootstrapAdapter {
                     agent_principal = %request.agent_id,
                     agent_epoch = %request.agent_epoch,
                     enrollment_grant_id = ?grant_id,
+                    request_id,
                     certificate_fingerprint = %fingerprint,
                     controller_instance_id = ?controller_instance_id,
                     process_id = std::process::id(),
