@@ -10,6 +10,22 @@ use crate::{
 
 use super::PostgresStore;
 
+fn bounded_log_value(value: &str, limit: usize) -> String {
+    let mut output = String::new();
+    for character in value.chars() {
+        if output.chars().count() >= limit {
+            output.push('…');
+            break;
+        }
+        output.push(if character.is_control() {
+            '�'
+        } else {
+            character
+        });
+    }
+    output
+}
+
 fn provider_registration_error_fields(
     error: &sqlx::Error,
 ) -> (Option<String>, Option<String>, &'static str) {
@@ -44,7 +60,7 @@ async fn log_provider_registration_failure(
     error: &sqlx::Error,
 ) {
     let existing = sqlx::query(
-        "SELECT id, node_id, state, generation FROM placement_providers WHERE node_id = $1 ORDER BY id",
+        "SELECT id, node_id, state, generation FROM placement_providers WHERE node_id = $1 ORDER BY id LIMIT 16",
     )
     .bind(node_id)
     .fetch_all(&store.pool)
@@ -61,9 +77,9 @@ async fn log_provider_registration_failure(
         .map(|row| {
             format!(
                 "id={} node_id={} state={} generation={}",
-                row.get::<String, _>("id"),
-                row.get::<String, _>("node_id"),
-                row.get::<String, _>("state"),
+                bounded_log_value(&row.get::<String, _>("id"), 128),
+                bounded_log_value(&row.get::<String, _>("node_id"), 128),
+                bounded_log_value(&row.get::<String, _>("state"), 64),
                 row.get::<i64, _>("generation")
             )
         })
@@ -76,11 +92,11 @@ async fn log_provider_registration_failure(
         installation_identity = "unavailable",
         request_id = "unavailable",
         bootstrap_phase = "unavailable",
-        controller_instance_id = ?std::env::var("O3K_CONTROLLER_INSTANCE_ID").ok(),
+        controller_instance_id = ?std::env::var("O3K_CONTROLLER_INSTANCE_ID").ok().map(|value| bounded_log_value(&value, 128)),
         process_id = std::process::id(),
-        node_id,
-        sqlstate = ?sqlstate,
-        constraint = ?constraint,
+        node_id = %bounded_log_value(node_id, 128),
+        sqlstate = ?sqlstate.as_deref().map(|value| bounded_log_value(value, 32)),
+        constraint = ?constraint.as_deref().map(|value| bounded_log_value(value, 128)),
         error_kind,
         existing_provider_rows = ?rows,
         existing_provider_rows_status,
