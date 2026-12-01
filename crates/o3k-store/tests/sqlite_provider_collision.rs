@@ -97,13 +97,14 @@ async fn sqlite_provider_collision_fails_closed_and_preserves_owner() -> Result<
         "the colliding registration must not leave a provider row behind"
     );
 
-    // The legitimate owner can still re-register by its canonical id. SQLite
-    // does not repair the stale node_id here (unlike the PostgreSQL upsert);
-    // the pinned guarantee is that the row survives the collision intact.
-    let re_registered = store.register_provider("provider-alpha", &[]).await?;
-    assert_eq!(re_registered.generation, 5);
-    assert_eq!(re_registered.node_id, "shared-node");
-    assert_eq!(re_registered.state, "Enabled");
+    // The stale owner mapping is also rejected until an explicit, authoritative
+    // repair restores the identity invariant; registration must not silently
+    // adopt or rewrite the row.
+    let re_registered = store.register_provider("provider-alpha", &[]).await;
+    assert!(matches!(
+        re_registered,
+        Err(StoreError::ProviderReferenceAlreadyExists)
+    ));
 
     raw.close().await;
     Ok(())

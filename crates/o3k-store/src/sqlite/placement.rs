@@ -48,14 +48,14 @@ impl SqliteStore {
             .execute(&mut *connection)
             .await
             .map_err(StoreError::Database)?;
-            let stored_node_id: String = sqlx::query_scalar(
+            let stored_node_id: Option<String> = sqlx::query_scalar(
                 "SELECT node_id FROM placement_providers WHERE id = ?",
             )
             .bind(node_id)
-            .fetch_one(&mut *connection)
+            .fetch_optional(&mut *connection)
             .await
             .map_err(StoreError::Database)?;
-            if stored_node_id != node_id {
+            if stored_node_id.as_deref() != Some(node_id) {
                 return Err(StoreError::ProviderReferenceAlreadyExists);
             }
             let used = SqliteStore::recompute_placement_used(&mut connection, node_id, inventories)
@@ -785,14 +785,14 @@ impl SqliteStore {
             .execute(&mut *connection)
             .await
             .map_err(StoreError::Database)?;
-            let stored_node_id: String = sqlx::query_scalar(
+            let stored_node_id: Option<String> = sqlx::query_scalar(
                 "SELECT node_id FROM placement_providers WHERE id = ?",
             )
             .bind(node_id)
-            .fetch_one(&mut *connection)
+            .fetch_optional(&mut *connection)
             .await
             .map_err(StoreError::Database)?;
-            if stored_node_id != node_id {
+            if stored_node_id.as_deref() != Some(node_id) {
                 return Err(StoreError::ProviderReferenceAlreadyExists);
             }
             let used = SqliteStore::recompute_placement_used(&mut connection, node_id, inventories)
@@ -847,14 +847,14 @@ impl SqliteStore {
             .execute(&mut *connection)
             .await
             .map_err(StoreError::Database)?;
-            let stored_node_id: String = sqlx::query_scalar(
+            let stored_node_id: Option<String> = sqlx::query_scalar(
                 "SELECT node_id FROM placement_providers WHERE id = ?",
             )
             .bind(node_id)
-            .fetch_one(&mut *connection)
+            .fetch_optional(&mut *connection)
             .await
             .map_err(StoreError::Database)?;
-            if stored_node_id != node_id {
+            if stored_node_id.as_deref() != Some(node_id) {
                 return Err(StoreError::ProviderReferenceAlreadyExists);
             }
             sqlx::query(
@@ -871,14 +871,14 @@ impl SqliteStore {
                 .execute(&mut *connection)
                 .await
                 .map_err(StoreError::Database)?;
-            let stored_node_id: String = sqlx::query_scalar(
+            let stored_node_id: Option<String> = sqlx::query_scalar(
                 "SELECT node_id FROM placement_providers WHERE id = ?",
             )
             .bind(node_id)
-            .fetch_one(&mut *connection)
+            .fetch_optional(&mut *connection)
             .await
             .map_err(StoreError::Database)?;
-            if stored_node_id != node_id {
+            if stored_node_id.as_deref() != Some(node_id) {
                 return Err(StoreError::ProviderReferenceAlreadyExists);
             }
             let used = SqliteStore::recompute_placement_used(&mut connection, node_id, inventories)
