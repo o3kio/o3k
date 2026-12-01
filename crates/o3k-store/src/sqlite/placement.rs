@@ -43,6 +43,10 @@ fn log_sqlite_provider_failure(
             .map(|value| bounded(value, limit))
             .unwrap_or_else(|| "unavailable".to_owned())
     };
+    let controller_instance_id = std::env::var("O3K_CONTROLLER_INSTANCE_ID")
+        .ok()
+        .map(|value| bounded(&value, 128))
+        .unwrap_or_else(|| "unavailable".to_owned());
     tracing::warn!(
         target: "o3k.placement.registration",
         event_name = "provider_registration_diagnostic",
@@ -69,7 +73,7 @@ fn log_sqlite_provider_failure(
         },
         existing_provider_rows = "unavailable",
         existing_provider_rows_status = "sqlite_row_snapshot_not_collected",
-        controller_instance_id = "unavailable",
+        controller_instance_id = %controller_instance_id,
         process_id = std::process::id(),
         "correlated SQLite placement provider mutation failure"
     );

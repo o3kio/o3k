@@ -264,6 +264,8 @@ async fn postgres_p13_f1_concurrent_mismatched_identity_fails_closed() {
         assert_eq!(field("request_id"), Some("request-test�control"));
         assert_eq!(field("authenticated_agent_identity"), Some("agent-test"));
         assert_eq!(field("authenticated_agent_epoch"), Some("epoch-test"));
+        assert!(field("controller_instance_id").is_some());
+        assert!(field("process_id").is_some());
         assert_eq!(
             field("bootstrap_phase"),
             Some("agent-registration-then-provider-registration")

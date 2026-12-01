@@ -156,6 +156,8 @@ async fn sqlite_registration_failure_emits_bounded_backend_parity_event() -> Res
         assert_eq!(field("constraint"), Some("unavailable"));
         assert_eq!(field("origin"), Some("authenticated-join"));
         assert_eq!(field("site_identity"), Some("site�control"));
+        assert!(field("controller_instance_id").is_some());
+        assert!(field("process_id").is_some());
         assert_eq!(
             field("existing_provider_rows_status"),
             Some("sqlite_row_snapshot_not_collected")
