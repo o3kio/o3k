@@ -127,6 +127,11 @@ wait_compute_agent_lease() {
 guest_ip() {
   openstack server show "$1" -f json | jq -r '[.addresses[][]? | if type == "string" then . else .addr? end] | map(select(type == "string" and test("^[0-9.]+$")))[0] // empty'
 }
+guest_target() {
+  local ip; ip="$(guest_ip "$1")"
+  [[ -n "$ip" ]] || { echo 'workload guest has no IPv4 address' >&2; return 1; }
+  printf '%s@%s\n' "$GUEST_USER" "$ip"
+}
 guest() {
   : "${EA_GUEST_SSH_KEY:?set EA_GUEST_SSH_KEY for guest verification}"
   : "${EA_GUEST_KNOWN_HOSTS:?set EA_GUEST_KNOWN_HOSTS with the pinned guest host key}"
@@ -163,7 +168,7 @@ guest() {
     sleep 5
   done
   [[ "$reachable" == 1 ]] || { echo 'guest SSH transport did not become ready' >&2; return 1; }
-  ssh -i "$EA_GUEST_SSH_KEY" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$EA_GUEST_KNOWN_HOSTS" -o HostKeyAlias="$EA_GUEST_HOST_KEY_ALIAS" "$GUEST_USER@$ip" "${@:2}"
+  ssh -i "$EA_GUEST_SSH_KEY" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$EA_GUEST_KNOWN_HOSTS" -o HostKeyAlias="$EA_GUEST_HOST_KEY_ALIAS" "$(guest_target "$1")" "${@:2}"
 }
 
 readiness() {
@@ -403,4 +408,4 @@ cleanup() {
   fi
 }
 
-case "${1:-}" in readiness) readiness ;; run) run ;; cleanup) cleanup ;; *) echo "usage: $0 readiness|run|cleanup" >&2; exit 2 ;; esac
+case "${1:-}" in readiness) readiness ;; run) run ;; cleanup) cleanup ;; guest-target) guest_target "${2:?server id required}" ;; *) echo "usage: $0 readiness|run|cleanup|guest-target" >&2; exit 2 ;; esac
