@@ -32,6 +32,20 @@ if foreign_before != foreign_after:
     raise SystemExit("foreign LVM/database evidence changed")
 status = root / "status"
 fields = dict(line.split("=", 1) for line in status.read_text().splitlines() if "=" in line)
+if fields.get("expected_disposition") == "clean_rebuild_required":
+    if fields.get("expected_retry") != "2" or fields.get("retry_status") != "2" or fields.get("result") != "PASS":
+        raise SystemExit("non-resumable boundary did not fail closed")
+    for name in ("state-before-retry.tgz", "state-after-retry.tgz"):
+        if not (root / name).is_file() or (root / name).stat().st_size == 0:
+            raise SystemExit(f"missing {name}")
+    if (root / "post-retry-snapshot.json").exists():
+        raise SystemExit("non-resumable boundary unexpectedly produced completion evidence")
+    before = (root / "state-before-retry.txt").read_bytes()
+    after = (root / "state-after-retry.txt").read_bytes()
+    if before != after:
+        raise SystemExit("fail-closed retry mutated durable state")
+    print("PASS")
+    raise SystemExit(0)
 if fields.get("first_status") != "97" or fields.get("retry_status") != "0" or fields.get("result") != "PASS":
     raise SystemExit("boundary status is not a successful 97/0 result")
 for name in ("state-before-retry.tgz", "state-after-retry.tgz"):

@@ -393,6 +393,14 @@ for boundary in "$O3K_EA_BOUNDARY"; do
     continue
   fi
   cp -- "$boundary_root/state-after-interruption.txt" "$boundary_root/state-before-retry.txt"
+  expected_retry=0
+  expected_disposition=resumable
+  case "$boundary" in
+    payload|identity)
+      expected_retry=2
+      expected_disposition=clean_rebuild_required
+      ;;
+  esac
   export O3K_EA_GUEST_IP="$ip" O3K_EA_SSH_KEY="$key" O3K_EA_KNOWN_HOSTS="$known_hosts"
   export O3K_EA_REMOTE_USER=eaoperator O3K_EA_STORAGE_VG="$storage_vg" O3K_EA_STORAGE_POOL="$storage_pool"
   set +e
@@ -403,6 +411,20 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   capture_guest_state "$boundary_root/state-after-retry.txt"
   "${remote[@]}" "set -euo pipefail; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d postgres -Atqc \"select datname||'|'||pg_get_userbyid(datdba)||'|'||pg_encoding_to_char(encoding)||'|'||datcollate||'|'||datctype||'|'||datallowconn||'|'||datconnlimit from pg_database where datname='$foreign_db'\"; sudo -n -u postgres pg_dump -d '$foreign_db' | sha256sum; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$boundary_root/foreign-after.txt" || retry_status=99
   "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-after-retry.tgz" || retry_status=99
+  printf 'expected_retry=%s\nexpected_disposition=%s\n' "$expected_retry" "$expected_disposition" >>"$boundary_root/status"
+  if [[ "$expected_disposition" == clean_rebuild_required ]]; then
+    if [[ "$retry_status" == "$expected_retry" ]] && cmp -s "$boundary_root/state-before-retry.txt" "$boundary_root/state-after-retry.txt" && cmp -s "$root/foreign-before.txt" "$boundary_root/foreign-after.txt"; then
+      printf 'result=PASS\n' >>"$boundary_root/status"
+      "$O3K_EA_VALIDATE_SCRIPT" "$boundary_root" "$actual_sha" "$root/foreign-before.txt" "$root/artifact.sha256" "$root/guest-artifact.sha256" || retry_status=99
+    else
+      retry_status=99
+    fi
+    if [[ "$retry_status" == 0 ]]; then continue; fi
+    sed -i '/^result=/d' "$boundary_root/status"
+    printf 'result=FAIL\n' >>"$boundary_root/status"
+    campaign_failed=1
+    continue
+  fi
   if [[ "$retry_status" == 0 ]]; then
     python3 - "$boundary_root/post-retry-snapshot.json" "$actual_sha" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" "$expected_bundle_manifest_sha256" "$O3K_EA_EXPECTED_MIGRATIONS_SHA256" "$boundary_root/state-before-retry.txt" "$boundary_root/state-after-retry.txt" "$root/foreign-before.txt" "$boundary_root/foreign-after.txt" "$storage_vg" "$storage_pool" <<'PY' || retry_status=99
 import hashlib, json, pathlib, sys
