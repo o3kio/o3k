@@ -140,7 +140,14 @@ async fn post_json_over_configured_api(url: &str, body: &str) -> Result<(u16, St
         "http" | "https" => {}
         _ => return Err("API URL must use http or https".to_owned()),
     }
-    let client = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder();
+    if let Ok(path) = std::env::var("O3K_API_CA") {
+        let pem = std::fs::read(&path).map_err(|e| format!("cannot read API CA: {e}"))?;
+        let certificate =
+            reqwest::Certificate::from_pem(&pem).map_err(|e| format!("API CA is invalid: {e}"))?;
+        builder = builder.add_root_certificate(certificate);
+    }
+    let client = builder
         .build()
         .map_err(|e| format!("cannot configure API client: {e}"))?;
     let response = client
