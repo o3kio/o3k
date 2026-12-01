@@ -245,10 +245,12 @@ PY
       fi
     done
   else
-    if [[ "$EA_EXISTING" == 1 ]]; then
-      o3k_check_storage_admission existing "$CONFIG_DIR" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" o3k || exit 2
+    if [[ "$EA_EXISTING" == 1 || "$EA_EXISTING" == 2 ]]; then
+      storage_admission_mode=existing
+      [[ "$EA_EXISTING" == 2 ]] && storage_admission_mode=interrupted
+      o3k_check_storage_admission "$storage_admission_mode" "$CONFIG_DIR" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" o3k || exit 2
     fi
-    if [[ "$EA_EXISTING" == 1 ]]; then
+    if [[ "$EA_EXISTING" == 1 || "$EA_EXISTING" == 2 ]]; then
     # Existing EA retries must have a complete, immutable storage scope before
     # any payload/system or LVM mutation.  Missing, replaced, malformed, or
     # ledger-divergent state is ambiguous and therefore fails closed.

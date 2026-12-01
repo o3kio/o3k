@@ -67,6 +67,10 @@ o3k_check_lvm_pre_admission() {
     expected_vg=''
     expected_pool=''
   fi
+  if [[ "$mode" != fresh && ( -z "$expected_vg" || -z "$expected_pool" ) ]]; then
+    echo "existing storage admission lacks authenticated installation identity and ownership key" >&2
+    return 2
+  fi
   while IFS= read -r tag; do
     [[ -z "$tag" ]] && continue
     if [[ "$tag" == o3k_storage_* ]]; then

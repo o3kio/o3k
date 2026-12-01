@@ -29,6 +29,17 @@ if o3k_check_lvm_pre_admission fresh "$temporary/config" vg-test pool o3k 2>/dev
   exit 1
 fi
 
+rm -f "$temporary/config/installation-identity.json" "$temporary/config/storage/ownership.key"
+if o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k 2>/dev/null; then
+  echo 'interrupted admission accepted without identity and ownership key' >&2
+  exit 1
+fi
+cat >"$temporary/config/installation-identity.json" <<'JSON'
+{"payload":{"installation_id":"install-test"}}
+JSON
+printf '%064d\n' 0 >"$temporary/config/storage/ownership.key"
+chmod 0600 "$temporary/config/storage/ownership.key"
+
 LVS_INVENTORY=$'pool:twi-a-tz--\nother:wi-a-----'
 if o3k_check_lvm_pre_admission fresh "$temporary/config" vg-test pool o3k 2>/dev/null; then
   echo 'foreign logical volume was admitted' >&2
