@@ -123,6 +123,9 @@ fn tls_get(url: &str, authorization: Option<&str>) -> Result<o3k::context::HttpR
     let (authority, path) = rest
         .split_once('/')
         .map_or((rest, "/".to_owned()), |(a, p)| (a, format!("/{p}")));
+    if authority.is_empty() || path.contains(['\r', '\n']) {
+        return Err("invalid TLS endpoint authority or path".into());
+    }
     let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
         let (host, rest) = stripped.split_once(']').ok_or("invalid IPv6 endpoint")?;
         (
@@ -132,6 +135,9 @@ fn tls_get(url: &str, authorization: Option<&str>) -> Result<o3k::context::HttpR
     } else {
         let mut parts = authority.split(':');
         let host = parts.next().ok_or("invalid TLS endpoint")?;
+        if host.is_empty() || parts.clone().count() > 1 {
+            return Err("invalid TLS endpoint authority".into());
+        }
         (host.to_owned(), parts.next().unwrap_or("443").to_owned())
     };
     if authority.matches(':').count() > 1 && !authority.starts_with('[') {
