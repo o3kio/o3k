@@ -10,6 +10,10 @@ use crate::{
 
 use super::PostgresStore;
 
+tokio::task_local! {
+    static CONTEXT_AWARE_PROVIDER_MUTATION: bool;
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ProviderRegistrationDiagnostic {
     origin: String,
@@ -136,6 +140,12 @@ async fn log_provider_registration_failure(
     node_id: &str,
     error: &sqlx::Error,
 ) {
+    if CONTEXT_AWARE_PROVIDER_MUTATION
+        .try_with(|enabled| *enabled)
+        .unwrap_or(false)
+    {
+        return;
+    }
     let existing = sqlx::query(
         "SELECT id, node_id, state, generation FROM placement_providers WHERE node_id = $1 ORDER BY id LIMIT 16",
     )
@@ -532,7 +542,9 @@ impl PlacementRepository for PostgresStore {
         inventories: &[PlacementInventoryRecord],
         context: &crate::ProviderMutationContext,
     ) -> Result<PlacementProviderRecord, StoreError> {
-        let result = self.register_provider(node_id, inventories).await;
+        let result = CONTEXT_AWARE_PROVIDER_MUTATION
+            .scope(true, self.register_provider(node_id, inventories))
+            .await;
         if let Err(error) = &result {
             log_provider_registration_failure_with_context(
                 self,
@@ -796,14 +808,17 @@ impl PlacementRepository for PostgresStore {
         metadata: crate::PlacementProviderMetadata<'_>,
         context: &crate::ProviderMutationContext,
     ) -> Result<PlacementProviderRecord, StoreError> {
-        let result = self
-            .register_provider_metadata(
-                metadata.node_id,
-                metadata.inventories,
-                metadata.parent_provider_id,
-                metadata.traits,
-                metadata.failure_domains,
-                metadata.location,
+        let result = CONTEXT_AWARE_PROVIDER_MUTATION
+            .scope(
+                true,
+                self.register_provider_metadata(
+                    metadata.node_id,
+                    metadata.inventories,
+                    metadata.parent_provider_id,
+                    metadata.traits,
+                    metadata.failure_domains,
+                    metadata.location,
+                ),
             )
             .await;
         if let Err(error) = &result {
@@ -923,7 +938,9 @@ impl PlacementRepository for PostgresStore {
         inventories: &[PlacementInventoryRecord],
         context: &crate::ProviderMutationContext,
     ) -> Result<PlacementProviderRecord, StoreError> {
-        let result = self.sync_provider(node_id, state, inventories).await;
+        let result = CONTEXT_AWARE_PROVIDER_MUTATION
+            .scope(true, self.sync_provider(node_id, state, inventories))
+            .await;
         if let Err(error) = &result {
             log_provider_registration_failure_with_context(
                 self,
@@ -1664,7 +1681,9 @@ impl PlacementRepository for PostgresStore {
         provider: &PlacementProviderRecord,
         context: &crate::ProviderMutationContext,
     ) -> Result<(), StoreError> {
-        let result = self.import_provider(provider).await;
+        let result = CONTEXT_AWARE_PROVIDER_MUTATION
+            .scope(true, self.import_provider(provider))
+            .await;
         if let Err(error) = &result {
             log_provider_registration_failure_with_context(
                 self,
