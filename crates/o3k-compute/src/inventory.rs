@@ -14,16 +14,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-fn placement_error_kind(error: &o3k_placement::PlacementError) -> &'static str {
-    match error {
-        o3k_placement::PlacementError::Store(o3k_store::StoreError::Database(_)) => "database",
-        o3k_placement::PlacementError::Store(o3k_store::StoreError::Corrupt(_)) => "corrupt_state",
-        o3k_placement::PlacementError::NotFound => "provider_not_found",
-        o3k_placement::PlacementError::Store(_) => "store_error",
-        _ => "placement_error",
-    }
-}
-
 pub fn agent_inventory(
     capabilities: &AgentCapabilities,
 ) -> BTreeMap<String, o3k_placement::Inventory> {
@@ -105,6 +95,8 @@ pub async fn sync_agent_inventory(
             bootstrap_phase: Some("inventory-publisher".to_owned()),
             ..Default::default()
         };
+        // Store-level contextual diagnostics are the single mutation failure
+        // record; the publisher must not emit a duplicate.
         placement
             .sync_provider_with_context(
                 &snapshot.agent_id,
@@ -112,28 +104,7 @@ pub async fn sync_agent_inventory(
                 published_state,
                 &context,
             )
-            .await
-            .inspect_err(|error| {
-                tracing::warn!(
-                    target: "o3k.compute.inventory",
-                    origin = "inventory_publisher",
-                    site_identity = "unavailable",
-                    installation_identity = "unavailable",
-                    request_id = "unavailable",
-                    bootstrap_phase = "unavailable",
-                    controller_instance_id = ?std::env::var("O3K_CONTROLLER_INSTANCE_ID").ok(),
-                    canonical_node_id = %snapshot.agent_id,
-                    requested_provider_id = %snapshot.agent_id,
-                    agent_principal = %snapshot.agent_id,
-                    agent_epoch = %snapshot.agent_epoch,
-                    provider_state = ?published_state,
-                    transaction_outcome = "rolled_back_or_unknown",
-                    enrollment_order = "provider_registration_then_inventory_sync",
-                    process_id = std::process::id(),
-                    error_kind = placement_error_kind(error),
-                    "agent inventory provider mutation failed"
-                );
-            })?;
+            .await?;
     }
     Ok(())
 }
