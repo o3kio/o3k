@@ -7,7 +7,8 @@ use o3k_store::{
     CanonicalAddressPoolRecord, CanonicalAddressRealmRecord, CanonicalEndpointRecord,
     CanonicalNetworkRecord, CanonicalRealmBindingRecord, DurableStore,
     FabricHostTransportIdentityRecord, NetworkPlanWorkRecord, NetworkPlanWorkState,
-    NetworkRepository, PlacementRepository, PortRecord, PostgresStore, StoreError, SubnetRecord,
+    NetworkRepository, PlacementProviderRecord, PlacementRepository, PortRecord, PostgresStore,
+    StoreError, SubnetRecord,
 };
 use sqlx::{
     Connection, PgPool, Row,
@@ -71,6 +72,51 @@ async fn postgres_p13_f1_provider_reenrollment_recovers_stale_id_and_rejects_nod
     assert_eq!(winner.get::<String, _>("node_id"), "owned-node-id");
     assert_eq!(winner.get::<String, _>("state"), "Enabled");
     assert_eq!(winner.get::<i64, _>("generation"), 1);
+}
+
+#[tokio::test]
+#[ignore = "requires the configured PostgreSQL conformance database"]
+async fn postgres_p13_f1_import_rejects_provider_id_rebinding() {
+    let url = database_url();
+    let _database_guard = acquire_database_guard(&url).await;
+    let pool = fresh_pool(&url).await;
+    let store = PostgresStore::connect_pool(pool.clone())
+        .await
+        .expect("run canonical migrations");
+    sqlx::query(
+        "INSERT INTO placement_providers (id, node_id, state, generation) VALUES ($1, $2, 'Enabled', 7)",
+    )
+    .bind("provider-owner")
+    .bind("node-owner")
+    .execute(&pool)
+    .await
+    .expect("seed provider owner");
+
+    let imported = PlacementProviderRecord {
+        id: "provider-owner".to_owned(),
+        node_id: "foreign-node".to_owned(),
+        state: "Enabled".to_owned(),
+        generation: 99,
+        inventories: Vec::new(),
+        allocations: Vec::new(),
+        parent_provider_id: None,
+        traits: vec!["foreign-trait".to_owned()],
+        failure_domains: Vec::new(),
+        location: Some("foreign-location".to_owned()),
+    };
+    assert!(matches!(
+        store.import_provider(&imported).await,
+        Err(StoreError::ProviderReferenceAlreadyExists)
+    ));
+    let row =
+        sqlx::query("SELECT node_id, state, generation FROM placement_providers WHERE id = $1")
+            .bind("provider-owner")
+            .fetch_one(&pool)
+            .await
+            .expect("read unchanged provider");
+    assert_eq!(row.get::<String, _>("node_id"), "node-owner");
+    assert_eq!(row.get::<String, _>("state"), "Enabled");
+    assert_eq!(row.get::<i64, _>("generation"), 7);
 }
 
 /// SPEC-0052 §8 / #1241: two registrations racing over one host node id have

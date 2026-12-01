@@ -105,7 +105,7 @@ pub async fn sync_agent_inventory(
                 published_state,
             )
             .await
-            .map_err(|error| {
+            .inspect_err(|error| {
                 tracing::warn!(
                     target: "o3k.compute.inventory",
                     origin = "inventory_publisher",
@@ -120,7 +120,6 @@ pub async fn sync_agent_inventory(
                     error_kind = placement_error_kind(&error),
                     "agent inventory provider mutation failed"
                 );
-                error
             })?;
     }
     Ok(())
