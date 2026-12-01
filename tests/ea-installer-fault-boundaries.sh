@@ -6,6 +6,13 @@ set -Eeuo pipefail
 # resources are touched.
 ROOT="$(mktemp -d)"
 trap 'rm -rf -- "$ROOT"' EXIT
+INSTALLER="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/packaging/install.sh"
+storage_line="$(grep -n 'o3k_transaction_fault_boundary storage' "$INSTALLER" | cut -d: -f1)"
+payload_line="$(grep -n 'o3k_transaction_fault_boundary payload' "$INSTALLER" | cut -d: -f1)"
+[[ "$storage_line" =~ ^[0-9]+$ && "$payload_line" =~ ^[0-9]+$ && "$storage_line" -lt "$payload_line" ]] || {
+  echo 'payload boundary must follow storage payload publication' >&2
+  exit 1
+}
 EA_INSTALL=1
 INSTALL_TRANSACTION="$ROOT/.o3k-install-transaction"
 O3K_INSTALL_TEST_SUPPORT=1

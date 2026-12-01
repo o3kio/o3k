@@ -695,9 +695,6 @@ install -d -m 0755 "$PREFIX/bin" "$PREFIX/share/o3k"
 INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
 INSTALL_TRANSACTION="${INSTALL_TRANSACTION:-$PREFIX/share/o3k/.o3k-install-transaction}"
 o3k_transaction_begin || { echo "invalid interrupted-install transaction marker blocks Early Access admission" >&2; exit 2; }
-o3k_transaction_fault_boundary payload || {
-  rc=$?; [[ "$rc" == 97 ]] && exit 97; exit "$rc"
-}
 if [[ -L "$INSTALL_MANIFEST" || ( -e "$INSTALL_MANIFEST" && ! -f "$INSTALL_MANIFEST" ) ]]; then
   echo "refusing invalid installation ownership manifest: $INSTALL_MANIFEST" >&2
   exit 2
@@ -1179,6 +1176,12 @@ EOF
   fi
 fi
 o3k_transaction_fault_boundary storage || {
+  rc=$?; [[ "$rc" == 97 ]] && exit 97; exit "$rc"
+}
+# All static payload files and native-storage service assets have now been
+# atomically published or durably copied. An injected interruption here leaves
+# the transaction marker and the complete payload for exact replay.
+o3k_transaction_fault_boundary payload || {
   rc=$?; [[ "$rc" == 97 ]] && exit 97; exit "$rc"
 }
 MANIFEST_TEMP="$INSTALL_MANIFEST.tmp-$$"
