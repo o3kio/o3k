@@ -620,6 +620,29 @@ impl PlacementLedger {
         provider_from_record(&record)
     }
 
+    pub async fn sync_provider_with_context(
+        &self,
+        node_id: &str,
+        inventories: BTreeMap<String, Inventory>,
+        state_value: ProviderState,
+        context: &o3k_store::ProviderMutationContext,
+    ) -> Result<ResourceProvider, PlacementError> {
+        if node_id.trim().is_empty() {
+            return Err(PlacementError::InvalidAllocation);
+        }
+        let record = self
+            .repository
+            .sync_provider_with_context(
+                node_id,
+                provider_state_as_str(state_value),
+                &inventory_records(&inventories),
+                context,
+            )
+            .await
+            .map_err(map_store_error)?;
+        provider_from_record(&record)
+    }
+
     pub async fn allocate(
         &self,
         provider_id: &str,
