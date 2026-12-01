@@ -2,6 +2,9 @@
 set -Eeuo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+lab_script="$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"
+grep -Fq 'HostKeyAlias="$domain"' "$lab_script"
+grep -Fq 'printf '\''%s,%s %s\\n'\'' "$domain" "$ip" "$pinned"' "$lab_script"
 config="$(mktemp)"
 root="$(mktemp -d)"
 trap 'rm -f -- "$config"; rm -rf -- "$root"' EXIT
