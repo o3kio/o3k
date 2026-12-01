@@ -44,3 +44,19 @@ intentionally does not run `pvcreate`/`vgcreate` inside guests itself.
 After provisioning, qualify the authenticated release artifact through its
 public installer and Sigstore checks. The `ssh` action pins every connection;
 never disable host-key checking or put credentials on the remote command line.
+
+For a provisioned three-host deployment, collect direct Placement evidence with
+the read-only qualification command:
+
+```sh
+EA_EVIDENCE_DIR=/var/tmp/o3k-ea-three-host-$(date +%s) \
+EA_EXPECTED_PROVIDERS=provider-a,provider-b,provider-c \
+bash tests/ea-qualification/ea-three-host-qualification.sh all
+```
+
+The provider IDs must be the canonical IDs reported by the authenticated control
+plane. The command records endpoint discovery, enabled/up compute services, and
+the direct Placement provider list. It does not infer Placement from the
+hypervisor view or mutate resources. Restart, outage, drain/replacement,
+networking, storage, and negative-security scenarios require separate approved
+campaign actions with raw API evidence.

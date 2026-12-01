@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+script="$root/tests/ea-qualification/ea-three-host-qualification.sh"
+bash -n "$script"
+grep -Fq 'resource provider list' "$script"
+grep -Fq 'compute service list' "$script"
+grep -Fq 'endpoint list' "$script"
+grep -Fq 'EA_EXPECTED_PROVIDERS' "$script"
+if grep -Eq 'server (create|delete)|volume (create|delete)|resource provider (set|delete)|compute service (set|delete)' "$script"; then
+  echo 'three-host qualification must remain read-only' >&2
+  exit 1
+fi
+echo 'three-host qualification contract passed'
