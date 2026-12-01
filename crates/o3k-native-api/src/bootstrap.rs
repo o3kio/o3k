@@ -228,14 +228,14 @@ mod tests {
         .to_string()
     }
 
-    fn agent_fingerprint() -> String {
+    fn agent_fingerprint() -> Result<String, String> {
         use sha2::{Digest, Sha256};
         let pem = include_bytes!("../../o3k-compute-agent/tests/fixtures/agent.pem");
         let cert = CertificateDer::pem_slice_iter(pem)
             .next()
-            .expect("certificate")
-            .expect("valid certificate");
-        hex::encode(Sha256::digest(cert.as_ref()))
+            .ok_or_else(|| "certificate missing".to_owned())?
+            .map_err(|error| error.to_string())?;
+        Ok(hex::encode(Sha256::digest(cert.as_ref())))
     }
 
     #[tokio::test]
@@ -345,7 +345,7 @@ mod tests {
                         4000,
                     ))))
                     .extension(crate::VerifiedPeerIdentity {
-                        certificate_fingerprint: agent_fingerprint(),
+                        certificate_fingerprint: agent_fingerprint()?,
                     })
                     .header("content-type", "application/json")
                     .body(Body::from(join_body(include_str!(
