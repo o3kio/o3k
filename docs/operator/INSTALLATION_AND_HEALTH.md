@@ -109,10 +109,16 @@ This page is explanatory documentation and does not change those authorities.
 Early Access deployment. It does not acquire the D8 exclusive store lock and
 does not replace `o3k doctor`. The endpoint is read from `O3K_API_URL`, then
 `/etc/o3k/o3kd.env` (`O3K_LISTEN_ADDR`), with the EA default
-`http://127.0.0.1:18080/o3k/v1`. Authenticated projections use an operator token
-from `O3K_OPERATOR_TOKEN` or `O3K_OPERATOR_TOKEN_FILE`; token contents and API
-response bodies are never printed. HTTPS endpoints use certificate validation
-against the system trust store or `O3K_CA_FILE` and never downgrade to HTTP.
+`http://127.0.0.1:18080/o3k/v1`. Authenticated projections use an operator token from `O3K_OPERATOR_TOKEN` or
+`O3K_OPERATOR_TOKEN_FILE`. If neither is set, the command can exchange caller
+environment credentials (`OS_AUTH_URL`, `OS_USERNAME`, `OS_PASSWORD`, and
+project/user domain scope) through the existing Keystone v3 token endpoint. The
+identity endpoint must share the configured API origin. The command does not
+read `/etc/o3k/admin-openrc` or other root-only credential files; operators may
+source an authorized credential file into their shell first. HTTP and HTTPS
+exchanges use the configured scheme; HTTPS validates against the system trust
+store or `O3K_CA_FILE` and never downgrades to HTTP. Credentials, tokens and API
+response bodies are never printed.
 
 The command reports controller, service, provider and capacity projection
 statuses as healthy, unhealthy, unauthorized, unavailable, or unknown. Provider

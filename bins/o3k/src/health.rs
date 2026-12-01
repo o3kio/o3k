@@ -83,46 +83,117 @@ fn operator_token() -> Option<String> {
         .filter(|value| !value.is_empty() && value.len() <= 8192 && !value.contains(['\r', '\n']))
 }
 
-fn operator_password_token(client: &SystemHttpClient, endpoint: &str) -> Option<String> {
-    let auth_url = std::env::var("OS_AUTH_URL")
-        .ok()
-        .filter(|v| endpoint_is_safe(v))
-        .or_else(|| endpoint.strip_suffix("/o3k/v1").map(|v| format!("{v}/v3")))?;
-    let username = std::env::var("OS_USERNAME")
-        .ok()
-        .filter(|v| !v.is_empty())?;
-    let password = std::env::var("OS_PASSWORD")
-        .ok()
-        .filter(|v| !v.is_empty())?;
-    let project = std::env::var("OS_PROJECT_ID")
-        .ok()
-        .or_else(|| std::env::var("OS_PROJECT_NAME").ok())
-        .filter(|v| !v.is_empty())?;
-    if password.len() > 8192 || username.len() > 256 || project.len() > 256 {
+fn endpoint_origin(endpoint: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = endpoint
+        .strip_prefix("http://")
+        .map(|rest| ("http", rest))
+        .or_else(|| {
+            endpoint
+                .strip_prefix("https://")
+                .map(|rest| ("https", rest))
+        })?;
+    if rest.contains(['@', '?', '#', '\r', '\n']) {
         return None;
     }
-    let body = serde_json::json!({"auth":{"identity":{"methods":["password"],"password":{"user":{"name":username,"password":password}}},"scope":{"project":{"name":project}}}}).to_string();
+    let authority = rest.split('/').next()?;
+    (!authority.is_empty()).then_some((scheme, authority))
+}
+
+#[derive(Clone)]
+struct OperatorPasswordCredentials {
+    auth_url: Option<String>,
+    username: String,
+    password: String,
+    project_id: Option<String>,
+    project_name: Option<String>,
+    user_domain: String,
+    project_domain: String,
+}
+
+fn operator_password_credentials() -> Option<OperatorPasswordCredentials> {
+    let username = std::env::var("OS_USERNAME")
+        .ok()
+        .filter(|value| !value.is_empty())?;
+    let password = std::env::var("OS_PASSWORD")
+        .ok()
+        .filter(|value| !value.is_empty())?;
+    let project_id = std::env::var("OS_PROJECT_ID")
+        .ok()
+        .filter(|value| !value.is_empty());
+    let project_name = std::env::var("OS_PROJECT_NAME")
+        .ok()
+        .filter(|value| !value.is_empty());
+    let user_domain = std::env::var("OS_USER_DOMAIN_NAME")
+        .ok()
+        .filter(|value| !value.is_empty())?;
+    let project_domain = std::env::var("OS_PROJECT_DOMAIN_NAME")
+        .ok()
+        .filter(|value| !value.is_empty())?;
+    let project = project_id.as_deref().or(project_name.as_deref())?;
+    if password.len() > 8192
+        || username.len() > 256
+        || project.len() > 256
+        || user_domain.len() > 256
+        || project_domain.len() > 256
+        || [
+            password.as_str(),
+            username.as_str(),
+            project,
+            user_domain.as_str(),
+            project_domain.as_str(),
+        ]
+        .iter()
+        .any(|value| value.contains(['\r', '\n']))
+    {
+        return None;
+    }
+    Some(OperatorPasswordCredentials {
+        auth_url: std::env::var("OS_AUTH_URL").ok(),
+        username,
+        password,
+        project_id,
+        project_name,
+        user_domain,
+        project_domain,
+    })
+}
+
+fn operator_password_token(
+    client: &SystemHttpClient,
+    runtime: &tokio::runtime::Runtime,
+    endpoint: &str,
+    credentials: &OperatorPasswordCredentials,
+) -> Option<String> {
+    let derived_auth_url = format!("{}/v3", endpoint.strip_suffix("/o3k/v1")?);
+    let auth_url = credentials.auth_url.as_ref().unwrap_or(&derived_auth_url);
+    if !endpoint_is_safe(auth_url)
+        || !auth_url.trim_end_matches('/').ends_with("/v3")
+        || endpoint_origin(auth_url) != endpoint_origin(endpoint)
+    {
+        return None;
+    }
+    let project_scope = if let Some(project_id) = &credentials.project_id {
+        serde_json::json!({"id": project_id})
+    } else {
+        serde_json::json!({"name": credentials.project_name.as_ref()?, "domain": {"name": credentials.project_domain}})
+    };
+    let body = serde_json::json!({"auth":{"identity":{"methods":["password"],"password":{"user":{"name":credentials.username,"password":credentials.password,"domain":{"name":credentials.user_domain}}}},"scope":{"project":project_scope}}}).to_string();
     let url = format!("{}/auth/tokens", auth_url.trim_end_matches('/'));
     let response = if url.starts_with("http://") {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .ok()?
-            .block_on(client.post_json(&url, &body))
-            .ok()?
+        runtime.block_on(client.post_json(&url, &body)).ok()?
     } else {
-        return None;
+        tls_post_json(&url, &body).ok()?
     };
     if response.status != 201 {
         return None;
     }
-    serde_json::from_str::<Value>(&response.body)
-        .ok()?
-        .get("token")
-        .and_then(|v| v.get("id"))
-        .and_then(Value::as_str)
-        .filter(|v| !v.is_empty() && v.len() <= 8192 && !v.contains(['\r', '\n']))
-        .map(str::to_owned)
+    response
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("x-subject-token"))
+        .map(|(_, value)| value)
+        .filter(|value| !value.is_empty() && value.len() <= 8192 && !value.contains(['\r', '\n']))
+        .map(|value| value.to_owned())
 }
 
 fn endpoint_is_safe(endpoint: &str) -> bool {
@@ -178,11 +249,26 @@ fn projection_status(name: &str, body: &str) -> (&'static str, String) {
 }
 
 fn tls_get(url: &str, authorization: Option<&str>) -> Result<o3k::context::HttpResponse, String> {
-    tls_get_with_ca(url, authorization, None)
+    tls_request_with_ca("GET", url, None, authorization, None)
 }
 
+#[cfg(test)]
 fn tls_get_with_ca(
     url: &str,
+    authorization: Option<&str>,
+    ca_override: Option<&std::path::Path>,
+) -> Result<o3k::context::HttpResponse, String> {
+    tls_request_with_ca("GET", url, None, authorization, ca_override)
+}
+
+fn tls_post_json(url: &str, body: &str) -> Result<o3k::context::HttpResponse, String> {
+    tls_request_with_ca("POST", url, Some(body), None, None)
+}
+
+fn tls_request_with_ca(
+    method: &str,
+    url: &str,
+    body: Option<&str>,
     authorization: Option<&str>,
     ca_override: Option<&std::path::Path>,
 ) -> Result<o3k::context::HttpResponse, String> {
@@ -273,11 +359,22 @@ fn tls_get_with_ca(
         format!("{host}:{port}")
     };
     let header = authorization.map_or(String::new(), |v| format!("Authorization: {v}\r\n"));
+    let content_headers = body.map_or(String::new(), |body| {
+        format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        )
+    });
     write!(
         stream,
-        "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n{header}\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n{content_headers}{header}\r\n"
     )
     .map_err(|_| "TLS request failed")?;
+    if let Some(body) = body {
+        stream
+            .write_all(body.as_bytes())
+            .map_err(|_| "TLS request body failed")?;
+    }
     let mut bytes = Vec::new();
     stream
         .take(1_048_577)
@@ -290,14 +387,21 @@ fn tls_get_with_ca(
     let (head, body) = body
         .split_once("\r\n\r\n")
         .ok_or("malformed HTTP response")?;
-    let status = head
+    let mut lines = head.lines();
+    let status = lines
+        .next()
+        .unwrap_or_default()
         .split_whitespace()
         .nth(1)
         .and_then(|v| v.parse().ok())
         .ok_or("malformed HTTP status")?;
+    let headers = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        .collect();
     Ok(o3k::context::HttpResponse {
         status,
-        headers: Vec::new(),
+        headers,
         body: body.to_owned(),
     })
 }
@@ -322,8 +426,6 @@ pub fn run(json: bool) -> ExitCode {
     // projections. Public readiness remains supported, while authenticated
     // deployments no longer appear unhealthy solely because /readyz rejects
     // anonymous requests.
-    let token = operator_token().or_else(|| operator_password_token(&client, &endpoint));
-    let auth_header = token.as_deref().map(|token| format!("Bearer {token}"));
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -341,6 +443,11 @@ pub fn run(json: bool) -> ExitCode {
             return render(json, safe_endpoint(&endpoint), checks, unhealthy);
         }
     };
+    let token = operator_token().or_else(|| {
+        operator_password_credentials()
+            .and_then(|credentials| operator_password_token(&client, &rt, &endpoint, &credentials))
+    });
+    let auth_header = token.as_deref().map(|token| format!("Bearer {token}"));
     let ready_url = endpoint.replace("/o3k/v1", "/readyz");
     let ready_result = if endpoint.starts_with("https://") {
         tls_get(&ready_url, auth_header.as_deref())
@@ -519,14 +626,16 @@ mod tests {
         thread,
     };
 
-    fn tls_fixture(response: &'static [u8]) -> (String, tempfile::TempDir, thread::JoinHandle<()>) {
+    fn tls_fixture(
+        response: &'static [u8],
+    ) -> (String, tempfile::TempDir, thread::JoinHandle<Vec<u8>>) {
         tls_fixture_with_delay(response, std::time::Duration::ZERO)
     }
 
     fn tls_fixture_with_delay(
         response: &'static [u8],
         delay: std::time::Duration,
-    ) -> (String, tempfile::TempDir, thread::JoinHandle<()>) {
+    ) -> (String, tempfile::TempDir, thread::JoinHandle<Vec<u8>>) {
         use openssl::{
             asn1::Asn1Time,
             hash::MessageDigest,
@@ -566,13 +675,37 @@ mod tests {
         let handle = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let Ok(mut stream) = acceptor.accept(stream) else {
-                return;
+                return Vec::new();
             };
-            let mut request = [0u8; 1024];
-            let _ = stream.read(&mut request);
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            loop {
+                let read = stream.read(&mut chunk).unwrap_or_default();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+                let Some(header_end) = request.windows(4).position(|part| part == b"\r\n\r\n")
+                else {
+                    continue;
+                };
+                let headers = String::from_utf8_lossy(&request[..header_end]);
+                let body_len = headers
+                    .lines()
+                    .find_map(|line| {
+                        line.split_once(':')
+                            .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                            .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or_default();
+                if request.len() >= header_end + 4 + body_len {
+                    break;
+                }
+            }
             thread::sleep(delay);
             stream.write_all(response).unwrap();
             let _ = stream.shutdown();
+            request
         });
         (format!("https://localhost:{port}/readyz"), dir, handle)
     }
@@ -580,6 +713,42 @@ mod tests {
     fn ca_lock() -> &'static Mutex<()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    fn http_fixture(response: &'static [u8]) -> (String, thread::JoinHandle<Vec<u8>>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            loop {
+                let read = stream.read(&mut chunk).unwrap_or_default();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+                let Some(header_end) = request.windows(4).position(|part| part == b"\r\n\r\n")
+                else {
+                    continue;
+                };
+                let headers = String::from_utf8_lossy(&request[..header_end]);
+                let body_len = headers
+                    .lines()
+                    .find_map(|line| {
+                        line.split_once(':')
+                            .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                            .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or_default();
+                if request.len() >= header_end + 4 + body_len {
+                    break;
+                }
+            }
+            stream.write_all(response).unwrap();
+            request
+        });
+        (format!("http://{address}/o3k/v1"), handle)
     }
 
     #[test]
@@ -688,8 +857,121 @@ mod tests {
             )
             .unwrap();
             assert_eq!(result.status, expected);
-            join.join().unwrap();
+            let _ = join.join().unwrap();
         }
+    }
+
+    #[test]
+    fn tls_keystone_exchange_posts_credentials_and_extracts_token_header() {
+        let _guard = ca_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let response = b"HTTP/1.1 201 Created\r\nX-Subject-Token: issued-token\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        let (ready_url, dir, join) = tls_fixture(response);
+        let auth_url = ready_url.replace("/readyz", "/v3/auth/tokens");
+        let response = super::tls_request_with_ca(
+            "POST",
+            &auth_url,
+            Some(r#"{"auth":{"identity":{"methods":["password"]}}}"#),
+            None,
+            Some(&dir.path().join("ca.pem")),
+        )
+        .unwrap();
+        assert_eq!(response.status, 201);
+        assert_eq!(response.header("x-subject-token"), Some("issued-token"));
+        let request = String::from_utf8(join.join().unwrap()).unwrap();
+        assert!(
+            request.starts_with("POST /v3/auth/tokens HTTP/1.1\r\n"),
+            "request was {request:?}"
+        );
+        assert!(request.contains("Content-Type: application/json\r\n"));
+        assert!(request.contains(r#"{"auth":{"identity":{"methods":["password"]}}}"#));
+    }
+
+    #[test]
+    fn credential_exchange_endpoint_must_match_configured_api_origin() {
+        assert_eq!(
+            super::endpoint_origin("https://api.example.test/o3k/v1"),
+            Some(("https", "api.example.test"))
+        );
+        assert_ne!(
+            super::endpoint_origin("https://identity.attacker.test/v3"),
+            super::endpoint_origin("https://api.example.test/o3k/v1")
+        );
+        assert_eq!(super::endpoint_origin("https://user:pass@example/v3"), None);
+    }
+
+    #[test]
+    fn sourced_password_credentials_exchange_over_http_and_reject_bad_auth() {
+        let (endpoint, join) = http_fixture(
+            b"HTTP/1.1 201 Created\r\nX-Subject-Token: issued-token\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+        );
+        let credentials = super::OperatorPasswordCredentials {
+            auth_url: None,
+            username: "admin".into(),
+            password: "password-secret".into(),
+            project_id: None,
+            project_name: Some("admin".into()),
+            user_domain: "Default".into(),
+            project_domain: "Default".into(),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let token = super::operator_password_token(
+            &super::SystemHttpClient,
+            &runtime,
+            &endpoint,
+            &credentials,
+        )
+        .unwrap();
+        assert_eq!(token, "issued-token");
+        let request = String::from_utf8(join.join().unwrap()).unwrap();
+        assert!(request.starts_with("POST /v3/auth/tokens HTTP/1.1\r\n"));
+        assert!(request.contains("\"name\":\"admin\""));
+        assert!(request.contains("\"password\":\"password-secret\""));
+        assert!(request.contains("\"domain\":{\"name\":\"Default\"}"));
+
+        let (endpoint, join) = http_fixture(
+            b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 26\r\nConnection: close\r\n\r\npassword-secret is invalid",
+        );
+        assert!(
+            super::operator_password_token(
+                &super::SystemHttpClient,
+                &runtime,
+                &endpoint,
+                &credentials,
+            )
+            .is_none()
+        );
+        let _ = join.join().unwrap();
+    }
+
+    #[test]
+    fn password_exchange_rejects_another_identity_host() {
+        let credentials = super::OperatorPasswordCredentials {
+            auth_url: Some("https://identity.other.test/v3".into()),
+            username: "admin".into(),
+            password: "password-secret".into(),
+            project_id: None,
+            project_name: Some("admin".into()),
+            user_domain: "Default".into(),
+            project_domain: "Default".into(),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        assert!(
+            super::operator_password_token(
+                &super::SystemHttpClient,
+                &runtime,
+                "http://127.0.0.1:18080/o3k/v1",
+                &credentials,
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -732,7 +1014,7 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let (url, _dir, join) = tls_fixture(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
         assert!(super::tls_get(&url, None).is_err());
-        join.join().unwrap();
+        let _ = join.join().unwrap();
         let oversized = format!(
             "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}",
             "x".repeat(1_048_577)
@@ -742,7 +1024,7 @@ mod tests {
         assert!(
             super::tls_get_with_ca(&url, None, Some(&second_dir.path().join("ca.pem"))).is_err()
         );
-        join.join().unwrap();
+        let _ = join.join().unwrap();
         let (url, malformed_dir, join) = tls_fixture(b"this is not an HTTP response");
         assert!(
             super::tls_get_with_ca(&url, None, Some(&malformed_dir.path().join("ca.pem"))).is_err()
