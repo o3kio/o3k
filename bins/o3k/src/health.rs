@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::process::ExitCode;
 
 #[derive(Serialize)]
@@ -51,13 +51,23 @@ fn operator_token() -> Option<String> {
     std::env::var("O3K_OPERATOR_TOKEN")
         .ok()
         .filter(|value| !value.trim().is_empty())
-        .or_else(|| std::env::var("O3K_OPERATOR_TOKEN_FILE").ok())
-        .and_then(|path| {
-            if path.starts_with('/') {
-                fs::read_to_string(path).ok()
-            } else {
-                Some(path)
+        .or_else(|| {
+            let path = std::env::var("O3K_OPERATOR_TOKEN_FILE").ok()?;
+            if !path.starts_with('/') {
+                return None;
             }
+            let metadata = fs::metadata(&path).ok()?;
+            if !metadata.is_file() || metadata.len() > 8192 {
+                return None;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o077 != 0 {
+                    return None;
+                }
+            }
+            fs::read_to_string(path).ok()
         })
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty() && !value.contains(['\r', '\n']))
@@ -127,11 +137,17 @@ fn tls_get(url: &str, authorization: Option<&str>) -> Result<o3k::context::HttpR
     if authority.matches(':').count() > 1 && !authority.starts_with('[') {
         return Err("IPv6 endpoint must use brackets".into());
     }
-    let stream = TcpStream::connect((
-        host.as_str(),
-        port.parse::<u16>().map_err(|_| "invalid TLS port")?,
-    ))
-    .map_err(|_| "TLS connection failed")?;
+    let port = port.parse::<u16>().map_err(|_| "invalid TLS port")?;
+    let addresses: Vec<_> = (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|_| "TLS endpoint resolution failed")?
+        .collect();
+    let stream = addresses
+        .into_iter()
+        .find_map(|address| {
+            TcpStream::connect_timeout(&address, std::time::Duration::from_secs(3)).ok()
+        })
+        .ok_or("TLS connection failed")?;
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(3)))
         .map_err(|_| "TLS timeout configuration failed")?;
@@ -163,6 +179,7 @@ fn tls_get(url: &str, authorization: Option<&str>) -> Result<o3k::context::HttpR
     .map_err(|_| "TLS request failed")?;
     let mut bytes = Vec::new();
     stream
+        .take(1_048_577)
         .read_to_end(&mut bytes)
         .map_err(|_| "TLS response read failed")?;
     if bytes.len() > 1_048_576 {
