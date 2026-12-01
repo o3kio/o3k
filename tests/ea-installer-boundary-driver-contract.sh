@@ -31,8 +31,10 @@ validate_line="$(grep -n 'O3K_EA_VALIDATE_SCRIPT' "$driver" | tail -1 | cut -d: 
 grep -Fq 'http://127.0.0.1:18080/healthz' "$driver"
 grep -Fq 'migration_count=' "$driver"
 grep -Fq 'storage_scope_begin' "$driver"
-grep -Fq 'O3K_EA_EXPECTED_MIGRATIONS_SHA256' "$driver"
+grep -Fq 'source checkout does not match authenticated candidate' "$driver"
+grep -Fq 'derive-ea-migration-digest.py' "$driver"
 grep -Fq 'migration_digest' "$driver"
+python3 "$root/tests/derive-ea-migration-digest-test.py"
 python3 - "$driver" <<'PY'
 import pathlib, py_compile, sys, tempfile
 s=pathlib.Path(sys.argv[1]).read_text()

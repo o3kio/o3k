@@ -16,7 +16,6 @@ set -Eeuo pipefail
 : "${O3K_EA_VALIDATE_SCRIPT:?set executable that validates readiness, ownership, and transaction identity}"
 : "${O3K_EA_VERIFY_SCRIPT_SHA256:?set digest of the verifier executable}"
 : "${O3K_EA_VALIDATE_SCRIPT_SHA256:?set digest of the validator executable}"
-: "${O3K_EA_EXPECTED_MIGRATIONS_SHA256:?set candidate-bound digest of expected migration rows}"
 : "${O3K_EA_POOL_TARGET:?set authorized libvirt images pool target path}"
 [[ "${O3K_EA_ALLOW_DISPOSABLE_GUEST:-0}" == 1 ]] || {
   echo 'NOT_RUN: set O3K_EA_ALLOW_DISPOSABLE_GUEST=1 to authorize a disposable guest' >&2
@@ -61,7 +60,24 @@ guest_image_sha="$(sha256sum "$O3K_EA_GUEST_IMAGE" | awk '{print $1}')"
 [[ "$O3K_EA_EXPECTED_SHA256" =~ ^[0-9a-fA-F]{64}$ && "$O3K_EA_SOURCE_SHA" =~ ^[0-9a-fA-F]{40,64}$ && "$O3K_EA_TREE_SHA" =~ ^[0-9a-fA-F]{40,64}$ ]] || {
   echo 'NOT_RUN: source-bound digest/source/tree inputs are malformed' >&2; exit 78;
 }
-[[ "$O3K_EA_EXPECTED_MIGRATIONS_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || { echo 'NOT_RUN: expected migration digest is malformed' >&2; exit 78; }
+source_root="$(git -C "$(dirname "$(realpath -e -- "$0")")" rev-parse --show-toplevel 2>/dev/null)" || {
+  echo 'NOT_RUN: source checkout is unavailable for candidate migration binding' >&2; exit 78;
+}
+checkout_sha="$(git -C "$source_root" rev-parse HEAD)"
+checkout_tree="$(git -C "$source_root" rev-parse 'HEAD^{tree}')"
+[[ "$checkout_sha" == "$O3K_EA_SOURCE_SHA" && "$checkout_tree" == "$O3K_EA_TREE_SHA" ]] || {
+  echo 'NOT_RUN: source checkout does not match authenticated candidate' >&2; exit 78;
+}
+migration_digest_helper="$source_root/tests/derive-ea-migration-digest.py"
+[[ -f "$migration_digest_helper" && ! -L "$migration_digest_helper" ]] || {
+  echo 'NOT_RUN: candidate migration digest helper is missing or unsafe' >&2; exit 78;
+}
+O3K_EA_EXPECTED_MIGRATIONS_SHA256="$(python3 "$migration_digest_helper" "$source_root/crates/o3k-store/migrations_postgres")" || {
+  echo 'NOT_RUN: candidate migration digest could not be derived' >&2; exit 78;
+}
+[[ "$O3K_EA_EXPECTED_MIGRATIONS_SHA256" =~ ^[0-9a-f]{64}$ ]] || {
+  echo 'NOT_RUN: derived candidate migration digest is malformed' >&2; exit 78;
+}
 [[ "$O3K_EA_VERIFY_SCRIPT_SHA256" =~ ^[0-9a-fA-F]{64}$ && "$O3K_EA_VALIDATE_SCRIPT_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || {
   echo 'NOT_RUN: verifier/validator digests are malformed' >&2; exit 78;
 }
