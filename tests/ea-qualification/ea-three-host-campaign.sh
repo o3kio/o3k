@@ -24,6 +24,7 @@ git -C "$repo_root" cat-file -e "$EA_SOURCE_SHA^{commit}" 2>/dev/null || { echo 
 [[ "$EA_EVIDENCE_DIR" = /* && ! -e "$EA_EVIDENCE_DIR" && ! -L "$EA_EVIDENCE_DIR" ]] || { echo 'evidence directory must be unused' >&2; exit 2; }
 mkdir -m 700 -- "$EA_EVIDENCE_DIR"
 jq -n --arg source "$EA_SOURCE_SHA" --arg tree "$EA_TREE_ID" --arg digest "$EA_ARTIFACT_SHA256" --arg file "$EA_ARTIFACT_FILE" '{source_sha:$source,tree_id:$tree,artifact_sha256:$digest,artifact_file:$file,artifact_digest_verified:true,release_acceptance:false}' >"$EA_EVIDENCE_DIR/campaign-binding.json"
+printf '%s\n' '{"status":"NOT_RUN","reason":"contract-backed authenticated agent readiness collector is not implemented"}' >"$EA_EVIDENCE_DIR/compute-agent-epochs.json"
 IFS=',' read -r -a providers <<<"$EA_EXPECTED_PROVIDERS"
 [[ ${#providers[@]} -eq 3 ]] || { echo 'exactly three providers are required' >&2; exit 2; }
 for p in "${providers[@]}"; do [[ "$p" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo 'invalid provider ID' >&2; exit 2; }; done
