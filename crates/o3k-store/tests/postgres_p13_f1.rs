@@ -193,6 +193,16 @@ async fn postgres_p13_f1_concurrent_mismatched_identity_fails_closed() {
         matches!(collision, Err(StoreError::Database(_))),
         "foreign node-id collision must fail closed while the repair is in flight: {collision:?}"
     );
+    if let Err(StoreError::Database(error)) = &collision {
+        let database = error
+            .as_database_error()
+            .expect("collision should retain PostgreSQL database diagnostics");
+        assert_eq!(database.code().as_deref(), Some("23505"));
+        assert_eq!(
+            database.constraint(),
+            Some("placement_providers_node_id_key")
+        );
+    }
 
     let owners = sqlx::query(
         "SELECT id, node_id, state, generation FROM placement_providers WHERE node_id = $1",
