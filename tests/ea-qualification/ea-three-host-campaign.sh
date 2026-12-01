@@ -114,8 +114,13 @@ lifecycle() {
     id=$(jq -er '.id' "$EA_EVIDENCE_DIR/$prefix-server-$n-create.json")
     [[ " ${created[*]} " == *" $id "* ]] || created+=("$id")
     openstack server show "$id" -f json >"$EA_EVIDENCE_DIR/$prefix-server-$n-active.json"
+    jq -e 'type == "object" and ((.id // .ID // "") | tostring | length > 0)' \
+      "$EA_EVIDENCE_DIR/$prefix-server-$n-active.json" >/dev/null || {
+      echo "invalid active-server evidence for server $id" >&2
+      return 1
+    }
     openstack resource provider allocation show "$id" -f json >"$EA_EVIDENCE_DIR/$prefix-server-$n-allocation.json"
-    jq -e 'type == "object"' "$EA_EVIDENCE_DIR/$prefix-server-$n-allocation.json" >/dev/null || { echo "invalid allocation evidence for server $id" >&2; return 1; }
+    jq -e 'type == "object" and (to_entries | length > 0)' "$EA_EVIDENCE_DIR/$prefix-server-$n-allocation.json" >/dev/null || { echo "invalid allocation evidence for server $id" >&2; return 1; }
   done
   local expected_json
   expected_json=$(printf '%s\n' "${providers[@]}" | jq -R . | jq -s .)
