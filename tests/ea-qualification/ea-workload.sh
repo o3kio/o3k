@@ -179,6 +179,11 @@ guest() {
 readiness() {
   # Never persist or print the bearer token; a successful exit is the auth proof.
   openstack token issue >/dev/null
+  # This helper observes only a minimum single-host readiness predicate. It
+  # deliberately does not claim canonical Placement or three-host coverage.
+  record 'qualification_scope=exploratory-minimum-single-host'
+  record 'placement_evidence=NOT_COLLECTED'
+  record 'three_host_qualification=NOT_RUN'
   openstack compute service list -f json >"$OUT/compute-services.json"
   openstack hypervisor list -f json >"$OUT/hypervisors.json"
   jq -e 'map(select((.State // .state // "" | ascii_downcase) == "up" and ((.Status // .status // "") | ascii_downcase) == "enabled")) | length > 0' \
