@@ -795,7 +795,6 @@ if [[ "$EA_INSTALL" == 1 ]]; then
   )
 fi
 o3k_transaction_record_paths
-o3k_test_fault_boundary payload
 install_owned_file "$BINARY" "$PREFIX/bin/o3kd" bin/o3kd 0755
 install_owned_file "$O3K_BINARY" "$PREFIX/bin/o3k" bin/o3k 0755
 if [[ "$EA_INSTALL" == 1 ]]; then
@@ -936,6 +935,7 @@ if [[ "$PROFILE" == libvirt && -n "$NETWORK_BINARY" ]]; then
     install -d -o o3k-network -g o3k-network -m 0700 "$DATA_DIR/network"
   fi
 fi
+o3k_test_fault_boundary payload
 if [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 0 ]]; then
   "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
     || { echo "Early Access installation-local trust provisioning failed before storage scope admission" >&2; exit 1; }
@@ -1061,7 +1061,6 @@ PY
       printf 'O3K_STORAGE_LISTEN=127.0.0.1:9444\nO3K_STORAGE_JOURNAL=/var/lib/o3k/storage/journal.json\nO3K_STORAGE_AGENT_ID=%s\nO3K_STORAGE_AGENT_EPOCH=1\nO3K_STORAGE_VOLUME_GROUP=%s\nO3K_STORAGE_THIN_POOL=%s\nO3K_STORAGE_NAMESPACE=%s\nO3K_STORAGE_OWNERSHIP_KEY_FILE=%s/storage/ownership.key\nO3K_STORAGE_INSTALLATION_ID_FILE=%s/installation-identity.json\nO3K_STORAGE_TLS_CERT=%s/server.pem\nO3K_STORAGE_TLS_KEY=%s/server-key.pem\nO3K_STORAGE_TLS_CLIENT_CA=%s/ca.pem\nO3K_STORAGE_CONTROLLER_IDENTITY=urn:o3k:compute:agent:%s\n' "$storage_agent_id" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" "$storage_namespace" "$CONFIG_DIR" "$CONFIG_DIR" "$TLS_DIR" "$TLS_DIR" "$TLS_DIR" "$storage_agent_id" >"$storage_env_temp"
       chmod 0600 "$storage_env_temp"
       mv -f -- "$storage_env_temp" "$CONFIG_DIR/storage/o3k-storage.env"
-      o3k_test_fault_boundary storage
     elif ! grep -Fqx "O3K_STORAGE_INSTALLATION_ID_FILE=$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/o3k-storage.env"; then
       echo "existing storage environment lacks the current installation identity binding" >&2
       exit 2
@@ -1195,6 +1194,7 @@ EOF
     systemctl daemon-reload
   fi
 fi
+o3k_test_fault_boundary storage
 MANIFEST_TEMP="$INSTALL_MANIFEST.tmp-$$"
 {
   printf 'o3k-installed-v1 prefix=%s\n' "$PREFIX"

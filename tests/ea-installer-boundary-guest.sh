@@ -15,6 +15,7 @@ command -v qemu-img >/dev/null || { echo 'NOT_RUN: qemu-img unavailable' >&2; ex
 command -v genisoimage >/dev/null || { echo 'NOT_RUN: genisoimage unavailable' >&2; exit 78; }
 command -v ssh >/dev/null || { echo 'NOT_RUN: ssh unavailable' >&2; exit 78; }
 command -v ssh-keygen >/dev/null || { echo 'NOT_RUN: ssh-keygen unavailable' >&2; exit 78; }
+command -v virt-customize >/dev/null || { echo 'NOT_RUN: virt-customize unavailable' >&2; exit 78; }
 [[ -f "$O3K_EA_GUEST_IMAGE" && -f "$O3K_EA_ARTIFACT" ]] || {
   echo 'NOT_RUN: guest image or authenticated artifact missing' >&2; exit 78;
 }
@@ -26,13 +27,9 @@ disk="$root/$name.qcow2"
 seed="$root/$name-seed.iso"
 key="$root/$name-ed25519"
 known_hosts="$root/$name-known-hosts"
-cleanup() {
-  virsh destroy "$name" >/dev/null 2>&1 || true
-  virsh undefine "$name" --remove-all-storage >/dev/null 2>&1 || true
-}
-trap cleanup EXIT
 [[ ! -e "$disk" && ! -e "$seed" && ! -e "$key" ]] || { echo 'refusing pre-existing campaign paths' >&2; exit 2; }
 ssh-keygen -q -t ed25519 -N '' -C "$name" -f "$key"
+ssh-keygen -q -t ed25519 -N '' -C "$name host" -f "$root/$name-hostkey"
 printf 'ssh_deletekeys: false\n' >"$root/$name-cloud.cfg"
 cat >"$root/$name-user-data" <<EOF
 #cloud-config
@@ -50,9 +47,15 @@ printf 'instance-id: %s\nlocal-hostname: %s\n' "$name" "$name" >"$root/$name-met
 genisoimage -quiet -output "$seed" -volid cidata -joliet -rock \
   -graft-points "user-data=$root/$name-user-data" "meta-data=$root/$name-meta-data"
 qemu-img create -f qcow2 -F qcow2 -b "$O3K_EA_GUEST_IMAGE" "$disk" >/dev/null
+virt-customize -a "$disk" \
+  --upload "$root/$name-hostkey:/etc/ssh/ssh_host_ed25519_key" \
+  --upload "$root/$name-cloud.cfg:/etc/cloud/cloud.cfg.d/99-o3k-preserve-hostkey.cfg" \
+  --run-command 'chown root:root /etc/ssh/ssh_host_ed25519_key && chmod 0600 /etc/ssh/ssh_host_ed25519_key' \
+  >"$root/$name.customize.log" 2>&1 || { echo 'NOT_RUN: host-key injection failed; evidence retained' >&2; exit 78; }
+ssh-keygen -y -f "$root/$name-hostkey" >"$root/$name-hostkey.pub"
 virt-install --connect qemu:///system --name "$name" --memory 4096 --vcpus 2 \
   --disk "path=$disk,format=qcow2,bus=virtio" --disk "path=$seed,device=cdrom" \
-  --import --network network=default --noautoconsole --wait -1 \
+  --import --network network=default --noautoconsole --wait 0 \
   >"$root/$name.virt-install.log" 2>&1 || {
     echo 'NOT_RUN: guest provisioning failed; evidence retained' >&2; exit 78;
   }
@@ -63,8 +66,8 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 [[ -n "$ip" ]] || { echo 'NOT_RUN: guest address unavailable; evidence retained' >&2; exit 78; }
+printf '%s ssh-ed25519 %s\n' "$ip" "$(cat "$root/$name-hostkey.pub")" >"$known_hosts"
 printf 'guest=%s\nip=%s\nartifact=%s\n' "$name" "$ip" "$O3K_EA_ARTIFACT" >"$root/README"
-ssh-keyscan -H "$ip" >"$known_hosts" 2>/dev/null || true
 for _ in $(seq 1 60); do
   if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o ConnectTimeout=3 -i "$key" "eaoperator@$ip" true 2>/dev/null; then break; fi
   sleep 2
