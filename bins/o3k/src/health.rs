@@ -276,8 +276,26 @@ fn projection_status(name: &str, body: &str) -> (&'static str, String) {
     if statuses.is_empty() {
         return ("unknown", format!("{name} payload has no status"));
     }
+    let administratively_disabled = value
+        .get("reason")
+        .and_then(Value::as_str)
+        .is_some_and(|reason| reason == "administratively_disabled")
+        || value
+            .get("items")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.get("reason")
+                        .and_then(Value::as_str)
+                        .is_some_and(|reason| reason == "administratively_disabled")
+                })
+            });
     if statuses.contains(&"unavailable") {
-        ("unavailable", "diagnostic authority unavailable".into())
+        if administratively_disabled {
+            ("unavailable", "administratively_disabled".into())
+        } else {
+            ("unavailable", "diagnostic authority unavailable".into())
+        }
     } else if statuses
         .iter()
         .any(|status| matches!(*status, "degraded" | "stale"))
@@ -896,6 +914,15 @@ mod tests {
             )
             .0,
             "unknown"
+        );
+    }
+
+    #[test]
+    fn projection_status_preserves_administrative_disable_reason() {
+        let payload = r#"{"status":"unavailable","items":[{"status":"unavailable","reason":"administratively_disabled"}]}"#;
+        assert_eq!(
+            super::projection_status("providers", payload),
+            ("unavailable", "administratively_disabled".to_owned())
         );
     }
 
