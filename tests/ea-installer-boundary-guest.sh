@@ -20,6 +20,13 @@ set -Eeuo pipefail
   echo 'NOT_RUN: boundary campaign requires a fresh disposable guest per boundary' >&2
   exit 78
 }
+if [[ -z "${O3K_EA_BOUNDARY:-}" ]]; then
+  campaign_failed=0
+  for requested_boundary in payload identity ownership storage manifest activation completion; do
+    O3K_EA_BOUNDARY="$requested_boundary" O3K_EA_FRESH_GUEST_PER_BOUNDARY=1 "$0" || campaign_failed=1
+  done
+  exit "$campaign_failed"
+fi
 command -v virt-install >/dev/null || { echo 'NOT_RUN: virt-install unavailable' >&2; exit 78; }
 command -v virsh >/dev/null || { echo 'NOT_RUN: virsh unavailable' >&2; exit 78; }
 command -v qemu-img >/dev/null || { echo 'NOT_RUN: qemu-img unavailable' >&2; exit 78; }
@@ -130,7 +137,7 @@ printf '%s\n' "$actual_sha" >"$root/artifact.sha256"
 diff -u "$root/artifact.sha256" "$root/guest-artifact.sha256"
 
 campaign_failed=0
-for boundary in payload identity ownership storage manifest activation completion; do
+for boundary in "$O3K_EA_BOUNDARY"; do
   boundary_root="$root/$boundary"
   mkdir -p -- "$boundary_root"
   "${remote[@]}" "rm -rf \"\$HOME/o3k-ea-1268/state\"; mkdir -p \"\$HOME/o3k-ea-1268/state\""
