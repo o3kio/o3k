@@ -221,6 +221,38 @@ fn projection_status(name: &str, body: &str) -> (&'static str, String) {
             format!("{name} projection is paginated; refusing partial health"),
         );
     }
+    // A generic status field is not sufficient evidence for this interface:
+    // each projection has a contract carrying the data that the operator is
+    // asking us to qualify.
+    let shape_valid = match name {
+        "control_plane" => {
+            value.get("version").is_some()
+                && value.get("counts").is_some()
+                && value.get("control_plane").is_some()
+        }
+        "services" | "providers" => {
+            value
+                .get("items")
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    !items.is_empty()
+                        && items
+                            .iter()
+                            .all(|item| item.get("status").and_then(Value::as_str).is_some())
+                })
+        }
+        "placement" => value
+            .get("dimensions")
+            .and_then(Value::as_array)
+            .is_some_and(|dimensions| !dimensions.is_empty()),
+        _ => false,
+    };
+    if !shape_valid {
+        return (
+            "unknown",
+            format!("{name} payload is missing required evidence"),
+        );
+    }
     if let Some(status) = value.get("status").and_then(Value::as_str) {
         statuses.push(status);
     }
@@ -250,6 +282,12 @@ fn projection_status(name: &str, body: &str) -> (&'static str, String) {
 
 fn tls_get(url: &str, authorization: Option<&str>) -> Result<o3k::context::HttpResponse, String> {
     tls_request_with_ca("GET", url, None, authorization, None)
+}
+
+fn readiness_endpoint(endpoint: &str) -> Option<String> {
+    endpoint
+        .strip_suffix("/o3k/v1")
+        .map(|origin| format!("{origin}/readyz"))
 }
 
 #[cfg(test)]
@@ -448,7 +486,16 @@ pub fn run(json: bool) -> ExitCode {
             .and_then(|credentials| operator_password_token(&client, &rt, &endpoint, &credentials))
     });
     let auth_header = token.as_deref().map(|token| format!("Bearer {token}"));
-    let ready_url = endpoint.replace("/o3k/v1", "/readyz");
+    let Some(ready_url) = readiness_endpoint(&endpoint) else {
+        checks.insert(
+            "controller".into(),
+            Check {
+                status: "unknown",
+                detail: "configured API endpoint must end in /o3k/v1".into(),
+            },
+        );
+        return render(json, safe_endpoint(&endpoint), checks, true);
+    };
     let ready_result = if endpoint.starts_with("https://") {
         tls_get(&ready_url, auth_header.as_deref())
     } else {
@@ -781,12 +828,56 @@ mod tests {
             "unhealthy"
         );
         assert_eq!(
-            super::projection_status("capacity", r#"{"status":"healthy"}"#).0,
-            "healthy"
+            super::projection_status("placement", r#"{"status":"healthy"}"#).0,
+            "unknown"
         );
         assert_eq!(
             super::projection_status("providers", r#"{"status":"healthy","has_more":true}"#).0,
             "unknown"
+        );
+    }
+
+    #[test]
+    fn projection_status_requires_projection_evidence() {
+        assert_eq!(
+            super::projection_status(
+                "placement",
+                r#"{"status":"healthy","dimensions":[{"available":1}]}"#
+            )
+            .0,
+            "healthy"
+        );
+        assert_eq!(
+            super::projection_status(
+                "providers",
+                r#"{"status":"healthy","items":[{"status":"healthy"}]}"#
+            )
+            .0,
+            "healthy"
+        );
+        assert_eq!(
+            super::projection_status(
+                "control_plane",
+                r#"{"status":"healthy","version":"v1","counts":{},"control_plane":{}}"#
+            )
+            .0,
+            "healthy"
+        );
+    }
+
+    #[test]
+    fn readiness_endpoint_replaces_only_supported_api_suffix() {
+        assert_eq!(
+            super::readiness_endpoint("https://example.test/o3k/v1"),
+            Some("https://example.test/readyz".into())
+        );
+        assert_eq!(
+            super::readiness_endpoint("https://example.test/prefix/o3k/v1"),
+            Some("https://example.test/prefix/readyz".into())
+        );
+        assert_eq!(
+            super::readiness_endpoint("https://example.test/o3k/v1/other"),
+            None
         );
     }
 
