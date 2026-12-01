@@ -151,7 +151,7 @@ fixture_disk="$O3K_EA_POOL_TARGET/$name-foreign.qcow2"
 seed="$root/$name-seed.iso"
 key="$root/$name-ed25519"
 known_hosts="$root/$name-known-hosts"
-[[ ! -e "$disk" && ! -e "$storage_disk" && ! -e "$fixture_disk" && ! -e "$seed" && ! -e "$key" ]] || { echo 'refusing pre-existing campaign paths' >&2; exit 2; }
+o3k_guest_assert_unique_paths "$disk" "$storage_disk" "$fixture_disk" "$seed" "$key" || { echo 'refusing pre-existing campaign paths' >&2; exit 2; }
 set -o noclobber
 printf 'campaign=%s\nboundary=%s\npool_target=%s\n' "$name" "$O3K_EA_BOUNDARY" "$O3K_EA_POOL_TARGET" >"$root/ownership"
 set +o noclobber

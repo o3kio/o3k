@@ -11,3 +11,16 @@ o3k_guest_cleanup_partial() {
   rm -f -- "$DISK" "$STORAGE_DISK" "$SEED"
 }
 
+o3k_guest_assert_unique_paths() {
+  local path
+  for path in "$@"; do
+    [[ -e "$path" || -L "$path" ]] && return 1
+  done
+}
+
+o3k_guest_assert_new_transaction() {
+  local expected_artifact="$1" transaction_artifact="$2"
+  [[ "$expected_artifact" =~ ^[0-9a-fA-F]{64}$ ]] || return 1
+  [[ "$transaction_artifact" == "$expected_artifact" ]]
+}
+
