@@ -45,9 +45,13 @@ for key in ("archive_sha256", "bundle_manifest_sha256", "installer_sha256"):
 try:
     with tarfile.open(archive, "r:gz") as bundle:
         members = bundle.getmembers()
+        names = [member.name for member in members]
+        if len(names) != len(set(names)):
+            fail("duplicate archive member")
         normalized = {member.name.removeprefix("./"): member for member in members if member.name}
         roots = {pathlib.PurePosixPath(name).parts[0] for name in normalized if name}
         if len(roots) != 1 or any(not member.name.startswith("./") or member.issym() or member.islnk()
+                                  or (not member.isdir() and not member.isfile())
                                   or ".." in pathlib.PurePosixPath(member.name).parts for member in members):
             fail("unsafe archive layout")
         manifest = normalized.get(f"{next(iter(roots))}/manifest.json")
