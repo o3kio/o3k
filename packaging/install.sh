@@ -151,7 +151,7 @@ if any(key in value for key in ("installation_policy_authority", "installation_p
                                   "installation_policy_format", "installation_policy_path")):
     raise SystemExit("O3K installer: EA release contains conflicting C1 authority")
 PY
-  EA_EXISTING=0
+  EA_INSTALL_STATE=fresh
   INSTALLED_RELEASE="$PREFIX/share/o3k/release-manifest.json"
   INSTALLED_LEDGER="$PREFIX/share/o3k/.o3k-installed"
   INSTALL_TRANSACTION="$PREFIX/share/o3k/.o3k-install-transaction"
@@ -190,21 +190,21 @@ if (value.get("profile_id"), value.get("installation_security_profile"),
 PY
     if [[ -e "$INSTALL_TRANSACTION" ]]; then
       o3k_transaction_validate || { echo "completed manifest has an invalid interrupted-install transaction" >&2; exit 1; }
-      EA_EXISTING=2
+      EA_INSTALL_STATE=interrupted
     else
       "$PREFIX/bin/o3k" installation-local-verify --data-root "$DATA_DIR" \
         || { echo "existing Early Access installation identity is invalid" >&2; exit 1; }
-      EA_EXISTING=1
+      EA_INSTALL_STATE=completed
     fi
   fi
-  if [[ "$EA_EXISTING" == 0 && -e "$INSTALL_TRANSACTION" ]]; then
+  if [[ "$EA_INSTALL_STATE" == fresh && -e "$INSTALL_TRANSACTION" ]]; then
     o3k_transaction_validate || {
       echo "interrupted installation belongs to a different artifact or authority" >&2
       exit 1
     }
-    EA_EXISTING=2
+    EA_INSTALL_STATE=interrupted
   fi
-  if [[ "$EA_EXISTING" == 0 ]]; then
+  if [[ "$EA_INSTALL_STATE" == fresh ]]; then
     for path in "$PREFIX/share/o3k/release-manifest.json" "$PREFIX/share/o3k/.o3k-installed" \
       "$CONFIG_DIR/installation-policy.json" "$CONFIG_DIR/recovery-trust.json" \
       "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/installation-local.key" \
@@ -245,12 +245,12 @@ PY
       fi
     done
   else
-    if [[ "$EA_EXISTING" == 1 || "$EA_EXISTING" == 2 ]]; then
+    if [[ "$EA_INSTALL_STATE" == completed || "$EA_INSTALL_STATE" == interrupted ]]; then
       storage_admission_mode=existing
-      [[ "$EA_EXISTING" == 2 ]] && storage_admission_mode=interrupted
+      [[ "$EA_INSTALL_STATE" == interrupted ]] && storage_admission_mode=interrupted
       o3k_check_storage_admission "$storage_admission_mode" "$CONFIG_DIR" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" o3k || exit 2
     fi
-    if [[ "$EA_EXISTING" == 1 || "$EA_EXISTING" == 2 ]]; then
+    if [[ "$EA_INSTALL_STATE" == completed || "$EA_INSTALL_STATE" == interrupted ]]; then
     # Existing EA retries must have a complete, immutable storage scope before
     # any payload/system or LVM mutation.  Missing, replaced, malformed, or
     # ledger-divergent state is ambiguous and therefore fails closed.
@@ -488,9 +488,9 @@ if [[ "$EA_INSTALL" == 1 && "$PROFILE" == libvirt && -n "${O3K_LVM_VOLUME_GROUP:
 fi
 if [[ "$STORAGE_ENABLED" == 1 ]]; then
   storage_admission_mode=fresh
-  case "$EA_EXISTING" in
-    1) storage_admission_mode=existing ;;
-    2) storage_admission_mode=interrupted ;;
+  case "$EA_INSTALL_STATE" in
+    completed) storage_admission_mode=existing ;;
+    interrupted) storage_admission_mode=interrupted ;;
   esac
   o3k_check_lvm_pre_admission "$storage_admission_mode" "$CONFIG_DIR" \
     "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" o3k || {
@@ -932,13 +932,13 @@ if [[ "$PROFILE" == libvirt && -n "$NETWORK_BINARY" ]]; then
     install -d -o o3k-network -g o3k-network -m 0700 "$DATA_DIR/network"
   fi
 fi
-if [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 0 ]]; then
+if [[ "$EA_INSTALL" == 1 && "$EA_INSTALL_STATE" == fresh ]]; then
   "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
     || { echo "Early Access installation-local trust provisioning failed before storage scope admission" >&2; exit 1; }
-elif [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 1 ]]; then
+elif [[ "$EA_INSTALL" == 1 && "$EA_INSTALL_STATE" == completed ]]; then
   "$PREFIX/bin/o3k" installation-local-verify --data-root "$DATA_DIR" \
     || { echo "existing Early Access installation-local trust verification failed before storage scope admission" >&2; exit 1; }
-elif [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 2 ]]; then
+elif [[ "$EA_INSTALL" == 1 && "$EA_INSTALL_STATE" == interrupted ]]; then
   identity_path="$CONFIG_DIR/installation-identity.json"
   identity_key_path="$CONFIG_DIR/installation-local.key"
   if [[ -e "$identity_path" || -e "$identity_key_path" ]]; then
@@ -994,7 +994,7 @@ if [[ "$STORAGE_ENABLED" == 1 ]]; then
       chown root:root "$CONFIG_DIR/storage/ownership.key"
       chmod 0600 "$CONFIG_DIR/storage/ownership.key"
     fi
-    if [[ "$EA_EXISTING" == 1 ]]; then
+    if [[ "$EA_INSTALL_STATE" == completed ]]; then
       [[ -f "$CONFIG_DIR/storage/ownership.key" && ! -L "$CONFIG_DIR/storage/ownership.key" && -f "$CONFIG_DIR/storage/o3k-storage.env" && ! -L "$CONFIG_DIR/storage/o3k-storage.env" ]] || {
         echo "existing Early Access installation is missing durable storage ownership state" >&2
         exit 2
@@ -1297,7 +1297,7 @@ if [[ "$EA_INSTALL" == 1 ]]; then
     }
     identity_present=1
   fi
-  if [[ "$EA_EXISTING" == 1 || "$identity_present" == 1 ]]; then
+  if [[ "$EA_INSTALL_STATE" == completed || "$identity_present" == 1 ]]; then
     "$PREFIX/bin/o3k" installation-local-verify --data-root "$DATA_DIR" \
       || { echo "existing Early Access installation-local trust verification failed" >&2; exit 1; }
   else

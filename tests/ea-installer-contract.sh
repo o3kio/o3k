@@ -203,6 +203,10 @@ recursive_chown = installer.index('chown -R o3k:o3k-compute "$DATA_DIR"')
 storage_restore = installer.index('chown -R root:root "$DATA_DIR/storage"')
 assert recursive_chown < storage_restore
 assert 'chmod 0700 "$DATA_DIR/storage"' in installer[storage_restore:storage_restore + 160]
+assert 'EA_EXISTING' not in installer
+assert 'EA_INSTALL_STATE=fresh' in installer
+assert 'EA_INSTALL_STATE=completed' in installer
+assert 'EA_INSTALL_STATE=interrupted' in installer
 PY
 python3 - "$ROOT/packaging/install.sh" <<'PY'
 from pathlib import Path
