@@ -12,7 +12,9 @@ changed. Read-only `preflight` and `evidence` collect endpoint, enabled compute
 service, canonical Placement provider, inventory, server, network, volume, and
 service observations. `lifecycle` requires an explicit mutation flag, a unique
 campaign prefix, and caller-supplied image, flavor, and network; it creates and
-deletes one prefixed server and recollects evidence.
+creates and deletes three prefixed servers and recollects evidence. The
+lifecycle path proves server-to-provider allocation coverage only; it does not
+claim host-distribution proof or broader cleanup scenarios.
 
 The smallest falsifying tests are shell syntax, fake OpenStack evidence for
 three providers and positive inventory usage, and refusal to enter lifecycle

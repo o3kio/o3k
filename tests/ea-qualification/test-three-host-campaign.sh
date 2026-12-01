@@ -15,10 +15,11 @@ case "$*" in
   resource\ provider\ inventory\ list\ p1\ -f\ json|resource\ provider\ inventory\ list\ p2\ -f\ json|resource\ provider\ inventory\ list\ p3\ -f\ json) echo '[{"resource_class":"VCPU","total":4},{"resource_class":"MEMORY_MB","total":1024},{"resource_class":"DISK_GB","total":20}]' ;;
   resource\ provider\ usage\ show\ p1\ -f\ json|resource\ provider\ usage\ show\ p2\ -f\ json|resource\ provider\ usage\ show\ p3\ -f\ json)
     case "${EA_FAKE_MODE:-success}" in
-      missing-usage) echo '[{"resource_class":"VCPU","used":1}]' ;;
+      missing-usage) echo '[{"resource_class":"VCPU","usage":1}]' ;;
+      legacy-used) echo '[{"resource_class":"VCPU","used":1},{"resource_class":"MEMORY_MB","used":0},{"resource_class":"DISK_GB","used":2}]' ;;
       malformed-usage) echo 'not-json' ;;
-      over-usage) echo '[{"resource_class":"VCPU","used":9},{"resource_class":"MEMORY_MB","used":0},{"resource_class":"DISK_GB","used":2}]' ;;
-      *) echo '[{"resource_class":"VCPU","used":1},{"resource_class":"MEMORY_MB","used":0},{"resource_class":"DISK_GB","used":2}]' ;;
+      over-usage) echo '[{"resource_class":"VCPU","usage":9},{"resource_class":"MEMORY_MB","usage":0},{"resource_class":"DISK_GB","usage":2}]' ;;
+      *) echo '[{"resource_class":"VCPU","usage":1},{"resource_class":"MEMORY_MB","usage":0},{"resource_class":"DISK_GB","usage":2}]' ;;
     esac ;;
   "server list --long -f json"|"network list -f json"|"volume list -f json"|"compute service list -f json") echo '[]' ;;
   "server list -f json") if [[ "${EA_FAKE_COLLISION:-0}" == 1 ]]; then echo '[{"Name":"o3k-ea-3h-test-server-1"}]'; else echo '[]'; fi ;;
@@ -32,7 +33,7 @@ source_sha=$(git -C "$root" rev-parse HEAD)
 tree_id=$(git -C "$root" rev-parse "$source_sha^{tree}")
 common=(PATH="$tmp/bin:$PATH" EA_SOURCE_SHA="$source_sha" EA_TREE_ID="$tree_id" EA_ARTIFACT_SHA256="$artifact_sha" EA_ARTIFACT_FILE="$tmp/artifact" EA_EXPECTED_PROVIDERS=p1,p2,p3)
 env "${common[@]}" EA_EVIDENCE_DIR="$tmp/evidence" "$script" evidence
-for mode in missing-usage malformed-usage over-usage; do
+for mode in missing-usage legacy-used malformed-usage over-usage; do
   if env "${common[@]}" EA_FAKE_MODE="$mode" EA_EVIDENCE_DIR="$tmp/evidence-$mode" "$script" evidence; then
     echo "usage mode unexpectedly passed: $mode" >&2; exit 1
   fi

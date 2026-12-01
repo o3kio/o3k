@@ -23,11 +23,14 @@ git -C "$repo_root" cat-file -e "$EA_SOURCE_SHA^{commit}" 2>/dev/null || { echo 
 : "${EA_EXPECTED_PROVIDERS:?EA_EXPECTED_PROVIDERS must list exactly three canonical provider IDs}"
 [[ "$EA_EVIDENCE_DIR" = /* && ! -e "$EA_EVIDENCE_DIR" && ! -L "$EA_EVIDENCE_DIR" ]] || { echo 'evidence directory must be unused' >&2; exit 2; }
 mkdir -m 700 -- "$EA_EVIDENCE_DIR"
-printf '{"source_sha":"%s","tree_id":"%s","artifact_sha256":"%s","artifact_file":"%s","artifact_digest_verified":true,"release_acceptance":false}\n' "$EA_SOURCE_SHA" "$EA_TREE_ID" "$EA_ARTIFACT_SHA256" "$EA_ARTIFACT_FILE" >"$EA_EVIDENCE_DIR/campaign-binding.json"
+jq -n --arg source "$EA_SOURCE_SHA" --arg tree "$EA_TREE_ID" --arg digest "$EA_ARTIFACT_SHA256" --arg file "$EA_ARTIFACT_FILE" '{source_sha:$source,tree_id:$tree,artifact_sha256:$digest,artifact_file:$file,artifact_digest_verified:true,release_acceptance:false}' >"$EA_EVIDENCE_DIR/campaign-binding.json"
 IFS=',' read -r -a providers <<<"$EA_EXPECTED_PROVIDERS"
 [[ ${#providers[@]} -eq 3 ]] || { echo 'exactly three providers are required' >&2; exit 2; }
 for p in "${providers[@]}"; do [[ "$p" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo 'invalid provider ID' >&2; exit 2; }; done
 [[ "${providers[0]}" != "${providers[1]}" && "${providers[0]}" != "${providers[2]}" && "${providers[1]}" != "${providers[2]}" ]] || { echo 'provider IDs must be distinct' >&2; exit 2; }
+required_classes="${EA_REQUIRED_RESOURCE_CLASSES:-VCPU,MEMORY_MB,DISK_GB}"
+IFS=',' read -r -a required <<<"$required_classes"
+for class in "${required[@]}"; do [[ "$class" =~ ^[A-Za-z0-9_:-]+$ ]] || { echo 'invalid required resource class' >&2; exit 2; }; done
 
 run_os() { local out=$1; shift; openstack "$@" >"$EA_EVIDENCE_DIR/$out"; }
 json_array() { jq -e 'type == "array"' "$EA_EVIDENCE_DIR/$1" >/dev/null; }
@@ -49,12 +52,16 @@ placement_evidence() {
   for p in "${providers[@]}"; do
     run_os "inventory-$p.json" resource provider inventory list "$p" -f json
     run_os "usage-$p.json" resource provider usage show "$p" -f json
-    jq -e --slurpfile usage "$EA_EVIDENCE_DIR/usage-$p.json" '
+    jq -e --argjson required "$(printf '%s\n' "${required[@]}" | jq -R . | jq -s .)" --slurpfile usage "$EA_EVIDENCE_DIR/usage-$p.json" '
+      . as $inventory |
       type == "array" and length > 0 and
-      all(.[]; (.resource_class // .resource_class_name // .ResourceClass) as $class |
+      (all($required[]; . as $wanted | any($inventory[]; ((.resource_class // .resource_class_name // .ResourceClass) == $wanted)))) and
+      ($usage[0] // []) as $u |
+      all($inventory[]; (.resource_class // .resource_class_name // .ResourceClass) as $class |
         (.total // .Total) != null and ((.total // .Total | tonumber) > 0) and
-        ([$usage[][] | select((.resource_class // .resource_class_name // .ResourceClass) == $class)] | length == 1) and
-        ([$usage[][] | select((.resource_class // .resource_class_name // .ResourceClass) == $class)][0].used // [$usage[][] | select((.resource_class // .resource_class_name // .ResourceClass) == $class)][0].Used) as $used |
+        ([$u[] | select((.resource_class // .resource_class_name // .ResourceClass) == $class)] | length == 1) and
+        ([$u[] | select((.resource_class // .resource_class_name // .ResourceClass) == $class)][0]) as $entry |
+        ($entry.usage // $entry.Usage) as $used |
         ($used != null) and (($used | tonumber) >= 0) and (($used | tonumber) <= ((.total // .Total) | tonumber)))
     ' "$EA_EVIDENCE_DIR/inventory-$p.json" >/dev/null || { echo "invalid inventory/usage comparison for $p" >&2; return 1; }
   done
