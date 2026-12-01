@@ -81,6 +81,10 @@ if [[ "$ROLE" == compute && "$PROFILE" != libvirt ]]; then
   echo "compute role requires the libvirt profile" >&2
   exit 2
 fi
+if [[ "$ROLE" == compute ]]; then
+  echo "compute role is unavailable: authenticated remote enrollment is not implemented" >&2
+  exit 2
+fi
 if [[ ! "$CONTROLLER_ENDPOINT" =~ ^https://([^/:]+|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?(/[^[:space:]]*)?$ ]]; then
   echo "controller endpoint must be an https URL" >&2
   exit 2

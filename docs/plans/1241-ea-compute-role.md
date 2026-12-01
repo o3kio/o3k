@@ -7,7 +7,9 @@ Authority: `o3kd` remains the canonical cloud authority; compute hosts remain
 bounded execution agents. No new service, store, scheduler, or ownership
 authority is introduced.
 
-Scope: make the install role explicit (`controller` or `compute`), persist a
+Scope: make the controller role explicit and fail closed for compute-role
+installation until the authenticated enrollment transaction exists. Once that
+contract is implemented, make the install role explicit (`controller` or `compute`), persist a
 configured HTTPS controller endpoint and controller CA for compute agents, and ensure a
 compute-role installation does not start `o3kd`. The existing authenticated
 `o3k init`/`o3k join` workflow remains responsible for canonical identity,

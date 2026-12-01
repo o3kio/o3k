@@ -32,6 +32,14 @@ for invalid_args in \
     exit 1
   fi
 done
+if bash "$ROOT_DIR/packaging/install.sh" --role compute --profile libvirt \
+  --agent-id compute-a --controller-ca "$WORK_DIR/missing-ca.pem" \
+  --prefix "$WORK_DIR/compute-prefix" --data-dir "$WORK_DIR/compute-data" \
+  --config-dir "$WORK_DIR/compute-config" --log-dir "$WORK_DIR/compute-log"; then
+  echo "installer accepted unsupported compute role" >&2
+  exit 1
+fi
+[[ ! -e "$WORK_DIR/compute-prefix" && ! -e "$WORK_DIR/compute-data" && ! -e "$WORK_DIR/compute-config" ]]
 
 BINARY="${O3K_PACKAGING_BINARY:-${ROOT_DIR}/target/debug/o3kd}"
 if [[ ! -x "$BINARY" ]]; then

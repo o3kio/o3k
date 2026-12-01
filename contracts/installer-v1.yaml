@@ -48,9 +48,10 @@ installer_semantics:
       services: [o3kd]
       canonical_bootstrap: [init, join]
     compute:
-      services: [o3k-compute]
+      status: unsupported-until-enrollment-transaction
+      services: []
       requires: [libvirt, authenticated_remote_controller_endpoint, controller_ca, unique_agent_identity, authorized_client_certificate]
-      must_not_start: [o3kd]
+      must_not_start: [o3kd, o3k-compute]
     rules:
       - role is explicit; it is never inferred from missing files or reachability
       - compute endpoint must use HTTPS and remain configurable per host
