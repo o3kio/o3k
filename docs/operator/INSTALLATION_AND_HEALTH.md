@@ -117,8 +117,11 @@ against the system trust store or `O3K_CA_FILE` and never downgrade to HTTP.
 The command reports controller, service, provider and capacity projection
 statuses as healthy, unhealthy, unauthorized, unavailable, or unknown. Provider
 and capacity status includes stale, disabled, unavailable, and degraded states
-from the canonical diagnostics projection. PostgreSQL readiness is reported
-only through the control-plane/API projection; this command does not make a
-direct database connection claim. Raw agent epochs remain excluded by the
-SPEC-0045 projection contract; epoch freshness fields require a separately
-reviewed contract amendment.
+from the canonical diagnostics projection. The projection may reflect
+database-backed control-plane queries, but it has no dedicated PostgreSQL
+readiness field; `o3k health` therefore does not claim PostgreSQL readiness or
+make a direct database connection. It also performs no privileged host-local
+libvirt permission check. Those checks require a supported API or separately
+reviewed contract/interface and remain outside this command. Raw agent epochs
+remain excluded by the SPEC-0045 projection contract; epoch freshness fields
+require a separately reviewed contract amendment.
