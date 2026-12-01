@@ -110,8 +110,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             serve_shutdown_began.notify_one();
         }
     };
-    let serve = axum::serve(listener, o3k_api::router_with_state(serve_state))
-        .with_graceful_shutdown(serve_graceful_shutdown);
+    let serve = axum::serve(
+        listener,
+        o3k_api::router_with_state(serve_state)
+            .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(serve_graceful_shutdown);
     let serve_result = tokio::select! {
         result = serve => result,
         _ = async {

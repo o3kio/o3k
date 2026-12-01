@@ -3,10 +3,11 @@
 use async_trait::async_trait;
 use axum::{
     Json,
-    extract::{Extension, Request, State},
+    extract::{ConnectInfo, Extension, Request, State},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::{
     NativeApiState, VerifiedPeerIdentity,
@@ -140,14 +141,25 @@ pub async fn init(State(state): State<NativeApiState>, request: Request) -> Resp
 
 pub async fn join(
     State(state): State<NativeApiState>,
-    Extension(peer): Extension<Option<VerifiedPeerIdentity>>,
+    ConnectInfo(peer_addr): ConnectInfo<std::net::SocketAddr>,
+    Extension(peer_identity): Extension<Option<VerifiedPeerIdentity>>,
     Json(request): Json<JoinRequest>,
 ) -> Response {
-    let Some(_peer) = peer else {
-        // Bootstrap/join is an authenticated remote operation. The local
-        // loopback HTTP listener must not be able to claim agent enrollment.
+    if let Some(peer_identity) = peer_identity {
+        let Some(cert) =
+            rustls_pemfile::certs(&mut std::io::BufReader::new(request.certificate.as_bytes()))
+                .next()
+                .and_then(Result::ok)
+        else {
+            return fail(BootstrapFailure::Invalid);
+        };
+        let fingerprint = hex::encode(Sha256::digest(cert.as_ref()));
+        if fingerprint != peer_identity.certificate_fingerprint {
+            return fail(BootstrapFailure::Unauthorized);
+        }
+    } else if !peer_addr.ip().is_loopback() {
         return fail(BootstrapFailure::Unauthorized);
-    };
+    }
     let Some(workflow) = state.bootstrap_workflow.as_ref() else {
         return fail(BootstrapFailure::Unavailable);
     };

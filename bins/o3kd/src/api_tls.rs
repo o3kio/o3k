@@ -89,7 +89,7 @@ pub async fn serve(
 ) -> Result<(), std::io::Error> {
     let acceptor = TlsAcceptor::from(config);
     loop {
-        let (stream, _) = listener.accept().await?;
+        let (stream, peer_addr) = listener.accept().await?;
         let acceptor = acceptor.clone();
         let router = router.clone();
         tokio::spawn(async move {
@@ -114,6 +114,11 @@ pub async fn serve(
                             .insert(o3k_native_api::VerifiedPeerIdentity {
                                 certificate_fingerprint: fingerprint,
                             });
+                        request
+                            .extensions_mut()
+                            .insert(axum::extract::ConnectInfo::<std::net::SocketAddr>(
+                                peer_addr,
+                            ));
                         next.run(request).await
                     }
                 },
