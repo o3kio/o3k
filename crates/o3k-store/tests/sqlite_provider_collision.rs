@@ -14,11 +14,25 @@
 //! behavior: the owner row must be bit-for-bit untouched and a later
 //! legitimate re-registration by the owner's canonical id must still work.
 
-use std::path::PathBuf;
-use std::str::FromStr;
+#![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use o3k_store::{PlacementProviderRecord, SqliteStore, StoreError};
+use std::str::FromStr;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+use o3k_store::{
+    PlacementProviderMetadata, PlacementProviderRecord, PlacementRepository,
+    ProviderMutationContext, SqliteStore, StoreError,
+};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+use tracing::{
+    Subscriber,
+    field::{Field, Visit},
+    instrument::WithSubscriber,
+};
+use tracing_subscriber::{Layer, layer::Context, prelude::*, registry::LookupSpan};
 use uuid::Uuid;
 
 struct DatabaseCleanup(PathBuf);
@@ -47,6 +61,110 @@ async fn raw_pool(url: &str) -> Result<SqlitePool, StoreError> {
         .connect_with(SqliteConnectOptions::from_str(url).map_err(StoreError::Database)?)
         .await
         .map_err(StoreError::Database)
+}
+
+#[derive(Clone, Default)]
+struct PlacementEventCapture(Arc<Mutex<Vec<CapturedFields>>>);
+
+type CapturedFields = Vec<(String, String)>;
+
+impl<S> Layer<S> for PlacementEventCapture
+where
+    S: Subscriber + for<'span> LookupSpan<'span>,
+{
+    fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
+        if event.metadata().target() != "o3k.placement.registration" {
+            return;
+        }
+        let mut fields = Vec::new();
+        event.record(&mut PlacementEventVisitor(&mut fields));
+        self.0.lock().expect("capture lock").push(fields);
+    }
+}
+
+struct PlacementEventVisitor<'a>(&'a mut Vec<(String, String)>);
+
+impl Visit for PlacementEventVisitor<'_> {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        self.0.push((field.name().to_owned(), format!("{value:?}")));
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.0.push((field.name().to_owned(), value.to_owned()));
+    }
+}
+
+#[tokio::test]
+async fn sqlite_registration_failure_emits_bounded_backend_parity_event() -> Result<(), StoreError>
+{
+    let (store, _cleanup, url) = connect_store().await?;
+    let raw = raw_pool(&url).await?;
+    store.register_provider("provider-alpha", &[]).await?;
+    sqlx::query(
+        "UPDATE placement_providers SET node_id = 'shared-node' WHERE id = 'provider-alpha'",
+    )
+    .execute(&raw)
+    .await
+    .map_err(StoreError::Database)?;
+
+    let context = ProviderMutationContext {
+        origin: "authenticated-join".to_owned(),
+        site_identity: Some("site\ncontrol".to_owned()),
+        request_id: Some("request-1".to_owned()),
+        agent_id: Some("agent-1".to_owned()),
+        agent_epoch: Some("epoch-1".to_owned()),
+        bootstrap_phase: Some("provider-registration".to_owned()),
+        ..Default::default()
+    };
+    let capture = PlacementEventCapture::default();
+    let outcome = store
+        .register_provider_metadata_with_context(
+            PlacementProviderMetadata {
+                node_id: "shared-node",
+                inventories: &[],
+                parent_provider_id: None,
+                traits: &[],
+                failure_domains: &[],
+                location: None,
+            },
+            &context,
+        )
+        .with_subscriber(tracing_subscriber::registry().with(capture.clone()))
+        .await;
+    assert!(matches!(
+        outcome,
+        Err(StoreError::ProviderReferenceAlreadyExists)
+    ));
+
+    {
+        let captured = capture.0.lock().expect("capture lock");
+        let diagnostic = captured.iter().find(|fields| {
+            fields.iter().any(|(name, value)| {
+                name == "event_name" && value == "provider_registration_diagnostic"
+            })
+        });
+        let field = |name: &str| {
+            diagnostic.and_then(|fields| {
+                fields
+                    .iter()
+                    .find(|(field, _)| field == name)
+                    .map(|(_, value)| value.as_str())
+            })
+        };
+        assert!(diagnostic.is_some(), "SQLite failure emits its diagnostic");
+        assert_eq!(field("sqlstate"), Some("unavailable"));
+        assert_eq!(field("constraint"), Some("unavailable"));
+        assert_eq!(field("origin"), Some("authenticated-join"));
+        assert_eq!(field("site_identity"), Some("site�control"));
+        assert_eq!(
+            field("existing_provider_rows_status"),
+            Some("sqlite_row_snapshot_not_collected")
+        );
+        assert_eq!(field("error_kind"), Some("identity_conflict"));
+        assert!(!format!("{diagnostic:?}").contains('\n'));
+    }
+    raw.close().await;
+    Ok(())
 }
 
 #[tokio::test]

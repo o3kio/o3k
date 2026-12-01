@@ -23,6 +23,17 @@ struct ProviderRegistrationDiagnostic {
     installation_identity: String,
 }
 
+struct ProviderRegistrationFailure<'a> {
+    operation: &'static str,
+    sqlstate: &'a str,
+    constraint: &'a str,
+    outcome: &'a str,
+    error_kind: &'a str,
+    bootstrap_phase: &'a str,
+    rows: &'a str,
+    rows_status: &'a str,
+}
+
 impl ProviderRegistrationDiagnostic {
     fn from_context(node_id: &str, context: &crate::ProviderMutationContext) -> Self {
         let value = |field: Option<&String>, limit| {
@@ -43,22 +54,12 @@ impl ProviderRegistrationDiagnostic {
         }
     }
 
-    fn emit(
-        &self,
-        operation: &'static str,
-        sqlstate: &str,
-        constraint: &str,
-        outcome: &str,
-        error_kind: &str,
-        bootstrap_phase: &str,
-        rows: &str,
-        rows_status: &str,
-    ) {
+    fn emit(&self, failure: ProviderRegistrationFailure<'_>) {
         tracing::event!(
             target: "o3k.placement.registration",
             tracing::Level::WARN,
             event_name = "provider_registration_diagnostic",
-            operation,
+            operation = failure.operation,
             origin = %self.origin,
             canonical_node_id = %self.node_id,
             requested_provider_id = %self.provider_id,
@@ -68,13 +69,13 @@ impl ProviderRegistrationDiagnostic {
             authenticated_agent_epoch = %self.agent_epoch,
             site_identity = %self.site_identity,
             installation_identity = %self.installation_identity,
-            sqlstate,
-            constraint,
-            transaction_outcome = outcome,
-            error_kind,
-            bootstrap_phase,
-            existing_provider_rows = rows,
-            existing_provider_rows_status = rows_status,
+            sqlstate = failure.sqlstate,
+            constraint = failure.constraint,
+            transaction_outcome = failure.outcome,
+            error_kind = failure.error_kind,
+            bootstrap_phase = failure.bootstrap_phase,
+            existing_provider_rows = failure.rows,
+            existing_provider_rows_status = failure.rows_status,
             controller_instance_id = "unavailable",
             process_id = std::process::id(),
         );
@@ -226,16 +227,16 @@ async fn log_provider_registration_failure_with_context(
         Err(_) => (Vec::new(), "row_decode_failed"),
     };
     let diagnostic = ProviderRegistrationDiagnostic::from_context(node_id, context);
-    diagnostic.emit(
+    diagnostic.emit(ProviderRegistrationFailure {
         operation,
-        sqlstate.as_deref().unwrap_or("unavailable"),
-        constraint.as_deref().unwrap_or("unavailable"),
-        "failed_or_unknown",
+        sqlstate: sqlstate.as_deref().unwrap_or("unavailable"),
+        constraint: constraint.as_deref().unwrap_or("unavailable"),
+        outcome: "failed_or_unknown",
         error_kind,
-        context.bootstrap_phase.as_deref().unwrap_or("unavailable"),
-        &rows.join(";"),
-        existing_provider_rows_status,
-    );
+        bootstrap_phase: context.bootstrap_phase.as_deref().unwrap_or("unavailable"),
+        rows: &rows.join(";"),
+        rows_status: existing_provider_rows_status,
+    });
     tracing::warn!(
         target: "o3k.placement.registration",
         operation,
@@ -1999,8 +2000,11 @@ impl PostgresStore {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
     use super::{
-        ProviderRegistrationDiagnostic, bounded_log_value, provider_registration_error_fields,
+        ProviderRegistrationDiagnostic, ProviderRegistrationFailure, bounded_log_value,
+        provider_registration_error_fields,
     };
     use crate::ProviderMutationContext;
     use std::sync::{Arc, Mutex};
@@ -2050,16 +2054,16 @@ mod tests {
         tracing::subscriber::with_default(
             tracing_subscriber::registry().with(capture.clone()),
             || {
-                diagnostic.emit(
-                    "register_provider",
-                    "23505",
-                    "placement_providers_node_id_key",
-                    "rolled_back",
-                    "database",
-                    "agent-registration",
-                    "id=node-1 node_id=node-1 state=Enabled generation=2",
-                    "available",
-                );
+                diagnostic.emit(ProviderRegistrationFailure {
+                    operation: "register_provider",
+                    sqlstate: "23505",
+                    constraint: "placement_providers_node_id_key",
+                    outcome: "rolled_back",
+                    error_kind: "database",
+                    bootstrap_phase: "agent-registration",
+                    rows: "id=node-1 node_id=node-1 state=Enabled generation=2",
+                    rows_status: "available",
+                });
             },
         );
         let fields = capture.0.lock().unwrap().join(" ");

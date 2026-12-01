@@ -1,7 +1,10 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use std::borrow::Cow;
 use std::net::Ipv4Addr;
+use std::{
+    borrow::Cow,
+    sync::{Arc, Mutex},
+};
 
 use o3k_store::{
     CanonicalAddressPoolRecord, CanonicalAddressRealmRecord, CanonicalEndpointRecord,
@@ -14,11 +17,48 @@ use sqlx::{
     Connection, PgPool, Row,
     postgres::{PgConnection, PgPoolOptions},
 };
+use tracing::{
+    Subscriber,
+    field::{Field, Visit},
+    instrument::WithSubscriber,
+};
+use tracing_subscriber::{Layer, layer::Context, prelude::*, registry::LookupSpan};
 use uuid::Uuid;
 
 fn database_url() -> String {
     std::env::var("O3K_DATABASE_URL")
         .expect("O3K_DATABASE_URL must be set for P13.1F1 PostgreSQL conformance")
+}
+
+#[derive(Clone, Default)]
+struct PlacementEventCapture(Arc<Mutex<Vec<CapturedFields>>>);
+
+type CapturedFields = Vec<(String, String)>;
+
+impl<S> Layer<S> for PlacementEventCapture
+where
+    S: Subscriber + for<'span> LookupSpan<'span>,
+{
+    fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
+        if event.metadata().target() != "o3k.placement.registration" {
+            return;
+        }
+        let mut fields = Vec::new();
+        event.record(&mut PlacementEventVisitor(&mut fields));
+        self.0.lock().expect("capture lock").push(fields);
+    }
+}
+
+struct PlacementEventVisitor<'a>(&'a mut Vec<(String, String)>);
+
+impl Visit for PlacementEventVisitor<'_> {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        self.0.push((field.name().to_owned(), format!("{value:?}")));
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.0.push((field.name().to_owned(), value.to_owned()));
+    }
 }
 
 #[tokio::test]
@@ -161,38 +201,83 @@ async fn postgres_p13_f1_concurrent_mismatched_identity_fails_closed() {
         origin: "authenticated-join".to_owned(),
         site_identity: Some("site-test".to_owned()),
         installation_identity: Some("installation-test".to_owned()),
-        request_id: Some("request-test".to_owned()),
+        request_id: Some("request-test\ncontrol".to_owned()),
         agent_id: Some("agent-test".to_owned()),
         agent_epoch: Some("epoch-test".to_owned()),
         bootstrap_phase: Some("agent-registration-then-provider-registration".to_owned()),
         ..Default::default()
     };
-    let (repair, collision) = tokio::join!(store.register_provider("compute-agent", &[]), async {
-        let outcome = store
-            .register_provider_metadata_with_context(
-                PlacementProviderMetadata {
-                    node_id: "stale-node",
-                    inventories: &[],
-                    parent_provider_id: None,
-                    traits: &[],
-                    failure_domains: &[],
-                    location: None,
-                },
-                &request_context,
-            )
-            .await;
-        sqlx::query("COMMIT")
-            .execute(&mut gatekeeper)
-            .await
-            .expect("release the stale row so the blocked repair commits");
-        outcome
-    });
+    let event_capture = PlacementEventCapture::default();
+    let registration = async {
+        tokio::join!(store.register_provider("compute-agent", &[]), async {
+            let outcome = store
+                .register_provider_metadata_with_context(
+                    PlacementProviderMetadata {
+                        node_id: "stale-node",
+                        inventories: &[],
+                        parent_provider_id: None,
+                        traits: &[],
+                        failure_domains: &[],
+                        location: None,
+                    },
+                    &request_context,
+                )
+                .await;
+            sqlx::query("COMMIT")
+                .execute(&mut gatekeeper)
+                .await
+                .expect("release the stale row so the blocked repair commits");
+            outcome
+        })
+    };
+    let (repair, collision) = registration
+        .with_subscriber(tracing_subscriber::registry().with(event_capture.clone()))
+        .await;
 
     assert!(matches!(repair, Err(StoreError::Database(_))));
     assert!(
         matches!(collision, Err(StoreError::Database(_))),
         "foreign node-id collision must fail closed while the repair is in flight: {collision:?}"
     );
+    {
+        let captured = event_capture.0.lock().expect("capture lock");
+        let diagnostic = captured.iter().find(|fields| {
+            fields.iter().any(|(name, value)| {
+                name == "event_name" && value == "provider_registration_diagnostic"
+            })
+        });
+        let field = |name: &str| {
+            diagnostic.and_then(|fields| {
+                fields
+                    .iter()
+                    .find(|(field, _)| field == name)
+                    .map(|(_, value)| value.as_str())
+            })
+        };
+        assert!(
+            diagnostic.is_some(),
+            "real PostgreSQL failure emits its diagnostic"
+        );
+        assert_eq!(field("sqlstate"), Some("23505"));
+        assert_eq!(field("constraint"), Some("placement_providers_node_id_key"));
+        assert_eq!(field("origin"), Some("authenticated-join"));
+        assert_eq!(field("request_id"), Some("request-test�control"));
+        assert_eq!(field("authenticated_agent_identity"), Some("agent-test"));
+        assert_eq!(field("authenticated_agent_epoch"), Some("epoch-test"));
+        assert_eq!(
+            field("bootstrap_phase"),
+            Some("agent-registration-then-provider-registration")
+        );
+        assert_eq!(field("existing_provider_rows_status"), Some("available"));
+        assert!(
+            field("existing_provider_rows")
+                .unwrap_or_default()
+                .contains("id=compute-agent node_id=stale-node")
+        );
+        assert!(!format!("{diagnostic:?}").contains('\n'));
+        assert_eq!(field("error_kind"), Some("database"));
+        assert_eq!(field("transaction_outcome"), Some("failed_or_unknown"));
+    }
     if let Err(StoreError::Database(error)) = &collision {
         let database = error
             .as_database_error()
