@@ -135,26 +135,28 @@ mod tests {
     use reqwest::{Certificate, Identity};
 
     #[test]
-    fn empty_certificate_material_is_rejected() {
-        let directory = tempfile::tempdir().expect("temporary directory");
+    fn empty_certificate_material_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
         let cert = directory.path().join("cert.pem");
         let key = directory.path().join("key.pem");
         let ca = directory.path().join("ca.pem");
-        std::fs::write(&cert, b"").expect("certificate fixture");
-        std::fs::write(&key, b"").expect("key fixture");
-        std::fs::write(&ca, b"").expect("CA fixture");
+        std::fs::write(&cert, b"")?;
+        std::fs::write(&key, b"")?;
+        std::fs::write(&ca, b"")?;
         assert!(matches!(
             load(
-                cert.to_str().expect("cert path"),
-                key.to_str().expect("key path"),
-                ca.to_str().expect("CA path")
+                cert.to_str().ok_or("cert path is not UTF-8")?,
+                key.to_str().ok_or("key path is not UTF-8")?,
+                ca.to_str().ok_or("CA path is not UTF-8")?
             ),
             Err(Error::Material(_))
         ));
+        Ok(())
     }
 
     #[tokio::test]
-    async fn serve_requires_client_certificate_and_injects_fingerprint() {
+    async fn serve_requires_client_certificate_and_injects_fingerprint()
+    -> Result<(), Box<dyn std::error::Error>> {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../crates/o3k-compute-agent/tests/fixtures");
@@ -162,16 +164,18 @@ mod tests {
             fixtures
                 .join("server-chain.pem")
                 .to_str()
-                .expect("server cert"),
+                .ok_or("server cert path is not UTF-8")?,
             fixtures
                 .join("server-key.pem")
                 .to_str()
-                .expect("server key"),
-            fixtures.join("ca.pem").to_str().expect("CA"),
-        )
-        .expect("fixture TLS configuration");
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let address = listener.local_addr().expect("address");
+                .ok_or("server key path is not UTF-8")?,
+            fixtures
+                .join("ca.pem")
+                .to_str()
+                .ok_or("CA path is not UTF-8")?,
+        )?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
         let router = Router::new().route(
             "/",
             get(
@@ -184,37 +188,31 @@ mod tests {
             ),
         );
         let task = tokio::spawn(serve(listener, Arc::new(config), router));
-        let ca_bytes = std::fs::read(fixtures.join("ca.pem")).expect("CA");
-        let ca = Certificate::from_pem(&ca_bytes).expect("CA certificate");
-        let mut identity_bytes =
-            std::fs::read(fixtures.join("agent-chain.pem")).expect("agent chain");
-        identity_bytes.extend_from_slice(
-            &std::fs::read(fixtures.join("agent-key-pkcs8.pem")).expect("agent key"),
-        );
-        let identity = Identity::from_pem(&identity_bytes).expect("agent identity");
+        let ca_bytes = std::fs::read(fixtures.join("ca.pem"))?;
+        let ca = Certificate::from_pem(&ca_bytes)?;
+        let mut identity_bytes = std::fs::read(fixtures.join("agent-chain.pem"))?;
+        identity_bytes.extend_from_slice(&std::fs::read(fixtures.join("agent-key-pkcs8.pem"))?);
+        let identity = Identity::from_pem(&identity_bytes)?;
         let client = reqwest::Client::builder()
             .add_root_certificate(ca)
             .identity(identity)
             .resolve("o3k-control-plane", address)
-            .build()
-            .expect("client");
+            .build()?;
         let response = client
             .get(format!("https://o3k-control-plane:{}/", address.port()))
             .send()
-            .await
-            .expect("authenticated request");
+            .await?;
         assert!(response.status().is_success());
-        let body = response.text().await.expect("fingerprint");
+        let body = response.text().await?;
         assert!(body.ends_with("|127.0.0.1"));
-        assert_eq!(body.split('|').next().expect("fingerprint").len(), 64);
+        let fingerprint = body.split('|').next().ok_or("missing fingerprint")?;
+        assert_eq!(fingerprint.len(), 64);
         let unauthenticated = reqwest::Client::builder()
-            .add_root_certificate(
-                Certificate::from_pem(&std::fs::read(fixtures.join("ca.pem")).expect("CA"))
-                    .expect("CA certificate"),
-            )
+            .add_root_certificate(Certificate::from_pem(&std::fs::read(
+                fixtures.join("ca.pem"),
+            )?)?)
             .resolve("o3k-control-plane", address)
-            .build()
-            .expect("client");
+            .build()?;
         assert!(
             unauthenticated
                 .get(format!("https://o3k-control-plane:{}/", address.port()))
@@ -223,5 +221,6 @@ mod tests {
                 .is_err()
         );
         task.abort();
+        Ok(())
     }
 }
