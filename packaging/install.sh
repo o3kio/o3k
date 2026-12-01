@@ -1061,6 +1061,7 @@ PY
       printf 'O3K_STORAGE_LISTEN=127.0.0.1:9444\nO3K_STORAGE_JOURNAL=/var/lib/o3k/storage/journal.json\nO3K_STORAGE_AGENT_ID=%s\nO3K_STORAGE_AGENT_EPOCH=1\nO3K_STORAGE_VOLUME_GROUP=%s\nO3K_STORAGE_THIN_POOL=%s\nO3K_STORAGE_NAMESPACE=%s\nO3K_STORAGE_OWNERSHIP_KEY_FILE=%s/storage/ownership.key\nO3K_STORAGE_INSTALLATION_ID_FILE=%s/installation-identity.json\nO3K_STORAGE_TLS_CERT=%s/server.pem\nO3K_STORAGE_TLS_KEY=%s/server-key.pem\nO3K_STORAGE_TLS_CLIENT_CA=%s/ca.pem\nO3K_STORAGE_CONTROLLER_IDENTITY=urn:o3k:compute:agent:%s\n' "$storage_agent_id" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" "$storage_namespace" "$CONFIG_DIR" "$CONFIG_DIR" "$TLS_DIR" "$TLS_DIR" "$TLS_DIR" "$storage_agent_id" >"$storage_env_temp"
       chmod 0600 "$storage_env_temp"
       mv -f -- "$storage_env_temp" "$CONFIG_DIR/storage/o3k-storage.env"
+      o3k_test_fault_boundary storage
     elif ! grep -Fqx "O3K_STORAGE_INSTALLATION_ID_FILE=$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/o3k-storage.env"; then
       echo "existing storage environment lacks the current installation identity binding" >&2
       exit 2
@@ -1293,6 +1294,7 @@ if [[ "$EA_INSTALL" == 1 ]]; then
   else
     "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
       || { echo "Early Access installation-local trust provisioning failed" >&2; exit 1; }
+    o3k_test_fault_boundary identity
   fi
 fi
 if [[ "$PROFILE" == libvirt ]]; then
@@ -1667,6 +1669,7 @@ if [[ -f "$CONFIG_FILE_LEDGER" ]]; then
 fi
 chmod 0600 "$ledger_tmp"
 mv -f -- "$ledger_tmp" "$CONFIG_FILE_LEDGER"
+o3k_test_fault_boundary ownership
 if [[ $EUID -eq 0 && $SYSTEM_INSTALL -eq 1 ]]; then
   chown -R o3k:o3k-compute "$DATA_DIR"
   chown -R o3k:o3k "$LOG_DIR"
@@ -1745,6 +1748,7 @@ if [[ $EUID -eq 0 && $SYSTEM_INSTALL -eq 1 ]]; then
   if [[ "$STORAGE_ENABLED" == 1 && "$C1_PREPARE_ONLY" != 1 ]]; then
     systemctl enable --now o3k-storage.service
   fi
+  o3k_test_fault_boundary activation
 fi
 # The runtime access model applies to every root install and mirrors the
 # disposable-testlab bootstrap: the QEMU process (primary group kvm) must
