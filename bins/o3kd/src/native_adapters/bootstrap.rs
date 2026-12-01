@@ -830,6 +830,7 @@ impl BootstrapWorkflow for BootstrapAdapter {
             enrollment_grant_id = ?grant_id,
             certificate_fingerprint = %fingerprint,
             controller_instance_id = ?controller_instance_id,
+            process_id = std::process::id(),
             enrollment_order = "agent_registration_then_provider_registration",
             "bootstrap provider registration start"
         );
@@ -885,6 +886,7 @@ impl BootstrapWorkflow for BootstrapAdapter {
                     enrollment_grant_id = ?grant_id,
                     certificate_fingerprint = %fingerprint,
                     controller_instance_id = ?controller_instance_id,
+                    process_id = std::process::id(),
                     transaction_outcome = "rolled_back_or_unknown",
                     enrollment_order = "agent_registration_then_provider_registration",
                     error_kind,
