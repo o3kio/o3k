@@ -354,10 +354,17 @@ always a restore, never a down-migration.
 Early Access installation records an atomic `.o3k-install-transaction` marker
 before payload and configuration mutation. If an install is interrupted before
 `.o3k-installed` is published, a retry may resume only when the marker's
-prefix, authenticated artifact digest, profile, and authority match exactly.
-Malformed or mismatched markers fail closed; the installer never treats a
-partial footprint as a fresh target or removes foreign state. The marker is
-retained after `.o3k-installed` publication until service activation,
+prefix, authenticated artifact digest, profile, authority, and selected
+native-storage VG/thin-pool (including an explicit no-storage selection) match
+exactly. A completed install's `.o3k-installed` ownership rows must match the
+exact file set derived from that same artifact and profile before the installer
+can replace a file. The storage ownership key, storage environment, installed
+file manifest, and configuration ledger use same-directory temporary files
+with final permissions set before atomic publication. An orphan publication
+temporary fails closed and requires the documented clean rebuild. Malformed,
+altered, or mismatched markers fail closed; the
+installer never treats a partial footprint as a fresh target or removes
+foreign state. The marker is retained after `.o3k-installed` publication until service activation,
 readiness, ownership-ledger publication, and the completion boundary finish;
 this makes an interruption in any later phase an exact-transaction retry rather
 than an ambiguous completed install.
