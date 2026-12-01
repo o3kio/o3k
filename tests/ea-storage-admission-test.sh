@@ -55,6 +55,18 @@ fi
 
 expected_vg="o3k_storage_$(o3k_storage_scope_digest "$temporary/config/installation-identity.json" "$temporary/config/storage/ownership.key" o3k storage)"
 expected_pool="o3k_pool_$(o3k_storage_scope_digest "$temporary/config/installation-identity.json" "$temporary/config/storage/ownership.key" o3k pool)"
+VGS_TAGS=''
+LVS_TAGS="$expected_pool"
+if o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k 2>/dev/null; then
+  echo 'continuation admitted without the authenticated VG ownership tag' >&2
+  exit 1
+fi
+VGS_TAGS="$expected_vg"
+LVS_TAGS=''
+if o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k 2>/dev/null; then
+  echo 'continuation admitted without the authenticated thin-pool ownership tag' >&2
+  exit 1
+fi
 VGS_TAGS="$expected_vg"
 LVS_TAGS="$expected_pool"
 o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k

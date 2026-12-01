@@ -25,7 +25,7 @@ PY
 # the checks immediately before adding ownership tags to close the TOCTOU gap.
 o3k_check_lvm_pre_admission() {
   local mode="$1" config_dir="$2" vg="$3" pool="$4" namespace="$5"
-  local inventory vg_tags pool_tags expected_vg expected_pool tag
+  local inventory vg_tags pool_tags expected_vg expected_pool tag vg_owned=0 pool_owned=0
   command -v lvs >/dev/null && command -v vgs >/dev/null || {
     echo "LVM inspection tools are required for Early Access storage admission" >&2
     return 2
@@ -78,6 +78,7 @@ o3k_check_lvm_pre_admission() {
         echo "configured VG has a conflicting or unverifiable O3K ownership marker" >&2
         return 2
       }
+      vg_owned=1
     fi
   done <<<"$vg_tags"
   while IFS= read -r tag; do
@@ -87,8 +88,13 @@ o3k_check_lvm_pre_admission() {
         echo "configured thin pool has a conflicting or unverifiable O3K ownership marker" >&2
         return 2
       }
+      pool_owned=1
     fi
   done <<<"$pool_tags"
+  if [[ "$mode" != fresh && ( "$vg_owned" != 1 || "$pool_owned" != 1 ) ]]; then
+    echo "continuation storage scope is missing its authenticated VG or thin-pool ownership tag" >&2
+    return 2
+  fi
   [[ "$mode" == fresh || "$mode" == existing || "$mode" == interrupted ]] || return 2
 }
 
