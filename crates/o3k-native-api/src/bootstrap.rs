@@ -3,13 +3,13 @@
 use async_trait::async_trait;
 use axum::{
     Json,
-    extract::{Request, State},
+    extract::{Extension, Request, State},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    NativeApiState,
+    NativeApiState, VerifiedPeerIdentity,
     error::{ErrorCode, ProblemDetails},
 };
 
@@ -140,8 +140,14 @@ pub async fn init(State(state): State<NativeApiState>, request: Request) -> Resp
 
 pub async fn join(
     State(state): State<NativeApiState>,
+    Extension(peer): Extension<Option<VerifiedPeerIdentity>>,
     Json(request): Json<JoinRequest>,
 ) -> Response {
+    let Some(_peer) = peer else {
+        // Bootstrap/join is an authenticated remote operation. The local
+        // loopback HTTP listener must not be able to claim agent enrollment.
+        return fail(BootstrapFailure::Unauthorized);
+    };
     let Some(workflow) = state.bootstrap_workflow.as_ref() else {
         return fail(BootstrapFailure::Unavailable);
     };

@@ -7,6 +7,7 @@ use rustls::{
     RootCertStore, ServerConfig,
     pki_types::{CertificateDer, PrivateKeyDer},
 };
+use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
@@ -90,11 +91,34 @@ pub async fn serve(
     loop {
         let (stream, _) = listener.accept().await?;
         let acceptor = acceptor.clone();
-        let service = TowerToHyperService::new(router.clone());
+        let router = router.clone();
         tokio::spawn(async move {
             let Ok(stream) = acceptor.accept(stream).await else {
                 return;
             };
+            let Some(certificate) = stream
+                .get_ref()
+                .1
+                .peer_certificates()
+                .and_then(|certificates| certificates.first())
+            else {
+                return;
+            };
+            let fingerprint = hex::encode(Sha256::digest(certificate.as_ref()));
+            let service = router.layer(axum::middleware::from_fn(
+                move |mut request: axum::extract::Request, next: axum::middleware::Next| {
+                    let fingerprint = fingerprint.clone();
+                    async move {
+                        request
+                            .extensions_mut()
+                            .insert(o3k_native_api::VerifiedPeerIdentity {
+                                certificate_fingerprint: fingerprint,
+                            });
+                        next.run(request).await
+                    }
+                },
+            ));
+            let service = TowerToHyperService::new(service);
             let _ = http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), service)
                 .await;

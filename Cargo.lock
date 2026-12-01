@@ -2373,6 +2373,7 @@ dependencies = [
  "axum",
  "chrono",
  "ed25519-dalek",
+ "hex",
  "hyper",
  "hyper-util",
  "jsonschema",
