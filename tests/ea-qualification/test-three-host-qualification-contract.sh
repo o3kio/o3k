@@ -7,6 +7,8 @@ grep -Fq 'resource provider list' "$script"
 grep -Fq 'compute service list' "$script"
 grep -Fq 'endpoint list' "$script"
 grep -Fq 'EA_EXPECTED_PROVIDERS' "$script"
+grep -Fq 'expected provider identities must be distinct' "$script"
+grep -Fq 'Placement provider inventory is missing an identity or generation' "$script"
 if grep -Eq 'server (create|delete)|volume (create|delete)|resource provider (set|delete)|compute service (set|delete)' "$script"; then
   echo 'three-host qualification must remain read-only' >&2
   exit 1

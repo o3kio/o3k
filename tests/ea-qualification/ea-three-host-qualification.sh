@@ -24,6 +24,10 @@ IFS=',' read -r -a expected <<<"$EA_EXPECTED_PROVIDERS"
 for provider in "${expected[@]}"; do
   [[ "$provider" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo "invalid provider identity" >&2; exit 2; }
 done
+expected_json="$(printf '%s\n' "${expected[@]}" | jq -R . | jq -s .)"
+[[ "$(jq 'length' <<<"$expected_json")" -eq "$(jq 'unique | length' <<<"$expected_json")" ]] || {
+  echo "expected provider identities must be distinct" >&2; exit 2;
+}
 
 run_openstack() {
   local output="$1"; shift
@@ -45,14 +49,17 @@ preflight() {
 
 placement() {
   [[ -s "$EA_EVIDENCE_DIR/providers.json" ]] || run_openstack providers.json resource provider list --sort-column name -f json
-  jq -e --argjson ids "$(printf '%s\n' "${expected[@]}" | jq -R . | jq -s .)" '
+  jq -e --argjson ids "$expected_json" '
     (map(.uuid // .UUID // .id // .ID) | sort) as $observed |
     ($ids | sort) as $wanted |
     ($observed | length == 3 and . == $wanted)
   ' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || {
     echo "Placement provider identity set does not equal the three expected canonical IDs" >&2; return 1;
   }
-  jq -e 'all(.[]; ((.generation // .Generation // 0) | tonumber) >= 0)' "$EA_EVIDENCE_DIR/providers.json" >/dev/null
+  jq -e 'all(.[]; ((.uuid // .UUID // .id // .ID) != null and ((.generation // .Generation) != null) and (((.generation // .Generation) | tonumber) >= 0)))' \
+    "$EA_EVIDENCE_DIR/providers.json" >/dev/null || {
+    echo "Placement provider inventory is missing an identity or generation" >&2; return 1;
+  }
 }
 
 case "$1" in
