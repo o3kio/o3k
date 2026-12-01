@@ -46,7 +46,7 @@ validate_config() {
     echo "invalid pinned Ubuntu image checksum" >&2; exit 2;
   }
   [[ "$EA_HOSTS" == 1 || "$EA_HOSTS" == 3 ]] || {
-    echo "EA_HOSTS must be 1 or 3" >&2; exit 2;
+    echo "EA_HOSTS must be 1 or 3 compute hosts" >&2; exit 2;
   }
   [[ "${EA_LVM_DISK_GIB:-}" =~ ^[1-9][0-9]*$ ]] || {
     echo "EA_LVM_DISK_GIB must be a positive integer number of GiB" >&2; exit 2;
@@ -78,7 +78,7 @@ PY
 validate_config
 
 usage() {
-  echo "usage: $0 inventory|provision [HOST_COUNT: 1|3]|ssh HOST COMMAND...|cleanup" >&2
+  echo "usage: $0 inventory|provision [COMPUTE_COUNT: 1|3]|ssh HOST COMMAND...|cleanup" >&2
   exit 2
 }
 
@@ -135,7 +135,7 @@ inventory() {
   virsh list --all --name | grep -F "$EA_DOMAIN_PREFIX" || true
   df -h "$EA_IMAGE_ROOT"
   sha256sum "$EA_BASE_IMAGE"
-  [[ ! -f "$STATE" ]] || { echo "ownership marker present: $STATE"; sed -n '/^host_[abc]=/p' "$STATE"; }
+  [[ ! -f "$STATE" ]] || { echo "ownership marker present: $STATE"; sed -n '/^host_[abcd]=/p' "$STATE"; }
 }
 
 define_network_and_pool() {
@@ -190,7 +190,7 @@ XML
 }
 
 host_letter() {
-  case "$1" in a|b|c) printf '%s' "$1" ;; *) echo "invalid host name" >&2; return 2 ;; esac
+  case "$1" in a|b|c|d) printf '%s' "$1" ;; *) echo "invalid host name" >&2; return 2 ;; esac
 }
 
 lookup_ip() {
@@ -222,17 +222,19 @@ ssh_guest() {
 provision() {
   local requested_hosts="${1:-$EA_HOSTS}"
   [[ "$requested_hosts" == 1 || "$requested_hosts" == 3 ]] || {
-    echo "provision host count must be 1 or 3" >&2; exit 2;
+    echo "provision compute count must be 1 or 3" >&2; exit 2;
   }
-  local hosts=(a)
-  [[ "$requested_hosts" == 1 ]] || hosts=(a b c)
+  # Domain a is the controller; b (single-host mode) or b/c/d (three-host
+  # mode) are the compute hosts.  Persist all four identities in the marker.
+  local hosts=(a b)
+  [[ "$requested_hosts" == 1 ]] || hosts=(a b c d)
   verify_base_image
   for tool in virsh virt-install qemu-img virt-customize genisoimage ssh ssh-keygen uuidgen; do
     command -v "$tool" >/dev/null || { echo "required host tool is missing: $tool" >&2; exit 1; }
   done
   [[ -c /dev/kvm ]] || { echo "/dev/kvm is unavailable" >&2; exit 1; }
   [[ ! -e "$STATE" ]] || { echo "campaign marker already exists; use inventory or cleanup first" >&2; exit 1; }
-  for letter in a b c; do
+  for letter in "${hosts[@]}"; do
     local domain disk seed lvmdisk hostkey ip user_pub
     domain="${EA_DOMAIN_PREFIX}${letter}"
     disk="$EA_POOL_ROOT/${domain}.qcow2"
@@ -250,7 +252,7 @@ provision() {
     echo "refusing nonempty campaign directory without its ownership marker" >&2; exit 1;
   }
   local -A host_uuids=()
-  for letter in a b c; do
+  for letter in "${hosts[@]}"; do
     local uuid
     uuid="$(uuidgen)"
     [[ "$uuid" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || {
@@ -267,13 +269,14 @@ provision() {
   state_contents="$(cat <<EOF
 o3k-ea-qualification-owned-v1
 run=$EA_RUN_ID
+compute_count=$requested_hosts
 network=$EA_NETWORK
 network_uuid=$EA_NETWORK_UUID
 pool=$EA_POOL
 pool_uuid=$EA_POOL_UUID
 EOF
   )"
-  for letter in a b c; do
+  for letter in "${hosts[@]}"; do
     local domain disk seed lvmdisk uuid
     domain="${EA_DOMAIN_PREFIX}${letter}"
     disk="$EA_POOL_ROOT/${domain}.qcow2"
@@ -365,13 +368,15 @@ EOF
     printf 'host=%s\tip=%s\tuuid=%s\tvcpus=4\tram_mb=%s\tnested_kvm=verified\n' \
       "$domain" "$ip" "$uuid" "$ram_mb" >>"$EA_POOL_ROOT/inventory.tsv"
   done
-  echo "$requested_hosts nested Ubuntu 24.04 host(s) provisioned on $EA_NETWORK with pinned SSH host keys."
+  echo "controller plus $requested_hosts compute host(s) provisioned on $EA_NETWORK with pinned SSH host keys."
 }
 
 cleanup() {
   owned || { echo "refusing cleanup: campaign ownership marker is missing or mismatched" >&2; exit 1; }
   verify_cleanup_ids || { echo "refusing cleanup: network/pool ownership mismatch" >&2; exit 1; }
-  for letter in a b c; do
+  local cleanup_letters=(a b)
+  grep -Fq '^compute_count=3$' "$STATE" && cleanup_letters=(a b c d)
+  for letter in "${cleanup_letters[@]}"; do
     local record domain expected_uuid disk seed lvmdisk extra current_uuid sources
     record="$(sed -n "s/^host_${letter}=//p" "$STATE")"
     [[ -n "$record" ]] || { echo "incomplete ownership record for host $letter" >&2; exit 1; }
@@ -397,7 +402,7 @@ cleanup() {
       fi
     fi
   done
-  for letter in a b c; do
+  for letter in "${cleanup_letters[@]}"; do
     local record domain expected_uuid disk seed lvmdisk
     record="$(sed -n "s/^host_${letter}=//p" "$STATE")"
     IFS='|' read -r domain expected_uuid disk seed lvmdisk <<<"$record"

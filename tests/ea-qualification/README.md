@@ -24,7 +24,7 @@ strict host-key authentication plus an in-guest nested-KVM check before it
 records a host as ready.
 
 The default plan is controller-capable host A (4 vCPU/8 GiB) and compute hosts
-B/C (4 vCPU/6 GiB), each with a 20 GiB sparse overlay under the campaign pool
+B/C/D (4 vCPU/6 GiB), each with a 20 GiB sparse overlay under the campaign pool
 plus a dedicated standalone `*-lvm.qcow2` data disk (default `EA_LVM_DISK_GIB`
 = 20 GiB, no backing file) attached as a second virtio disk. In the guest the
 cloud image stays on `/dev/vda` and the data disk appears as `/dev/vdb`.
