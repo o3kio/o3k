@@ -12,25 +12,65 @@ set -Eeuo pipefail
 command -v virt-install >/dev/null || { echo 'NOT_RUN: virt-install unavailable' >&2; exit 78; }
 command -v virsh >/dev/null || { echo 'NOT_RUN: virsh unavailable' >&2; exit 78; }
 command -v qemu-img >/dev/null || { echo 'NOT_RUN: qemu-img unavailable' >&2; exit 78; }
+command -v genisoimage >/dev/null || { echo 'NOT_RUN: genisoimage unavailable' >&2; exit 78; }
+command -v ssh >/dev/null || { echo 'NOT_RUN: ssh unavailable' >&2; exit 78; }
+command -v ssh-keygen >/dev/null || { echo 'NOT_RUN: ssh-keygen unavailable' >&2; exit 78; }
 [[ -f "$O3K_EA_GUEST_IMAGE" && -f "$O3K_EA_ARTIFACT" ]] || {
   echo 'NOT_RUN: guest image or authenticated artifact missing' >&2; exit 78;
 }
 
 root="${O3K_EA_EVIDENCE_DIR:-$PWD/ea-installer-boundary-evidence}"
 mkdir -p -- "$root"
-name="o3k-ea-1268-${RANDOM}-${RANDOM}"
+name="o3kint-1268-${RANDOM}-${RANDOM}"
 disk="$root/$name.qcow2"
+seed="$root/$name-seed.iso"
+key="$root/$name-ed25519"
+known_hosts="$root/$name-known-hosts"
 cleanup() {
   virsh destroy "$name" >/dev/null 2>&1 || true
   virsh undefine "$name" --remove-all-storage >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+[[ ! -e "$disk" && ! -e "$seed" && ! -e "$key" ]] || { echo 'refusing pre-existing campaign paths' >&2; exit 2; }
+ssh-keygen -q -t ed25519 -N '' -C "$name" -f "$key"
+printf 'ssh_deletekeys: false\n' >"$root/$name-cloud.cfg"
+cat >"$root/$name-user-data" <<EOF
+#cloud-config
+hostname: $name
+users:
+  - name: eaoperator
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    groups: [sudo]
+    lock_passwd: true
+    ssh_authorized_keys:
+      - $(cat "$key.pub")
+ssh_pwauth: false
+EOF
+printf 'instance-id: %s\nlocal-hostname: %s\n' "$name" "$name" >"$root/$name-meta-data"
+genisoimage -quiet -output "$seed" -volid cidata -joliet -rock \
+  -graft-points "user-data=$root/$name-user-data" "meta-data=$root/$name-meta-data"
 qemu-img create -f qcow2 -F qcow2 -b "$O3K_EA_GUEST_IMAGE" "$disk" >/dev/null
-virt-install --name "$name" --memory 4096 --vcpus 2 --disk "$disk" \
+virt-install --connect qemu:///system --name "$name" --memory 4096 --vcpus 2 \
+  --disk "path=$disk,format=qcow2,bus=virtio" --disk "path=$seed,device=cdrom" \
   --import --network network=default --noautoconsole --wait -1 \
   >"$root/$name.virt-install.log" 2>&1 || {
     echo 'NOT_RUN: guest provisioning failed; evidence retained' >&2; exit 78;
   }
-printf 'guest=%s\nartifact=%s\n' "$name" "$O3K_EA_ARTIFACT" >"$root/README"
-echo 'NOT_RUN: guest provisioned, but SSH/bootstrap credentials and installer transfer are not configured' >&2
+ip=''
+for _ in $(seq 1 60); do
+  ip="$(virsh -c qemu:///system domifaddr "$name" --source lease 2>/dev/null | awk '/ipv4/ {sub(/\/.*$/, "", $4); print $4; exit}')"
+  [[ -n "$ip" ]] && break
+  sleep 2
+done
+[[ -n "$ip" ]] || { echo 'NOT_RUN: guest address unavailable; evidence retained' >&2; exit 78; }
+printf 'guest=%s\nip=%s\nartifact=%s\n' "$name" "$ip" "$O3K_EA_ARTIFACT" >"$root/README"
+ssh-keyscan -H "$ip" >"$known_hosts" 2>/dev/null || true
+for _ in $(seq 1 60); do
+  if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o ConnectTimeout=3 -i "$key" "eaoperator@$ip" true 2>/dev/null; then break; fi
+  sleep 2
+done
+ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -i "$key" "eaoperator@$ip" true || {
+  echo 'NOT_RUN: SSH bootstrap failed; evidence retained' >&2; exit 78;
+}
+echo 'NOT_RUN: guest access established; installer artifact transfer/remote execution requires a signed EA bundle and root bootstrap contract' >&2
 exit 78
