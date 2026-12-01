@@ -171,7 +171,7 @@ XML
     [[ "$(virsh pool-uuid "$EA_POOL")" == "$EA_POOL_UUID" ]] || {
       echo "refusing existing storage pool with a different UUID: $EA_POOL" >&2; exit 1;
     }
-    virsh pool-list --name | grep -Fxq "$EA_POOL" || {
+    virsh pool-list --name --state-running | grep -Fxq "$EA_POOL" || {
       echo "refusing inactive existing storage pool: $EA_POOL" >&2; exit 1;
     }
     local existing_pool_target
