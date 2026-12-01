@@ -125,18 +125,23 @@ wait_compute_agent_lease() {
   return 1
 }
 guest_ip() {
-  openstack server show "$1" -f json | jq -r '[.addresses[][]? | if type == "string" then . else .addr? end] | map(select(type == "string" and test("^[0-9.]+$")))[0] // empty'
+  local server_id="$1" network_id="$2"
+  [[ "$network_id" =~ ^[A-Za-z0-9-]+$ ]] || { echo 'invalid campaign network id' >&2; return 1; }
+  openstack server show "$server_id" -f json | jq -er --arg network "$network_id" '
+    (.addresses[$network] // error("campaign network is absent"))
+    | map(if type == "string" then . else .addr? end)
+    | map(select(type == "string" and test("^[0-9.]+$")))
+    | if length == 1 then .[0] else error("campaign network must have exactly one IPv4 address") end'
 }
 guest_target() {
-  local ip; ip="$(guest_ip "$1")"
-  [[ -n "$ip" ]] || { echo 'workload guest has no IPv4 address' >&2; return 1; }
+  local ip; ip="$(guest_ip "$1" "$2")"
   printf '%s@%s\n' "$GUEST_USER" "$ip"
 }
 guest() {
   : "${EA_GUEST_SSH_KEY:?set EA_GUEST_SSH_KEY for guest verification}"
   : "${EA_GUEST_KNOWN_HOSTS:?set EA_GUEST_KNOWN_HOSTS with the pinned guest host key}"
   : "${EA_GUEST_HOST_KEY_ALIAS:?set the pinned guest SSH host-key alias}"
-  local ip; ip="$(guest_ip "$1")"
+  local ip; ip="$(guest_ip "$1" "$EA_WORKLOAD_NETWORK_ID")"
   if ! ssh-keygen -F "$EA_GUEST_HOST_KEY_ALIAS" -f "$EA_GUEST_KNOWN_HOSTS" >/dev/null; then
     [[ "${EA_DEV_ISOLATED_KEYSCAN:-0}" == 1 ]] || { echo "pinned guest host key is missing: $EA_GUEST_HOST_KEY_ALIAS" >&2; return 1; }
     local scan_file; scan_file="$(mktemp "$OUT/hostkey-scan.XXXXXX")"
@@ -168,7 +173,7 @@ guest() {
     sleep 5
   done
   [[ "$reachable" == 1 ]] || { echo 'guest SSH transport did not become ready' >&2; return 1; }
-  ssh -i "$EA_GUEST_SSH_KEY" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$EA_GUEST_KNOWN_HOSTS" -o HostKeyAlias="$EA_GUEST_HOST_KEY_ALIAS" "$(guest_target "$1")" "${@:2}"
+  ssh -i "$EA_GUEST_SSH_KEY" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$EA_GUEST_KNOWN_HOSTS" -o HostKeyAlias="$EA_GUEST_HOST_KEY_ALIAS" "$(guest_target "$1" "$EA_WORKLOAD_NETWORK_ID")" "${@:2}"
 }
 
 readiness() {
@@ -199,6 +204,7 @@ run() {
   local flavor="${EA_FLAVOR:-test.medium}"
   local network="${PREFIX}-network" server="${PREFIX}-server" security_group="${PREFIX}-ssh" image_id network_id server_id security_group_id volume_id attachment_id
   local keypair="${PREFIX}-keypair"
+  EA_WORKLOAD_NETWORK_ID=""
   [[ -n "$image_file" && "$image_sha" =~ ^[0-9a-f]{64}$ && -f "$image_file" && ! -L "$image_file" ]] || {
     echo "set EA_IMAGE_FILE and its independently sourced EA_IMAGE_SHA256" >&2; exit 2;
   }
@@ -227,6 +233,7 @@ run() {
   printf '%s\n' "$keypair" >"$OUT/keypair.name"
   openstack network create "$network" -f json >"$OUT/network-create.json"
   network_id="$(jq -r '.id' "$OUT/network-create.json")"
+  EA_WORKLOAD_NETWORK_ID="$network"
   printf '%s\n' "$network_id" >"$OUT/network.id"
   openstack security group create "$security_group" --description 'O3K EA isolated workload SSH' -f json >"$OUT/security-group-create.json"
   security_group_id="$(jq -er '.id' "$OUT/security-group-create.json")"
@@ -260,6 +267,9 @@ run() {
       exit 1
     fi
     attachment_id="$(jq -er '.volumeAttachment.attachment_id // .volumeAttachment.id' "$OUT/volume-attach-response.json")"
+    attached_device="$(jq -er '.volumeAttachment.device // empty' "$OUT/volume-attach-response.json")"
+    [[ "$attached_device" =~ ^/dev/[A-Za-z0-9._-]+$ ]] || { echo 'attachment did not provide an authoritative device' >&2; exit 1; }
+    attached_device_q=$(printf '%q' "$attached_device")
     printf '%s\n' "$attachment_id" >"$OUT/attachment.id"
     compute_api "$compute_base/servers/$server_id/os-volume_attachments/$attachment_id" >"$OUT/attachment-attached.json" || { record native_attachment_not_attached; exit 1; }
     openstack server show "$server_id" -f json >"$OUT/server-attached.json"
@@ -267,7 +277,7 @@ run() {
     sudo virsh domblklist "$(sudo virsh list --name | head -n1)" >"$OUT/libvirt-blocks-attached.txt" 2>"$OUT/libvirt-blocks-attached.stderr" || true
     sudo virsh dumpxml "$(sudo virsh list --name | head -n1)" >"$OUT/libvirt-domain-attached.xml" 2>"$OUT/libvirt-domain-attached.stderr" || true
     sudo lvs -o vg_name,lv_name,lv_path,lv_attr,lv_tags >"$OUT/lvm-after-attach.txt" 2>"$OUT/lvm-after-attach.stderr" || true
-    if ! guest "$server_id" 'set -eu; root=$(findmnt -no SOURCE /); rootpk=$(lsblk -no PKNAME "$root" | tr -d " "); disks=; for i in $(seq 1 30); do disks=$(lsblk -dn -o NAME,TYPE,SIZE | awk -v r="$rootpk" '\''$2=="disk" && $1!=r && ($3 ~ /G$|T$/) {print $1}'\''); [ -n "$disks" ] && break; sleep 2; done; lsblk -o NAME,TYPE,PKNAME,MOUNTPOINT,SERIAL,SIZE; printf "selected_disks=%s\\n" "$disks"; set -- $disks; test "$#" -eq 1; dev=/dev/$1; echo "formatting=$dev"; sudo mkfs.ext4 -F "$dev"; echo filesystem_created; sudo mkdir -p /mnt/o3k-ea; echo mountpoint_created; sudo mount "$dev" /mnt/o3k-ea; echo filesystem_mounted; printf o3k-ea-data | sudo tee /mnt/o3k-ea/data; echo data_written; sudo sha256sum /mnt/o3k-ea/data; sync; sudo umount /mnt/o3k-ea; echo filesystem_unmounted' >"$OUT/guest-write.txt" 2>"$OUT/guest-write.stderr"; then
+    if ! guest "$server_id" "set -eu; root=\$(findmnt -no SOURCE /); rootpk=\$(lsblk -no PKNAME \"\$root\" | tr -d ' '); dev=$attached_device_q; test \"\$dev\" != \"/dev/\$rootpk\"; rows=; for i in \$(seq 1 30); do rows=\$(lsblk -dn -o NAME,TYPE,SERIAL,SIZE | awk -v want=\"\${dev#/dev/}\" '\''\$1==want && \$2==\"disk\" {print}'\''); [ \"\$(printf '%s\\n' \"\$rows\" | wc -l)\" -eq 1 ] && break; sleep 2; done; test \"\$(printf '%s\\n' \"\$rows\" | wc -l)\" -eq 1; printf 'selected_device=%s\\n' \"\$dev\"; lsblk -o NAME,TYPE,PKNAME,MOUNTPOINT,SERIAL,SIZE; echo \"formatting=\$dev\"; sudo mkfs.ext4 -F \"\$dev\"; echo filesystem_created; sudo mkdir -p /mnt/o3k-ea; sudo mount \"\$dev\" /mnt/o3k-ea; printf o3k-ea-data | sudo tee /mnt/o3k-ea/data; sudo sha256sum /mnt/o3k-ea/data; sync; sudo umount /mnt/o3k-ea" >"$OUT/guest-write.txt" 2>"$OUT/guest-write.stderr"; then
       record guest_volume_write_failed
       exit 1
     fi
@@ -294,9 +304,12 @@ run() {
       exit 1
     fi
     attachment_id="$(jq -er '.volumeAttachment.attachment_id // .volumeAttachment.id' "$OUT/volume-reattach-response.json")"
+    attached_device="$(jq -er '.volumeAttachment.device // empty' "$OUT/volume-reattach-response.json")"
+    [[ "$attached_device" =~ ^/dev/[A-Za-z0-9._-]+$ ]] || { echo 'reattachment did not provide an authoritative device' >&2; exit 1; }
+    attached_device_q=$(printf '%q' "$attached_device")
     printf '%s\n' "$attachment_id" >"$OUT/attachment.id"
     compute_api "$compute_base/servers/$server_id/os-volume_attachments/$attachment_id" >"$OUT/attachment-reattached.json" || { record native_attachment_reattach_failed; exit 1; }
-    if ! guest "$server_id" 'set -eu; root=$(findmnt -no SOURCE /); rootpk=$(lsblk -no PKNAME "$root" | tr -d " "); disks=; for i in $(seq 1 30); do disks=$(lsblk -dn -o NAME,TYPE,SIZE | awk -v r="$rootpk" '\''$2=="disk" && $1!=r && ($3 ~ /G$|T$/) {print $1}'\''); [ -n "$disks" ] && break; sleep 2; done; lsblk -o NAME,TYPE,PKNAME,MOUNTPOINT,SERIAL,SIZE; printf "selected_disks=%s\\n" "$disks"; set -- $disks; test "$#" -eq 1; sudo mkdir -p /mnt/o3k-ea; sudo mount "/dev/$1" /mnt/o3k-ea; sudo sha256sum /mnt/o3k-ea/data; sudo umount /mnt/o3k-ea' >"$OUT/guest-reattach.txt" 2>"$OUT/guest-reattach.stderr"; then
+    if ! guest "$server_id" "set -eu; dev=$attached_device_q; rows=; for i in \$(seq 1 30); do rows=\$(lsblk -dn -o NAME,TYPE,SERIAL,SIZE | awk -v want=\"\${dev#/dev/}\" '\''\$1==want && \$2==\"disk\" {print}'\''); [ \"\$(printf '%s\\n' \"\$rows\" | wc -l)\" -eq 1 ] && break; sleep 2; done; test \"\$(printf '%s\\n' \"\$rows\" | wc -l)\" -eq 1; sudo mount \"\$dev\" /mnt/o3k-ea; sudo sha256sum /mnt/o3k-ea/data; sudo umount /mnt/o3k-ea" >"$OUT/guest-reattach.txt" 2>"$OUT/guest-reattach.stderr"; then
       record guest_volume_reattach_failed
       exit 1
     fi
@@ -408,4 +421,4 @@ cleanup() {
   fi
 }
 
-case "${1:-}" in readiness) readiness ;; run) run ;; cleanup) cleanup ;; guest-target) guest_target "${2:?server id required}" ;; *) echo "usage: $0 readiness|run|cleanup|guest-target" >&2; exit 2 ;; esac
+case "${1:-}" in readiness) readiness ;; run) run ;; cleanup) cleanup ;; guest-target) guest_target "${2:?server id required}" "${3:?network name required}" ;; *) echo "usage: $0 readiness|run|cleanup|guest-target" >&2; exit 2 ;; esac

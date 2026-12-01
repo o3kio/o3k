@@ -43,7 +43,7 @@ grep -Fq 'guest-write.sha256' "$script"
 grep -Fq 'sudo sha256sum /mnt/o3k-ea/data' "$script"
 grep -Fq 'guest-reattach.txt' "$script"
 grep -Fq 'seq 1 30' "$script"
-grep -Fq 'lsblk -dn -o NAME,TYPE,SIZE' "$script"
+grep -Fq 'lsblk -dn -o NAME,TYPE,SERIAL,SIZE' "$script"
 grep -Fq 'systemctl restart o3k-storage.service' "$script"
 grep -Fq 'systemctl restart o3kd.service' "$script"
 grep -Fq 'systemctl is-active' "$script"
@@ -55,15 +55,18 @@ fake_bin="$(mktemp -d)"
 trap 'rm -rf -- "$fake_bin"' EXIT
 cat >"$fake_bin/openstack" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' '{"addresses":{"private":[{"addr":"192.0.2.10"}]}}'
+printf '%s\n' '{"addresses":{"campaign-net":[{"addr":"192.0.2.10"}],"unrelated":[{"addr":"198.51.100.10"}]}}'
 EOF
 chmod +x "$fake_bin/openstack"
-target="$(PATH="$fake_bin:$PATH" EA_GUEST_USER=tenant bash "$script" guest-target server-1)"
+target="$(PATH="$fake_bin:$PATH" EA_GUEST_USER=tenant bash "$script" guest-target server-1 campaign-net)"
 [[ "$target" == 'tenant@192.0.2.10' ]]
-if PATH="$fake_bin:$PATH" env -u EA_GUEST_USER bash "$script" guest-target server-1 >/dev/null 2>&1; then
+if PATH="$fake_bin:$PATH" env -u EA_GUEST_USER bash "$script" guest-target server-1 campaign-net >/dev/null 2>&1; then
   echo 'missing EA_GUEST_USER unexpectedly accepted' >&2; exit 1
 fi
-if PATH="$fake_bin:$PATH" EA_GUEST_USER='bad user' bash "$script" guest-target server-1 >/dev/null 2>&1; then
+if PATH="$fake_bin:$PATH" EA_GUEST_USER='bad user' bash "$script" guest-target server-1 campaign-net >/dev/null 2>&1; then
   echo 'invalid EA_GUEST_USER unexpectedly accepted' >&2; exit 1
+fi
+if PATH="$fake_bin:$PATH" EA_GUEST_USER=tenant bash "$script" guest-target server-1 missing-network >/dev/null 2>&1; then
+  echo 'missing campaign network unexpectedly accepted' >&2; exit 1
 fi
 echo 'EA workload contract: PASS'
