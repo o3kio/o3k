@@ -33,7 +33,7 @@ o3k_check_storage_admission() {
   done
   [[ "$(stat -c '%u:%g:%a' "$root/storage/ownership.key" 2>/dev/null)" == 0:0:600 ]] || return 2
   python3 - "$root/installation-identity.json" "$root/.o3k-config-files" "$root" "$vg" "$pool" "$namespace" <<'PY'
-import hashlib, json, pathlib, sys
+import hashlib, json, pathlib, re, sys
 identity = pathlib.Path(sys.argv[1])
 ledger = pathlib.Path(sys.argv[2])
 root = pathlib.Path(sys.argv[3])
@@ -59,9 +59,30 @@ for key, expected_value in expected.items():
 rows = {}
 for line in ledger.read_text().splitlines():
     parts = line.split('\t')
-    if len(parts) == 3 and parts[0] == 'o3k-config-file-v1': rows[parts[1]] = parts[2]
+    if len(parts) == 3 and parts[0] in ('o3k-config-file-v1', 'o3k-config-file-v2'):
+        rows[parts[1]] = (parts[0], parts[2])
 for rel in ('installation-identity.json', 'storage/ownership.key', 'storage/o3k-storage.env'):
-    if rows.get(rel) != hashlib.sha256((root / rel).read_bytes()).hexdigest():
+    record = rows.get(rel)
+    if record is None:
+        raise SystemExit(f'ledger mismatch: {rel}')
+    marker, expected = record
+    content = (root / rel).read_bytes()
+    if marker == 'o3k-config-file-v2' and rel == 'storage/o3k-storage.env':
+        key = b'O3K_STORAGE_AGENT_EPOCH='
+        lines = []
+        matches = 0
+        for line in content.splitlines(keepends=True):
+            if line.rstrip(b'\r\n').startswith(key):
+                value = line.rstrip(b'\r\n')[len(key):].decode('ascii', 'strict')
+                if not re.fullmatch(r'[A-Za-z0-9_-]+', value):
+                    raise SystemExit(f'malformed storage epoch: {rel}')
+                matches += 1
+                line = key + b'<epoch>\n'
+            lines.append(line)
+        if matches != 1:
+            raise SystemExit(f'malformed storage epoch configuration: {rel}')
+        content = b''.join(lines)
+    if hashlib.sha256(content).hexdigest() != expected:
         raise SystemExit(f'ledger mismatch: {rel}')
 PY
 }

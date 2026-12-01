@@ -133,10 +133,10 @@ grep -Fq 'storage_pool_mapper}_tmeta' "$ROOT/packaging/install.sh"
 # The installer claims the operator-selected VG/thin pool for O3K with the
 # installation-bound HMAC scope tags (scope_marker: key + installation ID).
 grep -Fq 'storage_namespace="o3k"' "$ROOT/packaging/install.sh"
-grep -Fq "hmac.new(secret, identity.encode() + b'\\0' + namespace" "$ROOT/packaging/install.sh"
+grep -Fq "hmac.new(secret, installation_id.encode() + b'\\0' + namespace" "$ROOT/packaging/ea-storage-admission.sh"
 grep -Fq 'vgchange --addtag "o3k_storage_${storage_scope_hex}"' "$ROOT/packaging/install.sh"
 grep -Fq 'lvchange --addtag "o3k_pool_${storage_scope_hex}"' "$ROOT/packaging/install.sh"
-grep -Fq '[[ -e "$storage_identity_path" || -L "$storage_identity_path" ]]' "$ROOT/packaging/install.sh"
+grep -Fq 'if [[ -e "$storage_identity_path" || -L "$storage_identity_path" ]]; then' "$ROOT/packaging/install.sh"
 grep -Fq 'source "$(dirname "$0")/ea-storage-admission.sh"' "$ROOT/packaging/install.sh"
 # The tags must be applied before the executor service starts: verify_scope
 # rejects an untagged VG/pool as ForeignResource.
@@ -158,6 +158,13 @@ agent_id = installer.index('storage_agent_id="$(cat "$TLS_DIR/agent-id")"', stor
 existing_storage_env = installer.index('if [[ ! -f "$CONFIG_DIR/storage/o3k-storage.env" ]]', storage_block)
 controller_agent_use = installer.index('"O3K_STORAGE_AGENT_ID=$storage_agent_id"', existing_storage_env)
 assert storage_block < agent_id < existing_storage_env < controller_agent_use
+specs_start = installer.index('CONFIG_FILE_LEDGER="$CONFIG_DIR/.o3k-config-files"')
+specs_end = installer.index('# Client credentials for the public OpenStack CLI', specs_start)
+specs = installer[specs_start:specs_end]
+assert 'declare -A config_file_spec_seen=()' in specs
+assert 'config_file_specs=("${unique_config_file_specs[@]}")' in specs
+assert specs.count('config_file_specs+=(installation-identity.json installation-local.key storage/ownership.key storage/o3k-storage.env)') == 1
+assert specs.count('config_file_specs+=(storage/o3k-storage.env storage/controller-client.pem storage/controller-client-key.pem)') == 1
 PY
 # scope_marker() digest for the default executor namespace "o3k".
 [[ "$(printf %s o3k | sha256sum | awk '{print $1}')" == "57998bfb2d2157322c5cc8d1025fe01edf9f08baa6524dacc97923b371915951" ]]
@@ -204,7 +211,7 @@ from pathlib import Path
 import sys
 installer = Path(sys.argv[1]).read_text()
 recursive_chown = installer.index('chown -R o3k:o3k-compute "$DATA_DIR"')
-storage_restore = installer.index('chown root:root "$DATA_DIR/storage"')
+storage_restore = installer.index('chown -R root:root "$DATA_DIR/storage"')
 assert recursive_chown < storage_restore
 assert 'chmod 0700 "$DATA_DIR/storage"' in installer[storage_restore:storage_restore + 160]
 PY

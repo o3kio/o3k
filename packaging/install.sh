@@ -292,10 +292,17 @@ ledger, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 rows = {}
 for line in ledger.read_text().splitlines():
     parts = line.split('\t')
-    if len(parts) == 3 and parts[0] == 'o3k-config-file-v1': rows[parts[1]] = parts[2]
+    if len(parts) == 3 and parts[0] in ('o3k-config-file-v1', 'o3k-config-file-v2'): rows[parts[1]] = parts
 for rel in ('installation-identity.json','storage/ownership.key','storage/o3k-storage.env'):
     path = root / rel
-    if rows.get(rel) != hashlib.sha256(path.read_bytes()).hexdigest():
+    row = rows.get(rel)
+    if row is None: raise SystemExit(f'ledger mismatch: {rel}')
+    marker, _, expected = row
+    content = path.read_bytes()
+    if marker == 'o3k-config-file-v2' and rel == 'storage/o3k-storage.env':
+        import re
+        content = re.sub(rb'(?m)^O3K_STORAGE_AGENT_EPOCH=[A-Za-z0-9_-]+(?:\r?\n|$)', b'O3K_STORAGE_AGENT_EPOCH=<epoch>\n', content, count=1)
+    if expected != hashlib.sha256(content).hexdigest():
         raise SystemExit(f'ledger mismatch: {rel}')
 PY
     else
@@ -329,13 +336,24 @@ ledger, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 rows = {}
 for line in ledger.read_text().splitlines():
     parts = line.split('\t')
-    if len(parts) != 3 or parts[0] != 'o3k-config-file-v1':
+    if len(parts) != 3 or parts[0] not in ('o3k-config-file-v1', 'o3k-config-file-v2'):
         raise SystemExit('malformed configuration ownership ledger')
-    rows[parts[1]] = parts[2]
+    if parts[0] == 'o3k-config-file-v2' and parts[1] not in ('storage/o3k-storage.env', 'o3kd.env', 'o3k-compute.env'):
+        raise SystemExit('v2 ledger entry is not an epoch configuration')
+    rows[parts[1]] = parts
 for rel in ('installation-identity.json','storage/ownership.key','storage/o3k-storage.env'):
     path = root / rel
-    if path.exists() and rows.get(rel) != hashlib.sha256(path.read_bytes()).hexdigest():
+    row = rows.get(rel)
+    if path.exists() and row is None:
         raise SystemExit(f'ledger mismatch: {rel}')
+    if path.exists() and row is not None:
+        marker, _, expected = row
+        content = path.read_bytes()
+        if marker == 'o3k-config-file-v2' and rel == 'storage/o3k-storage.env':
+            import re
+            content = re.sub(rb'(?m)^O3K_STORAGE_AGENT_EPOCH=[A-Za-z0-9_-]+(?:\r?\n|$)', b'O3K_STORAGE_AGENT_EPOCH=<epoch>\n', content, count=1)
+        if expected != hashlib.sha256(content).hexdigest():
+            raise SystemExit(f'ledger mismatch: {rel}')
 PY
       fi
     fi
@@ -971,17 +989,43 @@ if [[ "$STORAGE_ENABLED" == 1 ]]; then
         exit 2
       }
       python3 - "$CONFIG_DIR/.o3k-config-files" "$CONFIG_DIR" <<'PY'
-import hashlib, pathlib, sys
+import hashlib, pathlib, re, sys
 ledger, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 if not ledger.is_file(): raise SystemExit('missing configuration ledger')
 rows = {}
 for line in ledger.read_text().splitlines():
     parts = line.split('\t')
-    if len(parts) == 3 and parts[0] == 'o3k-config-file-v1': rows[parts[1]] = parts[2]
+    if len(parts) != 3 or parts[0] not in ('o3k-config-file-v1', 'o3k-config-file-v2'):
+        raise SystemExit('malformed configuration ledger')
+    marker, relative, digest = parts
+    if relative in rows or not re.fullmatch(r'[0-9a-f]{64}', digest):
+        raise SystemExit('malformed configuration ledger')
+    if marker == 'o3k-config-file-v2' and relative not in ('storage/o3k-storage.env', 'o3kd.env', 'o3k-compute.env'):
+        raise SystemExit('v2 ledger entry is not an epoch configuration')
+    rows[relative] = (marker, digest)
 for rel in ('installation-identity.json','storage/ownership.key','storage/o3k-storage.env'):
     path = root / rel
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    if rows.get(rel) != digest: raise SystemExit(f'ledger mismatch: {rel}')
+    if rel not in rows: raise SystemExit(f'ledger mismatch: {rel}')
+    marker, expected = rows[rel]
+    content = path.read_bytes()
+    if marker == 'o3k-config-file-v2':
+        key = (b'O3K_COMPUTE_AGENT_EPOCH=' if rel == 'o3k-compute.env'
+               else b'O3K_STORAGE_AGENT_EPOCH=')
+        lines = []
+        matches = 0
+        for line in content.splitlines(keepends=True):
+            if line.rstrip(b'\r\n').startswith(key):
+                value = line.rstrip(b'\r\n')[len(key):].decode('ascii', 'strict')
+                if not re.fullmatch(r'[A-Za-z0-9_-]+', value):
+                    raise SystemExit(f'invalid storage epoch: {rel}')
+                matches += 1
+                line = key + b'<epoch>\n'
+            lines.append(line)
+        if matches != 1:
+            raise SystemExit(f'invalid storage epoch configuration: {rel}')
+        content = b''.join(lines)
+    digest = hashlib.sha256(content).hexdigest()
+    if expected != digest: raise SystemExit(f'ledger mismatch: {rel}')
 PY
     fi
     if [[ ! -f "$CONFIG_DIR/storage/o3k-storage.env" ]]; then
@@ -1387,6 +1431,17 @@ fi
 if [[ "$STORAGE_ENABLED" == 1 ]]; then
   config_file_specs+=(storage/o3k-storage.env storage/controller-client.pem storage/controller-client-key.pem)
 fi
+# EA identity admission and native storage can independently select the
+# storage environment file. Keep the final ownership ledger deterministic and
+# reject no valid install merely because both selections include the path.
+declare -A config_file_spec_seen=()
+unique_config_file_specs=()
+for relative in "${config_file_specs[@]}"; do
+  [[ -n "${config_file_spec_seen[$relative]:-}" ]] && continue
+  config_file_spec_seen[$relative]=1
+  unique_config_file_specs+=("$relative")
+done
+config_file_specs=("${unique_config_file_specs[@]}")
 # Client credentials for the public OpenStack CLI (issue #613 §9). Both files
 # are derived from the daemon environment on every run; the bootstrap password
 # is preserved by generate-passwords.sh, so regeneration never invents a
@@ -1524,8 +1579,34 @@ for relative in "${config_file_specs[@]}"; do
     rm -f -- "$ledger_tmp"
     exit 2
   }
-  printf 'o3k-config-file-v1\t%s\t%s\n' "$relative" \
-    "$(sha256sum "$CONFIG_DIR/$relative" | awk '{print $1}')" >>"$ledger_tmp"
+  if [[ "$relative" == "storage/o3k-storage.env" || "$relative" == "o3kd.env" || "$relative" == "o3k-compute.env" ]]; then
+    epoch_key=O3K_STORAGE_AGENT_EPOCH
+    [[ "$relative" == "o3k-compute.env" ]] && epoch_key=O3K_COMPUTE_AGENT_EPOCH
+    digest="$(python3 - "$CONFIG_DIR/$relative" "$epoch_key" <<'PY'
+from hashlib import sha256
+from pathlib import Path
+import sys
+path, key = Path(sys.argv[1]), sys.argv[2].encode() + b"="
+content = path.read_bytes()
+lines = []
+matches = 0
+for line in content.splitlines(keepends=True):
+    if line.rstrip(b"\r\n").startswith(key):
+        matches += 1
+        line = key + b"<epoch>\n"
+    lines.append(line)
+if matches == 0 and (key == b"O3K_COMPUTE_AGENT_EPOCH=" or path.name == "o3kd.env"):
+    lines.append(key + b"<epoch>\n")
+elif matches != 1:
+    raise SystemExit(f"invalid epoch configuration: {path}")
+print(sha256(b"".join(lines)).hexdigest())
+PY
+)"
+    printf 'o3k-config-file-v2\t%s\t%s\n' "$relative" "$digest" >>"$ledger_tmp"
+  else
+    printf 'o3k-config-file-v1\t%s\t%s\n' "$relative" \
+      "$(sha256sum "$CONFIG_DIR/$relative" | awk '{print $1}')" >>"$ledger_tmp"
+  fi
 done
 # PRESERVE records this installer does not own. bootstrap-testlab.sh appends
 # testlab-key.pem and testlab-flavor-id to the same ledger; dropping them on
@@ -1566,7 +1647,12 @@ if [[ $EUID -eq 0 && $SYSTEM_INSTALL -eq 1 ]]; then
   # recursive controller data chown above would otherwise make mode 0700
   # inaccessible to the executor and prevent it from creating its lock file.
   if [[ "$STORAGE_ENABLED" == 1 && -d "$DATA_DIR/storage" ]]; then
-    chown root:root "$DATA_DIR/storage"
+    # The lock file may already exist from the pre-chown service start or a
+    # previous launch. Restore ownership for all journal state as well as the
+    # directory; changing only the directory leaves a mode-0600 lock owned by
+    # o3k, which the constrained root executor cannot reopen without
+    # CAP_DAC_OVERRIDE.
+    chown -R root:root "$DATA_DIR/storage"
     chmod 0700 "$DATA_DIR/storage"
   fi
   # The network agent state dir has its own identity: restore it after the

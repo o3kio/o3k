@@ -66,18 +66,40 @@ O3K_STORAGE_INSTALLATION_ID_FILE=$CONFIG_DIR/installation-identity.json
 EOF
 printf 'ledger\n' >"$CONFIG_DIR/.o3k-config-files"
 write_ledger() {
-python3 - "$CONFIG_DIR" <<'PY'
+python3 - "$CONFIG_DIR" "${1:-v1}" <<'PY'
 import hashlib, pathlib, sys
 r = pathlib.Path(sys.argv[1])
+storage_version = sys.argv[2]
 rows = []
 for rel in ('installation-identity.json', 'storage/ownership.key', 'storage/o3k-storage.env'):
-    rows.append('o3k-config-file-v1\t%s\t%s' % (rel, hashlib.sha256((r / rel).read_bytes()).hexdigest()))
+    content = (r / rel).read_bytes()
+    marker = 'o3k-config-file-v1'
+    if rel == 'storage/o3k-storage.env' and storage_version == 'v2':
+        marker = 'o3k-config-file-v2'
+        content = b''.join(
+            b'O3K_STORAGE_AGENT_EPOCH=<epoch>\n' if line.startswith(b'O3K_STORAGE_AGENT_EPOCH=') else line
+            for line in content.splitlines(keepends=True)
+        )
+    rows.append('%s\t%s\t%s' % (marker, rel, hashlib.sha256(content).hexdigest()))
 (r / '.o3k-config-files').write_text('\n'.join(rows) + '\n')
 PY
 }
 write_ledger
 guard
 [[ ! -s "$WORK/invocations" ]] || { echo 'valid admission invoked LVM' >&2; exit 1; }
+# The storage epoch sync helper may change only the epoch after the installer
+# publishes this ledger. V2 admission must canonicalize that value while
+# still rejecting changes to the selected storage scope.
+printf 'O3K_STORAGE_AGENT_EPOCH=epoch-a\n' >>"$CONFIG_DIR/storage/o3k-storage.env"
+write_ledger v2
+guard
+sed -i 's/O3K_STORAGE_AGENT_EPOCH=epoch-a/O3K_STORAGE_AGENT_EPOCH=epoch-b/' "$CONFIG_DIR/storage/o3k-storage.env"
+guard
+sed -i 's/owned-vg/foreign-vg/' "$CONFIG_DIR/storage/o3k-storage.env"
+: >"$WORK/invocations"
+assert_blocked modified-storage-scope guard
+sed -i 's/foreign-vg/owned-vg/' "$CONFIG_DIR/storage/o3k-storage.env"
+write_ledger v2
 [[ "$(o3k_storage_scope_digest "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" o3k storage)" == 7fee3726251273b2ed428e09c7f7c28658fa557aa75b21f10eaf3cfbfb5ca302 ]] || {
   echo 'storage scope digest does not match the executor contract' >&2; exit 1;
 }
