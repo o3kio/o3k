@@ -835,4 +835,31 @@ mod tests {
         assert_eq!(response.body, "{}");
         server.join().expect("server thread");
     }
+
+    #[test]
+    fn system_http_client_get_with_header_sends_authorization() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("local_addr");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let request = read_stub_request(&mut stream);
+            let request = String::from_utf8_lossy(&request);
+            assert!(request.contains("Authorization: Bearer health-token\r\n"));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                .expect("stub write");
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let response = runtime
+            .block_on(SystemHttpClient.get_with_header(
+                &format!("http://{address}/operator/diagnostics"),
+                Some(("Authorization", "Bearer health-token")),
+            ))
+            .expect("authenticated GET should succeed");
+        assert_eq!(response.status, 200);
+        server.join().expect("server thread");
+    }
 }
