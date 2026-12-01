@@ -22,7 +22,17 @@ case "$*" in
       *) echo '[{"resource_class":"VCPU","usage":1},{"resource_class":"MEMORY_MB","usage":0},{"resource_class":"DISK_GB","usage":2}]' ;;
     esac ;;
   "server list --long -f json"|"network list -f json"|"volume list -f json"|"compute service list -f json") echo '[]' ;;
-  "server list -f json") if [[ "${EA_FAKE_COLLISION:-0}" == 1 ]]; then echo '[{"Name":"o3k-ea-3h-test-server-1"}]'; else echo '[]'; fi ;;
+  "server list -f json")
+    if [[ "${EA_FAKE_COLLISION:-0}" == 1 ]]; then echo '[{"Name":"o3k-ea-3h-test-server-1"}]';
+    elif [[ "${EA_FAKE_MODE:-}" == cleanup-list-fail ]]; then
+      n=$(($(cat "${EA_FAKE_STATE:?}" 2>/dev/null || echo 0) + 1)); echo "$n" >"$EA_FAKE_STATE"
+      (( n > 1 )) && { echo 'forbidden' >&2; exit 7; }
+      echo '[]'
+    else echo '[]'; fi ;;
+  server\ create\ --wait\ *) echo '{"id":"server-1","name":"o3k-ea-3h-test-server-1"}' ;;
+  server\ show\ *) echo '{}' ;;
+  resource\ provider\ allocation\ show\ *) echo '{}' ;;
+  server\ delete\ *) [[ "${EA_FAKE_MODE:-}" == cleanup-delete-fail ]] && exit 8; echo '{}' ;;
   *) echo "unexpected command: $*" >&2; exit 3 ;;
 esac
 EOF
@@ -40,4 +50,9 @@ for mode in missing-usage legacy-used malformed-usage over-usage; do
 done
 if env "${common[@]}" EA_EVIDENCE_DIR="$tmp/blocked" EA_CAMPAIGN_PREFIX=o3k-ea-3h-test "$script" lifecycle; then echo 'lifecycle unexpectedly allowed' >&2; exit 1; fi
 if env "${common[@]}" EA_FAKE_COLLISION=1 EA_ALLOW_MUTATION=1 EA_EVIDENCE_DIR="$tmp/collision" EA_CAMPAIGN_PREFIX=o3k-ea-3h-test EA_IMAGE=image EA_FLAVOR=flavor EA_NETWORK=network "$script" lifecycle; then echo 'prefix collision unexpectedly allowed' >&2; exit 1; fi
+for mode in cleanup-list-fail cleanup-delete-fail; do
+  if env "${common[@]}" EA_FAKE_MODE="$mode" EA_FAKE_STATE="$tmp/$mode-state" EA_ALLOW_MUTATION=1 EA_EVIDENCE_DIR="$tmp/$mode" EA_CAMPAIGN_PREFIX=o3k-ea-3h-test EA_IMAGE=image EA_FLAVOR=flavor EA_NETWORK=network "$script" lifecycle; then
+    echo "cleanup failure unexpectedly passed: $mode" >&2; exit 1
+  fi
+done
 echo 'three-host campaign tests: PASS'

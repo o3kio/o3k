@@ -74,33 +74,39 @@ placement_evidence() {
 lifecycle() {
   [[ "${EA_ALLOW_MUTATION:-0}" == 1 ]] || { echo 'lifecycle requires EA_ALLOW_MUTATION=1' >&2; return 2; }
   local prefix=${EA_CAMPAIGN_PREFIX:-}
+  cleanup_prefix=$prefix
   [[ "$prefix" =~ ^o3k-ea-3h-[a-z0-9-]{1,24}$ ]] || { echo 'EA_CAMPAIGN_PREFIX must be a unique o3k-ea-3h-* value' >&2; return 2; }
   : "${EA_IMAGE:?EA_IMAGE is required for lifecycle mode}"; : "${EA_FLAVOR:?EA_FLAVOR is required for lifecycle mode}"; : "${EA_NETWORK:?EA_NETWORK is required for lifecycle mode}"
   local existing
   existing=$(openstack server list -f json)
+  jq -e 'type == "array"' <<<"$existing" >/dev/null || { echo 'unable to establish clean server inventory' >&2; return 1; }
   jq -e --arg prefix "$prefix-" 'any(.[]; ((.Name // .name // "") | startswith($prefix))) | not' <<<"$existing" >/dev/null || { echo 'campaign prefix already exists in server inventory' >&2; return 1; }
-  local -a created=()
+  created=()
   discover_created() {
     local listing id
-    listing=$(openstack server list -f json 2>/dev/null || echo '[]')
+    listing=$(openstack server list -f json) || { echo 'unable to inventory campaign servers during cleanup' >&2; return 1; }
+    jq -e 'type == "array"' <<<"$listing" >/dev/null || { echo 'invalid server inventory during cleanup' >&2; return 1; }
     while IFS= read -r id; do
       [[ -n "$id" ]] || continue
       if [[ ! " ${created[*]} " == *" $id "* ]]; then created+=("$id"); fi
-    done < <(jq -r --arg prefix "$prefix-" '.[] | select((.Name // .name // "") | startswith($prefix)) | (.ID // .id // empty)' <<<"$listing")
+    done < <(jq -r --arg prefix "$cleanup_prefix-" '.[] | select((.Name // .name // "") | startswith($prefix)) | (.ID // .id // empty)' <<<"$listing")
   }
   cleanup() {
-    local id
-    discover_created
-    for id in "${created[@]}"; do openstack server delete "$id" >/dev/null 2>&1 || true; done
+    local id remaining
+    discover_created || return 1
+    for id in "${created[@]}"; do
+      openstack server delete "$id" >/dev/null 2>&1 || { echo "unable to delete campaign server $id" >&2; return 1; }
+    done
     for _ in {1..30}; do
-      local remaining; remaining=$(openstack server list -f json 2>/dev/null || echo '[]')
-      if jq -e --arg prefix "$prefix-" 'any(.[]; ((.Name // .name // "") | startswith($prefix))) | not' <<<"$remaining" >/dev/null; then return 0; fi
+      remaining=$(openstack server list -f json) || { echo 'unable to verify campaign server absence' >&2; return 1; }
+      jq -e 'type == "array"' <<<"$remaining" >/dev/null || { echo 'invalid server inventory during absence verification' >&2; return 1; }
+      if jq -e --arg prefix "$cleanup_prefix-" 'any(.[]; ((.Name // .name // "") | startswith($prefix))) | not' <<<"$remaining" >/dev/null; then return 0; fi
       sleep 2
     done
     echo 'campaign cleanup did not confirm server absence' >&2
     return 1
   }
-  trap cleanup EXIT
+  trap 'rc=$?; cleanup || rc=$?; exit "$rc"' EXIT
   local n id allocation
   for n in 1 2 3; do
     run_os "$prefix-server-$n-create.json" server create --wait --image "$EA_IMAGE" --flavor "$EA_FLAVOR" --network "$EA_NETWORK" "$prefix-server-$n" -f json
