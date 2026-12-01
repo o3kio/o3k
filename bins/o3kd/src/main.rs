@@ -1,4 +1,5 @@
 use o3kd::composition;
+mod api_tls;
 use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -45,6 +46,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // bind failure cannot leave detached background tasks behind the lock.
     let listener = TcpListener::bind(listen_addr).await?;
     let composition = composition::build_composition_with_guard(config, startup_guard).await?;
+    let tls_listener = api_tls::from_environment()?;
 
     // Optional authenticated backup handoff control channel (PP.6). A missing
     // sibling `o3k` executable or a bind failure disables backups with a
@@ -74,6 +76,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let serve_state = composition.state.clone();
+    if let Some((address, config)) = tls_listener {
+        let listener = TcpListener::bind(address).await?;
+        info!(%address, "authenticated controller HTTPS listener enabled");
+        tokio::spawn(api_tls::serve(
+            listener,
+            config,
+            o3k_api::router_with_state(composition.state.clone()),
+        ));
+    }
     let shutdown_state = composition.state.clone();
     #[cfg(target_os = "linux")]
     let graceful_shutdown = composition::shutdown_signal_with_backup(

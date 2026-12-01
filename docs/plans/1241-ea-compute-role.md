@@ -44,6 +44,14 @@ Smallest required contract amendment before enabling compute role:
    conflicting identity, epoch, or installation/site bindings before provider
    mutation. The bootstrap/join API must expose an authenticated HTTPS client
    transport rather than the current plaintext `SystemHttpClient` path.
+5. The proposed controller transport uses a separate listener configured by
+   `O3K_API_TLS_LISTEN_ADDR`, `O3K_API_TLS_SERVER_CERTIFICATE`,
+   `O3K_API_TLS_SERVER_PRIVATE_KEY`, and `O3K_API_TLS_CLIENT_CA`. All four are
+   required together. The listener requires a client certificate chaining to
+   the configured CA; incomplete or invalid material fails before binding.
+   The existing HTTP listener remains local-only and is never a remote join
+   fallback. The client must validate the configured CA and canonical
+   controller hostname before sending bootstrap/join.
 
 Until this amendment and implementation exist, `--role compute` is rejected
 before mutation and no remote topology claim is supported.
