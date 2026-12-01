@@ -35,6 +35,15 @@ for class in "${required[@]}"; do [[ "$class" =~ ^[A-Za-z0-9_:-]+$ ]] || { echo 
 
 run_os() { local out=$1; shift; openstack "$@" >"$EA_EVIDENCE_DIR/$out"; }
 json_array() { jq -e 'type == "array"' "$EA_EVIDENCE_DIR/$1" >/dev/null; }
+trusted_probe() {
+  local path=$1 expected_sha=$2 owner mode
+  [[ -f "$path" && ! -L "$path" && -x "$path" ]] || return 1
+  owner=$(stat -c '%u' -- "$path") || return 1
+  mode=$(stat -c '%a' -- "$path") || return 1
+  [[ "$owner" == "$(id -u)" && "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
+  (( (8#$mode & 8#022) == 0 )) || return 1
+  [[ "$(sha256sum "$path" | awk '{print $1}')" == "$expected_sha" ]]
+}
 
 preflight() {
   : "${EA_API_HEALTH_URL:?EA_API_HEALTH_URL must identify the configured TLS API health endpoint}"
@@ -67,9 +76,8 @@ preflight() {
   : "${EA_POOL_ROOT:?EA_POOL_ROOT must identify the campaign storage root}"
 [[ "$(realpath -m "$EA_STORAGE_LOCALITY_PROBE")" == "$repo_root/tests/ea-qualification/probes/storage-locality.sh" ]] || { echo 'storage probe must be the source-controlled qualification probe' >&2; return 1; }
 [[ "$(realpath -m "$EA_GUEST_NETWORK_PROBE")" == "$repo_root/tests/ea-qualification/probes/guest-network.sh" ]] || { echo 'network probe must be the source-controlled qualification probe' >&2; return 1; }
-  [[ -x "$EA_STORAGE_LOCALITY_PROBE" && -x "$EA_GUEST_NETWORK_PROBE" ]] || { echo 'topology probes are not executable' >&2; return 1; }
-  [[ "$(stat -c '%a:%u' "$EA_STORAGE_LOCALITY_PROBE")" == "700:$(id -u)" && "$(sha256sum "$EA_STORAGE_LOCALITY_PROBE" | awk '{print $1}')" == "$EA_STORAGE_LOCALITY_PROBE_SHA256" ]] || { echo 'storage locality probe is not owned, mode-bound, or digest-bound' >&2; return 1; }
-  [[ "$(stat -c '%a:%u' "$EA_GUEST_NETWORK_PROBE")" == "700:$(id -u)" && "$(sha256sum "$EA_GUEST_NETWORK_PROBE" | awk '{print $1}')" == "$EA_GUEST_NETWORK_PROBE_SHA256" ]] || { echo 'guest network probe is not owned, mode-bound, or digest-bound' >&2; return 1; }
+  trusted_probe "$EA_STORAGE_LOCALITY_PROBE" "$EA_STORAGE_LOCALITY_PROBE_SHA256" || { echo 'storage locality probe is not a trusted, owner-controlled, digest-bound regular file' >&2; return 1; }
+  trusted_probe "$EA_GUEST_NETWORK_PROBE" "$EA_GUEST_NETWORK_PROBE_SHA256" || { echo 'guest network probe is not a trusted, owner-controlled, digest-bound regular file' >&2; return 1; }
   "$EA_STORAGE_LOCALITY_PROBE" "$EA_POOL" "$EA_POOL_UUID" "$EA_POOL_ROOT" >"$EA_EVIDENCE_DIR/storage-locality.json" || { echo 'storage locality probe failed' >&2; return 1; }
   "$EA_GUEST_NETWORK_PROBE" "$EA_NETWORK" "$EA_NETWORK_UUID" >"$EA_EVIDENCE_DIR/guest-network-connectivity.json" || { echo 'guest network probe failed' >&2; return 1; }
   jq -e 'type == "object" and (.status == "verified")' "$EA_EVIDENCE_DIR/storage-locality.json" >/dev/null || { echo 'storage locality probe schema invalid' >&2; return 1; }
@@ -186,11 +194,11 @@ lifecycle() {
     echo 'three-host lifecycle did not produce allocation evidence for every expected provider' >&2
     return 1
   }
-  run_tenant_workload
   jq -n --arg reason 'cross-host guest east-west probe is not implemented by the bounded workload harness; the workload VM is intentionally separate from the three allocation-probed servers' \
     '{status:"NOT_RUN",reason:$reason,release_acceptance:false}' >"$EA_EVIDENCE_DIR/cross-host-guest-connectivity.json"
   jq -n --arg reason 'native volume lifecycle is exercised, but provider-local volume placement evidence is not exposed by the current API contract' \
     '{status:"NOT_RUN",reason:$reason,release_acceptance:false}' >"$EA_EVIDENCE_DIR/native-volume-locality.json"
+  run_tenant_workload
   printf '%s\n' "${created[@]}" >"$EA_EVIDENCE_DIR/$prefix-server-ids.txt"
   placement_evidence
 }

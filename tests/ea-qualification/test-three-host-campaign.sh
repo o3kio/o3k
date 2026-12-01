@@ -71,6 +71,9 @@ EOF
 chmod 700 "$tmp/bin/virsh"
 storage_probe="$root/tests/ea-qualification/probes/storage-locality.sh"
 network_probe="$root/tests/ea-qualification/probes/guest-network.sh"
+storage_probe_mode=$(stat -c '%a' "$storage_probe")
+network_probe_mode=$(stat -c '%a' "$network_probe")
+trap 'chmod "$storage_probe_mode" "$storage_probe"; chmod "$network_probe_mode" "$network_probe"; rm -rf "$tmp"' EXIT
 storage_probe_sha=$(sha256sum "$storage_probe" | awk '{print $1}')
 network_probe_sha=$(sha256sum "$network_probe" | awk '{print $1}')
 mkdir "$tmp/epochs"
@@ -92,6 +95,14 @@ fi
 }
 [[ "$(jq -r .status "$tmp/evidence/compute-agent-epochs.json")" == NOT_RUN ]] || exit 1
 [[ "$(jq -r .status "$tmp/evidence/qualification-status.json")" == NOT_RUN ]] || exit 1
+chmod g+w "$storage_probe"
+if env "${common[@]}" EA_EVIDENCE_DIR="$tmp/untrusted-probe" "$script" evidence 2>"$tmp/untrusted-probe.stderr"; then
+  echo 'group-writable topology probe was accepted' >&2; exit 1
+fi
+chmod "$storage_probe_mode" "$storage_probe"
+grep -Fq 'not a trusted, owner-controlled, digest-bound regular file' "$tmp/untrusted-probe.stderr" || {
+  echo 'untrusted topology probe failure was not classified' >&2; exit 1;
+}
 for mode in missing-usage legacy-used malformed-usage over-usage; do
   if env "${common[@]}" EA_FAKE_MODE="$mode" EA_EVIDENCE_DIR="$tmp/evidence-$mode" "$script" evidence; then
     echo "usage mode unexpectedly passed: $mode" >&2; exit 1

@@ -50,18 +50,38 @@ After provisioning, qualify the authenticated release artifact through its
 public installer and Sigstore checks. The `ssh` action pins every connection;
 never disable host-key checking or put credentials on the remote command line.
 
-For three-host evidence collection, use the read-only campaign runner after
-three canonical provider IDs are known:
+For three-host evidence collection, first load the supported operator
+credentials in the current shell. Set the exact source, tree, package digest,
+API endpoint, network and pool identities for the admitted development
+artifact; the runner refuses missing or mismatched bindings. Then run:
 
 ```sh
-EA_EVIDENCE_DIR=/absolute/new/path \
-EA_EXPECTED_PROVIDERS=provider-a,provider-b,provider-c \
+export EA_SOURCE_SHA=REPLACE_WITH_40_HEX_SOURCE_COMMIT
+export EA_TREE_ID=REPLACE_WITH_40_HEX_SOURCE_TREE
+export EA_ARTIFACT_FILE=/absolute/path/to/admitted-development-package.tar.gz
+export EA_ARTIFACT_SHA256=REPLACE_WITH_64_HEX_PACKAGE_DIGEST
+export EA_API_HEALTH_URL=https://REPLACE_WITH_CONFIGURED_API_ENDPOINT/health
+export EA_EXPECTED_PROVIDERS=REPLACE_WITH_PROVIDER_UUID_A,REPLACE_WITH_PROVIDER_UUID_B,REPLACE_WITH_PROVIDER_UUID_C
+export EA_NETWORK=REPLACE_WITH_CAMPAIGN_NETWORK_NAME
+export EA_NETWORK_UUID=REPLACE_WITH_CAMPAIGN_NETWORK_UUID
+export EA_POOL=REPLACE_WITH_CAMPAIGN_POOL_NAME
+export EA_POOL_UUID=REPLACE_WITH_CAMPAIGN_POOL_UUID
+export EA_POOL_ROOT=/replace/with/campaign/pool/root
+export EA_STORAGE_LOCALITY_PROBE="$PWD/tests/ea-qualification/probes/storage-locality.sh"
+export EA_STORAGE_LOCALITY_PROBE_SHA256="$(sha256sum "$EA_STORAGE_LOCALITY_PROBE" | cut -d' ' -f1)"
+export EA_GUEST_NETWORK_PROBE="$PWD/tests/ea-qualification/probes/guest-network.sh"
+export EA_GUEST_NETWORK_PROBE_SHA256="$(sha256sum "$EA_GUEST_NETWORK_PROBE" | cut -d' ' -f1)"
+EA_EVIDENCE_DIR=/absolute/new/evidence/path \
 bash tests/ea-qualification/ea-three-host-campaign.sh evidence
 ```
 
-The runner records raw Placement inventories and API observations. Resource
-creation is disabled unless `EA_ALLOW_MUTATION=1`, a unique
-`EA_CAMPAIGN_PREFIX=o3k-ea-3h-*`, and explicit image/flavor/network inputs are
-provided. It does not claim unsupported HA, evacuation, migration, DR, or
-shared-storage behavior. See `THREE-HOST-PLAN.md` for scope and host-gated
-scenarios.
+The runner records raw canonical Placement inventories and API observations.
+The lifecycle mode also requires `EA_ALLOW_MUTATION=1`, a unique
+`EA_CAMPAIGN_PREFIX=o3k-ea-3h-*`, explicit image/flavor/network inputs, and a
+source-bound `EA_WORKLOAD_SCRIPT` plus `EA_WORKLOAD_SCRIPT_SHA256`. It invokes
+the existing tenant/volume workload under a separate evidence directory.
+Cross-host guest east-west connectivity and native volume provider locality
+are explicitly recorded as `NOT_RUN` until a workload and supported evidence
+source cover those assertions. The harness does not claim unsupported HA,
+evacuation, migration, DR, or shared-storage behavior. See
+`THREE-HOST-PLAN.md` for scope and host-gated scenarios.
