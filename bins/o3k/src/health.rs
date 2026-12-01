@@ -9,6 +9,8 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::process::ExitCode;
 
 #[derive(Serialize)]
@@ -93,24 +95,61 @@ fn projection_status(name: &str, body: &str) -> (&'static str, String) {
     }
 }
 
+fn tls_get(url: &str, authorization: Option<&str>) -> Result<o3k::context::HttpResponse, String> {
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or("unsupported URL scheme")?;
+    let (authority, path) = rest
+        .split_once('/')
+        .map_or((rest, "/".to_owned()), |(a, p)| (a, format!("/{p}")));
+    let host = authority.split(':').next().ok_or("invalid TLS endpoint")?;
+    let port = authority.split(':').nth(1).unwrap_or("443");
+    let stream = TcpStream::connect((host, port.parse::<u16>().map_err(|_| "invalid TLS port")?))
+        .map_err(|_| "TLS connection failed")?;
+    let mut builder = openssl::ssl::SslConnector::builder(openssl::ssl::SslMethod::tls())
+        .map_err(|_| "TLS configuration failed")?;
+    builder
+        .set_default_verify_paths()
+        .map_err(|_| "system TLS trust store unavailable")?;
+    if let Ok(ca) = std::env::var("O3K_CA_FILE") {
+        builder
+            .set_ca_file(ca)
+            .map_err(|_| "configured CA is invalid")?;
+    }
+    let connector = builder.build();
+    let mut stream = connector
+        .connect(host, stream)
+        .map_err(|_| "TLS certificate validation failed")?;
+    let header = authorization.map_or(String::new(), |v| format!("Authorization: {v}\\r\\n"));
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\\r\\nHost: {host}\\r\\nConnection: close\\r\\n{header}\\r\\n"
+    )
+    .map_err(|_| "TLS request failed")?;
+    let mut body = String::new();
+    stream
+        .read_to_string(&mut body)
+        .map_err(|_| "TLS response read failed")?;
+    let (head, body) = body
+        .split_once("\r\n\r\n")
+        .ok_or("malformed HTTP response")?;
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|v| v.parse().ok())
+        .ok_or("malformed HTTP status")?;
+    Ok(o3k::context::HttpResponse {
+        status,
+        headers: Vec::new(),
+        body: body.to_owned(),
+    })
+}
+
 pub fn run(json: bool) -> ExitCode {
     let endpoint = configured_endpoint();
     let client = SystemHttpClient;
     let mut checks = BTreeMap::new();
     let mut unhealthy = false;
-    if endpoint.starts_with("https://") {
-        // The shared operator HTTP seam is deliberately HTTP-only. Never
-        // downgrade a configured TLS endpoint to plaintext or claim that its
-        // certificate was validated.
-        checks.insert(
-            "controller".into(),
-            Check {
-                status: "unknown",
-                detail: "configured TLS endpoint requires a TLS-capable operator client".into(),
-            },
-        );
-        return render(json, endpoint, checks, true);
-    }
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -129,7 +168,12 @@ pub fn run(json: bool) -> ExitCode {
         }
     };
     let ready_url = endpoint.replace("/o3k/v1", "/readyz");
-    match rt.block_on(client.get(&ready_url)) {
+    let ready_result = if endpoint.starts_with("https://") {
+        tls_get(&ready_url, None)
+    } else {
+        rt.block_on(client.get(&ready_url))
+    };
+    match ready_result {
         Ok(response) if response.status == 200 => {
             checks.insert(
                 "controller".into(),
@@ -190,10 +234,12 @@ pub fn run(json: bool) -> ExitCode {
             continue;
         };
         let auth_header = format!("Bearer {token}");
-        let result = rt.block_on(client.get_with_header(
-            &format!("{endpoint}{path}"),
-            Some(("Authorization", auth_header.as_str())),
-        ));
+        let url = format!("{endpoint}{path}");
+        let result = if endpoint.starts_with("https://") {
+            tls_get(&url, Some(auth_header.as_str()))
+        } else {
+            rt.block_on(client.get_with_header(&url, Some(("Authorization", auth_header.as_str()))))
+        };
         match result {
             Ok(response) if response.status == 200 => {
                 let (status, detail) = projection_status(name, &response.body);

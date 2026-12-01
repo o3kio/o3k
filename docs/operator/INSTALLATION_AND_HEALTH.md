@@ -102,3 +102,23 @@ The authoritative sources for architecture and claims remain
 [`AGENTS.md`](../../AGENTS.md), [`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md),
 the product profile, the installer contract, and the doctor output contract.
 This page is explanatory documentation and does not change those authorities.
+
+## Online Early Access health
+
+`o3k health --json` is a separate online, read-only projection for a running
+Early Access deployment. It does not acquire the D8 exclusive store lock and
+does not replace `o3k doctor`. The endpoint is read from `O3K_API_URL`, then
+`/etc/o3k/o3kd.env` (`O3K_LISTEN_ADDR`), with the EA default
+`http://127.0.0.1:18080/o3k/v1`. Authenticated projections use an operator token
+from `O3K_OPERATOR_TOKEN` or `O3K_OPERATOR_TOKEN_FILE`; token contents and API
+response bodies are never printed. HTTPS endpoints use certificate validation
+against the system trust store or `O3K_CA_FILE` and never downgrade to HTTP.
+
+The command reports controller, service, provider and capacity projection
+statuses as healthy, unhealthy, unauthorized, unavailable, or unknown. Provider
+and capacity status includes stale, disabled, unavailable, and degraded states
+from the canonical diagnostics projection. PostgreSQL readiness is reported
+only through the control-plane/API projection; this command does not make a
+direct database connection claim. Raw agent epochs remain excluded by the
+SPEC-0045 projection contract; epoch freshness fields require a separately
+reviewed contract amendment.
