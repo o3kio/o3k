@@ -242,29 +242,6 @@ async fn log_provider_registration_failure_with_context(
         rows: &rows.join(";"),
         rows_status: existing_provider_rows_status,
     });
-    tracing::warn!(
-        target: "o3k.placement.registration",
-        operation,
-        origin = %diagnostic.origin,
-        site_identity = %diagnostic.site_identity,
-        installation_identity = %diagnostic.installation_identity,
-        request_id = %diagnostic.request_id,
-        operation_id = %diagnostic.operation_id,
-        bootstrap_phase = ?context.bootstrap_phase.as_deref().map(|value| bounded_log_value(value, 64)),
-        controller_instance_id = ?std::env::var("O3K_CONTROLLER_INSTANCE_ID").ok().map(|value| bounded_log_value(&value, 128)),
-        process_id = std::process::id(),
-        canonical_node_id = %diagnostic.node_id,
-        requested_provider_id = %diagnostic.provider_id,
-        authenticated_agent_identity = %diagnostic.agent_id,
-        authenticated_agent_epoch = %diagnostic.agent_epoch,
-        sqlstate = ?sqlstate.as_deref().map(|value| bounded_log_value(value, 32)),
-        constraint = ?constraint.as_deref().map(|value| bounded_log_value(value, 128)),
-        error_kind,
-        transaction_outcome = "failed_or_unknown",
-        existing_provider_rows = ?rows,
-        existing_provider_rows_status,
-        "correlated placement provider mutation failure"
-    );
 }
 
 /// PostgreSQL returns placement quantities as signed `BIGINT`. A negative
