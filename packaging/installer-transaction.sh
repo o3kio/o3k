@@ -99,8 +99,8 @@ o3k_transaction_complete() {
 # invocations cannot select a boundary through an ambient variable alone.
 o3k_transaction_fault_boundary() {
   local boundary="$1" selected="${O3K_INSTALL_TEST_FAULT_BOUNDARY:-}"
-  [[ "$boundary" =~ ^(payload|identity|ownership|manifest|activation|completion)$ ]] || return 2
-  [[ "${O3K_INSTALL_TESTING:-0}" == 1 ]] || return 0
+  [[ "$boundary" =~ ^(payload|identity|ownership|storage|manifest|activation|completion)$ ]] || return 2
+  [[ "${O3K_INSTALL_TEST_SUPPORT:-0}" == 1 && "${O3K_INSTALL_TESTING:-0}" == 1 ]] || return 0
   [[ -z "$selected" || "$selected" == "$boundary" ]] || return 0
   [[ -n "${O3K_INSTALL_TEST_FAULT_FILE:-}" ]] || {
     echo "installer test fault boundary requires O3K_INSTALL_TEST_FAULT_FILE" >&2

@@ -110,6 +110,10 @@ if [[ "$PREFIX" == /usr/local && "$DATA_DIR" == /var/lib/o3k && "$CONFIG_DIR" ==
 if [[ $EUID -ne 0 && ( "$PREFIX" == /usr/* || "$DATA_DIR" == /var/* || "$CONFIG_DIR" == /etc/* ) ]]; then echo "system paths require root; use sudo or explicit user paths" >&2; exit 2; fi
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT_DIR/packaging/installer-transaction.sh"
+# Production bundles leave the deterministic fault hook compiled out. The
+# test harness may build a dedicated test copy with this constant enabled;
+# ambient environment variables alone cannot interrupt a production install.
+O3K_INSTALL_TEST_SUPPORT=0
 # Release-bundle detection: a release bundle carries manifest.json and
 # SHA256SUMS at its root (packaging/make-release.sh). Inside a release bundle
 # the installer must NEVER compile on the target host: a missing required
@@ -1174,6 +1178,9 @@ EOF
     systemctl daemon-reload
   fi
 fi
+o3k_transaction_fault_boundary storage || {
+  rc=$?; [[ "$rc" == 97 ]] && exit 97; exit "$rc"
+}
 MANIFEST_TEMP="$INSTALL_MANIFEST.tmp-$$"
 {
   printf 'o3k-installed-v1 prefix=%s\n' "$PREFIX"

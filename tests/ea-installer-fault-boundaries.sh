@@ -8,9 +8,10 @@ ROOT="$(mktemp -d)"
 trap 'rm -rf -- "$ROOT"' EXIT
 EA_INSTALL=1
 INSTALL_TRANSACTION="$ROOT/.o3k-install-transaction"
+O3K_INSTALL_TEST_SUPPORT=1
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/packaging/installer-transaction.sh"
 
-for boundary in payload identity ownership manifest activation completion; do
+for boundary in payload identity ownership storage manifest activation completion; do
   report="$ROOT/$boundary.json"
   O3K_INSTALL_TESTING=1
   O3K_INSTALL_TEST_FAULT_BOUNDARY="$boundary"
@@ -26,6 +27,7 @@ done
 
 # The hook is inert in a normal invocation, even when a selection is present.
 unset O3K_INSTALL_TESTING
+unset O3K_INSTALL_TEST_SUPPORT
 O3K_INSTALL_TEST_FAULT_BOUNDARY=payload
 O3K_INSTALL_TEST_FAULT_FILE="$ROOT/production-marker"
 o3k_transaction_fault_boundary payload
