@@ -3,7 +3,8 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 script="$root/tests/ea-qualification/ea-workload.sh"
 bash -n "$script"
-grep -Fq 'GUEST_USER="${EA_GUEST_USER:-eaoperator}"' "$script"
+grep -Fq 'GUEST_USER="${EA_GUEST_USER:-}"' "$script"
+grep -Fq 'set EA_GUEST_USER to the account provisioned by the digest-pinned workload image' "$script"
 grep -Fq 'invalid EA_GUEST_USER' "$script"
 if grep -Fq 'EA_GUEST_USER:-ubuntu' "$script"; then
   echo 'workload helper must use the provisioned TestLab account' >&2

@@ -11,7 +11,10 @@ PREFIX="${EA_WORKLOAD_PREFIX:-o3k-ea-$(date -u +%Y%m%d%H%M%S)}"
 [[ "$PREFIX" =~ ^[A-Za-z0-9_.-]{1,48}$ && "$PREFIX" != *..* ]] || {
   echo "invalid workload prefix" >&2; exit 2;
 }
-GUEST_USER="${EA_GUEST_USER:-eaoperator}"
+GUEST_USER="${EA_GUEST_USER:-}"
+[[ -n "$GUEST_USER" ]] || {
+  echo "set EA_GUEST_USER to the account provisioned by the digest-pinned workload image" >&2; exit 2;
+}
 [[ "$GUEST_USER" =~ ^[a-z_][a-z0-9_-]*[$]?$ ]] || {
   echo "invalid EA_GUEST_USER" >&2; exit 2;
 }
