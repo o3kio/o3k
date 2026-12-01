@@ -28,6 +28,11 @@ expected_json="$(printf '%s\n' "${expected[@]}" | jq -R . | jq -s .)"
 [[ "$(jq 'length' <<<"$expected_json")" -eq "$(jq 'unique | length' <<<"$expected_json")" ]] || {
   echo "expected provider identities must be distinct" >&2; exit 2;
 }
+required_classes="${EA_REQUIRED_RESOURCE_CLASSES:-VCPU,MEMORY_MB,DISK_GB}"
+IFS=',' read -r -a required <<<"$required_classes"
+for resource_class in "${required[@]}"; do
+  [[ "$resource_class" =~ ^[A-Za-z0-9_:-]+$ ]] || { echo "invalid required resource class" >&2; exit 2; }
+done
 
 run_openstack() {
   local output="$1"; shift
@@ -60,6 +65,26 @@ placement() {
     "$EA_EVIDENCE_DIR/providers.json" >/dev/null || {
     echo "Placement provider inventory is missing an identity or generation" >&2; return 1;
   }
+  for provider in "${expected[@]}"; do
+    local inventory_file="inventory-${provider}.json"
+    run_openstack "$inventory_file" resource provider inventory list "$provider" -f json
+    jq -e '
+      def cap: (.capacity // .total // .Capacity // .Total);
+      def used: (.used // .Used // 0);
+      all(.[];
+        ((.resource_class // .resource_class_name // .ResourceClass) != null) and
+        (cap != null) and ((cap | tonumber) > 0) and
+        ((used | tonumber) >= 0) and ((used | tonumber) <= (cap | tonumber)))
+    ' "$EA_EVIDENCE_DIR/$inventory_file" >/dev/null || {
+      echo "invalid, zero, or over-allocated capacity for provider $provider" >&2; return 1;
+    }
+    for resource_class in "${required[@]}"; do
+      jq -e --arg resource_class "$resource_class" 'any(.[]; ((.resource_class // .resource_class_name // .ResourceClass) == $resource_class))' \
+        "$EA_EVIDENCE_DIR/$inventory_file" >/dev/null || {
+        echo "provider $provider is missing required resource class $resource_class" >&2; return 1;
+      }
+    done
+  done
 }
 
 case "$1" in
