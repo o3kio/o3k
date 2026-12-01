@@ -130,8 +130,7 @@ virt-install --connect qemu:///system --name "$name" --uuid "$expected_uuid" --m
   echo 'NOT_RUN: provisioned domain UUID could not be verified; evidence retained' >&2
   exit 78
 }
-provision_phase=running
-guest_uuid="$(virsh -c qemu:///system domuuid "$name")"
+guest_uuid="$expected_uuid"
 printf 'guest=%s\nuuid=%s\n' "$name" "$guest_uuid" >"$root/$name-ownership"
 cleanup_guest() {
   local current
@@ -143,6 +142,7 @@ cleanup_guest() {
   rm -f -- "$disk" "$seed"
 }
 trap cleanup_guest EXIT
+provision_phase=running
 ip=''
 for _ in $(seq 1 60); do
   ip="$(virsh -c qemu:///system domifaddr "$name" --source lease 2>/dev/null | awk '/ipv4/ {sub(/\/.*$/, "", $4); print $4; exit}')"
