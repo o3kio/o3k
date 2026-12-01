@@ -99,6 +99,35 @@ fn endpoint_origin(endpoint: &str) -> Option<(&str, &str)> {
     (!authority.is_empty()).then_some((scheme, authority))
 }
 
+fn endpoint_allows_credentials(endpoint: &str) -> bool {
+    let Some((scheme, authority)) = endpoint_origin(endpoint) else {
+        return false;
+    };
+    if scheme == "https" {
+        return true;
+    }
+
+    // Passwords and bearer tokens must not leave the host over cleartext HTTP.
+    // Loopback HTTP is retained for the supported single-host TestLab setup.
+    let host = if let Some(bracketed) = authority.strip_prefix('[') {
+        let Some((host, suffix)) = bracketed.split_once(']') else {
+            return false;
+        };
+        if !suffix.is_empty() && !suffix.starts_with(':') {
+            return false;
+        }
+        host
+    } else {
+        authority
+            .rsplit_once(':')
+            .map_or(authority, |(host, _)| host)
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
 #[derive(Clone)]
 struct OperatorPasswordCredentials {
     auth_url: Option<String>,
@@ -542,10 +571,15 @@ pub fn run(json: bool) -> ExitCode {
             return render(json, safe_endpoint(&endpoint), checks, unhealthy);
         }
     };
-    let token = operator_token().or_else(|| {
-        operator_password_credentials()
-            .and_then(|credentials| operator_password_token(&client, &rt, &endpoint, &credentials))
-    });
+    let token = endpoint_allows_credentials(&endpoint)
+        .then(|| {
+            operator_token().or_else(|| {
+                operator_password_credentials().and_then(|credentials| {
+                    operator_password_token(&client, &rt, &endpoint, &credentials)
+                })
+            })
+        })
+        .flatten();
     let auth_header = token.as_deref().map(|token| format!("Bearer {token}"));
     let Some(ready_url) = readiness_endpoint(&endpoint) else {
         checks.insert(
@@ -617,8 +651,11 @@ pub fn run(json: bool) -> ExitCode {
                 name.into(),
                 Check {
                     status: "unknown",
-                    detail: "O3K_OPERATOR_TOKEN or O3K_OPERATOR_TOKEN_FILE is not configured"
-                        .into(),
+                    detail: if endpoint_allows_credentials(&endpoint) {
+                        "O3K_OPERATOR_TOKEN or O3K_OPERATOR_TOKEN_FILE is not configured".into()
+                    } else {
+                        "authenticated health checks require HTTPS except on loopback".into()
+                    },
                 },
             );
             unhealthy = true;
@@ -1093,6 +1130,31 @@ mod tests {
             super::endpoint_origin("https://api.example.test/o3k/v1")
         );
         assert_eq!(super::endpoint_origin("https://user:pass@example/v3"), None);
+    }
+
+    #[test]
+    fn credentials_are_never_sent_over_remote_cleartext_http() {
+        for endpoint in [
+            "http://api.example.test:18080/o3k/v1",
+            "http://192.0.2.10/o3k/v1",
+            "http://[2001:db8::10]:18080/o3k/v1",
+        ] {
+            assert!(
+                !super::endpoint_allows_credentials(endpoint),
+                "accepted cleartext credential transport to {endpoint}"
+            );
+        }
+        for endpoint in [
+            "http://localhost:18080/o3k/v1",
+            "http://127.0.0.2:18080/o3k/v1",
+            "http://[::1]:18080/o3k/v1",
+            "https://api.example.test:18443/o3k/v1",
+        ] {
+            assert!(
+                super::endpoint_allows_credentials(endpoint),
+                "rejected supported credential transport to {endpoint}"
+            );
+        }
     }
 
     #[test]
