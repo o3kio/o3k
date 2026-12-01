@@ -25,7 +25,8 @@ for invalid_args in \
   "--role compute --profile fake" \
   "--role compute --profile libvirt" \
   "--controller-endpoint http://controller.example:50051" \
-  "--controller-endpoint https://:50051"; do
+  "--controller-endpoint https://:50051" \
+  "--authorized-agent block-a=not-a-fingerprint"; do
   if bash "$ROOT_DIR/packaging/install.sh" $invalid_args --noninteractive; then
     echo "installer accepted invalid topology admission: $invalid_args" >&2
     exit 1

@@ -22,6 +22,7 @@ ROLE=controller
 CONTROLLER_ENDPOINT=https://127.0.0.1:50051
 AGENT_ID=
 CONTROLLER_CA=
+AUTHORIZED_AGENTS=()
 NONINTERACTIVE=0
 # The digest of the release tarball that the outer installer verified before
 # extraction (packaging/get-o3k.sh). It is persisted into the installed
@@ -67,6 +68,7 @@ while (($#)); do
     --controller-endpoint) CONTROLLER_ENDPOINT="$2"; shift 2;;
     --agent-id) AGENT_ID="$2"; shift 2;;
     --controller-ca) CONTROLLER_CA="$2"; shift 2;;
+    --authorized-agent) AUTHORIZED_AGENTS+=("$2"); shift 2;;
     --release-artifact-sha256) RELEASE_ARTIFACT_SHA256="$2"; shift 2;;
     --noninteractive) NONINTERACTIVE=1; shift;;
     --defer-compute-start) DEFER_COMPUTE_START=1; shift;;
@@ -99,6 +101,12 @@ if [[ -n "$CONTROLLER_CA" && ! -f "$CONTROLLER_CA" ]]; then
   echo "controller CA is not a regular file" >&2
   exit 2
 fi
+for authorized in "${AUTHORIZED_AGENTS[@]}"; do
+  if [[ ! "$authorized" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}=[0-9a-fA-F]{64}$ ]]; then
+    echo "authorized agent must be ID=64-hex-fingerprint" >&2
+    exit 2
+  fi
+done
 if [[ -n "$RELEASE_ARTIFACT_SHA256" && ! "$RELEASE_ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
   echo "release artifact sha256 must be 64 lowercase hex characters" >&2
   exit 2
@@ -1337,6 +1345,17 @@ if [[ "$PROFILE" == libvirt ]]; then
     umask 077
     printf 'O3K_COMPUTE_DATA_DIR=%q\nO3K_COMPUTE_PROFILE=libvirt\nO3K_COMPUTE_TLS_DIR=%q\nO3K_INSTALL_ROLE=%q\nO3K_CONTROLLER_ENDPOINT=%q\n' "$COMPUTE_DATA_DIR" "$TLS_DIR" "$ROLE" "$CONTROLLER_ENDPOINT" >"$CONFIG_DIR/o3k-compute.env"
     chmod 0600 "$CONFIG_DIR/o3k-compute.env"
+  else
+    existing_role="$(sed -n 's/^O3K_INSTALL_ROLE=//p' "$CONFIG_DIR/o3k-compute.env" | head -n1 | tr -d "'\"")"
+    existing_endpoint="$(sed -n 's/^O3K_CONTROLLER_ENDPOINT=//p' "$CONFIG_DIR/o3k-compute.env" | head -n1 | tr -d "'\"")"
+    if [[ -n "$existing_role" && "$existing_role" != "$ROLE" ]]; then
+      echo "installer role does not match the existing installation" >&2
+      exit 2
+    fi
+    if [[ -n "$existing_endpoint" && "$existing_endpoint" != "$CONTROLLER_ENDPOINT" ]]; then
+      echo "controller endpoint does not match the existing installation" >&2
+      exit 2
+    fi
   fi
   if [[ -n "$AGENT_ID" && "$(<"$TLS_DIR/agent-id")" != "$AGENT_ID" ]]; then
     echo "requested agent id does not match authenticated TLS identity" >&2
@@ -1404,6 +1423,10 @@ if [[ "$PROFILE" == libvirt ]]; then
     rm -f "$trust_tmp"
     COMPUTE_CLIENT_CA="$CONFIG_DIR/ea/compute-client-ca.pem"
   fi
+  agent_authorization="$(<"$TLS_DIR/agent-id")=$FINGERPRINT"
+  for authorized in "${AUTHORIZED_AGENTS[@]}"; do
+    agent_authorization+=";${authorized}"
+  done
   for setting in \
     "O3K_PROVIDER=agent" \
     "O3K_LISTEN_ADDR=127.0.0.1:18080" \
@@ -1413,7 +1436,7 @@ if [[ "$PROFILE" == libvirt ]]; then
     "O3K_COMPUTE_SERVER_CERTIFICATE=$TLS_DIR/server.pem" \
     "O3K_COMPUTE_SERVER_PRIVATE_KEY=$TLS_DIR/server-key.pem" \
     "O3K_COMPUTE_CLIENT_CA=$COMPUTE_CLIENT_CA" \
-    "O3K_COMPUTE_AUTHORIZED_AGENTS=$(<"$TLS_DIR/agent-id")=$FINGERPRINT"; do
+    "O3K_COMPUTE_AUTHORIZED_AGENTS=$agent_authorization"; do
     o3k_upsert_env_setting "$ENV_FILE" "$setting"
   done
   if [[ "$STORAGE_ENABLED" == 1 ]]; then
