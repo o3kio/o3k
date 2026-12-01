@@ -45,30 +45,18 @@ After provisioning, qualify the authenticated release artifact through its
 public installer and Sigstore checks. The `ssh` action pins every connection;
 never disable host-key checking or put credentials on the remote command line.
 
-For a provisioned three-host deployment, collect direct Placement evidence with
-the read-only qualification command:
+For three-host evidence collection, use the read-only campaign runner after
+three canonical provider IDs are known:
 
 ```sh
-EA_EVIDENCE_DIR=/var/tmp/o3k-ea-three-host-$(date +%s) \
+EA_EVIDENCE_DIR=/absolute/new/path \
 EA_EXPECTED_PROVIDERS=provider-a,provider-b,provider-c \
-bash tests/ea-qualification/ea-three-host-qualification.sh all
+bash tests/ea-qualification/ea-three-host-campaign.sh evidence
 ```
 
-The provider IDs must be the canonical IDs reported by the authenticated control
-plane. The command records endpoint discovery, enabled/up compute services, the
-direct Placement provider list, and separate inventory and usage JSON responses
-for each expected provider. This follows the official osc-placement command
-contract: `resource provider inventory list <uuid>` reports inventory fields
-such as total, reserved and allocation ratio, while
-`resource provider usage show <uuid>` reports per-class usage
-([osc-placement CLI documentation](https://docs.openstack.org/osc-placement/latest/cli/index.html)).
-It accepts additional provider rows (for example a Placement root provider) but
-requires each expected provider exactly once. Inventory validation requires the
-configured resource classes (`VCPU,MEMORY_MB,DISK_GB` by default) and positive
-totals. Usage must be present, numeric and nonnegative for every required class;
-the harness joins usage to inventory by resource class and rejects usage above
-the corresponding total. Missing usage is treated as unknown and fails closed;
-the harness never fabricates zero usage or infers Placement from the hypervisor
-view. Restart, outage, drain/replacement,
-networking, storage, and negative-security scenarios require separate approved
-campaign actions with raw API evidence.
+The runner records raw Placement inventories and API observations. Resource
+creation is disabled unless `EA_ALLOW_MUTATION=1`, a unique
+`EA_CAMPAIGN_PREFIX=o3k-ea-3h-*`, and explicit image/flavor/network inputs are
+provided. It does not claim unsupported HA, evacuation, migration, DR, or
+shared-storage behavior. See `THREE-HOST-PLAN.md` for scope and host-gated
+scenarios.
