@@ -1094,6 +1094,24 @@ EOF
       echo "storage installer: configured thin pool is not active" >&2
       exit 1
     }
+    # A fresh EA install may claim an untagged, operator-created dedicated VG,
+    # but it must never adopt a VG that already contains unrelated operator
+    # volumes.  Tags are applied below, so this inventory check is the last
+    # fail-closed boundary before any ownership metadata mutation.
+    storage_lv_inventory="$(lvs --noheadings --options lv_name,lv_attr --select "vg_name='${O3K_LVM_VOLUME_GROUP}'" 2>/dev/null | awk 'NF {print $1 ":" $2}')" || {
+      echo "storage installer: unable to inspect configured VG logical volumes" >&2
+      exit 1
+    }
+    [[ -n "$storage_lv_inventory" ]] || {
+      echo "storage installer: configured VG has no logical volume" >&2
+      exit 2
+    }
+    while IFS=: read -r storage_lv_name storage_lv_attr; do
+      [[ "$storage_lv_name" == "$O3K_LVM_THIN_POOL" && "$storage_lv_attr" == t* ]] || {
+        echo "storage installer: configured VG contains foreign or non-thin-pool logical volume" >&2
+        exit 2
+      }
+    done <<<"$storage_lv_inventory"
     # Claim the operator-selected scope for O3K before the executor starts:
     # the provider's verify_scope rejects any VG/thin pool without these
     # namespace scope tags (ForeignResource) and never tags scope objects

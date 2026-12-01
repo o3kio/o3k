@@ -215,6 +215,16 @@ storage_restore = installer.index('chown -R root:root "$DATA_DIR/storage"')
 assert recursive_chown < storage_restore
 assert 'chmod 0700 "$DATA_DIR/storage"' in installer[storage_restore:storage_restore + 160]
 PY
+python3 - "$ROOT/packaging/install.sh" <<'PY'
+from pathlib import Path
+import sys
+installer = Path(sys.argv[1]).read_text()
+inventory = installer.index('storage_lv_inventory=')
+vg_tag = installer.index('vgchange --addtag "o3k_storage_${storage_scope_hex}"')
+assert inventory < vg_tag
+assert 'configured VG contains foreign or non-thin-pool logical volume' in installer[inventory:vg_tag]
+assert 'storage_lv_attr" == t*' in installer[inventory:vg_tag]
+PY
 grep -Fq 'unwrap_or_else(|_| "/var/lib/o3k/storage/journal.json".into())' "$ROOT/bins/o3k-storage/src/main.rs"
 grep -Fq 'if [[ "$EA_INSTALL" == 1 ]]; then' "$ROOT/packaging/install.sh"
 ! grep -Fq 'O3K_ENROLLMENT_SIGNER=/run/o3k/enrollment-issuer.sock' "$ROOT/packaging/install.sh"
