@@ -64,6 +64,8 @@ preflight() {
   : "${EA_GUEST_NETWORK_PROBE:?EA_GUEST_NETWORK_PROBE must be executable}"
   : "${EA_STORAGE_LOCALITY_PROBE_SHA256:?EA_STORAGE_LOCALITY_PROBE_SHA256 must bind the locality probe}"
   : "${EA_GUEST_NETWORK_PROBE_SHA256:?EA_GUEST_NETWORK_PROBE_SHA256 must bind the network probe}"
+[[ "$(realpath -m "$EA_STORAGE_LOCALITY_PROBE")" == "$repo_root/tests/ea-qualification/probes/storage-locality.sh" ]] || { echo 'storage probe must be the source-controlled qualification probe' >&2; return 1; }
+[[ "$(realpath -m "$EA_GUEST_NETWORK_PROBE")" == "$repo_root/tests/ea-qualification/probes/guest-network.sh" ]] || { echo 'network probe must be the source-controlled qualification probe' >&2; return 1; }
   [[ -x "$EA_STORAGE_LOCALITY_PROBE" && -x "$EA_GUEST_NETWORK_PROBE" ]] || { echo 'topology probes are not executable' >&2; return 1; }
   [[ "$(stat -c '%a:%u' "$EA_STORAGE_LOCALITY_PROBE")" == "700:$(id -u)" && "$(sha256sum "$EA_STORAGE_LOCALITY_PROBE" | awk '{print $1}')" == "$EA_STORAGE_LOCALITY_PROBE_SHA256" ]] || { echo 'storage locality probe is not owned, mode-bound, or digest-bound' >&2; return 1; }
   [[ "$(stat -c '%a:%u' "$EA_GUEST_NETWORK_PROBE")" == "700:$(id -u)" && "$(sha256sum "$EA_GUEST_NETWORK_PROBE" | awk '{print $1}')" == "$EA_GUEST_NETWORK_PROBE_SHA256" ]] || { echo 'guest network probe is not owned, mode-bound, or digest-bound' >&2; return 1; }
