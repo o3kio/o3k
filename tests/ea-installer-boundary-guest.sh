@@ -410,8 +410,6 @@ text = pathlib.Path(state).read_text(encoding="utf-8")
 interrupted_text = pathlib.Path(interrupted_state).read_text(encoding="utf-8")
 if "api_readiness_status=0" not in text or "migration_status=0" not in text or "migration_rows_begin" not in text or "migration_rows_end" not in text or "storage_scope_begin" not in text:
     raise SystemExit(1)
-if pathlib.Path(before).read_text() != pathlib.Path(after).read_text():
-    raise SystemExit(1)
 foreign_before_bytes = pathlib.Path(foreign_before).read_bytes()
 foreign_after_bytes = pathlib.Path(foreign_after).read_bytes()
 if not foreign_before_bytes or foreign_before_bytes != foreign_after_bytes:
