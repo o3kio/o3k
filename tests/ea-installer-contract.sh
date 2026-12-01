@@ -217,6 +217,20 @@ config_admission = installer.index('# Publish installation-local storage configu
 config_publication = installer.index('>"$CONFIG_DIR/storage/o3k-storage.env"', config_admission)
 ownership_fence = installer.index('existing_pool_tags=', inventory)
 assert inventory < ownership_fence < config_admission < config_publication < vg_tag
+early_fence = installer.index('o3k_check_lvm_pre_admission "$storage_admission_mode"')
+first_payload = installer.index('install_owned_file "$BINARY" "$PREFIX/bin/o3kd"')
+first_account_mutation = installer.index('groupadd --system o3k')
+assert early_fence < first_account_mutation < first_payload
+PY
+python3 - "$ROOT/packaging/ea-storage-admission.sh" <<'PY'
+from pathlib import Path
+import sys
+helper = Path(sys.argv[1]).read_text()
+fence = helper[helper.index('o3k_check_lvm_pre_admission()'):]
+assert 'lvs --noheadings --options lv_name,lv_attr' in fence
+assert 'configured storage VG contains foreign or non-thin-pool logical volume' in fence
+assert 'conflicting or unverifiable O3K ownership marker' in fence
+assert 'o3k_storage_scope_digest' in fence
 PY
 grep -Fq 'unwrap_or_else(|_| "/var/lib/o3k/storage/journal.json".into())' "$ROOT/bins/o3k-storage/src/main.rs"
 grep -Fq 'if [[ "$EA_INSTALL" == 1 ]]; then' "$ROOT/packaging/install.sh"

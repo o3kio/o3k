@@ -484,6 +484,18 @@ if [[ "$EA_INSTALL" == 1 && "$PROFILE" == libvirt && -n "${O3K_LVM_VOLUME_GROUP:
   fi
   [[ -x "$STORAGE_BINARY" ]] || { echo "storage binary is not executable: $STORAGE_BINARY" >&2; exit 1; }
 fi
+if [[ "$STORAGE_ENABLED" == 1 ]]; then
+  storage_admission_mode=fresh
+  case "$EA_EXISTING" in
+    1) storage_admission_mode=existing ;;
+    2) storage_admission_mode=interrupted ;;
+  esac
+  o3k_check_lvm_pre_admission "$storage_admission_mode" "$CONFIG_DIR" \
+    "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" o3k || {
+      echo "storage ownership admission failed before installer publication" >&2
+      exit 2
+    }
+fi
 TLS_DIR="$CONFIG_DIR/tls"
 if [[ "$PROFILE" == libvirt ]]; then
   [[ -d "$TLS_DIR" && ! -L "$TLS_DIR" ]] || { echo "libvirt TLS directory is missing or unsafe: $TLS_DIR" >&2; exit 2; }

@@ -20,6 +20,64 @@ print(hmac.new(secret, installation_id.encode() + b'\0' + namespace + b'\0' + ki
 PY
 }
 
+# Read-only LVM fence run before the installer publishes payload, identities,
+# ownership records, or service configuration. The later storage phase repeats
+# the checks immediately before adding ownership tags to close the TOCTOU gap.
+o3k_check_lvm_pre_admission() {
+  local mode="$1" config_dir="$2" vg="$3" pool="$4" namespace="$5"
+  local inventory vg_tags pool_tags expected_vg expected_pool tag
+  command -v lvs >/dev/null && command -v vgs >/dev/null || {
+    echo "LVM inspection tools are required for Early Access storage admission" >&2
+    return 2
+  }
+  inventory="$(lvs --noheadings --options lv_name,lv_attr --select "vg_name='${vg}'" 2>/dev/null | awk 'NF {print $1 ":" $2}')" || {
+    echo "unable to inspect configured storage VG before installer publication" >&2
+    return 2
+  }
+  [[ -n "$inventory" ]] || { echo "configured storage VG has no logical volume" >&2; return 2; }
+  while IFS=: read -r tag attr; do
+    [[ "$tag" == "$pool" && "$attr" == t* ]] || {
+      echo "configured storage VG contains foreign or non-thin-pool logical volume" >&2
+      return 2
+    }
+  done <<<"$inventory"
+  vg_tags="$(vgs --noheadings --options tags --select "vg_name='${vg}'" 2>/dev/null | tr ',' '\n' | awk 'NF {print $1}')" || {
+    echo "unable to inspect configured storage VG ownership markers" >&2
+    return 2
+  }
+  pool_tags="$(lvs --noheadings --options tags --select "vg_name='${vg}' && lv_name='${pool}'" 2>/dev/null | tr ',' '\n' | awk 'NF {print $1}')" || {
+    echo "unable to inspect configured thin-pool ownership markers" >&2
+    return 2
+  }
+  if [[ -f "$config_dir/installation-identity.json" && ! -L "$config_dir/installation-identity.json" \
+    && -f "$config_dir/storage/ownership.key" && ! -L "$config_dir/storage/ownership.key" ]]; then
+    expected_vg="o3k_storage_$(o3k_storage_scope_digest "$config_dir/installation-identity.json" "$config_dir/storage/ownership.key" "$namespace" storage)" || return 2
+    expected_pool="o3k_pool_$(o3k_storage_scope_digest "$config_dir/installation-identity.json" "$config_dir/storage/ownership.key" "$namespace" pool)" || return 2
+  else
+    expected_vg=''
+    expected_pool=''
+  fi
+  while IFS= read -r tag; do
+    [[ -z "$tag" ]] && continue
+    if [[ "$tag" == o3k_storage_* ]]; then
+      [[ -n "$expected_vg" && "$tag" == "$expected_vg" ]] || {
+        echo "configured VG has a conflicting or unverifiable O3K ownership marker" >&2
+        return 2
+      }
+    fi
+  done <<<"$vg_tags"
+  while IFS= read -r tag; do
+    [[ -z "$tag" ]] && continue
+    if [[ "$tag" == o3k_pool_* ]]; then
+      [[ -n "$expected_pool" && "$tag" == "$expected_pool" ]] || {
+        echo "configured thin pool has a conflicting or unverifiable O3K ownership marker" >&2
+        return 2
+      }
+    fi
+  done <<<"$pool_tags"
+  [[ "$mode" == fresh || "$mode" == existing || "$mode" == interrupted ]] || return 2
+}
+
 o3k_check_storage_admission() {
   local mode="$1" root="$2" vg="$3" pool="$4" namespace="$5" path
   if [[ "$mode" == fresh ]]; then
