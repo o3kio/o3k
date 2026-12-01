@@ -217,6 +217,18 @@ ssh_guest() {
   domain="${EA_DOMAIN_PREFIX}${letter}"
   shift
   ip="$(lookup_ip "$domain")"
+  # The connection uses the stable domain alias while the transport reaches
+  # the guest through its DHCP address. Keep both names bound to the exact
+  # injected key so OpenSSH never falls back to an unpinned IP lookup.
+  local pinned
+  pinned="$(ssh-keygen -F "$domain" -f "$KNOWN_HOSTS" 2>/dev/null | awk 'NF >= 3 {print $2, $3; exit}')"
+  [[ "$pinned" =~ ^ssh-ed25519[[:space:]][A-Za-z0-9+/=]+$ ]] || {
+    echo "missing or malformed pinned host key for $domain" >&2
+    return 1
+  }
+  if ! ssh-keygen -F "$ip" -f "$KNOWN_HOSTS" >/dev/null 2>&1; then
+    printf '%s,%s %s\n' "$domain" "$ip" "$pinned" >>"$KNOWN_HOSTS"
+  fi
   ssh -i "$SSH_KEY" \
     -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes \
     -o UserKnownHostsFile="$KNOWN_HOSTS" -o HostKeyAlias="$domain" \
