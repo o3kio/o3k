@@ -104,13 +104,14 @@ placement_evidence() {
     [[ "$sum_capacity" == "$aggregate_capacity" ]] || { echo "provider $class capacity does not match canonical aggregate Placement stats" >&2; return 1; }
   done
   jq -s 'map(.[] | {total:((.total // .Total)|tonumber),reserved:((.reserved // .Reserved // 0)|tonumber),used:((.used // .Used // 0)|tonumber)}) | all(.[]; .reserved >= 0 and .used >= 0 and (.reserved + .used <= .total))' "$EA_EVIDENCE_DIR"/inventory-*.json >/dev/null || { echo 'Placement reserved/allocated capacity is inconsistent' >&2; return 1; }
-  printf '%s\n' '{"status":"NOT_RUN","reason":"contract-backed authenticated agent readiness collector is not implemented"}' >"$EA_EVIDENCE_DIR/compute-agent-epochs.json"
-  echo 'authenticated agent epoch qualification is NOT_RUN' >&2
-  return 1
   run_os server-list.json server list --long -f json
   run_os network-list.json network list -f json
   run_os volume-list.json volume list -f json
   run_os compute-services-final.json compute service list -f json
+  printf '%s\n' '{"status":"NOT_RUN","reason":"contract-backed authenticated agent readiness collector is not implemented"}' >"$EA_EVIDENCE_DIR/compute-agent-epochs.json"
+  printf '%s\n' '{"status":"NOT_RUN","reason":"authenticated agent epoch collector unavailable; placement and workload observations are retained"}' >"$EA_EVIDENCE_DIR/qualification-status.json"
+  echo 'authenticated agent epoch qualification is NOT_RUN; placement and workload observations retained' >&2
+  return 1
 }
 
 lifecycle() {

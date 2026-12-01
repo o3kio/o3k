@@ -14,7 +14,7 @@ case "$1 $2" in
   'net-list --active') echo campaign-net ;;
   'pool-uuid campaign-pool') echo "${FAKE_POOL_UUID:-22222222-2222-2222-2222-222222222222}" ;;
   'pool-info campaign-pool') exit 0 ;;
-  'pool-list --all') echo campaign-pool ;;
+  'pool-list --name') echo campaign-pool ;;
   'pool-dumpxml campaign-pool') printf '<pool><target><path>%s</path></target></pool>\n' "${FAKE_POOL_ROOT:-$tmp/campaign}" ;;
   *) exit 1 ;;
 esac
