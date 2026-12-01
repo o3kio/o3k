@@ -75,5 +75,29 @@ done
 ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -i "$key" "eaoperator@$ip" true || {
   echo 'NOT_RUN: SSH bootstrap failed; evidence retained' >&2; exit 78;
 }
-echo 'NOT_RUN: guest access established; installer artifact transfer/remote execution requires a signed EA bundle and root bootstrap contract' >&2
-exit 78
+remote=(ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o BatchMode=yes -i "$key" "eaoperator@$ip")
+scp_opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o BatchMode=yes -i "$key")
+"${remote[@]}" 'mkdir -p "$HOME/o3k-ea-1268"'
+scp "${scp_opts[@]}" "$O3K_EA_ARTIFACT" "eaoperator@$ip:$HOME/o3k-ea-1268/artifact" 
+sha256sum "$O3K_EA_ARTIFACT" >"$root/artifact.sha256"
+"${remote[@]}" 'sha256sum "$HOME/o3k-ea-1268/artifact"' >"$root/guest-artifact.sha256"
+diff -u "$root/artifact.sha256" "$root/guest-artifact.sha256"
+
+for boundary in payload identity ownership storage manifest activation completion; do
+  boundary_root="$root/$boundary"
+  mkdir -p -- "$boundary_root"
+  "${remote[@]}" "rm -rf \"\$HOME/o3k-ea-1268/state\"; mkdir -p \"\$HOME/o3k-ea-1268/state\""
+  set +e
+  "${remote[@]}" "sudo -n env O3K_INSTALLER_TEST_MODE=1 O3K_TRANSACTION_TESTING=1 O3K_INSTALLER_FAULT_BOUNDARY=$boundary O3K_INSTALLER_FAULT_EVIDENCE_DIR=\"\$HOME/o3k-ea-1268/state\" bash \"\$HOME/o3k-ea-1268/artifact\"" >"$boundary_root/first.log" 2>&1
+  first_status=$?
+  set -e
+  "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-before-retry.tgz" || true
+  printf 'boundary=%s\nfirst_status=%s\n' "$boundary" "$first_status" >"$boundary_root/status"
+  set +e
+  "${remote[@]}" "sudo -n env O3K_TRANSACTION_TESTING=1 bash \"\$HOME/o3k-ea-1268/artifact\"" >"$boundary_root/retry.log" 2>&1
+  retry_status=$?
+  set -e
+  printf 'retry_status=%s\n' "$retry_status" >>"$boundary_root/status"
+  "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-after-retry.tgz" || true
+done
+echo 'Boundary campaign executed; inspect retained evidence and logs before classifying resume/rebuild.'
