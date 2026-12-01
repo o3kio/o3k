@@ -5,6 +5,9 @@ set -Eeuo pipefail
 # unless the operator explicitly authorizes disposable TestLab resources.
 : "${O3K_EA_GUEST_IMAGE:?set O3K_EA_GUEST_IMAGE to an Ubuntu 24.04 image}"
 : "${O3K_EA_ARTIFACT:?set O3K_EA_ARTIFACT to the source-bound installer artifact}"
+: "${O3K_EA_STATEMENT:?set O3K_EA_STATEMENT to the signed admission statement}"
+: "${O3K_EA_SIGNATURE:?set O3K_EA_SIGNATURE to the admission signature}"
+: "${O3K_EA_PUBLIC_KEY:?set O3K_EA_PUBLIC_KEY to the ephemeral admission public key}"
 : "${O3K_EA_EXPECTED_SHA256:?set expected authenticated artifact digest}"
 : "${O3K_EA_SOURCE_SHA:?set authenticated source revision}"
 : "${O3K_EA_TREE_SHA:?set authenticated source tree}"
@@ -35,7 +38,8 @@ command -v ssh >/dev/null || { echo 'NOT_RUN: ssh unavailable' >&2; exit 78; }
 command -v ssh-keygen >/dev/null || { echo 'NOT_RUN: ssh-keygen unavailable' >&2; exit 78; }
 command -v virt-customize >/dev/null || { echo 'NOT_RUN: virt-customize unavailable' >&2; exit 78; }
 command -v uuidgen >/dev/null || { echo 'NOT_RUN: uuidgen unavailable' >&2; exit 78; }
-[[ -f "$O3K_EA_GUEST_IMAGE" && -f "$O3K_EA_ARTIFACT" ]] || {
+[[ -f "$O3K_EA_GUEST_IMAGE" && -f "$O3K_EA_ARTIFACT" && -f "$O3K_EA_STATEMENT" &&
+  -f "$O3K_EA_SIGNATURE" && -f "$O3K_EA_PUBLIC_KEY" ]] || {
   echo 'NOT_RUN: guest image or authenticated artifact missing' >&2; exit 78;
 }
 [[ "$O3K_EA_EXPECTED_SHA256" =~ ^[0-9a-fA-F]{64}$ && "$O3K_EA_SOURCE_SHA" =~ ^[0-9a-fA-F]{40,64}$ && "$O3K_EA_TREE_SHA" =~ ^[0-9a-fA-F]{40,64}$ ]] || {
@@ -58,6 +62,35 @@ command -v uuidgen >/dev/null || { echo 'NOT_RUN: uuidgen unavailable' >&2; exit
 }
 actual_sha="$(sha256sum "$O3K_EA_ARTIFACT" | awk '{print $1}')"
 [[ "$actual_sha" == "$O3K_EA_EXPECTED_SHA256" ]] || { echo 'NOT_RUN: local artifact digest mismatch' >&2; exit 78; }
+openssl pkeyutl -verify -pubin -inkey "$O3K_EA_PUBLIC_KEY" -rawin \
+  -in "$O3K_EA_STATEMENT" -sigfile "$O3K_EA_SIGNATURE" >/dev/null 2>&1 || {
+  echo 'NOT_RUN: admission signature verification failed' >&2; exit 78;
+}
+python3 - "$O3K_EA_STATEMENT" "$actual_sha" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" <<'PY'
+import json, re, sys
+def unique(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise SystemExit("duplicate statement key")
+        out[key] = value
+    return out
+with open(sys.argv[1], encoding="utf-8") as handle:
+    statement = json.load(handle, object_pairs_hook=unique)
+required = {"source_sha", "tree_id", "archive_sha256", "bundle_manifest_sha256", "installer_sha256", "release_acceptance"}
+if set(statement) != required or statement["archive_sha256"] != sys.argv[2]:
+    raise SystemExit("statement artifact binding mismatch")
+if statement["source_sha"] != sys.argv[3] or statement["tree_id"] != sys.argv[4]:
+    raise SystemExit("statement source binding mismatch")
+if statement["release_acceptance"] is not False:
+    raise SystemExit("development artifact must not assert release acceptance")
+for key in ("source_sha", "tree_id"):
+    if not isinstance(statement[key], str) or not re.fullmatch(r"[0-9a-f]{40}", statement[key]):
+        raise SystemExit("invalid source identity")
+for key in ("archive_sha256", "bundle_manifest_sha256", "installer_sha256"):
+    if not isinstance(statement[key], str) or not re.fullmatch(r"[0-9a-f]{64}", statement[key]):
+        raise SystemExit("invalid statement digest")
+PY
 "$O3K_EA_VERIFY_SCRIPT" "$O3K_EA_ARTIFACT" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" || {
   echo 'NOT_RUN: signed artifact statement verification failed' >&2; exit 78;
 }
@@ -207,9 +240,14 @@ REMOTE_STATE
 }
 "${remote[@]}" 'mkdir -p "$HOME/o3k-ea-1268"'
 scp "${scp_opts[@]}" "$O3K_EA_ARTIFACT" "eaoperator@$ip:$HOME/o3k-ea-1268/artifact" 
+scp "${scp_opts[@]}" "$O3K_EA_STATEMENT" "eaoperator@$ip:$HOME/o3k-ea-1268/statement"
+scp "${scp_opts[@]}" "$O3K_EA_SIGNATURE" "eaoperator@$ip:$HOME/o3k-ea-1268/signature"
+scp "${scp_opts[@]}" "$O3K_EA_PUBLIC_KEY" "eaoperator@$ip:$HOME/o3k-ea-1268/public-key"
 printf '%s\n' "$actual_sha" >"$root/artifact.sha256"
 "${remote[@]}" 'sha256sum "$HOME/o3k-ea-1268/artifact" | awk "{print \$1}"' >"$root/guest-artifact.sha256"
 diff -u "$root/artifact.sha256" "$root/guest-artifact.sha256"
+"${remote[@]}" 'openssl pkeyutl -verify -pubin -inkey "$HOME/o3k-ea-1268/public-key" -rawin -in "$HOME/o3k-ea-1268/statement" -sigfile "$HOME/o3k-ea-1268/signature" >/dev/null'
+"${remote[@]}" 'test "$(sha256sum "$HOME/o3k-ea-1268/artifact" | awk "{print \$1}")" = "'"$actual_sha"'"'
 "${remote[@]}" 'rm -rf "$HOME/o3k-ea-1268/bundle"; mkdir -p "$HOME/o3k-ea-1268/bundle"; tar -xzf "$HOME/o3k-ea-1268/artifact" -C "$HOME/o3k-ea-1268/bundle"; test -x "$HOME/o3k-ea-1268/bundle/packaging/install.sh"; test -f "$HOME/o3k-ea-1268/bundle/manifest.json"'
 
 campaign_failed=0
