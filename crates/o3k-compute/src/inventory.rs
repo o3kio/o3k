@@ -14,6 +14,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+fn placement_error_kind(error: &o3k_placement::PlacementError) -> &'static str {
+    match error {
+        o3k_placement::PlacementError::Store(o3k_store::StoreError::Database(_)) => "database",
+        o3k_placement::PlacementError::Store(o3k_store::StoreError::Corrupt(_)) => "corrupt_state",
+        o3k_placement::PlacementError::NotFound => "provider_not_found",
+        o3k_placement::PlacementError::Store(_) => "store_error",
+        _ => "placement_error",
+    }
+}
+
 pub fn agent_inventory(
     capabilities: &AgentCapabilities,
 ) -> BTreeMap<String, o3k_placement::Inventory> {
@@ -106,7 +116,8 @@ pub async fn sync_agent_inventory(
                     provider_state = ?published_state,
                     transaction_outcome = "rolled_back_or_unknown",
                     enrollment_order = "provider_registration_then_inventory_sync",
-                    error = %error,
+                    process_id = std::process::id(),
+                    error_kind = placement_error_kind(&error),
                     "agent inventory provider mutation failed"
                 );
                 error
