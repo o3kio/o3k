@@ -227,6 +227,9 @@ capture_guest_state() {
   local destination="$1"
   "${remote[@]}" 'sudo -n bash -s' >"$destination" <<'REMOTE_STATE'
 set -u
+printf '%s\n' 'evidence-format=ea-installer-boundary-v2'
+printf 'artifact_sha256='; sha256sum "$HOME/o3k-ea-1268/artifact" 2>/dev/null | awk '{print $1}' || true
+printf 'manifest_sha256='; sha256sum "$HOME/o3k-ea-1268/bundle/manifest.json" 2>/dev/null | awk '{print $1}' || true
 for path in /usr/local/share/o3k/.o3k-install-transaction /usr/local/share/o3k/.o3k-installed \
   /usr/local/share/o3k/release-manifest.json /etc/o3k/installation-identity.json \
   /etc/o3k/storage/ownership.key /etc/o3k/storage/o3k-storage.env; do
@@ -237,6 +240,16 @@ for path in /usr/local/share/o3k/.o3k-install-transaction /usr/local/share/o3k/.
     printf 'absent %s\n' "$path"
   fi
 done
+if test -f /usr/local/share/o3k/.o3k-install-transaction; then
+  printf '%s\n' 'transaction_contents_begin'
+  sed -n '1,80p' /usr/local/share/o3k/.o3k-install-transaction
+  printf '%s\n' 'transaction_contents_end'
+fi
+if test -f /usr/local/share/o3k/release-manifest.json; then
+  printf '%s\n' 'release_manifest_begin'
+  sed -n '1,8p' /usr/local/share/o3k/release-manifest.json
+  printf '%s\n' 'release_manifest_end'
+fi
 pvs --reportformat json -o pv_name,vg_name,pv_attr,pv_size,pv_free 2>&1 || true
 vgs --reportformat json -o vg_name,pv_count,lv_count,vg_attr,vg_size,vg_free,vg_tags 2>&1 || true
 lvs --reportformat json -o vg_name,lv_name,lv_attr,lv_size,lv_tags 2>&1 || true
@@ -244,8 +257,19 @@ for service in postgresql o3kd o3k-compute o3k-storage; do
   printf 'service=%s state=' "$service"
   systemctl is-active "$service" 2>/dev/null || true
 done
-pg_isready 2>&1 || true
+printf '%s\n' 'pg_isready_begin'; pg_isready 2>&1 || true
+printf 'api_readiness='; curl -fsS --max-time 5 http://127.0.0.1:8774/health 2>/dev/null | tr '\n' ' ' || true; printf '\n'
 REMOTE_STATE
+}
+
+require_boundary_evidence() {
+  local evidence="$1"
+  grep -Fqx 'evidence-format=ea-installer-boundary-v2' "$evidence" || return 1
+  grep -Eq '^artifact_sha256=[0-9a-f]{64}$' "$evidence" || return 1
+  grep -Eq '^manifest_sha256=[0-9a-f]{64}$' "$evidence" || return 1
+  grep -Fq 'release_manifest_begin' "$evidence" || return 1
+  grep -Fq 'service=postgresql state=' "$evidence" || return 1
+  grep -Fq 'pg_isready' "$evidence" || return 1
 }
 "${remote[@]}" 'mkdir -p "$HOME/o3k-ea-1268"'
 scp "${scp_opts[@]}" "$O3K_EA_ARTIFACT" "eaoperator@$ip:$HOME/o3k-ea-1268/artifact" 
@@ -284,6 +308,9 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   retry_status=$?
   set -e
   printf 'retry_status=%s\n' "$retry_status" >>"$boundary_root/status"
+  if [[ "$retry_status" == 0 ]]; then
+    require_boundary_evidence "$boundary_root/state-after-retry.txt" || retry_status=99
+  fi
   if [[ "$retry_status" == 0 ]]; then
     "$O3K_EA_VALIDATE_SCRIPT" "$boundary_root" || retry_status=99
   fi
