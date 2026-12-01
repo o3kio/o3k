@@ -400,13 +400,17 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   if [[ "$retry_status" == 0 ]]; then
     python3 - "$boundary_root/post-retry-snapshot.json" "$actual_sha" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" "$expected_bundle_manifest_sha256" "$O3K_EA_EXPECTED_MIGRATIONS_SHA256" "$boundary_root/state-before-retry.txt" "$boundary_root/state-after-retry.txt" "$root/foreign-before.txt" "$boundary_root/foreign-after.txt" "$storage_vg" "$storage_pool" <<'PY' || retry_status=99
 import hashlib, json, pathlib, sys
-out, artifact, source, tree, expected_manifest_digest, expected_migration_digest, interrupted_state, state, before, after, storage_vg, storage_pool = sys.argv[1:]
+out, artifact, source, tree, expected_manifest_digest, expected_migration_digest, interrupted_state, state, before, after, foreign_before, foreign_after, storage_vg, storage_pool = sys.argv[1:]
 text = pathlib.Path(state).read_text(encoding="utf-8")
 interrupted_text = pathlib.Path(interrupted_state).read_text(encoding="utf-8")
 if "api_readiness_status=0" not in text or "migration_status=0" not in text or "migration_rows_begin" not in text or "migration_rows_end" not in text or "storage_scope_begin" not in text:
     raise SystemExit(1)
 if pathlib.Path(before).read_text() != pathlib.Path(after).read_text():
     raise SystemExit(1)
+foreign_before_bytes = pathlib.Path(foreign_before).read_bytes()
+foreign_after_bytes = pathlib.Path(foreign_after).read_bytes()
+if not foreign_before_bytes or foreign_before_bytes != foreign_after_bytes:
+    raise SystemExit("foreign LVM/database state changed or could not be collected")
 rows = text.split("migration_rows_begin\n", 1)[1].split("migration_rows_end", 1)[0].strip().splitlines()
 if not rows or any(len(row.split("|")) != 4 or row.split("|")[-1] != "t" for row in rows): raise SystemExit(1)
 def parse_transaction(snapshot):
@@ -473,7 +477,7 @@ snapshot = {
     "migrations": {"status": "complete", "applied": rows, "digest_sha256": migration_digest},
     "services": {"status": "pass", "observed": services},
     "readiness": {"status": "pass", "api": "healthz", "api_status": 0},
-    "storage_ownership": {"status": "pass", "foreign_resources_unchanged": True, "foreign_fixture_sha256": hashlib.sha256(pathlib.Path(before).read_bytes()).hexdigest(), "volume_group": storage["O3K_STORAGE_VOLUME_GROUP"], "thin_pool": storage["O3K_STORAGE_THIN_POOL"], "vg_tags": observed_vg, "pool_tags": observed_pool},
+    "storage_ownership": {"status": "pass", "foreign_resources_unchanged": True, "foreign_fixture_sha256": hashlib.sha256(foreign_before_bytes).hexdigest(), "volume_group": storage["O3K_STORAGE_VOLUME_GROUP"], "thin_pool": storage["O3K_STORAGE_THIN_POOL"], "vg_tags": observed_vg, "pool_tags": observed_pool},
 }
 pathlib.Path(out).write_text(json.dumps(snapshot, sort_keys=True) + "\n", encoding="utf-8")
 PY

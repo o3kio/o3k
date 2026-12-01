@@ -41,6 +41,18 @@ class MigrationDigestTests(unittest.TestCase):
             self.assertNotEqual(0, result.returncode)
             self.assertIn("duplicate migration version 1", result.stderr)
 
+    def test_crlf_bytes_match_sqlx_checksum_semantics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            sql = b"-- CRLF migration\r\nSELECT 1;\r\n"
+            (root / "1_crlf.sql").write_bytes(sql)
+            expected_row = f"1|crlf|{hashlib.sha384(sql).hexdigest()}|t"
+            expected = hashlib.sha256(expected_row.encode()).hexdigest()
+            actual = subprocess.check_output(
+                ["python3", str(HELPER), str(root)], text=True
+            ).strip()
+            self.assertEqual(expected, actual)
+
     def test_empty_migration_directory_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             result = subprocess.run(

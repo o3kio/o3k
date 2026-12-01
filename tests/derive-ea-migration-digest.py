@@ -26,10 +26,11 @@ def migration_rows(migrations_dir: pathlib.Path) -> list[str]:
             raise ValueError(f"duplicate migration version {version}")
         seen_versions.add(version)
         description = match.group("description").replace("_", " ")
-        # SQLx 0.8 reads migration SQL as UTF-8, computes Migration::checksum
-        # with SHA-384 over those bytes, then PostgreSQL stores them as hex.
-        sql = path.read_text(encoding="utf-8")
-        checksum = hashlib.sha384(sql.encode("utf-8")).hexdigest()
+        # SQLx 0.8 reads these exact bytes as UTF-8, computes
+        # Migration::checksum with SHA-384, then PostgreSQL stores them as hex.
+        sql_bytes = path.read_bytes()
+        sql_bytes.decode("utf-8")  # Match SQLx's UTF-8 validation without newline translation.
+        checksum = hashlib.sha384(sql_bytes).hexdigest()
         rows.append(f"{version}|{description}|{checksum}|t")
     if not rows:
         raise ValueError("no SQLx PostgreSQL migrations found")
