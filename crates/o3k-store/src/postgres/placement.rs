@@ -1058,6 +1058,16 @@ impl PlacementRepository for PostgresStore {
             .as_deref()
             .is_some_and(|id| id != provider.node_id)
         {
+            tracing::warn!(
+                target: "o3k.placement.registration",
+                operation = "import_provider.identity_check",
+                requested_provider_id = %provider.id,
+                requested_node_id = %provider.node_id,
+                existing_node_id = ?existing_node_id,
+                error_kind = "identity_conflict",
+                transaction_outcome = "rolled_back",
+                "provider import rejected"
+            );
             return Err(StoreError::ProviderReferenceAlreadyExists);
         }
 
