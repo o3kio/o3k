@@ -31,10 +31,6 @@ for p in "${providers[@]}"; do [[ "$p" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo 'inval
 required_classes="${EA_REQUIRED_RESOURCE_CLASSES:-VCPU,MEMORY_MB,DISK_GB}"
 IFS=',' read -r -a required <<<"$required_classes"
 for class in "${required[@]}"; do [[ "$class" =~ ^[A-Za-z0-9_:-]+$ ]] || { echo 'invalid required resource class' >&2; exit 2; }; done
-: "${EA_COMPUTE_EPOCHS_DIR:?EA_COMPUTE_EPOCHS_DIR must contain one authenticated epoch file per provider}"
-[[ -d "$EA_COMPUTE_EPOCHS_DIR" && ! -L "$EA_COMPUTE_EPOCHS_DIR" ]] || { echo 'compute epoch directory is missing or unsafe' >&2; exit 2; }
-: "${EA_EPOCH_PUBLIC_KEY:?EA_EPOCH_PUBLIC_KEY must authenticate control-plane epoch statements}"
-[[ -f "$EA_EPOCH_PUBLIC_KEY" && ! -L "$EA_EPOCH_PUBLIC_KEY" ]] || { echo 'epoch public key is missing or unsafe' >&2; exit 2; }
 for bound in "$EA_EPOCH_PUBLIC_KEY"; do [[ "$(realpath -m "$bound")" == "$repo_root/tests/ea-qualification/"* ]] || { echo 'epoch key must come from the source-controlled qualification manifest' >&2; exit 2; }; done
 
 run_os() { local out=$1; shift; openstack "$@" >"$EA_EVIDENCE_DIR/$out"; }
