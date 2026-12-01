@@ -103,20 +103,9 @@ placement_evidence() {
     [[ "$sum_capacity" == "$aggregate_capacity" ]] || { echo "provider $class capacity does not match canonical aggregate Placement stats" >&2; return 1; }
   done
   jq -s 'map(.[] | {total:((.total // .Total)|tonumber),reserved:((.reserved // .Reserved // 0)|tonumber),used:((.used // .Used // 0)|tonumber)}) | all(.[]; .reserved >= 0 and .used >= 0 and (.reserved + .used <= .total))' "$EA_EVIDENCE_DIR"/inventory-*.json >/dev/null || { echo 'Placement reserved/allocated capacity is inconsistent' >&2; return 1; }
-  : >"$EA_EVIDENCE_DIR/compute-agent-epochs.tsv"
-  [[ "${EA_AUTHENTICATED_AGENT_ENDPOINTS:-0}" == 1 ]] || { echo 'authenticated agent readiness endpoint evidence is unavailable; epoch qualification is NOT_RUN' >&2; return 1; }
-  for p in "${providers[@]}"; do
-    epoch_file="$EA_COMPUTE_EPOCHS_DIR/$p"
-    [[ -f "$epoch_file" && ! -L "$epoch_file" ]] || { echo "missing authenticated epoch for $p" >&2; return 1; }
-    [[ "$(stat -c '%a' "$epoch_file")" == 600 ]] || { echo "epoch evidence permissions are unsafe for $p" >&2; return 1; }
-    [[ "$(stat -c '%u' "$epoch_file")" == "$(id -u)" ]] || { echo "epoch evidence owner does not match the invoking authenticated account for $p" >&2; return 1; }
-    [[ "$(( $(date +%s) - $(stat -c '%Y' "$epoch_file") ))" -le 300 ]] || { echo "epoch evidence is stale for $p" >&2; return 1; }
-    [[ -f "$epoch_file.sig" && ! -L "$epoch_file.sig" ]] || { echo "missing cryptographic epoch signature for $p" >&2; return 1; }
-    openssl dgst -sha256 -verify "$EA_EPOCH_PUBLIC_KEY" -signature "$epoch_file.sig" "$epoch_file" >/dev/null 2>&1 || { echo "invalid cryptographic epoch signature for $p" >&2; return 1; }
-    jq -e --arg p "$p" --arg source "$EA_SOURCE_SHA" '(.provider_id == $p and (.agent_id | type == "string" and length > 0) and (.agent_epoch | type == "string" and test("^[A-Za-z0-9._:-]{1,128}$")) and .source_sha == $source and (.observed_at | type == "string" and length > 0))' "$epoch_file" >/dev/null || { echo "unauthenticated or malformed epoch evidence for $p" >&2; return 1; }
-    epoch="$(jq -r '.agent_epoch' "$epoch_file")"
-    printf '%s\t%s\n' "$p" "$epoch" >>"$EA_EVIDENCE_DIR/compute-agent-epochs.tsv"
-  done
+  printf '%s\n' '{"status":"NOT_RUN","reason":"contract-backed authenticated agent readiness collector is not implemented"}' >"$EA_EVIDENCE_DIR/compute-agent-epochs.json"
+  echo 'authenticated agent epoch qualification is NOT_RUN' >&2
+  return 1
   run_os server-list.json server list --long -f json
   run_os network-list.json network list -f json
   run_os volume-list.json volume list -f json
