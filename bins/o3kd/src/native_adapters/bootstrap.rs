@@ -797,13 +797,23 @@ impl BootstrapWorkflow for BootstrapAdapter {
         // Capture the durable and authenticated context before provider
         // mutation.  These fields are identifiers/epochs only; enrollment
         // tokens and certificate material are deliberately excluded.
-        let existing_provider_id = self
-            .placement
-            .provider(&request.agent_id)
-            .await
-            .ok()
-            .flatten()
-            .map(|provider| provider.id);
+        let (existing_provider_id, existing_provider_lookup_status) =
+            match self.placement.provider(&request.agent_id).await {
+                Ok(provider) => (Some(provider.id), "found"),
+                Err(error) => {
+                    let status = match error {
+                        o3k_placement::PlacementError::Store(o3k_store::StoreError::Database(
+                            _,
+                        )) => "database_error",
+                        o3k_placement::PlacementError::Store(o3k_store::StoreError::Corrupt(_)) => {
+                            "corrupt_state"
+                        }
+                        o3k_placement::PlacementError::NotFound => "absent",
+                        _ => "lookup_error",
+                    };
+                    (None, status)
+                }
+            };
         let controller_instance_id = std::env::var("O3K_CONTROLLER_INSTANCE_ID").ok();
         tracing::info!(
             target: "o3kd::bootstrap",
@@ -814,6 +824,7 @@ impl BootstrapWorkflow for BootstrapAdapter {
             canonical_node_id = %request.agent_id,
             requested_provider_id = %request.agent_id,
             existing_provider_id = ?existing_provider_id,
+            existing_provider_lookup_status,
             agent_principal = %request.agent_id,
             agent_epoch = %request.agent_epoch,
             enrollment_grant_id = ?grant_id,
@@ -843,6 +854,16 @@ impl BootstrapWorkflow for BootstrapAdapter {
             )
             .await
             .map_err(|error| {
+                let error_kind = match &error {
+                    o3k_placement::PlacementError::Store(o3k_store::StoreError::Database(_)) => {
+                        "database"
+                    }
+                    o3k_placement::PlacementError::Store(o3k_store::StoreError::Corrupt(_)) => {
+                        "corrupt_state"
+                    }
+                    o3k_placement::PlacementError::NotFound => "provider_not_found",
+                    _ => "store_error",
+                };
                 // Keep the public problem deliberately generic, but leave a
                 // non-secret operator diagnostic identifying which canonical
                 // authority rejected enrollment. Protected TestLab evidence
@@ -858,6 +879,7 @@ impl BootstrapWorkflow for BootstrapAdapter {
                     canonical_node_id = %request.agent_id,
                     requested_provider_id = %request.agent_id,
                     existing_provider_id = ?existing_provider_id,
+                    existing_provider_lookup_status,
                     agent_principal = %request.agent_id,
                     agent_epoch = %request.agent_epoch,
                     enrollment_grant_id = ?grant_id,
@@ -865,7 +887,7 @@ impl BootstrapWorkflow for BootstrapAdapter {
                     controller_instance_id = ?controller_instance_id,
                     transaction_outcome = "rolled_back_or_unknown",
                     enrollment_order = "agent_registration_then_provider_registration",
-                    error = %error,
+                    error_kind,
                     "bootstrap provider registration rejected"
                 );
                 BootstrapFailure::Conflict

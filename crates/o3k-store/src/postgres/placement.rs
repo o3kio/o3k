@@ -16,7 +16,7 @@ fn provider_registration_error_fields(
     match error {
         sqlx::Error::Database(database) => (
             database.code().as_deref().map(str::to_owned),
-            database.constraint().as_deref().map(str::to_owned),
+            database.constraint().map(str::to_owned),
             "database",
         ),
         sqlx::Error::PoolTimedOut => (None, None, "pool_timeout"),
@@ -48,8 +48,14 @@ async fn log_provider_registration_failure(
     )
     .bind(node_id)
     .fetch_all(&store.pool)
-    .await
-    .unwrap_or_default();
+    .await;
+    let (existing, existing_provider_rows_status) = match existing {
+        Ok(rows) => (rows, "available"),
+        Err(query_error) => {
+            let (_, _, query_error_kind) = provider_registration_error_fields(&query_error);
+            (Vec::new(), query_error_kind)
+        }
+    };
     let rows = existing
         .iter()
         .map(|row| {
@@ -71,6 +77,7 @@ async fn log_provider_registration_failure(
         constraint = ?constraint,
         error_kind,
         existing_provider_rows = ?rows,
+        existing_provider_rows_status,
         "placement provider mutation failed"
     );
 }
@@ -290,6 +297,7 @@ impl PlacementRepository for PostgresStore {
              VALUES ($1, $1, 'Enabled', 1)
              ON CONFLICT (id) DO UPDATE
              SET node_id = EXCLUDED.node_id, state = 'Enabled', generation = placement_providers.generation + 1
+             WHERE placement_providers.node_id = EXCLUDED.node_id
              RETURNING id, node_id, state, generation",
         )
         .bind(node_id)
@@ -298,6 +306,7 @@ impl PlacementRepository for PostgresStore {
         let row = match row {
             Ok(row) => row,
             Err(error) => {
+                drop(tx);
                 log_provider_registration_failure(
                     self,
                     "register_provider.insert",
@@ -355,6 +364,7 @@ impl PlacementRepository for PostgresStore {
              VALUES ($1, $1, 'Enabled', 1)
              ON CONFLICT (id) DO UPDATE
              SET node_id = EXCLUDED.node_id, state = 'Enabled', generation = placement_providers.generation + 1
+             WHERE placement_providers.node_id = EXCLUDED.node_id
              RETURNING id, generation",
         )
         .bind(node_id)
@@ -363,6 +373,7 @@ impl PlacementRepository for PostgresStore {
         let row = match row {
             Ok(row) => row,
             Err(error) => {
+                drop(tx);
                 log_provider_registration_failure(
                     self,
                     "register_provider_metadata.insert",
@@ -532,6 +543,7 @@ impl PlacementRepository for PostgresStore {
                      ELSE EXCLUDED.state
                  END,
                  generation = placement_providers.generation + 1
+             WHERE placement_providers.node_id = EXCLUDED.node_id
              RETURNING id, node_id, state, generation",
         )
         .bind(node_id)
@@ -541,6 +553,7 @@ impl PlacementRepository for PostgresStore {
         let row = match row {
             Ok(row) => row,
             Err(error) => {
+                drop(tx);
                 log_provider_registration_failure(self, "sync_provider.insert", node_id, &error)
                     .await;
                 return Err(StoreError::Database(error));
@@ -1105,32 +1118,6 @@ impl PlacementRepository for PostgresStore {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::provider_registration_error_fields;
-
-    #[test]
-    fn provider_registration_diagnostics_do_not_copy_protocol_details() {
-        let secret = "enrollment-token-or-database-password";
-        let error = sqlx::Error::Protocol(secret.to_owned());
-
-        let (sqlstate, constraint, kind) = provider_registration_error_fields(&error);
-        assert_eq!(sqlstate, None);
-        assert_eq!(constraint, None);
-        assert_eq!(kind, "protocol");
-        assert!(!format!("{sqlstate:?} {constraint:?} {kind}").contains(secret));
-    }
-
-    #[test]
-    fn provider_registration_diagnostics_bound_non_database_errors() {
-        let (sqlstate, constraint, kind) =
-            provider_registration_error_fields(&sqlx::Error::PoolTimedOut);
-        assert_eq!(sqlstate, None);
-        assert_eq!(constraint, None);
-        assert_eq!(kind, "pool_timeout");
-    }
-}
-
 impl PostgresStore {
     async fn load_provider_traits(&self, provider_id: &str) -> Result<Vec<String>, StoreError> {
         let rows = sqlx::query(
@@ -1352,5 +1339,31 @@ impl PostgresStore {
                 amount: r.get::<i64, _>("amount") as u64,
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::provider_registration_error_fields;
+
+    #[test]
+    fn provider_registration_diagnostics_do_not_copy_protocol_details() {
+        let secret = "enrollment-token-or-database-password";
+        let error = sqlx::Error::Protocol(secret.to_owned());
+
+        let (sqlstate, constraint, kind) = provider_registration_error_fields(&error);
+        assert_eq!(sqlstate, None);
+        assert_eq!(constraint, None);
+        assert_eq!(kind, "protocol");
+        assert!(!format!("{sqlstate:?} {constraint:?} {kind}").contains(secret));
+    }
+
+    #[test]
+    fn provider_registration_diagnostics_bound_non_database_errors() {
+        let (sqlstate, constraint, kind) =
+            provider_registration_error_fields(&sqlx::Error::PoolTimedOut);
+        assert_eq!(sqlstate, None);
+        assert_eq!(constraint, None);
+        assert_eq!(kind, "pool_timeout");
     }
 }
