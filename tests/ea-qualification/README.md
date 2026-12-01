@@ -55,8 +55,13 @@ bash tests/ea-qualification/ea-three-host-qualification.sh all
 ```
 
 The provider IDs must be the canonical IDs reported by the authenticated control
-plane. The command records endpoint discovery, enabled/up compute services, and
-the direct Placement provider list. It does not infer Placement from the
-hypervisor view or mutate resources. Restart, outage, drain/replacement,
+plane. The command records endpoint discovery, enabled/up compute services, the
+direct Placement provider list, and one inventory JSON response per expected
+provider. It accepts additional provider rows (for example a Placement root
+provider) but requires each expected provider exactly once. Inventory validation
+requires the configured resource classes (`VCPU,MEMORY_MB,DISK_GB` by default),
+positive `total`/capacity, an explicit `used` value, and `used <= total` where
+the fields are present. It does not fabricate usage from a missing field or
+infer Placement from the hypervisor view. Restart, outage, drain/replacement,
 networking, storage, and negative-security scenarios require separate approved
 campaign actions with raw API evidence.

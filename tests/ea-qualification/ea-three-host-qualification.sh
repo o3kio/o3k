@@ -55,11 +55,10 @@ preflight() {
 placement() {
   [[ -s "$EA_EVIDENCE_DIR/providers.json" ]] || run_openstack providers.json resource provider list --sort-column name -f json
   jq -e --argjson ids "$expected_json" '
-    (map(.uuid // .UUID // .id // .ID) | sort) as $observed |
-    ($ids | sort) as $wanted |
-    ($observed | length == 3 and . == $wanted)
+    (map(.uuid // .UUID // .id // .ID)) as $observed |
+    ($ids | all(.[]; . as $wanted | ([$observed[] | select(. == $wanted)] | length) == 1))
   ' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || {
-    echo "Placement provider identity set does not equal the three expected canonical IDs" >&2; return 1;
+    echo "Placement provider inventory is missing or duplicating an expected canonical ID" >&2; return 1;
   }
   jq -e 'all(.[]; ((.uuid // .UUID // .id // .ID) != null and ((.generation // .Generation) != null) and (((.generation // .Generation) | tonumber) >= 0)))' \
     "$EA_EVIDENCE_DIR/providers.json" >/dev/null || {
@@ -70,11 +69,11 @@ placement() {
     run_openstack "$inventory_file" resource provider inventory list "$provider" -f json
     jq -e '
       def cap: (.capacity // .total // .Capacity // .Total);
-      def used: (.used // .Used // 0);
+      def used: (.used // .Used);
       all(.[];
         ((.resource_class // .resource_class_name // .ResourceClass) != null) and
         (cap != null) and ((cap | tonumber) > 0) and
-        ((used | tonumber) >= 0) and ((used | tonumber) <= (cap | tonumber)))
+        (used != null) and ((used | tonumber) >= 0) and ((used | tonumber) <= (cap | tonumber)))
     ' "$EA_EVIDENCE_DIR/$inventory_file" >/dev/null || {
       echo "invalid, zero, or over-allocated capacity for provider $provider" >&2; return 1;
     }
