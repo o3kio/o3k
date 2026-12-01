@@ -20,6 +20,16 @@ impl PlacementRepository for O3kStore {
         }
     }
 
+    async fn get_provider_id_by_node_id(
+        &self,
+        node_id: &str,
+    ) -> Result<Option<String>, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.get_provider_id_by_node_id(node_id).await,
+            Self::Postgres(s) => s.get_provider_id_by_node_id(node_id).await,
+        }
+    }
+
     async fn list_providers(&self) -> Result<Vec<PlacementProviderRecord>, StoreError> {
         match self {
             Self::Sqlite(s) => s.list_providers().await,
@@ -67,6 +77,24 @@ impl PlacementRepository for O3kStore {
         }
     }
 
+    async fn register_provider_with_context(
+        &self,
+        node_id: &str,
+        inventories: &[PlacementInventoryRecord],
+        context: &crate::ProviderMutationContext,
+    ) -> Result<PlacementProviderRecord, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.register_provider_with_context(node_id, inventories, context)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.register_provider_with_context(node_id, inventories, context)
+                    .await
+            }
+        }
+    }
+
     async fn register_provider_metadata(
         &self,
         node_id: &str,
@@ -98,6 +126,23 @@ impl PlacementRepository for O3kStore {
                     location,
                 )
                 .await
+            }
+        }
+    }
+
+    async fn register_provider_metadata_with_context(
+        &self,
+        metadata: crate::PlacementProviderMetadata<'_>,
+        context: &crate::ProviderMutationContext,
+    ) -> Result<PlacementProviderRecord, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.register_provider_metadata_with_context(metadata, context)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.register_provider_metadata_with_context(metadata, context)
+                    .await
             }
         }
     }
@@ -146,6 +191,25 @@ impl PlacementRepository for O3kStore {
         match self {
             Self::Sqlite(s) => s.sync_provider(node_id, state, inventories).await,
             Self::Postgres(s) => s.sync_provider(node_id, state, inventories).await,
+        }
+    }
+
+    async fn sync_provider_with_context(
+        &self,
+        node_id: &str,
+        state: &str,
+        inventories: &[PlacementInventoryRecord],
+        context: &crate::ProviderMutationContext,
+    ) -> Result<PlacementProviderRecord, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.sync_provider_with_context(node_id, state, inventories, context)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.sync_provider_with_context(node_id, state, inventories, context)
+                    .await
+            }
         }
     }
 
@@ -251,6 +315,17 @@ impl PlacementRepository for O3kStore {
         match self {
             Self::Sqlite(s) => s.import_provider(provider).await,
             Self::Postgres(s) => s.import_provider(provider).await,
+        }
+    }
+
+    async fn import_provider_with_context(
+        &self,
+        provider: &PlacementProviderRecord,
+        context: &crate::ProviderMutationContext,
+    ) -> Result<(), StoreError> {
+        match self {
+            Self::Sqlite(s) => s.import_provider_with_context(provider, context).await,
+            Self::Postgres(s) => s.import_provider_with_context(provider, context).await,
         }
     }
 }

@@ -203,6 +203,12 @@ async fn log_provider_registration_failure_with_context(
     context: &crate::ProviderMutationContext,
     error: &StoreError,
 ) {
+    if CONTEXT_AWARE_PROVIDER_MUTATION
+        .try_with(|enabled| *enabled)
+        .unwrap_or(false)
+    {
+        return;
+    }
     let (sqlstate, constraint, error_kind) = match error {
         StoreError::Database(database) => {
             let (sqlstate, constraint, kind) = provider_registration_error_fields(database);
@@ -210,6 +216,7 @@ async fn log_provider_registration_failure_with_context(
         }
         StoreError::Corrupt(_) => (None, None, "corrupt_state"),
         StoreError::PlacementProviderNotFound => (None, None, "provider_not_found"),
+        StoreError::ProviderReferenceAlreadyExists => (None, None, "provider_identity_conflict"),
         _ => (None, None, "store_error"),
     };
     let existing = sqlx::query(
@@ -246,7 +253,11 @@ async fn log_provider_registration_failure_with_context(
         operation,
         sqlstate: sqlstate.as_deref().unwrap_or("unavailable"),
         constraint: constraint.as_deref().unwrap_or("unavailable"),
-        outcome: "failed_or_unknown",
+        outcome: if matches!(error, StoreError::ProviderReferenceAlreadyExists) {
+            "rolled_back"
+        } else {
+            "failed_or_unknown"
+        },
         error_kind,
         bootstrap_phase: context.bootstrap_phase.as_deref().unwrap_or("unavailable"),
         rows: &rows.join(";"),
@@ -291,6 +302,17 @@ impl PlacementRepository for PostgresStore {
             location: row.get("location"),
         };
         Ok(Some(provider))
+    }
+
+    async fn get_provider_id_by_node_id(
+        &self,
+        node_id: &str,
+    ) -> Result<Option<String>, StoreError> {
+        sqlx::query_scalar("SELECT id FROM placement_providers WHERE node_id = $1")
+            .bind(node_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)
     }
 
     async fn list_providers(&self) -> Result<Vec<PlacementProviderRecord>, StoreError> {
@@ -474,16 +496,28 @@ impl PlacementRepository for PostgresStore {
         let row = sqlx::query(
             "INSERT INTO placement_providers (id, node_id, state, generation)
              VALUES ($1, $1, 'Enabled', 1)
-             ON CONFLICT (id) DO UPDATE
-             SET node_id = EXCLUDED.node_id, state = 'Enabled', generation = placement_providers.generation + 1
-             WHERE placement_providers.node_id = EXCLUDED.node_id
+             ON CONFLICT (node_id) DO UPDATE
+             SET state = 'Enabled', generation = placement_providers.generation + 1
+             WHERE placement_providers.id = EXCLUDED.id
              RETURNING id, node_id, state, generation",
         )
         .bind(node_id)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await;
         let row = match row {
-            Ok(row) => row,
+            Ok(Some(row)) => row,
+            Ok(None) => {
+                drop(tx);
+                log_provider_registration_failure_with_context(
+                    self,
+                    "register_provider.identity_conflict",
+                    node_id,
+                    &crate::ProviderMutationContext::default(),
+                    &StoreError::ProviderReferenceAlreadyExists,
+                )
+                .await;
+                return Err(StoreError::ProviderReferenceAlreadyExists);
+            }
             Err(error) => {
                 drop(tx);
                 log_provider_registration_failure(
@@ -589,16 +623,28 @@ impl PlacementRepository for PostgresStore {
         let row = sqlx::query(
             "INSERT INTO placement_providers (id, node_id, state, generation)
              VALUES ($1, $1, 'Enabled', 1)
-             ON CONFLICT (id) DO UPDATE
-             SET node_id = EXCLUDED.node_id, state = 'Enabled', generation = placement_providers.generation + 1
-             WHERE placement_providers.node_id = EXCLUDED.node_id
+             ON CONFLICT (node_id) DO UPDATE
+             SET state = 'Enabled', generation = placement_providers.generation + 1
+             WHERE placement_providers.id = EXCLUDED.id
              RETURNING id, generation",
         )
         .bind(node_id)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await;
         let row = match row {
-            Ok(row) => row,
+            Ok(Some(row)) => row,
+            Ok(None) => {
+                drop(tx);
+                log_provider_registration_failure_with_context(
+                    self,
+                    "register_provider_metadata.identity_conflict",
+                    node_id,
+                    &crate::ProviderMutationContext::default(),
+                    &StoreError::ProviderReferenceAlreadyExists,
+                )
+                .await;
+                return Err(StoreError::ProviderReferenceAlreadyExists);
+            }
             Err(error) => {
                 drop(tx);
                 log_provider_registration_failure(
@@ -873,23 +919,35 @@ impl PlacementRepository for PostgresStore {
         let row = sqlx::query(
             "INSERT INTO placement_providers (id, node_id, state, generation)
              VALUES ($1, $1, $2, 1)
-             ON CONFLICT (id) DO UPDATE
-             SET node_id = EXCLUDED.node_id, state = CASE
+             ON CONFLICT (node_id) DO UPDATE
+             SET state = CASE
                      WHEN placement_providers.state IN ('Draining', 'Deleted')
                           AND EXCLUDED.state = 'Enabled'
                      THEN placement_providers.state
                      ELSE EXCLUDED.state
                  END,
                  generation = placement_providers.generation + 1
-             WHERE placement_providers.node_id = EXCLUDED.node_id
+             WHERE placement_providers.id = EXCLUDED.id
              RETURNING id, node_id, state, generation",
         )
         .bind(node_id)
         .bind(state)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await;
         let row = match row {
-            Ok(row) => row,
+            Ok(Some(row)) => row,
+            Ok(None) => {
+                drop(tx);
+                log_provider_registration_failure_with_context(
+                    self,
+                    "sync_provider.identity_conflict",
+                    node_id,
+                    &crate::ProviderMutationContext::default(),
+                    &StoreError::ProviderReferenceAlreadyExists,
+                )
+                .await;
+                return Err(StoreError::ProviderReferenceAlreadyExists);
+            }
             Err(error) => {
                 drop(tx);
                 log_provider_registration_failure(self, "sync_provider.insert", node_id, &error)

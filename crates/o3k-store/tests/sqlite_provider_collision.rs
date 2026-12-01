@@ -7,12 +7,11 @@
 //! that divergence with raw SQL, the same convention as the PostgreSQL
 //! sibling conformance test `postgres_p13_f1`.
 //!
-//! SQLite keeps `INSERT OR IGNORE` keyed on the provider id: the foreign
-//! insert is swallowed by the node_id UNIQUE constraint, no row is created or
-//! modified, and the failure only surfaces at read time as
-//! `StoreError::PlacementProviderNotFound`. These tests pin that fail-closed
-//! behavior: the owner row must be bit-for-bit untouched and a later
-//! legitimate re-registration by the owner's canonical id must still work.
+//! Registration derives the canonical provider id from the presented node id.
+//! A foreign row that already owns the node is rejected as
+//! `ProviderReferenceAlreadyExists`; it is never adopted or modified. These
+//! tests pin that fail-closed behavior and verify that the durable owner can
+//! still retry under its own canonical id.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -106,6 +105,11 @@ async fn sqlite_registration_failure_emits_bounded_backend_parity_event() -> Res
     .execute(&raw)
     .await
     .map_err(StoreError::Database)?;
+    assert_eq!(
+        store.get_provider_id_by_node_id("shared-node").await?,
+        Some("provider-alpha".to_owned()),
+        "node identity lookup must find a provider whose id differs from the node"
+    );
 
     let context = ProviderMutationContext {
         origin: "authenticated-join".to_owned(),
