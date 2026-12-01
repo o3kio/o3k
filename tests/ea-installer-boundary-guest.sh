@@ -273,6 +273,9 @@ done
 printf '%s\n' 'pg_isready_begin'; pg_isready 2>&1 || true
 if curl -fsS --max-time 5 http://127.0.0.1:18080/healthz >/dev/null 2>&1; then printf 'api_readiness_status=0\n'; else printf 'api_readiness_status=1\n'; fi
 if count=$(sudo -n -u postgres psql -d o3k -Atqc 'select count(*) from _sqlx_migrations' 2>/dev/null) && [[ "$count" =~ ^[0-9]+$ ]]; then printf 'migration_status=0\nmigration_count=%s\n' "$count"; else printf 'migration_status=1\nmigration_count=unknown\n'; fi
+printf '%s\n' migration_rows_begin
+sudo -n -u postgres psql -d o3k -Atqc 'select version,description,encode(checksum,\'hex\'),success from _sqlx_migrations order by version' 2>/dev/null || true
+printf '%s\n' migration_rows_end
 if test -f /etc/o3k/storage/o3k-storage.env; then printf '%s\n' storage_scope_begin; grep -E '^O3K_STORAGE_(VOLUME_GROUP|THIN_POOL|NAMESPACE|INSTALLATION_ID_FILE)=' /etc/o3k/storage/o3k-storage.env || true; printf '%s\n' storage_scope_end; fi
 REMOTE_STATE
 }
@@ -336,16 +339,18 @@ for boundary in "$O3K_EA_BOUNDARY"; do
 import hashlib, json, pathlib, sys
 out, artifact, source, tree, state, before, after = sys.argv[1:]
 text = pathlib.Path(state).read_text(encoding="utf-8")
-if "api_readiness_status=0" not in text or "migration_status=0" not in text or "storage_scope_begin" not in text:
+if "api_readiness_status=0" not in text or "migration_status=0" not in text or "migration_rows_begin" not in text or "migration_rows_end" not in text or "storage_scope_begin" not in text:
     raise SystemExit(1)
 if pathlib.Path(before).read_text() != pathlib.Path(after).read_text():
     raise SystemExit(1)
+rows = text.split("migration_rows_begin\n", 1)[1].split("migration_rows_end", 1)[0].strip().splitlines()
+if not rows or any(len(row.split("|")) != 4 or row.split("|")[-1] != "t" for row in rows): raise SystemExit(1)
 snapshot = {
     "artifact_sha256": artifact,
     "source_sha": source,
     "tree_id": tree,
     "transaction": {"artifact_sha256": artifact, "phase": "complete"},
-    "migrations": {"status": "complete", "applied": [{"observed_state_sha256": hashlib.sha256(text.encode()).hexdigest()}]},
+    "migrations": {"status": "complete", "applied": rows},
     "services": {"status": "pass"},
     "readiness": {"status": "pass"},
     "storage_ownership": {"status": "pass", "foreign_resources_unchanged": True, "foreign_fixture_sha256": hashlib.sha256(pathlib.Path(before).read_bytes()).hexdigest()},
