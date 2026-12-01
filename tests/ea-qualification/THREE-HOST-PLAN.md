@@ -14,7 +14,13 @@ service observations. `lifecycle` requires an explicit mutation flag, a unique
 campaign prefix, and caller-supplied image, flavor, and network; it creates and
 creates and deletes three prefixed servers and recollects evidence. The
 lifecycle path proves server-to-provider allocation coverage only; it does not
-claim host-distribution proof or broader cleanup scenarios.
+claim host-distribution proof or broader cleanup scenarios. When supplied with
+the source-bound `EA_WORKLOAD_SCRIPT` and digest, the gated lifecycle also
+invokes `ea-workload.sh` in a separate evidence directory. That workload
+records tenant guest SSH/network reachability and native LVM volume create,
+attach, guest data checksum, detach, controller/storage restart, reattach and
+checksum verification. Its resources use a derived unique prefix and its own
+cleanup; no shared-storage claim is made.
 
 The smallest falsifying tests are shell syntax, fake OpenStack evidence for
 three providers and positive inventory usage, and refusal to enter lifecycle

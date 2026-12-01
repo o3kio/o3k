@@ -108,4 +108,8 @@ if env "${common[@]}" EA_FAKE_MODE=cleanup-foreign-race EA_FAKE_STATE="$tmp/fore
   echo 'cleanup accepted a concurrent foreign campaign-prefix server' >&2; exit 1
 fi
 [[ "$(cat "$tmp/foreign-race-deletes")" == server-1 ]] || { echo 'cleanup deleted a server outside this invocation' >&2; exit 1; }
+grep -Fq 'EA_WORKLOAD_SCRIPT' "$script"
+grep -Fq 'EA_WORKLOAD_SCRIPT_SHA256' "$script"
+grep -Fq 'tenant-workload' "$script"
+grep -Fq 'EA_ALLOW_MUTATION=1' "$script"
 echo 'three-host campaign tests: PASS'

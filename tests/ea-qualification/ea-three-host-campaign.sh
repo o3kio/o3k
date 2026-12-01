@@ -186,8 +186,30 @@ lifecycle() {
     echo 'three-host lifecycle did not produce allocation evidence for every expected provider' >&2
     return 1
   }
+  run_tenant_workload
   printf '%s\n' "${created[@]}" >"$EA_EVIDENCE_DIR/$prefix-server-ids.txt"
   placement_evidence
+}
+
+run_tenant_workload() {
+  : "${EA_WORKLOAD_SCRIPT:?EA_WORKLOAD_SCRIPT must identify the source-bound tenant/volume workload harness}"
+  : "${EA_WORKLOAD_SCRIPT_SHA256:?EA_WORKLOAD_SCRIPT_SHA256 must bind the workload harness}"
+  [[ -f "$EA_WORKLOAD_SCRIPT" && ! -L "$EA_WORKLOAD_SCRIPT" && -x "$EA_WORKLOAD_SCRIPT" ]] || {
+    echo 'tenant workload harness must be an executable regular file' >&2; return 2;
+  }
+  [[ "$(realpath -m "$EA_WORKLOAD_SCRIPT")" == "$repo_root/tests/ea-qualification/ea-workload.sh" ]] || {
+    echo 'tenant workload harness must be the source-controlled EA workload harness' >&2; return 2;
+  }
+  [[ "$(sha256sum "$EA_WORKLOAD_SCRIPT" | awk '{print $1}')" == "$EA_WORKLOAD_SCRIPT_SHA256" ]] || {
+    echo 'tenant workload harness digest does not match the admitted source' >&2; return 2;
+  }
+  local workload_dir="$EA_EVIDENCE_DIR/tenant-workload"
+  [[ ! -e "$workload_dir" && ! -L "$workload_dir" ]] || {
+    echo 'tenant workload evidence directory already exists' >&2; return 2;
+  }
+  mkdir -m 700 -- "$workload_dir"
+  EA_ALLOW_MUTATION=1 EA_WORKLOAD_PREFIX="${cleanup_prefix}-workload" EA_EVIDENCE_DIR="$workload_dir" \
+    "$EA_WORKLOAD_SCRIPT" run
 }
 
 case "$1" in
