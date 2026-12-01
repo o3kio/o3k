@@ -1729,6 +1729,20 @@ impl PlacementRepository for SqliteStore {
         self.sync_provider(node_id, state, inventories).await
     }
 
+    async fn sync_provider_with_context(
+        &self,
+        node_id: &str,
+        state: &str,
+        inventories: &[PlacementInventoryRecord],
+        context: &crate::ProviderMutationContext,
+    ) -> Result<PlacementProviderRecord, StoreError> {
+        let result = self.sync_provider(node_id, state, inventories).await;
+        if let Err(error) = &result {
+            log_sqlite_provider_failure("sync_provider", node_id, context, error);
+        }
+        result
+    }
+
     async fn refresh_inventories(
         &self,
         provider_id: &str,

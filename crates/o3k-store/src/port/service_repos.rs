@@ -869,6 +869,15 @@ pub trait PlacementRepository: Send + Sync {
         state: &str,
         inventories: &[PlacementInventoryRecord],
     ) -> Result<PlacementProviderRecord, StoreError>;
+    async fn sync_provider_with_context(
+        &self,
+        node_id: &str,
+        state: &str,
+        inventories: &[PlacementInventoryRecord],
+        _context: &crate::ProviderMutationContext,
+    ) -> Result<PlacementProviderRecord, StoreError> {
+        self.sync_provider(node_id, state, inventories).await
+    }
     async fn refresh_inventories(
         &self,
         provider_id: &str,

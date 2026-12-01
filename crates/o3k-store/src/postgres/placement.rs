@@ -851,6 +851,27 @@ impl PlacementRepository for PostgresStore {
             .ok_or(StoreError::PlacementProviderNotFound)
     }
 
+    async fn sync_provider_with_context(
+        &self,
+        node_id: &str,
+        state: &str,
+        inventories: &[PlacementInventoryRecord],
+        context: &crate::ProviderMutationContext,
+    ) -> Result<PlacementProviderRecord, StoreError> {
+        let result = self.sync_provider(node_id, state, inventories).await;
+        if let Err(error) = &result {
+            log_provider_registration_failure_with_context(
+                self,
+                "sync_provider",
+                node_id,
+                context,
+                error,
+            )
+            .await;
+        }
+        result
+    }
+
     async fn refresh_inventories(
         &self,
         provider_id: &str,

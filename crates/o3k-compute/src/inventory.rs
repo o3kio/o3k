@@ -98,11 +98,19 @@ pub async fn sync_agent_inventory(
             }
             _ => agent_provider_state(&snapshot),
         };
+        let context = o3k_store::ProviderMutationContext {
+            origin: "inventory-publisher".to_owned(),
+            agent_id: Some(snapshot.agent_id.clone()),
+            agent_epoch: Some(snapshot.agent_epoch.to_string()),
+            bootstrap_phase: Some("inventory-publisher".to_owned()),
+            ..Default::default()
+        };
         placement
-            .sync_provider(
+            .sync_provider_with_context(
                 &snapshot.agent_id,
                 agent_inventory(&snapshot.capabilities),
                 published_state,
+                &context,
             )
             .await
             .inspect_err(|error| {
