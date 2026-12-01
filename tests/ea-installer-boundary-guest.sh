@@ -10,6 +10,8 @@ set -Eeuo pipefail
 : "${O3K_EA_TREE_SHA:?set authenticated source tree}"
 : "${O3K_EA_VERIFY_SCRIPT:?set executable that verifies the signed artifact statement}"
 : "${O3K_EA_VALIDATE_SCRIPT:?set executable that validates readiness, ownership, and transaction identity}"
+: "${O3K_EA_VERIFY_SCRIPT_SHA256:?set digest of the verifier executable}"
+: "${O3K_EA_VALIDATE_SCRIPT_SHA256:?set digest of the validator executable}"
 [[ "${O3K_EA_ALLOW_DISPOSABLE_GUEST:-0}" == 1 ]] || {
   echo 'NOT_RUN: set O3K_EA_ALLOW_DISPOSABLE_GUEST=1 to authorize a disposable guest' >&2
   exit 78
@@ -31,11 +33,20 @@ command -v virt-customize >/dev/null || { echo 'NOT_RUN: virt-customize unavaila
 [[ "$O3K_EA_EXPECTED_SHA256" =~ ^[0-9a-fA-F]{64}$ && "$O3K_EA_SOURCE_SHA" =~ ^[0-9a-fA-F]{40,64}$ && "$O3K_EA_TREE_SHA" =~ ^[0-9a-fA-F]{40,64}$ ]] || {
   echo 'NOT_RUN: source-bound digest/source/tree inputs are malformed' >&2; exit 78;
 }
-[[ -f "$O3K_EA_VERIFY_SCRIPT" && ! -L "$O3K_EA_VERIFY_SCRIPT" && -x "$O3K_EA_VERIFY_SCRIPT" ]] || {
+[[ "$O3K_EA_VERIFY_SCRIPT_SHA256" =~ ^[0-9a-fA-F]{64}$ && "$O3K_EA_VALIDATE_SCRIPT_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || {
+  echo 'NOT_RUN: verifier/validator digests are malformed' >&2; exit 78;
+}
+[[ -f "$O3K_EA_VERIFY_SCRIPT" && ! -L "$O3K_EA_VERIFY_SCRIPT" && -x "$O3K_EA_VERIFY_SCRIPT" &&
+  "$(stat -c '%u:%a' "$O3K_EA_VERIFY_SCRIPT")" == "$(id -u):700" ]] || {
   echo 'NOT_RUN: verifier is not a trusted executable file' >&2; exit 78;
 }
-[[ -f "$O3K_EA_VALIDATE_SCRIPT" && ! -L "$O3K_EA_VALIDATE_SCRIPT" && -x "$O3K_EA_VALIDATE_SCRIPT" ]] || {
+[[ -f "$O3K_EA_VALIDATE_SCRIPT" && ! -L "$O3K_EA_VALIDATE_SCRIPT" && -x "$O3K_EA_VALIDATE_SCRIPT" &&
+  "$(stat -c '%u:%a' "$O3K_EA_VALIDATE_SCRIPT")" == "$(id -u):700" ]] || {
   echo 'NOT_RUN: validator is not a trusted executable file' >&2; exit 78;
+}
+[[ "$(sha256sum "$O3K_EA_VERIFY_SCRIPT" | awk '{print $1}')" == "$O3K_EA_VERIFY_SCRIPT_SHA256" &&
+  "$(sha256sum "$O3K_EA_VALIDATE_SCRIPT" | awk '{print $1}')" == "$O3K_EA_VALIDATE_SCRIPT_SHA256" ]] || {
+  echo 'NOT_RUN: verifier/validator digest mismatch' >&2; exit 78;
 }
 actual_sha="$(sha256sum "$O3K_EA_ARTIFACT" | awk '{print $1}')"
 [[ "$actual_sha" == "$O3K_EA_EXPECTED_SHA256" ]] || { echo 'NOT_RUN: local artifact digest mismatch' >&2; exit 78; }
@@ -82,6 +93,18 @@ virt-install --connect qemu:///system --name "$name" --memory 4096 --vcpus 2 \
   >"$root/$name.virt-install.log" 2>&1 || {
     echo 'NOT_RUN: guest provisioning failed; evidence retained' >&2; exit 78;
   }
+guest_uuid="$(virsh -c qemu:///system domuuid "$name")"
+printf 'guest=%s\nuuid=%s\n' "$name" "$guest_uuid" >"$root/$name-ownership"
+cleanup_guest() {
+  local current
+  current="$(virsh -c qemu:///system domuuid "$name" 2>/dev/null || true)"
+  [[ -n "$current" && "$current" == "$guest_uuid" ]] || return 0
+  virsh -c qemu:///system destroy "$name" >/dev/null 2>&1 || true
+  virsh -c qemu:///system undefine "$name" --nvram >/dev/null 2>&1 || \
+    virsh -c qemu:///system undefine "$name" >/dev/null 2>&1 || true
+  rm -f -- "$disk" "$seed"
+}
+trap cleanup_guest EXIT
 ip=''
 for _ in $(seq 1 60); do
   ip="$(virsh -c qemu:///system domifaddr "$name" --source lease 2>/dev/null | awk '/ipv4/ {sub(/\/.*$/, "", $4); print $4; exit}')"
