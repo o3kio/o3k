@@ -48,7 +48,15 @@ placement_evidence() {
   [[ -s "$EA_EVIDENCE_DIR/providers.json" ]] || run_os providers.json resource provider list --sort-column name -f json
   for p in "${providers[@]}"; do
     run_os "inventory-$p.json" resource provider inventory list "$p" -f json
-    jq -e 'type == "array" and length > 0 and all(.[]; (.resource_class // .resource_class_name // .ResourceClass) != null and (.total // .Total) != null and ((.total // .Total | tonumber) > 0) and (.used // .Used) != null and ((.used // .Used | tonumber) >= 0) and ((.used // .Used | tonumber) <= (.total // .Total | tonumber)))' "$EA_EVIDENCE_DIR/inventory-$p.json" >/dev/null || { echo "invalid inventory for $p" >&2; return 1; }
+    run_os "usage-$p.json" resource provider usage show "$p" -f json
+    jq -e --slurpfile usage "$EA_EVIDENCE_DIR/usage-$p.json" '
+      type == "array" and length > 0 and
+      all(.[]; (.resource_class // .resource_class_name // .ResourceClass) as $class |
+        (.total // .Total) != null and ((.total // .Total | tonumber) > 0) and
+        ([$usage[][] | select((.resource_class // .resource_class_name // .ResourceClass) == $class)] | length == 1) and
+        ([$usage[][] | select((.resource_class // .resource_class_name // .ResourceClass) == $class)][0].used // [$usage[][] | select((.resource_class // .resource_class_name // .ResourceClass) == $class)][0].Used) as $used |
+        ($used != null) and (($used | tonumber) >= 0) and (($used | tonumber) <= ((.total // .Total) | tonumber)))
+    ' "$EA_EVIDENCE_DIR/inventory-$p.json" >/dev/null || { echo "invalid inventory/usage comparison for $p" >&2; return 1; }
   done
   run_os server-list.json server list --long -f json
   run_os network-list.json network list -f json
