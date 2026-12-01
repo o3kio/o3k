@@ -33,6 +33,13 @@ grep -Fq 'migration_count=' "$driver"
 grep -Fq 'storage_scope_begin' "$driver"
 grep -Fq 'O3K_EA_EXPECTED_MIGRATIONS_SHA256' "$driver"
 grep -Fq 'migration_digest' "$driver"
+python3 - "$driver" <<'PY'
+import pathlib, py_compile, sys, tempfile
+s=pathlib.Path(sys.argv[1]).read_text()
+body=s.split("<<'PY'", 1)[1].split("\nPY", 1)[0].lstrip("\n")
+with tempfile.NamedTemporaryFile('w', suffix='.py') as f:
+    f.write(body); f.flush(); py_compile.compile(f.name, doraise=True)
+PY
 grep -Fq 'O3K_EA_POOL_TARGET' "$driver"
 grep -Fq 'pool-dumpxml images' "$driver"
 grep -Fq 'disk="$O3K_EA_POOL_TARGET/' "$driver"

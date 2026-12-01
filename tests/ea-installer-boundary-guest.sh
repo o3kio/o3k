@@ -352,20 +352,22 @@ if "transaction_contents_begin\n" in text:
     raw = text.split("transaction_contents_begin\n", 1)[1].split("transaction_contents_end", 1)[0]
     transaction = dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
 if transaction.get("artifact_sha256") != artifact: raise SystemExit(1)
+if not transaction.get("phase") or transaction.get("phase") == "absent": raise SystemExit(1)
+if "absent /etc/o3k/installation-identity.json" in text: raise SystemExit(1)
 storage = {}
 if "storage_scope_begin\n" in text:
     raw = text.split("storage_scope_begin\n", 1)[1].split("storage_scope_end", 1)[0]
     storage = dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
-if not storage.get("O3K_STORAGE_VOLUME_GROUP") or not storage.get("O3K_STORAGE_THIN_POOL"): raise SystemExit(1)
+if not storage.get("O3K_STORAGE_VOLUME_GROUP") or not storage.get("O3K_STORAGE_THIN_POOL") or not storage.get("O3K_STORAGE_INSTALLATION_ID_FILE"): raise SystemExit(1)
+migration_digest = hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
+if migration_digest != expected_migration_digest: raise SystemExit(1)
+services = dict(line[8:].split(" state=", 1) for line in text.splitlines() if line.startswith("service=") and " state=" in line)
+if set(services) != {"postgresql", "o3kd", "o3k-compute", "o3k-storage"} or any(v != "active" for v in services.values()): raise SystemExit(1)
 snapshot = {
     "artifact_sha256": artifact,
     "source_sha": source,
     "tree_id": tree,
-    "transaction": {"artifact_sha256": artifact, "phase": transaction.get("phase", "absent")},
-    migration_digest = hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
-    if migration_digest != expected_migration_digest: raise SystemExit(1)
-    services = dict(line[8:].split(" state=", 1) for line in text.splitlines() if line.startswith("service=") and " state=" in line)
-    if set(services) != {"postgresql", "o3kd", "o3k-compute", "o3k-storage"} or any(v != "active" for v in services.values()): raise SystemExit(1)
+    "transaction": {"artifact_sha256": artifact, "phase": transaction["phase"]},
     "migrations": {"status": "complete", "applied": rows, "digest_sha256": migration_digest},
     "services": {"status": "pass", "observed": services},
     "readiness": {"status": "pass", "api": "healthz", "api_status": 0},
