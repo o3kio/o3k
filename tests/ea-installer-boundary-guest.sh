@@ -34,6 +34,7 @@ command -v genisoimage >/dev/null || { echo 'NOT_RUN: genisoimage unavailable' >
 command -v ssh >/dev/null || { echo 'NOT_RUN: ssh unavailable' >&2; exit 78; }
 command -v ssh-keygen >/dev/null || { echo 'NOT_RUN: ssh-keygen unavailable' >&2; exit 78; }
 command -v virt-customize >/dev/null || { echo 'NOT_RUN: virt-customize unavailable' >&2; exit 78; }
+command -v uuidgen >/dev/null || { echo 'NOT_RUN: uuidgen unavailable' >&2; exit 78; }
 [[ -f "$O3K_EA_GUEST_IMAGE" && -f "$O3K_EA_ARTIFACT" ]] || {
   echo 'NOT_RUN: guest image or authenticated artifact missing' >&2; exit 78;
 }
@@ -65,6 +66,7 @@ root_base="${O3K_EA_EVIDENCE_DIR:-$PWD/ea-installer-boundary-evidence}"
 mkdir -p -- "$root_base"
 root="$(mktemp -d "$root_base/run-XXXXXX")" || { echo 'NOT_RUN: unable to allocate unique evidence directory' >&2; exit 78; }
 name="o3kint-1268-${RANDOM}-${RANDOM}"
+expected_uuid="$(uuidgen)"
 disk="$root/$name.qcow2"
 seed="$root/$name-seed.iso"
 key="$root/$name-ed25519"
@@ -73,15 +75,22 @@ known_hosts="$root/$name-known-hosts"
 set -o noclobber
 printf 'campaign=%s\nboundary=%s\n' "$name" "$O3K_EA_BOUNDARY" >"$root/ownership"
 set +o noclobber
+if virsh -c qemu:///system dominfo "$name" >/dev/null 2>&1; then
+  echo 'NOT_RUN: generated domain name already exists' >&2
+  exit 78
+fi
 provision_phase=prepared
 partial_cleanup() {
   local status=$?
   if [[ "$provision_phase" == prepared && "$status" != 0 ]]; then
     # Only exact, pre-owned campaign objects may be removed after a failed
     # provisioning call. Once the guest is running, all state is retained.
-    virsh -c qemu:///system destroy "$name" >/dev/null 2>&1 || true
-    virsh -c qemu:///system undefine "$name" >/dev/null 2>&1 || true
-    rm -f -- "$disk" "$seed"
+    observed_uuid="$(virsh -c qemu:///system domuuid "$name" 2>/dev/null || true)"
+    if [[ "$observed_uuid" == "$expected_uuid" ]]; then
+      virsh -c qemu:///system destroy "$name" >/dev/null 2>&1 || true
+      virsh -c qemu:///system undefine "$name" >/dev/null 2>&1 || true
+      rm -f -- "$disk" "$seed"
+    fi
   fi
   exit "$status"
 }
@@ -111,12 +120,16 @@ virt-customize -a "$disk" \
   --run-command 'chown root:root /etc/ssh/ssh_host_ed25519_key && chmod 0600 /etc/ssh/ssh_host_ed25519_key' \
   >"$root/$name.customize.log" 2>&1 || { echo 'NOT_RUN: host-key injection failed; evidence retained' >&2; exit 78; }
 ssh-keygen -y -f "$root/$name-hostkey" >"$root/$name-hostkey.pub"
-virt-install --connect qemu:///system --name "$name" --memory 4096 --vcpus 2 \
+virt-install --connect qemu:///system --name "$name" --uuid "$expected_uuid" --memory 4096 --vcpus 2 \
   --disk "path=$disk,format=qcow2,bus=virtio" --disk "path=$seed,device=cdrom" \
   --import --network network=default --noautoconsole --wait 0 \
   >"$root/$name.virt-install.log" 2>&1 || {
     echo 'NOT_RUN: guest provisioning failed; evidence retained' >&2; exit 78;
   }
+[[ "$(virsh -c qemu:///system domuuid "$name" 2>/dev/null || true)" == "$expected_uuid" ]] || {
+  echo 'NOT_RUN: provisioned domain UUID could not be verified; evidence retained' >&2
+  exit 78
+}
 provision_phase=running
 guest_uuid="$(virsh -c qemu:///system domuuid "$name")"
 printf 'guest=%s\nuuid=%s\n' "$name" "$guest_uuid" >"$root/$name-ownership"

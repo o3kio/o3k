@@ -10,4 +10,7 @@ grep -Fq 'state-after-retry.tgz' "$driver"
 grep -Fq 'provision_phase=prepared' "$driver"
 grep -Fq 'virsh -c qemu:///system undefine "$name"' "$driver"
 grep -Fq 'provision_phase=running' "$driver"
+grep -Fq 'expected_uuid=' "$driver"
+grep -Fq 'virt-install --connect qemu:///system --name "$name" --uuid "$expected_uuid"' "$driver"
+grep -Fq 'observed_uuid="$(virsh -c qemu:///system domuuid "$name"' "$driver"
 echo 'EA installer boundary driver contract: PASS'
