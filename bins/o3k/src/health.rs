@@ -230,7 +230,7 @@ fn projection_status(name: &str, body: &str) -> (&'static str, String) {
                 && value.get("counts").is_some_and(Value::is_object)
                 && value.get("control_plane").is_some_and(Value::is_object)
         }
-        "services" | "providers" | "compute" => value
+        "services" => value
             .get("items")
             .and_then(Value::as_array)
             .is_some_and(|items| {
@@ -239,6 +239,23 @@ fn projection_status(name: &str, body: &str) -> (&'static str, String) {
                         .iter()
                         .all(|item| item.get("status").and_then(Value::as_str).is_some())
             }),
+        "providers" | "compute" => {
+            value
+                .get("items")
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    !items.is_empty()
+                        && items.iter().all(|item| {
+                            item.get("provider_id")
+                                .and_then(Value::as_str)
+                                .is_some_and(|id| !id.is_empty())
+                                && item.get("state").and_then(Value::as_str).is_some()
+                                && item.get("availability").and_then(Value::as_str).is_some()
+                                && item.get("capacity").and_then(Value::as_array).is_some()
+                                && item.get("status").and_then(Value::as_str).is_some()
+                        })
+                })
+        }
         "placement" => value
             .get("dimensions")
             .and_then(Value::as_array)
@@ -852,7 +869,7 @@ mod tests {
             "unknown"
         );
         assert_eq!(
-            super::projection_status("providers", r#"{"items":[{"status":"stale"}]}"#).0,
+            super::projection_status("providers", r#"{"items":[{"provider_id":"node-a","state":"enabled","availability":"up","capacity":[],"status":"stale"}]}"#).0,
             "unhealthy"
         );
         assert_eq!(
@@ -878,7 +895,7 @@ mod tests {
         assert_eq!(
             super::projection_status(
                 "providers",
-                r#"{"status":"healthy","items":[{"status":"healthy"}]}"#
+                r#"{"status":"healthy","items":[{"provider_id":"node-a","state":"enabled","availability":"up","capacity":[],"status":"healthy"}]}"#
             )
             .0,
             "healthy"
@@ -894,7 +911,7 @@ mod tests {
         assert_eq!(
             super::projection_status(
                 "compute",
-                r#"{"status":"healthy","items":[{"status":"healthy"}]}"#
+                r#"{"status":"healthy","items":[{"provider_id":"node-a","state":"enabled","availability":"up","capacity":[],"status":"healthy"}]}"#
             )
             .0,
             "healthy"
@@ -919,7 +936,7 @@ mod tests {
 
     #[test]
     fn projection_status_preserves_administrative_disable_reason() {
-        let payload = r#"{"status":"unavailable","items":[{"status":"unavailable","reason":"administratively_disabled"}]}"#;
+        let payload = r#"{"status":"unavailable","items":[{"provider_id":"node-a","state":"disabled","availability":"down","capacity":[],"status":"unavailable","reason":"administratively_disabled"}]}"#;
         assert_eq!(
             super::projection_status("providers", payload),
             ("unavailable", "administratively_disabled".to_owned())
