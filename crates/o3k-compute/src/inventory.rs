@@ -147,7 +147,7 @@ pub fn spawn_agent_inventory_publisher(
                 _ = interval.tick() => {}
                 _ = registration.notified() => {}
             }
-            if let Err(error) = sync_agent_inventory(registry.as_ref(), &placement).await {
+            if let Err(_error) = sync_agent_inventory(registry.as_ref(), &placement).await {
                 tracing::warn!(
                     target: "o3k.compute.inventory",
                     origin = "inventory_publisher",
