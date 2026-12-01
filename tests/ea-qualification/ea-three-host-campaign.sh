@@ -104,6 +104,7 @@ placement_evidence() {
   done
   jq -s 'map(.[] | {total:((.total // .Total)|tonumber),reserved:((.reserved // .Reserved // 0)|tonumber),used:((.used // .Used // 0)|tonumber)}) | all(.[]; .reserved >= 0 and .used >= 0 and (.reserved + .used <= .total))' "$EA_EVIDENCE_DIR"/inventory-*.json >/dev/null || { echo 'Placement reserved/allocated capacity is inconsistent' >&2; return 1; }
   : >"$EA_EVIDENCE_DIR/compute-agent-epochs.tsv"
+  [[ "${EA_AUTHENTICATED_AGENT_ENDPOINTS:-0}" == 1 ]] || { echo 'authenticated agent readiness endpoint evidence is unavailable; epoch qualification is NOT_RUN' >&2; return 1; }
   for p in "${providers[@]}"; do
     epoch_file="$EA_COMPUTE_EPOCHS_DIR/$p"
     [[ -f "$epoch_file" && ! -L "$epoch_file" ]] || { echo "missing authenticated epoch for $p" >&2; return 1; }
