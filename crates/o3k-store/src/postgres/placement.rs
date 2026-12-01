@@ -43,7 +43,17 @@ impl ProviderRegistrationDiagnostic {
         }
     }
 
-    fn emit(&self, operation: &'static str, sqlstate: &str, constraint: &str, outcome: &str) {
+    fn emit(
+        &self,
+        operation: &'static str,
+        sqlstate: &str,
+        constraint: &str,
+        outcome: &str,
+        error_kind: &str,
+        bootstrap_phase: &str,
+        rows: &str,
+        rows_status: &str,
+    ) {
         tracing::event!(
             target: "o3k.placement.registration",
             tracing::Level::WARN,
@@ -61,6 +71,12 @@ impl ProviderRegistrationDiagnostic {
             sqlstate,
             constraint,
             transaction_outcome = outcome,
+            error_kind,
+            bootstrap_phase,
+            existing_provider_rows = rows,
+            existing_provider_rows_status = rows_status,
+            controller_instance_id = "unavailable",
+            process_id = std::process::id(),
         );
     }
 }
@@ -215,6 +231,10 @@ async fn log_provider_registration_failure_with_context(
         sqlstate.as_deref().unwrap_or("unavailable"),
         constraint.as_deref().unwrap_or("unavailable"),
         "failed_or_unknown",
+        error_kind,
+        context.bootstrap_phase.as_deref().unwrap_or("unavailable"),
+        &rows.join(";"),
+        existing_provider_rows_status,
     );
     tracing::warn!(
         target: "o3k.placement.registration",
@@ -2035,6 +2055,10 @@ mod tests {
                     "23505",
                     "placement_providers_node_id_key",
                     "rolled_back",
+                    "database",
+                    "agent-registration",
+                    "id=node-1 node_id=node-1 state=Enabled generation=2",
+                    "available",
                 );
             },
         );
@@ -2044,6 +2068,8 @@ mod tests {
         assert!(fields.contains("constraint=placement_providers_node_id_key"));
         assert!(fields.contains("transaction_outcome=rolled_back"));
         assert!(fields.contains("request_id=req-1"));
+        assert!(fields.contains("existing_provider_rows_status=available"));
+        assert!(fields.contains("generation=2"));
         assert!(!fields.contains("token"));
     }
 
