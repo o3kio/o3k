@@ -1,11 +1,11 @@
-use std::{io::BufReader, net::SocketAddr, path::Path, sync::Arc};
+use std::{net::SocketAddr, path::Path, sync::Arc};
 
 use axum::Router;
 use hyper::server::conn::http1;
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use rustls::{
     RootCertStore, ServerConfig,
-    pki_types::{CertificateDer, PrivateKeyDer},
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, pem::PemObject},
 };
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
@@ -52,23 +52,20 @@ fn read(path: &str) -> Result<Vec<u8>, Error> {
 
 fn load(cert_path: &str, key_path: &str, ca_path: &str) -> Result<ServerConfig, Error> {
     let cert_bytes = read(cert_path)?;
-    let certs = rustls_pemfile::certs(&mut BufReader::new(cert_bytes.as_slice()))
-        .collect::<Result<Vec<CertificateDer<'static>>, _>>()
+    let certs = CertificateDer::pem_slice_iter(&cert_bytes)
+        .collect::<Result<Vec<_>, _>>()
         .map_err(|_| Error::Material(cert_path.into()))?;
     if certs.is_empty() {
         return Err(Error::Material(cert_path.into()));
     }
     let key_bytes = read(key_path)?;
-    let mut keys = rustls_pemfile::pkcs8_private_keys(&mut BufReader::new(key_bytes.as_slice()))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| Error::Material(key_path.into()))?;
-    let key = keys
-        .pop()
-        .map(PrivateKeyDer::Pkcs8)
-        .ok_or_else(|| Error::Material(key_path.into()))?;
+    let key = PrivateKeyDer::Pkcs8(
+        PrivatePkcs8KeyDer::from_pem_slice(&key_bytes)
+            .map_err(|_| Error::Material(key_path.into()))?,
+    );
     let ca_bytes = read(ca_path)?;
     let mut roots = RootCertStore::empty();
-    for cert in rustls_pemfile::certs(&mut BufReader::new(ca_bytes.as_slice())) {
+    for cert in CertificateDer::pem_slice_iter(&ca_bytes) {
         roots.add(cert.map_err(|_| Error::Material(ca_path.into()))?)?;
     }
     if roots.is_empty() {

@@ -56,8 +56,8 @@ rustix = { workspace = true, features = ["fs"] }
 hyper.workspace = true
 hyper-util.workspace = true
 tokio-rustls.workspace = true
-rustls-pemfile.workspace = true
 rustls.workspace = true
+rustls-pki-types.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

@@ -6,6 +6,7 @@ use axum::{
     extract::{ConnectInfo, Extension, Request, State},
     response::{IntoResponse, Response},
 };
+use rustls_pki_types::{CertificateDer, pem::PemObject};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -146,10 +147,9 @@ pub async fn join(
     Json(request): Json<JoinRequest>,
 ) -> Response {
     if let Some(Extension(peer_identity)) = peer_identity {
-        let Some(cert) =
-            rustls_pemfile::certs(&mut std::io::BufReader::new(request.certificate.as_bytes()))
-                .next()
-                .and_then(Result::ok)
+        let Some(cert) = CertificateDer::pem_slice_iter(request.certificate.as_bytes())
+            .next()
+            .and_then(Result::ok)
         else {
             return fail(BootstrapFailure::Invalid);
         };
@@ -231,7 +231,7 @@ mod tests {
     fn agent_fingerprint() -> String {
         use sha2::{Digest, Sha256};
         let pem = include_bytes!("../../o3k-compute-agent/tests/fixtures/agent.pem");
-        let cert = rustls_pemfile::certs(&mut std::io::BufReader::new(pem.as_slice()))
+        let cert = CertificateDer::pem_slice_iter(pem)
             .next()
             .expect("certificate")
             .expect("valid certificate");
