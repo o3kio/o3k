@@ -88,6 +88,12 @@ fn projection_status(name: &str, body: &str) -> (&'static str, String) {
         return ("unknown", "malformed diagnostic payload".into());
     };
     let mut statuses = Vec::new();
+    if value.get("has_more").and_then(Value::as_bool) == Some(true) {
+        return (
+            "unknown",
+            format!("{name} projection is paginated; refusing partial health"),
+        );
+    }
     if let Some(status) = value.get("status").and_then(Value::as_str) {
         statuses.push(status);
     }
@@ -189,10 +195,19 @@ fn tls_get(url: &str, authorization: Option<&str>) -> Result<o3k::context::HttpR
     if authorization.is_some_and(|v| v.contains(['\r', '\n'])) {
         return Err("invalid authorization header".into());
     }
+    let host_header = if port == 443 && host.contains(':') {
+        format!("[{host}]")
+    } else if port == 443 {
+        host.clone()
+    } else if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
     let header = authorization.map_or(String::new(), |v| format!("Authorization: {v}\r\n"));
     write!(
         stream,
-        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n{header}\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n{header}\r\n"
     )
     .map_err(|_| "TLS request failed")?;
     let mut bytes = Vec::new();
@@ -422,6 +437,10 @@ mod tests {
         assert_eq!(
             super::projection_status("capacity", r#"{"status":"healthy"}"#).0,
             "healthy"
+        );
+        assert_eq!(
+            super::projection_status("providers", r#"{"status":"healthy","has_more":true}"#).0,
+            "unknown"
         );
     }
 
