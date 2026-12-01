@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+source "$(dirname "$(realpath -e -- "$0")")/ea-installer-guest-primitives.sh"
 
 # Real-host driver for #1268. It intentionally refuses to allocate a guest
 # unless the operator explicitly authorizes disposable TestLab resources.
@@ -164,12 +165,7 @@ partial_cleanup() {
   if [[ "$provision_phase" == prepared && "$status" != 0 ]]; then
     # Only exact, pre-owned campaign objects may be removed after a failed
     # provisioning call. Once the guest is running, all state is retained.
-    observed_uuid="$(virsh -c qemu:///system domuuid "$name" 2>/dev/null || true)"
-    if [[ "$observed_uuid" == "$expected_uuid" ]]; then
-      virsh -c qemu:///system destroy "$name" >/dev/null 2>&1 || true
-      virsh -c qemu:///system undefine "$name" >/dev/null 2>&1 || true
-      rm -f -- "$disk" "$storage_disk" "$seed"
-    fi
+    DOMAIN="$name" EXPECTED_UUID="$expected_uuid" DISK="$disk" STORAGE_DISK="$storage_disk" SEED="$seed" o3k_guest_cleanup_partial
   fi
   exit "$status"
 }
