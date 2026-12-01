@@ -117,7 +117,7 @@ pub async fn sync_agent_inventory(
                     transaction_outcome = "rolled_back_or_unknown",
                     enrollment_order = "provider_registration_then_inventory_sync",
                     process_id = std::process::id(),
-                    error_kind = placement_error_kind(&error),
+                    error_kind = placement_error_kind(error),
                     "agent inventory provider mutation failed"
                 );
             })?;

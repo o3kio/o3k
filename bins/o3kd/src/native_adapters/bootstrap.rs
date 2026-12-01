@@ -576,7 +576,11 @@ impl BootstrapWorkflow for BootstrapAdapter {
         })
     }
 
-    async fn join(
+    async fn join(&self, request: JoinRequest) -> Result<JoinResponse, BootstrapFailure> {
+        self.join_with_request_id(request, "none").await
+    }
+
+    async fn join_with_request_id(
         &self,
         request: JoinRequest,
         request_id: &str,
@@ -772,7 +776,8 @@ impl BootstrapWorkflow for BootstrapAdapter {
                         enrollment_order = "agent_reprojection_before_building_block_readiness",
                         "replayed agent registration succeeded"
                     ),
-                    Err(_error) => tracing::warn!(
+                    Err(_error) => {
+                        tracing::warn!(
                         target: "o3kd::bootstrap",
                         origin = "authenticated_join_replay",
                         bootstrap_phase = ?state.phase,
@@ -787,7 +792,9 @@ impl BootstrapWorkflow for BootstrapAdapter {
                         enrollment_order = "agent_reprojection_before_building_block_readiness",
                         error_kind = "agent_registration_error",
                         "replayed agent registration failed"
-                    ),
+                        );
+                        return Err(BootstrapFailure::Internal);
+                    }
                 }
             }
             let block_id = Uuid::new_v5(
