@@ -396,7 +396,7 @@ impl PlacementLedger {
         traits: BTreeSet<String>,
         failure_domains: BTreeSet<String>,
         location: Option<&str>,
-        context: &o3k_store::ProviderMutationContext,
+        _context: &o3k_store::ProviderMutationContext,
     ) -> Result<ResourceProvider, PlacementError> {
         validate_metadata(parent_provider_id, &traits, &failure_domains, location)?;
         let existing = self.providers().await?;
