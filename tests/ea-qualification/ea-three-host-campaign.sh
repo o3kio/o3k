@@ -35,6 +35,7 @@ for class in "${required[@]}"; do [[ "$class" =~ ^[A-Za-z0-9_:-]+$ ]] || { echo 
 [[ -d "$EA_COMPUTE_EPOCHS_DIR" && ! -L "$EA_COMPUTE_EPOCHS_DIR" ]] || { echo 'compute epoch directory is missing or unsafe' >&2; exit 2; }
 : "${EA_EPOCH_PUBLIC_KEY:?EA_EPOCH_PUBLIC_KEY must authenticate control-plane epoch statements}"
 [[ -f "$EA_EPOCH_PUBLIC_KEY" && ! -L "$EA_EPOCH_PUBLIC_KEY" ]] || { echo 'epoch public key is missing or unsafe' >&2; exit 2; }
+for bound in "$EA_EPOCH_PUBLIC_KEY"; do [[ "$(realpath -m "$bound")" == "$repo_root/tests/ea-qualification/"* ]] || { echo 'epoch key must come from the source-controlled qualification manifest' >&2; exit 2; }; done
 
 run_os() { local out=$1; shift; openstack "$@" >"$EA_EVIDENCE_DIR/$out"; }
 json_array() { jq -e 'type == "array"' "$EA_EVIDENCE_DIR/$1" >/dev/null; }
@@ -49,6 +50,7 @@ preflight() {
   run_os placement-stats.json resource provider stats show -f json
   json_array endpoint-list.json; json_array compute-services.json; json_array providers.json
   jq -e 'type == "object" and ((.vcpus // .VCPUs // .total_vcpus) | tonumber >= 0)' "$EA_EVIDENCE_DIR/placement-stats.json" >/dev/null || { echo 'canonical aggregate Placement stats are missing or malformed' >&2; return 1; }
+  jq -e '((.memory_mb // .MEMORY_MB // .total_memory_mb) | tonumber >= 0) and ((.disk_gb // .DISK_GB // .total_disk_gb) | tonumber >= 0)' "$EA_EVIDENCE_DIR/placement-stats.json" >/dev/null || { echo 'canonical aggregate memory/disk stats are missing or malformed' >&2; return 1; }
   jq -e 'map(select((.State // .state // "" | ascii_downcase) == "up" and ((.Status // .status // "") | ascii_downcase) == "enabled")) | length >= 3' "$EA_EVIDENCE_DIR/compute-services.json" >/dev/null || { echo 'fewer than three enabled/up compute services' >&2; return 1; }
   local expected_json
   expected_json=$(printf '%s\n' "${providers[@]}" | jq -R . | jq -s .)
@@ -92,9 +94,12 @@ placement_evidence() {
   for class in "${required[@]}"; do
     jq -s --arg class "$class" 'map(.[] | select((.resource_class // .resource_class_name // .ResourceClass) == $class) | (.total // .Total | tonumber)) | length == 3 and (add > 0)' "$EA_EVIDENCE_DIR"/inventory-*.json >/dev/null || { echo "aggregate Placement capacity is missing for $class" >&2; return 1; }
   done
-  sum_vcpu=$(jq -s 'map(.[] | select((.resource_class // .resource_class_name // .ResourceClass) == "VCPU") | (.total // .Total | tonumber)) | add' "$EA_EVIDENCE_DIR"/inventory-*.json)
-  aggregate_vcpu=$(jq -r '.vcpus // .VCPUs // .total_vcpus' "$EA_EVIDENCE_DIR/placement-stats.json")
-  [[ "$sum_vcpu" == "$aggregate_vcpu" ]] || { echo 'provider capacity does not match canonical aggregate Placement stats' >&2; return 1; }
+  for pair in 'VCPU:vcpus:VCPUs:total_vcpus' 'MEMORY_MB:memory_mb:MEMORY_MB:total_memory_mb' 'DISK_GB:disk_gb:DISK_GB:total_disk_gb'; do
+    IFS=: read -r class field upper total_field <<<"$pair"
+    sum_capacity=$(jq -s --arg class "$class" 'map(.[] | select((.resource_class // .resource_class_name // .ResourceClass) == $class) | (.total // .Total | tonumber)) | add' "$EA_EVIDENCE_DIR"/inventory-*.json)
+    aggregate_capacity=$(jq -r --arg a "$field" --arg b "$upper" --arg c "$total_field" '.[$a] // .[$b] // .[$c]' "$EA_EVIDENCE_DIR/placement-stats.json")
+    [[ "$sum_capacity" == "$aggregate_capacity" ]] || { echo "provider $class capacity does not match canonical aggregate Placement stats" >&2; return 1; }
+  done
   jq -s 'map(.[] | {total:((.total // .Total)|tonumber),reserved:((.reserved // .Reserved // 0)|tonumber),used:((.used // .Used // 0)|tonumber)}) | all(.[]; .reserved >= 0 and .used >= 0 and (.reserved + .used <= .total))' "$EA_EVIDENCE_DIR"/inventory-*.json >/dev/null || { echo 'Placement reserved/allocated capacity is inconsistent' >&2; return 1; }
   : >"$EA_EVIDENCE_DIR/compute-agent-epochs.tsv"
   for p in "${providers[@]}"; do
