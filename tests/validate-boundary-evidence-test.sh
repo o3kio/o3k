@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+guest_script="$(dirname "$0")/ea-installer-boundary-guest.sh"
+grep -q 'validation_status=99' "$guest_script"
+grep -q 'if \[\[ "\$validation_status" == 0 \]\]' "$guest_script"
+if grep -A12 'expected_disposition.*clean_rebuild_required' "$guest_script" | grep -q 'if \[\[ "\$retry_status" == 0 \]\]'; then
+  echo 'clean-rebuild branch must use validator result, not expected installer exit status' >&2
+  exit 1
+fi
 root="$(mktemp -d)"
 trap 'rm -rf "$root"' EXIT
 artifact_sha="$(printf 'a%.0s' {1..64})"

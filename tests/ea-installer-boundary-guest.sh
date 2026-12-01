@@ -413,13 +413,16 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-after-retry.tgz" || retry_status=99
   printf 'expected_retry=%s\nexpected_disposition=%s\n' "$expected_retry" "$expected_disposition" >>"$boundary_root/status"
   if [[ "$expected_disposition" == clean_rebuild_required ]]; then
+    validation_status=99
     if [[ "$retry_status" == "$expected_retry" ]] && cmp -s "$boundary_root/state-before-retry.txt" "$boundary_root/state-after-retry.txt" && cmp -s "$root/foreign-before.txt" "$boundary_root/foreign-after.txt"; then
       printf 'result=PASS\n' >>"$boundary_root/status"
-      "$O3K_EA_VALIDATE_SCRIPT" "$boundary_root" "$actual_sha" "$root/foreign-before.txt" "$root/artifact.sha256" "$root/guest-artifact.sha256" || retry_status=99
+      if "$O3K_EA_VALIDATE_SCRIPT" "$boundary_root" "$actual_sha" "$root/foreign-before.txt" "$root/artifact.sha256" "$root/guest-artifact.sha256"; then
+        validation_status=0
+      fi
     else
-      retry_status=99
+      validation_status=99
     fi
-    if [[ "$retry_status" == 0 ]]; then continue; fi
+    if [[ "$validation_status" == 0 ]]; then continue; fi
     sed -i '/^result=/d' "$boundary_root/status"
     printf 'result=FAIL\n' >>"$boundary_root/status"
     campaign_failed=1
