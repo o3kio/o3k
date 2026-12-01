@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT/packaging/ea-storage-admission.sh"
+temporary="$(mktemp -d)"
+trap 'rm -rf -- "$temporary"' EXIT
+mkdir -p "$temporary/config/storage"
+cat >"$temporary/config/installation-identity.json" <<'JSON'
+{"payload":{"installation_id":"install-test"}}
+JSON
+printf '%064d\n' 0 >"$temporary/config/storage/ownership.key"
+chmod 0600 "$temporary/config/storage/ownership.key"
+
+LVS_INVENTORY='pool:twi-a-tz--'
+LVS_TAGS=''
+VGS_TAGS=''
+lvs() {
+  case " $* " in
+    *'lv_name,lv_attr'*) printf '%s\n' "$LVS_INVENTORY" ;;
+    *'options tags'*) printf '%s\n' "$LVS_TAGS" ;;
+    *) return 2 ;;
+  esac
+}
+vgs() { printf '%s\n' "$VGS_TAGS"; }
+command() { [[ "$1" == -v ]] || return 2; return 0; }
+
+o3k_check_lvm_pre_admission fresh "$temporary/config" vg-test pool o3k
+
+LVS_INVENTORY=$'pool:twi-a-tz--\nother:wi-a-----'
+if o3k_check_lvm_pre_admission fresh "$temporary/config" vg-test pool o3k 2>/dev/null; then
+  echo 'foreign logical volume was admitted' >&2
+  exit 1
+fi
+
+LVS_INVENTORY='pool:twi-a-tz--'
+VGS_TAGS='o3k_storage_forged'
+if o3k_check_lvm_pre_admission fresh "$temporary/config" vg-test pool o3k 2>/dev/null; then
+  echo 'forged deterministic ownership tag was admitted without authority' >&2
+  exit 1
+fi
+
+expected_vg="o3k_storage_$(o3k_storage_scope_digest "$temporary/config/installation-identity.json" "$temporary/config/storage/ownership.key" o3k storage)"
+expected_pool="o3k_pool_$(o3k_storage_scope_digest "$temporary/config/installation-identity.json" "$temporary/config/storage/ownership.key" o3k pool)"
+VGS_TAGS="$expected_vg"
+LVS_TAGS="$expected_pool"
+o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k
+
+LVS_TAGS='o3k_pool_wrong'
+if o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k 2>/dev/null; then
+  echo 'conflicting ownership marker was admitted' >&2
+  exit 1
+fi
+echo 'Read-only LVM pre-admission fixtures: PASS'
