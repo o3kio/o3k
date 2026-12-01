@@ -240,11 +240,11 @@ foreign_db="o3k_foreign_${name//[^A-Za-z0-9]/}"
 "${remote[@]}" "sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$root/foreign-before.txt"
 capture_guest_state() {
   local destination="$1"
-  "${remote[@]}" 'sudo -n bash -s' >"$destination" <<'REMOTE_STATE'
+  "${remote[@]}" "sudo -n env O3K_OPERATOR_HOME=/home/eaoperator O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool bash -s" >"$destination" <<'REMOTE_STATE'
 set -u
 printf '%s\n' 'evidence-format=ea-installer-boundary-v2'
-printf 'artifact_sha256='; sha256sum "$HOME/o3k-ea-1268/artifact" | awk '{print $1}'
-printf 'manifest_sha256='; sha256sum "$HOME/o3k-ea-1268/bundle/manifest.json" 2>/dev/null | awk '{print $1}' || true
+printf 'artifact_sha256='; sha256sum "$O3K_OPERATOR_HOME/o3k-ea-1268/artifact" | awk '{print $1}'
+printf 'manifest_sha256='; sha256sum "$O3K_OPERATOR_HOME/o3k-ea-1268/bundle/manifest.json" 2>/dev/null | awk '{print $1}' || true
 for path in /usr/local/share/o3k/.o3k-install-transaction /usr/local/share/o3k/.o3k-installed \
   /usr/local/share/o3k/release-manifest.json /etc/o3k/installation-identity.json \
   /etc/o3k/storage/ownership.key /etc/o3k/storage/o3k-storage.env; do
@@ -268,6 +268,8 @@ fi
 pvs --reportformat json -o pv_name,vg_name,pv_attr,pv_size,pv_free 2>&1 || true
 vgs --reportformat json -o vg_name,pv_count,lv_count,vg_attr,vg_size,vg_free,vg_tags 2>&1 || true
 lvs --reportformat json -o vg_name,lv_name,lv_attr,lv_size,lv_tags 2>&1 || true
+printf 'observed_vg_tags='; vgs --noheadings --options tags --select "vg_name=${O3K_LVM_VOLUME_GROUP:-}" 2>/dev/null | tr -d '[:space:]' || true; printf '\n'
+printf 'observed_pool_tags='; lvs --noheadings --options tags --select "vg_name=${O3K_LVM_VOLUME_GROUP:-} && lv_name=${O3K_LVM_THIN_POOL:-}" 2>/dev/null | tr -d '[:space:]' || true; printf '\n'
 for service in postgresql o3kd o3k-compute o3k-storage; do
   printf 'service=%s state=' "$service"
   systemctl is-active "$service" 2>/dev/null || printf 'inactive\n'
@@ -351,14 +353,19 @@ transaction = {}
 if "transaction_contents_begin\n" in text:
     raw = text.split("transaction_contents_begin\n", 1)[1].split("transaction_contents_end", 1)[0]
     transaction = dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
-if transaction.get("artifact_sha256") != artifact: raise SystemExit(1)
-if not transaction.get("phase") or transaction.get("phase") == "absent": raise SystemExit(1)
-if "absent /etc/o3k/installation-identity.json" in text: raise SystemExit(1)
 storage = {}
 if "storage_scope_begin\n" in text:
     raw = text.split("storage_scope_begin\n", 1)[1].split("storage_scope_end", 1)[0]
     storage = dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
+if transaction.get("artifact_sha256") != artifact: raise SystemExit(1)
+if transaction.get("phase") != "payload": raise SystemExit(1)
+if transaction.get("profile") != "o3k-early-access-v1 authority=installation-local": raise SystemExit(1)
+if transaction.get("storage_vg") != storage.get("O3K_STORAGE_VOLUME_GROUP") or transaction.get("storage_thin_pool") != storage.get("O3K_STORAGE_THIN_POOL"): raise SystemExit(1)
+if "absent /etc/o3k/installation-identity.json" in text: raise SystemExit(1)
 if not storage.get("O3K_STORAGE_VOLUME_GROUP") or not storage.get("O3K_STORAGE_THIN_POOL") or not storage.get("O3K_STORAGE_INSTALLATION_ID_FILE"): raise SystemExit(1)
+tags = dict(line.split("=", 1) for line in text.splitlines() if line.startswith("observed_") and "=" in line)
+if not tags.get("observed_vg_tags") or not tags.get("observed_pool_tags"): raise SystemExit(1)
+if "o3k_storage_" not in tags["observed_vg_tags"] or "o3k_storage_" not in tags["observed_pool_tags"]: raise SystemExit(1)
 migration_digest = hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
 if migration_digest != expected_migration_digest: raise SystemExit(1)
 services = dict(line[8:].split(" state=", 1) for line in text.splitlines() if line.startswith("service=") and " state=" in line)
@@ -367,11 +374,11 @@ snapshot = {
     "artifact_sha256": artifact,
     "source_sha": source,
     "tree_id": tree,
-    "transaction": {"artifact_sha256": artifact, "phase": transaction["phase"]},
+    "transaction": {"artifact_sha256": artifact, "phase": transaction["phase"], "profile": transaction["profile"], "storage_vg": transaction["storage_vg"], "storage_thin_pool": transaction["storage_thin_pool"]},
     "migrations": {"status": "complete", "applied": rows, "digest_sha256": migration_digest},
     "services": {"status": "pass", "observed": services},
     "readiness": {"status": "pass", "api": "healthz", "api_status": 0},
-    "storage_ownership": {"status": "pass", "foreign_resources_unchanged": True, "foreign_fixture_sha256": hashlib.sha256(pathlib.Path(before).read_bytes()).hexdigest(), "volume_group": storage["O3K_STORAGE_VOLUME_GROUP"], "thin_pool": storage["O3K_STORAGE_THIN_POOL"]},
+    "storage_ownership": {"status": "pass", "foreign_resources_unchanged": True, "foreign_fixture_sha256": hashlib.sha256(pathlib.Path(before).read_bytes()).hexdigest(), "volume_group": storage["O3K_STORAGE_VOLUME_GROUP"], "thin_pool": storage["O3K_STORAGE_THIN_POOL"], "vg_tags": tags["observed_vg_tags"], "pool_tags": tags["observed_pool_tags"]},
 }
 pathlib.Path(out).write_text(json.dumps(snapshot, sort_keys=True) + "\n", encoding="utf-8")
 PY
