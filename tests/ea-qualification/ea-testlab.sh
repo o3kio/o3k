@@ -171,7 +171,11 @@ XML
     [[ "$(virsh pool-uuid "$EA_POOL")" == "$EA_POOL_UUID" ]] || {
       echo "refusing existing storage pool with a different UUID: $EA_POOL" >&2; exit 1;
     }
-    virsh pool-list --name --state-running | grep -Fxq "$EA_POOL" || {
+    # virsh pool-list lists active pools unless --all is requested.  The
+    # state-running option is not supported by the libvirt virsh shipped on
+    # the supported Ubuntu/Debian hosts, so keep the portable active-list
+    # query and fail closed when the pool is merely defined but inactive.
+    virsh pool-list --name | grep -Fxq "$EA_POOL" || {
       echo "refusing inactive existing storage pool: $EA_POOL" >&2; exit 1;
     }
     local existing_pool_target

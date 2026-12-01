@@ -20,7 +20,7 @@ case "$1" in
   pool-info) [[ "$2" == "$EA_POOL" ]] ;;
   pool-uuid) [[ "$2" == "$EA_POOL" ]] && printf '%s\n' "${MOCK_POOL_UUID:-$EA_POOL_UUID}" ;;
   pool-list)
-    [[ "${2:-}" == --name && "${3:-}" == --state-running && $# -eq 3 ]] || { echo "unsupported pool-list options" >&2; exit 90; }
+    [[ "${2:-}" == --name && $# -eq 2 ]] || { echo "unsupported pool-list options" >&2; exit 90; }
     [[ "${MOCK_POOL_ACTIVE:-yes}" == yes ]] && printf '%s\n' "$EA_POOL"
     ;;
   pool-dumpxml)
