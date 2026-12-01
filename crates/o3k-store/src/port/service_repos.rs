@@ -786,6 +786,10 @@ pub trait PlacementRepository: Send + Sync {
         &self,
         provider_id: &str,
     ) -> Result<Option<PlacementProviderRecord>, StoreError>;
+    /// Resolve the canonical provider id for a durable node identity without
+    /// loading inventories or allocations.
+    async fn get_provider_id_by_node_id(&self, node_id: &str)
+    -> Result<Option<String>, StoreError>;
     async fn list_providers(&self) -> Result<Vec<PlacementProviderRecord>, StoreError>;
 
     /// Bounded, paginated provider read for operator diagnostics.

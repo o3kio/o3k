@@ -735,6 +735,20 @@ impl PlacementLedger {
         provider_from_record(&record)
     }
 
+    /// Resolve the durable provider identity associated with a canonical
+    /// compute-node identity without materializing inventory or allocation
+    /// state. Used by bootstrap diagnostics to distinguish absence from an
+    /// identity conflict before mutation.
+    pub async fn provider_id_for_node(
+        &self,
+        node_id: &str,
+    ) -> Result<Option<String>, PlacementError> {
+        self.repository
+            .get_provider_id_by_node_id(node_id)
+            .await
+            .map_err(map_store_error)
+    }
+
     pub async fn providers(&self) -> Result<Vec<ResourceProvider>, PlacementError> {
         let records = self
             .repository
@@ -1536,6 +1550,12 @@ mod tests {
             provider_id: &str,
         ) -> Result<Option<o3k_store::PlacementProviderRecord>, o3k_store::StoreError> {
             self.inner.get_provider(provider_id).await
+        }
+        async fn get_provider_id_by_node_id(
+            &self,
+            node_id: &str,
+        ) -> Result<Option<String>, o3k_store::StoreError> {
+            self.inner.get_provider_id_by_node_id(node_id).await
         }
         async fn list_providers(
             &self,

@@ -10,8 +10,9 @@ use o3k_store::{
     CanonicalAddressPoolRecord, CanonicalAddressRealmRecord, CanonicalEndpointRecord,
     CanonicalNetworkRecord, CanonicalRealmBindingRecord, DurableStore,
     FabricHostTransportIdentityRecord, NetworkPlanWorkRecord, NetworkPlanWorkState,
-    NetworkRepository, PlacementProviderMetadata, PlacementProviderRecord, PlacementRepository,
-    PortRecord, PostgresStore, ProviderMutationContext, StoreError, SubnetRecord,
+    NetworkRepository, O3kStore, PlacementProviderMetadata, PlacementProviderRecord,
+    PlacementRepository, PortRecord, PostgresStore, ProviderMutationContext, StoreError,
+    SubnetRecord,
 };
 use sqlx::{
     Connection, PgPool, Row,
@@ -105,7 +106,7 @@ async fn postgres_p13_f1_provider_reenrollment_rejects_stale_id_and_node_collisi
         .register_provider("owned-node-id", &[])
         .await
         .expect_err("a different provider's node id must remain unique");
-    assert!(matches!(err, StoreError::Database(_)));
+    assert!(matches!(err, StoreError::ProviderReferenceAlreadyExists));
 
     let winner = sqlx::query(
         "SELECT node_id, state, generation FROM placement_providers WHERE id = 'other-provider'",
@@ -178,24 +179,11 @@ async fn postgres_p13_f1_concurrent_mismatched_identity_fails_closed() {
     sqlx::query(
         "INSERT INTO placement_providers (id, node_id, state, generation) VALUES ($1, $2, 'Unavailable', 7)",
     )
+    .bind("foreign-provider-id")
     .bind("compute-agent")
-    .bind("stale-node")
     .execute(&pool)
     .await
-    .expect("seed stale canonical provider row");
-
-    let mut gatekeeper = PgConnection::connect(&url)
-        .await
-        .expect("connect gatekeeper that pins the stale row");
-    sqlx::query("BEGIN")
-        .execute(&mut gatekeeper)
-        .await
-        .expect("open gatekeeper transaction");
-    sqlx::query("SELECT id FROM placement_providers WHERE id = $1 FOR UPDATE")
-        .bind("compute-agent")
-        .execute(&mut gatekeeper)
-        .await
-        .expect("pin the stale provider row so the repair blocks mid-statement");
+    .expect("seed the competing canonical node identity");
 
     let request_context = ProviderMutationContext {
         origin: "authenticated-join".to_owned(),
@@ -209,42 +197,41 @@ async fn postgres_p13_f1_concurrent_mismatched_identity_fails_closed() {
     };
     let event_capture = PlacementEventCapture::default();
     let registration = async {
-        tokio::join!(store.register_provider("compute-agent", &[]), async {
-            let outcome = store
-                .register_provider_metadata_with_context(
-                    PlacementProviderMetadata {
-                        node_id: "stale-node",
-                        inventories: &[],
-                        parent_provider_id: None,
-                        traits: &[],
-                        failure_domains: &[],
-                        location: None,
-                    },
-                    &request_context,
-                )
-                .await;
-            sqlx::query("COMMIT")
-                .execute(&mut gatekeeper)
-                .await
-                .expect("release the stale row so the blocked repair commits");
-            outcome
-        })
+        tokio::join!(
+            store.register_provider("compute-agent", &[]),
+            store.register_provider_metadata_with_context(
+                PlacementProviderMetadata {
+                    node_id: "compute-agent",
+                    inventories: &[],
+                    parent_provider_id: None,
+                    traits: &[],
+                    failure_domains: &[],
+                    location: None,
+                },
+                &request_context,
+            )
+        )
     };
     let (repair, collision) = registration
         .with_subscriber(tracing_subscriber::registry().with(event_capture.clone()))
         .await;
 
-    assert!(matches!(repair, Err(StoreError::Database(_))));
+    assert!(matches!(
+        repair,
+        Err(StoreError::ProviderReferenceAlreadyExists)
+    ));
     assert!(
-        matches!(collision, Err(StoreError::Database(_))),
-        "foreign node-id collision must fail closed while the repair is in flight: {collision:?}"
+        matches!(collision, Err(StoreError::ProviderReferenceAlreadyExists)),
+        "foreign node-id collision must fail closed under concurrent registration: {collision:?}"
     );
     {
         let captured = event_capture.0.lock().expect("capture lock");
         let diagnostic = captured.iter().find(|fields| {
             fields.iter().any(|(name, value)| {
                 name == "event_name" && value == "provider_registration_diagnostic"
-            })
+            }) && fields
+                .iter()
+                .any(|(name, value)| name == "origin" && value == "authenticated-join")
         });
         let field = |name: &str| {
             diagnostic.and_then(|fields| {
@@ -258,8 +245,8 @@ async fn postgres_p13_f1_concurrent_mismatched_identity_fails_closed() {
             diagnostic.is_some(),
             "real PostgreSQL failure emits its diagnostic"
         );
-        assert_eq!(field("sqlstate"), Some("23505"));
-        assert_eq!(field("constraint"), Some("placement_providers_node_id_key"));
+        assert_eq!(field("sqlstate"), Some("unavailable"));
+        assert_eq!(field("constraint"), Some("unavailable"));
         assert_eq!(field("origin"), Some("authenticated-join"));
         assert_eq!(field("request_id"), Some("request-test�control"));
         assert_eq!(field("authenticated_agent_identity"), Some("agent-test"));
@@ -274,56 +261,46 @@ async fn postgres_p13_f1_concurrent_mismatched_identity_fails_closed() {
         assert!(
             field("existing_provider_rows")
                 .unwrap_or_default()
-                .contains("id=compute-agent node_id=stale-node")
+                .contains("id=foreign-provider-id node_id=compute-agent")
         );
         assert!(!format!("{diagnostic:?}").contains('\n'));
-        assert_eq!(field("error_kind"), Some("database"));
-        assert_eq!(field("transaction_outcome"), Some("failed_or_unknown"));
-    }
-    if let Err(StoreError::Database(error)) = &collision {
-        let database = error
-            .as_database_error()
-            .expect("collision should retain PostgreSQL database diagnostics");
-        assert_eq!(database.code().as_deref(), Some("23505"));
-        assert_eq!(
-            database.constraint(),
-            Some("placement_providers_node_id_key")
-        );
+        assert_eq!(field("error_kind"), Some("provider_identity_conflict"));
+        assert_eq!(field("transaction_outcome"), Some("rolled_back"));
     }
 
     let owners = sqlx::query(
         "SELECT id, node_id, state, generation FROM placement_providers WHERE node_id = $1",
     )
-    .bind("stale-node")
+    .bind("compute-agent")
     .fetch_all(&pool)
     .await
     .expect("inspect the winning node owner");
     assert_eq!(
         owners.len(),
         1,
-        "exactly one row must retain the stale node id"
+        "exactly one foreign provider row must retain the canonical node id"
     );
-    assert_eq!(owners[0].get::<String, _>("id"), "compute-agent");
-    assert_eq!(owners[0].get::<String, _>("node_id"), "stale-node");
+    assert_eq!(owners[0].get::<String, _>("id"), "foreign-provider-id");
+    assert_eq!(owners[0].get::<String, _>("node_id"), "compute-agent");
     assert_eq!(owners[0].get::<String, _>("state"), "Unavailable");
     assert_eq!(owners[0].get::<i64, _>("generation"), 7);
 
-    let stale_owners: i64 =
+    let node_owners: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM placement_providers WHERE node_id = $1")
-            .bind("stale-node")
+            .bind("compute-agent")
             .fetch_one(&pool)
             .await
-            .expect("inspect the contested stale node id");
+            .expect("inspect the contested canonical node id");
     assert_eq!(
-        stale_owners, 1,
-        "the original row must retain the stale node id"
+        node_owners, 1,
+        "the original row must retain the canonical node id"
     );
     assert!(
         store
-            .get_provider("stale-node")
+            .get_provider("foreign-provider-id")
             .await
-            .expect("read contested provider")
-            .is_none()
+            .expect("read foreign provider")
+            .is_some()
     );
     let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM placement_providers")
         .fetch_one(&pool)
@@ -333,6 +310,192 @@ async fn postgres_p13_f1_concurrent_mismatched_identity_fails_closed() {
         total, 1,
         "the failed collision must not leave a provider row behind"
     );
+}
+
+/// A durable node-id owner with a different provider id is the exact unique
+/// constraint collision surfaced by fresh-install registration races. The
+/// canonical id must remain unchanged, and the O3kStore adapter must preserve
+/// authenticated mutation context in the failure event.
+#[tokio::test]
+#[ignore = "requires the configured PostgreSQL conformance database"]
+async fn postgres_provider_sync_rejects_foreign_id_mapping_through_unified_adapter() {
+    let url = database_url();
+    let _database_guard = acquire_database_guard(&url).await;
+    let pool = fresh_pool(&url).await;
+    let concrete = PostgresStore::connect_pool(pool.clone())
+        .await
+        .expect("run canonical migrations");
+    let store = O3kStore::Postgres(concrete);
+    sqlx::query(
+        "INSERT INTO placement_providers (id, node_id, state, generation) VALUES ($1, $2, 'Enabled', 7)",
+    )
+    .bind("foreign-provider-id")
+    .bind("compute-agent")
+    .execute(&pool)
+    .await
+    .expect("seed the competing provider identity");
+    assert_eq!(
+        store
+            .get_provider_id_by_node_id("compute-agent")
+            .await
+            .expect("lookup the canonical node owner"),
+        Some("foreign-provider-id".to_owned())
+    );
+
+    let context = ProviderMutationContext {
+        origin: "inventory-publisher".to_owned(),
+        site_identity: Some("site-test".to_owned()),
+        installation_identity: Some("installation-test".to_owned()),
+        request_id: Some("request-race-test".to_owned()),
+        agent_id: Some("compute-agent".to_owned()),
+        agent_epoch: Some("epoch-test".to_owned()),
+        bootstrap_phase: Some("agent-registration-then-provider-registration".to_owned()),
+        ..Default::default()
+    };
+    let capture = PlacementEventCapture::default();
+    let result = store
+        .sync_provider_with_context("compute-agent", "Enabled", &[], &context)
+        .with_subscriber(tracing_subscriber::registry().with(capture.clone()))
+        .await;
+    assert!(matches!(
+        result,
+        Err(StoreError::ProviderReferenceAlreadyExists)
+    ));
+
+    let row = sqlx::query(
+        "SELECT id, node_id, state, generation FROM placement_providers WHERE node_id = $1",
+    )
+    .bind("compute-agent")
+    .fetch_one(&pool)
+    .await
+    .expect("read unchanged owner row");
+    assert_eq!(row.get::<String, _>("id"), "foreign-provider-id");
+    assert_eq!(row.get::<String, _>("node_id"), "compute-agent");
+    assert_eq!(row.get::<String, _>("state"), "Enabled");
+    assert_eq!(row.get::<i64, _>("generation"), 7);
+
+    let captured = capture.0.lock().expect("capture lock").clone();
+    let fields = captured
+        .iter()
+        .find(|fields| {
+            fields.iter().any(|(name, value)| {
+                name == "event_name" && value == "provider_registration_diagnostic"
+            })
+        })
+        .expect("unified adapter preserves structured failure diagnostics");
+    let field = |name: &str| {
+        fields
+            .iter()
+            .find(|(field, _)| field == name)
+            .map(|(_, value)| value.as_str())
+    };
+    assert_eq!(field("origin"), Some("inventory-publisher"));
+    assert_eq!(field("site_identity"), Some("site-test"));
+    assert_eq!(field("installation_identity"), Some("installation-test"));
+    assert_eq!(field("request_id"), Some("request-race-test"));
+    assert_eq!(field("authenticated_agent_identity"), Some("compute-agent"));
+    assert_eq!(field("authenticated_agent_epoch"), Some("epoch-test"));
+    assert_eq!(
+        field("bootstrap_phase"),
+        Some("agent-registration-then-provider-registration")
+    );
+    assert_eq!(field("error_kind"), Some("provider_identity_conflict"));
+    assert_eq!(field("existing_provider_rows_status"), Some("available"));
+    assert!(
+        field("existing_provider_rows")
+            .unwrap_or_default()
+            .contains("foreign-provider-id")
+    );
+    let direct_capture = PlacementEventCapture::default();
+    let direct_result = store
+        .sync_provider("compute-agent", "Enabled", &[])
+        .with_subscriber(tracing_subscriber::registry().with(direct_capture.clone()))
+        .await;
+    assert!(matches!(
+        direct_result,
+        Err(StoreError::ProviderReferenceAlreadyExists)
+    ));
+    let direct_fields = direct_capture
+        .0
+        .lock()
+        .expect("capture lock")
+        .iter()
+        .find(|fields| {
+            fields.iter().any(|(name, value)| {
+                name == "event_name" && value == "provider_registration_diagnostic"
+            })
+        })
+        .cloned()
+        .expect("contextless conflict still has a diagnostic event");
+    let direct_field = |name: &str| {
+        direct_fields
+            .iter()
+            .find(|(field, _)| field == name)
+            .map(|(_, value)| value.as_str())
+    };
+    assert_eq!(
+        direct_field("error_kind"),
+        Some("provider_identity_conflict")
+    );
+    assert_eq!(direct_field("transaction_outcome"), Some("rolled_back"));
+    assert_eq!(direct_field("site_identity"), Some("unavailable"));
+}
+
+/// A failure after provider insertion rolls the whole registration back; the
+/// exact authenticated identity can then retry cleanly and retain one provider.
+#[tokio::test]
+#[ignore = "requires the configured PostgreSQL conformance database"]
+async fn postgres_provider_registration_retry_after_interrupted_transaction() {
+    let url = database_url();
+    let _database_guard = acquire_database_guard(&url).await;
+    let pool = fresh_pool(&url).await;
+    let store = PostgresStore::connect_pool(pool.clone())
+        .await
+        .expect("run canonical migrations");
+    sqlx::query(
+        "ALTER TABLE placement_inventories ADD CONSTRAINT test_interrupt_registration CHECK (resource_class <> 'INJECT_FAIL')",
+    )
+    .execute(&pool)
+    .await
+    .expect("install transaction-local fault fixture");
+
+    let failing_inventory = [o3k_store::PlacementInventoryRecord {
+        resource_class: "INJECT_FAIL".to_owned(),
+        total: 1,
+        reserved: 0,
+        allocation_ratio: 1.0,
+        used: 0,
+    }];
+    let first = store
+        .sync_provider("compute-agent", "Enabled", &failing_inventory)
+        .await;
+    assert!(matches!(first, Err(StoreError::Database(_))));
+    let absent: Option<String> =
+        sqlx::query_scalar("SELECT id FROM placement_providers WHERE node_id = $1")
+            .bind("compute-agent")
+            .fetch_optional(&pool)
+            .await
+            .expect("check that interrupted registration rolled back");
+    assert!(absent.is_none());
+
+    sqlx::query("ALTER TABLE placement_inventories DROP CONSTRAINT test_interrupt_registration")
+        .execute(&pool)
+        .await
+        .expect("remove transaction-local fault fixture");
+    let retry = store
+        .sync_provider("compute-agent", "Enabled", &failing_inventory)
+        .await
+        .expect("same canonical identity retries after interruption");
+    assert_eq!(retry.id, "compute-agent");
+    assert_eq!(retry.node_id, "compute-agent");
+    assert_eq!(retry.inventories.len(), 1);
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM placement_providers WHERE node_id = $1")
+            .bind("compute-agent")
+            .fetch_one(&pool)
+            .await
+            .expect("count canonical provider rows");
+    assert_eq!(count, 1);
 }
 
 #[tokio::test]

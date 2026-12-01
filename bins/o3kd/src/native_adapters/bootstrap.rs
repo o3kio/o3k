@@ -13,9 +13,12 @@ fn installation_diagnostic_identity() -> Option<String> {
     let data_dir = std::env::var_os("O3K_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/var/lib/o3k"));
-    o3k_store::installation_token(&data_dir)
-        .ok()
-        .map(|token| token.iter().map(|byte| format!("{byte:02x}")).collect())
+    o3k_store::installation_token(&data_dir).ok().map(|token| {
+        // The installation token authenticates the local backup socket.
+        // Keep diagnostics correlation-only; never emit the token itself.
+        let fingerprint = Sha256::digest(token);
+        format!("sha256:{fingerprint:x}")
+    })
 }
 
 use o3k_kernel::{
@@ -851,8 +854,9 @@ impl BootstrapWorkflow for BootstrapAdapter {
         // mutation.  These fields are identifiers/epochs only; enrollment
         // tokens and certificate material are deliberately excluded.
         let (existing_provider_id, existing_provider_lookup_status) =
-            match self.placement.provider(&request.agent_id).await {
-                Ok(provider) => (Some(provider.id), "found"),
+            match self.placement.provider_id_for_node(&request.agent_id).await {
+                Ok(Some(provider_id)) => (Some(provider_id), "found"),
+                Ok(None) => (None, "absent"),
                 Err(error) => {
                     let status = match error {
                         o3k_placement::PlacementError::Store(o3k_store::StoreError::Database(
@@ -861,7 +865,6 @@ impl BootstrapWorkflow for BootstrapAdapter {
                         o3k_placement::PlacementError::Store(o3k_store::StoreError::Corrupt(_)) => {
                             "corrupt_state"
                         }
-                        o3k_placement::PlacementError::NotFound => "absent",
                         _ => "lookup_error",
                     };
                     (None, status)
@@ -931,6 +934,9 @@ impl BootstrapWorkflow for BootstrapAdapter {
                     o3k_placement::PlacementError::Store(o3k_store::StoreError::Corrupt(_)) => {
                         "corrupt_state"
                     }
+                    o3k_placement::PlacementError::Store(
+                        o3k_store::StoreError::ProviderReferenceAlreadyExists,
+                    ) => "provider_identity_conflict",
                     o3k_placement::PlacementError::NotFound => "provider_not_found",
                     _ => "store_error",
                 };

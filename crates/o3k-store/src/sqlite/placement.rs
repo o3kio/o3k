@@ -1638,6 +1638,17 @@ impl PlacementRepository for SqliteStore {
         self.get_provider(provider_id).await
     }
 
+    async fn get_provider_id_by_node_id(
+        &self,
+        node_id: &str,
+    ) -> Result<Option<String>, StoreError> {
+        sqlx::query_scalar("SELECT id FROM placement_providers WHERE node_id = ?")
+            .bind(node_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)
+    }
+
     async fn list_providers(&self) -> Result<Vec<PlacementProviderRecord>, StoreError> {
         self.list_providers().await
     }
