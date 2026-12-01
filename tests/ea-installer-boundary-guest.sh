@@ -260,7 +260,11 @@ scp_opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o B
 foreign_vg="o3k-foreign-${name//[^A-Za-z0-9]/}"
 foreign_db="o3k_foreign_${name//[^A-Za-z0-9]/}"
 "${remote[@]}" "sudo -n pvcreate --force --yes /dev/vdc && sudo -n vgcreate '$foreign_vg' /dev/vdc && sudo -n lvcreate --yes -L 256M -n sentinel '$foreign_vg' && sudo -n dd if=/dev/urandom of=/dev/$foreign_vg/sentinel bs=1M count=8 status=none && sudo -n -u postgres createdb '$foreign_db' && sudo -n -u postgres psql -d '$foreign_db' -v ON_ERROR_STOP=1 -Atqc \"create table sentinel(value text); insert into sentinel values ('$name');\""
-"${remote[@]}" "sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$root/foreign-before.txt"
+"${remote[@]}" "set -eu; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$root/foreign-before.txt"
+grep -Eq '^[0-9a-f]{64}  /dev/.*/sentinel$' "$root/foreign-before.txt"
+grep -Fq "$foreign_vg" "$root/foreign-before.txt"
+grep -Fq 'sentinel' "$root/foreign-before.txt"
+tail -n 1 "$root/foreign-before.txt" | grep -Eq '^[0-9a-f]{32}$'
 capture_guest_state() {
   local destination="$1"
   "${remote[@]}" "sudo -n env HOME=/home/eaoperator O3K_OPERATOR_HOME=/home/eaoperator O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool bash -s" >"$destination" <<'REMOTE_STATE'
@@ -395,7 +399,7 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   set -e
   printf 'retry_status=%s\n' "$retry_status" >>"$boundary_root/status"
   capture_guest_state "$boundary_root/state-after-retry.txt"
-  "${remote[@]}" "sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$boundary_root/foreign-after.txt" || retry_status=99
+  "${remote[@]}" "set -eu; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$boundary_root/foreign-after.txt" || retry_status=99
   "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-after-retry.tgz" || retry_status=99
   if [[ "$retry_status" == 0 ]]; then
     python3 - "$boundary_root/post-retry-snapshot.json" "$actual_sha" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" "$expected_bundle_manifest_sha256" "$O3K_EA_EXPECTED_MIGRATIONS_SHA256" "$boundary_root/state-before-retry.txt" "$boundary_root/state-after-retry.txt" "$root/foreign-before.txt" "$boundary_root/foreign-after.txt" "$storage_vg" "$storage_pool" <<'PY' || retry_status=99
