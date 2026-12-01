@@ -142,10 +142,10 @@ pub async fn init(State(state): State<NativeApiState>, request: Request) -> Resp
 pub async fn join(
     State(state): State<NativeApiState>,
     ConnectInfo(peer_addr): ConnectInfo<std::net::SocketAddr>,
-    Extension(peer_identity): Extension<Option<VerifiedPeerIdentity>>,
+    peer_identity: Option<Extension<VerifiedPeerIdentity>>,
     Json(request): Json<JoinRequest>,
 ) -> Response {
-    if let Some(peer_identity) = peer_identity {
+    if let Some(Extension(peer_identity)) = peer_identity {
         let Some(cert) =
             rustls_pemfile::certs(&mut std::io::BufReader::new(request.certificate.as_bytes()))
                 .next()
@@ -177,7 +177,9 @@ mod tests {
     use std::sync::Arc;
     use tower::ServiceExt;
 
-    struct TestWorkflow;
+    struct TestWorkflow {
+        joins: Arc<std::sync::atomic::AtomicUsize>,
+    }
 
     #[async_trait]
     impl BootstrapWorkflow for TestWorkflow {
@@ -193,6 +195,7 @@ mod tests {
         }
 
         async fn join(&self, _request: JoinRequest) -> Result<JoinResponse, BootstrapFailure> {
+            self.joins.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err(BootstrapFailure::Unauthorized)
         }
     }
@@ -206,7 +209,29 @@ mod tests {
             None,
             None,
         )
-        .map(|state| state.with_bootstrap_workflow(Arc::new(TestWorkflow)))
+        .map(|state| {
+            state.with_bootstrap_workflow(Arc::new(TestWorkflow {
+                joins: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            }))
+        })
+    }
+
+    fn join_body(certificate: &str) -> String {
+        serde_json::json!({
+            "agent_id": "agent-a", "agent_epoch": "1", "certificate": certificate,
+            "capabilities": {}, "inventories": {}
+        })
+        .to_string()
+    }
+
+    fn agent_fingerprint() -> String {
+        use sha2::{Digest, Sha256};
+        let pem = include_bytes!("../../o3k-compute-agent/tests/fixtures/agent.pem");
+        let cert = rustls_pemfile::certs(&mut std::io::BufReader::new(pem.as_slice()))
+            .next()
+            .expect("certificate")
+            .expect("valid certificate");
+        hex::encode(Sha256::digest(cert.as_ref()))
     }
 
     #[tokio::test]
@@ -234,6 +259,92 @@ mod tests {
             )
             .await?;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn remote_plaintext_join_is_rejected_before_workflow()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let state = state()?;
+        let response = crate::router(state)
+            .oneshot(
+                Request::post("/bootstrap/join")
+                    .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                        [192, 0, 2, 1],
+                        4000,
+                    ))))
+                    .header("content-type", "application/json")
+                    .body(Body::from(join_body("not-a-cert")))?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn loopback_plaintext_join_reaches_existing_local_workflow()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let state = state()?;
+        let response = crate::router(state)
+            .oneshot(
+                Request::post("/bootstrap/join")
+                    .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                        [127, 0, 0, 1],
+                        4000,
+                    ))))
+                    .header("content-type", "application/json")
+                    .body(Body::from(join_body("not-a-cert")))?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn m_tls_fingerprint_mismatch_is_rejected_before_workflow()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let state = state()?;
+        let response = crate::router(state)
+            .oneshot(
+                Request::post("/bootstrap/join")
+                    .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                        [192, 0, 2, 1],
+                        4000,
+                    ))))
+                    .extension(crate::VerifiedPeerIdentity {
+                        certificate_fingerprint: "00".repeat(32),
+                    })
+                    .header("content-type", "application/json")
+                    .body(Body::from(join_body(include_str!(
+                        "../../o3k-compute-agent/tests/fixtures/agent.pem"
+                    ))))?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn m_tls_matching_fingerprint_reaches_workflow() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let state = state()?;
+        let response = crate::router(state)
+            .oneshot(
+                Request::post("/bootstrap/join")
+                    .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                        [192, 0, 2, 1],
+                        4000,
+                    ))))
+                    .extension(crate::VerifiedPeerIdentity {
+                        certificate_fingerprint: agent_fingerprint(),
+                    })
+                    .header("content-type", "application/json")
+                    .body(Body::from(join_body(include_str!(
+                        "../../o3k-compute-agent/tests/fixtures/agent.pem"
+                    ))))?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         Ok(())
     }
 }
