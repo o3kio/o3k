@@ -308,13 +308,13 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   retry_status=$?
   set -e
   printf 'retry_status=%s\n' "$retry_status" >>"$boundary_root/status"
+  capture_guest_state "$boundary_root/state-after-retry.txt"
   if [[ "$retry_status" == 0 ]]; then
     require_boundary_evidence "$boundary_root/state-after-retry.txt" || retry_status=99
   fi
   if [[ "$retry_status" == 0 ]]; then
     "$O3K_EA_VALIDATE_SCRIPT" "$boundary_root" || retry_status=99
   fi
-  capture_guest_state "$boundary_root/state-after-retry.txt"
   if [[ "$retry_status" == 0 ]]; then
     printf 'result=PASS\n' >>"$boundary_root/status"
   else

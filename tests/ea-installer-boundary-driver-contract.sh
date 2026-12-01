@@ -19,6 +19,12 @@ grep -Fq 'evidence-format=ea-installer-boundary-v2' "$driver"
 grep -Fq 'require_boundary_evidence' "$driver"
 grep -Fq 'artifact_sha256=' "$driver"
 grep -Fq 'manifest_sha256=' "$driver"
+capture_line="$(grep -n 'capture_guest_state \"\$boundary_root/state-after-retry.txt\"' "$driver" | tail -1 | cut -d: -f1)"
+require_line="$(grep -n 'require_boundary_evidence \"\$boundary_root/state-after-retry.txt\"' "$driver" | tail -1 | cut -d: -f1)"
+[[ -n "$capture_line" && -n "$require_line" && "$capture_line" -lt "$require_line" ]] || {
+  echo 'retry evidence must be captured before validation' >&2
+  exit 1
+}
 grep -Fq 'provision_phase=prepared' "$driver"
 grep -Fq 'virsh -c qemu:///system undefine "$name"' "$driver"
 grep -Fq 'provision_phase=running' "$driver"
