@@ -492,7 +492,8 @@ PY
   fi
   if [[ "$retry_status" == 0 ]]; then
     printf 'result=PASS\n' >>"$boundary_root/status"
-    "$O3K_EA_VALIDATE_SCRIPT" "$boundary_root" || retry_status=99
+    "$O3K_EA_VALIDATE_SCRIPT" "$boundary_root" "$actual_sha" "$root/foreign-before.txt" \
+      "$root/artifact.sha256" "$root/guest-artifact.sha256" || retry_status=99
   fi
   if [[ "$retry_status" == 0 ]]; then
     :

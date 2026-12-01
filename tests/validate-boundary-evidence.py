@@ -4,9 +4,32 @@ import json
 import pathlib
 import sys
 
-root = pathlib.Path(sys.argv[1]) if len(sys.argv) == 2 else None
-if root is None:
+if len(sys.argv) != 6:
     raise SystemExit(2)
+root = pathlib.Path(sys.argv[1])
+expected_artifact = sys.argv[2]
+foreign_before_path = pathlib.Path(sys.argv[3])
+artifact_sha_path = pathlib.Path(sys.argv[4])
+guest_artifact_sha_path = pathlib.Path(sys.argv[5])
+if len(expected_artifact) != 64 or any(c not in "0123456789abcdef" for c in expected_artifact):
+    raise SystemExit("expected artifact digest is malformed")
+
+def read_regular(path: pathlib.Path, label: str) -> bytes:
+    if path.is_symlink() or not path.is_file():
+        raise SystemExit(f"missing or unsafe {label}")
+    value = path.read_bytes()
+    if not value:
+        raise SystemExit(f"empty {label}")
+    return value
+
+if read_regular(artifact_sha_path, "local artifact digest evidence").decode().strip() != expected_artifact:
+    raise SystemExit("local artifact digest does not match expected artifact")
+if read_regular(guest_artifact_sha_path, "guest artifact digest evidence").decode().strip() != expected_artifact:
+    raise SystemExit("guest artifact digest does not match expected artifact")
+foreign_before = read_regular(foreign_before_path, "foreign state before evidence")
+foreign_after = read_regular(root / "foreign-after.txt", "foreign state after evidence")
+if foreign_before != foreign_after:
+    raise SystemExit("foreign LVM/database evidence changed")
 status = root / "status"
 fields = dict(line.split("=", 1) for line in status.read_text().splitlines() if "=" in line)
 if fields.get("first_status") != "97" or fields.get("retry_status") != "0" or fields.get("result") != "PASS":
@@ -21,6 +44,8 @@ data = json.loads(snapshot.read_text())
 required = {"artifact_sha256", "source_sha", "tree_id", "bundle_manifest_sha256", "transaction", "migrations", "services", "readiness", "storage_ownership"}
 if set(data) != required:
     raise SystemExit("snapshot schema mismatch")
+if data["artifact_sha256"] != expected_artifact:
+    raise SystemExit("snapshot artifact digest differs from expected artifact")
 transaction = data["transaction"]
 if set(transaction) != {"artifact_sha256", "profile", "prefix", "storage_vg", "storage_thin_pool", "phase", "paths"}:
     raise SystemExit("transaction tuple schema mismatch")
