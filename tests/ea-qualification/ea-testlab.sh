@@ -171,12 +171,16 @@ XML
     [[ "$(virsh pool-uuid "$EA_POOL")" == "$EA_POOL_UUID" ]] || {
       echo "refusing existing storage pool with a different UUID: $EA_POOL" >&2; exit 1;
     }
-    virsh pool-info "$EA_POOL" | grep -Eiq 'active[[:space:]]*:[[:space:]]*yes' || {
+    virsh pool-list --name --state-running | grep -Fxq "$EA_POOL" || {
       echo "refusing inactive existing storage pool: $EA_POOL" >&2; exit 1;
     }
     local existing_pool_target
-    existing_pool_target="$(virsh pool-dumpxml "$EA_POOL" | sed -n 's:.*<path>\([^<]*\)</path>.*:\1:p' | head -n 1)"
-    [[ -n "$existing_pool_target" && -d "$existing_pool_target" && ! -L "$existing_pool_target" \
+    existing_pool_target="$(virsh pool-dumpxml "$EA_POOL" | python3 -c 'import sys,xml.etree.ElementTree as ET; r=ET.fromstring(sys.stdin.read()); print((r.findtext("./name") or "") + "\t" + (r.findtext("./uuid") or "") + "\t" + (r.findtext("./target/path") or ""))')" || {
+      echo "refusing unreadable or malformed storage pool XML: $EA_POOL" >&2; exit 1;
+    }
+    IFS=$'\t' read -r existing_pool_name existing_pool_uuid existing_pool_target <<<"$existing_pool_target"
+    [[ "$existing_pool_name" == "$EA_POOL" && "$existing_pool_uuid" == "$EA_POOL_UUID" \
+      && -n "$existing_pool_target" && -d "$existing_pool_target" && ! -L "$existing_pool_target" \
       && "$(realpath -e -- "$existing_pool_target")" == "$(realpath -e -- "$EA_POOL_ROOT")" ]] || {
       echo "refusing existing storage pool with an unexpected target: $EA_POOL" >&2; exit 1;
     }
