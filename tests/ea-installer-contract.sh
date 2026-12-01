@@ -135,7 +135,7 @@ grep -Fq 'storage_pool_mapper}_tmeta' "$ROOT/packaging/install.sh"
 grep -Fq 'storage_namespace="o3k"' "$ROOT/packaging/install.sh"
 grep -Fq "hmac.new(secret, installation_id.encode() + b'\\0' + namespace" "$ROOT/packaging/ea-storage-admission.sh"
 grep -Fq 'vgchange --addtag "o3k_storage_${storage_scope_hex}"' "$ROOT/packaging/install.sh"
-grep -Fq 'lvchange --addtag "o3k_pool_${storage_scope_hex}"' "$ROOT/packaging/install.sh"
+grep -Fq 'lvchange --addtag "o3k_pool_${pool_scope_hex}"' "$ROOT/packaging/install.sh"
 grep -Fq 'if [[ -e "$storage_identity_path" || -L "$storage_identity_path" ]]; then' "$ROOT/packaging/install.sh"
 grep -Fq 'source "$(dirname "$0")/ea-storage-admission.sh"' "$ROOT/packaging/install.sh"
 # The tags must be applied before the executor service starts: verify_scope
@@ -150,7 +150,7 @@ admission = installer.index('pre-existing Early Access storage identity transact
 payload = installer.index('bundle_missing_binary()')
 assert admission < payload
 vg_tag = installer.index('vgchange --addtag "o3k_storage_${storage_scope_hex}"')
-pool_tag = installer.index('lvchange --addtag "o3k_pool_${storage_scope_hex}"')
+pool_tag = installer.index('lvchange --addtag "o3k_pool_${pool_scope_hex}"')
 service_start = installer.index('systemctl enable --now o3k-storage.service')
 assert vg_tag < pool_tag < service_start
 storage_block = installer.rindex('if [[ "$STORAGE_ENABLED" == 1 ]]; then', 0, pool_tag)
