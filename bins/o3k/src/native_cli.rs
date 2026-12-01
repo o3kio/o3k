@@ -134,6 +134,30 @@ fn api_base() -> String {
         .unwrap_or_else(|| DEFAULT_API_BASE.to_owned())
 }
 
+async fn post_json_over_configured_api(url: &str, body: &str) -> Result<(u16, String), String> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("invalid API URL: {e}"))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        _ => return Err("API URL must use http or https".to_owned()),
+    }
+    let client = reqwest::Client::builder()
+        .build()
+        .map_err(|e| format!("cannot configure API client: {e}"))?;
+    let response = client
+        .post(url)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body.to_owned())
+        .send()
+        .await
+        .map_err(|e| format!("API transport unavailable: {e}"))?;
+    let status = response.status().as_u16();
+    let body = response
+        .text()
+        .await
+        .map_err(|e| format!("API response unavailable: {e}"))?;
+    Ok((status, body))
+}
+
 /// Small runtime reused for each API call (cheap: current-thread, no spawn).
 fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_current_thread()
@@ -532,15 +556,15 @@ pub fn join(
         inventories.insert("DISK_GB".into(), serde_json::json!(disk_gb));
     }
     let body = serde_json::json!({ "enrollment_token": token, "agent_id": agent_id, "agent_epoch": agent_epoch, "certificate": cert, "region": region, "availability_domain": availability_domain, "failure_domain_id": failure_domain_id, "capabilities": { "architecture": "unknown", "provider_name": "o3k-cli", "provider_version": env!("CARGO_PKG_VERSION") }, "inventories": inventories });
-    let client = SystemHttpClient;
     let rt = runtime()?;
-    let response = rt
-        .block_on(client.post_json(&format!("{}/bootstrap/join", api_base()), &body.to_string()))?;
-    if response.status != 200 {
-        return Err(format!("API returned status {}", response.status));
+    let endpoint = format!("{}/bootstrap/join", api_base().trim_end_matches('/'));
+    let (status, response_body) =
+        rt.block_on(post_json_over_configured_api(&endpoint, &body.to_string()))?;
+    if status != 200 {
+        return Err(format!("API returned status {status}"));
     }
     sync_storage_epoch(agent_epoch)?;
-    println!("{}", response.body);
+    println!("{response_body}");
     Ok(())
 }
 

@@ -8,7 +8,7 @@ bounded execution agents. No new service, store, scheduler, or ownership
 authority is introduced.
 
 Scope: make the install role explicit (`controller` or `compute`), persist a
-configured HTTPS controller endpoint for compute agents, and ensure a
+configured HTTPS controller endpoint and controller CA for compute agents, and ensure a
 compute-role installation does not start `o3kd`. The existing authenticated
 `o3k init`/`o3k join` workflow remains responsible for canonical identity,
 enrollment, and provider creation.

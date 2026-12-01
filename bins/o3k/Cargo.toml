@@ -34,6 +34,7 @@ uuid.workspace = true
 sqlx = { workspace = true, default-features = false, features = ["runtime-tokio", "sqlite", "postgres"] }
 tokio = { workspace = true, features = ["time"] }
 tonic.workspace = true
+reqwest.workspace = true
 tar = { version = "0.4", default-features = false }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 

@@ -20,6 +20,8 @@ STORAGE_BINARY=
 PROFILE=fake
 ROLE=controller
 CONTROLLER_ENDPOINT=https://127.0.0.1:50051
+AGENT_ID=
+CONTROLLER_CA=
 NONINTERACTIVE=0
 # The digest of the release tarball that the outer installer verified before
 # extraction (packaging/get-o3k.sh). It is persisted into the installed
@@ -63,6 +65,8 @@ while (($#)); do
     --profile) PROFILE="$2"; shift 2;;
     --role) ROLE="$2"; shift 2;;
     --controller-endpoint) CONTROLLER_ENDPOINT="$2"; shift 2;;
+    --agent-id) AGENT_ID="$2"; shift 2;;
+    --controller-ca) CONTROLLER_CA="$2"; shift 2;;
     --release-artifact-sha256) RELEASE_ARTIFACT_SHA256="$2"; shift 2;;
     --noninteractive) NONINTERACTIVE=1; shift;;
     --defer-compute-start) DEFER_COMPUTE_START=1; shift;;
@@ -75,8 +79,24 @@ if [[ "$ROLE" == compute && "$PROFILE" != libvirt ]]; then
   echo "compute role requires the libvirt profile" >&2
   exit 2
 fi
-if [[ ! "$CONTROLLER_ENDPOINT" =~ ^https://[^[:space:]]+$ ]]; then
+if [[ ! "$CONTROLLER_ENDPOINT" =~ ^https://([^/:]+|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?(/[^[:space:]]*)?$ ]]; then
   echo "controller endpoint must be an https URL" >&2
+  exit 2
+fi
+if [[ -n "$AGENT_ID" && ! "$AGENT_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]]; then
+  echo "agent id is invalid" >&2
+  exit 2
+fi
+if [[ "$ROLE" == compute && -z "$AGENT_ID" ]]; then
+  echo "--agent-id is required for compute role" >&2
+  exit 2
+fi
+if [[ "$ROLE" == compute && -z "$CONTROLLER_CA" ]]; then
+  echo "--controller-ca is required for compute role" >&2
+  exit 2
+fi
+if [[ -n "$CONTROLLER_CA" && ! -f "$CONTROLLER_CA" ]]; then
+  echo "controller CA is not a regular file" >&2
   exit 2
 fi
 if [[ -n "$RELEASE_ARTIFACT_SHA256" && ! "$RELEASE_ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
@@ -1315,8 +1335,12 @@ if [[ "$PROFILE" == libvirt ]]; then
   fi
   if [[ ! -e "$CONFIG_DIR/o3k-compute.env" ]]; then
     umask 077
-    printf 'O3K_COMPUTE_DATA_DIR=%q\nO3K_COMPUTE_PROFILE=libvirt\nO3K_COMPUTE_TLS_DIR=%q\n' "$COMPUTE_DATA_DIR" "$TLS_DIR" >"$CONFIG_DIR/o3k-compute.env"
+    printf 'O3K_COMPUTE_DATA_DIR=%q\nO3K_COMPUTE_PROFILE=libvirt\nO3K_COMPUTE_TLS_DIR=%q\nO3K_INSTALL_ROLE=%q\nO3K_CONTROLLER_ENDPOINT=%q\n' "$COMPUTE_DATA_DIR" "$TLS_DIR" "$ROLE" "$CONTROLLER_ENDPOINT" >"$CONFIG_DIR/o3k-compute.env"
     chmod 0600 "$CONFIG_DIR/o3k-compute.env"
+  fi
+  if [[ -n "$AGENT_ID" && "$(<"$TLS_DIR/agent-id")" != "$AGENT_ID" ]]; then
+    echo "requested agent id does not match authenticated TLS identity" >&2
+    exit 2
   fi
   # ADR-0146 (docs/adr/ADR-0146-agent-inventory-publication.md): the compute
   # agent publishes Placement disk capacity from the operator's bounded
@@ -1357,6 +1381,9 @@ if [[ "$PROFILE" == libvirt ]]; then
   # (O3K_LISTEN_ADDR) instead of the default 127.0.0.1:8080; the unit does not
   # hardcode a listen address so this env governs.
   COMPUTE_CLIENT_CA="$TLS_DIR/ca.pem"
+  if [[ "$ROLE" == compute ]]; then
+    COMPUTE_CLIENT_CA="$CONTROLLER_CA"
+  fi
   if [[ "$ROLE" == controller && "$EA_INSTALL" == 1 ]]; then
     # Enrolled compute identities are signed by the root-owned installation
     # issuer, while the local bootstrap agent uses the bootstrap CA. Trust
@@ -1381,6 +1408,8 @@ if [[ "$PROFILE" == libvirt ]]; then
     "O3K_PROVIDER=agent" \
     "O3K_LISTEN_ADDR=127.0.0.1:18080" \
     "O3K_COMPUTE_CONTROL_ENDPOINT=$CONTROLLER_ENDPOINT" \
+    "O3K_INSTALL_ROLE=$ROLE" \
+    "O3K_CONTROLLER_ENDPOINT=$CONTROLLER_ENDPOINT" \
     "O3K_COMPUTE_SERVER_CERTIFICATE=$TLS_DIR/server.pem" \
     "O3K_COMPUTE_SERVER_PRIVATE_KEY=$TLS_DIR/server-key.pem" \
     "O3K_COMPUTE_CLIENT_CA=$COMPUTE_CLIENT_CA" \

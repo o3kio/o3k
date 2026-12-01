@@ -49,7 +49,7 @@ installer_semantics:
       canonical_bootstrap: [init, join]
     compute:
       services: [o3k-compute]
-      requires: [libvirt, authenticated_remote_controller_endpoint, unique_agent_identity]
+      requires: [libvirt, authenticated_remote_controller_endpoint, controller_ca, unique_agent_identity, authorized_client_certificate]
       must_not_start: [o3kd]
     rules:
       - role is explicit; it is never inferred from missing files or reachability
