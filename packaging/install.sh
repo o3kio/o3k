@@ -85,6 +85,10 @@ if [[ ! "$CONTROLLER_ENDPOINT" =~ ^https://([^/:]+|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5
   echo "controller endpoint must be an https URL" >&2
   exit 2
 fi
+if [[ "$CONTROLLER_ENDPOINT" =~ :([0-9]{1,5})(/|$) ]] && ((10#${BASH_REMATCH[1]} > 65535)); then
+  echo "controller endpoint port is invalid" >&2
+  exit 2
+fi
 if [[ -n "$AGENT_ID" && ! "$AGENT_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]]; then
   echo "agent id is invalid" >&2
   exit 2
@@ -1425,7 +1429,7 @@ if [[ "$PROFILE" == libvirt ]]; then
   fi
   agent_authorization="$(<"$TLS_DIR/agent-id")=$FINGERPRINT"
   for authorized in "${AUTHORIZED_AGENTS[@]}"; do
-    agent_authorization+=";${authorized}"
+    agent_authorization+=",${authorized}"
   done
   for setting in \
     "O3K_PROVIDER=agent" \
