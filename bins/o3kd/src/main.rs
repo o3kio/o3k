@@ -42,11 +42,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // opening even an API listener. Keep the exact guard through composition
     // and daemon shutdown.
     let startup_guard = composition::acquire_startup_guard(&data_dir, config.database_backend)?;
+    let tls_listener = api_tls::from_environment()?;
+    api_tls::validate_plaintext_listener(listen_addr, tls_listener.is_some())
+        .map_err(std::io::Error::other)?;
     // Bind before composition starts workers or opens canonical storage, so a
     // bind failure cannot leave detached background tasks behind the lock.
     let listener = TcpListener::bind(listen_addr).await?;
     let composition = composition::build_composition_with_guard(config, startup_guard).await?;
-    let tls_listener = api_tls::from_environment()?;
 
     // Optional authenticated backup handoff control channel (PP.6). A missing
     // sibling `o3k` executable or a bind failure disables backups with a

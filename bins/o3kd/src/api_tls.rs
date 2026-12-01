@@ -39,6 +39,21 @@ pub fn from_environment() -> Result<Option<(SocketAddr, Arc<ServerConfig>)>, Err
     Ok(Some((address, Arc::new(load(&cert, &key, &ca)?))))
 }
 
+/// When mTLS is enabled, the legacy HTTP listener is retained only for local
+/// compatibility. Reject a non-loopback bind so remote API routes cannot be
+/// reached without authenticated TLS.
+pub fn validate_plaintext_listener(
+    address: SocketAddr,
+    authenticated_listener_enabled: bool,
+) -> Result<(), Error> {
+    if authenticated_listener_enabled && !address.ip().is_loopback() {
+        return Err(Error::Material(
+            "plaintext API listener must be loopback-only when mTLS is enabled".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn required(name: &'static str) -> Result<String, Error> {
     std::env::var(name).map_err(|_| Error::Missing(name))
 }
@@ -151,6 +166,16 @@ mod tests {
             ),
             Err(Error::Material(_))
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn plaintext_listener_is_loopback_only_when_mtls_is_enabled()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert!(validate_plaintext_listener("127.0.0.1:8080".parse()?, true).is_ok());
+        assert!(validate_plaintext_listener("[::1]:8080".parse()?, true).is_ok());
+        assert!(validate_plaintext_listener("0.0.0.0:8080".parse()?, true).is_err());
+        assert!(validate_plaintext_listener("0.0.0.0:8080".parse()?, false).is_ok());
         Ok(())
     }
 
