@@ -297,6 +297,7 @@ impl PlacementRepository for PostgresStore {
              VALUES ($1, $1, 'Enabled', 1)
              ON CONFLICT (id) DO UPDATE
              SET node_id = EXCLUDED.node_id, state = 'Enabled', generation = placement_providers.generation + 1
+             WHERE placement_providers.node_id = EXCLUDED.node_id
              RETURNING id, node_id, state, generation",
         )
         .bind(node_id)
@@ -363,6 +364,7 @@ impl PlacementRepository for PostgresStore {
              VALUES ($1, $1, 'Enabled', 1)
              ON CONFLICT (id) DO UPDATE
              SET node_id = EXCLUDED.node_id, state = 'Enabled', generation = placement_providers.generation + 1
+             WHERE placement_providers.node_id = EXCLUDED.node_id
              RETURNING id, generation",
         )
         .bind(node_id)
@@ -541,6 +543,7 @@ impl PlacementRepository for PostgresStore {
                      ELSE EXCLUDED.state
                  END,
                  generation = placement_providers.generation + 1
+             WHERE placement_providers.node_id = EXCLUDED.node_id
              RETURNING id, node_id, state, generation",
         )
         .bind(node_id)
@@ -1058,11 +1061,12 @@ impl PlacementRepository for PostgresStore {
             return Err(StoreError::ProviderReferenceAlreadyExists);
         }
 
-        sqlx::query(
+        let inserted = sqlx::query(
             "INSERT INTO placement_providers (id, node_id, state, generation)
              VALUES ($1, $2, $3, $4)
              ON CONFLICT (id) DO UPDATE
-             SET node_id = placement_providers.node_id, state = EXCLUDED.state, generation = EXCLUDED.generation",
+             SET node_id = placement_providers.node_id, state = EXCLUDED.state, generation = EXCLUDED.generation
+             WHERE placement_providers.node_id = EXCLUDED.node_id",
         )
         .bind(&provider.id)
         .bind(&provider.node_id)
@@ -1071,6 +1075,9 @@ impl PlacementRepository for PostgresStore {
         .execute(&mut *tx)
         .await
         .map_err(StoreError::Database)?;
+        if inserted.rows_affected() != 1 {
+            return Err(StoreError::ProviderReferenceAlreadyExists);
+        }
 
         sqlx::query(
             "UPDATE placement_providers SET parent_provider_id = $1, location = $2 WHERE id = $3",

@@ -23,7 +23,7 @@ fn database_url() -> String {
 
 #[tokio::test]
 #[ignore = "requires the configured PostgreSQL conformance database"]
-async fn postgres_p13_f1_provider_reenrollment_recovers_stale_id_and_rejects_node_collision() {
+async fn postgres_p13_f1_provider_reenrollment_rejects_stale_id_and_node_collision() {
     let url = database_url();
     let _database_guard = acquire_database_guard(&url).await;
     let pool = fresh_pool(&url).await;
@@ -40,13 +40,17 @@ async fn postgres_p13_f1_provider_reenrollment_recovers_stale_id_and_rejects_nod
     .await
     .expect("seed stale canonical provider row");
 
-    let recovered = store
-        .register_provider("compute-agent", &[])
-        .await
-        .expect("canonical id re-enrollment must recover stale mapping");
-    assert_eq!(recovered.id, "compute-agent");
-    assert_eq!(recovered.node_id, "compute-agent");
-    assert_eq!(recovered.generation, 8);
+    let stale = store.register_provider("compute-agent", &[]).await;
+    assert!(matches!(stale, Err(StoreError::Database(_))));
+    let stale_row = sqlx::query(
+        "SELECT node_id, state, generation FROM placement_providers WHERE id = 'compute-agent'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read preserved stale provider row");
+    assert_eq!(stale_row.get::<String, _>("node_id"), "stale-node-id");
+    assert_eq!(stale_row.get::<String, _>("state"), "Unavailable");
+    assert_eq!(stale_row.get::<i64, _>("generation"), 7);
 
     sqlx::query(
         "INSERT INTO placement_providers (id, node_id, state, generation) VALUES ($1, $2, 'Enabled', 1)",
@@ -119,17 +123,11 @@ async fn postgres_p13_f1_import_rejects_provider_id_rebinding() {
     assert_eq!(row.get::<i64, _>("generation"), 7);
 }
 
-/// SPEC-0052 §8 / #1241: two registrations racing over one host node id have
-/// exactly one durable winner. A gatekeeper transaction pins the stale
-/// provider row so the canonical re-registration stays in flight
-/// (uncommitted) while the foreign node-id collision is evaluated against the
-/// still-committed stale hold; the collision must fail closed, and only then
-/// does the canonical repair commit. On the pre-#1263
-/// `ON CONFLICT (node_id) DO UPDATE` upsert the foreign call hijacked the
-/// winner row instead, so every assertion below is fail-before evidence.
+/// SPEC-0052 §8 / #1241: concurrent registrations must not repair or adopt a
+/// durable provider row whose node identity differs from the request.
 #[tokio::test]
 #[ignore = "requires the configured PostgreSQL conformance database"]
-async fn postgres_p13_f1_concurrent_same_node_id_single_winner() {
+async fn postgres_p13_f1_concurrent_mismatched_identity_fails_closed() {
     let url = database_url();
     let _database_guard = acquire_database_guard(&url).await;
     let pool = fresh_pool(&url).await;
@@ -159,21 +157,16 @@ async fn postgres_p13_f1_concurrent_same_node_id_single_winner() {
         .await
         .expect("pin the stale provider row so the repair blocks mid-statement");
 
-    let (repaired, collision) =
-        tokio::join!(store.register_provider("compute-agent", &[]), async {
-            let outcome = store.register_provider("stale-node", &[]).await;
-            sqlx::query("COMMIT")
-                .execute(&mut gatekeeper)
-                .await
-                .expect("release the stale row so the blocked repair commits");
-            outcome
-        });
+    let (repair, collision) = tokio::join!(store.register_provider("compute-agent", &[]), async {
+        let outcome = store.register_provider("stale-node", &[]).await;
+        sqlx::query("COMMIT")
+            .execute(&mut gatekeeper)
+            .await
+            .expect("release the stale row so the blocked repair commits");
+        outcome
+    });
 
-    let repaired = repaired.expect("canonical-id re-registration must win the race");
-    assert_eq!(repaired.id, "compute-agent");
-    assert_eq!(repaired.node_id, "compute-agent");
-    assert_eq!(repaired.state, "Enabled");
-    assert_eq!(repaired.generation, 8);
+    assert!(matches!(repair, Err(StoreError::Database(_))));
     assert!(
         matches!(collision, Err(StoreError::Database(_))),
         "foreign node-id collision must fail closed while the repair is in flight: {collision:?}"
@@ -182,19 +175,19 @@ async fn postgres_p13_f1_concurrent_same_node_id_single_winner() {
     let owners = sqlx::query(
         "SELECT id, node_id, state, generation FROM placement_providers WHERE node_id = $1",
     )
-    .bind("compute-agent")
+    .bind("stale-node")
     .fetch_all(&pool)
     .await
     .expect("inspect the winning node owner");
     assert_eq!(
         owners.len(),
         1,
-        "exactly one row must own the repaired node id"
+        "exactly one row must retain the stale node id"
     );
     assert_eq!(owners[0].get::<String, _>("id"), "compute-agent");
-    assert_eq!(owners[0].get::<String, _>("node_id"), "compute-agent");
-    assert_eq!(owners[0].get::<String, _>("state"), "Enabled");
-    assert_eq!(owners[0].get::<i64, _>("generation"), 8);
+    assert_eq!(owners[0].get::<String, _>("node_id"), "stale-node");
+    assert_eq!(owners[0].get::<String, _>("state"), "Unavailable");
+    assert_eq!(owners[0].get::<i64, _>("generation"), 7);
 
     let stale_owners: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM placement_providers WHERE node_id = $1")
@@ -203,8 +196,8 @@ async fn postgres_p13_f1_concurrent_same_node_id_single_winner() {
             .await
             .expect("inspect the contested stale node id");
     assert_eq!(
-        stale_owners, 0,
-        "no row may keep or take over the stale node id"
+        stale_owners, 1,
+        "the original row must retain the stale node id"
     );
     assert!(
         store
