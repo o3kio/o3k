@@ -8,8 +8,8 @@ set -Eeuo pipefail
 : "${O3K_EA_EXPECTED_SHA256:?set expected authenticated artifact digest}"
 : "${O3K_EA_SOURCE_SHA:?set authenticated source revision}"
 : "${O3K_EA_TREE_SHA:?set authenticated source tree}"
-: "${O3K_EA_VERIFY_COMMAND:?set command that verifies the signed artifact statement}"
-: "${O3K_EA_VALIDATE_COMMAND:?set command that validates readiness, ownership, and transaction identity}"
+: "${O3K_EA_VERIFY_SCRIPT:?set executable that verifies the signed artifact statement}"
+: "${O3K_EA_VALIDATE_SCRIPT:?set executable that validates readiness, ownership, and transaction identity}"
 [[ "${O3K_EA_ALLOW_DISPOSABLE_GUEST:-0}" == 1 ]] || {
   echo 'NOT_RUN: set O3K_EA_ALLOW_DISPOSABLE_GUEST=1 to authorize a disposable guest' >&2
   exit 78
@@ -31,9 +31,17 @@ command -v virt-customize >/dev/null || { echo 'NOT_RUN: virt-customize unavaila
 [[ "$O3K_EA_EXPECTED_SHA256" =~ ^[0-9a-fA-F]{64}$ && "$O3K_EA_SOURCE_SHA" =~ ^[0-9a-fA-F]{40,64}$ && "$O3K_EA_TREE_SHA" =~ ^[0-9a-fA-F]{40,64}$ ]] || {
   echo 'NOT_RUN: source-bound digest/source/tree inputs are malformed' >&2; exit 78;
 }
+[[ -f "$O3K_EA_VERIFY_SCRIPT" && ! -L "$O3K_EA_VERIFY_SCRIPT" && -x "$O3K_EA_VERIFY_SCRIPT" ]] || {
+  echo 'NOT_RUN: verifier is not a trusted executable file' >&2; exit 78;
+}
+[[ -f "$O3K_EA_VALIDATE_SCRIPT" && ! -L "$O3K_EA_VALIDATE_SCRIPT" && -x "$O3K_EA_VALIDATE_SCRIPT" ]] || {
+  echo 'NOT_RUN: validator is not a trusted executable file' >&2; exit 78;
+}
 actual_sha="$(sha256sum "$O3K_EA_ARTIFACT" | awk '{print $1}')"
 [[ "$actual_sha" == "$O3K_EA_EXPECTED_SHA256" ]] || { echo 'NOT_RUN: local artifact digest mismatch' >&2; exit 78; }
-eval "$O3K_EA_VERIFY_COMMAND" || { echo 'NOT_RUN: signed artifact statement verification failed' >&2; exit 78; }
+"$O3K_EA_VERIFY_SCRIPT" "$O3K_EA_ARTIFACT" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" || {
+  echo 'NOT_RUN: signed artifact statement verification failed' >&2; exit 78;
+}
 
 root="${O3K_EA_EVIDENCE_DIR:-$PWD/ea-installer-boundary-evidence}"
 mkdir -p -- "$root"
@@ -98,6 +106,7 @@ printf '%s\n' "$actual_sha" >"$root/artifact.sha256"
 "${remote[@]}" 'sha256sum "$HOME/o3k-ea-1268/artifact" | awk "{print \$1}"' >"$root/guest-artifact.sha256"
 diff -u "$root/artifact.sha256" "$root/guest-artifact.sha256"
 
+campaign_failed=0
 for boundary in payload identity ownership storage manifest activation completion; do
   boundary_root="$root/$boundary"
   mkdir -p -- "$boundary_root"
@@ -108,16 +117,26 @@ for boundary in payload identity ownership storage manifest activation completio
   set -e
   "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-before-retry.tgz" || true
   printf 'boundary=%s\nfirst_status=%s\n' "$boundary" "$first_status" >"$boundary_root/status"
-  [[ "$first_status" == 97 ]] || { printf 'result=FAIL\n' >>"$boundary_root/status"; continue; }
+  if [[ "$first_status" != 97 ]]; then
+    printf 'result=FAIL\n' >>"$boundary_root/status"
+    campaign_failed=1
+    continue
+  fi
   set +e
   "${remote[@]}" "sudo -n env O3K_TRANSACTION_TESTING=1 bash \"\$HOME/o3k-ea-1268/artifact\"" >"$boundary_root/retry.log" 2>&1
   retry_status=$?
   set -e
   printf 'retry_status=%s\n' "$retry_status" >>"$boundary_root/status"
-  [[ "$retry_status" == 0 ]] && printf 'result=PASS\n' >>"$boundary_root/status" || printf 'result=FAIL\n' >>"$boundary_root/status"
-  "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-after-retry.tgz" || true
   if [[ "$retry_status" == 0 ]]; then
-    "${remote[@]}" "${O3K_EA_VALIDATE_COMMAND}" >"$boundary_root/validation.log" 2>&1 || retry_status=99
+    "$O3K_EA_VALIDATE_SCRIPT" "$boundary_root" || retry_status=99
   fi
+  if [[ "$retry_status" == 0 ]]; then
+    printf 'result=PASS\n' >>"$boundary_root/status"
+  else
+    printf 'result=FAIL\n' >>"$boundary_root/status"
+    campaign_failed=1
+  fi
+  "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-after-retry.tgz" || true
 done
 echo 'Boundary campaign executed; inspect retained evidence and logs before classifying resume/rebuild.'
+exit "$campaign_failed"
