@@ -178,6 +178,17 @@ pub struct PlacementLedger {
     repository: Arc<dyn o3k_store::PlacementRepository>,
 }
 
+/// Optional placement metadata and redacted mutation correlation for one
+/// provider registration.
+#[derive(Debug, Clone, Copy)]
+pub struct ProviderRegistrationMetadata<'a> {
+    pub parent_provider_id: Option<&'a str>,
+    pub traits: &'a BTreeSet<String>,
+    pub failure_domains: &'a BTreeSet<String>,
+    pub location: Option<&'a str>,
+    pub mutation_context: &'a o3k_store::ProviderMutationContext,
+}
+
 impl PlacementLedger {
     pub async fn open(
         root: impl Into<PathBuf>,
@@ -373,16 +384,19 @@ impl PlacementLedger {
         failure_domains: BTreeSet<String>,
         location: Option<&str>,
     ) -> Result<ResourceProvider, PlacementError> {
+        let context = o3k_store::ProviderMutationContext {
+            origin: "placement-api".to_owned(),
+            ..Default::default()
+        };
         self.register_provider_hierarchical_with_context(
             node_id,
             inventories,
-            parent_provider_id,
-            traits,
-            failure_domains,
-            location,
-            &o3k_store::ProviderMutationContext {
-                origin: "placement-api".to_owned(),
-                ..Default::default()
+            ProviderRegistrationMetadata {
+                parent_provider_id,
+                traits: &traits,
+                failure_domains: &failure_domains,
+                location,
+                mutation_context: &context,
             },
         )
         .await
@@ -392,28 +406,37 @@ impl PlacementLedger {
         &self,
         node_id: &str,
         inventories: BTreeMap<String, Inventory>,
-        parent_provider_id: Option<&str>,
-        traits: BTreeSet<String>,
-        failure_domains: BTreeSet<String>,
-        location: Option<&str>,
-        _context: &o3k_store::ProviderMutationContext,
+        metadata: ProviderRegistrationMetadata<'_>,
     ) -> Result<ResourceProvider, PlacementError> {
-        validate_metadata(parent_provider_id, &traits, &failure_domains, location)?;
+        let ProviderRegistrationMetadata {
+            parent_provider_id,
+            traits,
+            failure_domains,
+            location,
+            mutation_context,
+        } = metadata;
+        validate_metadata(parent_provider_id, traits, failure_domains, location)?;
         let existing = self.providers().await?;
         if parent_provider_id
             .is_some_and(|parent| parent == node_id || !existing.iter().any(|p| p.id == parent))
         {
             return Err(PlacementError::InvalidHierarchy);
         }
+        let inventory_records = inventory_records(&inventories);
+        let traits = traits.iter().cloned().collect::<Vec<_>>();
+        let failure_domains = failure_domains.iter().cloned().collect::<Vec<_>>();
         let record = self
             .repository
-            .register_provider_metadata(
-                node_id,
-                &inventory_records(&inventories),
-                parent_provider_id,
-                &traits.iter().cloned().collect::<Vec<_>>(),
-                &failure_domains.iter().cloned().collect::<Vec<_>>(),
-                location,
+            .register_provider_metadata_with_context(
+                o3k_store::PlacementProviderMetadata {
+                    node_id,
+                    inventories: &inventory_records,
+                    parent_provider_id,
+                    traits: &traits,
+                    failure_domains: &failure_domains,
+                    location,
+                },
+                mutation_context,
             )
             .await
             .map_err(map_store_error)?;

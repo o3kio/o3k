@@ -7,8 +7,8 @@ use o3k_store::{
     CanonicalAddressPoolRecord, CanonicalAddressRealmRecord, CanonicalEndpointRecord,
     CanonicalNetworkRecord, CanonicalRealmBindingRecord, DurableStore,
     FabricHostTransportIdentityRecord, NetworkPlanWorkRecord, NetworkPlanWorkState,
-    NetworkRepository, PlacementProviderRecord, PlacementRepository, PortRecord, PostgresStore,
-    StoreError, SubnetRecord,
+    NetworkRepository, PlacementProviderMetadata, PlacementProviderRecord, PlacementRepository,
+    PortRecord, PostgresStore, ProviderMutationContext, StoreError, SubnetRecord,
 };
 use sqlx::{
     Connection, PgPool, Row,
@@ -157,8 +157,30 @@ async fn postgres_p13_f1_concurrent_mismatched_identity_fails_closed() {
         .await
         .expect("pin the stale provider row so the repair blocks mid-statement");
 
+    let request_context = ProviderMutationContext {
+        origin: "authenticated-join".to_owned(),
+        site_identity: Some("site-test".to_owned()),
+        installation_identity: Some("installation-test".to_owned()),
+        request_id: Some("request-test".to_owned()),
+        agent_id: Some("agent-test".to_owned()),
+        agent_epoch: Some("epoch-test".to_owned()),
+        bootstrap_phase: Some("agent-registration-then-provider-registration".to_owned()),
+        ..Default::default()
+    };
     let (repair, collision) = tokio::join!(store.register_provider("compute-agent", &[]), async {
-        let outcome = store.register_provider("stale-node", &[]).await;
+        let outcome = store
+            .register_provider_metadata_with_context(
+                PlacementProviderMetadata {
+                    node_id: "stale-node",
+                    inventories: &[],
+                    parent_provider_id: None,
+                    traits: &[],
+                    failure_domains: &[],
+                    location: None,
+                },
+                &request_context,
+            )
+            .await;
         sqlx::query("COMMIT")
             .execute(&mut gatekeeper)
             .await
