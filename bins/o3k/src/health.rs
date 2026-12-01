@@ -122,6 +122,14 @@ fn projection_status(name: &str, body: &str) -> (&'static str, String) {
 }
 
 fn tls_get(url: &str, authorization: Option<&str>) -> Result<o3k::context::HttpResponse, String> {
+    tls_get_with_ca(url, authorization, None)
+}
+
+fn tls_get_with_ca(
+    url: &str,
+    authorization: Option<&str>,
+    ca_override: Option<&std::path::Path>,
+) -> Result<o3k::context::HttpResponse, String> {
     let rest = url
         .strip_prefix("https://")
         .ok_or("unsupported URL scheme")?;
@@ -183,7 +191,11 @@ fn tls_get(url: &str, authorization: Option<&str>) -> Result<o3k::context::HttpR
     builder
         .set_default_verify_paths()
         .map_err(|_| "system TLS trust store unavailable")?;
-    if let Ok(ca) = std::env::var("O3K_CA_FILE") {
+    if let Some(ca) = ca_override {
+        builder
+            .set_ca_file(ca)
+            .map_err(|_| "configured CA is invalid")?;
+    } else if let Ok(ca) = std::env::var("O3K_CA_FILE") {
         builder
             .set_ca_file(ca)
             .map_err(|_| "configured CA is invalid")?;
@@ -413,7 +425,70 @@ fn render(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::{Mutex, OnceLock},
+        thread,
+    };
+
+    fn tls_fixture(response: &'static [u8]) -> (String, tempfile::TempDir, thread::JoinHandle<()>) {
+        use openssl::{
+            asn1::Asn1Time,
+            hash::MessageDigest,
+            pkey::PKey,
+            rsa::Rsa,
+            ssl::{SslAcceptor, SslMethod},
+            x509::X509NameBuilder,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let rsa = Rsa::generate(2048).unwrap();
+        let key = PKey::from_rsa(rsa).unwrap();
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "localhost").unwrap();
+        let name = name.build();
+        let mut builder = openssl::x509::X509Builder::new().unwrap();
+        builder.set_version(2).unwrap();
+        builder.set_subject_name(&name).unwrap();
+        builder.set_issuer_name(&name).unwrap();
+        builder.set_pubkey(&key).unwrap();
+        builder
+            .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        builder
+            .set_not_after(&Asn1Time::days_from_now(1).unwrap())
+            .unwrap();
+        builder.sign(&key, MessageDigest::sha256()).unwrap();
+        let cert = builder.build();
+        let cert_path = dir.path().join("ca.pem");
+        std::fs::write(&cert_path, cert.to_pem().unwrap()).unwrap();
+        let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+        acceptor.set_private_key(&key).unwrap();
+        acceptor.set_certificate(&cert).unwrap();
+        acceptor.check_private_key().unwrap();
+        let acceptor = acceptor.build();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let Ok(mut stream) = acceptor.accept(stream) else {
+                return;
+            };
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            stream.write_all(response).unwrap();
+            let _ = stream.shutdown();
+        });
+        (format!("https://localhost:{port}/readyz"), dir, handle)
+    }
+
+    fn ca_lock() -> &'static Mutex<()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+    }
+
     #[test]
     fn configured_endpoint_defaults_to_ea_port() {
         // The helper is environment-sensitive; assert the stable fallback
@@ -488,5 +563,54 @@ mod tests {
                 "<redacted-invalid-endpoint>"
             );
         }
+    }
+
+    #[test]
+    fn tls_get_uses_configured_ca_and_reports_http_statuses() {
+        let _guard = ca_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (status, expected) in [
+            ("401 Unauthorized", 401u16),
+            ("403 Forbidden", 403),
+            ("503 Unavailable", 503),
+        ] {
+            let response =
+                format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let (url, dir, join) = tls_fixture(Box::leak(response.into_bytes().into_boxed_slice()));
+            let result = super::tls_get_with_ca(
+                &url,
+                Some("Bearer redacted-token"),
+                Some(&dir.path().join("ca.pem")),
+            )
+            .unwrap();
+            assert_eq!(result.status, expected);
+            join.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn tls_get_rejects_untrusted_certificate_and_oversize_response() {
+        let _guard = ca_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (url, _dir, join) = tls_fixture(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+        assert!(super::tls_get(&url, None).is_err());
+        join.join().unwrap();
+        let oversized = format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}",
+            "x".repeat(1_048_577)
+        );
+        let (url, second_dir, join) =
+            tls_fixture(Box::leak(oversized.into_bytes().into_boxed_slice()));
+        assert!(
+            super::tls_get_with_ca(&url, None, Some(&second_dir.path().join("ca.pem"))).is_err()
+        );
+        join.join().unwrap();
+        let (url, malformed_dir, join) = tls_fixture(b"this is not an HTTP response");
+        assert!(
+            super::tls_get_with_ca(&url, None, Some(&malformed_dir.path().join("ca.pem"))).is_err()
+        );
+        join.join().unwrap();
     }
 }
