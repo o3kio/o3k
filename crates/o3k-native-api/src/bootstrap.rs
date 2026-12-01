@@ -200,7 +200,8 @@ mod tests {
         }
     }
 
-    fn state() -> Result<NativeApiState, String> {
+    fn state() -> Result<(NativeApiState, Arc<std::sync::atomic::AtomicUsize>), String> {
+        let joins = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         NativeApiState::new(
             None,
             crate::pagination::CursorConfig::default(),
@@ -210,9 +211,12 @@ mod tests {
             None,
         )
         .map(|state| {
-            state.with_bootstrap_workflow(Arc::new(TestWorkflow {
-                joins: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            }))
+            (
+                state.with_bootstrap_workflow(Arc::new(TestWorkflow {
+                    joins: joins.clone(),
+                })),
+                joins,
+            )
         })
     }
 
@@ -236,7 +240,8 @@ mod tests {
 
     #[tokio::test]
     async fn init_requires_bootstrap_secret() -> Result<(), Box<dyn std::error::Error>> {
-        let response = crate::router(state()?)
+        let (state, _) = state()?;
+        let response = crate::router(state)
             .oneshot(
                 Request::post("/bootstrap/init")
                     .header("content-type", "application/json")
@@ -250,7 +255,8 @@ mod tests {
     #[tokio::test]
     async fn init_does_not_expose_secret_or_accept_malformed_json()
     -> Result<(), Box<dyn std::error::Error>> {
-        let response = crate::router(state()?)
+        let (state, _) = state()?;
+        let response = crate::router(state)
             .oneshot(
                 Request::post("/bootstrap/init")
                     .header("x-o3k-bootstrap-secret", "secret")
@@ -265,7 +271,7 @@ mod tests {
     #[tokio::test]
     async fn remote_plaintext_join_is_rejected_before_workflow()
     -> Result<(), Box<dyn std::error::Error>> {
-        let state = state()?;
+        let (state, joins) = state()?;
         let response = crate::router(state)
             .oneshot(
                 Request::post("/bootstrap/join")
@@ -278,13 +284,14 @@ mod tests {
             )
             .await?;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(joins.load(std::sync::atomic::Ordering::SeqCst), 0);
         Ok(())
     }
 
     #[tokio::test]
     async fn loopback_plaintext_join_reaches_existing_local_workflow()
     -> Result<(), Box<dyn std::error::Error>> {
-        let state = state()?;
+        let (state, joins) = state()?;
         let response = crate::router(state)
             .oneshot(
                 Request::post("/bootstrap/join")
@@ -297,13 +304,14 @@ mod tests {
             )
             .await?;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(joins.load(std::sync::atomic::Ordering::SeqCst), 1);
         Ok(())
     }
 
     #[tokio::test]
     async fn m_tls_fingerprint_mismatch_is_rejected_before_workflow()
     -> Result<(), Box<dyn std::error::Error>> {
-        let state = state()?;
+        let (state, joins) = state()?;
         let response = crate::router(state)
             .oneshot(
                 Request::post("/bootstrap/join")
@@ -321,13 +329,14 @@ mod tests {
             )
             .await?;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(joins.load(std::sync::atomic::Ordering::SeqCst), 0);
         Ok(())
     }
 
     #[tokio::test]
     async fn m_tls_matching_fingerprint_reaches_workflow() -> Result<(), Box<dyn std::error::Error>>
     {
-        let state = state()?;
+        let (state, joins) = state()?;
         let response = crate::router(state)
             .oneshot(
                 Request::post("/bootstrap/join")
@@ -345,6 +354,7 @@ mod tests {
             )
             .await?;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(joins.load(std::sync::atomic::Ordering::SeqCst), 1);
         Ok(())
     }
 }
