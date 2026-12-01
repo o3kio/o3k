@@ -643,6 +643,7 @@ mod tests {
             rsa::Rsa,
             ssl::{SslAcceptor, SslMethod},
             x509::X509NameBuilder,
+            x509::extension::{BasicConstraints, SubjectAlternativeName},
         };
         let dir = tempfile::tempdir().unwrap();
         let rsa = Rsa::generate(2048).unwrap();
@@ -655,6 +656,14 @@ mod tests {
         builder.set_subject_name(&name).unwrap();
         builder.set_issuer_name(&name).unwrap();
         builder.set_pubkey(&key).unwrap();
+        builder
+            .append_extension(BasicConstraints::new().critical().ca().build().unwrap())
+            .unwrap();
+        let subject_alt_name = SubjectAlternativeName::new()
+            .dns("localhost")
+            .build(&builder.x509v3_context(None, None))
+            .unwrap();
+        builder.append_extension(subject_alt_name).unwrap();
         builder
             .set_not_before(&Asn1Time::days_from_now(0).unwrap())
             .unwrap();
