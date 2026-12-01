@@ -60,7 +60,15 @@ fn operator_token() -> Option<String> {
             }
         })
         .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.is_empty() && !value.contains(['\r', '\n']))
+}
+
+fn safe_endpoint(endpoint: &str) -> String {
+    if endpoint.contains(['@', '?', '#']) {
+        "<redacted-invalid-endpoint>".into()
+    } else {
+        endpoint.to_owned()
+    }
 }
 
 fn projection_status(name: &str, body: &str) -> (&'static str, String) {
@@ -99,13 +107,37 @@ fn tls_get(url: &str, authorization: Option<&str>) -> Result<o3k::context::HttpR
     let rest = url
         .strip_prefix("https://")
         .ok_or("unsupported URL scheme")?;
+    if rest.contains(['@', '?', '#']) {
+        return Err("TLS endpoint contains forbidden authority data".into());
+    }
     let (authority, path) = rest
         .split_once('/')
         .map_or((rest, "/".to_owned()), |(a, p)| (a, format!("/{p}")));
-    let host = authority.split(':').next().ok_or("invalid TLS endpoint")?;
-    let port = authority.split(':').nth(1).unwrap_or("443");
-    let stream = TcpStream::connect((host, port.parse::<u16>().map_err(|_| "invalid TLS port")?))
-        .map_err(|_| "TLS connection failed")?;
+    let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
+        let (host, rest) = stripped.split_once(']').ok_or("invalid IPv6 endpoint")?;
+        (
+            host.to_owned(),
+            rest.strip_prefix(':').unwrap_or("443").to_owned(),
+        )
+    } else {
+        let mut parts = authority.split(':');
+        let host = parts.next().ok_or("invalid TLS endpoint")?;
+        (host.to_owned(), parts.next().unwrap_or("443").to_owned())
+    };
+    if authority.matches(':').count() > 1 && !authority.starts_with('[') {
+        return Err("IPv6 endpoint must use brackets".into());
+    }
+    let stream = TcpStream::connect((
+        host.as_str(),
+        port.parse::<u16>().map_err(|_| "invalid TLS port")?,
+    ))
+    .map_err(|_| "TLS connection failed")?;
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+        .map_err(|_| "TLS timeout configuration failed")?;
+    stream
+        .set_write_timeout(Some(std::time::Duration::from_secs(3)))
+        .map_err(|_| "TLS timeout configuration failed")?;
     let mut builder = openssl::ssl::SslConnector::builder(openssl::ssl::SslMethod::tls())
         .map_err(|_| "TLS configuration failed")?;
     builder
@@ -118,18 +150,25 @@ fn tls_get(url: &str, authorization: Option<&str>) -> Result<o3k::context::HttpR
     }
     let connector = builder.build();
     let mut stream = connector
-        .connect(host, stream)
+        .connect(&host, stream)
         .map_err(|_| "TLS certificate validation failed")?;
-    let header = authorization.map_or(String::new(), |v| format!("Authorization: {v}\\r\\n"));
+    if authorization.is_some_and(|v| v.contains(['\r', '\n'])) {
+        return Err("invalid authorization header".into());
+    }
+    let header = authorization.map_or(String::new(), |v| format!("Authorization: {v}\r\n"));
     write!(
         stream,
-        "GET {path} HTTP/1.1\\r\\nHost: {host}\\r\\nConnection: close\\r\\n{header}\\r\\n"
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n{header}\r\n"
     )
     .map_err(|_| "TLS request failed")?;
-    let mut body = String::new();
+    let mut bytes = Vec::new();
     stream
-        .read_to_string(&mut body)
+        .read_to_end(&mut bytes)
         .map_err(|_| "TLS response read failed")?;
+    if bytes.len() > 1_048_576 {
+        return Err("TLS response exceeds bounded size".into());
+    }
+    let body = String::from_utf8(bytes).map_err(|_| "TLS response is not UTF-8")?;
     let (head, body) = body
         .split_once("\r\n\r\n")
         .ok_or("malformed HTTP response")?;
@@ -164,7 +203,7 @@ pub fn run(json: bool) -> ExitCode {
                 },
             );
             unhealthy = true;
-            return render(json, endpoint, checks, unhealthy);
+            return render(json, safe_endpoint(&endpoint), checks, unhealthy);
         }
     };
     let ready_url = endpoint.replace("/o3k/v1", "/readyz");
@@ -218,7 +257,7 @@ pub fn run(json: bool) -> ExitCode {
     for (name, path) in [
         ("control_plane", "/operator/diagnostics"),
         ("compute", "/operator/diagnostics/providers"),
-        ("storage", "/operator/diagnostics/services"),
+        ("services", "/operator/diagnostics/services"),
         ("placement", "/operator/diagnostics/capacity"),
     ] {
         let Some(token) = token.as_deref() else {
@@ -290,7 +329,7 @@ pub fn run(json: bool) -> ExitCode {
             }
         }
     }
-    render(json, endpoint, checks, unhealthy)
+    render(json, safe_endpoint(&endpoint), checks, unhealthy)
 }
 
 fn render(
@@ -348,6 +387,17 @@ mod tests {
         assert_eq!(
             super::projection_status("capacity", r#"{"status":"healthy"}"#).0,
             "healthy"
+        );
+    }
+
+    #[test]
+    fn endpoint_redaction_and_header_injection_are_fail_closed() {
+        assert_eq!(
+            super::safe_endpoint("https://user:secret@example.invalid"),
+            "<redacted-invalid-endpoint>"
+        );
+        assert!(
+            super::tls_get("https://example.invalid", Some("Bearer bad\r\nX-Leak: yes")).is_err()
         );
     }
 }
