@@ -9,8 +9,13 @@ set -Eeuo pipefail
 : "${O3K_EA_SOURCE_SHA:?set authenticated source revision}"
 : "${O3K_EA_TREE_SHA:?set authenticated source tree}"
 : "${O3K_EA_VERIFY_COMMAND:?set command that verifies the signed artifact statement}"
+: "${O3K_EA_VALIDATE_COMMAND:?set command that validates readiness, ownership, and transaction identity}"
 [[ "${O3K_EA_ALLOW_DISPOSABLE_GUEST:-0}" == 1 ]] || {
   echo 'NOT_RUN: set O3K_EA_ALLOW_DISPOSABLE_GUEST=1 to authorize a disposable guest' >&2
+  exit 78
+}
+[[ "${O3K_EA_FRESH_GUEST_PER_BOUNDARY:-0}" == 1 ]] || {
+  echo 'NOT_RUN: boundary campaign requires a fresh disposable guest per boundary' >&2
   exit 78
 }
 command -v virt-install >/dev/null || { echo 'NOT_RUN: virt-install unavailable' >&2; exit 78; }
@@ -111,5 +116,8 @@ for boundary in payload identity ownership storage manifest activation completio
   printf 'retry_status=%s\n' "$retry_status" >>"$boundary_root/status"
   [[ "$retry_status" == 0 ]] && printf 'result=PASS\n' >>"$boundary_root/status" || printf 'result=FAIL\n' >>"$boundary_root/status"
   "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-after-retry.tgz" || true
+  if [[ "$retry_status" == 0 ]]; then
+    "${remote[@]}" "${O3K_EA_VALIDATE_COMMAND}" >"$boundary_root/validation.log" 2>&1 || retry_status=99
+  fi
 done
 echo 'Boundary campaign executed; inspect retained evidence and logs before classifying resume/rebuild.'
