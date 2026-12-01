@@ -54,17 +54,24 @@ cat >"$tmp/bin/curl" <<'EOF'
 echo '{"status":"ok"}'
 EOF
 chmod +x "$tmp/bin/curl"
-cat >"$tmp/storage-probe" <<'EOF'
+cat >"$tmp/bin/virsh" <<'EOF'
 #!/usr/bin/env bash
-echo '{"status":"verified"}'
+case "$1 $2" in
+  'net-uuid campaign-net') echo 11111111-1111-1111-1111-111111111111 ;;
+  'net-info campaign-net') exit 0 ;;
+  'net-list --active') echo campaign-net ;;
+  'pool-uuid campaign-pool') echo 22222222-2222-2222-2222-222222222222 ;;
+  'pool-info campaign-pool') exit 0 ;;
+  'pool-list --all') echo campaign-pool ;;
+  'pool-dumpxml campaign-pool') echo '<pool><target><path>/var/lib/o3k-testlab/campaign</path></target></pool>' ;;
+  *) exit 1 ;;
+esac
 EOF
-cat >"$tmp/network-probe" <<'EOF'
-#!/usr/bin/env bash
-echo '{"status":"verified"}'
-EOF
-chmod 700 "$tmp/storage-probe" "$tmp/network-probe"
-storage_probe_sha=$(sha256sum "$tmp/storage-probe" | awk '{print $1}')
-network_probe_sha=$(sha256sum "$tmp/network-probe" | awk '{print $1}')
+chmod 700 "$tmp/bin/virsh"
+storage_probe="$root/tests/ea-qualification/probes/storage-locality.sh"
+network_probe="$root/tests/ea-qualification/probes/guest-network.sh"
+storage_probe_sha=$(sha256sum "$storage_probe" | awk '{print $1}')
+network_probe_sha=$(sha256sum "$network_probe" | awk '{print $1}')
 mkdir "$tmp/epochs"
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$tmp/epoch-key" >/dev/null 2>&1
 openssl pkey -in "$tmp/epoch-key" -pubout -out "$tmp/epoch-pub" >/dev/null 2>&1
@@ -73,7 +80,7 @@ for provider in 11111111-1111-1111-1111-111111111111 22222222-2222-2222-2222-222
 printf 'development artifact\n' >"$tmp/artifact"
 artifact_sha=$(sha256sum "$tmp/artifact" | awk '{print $1}')
 tree_id=$(git -C "$root" rev-parse "$source_sha^{tree}")
-common=(PATH="$tmp/bin:$PATH" EA_SOURCE_SHA="$source_sha" EA_TREE_ID="$tree_id" EA_ARTIFACT_SHA256="$artifact_sha" EA_ARTIFACT_FILE="$tmp/artifact" EA_EXPECTED_PROVIDERS=11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222,33333333-3333-3333-3333-333333333333 EA_COMPUTE_EPOCHS_DIR="$tmp/epochs" EA_EPOCH_PUBLIC_KEY="$tmp/epoch-pub" EA_API_HEALTH_URL=https://controller.example/health EA_STORAGE_LOCALITY_PROBE="$tmp/storage-probe" EA_GUEST_NETWORK_PROBE="$tmp/network-probe" EA_STORAGE_LOCALITY_PROBE_SHA256="$storage_probe_sha" EA_GUEST_NETWORK_PROBE_SHA256="$network_probe_sha")
+common=(PATH="$tmp/bin:$PATH" EA_SOURCE_SHA="$source_sha" EA_TREE_ID="$tree_id" EA_ARTIFACT_SHA256="$artifact_sha" EA_ARTIFACT_FILE="$tmp/artifact" EA_EXPECTED_PROVIDERS=11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222,33333333-3333-3333-3333-333333333333 EA_COMPUTE_EPOCHS_DIR="$tmp/epochs" EA_EPOCH_PUBLIC_KEY="$tmp/epoch-pub" EA_API_HEALTH_URL=https://controller.example/health EA_NETWORK=campaign-net EA_NETWORK_UUID=11111111-1111-1111-1111-111111111111 EA_POOL=campaign-pool EA_POOL_UUID=22222222-2222-2222-2222-222222222222 EA_POOL_ROOT=/var/lib/o3k-testlab/campaign EA_STORAGE_LOCALITY_PROBE="$storage_probe" EA_GUEST_NETWORK_PROBE="$network_probe" EA_STORAGE_LOCALITY_PROBE_SHA256="$storage_probe_sha" EA_GUEST_NETWORK_PROBE_SHA256="$network_probe_sha")
 env "${common[@]}" EA_EVIDENCE_DIR="$tmp/evidence" "$script" evidence
 for mode in missing-usage legacy-used malformed-usage over-usage; do
   if env "${common[@]}" EA_FAKE_MODE="$mode" EA_EVIDENCE_DIR="$tmp/evidence-$mode" "$script" evidence; then
