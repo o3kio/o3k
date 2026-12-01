@@ -61,14 +61,18 @@ actual_sha="$(sha256sum "$O3K_EA_ARTIFACT" | awk '{print $1}')"
   echo 'NOT_RUN: signed artifact statement verification failed' >&2; exit 78;
 }
 
-root="${O3K_EA_EVIDENCE_DIR:-$PWD/ea-installer-boundary-evidence}"
-mkdir -p -- "$root"
+root_base="${O3K_EA_EVIDENCE_DIR:-$PWD/ea-installer-boundary-evidence}"
+mkdir -p -- "$root_base"
+root="$(mktemp -d "$root_base/run-XXXXXX")" || { echo 'NOT_RUN: unable to allocate unique evidence directory' >&2; exit 78; }
 name="o3kint-1268-${RANDOM}-${RANDOM}"
 disk="$root/$name.qcow2"
 seed="$root/$name-seed.iso"
 key="$root/$name-ed25519"
 known_hosts="$root/$name-known-hosts"
 [[ ! -e "$disk" && ! -e "$seed" && ! -e "$key" ]] || { echo 'refusing pre-existing campaign paths' >&2; exit 2; }
+set -o noclobber
+printf 'campaign=%s\nboundary=%s\n' "$name" "$O3K_EA_BOUNDARY" >"$root/ownership"
+set +o noclobber
 ssh-keygen -q -t ed25519 -N '' -C "$name" -f "$key"
 ssh-keygen -q -t ed25519 -N '' -C "$name host" -f "$root/$name-hostkey"
 printf 'ssh_deletekeys: false\n' >"$root/$name-cloud.cfg"
