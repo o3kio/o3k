@@ -163,7 +163,8 @@ specs_end = installer.index('# Client credentials for the public OpenStack CLI',
 specs = installer[specs_start:specs_end]
 assert 'declare -A config_file_spec_seen=()' in specs
 assert 'config_file_specs=("${unique_config_file_specs[@]}")' in specs
-assert specs.count('storage/o3k-storage.env') == 2  # selected by EA identity and native storage
+assert specs.count('config_file_specs+=(installation-identity.json installation-local.key storage/ownership.key storage/o3k-storage.env)') == 1
+assert specs.count('config_file_specs+=(storage/o3k-storage.env storage/controller-client.pem storage/controller-client-key.pem)') == 1
 PY
 # scope_marker() digest for the default executor namespace "o3k".
 [[ "$(printf %s o3k | sha256sum | awk '{print $1}')" == "57998bfb2d2157322c5cc8d1025fe01edf9f08baa6524dacc97923b371915951" ]]
