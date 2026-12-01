@@ -348,7 +348,14 @@ impl PlacementLedger {
         }
         let record = self
             .repository
-            .register_provider(node_id, &inventory_records(&inventories))
+            .register_provider_with_context(
+                node_id,
+                &inventory_records(&inventories),
+                &o3k_store::ProviderMutationContext {
+                    origin: "placement-api".to_owned(),
+                    ..Default::default()
+                },
+            )
             .await
             .map_err(map_store_error)?;
         provider_from_record(&record)
