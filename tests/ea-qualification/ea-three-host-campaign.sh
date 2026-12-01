@@ -31,11 +31,14 @@ for p in "${providers[@]}"; do [[ "$p" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo 'inval
 required_classes="${EA_REQUIRED_RESOURCE_CLASSES:-VCPU,MEMORY_MB,DISK_GB}"
 IFS=',' read -r -a required <<<"$required_classes"
 for class in "${required[@]}"; do [[ "$class" =~ ^[A-Za-z0-9_:-]+$ ]] || { echo 'invalid required resource class' >&2; exit 2; }; done
+: "${EA_COMPUTE_EPOCHS_DIR:?EA_COMPUTE_EPOCHS_DIR must contain one authenticated epoch file per provider}"
+[[ -d "$EA_COMPUTE_EPOCHS_DIR" && ! -L "$EA_COMPUTE_EPOCHS_DIR" ]] || { echo 'compute epoch directory is missing or unsafe' >&2; exit 2; }
 
 run_os() { local out=$1; shift; openstack "$@" >"$EA_EVIDENCE_DIR/$out"; }
 json_array() { jq -e 'type == "array"' "$EA_EVIDENCE_DIR/$1" >/dev/null; }
 
 preflight() {
+  openstack token issue -f json >"$EA_EVIDENCE_DIR/authentication.json" || { echo 'authenticated API preflight failed' >&2; return 1; }
   run_os endpoint-list.json endpoint list -f json
   run_os compute-services.json compute service list -f json
   run_os providers.json resource provider list --sort-column name -f json
@@ -43,8 +46,16 @@ preflight() {
   jq -e 'map(select((.State // .state // "" | ascii_downcase) == "up" and ((.Status // .status // "") | ascii_downcase) == "enabled")) | length >= 3' "$EA_EVIDENCE_DIR/compute-services.json" >/dev/null || { echo 'fewer than three enabled/up compute services' >&2; return 1; }
   local expected_json
   expected_json=$(printf '%s\n' "${providers[@]}" | jq -R . | jq -s .)
-  jq -e --argjson expected "$expected_json" 'map(.uuid // .UUID // .id // .ID) as $ids | all($expected[]; . as $wanted | ([ $ids[] | select(. == $wanted) ] | length == 1))' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || { echo 'expected providers not present exactly once' >&2; return 1; }
+  jq -e --argjson expected "$expected_json" 'map(.uuid // .UUID // .id // .ID) as $ids | all($ids[]; tostring | test("^[0-9a-fA-F-]{36}$")) and (($ids | unique | length) == ($ids | length)) and all($expected[]; . as $wanted | ([ $ids[] | select(. == $wanted) ] | length == 1))' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || { echo 'expected providers not present exactly once or IDs malformed/duplicated' >&2; return 1; }
+  jq -e --slurpfile services "$EA_EVIDENCE_DIR/compute-services.json" 'all(.[]; (.name // .Name) as $n | any($services[0][]; ((.Host // .host // "") == $n) and ((.State // .state // "" | ascii_downcase) == "up") and (((.Status // .status // "") | ascii_downcase) == "enabled")))' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || { echo 'canonical providers are not all enabled/up' >&2; return 1; }
   jq -e 'all(.[]; ((.generation // .Generation) != null) and (((.generation // .Generation) | tonumber) >= 0))' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || { echo 'provider generation is missing or invalid' >&2; return 1; }
+  sudo -n systemctl is-active --quiet postgresql.service || { echo 'PostgreSQL service is not active' >&2; return 1; }
+  sudo -n -u postgres psql -Atqc 'show server_version_num' >"$EA_EVIDENCE_DIR/postgresql-version.txt" || { echo 'PostgreSQL version probe failed' >&2; return 1; }
+  grep -Eq '^160[0-9]{3}$' "$EA_EVIDENCE_DIR/postgresql-version.txt" || { echo 'three-host campaign requires PostgreSQL 16' >&2; return 1; }
+  [[ -n "${EA_STORAGE_LOCALITY:-}" ]] || { echo 'storage locality probe is missing' >&2; return 1; }
+  [[ -n "${EA_GUEST_NETWORK_CHECK:-}" ]] || { echo 'guest network connectivity probe is missing' >&2; return 1; }
+  printf '%s\n' "$EA_STORAGE_LOCALITY" >"$EA_EVIDENCE_DIR/storage-locality.txt"
+  printf '%s\n' "$EA_GUEST_NETWORK_CHECK" >"$EA_EVIDENCE_DIR/guest-network-connectivity.txt"
 }
 
 placement_evidence() {
@@ -64,6 +75,14 @@ placement_evidence() {
         ($entry.usage // $entry.Usage) as $used |
         ($used != null) and (($used | tonumber) >= 0) and (($used | tonumber) <= ((.total // .Total) | tonumber)))
     ' "$EA_EVIDENCE_DIR/inventory-$p.json" >/dev/null || { echo "invalid inventory/usage comparison for $p" >&2; return 1; }
+  done
+  : >"$EA_EVIDENCE_DIR/compute-agent-epochs.tsv"
+  for p in "${providers[@]}"; do
+    epoch_file="$EA_COMPUTE_EPOCHS_DIR/$p"
+    [[ -f "$epoch_file" && ! -L "$epoch_file" ]] || { echo "missing authenticated epoch for $p" >&2; return 1; }
+    epoch="$(tr -d '[:space:]' <"$epoch_file")"
+    [[ "$epoch" =~ ^[A-Za-z0-9._:-]{1,128}$ ]] || { echo "malformed authenticated epoch for $p" >&2; return 1; }
+    printf '%s\t%s\n' "$p" "$epoch" >>"$EA_EVIDENCE_DIR/compute-agent-epochs.tsv"
   done
   run_os server-list.json server list --long -f json
   run_os network-list.json network list -f json
@@ -146,9 +165,9 @@ lifecycle() {
 }
 
 case "$1" in
-  preflight) preflight ;;
-  evidence) preflight && placement_evidence ;;
-  lifecycle) preflight; lifecycle ;;
+  preflight) preflight || exit $? ;;
+  evidence) preflight || exit $?; placement_evidence || exit $? ;;
+  lifecycle) preflight || exit $?; lifecycle || exit $? ;;
   *) usage ;;
 esac
 printf '%s\n' "three-host campaign $1 evidence: $EA_EVIDENCE_DIR"
