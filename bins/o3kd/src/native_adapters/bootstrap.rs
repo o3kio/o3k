@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -7,6 +8,15 @@ use async_trait::async_trait;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+fn installation_diagnostic_identity() -> Option<String> {
+    let data_dir = std::env::var_os("O3K_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/var/lib/o3k"));
+    o3k_store::installation_token(&data_dir)
+        .ok()
+        .map(|token| token.iter().map(|byte| format!("{byte:02x}")).collect())
+}
 
 use o3k_kernel::{
     AuthContext, BootstrapPhase, BootstrapState, BuildingBlock, BuildingBlockState, OwnershipScope,
@@ -893,18 +903,23 @@ impl BootstrapWorkflow for BootstrapAdapter {
             .register_provider_hierarchical_with_context(
                 &request.agent_id,
                 parse_inventory(&request.inventories),
-                None,
-                BTreeSet::new(),
-                request.failure_domain_id.iter().cloned().collect(),
-                request.region.as_deref(),
-                &o3k_store::ProviderMutationContext {
-                    origin: "authenticated-join".to_owned(),
-                    agent_id: Some(request.agent_id.clone()),
-                    agent_epoch: Some(request.agent_epoch.clone()),
-                    bootstrap_phase: Some(
-                        "agent-registration-then-provider-registration".to_owned(),
-                    ),
-                    ..Default::default()
+                o3k_placement::ProviderRegistrationMetadata {
+                    parent_provider_id: None,
+                    traits: &BTreeSet::new(),
+                    failure_domains: &request.failure_domain_id.iter().cloned().collect(),
+                    location: request.region.as_deref(),
+                    mutation_context: &o3k_store::ProviderMutationContext {
+                        origin: "authenticated-join".to_owned(),
+                        site_identity: Some(state.cloud_identity_id.clone()),
+                        installation_identity: installation_diagnostic_identity(),
+                        request_id: Some(request_id.to_owned()),
+                        agent_id: Some(request.agent_id.clone()),
+                        agent_epoch: Some(request.agent_epoch.clone()),
+                        bootstrap_phase: Some(
+                            "agent-registration-then-provider-registration".to_owned(),
+                        ),
+                        ..Default::default()
+                    },
                 },
             )
             .await

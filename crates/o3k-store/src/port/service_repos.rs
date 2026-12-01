@@ -839,6 +839,21 @@ pub trait PlacementRepository: Send + Sync {
         failure_domains: &[String],
         location: Option<&str>,
     ) -> Result<PlacementProviderRecord, StoreError>;
+    async fn register_provider_metadata_with_context(
+        &self,
+        metadata: crate::PlacementProviderMetadata<'_>,
+        _context: &crate::ProviderMutationContext,
+    ) -> Result<PlacementProviderRecord, StoreError> {
+        self.register_provider_metadata(
+            metadata.node_id,
+            metadata.inventories,
+            metadata.parent_provider_id,
+            metadata.traits,
+            metadata.failure_domains,
+            metadata.location,
+        )
+        .await
+    }
     async fn update_provider_metadata(
         &self,
         provider_id: &str,

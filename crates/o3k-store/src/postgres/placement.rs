@@ -65,6 +65,72 @@ async fn log_provider_registration_failure(
     .bind(node_id)
     .fetch_all(&store.pool)
     .await;
+    let (rows, existing_provider_rows_status) = match existing {
+        Ok(existing) => {
+            let rows = existing
+                .iter()
+                .map(|row| {
+                    Ok(format!(
+                        "id={} node_id={} state={} generation={}",
+                        bounded_log_value(&row.try_get::<String, _>("id")?, 128),
+                        bounded_log_value(&row.try_get::<String, _>("node_id")?, 128),
+                        bounded_log_value(&row.try_get::<String, _>("state")?, 64),
+                        row.try_get::<i64, _>("generation")?
+                    ))
+                })
+                .collect::<Result<Vec<_>, sqlx::Error>>();
+            match rows {
+                Ok(rows) => (rows, "available"),
+                Err(_) => (Vec::new(), "row_decode_failed"),
+            }
+        }
+        Err(query_error) => {
+            let (_, _, query_error_kind) = provider_registration_error_fields(&query_error);
+            (Vec::new(), query_error_kind)
+        }
+    };
+    let (sqlstate, constraint, error_kind) = provider_registration_error_fields(error);
+    tracing::warn!(
+        target: "o3k.placement.registration",
+        operation,
+        site_identity = "unavailable",
+        installation_identity = "unavailable",
+        request_id = "unavailable",
+        bootstrap_phase = "unavailable",
+        controller_instance_id = ?std::env::var("O3K_CONTROLLER_INSTANCE_ID").ok().map(|value| bounded_log_value(&value, 128)),
+        process_id = std::process::id(),
+        node_id = %bounded_log_value(node_id, 128),
+        sqlstate = ?sqlstate.as_deref().map(|value| bounded_log_value(value, 32)),
+        constraint = ?constraint.as_deref().map(|value| bounded_log_value(value, 128)),
+        error_kind,
+        existing_provider_rows = ?rows,
+        existing_provider_rows_status,
+        "placement provider mutation failed"
+    );
+}
+
+async fn log_provider_registration_failure_with_context(
+    store: &PostgresStore,
+    operation: &'static str,
+    node_id: &str,
+    context: &crate::ProviderMutationContext,
+    error: &StoreError,
+) {
+    let (sqlstate, constraint, error_kind) = match error {
+        StoreError::Database(database) => {
+            let (sqlstate, constraint, kind) = provider_registration_error_fields(database);
+            (sqlstate, constraint, kind)
+        }
+        StoreError::Corrupt(_) => (None, None, "corrupt_state"),
+        StoreError::PlacementProviderNotFound => (None, None, "provider_not_found"),
+        _ => (None, None, "store_error"),
+    };
+    let existing = sqlx::query(
+        "SELECT id, node_id, state, generation FROM placement_providers WHERE node_id = $1 ORDER BY id LIMIT 16",
+    )
+    .bind(node_id)
+    .fetch_all(&store.pool)
+    .await;
     let (existing, existing_provider_rows_status) = match existing {
         Ok(rows) => (rows, "available"),
         Err(query_error) => {
@@ -84,23 +150,28 @@ async fn log_provider_registration_failure(
             )
         })
         .collect::<Vec<_>>();
-    let (sqlstate, constraint, error_kind) = provider_registration_error_fields(error);
     tracing::warn!(
         target: "o3k.placement.registration",
         operation,
-        site_identity = "unavailable",
-        installation_identity = "unavailable",
-        request_id = "unavailable",
-        bootstrap_phase = "unavailable",
+        origin = %bounded_log_value(&context.origin, 64),
+        site_identity = ?context.site_identity.as_deref().map(|value| bounded_log_value(value, 128)),
+        installation_identity = ?context.installation_identity.as_deref().map(|value| bounded_log_value(value, 128)),
+        request_id = ?context.request_id.as_deref().map(|value| bounded_log_value(value, 128)),
+        operation_id = ?context.operation_id.as_deref().map(|value| bounded_log_value(value, 128)),
+        bootstrap_phase = ?context.bootstrap_phase.as_deref().map(|value| bounded_log_value(value, 64)),
         controller_instance_id = ?std::env::var("O3K_CONTROLLER_INSTANCE_ID").ok().map(|value| bounded_log_value(&value, 128)),
         process_id = std::process::id(),
-        node_id = %bounded_log_value(node_id, 128),
+        canonical_node_id = %bounded_log_value(node_id, 128),
+        requested_provider_id = %bounded_log_value(node_id, 128),
+        authenticated_agent_identity = ?context.agent_id.as_deref().map(|value| bounded_log_value(value, 128)),
+        authenticated_agent_epoch = ?context.agent_epoch.as_deref().map(|value| bounded_log_value(value, 64)),
         sqlstate = ?sqlstate.as_deref().map(|value| bounded_log_value(value, 32)),
         constraint = ?constraint.as_deref().map(|value| bounded_log_value(value, 128)),
         error_kind,
+        transaction_outcome = "failed_or_unknown",
         existing_provider_rows = ?rows,
         existing_provider_rows_status,
-        "placement provider mutation failed"
+        "correlated placement provider mutation failure"
     );
 }
 
@@ -394,26 +465,14 @@ impl PlacementRepository for PostgresStore {
     ) -> Result<PlacementProviderRecord, StoreError> {
         let result = self.register_provider(node_id, inventories).await;
         if let Err(error) = &result {
-            // The mutation implementation retains its existing fail-closed
-            // diagnostics. This correlated event carries the origin context
-            // across the repository boundary without exposing credentials.
-            tracing::warn!(
-                target: "o3k.placement.registration",
-                origin = %bounded_log_value(&context.origin, 64),
-                requested_provider_id = %bounded_log_value(node_id, 128),
-                operation_id = ?context.operation_id.as_deref().map(|value| bounded_log_value(value, 128)),
-                request_id = ?context.request_id.as_deref().map(|value| bounded_log_value(value, 128)),
-                agent_id = ?context.agent_id.as_deref().map(|value| bounded_log_value(value, 128)),
-                agent_epoch = ?context.agent_epoch.as_deref().map(|value| bounded_log_value(value, 64)),
-                bootstrap_phase = ?context.bootstrap_phase.as_deref().map(|value| bounded_log_value(value, 64)),
-                error_category = match error {
-                    crate::StoreError::Database(_) => "database",
-                    crate::StoreError::Corrupt(_) => "corrupt_state",
-                    crate::StoreError::PlacementProviderNotFound => "provider_not_found",
-                    _ => "store_error",
-                },
-                "placement provider mutation context"
-            );
+            log_provider_registration_failure_with_context(
+                self,
+                "register_provider",
+                node_id,
+                context,
+                error,
+            )
+            .await;
         }
         result
     }
@@ -661,6 +720,34 @@ impl PlacementRepository for PostgresStore {
         self.get_provider(&provider_id)
             .await?
             .ok_or(StoreError::PlacementProviderNotFound)
+    }
+
+    async fn register_provider_metadata_with_context(
+        &self,
+        metadata: crate::PlacementProviderMetadata<'_>,
+        context: &crate::ProviderMutationContext,
+    ) -> Result<PlacementProviderRecord, StoreError> {
+        let result = self
+            .register_provider_metadata(
+                metadata.node_id,
+                metadata.inventories,
+                metadata.parent_provider_id,
+                metadata.traits,
+                metadata.failure_domains,
+                metadata.location,
+            )
+            .await;
+        if let Err(error) = &result {
+            log_provider_registration_failure_with_context(
+                self,
+                "register_provider_metadata",
+                metadata.node_id,
+                context,
+                error,
+            )
+            .await;
+        }
+        result
     }
 
     async fn update_provider_metadata(
