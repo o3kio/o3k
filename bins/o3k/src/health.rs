@@ -49,28 +49,29 @@ fn configured_endpoint() -> String {
     )
 }
 
+fn read_operator_token_file(path: &str) -> Option<String> {
+    if !path.starts_with('/') {
+        return None;
+    }
+    let metadata = fs::symlink_metadata(path).ok()?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > 8192 {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if metadata.permissions().mode() & 0o077 != 0 || metadata.uid() != 0 {
+            return None;
+        }
+    }
+    fs::read_to_string(path).ok()
+}
+
 fn operator_token() -> Option<String> {
     std::env::var("O3K_OPERATOR_TOKEN")
         .ok()
         .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            let path = std::env::var("O3K_OPERATOR_TOKEN_FILE").ok()?;
-            if !path.starts_with('/') {
-                return None;
-            }
-            let metadata = fs::metadata(&path).ok()?;
-            if !metadata.is_file() || metadata.len() > 8192 {
-                return None;
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if metadata.permissions().mode() & 0o077 != 0 {
-                    return None;
-                }
-            }
-            fs::read_to_string(path).ok()
-        })
+        .or_else(|| read_operator_token_file(&std::env::var("O3K_OPERATOR_TOKEN_FILE").ok()?))
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty() && !value.contains(['\r', '\n']))
 }
@@ -635,5 +636,21 @@ mod tests {
         assert!(super::tls_get_with_ca(&url, None, Some(&dir.path().join("ca.pem"))).is_err());
         assert!(started.elapsed() < std::time::Duration::from_secs(4));
         join.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn operator_token_file_rejects_symlink_and_insecure_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("token");
+        std::fs::write(&target, "secret").unwrap();
+        std::fs::set_permissions(&target, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(super::read_operator_token_file(link.to_str().unwrap()).is_none());
+        std::fs::set_permissions(&target, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+            .unwrap();
+        assert!(super::read_operator_token_file(target.to_str().unwrap()).is_none());
     }
 }
