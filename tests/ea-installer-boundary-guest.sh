@@ -265,13 +265,19 @@ if test -f /usr/local/share/o3k/release-manifest.json; then
   sed -n '1,8p' /usr/local/share/o3k/release-manifest.json
   printf '%s\n' 'release_manifest_end'
 fi
+if test -f "$HOME/o3k-ea-1268/statement"; then
+  python3 - <<'PY'
+import json
+v=json.load(open('/home/eaoperator/o3k-ea-1268/statement', encoding='utf-8'))
+print('observed_statement_tree_id=' + str(v.get('tree_id', '')))
+PY
+fi
 if test -f /usr/local/share/o3k/release-manifest.json; then
   python3 - <<'PY'
 import json
 p='/usr/local/share/o3k/release-manifest.json'
 v=json.load(open(p, encoding='utf-8'))
-print('observed_manifest_source_sha=' + str(v.get('source_sha', '')))
-print('observed_manifest_tree_id=' + str(v.get('tree_id', '')))
+print('observed_manifest_source_commit=' + str(v.get('source_commit', '')))
 PY
 fi
 if test -f /etc/o3k/installation-identity.json; then
@@ -307,6 +313,8 @@ for kind, prefix in [('storage','o3k_storage_'),('pool','o3k_pool_')]:
  print('expected_'+kind+'_tag='+prefix+hmac.new(k, (i+'\0'+n+'\0'+kind+'\0').encode(), hashlib.sha256).hexdigest())
 PY
 fi
+printf 'observed_vg_tags='; vgs --noheadings --options tags --select "vg_name=${O3K_LVM_VOLUME_GROUP:-}" 2>/dev/null | tr -d '[:space:]' || true; printf '\n'
+printf 'observed_pool_tags='; lvs --noheadings --options tags --select "vg_name=${O3K_LVM_VOLUME_GROUP:-} && lv_name=${O3K_LVM_THIN_POOL:-}" 2>/dev/null | tr -d '[:space:]' || true; printf '\n'
 REMOTE_STATE
 }
 
@@ -382,11 +390,19 @@ if "transaction_contents_begin\n" in text:
 if transaction.get("artifact_sha256") != artifact: raise SystemExit(1)
 if not transaction.get("phase") or transaction.get("phase") == "absent": raise SystemExit(1)
 if "absent /etc/o3k/installation-identity.json" in text: raise SystemExit(1)
+observed_source = next((line.split("=", 1)[1] for line in text.splitlines() if line.startswith("observed_manifest_source_commit=")), "")
+if observed_source != source: raise SystemExit(1)
+observed_tree = next((line.split("=", 1)[1] for line in text.splitlines() if line.startswith("observed_statement_tree_id=")), "")
+if observed_tree != tree: raise SystemExit(1)
+if not any(line.startswith("observed_installation_id=") and line.split("=", 1)[1] for line in text.splitlines()): raise SystemExit(1)
 storage = {}
 if "storage_scope_begin\n" in text:
     raw = text.split("storage_scope_begin\n", 1)[1].split("storage_scope_end", 1)[0]
     storage = dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
 if not storage.get("O3K_STORAGE_VOLUME_GROUP") or not storage.get("O3K_STORAGE_THIN_POOL") or not storage.get("O3K_STORAGE_INSTALLATION_ID_FILE"): raise SystemExit(1)
+observed_vg = next((line.split("=", 1)[1] for line in text.splitlines() if line.startswith("observed_vg_tags=")), "")
+observed_pool = next((line.split("=", 1)[1] for line in text.splitlines() if line.startswith("observed_pool_tags=")), "")
+if not observed_vg or not observed_pool or "o3k_storage_" not in observed_vg or "o3k_pool_" not in observed_pool: raise SystemExit(1)
 migration_digest = hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
 if migration_digest != expected_migration_digest: raise SystemExit(1)
 services = dict(line[8:].split(" state=", 1) for line in text.splitlines() if line.startswith("service=") and " state=" in line)
@@ -399,7 +415,7 @@ snapshot = {
     "migrations": {"status": "complete", "applied": rows, "digest_sha256": migration_digest},
     "services": {"status": "pass", "observed": services},
     "readiness": {"status": "pass", "api": "healthz", "api_status": 0},
-    "storage_ownership": {"status": "pass", "foreign_resources_unchanged": True, "foreign_fixture_sha256": hashlib.sha256(pathlib.Path(before).read_bytes()).hexdigest(), "volume_group": storage["O3K_STORAGE_VOLUME_GROUP"], "thin_pool": storage["O3K_STORAGE_THIN_POOL"]},
+    "storage_ownership": {"status": "pass", "foreign_resources_unchanged": True, "foreign_fixture_sha256": hashlib.sha256(pathlib.Path(before).read_bytes()).hexdigest(), "volume_group": storage["O3K_STORAGE_VOLUME_GROUP"], "thin_pool": storage["O3K_STORAGE_THIN_POOL"], "vg_tags": observed_vg, "pool_tags": observed_pool},
 }
 pathlib.Path(out).write_text(json.dumps(snapshot, sort_keys=True) + "\n", encoding="utf-8")
 PY

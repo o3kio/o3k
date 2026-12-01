@@ -41,10 +41,10 @@ if not data["storage_ownership"].get("volume_group") or not data["storage_owners
     raise SystemExit("storage ownership binding is incomplete")
 state = root / "state-after-retry.txt"
 observed = dict(line.split("=", 1) for line in state.read_text().splitlines() if "=" in line)
-if observed.get("observed_manifest_source_sha") != data["source_sha"]:
+if observed.get("observed_manifest_source_commit") != data["source_sha"]:
     raise SystemExit("source revision was not observed from installed manifest")
-if observed.get("observed_manifest_tree_id") != data["tree_id"]:
-    raise SystemExit("source tree was not observed from installed manifest")
+if observed.get("observed_statement_tree_id") != data["tree_id"]:
+    raise SystemExit("tree identity was not observed from signed admission statement")
 if not observed.get("observed_installation_id"):
     raise SystemExit("installation identity was not observed")
 expected_vg = observed.get("expected_storage_tag")

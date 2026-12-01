@@ -5,8 +5,8 @@ trap 'rm -rf "$root"' EXIT
 printf x >"$root/state-before-retry.tgz"
 printf x >"$root/state-after-retry.tgz"
 cat >"$root/state-after-retry.txt" <<'EOF'
-observed_manifest_source_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-observed_manifest_tree_id=cccccccccccccccccccccccccccccccccccccccc
+observed_manifest_source_commit=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+observed_statement_tree_id=cccccccccccccccccccccccccccccccccccccccc
 observed_installation_id=install-test
 expected_storage_tag=o3k_storage_test
 expected_pool_tag=o3k_pool_test
