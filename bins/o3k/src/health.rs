@@ -30,10 +30,10 @@ struct Report {
 }
 
 fn configured_endpoint() -> String {
-    if let Ok(url) = std::env::var("O3K_API_URL") {
-        if !url.trim().is_empty() {
-            return url.trim_end_matches('/').to_owned();
-        }
+    if let Ok(url) = std::env::var("O3K_API_URL")
+        && !url.trim().is_empty()
+    {
+        return url.trim_end_matches('/').to_owned();
     }
     let mut listen = None;
     if let Ok(contents) = fs::read_to_string("/etc/o3k/o3kd.env") {
@@ -101,7 +101,7 @@ fn projection_status(name: &str, body: &str) -> (&'static str, String) {
     if statuses.is_empty() {
         return ("unknown", format!("{name} payload has no status"));
     }
-    if statuses.iter().any(|status| *status == "unavailable") {
+    if statuses.contains(&"unavailable") {
         ("unavailable", "diagnostic authority unavailable".into())
     } else if statuses
         .iter()
