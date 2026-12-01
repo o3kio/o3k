@@ -1804,6 +1804,7 @@ dependencies = [
  "o3k-provider-contract",
  "o3k-store",
  "openssl",
+ "reqwest",
  "ring",
  "rustix 0.38.44",
  "serde",
