@@ -141,15 +141,19 @@ async fn log_provider_registration_failure_with_context(
     let rows = existing
         .iter()
         .map(|row| {
-            format!(
+            Ok(format!(
                 "id={} node_id={} state={} generation={}",
-                bounded_log_value(&row.get::<String, _>("id"), 128),
-                bounded_log_value(&row.get::<String, _>("node_id"), 128),
-                bounded_log_value(&row.get::<String, _>("state"), 64),
-                row.get::<i64, _>("generation")
-            )
+                bounded_log_value(&row.try_get::<String, _>("id")?, 128),
+                bounded_log_value(&row.try_get::<String, _>("node_id")?, 128),
+                bounded_log_value(&row.try_get::<String, _>("state")?, 64),
+                row.try_get::<i64, _>("generation")?
+            ))
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, sqlx::Error>>();
+    let (rows, existing_provider_rows_status) = match rows {
+        Ok(rows) => (rows, existing_provider_rows_status),
+        Err(_) => (Vec::new(), "row_decode_failed"),
+    };
     tracing::warn!(
         target: "o3k.placement.registration",
         operation,
