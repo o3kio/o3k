@@ -112,4 +112,6 @@ grep -Fq 'EA_WORKLOAD_SCRIPT' "$script"
 grep -Fq 'EA_WORKLOAD_SCRIPT_SHA256' "$script"
 grep -Fq 'tenant-workload' "$script"
 grep -Fq 'EA_ALLOW_MUTATION=1' "$script"
+grep -Fq 'cross-host-guest-connectivity.json' "$script"
+grep -Fq 'native-volume-locality.json' "$script"
 echo 'three-host campaign tests: PASS'

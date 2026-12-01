@@ -187,6 +187,10 @@ lifecycle() {
     return 1
   }
   run_tenant_workload
+  jq -n --arg reason 'cross-host guest east-west probe is not implemented by the bounded workload harness; the workload VM is intentionally separate from the three allocation-probed servers' \
+    '{status:"NOT_RUN",reason:$reason,release_acceptance:false}' >"$EA_EVIDENCE_DIR/cross-host-guest-connectivity.json"
+  jq -n --arg reason 'native volume lifecycle is exercised, but provider-local volume placement evidence is not exposed by the current API contract' \
+    '{status:"NOT_RUN",reason:$reason,release_acceptance:false}' >"$EA_EVIDENCE_DIR/native-volume-locality.json"
   printf '%s\n' "${created[@]}" >"$EA_EVIDENCE_DIR/$prefix-server-ids.txt"
   placement_evidence
 }

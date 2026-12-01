@@ -20,7 +20,12 @@ invokes `ea-workload.sh` in a separate evidence directory. That workload
 records tenant guest SSH/network reachability and native LVM volume create,
 attach, guest data checksum, detach, controller/storage restart, reattach and
 checksum verification. Its resources use a derived unique prefix and its own
-cleanup; no shared-storage claim is made.
+cleanup; no shared-storage claim is made. The campaign writes explicit
+`NOT_RUN` evidence for cross-host guest east-west connectivity because that
+requires a workload bound to the three scheduled server IDs, and for native
+volume provider-locality because the current public API does not expose that
+placement assertion. The single workload VM is never presented as evidence for
+those checks.
 
 The smallest falsifying tests are shell syntax, fake OpenStack evidence for
 three providers and positive inventory usage, and refusal to enter lifecycle
