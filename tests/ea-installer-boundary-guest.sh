@@ -323,6 +323,7 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   printf 'retry_status=%s\n' "$retry_status" >>"$boundary_root/status"
   capture_guest_state "$boundary_root/state-after-retry.txt"
   "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-after-retry.tgz" || retry_status=99
+  [[ -f "$boundary_root/post-retry-snapshot.json" && ! -L "$boundary_root/post-retry-snapshot.json" ]] || retry_status=99
   if [[ "$retry_status" == 0 ]]; then
     require_boundary_evidence "$boundary_root/state-after-retry.txt" || retry_status=99
   fi
