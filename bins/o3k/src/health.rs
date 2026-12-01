@@ -435,4 +435,39 @@ mod tests {
             super::tls_get("https://example.invalid", Some("Bearer bad\r\nX-Leak: yes")).is_err()
         );
     }
+
+    #[test]
+    fn tls_endpoint_parser_rejects_ambiguous_authorities_and_paths() {
+        for endpoint in [
+            "https://",
+            "https:///readyz",
+            "https://127.0.0.1:bad/readyz",
+            "https://2001:db8::1/readyz",
+            "https://[2001:db8::1/readyz",
+            "https://127.0.0.1/ready\r\nX-Leak: yes",
+        ] {
+            assert!(
+                super::tls_get(endpoint, None).is_err(),
+                "accepted {endpoint:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tls_endpoint_rejects_userinfo_query_and_fragment() {
+        for endpoint in [
+            "https://user:secret@example.invalid/readyz",
+            "https://example.invalid/readyz?token=secret",
+            "https://example.invalid/readyz#fragment",
+        ] {
+            assert!(
+                super::tls_get(endpoint, None).is_err(),
+                "accepted unsafe endpoint"
+            );
+            assert_eq!(
+                super::safe_endpoint(endpoint),
+                "<redacted-invalid-endpoint>"
+            );
+        }
+    }
 }
