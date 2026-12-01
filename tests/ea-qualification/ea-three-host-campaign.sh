@@ -87,11 +87,13 @@ placement_evidence() {
       (all($required[]; . as $wanted | any($inventory[]; ((.resource_class // .resource_class_name // .ResourceClass) == $wanted)))) and
       ($usage[0] // []) as $u |
       all($inventory[]; (.resource_class // .resource_class_name // .ResourceClass) as $class |
-        (.total // .Total) != null and ((.total // .Total | tonumber) > 0) and
+        (.total // .Total) as $raw_total |
+        ($raw_total != null) and (($raw_total | tonumber) as $total |
+          ($total > 0) and
         ([$u[] | select((.resource_class // .resource_class_name // .ResourceClass) == $class)] | length == 1) and
         ([$u[] | select((.resource_class // .resource_class_name // .ResourceClass) == $class)][0]) as $entry |
         ($entry.usage // $entry.Usage) as $used |
-        ($used != null) and (($used | tonumber) >= 0) and (($used | tonumber) <= ((.total // .Total) | tonumber)))
+        ($used != null) and (($used | tonumber) >= 0) and (($used | tonumber) <= $total)))
     ' "$EA_EVIDENCE_DIR/inventory-$p.json" >/dev/null || { echo "invalid inventory/usage comparison for $p" >&2; return 1; }
   done
   for class in "${required[@]}"; do
