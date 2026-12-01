@@ -80,7 +80,13 @@ fn operator_token() -> Option<String> {
         .filter(|value| !value.trim().is_empty())
         .or_else(|| read_operator_token_file(&std::env::var("O3K_OPERATOR_TOKEN_FILE").ok()?))
         .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty() && !value.contains(['\r', '\n']))
+        .filter(|value| !value.is_empty() && value.len() <= 8192 && !value.contains(['\r', '\n']))
+}
+
+fn endpoint_is_safe(endpoint: &str) -> bool {
+    !endpoint.is_empty()
+        && !endpoint.contains(['@', '?', '#', '\r', '\n'])
+        && (endpoint.starts_with("http://") || endpoint.starts_with("https://"))
 }
 
 fn safe_endpoint(endpoint: &str) -> String {
@@ -259,6 +265,23 @@ pub fn run(json: bool) -> ExitCode {
     let client = SystemHttpClient;
     let mut checks = BTreeMap::new();
     let mut unhealthy = false;
+    if !endpoint_is_safe(&endpoint) {
+        checks.insert(
+            "controller".into(),
+            Check {
+                status: "unknown",
+                detail: "configured API endpoint is invalid or contains credential/query data"
+                    .into(),
+            },
+        );
+        return render(json, safe_endpoint(&endpoint), checks, true);
+    }
+    // Use the same supported operator credential for readiness and diagnostic
+    // projections. Public readiness remains supported, while authenticated
+    // deployments no longer appear unhealthy solely because /readyz rejects
+    // anonymous requests.
+    let token = operator_token();
+    let auth_header = token.as_deref().map(|token| format!("Bearer {token}"));
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -278,9 +301,12 @@ pub fn run(json: bool) -> ExitCode {
     };
     let ready_url = endpoint.replace("/o3k/v1", "/readyz");
     let ready_result = if endpoint.starts_with("https://") {
-        tls_get(&ready_url, None)
+        tls_get(&ready_url, auth_header.as_deref())
     } else {
-        rt.block_on(client.get(&ready_url))
+        rt.block_on(client.get_with_header(
+            &ready_url,
+            auth_header.as_deref().map(|value| ("Authorization", value)),
+        ))
     };
     match ready_result {
         Ok(response) if response.status == 200 => {
@@ -323,7 +349,6 @@ pub fn run(json: bool) -> ExitCode {
             unhealthy = true;
         }
     }
-    let token = operator_token();
     for (name, path) in [
         ("control_plane", "/operator/diagnostics"),
         ("compute", "/operator/diagnostics/providers"),
@@ -554,6 +579,16 @@ mod tests {
         assert!(
             super::tls_get("https://example.invalid", Some("Bearer bad\r\nX-Leak: yes")).is_err()
         );
+        assert!(super::endpoint_is_safe("https://example.invalid/o3k/v1"));
+        assert!(!super::endpoint_is_safe(
+            "http://user:secret@example.invalid/o3k/v1"
+        ));
+        assert!(!super::endpoint_is_safe(
+            "http://example.invalid/o3k/v1?token=secret"
+        ));
+        assert!(!super::endpoint_is_safe(
+            "http://example.invalid/o3k/v1\r\nX-Leak: yes"
+        ));
     }
 
     #[test]
