@@ -23,19 +23,40 @@ fn log_sqlite_provider_failure(
     context: &crate::ProviderMutationContext,
     error: &StoreError,
 ) {
+    let bounded = |value: &str, limit: usize| {
+        let mut output = String::new();
+        for character in value.chars() {
+            if output.chars().count() >= limit {
+                output.push('…');
+                break;
+            }
+            output.push(if character.is_control() {
+                '�'
+            } else {
+                character
+            });
+        }
+        output
+    };
+    let optional = |value: Option<&String>, limit| {
+        value
+            .map(|value| bounded(value, limit))
+            .unwrap_or_else(|| "unavailable".to_owned())
+    };
     tracing::warn!(
         target: "o3k.placement.registration",
+        event_name = "provider_registration_diagnostic",
         operation,
-        origin = %context.origin,
-        site_identity = ?context.site_identity,
-        installation_identity = ?context.installation_identity,
-        operation_id = ?context.operation_id,
-        request_id = ?context.request_id,
-        bootstrap_phase = ?context.bootstrap_phase,
-        canonical_node_id = %node_id,
-        requested_provider_id = %node_id,
-        authenticated_agent_identity = ?context.agent_id,
-        authenticated_agent_epoch = ?context.agent_epoch,
+        origin = %bounded(&context.origin, 64),
+        site_identity = %optional(context.site_identity.as_ref(), 128),
+        installation_identity = %optional(context.installation_identity.as_ref(), 128),
+        operation_id = %optional(context.operation_id.as_ref(), 128),
+        request_id = %optional(context.request_id.as_ref(), 128),
+        bootstrap_phase = %optional(context.bootstrap_phase.as_ref(), 128),
+        canonical_node_id = %bounded(node_id, 128),
+        requested_provider_id = %bounded(node_id, 128),
+        authenticated_agent_identity = %optional(context.agent_id.as_ref(), 128),
+        authenticated_agent_epoch = %optional(context.agent_epoch.as_ref(), 64),
         sqlstate = "unavailable",
         constraint = "unavailable",
         transaction_outcome = "failed_or_unknown",
@@ -46,6 +67,10 @@ fn log_sqlite_provider_failure(
             StoreError::Database(_) => "database",
             _ => "store_error",
         },
+        existing_provider_rows = "unavailable",
+        existing_provider_rows_status = "sqlite_row_snapshot_not_collected",
+        controller_instance_id = "unavailable",
+        process_id = std::process::id(),
         "correlated SQLite placement provider mutation failure"
     );
 }
