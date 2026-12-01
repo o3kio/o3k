@@ -60,11 +60,18 @@ fn read_operator_token_file(path: &str) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        if metadata.permissions().mode() & 0o077 != 0 || metadata.uid() != 0 {
+        if metadata.permissions().mode() & 0o077 != 0
+            || !token_file_owner_matches_effective_uid(metadata.uid())
+        {
             return None;
         }
     }
     fs::read_to_string(path).ok()
+}
+
+#[cfg(unix)]
+fn token_file_owner_matches_effective_uid(owner_uid: u32) -> bool {
+    owner_uid == rustix::process::geteuid().as_raw()
 }
 
 fn operator_token() -> Option<String> {
@@ -652,5 +659,22 @@ mod tests {
         std::fs::set_permissions(&target, std::os::unix::fs::PermissionsExt::from_mode(0o644))
             .unwrap();
         assert!(super::read_operator_token_file(target.to_str().unwrap()).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn operator_token_file_requires_current_user_ownership() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("token");
+        std::fs::write(&target, "secret").unwrap();
+        std::fs::set_permissions(&target, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .unwrap();
+
+        let current_uid = rustix::process::geteuid().as_raw();
+        assert!(super::token_file_owner_matches_effective_uid(current_uid));
+        assert!(super::read_operator_token_file(target.to_str().unwrap()).is_some());
+        assert!(!super::token_file_owner_matches_effective_uid(
+            current_uid.saturating_add(1)
+        ));
     }
 }
