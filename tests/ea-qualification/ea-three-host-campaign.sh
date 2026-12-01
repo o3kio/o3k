@@ -10,10 +10,15 @@ usage() { echo "usage: $0 preflight|evidence|lifecycle" >&2; exit 2; }
 [[ $# -eq 1 ]] || usage
 command -v openstack >/dev/null || { echo 'openstack CLI is required' >&2; exit 1; }
 command -v jq >/dev/null || { echo 'jq is required' >&2; exit 1; }
+: "${EA_SOURCE_SHA:?EA_SOURCE_SHA must bind evidence to a source revision}"
+: "${EA_TREE_ID:?EA_TREE_ID must bind evidence to a source tree}"
+: "${EA_ARTIFACT_SHA256:?EA_ARTIFACT_SHA256 must bind evidence to the development artifact}"
+[[ "$EA_SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$EA_TREE_ID" =~ ^[0-9a-f]{40}$ && "$EA_ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo 'invalid source/tree/artifact binding' >&2; exit 2; }
 : "${EA_EVIDENCE_DIR:?EA_EVIDENCE_DIR must be an unused absolute directory}"
 : "${EA_EXPECTED_PROVIDERS:?EA_EXPECTED_PROVIDERS must list exactly three canonical provider IDs}"
 [[ "$EA_EVIDENCE_DIR" = /* && ! -e "$EA_EVIDENCE_DIR" && ! -L "$EA_EVIDENCE_DIR" ]] || { echo 'evidence directory must be unused' >&2; exit 2; }
 mkdir -m 700 -- "$EA_EVIDENCE_DIR"
+printf '{"source_sha":"%s","tree_id":"%s","artifact_sha256":"%s","release_acceptance":false}\n' "$EA_SOURCE_SHA" "$EA_TREE_ID" "$EA_ARTIFACT_SHA256" >"$EA_EVIDENCE_DIR/campaign-binding.json"
 IFS=',' read -r -a providers <<<"$EA_EXPECTED_PROVIDERS"
 [[ ${#providers[@]} -eq 3 ]] || { echo 'exactly three providers are required' >&2; exit 2; }
 for p in "${providers[@]}"; do [[ "$p" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo 'invalid provider ID' >&2; exit 2; }; done
@@ -31,6 +36,7 @@ preflight() {
   local expected_json
   expected_json=$(printf '%s\n' "${providers[@]}" | jq -R . | jq -s .)
   jq -e --argjson expected "$expected_json" 'map(.uuid // .UUID // .id // .ID) as $ids | all($expected[]; . as $wanted | ([ $ids[] | select(. == $wanted) ] | length == 1))' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || { echo 'expected providers not present exactly once' >&2; return 1; }
+  jq -e 'all(.[]; ((.generation // .Generation) != null) and (((.generation // .Generation) | tonumber) >= 0))' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || { echo 'provider generation is missing or invalid' >&2; return 1; }
 }
 
 placement_evidence() {
@@ -50,11 +56,41 @@ lifecycle() {
   local prefix=${EA_CAMPAIGN_PREFIX:-}
   [[ "$prefix" =~ ^o3k-ea-3h-[a-z0-9-]{1,24}$ ]] || { echo 'EA_CAMPAIGN_PREFIX must be a unique o3k-ea-3h-* value' >&2; return 2; }
   : "${EA_IMAGE:?EA_IMAGE is required for lifecycle mode}"; : "${EA_FLAVOR:?EA_FLAVOR is required for lifecycle mode}"; : "${EA_NETWORK:?EA_NETWORK is required for lifecycle mode}"
-  run_os "$prefix-server-create.json" server create --wait --image "$EA_IMAGE" --flavor "$EA_FLAVOR" --network "$EA_NETWORK" "$prefix-server" -f json
-  local id; id=$(jq -er '.id' "$EA_EVIDENCE_DIR/$prefix-server-create.json")
-  openstack server show "$id" -f json >"$EA_EVIDENCE_DIR/$prefix-server-active.json"
-  openstack server delete "$id"
-  printf '%s\n' "$id" >"$EA_EVIDENCE_DIR/$prefix-server-deleted.id"
+  local existing
+  existing=$(openstack server list -f json)
+  jq -e --arg prefix "$prefix-" 'any(.[]; ((.Name // .name // "") | startswith($prefix))) | not' <<<"$existing" >/dev/null || { echo 'campaign prefix already exists in server inventory' >&2; return 1; }
+  local -a created=()
+  cleanup() {
+    local id
+    for id in "${created[@]}"; do openstack server delete "$id" >/dev/null 2>&1 || true; done
+    for _ in {1..30}; do
+      local remaining; remaining=$(openstack server list -f json 2>/dev/null || echo '[]')
+      if jq -e --arg prefix "$prefix-" 'any(.[]; ((.Name // .name // "") | startswith($prefix))) | not' <<<"$remaining" >/dev/null; then return 0; fi
+      sleep 2
+    done
+    echo 'campaign cleanup did not confirm server absence' >&2
+    return 1
+  }
+  trap cleanup EXIT
+  local n id allocation
+  for n in 1 2 3; do
+    run_os "$prefix-server-$n-create.json" server create --wait --image "$EA_IMAGE" --flavor "$EA_FLAVOR" --network "$EA_NETWORK" "$prefix-server-$n" -f json
+    id=$(jq -er '.id' "$EA_EVIDENCE_DIR/$prefix-server-$n-create.json")
+    created+=("$id")
+    openstack server show "$id" -f json >"$EA_EVIDENCE_DIR/$prefix-server-$n-active.json"
+    openstack resource provider allocation show "$id" -f json >"$EA_EVIDENCE_DIR/$prefix-server-$n-allocation.json"
+    jq -e 'type == "object"' "$EA_EVIDENCE_DIR/$prefix-server-$n-allocation.json" >/dev/null || { echo "invalid allocation evidence for server $id" >&2; return 1; }
+  done
+  local expected_json
+  expected_json=$(printf '%s\n' "${providers[@]}" | jq -R . | jq -s .)
+  jq -s --argjson expected "$expected_json" '
+    [ .[] | .. | objects | (.resource_provider_uuid // .provider_uuid // empty) ] as $seen |
+    all($expected[]; . as $wanted | ([ $seen[] | select(. == $wanted) ] | length > 0))
+  ' "$EA_EVIDENCE_DIR/$prefix-server-1-allocation.json" "$EA_EVIDENCE_DIR/$prefix-server-2-allocation.json" "$EA_EVIDENCE_DIR/$prefix-server-3-allocation.json" >/dev/null || {
+    echo 'three-host lifecycle did not produce allocation evidence for every expected provider' >&2
+    return 1
+  }
+  printf '%s\n' "${created[@]}" >"$EA_EVIDENCE_DIR/$prefix-server-ids.txt"
   placement_evidence
 }
 

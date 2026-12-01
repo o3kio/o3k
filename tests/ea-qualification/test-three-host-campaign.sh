@@ -14,10 +14,13 @@ case "$*" in
   "resource provider list --sort-column name -f json") echo '[{"uuid":"p1","generation":1},{"uuid":"p2","generation":2},{"uuid":"p3","generation":3}]' ;;
   resource\ provider\ inventory\ list\ p1\ -f\ json|resource\ provider\ inventory\ list\ p2\ -f\ json|resource\ provider\ inventory\ list\ p3\ -f\ json) echo '[{"resource_class":"VCPU","total":4,"used":1},{"resource_class":"MEMORY_MB","total":1024,"used":0},{"resource_class":"DISK_GB","total":20,"used":2}]' ;;
   "server list --long -f json"|"network list -f json"|"volume list -f json"|"compute service list -f json") echo '[]' ;;
+  "server list -f json") if [[ "${EA_FAKE_COLLISION:-0}" == 1 ]]; then echo '[{"Name":"o3k-ea-3h-test-server-1"}]'; else echo '[]'; fi ;;
   *) echo "unexpected command: $*" >&2; exit 3 ;;
 esac
 EOF
 chmod +x "$tmp/bin/openstack"
-PATH="$tmp/bin:$PATH" EA_EVIDENCE_DIR="$tmp/evidence" EA_EXPECTED_PROVIDERS=p1,p2,p3 "$script" evidence
-if PATH="$tmp/bin:$PATH" EA_EVIDENCE_DIR="$tmp/blocked" EA_EXPECTED_PROVIDERS=p1,p2,p3 "$script" lifecycle; then echo 'lifecycle unexpectedly allowed' >&2; exit 1; fi
+common=(PATH="$tmp/bin:$PATH" EA_SOURCE_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa EA_TREE_ID=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb EA_ARTIFACT_SHA256=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc EA_EXPECTED_PROVIDERS=p1,p2,p3)
+env "${common[@]}" EA_EVIDENCE_DIR="$tmp/evidence" "$script" evidence
+if env "${common[@]}" EA_EVIDENCE_DIR="$tmp/blocked" EA_CAMPAIGN_PREFIX=o3k-ea-3h-test "$script" lifecycle; then echo 'lifecycle unexpectedly allowed' >&2; exit 1; fi
+if env "${common[@]}" EA_FAKE_COLLISION=1 EA_ALLOW_MUTATION=1 EA_EVIDENCE_DIR="$tmp/collision" EA_CAMPAIGN_PREFIX=o3k-ea-3h-test EA_IMAGE=image EA_FLAVOR=flavor EA_NETWORK=network "$script" lifecycle; then echo 'prefix collision unexpectedly allowed' >&2; exit 1; fi
 echo 'three-host campaign tests: PASS'
