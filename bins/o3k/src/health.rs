@@ -6,6 +6,7 @@
 
 use o3k::{HttpClient, SystemHttpClient};
 use serde::Serialize;
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::process::ExitCode;
@@ -60,11 +61,56 @@ fn operator_token() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+fn projection_status(name: &str, body: &str) -> (&'static str, String) {
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return ("unknown", "malformed diagnostic payload".into());
+    };
+    let mut statuses = Vec::new();
+    if let Some(status) = value.get("status").and_then(Value::as_str) {
+        statuses.push(status);
+    }
+    if let Some(items) = value.get("items").and_then(Value::as_array) {
+        statuses.extend(
+            items
+                .iter()
+                .filter_map(|item| item.get("status").and_then(Value::as_str)),
+        );
+    }
+    if statuses.is_empty() {
+        return ("unknown", format!("{name} payload has no status"));
+    }
+    if statuses.iter().any(|status| *status == "unavailable") {
+        ("unavailable", "diagnostic authority unavailable".into())
+    } else if statuses
+        .iter()
+        .any(|status| matches!(*status, "degraded" | "stale"))
+    {
+        ("unhealthy", "stale or degraded component observed".into())
+    } else if statuses.iter().all(|status| *status == "healthy") {
+        ("healthy", "authenticated projection healthy".into())
+    } else {
+        ("unknown", "diagnostic status is unknown".into())
+    }
+}
+
 pub fn run(json: bool) -> ExitCode {
     let endpoint = configured_endpoint();
     let client = SystemHttpClient;
     let mut checks = BTreeMap::new();
     let mut unhealthy = false;
+    if endpoint.starts_with("https://") {
+        // The shared operator HTTP seam is deliberately HTTP-only. Never
+        // downgrade a configured TLS endpoint to plaintext or claim that its
+        // certificate was validated.
+        checks.insert(
+            "controller".into(),
+            Check {
+                status: "unknown",
+                detail: "configured TLS endpoint requires a TLS-capable operator client".into(),
+            },
+        );
+        return render(json, endpoint, checks, true);
+    }
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -150,13 +196,11 @@ pub fn run(json: bool) -> ExitCode {
         ));
         match result {
             Ok(response) if response.status == 200 => {
-                checks.insert(
-                    name.into(),
-                    Check {
-                        status: "healthy",
-                        detail: "authenticated projection available".into(),
-                    },
-                );
+                let (status, detail) = projection_status(name, &response.body);
+                if status != "healthy" {
+                    unhealthy = true;
+                }
+                checks.insert(name.into(), Check { status, detail });
             }
             Ok(response) if response.status == 401 || response.status == 403 => {
                 checks.insert(
@@ -242,5 +286,22 @@ mod tests {
         // native API path when no environment override is present in CI.
         let endpoint = super::configured_endpoint();
         assert!(endpoint.ends_with("/o3k/v1"));
+    }
+
+    #[test]
+    fn projection_status_rejects_malformed_and_stale_payloads() {
+        assert_eq!(super::projection_status("capacity", "{}").0, "unknown");
+        assert_eq!(
+            super::projection_status("capacity", "not-json").0,
+            "unknown"
+        );
+        assert_eq!(
+            super::projection_status("providers", r#"{"items":[{"status":"stale"}]}"#).0,
+            "unhealthy"
+        );
+        assert_eq!(
+            super::projection_status("capacity", r#"{"status":"healthy"}"#).0,
+            "healthy"
+        );
     }
 }
