@@ -134,7 +134,7 @@ fn operator_password_credentials() -> Option<OperatorPasswordCredentials> {
         .ok()
         .is_some_and(|value| value.eq_ignore_ascii_case("all"));
     let project = project_id.as_deref().or(project_name.as_deref());
-    if !system_scope && project.is_none() {
+    if !system_scope && (project.is_none() || project_domain.is_none()) {
         return None;
     }
     let project = project.unwrap_or_default();
@@ -150,7 +150,7 @@ fn operator_password_credentials() -> Option<OperatorPasswordCredentials> {
             username.as_str(),
             project,
             user_domain.as_str(),
-            project_domain.as_deref().unwrap_or_default(),
+            project_domain.as_deref().unwrap_or(""),
         ]
         .iter()
         .any(|value| value.contains(['\r', '\n']))
