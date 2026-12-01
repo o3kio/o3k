@@ -647,6 +647,8 @@ jobs:
         run: bash tests/pp4-core-installer-contract.sh
       - name: Test EA storage admission LVM mutation fence
         run: bash tests/ea-storage-admission-fence.sh
+      - name: Test EA qualification pool reuse contract
+        run: bash tests/ea-qualification/test-pool-reuse-contract.sh
       - name: Test v2 release consumer trust negatives
         run: bash tests/release-consumer-trust.sh
   oci-identity-smoke:
