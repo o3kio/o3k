@@ -20,5 +20,11 @@ Falsification tests: reject unknown roles, reject compute on the fake profile,
 reject non-HTTPS endpoints, preserve the endpoint in the compute environment,
 and verify controller-only activation of `o3kd`.
 
+Current blocker: the existing issuer/CLI can issue a host-local certificate
+from a CSR and perform authenticated join, but the release installer has no
+safe remote orchestration for distributing each host's unique ID, controller
+CA, token, and private key. This must be implemented before remote guest
+qualification.
+
 Non-goals: HA, automatic evacuation, live migration, shared storage, new
 public APIs, arbitrary provider adoption, or a three-host qualification claim.
