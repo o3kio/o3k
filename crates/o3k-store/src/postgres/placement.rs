@@ -406,7 +406,12 @@ impl PlacementRepository for PostgresStore {
                 agent_id = ?context.agent_id.as_deref().map(|value| bounded_log_value(value, 128)),
                 agent_epoch = ?context.agent_epoch.as_deref().map(|value| bounded_log_value(value, 64)),
                 bootstrap_phase = ?context.bootstrap_phase.as_deref().map(|value| bounded_log_value(value, 64)),
-                error = %error,
+                error_category = match error {
+                    crate::StoreError::Database(_) => "database",
+                    crate::StoreError::Corrupt(_) => "corrupt_state",
+                    crate::StoreError::PlacementProviderNotFound => "provider_not_found",
+                    _ => "store_error",
+                },
                 "placement provider mutation context"
             );
         }
