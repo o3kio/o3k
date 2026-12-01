@@ -44,7 +44,9 @@ preflight() {
   run_os endpoint-list.json endpoint list -f json
   run_os compute-services.json compute service list -f json
   run_os providers.json resource provider list --sort-column name -f json
+  run_os placement-stats.json resource provider stats show -f json
   json_array endpoint-list.json; json_array compute-services.json; json_array providers.json
+  jq -e 'type == "object" and ((.vcpus // .VCPUs // .total_vcpus) | tonumber >= 0)' "$EA_EVIDENCE_DIR/placement-stats.json" >/dev/null || { echo 'canonical aggregate Placement stats are missing or malformed' >&2; return 1; }
   jq -e 'map(select((.State // .state // "" | ascii_downcase) == "up" and ((.Status // .status // "") | ascii_downcase) == "enabled")) | length >= 3' "$EA_EVIDENCE_DIR/compute-services.json" >/dev/null || { echo 'fewer than three enabled/up compute services' >&2; return 1; }
   local expected_json
   expected_json=$(printf '%s\n' "${providers[@]}" | jq -R . | jq -s .)
@@ -56,9 +58,15 @@ preflight() {
   grep -Eq '^160[0-9]{3}$' "$EA_EVIDENCE_DIR/postgresql-version.txt" || { echo 'three-host campaign requires PostgreSQL 16' >&2; return 1; }
   : "${EA_STORAGE_LOCALITY_PROBE:?EA_STORAGE_LOCALITY_PROBE must be executable}"
   : "${EA_GUEST_NETWORK_PROBE:?EA_GUEST_NETWORK_PROBE must be executable}"
+  : "${EA_STORAGE_LOCALITY_PROBE_SHA256:?EA_STORAGE_LOCALITY_PROBE_SHA256 must bind the locality probe}"
+  : "${EA_GUEST_NETWORK_PROBE_SHA256:?EA_GUEST_NETWORK_PROBE_SHA256 must bind the network probe}"
   [[ -x "$EA_STORAGE_LOCALITY_PROBE" && -x "$EA_GUEST_NETWORK_PROBE" ]] || { echo 'topology probes are not executable' >&2; return 1; }
+  [[ "$(stat -c '%a:%u' "$EA_STORAGE_LOCALITY_PROBE")" == "700:$(id -u)" && "$(sha256sum "$EA_STORAGE_LOCALITY_PROBE" | awk '{print $1}')" == "$EA_STORAGE_LOCALITY_PROBE_SHA256" ]] || { echo 'storage locality probe is not owned, mode-bound, or digest-bound' >&2; return 1; }
+  [[ "$(stat -c '%a:%u' "$EA_GUEST_NETWORK_PROBE")" == "700:$(id -u)" && "$(sha256sum "$EA_GUEST_NETWORK_PROBE" | awk '{print $1}')" == "$EA_GUEST_NETWORK_PROBE_SHA256" ]] || { echo 'guest network probe is not owned, mode-bound, or digest-bound' >&2; return 1; }
   "$EA_STORAGE_LOCALITY_PROBE" >"$EA_EVIDENCE_DIR/storage-locality.json" || { echo 'storage locality probe failed' >&2; return 1; }
   "$EA_GUEST_NETWORK_PROBE" >"$EA_EVIDENCE_DIR/guest-network-connectivity.json" || { echo 'guest network probe failed' >&2; return 1; }
+  jq -e 'type == "object" and (.status == "verified")' "$EA_EVIDENCE_DIR/storage-locality.json" >/dev/null || { echo 'storage locality probe schema invalid' >&2; return 1; }
+  jq -e 'type == "object" and (.status == "verified")' "$EA_EVIDENCE_DIR/guest-network-connectivity.json" >/dev/null || { echo 'guest network probe schema invalid' >&2; return 1; }
 }
 
 placement_evidence() {
@@ -82,6 +90,9 @@ placement_evidence() {
   for class in "${required[@]}"; do
     jq -s --arg class "$class" 'map(.[] | select((.resource_class // .resource_class_name // .ResourceClass) == $class) | (.total // .Total | tonumber)) | length == 3 and (add > 0)' "$EA_EVIDENCE_DIR"/inventory-*.json >/dev/null || { echo "aggregate Placement capacity is missing for $class" >&2; return 1; }
   done
+  sum_vcpu=$(jq -s 'map(.[] | select((.resource_class // .resource_class_name // .ResourceClass) == "VCPU") | (.total // .Total | tonumber)) | add' "$EA_EVIDENCE_DIR"/inventory-*.json)
+  aggregate_vcpu=$(jq -r '.vcpus // .VCPUs // .total_vcpus' "$EA_EVIDENCE_DIR/placement-stats.json")
+  [[ "$sum_vcpu" == "$aggregate_vcpu" ]] || { echo 'provider capacity does not match canonical aggregate Placement stats' >&2; return 1; }
   jq -s 'map(.[] | {total:((.total // .Total)|tonumber),reserved:((.reserved // .Reserved // 0)|tonumber),used:((.used // .Used // 0)|tonumber)}) | all(.[]; .reserved >= 0 and .used >= 0 and (.reserved + .used <= .total))' "$EA_EVIDENCE_DIR"/inventory-*.json >/dev/null || { echo 'Placement reserved/allocated capacity is inconsistent' >&2; return 1; }
   : >"$EA_EVIDENCE_DIR/compute-agent-epochs.tsv"
   for p in "${providers[@]}"; do

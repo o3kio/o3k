@@ -13,6 +13,7 @@ case "$*" in
   "endpoint list -f json") echo '[{"Service":"compute"}]' ;;
   "compute service list -f json") echo '[{"Host":"host-1","State":"up","Status":"enabled"},{"Host":"host-2","State":"up","Status":"enabled"},{"Host":"host-3","State":"up","Status":"enabled"}]' ;;
   "resource provider list --sort-column name -f json") echo '[{"uuid":"11111111-1111-1111-1111-111111111111","name":"host-1","generation":1},{"uuid":"22222222-2222-2222-2222-222222222222","name":"host-2","generation":2},{"uuid":"33333333-3333-3333-3333-333333333333","name":"host-3","generation":3}]' ;;
+  "resource provider stats show -f json") echo '{"vcpus":12,"memory_mb":3072,"disk_gb":60}' ;;
   resource\ provider\ inventory\ list\ *\ -f\ json) echo '[{"resource_class":"VCPU","total":4},{"resource_class":"MEMORY_MB","total":1024},{"resource_class":"DISK_GB","total":20}]' ;;
   resource\ provider\ usage\ show\ *\ -f\ json)
     case "${EA_FAKE_MODE:-success}" in
@@ -55,20 +56,22 @@ EOF
 chmod +x "$tmp/bin/curl"
 cat >"$tmp/storage-probe" <<'EOF'
 #!/usr/bin/env bash
-echo '{"locality":"verified"}'
+echo '{"status":"verified"}'
 EOF
 cat >"$tmp/network-probe" <<'EOF'
 #!/usr/bin/env bash
-echo '{"connectivity":"verified"}'
+echo '{"status":"verified"}'
 EOF
 chmod 700 "$tmp/storage-probe" "$tmp/network-probe"
+storage_probe_sha=$(sha256sum "$tmp/storage-probe" | awk '{print $1}')
+network_probe_sha=$(sha256sum "$tmp/network-probe" | awk '{print $1}')
 mkdir "$tmp/epochs"
 source_sha=$(git -C "$root" rev-parse HEAD)
 for provider in 11111111-1111-1111-1111-111111111111 22222222-2222-2222-2222-222222222222 33333333-3333-3333-3333-333333333333; do printf '{"provider_id":"%s","agent_id":"compute-agent","agent_epoch":"epoch-1","source_sha":"%s","observed_at":"2026-12-01T00:00:00Z"}\n' "$provider" "$source_sha" >"$tmp/epochs/$provider"; chmod 600 "$tmp/epochs/$provider"; done
 printf 'development artifact\n' >"$tmp/artifact"
 artifact_sha=$(sha256sum "$tmp/artifact" | awk '{print $1}')
 tree_id=$(git -C "$root" rev-parse "$source_sha^{tree}")
-common=(PATH="$tmp/bin:$PATH" EA_SOURCE_SHA="$source_sha" EA_TREE_ID="$tree_id" EA_ARTIFACT_SHA256="$artifact_sha" EA_ARTIFACT_FILE="$tmp/artifact" EA_EXPECTED_PROVIDERS=11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222,33333333-3333-3333-3333-333333333333 EA_COMPUTE_EPOCHS_DIR="$tmp/epochs" EA_API_HEALTH_URL=https://controller.example/health EA_STORAGE_LOCALITY_PROBE="$tmp/storage-probe" EA_GUEST_NETWORK_PROBE="$tmp/network-probe")
+common=(PATH="$tmp/bin:$PATH" EA_SOURCE_SHA="$source_sha" EA_TREE_ID="$tree_id" EA_ARTIFACT_SHA256="$artifact_sha" EA_ARTIFACT_FILE="$tmp/artifact" EA_EXPECTED_PROVIDERS=11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222,33333333-3333-3333-3333-333333333333 EA_COMPUTE_EPOCHS_DIR="$tmp/epochs" EA_API_HEALTH_URL=https://controller.example/health EA_STORAGE_LOCALITY_PROBE="$tmp/storage-probe" EA_GUEST_NETWORK_PROBE="$tmp/network-probe" EA_STORAGE_LOCALITY_PROBE_SHA256="$storage_probe_sha" EA_GUEST_NETWORK_PROBE_SHA256="$network_probe_sha")
 env "${common[@]}" EA_EVIDENCE_DIR="$tmp/evidence" "$script" evidence
 for mode in missing-usage legacy-used malformed-usage over-usage; do
   if env "${common[@]}" EA_FAKE_MODE="$mode" EA_EVIDENCE_DIR="$tmp/evidence-$mode" "$script" evidence; then
