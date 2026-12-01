@@ -28,5 +28,25 @@ safe remote orchestration for distributing each host's unique ID, controller
 CA, token, and private key. This must be implemented before remote guest
 qualification.
 
+Smallest required contract amendment before enabling compute role:
+
+1. The controller publishes one canonical HTTPS API authority and enrollment
+   authority; the join client must use TLS for both certificate enrollment and
+   bootstrap/join, with hostname derived from the validated controller URL.
+2. The installer accepts only a regular, root-owned, mode-restricted CA file
+   whose digest is transaction-bound; symlinks, writable anchors, malformed
+   URLs, mismatched hostnames, and duplicate agent IDs/epochs fail closed.
+3. Each compute transaction owns a unique agent ID, host-local private key,
+   CSR/certificate, and single-use enrollment token. Tokens never appear in
+   argv or logs. Retry resumes the exact transaction and cannot adopt another
+   identity.
+4. The controller persists the authorized certificate fingerprint and rejects
+   conflicting identity, epoch, or installation/site bindings before provider
+   mutation. The bootstrap/join API must expose an authenticated HTTPS client
+   transport rather than the current plaintext `SystemHttpClient` path.
+
+Until this amendment and implementation exist, `--role compute` is rejected
+before mutation and no remote topology claim is supported.
+
 Non-goals: HA, automatic evacuation, live migration, shared storage, new
 public APIs, arbitrary provider adoption, or a three-host qualification claim.
