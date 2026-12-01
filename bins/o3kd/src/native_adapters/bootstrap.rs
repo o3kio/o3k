@@ -744,7 +744,7 @@ impl BootstrapWorkflow for BootstrapAdapter {
                     o3k_compute_agent::certificate_der(request.certificate.as_bytes()),
                 )
             {
-                let _ = self
+                let replay_registration = self
                     .agents
                     .register_prepared(
                         &request.agent_id,
@@ -753,6 +753,34 @@ impl BootstrapWorkflow for BootstrapAdapter {
                         capabilities,
                     )
                     .await;
+                match replay_registration {
+                    Ok(_) => tracing::info!(
+                        target: "o3kd::bootstrap",
+                        origin = "authenticated_join_replay",
+                        bootstrap_phase = ?state.phase,
+                        canonical_node_id = %request.agent_id,
+                        agent_principal = %request.agent_id,
+                        agent_epoch = %request.agent_epoch,
+                        controller_instance_id = ?std::env::var("O3K_CONTROLLER_INSTANCE_ID").ok(),
+                        process_id = std::process::id(),
+                        enrollment_order = "agent_reprojection_before_building_block_readiness",
+                        "replayed agent registration succeeded"
+                    ),
+                    Err(_error) => tracing::warn!(
+                        target: "o3kd::bootstrap",
+                        origin = "authenticated_join_replay",
+                        bootstrap_phase = ?state.phase,
+                        canonical_node_id = %request.agent_id,
+                        agent_principal = %request.agent_id,
+                        agent_epoch = %request.agent_epoch,
+                        controller_instance_id = ?std::env::var("O3K_CONTROLLER_INSTANCE_ID").ok(),
+                        process_id = std::process::id(),
+                        transaction_outcome = "replay_registration_rejected",
+                        enrollment_order = "agent_reprojection_before_building_block_readiness",
+                        error_kind = "agent_registration_error",
+                        "replayed agent registration failed"
+                    ),
+                }
             }
             let block_id = Uuid::new_v5(
                 &Uuid::NAMESPACE_URL,
