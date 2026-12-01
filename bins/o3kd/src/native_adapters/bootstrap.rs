@@ -890,13 +890,22 @@ impl BootstrapWorkflow for BootstrapAdapter {
             .map_err(|_| BootstrapFailure::Unauthorized)?;
         let provider = self
             .placement
-            .register_provider_hierarchical(
+            .register_provider_hierarchical_with_context(
                 &request.agent_id,
                 parse_inventory(&request.inventories),
                 None,
                 BTreeSet::new(),
                 request.failure_domain_id.iter().cloned().collect(),
                 request.region.as_deref(),
+                &o3k_store::ProviderMutationContext {
+                    origin: "authenticated-join".to_owned(),
+                    agent_id: Some(request.agent_id.clone()),
+                    agent_epoch: Some(request.agent_epoch.clone()),
+                    bootstrap_phase: Some(
+                        "agent-registration-then-provider-registration".to_owned(),
+                    ),
+                    ..Default::default()
+                },
             )
             .await
             .map_err(|error| {
