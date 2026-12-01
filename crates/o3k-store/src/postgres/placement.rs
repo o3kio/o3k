@@ -1917,7 +1917,16 @@ impl PostgresStore {
 
 #[cfg(test)]
 mod tests {
-    use super::provider_registration_error_fields;
+    use super::{bounded_log_value, provider_registration_error_fields};
+
+    #[test]
+    fn provider_registration_diagnostics_bound_and_sanitize_identifiers() {
+        let value = "node\nsecret-password-should-not-expand";
+        let bounded = bounded_log_value(value, 8);
+        assert_eq!(bounded, "node�sec…");
+        assert!(!bounded.contains("password"));
+        assert!(bounded.chars().count() <= 9);
+    }
 
     #[test]
     fn provider_registration_diagnostics_do_not_copy_protocol_details() {
