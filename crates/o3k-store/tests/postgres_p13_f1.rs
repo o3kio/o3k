@@ -225,9 +225,16 @@ async fn postgres_p13_f1_concurrent_equivalent_registration_converges() {
     let store = PostgresStore::connect_pool(pool.clone())
         .await
         .expect("run canonical migrations");
+    let inventories = vec![o3k_store::PlacementInventoryRecord {
+        resource_class: "VCPU".to_owned(),
+        total: 4,
+        reserved: 0,
+        allocation_ratio: 1.0,
+        used: 0,
+    }];
     let (left, right) = tokio::join!(
-        store.register_provider("equivalent-node", &[]),
-        store.register_provider("equivalent-node", &[])
+        store.register_provider("equivalent-node", &inventories),
+        store.register_provider("equivalent-node", &inventories)
     );
     assert!(
         left.is_ok(),
@@ -244,6 +251,12 @@ async fn postgres_p13_f1_concurrent_equivalent_registration_converges() {
     .await
     .expect("count equivalent canonical providers");
     assert_eq!(rows, 1);
+    let provider = store
+        .get_provider("equivalent-node")
+        .await
+        .expect("read converged provider")
+        .expect("converged provider exists");
+    assert_eq!(provider.inventories, inventories);
 }
 
 #[tokio::test]
