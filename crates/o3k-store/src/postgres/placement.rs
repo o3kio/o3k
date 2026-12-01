@@ -320,7 +320,7 @@ impl PlacementRepository for PostgresStore {
 
         let id: String = row.get("id");
         for inv in inventories {
-            sqlx::query(
+            let result = sqlx::query(
                 "INSERT INTO placement_inventories (provider_id, resource_class, total, reserved, allocation_ratio, used)
                  VALUES ($1, $2, $3, $4, $5, $6)
                  ON CONFLICT (provider_id, resource_class) DO UPDATE
@@ -333,11 +333,25 @@ impl PlacementRepository for PostgresStore {
             .bind(inv.allocation_ratio)
             .bind(inv.used as i64)
             .execute(&mut *tx)
-            .await
-            .map_err(StoreError::Database)?;
+            .await;
+            if let Err(error) = result {
+                drop(tx);
+                log_provider_registration_failure(
+                    self,
+                    "register_provider.inventory",
+                    node_id,
+                    &error,
+                )
+                .await;
+                return Err(StoreError::Database(error));
+            }
         }
 
-        tx.commit().await.map_err(StoreError::Database)?;
+        if let Err(error) = tx.commit().await {
+            log_provider_registration_failure(self, "register_provider.commit", node_id, &error)
+                .await;
+            return Err(StoreError::Database(error));
+        }
         self.get_provider(&id)
             .await?
             .ok_or(StoreError::PlacementProviderNotFound)
@@ -387,7 +401,7 @@ impl PlacementRepository for PostgresStore {
         let provider_id: String = row.get("id");
         let provider_generation: i64 = row.get("generation");
         for inv in inventories {
-            sqlx::query(
+            let result = sqlx::query(
                 "INSERT INTO placement_inventories (provider_id, resource_class, total, reserved, allocation_ratio, used)
                  VALUES ($1, $2, $3, $4, $5, $6)
                  ON CONFLICT (provider_id, resource_class) DO UPDATE
@@ -401,8 +415,18 @@ impl PlacementRepository for PostgresStore {
             .bind(inv.allocation_ratio)
             .bind(inv.used as i64)
             .execute(&mut *tx)
-            .await
-            .map_err(StoreError::Database)?;
+            .await;
+            if let Err(error) = result {
+                drop(tx);
+                log_provider_registration_failure(
+                    self,
+                    "register_provider_metadata.inventory",
+                    node_id,
+                    &error,
+                )
+                .await;
+                return Err(StoreError::Database(error));
+            }
         }
         if let Some(parent) = parent_provider_id {
             let exists: Option<String> =
@@ -497,7 +521,16 @@ impl PlacementRepository for PostgresStore {
             .await
             .map_err(StoreError::Database)?;
         }
-        tx.commit().await.map_err(StoreError::Database)?;
+        if let Err(error) = tx.commit().await {
+            log_provider_registration_failure(
+                self,
+                "register_provider_metadata.commit",
+                node_id,
+                &error,
+            )
+            .await;
+            return Err(StoreError::Database(error));
+        }
         self.get_provider(&provider_id)
             .await?
             .ok_or(StoreError::PlacementProviderNotFound)
@@ -562,7 +595,7 @@ impl PlacementRepository for PostgresStore {
 
         let id: String = row.get("id");
         for inv in inventories {
-            sqlx::query(
+            let result = sqlx::query(
                 "INSERT INTO placement_inventories (provider_id, resource_class, total, reserved, allocation_ratio, used)
                  VALUES ($1, $2, $3, $4, $5, $6)
                  ON CONFLICT (provider_id, resource_class) DO UPDATE
@@ -575,11 +608,19 @@ impl PlacementRepository for PostgresStore {
             .bind(inv.allocation_ratio)
             .bind(inv.used as i64)
             .execute(&mut *tx)
-            .await
-            .map_err(StoreError::Database)?;
+            .await;
+            if let Err(error) = result {
+                drop(tx);
+                log_provider_registration_failure(self, "sync_provider.inventory", node_id, &error)
+                    .await;
+                return Err(StoreError::Database(error));
+            }
         }
 
-        tx.commit().await.map_err(StoreError::Database)?;
+        if let Err(error) = tx.commit().await {
+            log_provider_registration_failure(self, "sync_provider.commit", node_id, &error).await;
+            return Err(StoreError::Database(error));
+        }
         self.get_provider(&id)
             .await?
             .ok_or(StoreError::PlacementProviderNotFound)
