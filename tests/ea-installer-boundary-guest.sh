@@ -108,7 +108,8 @@ for key in ("archive_sha256", "bundle_manifest_sha256", "installer_sha256"):
     if not isinstance(statement[key], str) or not re.fullmatch(r"[0-9a-f]{64}", statement[key]):
         raise SystemExit("invalid statement digest")
 PY
-"$O3K_EA_VERIFY_SCRIPT" "$O3K_EA_ARTIFACT" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" || {
+"$O3K_EA_VERIFY_SCRIPT" "$O3K_EA_ARTIFACT" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" \
+  "$O3K_EA_STATEMENT" "$O3K_EA_SIGNATURE" "$O3K_EA_PUBLIC_KEY" || {
   echo 'NOT_RUN: signed artifact statement verification failed' >&2; exit 78;
 }
 expected_bundle_manifest_sha256="$(python3 - "$O3K_EA_STATEMENT" <<'PY'
