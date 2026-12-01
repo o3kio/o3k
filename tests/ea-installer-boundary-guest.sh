@@ -265,6 +265,23 @@ if test -f /usr/local/share/o3k/release-manifest.json; then
   sed -n '1,8p' /usr/local/share/o3k/release-manifest.json
   printf '%s\n' 'release_manifest_end'
 fi
+if test -f /usr/local/share/o3k/release-manifest.json; then
+  python3 - <<'PY'
+import json
+p='/usr/local/share/o3k/release-manifest.json'
+v=json.load(open(p, encoding='utf-8'))
+print('observed_manifest_source_sha=' + str(v.get('source_sha', '')))
+print('observed_manifest_tree_id=' + str(v.get('tree_id', '')))
+PY
+fi
+if test -f /etc/o3k/installation-identity.json; then
+  python3 - <<'PY'
+import json
+v=json.load(open('/etc/o3k/installation-identity.json', encoding='utf-8'))
+payload=v.get('payload', {})
+print('observed_installation_id=' + str(payload.get('installation_id', '')))
+PY
+fi
 pvs --reportformat json -o pv_name,vg_name,pv_attr,pv_size,pv_free 2>&1 || true
 vgs --reportformat json -o vg_name,pv_count,lv_count,vg_attr,vg_size,vg_free,vg_tags 2>&1 || true
 lvs --reportformat json -o vg_name,lv_name,lv_attr,lv_size,lv_tags 2>&1 || true
@@ -279,6 +296,17 @@ printf '%s\n' migration_rows_begin
 sudo -n -u postgres psql -d o3k -Atqc 'select version,description,encode(checksum,\'hex\'),success from _sqlx_migrations order by version'
 printf '%s\n' migration_rows_end
 if test -f /etc/o3k/storage/o3k-storage.env; then printf '%s\n' storage_scope_begin; grep -E '^O3K_STORAGE_(VOLUME_GROUP|THIN_POOL|NAMESPACE|INSTALLATION_ID_FILE)=' /etc/o3k/storage/o3k-storage.env || true; printf '%s\n' storage_scope_end; fi
+if test -f /etc/o3k/installation-identity.json && test -f /etc/o3k/storage/ownership.key; then
+  python3 - <<'PY'
+import hashlib, hmac, json
+v=json.load(open('/etc/o3k/installation-identity.json', encoding='utf-8'))
+i=v.get('payload', {}).get('installation_id', '')
+k=open('/etc/o3k/storage/ownership.key','rb').read().strip()
+n='o3k'
+for kind, prefix in [('storage','o3k_storage_'),('pool','o3k_pool_')]:
+ print('expected_'+kind+'_tag='+prefix+hmac.new(k, (i+'\0'+n+'\0'+kind+'\0').encode(), hashlib.sha256).hexdigest())
+PY
+fi
 REMOTE_STATE
 }
 

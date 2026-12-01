@@ -39,4 +39,20 @@ if data["storage_ownership"].get("foreign_resources_unchanged") is not True:
     raise SystemExit("foreign-state preservation is unproven")
 if not data["storage_ownership"].get("volume_group") or not data["storage_ownership"].get("thin_pool"):
     raise SystemExit("storage ownership binding is incomplete")
+state = root / "state-after-retry.txt"
+observed = dict(line.split("=", 1) for line in state.read_text().splitlines() if "=" in line)
+if observed.get("observed_manifest_source_sha") != data["source_sha"]:
+    raise SystemExit("source revision was not observed from installed manifest")
+if observed.get("observed_manifest_tree_id") != data["tree_id"]:
+    raise SystemExit("source tree was not observed from installed manifest")
+if not observed.get("observed_installation_id"):
+    raise SystemExit("installation identity was not observed")
+expected_vg = observed.get("expected_storage_tag")
+expected_pool = observed.get("expected_pool_tag")
+if not expected_vg or not expected_pool:
+    raise SystemExit("derived ownership tags were not observed")
+if expected_vg not in data["storage_ownership"].get("vg_tags", ""):
+    raise SystemExit("VG tag does not match derived authenticated scope")
+if expected_pool not in data["storage_ownership"].get("pool_tags", ""):
+    raise SystemExit("thin-pool tag does not match derived authenticated scope")
 print("PASS")
