@@ -21,6 +21,7 @@ struct ProviderRegistrationDiagnostic {
     agent_epoch: String,
     site_identity: String,
     installation_identity: String,
+    controller_instance_id: String,
 }
 
 struct ProviderRegistrationFailure<'a> {
@@ -51,6 +52,10 @@ impl ProviderRegistrationDiagnostic {
             agent_epoch: value(context.agent_epoch.as_ref(), 64),
             site_identity: value(context.site_identity.as_ref(), 128),
             installation_identity: value(context.installation_identity.as_ref(), 128),
+            controller_instance_id: std::env::var("O3K_CONTROLLER_INSTANCE_ID")
+                .ok()
+                .map(|value| bounded_log_value(&value, 128))
+                .unwrap_or_else(|| "unavailable".to_owned()),
         }
     }
 
@@ -76,7 +81,7 @@ impl ProviderRegistrationDiagnostic {
             bootstrap_phase = failure.bootstrap_phase,
             existing_provider_rows = failure.rows,
             existing_provider_rows_status = failure.rows_status,
-            controller_instance_id = "unavailable",
+            controller_instance_id = %self.controller_instance_id,
             process_id = std::process::id(),
         );
     }
