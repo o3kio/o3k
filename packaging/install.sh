@@ -1120,7 +1120,6 @@ PY
     # exact PV nodes resolved below. LVM metadata operations use these nodes
     # and /dev/mapper/control; guest/VM attachment never grants the executor
     # broad access to unrelated dm devices.
-    install -d -o root -g root -m 0755 /etc/systemd/system/o3k-storage.service.d
     # DevicePolicy=closed also hides the physical PV(s) that LVM must open
     # while creating/removing thin LVs. Resolve them from the operator-selected
     # VG rather than allowing all block devices. A VG with no discoverable PV
@@ -1139,12 +1138,6 @@ PY
         echo "storage installer: configured VG resolved an invalid physical volume" >&2
         exit 1
       }
-    done <<<"$storage_pv_paths"
-    cat > /etc/systemd/system/o3k-storage.service.d/lvm-devices.conf <<EOF
-[Service]
-EOF
-    while IFS= read -r storage_pv_path; do
-      printf 'DeviceAllow=%s rw\n' "$storage_pv_path" >> /etc/systemd/system/o3k-storage.service.d/lvm-devices.conf
     done <<<"$storage_pv_paths"
     # Thin-pool activation also opens its exact dm mapper nodes. dmsetup does
     # not accept VG/LV syntax on stock Ubuntu 24.04/Debian 12, so ask LVM for
@@ -1238,6 +1231,16 @@ EOF
         echo "storage installer: selected thin pool has a conflicting O3K ownership tag" >&2; exit 2;
       }
     done <<<"$existing_pool_tags"
+    # Publish the device-policy drop-in only after all foreign-state and
+    # ownership admission checks have passed. A rejected invocation must not
+    # leave a durable installer-owned systemd file behind.
+    install -d -o root -g root -m 0755 /etc/systemd/system/o3k-storage.service.d
+    cat > /etc/systemd/system/o3k-storage.service.d/lvm-devices.conf <<EOF
+[Service]
+EOF
+    while IFS= read -r storage_pv_path; do
+      printf 'DeviceAllow=%s rw\n' "$storage_pv_path" >> /etc/systemd/system/o3k-storage.service.d/lvm-devices.conf
+    done <<<"$storage_pv_paths"
     vgchange --addtag "o3k_storage_${storage_scope_hex}" "$O3K_LVM_VOLUME_GROUP" >/dev/null || {
       echo "storage installer: unable to apply the O3K storage scope tag to VG $O3K_LVM_VOLUME_GROUP" >&2
       exit 1
