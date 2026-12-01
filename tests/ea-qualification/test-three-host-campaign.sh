@@ -24,15 +24,18 @@ case "$*" in
   "server list --long -f json"|"network list -f json"|"volume list -f json"|"compute service list -f json") echo '[]' ;;
   "server list -f json")
     if [[ "${EA_FAKE_COLLISION:-0}" == 1 ]]; then echo '[{"Name":"o3k-ea-3h-test-server-1"}]';
+    elif [[ "${EA_FAKE_MODE:-}" == cleanup-foreign-race && -e "${EA_FAKE_STATE:?}" ]]; then
+      if [[ -e "${EA_FAKE_STATE}.deleted" ]]; then echo '[{"id":"foreign-2","name":"o3k-ea-3h-test-server-foreign"}]';
+      else echo '[{"id":"server-1","name":"o3k-ea-3h-test-server-1"},{"id":"foreign-2","name":"o3k-ea-3h-test-server-foreign"}]'; fi
     elif [[ "${EA_FAKE_MODE:-}" == cleanup-list-fail ]]; then
       n=$(($(cat "${EA_FAKE_STATE:?}" 2>/dev/null || echo 0) + 1)); echo "$n" >"$EA_FAKE_STATE"
       (( n > 1 )) && { echo 'forbidden' >&2; exit 7; }
       echo '[]'
     else echo '[]'; fi ;;
-  server\ create\ --wait\ *) echo '{"id":"server-1","name":"o3k-ea-3h-test-server-1"}' ;;
+  server\ create\ --wait\ *) [[ "${EA_FAKE_MODE:-}" == cleanup-foreign-race ]] && : >"${EA_FAKE_STATE:?}"; echo '{"id":"server-1","name":"o3k-ea-3h-test-server-1"}' ;;
   server\ show\ *) echo '{}' ;;
   resource\ provider\ allocation\ show\ *) echo '{}' ;;
-  server\ delete\ *) [[ "${EA_FAKE_MODE:-}" == cleanup-delete-fail ]] && exit 8; echo '{}' ;;
+  server\ delete\ *) [[ "${EA_FAKE_MODE:-}" == cleanup-delete-fail ]] && exit 8; [[ "${EA_FAKE_MODE:-}" == cleanup-foreign-race ]] && : >"${EA_FAKE_STATE}.deleted"; printf '%s\n' "$3" >>"${EA_FAKE_DELETES:?}"; echo '{}' ;;
   *) echo "unexpected command: $*" >&2; exit 3 ;;
 esac
 EOF
@@ -55,4 +58,8 @@ for mode in cleanup-list-fail cleanup-delete-fail; do
     echo "cleanup failure unexpectedly passed: $mode" >&2; exit 1
   fi
 done
+if env "${common[@]}" EA_FAKE_MODE=cleanup-foreign-race EA_FAKE_STATE="$tmp/foreign-race-state" EA_FAKE_DELETES="$tmp/foreign-race-deletes" EA_ALLOW_MUTATION=1 EA_EVIDENCE_DIR="$tmp/foreign-race" EA_CAMPAIGN_PREFIX=o3k-ea-3h-test EA_IMAGE=image EA_FLAVOR=flavor EA_NETWORK=network "$script" lifecycle; then
+  echo 'cleanup accepted a concurrent foreign campaign-prefix server' >&2; exit 1
+fi
+[[ "$(cat "$tmp/foreign-race-deletes")" == server-1 ]] || { echo 'cleanup deleted a server outside this invocation' >&2; exit 1; }
 echo 'three-host campaign tests: PASS'
