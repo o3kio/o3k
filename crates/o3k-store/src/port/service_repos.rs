@@ -902,6 +902,13 @@ pub trait PlacementRepository: Send + Sync {
         durable_consumer_ids: &[String],
     ) -> Result<PlacementReconcileRecord, StoreError>;
     async fn import_provider(&self, provider: &PlacementProviderRecord) -> Result<(), StoreError>;
+    async fn import_provider_with_context(
+        &self,
+        provider: &PlacementProviderRecord,
+        _context: &crate::ProviderMutationContext,
+    ) -> Result<(), StoreError> {
+        self.import_provider(provider).await
+    }
 }
 
 /// The persistence surface of the compute application service.

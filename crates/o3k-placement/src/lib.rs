@@ -1005,8 +1005,13 @@ async fn import_legacy_files(
             {
                 continue;
             }
+            let import_context = o3k_store::ProviderMutationContext {
+                origin: "legacy-import".to_owned(),
+                bootstrap_phase: Some("placement-legacy-import".to_owned()),
+                ..Default::default()
+            };
             repository
-                .import_provider(&provider_to_record(provider))
+                .import_provider_with_context(&provider_to_record(provider), &import_context)
                 .await
                 .map_err(map_store_error)?;
             imported.insert(key.clone());

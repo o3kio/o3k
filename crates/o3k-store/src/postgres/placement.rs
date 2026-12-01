@@ -1572,6 +1572,25 @@ impl PlacementRepository for PostgresStore {
         }
         Ok(())
     }
+
+    async fn import_provider_with_context(
+        &self,
+        provider: &PlacementProviderRecord,
+        context: &crate::ProviderMutationContext,
+    ) -> Result<(), StoreError> {
+        let result = self.import_provider(provider).await;
+        if let Err(error) = &result {
+            log_provider_registration_failure_with_context(
+                self,
+                "import_provider",
+                &provider.node_id,
+                context,
+                error,
+            )
+            .await;
+        }
+        result
+    }
 }
 
 impl PostgresStore {
