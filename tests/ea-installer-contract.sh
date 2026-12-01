@@ -213,6 +213,10 @@ vg_tag = installer.index('vgchange --addtag "o3k_storage_${storage_scope_hex}"')
 assert inventory < vg_tag
 assert 'configured VG contains foreign or non-thin-pool logical volume' in installer[inventory:vg_tag]
 assert 'storage_lv_attr" == t*' in installer[inventory:vg_tag]
+config_admission = installer.index('# Publish installation-local storage configuration only after')
+config_publication = installer.index('>"$CONFIG_DIR/storage/o3k-storage.env"', config_admission)
+ownership_fence = installer.index('existing_pool_tags=', inventory)
+assert inventory < ownership_fence < config_admission < config_publication < vg_tag
 PY
 grep -Fq 'unwrap_or_else(|_| "/var/lib/o3k/storage/journal.json".into())' "$ROOT/bins/o3k-storage/src/main.rs"
 grep -Fq 'if [[ "$EA_INSTALL" == 1 ]]; then' "$ROOT/packaging/install.sh"

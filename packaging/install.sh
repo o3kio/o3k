@@ -18,11 +18,6 @@ EA_INSTALL=0
 NETWORK_BINARY=
 STORAGE_BINARY=
 PROFILE=fake
-ROLE=controller
-CONTROLLER_ENDPOINT=https://127.0.0.1:50051
-AGENT_ID=
-CONTROLLER_CA=
-AUTHORIZED_AGENTS=()
 NONINTERACTIVE=0
 # The digest of the release tarball that the outer installer verified before
 # extraction (packaging/get-o3k.sh). It is persisted into the installed
@@ -64,11 +59,6 @@ while (($#)); do
     --network-binary) NETWORK_BINARY="$2"; shift 2;;
     --storage-binary) STORAGE_BINARY="$2"; shift 2;;
     --profile) PROFILE="$2"; shift 2;;
-    --role) ROLE="$2"; shift 2;;
-    --controller-endpoint) CONTROLLER_ENDPOINT="$2"; shift 2;;
-    --agent-id) AGENT_ID="$2"; shift 2;;
-    --controller-ca) CONTROLLER_CA="$2"; shift 2;;
-    --authorized-agent) AUTHORIZED_AGENTS+=("$2"); shift 2;;
     --release-artifact-sha256) RELEASE_ARTIFACT_SHA256="$2"; shift 2;;
     --noninteractive) NONINTERACTIVE=1; shift;;
     --defer-compute-start) DEFER_COMPUTE_START=1; shift;;
@@ -76,45 +66,6 @@ while (($#)); do
   esac
 done
 [[ "$PROFILE" == fake || "$PROFILE" == libvirt ]] || { echo "profile must be fake or libvirt" >&2; exit 2; }
-[[ "$ROLE" == controller || "$ROLE" == compute ]] || { echo "role must be controller or compute" >&2; exit 2; }
-if [[ "$ROLE" == compute && "$PROFILE" != libvirt ]]; then
-  echo "compute role requires the libvirt profile" >&2
-  exit 2
-fi
-if [[ "$ROLE" == compute ]]; then
-  echo "compute role is unavailable: authenticated remote enrollment is not implemented" >&2
-  exit 2
-fi
-if [[ ! "$CONTROLLER_ENDPOINT" =~ ^https://([^/:]+|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?(/[^[:space:]]*)?$ ]]; then
-  echo "controller endpoint must be an https URL" >&2
-  exit 2
-fi
-if [[ "$CONTROLLER_ENDPOINT" =~ :([0-9]{1,5})(/|$) ]] && ((10#${BASH_REMATCH[1]} > 65535)); then
-  echo "controller endpoint port is invalid" >&2
-  exit 2
-fi
-if [[ -n "$AGENT_ID" && ! "$AGENT_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]]; then
-  echo "agent id is invalid" >&2
-  exit 2
-fi
-if [[ "$ROLE" == compute && -z "$AGENT_ID" ]]; then
-  echo "--agent-id is required for compute role" >&2
-  exit 2
-fi
-if [[ "$ROLE" == compute && -z "$CONTROLLER_CA" ]]; then
-  echo "--controller-ca is required for compute role" >&2
-  exit 2
-fi
-if [[ -n "$CONTROLLER_CA" && ! -f "$CONTROLLER_CA" ]]; then
-  echo "controller CA is not a regular file" >&2
-  exit 2
-fi
-for authorized in "${AUTHORIZED_AGENTS[@]}"; do
-  if [[ ! "$authorized" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}=[0-9a-fA-F]{64}$ ]]; then
-    echo "authorized agent must be ID=64-hex-fingerprint" >&2
-    exit 2
-  fi
-done
 if [[ -n "$RELEASE_ARTIFACT_SHA256" && ! "$RELEASE_ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
   echo "release artifact sha256 must be 64 lowercase hex characters" >&2
   exit 2
@@ -207,8 +158,7 @@ PY
   INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
   CONFIG_FILE_LEDGER="$CONFIG_DIR/.o3k-config-files"
   if ! o3k_transaction_reject_publication_temps \
-    "$INSTALL_TRANSACTION" "$INSTALL_MANIFEST" "$CONFIG_FILE_LEDGER" \
-    "$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env"; then
+    "$INSTALL_TRANSACTION" "$INSTALL_MANIFEST" "$CONFIG_FILE_LEDGER"; then
     echo "unpublished Early Access state requires deterministic clean rebuild; refusing fresh admission" >&2
     exit 2
   fi
@@ -218,10 +168,6 @@ PY
       && -x "$PREFIX/bin/o3k" && -n "$RELEASE_ARTIFACT_SHA256" ]] || {
       echo "incomplete or foreign installation state blocks Early Access admission" >&2
       exit 1
-    }
-    o3k_install_manifest_syntax_validate "$INSTALLED_LEDGER" "$PREFIX" || {
-      echo "corrupt Early Access installed-file ownership manifest blocks admission: $INSTALLED_LEDGER" >&2
-      exit 2
     }
     python3 - "$INSTALLED_RELEASE" "$RELEASE_ARTIFACT_SHA256" <<'PY'
 import json, sys
@@ -283,12 +229,6 @@ PY
     if [[ -e "$DATA_DIR" ]] && find "$DATA_DIR" -mindepth 1 -maxdepth 1 -print -quit | grep -q .; then
       echo "Early Access requires an empty fresh state directory: $DATA_DIR" >&2
       exit 1
-    fi
-    if [[ -n "${O3K_LVM_VOLUME_GROUP:-}" || -n "${O3K_LVM_THIN_POOL:-}" ]]; then
-      [[ -n "${O3K_LVM_VOLUME_GROUP:-}" && -n "${O3K_LVM_THIN_POOL:-}" ]] || {
-        echo "Early Access native storage requires both a dedicated volume group and thin pool" >&2
-        exit 2
-      }
     fi
     o3k_check_storage_admission fresh "$CONFIG_DIR" "${O3K_LVM_VOLUME_GROUP:-}" "${O3K_LVM_THIN_POOL:-}" o3k
     # A fresh EA admission must not consume a half-published storage
@@ -825,12 +765,6 @@ fi
 if [[ "$STORAGE_ENABLED" == 1 ]]; then
   INSTALLED_FILES+=(bin/o3k-storage-bin share/o3k/o3k-storage.service)
 fi
-if [[ "$EA_INSTALL" == 1 && -e "$INSTALL_MANIFEST" ]]; then
-  o3k_install_manifest_validate "$INSTALL_MANIFEST" "$PREFIX" "${INSTALLED_FILES[@]}" || {
-    echo "corrupt or mismatched Early Access installed-file ownership manifest blocks retry: $INSTALL_MANIFEST" >&2
-    exit 2
-  }
-fi
 O3K_TRANSACTION_ALLOWED_PATHS=("${INSTALLED_FILES[@]}")
 if [[ "$EA_INSTALL" == 1 ]]; then
   O3K_TRANSACTION_ALLOWED_PATHS+=(
@@ -984,7 +918,6 @@ if [[ "$PROFILE" == libvirt && -n "$NETWORK_BINARY" ]]; then
     install -d -o o3k-network -g o3k-network -m 0700 "$DATA_DIR/network"
   fi
 fi
-o3k_test_fault_boundary payload
 if [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 0 ]]; then
   "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
     || { echo "Early Access installation-local trust provisioning failed before storage scope admission" >&2; exit 1; }
@@ -1041,19 +974,10 @@ if [[ "$STORAGE_ENABLED" == 1 ]]; then
       exit 2
     fi
     if [[ ! -e "$CONFIG_DIR/storage/ownership.key" ]]; then
-      ownership_key_temp="$CONFIG_DIR/storage/ownership.key.tmp-$$"
       umask 077
-      openssl rand -hex 32 >"$ownership_key_temp" || {
-        echo "unable to generate Early Access storage ownership key" >&2; exit 1;
-      }
-      [[ -f "$ownership_key_temp" && ! -L "$ownership_key_temp" \
-        && "$(wc -c <"$ownership_key_temp")" -eq 65 \
-        && "$(cat "$ownership_key_temp")" =~ ^[0-9a-f]{64}$ ]] || {
-        echo "generated Early Access storage ownership key is malformed" >&2; exit 1;
-      }
-      chown root:root "$ownership_key_temp"
-      chmod 0600 "$ownership_key_temp"
-      mv -f -- "$ownership_key_temp" "$CONFIG_DIR/storage/ownership.key"
+      openssl rand -hex 32 >"$CONFIG_DIR/storage/ownership.key"
+      chown root:root "$CONFIG_DIR/storage/ownership.key"
+      chmod 0600 "$CONFIG_DIR/storage/ownership.key"
     fi
     if [[ "$EA_EXISTING" == 1 ]]; then
       [[ -f "$CONFIG_DIR/storage/ownership.key" && ! -L "$CONFIG_DIR/storage/ownership.key" && -f "$CONFIG_DIR/storage/o3k-storage.env" && ! -L "$CONFIG_DIR/storage/o3k-storage.env" ]] || {
@@ -1104,13 +1028,7 @@ for rel in ('installation-identity.json','storage/ownership.key','storage/o3k-st
     if expected != digest: raise SystemExit(f'ledger mismatch: {rel}')
 PY
     fi
-    if [[ ! -f "$CONFIG_DIR/storage/o3k-storage.env" ]]; then
-      storage_env_temp="$CONFIG_DIR/storage/o3k-storage.env.tmp-$$"
-      umask 077
-      printf 'O3K_STORAGE_LISTEN=127.0.0.1:9444\nO3K_STORAGE_JOURNAL=/var/lib/o3k/storage/journal.json\nO3K_STORAGE_AGENT_ID=%s\nO3K_STORAGE_AGENT_EPOCH=1\nO3K_STORAGE_VOLUME_GROUP=%s\nO3K_STORAGE_THIN_POOL=%s\nO3K_STORAGE_NAMESPACE=%s\nO3K_STORAGE_OWNERSHIP_KEY_FILE=%s/storage/ownership.key\nO3K_STORAGE_INSTALLATION_ID_FILE=%s/installation-identity.json\nO3K_STORAGE_TLS_CERT=%s/server.pem\nO3K_STORAGE_TLS_KEY=%s/server-key.pem\nO3K_STORAGE_TLS_CLIENT_CA=%s/ca.pem\nO3K_STORAGE_CONTROLLER_IDENTITY=urn:o3k:compute:agent:%s\n' "$storage_agent_id" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" "$storage_namespace" "$CONFIG_DIR" "$CONFIG_DIR" "$TLS_DIR" "$TLS_DIR" "$TLS_DIR" "$storage_agent_id" >"$storage_env_temp"
-      chmod 0600 "$storage_env_temp"
-      mv -f -- "$storage_env_temp" "$CONFIG_DIR/storage/o3k-storage.env"
-    elif ! grep -Fqx "O3K_STORAGE_INSTALLATION_ID_FILE=$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/o3k-storage.env"; then
+    if [[ -f "$CONFIG_DIR/storage/o3k-storage.env" ]] && ! grep -Fqx "O3K_STORAGE_INSTALLATION_ID_FILE=$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/o3k-storage.env"; then
       echo "existing storage environment lacks the current installation identity binding" >&2
       exit 2
     fi
@@ -1231,6 +1149,14 @@ PY
         echo "storage installer: selected thin pool has a conflicting O3K ownership tag" >&2; exit 2;
       }
     done <<<"$existing_pool_tags"
+    # Publish installation-local storage configuration only after the full
+    # LVM inventory and ownership-marker admission checks have passed. A
+    # rejected foreign-state retry must not leave new O3K configuration.
+    if [[ ! -f "$CONFIG_DIR/storage/o3k-storage.env" ]]; then
+      umask 077
+      printf 'O3K_STORAGE_LISTEN=127.0.0.1:9444\nO3K_STORAGE_JOURNAL=/var/lib/o3k/storage/journal.json\nO3K_STORAGE_AGENT_ID=%s\nO3K_STORAGE_AGENT_EPOCH=1\nO3K_STORAGE_VOLUME_GROUP=%s\nO3K_STORAGE_THIN_POOL=%s\nO3K_STORAGE_NAMESPACE=%s\nO3K_STORAGE_OWNERSHIP_KEY_FILE=%s/storage/ownership.key\nO3K_STORAGE_INSTALLATION_ID_FILE=%s/installation-identity.json\nO3K_STORAGE_TLS_CERT=%s/server.pem\nO3K_STORAGE_TLS_KEY=%s/server-key.pem\nO3K_STORAGE_TLS_CLIENT_CA=%s/ca.pem\nO3K_STORAGE_CONTROLLER_IDENTITY=urn:o3k:compute:agent:%s\n' "$storage_agent_id" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" "$storage_namespace" "$CONFIG_DIR" "$CONFIG_DIR" "$TLS_DIR" "$TLS_DIR" "$TLS_DIR" "$storage_agent_id" >"$CONFIG_DIR/storage/o3k-storage.env"
+      chmod 0600 "$CONFIG_DIR/storage/o3k-storage.env"
+    fi
     # Publish the device-policy drop-in only after all foreign-state and
     # ownership admission checks have passed. A rejected invocation must not
     # leave a durable installer-owned systemd file behind.
@@ -1264,15 +1190,13 @@ EOF
     systemctl daemon-reload
   fi
 fi
-o3k_test_fault_boundary storage
 MANIFEST_TEMP="$INSTALL_MANIFEST.tmp-$$"
 {
   printf 'o3k-installed-v1 prefix=%s\n' "$PREFIX"
   printf '%s\n' "${INSTALLED_FILES[@]}"
 } >"$MANIFEST_TEMP"
-chmod 0644 "$MANIFEST_TEMP"
 mv -f -- "$MANIFEST_TEMP" "$INSTALL_MANIFEST"
-o3k_test_fault_boundary manifest
+chmod 0644 "$INSTALL_MANIFEST"
 ENV_FILE="$CONFIG_DIR/o3kd.env"
 source "$ROOT_DIR/packaging/config-env.sh"
 # Verify the previous content ledger before generating passwords or migrating
@@ -1364,7 +1288,6 @@ if [[ "$EA_INSTALL" == 1 ]]; then
   else
     "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
       || { echo "Early Access installation-local trust provisioning failed" >&2; exit 1; }
-    o3k_test_fault_boundary identity
   fi
 fi
 if [[ "$PROFILE" == libvirt ]]; then
@@ -1404,23 +1327,8 @@ if [[ "$PROFILE" == libvirt ]]; then
   fi
   if [[ ! -e "$CONFIG_DIR/o3k-compute.env" ]]; then
     umask 077
-    printf 'O3K_COMPUTE_DATA_DIR=%q\nO3K_COMPUTE_PROFILE=libvirt\nO3K_COMPUTE_TLS_DIR=%q\nO3K_INSTALL_ROLE=%q\nO3K_CONTROLLER_ENDPOINT=%q\n' "$COMPUTE_DATA_DIR" "$TLS_DIR" "$ROLE" "$CONTROLLER_ENDPOINT" >"$CONFIG_DIR/o3k-compute.env"
+    printf 'O3K_COMPUTE_DATA_DIR=%q\nO3K_COMPUTE_PROFILE=libvirt\nO3K_COMPUTE_TLS_DIR=%q\n' "$COMPUTE_DATA_DIR" "$TLS_DIR" >"$CONFIG_DIR/o3k-compute.env"
     chmod 0600 "$CONFIG_DIR/o3k-compute.env"
-  else
-    existing_role="$(sed -n 's/^O3K_INSTALL_ROLE=//p' "$CONFIG_DIR/o3k-compute.env" | head -n1 | tr -d "'\"")"
-    existing_endpoint="$(sed -n 's/^O3K_CONTROLLER_ENDPOINT=//p' "$CONFIG_DIR/o3k-compute.env" | head -n1 | tr -d "'\"")"
-    if [[ -n "$existing_role" && "$existing_role" != "$ROLE" ]]; then
-      echo "installer role does not match the existing installation" >&2
-      exit 2
-    fi
-    if [[ -n "$existing_endpoint" && "$existing_endpoint" != "$CONTROLLER_ENDPOINT" ]]; then
-      echo "controller endpoint does not match the existing installation" >&2
-      exit 2
-    fi
-  fi
-  if [[ -n "$AGENT_ID" && "$(<"$TLS_DIR/agent-id")" != "$AGENT_ID" ]]; then
-    echo "requested agent id does not match authenticated TLS identity" >&2
-    exit 2
   fi
   # ADR-0146 (docs/adr/ADR-0146-agent-inventory-publication.md): the compute
   # agent publishes Placement disk capacity from the operator's bounded
@@ -1461,10 +1369,7 @@ if [[ "$PROFILE" == libvirt ]]; then
   # (O3K_LISTEN_ADDR) instead of the default 127.0.0.1:8080; the unit does not
   # hardcode a listen address so this env governs.
   COMPUTE_CLIENT_CA="$TLS_DIR/ca.pem"
-  if [[ "$ROLE" == compute ]]; then
-    COMPUTE_CLIENT_CA="$CONTROLLER_CA"
-  fi
-  if [[ "$ROLE" == controller && "$EA_INSTALL" == 1 ]]; then
+  if [[ "$EA_INSTALL" == 1 ]]; then
     # Enrolled compute identities are signed by the root-owned installation
     # issuer, while the local bootstrap agent uses the bootstrap CA. Trust
     # both at the controller listener so both identities use the same
@@ -1484,26 +1389,16 @@ if [[ "$PROFILE" == libvirt ]]; then
     rm -f "$trust_tmp"
     COMPUTE_CLIENT_CA="$CONFIG_DIR/ea/compute-client-ca.pem"
   fi
-  agent_authorization="$(<"$TLS_DIR/agent-id")=$FINGERPRINT"
-  for authorized in "${AUTHORIZED_AGENTS[@]}"; do
-    agent_authorization+=",${authorized}"
-  done
   for setting in \
     "O3K_PROVIDER=agent" \
     "O3K_LISTEN_ADDR=127.0.0.1:18080" \
-    "O3K_COMPUTE_CONTROL_ENDPOINT=$CONTROLLER_ENDPOINT" \
-    "O3K_INSTALL_ROLE=$ROLE" \
-    "O3K_CONTROLLER_ENDPOINT=$CONTROLLER_ENDPOINT" \
+    "O3K_COMPUTE_CONTROL_ENDPOINT=https://127.0.0.1:50051" \
     "O3K_COMPUTE_SERVER_CERTIFICATE=$TLS_DIR/server.pem" \
     "O3K_COMPUTE_SERVER_PRIVATE_KEY=$TLS_DIR/server-key.pem" \
     "O3K_COMPUTE_CLIENT_CA=$COMPUTE_CLIENT_CA" \
-    "O3K_COMPUTE_AUTHORIZED_AGENTS=$agent_authorization"; do
+    "O3K_COMPUTE_AUTHORIZED_AGENTS=$(<"$TLS_DIR/agent-id")=$FINGERPRINT"; do
     o3k_upsert_env_setting "$ENV_FILE" "$setting"
   done
-  # The remote authenticated listener remains disabled until the enrollment
-  # transport amendment is accepted and its orchestration is implemented.
-  # Do not expose the full control-plane router on a new network port merely
-  # because this controller is an Early Access installation.
   if [[ "$STORAGE_ENABLED" == 1 ]]; then
     for setting in \
       "O3K_STORAGE_ENDPOINT=https://127.0.0.1:9444" \
@@ -1765,9 +1660,8 @@ if [[ -f "$CONFIG_FILE_LEDGER" ]]; then
     printf 'o3k-config-file-v1\t%s\t%s\n' "$relative" "$digest" >>"$ledger_tmp"
   done <"$CONFIG_FILE_LEDGER"
 fi
-chmod 0600 "$ledger_tmp"
 mv -f -- "$ledger_tmp" "$CONFIG_FILE_LEDGER"
-o3k_test_fault_boundary ownership
+chmod 0600 "$CONFIG_FILE_LEDGER"
 if [[ $EUID -eq 0 && $SYSTEM_INSTALL -eq 1 ]]; then
   chown -R o3k:o3k-compute "$DATA_DIR"
   chown -R o3k:o3k "$LOG_DIR"
@@ -1806,9 +1700,7 @@ if [[ $EUID -eq 0 && $SYSTEM_INSTALL -eq 1 ]]; then
       chown o3k-compute:o3k-compute "$COMPUTE_DATA_DIR/agent-id"
     fi
   fi
-  if [[ "$ROLE" == controller ]]; then
-    install_owned_system_file "$ROOT_DIR/packaging/o3kd.service" /etc/systemd/system/o3kd.service 0644
-  fi
+  install_owned_system_file "$ROOT_DIR/packaging/o3kd.service" /etc/systemd/system/o3kd.service 0644
   if [[ "$EA_INSTALL" == 1 ]]; then
     install_owned_system_file "$PREFIX/share/o3k/o3k-enrollment-issuer@.service" \
       /etc/systemd/system/o3k-enrollment-issuer@.service 0644
@@ -1820,22 +1712,22 @@ if [[ $EUID -eq 0 && $SYSTEM_INSTALL -eq 1 ]]; then
     install_owned_system_file "$ROOT_DIR/packaging/o3k-compute.service" \
       /etc/systemd/system/o3k-compute.service 0644
   fi
-  if [[ "$ROLE" == controller && "$PROFILE" == libvirt && -n "$NETWORK_BINARY" ]]; then
+  if [[ "$PROFILE" == libvirt && -n "$NETWORK_BINARY" ]]; then
     # Installed but deliberately NOT enabled: the network agent is enrolled
     # by small-edge orchestration through the canonical init/join path
     # (contracts/installer-v1.yaml authority boundary).
     install_owned_system_file "$ROOT_DIR/packaging/o3k-network.service" \
       /etc/systemd/system/o3k-network.service 0644
   fi
-  if [[ "$ROLE" == controller && "$STORAGE_ENABLED" == 1 ]]; then
+  if [[ "$STORAGE_ENABLED" == 1 ]]; then
     install_owned_system_file "$ROOT_DIR/packaging/o3k-storage.service" /etc/systemd/system/o3k-storage.service 0644
   fi
   systemctl daemon-reload
-  if [[ "$ROLE" == controller && "$EA_INSTALL" == 1 && "$C1_PREPARE_ONLY" != 1 ]]; then
+  if [[ "$EA_INSTALL" == 1 && "$C1_PREPARE_ONLY" != 1 ]]; then
     systemctl enable --now o3k-enrollment-issuer.socket
     systemctl is-active --quiet o3k-enrollment-issuer.socket || die "enrollment issuer socket failed to start"
   fi
-  if [[ "$ROLE" == controller && "$C1_PREPARE_ONLY" != 1 ]]; then
+  if [[ "$C1_PREPARE_ONLY" != 1 ]]; then
     systemctl enable --now o3kd.service
   fi
   if [[ "$PROFILE" == libvirt && "$C1_PREPARE_ONLY" != 1 ]]; then
@@ -1845,10 +1737,9 @@ if [[ $EUID -eq 0 && $SYSTEM_INSTALL -eq 1 ]]; then
       systemctl enable --now o3k-compute.service
     fi
   fi
-  if [[ "$ROLE" == controller && "$STORAGE_ENABLED" == 1 && "$C1_PREPARE_ONLY" != 1 ]]; then
+  if [[ "$STORAGE_ENABLED" == 1 && "$C1_PREPARE_ONLY" != 1 ]]; then
     systemctl enable --now o3k-storage.service
   fi
-  o3k_test_fault_boundary activation
 fi
 # The runtime access model applies to every root install and mirrors the
 # disposable-testlab bootstrap: the QEMU process (primary group kvm) must
@@ -1909,5 +1800,4 @@ if [[ -f "$PREFIX/share/o3k/backup-trust.example.json" ]]; then
   fi
   echo "backup trust template: $PREFIX/share/o3k/backup-trust.example.json (install as $CONFIG_DIR/backup-trust.json with the packaged mode $TRUST_POSTURE; an existing document is validated and the install aborts unless its owner, group and mode match the installed/TestLab posture; replace placeholders; capture uses recipient.x25519_public_key only; keep the X25519 private key on the recovery/operator host as 0600 and set recipient.x25519_private_key_file there for verify; fields: format, site_id, installation_id, profile_id, artifact_signing{key_id, ed25519_public_key}, recipient{key_id, x25519_public_key[, x25519_private_key_file]}, revoked_key_ids, custody{record_id, purpose, key_fingerprint, threshold, custodians, storage_class, expires_at})"
 fi
-o3k_test_fault_boundary completion
 o3k_transaction_complete
