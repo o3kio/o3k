@@ -73,6 +73,19 @@ known_hosts="$root/$name-known-hosts"
 set -o noclobber
 printf 'campaign=%s\nboundary=%s\n' "$name" "$O3K_EA_BOUNDARY" >"$root/ownership"
 set +o noclobber
+provision_phase=prepared
+partial_cleanup() {
+  local status=$?
+  if [[ "$provision_phase" == prepared && "$status" != 0 ]]; then
+    # Only exact, pre-owned campaign objects may be removed after a failed
+    # provisioning call. Once the guest is running, all state is retained.
+    virsh -c qemu:///system destroy "$name" >/dev/null 2>&1 || true
+    virsh -c qemu:///system undefine "$name" >/dev/null 2>&1 || true
+    rm -f -- "$disk" "$seed"
+  fi
+  exit "$status"
+}
+trap partial_cleanup EXIT
 ssh-keygen -q -t ed25519 -N '' -C "$name" -f "$key"
 ssh-keygen -q -t ed25519 -N '' -C "$name host" -f "$root/$name-hostkey"
 printf 'ssh_deletekeys: false\n' >"$root/$name-cloud.cfg"
@@ -104,6 +117,7 @@ virt-install --connect qemu:///system --name "$name" --memory 4096 --vcpus 2 \
   >"$root/$name.virt-install.log" 2>&1 || {
     echo 'NOT_RUN: guest provisioning failed; evidence retained' >&2; exit 78;
   }
+provision_phase=running
 guest_uuid="$(virsh -c qemu:///system domuuid "$name")"
 printf 'guest=%s\nuuid=%s\n' "$name" "$guest_uuid" >"$root/$name-ownership"
 cleanup_guest() {
