@@ -38,6 +38,8 @@ run_os() { local out=$1; shift; openstack "$@" >"$EA_EVIDENCE_DIR/$out"; }
 json_array() { jq -e 'type == "array"' "$EA_EVIDENCE_DIR/$1" >/dev/null; }
 
 preflight() {
+  : "${EA_API_HEALTH_URL:?EA_API_HEALTH_URL must identify the configured TLS API health endpoint}"
+  curl --fail --silent --show-error --proto '=https' --tlsv1.2 "$EA_API_HEALTH_URL" >"$EA_EVIDENCE_DIR/api-health.json" || { echo 'TLS API health probe failed' >&2; return 1; }
   openstack token issue -f json >"$EA_EVIDENCE_DIR/authentication.json" || { echo 'authenticated API preflight failed' >&2; return 1; }
   run_os endpoint-list.json endpoint list -f json
   run_os compute-services.json compute service list -f json
@@ -52,10 +54,11 @@ preflight() {
   sudo -n systemctl is-active --quiet postgresql.service || { echo 'PostgreSQL service is not active' >&2; return 1; }
   sudo -n -u postgres psql -Atqc 'show server_version_num' >"$EA_EVIDENCE_DIR/postgresql-version.txt" || { echo 'PostgreSQL version probe failed' >&2; return 1; }
   grep -Eq '^160[0-9]{3}$' "$EA_EVIDENCE_DIR/postgresql-version.txt" || { echo 'three-host campaign requires PostgreSQL 16' >&2; return 1; }
-  [[ -n "${EA_STORAGE_LOCALITY:-}" ]] || { echo 'storage locality probe is missing' >&2; return 1; }
-  [[ -n "${EA_GUEST_NETWORK_CHECK:-}" ]] || { echo 'guest network connectivity probe is missing' >&2; return 1; }
-  printf '%s\n' "$EA_STORAGE_LOCALITY" >"$EA_EVIDENCE_DIR/storage-locality.txt"
-  printf '%s\n' "$EA_GUEST_NETWORK_CHECK" >"$EA_EVIDENCE_DIR/guest-network-connectivity.txt"
+  : "${EA_STORAGE_LOCALITY_PROBE:?EA_STORAGE_LOCALITY_PROBE must be executable}"
+  : "${EA_GUEST_NETWORK_PROBE:?EA_GUEST_NETWORK_PROBE must be executable}"
+  [[ -x "$EA_STORAGE_LOCALITY_PROBE" && -x "$EA_GUEST_NETWORK_PROBE" ]] || { echo 'topology probes are not executable' >&2; return 1; }
+  "$EA_STORAGE_LOCALITY_PROBE" >"$EA_EVIDENCE_DIR/storage-locality.json" || { echo 'storage locality probe failed' >&2; return 1; }
+  "$EA_GUEST_NETWORK_PROBE" >"$EA_EVIDENCE_DIR/guest-network-connectivity.json" || { echo 'guest network probe failed' >&2; return 1; }
 }
 
 placement_evidence() {
@@ -76,12 +79,14 @@ placement_evidence() {
         ($used != null) and (($used | tonumber) >= 0) and (($used | tonumber) <= ((.total // .Total) | tonumber)))
     ' "$EA_EVIDENCE_DIR/inventory-$p.json" >/dev/null || { echo "invalid inventory/usage comparison for $p" >&2; return 1; }
   done
+  jq -s 'map(.[] | select((.resource_class // .resource_class_name // .ResourceClass) == "VCPU") | (.total // .Total | tonumber)) | add > 0' "$EA_EVIDENCE_DIR"/inventory-*.json >/dev/null || { echo 'aggregate Placement capacity is zero or missing' >&2; return 1; }
   : >"$EA_EVIDENCE_DIR/compute-agent-epochs.tsv"
   for p in "${providers[@]}"; do
     epoch_file="$EA_COMPUTE_EPOCHS_DIR/$p"
     [[ -f "$epoch_file" && ! -L "$epoch_file" ]] || { echo "missing authenticated epoch for $p" >&2; return 1; }
-    epoch="$(tr -d '[:space:]' <"$epoch_file")"
-    [[ "$epoch" =~ ^[A-Za-z0-9._:-]{1,128}$ ]] || { echo "malformed authenticated epoch for $p" >&2; return 1; }
+    [[ "$(stat -c '%a' "$epoch_file")" == 600 ]] || { echo "epoch evidence permissions are unsafe for $p" >&2; return 1; }
+    jq -e --arg p "$p" --arg source "$EA_SOURCE_SHA" '(.provider_id == $p and (.agent_id | type == "string" and length > 0) and (.agent_epoch | type == "string" and test("^[A-Za-z0-9._:-]{1,128}$")) and .source_sha == $source and (.observed_at | type == "string" and length > 0))' "$epoch_file" >/dev/null || { echo "unauthenticated or malformed epoch evidence for $p" >&2; return 1; }
+    epoch="$(jq -r '.agent_epoch' "$epoch_file")"
     printf '%s\t%s\n' "$p" "$epoch" >>"$EA_EVIDENCE_DIR/compute-agent-epochs.tsv"
   done
   run_os server-list.json server list --long -f json
