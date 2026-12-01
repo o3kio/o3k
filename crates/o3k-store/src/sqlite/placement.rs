@@ -17,6 +17,39 @@ use crate::{
     PlacementRepository, PlacementResourceRecord, ResourceRecord, StoreError,
 };
 
+fn log_sqlite_provider_failure(
+    operation: &'static str,
+    node_id: &str,
+    context: &crate::ProviderMutationContext,
+    error: &StoreError,
+) {
+    tracing::warn!(
+        target: "o3k.placement.registration",
+        operation,
+        origin = %context.origin,
+        site_identity = ?context.site_identity,
+        installation_identity = ?context.installation_identity,
+        operation_id = ?context.operation_id,
+        request_id = ?context.request_id,
+        bootstrap_phase = ?context.bootstrap_phase,
+        canonical_node_id = %node_id,
+        requested_provider_id = %node_id,
+        authenticated_agent_identity = ?context.agent_id,
+        authenticated_agent_epoch = ?context.agent_epoch,
+        sqlstate = "unavailable",
+        constraint = "unavailable",
+        transaction_outcome = "failed_or_unknown",
+        error_kind = match error {
+            StoreError::Corrupt(_) => "corrupt_state",
+            StoreError::ProviderReferenceAlreadyExists => "identity_conflict",
+            StoreError::PlacementProviderNotFound => "provider_not_found",
+            StoreError::Database(_) => "database",
+            _ => "store_error",
+        },
+        "correlated SQLite placement provider mutation failure"
+    );
+}
+
 impl SqliteStore {
     pub async fn register_provider_metadata(
         &self,
@@ -1608,6 +1641,19 @@ impl PlacementRepository for SqliteStore {
         self.register_provider(node_id, inventories).await
     }
 
+    async fn register_provider_with_context(
+        &self,
+        node_id: &str,
+        inventories: &[PlacementInventoryRecord],
+        context: &crate::ProviderMutationContext,
+    ) -> Result<PlacementProviderRecord, StoreError> {
+        let result = self.register_provider(node_id, inventories).await;
+        if let Err(error) = &result {
+            log_sqlite_provider_failure("register_provider", node_id, context, error);
+        }
+        result
+    }
+
     async fn register_provider_metadata(
         &self,
         node_id: &str,
@@ -1626,6 +1672,32 @@ impl PlacementRepository for SqliteStore {
             location,
         )
         .await
+    }
+
+    async fn register_provider_metadata_with_context(
+        &self,
+        metadata: crate::PlacementProviderMetadata<'_>,
+        context: &crate::ProviderMutationContext,
+    ) -> Result<PlacementProviderRecord, StoreError> {
+        let result = self
+            .register_provider_metadata(
+                metadata.node_id,
+                metadata.inventories,
+                metadata.parent_provider_id,
+                metadata.traits,
+                metadata.failure_domains,
+                metadata.location,
+            )
+            .await;
+        if let Err(error) = &result {
+            log_sqlite_provider_failure(
+                "register_provider_metadata",
+                metadata.node_id,
+                context,
+                error,
+            );
+        }
+        result
     }
 
     async fn update_provider_metadata(
@@ -1720,5 +1792,17 @@ impl PlacementRepository for SqliteStore {
 
     async fn import_provider(&self, provider: &PlacementProviderRecord) -> Result<(), StoreError> {
         self.import_provider(provider).await
+    }
+
+    async fn import_provider_with_context(
+        &self,
+        provider: &PlacementProviderRecord,
+        context: &crate::ProviderMutationContext,
+    ) -> Result<(), StoreError> {
+        let result = self.import_provider(provider).await;
+        if let Err(error) = &result {
+            log_sqlite_provider_failure("import_provider", &provider.node_id, context, error);
+        }
+        result
     }
 }
