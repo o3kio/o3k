@@ -51,6 +51,10 @@ preflight() {
     "$EA_EVIDENCE_DIR/compute-services.json" >/dev/null || {
     echo "fewer than three enabled/up compute services" >&2; return 1;
   }
+  jq -e 'map(select((.State // .state // "" | ascii_downcase) == "up" and ((.Status // .status // "") | ascii_downcase) == "enabled") | (.Host // .host // .hostname // .Hostname)) as $hosts | ($hosts | all(.[]; . != null and (. | tostring | length > 0))) and ($hosts | unique | length >= 3)' \
+    "$EA_EVIDENCE_DIR/compute-services.json" >/dev/null || {
+    echo "fewer than three distinct enabled/up compute hosts" >&2; return 1;
+  }
 }
 
 placement() {
@@ -104,7 +108,14 @@ placement() {
 case "$1" in
   preflight) preflight ;;
   placement) placement ;;
-  all) preflight && placement ;;
+  all)
+    if ! preflight; then
+      exit 1
+    fi
+    if ! placement; then
+      exit 1
+    fi
+    ;;
   *) usage ;;
 esac
 

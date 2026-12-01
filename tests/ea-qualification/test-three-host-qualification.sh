@@ -10,7 +10,12 @@ cat >"$tmp/bin/openstack" <<'FAKE'
 set -Eeuo pipefail
 case "$*" in
   "endpoint list -f json") printf '[{"Service":"placement"}]\n' ;;
-  "compute service list -f json") printf '[{"State":"up","Status":"enabled"},{"State":"up","Status":"enabled"},{"State":"up","Status":"enabled"}]\n' ;;
+  "compute service list -f json")
+    if [[ "${EA_FAKE_MODE:-success}" == duplicate-host ]]; then
+      printf '[{"Host":"compute-a","State":"up","Status":"enabled"},{"Host":"compute-a","State":"up","Status":"enabled"},{"Host":"compute-b","State":"up","Status":"enabled"}]\n'
+    else
+      printf '[{"Host":"compute-a","State":"up","Status":"enabled"},{"Host":"compute-b","State":"up","Status":"enabled"},{"Host":"compute-c","State":"up","Status":"enabled"}]\n'
+    fi ;;
   "resource provider list --sort-column name -f json")
     case "${EA_FAKE_MODE:-success}" in
       missing-generation) printf '[{"uuid":"provider-a"},{"uuid":"provider-b","generation":2},{"uuid":"provider-c","generation":3}]\n' ;;
@@ -52,5 +57,5 @@ run() {
   fi
 }
 run success
-for mode in missing-class missing-usage usage-missing-class zero usage-over usage-invalid invalid command-failure missing-generation duplicate-provider partial-provider malformed-json; do run "$mode"; done
+for mode in missing-class missing-usage usage-missing-class zero usage-over usage-invalid invalid command-failure missing-generation duplicate-provider partial-provider malformed-json duplicate-host; do run "$mode"; done
 echo 'three-host qualification dynamic tests passed'
