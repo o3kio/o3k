@@ -94,7 +94,23 @@ pub async fn sync_agent_inventory(
                 agent_inventory(&snapshot.capabilities),
                 published_state,
             )
-            .await?;
+            .await
+            .map_err(|error| {
+                tracing::warn!(
+                    target: "o3k.compute.inventory",
+                    origin = "inventory_publisher",
+                    canonical_node_id = %snapshot.agent_id,
+                    requested_provider_id = %snapshot.agent_id,
+                    agent_principal = %snapshot.agent_id,
+                    agent_epoch = %snapshot.agent_epoch,
+                    provider_state = ?published_state,
+                    transaction_outcome = "rolled_back_or_unknown",
+                    enrollment_order = "provider_registration_then_inventory_sync",
+                    error = %error,
+                    "agent inventory provider mutation failed"
+                );
+                error
+            })?;
     }
     Ok(())
 }

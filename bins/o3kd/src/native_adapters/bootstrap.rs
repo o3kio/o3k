@@ -794,6 +794,33 @@ impl BootstrapWorkflow for BootstrapAdapter {
         let capabilities = parse_capabilities(&request.capabilities)?;
         let certificate_der = o3k_compute_agent::certificate_der(request.certificate.as_bytes())
             .map_err(|_| BootstrapFailure::Invalid)?;
+        // Capture the durable and authenticated context before provider
+        // mutation.  These fields are identifiers/epochs only; enrollment
+        // tokens and certificate material are deliberately excluded.
+        let existing_provider_id = self
+            .placement
+            .provider(&request.agent_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|provider| provider.id);
+        let controller_instance_id = std::env::var("O3K_CONTROLLER_INSTANCE_ID").ok();
+        tracing::info!(
+            target: "o3kd::bootstrap",
+            origin = "authenticated_join",
+            bootstrap_phase = ?state.phase,
+            site_identity = %state.cloud_identity_id,
+            cloud_profile_id = %state.cloud_profile_id,
+            canonical_node_id = %request.agent_id,
+            requested_provider_id = %request.agent_id,
+            existing_provider_id = ?existing_provider_id,
+            agent_principal = %request.agent_id,
+            agent_epoch = %request.agent_epoch,
+            certificate_fingerprint = %fingerprint,
+            controller_instance_id = ?controller_instance_id,
+            enrollment_order = "agent_registration_then_provider_registration",
+            "bootstrap provider registration start"
+        );
         self.agents
             .register_prepared(
                 &request.agent_id,
@@ -822,7 +849,20 @@ impl BootstrapWorkflow for BootstrapAdapter {
                 // conflicts without exposing tokens or certificates.
                 tracing::warn!(
                     target: "o3kd::bootstrap",
+                    origin = "authenticated_join",
+                    bootstrap_phase = ?state.phase,
+                    site_identity = %state.cloud_identity_id,
+                    cloud_profile_id = %state.cloud_profile_id,
                     agent_id = %request.agent_id,
+                    canonical_node_id = %request.agent_id,
+                    requested_provider_id = %request.agent_id,
+                    existing_provider_id = ?existing_provider_id,
+                    agent_principal = %request.agent_id,
+                    agent_epoch = %request.agent_epoch,
+                    certificate_fingerprint = %fingerprint,
+                    controller_instance_id = ?controller_instance_id,
+                    transaction_outcome = "rolled_back_or_unknown",
+                    enrollment_order = "agent_registration_then_provider_registration",
                     error = %error,
                     "bootstrap provider registration rejected"
                 );
