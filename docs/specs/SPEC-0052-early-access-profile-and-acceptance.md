@@ -208,7 +208,7 @@ profile, database and test harness. Evidence must be redacted and replayable.
 12. **Negative security:** basic IAM project/scope denial, TLS validation, agent identity/fencing, stale/revoked identity rejection and secret redaction.
 13. **Cross-profile security:** EA restore/activation rejection; missing/altered/corrupt/copied C1 inputs never admit EA; copied recovery state and unsupported profile transitions reject before mutation; C1 recovery tests still pass.
 14. **Authority/leaks:** zero O3K-owned resource leaks and zero foreign-state mutations across success, failure, restart and cleanup scenarios.
-15. **Diagnostics/docs:** operator can diagnose failures from redacted diagnostics without source access; docs accurately state profile, limits, security and escalation path. A running EA deployment has a read-only online operator health interface that uses the configured API endpoint, supported authentication and canonical diagnostics projections. The offline `o3k doctor` retains its D8 exclusive-store semantics and is not converted into an online check or weakened to accommodate a running deployment; online health and offline deep diagnostics are distinct interfaces.
+15. **Diagnostics/docs:** operator can diagnose failures from redacted diagnostics without source access; docs accurately state profile, limits, security and escalation path.
 16. **Rebuild/data protection:** documented, tested clean rebuild; external workload-data protection and recovery limitations explicit; no implication that rebuild restores tenant data.
 
 Any unresolved critical security defect, data corruption, mandatory lifecycle
