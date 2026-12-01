@@ -691,6 +691,9 @@ install -d -m 0755 "$PREFIX/bin" "$PREFIX/share/o3k"
 INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
 INSTALL_TRANSACTION="${INSTALL_TRANSACTION:-$PREFIX/share/o3k/.o3k-install-transaction}"
 o3k_transaction_begin || { echo "invalid interrupted-install transaction marker blocks Early Access admission" >&2; exit 2; }
+o3k_transaction_fault_boundary payload || {
+  rc=$?; [[ "$rc" == 97 ]] && exit 97; exit "$rc"
+}
 if [[ -L "$INSTALL_MANIFEST" || ( -e "$INSTALL_MANIFEST" && ! -f "$INSTALL_MANIFEST" ) ]]; then
   echo "refusing invalid installation ownership manifest: $INSTALL_MANIFEST" >&2
   exit 2
@@ -850,6 +853,9 @@ if [[ -f "$ROOT_DIR/SHA256SUMS" ]]; then
     share/o3k/SHA256SUMS 0644
   :
 fi
+o3k_transaction_fault_boundary manifest || {
+  rc=$?; [[ "$rc" == 97 ]] && exit 97; exit "$rc"
+}
 # C1 requires externally supplied signed documents; never synthesize state.
 if [[ -f "$PREFIX/share/o3k/release-manifest.json" ]] && python3 - "$PREFIX/share/o3k/release-manifest.json" <<'PY'
 import json, sys
@@ -942,6 +948,9 @@ elif [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 2 ]]; then
       || { echo "interrupted Early Access installation-local trust provisioning failed before storage scope admission" >&2; exit 1; }
   fi
 fi
+o3k_transaction_fault_boundary identity || {
+  rc=$?; [[ "$rc" == 97 ]] && exit 97; exit "$rc"
+}
 if [[ "$STORAGE_ENABLED" == 1 ]]; then
   # This is needed both when the storage environment is first published and
   # when an interrupted installer resumes after that publication.
@@ -1637,6 +1646,9 @@ if [[ -f "$CONFIG_FILE_LEDGER" ]]; then
 fi
 mv -f -- "$ledger_tmp" "$CONFIG_FILE_LEDGER"
 chmod 0600 "$CONFIG_FILE_LEDGER"
+o3k_transaction_fault_boundary ownership || {
+  rc=$?; [[ "$rc" == 97 ]] && exit 97; exit "$rc"
+}
 if [[ $EUID -eq 0 && $SYSTEM_INSTALL -eq 1 ]]; then
   chown -R o3k:o3k-compute "$DATA_DIR"
   chown -R o3k:o3k "$LOG_DIR"
@@ -1716,6 +1728,9 @@ if [[ $EUID -eq 0 && $SYSTEM_INSTALL -eq 1 ]]; then
     systemctl enable --now o3k-storage.service
   fi
 fi
+o3k_transaction_fault_boundary activation || {
+  rc=$?; [[ "$rc" == 97 ]] && exit 97; exit "$rc"
+}
 # The runtime access model applies to every root install and mirrors the
 # disposable-testlab bootstrap: the QEMU process (primary group kvm) must
 # traverse the control data directory to reach the compute overlays
@@ -1775,4 +1790,7 @@ if [[ -f "$PREFIX/share/o3k/backup-trust.example.json" ]]; then
   fi
   echo "backup trust template: $PREFIX/share/o3k/backup-trust.example.json (install as $CONFIG_DIR/backup-trust.json with the packaged mode $TRUST_POSTURE; an existing document is validated and the install aborts unless its owner, group and mode match the installed/TestLab posture; replace placeholders; capture uses recipient.x25519_public_key only; keep the X25519 private key on the recovery/operator host as 0600 and set recipient.x25519_private_key_file there for verify; fields: format, site_id, installation_id, profile_id, artifact_signing{key_id, ed25519_public_key}, recipient{key_id, x25519_public_key[, x25519_private_key_file]}, revoked_key_ids, custody{record_id, purpose, key_fingerprint, threshold, custodians, storage_class, expires_at})"
 fi
+o3k_transaction_fault_boundary completion || {
+  rc=$?; [[ "$rc" == 97 ]] && exit 97; exit "$rc"
+}
 o3k_transaction_complete

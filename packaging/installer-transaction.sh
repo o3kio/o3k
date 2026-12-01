@@ -93,3 +93,22 @@ o3k_transaction_complete() {
   [[ "$EA_INSTALL" == 1 ]] || return 0
   rm -f -- "$INSTALL_TRANSACTION"
 }
+
+# Deterministic fault injection for the real installer contract harness. This
+# is inert unless the caller explicitly opts into test mode; production
+# invocations cannot select a boundary through an ambient variable alone.
+o3k_transaction_fault_boundary() {
+  local boundary="$1" selected="${O3K_INSTALL_TEST_FAULT_BOUNDARY:-}"
+  [[ "$boundary" =~ ^(payload|identity|ownership|manifest|activation|completion)$ ]] || return 2
+  [[ "${O3K_INSTALL_TESTING:-0}" == 1 ]] || return 0
+  [[ -z "$selected" || "$selected" == "$boundary" ]] || return 0
+  [[ -n "${O3K_INSTALL_TEST_FAULT_FILE:-}" ]] || {
+    echo "installer test fault boundary requires O3K_INSTALL_TEST_FAULT_FILE" >&2
+    return 2
+  }
+  printf 'boundary=%s\ntransaction=%s\n' "$boundary" "${INSTALL_TRANSACTION:-}" \
+    >"$O3K_INSTALL_TEST_FAULT_FILE"
+  chmod 0600 "$O3K_INSTALL_TEST_FAULT_FILE"
+  echo "deterministic installer test interruption at boundary=$boundary" >&2
+  return 97
+}
