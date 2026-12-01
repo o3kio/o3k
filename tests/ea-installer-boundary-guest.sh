@@ -138,5 +138,8 @@ for boundary in payload identity ownership storage manifest activation completio
   fi
   "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-after-retry.tgz" || true
 done
-echo 'Boundary campaign executed; inspect retained evidence and logs before classifying resume/rebuild.'
-exit "$campaign_failed"
+if [[ "$campaign_failed" == 1 ]]; then
+  echo 'FAIL: one or more publication boundaries failed; evidence retained' >&2
+  exit 1
+fi
+echo 'PASS: all publication boundaries completed with validated retry; evidence retained.'
