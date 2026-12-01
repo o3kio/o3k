@@ -10,6 +10,55 @@ use crate::{
 
 use super::PostgresStore;
 
+/// Emit bounded, redacted context for provider registration failures before
+/// the caller can tear down the installation or controller process.  Values
+/// are durable identifiers and database diagnostics only; credentials and SQL
+/// bind values are never logged.
+async fn log_provider_registration_failure(
+    store: &PostgresStore,
+    operation: &'static str,
+    node_id: &str,
+    error: &sqlx::Error,
+) {
+    let existing = sqlx::query(
+        "SELECT id, node_id, state, generation FROM placement_providers WHERE node_id = $1 ORDER BY id",
+    )
+    .bind(node_id)
+    .fetch_all(&store.pool)
+    .await
+    .unwrap_or_default();
+    let rows = existing
+        .iter()
+        .map(|row| {
+            format!(
+                "id={} node_id={} state={} generation={}",
+                row.get::<String, _>("id"),
+                row.get::<String, _>("node_id"),
+                row.get::<String, _>("state"),
+                row.get::<i64, _>("generation")
+            )
+        })
+        .collect::<Vec<_>>();
+    let (sqlstate, constraint, detail) = match error {
+        sqlx::Error::Database(database) => (
+            database.code().as_deref().map(str::to_owned),
+            database.constraint().as_deref().map(str::to_owned),
+            database.message().to_owned(),
+        ),
+        other => (None, None, other.to_string()),
+    };
+    tracing::warn!(
+        target: "o3k.placement.registration",
+        operation,
+        node_id,
+        sqlstate = ?sqlstate,
+        constraint = ?constraint,
+        detail,
+        existing_provider_rows = ?rows,
+        "placement provider mutation failed"
+    );
+}
+
 /// PostgreSQL returns placement quantities as signed `BIGINT`. A negative
 /// aggregate is corruption, not a valid capacity, so it fails closed.
 fn pg_placement_u64(value: i64) -> Result<u64, StoreError> {
@@ -229,8 +278,20 @@ impl PlacementRepository for PostgresStore {
         )
         .bind(node_id)
         .fetch_one(&mut *tx)
-        .await
-        .map_err(StoreError::Database)?;
+        .await;
+        let row = match row {
+            Ok(row) => row,
+            Err(error) => {
+                log_provider_registration_failure(
+                    self,
+                    "register_provider.insert",
+                    node_id,
+                    &error,
+                )
+                .await;
+                return Err(StoreError::Database(error));
+            }
+        };
 
         let id: String = row.get("id");
         for inv in inventories {
@@ -282,8 +343,20 @@ impl PlacementRepository for PostgresStore {
         )
         .bind(node_id)
         .fetch_one(&mut *tx)
-        .await
-        .map_err(StoreError::Database)?;
+        .await;
+        let row = match row {
+            Ok(row) => row,
+            Err(error) => {
+                log_provider_registration_failure(
+                    self,
+                    "register_provider_metadata.insert",
+                    node_id,
+                    &error,
+                )
+                .await;
+                return Err(StoreError::Database(error));
+            }
+        };
         let provider_id: String = row.get("id");
         let provider_generation: i64 = row.get("generation");
         for inv in inventories {
@@ -448,8 +521,15 @@ impl PlacementRepository for PostgresStore {
         .bind(node_id)
         .bind(state)
         .fetch_one(&mut *tx)
-        .await
-        .map_err(StoreError::Database)?;
+        .await;
+        let row = match row {
+            Ok(row) => row,
+            Err(error) => {
+                log_provider_registration_failure(self, "sync_provider.insert", node_id, &error)
+                    .await;
+                return Err(StoreError::Database(error));
+            }
+        };
 
         let id: String = row.get("id");
         for inv in inventories {
