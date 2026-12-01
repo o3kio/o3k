@@ -18,7 +18,7 @@ snapshot = root / "post-retry-snapshot.json"
 if snapshot.is_symlink() or not snapshot.is_file():
     raise SystemExit("missing post-retry-snapshot.json")
 data = json.loads(snapshot.read_text())
-required = {"artifact_sha256", "source_sha", "tree_id", "transaction", "migrations", "services", "readiness", "storage_ownership"}
+required = {"artifact_sha256", "source_sha", "tree_id", "bundle_manifest_sha256", "transaction", "migrations", "services", "readiness", "storage_ownership"}
 if set(data) != required:
     raise SystemExit("snapshot schema mismatch")
 transaction = data["transaction"]
@@ -90,6 +90,8 @@ if observed.get("observed_manifest_source_commit") != data["source_sha"]:
     raise SystemExit("source revision was not observed from installed manifest")
 if observed.get("observed_statement_tree_id") != data["tree_id"]:
     raise SystemExit("tree identity was not observed from signed admission statement")
+if observed.get("manifest_sha256") != data["bundle_manifest_sha256"]:
+    raise SystemExit("artifact manifest digest differs from signed admission statement")
 if not observed.get("observed_installation_id"):
     raise SystemExit("installation identity was not observed")
 expected_vg = observed.get("expected_storage_tag")

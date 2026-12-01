@@ -26,6 +26,7 @@ bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb /etc/o3k/storag
 dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd /etc/o3k/storage/o3k-storage.env
 observed_manifest_source_commit=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 observed_statement_tree_id=cccccccccccccccccccccccccccccccccccccccc
+manifest_sha256=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 observed_installation_id=install-test
 expected_storage_tag=o3k_storage_test
 expected_pool_tag=o3k_pool_test
@@ -39,6 +40,7 @@ python3 - "$root/post-retry-snapshot.json" <<'PY'
 import hashlib, json, sys
 rows=["1|bootstrap|aa|t", "2|storage|bb|t"]
 json.dump({"artifact_sha256":"a"*64,"source_sha":"b"*40,"tree_id":"c"*40,
+ "bundle_manifest_sha256":"e"*64,
  "transaction":{"artifact_sha256":"a"*64,"profile":"o3k-early-access-v1 authority=installation-local","prefix":"/usr/local","storage_vg":"vg","storage_thin_pool":"pool","phase":"payload","paths":["bin/o3kd"]},
  "migrations":{"status":"complete","applied":rows,"digest_sha256":hashlib.sha256("\n".join(rows).encode()).hexdigest()},
  "services":{"status":"pass"},"readiness":{"status":"pass"},

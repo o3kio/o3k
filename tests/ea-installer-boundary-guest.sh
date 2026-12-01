@@ -111,6 +111,12 @@ PY
 "$O3K_EA_VERIFY_SCRIPT" "$O3K_EA_ARTIFACT" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" || {
   echo 'NOT_RUN: signed artifact statement verification failed' >&2; exit 78;
 }
+expected_bundle_manifest_sha256="$(python3 - "$O3K_EA_STATEMENT" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as stream:
+    print(json.load(stream)['bundle_manifest_sha256'])
+PY
+)"
 
 root_base="${O3K_EA_EVIDENCE_DIR:-$PWD/ea-installer-boundary-evidence}"
 mkdir -p -- "$root_base"
@@ -375,9 +381,9 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   "${remote[@]}" "sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$boundary_root/foreign-after.txt" || retry_status=99
   "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-after-retry.tgz" || retry_status=99
   if [[ "$retry_status" == 0 ]]; then
-    python3 - "$boundary_root/post-retry-snapshot.json" "$actual_sha" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" "$O3K_EA_EXPECTED_MIGRATIONS_SHA256" "$boundary_root/state-before-retry.txt" "$boundary_root/state-after-retry.txt" "$root/foreign-before.txt" "$boundary_root/foreign-after.txt" "$storage_vg" "$storage_pool" <<'PY' || retry_status=99
+    python3 - "$boundary_root/post-retry-snapshot.json" "$actual_sha" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" "$expected_bundle_manifest_sha256" "$O3K_EA_EXPECTED_MIGRATIONS_SHA256" "$boundary_root/state-before-retry.txt" "$boundary_root/state-after-retry.txt" "$root/foreign-before.txt" "$boundary_root/foreign-after.txt" "$storage_vg" "$storage_pool" <<'PY' || retry_status=99
 import hashlib, json, pathlib, sys
-out, artifact, source, tree, expected_migration_digest, interrupted_state, state, before, after, storage_vg, storage_pool = sys.argv[1:]
+out, artifact, source, tree, expected_manifest_digest, expected_migration_digest, interrupted_state, state, before, after, storage_vg, storage_pool = sys.argv[1:]
 text = pathlib.Path(state).read_text(encoding="utf-8")
 interrupted_text = pathlib.Path(interrupted_state).read_text(encoding="utf-8")
 if "api_readiness_status=0" not in text or "migration_status=0" not in text or "migration_rows_begin" not in text or "migration_rows_end" not in text or "storage_scope_begin" not in text:
@@ -417,6 +423,8 @@ if "absent /etc/o3k/installation-identity.json" in text: raise SystemExit(1)
 if "absent /etc/o3k/storage/ownership.key" in text or "absent /etc/o3k/storage/o3k-storage.env" in text: raise SystemExit(1)
 observed_source = next((line.split("=", 1)[1] for line in text.splitlines() if line.startswith("observed_manifest_source_commit=")), "")
 if observed_source != source: raise SystemExit(1)
+observed_manifest = next((line.split("=", 1)[1] for line in text.splitlines() if line.startswith("manifest_sha256=")), "")
+if observed_manifest != expected_manifest_digest: raise SystemExit(1)
 observed_tree = next((line.split("=", 1)[1] for line in text.splitlines() if line.startswith("observed_statement_tree_id=")), "")
 if observed_tree != tree: raise SystemExit(1)
 if not any(line.startswith("observed_installation_id=") and line.split("=", 1)[1] for line in text.splitlines()): raise SystemExit(1)
@@ -443,6 +451,7 @@ snapshot = {
     "artifact_sha256": artifact,
     "source_sha": source,
     "tree_id": tree,
+    "bundle_manifest_sha256": expected_manifest_digest,
     "transaction": {"artifact_sha256": artifact, "profile": transaction["profile"], "prefix": "/usr/local", "storage_vg": storage_vg, "storage_thin_pool": storage_pool, "phase": transaction["phase"], "paths": transaction_paths},
     "migrations": {"status": "complete", "applied": rows, "digest_sha256": migration_digest},
     "services": {"status": "pass", "observed": services},
