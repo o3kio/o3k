@@ -66,12 +66,15 @@ root_base="${O3K_EA_EVIDENCE_DIR:-$PWD/ea-installer-boundary-evidence}"
 mkdir -p -- "$root_base"
 root="$(mktemp -d "$root_base/run-XXXXXX")" || { echo 'NOT_RUN: unable to allocate unique evidence directory' >&2; exit 78; }
 name="o3kint-1268-${RANDOM}-${RANDOM}"
+storage_vg="o3k${RANDOM}${RANDOM}"
+storage_pool=o3kpool
 expected_uuid="$(uuidgen)"
 disk="$root/$name.qcow2"
+storage_disk="$root/$name-storage.qcow2"
 seed="$root/$name-seed.iso"
 key="$root/$name-ed25519"
 known_hosts="$root/$name-known-hosts"
-[[ ! -e "$disk" && ! -e "$seed" && ! -e "$key" ]] || { echo 'refusing pre-existing campaign paths' >&2; exit 2; }
+[[ ! -e "$disk" && ! -e "$storage_disk" && ! -e "$seed" && ! -e "$key" ]] || { echo 'refusing pre-existing campaign paths' >&2; exit 2; }
 set -o noclobber
 printf 'campaign=%s\nboundary=%s\n' "$name" "$O3K_EA_BOUNDARY" >"$root/ownership"
 set +o noclobber
@@ -89,7 +92,7 @@ partial_cleanup() {
     if [[ "$observed_uuid" == "$expected_uuid" ]]; then
       virsh -c qemu:///system destroy "$name" >/dev/null 2>&1 || true
       virsh -c qemu:///system undefine "$name" >/dev/null 2>&1 || true
-      rm -f -- "$disk" "$seed"
+      rm -f -- "$disk" "$storage_disk" "$seed"
     fi
   fi
   exit "$status"
@@ -109,11 +112,22 @@ users:
     ssh_authorized_keys:
       - $(cat "$key.pub")
 ssh_pwauth: false
+package_update: true
+packages:
+  - qemu-system-x86
+  - libvirt-daemon-system
+  - libvirt-clients
+  - qemu-utils
+  - lvm2
+  - postgresql-16
+runcmd:
+  - [systemctl, enable, --now, libvirtd]
 EOF
 printf 'instance-id: %s\nlocal-hostname: %s\n' "$name" "$name" >"$root/$name-meta-data"
 genisoimage -quiet -output "$seed" -volid cidata -joliet -rock \
   -graft-points "user-data=$root/$name-user-data" "meta-data=$root/$name-meta-data"
 qemu-img create -f qcow2 -F qcow2 -b "$O3K_EA_GUEST_IMAGE" "$disk" >/dev/null
+qemu-img create -f qcow2 "$storage_disk" 20G >/dev/null
 virt-customize -a "$disk" \
   --upload "$root/$name-hostkey:/etc/ssh/ssh_host_ed25519_key" \
   --upload "$root/$name-cloud.cfg:/etc/cloud/cloud.cfg.d/99-o3k-preserve-hostkey.cfg" \
@@ -121,7 +135,8 @@ virt-customize -a "$disk" \
   >"$root/$name.customize.log" 2>&1 || { echo 'NOT_RUN: host-key injection failed; evidence retained' >&2; exit 78; }
 ssh-keygen -y -f "$root/$name-hostkey" >"$root/$name-hostkey.pub"
 virt-install --connect qemu:///system --name "$name" --uuid "$expected_uuid" --memory 4096 --vcpus 2 \
-  --disk "path=$disk,format=qcow2,bus=virtio" --disk "path=$seed,device=cdrom" \
+  --disk "path=$disk,format=qcow2,bus=virtio" --disk "path=$storage_disk,format=qcow2,bus=virtio" \
+  --disk "path=$seed,device=cdrom" --cpu host-passthrough \
   --import --network network=default --noautoconsole --wait 0 \
   >"$root/$name.virt-install.log" 2>&1 || {
     echo 'NOT_RUN: guest provisioning failed; evidence retained' >&2; exit 78;
@@ -141,7 +156,7 @@ cleanup_guest() {
   virsh -c qemu:///system destroy "$name" >/dev/null 2>&1 || true
   virsh -c qemu:///system undefine "$name" --nvram >/dev/null 2>&1 || \
     virsh -c qemu:///system undefine "$name" >/dev/null 2>&1 || true
-  rm -f -- "$disk" "$seed"
+  rm -f -- "$disk" "$storage_disk" "$seed"
 }
 trap cleanup_guest EXIT
 provision_phase=running
@@ -153,7 +168,8 @@ for _ in $(seq 1 60); do
 done
 [[ -n "$ip" ]] || { echo 'NOT_RUN: guest address unavailable; evidence retained' >&2; exit 78; }
 printf '%s ssh-ed25519 %s\n' "$ip" "$(cat "$root/$name-hostkey.pub")" >"$known_hosts"
-printf 'guest=%s\nip=%s\nartifact=%s\n' "$name" "$ip" "$O3K_EA_ARTIFACT" >"$root/README"
+printf 'guest=%s\nip=%s\nartifact=%s\nstorage_vg=%s\nstorage_pool=%s\n' \
+  "$name" "$ip" "$O3K_EA_ARTIFACT" "$storage_vg" "$storage_pool" >"$root/README"
 for _ in $(seq 1 60); do
   if ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o ConnectTimeout=3 -i "$key" "eaoperator@$ip" true 2>/dev/null; then break; fi
   sleep 2
@@ -163,6 +179,32 @@ ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -i "$key" 
 }
 remote=(ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o BatchMode=yes -i "$key" "eaoperator@$ip")
 scp_opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o BatchMode=yes -i "$key")
+"${remote[@]}" 'sudo -n cloud-init status --wait && sudo -n test -e /dev/kvm && sudo -n virsh -c qemu:///system uri >/dev/null'
+"${remote[@]}" "sudo -n pvcreate --force --yes /dev/vdb && sudo -n vgcreate '$storage_vg' /dev/vdb && sudo -n lvcreate --yes --type thin-pool -L 14G -n '$storage_pool' '$storage_vg'"
+capture_guest_state() {
+  local destination="$1"
+  "${remote[@]}" 'sudo -n bash -s' >"$destination" <<'REMOTE_STATE'
+set -u
+for path in /usr/local/share/o3k/.o3k-install-transaction /usr/local/share/o3k/.o3k-installed \
+  /usr/local/share/o3k/release-manifest.json /etc/o3k/installation-identity.json \
+  /etc/o3k/storage/ownership.key /etc/o3k/storage/o3k-storage.env; do
+  if test -f "$path"; then
+    stat -c '%n %F %s %a %U:%G' "$path"
+    sha256sum "$path"
+  else
+    printf 'absent %s\n' "$path"
+  fi
+done
+pvs --reportformat json -o pv_name,vg_name,pv_attr,pv_size,pv_free 2>&1 || true
+vgs --reportformat json -o vg_name,pv_count,lv_count,vg_attr,vg_size,vg_free,vg_tags 2>&1 || true
+lvs --reportformat json -o vg_name,lv_name,lv_attr,lv_size,lv_tags 2>&1 || true
+for service in postgresql o3kd o3k-compute o3k-storage; do
+  printf 'service=%s state=' "$service"
+  systemctl is-active "$service" 2>/dev/null || true
+done
+pg_isready 2>&1 || true
+REMOTE_STATE
+}
 "${remote[@]}" 'mkdir -p "$HOME/o3k-ea-1268"'
 scp "${scp_opts[@]}" "$O3K_EA_ARTIFACT" "eaoperator@$ip:$HOME/o3k-ea-1268/artifact" 
 printf '%s\n' "$actual_sha" >"$root/artifact.sha256"
@@ -176,9 +218,10 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   mkdir -p -- "$boundary_root"
   "${remote[@]}" "rm -rf \"\$HOME/o3k-ea-1268/state\"; mkdir -p \"\$HOME/o3k-ea-1268/state\""
   set +e
-  "${remote[@]}" "sudo -n env O3K_INSTALLER_TEST_MODE=1 O3K_TRANSACTION_TESTING=1 O3K_INSTALLER_FAULT_BOUNDARY=$boundary O3K_INSTALLER_FAULT_EVIDENCE_DIR=\"\$HOME/o3k-ea-1268/state\" bash \"\$HOME/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256=$actual_sha" >"$boundary_root/first.log" 2>&1
+  "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_INSTALLER_TEST_MODE=1 O3K_TRANSACTION_TESTING=1 O3K_INSTALLER_FAULT_BOUNDARY=$boundary O3K_INSTALLER_FAULT_EVIDENCE_DIR=\"\$HOME/o3k-ea-1268/state\" bash \"\$HOME/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256=$actual_sha" >"$boundary_root/first.log" 2>&1
   first_status=$?
   set -e
+  capture_guest_state "$boundary_root/state-after-interruption.txt"
   "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-before-retry.tgz" || true
   printf 'boundary=%s\nfirst_status=%s\n' "$boundary" "$first_status" >"$boundary_root/status"
   if [[ "$first_status" != 97 ]]; then
@@ -186,14 +229,18 @@ for boundary in "$O3K_EA_BOUNDARY"; do
     campaign_failed=1
     continue
   fi
+  cp -- "$boundary_root/state-after-interruption.txt" "$boundary_root/state-before-retry.txt"
+  export O3K_EA_GUEST_IP="$ip" O3K_EA_SSH_KEY="$key" O3K_EA_KNOWN_HOSTS="$known_hosts"
+  export O3K_EA_REMOTE_USER=eaoperator O3K_EA_STORAGE_VG="$storage_vg" O3K_EA_STORAGE_POOL="$storage_pool"
   set +e
-  "${remote[@]}" "sudo -n env O3K_TRANSACTION_TESTING=1 bash \"\$HOME/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256=$actual_sha" >"$boundary_root/retry.log" 2>&1
+  "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 bash \"\$HOME/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256=$actual_sha" >"$boundary_root/retry.log" 2>&1
   retry_status=$?
   set -e
   printf 'retry_status=%s\n' "$retry_status" >>"$boundary_root/status"
   if [[ "$retry_status" == 0 ]]; then
     "$O3K_EA_VALIDATE_SCRIPT" "$boundary_root" || retry_status=99
   fi
+  capture_guest_state "$boundary_root/state-after-retry.txt"
   if [[ "$retry_status" == 0 ]]; then
     printf 'result=PASS\n' >>"$boundary_root/status"
   else
