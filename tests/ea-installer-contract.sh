@@ -210,7 +210,7 @@ from pathlib import Path
 import sys
 installer = Path(sys.argv[1]).read_text()
 recursive_chown = installer.index('chown -R o3k:o3k-compute "$DATA_DIR"')
-storage_restore = installer.index('chown root:root "$DATA_DIR/storage"')
+storage_restore = installer.index('chown -R root:root "$DATA_DIR/storage"')
 assert recursive_chown < storage_restore
 assert 'chmod 0700 "$DATA_DIR/storage"' in installer[storage_restore:storage_restore + 160]
 PY

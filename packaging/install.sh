@@ -1647,7 +1647,12 @@ if [[ $EUID -eq 0 && $SYSTEM_INSTALL -eq 1 ]]; then
   # recursive controller data chown above would otherwise make mode 0700
   # inaccessible to the executor and prevent it from creating its lock file.
   if [[ "$STORAGE_ENABLED" == 1 && -d "$DATA_DIR/storage" ]]; then
-    chown root:root "$DATA_DIR/storage"
+    # The lock file may already exist from the pre-chown service start or a
+    # previous launch. Restore ownership for all journal state as well as the
+    # directory; changing only the directory leaves a mode-0600 lock owned by
+    # o3k, which the constrained root executor cannot reopen without
+    # CAP_DAC_OVERRIDE.
+    chown -R root:root "$DATA_DIR/storage"
     chmod 0700 "$DATA_DIR/storage"
   fi
   # The network agent state dir has its own identity: restore it after the
