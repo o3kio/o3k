@@ -822,6 +822,14 @@ pub trait PlacementRepository: Send + Sync {
         node_id: &str,
         inventories: &[PlacementInventoryRecord],
     ) -> Result<PlacementProviderRecord, StoreError>;
+    async fn register_provider_with_context(
+        &self,
+        node_id: &str,
+        inventories: &[PlacementInventoryRecord],
+        _context: &crate::ProviderMutationContext,
+    ) -> Result<PlacementProviderRecord, StoreError> {
+        self.register_provider(node_id, inventories).await
+    }
     async fn register_provider_metadata(
         &self,
         node_id: &str,

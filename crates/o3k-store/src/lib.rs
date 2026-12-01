@@ -87,9 +87,9 @@ pub use domain::records::{
     ObservationUpdate, OperationRecord, OperatorAssignmentRecord, PlacementAllocationRecord,
     PlacementCapacityClassRecord, PlacementCapacitySummary, PlacementIntentRecord,
     PlacementInventoryRecord, PlacementProviderRecord, PlacementProviderStateRecord,
-    PlacementReconcileRecord, PlacementResourceRecord, PortRecord, ProviderReference,
-    ResourceRecord, SecurityGroupBindingRecord, SecurityGroupRecord, SecurityGroupRuleRecord,
-    StoredIdempotencyReservation, SubnetRecord, VolumeAttachmentRecord,
+    PlacementReconcileRecord, PlacementResourceRecord, PortRecord, ProviderMutationContext,
+    ProviderReference, ResourceRecord, SecurityGroupBindingRecord, SecurityGroupRecord,
+    SecurityGroupRuleRecord, StoredIdempotencyReservation, SubnetRecord, VolumeAttachmentRecord,
 };
 pub(crate) use domain::records::{legacy_policy_records, validate_canonical_lifecycle_update};
 pub use domain::state::{
