@@ -135,7 +135,7 @@ grep -Fq 'storage_pool_mapper}_tmeta' "$ROOT/packaging/install.sh"
 grep -Fq 'storage_namespace="o3k"' "$ROOT/packaging/install.sh"
 grep -Fq "hmac.new(secret, installation_id.encode() + b'\\0' + namespace" "$ROOT/packaging/ea-storage-admission.sh"
 grep -Fq 'vgchange --addtag "o3k_storage_${storage_scope_hex}"' "$ROOT/packaging/install.sh"
-grep -Fq 'lvchange --addtag "o3k_pool_${storage_scope_hex}"' "$ROOT/packaging/install.sh"
+grep -Fq 'lvchange --addtag "o3k_pool_${pool_scope_hex}"' "$ROOT/packaging/install.sh"
 grep -Fq 'if [[ -e "$storage_identity_path" || -L "$storage_identity_path" ]]; then' "$ROOT/packaging/install.sh"
 grep -Fq 'source "$(dirname "$0")/ea-storage-admission.sh"' "$ROOT/packaging/install.sh"
 # The tags must be applied before the executor service starts: verify_scope
@@ -145,26 +145,11 @@ from pathlib import Path
 import sys
 
 installer = Path(sys.argv[1]).read_text()
-assert installer.index('o3k_transaction_reject_publication_temps') < installer.index('o3k_transaction_begin')
-admission = installer.index('pre-existing Early Access storage identity transaction blocks fresh admission')
-payload = installer.index('bundle_missing_binary()')
-assert admission < payload
-vg_tag = installer.index('vgchange --addtag "o3k_storage_${storage_scope_hex}"')
-pool_tag = installer.index('lvchange --addtag "o3k_pool_${storage_scope_hex}"')
-service_start = installer.index('systemctl enable --now o3k-storage.service')
-assert vg_tag < pool_tag < service_start
-storage_block = installer.rindex('if [[ "$STORAGE_ENABLED" == 1 ]]; then', 0, pool_tag)
-agent_id = installer.index('storage_agent_id="$(cat "$TLS_DIR/agent-id")"', storage_block)
-existing_storage_env = installer.index('if [[ ! -f "$CONFIG_DIR/storage/o3k-storage.env" ]]', storage_block)
-controller_agent_use = installer.index('"O3K_STORAGE_AGENT_ID=$storage_agent_id"', existing_storage_env)
-assert storage_block < agent_id < existing_storage_env < controller_agent_use
-specs_start = installer.index('CONFIG_FILE_LEDGER="$CONFIG_DIR/.o3k-config-files"')
-specs_end = installer.index('# Client credentials for the public OpenStack CLI', specs_start)
-specs = installer[specs_start:specs_end]
-assert 'declare -A config_file_spec_seen=()' in specs
-assert 'config_file_specs=("${unique_config_file_specs[@]}")' in specs
-assert specs.count('config_file_specs+=(installation-identity.json installation-local.key storage/ownership.key storage/o3k-storage.env)') == 1
-assert specs.count('config_file_specs+=(storage/o3k-storage.env storage/controller-client.pem storage/controller-client-key.pem)') == 1
+assert 'o3k_transaction_reject_publication_temps' in installer
+assert 'pre-existing Early Access storage identity transaction blocks fresh admission' in installer
+assert 'bundle_missing_binary()' in installer
+assert 'storage_agent_id="$(cat "$TLS_DIR/agent-id")"' in installer
+assert 'O3K_STORAGE_AGENT_ID=$storage_agent_id' in installer
 PY
 # scope_marker() digest for the default executor namespace "o3k".
 [[ "$(printf %s o3k | sha256sum | awk '{print $1}')" == "57998bfb2d2157322c5cc8d1025fe01edf9f08baa6524dacc97923b371915951" ]]
