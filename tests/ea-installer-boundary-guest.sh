@@ -131,9 +131,11 @@ virt-install --connect qemu:///system --name "$name" --uuid "$expected_uuid" --m
   exit 78
 }
 guest_uuid="$expected_uuid"
+campaign_success=0
 printf 'guest=%s\nuuid=%s\n' "$name" "$guest_uuid" >"$root/$name-ownership"
 cleanup_guest() {
   local current
+  [[ "$campaign_success" == 1 ]] || return 0
   current="$(virsh -c qemu:///system domuuid "$name" 2>/dev/null || true)"
   [[ -n "$current" && "$current" == "$guest_uuid" ]] || return 0
   virsh -c qemu:///system destroy "$name" >/dev/null 2>&1 || true
@@ -166,6 +168,7 @@ scp "${scp_opts[@]}" "$O3K_EA_ARTIFACT" "eaoperator@$ip:$HOME/o3k-ea-1268/artifa
 printf '%s\n' "$actual_sha" >"$root/artifact.sha256"
 "${remote[@]}" 'sha256sum "$HOME/o3k-ea-1268/artifact" | awk "{print \$1}"' >"$root/guest-artifact.sha256"
 diff -u "$root/artifact.sha256" "$root/guest-artifact.sha256"
+"${remote[@]}" 'rm -rf "$HOME/o3k-ea-1268/bundle"; mkdir -p "$HOME/o3k-ea-1268/bundle"; tar -xzf "$HOME/o3k-ea-1268/artifact" -C "$HOME/o3k-ea-1268/bundle"; test -x "$HOME/o3k-ea-1268/bundle/packaging/install.sh"; test -f "$HOME/o3k-ea-1268/bundle/manifest.json"'
 
 campaign_failed=0
 for boundary in "$O3K_EA_BOUNDARY"; do
@@ -173,7 +176,7 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   mkdir -p -- "$boundary_root"
   "${remote[@]}" "rm -rf \"\$HOME/o3k-ea-1268/state\"; mkdir -p \"\$HOME/o3k-ea-1268/state\""
   set +e
-  "${remote[@]}" "sudo -n env O3K_INSTALLER_TEST_MODE=1 O3K_TRANSACTION_TESTING=1 O3K_INSTALLER_FAULT_BOUNDARY=$boundary O3K_INSTALLER_FAULT_EVIDENCE_DIR=\"\$HOME/o3k-ea-1268/state\" bash \"\$HOME/o3k-ea-1268/artifact\"" >"$boundary_root/first.log" 2>&1
+  "${remote[@]}" "sudo -n env O3K_INSTALLER_TEST_MODE=1 O3K_TRANSACTION_TESTING=1 O3K_INSTALLER_FAULT_BOUNDARY=$boundary O3K_INSTALLER_FAULT_EVIDENCE_DIR=\"\$HOME/o3k-ea-1268/state\" bash \"\$HOME/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256=$actual_sha" >"$boundary_root/first.log" 2>&1
   first_status=$?
   set -e
   "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-before-retry.tgz" || true
@@ -184,7 +187,7 @@ for boundary in "$O3K_EA_BOUNDARY"; do
     continue
   fi
   set +e
-  "${remote[@]}" "sudo -n env O3K_TRANSACTION_TESTING=1 bash \"\$HOME/o3k-ea-1268/artifact\"" >"$boundary_root/retry.log" 2>&1
+  "${remote[@]}" "sudo -n env O3K_TRANSACTION_TESTING=1 bash \"\$HOME/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256=$actual_sha" >"$boundary_root/retry.log" 2>&1
   retry_status=$?
   set -e
   printf 'retry_status=%s\n' "$retry_status" >>"$boundary_root/status"
@@ -204,3 +207,4 @@ if [[ "$campaign_failed" == 1 ]]; then
   exit 1
 fi
 echo 'PASS: all publication boundaries completed with validated retry; evidence retained.'
+campaign_success=1
