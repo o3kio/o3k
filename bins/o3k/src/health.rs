@@ -107,7 +107,7 @@ struct OperatorPasswordCredentials {
     project_id: Option<String>,
     project_name: Option<String>,
     user_domain: String,
-    project_domain: String,
+    project_domain: Option<String>,
     system_scope: bool,
 }
 
@@ -129,7 +129,7 @@ fn operator_password_credentials() -> Option<OperatorPasswordCredentials> {
         .filter(|value| !value.is_empty())?;
     let project_domain = std::env::var("OS_PROJECT_DOMAIN_NAME")
         .ok()
-        .filter(|value| !value.is_empty())?;
+        .filter(|value| !value.is_empty());
     let system_scope = std::env::var("OS_SYSTEM_SCOPE")
         .ok()
         .is_some_and(|value| value.eq_ignore_ascii_case("all"));
@@ -142,13 +142,15 @@ fn operator_password_credentials() -> Option<OperatorPasswordCredentials> {
         || username.len() > 256
         || project.len() > 256
         || user_domain.len() > 256
-        || project_domain.len() > 256
+        || project_domain
+            .as_deref()
+            .is_some_and(|value| value.len() > 256)
         || [
             password.as_str(),
             username.as_str(),
             project,
             user_domain.as_str(),
-            project_domain.as_str(),
+            project_domain.as_deref().unwrap_or_default(),
         ]
         .iter()
         .any(|value| value.contains(['\r', '\n']))
@@ -184,7 +186,7 @@ fn operator_password_token(
     let project_scope = if let Some(project_id) = &credentials.project_id {
         serde_json::json!({"id": project_id})
     } else {
-        serde_json::json!({"name": credentials.project_name.as_ref()?, "domain": {"name": credentials.project_domain}})
+        serde_json::json!({"name": credentials.project_name.as_ref()?, "domain": {"name": credentials.project_domain.as_deref()?}})
     };
     let scope = if credentials.system_scope {
         serde_json::json!({"system": {"all": true}})
@@ -1105,7 +1107,7 @@ mod tests {
             project_id: None,
             project_name: Some("admin".into()),
             user_domain: "Default".into(),
-            project_domain: "Default".into(),
+            project_domain: Some("Default".into()),
             system_scope: false,
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1150,7 +1152,7 @@ mod tests {
             project_id: None,
             project_name: Some("admin".into()),
             user_domain: "Default".into(),
-            project_domain: "Default".into(),
+            project_domain: Some("Default".into()),
             system_scope: false,
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
