@@ -1431,6 +1431,17 @@ fi
 if [[ "$STORAGE_ENABLED" == 1 ]]; then
   config_file_specs+=(storage/o3k-storage.env storage/controller-client.pem storage/controller-client-key.pem)
 fi
+# EA identity admission and native storage can independently select the
+# storage environment file. Keep the final ownership ledger deterministic and
+# reject no valid install merely because both selections include the path.
+declare -A config_file_spec_seen=()
+unique_config_file_specs=()
+for relative in "${config_file_specs[@]}"; do
+  [[ -n "${config_file_spec_seen[$relative]:-}" ]] && continue
+  config_file_spec_seen[$relative]=1
+  unique_config_file_specs+=("$relative")
+done
+config_file_specs=("${unique_config_file_specs[@]}")
 # Client credentials for the public OpenStack CLI (issue #613 §9). Both files
 # are derived from the daemon environment on every run; the bootstrap password
 # is preserved by generate-passwords.sh, so regeneration never invents a

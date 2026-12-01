@@ -158,6 +158,12 @@ agent_id = installer.index('storage_agent_id="$(cat "$TLS_DIR/agent-id")"', stor
 existing_storage_env = installer.index('if [[ ! -f "$CONFIG_DIR/storage/o3k-storage.env" ]]', storage_block)
 controller_agent_use = installer.index('"O3K_STORAGE_AGENT_ID=$storage_agent_id"', existing_storage_env)
 assert storage_block < agent_id < existing_storage_env < controller_agent_use
+specs_start = installer.index('CONFIG_FILE_LEDGER="$CONFIG_DIR/.o3k-config-files"')
+specs_end = installer.index('# Client credentials for the public OpenStack CLI', specs_start)
+specs = installer[specs_start:specs_end]
+assert 'declare -A config_file_spec_seen=()' in specs
+assert 'config_file_specs=("${unique_config_file_specs[@]}")' in specs
+assert specs.count('storage/o3k-storage.env') == 2  # selected by EA identity and native storage
 PY
 # scope_marker() digest for the default executor namespace "o3k".
 [[ "$(printf %s o3k | sha256sum | awk '{print $1}')" == "57998bfb2d2157322c5cc8d1025fe01edf9f08baa6524dacc97923b371915951" ]]
