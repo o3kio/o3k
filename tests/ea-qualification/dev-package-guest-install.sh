@@ -30,6 +30,9 @@ esac; done
 mkdir -m 700 -- "$evidence_dir"
 [[ "$target" =~ ^[A-Za-z0-9_.:-]+$ && "$domain" =~ ^[A-Za-z0-9_.-]+$ \
   && "$remote_user" =~ ^[a-z_][a-z0-9_-]*[$]?$ ]] || die 'invalid target or SSH user'
+[[ "$storage_device" =~ ^/dev/[A-Za-z0-9._/-]+$ ]] || die 'invalid storage device'
+[[ "$storage_vg" =~ ^[A-Za-z0-9_.+~-]+$ && "$storage_pool" =~ ^[A-Za-z0-9_.+~-]+$ ]] || die 'invalid storage VG or thin pool'
+[[ "$key_sha" =~ ^[0-9a-f]{64}$ ]] || die 'invalid public-key digest'
 [[ "$(sha256sum "$archive" | awk '{print $1}')" == "$archive_sha" ]] || die 'archive digest changed after admission'
 
 ssh_opts=(-i "$ssh_key" -o BatchMode=yes -o StrictHostKeyChecking=yes
