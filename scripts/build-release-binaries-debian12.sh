@@ -21,7 +21,8 @@
 #
 # Requirements: root (debootstrap + chroot), network access to deb.debian.org,
 # static.rust-lang.org, and crates.io; debootstrap, curl, tar, and readelf
-# (binutils) on the host. The rootfs is disposable and removed on exit.
+# (binutils) on the host. The rootfs is removed after every mount beneath it
+# is detached; if cleanup cannot prove that safe, the rootfs is retained.
 #
 # Usage: bash scripts/build-release-binaries-debian12.sh [OUTPUT_DIR]
 #   OUTPUT_DIR defaults to $ROOT_DIR/target/release-debian12 and receives
@@ -39,7 +40,7 @@ SUITE=bookworm
 ARCH="${O3K_BUILD_ARCH:-amd64}"
 
 (( EUID == 0 )) || { echo "must run as root (debootstrap + chroot)" >&2; exit 2; }
-for tool in debootstrap curl tar readelf; do
+for tool in debootstrap curl tar readelf awk; do
   command -v "$tool" >/dev/null 2>&1 || { echo "required tool is missing: $tool" >&2; exit 2; }
 done
 
@@ -53,10 +54,15 @@ done < <(sed -n 's/^components = \[\(.*\)\]/\1/p' "$TOOLCHAIN_FILE" | tr -d '"' 
 
 ROOTFS="$(mktemp -d "${TMPDIR:-/tmp}/o3k-debian12-rootfs.XXXXXX")"
 cleanup() {
-  umount "$ROOTFS/dev" 2>/dev/null || true
-  umount "$ROOTFS/sys" 2>/dev/null || true
-  umount "$ROOTFS/proc" 2>/dev/null || true
-  rm -rf -- "$ROOTFS"
+  local status=$?
+  trap - EXIT
+  if ! source "$ROOT_DIR/scripts/lib/rootfs-cleanup.sh"; then
+    echo "cannot load rootfs cleanup helper; preserving $ROOTFS" >&2
+    (( status != 0 )) || status=1
+  elif ! o3k_cleanup_build_rootfs "$ROOTFS"; then
+    (( status != 0 )) || status=1
+  fi
+  exit "$status"
 }
 trap cleanup EXIT
 
