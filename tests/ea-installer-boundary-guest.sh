@@ -41,9 +41,11 @@ command -v ssh-keygen >/dev/null || { echo 'NOT_RUN: ssh-keygen unavailable' >&2
 command -v virt-customize >/dev/null || { echo 'NOT_RUN: virt-customize unavailable' >&2; exit 78; }
 command -v uuidgen >/dev/null || { echo 'NOT_RUN: uuidgen unavailable' >&2; exit 78; }
 [[ "$O3K_EA_POOL_TARGET" == /* && "$O3K_EA_POOL_TARGET" != *..* ]] || { echo 'NOT_RUN: invalid pool target' >&2; exit 78; }
-virsh -c qemu:///system pool-info images >/dev/null 2>&1 || { echo 'NOT_RUN: images pool unavailable' >&2; exit 78; }
+virsh -c qemu:///system pool-info images 2>/dev/null | grep -Eiq 'active[[:space:]]*:[[:space:]]*yes' || { echo 'NOT_RUN: images pool is not active' >&2; exit 78; }
 pool_target_actual="$(virsh -c qemu:///system pool-dumpxml images | sed -n 's:.*<path>\(.*\)</path>.*:\1:p' | head -1)"
 [[ -n "$pool_target_actual" && "$pool_target_actual" == "$O3K_EA_POOL_TARGET" ]] || { echo 'NOT_RUN: images pool target mismatch' >&2; exit 78; }
+[[ -d "$pool_target_actual" && ! -L "$pool_target_actual" ]] || { echo 'NOT_RUN: images pool target is not a real directory' >&2; exit 78; }
+[[ "$(realpath -e -- "$pool_target_actual")" == "$(realpath -e -- "$O3K_EA_POOL_TARGET")" ]] || { echo 'NOT_RUN: images pool target canonical path mismatch' >&2; exit 78; }
 [[ -f "$O3K_EA_GUEST_IMAGE" && -f "$O3K_EA_ARTIFACT" && -f "$O3K_EA_STATEMENT" &&
   -f "$O3K_EA_SIGNATURE" && -f "$O3K_EA_PUBLIC_KEY" ]] || {
   echo 'NOT_RUN: guest image or authenticated artifact missing' >&2; exit 78;
@@ -121,7 +123,6 @@ storage_disk="$O3K_EA_POOL_TARGET/$name-storage.qcow2"
 seed="$root/$name-seed.iso"
 key="$root/$name-ed25519"
 known_hosts="$root/$name-known-hosts"
-mkdir -p -- "$O3K_EA_POOL_TARGET"
 [[ ! -e "$disk" && ! -e "$storage_disk" && ! -e "$seed" && ! -e "$key" ]] || { echo 'refusing pre-existing campaign paths' >&2; exit 2; }
 set -o noclobber
 printf 'campaign=%s\nboundary=%s\npool_target=%s\n' "$name" "$O3K_EA_BOUNDARY" "$O3K_EA_POOL_TARGET" >"$root/ownership"
