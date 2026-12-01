@@ -108,6 +108,7 @@ struct OperatorPasswordCredentials {
     project_name: Option<String>,
     user_domain: String,
     project_domain: String,
+    system_scope: bool,
 }
 
 fn operator_password_credentials() -> Option<OperatorPasswordCredentials> {
@@ -129,7 +130,14 @@ fn operator_password_credentials() -> Option<OperatorPasswordCredentials> {
     let project_domain = std::env::var("OS_PROJECT_DOMAIN_NAME")
         .ok()
         .filter(|value| !value.is_empty())?;
-    let project = project_id.as_deref().or(project_name.as_deref())?;
+    let system_scope = std::env::var("OS_SYSTEM_SCOPE")
+        .ok()
+        .is_some_and(|value| value.eq_ignore_ascii_case("all"));
+    let project = project_id.as_deref().or(project_name.as_deref());
+    if !system_scope && project.is_none() {
+        return None;
+    }
+    let project = project.unwrap_or_default();
     if password.len() > 8192
         || username.len() > 256
         || project.len() > 256
@@ -155,6 +163,7 @@ fn operator_password_credentials() -> Option<OperatorPasswordCredentials> {
         project_name,
         user_domain,
         project_domain,
+        system_scope,
     })
 }
 
@@ -177,7 +186,12 @@ fn operator_password_token(
     } else {
         serde_json::json!({"name": credentials.project_name.as_ref()?, "domain": {"name": credentials.project_domain}})
     };
-    let body = serde_json::json!({"auth":{"identity":{"methods":["password"],"password":{"user":{"name":credentials.username,"password":credentials.password,"domain":{"name":credentials.user_domain}}}},"scope":{"project":project_scope}}}).to_string();
+    let scope = if credentials.system_scope {
+        serde_json::json!({"system": {"all": true}})
+    } else {
+        serde_json::json!({"project": project_scope})
+    };
+    let body = serde_json::json!({"auth":{"identity":{"methods":["password"],"password":{"user":{"name":credentials.username,"password":credentials.password,"domain":{"name":credentials.user_domain}}}},"scope":scope}}).to_string();
     let url = format!("{}/auth/tokens", auth_url.trim_end_matches('/'));
     let response = if url.starts_with("http://") {
         runtime.block_on(client.post_json(&url, &body)).ok()?
@@ -1092,6 +1106,7 @@ mod tests {
             project_name: Some("admin".into()),
             user_domain: "Default".into(),
             project_domain: "Default".into(),
+            system_scope: false,
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1136,6 +1151,7 @@ mod tests {
             project_name: Some("admin".into()),
             user_domain: "Default".into(),
             project_domain: "Default".into(),
+            system_scope: false,
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
