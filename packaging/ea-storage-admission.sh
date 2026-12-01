@@ -35,6 +35,16 @@ o3k_check_lvm_pre_admission() {
     return 2
   }
   [[ -n "$inventory" ]] || { echo "configured storage VG has no logical volume" >&2; return 2; }
+  # A fresh transaction has no authenticated installation identity or
+  # ownership key yet.  Therefore an already-existing VG/thin pool is
+  # necessarily foreign or ambiguous; tagging it here would silently adopt
+  # operator data.  Only an interrupted/exact continuation may inspect an
+  # existing pool, and that path is fenced below by the durable identity,
+  # ownership key, configuration ledger, and matching scope tags.
+  if [[ "$mode" == fresh ]]; then
+    echo "configured storage VG/thin pool already exists without an authenticated current transaction" >&2
+    return 2
+  fi
   while IFS=: read -r tag attr; do
     [[ "$tag" == "$pool" && "$attr" == t* ]] || {
       echo "configured storage VG contains foreign or non-thin-pool logical volume" >&2

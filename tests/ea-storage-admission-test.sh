@@ -24,7 +24,10 @@ lvs() {
 vgs() { printf '%s\n' "$VGS_TAGS"; }
 command() { [[ "$1" == -v ]] || return 2; return 0; }
 
-o3k_check_lvm_pre_admission fresh "$temporary/config" vg-test pool o3k
+if o3k_check_lvm_pre_admission fresh "$temporary/config" vg-test pool o3k 2>/dev/null; then
+  echo 'pre-existing untagged thin pool was admitted as fresh storage' >&2
+  exit 1
+fi
 
 LVS_INVENTORY=$'pool:twi-a-tz--\nother:wi-a-----'
 if o3k_check_lvm_pre_admission fresh "$temporary/config" vg-test pool o3k 2>/dev/null; then
