@@ -16,6 +16,7 @@ set -Eeuo pipefail
 : "${O3K_EA_VALIDATE_SCRIPT:?set executable that validates readiness, ownership, and transaction identity}"
 : "${O3K_EA_VERIFY_SCRIPT_SHA256:?set digest of the verifier executable}"
 : "${O3K_EA_VALIDATE_SCRIPT_SHA256:?set digest of the validator executable}"
+: "${O3K_EA_POOL_TARGET:?set authorized libvirt images pool target path}"
 [[ "${O3K_EA_ALLOW_DISPOSABLE_GUEST:-0}" == 1 ]] || {
   echo 'NOT_RUN: set O3K_EA_ALLOW_DISPOSABLE_GUEST=1 to authorize a disposable guest' >&2
   exit 78
@@ -39,6 +40,10 @@ command -v ssh >/dev/null || { echo 'NOT_RUN: ssh unavailable' >&2; exit 78; }
 command -v ssh-keygen >/dev/null || { echo 'NOT_RUN: ssh-keygen unavailable' >&2; exit 78; }
 command -v virt-customize >/dev/null || { echo 'NOT_RUN: virt-customize unavailable' >&2; exit 78; }
 command -v uuidgen >/dev/null || { echo 'NOT_RUN: uuidgen unavailable' >&2; exit 78; }
+[[ "$O3K_EA_POOL_TARGET" == /* && "$O3K_EA_POOL_TARGET" != *..* ]] || { echo 'NOT_RUN: invalid pool target' >&2; exit 78; }
+virsh -c qemu:///system pool-info images >/dev/null 2>&1 || { echo 'NOT_RUN: images pool unavailable' >&2; exit 78; }
+pool_target_actual="$(virsh -c qemu:///system pool-dumpxml images | sed -n 's:.*<path>\(.*\)</path>.*:\1:p' | head -1)"
+[[ -n "$pool_target_actual" && "$pool_target_actual" == "$O3K_EA_POOL_TARGET" ]] || { echo 'NOT_RUN: images pool target mismatch' >&2; exit 78; }
 [[ -f "$O3K_EA_GUEST_IMAGE" && -f "$O3K_EA_ARTIFACT" && -f "$O3K_EA_STATEMENT" &&
   -f "$O3K_EA_SIGNATURE" && -f "$O3K_EA_PUBLIC_KEY" ]] || {
   echo 'NOT_RUN: guest image or authenticated artifact missing' >&2; exit 78;
@@ -111,14 +116,15 @@ name="o3kint-1268-${RANDOM}-${RANDOM}"
 storage_vg="o3k${RANDOM}${RANDOM}"
 storage_pool=o3kpool
 expected_uuid="$(uuidgen)"
-disk="$root/$name.qcow2"
-storage_disk="$root/$name-storage.qcow2"
+disk="$O3K_EA_POOL_TARGET/$name.qcow2"
+storage_disk="$O3K_EA_POOL_TARGET/$name-storage.qcow2"
 seed="$root/$name-seed.iso"
 key="$root/$name-ed25519"
 known_hosts="$root/$name-known-hosts"
+mkdir -p -- "$O3K_EA_POOL_TARGET"
 [[ ! -e "$disk" && ! -e "$storage_disk" && ! -e "$seed" && ! -e "$key" ]] || { echo 'refusing pre-existing campaign paths' >&2; exit 2; }
 set -o noclobber
-printf 'campaign=%s\nboundary=%s\n' "$name" "$O3K_EA_BOUNDARY" >"$root/ownership"
+printf 'campaign=%s\nboundary=%s\npool_target=%s\n' "$name" "$O3K_EA_BOUNDARY" "$O3K_EA_POOL_TARGET" >"$root/ownership"
 set +o noclobber
 if virsh -c qemu:///system dominfo "$name" >/dev/null 2>&1; then
   echo 'NOT_RUN: generated domain name already exists' >&2
