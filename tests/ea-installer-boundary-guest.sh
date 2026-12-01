@@ -120,10 +120,11 @@ storage_pool=o3kpool
 expected_uuid="$(uuidgen)"
 disk="$O3K_EA_POOL_TARGET/$name.qcow2"
 storage_disk="$O3K_EA_POOL_TARGET/$name-storage.qcow2"
+fixture_disk="$O3K_EA_POOL_TARGET/$name-foreign.qcow2"
 seed="$root/$name-seed.iso"
 key="$root/$name-ed25519"
 known_hosts="$root/$name-known-hosts"
-[[ ! -e "$disk" && ! -e "$storage_disk" && ! -e "$seed" && ! -e "$key" ]] || { echo 'refusing pre-existing campaign paths' >&2; exit 2; }
+[[ ! -e "$disk" && ! -e "$storage_disk" && ! -e "$fixture_disk" && ! -e "$seed" && ! -e "$key" ]] || { echo 'refusing pre-existing campaign paths' >&2; exit 2; }
 set -o noclobber
 printf 'campaign=%s\nboundary=%s\npool_target=%s\n' "$name" "$O3K_EA_BOUNDARY" "$O3K_EA_POOL_TARGET" >"$root/ownership"
 set +o noclobber
@@ -177,6 +178,7 @@ genisoimage -quiet -output "$seed" -volid cidata -joliet -rock \
   -graft-points "user-data=$root/$name-user-data" "meta-data=$root/$name-meta-data"
 qemu-img create -f qcow2 -F qcow2 -b "$O3K_EA_GUEST_IMAGE" "$disk" >/dev/null
 qemu-img create -f qcow2 "$storage_disk" 20G >/dev/null
+qemu-img create -f qcow2 "$fixture_disk" 2G >/dev/null
 virt-customize -a "$disk" \
   --upload "$root/$name-hostkey:/etc/ssh/ssh_host_ed25519_key" \
   --upload "$root/$name-cloud.cfg:/etc/cloud/cloud.cfg.d/99-o3k-preserve-hostkey.cfg" \
@@ -184,7 +186,7 @@ virt-customize -a "$disk" \
   >"$root/$name.customize.log" 2>&1 || { echo 'NOT_RUN: host-key injection failed; evidence retained' >&2; exit 78; }
 ssh-keygen -y -f "$root/$name-hostkey" >"$root/$name-hostkey.pub"
 virt-install --connect qemu:///system --name "$name" --uuid "$expected_uuid" --memory 4096 --vcpus 2 \
-  --disk "path=$disk,format=qcow2,bus=virtio" --disk "path=$storage_disk,format=qcow2,bus=virtio" \
+  --disk "path=$disk,format=qcow2,bus=virtio" --disk "path=$storage_disk,format=qcow2,bus=virtio" --disk "path=$fixture_disk,format=qcow2,bus=virtio" \
   --disk "path=$seed,device=cdrom" --cpu host-passthrough \
   --import --network network=default --noautoconsole --wait 0 \
   >"$root/$name.virt-install.log" 2>&1 || {
@@ -205,7 +207,7 @@ cleanup_guest() {
   virsh -c qemu:///system destroy "$name" >/dev/null 2>&1 || true
   virsh -c qemu:///system undefine "$name" --nvram >/dev/null 2>&1 || \
     virsh -c qemu:///system undefine "$name" >/dev/null 2>&1 || true
-  rm -f -- "$disk" "$storage_disk" "$seed"
+  rm -f -- "$disk" "$storage_disk" "$fixture_disk" "$seed"
 }
 trap cleanup_guest EXIT
 provision_phase=running
@@ -230,6 +232,9 @@ remote=(ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o
 scp_opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o BatchMode=yes -i "$key")
 "${remote[@]}" 'sudo -n cloud-init status --wait && sudo -n test -e /dev/kvm && sudo -n virsh -c qemu:///system uri >/dev/null'
 "${remote[@]}" "sudo -n pvcreate --force --yes /dev/vdb && sudo -n vgcreate '$storage_vg' /dev/vdb && sudo -n lvcreate --yes --type thin-pool -L 14G -n '$storage_pool' '$storage_vg'"
+foreign_vg="o3k-foreign-${name//[^A-Za-z0-9]/}"
+foreign_db="o3k_foreign_${name//[^A-Za-z0-9]/}"
+"${remote[@]}" "sudo -n pvcreate --force --yes /dev/vdc && sudo -n vgcreate '$foreign_vg' /dev/vdc && sudo -n lvcreate --yes -L 256M -n sentinel '$foreign_vg' && sudo -n dd if=/dev/urandom of=/dev/$foreign_vg/sentinel bs=1M count=8 status=none && sudo -n -u postgres createdb '$foreign_db' && sudo -n -u postgres psql -d '$foreign_db' -v ON_ERROR_STOP=1 -Atqc \"create table sentinel(value text); insert into sentinel values ('$name');\""
 capture_guest_state() {
   local destination="$1"
   "${remote[@]}" 'sudo -n bash -s' >"$destination" <<'REMOTE_STATE'
