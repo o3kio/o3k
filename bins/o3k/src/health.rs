@@ -226,25 +226,35 @@ fn projection_status(name: &str, body: &str) -> (&'static str, String) {
     // asking us to qualify.
     let shape_valid = match name {
         "control_plane" => {
-            value.get("version").is_some()
-                && value.get("counts").is_some()
-                && value.get("control_plane").is_some()
+            value.get("version").and_then(Value::as_str).is_some()
+                && value.get("counts").is_some_and(Value::is_object)
+                && value.get("control_plane").is_some_and(Value::is_object)
         }
-        "services" | "providers" => {
-            value
-                .get("items")
-                .and_then(Value::as_array)
-                .is_some_and(|items| {
-                    !items.is_empty()
-                        && items
-                            .iter()
-                            .all(|item| item.get("status").and_then(Value::as_str).is_some())
-                })
-        }
+        "services" | "providers" | "compute" => value
+            .get("items")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                !items.is_empty()
+                    && items
+                        .iter()
+                        .all(|item| item.get("status").and_then(Value::as_str).is_some())
+            }),
         "placement" => value
             .get("dimensions")
             .and_then(Value::as_array)
-            .is_some_and(|dimensions| !dimensions.is_empty()),
+            .is_some_and(|dimensions| {
+                !dimensions.is_empty()
+                    && dimensions.iter().all(|dimension| {
+                        dimension
+                            .get("resource_class")
+                            .and_then(Value::as_str)
+                            .is_some()
+                            && dimension.get("unit").and_then(Value::as_str).is_some()
+                            && ["allocatable", "reserved", "allocated", "available"]
+                                .iter()
+                                .all(|key| dimension.get(*key).and_then(Value::as_u64).is_some())
+                    })
+            }),
         _ => false,
     };
     if !shape_valid {
@@ -842,7 +852,7 @@ mod tests {
         assert_eq!(
             super::projection_status(
                 "placement",
-                r#"{"status":"healthy","dimensions":[{"available":1}]}"#
+                r#"{"status":"healthy","dimensions":[{"resource_class":"VCPU","unit":"count","allocatable":4,"reserved":0,"allocated":1,"available":3}]}"#
             )
             .0,
             "healthy"
@@ -862,6 +872,30 @@ mod tests {
             )
             .0,
             "healthy"
+        );
+        assert_eq!(
+            super::projection_status(
+                "compute",
+                r#"{"status":"healthy","items":[{"status":"healthy"}]}"#
+            )
+            .0,
+            "healthy"
+        );
+        assert_eq!(
+            super::projection_status(
+                "control_plane",
+                r#"{"status":"healthy","version":"v1","counts":null,"control_plane":{}}"#
+            )
+            .0,
+            "unknown"
+        );
+        assert_eq!(
+            super::projection_status(
+                "placement",
+                r#"{"status":"healthy","dimensions":[{"resource_class":"VCPU","available":1}]}"#
+            )
+            .0,
+            "unknown"
         );
     }
 
