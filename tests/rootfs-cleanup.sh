@@ -34,8 +34,9 @@ chmod +x "$BIN/umount" "$BIN/rm"
 
 make_root() {
   local name=$1
-  local root="$WORK/$name"
+  local root="$WORK/o3k-debian12-rootfs.$name"
   mkdir -p "$root/dev" "$root/sys" "$root/proc"
+  : >"$root/.o3k-debian12-build-root"
   printf '%s\n' "$root"
 }
 mount_row() {
@@ -52,7 +53,7 @@ mountinfo="$WORK/clean.mountinfo"
   mount_row 3 "$root/proc"
 } >"$mountinfo"
 export O3K_TEST_MOUNTINFO="$mountinfo" O3K_TEST_RM_CALLED="$WORK/rm-called"
-PATH="$BIN:$PATH" o3k_cleanup_build_rootfs "$root" "$mountinfo"
+PATH="$BIN:$PATH" o3k_cleanup_build_rootfs "$root" "$mountinfo" "$WORK"
 [[ ! -e "$root" && -e "$O3K_TEST_RM_CALLED" ]]
 
 # An unknown nested mount remains after the known bind is detached. Root stays.
@@ -63,7 +64,7 @@ mountinfo="$WORK/nested.mountinfo"
   mount_row 5 "$root/dev/pts"
 } >"$mountinfo"
 rm -f "$O3K_TEST_RM_CALLED"
-if PATH="$BIN:$PATH" o3k_cleanup_build_rootfs "$root" "$mountinfo"; then
+if PATH="$BIN:$PATH" o3k_cleanup_build_rootfs "$root" "$mountinfo" "$WORK"; then
   echo "cleanup accepted a remaining nested mount" >&2
   exit 1
 fi
@@ -75,7 +76,7 @@ mountinfo="$WORK/unmount-fails.mountinfo"
 mount_row 6 "$root/dev" >"$mountinfo"
 rm -f "$O3K_TEST_RM_CALLED"
 if O3K_TEST_UMOUNT_FAIL=1 PATH="$BIN:$PATH" \
-  o3k_cleanup_build_rootfs "$root" "$mountinfo"; then
+  o3k_cleanup_build_rootfs "$root" "$mountinfo" "$WORK"; then
   echo "cleanup accepted a failed unmount" >&2
   exit 1
 fi
@@ -84,10 +85,18 @@ fi
 # If mount state cannot be inspected, cleanup must not delete anything.
 root="$(make_root unreadable-mountinfo)"
 rm -f "$O3K_TEST_RM_CALLED"
-if o3k_cleanup_build_rootfs "$root" "$WORK/missing.mountinfo"; then
+if o3k_cleanup_build_rootfs "$root" "$WORK/missing.mountinfo" "$WORK"; then
   echo "cleanup accepted unavailable mount state" >&2
   exit 1
 fi
 [[ -d "$root" && ! -e "$O3K_TEST_RM_CALLED" ]]
+
+# Matching shape alone cannot authorize deletion outside the expected parent.
+outside_root="$(make_root out-of-scope)"
+if o3k_cleanup_build_rootfs "$outside_root" "$WORK/empty.mountinfo" /tmp; then
+  echo "cleanup accepted a root outside its configured temporary parent" >&2
+  exit 1
+fi
+[[ -d "$outside_root" && ! -e "$O3K_TEST_RM_CALLED" ]]
 
 echo "rootfs cleanup safety tests passed"

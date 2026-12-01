@@ -52,14 +52,16 @@ while IFS= read -r component; do
   [[ -n "$component" ]] && COMPONENT_ARGS+=(--component "$component")
 done < <(sed -n 's/^components = \[\(.*\)\]/\1/p' "$TOOLCHAIN_FILE" | tr -d '"' | tr ',' '\n')
 
-ROOTFS="$(mktemp -d "${TMPDIR:-/tmp}/o3k-debian12-rootfs.XXXXXX")"
+BUILD_TMPDIR="$(cd "${TMPDIR:-/tmp}" && pwd -P)"
+ROOTFS="$(mktemp -d "$BUILD_TMPDIR/o3k-debian12-rootfs.XXXXXX")"
+: >"$ROOTFS/.o3k-debian12-build-root"
 cleanup() {
   local status=$?
   trap - EXIT
   if ! source "$ROOT_DIR/scripts/lib/rootfs-cleanup.sh"; then
     echo "cannot load rootfs cleanup helper; preserving $ROOTFS" >&2
     (( status != 0 )) || status=1
-  elif ! o3k_cleanup_build_rootfs "$ROOTFS"; then
+  elif ! o3k_cleanup_build_rootfs "$ROOTFS" /proc/self/mountinfo "$BUILD_TMPDIR"; then
     (( status != 0 )) || status=1
   fi
   exit "$status"

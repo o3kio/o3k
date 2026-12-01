@@ -6,9 +6,14 @@
 o3k_cleanup_build_rootfs() {
   local root=${1:?rootfs path is required}
   local mountinfo_path=${2:-/proc/self/mountinfo}
+  local expected_parent=${3:?expected temporary parent is required}
+  local root_parent=${root%/*}
+  local root_name=${root##*/}
   local target
 
-  if [[ "$root" != /* || "$root" == / || ! -d "$root" || -L "$root" ]]; then
+  if [[ "$root" != /* || "$root" == / || "$root_parent" != "$expected_parent" \
+    || "$root_name" != o3k-debian12-rootfs.* || ! -d "$root" || -L "$root" \
+    || ! -f "$root/.o3k-debian12-build-root" || -L "$root/.o3k-debian12-build-root" ]]; then
     echo "refusing unsafe build root path: $root" >&2
     return 1
   fi
