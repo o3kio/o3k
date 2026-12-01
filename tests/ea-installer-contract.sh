@@ -150,6 +150,10 @@ assert 'pre-existing Early Access storage identity transaction blocks fresh admi
 assert 'bundle_missing_binary()' in installer
 assert 'storage_agent_id="$(cat "$TLS_DIR/agent-id")"' in installer
 assert 'O3K_STORAGE_AGENT_ID=$storage_agent_id' in installer
+dropin = installer.index('install -d -o root -g root -m 0755 /etc/systemd/system/o3k-storage.service.d')
+dropin_write = installer.index('cat > /etc/systemd/system/o3k-storage.service.d/lvm-devices.conf')
+foreign_fence = installer.index('configured VG contains foreign or non-thin-pool logical volume')
+assert foreign_fence < dropin < dropin_write
 PY
 # scope_marker() digest for the default executor namespace "o3k".
 [[ "$(printf %s o3k | sha256sum | awk '{print $1}')" == "57998bfb2d2157322c5cc8d1025fe01edf9f08baa6524dacc97923b371915951" ]]
