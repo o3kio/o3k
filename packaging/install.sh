@@ -18,6 +18,8 @@ EA_INSTALL=0
 NETWORK_BINARY=
 STORAGE_BINARY=
 PROFILE=fake
+ROLE=controller
+CONTROLLER_ENDPOINT=https://127.0.0.1:50051
 NONINTERACTIVE=0
 # The digest of the release tarball that the outer installer verified before
 # extraction (packaging/get-o3k.sh). It is persisted into the installed
@@ -59,6 +61,8 @@ while (($#)); do
     --network-binary) NETWORK_BINARY="$2"; shift 2;;
     --storage-binary) STORAGE_BINARY="$2"; shift 2;;
     --profile) PROFILE="$2"; shift 2;;
+    --role) ROLE="$2"; shift 2;;
+    --controller-endpoint) CONTROLLER_ENDPOINT="$2"; shift 2;;
     --release-artifact-sha256) RELEASE_ARTIFACT_SHA256="$2"; shift 2;;
     --noninteractive) NONINTERACTIVE=1; shift;;
     --defer-compute-start) DEFER_COMPUTE_START=1; shift;;
@@ -66,6 +70,15 @@ while (($#)); do
   esac
 done
 [[ "$PROFILE" == fake || "$PROFILE" == libvirt ]] || { echo "profile must be fake or libvirt" >&2; exit 2; }
+[[ "$ROLE" == controller || "$ROLE" == compute ]] || { echo "role must be controller or compute" >&2; exit 2; }
+if [[ "$ROLE" == compute && "$PROFILE" != libvirt ]]; then
+  echo "compute role requires the libvirt profile" >&2
+  exit 2
+fi
+if [[ ! "$CONTROLLER_ENDPOINT" =~ ^https://[^[:space:]]+$ ]]; then
+  echo "controller endpoint must be an https URL" >&2
+  exit 2
+fi
 if [[ -n "$RELEASE_ARTIFACT_SHA256" && ! "$RELEASE_ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
   echo "release artifact sha256 must be 64 lowercase hex characters" >&2
   exit 2
@@ -1344,7 +1357,7 @@ if [[ "$PROFILE" == libvirt ]]; then
   # (O3K_LISTEN_ADDR) instead of the default 127.0.0.1:8080; the unit does not
   # hardcode a listen address so this env governs.
   COMPUTE_CLIENT_CA="$TLS_DIR/ca.pem"
-  if [[ "$EA_INSTALL" == 1 ]]; then
+  if [[ "$ROLE" == controller && "$EA_INSTALL" == 1 ]]; then
     # Enrolled compute identities are signed by the root-owned installation
     # issuer, while the local bootstrap agent uses the bootstrap CA. Trust
     # both at the controller listener so both identities use the same
@@ -1367,7 +1380,7 @@ if [[ "$PROFILE" == libvirt ]]; then
   for setting in \
     "O3K_PROVIDER=agent" \
     "O3K_LISTEN_ADDR=127.0.0.1:18080" \
-    "O3K_COMPUTE_CONTROL_ENDPOINT=https://127.0.0.1:50051" \
+    "O3K_COMPUTE_CONTROL_ENDPOINT=$CONTROLLER_ENDPOINT" \
     "O3K_COMPUTE_SERVER_CERTIFICATE=$TLS_DIR/server.pem" \
     "O3K_COMPUTE_SERVER_PRIVATE_KEY=$TLS_DIR/server-key.pem" \
     "O3K_COMPUTE_CLIENT_CA=$COMPUTE_CLIENT_CA" \
@@ -1675,7 +1688,9 @@ if [[ $EUID -eq 0 && $SYSTEM_INSTALL -eq 1 ]]; then
       chown o3k-compute:o3k-compute "$COMPUTE_DATA_DIR/agent-id"
     fi
   fi
-  install_owned_system_file "$ROOT_DIR/packaging/o3kd.service" /etc/systemd/system/o3kd.service 0644
+  if [[ "$ROLE" == controller ]]; then
+    install_owned_system_file "$ROOT_DIR/packaging/o3kd.service" /etc/systemd/system/o3kd.service 0644
+  fi
   if [[ "$EA_INSTALL" == 1 ]]; then
     install_owned_system_file "$PREFIX/share/o3k/o3k-enrollment-issuer@.service" \
       /etc/systemd/system/o3k-enrollment-issuer@.service 0644
@@ -1687,22 +1702,22 @@ if [[ $EUID -eq 0 && $SYSTEM_INSTALL -eq 1 ]]; then
     install_owned_system_file "$ROOT_DIR/packaging/o3k-compute.service" \
       /etc/systemd/system/o3k-compute.service 0644
   fi
-  if [[ "$PROFILE" == libvirt && -n "$NETWORK_BINARY" ]]; then
+  if [[ "$ROLE" == controller && "$PROFILE" == libvirt && -n "$NETWORK_BINARY" ]]; then
     # Installed but deliberately NOT enabled: the network agent is enrolled
     # by small-edge orchestration through the canonical init/join path
     # (contracts/installer-v1.yaml authority boundary).
     install_owned_system_file "$ROOT_DIR/packaging/o3k-network.service" \
       /etc/systemd/system/o3k-network.service 0644
   fi
-  if [[ "$STORAGE_ENABLED" == 1 ]]; then
+  if [[ "$ROLE" == controller && "$STORAGE_ENABLED" == 1 ]]; then
     install_owned_system_file "$ROOT_DIR/packaging/o3k-storage.service" /etc/systemd/system/o3k-storage.service 0644
   fi
   systemctl daemon-reload
-  if [[ "$EA_INSTALL" == 1 && "$C1_PREPARE_ONLY" != 1 ]]; then
+  if [[ "$ROLE" == controller && "$EA_INSTALL" == 1 && "$C1_PREPARE_ONLY" != 1 ]]; then
     systemctl enable --now o3k-enrollment-issuer.socket
     systemctl is-active --quiet o3k-enrollment-issuer.socket || die "enrollment issuer socket failed to start"
   fi
-  if [[ "$C1_PREPARE_ONLY" != 1 ]]; then
+  if [[ "$ROLE" == controller && "$C1_PREPARE_ONLY" != 1 ]]; then
     systemctl enable --now o3kd.service
   fi
   if [[ "$PROFILE" == libvirt && "$C1_PREPARE_ONLY" != 1 ]]; then
@@ -1712,7 +1727,7 @@ if [[ $EUID -eq 0 && $SYSTEM_INSTALL -eq 1 ]]; then
       systemctl enable --now o3k-compute.service
     fi
   fi
-  if [[ "$STORAGE_ENABLED" == 1 && "$C1_PREPARE_ONLY" != 1 ]]; then
+  if [[ "$ROLE" == controller && "$STORAGE_ENABLED" == 1 && "$C1_PREPARE_ONLY" != 1 ]]; then
     systemctl enable --now o3k-storage.service
   fi
 fi

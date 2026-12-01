@@ -18,6 +18,18 @@ else
 fi
 WORK_DIR="$(mktemp -d "${PACKAGING_TEST_ROOT%/}/o3k-packaging.XXXXXX")"
 trap 'rm -rf -- "${WORK_DIR}"' EXIT
+
+# Topology admission is explicit and must fail before any target mutation.
+for invalid_args in \
+  "--role unknown" \
+  "--role compute --profile fake" \
+  "--controller-endpoint http://controller.example:50051"; do
+  if bash "$ROOT_DIR/packaging/install.sh" $invalid_args --noninteractive; then
+    echo "installer accepted invalid topology admission: $invalid_args" >&2
+    exit 1
+  fi
+done
+
 BINARY="${O3K_PACKAGING_BINARY:-${ROOT_DIR}/target/debug/o3kd}"
 if [[ ! -x "$BINARY" ]]; then
   cargo build --manifest-path "$ROOT_DIR/Cargo.toml" --bin o3kd >/dev/null

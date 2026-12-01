@@ -41,6 +41,21 @@ authority_boundary:
       prebuilt release binaries and no target compilation (PP.1).
 
 installer_semantics:
+  topology_roles:
+    status: bounded-ea-extension
+    profile: o3k-early-access-v1
+    controller:
+      services: [o3kd]
+      canonical_bootstrap: [init, join]
+    compute:
+      services: [o3k-compute]
+      requires: [libvirt, authenticated_remote_controller_endpoint, unique_agent_identity]
+      must_not_start: [o3kd]
+    rules:
+      - role is explicit; it is never inferred from missing files or reachability
+      - compute endpoint must use HTTPS and remain configurable per host
+      - compute hosts join the single controller through the existing authenticated join contract
+      - this does not add HA, evacuation, migration, shared storage, or a new authority
   phases:
     - preflight (supported OS/hardware, disk, /dev/kvm, libvirt)
     - verify_release_artifact_integrity (sha256, bundle preflight)
