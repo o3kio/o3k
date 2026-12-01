@@ -98,13 +98,13 @@ for mode in missing-usage legacy-used malformed-usage over-usage; do
   fi
 done
 if env "${common[@]}" EA_EVIDENCE_DIR="$tmp/blocked" EA_CAMPAIGN_PREFIX=o3k-ea-3h-test "$script" lifecycle; then echo 'lifecycle unexpectedly allowed' >&2; exit 1; fi
-if env "${common[@]}" EA_FAKE_COLLISION=1 EA_ALLOW_MUTATION=1 EA_EVIDENCE_DIR="$tmp/collision" EA_CAMPAIGN_PREFIX=o3k-ea-3h-test EA_IMAGE=image EA_FLAVOR=flavor EA_NETWORK=network "$script" lifecycle; then echo 'prefix collision unexpectedly allowed' >&2; exit 1; fi
+if env "${common[@]}" EA_FAKE_COLLISION=1 EA_ALLOW_MUTATION=1 EA_EVIDENCE_DIR="$tmp/collision" EA_CAMPAIGN_PREFIX=o3k-ea-3h-test EA_IMAGE=image EA_FLAVOR=flavor EA_NETWORK=campaign-net "$script" lifecycle; then echo 'prefix collision unexpectedly allowed' >&2; exit 1; fi
 for mode in cleanup-list-fail cleanup-delete-fail; do
-  if env "${common[@]}" EA_FAKE_MODE="$mode" EA_FAKE_STATE="$tmp/$mode-state" EA_ALLOW_MUTATION=1 EA_EVIDENCE_DIR="$tmp/$mode" EA_CAMPAIGN_PREFIX=o3k-ea-3h-test EA_IMAGE=image EA_FLAVOR=flavor EA_NETWORK=network "$script" lifecycle; then
+  if env "${common[@]}" EA_FAKE_MODE="$mode" EA_FAKE_STATE="$tmp/$mode-state" EA_ALLOW_MUTATION=1 EA_EVIDENCE_DIR="$tmp/$mode" EA_CAMPAIGN_PREFIX=o3k-ea-3h-test EA_IMAGE=image EA_FLAVOR=flavor EA_NETWORK=campaign-net "$script" lifecycle; then
     echo "cleanup failure unexpectedly passed: $mode" >&2; exit 1
   fi
 done
-if env "${common[@]}" EA_FAKE_MODE=cleanup-foreign-race EA_FAKE_STATE="$tmp/foreign-race-state" EA_FAKE_DELETES="$tmp/foreign-race-deletes" EA_ALLOW_MUTATION=1 EA_EVIDENCE_DIR="$tmp/foreign-race" EA_CAMPAIGN_PREFIX=o3k-ea-3h-test EA_IMAGE=image EA_FLAVOR=flavor EA_NETWORK=network "$script" lifecycle; then
+if env "${common[@]}" EA_FAKE_MODE=cleanup-foreign-race EA_FAKE_STATE="$tmp/foreign-race-state" EA_FAKE_DELETES="$tmp/foreign-race-deletes" EA_ALLOW_MUTATION=1 EA_EVIDENCE_DIR="$tmp/foreign-race" EA_CAMPAIGN_PREFIX=o3k-ea-3h-test EA_IMAGE=image EA_FLAVOR=flavor EA_NETWORK=campaign-net "$script" lifecycle; then
   echo 'cleanup accepted a concurrent foreign campaign-prefix server' >&2; exit 1
 fi
 [[ "$(cat "$tmp/foreign-race-deletes")" == server-1 ]] || { echo 'cleanup deleted a server outside this invocation' >&2; exit 1; }

@@ -78,4 +78,9 @@ if ! EA_CONFIG_FILE="$config" "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh" i
   echo "valid config with EA_LVM_DISK_GIB was rejected" >&2
   exit 1
 fi
+sed -i 's/^EA_HOSTS=.*/EA_HOSTS=4/' "$config"
+if ! EA_CONFIG_FILE="$config" "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh" inventory >/dev/null 2>&1; then
+  echo "four-domain controller-plus-three-compute config was rejected" >&2
+  exit 1
+fi
 echo "EA qualification config validation: PASS"
