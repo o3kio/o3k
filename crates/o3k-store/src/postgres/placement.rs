@@ -386,6 +386,33 @@ impl PlacementRepository for PostgresStore {
             .ok_or(StoreError::PlacementProviderNotFound)
     }
 
+    async fn register_provider_with_context(
+        &self,
+        node_id: &str,
+        inventories: &[PlacementInventoryRecord],
+        context: &crate::ProviderMutationContext,
+    ) -> Result<PlacementProviderRecord, StoreError> {
+        let result = self.register_provider(node_id, inventories).await;
+        if let Err(error) = &result {
+            // The mutation implementation retains its existing fail-closed
+            // diagnostics. This correlated event carries the origin context
+            // across the repository boundary without exposing credentials.
+            tracing::warn!(
+                target: "o3k.placement.registration",
+                origin = %bounded_log_value(&context.origin, 64),
+                requested_provider_id = %bounded_log_value(node_id, 128),
+                operation_id = ?context.operation_id.as_deref().map(|value| bounded_log_value(value, 128)),
+                request_id = ?context.request_id.as_deref().map(|value| bounded_log_value(value, 128)),
+                agent_id = ?context.agent_id.as_deref().map(|value| bounded_log_value(value, 128)),
+                agent_epoch = ?context.agent_epoch.as_deref().map(|value| bounded_log_value(value, 64)),
+                bootstrap_phase = ?context.bootstrap_phase.as_deref().map(|value| bounded_log_value(value, 64)),
+                error = %error,
+                "placement provider mutation context"
+            );
+        }
+        result
+    }
+
     async fn register_provider_metadata(
         &self,
         node_id: &str,
