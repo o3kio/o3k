@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Exercises the same fault hook sourced by packaging/install.sh. It is a
-# deterministic contract test only: no system paths, services, LVM, or guest
-# resources are touched.
+# Exercises the fault-hook helper used by packaging/install.sh. This is helper
+# and contract coverage only; it does not invoke packaging/install.sh. No
+# system paths, services, LVM, or guest resources are touched.
 ROOT="$(mktemp -d)"
 trap 'rm -rf -- "$ROOT"' EXIT
 INSTALLER="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/packaging/install.sh"
+grep -Fqx 'O3K_INSTALL_TEST_SUPPORT=0' <(grep 'O3K_INSTALL_TEST_SUPPORT=' "$INSTALLER") || {
+  echo 'production installer test support is not compiled out' >&2
+  exit 1
+}
 storage_line="$(grep -n 'o3k_transaction_fault_boundary storage' "$INSTALLER" | cut -d: -f1)"
 payload_line="$(grep -n 'o3k_transaction_fault_boundary payload' "$INSTALLER" | cut -d: -f1)"
 [[ "$storage_line" =~ ^[0-9]+$ && "$payload_line" =~ ^[0-9]+$ && "$storage_line" -lt "$payload_line" ]] || {
@@ -45,4 +49,4 @@ if o3k_transaction_fault_boundary unsupported 2>/dev/null; then
   exit 1
 fi
 
-echo 'EA installer real-path fault boundaries: PASS'
+echo 'EA installer fault-hook helper contract: PASS (real installer NOT_RUN)'
