@@ -216,6 +216,86 @@ async fn postgres_p13_f1_concurrent_mismatched_identity_fails_closed() {
     );
 }
 
+#[tokio::test]
+#[ignore = "requires the configured PostgreSQL conformance database"]
+async fn postgres_p13_f1_concurrent_equivalent_registration_converges() {
+    let url = database_url();
+    let _database_guard = acquire_database_guard(&url).await;
+    let pool = fresh_pool(&url).await;
+    let store = PostgresStore::connect_pool(pool.clone())
+        .await
+        .expect("run canonical migrations");
+    let (left, right) = tokio::join!(
+        store.register_provider("equivalent-node", &[]),
+        store.register_provider("equivalent-node", &[])
+    );
+    assert!(
+        left.is_ok(),
+        "first equivalent registration failed: {left:?}"
+    );
+    assert!(
+        right.is_ok(),
+        "second equivalent registration failed: {right:?}"
+    );
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM placement_providers WHERE node_id = 'equivalent-node'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("count equivalent canonical providers");
+    assert_eq!(rows, 1);
+}
+
+#[tokio::test]
+#[ignore = "requires the configured PostgreSQL conformance database"]
+async fn postgres_p13_f1_interrupted_registration_retry_is_exact_and_idempotent() {
+    let url = database_url();
+    let _database_guard = acquire_database_guard(&url).await;
+    let pool = fresh_pool(&url).await;
+    let store = PostgresStore::connect_pool(pool.clone())
+        .await
+        .expect("run canonical migrations");
+
+    // Simulate an interrupted publication after the provider row write but
+    // before transaction commit. The durable transaction is rolled back.
+    let mut interrupted = PgConnection::connect(&url)
+        .await
+        .expect("connect interrupted-registration session");
+    sqlx::query("BEGIN")
+        .execute(&mut interrupted)
+        .await
+        .expect("begin interrupted transaction");
+    sqlx::query(
+        "INSERT INTO placement_providers (id, node_id, state, generation) VALUES ($1, $1, 'Enabled', 1)",
+    )
+    .bind("interrupted-node")
+    .execute(&mut interrupted)
+    .await
+    .expect("stage provider publication");
+    sqlx::query("ROLLBACK")
+        .execute(&mut interrupted)
+        .await
+        .expect("abort interrupted transaction");
+    interrupted
+        .close()
+        .await
+        .expect("close interrupted session");
+
+    let retry = store
+        .register_provider("interrupted-node", &[])
+        .await
+        .expect("exact canonical retry must succeed");
+    assert_eq!(retry.id, "interrupted-node");
+    assert_eq!(retry.node_id, "interrupted-node");
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM placement_providers WHERE node_id = 'interrupted-node'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("count retried canonical provider");
+    assert_eq!(rows, 1);
+}
+
 /// SPEC-0052 §8 / #1241: a registration presenting the node id of a provider
 /// whose durable state is Draining or Deleted must be rejected without
 /// silently re-enabling the lifecycle-held row. The pre-#1263
