@@ -489,43 +489,84 @@ impl PlacementRepository for PostgresStore {
         if updated.rows_affected() != 1 {
             return Err(StoreError::PlacementStaleGeneration);
         }
-        sqlx::query("DELETE FROM placement_provider_traits WHERE provider_id = $1")
+        let result = sqlx::query("DELETE FROM placement_provider_traits WHERE provider_id = $1")
             .bind(&provider_id)
             .execute(&mut *tx)
-            .await
-            .map_err(StoreError::Database)?;
+            .await;
+        if let Err(error) = result {
+            drop(tx);
+            log_provider_registration_failure(
+                self,
+                "register_provider_metadata.traits_delete",
+                node_id,
+                &error,
+            )
+            .await;
+            return Err(StoreError::Database(error));
+        }
         for value in traits
             .iter()
             .map(String::as_str)
             .collect::<std::collections::BTreeSet<_>>()
         {
-            sqlx::query(
+            let result = sqlx::query(
                 "INSERT INTO placement_provider_traits(provider_id, trait) VALUES ($1, $2)",
             )
             .bind(&provider_id)
             .bind(value)
             .execute(&mut *tx)
-            .await
-            .map_err(StoreError::Database)?;
+            .await;
+            if let Err(error) = result {
+                drop(tx);
+                log_provider_registration_failure(
+                    self,
+                    "register_provider_metadata.trait_insert",
+                    node_id,
+                    &error,
+                )
+                .await;
+                return Err(StoreError::Database(error));
+            }
         }
-        sqlx::query("DELETE FROM placement_provider_failure_domains WHERE provider_id = $1")
-            .bind(&provider_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(StoreError::Database)?;
+        let result =
+            sqlx::query("DELETE FROM placement_provider_failure_domains WHERE provider_id = $1")
+                .bind(&provider_id)
+                .execute(&mut *tx)
+                .await;
+        if let Err(error) = result {
+            drop(tx);
+            log_provider_registration_failure(
+                self,
+                "register_provider_metadata.failure_domains_delete",
+                node_id,
+                &error,
+            )
+            .await;
+            return Err(StoreError::Database(error));
+        }
         for value in failure_domains
             .iter()
             .map(String::as_str)
             .collect::<std::collections::BTreeSet<_>>()
         {
-            sqlx::query(
+            let result = sqlx::query(
                 "INSERT INTO placement_provider_failure_domains(provider_id, failure_domain_id) VALUES ($1, $2)",
             )
             .bind(&provider_id)
             .bind(value)
             .execute(&mut *tx)
-            .await
-            .map_err(StoreError::Database)?;
+            .await;
+            if let Err(error) = result {
+                drop(tx);
+                log_provider_registration_failure(
+                    self,
+                    "register_provider_metadata.failure_domain_insert",
+                    node_id,
+                    &error,
+                )
+                .await;
+                return Err(StoreError::Database(error));
+            }
         }
         if let Err(error) = tx.commit().await {
             log_provider_registration_failure(
@@ -638,7 +679,19 @@ impl PlacementRepository for PostgresStore {
         expected_generation: u64,
         inventories: &[PlacementInventoryRecord],
     ) -> Result<PlacementProviderRecord, StoreError> {
-        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let mut tx = match self.pool.begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                log_provider_registration_failure(
+                    self,
+                    "refresh_inventories.begin",
+                    provider_id,
+                    &error,
+                )
+                .await;
+                return Err(StoreError::Database(error));
+            }
+        };
 
         let res = sqlx::query(
             "UPDATE placement_providers
@@ -648,8 +701,21 @@ impl PlacementRepository for PostgresStore {
         .bind(provider_id)
         .bind(expected_generation as i64)
         .execute(&mut *tx)
-        .await
-        .map_err(StoreError::Database)?;
+        .await;
+        let res = match res {
+            Ok(value) => value,
+            Err(error) => {
+                drop(tx);
+                log_provider_registration_failure(
+                    self,
+                    "refresh_inventories.provider_update",
+                    provider_id,
+                    &error,
+                )
+                .await;
+                return Err(StoreError::Database(error));
+            }
+        };
 
         if res.rows_affected() == 0 {
             let exists = sqlx::query("SELECT 1 FROM placement_providers WHERE id = $1")
@@ -664,7 +730,7 @@ impl PlacementRepository for PostgresStore {
         }
 
         for inv in inventories {
-            sqlx::query(
+            let result = sqlx::query(
                 "INSERT INTO placement_inventories (provider_id, resource_class, total, reserved, allocation_ratio, used)
                  VALUES ($1, $2, $3, $4, $5, $6)
                  ON CONFLICT (provider_id, resource_class) DO UPDATE
@@ -677,11 +743,30 @@ impl PlacementRepository for PostgresStore {
             .bind(inv.allocation_ratio)
             .bind(inv.used as i64)
             .execute(&mut *tx)
-            .await
-            .map_err(StoreError::Database)?;
+            .await;
+            if let Err(error) = result {
+                drop(tx);
+                log_provider_registration_failure(
+                    self,
+                    "refresh_inventories.inventory",
+                    provider_id,
+                    &error,
+                )
+                .await;
+                return Err(StoreError::Database(error));
+            }
         }
 
-        tx.commit().await.map_err(StoreError::Database)?;
+        if let Err(error) = tx.commit().await {
+            log_provider_registration_failure(
+                self,
+                "refresh_inventories.commit",
+                provider_id,
+                &error,
+            )
+            .await;
+            return Err(StoreError::Database(error));
+        }
         self.get_provider(provider_id)
             .await?
             .ok_or(StoreError::PlacementProviderNotFound)
