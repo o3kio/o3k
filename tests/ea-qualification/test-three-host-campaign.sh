@@ -66,12 +66,14 @@ chmod 700 "$tmp/storage-probe" "$tmp/network-probe"
 storage_probe_sha=$(sha256sum "$tmp/storage-probe" | awk '{print $1}')
 network_probe_sha=$(sha256sum "$tmp/network-probe" | awk '{print $1}')
 mkdir "$tmp/epochs"
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$tmp/epoch-key" >/dev/null 2>&1
+openssl pkey -in "$tmp/epoch-key" -pubout -out "$tmp/epoch-pub" >/dev/null 2>&1
 source_sha=$(git -C "$root" rev-parse HEAD)
-for provider in 11111111-1111-1111-1111-111111111111 22222222-2222-2222-2222-222222222222 33333333-3333-3333-3333-333333333333; do printf '{"provider_id":"%s","agent_id":"compute-agent","agent_epoch":"epoch-1","source_sha":"%s","observed_at":"2026-12-01T00:00:00Z"}\n' "$provider" "$source_sha" >"$tmp/epochs/$provider"; chmod 600 "$tmp/epochs/$provider"; done
+for provider in 11111111-1111-1111-1111-111111111111 22222222-2222-2222-2222-222222222222 33333333-3333-3333-3333-333333333333; do printf '{"provider_id":"%s","agent_id":"compute-agent","agent_epoch":"epoch-1","source_sha":"%s","observed_at":"2026-12-01T00:00:00Z"}\n' "$provider" "$source_sha" >"$tmp/epochs/$provider"; chmod 600 "$tmp/epochs/$provider"; openssl dgst -sha256 -sign "$tmp/epoch-key" -out "$tmp/epochs/$provider.sig" "$tmp/epochs/$provider"; done
 printf 'development artifact\n' >"$tmp/artifact"
 artifact_sha=$(sha256sum "$tmp/artifact" | awk '{print $1}')
 tree_id=$(git -C "$root" rev-parse "$source_sha^{tree}")
-common=(PATH="$tmp/bin:$PATH" EA_SOURCE_SHA="$source_sha" EA_TREE_ID="$tree_id" EA_ARTIFACT_SHA256="$artifact_sha" EA_ARTIFACT_FILE="$tmp/artifact" EA_EXPECTED_PROVIDERS=11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222,33333333-3333-3333-3333-333333333333 EA_COMPUTE_EPOCHS_DIR="$tmp/epochs" EA_API_HEALTH_URL=https://controller.example/health EA_STORAGE_LOCALITY_PROBE="$tmp/storage-probe" EA_GUEST_NETWORK_PROBE="$tmp/network-probe" EA_STORAGE_LOCALITY_PROBE_SHA256="$storage_probe_sha" EA_GUEST_NETWORK_PROBE_SHA256="$network_probe_sha")
+common=(PATH="$tmp/bin:$PATH" EA_SOURCE_SHA="$source_sha" EA_TREE_ID="$tree_id" EA_ARTIFACT_SHA256="$artifact_sha" EA_ARTIFACT_FILE="$tmp/artifact" EA_EXPECTED_PROVIDERS=11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222,33333333-3333-3333-3333-333333333333 EA_COMPUTE_EPOCHS_DIR="$tmp/epochs" EA_EPOCH_PUBLIC_KEY="$tmp/epoch-pub" EA_API_HEALTH_URL=https://controller.example/health EA_STORAGE_LOCALITY_PROBE="$tmp/storage-probe" EA_GUEST_NETWORK_PROBE="$tmp/network-probe" EA_STORAGE_LOCALITY_PROBE_SHA256="$storage_probe_sha" EA_GUEST_NETWORK_PROBE_SHA256="$network_probe_sha")
 env "${common[@]}" EA_EVIDENCE_DIR="$tmp/evidence" "$script" evidence
 for mode in missing-usage legacy-used malformed-usage over-usage; do
   if env "${common[@]}" EA_FAKE_MODE="$mode" EA_EVIDENCE_DIR="$tmp/evidence-$mode" "$script" evidence; then

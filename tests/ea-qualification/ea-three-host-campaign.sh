@@ -33,6 +33,8 @@ IFS=',' read -r -a required <<<"$required_classes"
 for class in "${required[@]}"; do [[ "$class" =~ ^[A-Za-z0-9_:-]+$ ]] || { echo 'invalid required resource class' >&2; exit 2; }; done
 : "${EA_COMPUTE_EPOCHS_DIR:?EA_COMPUTE_EPOCHS_DIR must contain one authenticated epoch file per provider}"
 [[ -d "$EA_COMPUTE_EPOCHS_DIR" && ! -L "$EA_COMPUTE_EPOCHS_DIR" ]] || { echo 'compute epoch directory is missing or unsafe' >&2; exit 2; }
+: "${EA_EPOCH_PUBLIC_KEY:?EA_EPOCH_PUBLIC_KEY must authenticate control-plane epoch statements}"
+[[ -f "$EA_EPOCH_PUBLIC_KEY" && ! -L "$EA_EPOCH_PUBLIC_KEY" ]] || { echo 'epoch public key is missing or unsafe' >&2; exit 2; }
 
 run_os() { local out=$1; shift; openstack "$@" >"$EA_EVIDENCE_DIR/$out"; }
 json_array() { jq -e 'type == "array"' "$EA_EVIDENCE_DIR/$1" >/dev/null; }
@@ -101,6 +103,8 @@ placement_evidence() {
     [[ "$(stat -c '%a' "$epoch_file")" == 600 ]] || { echo "epoch evidence permissions are unsafe for $p" >&2; return 1; }
     [[ "$(stat -c '%u' "$epoch_file")" == "$(id -u)" ]] || { echo "epoch evidence owner does not match the invoking authenticated account for $p" >&2; return 1; }
     [[ "$(( $(date +%s) - $(stat -c '%Y' "$epoch_file") ))" -le 300 ]] || { echo "epoch evidence is stale for $p" >&2; return 1; }
+    [[ -f "$epoch_file.sig" && ! -L "$epoch_file.sig" ]] || { echo "missing cryptographic epoch signature for $p" >&2; return 1; }
+    openssl dgst -sha256 -verify "$EA_EPOCH_PUBLIC_KEY" -signature "$epoch_file.sig" "$epoch_file" >/dev/null 2>&1 || { echo "invalid cryptographic epoch signature for $p" >&2; return 1; }
     jq -e --arg p "$p" --arg source "$EA_SOURCE_SHA" '(.provider_id == $p and (.agent_id | type == "string" and length > 0) and (.agent_epoch | type == "string" and test("^[A-Za-z0-9._:-]{1,128}$")) and .source_sha == $source and (.observed_at | type == "string" and length > 0))' "$epoch_file" >/dev/null || { echo "unauthenticated or malformed epoch evidence for $p" >&2; return 1; }
     epoch="$(jq -r '.agent_epoch' "$epoch_file")"
     printf '%s\t%s\n' "$p" "$epoch" >>"$EA_EVIDENCE_DIR/compute-agent-epochs.tsv"
