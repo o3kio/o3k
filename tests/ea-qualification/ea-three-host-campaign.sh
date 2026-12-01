@@ -79,12 +79,17 @@ placement_evidence() {
         ($used != null) and (($used | tonumber) >= 0) and (($used | tonumber) <= ((.total // .Total) | tonumber)))
     ' "$EA_EVIDENCE_DIR/inventory-$p.json" >/dev/null || { echo "invalid inventory/usage comparison for $p" >&2; return 1; }
   done
-  jq -s 'map(.[] | select((.resource_class // .resource_class_name // .ResourceClass) == "VCPU") | (.total // .Total | tonumber)) | add > 0' "$EA_EVIDENCE_DIR"/inventory-*.json >/dev/null || { echo 'aggregate Placement capacity is zero or missing' >&2; return 1; }
+  for class in "${required[@]}"; do
+    jq -s --arg class "$class" 'map(.[] | select((.resource_class // .resource_class_name // .ResourceClass) == $class) | (.total // .Total | tonumber)) | length == 3 and (add > 0)' "$EA_EVIDENCE_DIR"/inventory-*.json >/dev/null || { echo "aggregate Placement capacity is missing for $class" >&2; return 1; }
+  done
+  jq -s 'map(.[] | {total:((.total // .Total)|tonumber),reserved:((.reserved // .Reserved // 0)|tonumber),used:((.used // .Used // 0)|tonumber)}) | all(.[]; .reserved >= 0 and .used >= 0 and (.reserved + .used <= .total))' "$EA_EVIDENCE_DIR"/inventory-*.json >/dev/null || { echo 'Placement reserved/allocated capacity is inconsistent' >&2; return 1; }
   : >"$EA_EVIDENCE_DIR/compute-agent-epochs.tsv"
   for p in "${providers[@]}"; do
     epoch_file="$EA_COMPUTE_EPOCHS_DIR/$p"
     [[ -f "$epoch_file" && ! -L "$epoch_file" ]] || { echo "missing authenticated epoch for $p" >&2; return 1; }
     [[ "$(stat -c '%a' "$epoch_file")" == 600 ]] || { echo "epoch evidence permissions are unsafe for $p" >&2; return 1; }
+    [[ "$(stat -c '%u' "$epoch_file")" == "$(id -u)" ]] || { echo "epoch evidence owner does not match the invoking authenticated account for $p" >&2; return 1; }
+    [[ "$(( $(date +%s) - $(stat -c '%Y' "$epoch_file") ))" -le 300 ]] || { echo "epoch evidence is stale for $p" >&2; return 1; }
     jq -e --arg p "$p" --arg source "$EA_SOURCE_SHA" '(.provider_id == $p and (.agent_id | type == "string" and length > 0) and (.agent_epoch | type == "string" and test("^[A-Za-z0-9._:-]{1,128}$")) and .source_sha == $source and (.observed_at | type == "string" and length > 0))' "$epoch_file" >/dev/null || { echo "unauthenticated or malformed epoch evidence for $p" >&2; return 1; }
     epoch="$(jq -r '.agent_epoch' "$epoch_file")"
     printf '%s\t%s\n' "$p" "$epoch" >>"$EA_EVIDENCE_DIR/compute-agent-epochs.tsv"
