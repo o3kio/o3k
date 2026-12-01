@@ -68,6 +68,29 @@ VGS_TAGS="$expected_vg"
 LVS_TAGS="$expected_pool"
 o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k
 
+if o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool other-project 2>/dev/null; then
+  echo 'continuation admitted with a mismatched project/resource namespace' >&2
+  exit 1
+fi
+
+cp "$temporary/config/installation-identity.json" "$temporary/identity.original"
+sed 's/install-test/install-foreign/' "$temporary/identity.original" >"$temporary/config/installation-identity.json"
+if o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k 2>/dev/null; then
+  echo 'continuation adopted ownership tags under a different installation identity' >&2
+  exit 1
+fi
+cp "$temporary/identity.original" "$temporary/config/installation-identity.json"
+
+cp "$temporary/config/storage/ownership.key" "$temporary/ownership-key.original"
+printf '%064d\n' 1 >"$temporary/config/storage/ownership.key"
+chmod 0600 "$temporary/config/storage/ownership.key"
+if o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k 2>/dev/null; then
+  echo 'continuation adopted ownership tags under a different installation authority' >&2
+  exit 1
+fi
+cp "$temporary/ownership-key.original" "$temporary/config/storage/ownership.key"
+chmod 0600 "$temporary/config/storage/ownership.key"
+
 LVS_TAGS='o3k_pool_wrong'
 if o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k 2>/dev/null; then
   echo 'conflicting ownership marker was admitted' >&2
