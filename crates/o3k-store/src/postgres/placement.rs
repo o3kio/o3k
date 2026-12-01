@@ -72,6 +72,12 @@ async fn log_provider_registration_failure(
     tracing::warn!(
         target: "o3k.placement.registration",
         operation,
+        site_identity = "unavailable",
+        installation_identity = "unavailable",
+        request_id = "unavailable",
+        bootstrap_phase = "unavailable",
+        controller_instance_id = ?std::env::var("O3K_CONTROLLER_INSTANCE_ID").ok(),
+        process_id = std::process::id(),
         node_id,
         sqlstate = ?sqlstate,
         constraint = ?constraint,

@@ -109,6 +109,11 @@ pub async fn sync_agent_inventory(
                 tracing::warn!(
                     target: "o3k.compute.inventory",
                     origin = "inventory_publisher",
+                    site_identity = "unavailable",
+                    installation_identity = "unavailable",
+                    request_id = "unavailable",
+                    bootstrap_phase = "unavailable",
+                    controller_instance_id = ?std::env::var("O3K_CONTROLLER_INSTANCE_ID").ok(),
                     canonical_node_id = %snapshot.agent_id,
                     requested_provider_id = %snapshot.agent_id,
                     agent_principal = %snapshot.agent_id,
@@ -143,7 +148,19 @@ pub fn spawn_agent_inventory_publisher(
                 _ = registration.notified() => {}
             }
             if let Err(error) = sync_agent_inventory(registry.as_ref(), &placement).await {
-                tracing::warn!(%error, "agent inventory publication failed");
+                tracing::warn!(
+                    target: "o3k.compute.inventory",
+                    origin = "inventory_publisher",
+                    site_identity = "unavailable",
+                    installation_identity = "unavailable",
+                    request_id = "unavailable",
+                    bootstrap_phase = "unavailable",
+                    controller_instance_id = ?std::env::var("O3K_CONTROLLER_INSTANCE_ID").ok(),
+                    process_id = std::process::id(),
+                    error_kind = "inventory_sync_failed",
+                    transaction_outcome = "rolled_back_or_unknown",
+                    "agent inventory publication failed"
+                );
             }
         }
     })
