@@ -6,14 +6,14 @@ umask 077
 
 die() { echo "dev-package-guest-install: $*" >&2; exit 1; }
 usage() { echo "usage: $0 --archive FILE --statement FILE --signature FILE --public-key FILE --key-sha256 HEX --archive-sha256 HEX --installer-sha256 HEX --target HOST --user USER --key FILE --known-hosts FILE --domain NAME --storage-device DEV --storage-vg NAME --storage-pool NAME --evidence-dir DIR" >&2; exit 2; }
-archive=statement=signature=public_key=key_sha=archive_sha=installer_sha=target=ssh_user=ssh_key=known_hosts=domain=storage_device=storage_vg=storage_pool=evidence_dir=''
-ssh_user=ea
+archive=statement=signature=public_key=key_sha=archive_sha=installer_sha=target=remote_user=ssh_key=known_hosts=domain=storage_device=storage_vg=storage_pool=evidence_dir=''
+remote_user=${EA_GUEST_USER:-eaoperator}
 while (($#)); do case "$1" in
   --archive) archive=${2:?}; shift 2;; --archive-sha256) archive_sha=${2:?}; shift 2;;
   --installer-sha256) installer_sha=${2:?}; shift 2;;
   --statement) statement=${2:?}; shift 2;; --signature) signature=${2:?}; shift 2;;
   --public-key) public_key=${2:?}; shift 2;; --key-sha256) key_sha=${2:?}; shift 2;;
-  --target) target=${2:?}; shift 2;; --user) ssh_user=${2:?}; shift 2;; --key) ssh_key=${2:?}; shift 2;;
+  --target) target=${2:?}; shift 2;; --user) remote_user=${2:?}; shift 2;; --key) ssh_key=${2:?}; shift 2;;
   --known-hosts) known_hosts=${2:?}; shift 2;; --domain) domain=${2:?}; shift 2;;
   --storage-device) storage_device=${2:?}; shift 2;; --storage-vg) storage_vg=${2:?}; shift 2;;
   --storage-pool) storage_pool=${2:?}; shift 2;;
@@ -29,23 +29,23 @@ esac; done
 [[ -n "$evidence_dir" && ! -e "$evidence_dir" ]] || die 'evidence directory must be new'
 mkdir -m 700 -- "$evidence_dir"
 [[ "$target" =~ ^[A-Za-z0-9_.:-]+$ && "$domain" =~ ^[A-Za-z0-9_.-]+$ \
-  && "$ssh_user" =~ ^[a-z_][a-z0-9_-]*[$]?$ ]] || die 'invalid target or SSH user'
+  && "$remote_user" =~ ^[a-z_][a-z0-9_-]*[$]?$ ]] || die 'invalid target or SSH user'
 [[ "$(sha256sum "$archive" | awk '{print $1}')" == "$archive_sha" ]] || die 'archive digest changed after admission'
 
 ssh_opts=(-i "$ssh_key" -o BatchMode=yes -o StrictHostKeyChecking=yes
   -o UserKnownHostsFile="$known_hosts" -o HostKeyAlias="$domain")
-remote() { ssh "${ssh_opts[@]}" "$ssh_user@$target" "$@"; }
+remote() { ssh "${ssh_opts[@]}" "$remote_user@$target" "$@"; }
 remote_path="/var/tmp/o3k-ea-${archive_sha}.tar.gz"
 # The archive is transferred as bytes over the pinned SSH connection.  It is
 # not placed in argv, and the remote file is mode 0600 before verification.
 for pair in "$statement:/var/tmp/o3k-ea-statement" "$signature:/var/tmp/o3k-ea-signature" "$public_key:/var/tmp/o3k-ea-public-key"; do
   local_file=${pair%%:*}; remote_file=${pair#*:}
-  ssh "${ssh_opts[@]}" "$ssh_user@$target" "sudo install -o root -g root -m 0600 /dev/stdin '$remote_file'" <"$local_file"
+  ssh "${ssh_opts[@]}" "$remote_user@$target" "sudo install -o root -g root -m 0600 /dev/stdin '$remote_file'" <"$local_file"
 done
-ssh "${ssh_opts[@]}" "$ssh_user@$target" "sudo install -o root -g root -m 0600 /dev/stdin '$remote_path'" <"$archive"
+ssh "${ssh_opts[@]}" "$remote_user@$target" "sudo install -o root -g root -m 0600 /dev/stdin '$remote_path'" <"$archive"
 
 set +e
-ssh "${ssh_opts[@]}" "$ssh_user@$target" "sudo bash -s -- '$remote_path' '$archive_sha' '$installer_sha' '$storage_device' '$storage_vg' '$storage_pool' '$key_sha'" <<'REMOTE'
+ssh "${ssh_opts[@]}" "$remote_user@$target" "sudo bash -s -- '$remote_path' '$archive_sha' '$installer_sha' '$storage_device' '$storage_vg' '$storage_pool' '$key_sha'" <<'REMOTE'
 set -Eeuo pipefail
 archive=$1; expected=$2; expected_installer=$3; storage_device=$4; storage_vg=$5; storage_pool=$6; expected_key=$7
 die(){ echo "guest admission: $*" >&2; exit 1; }
@@ -186,13 +186,13 @@ set +e
 # scp as the unprivileged qualification account.  Read it through sudo over
 # the same pinned SSH connection; after successful install, prefer the
 # persistent copy under /var/lib/o3k.
-ssh "${ssh_opts[@]}" "$ssh_user@$target" 'sudo cat /var/tmp/o3k-ea-guest-install.log' >"$evidence_dir/guest-install.log"
+ssh "${ssh_opts[@]}" "$remote_user@$target" 'sudo cat /var/tmp/o3k-ea-guest-install.log' >"$evidence_dir/guest-install.log"
 log_rc=$?
 if [ "$log_rc" -ne 0 ]; then
-  ssh "${ssh_opts[@]}" "$ssh_user@$target" 'sudo cat /var/lib/o3k/qualification/guest-install.log' >"$evidence_dir/guest-install.log"
+  ssh "${ssh_opts[@]}" "$remote_user@$target" 'sudo cat /var/lib/o3k/qualification/guest-install.log' >"$evidence_dir/guest-install.log"
   log_rc=$?
 fi
-ssh "${ssh_opts[@]}" "$ssh_user@$target" 'sudo cat /var/lib/o3k/qualification/doctor.json' >"$evidence_dir/doctor.json"
+ssh "${ssh_opts[@]}" "$remote_user@$target" 'sudo cat /var/lib/o3k/qualification/doctor.json' >"$evidence_dir/doctor.json"
 doctor_rc=$?
 set -e
 if [ "$remote_rc" -eq 0 ] && { [ "$log_rc" -ne 0 ] || [ "$doctor_rc" -ne 0 ]; }; then
