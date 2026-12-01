@@ -67,17 +67,19 @@ columns. Development results below refer only to source
 SHA-256
 `784ee62898e57fe2d000802b4f93fef0cb12dcafd91aefcf5c8264c667a00293`. They do
 not establish results for a newer source revision or for an authenticated
-release. Retry10 was reported as a successful development run; retry12 on the
-same artifact failed during authenticated compute join. The retry12 raw failure
-record is at
+release. Retry10 was a successful one-host development run; retry12 on the same
+artifact failed during authenticated compute join. The retry10 archive is
+preserved at
+`/home/ubuntu/o3k-cleanup-records/20261201/campaign-evidence/ea1280retry10-20261201/integrated-evidence.tar.gz`
+(SHA-256
+`fedc8b4dd88350b4e830ad74ce3a5a36b11b6ad028bc486212d3ce424d560edb`). Its
+recorded run includes a CirrOS VM stop/start/reboot, native volume attach and
+delete, and cleanup with no remaining domains or logical volumes. This is
+historical development evidence for the pinned source only; it does not qualify
+a newer source revision. The retry12 raw failure record is at
 `/home/ubuntu/o3k-cleanup-records/20261201/campaign-evidence/ea1280retry12-20261201/failure-evidence/provider-registration-failure.txt`
 (SHA-256
-`7e92d2bbb84ffbe09ab5d08681f91d524783325a7d672ea94dfaf2aef109a5d4`). The
-retry10 archive was previously reported at
-`/home/ubuntu/o3k-testlab-images/ea1280retry10-20261201/integrated-evidence.tar.gz`,
-but that path is not available in the current workspace and its digest and
-contents could not be re-verified. Preserve both records as historical
-development evidence; do not use them to qualify a newer candidate.
+`7e92d2bbb84ffbe09ab5d08681f91d524783325a7d672ea94dfaf2aef109a5d4`).
 
 `PASS`/`FAIL`/`NOT_RUN` in the development column describe the bounded evidence
 available for that entire check; partial subchecks are explained in the notes.
@@ -90,17 +92,17 @@ v0.4.1 release artifact has completed §8.
 | 2. Fresh Ubuntu 24.04 installation | FAIL | NO | Retry10 succeeded and retry12 failed on the same development artifact. Five consecutive independent unattended installs after a correction have not run. |
 | 3. PostgreSQL 16 readiness | NOT_RUN | NO | Retry12 installed PostgreSQL 16 and applied migrations; restart persistence, least privilege and unintended cluster/role mutation checks are incomplete. |
 | 4. Services and canonical readiness | FAIL | NO | Retry12 started services and issued an enrollment identity, then authenticated join returned HTTP 409 on provider registration. |
-| 5. Single-host VM lifecycle | NOT_RUN | NO | Retry10 was reported successful, but its archive is unavailable for review here; the full required lifecycle is not re-attested against a corrected source. |
+| 5. Single-host VM lifecycle | PASS | NO | Retry10 archive records CirrOS stop/start/reboot on the pinned historical source. Not evidence for a newer candidate or authenticated release. |
 | 6. Three-host placement/lifecycle | NOT_RUN | NO | No three-host qualification campaign. |
 | 7. Networking | NOT_RUN | NO | No source-current tenant isolation and connectivity campaign. |
-| 8. Storage lifecycle | NOT_RUN | NO | Retry10 was reported successful, but storage lifecycle/data-path and zero-leak evidence is not re-attested against a corrected source. |
+| 8. Storage lifecycle | PASS | NO | Retry10 archive records native volume attach/delete and cleanup with no remaining logical volumes on the pinned historical source. Not evidence for a newer candidate or authenticated release. |
 | 9. Restart/reconciliation | NOT_RUN | NO | No source-current controller/compute restart and reconciliation campaign. |
 | 10. PostgreSQL outage/restart | NOT_RUN | NO | No EA-bound PostgreSQL outage campaign. |
 | 11. Host lifecycle | NOT_RUN | NO | No qualified join/drain/remove/replace campaign. |
 | 12. Negative security | NOT_RUN | NO | No complete IAM scope, TLS, agent identity/fencing, stale/revoked identity and secret-redaction campaign. |
 | 13. Cross-profile security | NOT_RUN | NO | No complete EA recovery-denial and C1 non-admission/preservation campaign or independent focused security review. |
 | 14. Authority and leaks | NOT_RUN | NO | No complete success/failure/restart campaign proving zero O3K-owned leaks and zero foreign mutations. |
-| 15. Diagnostics and docs | FAIL | NO | Retry10 reported unhealthy `o3k doctor` despite direct readiness; root cause and positive/negative aggregate diagnostic coverage remain unresolved. |
+| 15. Diagnostics and docs | FAIL | NO | Retry10 `doctor` ran as `o3k` without installed endpoint configuration, defaulted to port 8080 instead of configured 18080, and could not read root-only admin credentials or access privileged libvirt/DHCP probes. `o3kd.env` also lacked the authorized-agent list. The accepted D8 contract requires offline exclusive-store doctor execution, which conflicts with the requested supported-install aggregate result; resolve the contract boundary before changing runtime behavior. Positive/negative aggregate coverage is absent. |
 | 16. Rebuild and data protection | NOT_RUN | NO | No tested clean rebuild and workload-data protection guidance bound to the candidate. |
 
 ## Adoption and follow-up milestones
