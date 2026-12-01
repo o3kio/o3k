@@ -948,12 +948,13 @@ elif [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 2 ]]; then
     "$PREFIX/bin/o3k" installation-local-verify --data-root "$DATA_DIR" \
       || { echo "interrupted Early Access installation identity verification failed before storage scope admission" >&2; exit 1; }
   else
-    grep -Fqx "path=$identity_path" "$INSTALL_TRANSACTION" &&
-      grep -Fqx "path=$identity_key_path" "$INSTALL_TRANSACTION" || {
-        echo "transaction does not own missing Early Access identity files" >&2; exit 2;
-      }
-    "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
-      || { echo "interrupted Early Access installation-local trust provisioning failed before storage scope admission" >&2; exit 1; }
+    # Storage admission deliberately runs before this point and requires the
+    # authenticated identity/key.  A transaction interrupted before identity
+    # publication is therefore not resumable: restart must use the documented
+    # deterministic clean-rebuild procedure, never provision a new identity
+    # into an ambiguous existing storage scope.
+    echo "interrupted Early Access transaction lacks published authenticated identity; clean rebuild is required" >&2
+    exit 2
   fi
 fi
 if [[ "$STORAGE_ENABLED" == 1 ]]; then

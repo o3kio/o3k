@@ -221,6 +221,10 @@ early_fence = installer.index('o3k_check_lvm_pre_admission "$storage_admission_m
 first_payload = installer.index('install_owned_file "$BINARY" "$PREFIX/bin/o3kd"')
 first_account_mutation = installer.index('groupadd --system o3k')
 assert early_fence < first_account_mutation < first_payload
+interrupted_identity = installer.index('interrupted Early Access transaction lacks published authenticated identity')
+assert 'clean rebuild is required' in installer[interrupted_identity:interrupted_identity + 220]
+interrupted_end = installer.index('\n  fi\nfi\nif [[ "$STORAGE_ENABLED" == 1', interrupted_identity)
+assert 'installation-local-provision --data-root "$DATA_DIR"' not in installer[interrupted_identity:interrupted_end]
 PY
 python3 - "$ROOT/packaging/ea-storage-admission.sh" <<'PY'
 from pathlib import Path
