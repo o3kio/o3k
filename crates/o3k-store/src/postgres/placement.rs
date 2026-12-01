@@ -10,6 +10,40 @@ use crate::{
 
 use super::PostgresStore;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProviderRegistrationDiagnostic {
+    origin: String,
+    node_id: String,
+    provider_id: String,
+    request_id: String,
+    operation_id: String,
+    agent_id: String,
+    agent_epoch: String,
+    site_identity: String,
+    installation_identity: String,
+}
+
+impl ProviderRegistrationDiagnostic {
+    fn from_context(node_id: &str, context: &crate::ProviderMutationContext) -> Self {
+        let value = |field: Option<&String>, limit| {
+            field
+                .map(|value| bounded_log_value(value, limit))
+                .unwrap_or_else(|| "unavailable".to_owned())
+        };
+        Self {
+            origin: bounded_log_value(&context.origin, 64),
+            node_id: bounded_log_value(node_id, 128),
+            provider_id: bounded_log_value(node_id, 128),
+            request_id: value(context.request_id.as_ref(), 128),
+            operation_id: value(context.operation_id.as_ref(), 128),
+            agent_id: value(context.agent_id.as_ref(), 128),
+            agent_epoch: value(context.agent_epoch.as_ref(), 64),
+            site_identity: value(context.site_identity.as_ref(), 128),
+            installation_identity: value(context.installation_identity.as_ref(), 128),
+        }
+    }
+}
+
 fn bounded_log_value(value: &str, limit: usize) -> String {
     let mut output = String::new();
     for character in value.chars() {
@@ -154,21 +188,22 @@ async fn log_provider_registration_failure_with_context(
         Ok(rows) => (rows, existing_provider_rows_status),
         Err(_) => (Vec::new(), "row_decode_failed"),
     };
+    let diagnostic = ProviderRegistrationDiagnostic::from_context(node_id, context);
     tracing::warn!(
         target: "o3k.placement.registration",
         operation,
-        origin = %bounded_log_value(&context.origin, 64),
-        site_identity = ?context.site_identity.as_deref().map(|value| bounded_log_value(value, 128)),
-        installation_identity = ?context.installation_identity.as_deref().map(|value| bounded_log_value(value, 128)),
-        request_id = ?context.request_id.as_deref().map(|value| bounded_log_value(value, 128)),
-        operation_id = ?context.operation_id.as_deref().map(|value| bounded_log_value(value, 128)),
+        origin = %diagnostic.origin,
+        site_identity = %diagnostic.site_identity,
+        installation_identity = %diagnostic.installation_identity,
+        request_id = %diagnostic.request_id,
+        operation_id = %diagnostic.operation_id,
         bootstrap_phase = ?context.bootstrap_phase.as_deref().map(|value| bounded_log_value(value, 64)),
         controller_instance_id = ?std::env::var("O3K_CONTROLLER_INSTANCE_ID").ok().map(|value| bounded_log_value(&value, 128)),
         process_id = std::process::id(),
-        canonical_node_id = %bounded_log_value(node_id, 128),
-        requested_provider_id = %bounded_log_value(node_id, 128),
-        authenticated_agent_identity = ?context.agent_id.as_deref().map(|value| bounded_log_value(value, 128)),
-        authenticated_agent_epoch = ?context.agent_epoch.as_deref().map(|value| bounded_log_value(value, 64)),
+        canonical_node_id = %diagnostic.node_id,
+        requested_provider_id = %diagnostic.provider_id,
+        authenticated_agent_identity = %diagnostic.agent_id,
+        authenticated_agent_epoch = %diagnostic.agent_epoch,
         sqlstate = ?sqlstate.as_deref().map(|value| bounded_log_value(value, 32)),
         constraint = ?constraint.as_deref().map(|value| bounded_log_value(value, 128)),
         error_kind,
@@ -1917,7 +1952,23 @@ impl PostgresStore {
 
 #[cfg(test)]
 mod tests {
-    use super::{bounded_log_value, provider_registration_error_fields};
+    use super::{
+        ProviderRegistrationDiagnostic, bounded_log_value, provider_registration_error_fields,
+    };
+    use crate::ProviderMutationContext;
+
+    #[test]
+    fn provider_registration_diagnostic_value_is_bounded_and_explicit() {
+        let context = ProviderMutationContext {
+            origin: "authenticated-join".to_owned(),
+            request_id: Some("secret-token\nrequest".to_owned()),
+            ..Default::default()
+        };
+        let value = ProviderRegistrationDiagnostic::from_context("node", &context);
+        assert_eq!(value.origin, "authenticated-join");
+        assert_eq!(value.request_id, "secret-token�request");
+        assert_eq!(value.agent_id, "unavailable");
+    }
 
     #[test]
     fn provider_registration_diagnostics_bound_and_sanitize_identifiers() {
