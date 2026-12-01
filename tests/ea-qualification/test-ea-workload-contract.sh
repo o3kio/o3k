@@ -3,6 +3,15 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 script="$root/tests/ea-qualification/ea-workload.sh"
 bash -n "$script"
+grep -Fq 'EA_GUEST_USER:-eaoperator' "$script"
+if grep -Fq 'EA_GUEST_USER:-ubuntu' "$script"; then
+  echo 'workload helper must use the provisioned TestLab account' >&2
+  exit 1
+fi
+grep -Fq 'no enabled/up compute provider registration observed' "$script"
+grep -Fq 'no nonzero hypervisor capacity observed' "$script"
+grep -Fq 'openstack hypervisor list -f json >"$OUT/hypervisors.json"' "$script"
+grep -Fq '"$OUT/hypervisors.json" >/dev/null' "$script"
 grep -Fq 'Authorization: Bearer' "$script"
 grep -Fq 'volume/volumes' "$script"
 grep -Fq 'os-volume_attachments' "$script"

@@ -220,7 +220,7 @@ ssh_guest() {
   ssh -i "$SSH_KEY" \
     -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes \
     -o UserKnownHostsFile="$KNOWN_HOSTS" -o HostKeyAlias="$domain" \
-    "ea@$ip" "$@"
+    "eaoperator@$ip" "$@"
 }
 
 provision() {
@@ -362,7 +362,7 @@ packages:
   - qemu-system-x86
   - qemu-utils
 users:
-  - name: ea
+  - name: eaoperator
     sudo: ALL=(ALL) NOPASSWD:ALL
     shell: /bin/bash
     groups: [sudo, kvm, libvirt]

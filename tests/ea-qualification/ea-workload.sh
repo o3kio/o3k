@@ -156,12 +156,24 @@ guest() {
     sleep 5
   done
   [[ "$reachable" == 1 ]] || { echo 'guest SSH transport did not become ready' >&2; return 1; }
-  ssh -i "$EA_GUEST_SSH_KEY" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$EA_GUEST_KNOWN_HOSTS" -o HostKeyAlias="$EA_GUEST_HOST_KEY_ALIAS" "${EA_GUEST_USER:-ubuntu}@$ip" "${@:2}"
+  ssh -i "$EA_GUEST_SSH_KEY" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$EA_GUEST_KNOWN_HOSTS" -o HostKeyAlias="$EA_GUEST_HOST_KEY_ALIAS" "${EA_GUEST_USER:-eaoperator}@$ip" "${@:2}"
 }
 
 readiness() {
   # Never persist or print the bearer token; a successful exit is the auth proof.
   openstack token issue >/dev/null
+  openstack compute service list -f json >"$OUT/compute-services.json"
+  openstack hypervisor list -f json >"$OUT/hypervisors.json"
+  jq -e 'map(select((.State // .state // "" | ascii_downcase) == "up" and ((.Status // .status // "") | ascii_downcase) == "enabled")) | length > 0' \
+    "$OUT/compute-services.json" >/dev/null || {
+    echo 'no enabled/up compute provider registration observed' >&2
+    exit 1
+  }
+  jq -e 'map(select(((.vcpus // 0) | tonumber) > 0 and (((.vcpus_used // 0) | tonumber) <= ((.vcpus // 0) | tonumber)))) | length > 0' \
+    "$OUT/hypervisors.json" >/dev/null || {
+    echo 'no nonzero hypervisor capacity observed' >&2
+    exit 1
+  }
   local native_base="${O3K_NATIVE_API_URL:-http://127.0.0.1:18080/o3k/v1}"
   native_api "$native_base/services" >"$OUT/services.json"
   native_api "$native_base/resource-types" >"$OUT/resource-types.json"
