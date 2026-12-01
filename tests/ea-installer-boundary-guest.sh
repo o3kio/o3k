@@ -235,6 +235,7 @@ scp_opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o B
 foreign_vg="o3k-foreign-${name//[^A-Za-z0-9]/}"
 foreign_db="o3k_foreign_${name//[^A-Za-z0-9]/}"
 "${remote[@]}" "sudo -n pvcreate --force --yes /dev/vdc && sudo -n vgcreate '$foreign_vg' /dev/vdc && sudo -n lvcreate --yes -L 256M -n sentinel '$foreign_vg' && sudo -n dd if=/dev/urandom of=/dev/$foreign_vg/sentinel bs=1M count=8 status=none && sudo -n -u postgres createdb '$foreign_db' && sudo -n -u postgres psql -d '$foreign_db' -v ON_ERROR_STOP=1 -Atqc \"create table sentinel(value text); insert into sentinel values ('$name');\""
+"${remote[@]}" "sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$root/foreign-before.txt"
 capture_guest_state() {
   local destination="$1"
   "${remote[@]}" 'sudo -n bash -s' >"$destination" <<'REMOTE_STATE'
@@ -328,23 +329,26 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   set -e
   printf 'retry_status=%s\n' "$retry_status" >>"$boundary_root/status"
   capture_guest_state "$boundary_root/state-after-retry.txt"
+  "${remote[@]}" "sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$boundary_root/foreign-after.txt" || retry_status=99
   "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-after-retry.tgz" || retry_status=99
   if [[ "$retry_status" == 0 ]]; then
-    python3 - "$boundary_root/post-retry-snapshot.json" "$actual_sha" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" "$boundary_root/state-after-retry.txt" <<'PY' || retry_status=99
+    python3 - "$boundary_root/post-retry-snapshot.json" "$actual_sha" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" "$boundary_root/state-after-retry.txt" "$root/foreign-before.txt" "$boundary_root/foreign-after.txt" <<'PY' || retry_status=99
 import hashlib, json, pathlib, sys
-out, artifact, source, tree, state = sys.argv[1:]
+out, artifact, source, tree, state, before, after = sys.argv[1:]
 text = pathlib.Path(state).read_text(encoding="utf-8")
-if "api_readiness_status=0" not in text or "migration_status=0" not in text:
+if "api_readiness_status=0" not in text or "migration_status=0" not in text or "storage_scope_begin" not in text:
+    raise SystemExit(1)
+if pathlib.Path(before).read_text() != pathlib.Path(after).read_text():
     raise SystemExit(1)
 snapshot = {
     "artifact_sha256": artifact,
     "source_sha": source,
     "tree_id": tree,
     "transaction": {"artifact_sha256": artifact, "phase": "complete"},
-    "migrations": {"status": "complete", "applied": [{"state_sha256": hashlib.sha256(text.encode()).hexdigest()}]},
+    "migrations": {"status": "complete", "applied": [{"observed_state_sha256": hashlib.sha256(text.encode()).hexdigest()}]},
     "services": {"status": "pass"},
     "readiness": {"status": "pass"},
-    "storage_ownership": {"status": "pass", "foreign_resources_unchanged": True},
+    "storage_ownership": {"status": "pass", "foreign_resources_unchanged": True, "foreign_fixture_sha256": hashlib.sha256(pathlib.Path(before).read_bytes()).hexdigest()},
 }
 pathlib.Path(out).write_text(json.dumps(snapshot, sort_keys=True) + "\n", encoding="utf-8")
 PY
