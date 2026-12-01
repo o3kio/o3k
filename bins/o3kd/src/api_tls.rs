@@ -175,8 +175,11 @@ mod tests {
         let router = Router::new().route(
             "/",
             get(
-                |Extension(identity): Extension<o3k_native_api::VerifiedPeerIdentity>| async move {
-                    identity.certificate_fingerprint.into_response()
+                |Extension(identity): Extension<o3k_native_api::VerifiedPeerIdentity>,
+                 axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<
+                    std::net::SocketAddr,
+                >| async move {
+                    format!("{}|{}", identity.certificate_fingerprint, peer.ip()).into_response()
                 },
             ),
         );
@@ -201,7 +204,9 @@ mod tests {
             .await
             .expect("authenticated request");
         assert!(response.status().is_success());
-        assert_eq!(response.text().await.expect("fingerprint").len(), 64);
+        let body = response.text().await.expect("fingerprint");
+        assert!(body.ends_with("|127.0.0.1"));
+        assert_eq!(body.split('|').next().expect("fingerprint").len(), 64);
         let unauthenticated = reqwest::Client::builder()
             .add_root_certificate(
                 Certificate::from_pem(&std::fs::read(fixtures.join("ca.pem")).expect("CA"))
