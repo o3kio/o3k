@@ -232,6 +232,12 @@ provision() {
   [[ "$requested_hosts" == 3 ]] && hosts=(a b c)
   [[ "$requested_hosts" == 4 ]] && hosts=(a b c d)
   verify_base_image
+  local required_free_gib="${EA_MIN_FREE_GIB:-20}" available_kib
+  [[ "$required_free_gib" =~ ^[1-9][0-9]*$ ]] || { echo 'EA_MIN_FREE_GIB must be a positive integer' >&2; exit 2; }
+  available_kib="$(df --output=avail -k "$EA_IMAGE_ROOT" | awk 'NR==2 {print $1}')"
+  [[ "$available_kib" =~ ^[0-9]+$ ]] && (( available_kib >= required_free_gib * 1024 * 1024 )) || {
+    echo "insufficient free campaign storage under $EA_IMAGE_ROOT (need ${required_free_gib} GiB)" >&2; exit 1;
+  }
   for tool in virsh virt-install qemu-img virt-customize genisoimage ssh ssh-keygen uuidgen; do
     command -v "$tool" >/dev/null || { echo "required host tool is missing: $tool" >&2; exit 1; }
   done
