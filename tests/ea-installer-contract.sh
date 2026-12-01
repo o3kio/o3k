@@ -232,6 +232,7 @@ assert 'configured storage VG contains foreign or non-thin-pool logical volume' 
 assert 'conflicting or unverifiable O3K ownership marker' in fence
 assert 'o3k_storage_scope_digest' in fence
 PY
+bash "$ROOT/tests/ea-storage-admission-test.sh"
 grep -Fq 'unwrap_or_else(|_| "/var/lib/o3k/storage/journal.json".into())' "$ROOT/bins/o3k-storage/src/main.rs"
 grep -Fq 'if [[ "$EA_INSTALL" == 1 ]]; then' "$ROOT/packaging/install.sh"
 ! grep -Fq 'O3K_ENROLLMENT_SIGNER=/run/o3k/enrollment-issuer.sock' "$ROOT/packaging/install.sh"
