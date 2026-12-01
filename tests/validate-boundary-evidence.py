@@ -25,9 +25,18 @@ if data["transaction"].get("artifact_sha256") != data["artifact_sha256"]:
     raise SystemExit("transaction/artifact mismatch")
 if data["migrations"].get("status") != "complete" or not data["migrations"].get("applied"):
     raise SystemExit("migration evidence incomplete")
+rows = data["migrations"]["applied"]
+if any(not isinstance(row, str) or len(row.split("|")) != 4 or row.split("|")[-1] != "t" for row in rows):
+    raise SystemExit("migration rows malformed")
+import hashlib
+digest = hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
+if data["migrations"].get("digest_sha256") != digest:
+    raise SystemExit("migration digest mismatch")
 for section in ("services", "readiness", "storage_ownership"):
     if data[section].get("status") != "pass":
         raise SystemExit(f"{section} evidence is not positive")
 if data["storage_ownership"].get("foreign_resources_unchanged") is not True:
     raise SystemExit("foreign-state preservation is unproven")
+if not data["storage_ownership"].get("volume_group") or not data["storage_ownership"].get("thin_pool"):
+    raise SystemExit("storage ownership binding is incomplete")
 print("PASS")

@@ -16,6 +16,7 @@ set -Eeuo pipefail
 : "${O3K_EA_VALIDATE_SCRIPT:?set executable that validates readiness, ownership, and transaction identity}"
 : "${O3K_EA_VERIFY_SCRIPT_SHA256:?set digest of the verifier executable}"
 : "${O3K_EA_VALIDATE_SCRIPT_SHA256:?set digest of the validator executable}"
+: "${O3K_EA_EXPECTED_MIGRATIONS_SHA256:?set candidate-bound digest of expected migration rows}"
 : "${O3K_EA_POOL_TARGET:?set authorized libvirt images pool target path}"
 [[ "${O3K_EA_ALLOW_DISPOSABLE_GUEST:-0}" == 1 ]] || {
   echo 'NOT_RUN: set O3K_EA_ALLOW_DISPOSABLE_GUEST=1 to authorize a disposable guest' >&2
@@ -60,6 +61,7 @@ guest_image_sha="$(sha256sum "$O3K_EA_GUEST_IMAGE" | awk '{print $1}')"
 [[ "$O3K_EA_EXPECTED_SHA256" =~ ^[0-9a-fA-F]{64}$ && "$O3K_EA_SOURCE_SHA" =~ ^[0-9a-fA-F]{40,64}$ && "$O3K_EA_TREE_SHA" =~ ^[0-9a-fA-F]{40,64}$ ]] || {
   echo 'NOT_RUN: source-bound digest/source/tree inputs are malformed' >&2; exit 78;
 }
+[[ "$O3K_EA_EXPECTED_MIGRATIONS_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || { echo 'NOT_RUN: expected migration digest is malformed' >&2; exit 78; }
 [[ "$O3K_EA_VERIFY_SCRIPT_SHA256" =~ ^[0-9a-fA-F]{64}$ && "$O3K_EA_VALIDATE_SCRIPT_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || {
   echo 'NOT_RUN: verifier/validator digests are malformed' >&2; exit 78;
 }
@@ -241,7 +243,7 @@ capture_guest_state() {
   "${remote[@]}" 'sudo -n bash -s' >"$destination" <<'REMOTE_STATE'
 set -u
 printf '%s\n' 'evidence-format=ea-installer-boundary-v2'
-printf 'artifact_sha256='; sha256sum "$HOME/o3k-ea-1268/artifact" 2>/dev/null | awk '{print $1}' || true
+printf 'artifact_sha256='; sha256sum "$HOME/o3k-ea-1268/artifact" | awk '{print $1}'
 printf 'manifest_sha256='; sha256sum "$HOME/o3k-ea-1268/bundle/manifest.json" 2>/dev/null | awk '{print $1}' || true
 for path in /usr/local/share/o3k/.o3k-install-transaction /usr/local/share/o3k/.o3k-installed \
   /usr/local/share/o3k/release-manifest.json /etc/o3k/installation-identity.json \
@@ -250,7 +252,7 @@ for path in /usr/local/share/o3k/.o3k-install-transaction /usr/local/share/o3k/.
     stat -c '%n %F %s %a %U:%G' "$path"
     sha256sum "$path"
   else
-    printf 'absent %s\n' "$path"
+  printf 'absent %s\n' "$path"
   fi
 done
 if test -f /usr/local/share/o3k/.o3k-install-transaction; then
@@ -268,13 +270,13 @@ vgs --reportformat json -o vg_name,pv_count,lv_count,vg_attr,vg_size,vg_free,vg_
 lvs --reportformat json -o vg_name,lv_name,lv_attr,lv_size,lv_tags 2>&1 || true
 for service in postgresql o3kd o3k-compute o3k-storage; do
   printf 'service=%s state=' "$service"
-  systemctl is-active "$service" 2>/dev/null || true
+  systemctl is-active "$service" 2>/dev/null || printf 'inactive\n'
 done
-printf '%s\n' 'pg_isready_begin'; pg_isready 2>&1 || true
+printf '%s\n' 'pg_isready_begin'; pg_isready 2>&1
 if curl -fsS --max-time 5 http://127.0.0.1:18080/healthz >/dev/null 2>&1; then printf 'api_readiness_status=0\n'; else printf 'api_readiness_status=1\n'; fi
 if count=$(sudo -n -u postgres psql -d o3k -Atqc 'select count(*) from _sqlx_migrations' 2>/dev/null) && [[ "$count" =~ ^[0-9]+$ ]]; then printf 'migration_status=0\nmigration_count=%s\n' "$count"; else printf 'migration_status=1\nmigration_count=unknown\n'; fi
 printf '%s\n' migration_rows_begin
-sudo -n -u postgres psql -d o3k -Atqc 'select version,description,encode(checksum,\'hex\'),success from _sqlx_migrations order by version' 2>/dev/null || true
+sudo -n -u postgres psql -d o3k -Atqc 'select version,description,encode(checksum,\'hex\'),success from _sqlx_migrations order by version'
 printf '%s\n' migration_rows_end
 if test -f /etc/o3k/storage/o3k-storage.env; then printf '%s\n' storage_scope_begin; grep -E '^O3K_STORAGE_(VOLUME_GROUP|THIN_POOL|NAMESPACE|INSTALLATION_ID_FILE)=' /etc/o3k/storage/o3k-storage.env || true; printf '%s\n' storage_scope_end; fi
 REMOTE_STATE
@@ -335,9 +337,9 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   "${remote[@]}" "sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$boundary_root/foreign-after.txt" || retry_status=99
   "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-after-retry.tgz" || retry_status=99
   if [[ "$retry_status" == 0 ]]; then
-    python3 - "$boundary_root/post-retry-snapshot.json" "$actual_sha" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" "$boundary_root/state-after-retry.txt" "$root/foreign-before.txt" "$boundary_root/foreign-after.txt" <<'PY' || retry_status=99
+    python3 - "$boundary_root/post-retry-snapshot.json" "$actual_sha" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" "$O3K_EA_EXPECTED_MIGRATIONS_SHA256" "$boundary_root/state-after-retry.txt" "$root/foreign-before.txt" "$boundary_root/foreign-after.txt" <<'PY' || retry_status=99
 import hashlib, json, pathlib, sys
-out, artifact, source, tree, state, before, after = sys.argv[1:]
+out, artifact, source, tree, expected_migration_digest, state, before, after = sys.argv[1:]
 text = pathlib.Path(state).read_text(encoding="utf-8")
 if "api_readiness_status=0" not in text or "migration_status=0" not in text or "migration_rows_begin" not in text or "migration_rows_end" not in text or "storage_scope_begin" not in text:
     raise SystemExit(1)
@@ -345,15 +347,29 @@ if pathlib.Path(before).read_text() != pathlib.Path(after).read_text():
     raise SystemExit(1)
 rows = text.split("migration_rows_begin\n", 1)[1].split("migration_rows_end", 1)[0].strip().splitlines()
 if not rows or any(len(row.split("|")) != 4 or row.split("|")[-1] != "t" for row in rows): raise SystemExit(1)
+transaction = {}
+if "transaction_contents_begin\n" in text:
+    raw = text.split("transaction_contents_begin\n", 1)[1].split("transaction_contents_end", 1)[0]
+    transaction = dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
+if transaction.get("artifact_sha256") != artifact: raise SystemExit(1)
+storage = {}
+if "storage_scope_begin\n" in text:
+    raw = text.split("storage_scope_begin\n", 1)[1].split("storage_scope_end", 1)[0]
+    storage = dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
+if not storage.get("O3K_STORAGE_VOLUME_GROUP") or not storage.get("O3K_STORAGE_THIN_POOL"): raise SystemExit(1)
 snapshot = {
     "artifact_sha256": artifact,
     "source_sha": source,
     "tree_id": tree,
-    "transaction": {"artifact_sha256": artifact, "phase": "complete"},
-    "migrations": {"status": "complete", "applied": rows},
-    "services": {"status": "pass"},
-    "readiness": {"status": "pass"},
-    "storage_ownership": {"status": "pass", "foreign_resources_unchanged": True, "foreign_fixture_sha256": hashlib.sha256(pathlib.Path(before).read_bytes()).hexdigest()},
+    "transaction": {"artifact_sha256": artifact, "phase": transaction.get("phase", "absent")},
+    migration_digest = hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
+    if migration_digest != expected_migration_digest: raise SystemExit(1)
+    services = dict(line[8:].split(" state=", 1) for line in text.splitlines() if line.startswith("service=") and " state=" in line)
+    if set(services) != {"postgresql", "o3kd", "o3k-compute", "o3k-storage"} or any(v != "active" for v in services.values()): raise SystemExit(1)
+    "migrations": {"status": "complete", "applied": rows, "digest_sha256": migration_digest},
+    "services": {"status": "pass", "observed": services},
+    "readiness": {"status": "pass", "api": "healthz", "api_status": 0},
+    "storage_ownership": {"status": "pass", "foreign_resources_unchanged": True, "foreign_fixture_sha256": hashlib.sha256(pathlib.Path(before).read_bytes()).hexdigest(), "volume_group": storage["O3K_STORAGE_VOLUME_GROUP"], "thin_pool": storage["O3K_STORAGE_THIN_POOL"]},
 }
 pathlib.Path(out).write_text(json.dumps(snapshot, sort_keys=True) + "\n", encoding="utf-8")
 PY
