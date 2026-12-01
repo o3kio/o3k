@@ -60,33 +60,48 @@ join/drain/remove/replace; IAM/TLS/agent negative tests; EA recovery denial and
 C1 cross-profile preservation; zero owned leaks and foreign mutations; redacted
 diagnostics; and tested clean rebuild/data-protection guidance.
 
-Every gate item remains `NOT_RUN` until evidence is generated against the exact
-authenticated `v0.4.1` artifact and qualifying hosts. The current workspace has
-no EA artifact. The available Ubuntu 24.04 host has an existing O3K footprint
-(`/usr/local/share/o3k/release-manifest.json` identifies v0.4.0-rc.5), is not a
-fresh target, has no `o3k-compute.service`, and has a shut-off libvirt guest; no
-state was changed. It cannot stand in for fresh-host or lifecycle acceptance.
-The current repository change is a roadmap/security design change, not artifact
-acceptance.
+Development-package evidence and authenticated-release acceptance are separate
+columns. Development results below refer only to source
+`8da98624539f734b1fa2b50b920f9ccae243df09`, tree
+`a207d882af82d701ed2b9bc31aca3df823f81447`, and signed development archive
+SHA-256
+`784ee62898e57fe2d000802b4f93fef0cb12dcafd91aefcf5c8264c667a00293`. They do
+not establish results for a newer source revision or for an authenticated
+release. Retry10 was reported as a successful development run; retry12 on the
+same artifact failed during authenticated compute join. The retry12 raw failure
+record is at
+`/home/ubuntu/o3k-cleanup-records/20261201/campaign-evidence/ea1280retry12-20261201/failure-evidence/provider-registration-failure.txt`
+(SHA-256
+`7e92d2bbb84ffbe09ab5d08681f91d524783325a7d672ea94dfaf2aef109a5d4`). The
+retry10 archive was previously reported at
+`/home/ubuntu/o3k-testlab-images/ea1280retry10-20261201/integrated-evidence.tar.gz`,
+but that path is not available in the current workspace and its digest and
+contents could not be re-verified. Preserve both records as historical
+development evidence; do not use them to qualify a newer candidate.
 
-| SPEC-0052 §8 check | Result | Missing qualifying evidence |
-|---|---|---|
-| 1. Artifact authentication/integrity | NOT_RUN | No EA artifact/manifest/SBOM/provenance/signature set. |
-| 2. Fresh Ubuntu 24.04 installation | NOT_RUN | No authenticated EA installer and this host is not fresh. |
-| 3. PostgreSQL 16 readiness | NOT_RUN | Local PostgreSQL responds, but no EA install/migration/least-privilege conformance run. |
-| 4. Controller/compute health | NOT_RUN | Existing o3kd is inactive; compute service unit is absent. |
-| 5. Single-host VM lifecycle | NOT_RUN | No accepted EA artifact or disposable lifecycle target. |
-| 6. Three-host placement/lifecycle | NOT_RUN | No qualified three-host fleet. |
-| 7. Tenant networking/connectivity | NOT_RUN | No EA tenant network campaign. |
-| 8. Storage lifecycle | NOT_RUN | No EA storage campaign. |
-| 9. Restart/reconciliation | NOT_RUN | No EA restart/reconciliation campaign. |
-| 10. PostgreSQL outage/restart | NOT_RUN | No EA-bound fault campaign. |
-| 11. Host join/drain/remove/replace | NOT_RUN | No qualified multi-host fleet. |
-| 12. IAM/TLS/agent negative tests | NOT_RUN | No EA profile implementation or bound campaign. |
-| 13. EA/C1 cross-profile security | NOT_RUN | EA admission and local trust are not implemented; independent review absent. |
-| 14. Zero owned leaks/foreign mutations | NOT_RUN | No EA success/failure lifecycle campaign. |
-| 15. Redacted diagnostics/docs | NOT_RUN | Operator workflow not run against EA; support path incomplete. |
-| 16. Clean rebuild/data protection | NOT_RUN | No tested EA rebuild procedure/artifact. |
+`PASS`/`FAIL`/`NOT_RUN` in the development column describe the bounded evidence
+available for that entire check; partial subchecks are explained in the notes.
+`NO` means authenticated release acceptance has not passed. No authenticated
+v0.4.1 release artifact has completed §8.
+
+| SPEC-0052 §8 check | Development evidence | Authenticated release acceptance passed | Evidence and remaining gap |
+|---|---|---:|---|
+| 1. Release authentication/integrity | NOT_RUN | NO | Development admission verified the signed package and digest, but provenance/Sigstore, every executable, and changed-digest/wrong-identity/malformed-bundle rejection are not all evidenced. |
+| 2. Fresh Ubuntu 24.04 installation | FAIL | NO | Retry10 succeeded and retry12 failed on the same development artifact. Five consecutive independent unattended installs after a correction have not run. |
+| 3. PostgreSQL 16 readiness | NOT_RUN | NO | Retry12 installed PostgreSQL 16 and applied migrations; restart persistence, least privilege and unintended cluster/role mutation checks are incomplete. |
+| 4. Services and canonical readiness | FAIL | NO | Retry12 started services and issued an enrollment identity, then authenticated join returned HTTP 409 on provider registration. |
+| 5. Single-host VM lifecycle | NOT_RUN | NO | Retry10 was reported successful, but its archive is unavailable for review here; the full required lifecycle is not re-attested against a corrected source. |
+| 6. Three-host placement/lifecycle | NOT_RUN | NO | No three-host qualification campaign. |
+| 7. Networking | NOT_RUN | NO | No source-current tenant isolation and connectivity campaign. |
+| 8. Storage lifecycle | NOT_RUN | NO | Retry10 was reported successful, but storage lifecycle/data-path and zero-leak evidence is not re-attested against a corrected source. |
+| 9. Restart/reconciliation | NOT_RUN | NO | No source-current controller/compute restart and reconciliation campaign. |
+| 10. PostgreSQL outage/restart | NOT_RUN | NO | No EA-bound PostgreSQL outage campaign. |
+| 11. Host lifecycle | NOT_RUN | NO | No qualified join/drain/remove/replace campaign. |
+| 12. Negative security | NOT_RUN | NO | No complete IAM scope, TLS, agent identity/fencing, stale/revoked identity and secret-redaction campaign. |
+| 13. Cross-profile security | NOT_RUN | NO | No complete EA recovery-denial and C1 non-admission/preservation campaign or independent focused security review. |
+| 14. Authority and leaks | NOT_RUN | NO | No complete success/failure/restart campaign proving zero O3K-owned leaks and zero foreign mutations. |
+| 15. Diagnostics and docs | FAIL | NO | Retry10 reported unhealthy `o3k doctor` despite direct readiness; root cause and positive/negative aggregate diagnostic coverage remain unresolved. |
+| 16. Rebuild and data protection | NOT_RUN | NO | No tested clean rebuild and workload-data protection guidance bound to the candidate. |
 
 ## Adoption and follow-up milestones
 
