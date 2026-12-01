@@ -308,7 +308,9 @@ import hashlib, hmac, json
 v=json.load(open('/etc/o3k/installation-identity.json', encoding='utf-8'))
 i=v.get('payload', {}).get('installation_id', '')
 k=open('/etc/o3k/storage/ownership.key','rb').read().strip()
-n='o3k'
+env=dict(line.rstrip('\n').split('=',1) for line in open('/etc/o3k/storage/o3k-storage.env', encoding='utf-8') if '=' in line)
+n=env.get('O3K_STORAGE_NAMESPACE', '')
+if len(k) != 64 or not i or not n: raise SystemExit(1)
 for kind, prefix in [('storage','o3k_storage_'),('pool','o3k_pool_')]:
  print('expected_'+kind+'_tag='+prefix+hmac.new(k, (i+'\0'+n+'\0'+kind+'\0').encode(), hashlib.sha256).hexdigest())
 PY
@@ -373,23 +375,46 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   "${remote[@]}" "sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$boundary_root/foreign-after.txt" || retry_status=99
   "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-after-retry.tgz" || retry_status=99
   if [[ "$retry_status" == 0 ]]; then
-    python3 - "$boundary_root/post-retry-snapshot.json" "$actual_sha" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" "$O3K_EA_EXPECTED_MIGRATIONS_SHA256" "$boundary_root/state-after-retry.txt" "$root/foreign-before.txt" "$boundary_root/foreign-after.txt" <<'PY' || retry_status=99
+    python3 - "$boundary_root/post-retry-snapshot.json" "$actual_sha" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" "$O3K_EA_EXPECTED_MIGRATIONS_SHA256" "$boundary_root/state-before-retry.txt" "$boundary_root/state-after-retry.txt" "$root/foreign-before.txt" "$boundary_root/foreign-after.txt" "$storage_vg" "$storage_pool" <<'PY' || retry_status=99
 import hashlib, json, pathlib, sys
-out, artifact, source, tree, expected_migration_digest, state, before, after = sys.argv[1:]
+out, artifact, source, tree, expected_migration_digest, interrupted_state, state, before, after, storage_vg, storage_pool = sys.argv[1:]
 text = pathlib.Path(state).read_text(encoding="utf-8")
+interrupted_text = pathlib.Path(interrupted_state).read_text(encoding="utf-8")
 if "api_readiness_status=0" not in text or "migration_status=0" not in text or "migration_rows_begin" not in text or "migration_rows_end" not in text or "storage_scope_begin" not in text:
     raise SystemExit(1)
 if pathlib.Path(before).read_text() != pathlib.Path(after).read_text():
     raise SystemExit(1)
 rows = text.split("migration_rows_begin\n", 1)[1].split("migration_rows_end", 1)[0].strip().splitlines()
 if not rows or any(len(row.split("|")) != 4 or row.split("|")[-1] != "t" for row in rows): raise SystemExit(1)
-transaction = {}
-if "transaction_contents_begin\n" in text:
-    raw = text.split("transaction_contents_begin\n", 1)[1].split("transaction_contents_end", 1)[0]
-    transaction = dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
-if transaction.get("artifact_sha256") != artifact: raise SystemExit(1)
-if not transaction.get("phase") or transaction.get("phase") == "absent": raise SystemExit(1)
+def parse_transaction(snapshot):
+    if "transaction_contents_begin\n" not in snapshot: raise SystemExit(1)
+    raw = snapshot.split("transaction_contents_begin\n", 1)[1].split("transaction_contents_end", 1)[0]
+    fields = {}
+    paths = []
+    for line in raw.splitlines():
+        if line.startswith("o3k-install-transaction-v1 prefix="):
+            fields["prefix"] = line.split("=", 1)[1]
+        elif line.startswith("path="):
+            paths.append(line.removeprefix("path="))
+        elif "=" in line:
+            key, value = line.split("=", 1)
+            if key in fields: raise SystemExit(1)
+            fields[key] = value
+    return fields, paths
+transaction, transaction_paths = parse_transaction(interrupted_text)
+if transaction != {
+    "artifact_sha256": artifact,
+    "prefix": "/usr/local",
+    "profile": "o3k-early-access-v1 authority=installation-local",
+    "storage_vg": storage_vg,
+    "storage_thin_pool": storage_pool,
+    "phase": "payload",
+}:
+    raise SystemExit(1)
+if not any(line == "absent /usr/local/share/o3k/.o3k-install-transaction" for line in text.splitlines()): raise SystemExit(1)
+if "absent /usr/local/share/o3k/.o3k-installed" in text: raise SystemExit(1)
 if "absent /etc/o3k/installation-identity.json" in text: raise SystemExit(1)
+if "absent /etc/o3k/storage/ownership.key" in text or "absent /etc/o3k/storage/o3k-storage.env" in text: raise SystemExit(1)
 observed_source = next((line.split("=", 1)[1] for line in text.splitlines() if line.startswith("observed_manifest_source_commit=")), "")
 if observed_source != source: raise SystemExit(1)
 observed_tree = next((line.split("=", 1)[1] for line in text.splitlines() if line.startswith("observed_statement_tree_id=")), "")
@@ -400,9 +425,16 @@ if "storage_scope_begin\n" in text:
     raw = text.split("storage_scope_begin\n", 1)[1].split("storage_scope_end", 1)[0]
     storage = dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
 if not storage.get("O3K_STORAGE_VOLUME_GROUP") or not storage.get("O3K_STORAGE_THIN_POOL") or not storage.get("O3K_STORAGE_INSTALLATION_ID_FILE"): raise SystemExit(1)
+if storage["O3K_STORAGE_VOLUME_GROUP"] != storage_vg or storage["O3K_STORAGE_THIN_POOL"] != storage_pool: raise SystemExit(1)
 observed_vg = next((line.split("=", 1)[1] for line in text.splitlines() if line.startswith("observed_vg_tags=")), "")
 observed_pool = next((line.split("=", 1)[1] for line in text.splitlines() if line.startswith("observed_pool_tags=")), "")
-if not observed_vg or not observed_pool or "o3k_storage_" not in observed_vg or "o3k_pool_" not in observed_pool: raise SystemExit(1)
+expected_vg = next((line.split("=", 1)[1] for line in text.splitlines() if line.startswith("expected_storage_tag=")), "")
+expected_pool = next((line.split("=", 1)[1] for line in text.splitlines() if line.startswith("expected_pool_tag=")), "")
+if not expected_vg or not expected_pool or expected_vg not in observed_vg.split(",") or expected_pool not in observed_pool.split(","): raise SystemExit(1)
+for path in ("/etc/o3k/installation-identity.json", "/etc/o3k/storage/ownership.key", "/etc/o3k/storage/o3k-storage.env"):
+    prior = next((line.split()[0] for line in interrupted_text.splitlines() if line.endswith(" " + path) and len(line.split()) == 2), None)
+    current = next((line.split()[0] for line in text.splitlines() if line.endswith(" " + path) and len(line.split()) == 2), None)
+    if prior and prior != current: raise SystemExit(1)
 migration_digest = hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
 if migration_digest != expected_migration_digest: raise SystemExit(1)
 services = dict(line[8:].split(" state=", 1) for line in text.splitlines() if line.startswith("service=") and " state=" in line)
@@ -411,7 +443,7 @@ snapshot = {
     "artifact_sha256": artifact,
     "source_sha": source,
     "tree_id": tree,
-    "transaction": {"artifact_sha256": artifact, "phase": transaction["phase"]},
+    "transaction": {"artifact_sha256": artifact, "profile": transaction["profile"], "prefix": "/usr/local", "storage_vg": storage_vg, "storage_thin_pool": storage_pool, "phase": transaction["phase"], "paths": transaction_paths},
     "migrations": {"status": "complete", "applied": rows, "digest_sha256": migration_digest},
     "services": {"status": "pass", "observed": services},
     "readiness": {"status": "pass", "api": "healthz", "api_status": 0},

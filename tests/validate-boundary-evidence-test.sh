@@ -4,7 +4,26 @@ root="$(mktemp -d)"
 trap 'rm -rf "$root"' EXIT
 printf x >"$root/state-before-retry.tgz"
 printf x >"$root/state-after-retry.tgz"
+cat >"$root/state-before-retry.txt" <<'EOF'
+transaction_contents_begin
+o3k-install-transaction-v1 prefix=/usr/local
+artifact_sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+profile=o3k-early-access-v1 authority=installation-local
+storage_vg=vg
+storage_thin_pool=pool
+phase=payload
+path=bin/o3kd
+transaction_contents_end
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa /etc/o3k/installation-identity.json
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb /etc/o3k/storage/ownership.key
+dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd /etc/o3k/storage/o3k-storage.env
+EOF
 cat >"$root/state-after-retry.txt" <<'EOF'
+absent /usr/local/share/o3k/.o3k-install-transaction
+present /usr/local/share/o3k/.o3k-installed
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa /etc/o3k/installation-identity.json
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb /etc/o3k/storage/ownership.key
+dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd /etc/o3k/storage/o3k-storage.env
 observed_manifest_source_commit=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 observed_statement_tree_id=cccccccccccccccccccccccccccccccccccccccc
 observed_installation_id=install-test
@@ -20,7 +39,7 @@ python3 - "$root/post-retry-snapshot.json" <<'PY'
 import hashlib, json, sys
 rows=["1|bootstrap|aa|t", "2|storage|bb|t"]
 json.dump({"artifact_sha256":"a"*64,"source_sha":"b"*40,"tree_id":"c"*40,
- "transaction":{"artifact_sha256":"a"*64,"phase":"complete"},
+ "transaction":{"artifact_sha256":"a"*64,"profile":"o3k-early-access-v1 authority=installation-local","prefix":"/usr/local","storage_vg":"vg","storage_thin_pool":"pool","phase":"payload","paths":["bin/o3kd"]},
  "migrations":{"status":"complete","applied":rows,"digest_sha256":hashlib.sha256("\n".join(rows).encode()).hexdigest()},
  "services":{"status":"pass"},"readiness":{"status":"pass"},
  "storage_ownership":{"status":"pass","foreign_resources_unchanged":True,"volume_group":"vg","thin_pool":"pool","vg_tags":"o3k_storage_test","pool_tags":"o3k_pool_test"}},open(sys.argv[1],"w"))
@@ -46,5 +65,19 @@ p=sys.argv[1]; d=json.load(open(p)); d["source_sha"] = "b"*40; d["storage_owners
 PY
 if python3 tests/validate-boundary-evidence.py "$root"; then
   echo 'validator accepted an ownership tag mismatch' >&2; exit 1
+fi
+python3 - "$root/post-retry-snapshot.json" <<'PY'
+import hashlib, json, sys
+p=sys.argv[1]; d=json.load(open(p)); rows=d["migrations"]["applied"]; d["migrations"]["digest_sha256"]=hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest(); d["source_sha"]="b"*40; d["storage_ownership"]["vg_tags"]="o3k_storage_test"; d["storage_ownership"]["pool_tags"]="o3k_pool_test"; json.dump(d,open(p,"w"))
+PY
+python3 tests/validate-boundary-evidence.py "$root"
+sed -i 's/^bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \/etc\/o3k\/storage\/ownership.key$/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee \/etc\/o3k\/storage\/ownership.key/' "$root/state-after-retry.txt"
+if python3 tests/validate-boundary-evidence.py "$root"; then
+  echo 'validator accepted changed ownership key continuity' >&2; exit 1
+fi
+sed -i 's/^eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee \/etc\/o3k\/storage\/ownership.key$/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \/etc\/o3k\/storage\/ownership.key/' "$root/state-after-retry.txt"
+sed -i 's/storage_vg=vg/storage_vg=foreign/' "$root/state-before-retry.txt"
+if python3 tests/validate-boundary-evidence.py "$root"; then
+  echo 'validator accepted a mismatched interrupted transaction tuple' >&2; exit 1
 fi
 echo 'boundary evidence validator tests: PASS'
