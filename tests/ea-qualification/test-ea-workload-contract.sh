@@ -5,6 +5,7 @@ script="$root/tests/ea-qualification/ea-workload.sh"
 bash -n "$script"
 grep -Fq 'GUEST_USER="${EA_GUEST_USER:-}"' "$script"
 grep -Fq 'set EA_GUEST_USER to the account provisioned by the digest-pinned workload image' "$script"
+grep -Fq 'guest-target) guest_target' "$script"
 grep -Fq 'invalid EA_GUEST_USER' "$script"
 if grep -Fq 'EA_GUEST_USER:-ubuntu' "$script"; then
   echo 'workload helper must use the provisioned TestLab account' >&2
@@ -50,4 +51,19 @@ grep -Fq 'wait_compute_agent_lease' "$script"
 if grep -Eq 'O3K_CINDER_ENDPOINT|volume/volume_attachment|openstack volume (create|show|delete|list)' "$script"; then exit 1; fi
 if grep -Fq 'openstack server add volume' "$script"; then exit 1; fi
 if grep -Eq 'token issue[^;]*\.json' "$script"; then exit 1; fi
+fake_bin="$(mktemp -d)"
+trap 'rm -rf -- "$fake_bin"' EXIT
+cat >"$fake_bin/openstack" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' '{"addresses":{"private":[{"addr":"192.0.2.10"}]}}'
+EOF
+chmod +x "$fake_bin/openstack"
+target="$(PATH="$fake_bin:$PATH" EA_GUEST_USER=tenant bash "$script" guest-target server-1)"
+[[ "$target" == 'tenant@192.0.2.10' ]]
+if PATH="$fake_bin:$PATH" env -u EA_GUEST_USER bash "$script" guest-target server-1 >/dev/null 2>&1; then
+  echo 'missing EA_GUEST_USER unexpectedly accepted' >&2; exit 1
+fi
+if PATH="$fake_bin:$PATH" EA_GUEST_USER='bad user' bash "$script" guest-target server-1 >/dev/null 2>&1; then
+  echo 'invalid EA_GUEST_USER unexpectedly accepted' >&2; exit 1
+fi
 echo 'EA workload contract: PASS'
