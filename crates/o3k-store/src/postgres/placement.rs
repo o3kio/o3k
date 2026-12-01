@@ -42,6 +42,27 @@ impl ProviderRegistrationDiagnostic {
             installation_identity: value(context.installation_identity.as_ref(), 128),
         }
     }
+
+    fn emit(&self, operation: &'static str, sqlstate: &str, constraint: &str, outcome: &str) {
+        tracing::event!(
+            target: "o3k.placement.registration",
+            tracing::Level::WARN,
+            event_name = "provider_registration_diagnostic",
+            operation,
+            origin = %self.origin,
+            canonical_node_id = %self.node_id,
+            requested_provider_id = %self.provider_id,
+            request_id = %self.request_id,
+            operation_id = %self.operation_id,
+            authenticated_agent_identity = %self.agent_id,
+            authenticated_agent_epoch = %self.agent_epoch,
+            site_identity = %self.site_identity,
+            installation_identity = %self.installation_identity,
+            sqlstate,
+            constraint,
+            transaction_outcome = outcome,
+        );
+    }
 }
 
 fn bounded_log_value(value: &str, limit: usize) -> String {
@@ -189,6 +210,12 @@ async fn log_provider_registration_failure_with_context(
         Err(_) => (Vec::new(), "row_decode_failed"),
     };
     let diagnostic = ProviderRegistrationDiagnostic::from_context(node_id, context);
+    diagnostic.emit(
+        operation,
+        sqlstate.as_deref().unwrap_or("unavailable"),
+        constraint.as_deref().unwrap_or("unavailable"),
+        "failed_or_unknown",
+    );
     tracing::warn!(
         target: "o3k.placement.registration",
         operation,
@@ -1956,6 +1983,69 @@ mod tests {
         ProviderRegistrationDiagnostic, bounded_log_value, provider_registration_error_fields,
     };
     use crate::ProviderMutationContext;
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::{Layer, layer::Context, prelude::*, registry::LookupSpan};
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<String>>>);
+    impl<S> Layer<S> for Capture
+    where
+        S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+    {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+            struct V(Arc<Mutex<Vec<String>>>);
+            impl tracing::field::Visit for V {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .push(format!("{}={value:?}", field.name()));
+                }
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .push(format!("{}={value}", field.name()));
+                }
+            }
+            event.record(&mut V(self.0.clone()));
+        }
+    }
+
+    #[test]
+    fn provider_registration_event_emits_complete_redacted_context() {
+        let capture = Capture::default();
+        let context = ProviderMutationContext {
+            origin: "authenticated-join".to_owned(),
+            request_id: Some("req-1".to_owned()),
+            agent_id: Some("agent-1".to_owned()),
+            agent_epoch: Some("epoch-1".to_owned()),
+            ..Default::default()
+        };
+        let diagnostic = ProviderRegistrationDiagnostic::from_context("node-1", &context);
+        tracing::subscriber::with_default(
+            tracing_subscriber::registry().with(capture.clone()),
+            || {
+                diagnostic.emit(
+                    "register_provider",
+                    "23505",
+                    "placement_providers_node_id_key",
+                    "rolled_back",
+                );
+            },
+        );
+        let fields = capture.0.lock().unwrap().join(" ");
+        assert!(fields.contains("event_name=provider_registration_diagnostic"));
+        assert!(fields.contains("sqlstate=23505"));
+        assert!(fields.contains("constraint=placement_providers_node_id_key"));
+        assert!(fields.contains("transaction_outcome=rolled_back"));
+        assert!(fields.contains("request_id=req-1"));
+        assert!(!fields.contains("token"));
+    }
 
     #[test]
     fn provider_registration_diagnostic_value_is_bounded_and_explicit() {
