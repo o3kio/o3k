@@ -10,8 +10,10 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::process::ExitCode;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 #[derive(Serialize)]
 struct Check {
@@ -144,14 +146,24 @@ fn tls_get(url: &str, authorization: Option<&str>) -> Result<o3k::context::HttpR
         return Err("IPv6 endpoint must use brackets".into());
     }
     let port = port.parse::<u16>().map_err(|_| "invalid TLS port")?;
-    let addresses: Vec<_> = (host.as_str(), port)
-        .to_socket_addrs()
-        .map_err(|_| "TLS endpoint resolution failed")?
-        .collect();
+    let (tx, rx) = mpsc::channel();
+    let resolve_host = host.clone();
+    std::thread::spawn(move || {
+        let result: Result<Vec<SocketAddr>, _> = (resolve_host.as_str(), port)
+            .to_socket_addrs()
+            .map(|addresses| addresses.take(8).collect());
+        let _ = tx.send(result);
+    });
+    let addresses = rx
+        .recv_timeout(Duration::from_secs(3))
+        .map_err(|_| "TLS endpoint resolution timed out")?
+        .map_err(|_| "TLS endpoint resolution failed")?;
+    let deadline = Instant::now() + Duration::from_secs(3);
     let stream = addresses
         .into_iter()
         .find_map(|address| {
-            TcpStream::connect_timeout(&address, std::time::Duration::from_secs(3)).ok()
+            let remaining = deadline.checked_duration_since(Instant::now())?;
+            TcpStream::connect_timeout(&address, remaining).ok()
         })
         .ok_or("TLS connection failed")?;
     stream
