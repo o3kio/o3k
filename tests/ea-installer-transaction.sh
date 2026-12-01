@@ -39,6 +39,25 @@ if ! declare -F o3k_transaction_reject_publication_temps >/dev/null; then
   echo 'missing publication-temp fail-closed guard' >&2
   exit 1
 fi
+
+# The real-installer seam is inert by default and cannot be armed without the
+# explicit isolated transaction test guard.
+unset O3K_INSTALLER_TEST_MODE O3K_INSTALLER_FAULT_BOUNDARY O3K_INSTALLER_FAULT_EVIDENCE_DIR
+o3k_test_fault_boundary payload
+set +e
+(O3K_INSTALLER_TEST_MODE=1 O3K_TRANSACTION_TESTING=0 O3K_INSTALLER_FAULT_BOUNDARY=payload \
+  O3K_INSTALLER_FAULT_EVIDENCE_DIR="$ROOT/evidence" o3k_test_fault_boundary payload)
+status=$?
+set -e
+[[ "$status" == 2 ]] || { echo "unguarded seam status=$status" >&2; exit 1; }
+set +e
+(O3K_INSTALLER_TEST_MODE=1 O3K_TRANSACTION_TESTING=1 \
+  O3K_INSTALLER_FAULT_BOUNDARY=payload O3K_INSTALLER_FAULT_EVIDENCE_DIR="$ROOT/evidence" \
+  o3k_test_fault_boundary payload)
+status=$?
+set -e
+[[ "$status" == 97 ]] || { echo "unexpected seam status=$status" >&2; exit 1; }
+[[ -s "$ROOT/evidence/interrupted" ]]
 CONFIG_LEDGER="$ROOT/config/.o3k-config-files"
 OWNERSHIP_KEY="$ROOT/config/storage/ownership.key"
 STORAGE_ENV="$ROOT/config/storage/o3k-storage.env"

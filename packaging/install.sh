@@ -795,6 +795,7 @@ if [[ "$EA_INSTALL" == 1 ]]; then
   )
 fi
 o3k_transaction_record_paths
+o3k_test_fault_boundary payload
 install_owned_file "$BINARY" "$PREFIX/bin/o3kd" bin/o3kd 0755
 install_owned_file "$O3K_BINARY" "$PREFIX/bin/o3k" bin/o3k 0755
 if [[ "$EA_INSTALL" == 1 ]]; then
@@ -1200,6 +1201,7 @@ MANIFEST_TEMP="$INSTALL_MANIFEST.tmp-$$"
 } >"$MANIFEST_TEMP"
 chmod 0644 "$MANIFEST_TEMP"
 mv -f -- "$MANIFEST_TEMP" "$INSTALL_MANIFEST"
+o3k_test_fault_boundary manifest
 ENV_FILE="$CONFIG_DIR/o3kd.env"
 source "$ROOT_DIR/packaging/config-env.sh"
 # Verify the previous content ledger before generating passwords or migrating
@@ -1803,4 +1805,5 @@ if [[ -f "$PREFIX/share/o3k/backup-trust.example.json" ]]; then
   fi
   echo "backup trust template: $PREFIX/share/o3k/backup-trust.example.json (install as $CONFIG_DIR/backup-trust.json with the packaged mode $TRUST_POSTURE; an existing document is validated and the install aborts unless its owner, group and mode match the installed/TestLab posture; replace placeholders; capture uses recipient.x25519_public_key only; keep the X25519 private key on the recovery/operator host as 0600 and set recipient.x25519_private_key_file there for verify; fields: format, site_id, installation_id, profile_id, artifact_signing{key_id, ed25519_public_key}, recipient{key_id, x25519_public_key[, x25519_private_key_file]}, revoked_key_ids, custody{record_id, purpose, key_fingerprint, threshold, custodians, storage_class, expires_at})"
 fi
+o3k_test_fault_boundary completion
 o3k_transaction_complete

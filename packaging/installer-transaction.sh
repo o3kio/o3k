@@ -100,6 +100,29 @@ o3k_transaction_complete() {
   rm -f -- "$INSTALL_TRANSACTION"
 }
 
+# Development-only interruption seam. It is deliberately inert unless both
+# test mode and the transaction test guard are explicitly enabled; production
+# installs cannot turn this into an admission or ownership bypass.
+o3k_test_fault_boundary() {
+  local boundary="${1:-}"
+  [[ "${O3K_INSTALLER_TEST_MODE:-0}" == 1 ]] || return 0
+  [[ "${O3K_TRANSACTION_TESTING:-0}" == 1 ]] || {
+    echo "installer fault injection requires transaction test mode" >&2
+    return 2
+  }
+  [[ "${O3K_INSTALLER_FAULT_BOUNDARY:-}" == "$boundary" ]] || return 0
+  local evidence="${O3K_INSTALLER_FAULT_EVIDENCE_DIR:-}"
+  [[ -n "$evidence" && "$evidence" != / && "$evidence" != /etc* \
+    && "$evidence" != /usr* && "$evidence" != /var* ]] || {
+    echo "installer fault evidence directory must be an isolated test path" >&2
+    return 2
+  }
+  mkdir -p -- "$evidence" || return 2
+  printf 'boundary=%s\ntransaction=%s\n' "$boundary" "${INSTALL_TRANSACTION:-}" >"$evidence/interrupted"
+  echo "test-only installer interruption at boundary=$boundary" >&2
+  exit 97
+}
+
 # Validate the ownership record before any EA host mutation. The caller may
 # later compare it with the artifact's exact installed-file set, once that
 # set has been derived from the selected profile.
