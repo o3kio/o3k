@@ -373,6 +373,31 @@ impl PlacementLedger {
         failure_domains: BTreeSet<String>,
         location: Option<&str>,
     ) -> Result<ResourceProvider, PlacementError> {
+        self.register_provider_hierarchical_with_context(
+            node_id,
+            inventories,
+            parent_provider_id,
+            traits,
+            failure_domains,
+            location,
+            &o3k_store::ProviderMutationContext {
+                origin: "placement-api".to_owned(),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn register_provider_hierarchical_with_context(
+        &self,
+        node_id: &str,
+        inventories: BTreeMap<String, Inventory>,
+        parent_provider_id: Option<&str>,
+        traits: BTreeSet<String>,
+        failure_domains: BTreeSet<String>,
+        location: Option<&str>,
+        context: &o3k_store::ProviderMutationContext,
+    ) -> Result<ResourceProvider, PlacementError> {
         validate_metadata(parent_provider_id, &traits, &failure_domains, location)?;
         let existing = self.providers().await?;
         if parent_provider_id
