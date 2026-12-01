@@ -503,8 +503,21 @@ impl PlacementRepository for PostgresStore {
         .bind(&provider_id)
         .bind(provider_generation)
         .execute(&mut *tx)
-        .await
-        .map_err(StoreError::Database)?;
+        .await;
+        let updated = match updated {
+            Ok(value) => value,
+            Err(error) => {
+                drop(tx);
+                log_provider_registration_failure(
+                    self,
+                    "register_provider_metadata.provider_update",
+                    node_id,
+                    &error,
+                )
+                .await;
+                return Err(StoreError::Database(error));
+            }
+        };
         if updated.rows_affected() != 1 {
             return Err(StoreError::PlacementStaleGeneration);
         }
@@ -1525,7 +1538,21 @@ impl PostgresStore {
             ));
         }
         let updated = sqlx::query("UPDATE placement_providers SET parent_provider_id = $1, location = $2, generation = generation + 1 WHERE id = $3 AND generation = $4")
-            .bind(parent_provider_id).bind(location).bind(provider_id).bind(i64::try_from(expected_generation).map_err(|_| StoreError::Corrupt("generation out of range".to_owned()))?).execute(&mut *tx).await.map_err(StoreError::Database)?;
+            .bind(parent_provider_id).bind(location).bind(provider_id).bind(i64::try_from(expected_generation).map_err(|_| StoreError::Corrupt("generation out of range".to_owned()))?).execute(&mut *tx).await;
+        let updated = match updated {
+            Ok(value) => value,
+            Err(error) => {
+                drop(tx);
+                log_provider_registration_failure(
+                    self,
+                    "update_provider_metadata.provider_update",
+                    provider_id,
+                    &error,
+                )
+                .await;
+                return Err(StoreError::Database(error));
+            }
+        };
         if updated.rows_affected() != 1 {
             return Err(StoreError::PlacementStaleGeneration);
         }
