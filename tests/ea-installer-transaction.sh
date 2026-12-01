@@ -65,6 +65,22 @@ if resume bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 2>/de
 fi
 RELEASE_ARTIFACT_SHA256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
+# A transaction is also bound to its installation prefix and EA authority
+# profile.  A marker copied from another target or profile must not authorize
+# this retry, even when its artifact digest happens to match.
+sed -i "s#o3k-install-transaction-v1 prefix=$PREFIX#o3k-install-transaction-v1 prefix=$PREFIX/foreign#" "$MARKER"
+if o3k_transaction_validate 2>/dev/null; then
+  echo 'marker from a different installation prefix resumed unexpectedly' >&2
+  exit 1
+fi
+sed -i "s#o3k-install-transaction-v1 prefix=$PREFIX/foreign#o3k-install-transaction-v1 prefix=$PREFIX#" "$MARKER"
+sed -i 's#profile=o3k-early-access-v1 authority=installation-local#profile=o3k-foreign authority=installation-local#' "$MARKER"
+if o3k_transaction_validate 2>/dev/null; then
+  echo 'marker from a different deployment profile resumed unexpectedly' >&2
+  exit 1
+fi
+sed -i 's#profile=o3k-foreign authority=installation-local#profile=o3k-early-access-v1 authority=installation-local#' "$MARKER"
+
 # Manifest publication uses the same temporary-sibling + atomic-rename
 # sequence as the installer. A crash after the rename but before transaction
 # completion leaves a valid resumable marker.
