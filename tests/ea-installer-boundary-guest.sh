@@ -240,7 +240,7 @@ foreign_db="o3k_foreign_${name//[^A-Za-z0-9]/}"
 "${remote[@]}" "sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$root/foreign-before.txt"
 capture_guest_state() {
   local destination="$1"
-  "${remote[@]}" 'sudo -n bash -s' >"$destination" <<'REMOTE_STATE'
+  "${remote[@]}" "sudo -n env HOME=/home/eaoperator O3K_OPERATOR_HOME=/home/eaoperator O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool bash -s" >"$destination" <<'REMOTE_STATE'
 set -u
 printf '%s\n' 'evidence-format=ea-installer-boundary-v2'
 printf 'artifact_sha256='; sha256sum "$HOME/o3k-ea-1268/artifact" | awk '{print $1}'
