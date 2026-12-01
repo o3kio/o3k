@@ -44,6 +44,8 @@ with tempfile.NamedTemporaryFile('w', suffix='.py') as f:
 PY
 grep -Fq 'O3K_EA_POOL_TARGET' "$driver"
 grep -Fq 'pool-dumpxml images' "$driver"
+grep -Fq 'pool_state=' "$driver"
+grep -Fq '== running' "$driver"
 grep -Fq 'disk="$O3K_EA_POOL_TARGET/' "$driver"
 grep -Fq 'fixture_disk=' "$driver"
 grep -Fq 'vgcreate.*foreign_vg' "$driver" || grep -Fq 'vgcreate' "$driver"
