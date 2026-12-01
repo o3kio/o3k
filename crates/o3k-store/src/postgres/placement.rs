@@ -297,7 +297,6 @@ impl PlacementRepository for PostgresStore {
              VALUES ($1, $1, 'Enabled', 1)
              ON CONFLICT (id) DO UPDATE
              SET node_id = EXCLUDED.node_id, state = 'Enabled', generation = placement_providers.generation + 1
-             WHERE placement_providers.node_id = EXCLUDED.node_id
              RETURNING id, node_id, state, generation",
         )
         .bind(node_id)
@@ -364,7 +363,6 @@ impl PlacementRepository for PostgresStore {
              VALUES ($1, $1, 'Enabled', 1)
              ON CONFLICT (id) DO UPDATE
              SET node_id = EXCLUDED.node_id, state = 'Enabled', generation = placement_providers.generation + 1
-             WHERE placement_providers.node_id = EXCLUDED.node_id
              RETURNING id, generation",
         )
         .bind(node_id)
@@ -543,7 +541,6 @@ impl PlacementRepository for PostgresStore {
                      ELSE EXCLUDED.state
                  END,
                  generation = placement_providers.generation + 1
-             WHERE placement_providers.node_id = EXCLUDED.node_id
              RETURNING id, node_id, state, generation",
         )
         .bind(node_id)
@@ -1048,11 +1045,24 @@ impl PlacementRepository for PostgresStore {
     async fn import_provider(&self, provider: &PlacementProviderRecord) -> Result<(), StoreError> {
         let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
 
+        let existing_node_id: Option<String> =
+            sqlx::query_scalar("SELECT node_id FROM placement_providers WHERE id = $1 FOR UPDATE")
+                .bind(&provider.id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(StoreError::Database)?;
+        if existing_node_id
+            .as_deref()
+            .is_some_and(|id| id != provider.node_id)
+        {
+            return Err(StoreError::ProviderReferenceAlreadyExists);
+        }
+
         sqlx::query(
             "INSERT INTO placement_providers (id, node_id, state, generation)
              VALUES ($1, $2, $3, $4)
              ON CONFLICT (id) DO UPDATE
-             SET node_id = EXCLUDED.node_id, state = EXCLUDED.state, generation = EXCLUDED.generation",
+             SET node_id = placement_providers.node_id, state = EXCLUDED.state, generation = EXCLUDED.generation",
         )
         .bind(&provider.id)
         .bind(&provider.node_id)

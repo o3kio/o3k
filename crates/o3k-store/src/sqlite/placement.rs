@@ -1368,6 +1368,16 @@ impl SqliteStore {
             .await
             .map_err(StoreError::Database)?;
         let outcome: Result<(), StoreError> = async {
+            let existing_node_id: Option<String> = sqlx::query_scalar(
+                "SELECT node_id FROM placement_providers WHERE id = ?",
+            )
+            .bind(&provider.id)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(StoreError::Database)?;
+            if existing_node_id.as_deref().is_some_and(|id| id != provider.node_id) {
+                return Err(StoreError::ProviderReferenceAlreadyExists);
+            }
             sqlx::query(
                 "INSERT OR IGNORE INTO placement_providers (id, node_id, state, generation) VALUES (?, ?, ?, ?)",
             )

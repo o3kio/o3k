@@ -17,7 +17,7 @@
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use o3k_store::{SqliteStore, StoreError};
+use o3k_store::{PlacementProviderRecord, SqliteStore, StoreError};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use uuid::Uuid;
 
@@ -153,6 +153,47 @@ async fn sqlite_provider_collision_preserves_draining_and_deleted_holders() -> R
         assert_eq!(holder.generation, generation as u64);
     }
 
+    raw.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_import_rejects_provider_id_rebinding() -> Result<(), StoreError> {
+    let (store, _cleanup, url) = connect_store().await?;
+    let raw = raw_pool(&url).await?;
+    sqlx::query(
+        "INSERT INTO placement_providers (id, node_id, state, generation) VALUES (?, ?, ?, ?)",
+    )
+    .bind("provider-owner")
+    .bind("node-owner")
+    .bind("Enabled")
+    .bind(7_i64)
+    .execute(&raw)
+    .await
+    .map_err(StoreError::Database)?;
+
+    let imported = PlacementProviderRecord {
+        id: "provider-owner".to_owned(),
+        node_id: "foreign-node".to_owned(),
+        state: "Enabled".to_owned(),
+        generation: 99,
+        inventories: Vec::new(),
+        allocations: Vec::new(),
+        parent_provider_id: None,
+        traits: vec!["foreign-trait".to_owned()],
+        failure_domains: Vec::new(),
+        location: Some("foreign-location".to_owned()),
+    };
+    assert!(matches!(
+        store.import_provider(&imported).await,
+        Err(StoreError::ProviderReferenceAlreadyExists)
+    ));
+    let row = store
+        .get_provider("provider-owner")
+        .await?
+        .ok_or(StoreError::PlacementProviderNotFound)?;
+    assert_eq!(row.node_id, "node-owner");
+    assert_eq!(row.generation, 7);
     raw.close().await;
     Ok(())
 }
