@@ -5,6 +5,10 @@ set -Eeuo pipefail
 # unless the operator explicitly authorizes disposable TestLab resources.
 : "${O3K_EA_GUEST_IMAGE:?set O3K_EA_GUEST_IMAGE to an Ubuntu 24.04 image}"
 : "${O3K_EA_ARTIFACT:?set O3K_EA_ARTIFACT to the source-bound installer artifact}"
+: "${O3K_EA_EXPECTED_SHA256:?set expected authenticated artifact digest}"
+: "${O3K_EA_SOURCE_SHA:?set authenticated source revision}"
+: "${O3K_EA_TREE_SHA:?set authenticated source tree}"
+: "${O3K_EA_VERIFY_COMMAND:?set command that verifies the signed artifact statement}"
 [[ "${O3K_EA_ALLOW_DISPOSABLE_GUEST:-0}" == 1 ]] || {
   echo 'NOT_RUN: set O3K_EA_ALLOW_DISPOSABLE_GUEST=1 to authorize a disposable guest' >&2
   exit 78
@@ -19,6 +23,12 @@ command -v virt-customize >/dev/null || { echo 'NOT_RUN: virt-customize unavaila
 [[ -f "$O3K_EA_GUEST_IMAGE" && -f "$O3K_EA_ARTIFACT" ]] || {
   echo 'NOT_RUN: guest image or authenticated artifact missing' >&2; exit 78;
 }
+[[ "$O3K_EA_EXPECTED_SHA256" =~ ^[0-9a-fA-F]{64}$ && "$O3K_EA_SOURCE_SHA" =~ ^[0-9a-fA-F]{40,64}$ && "$O3K_EA_TREE_SHA" =~ ^[0-9a-fA-F]{40,64}$ ]] || {
+  echo 'NOT_RUN: source-bound digest/source/tree inputs are malformed' >&2; exit 78;
+}
+actual_sha="$(sha256sum "$O3K_EA_ARTIFACT" | awk '{print $1}')"
+[[ "$actual_sha" == "$O3K_EA_EXPECTED_SHA256" ]] || { echo 'NOT_RUN: local artifact digest mismatch' >&2; exit 78; }
+eval "$O3K_EA_VERIFY_COMMAND" || { echo 'NOT_RUN: signed artifact statement verification failed' >&2; exit 78; }
 
 root="${O3K_EA_EVIDENCE_DIR:-$PWD/ea-installer-boundary-evidence}"
 mkdir -p -- "$root"
@@ -79,8 +89,8 @@ remote=(ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o
 scp_opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o BatchMode=yes -i "$key")
 "${remote[@]}" 'mkdir -p "$HOME/o3k-ea-1268"'
 scp "${scp_opts[@]}" "$O3K_EA_ARTIFACT" "eaoperator@$ip:$HOME/o3k-ea-1268/artifact" 
-sha256sum "$O3K_EA_ARTIFACT" >"$root/artifact.sha256"
-"${remote[@]}" 'sha256sum "$HOME/o3k-ea-1268/artifact"' >"$root/guest-artifact.sha256"
+printf '%s\n' "$actual_sha" >"$root/artifact.sha256"
+"${remote[@]}" 'sha256sum "$HOME/o3k-ea-1268/artifact" | awk "{print \$1}"' >"$root/guest-artifact.sha256"
 diff -u "$root/artifact.sha256" "$root/guest-artifact.sha256"
 
 for boundary in payload identity ownership storage manifest activation completion; do
@@ -93,11 +103,13 @@ for boundary in payload identity ownership storage manifest activation completio
   set -e
   "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-before-retry.tgz" || true
   printf 'boundary=%s\nfirst_status=%s\n' "$boundary" "$first_status" >"$boundary_root/status"
+  [[ "$first_status" == 97 ]] || { printf 'result=FAIL\n' >>"$boundary_root/status"; continue; }
   set +e
   "${remote[@]}" "sudo -n env O3K_TRANSACTION_TESTING=1 bash \"\$HOME/o3k-ea-1268/artifact\"" >"$boundary_root/retry.log" 2>&1
   retry_status=$?
   set -e
   printf 'retry_status=%s\n' "$retry_status" >>"$boundary_root/status"
+  [[ "$retry_status" == 0 ]] && printf 'result=PASS\n' >>"$boundary_root/status" || printf 'result=FAIL\n' >>"$boundary_root/status"
   "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-after-retry.tgz" || true
 done
 echo 'Boundary campaign executed; inspect retained evidence and logs before classifying resume/rebuild.'
