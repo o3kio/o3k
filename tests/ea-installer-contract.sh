@@ -133,10 +133,10 @@ grep -Fq 'storage_pool_mapper}_tmeta' "$ROOT/packaging/install.sh"
 # The installer claims the operator-selected VG/thin pool for O3K with the
 # installation-bound HMAC scope tags (scope_marker: key + installation ID).
 grep -Fq 'storage_namespace="o3k"' "$ROOT/packaging/install.sh"
-grep -Fq "hmac.new(secret, identity.encode() + b'\\0' + namespace" "$ROOT/packaging/install.sh"
+grep -Fq "hmac.new(secret, installation_id.encode() + b'\\0' + namespace" "$ROOT/packaging/ea-storage-admission.sh"
 grep -Fq 'vgchange --addtag "o3k_storage_${storage_scope_hex}"' "$ROOT/packaging/install.sh"
 grep -Fq 'lvchange --addtag "o3k_pool_${storage_scope_hex}"' "$ROOT/packaging/install.sh"
-grep -Fq '[[ -e "$storage_identity_path" || -L "$storage_identity_path" ]]' "$ROOT/packaging/install.sh"
+grep -Fq 'if [[ -e "$storage_identity_path" || -L "$storage_identity_path" ]]; then' "$ROOT/packaging/install.sh"
 grep -Fq 'source "$(dirname "$0")/ea-storage-admission.sh"' "$ROOT/packaging/install.sh"
 # The tags must be applied before the executor service starts: verify_scope
 # rejects an untagged VG/pool as ForeignResource.
