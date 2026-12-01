@@ -11,8 +11,11 @@ grep -Fq 'expected provider identities must be distinct' "$script"
 grep -Fq 'Placement provider inventory is missing an identity or generation' "$script"
 grep -Fq 'missing or duplicating an expected canonical ID' "$script"
 grep -Fq 'resource provider inventory list' "$script"
+grep -Fq 'resource provider usage show' "$script"
+grep -Fq 'usage-' "$script"
 grep -Fq 'EA_REQUIRED_RESOURCE_CLASSES' "$script"
-grep -Fq 'invalid, zero, or over-allocated capacity' "$script"
+grep -Fq 'invalid, zero, or malformed inventory' "$script"
+grep -Fq 'missing, invalid, or over-capacity usage' "$script"
 if grep -Eq 'server (create|delete)|volume (create|delete)|resource provider (set|delete)|compute service (set|delete)' "$script"; then
   echo 'three-host qualification must remain read-only' >&2
   exit 1

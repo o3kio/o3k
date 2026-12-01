@@ -33,6 +33,7 @@ IFS=',' read -r -a required <<<"$required_classes"
 for resource_class in "${required[@]}"; do
   [[ "$resource_class" =~ ^[A-Za-z0-9_:-]+$ ]] || { echo "invalid required resource class" >&2; exit 2; }
 done
+required_json="$(printf '%s\n' "${required[@]}" | jq -R . | jq -s .)"
 
 run_openstack() {
   local output="$1"; shift
@@ -66,16 +67,18 @@ placement() {
   }
   for provider in "${expected[@]}"; do
     local inventory_file="inventory-${provider}.json"
+    local usage_file="usage-${provider}.json"
     run_openstack "$inventory_file" resource provider inventory list "$provider" -f json
+    run_openstack "$usage_file" resource provider usage show "$provider" -f json
     jq -e '
-      def cap: (.capacity // .total // .Capacity // .Total);
-      def used: (.used // .Used);
-      all(.[];
+      (type == "array") and all(.[];
         ((.resource_class // .resource_class_name // .ResourceClass) != null) and
-        (cap != null) and ((cap | tonumber) > 0) and
-        (used != null) and ((used | tonumber) >= 0) and ((used | tonumber) <= (cap | tonumber)))
+        ((try (.total // .Total | tonumber) catch null) != null) and
+        ((try (.total // .Total | tonumber) catch 0) > 0) and
+        ((try (.reserved // .Reserved | tonumber) catch 0) >= 0) and
+        ((try (.allocation_ratio // .AllocationRatio | tonumber) catch 1) > 0))
     ' "$EA_EVIDENCE_DIR/$inventory_file" >/dev/null || {
-      echo "invalid, zero, or over-allocated capacity for provider $provider" >&2; return 1;
+      echo "invalid, zero, or malformed inventory for provider $provider" >&2; return 1;
     }
     for resource_class in "${required[@]}"; do
       jq -e --arg resource_class "$resource_class" 'any(.[]; ((.resource_class // .resource_class_name // .ResourceClass) == $resource_class))' \
@@ -83,6 +86,18 @@ placement() {
         echo "provider $provider is missing required resource class $resource_class" >&2; return 1;
       }
     done
+    jq -e --argjson required "$required_json" --slurpfile inventory "$EA_EVIDENCE_DIR/$inventory_file" '
+      (type == "array") and
+      ([.[] | {key: (.resource_class // .resource_class_name // .ResourceClass), value: (.usage // .Used // .Usage | tonumber)}] | from_entries) as $usage |
+      ([$inventory[0][] | {key: (.resource_class // .resource_class_name // .ResourceClass), value: (.total // .Total | tonumber)}] | from_entries) as $totals |
+      ($required | all(.[]; . as $wanted | ($usage[$wanted] != null))) and
+      all(.[];
+        ((.resource_class // .resource_class_name // .ResourceClass) as $class |
+         ($usage[$class] != null) and ($usage[$class] >= 0) and
+         ($totals[$class] != null) and ($usage[$class] <= $totals[$class])))
+    ' "$EA_EVIDENCE_DIR/$usage_file" >/dev/null || {
+      echo "missing, invalid, or over-capacity usage for provider $provider" >&2; return 1;
+    }
   done
 }
 

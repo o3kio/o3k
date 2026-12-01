@@ -21,13 +21,20 @@ case "$*" in
     esac ;;
   resource\ provider\ inventory\ list\ provider-a\ -f\ json|resource\ provider\ inventory\ list\ provider-b\ -f\ json|resource\ provider\ inventory\ list\ provider-c\ -f\ json)
     case "${EA_FAKE_MODE:-success}" in
-      missing-class) printf '[{"resource_class":"VCPU","total":4,"used":1}]\n' ;;
-      missing-used) printf '[{"resource_class":"VCPU","total":4},{"resource_class":"MEMORY_MB","total":1024,"used":100},{"resource_class":"DISK_GB","total":20,"used":2}]\n' ;;
-      zero) printf '[{"resource_class":"VCPU","total":0,"used":0},{"resource_class":"MEMORY_MB","total":1,"used":0},{"resource_class":"DISK_GB","total":1,"used":0}]\n' ;;
-      over) printf '[{"resource_class":"VCPU","total":4,"used":5},{"resource_class":"MEMORY_MB","total":1,"used":0},{"resource_class":"DISK_GB","total":1,"used":0}]\n' ;;
-      invalid) printf '[{"resource_class":"VCPU","total":"bad","used":0},{"resource_class":"MEMORY_MB","total":1,"used":0},{"resource_class":"DISK_GB","total":1,"used":0}]\n' ;;
+      missing-class) printf '[{"resource_class":"VCPU","total":4,"reserved":0,"allocation_ratio":1}]\n' ;;
+      zero) printf '[{"resource_class":"VCPU","total":0,"reserved":0,"allocation_ratio":1},{"resource_class":"MEMORY_MB","total":1,"reserved":0,"allocation_ratio":1},{"resource_class":"DISK_GB","total":1,"reserved":0,"allocation_ratio":1}]\n' ;;
+      invalid) printf '[{"resource_class":"VCPU","total":"bad","reserved":0,"allocation_ratio":1},{"resource_class":"MEMORY_MB","total":1,"reserved":0,"allocation_ratio":1},{"resource_class":"DISK_GB","total":1,"reserved":0,"allocation_ratio":1}]\n' ;;
       command-failure) exit 7 ;;
-      *) printf '[{"resource_class":"VCPU","total":4,"used":1},{"resource_class":"MEMORY_MB","total":1024,"used":100},{"resource_class":"DISK_GB","total":20,"used":2}]\n' ;;
+      *) printf '[{"resource_class":"VCPU","total":4,"reserved":0,"allocation_ratio":1},{"resource_class":"MEMORY_MB","total":1024,"reserved":0,"allocation_ratio":1},{"resource_class":"DISK_GB","total":20,"reserved":0,"allocation_ratio":1}]\n' ;;
+    esac ;;
+  resource\ provider\ usage\ show\ provider-a\ -f\ json|resource\ provider\ usage\ show\ provider-b\ -f\ json|resource\ provider\ usage\ show\ provider-c\ -f\ json)
+    case "${EA_FAKE_MODE:-success}" in
+      missing-usage) printf '[]\n' ;;
+      usage-missing-class) printf '[{"resource_class":"VCPU","usage":1}]\n' ;;
+      usage-over) printf '[{"resource_class":"VCPU","usage":5},{"resource_class":"MEMORY_MB","usage":1},{"resource_class":"DISK_GB","usage":1}]\n' ;;
+      usage-invalid) printf '[{"resource_class":"VCPU","usage":"bad"},{"resource_class":"MEMORY_MB","usage":1},{"resource_class":"DISK_GB","usage":1}]\n' ;;
+      command-failure) exit 7 ;;
+      *) printf '[{"resource_class":"VCPU","usage":1},{"resource_class":"MEMORY_MB","usage":100},{"resource_class":"DISK_GB","usage":2}]\n' ;;
     esac ;;
   *) echo "unexpected fake openstack arguments: $*" >&2; exit 99 ;;
 esac
@@ -45,5 +52,5 @@ run() {
   fi
 }
 run success
-for mode in missing-class missing-used zero over invalid command-failure missing-generation duplicate-provider partial-provider malformed-json; do run "$mode"; done
+for mode in missing-class missing-usage usage-missing-class zero usage-over usage-invalid invalid command-failure missing-generation duplicate-provider partial-provider malformed-json; do run "$mode"; done
 echo 'three-host qualification dynamic tests passed'
