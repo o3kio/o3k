@@ -15,7 +15,7 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Check {
     status: &'static str,
     detail: String,
@@ -414,17 +414,11 @@ fn render(
         overall_status: if unhealthy { "unhealthy" } else { "healthy" },
         checks,
     };
-    if json {
-        match serde_json::to_string_pretty(&report) {
-            Ok(value) => println!("{value}"),
-            Err(_) => return ExitCode::from(2),
-        }
-    } else {
-        println!("{}", report.overall_status);
-        for (name, check) in &report.checks {
-            println!("{name}: {} ({})", check.status, check.detail);
-        }
-    }
+    let rendered = match rendered_report(json, &report) {
+        Some(value) => value,
+        None => return ExitCode::from(2),
+    };
+    println!("{rendered}");
     if unhealthy {
         ExitCode::from(1)
     } else {
@@ -432,10 +426,26 @@ fn render(
     }
 }
 
+fn rendered_report(json: bool, report: &Report) -> Option<String> {
+    Some(if json {
+        match serde_json::to_string_pretty(&report) {
+            Ok(value) => value,
+            Err(_) => return None,
+        }
+    } else {
+        let mut value = report.overall_status.to_owned();
+        for (name, check) in &report.checks {
+            value.push_str(&format!("\n{name}: {} ({})", check.status, check.detail));
+        }
+        value
+    })
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use std::{
+        collections::BTreeMap,
         io::{Read, Write},
         net::TcpListener,
         sync::{Mutex, OnceLock},
@@ -602,6 +612,39 @@ mod tests {
             .unwrap();
             assert_eq!(result.status, expected);
             join.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn unauthorized_report_redacts_bearer_token_in_both_formats() {
+        let token = "unique-render-test-bearer-token";
+        let response = o3k::context::HttpResponse {
+            status: 401,
+            headers: Vec::new(),
+            body: format!("bearer {token}"),
+        };
+        assert_eq!(response.status, 401);
+        let mut checks = BTreeMap::new();
+        checks.insert(
+            "control_plane".to_owned(),
+            super::Check {
+                status: "unauthorized",
+                detail: "operator credential rejected".to_owned(),
+            },
+        );
+        for json in [true, false] {
+            let report = super::Report {
+                version: env!("CARGO_PKG_VERSION"),
+                endpoint: "http://127.0.0.1:18080/o3k/v1".to_owned(),
+                overall_status: "unhealthy",
+                checks: checks.clone(),
+            };
+            let rendered = super::rendered_report(json, &report).unwrap();
+            assert!(!rendered.contains(token));
+            assert_eq!(
+                super::render(json, report.endpoint, report.checks, true),
+                std::process::ExitCode::from(1)
+            );
         }
     }
 
