@@ -10,6 +10,29 @@ use crate::{
 
 use super::PostgresStore;
 
+fn provider_registration_error_fields(
+    error: &sqlx::Error,
+) -> (Option<String>, Option<String>, &'static str) {
+    match error {
+        sqlx::Error::Database(database) => (
+            database.code().as_deref().map(str::to_owned),
+            database.constraint().as_deref().map(str::to_owned),
+            "database",
+        ),
+        sqlx::Error::PoolTimedOut => (None, None, "pool_timeout"),
+        sqlx::Error::PoolClosed => (None, None, "pool_closed"),
+        sqlx::Error::Io(_) => (None, None, "io"),
+        sqlx::Error::Tls(_) => (None, None, "tls"),
+        sqlx::Error::Protocol(_) => (None, None, "protocol"),
+        sqlx::Error::Decode(_) => (None, None, "decode"),
+        sqlx::Error::WorkerCrashed => (None, None, "worker_crashed"),
+        sqlx::Error::Configuration(_) => (None, None, "configuration"),
+        sqlx::Error::Migrate(_) => (None, None, "migration"),
+        sqlx::Error::InvalidArgument(_) => (None, None, "invalid_argument"),
+        _ => (None, None, "other"),
+    }
+}
+
 /// Emit bounded, redacted context for provider registration failures before
 /// the caller can tear down the installation or controller process.  Values
 /// are durable identifiers and database diagnostics only; credentials and SQL
@@ -39,21 +62,14 @@ async fn log_provider_registration_failure(
             )
         })
         .collect::<Vec<_>>();
-    let (sqlstate, constraint, detail) = match error {
-        sqlx::Error::Database(database) => (
-            database.code().as_deref().map(str::to_owned),
-            database.constraint().as_deref().map(str::to_owned),
-            database.message().to_owned(),
-        ),
-        other => (None, None, other.to_string()),
-    };
+    let (sqlstate, constraint, error_kind) = provider_registration_error_fields(error);
     tracing::warn!(
         target: "o3k.placement.registration",
         operation,
         node_id,
         sqlstate = ?sqlstate,
         constraint = ?constraint,
-        detail,
+        error_kind,
         existing_provider_rows = ?rows,
         "placement provider mutation failed"
     );
@@ -1086,6 +1102,32 @@ impl PlacementRepository for PostgresStore {
 
         tx.commit().await.map_err(StoreError::Database)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::provider_registration_error_fields;
+
+    #[test]
+    fn provider_registration_diagnostics_do_not_copy_protocol_details() {
+        let secret = "enrollment-token-or-database-password";
+        let error = sqlx::Error::Protocol(secret.to_owned());
+
+        let (sqlstate, constraint, kind) = provider_registration_error_fields(&error);
+        assert_eq!(sqlstate, None);
+        assert_eq!(constraint, None);
+        assert_eq!(kind, "protocol");
+        assert!(!format!("{sqlstate:?} {constraint:?} {kind}").contains(secret));
+    }
+
+    #[test]
+    fn provider_registration_diagnostics_bound_non_database_errors() {
+        let (sqlstate, constraint, kind) =
+            provider_registration_error_fields(&sqlx::Error::PoolTimedOut);
+        assert_eq!(sqlstate, None);
+        assert_eq!(constraint, None);
+        assert_eq!(kind, "pool_timeout");
     }
 }
 
