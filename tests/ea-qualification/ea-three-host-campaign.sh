@@ -14,11 +14,16 @@ command -v jq >/dev/null || { echo 'jq is required' >&2; exit 1; }
 : "${EA_TREE_ID:?EA_TREE_ID must bind evidence to a source tree}"
 : "${EA_ARTIFACT_SHA256:?EA_ARTIFACT_SHA256 must bind evidence to the development artifact}"
 [[ "$EA_SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$EA_TREE_ID" =~ ^[0-9a-f]{40}$ && "$EA_ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo 'invalid source/tree/artifact binding' >&2; exit 2; }
+: "${EA_ARTIFACT_FILE:?EA_ARTIFACT_FILE must identify the admitted package}"
+[[ -f "$EA_ARTIFACT_FILE" && ! -L "$EA_ARTIFACT_FILE" && "$(sha256sum "$EA_ARTIFACT_FILE" | awk '{print $1}')" == "$EA_ARTIFACT_SHA256" ]] || { echo 'artifact digest does not match admitted package' >&2; exit 2; }
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+git -C "$repo_root" cat-file -e "$EA_SOURCE_SHA^{commit}" 2>/dev/null || { echo 'source revision is not present locally' >&2; exit 2; }
+[[ "$(git -C "$repo_root" rev-parse "$EA_SOURCE_SHA^{tree}")" == "$EA_TREE_ID" ]] || { echo 'source tree does not match source revision' >&2; exit 2; }
 : "${EA_EVIDENCE_DIR:?EA_EVIDENCE_DIR must be an unused absolute directory}"
 : "${EA_EXPECTED_PROVIDERS:?EA_EXPECTED_PROVIDERS must list exactly three canonical provider IDs}"
 [[ "$EA_EVIDENCE_DIR" = /* && ! -e "$EA_EVIDENCE_DIR" && ! -L "$EA_EVIDENCE_DIR" ]] || { echo 'evidence directory must be unused' >&2; exit 2; }
 mkdir -m 700 -- "$EA_EVIDENCE_DIR"
-printf '{"source_sha":"%s","tree_id":"%s","artifact_sha256":"%s","release_acceptance":false}\n' "$EA_SOURCE_SHA" "$EA_TREE_ID" "$EA_ARTIFACT_SHA256" >"$EA_EVIDENCE_DIR/campaign-binding.json"
+printf '{"source_sha":"%s","tree_id":"%s","artifact_sha256":"%s","artifact_file":"%s","artifact_digest_verified":true,"release_acceptance":false}\n' "$EA_SOURCE_SHA" "$EA_TREE_ID" "$EA_ARTIFACT_SHA256" "$EA_ARTIFACT_FILE" >"$EA_EVIDENCE_DIR/campaign-binding.json"
 IFS=',' read -r -a providers <<<"$EA_EXPECTED_PROVIDERS"
 [[ ${#providers[@]} -eq 3 ]] || { echo 'exactly three providers are required' >&2; exit 2; }
 for p in "${providers[@]}"; do [[ "$p" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo 'invalid provider ID' >&2; exit 2; }; done
@@ -60,8 +65,17 @@ lifecycle() {
   existing=$(openstack server list -f json)
   jq -e --arg prefix "$prefix-" 'any(.[]; ((.Name // .name // "") | startswith($prefix))) | not' <<<"$existing" >/dev/null || { echo 'campaign prefix already exists in server inventory' >&2; return 1; }
   local -a created=()
+  discover_created() {
+    local listing id
+    listing=$(openstack server list -f json 2>/dev/null || echo '[]')
+    while IFS= read -r id; do
+      [[ -n "$id" ]] || continue
+      if [[ ! " ${created[*]} " == *" $id "* ]]; then created+=("$id"); fi
+    done < <(jq -r --arg prefix "$prefix-" '.[] | select((.Name // .name // "") | startswith($prefix)) | (.ID // .id // empty)' <<<"$listing")
+  }
   cleanup() {
     local id
+    discover_created
     for id in "${created[@]}"; do openstack server delete "$id" >/dev/null 2>&1 || true; done
     for _ in {1..30}; do
       local remaining; remaining=$(openstack server list -f json 2>/dev/null || echo '[]')
@@ -75,8 +89,9 @@ lifecycle() {
   local n id allocation
   for n in 1 2 3; do
     run_os "$prefix-server-$n-create.json" server create --wait --image "$EA_IMAGE" --flavor "$EA_FLAVOR" --network "$EA_NETWORK" "$prefix-server-$n" -f json
+    discover_created
     id=$(jq -er '.id' "$EA_EVIDENCE_DIR/$prefix-server-$n-create.json")
-    created+=("$id")
+    [[ " ${created[*]} " == *" $id "* ]] || created+=("$id")
     openstack server show "$id" -f json >"$EA_EVIDENCE_DIR/$prefix-server-$n-active.json"
     openstack resource provider allocation show "$id" -f json >"$EA_EVIDENCE_DIR/$prefix-server-$n-allocation.json"
     jq -e 'type == "object"' "$EA_EVIDENCE_DIR/$prefix-server-$n-allocation.json" >/dev/null || { echo "invalid allocation evidence for server $id" >&2; return 1; }
@@ -84,7 +99,9 @@ lifecycle() {
   local expected_json
   expected_json=$(printf '%s\n' "${providers[@]}" | jq -R . | jq -s .)
   jq -s --argjson expected "$expected_json" '
-    [ .[] | .. | objects | (.resource_provider_uuid // .provider_uuid // empty) ] as $seen |
+    [ .[] | [ .. | objects | (.resource_provider_uuid // .provider_uuid // empty) ] ] as $per_server |
+    ([$per_server[] | map(select(. != "")) | unique | length] | all(. == 1)) and
+    ([ $per_server[] | .[] ] | unique) as $seen |
     all($expected[]; . as $wanted | ([ $seen[] | select(. == $wanted) ] | length > 0))
   ' "$EA_EVIDENCE_DIR/$prefix-server-1-allocation.json" "$EA_EVIDENCE_DIR/$prefix-server-2-allocation.json" "$EA_EVIDENCE_DIR/$prefix-server-3-allocation.json" >/dev/null || {
     echo 'three-host lifecycle did not produce allocation evidence for every expected provider' >&2

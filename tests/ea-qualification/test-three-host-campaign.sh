@@ -19,7 +19,11 @@ case "$*" in
 esac
 EOF
 chmod +x "$tmp/bin/openstack"
-common=(PATH="$tmp/bin:$PATH" EA_SOURCE_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa EA_TREE_ID=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb EA_ARTIFACT_SHA256=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc EA_EXPECTED_PROVIDERS=p1,p2,p3)
+printf 'development artifact\n' >"$tmp/artifact"
+artifact_sha=$(sha256sum "$tmp/artifact" | awk '{print $1}')
+source_sha=$(git -C "$root" rev-parse HEAD)
+tree_id=$(git -C "$root" rev-parse "$source_sha^{tree}")
+common=(PATH="$tmp/bin:$PATH" EA_SOURCE_SHA="$source_sha" EA_TREE_ID="$tree_id" EA_ARTIFACT_SHA256="$artifact_sha" EA_ARTIFACT_FILE="$tmp/artifact" EA_EXPECTED_PROVIDERS=p1,p2,p3)
 env "${common[@]}" EA_EVIDENCE_DIR="$tmp/evidence" "$script" evidence
 if env "${common[@]}" EA_EVIDENCE_DIR="$tmp/blocked" EA_CAMPAIGN_PREFIX=o3k-ea-3h-test "$script" lifecycle; then echo 'lifecycle unexpectedly allowed' >&2; exit 1; fi
 if env "${common[@]}" EA_FAKE_COLLISION=1 EA_ALLOW_MUTATION=1 EA_EVIDENCE_DIR="$tmp/collision" EA_CAMPAIGN_PREFIX=o3k-ea-3h-test EA_IMAGE=image EA_FLAVOR=flavor EA_NETWORK=network "$script" lifecycle; then echo 'prefix collision unexpectedly allowed' >&2; exit 1; fi
