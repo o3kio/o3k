@@ -97,6 +97,15 @@ pub trait Exec: Send + Sync {
 pub trait HttpClient: Send + Sync {
     /// Performs an HTTP/1.1 GET with a bounded connect/read/write timeout.
     async fn get(&self, url: &str) -> Result<HttpResponse, String>;
+    /// Performs an HTTP GET with one bounded caller-supplied header.
+    async fn get_with_header(
+        &self,
+        url: &str,
+        header: Option<(&str, &str)>,
+    ) -> Result<HttpResponse, String> {
+        let _ = header;
+        self.get(url).await
+    }
     /// Performs an HTTP/1.1 POST with `Content-Type: application/json`.
     async fn post_json(&self, url: &str, body: &str) -> Result<HttpResponse, String>;
     async fn post_json_with_header(

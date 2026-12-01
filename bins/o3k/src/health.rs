@@ -44,6 +44,22 @@ fn configured_endpoint() -> String {
     )
 }
 
+fn operator_token() -> Option<String> {
+    std::env::var("O3K_OPERATOR_TOKEN")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| std::env::var("O3K_OPERATOR_TOKEN_FILE").ok())
+        .and_then(|path| {
+            if path.starts_with('/') {
+                fs::read_to_string(path).ok()
+            } else {
+                Some(path)
+            }
+        })
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
 pub fn run(json: bool) -> ExitCode {
     let endpoint = configured_endpoint();
     let client = SystemHttpClient;
@@ -108,18 +124,81 @@ pub fn run(json: bool) -> ExitCode {
             unhealthy = true;
         }
     }
-    // These are intentionally classified as unknown until an authenticated
-    // operator token is supplied through the supported API client path. Never
-    // claim compute/storage/Placement health from an unauthenticated probe.
-    for name in ["compute", "storage", "placement"] {
-        checks.insert(
-            name.into(),
-            Check {
-                status: "unknown",
-                detail: "authenticated operator projection unavailable".into(),
-            },
-        );
-        unhealthy = true;
+    let token = operator_token();
+    for (name, path) in [
+        ("control_plane", "/operator/diagnostics"),
+        ("compute", "/operator/diagnostics/providers"),
+        ("storage", "/operator/diagnostics/services"),
+        ("placement", "/operator/diagnostics/capacity"),
+    ] {
+        let Some(token) = token.as_deref() else {
+            checks.insert(
+                name.into(),
+                Check {
+                    status: "unknown",
+                    detail: "O3K_OPERATOR_TOKEN or O3K_OPERATOR_TOKEN_FILE is not configured"
+                        .into(),
+                },
+            );
+            unhealthy = true;
+            continue;
+        };
+        let auth_header = format!("Bearer {token}");
+        let result = rt.block_on(client.get_with_header(
+            &format!("{endpoint}{path}"),
+            Some(("Authorization", auth_header.as_str())),
+        ));
+        match result {
+            Ok(response) if response.status == 200 => {
+                checks.insert(
+                    name.into(),
+                    Check {
+                        status: "healthy",
+                        detail: "authenticated projection available".into(),
+                    },
+                );
+            }
+            Ok(response) if response.status == 401 || response.status == 403 => {
+                checks.insert(
+                    name.into(),
+                    Check {
+                        status: "unauthorized",
+                        detail: "operator credential rejected".into(),
+                    },
+                );
+                unhealthy = true;
+            }
+            Ok(response) if response.status >= 500 => {
+                checks.insert(
+                    name.into(),
+                    Check {
+                        status: "unavailable",
+                        detail: format!("HTTP {}", response.status),
+                    },
+                );
+                unhealthy = true;
+            }
+            Ok(response) => {
+                checks.insert(
+                    name.into(),
+                    Check {
+                        status: "unknown",
+                        detail: format!("unexpected HTTP {}", response.status),
+                    },
+                );
+                unhealthy = true;
+            }
+            Err(_) => {
+                checks.insert(
+                    name.into(),
+                    Check {
+                        status: "unavailable",
+                        detail: "connection failed".into(),
+                    },
+                );
+                unhealthy = true;
+            }
+        }
     }
     render(json, endpoint, checks, unhealthy)
 }

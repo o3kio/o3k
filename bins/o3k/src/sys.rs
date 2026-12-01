@@ -681,6 +681,13 @@ impl HttpClient for SystemHttpClient {
     async fn get(&self, url: &str) -> Result<HttpResponse, String> {
         request(url, "GET", None)
     }
+    async fn get_with_header(
+        &self,
+        url: &str,
+        header: Option<(&str, &str)>,
+    ) -> Result<HttpResponse, String> {
+        request_with_key(url, "GET", None, None, header).map_err(|error| error.message().to_owned())
+    }
 
     async fn post_json(&self, url: &str, body: &str) -> Result<HttpResponse, String> {
         request(url, "POST", Some(body))
