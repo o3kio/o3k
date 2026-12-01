@@ -110,6 +110,8 @@ sed -i 's#profile=o3k-foreign authority=installation-local#profile=o3k-early-acc
 MANIFEST_TEMP="$MANIFEST.tmp-after-publication"
 printf 'o3k-installed-v1 prefix=%s\nbin/o3kd\n' "$PREFIX" >"$MANIFEST_TEMP"
 mv -f -- "$MANIFEST_TEMP" "$MANIFEST"
+printf 'payload\n' >"$PREFIX/bin/o3kd"
+chmod 755 "$PREFIX/bin/o3kd"
 resume "$RELEASE_ARTIFACT_SHA256"
 [[ -e "$MARKER" ]]
 o3k_install_manifest_syntax_validate "$MANIFEST" "$PREFIX"

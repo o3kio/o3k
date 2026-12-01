@@ -177,6 +177,18 @@ o3k_install_manifest_validate() {
       [[ -n "$component" && "$component" != . && "$component" != .. ]] || return 1
     done
     [[ "$line" == "${expected_files[$index]}" ]] || return 1
+    local destination="$prefix/$line" mode expected_owner
+    [[ -f "$destination" && ! -L "$destination" ]] || return 1
+    mode="$(stat -c '%a' "$destination")" || return 1
+    if [[ "$line" == bin/* ]]; then
+      [[ "$mode" == 755 ]] || return 1
+    else
+      [[ "$mode" == 644 ]] || return 1
+    fi
+    expected_owner="$(stat -c '%u:%g' "$destination")" || return 1
+    if [[ "${O3K_TRANSACTION_TESTING:-0}" != 1 ]]; then
+      [[ "$expected_owner" == 0:0 ]] || return 1
+    fi
   done
   return 0
 }
