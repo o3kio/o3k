@@ -1,6 +1,6 @@
 # O3K Early Access qualification substrate
 
-This directory owns the repeatable one- and three-host nested-KVM substrate
+This directory owns the repeatable one-, three-, and four-domain nested-KVM substrate
 used by the EA qualification profile. It is deliberately separate from the PP.5 harness.
 It verifies the pinned Ubuntu 24.04 cloud image, defines an isolated campaign
 NAT network and directory storage pool, creates backed qcow2 overlays and
@@ -17,8 +17,13 @@ bash tests/ea-qualification/ea-testlab.sh ssh a 'hostnamectl --static'
 bash tests/ea-qualification/ea-testlab.sh cleanup
 ```
 
-Use `provision 1` for the single-host campaign and `provision 3` for the
-three-host substrate. The NoCloud seed contains root-level `user-data` and
+Use `provision 1` for the single-host campaign, `provision 3` for a three-domain
+exploratory substrate, or `provision 4` for one controller and three distinct
+compute domains. The four-domain mode only provisions disposable Ubuntu guests;
+it does not assert that the pending deployment-topology proposal is accepted or
+that O3K compute enrollment is qualified. Cleanup uses the host count and role
+map persisted in the ownership record, so it remains exact even if the shell
+configuration changes after provisioning. The NoCloud seed contains root-level `user-data` and
 `meta-data` files, preserves the injected per-guest SSH host key, and must pass
 strict host-key authentication plus an in-guest nested-KVM check before it
 records a host as ready.
