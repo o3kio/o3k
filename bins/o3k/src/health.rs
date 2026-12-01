@@ -83,6 +83,48 @@ fn operator_token() -> Option<String> {
         .filter(|value| !value.is_empty() && value.len() <= 8192 && !value.contains(['\r', '\n']))
 }
 
+fn operator_password_token(client: &SystemHttpClient, endpoint: &str) -> Option<String> {
+    let auth_url = std::env::var("OS_AUTH_URL")
+        .ok()
+        .filter(|v| endpoint_is_safe(v))
+        .or_else(|| endpoint.strip_suffix("/o3k/v1").map(|v| format!("{v}/v3")))?;
+    let username = std::env::var("OS_USERNAME")
+        .ok()
+        .filter(|v| !v.is_empty())?;
+    let password = std::env::var("OS_PASSWORD")
+        .ok()
+        .filter(|v| !v.is_empty())?;
+    let project = std::env::var("OS_PROJECT_ID")
+        .ok()
+        .or_else(|| std::env::var("OS_PROJECT_NAME").ok())
+        .filter(|v| !v.is_empty())?;
+    if password.len() > 8192 || username.len() > 256 || project.len() > 256 {
+        return None;
+    }
+    let body = serde_json::json!({"auth":{"identity":{"methods":["password"],"password":{"user":{"name":username,"password":password}}},"scope":{"project":{"name":project}}}}).to_string();
+    let url = format!("{}/auth/tokens", auth_url.trim_end_matches('/'));
+    let response = if url.starts_with("http://") {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?
+            .block_on(client.post_json(&url, &body))
+            .ok()?
+    } else {
+        return None;
+    };
+    if response.status != 201 {
+        return None;
+    }
+    serde_json::from_str::<Value>(&response.body)
+        .ok()?
+        .get("token")
+        .and_then(|v| v.get("id"))
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty() && v.len() <= 8192 && !v.contains(['\r', '\n']))
+        .map(str::to_owned)
+}
+
 fn endpoint_is_safe(endpoint: &str) -> bool {
     !endpoint.is_empty()
         && !endpoint.contains(['@', '?', '#', '\r', '\n'])
@@ -280,7 +322,7 @@ pub fn run(json: bool) -> ExitCode {
     // projections. Public readiness remains supported, while authenticated
     // deployments no longer appear unhealthy solely because /readyz rejects
     // anonymous requests.
-    let token = operator_token();
+    let token = operator_token().or_else(|| operator_password_token(&client, &endpoint));
     let auth_header = token.as_deref().map(|token| format!("Bearer {token}"));
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
