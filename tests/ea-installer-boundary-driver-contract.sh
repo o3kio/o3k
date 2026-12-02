@@ -81,5 +81,6 @@ grep -Fq 'O3K_EA_PUBLIC_KEY' "$driver"
 grep -Fq 'openssl pkeyutl -verify' "$driver"
 grep -Fq 'release_acceptance' "$driver"
 grep -Fq 'virt-install --connect qemu:///system --name "$name" --uuid "$expected_uuid"' "$driver"
+grep -Fq -- '--osinfo detect=on,require=off' "$driver"
 grep -Fq 'observed_uuid="$(virsh -c qemu:///system domuuid "$name"' "$driver"
 echo 'EA installer boundary driver contract: PASS'

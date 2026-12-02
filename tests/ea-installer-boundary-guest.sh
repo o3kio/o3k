@@ -205,6 +205,7 @@ ssh-keygen -y -f "$root/$name-hostkey" >"$root/$name-hostkey.pub"
 virt-install --connect qemu:///system --name "$name" --uuid "$expected_uuid" --memory 4096 --vcpus 2 \
   --disk "path=$disk,format=qcow2,bus=virtio" --disk "path=$storage_disk,format=qcow2,bus=virtio" --disk "path=$fixture_disk,format=qcow2,bus=virtio" \
   --disk "path=$seed,device=cdrom" --cpu host-passthrough \
+  --osinfo detect=on,require=off \
   --import --network network=default --noautoconsole --wait 0 \
   >"$root/$name.virt-install.log" 2>&1 || {
     echo 'NOT_RUN: guest provisioning failed; evidence retained' >&2; exit 78;
