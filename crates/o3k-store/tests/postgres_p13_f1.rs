@@ -312,6 +312,47 @@ async fn postgres_p13_f1_concurrent_mismatched_identity_fails_closed() {
     );
 }
 
+/// A primary-key collision must also fail closed when the requested provider
+/// ID is already mapped to a different canonical node identity.
+#[tokio::test]
+#[ignore = "requires the configured PostgreSQL conformance database"]
+async fn postgres_p13_f1_provider_id_collision_with_foreign_node_fails_closed() {
+    let url = database_url();
+    let _database_guard = acquire_database_guard(&url).await;
+    let pool = fresh_pool(&url).await;
+    let store = PostgresStore::connect_pool(pool.clone())
+        .await
+        .expect("run canonical migrations");
+    sqlx::query(
+        "INSERT INTO placement_providers (id, node_id, state, generation) VALUES ($1, $2, 'Unavailable', 7)",
+    )
+    .bind("requested-node")
+    .bind("foreign-node")
+    .execute(&pool)
+    .await
+    .expect("seed foreign provider mapping");
+
+    let registration = store.register_provider("requested-node", &[]).await;
+    assert!(matches!(
+        registration,
+        Err(StoreError::ProviderReferenceAlreadyExists)
+    ));
+    let sync = store.sync_provider("requested-node", "Enabled", &[]).await;
+    assert!(matches!(
+        sync,
+        Err(StoreError::ProviderReferenceAlreadyExists)
+    ));
+    let row =
+        sqlx::query("SELECT node_id, state, generation FROM placement_providers WHERE id = $1")
+            .bind("requested-node")
+            .fetch_one(&pool)
+            .await
+            .expect("read unchanged provider mapping");
+    assert_eq!(row.get::<String, _>("node_id"), "foreign-node");
+    assert_eq!(row.get::<String, _>("state"), "Unavailable");
+    assert_eq!(row.get::<i64, _>("generation"), 7);
+}
+
 /// A durable node-id owner with a different provider id is the exact unique
 /// constraint collision surfaced by fresh-install registration races. The
 /// canonical id must remain unchanged, and the O3kStore adapter must preserve
