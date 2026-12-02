@@ -139,7 +139,9 @@ o3k_write_storage_transaction() {
   printf 'o3k-storage-transaction-v2\nartifact_sha256=%s\ninstallation_id=%s\ndevice=%s\nvg=%s\npool=%s\nphase=disk-selected\n' \
     "$artifact" "$installation" "$device" "$vg" "$pool" >"$path" || return 2
   if [[ "$EUID" == 0 ]]; then chown root:root "$path" || return 2; fi
-  chmod 0600 "$path"
+  chmod 0600 "$path" || return 2
+  sync -d "$path" 2>/dev/null || return 2
+  sync -d "$(dirname -- "$path")" 2>/dev/null || return 2
 }
 
 o3k_validate_storage_transaction() {
@@ -180,7 +182,9 @@ o3k_update_storage_transaction() {
   ' "$path" >"$tmp" || { rm -f -- "$tmp"; return 2; }
   chmod 0600 "$tmp" || { rm -f -- "$tmp"; return 2; }
   if [[ "$EUID" == 0 ]]; then chown root:root "$tmp" || { rm -f -- "$tmp"; return 2; }; fi
-  mv -f -- "$tmp" "$path"
+  sync -d "$tmp" 2>/dev/null || { rm -f -- "$tmp"; return 2; }
+  mv -f -- "$tmp" "$path" || { rm -f -- "$tmp"; return 2; }
+  sync -d "$(dirname -- "$path")" 2>/dev/null || return 2
 }
 
 o3k_check_storage_admission() {

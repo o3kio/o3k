@@ -17,6 +17,9 @@ grep -Fq 'export O3K_STORAGE_DEVICE=' "$guest_helper"
 ! grep -Fq 'pvcreate ' "$guest_helper"
 ! grep -Fq 'vgcreate ' "$guest_helper"
 ! grep -Fq 'lvcreate ' "$guest_helper"
+identity_verify_line=$(grep -n 'interrupted Early Access installation-local identity verification failed before payload publication' "$installer" | cut -d: -f1)
+payload_install_line=$(grep -n 'install_owned_file "\$BINARY" "\$PREFIX/bin/o3kd"' "$installer" | cut -d: -f1)
+[[ "$identity_verify_line" -lt "$payload_install_line" ]]
 grep -Fq 'existing_vg_uuid=' "$installer"
 grep -Fq 'existing_pool_uuid=' "$installer"
 grep -Fq 'refusing ambiguous resume' "$installer"

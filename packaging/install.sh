@@ -805,6 +805,26 @@ o3k_install_fault() {
     echo "deterministic installer fault at $1" >&2; exit 97;
   } || true
 }
+# Interrupted EA transactions must authenticate the already-published
+# installation identity before this invocation writes any payload.  The
+# existing installed binary is the only authority permitted for this check;
+# a partial identity or an invalid binding fails closed before mutation.
+if [[ "$EA_INSTALL" == 1 && "$EA_INSTALL_STATE" == interrupted ]]; then
+  identity_path="$CONFIG_DIR/installation-identity.json"
+  identity_key_path="$CONFIG_DIR/installation-local.key"
+  [[ -f "$PREFIX/bin/o3k" && ! -L "$PREFIX/bin/o3k" ]] || {
+    echo "interrupted Early Access transaction lacks installed verifier; clean rebuild is required" >&2
+    exit 2
+  }
+  [[ -f "$identity_path" && ! -L "$identity_path" && -f "$identity_key_path" && ! -L "$identity_key_path" ]] || {
+    echo "partial Early Access installation identity blocks payload publication" >&2
+    exit 2
+  }
+  "$PREFIX/bin/o3k" installation-local-verify --data-root "$DATA_DIR" || {
+    echo "interrupted Early Access installation-local identity verification failed before payload publication" >&2
+    exit 1
+  }
+fi
 install_owned_file "$BINARY" "$PREFIX/bin/o3kd" bin/o3kd 0755
 install_owned_file "$O3K_BINARY" "$PREFIX/bin/o3k" bin/o3k 0755
 if [[ "$EA_INSTALL" == 1 ]]; then
