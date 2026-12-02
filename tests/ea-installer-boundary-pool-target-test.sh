@@ -4,6 +4,7 @@ script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ea-installer-boundary-gues
 helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ea-installer-pool-target.sh"
 root="$(mktemp -d)"; outside="$(mktemp -d)"; trap 'rm -rf "$root" "$outside"' EXIT
 source "$helper"
+sudo() { [[ "$1" == -n ]] || return 2; shift; command "$@"; }
 pool_root_realpath="$(realpath -e "$root")"
 mkdir "$root/existing"
 candidate_index=0
@@ -25,9 +26,9 @@ if [[ "$(realpath -e "$root/link")" == "$(realpath -e "$root")"/* ]]; then echo 
 if [[ "$(realpath -e "$outside")" == "$(realpath -e "$root")"/* ]]; then echo 'outside-root fixture invalid' >&2; exit 1; fi
 empty="$root/empty"; mkdir "$empty"; chmod 750 "$empty"; chgrp kvm "$empty"; campaign_pool_target="$empty"; campaign_pool_target_created=1; cleanup_campaign_pool_target; [[ ! -e "$empty" ]]
 owned_fail="$root/owned-fail"; mkdir "$owned_fail"; campaign_pool_target="$owned_fail"; campaign_pool_target_created=1; cleanup_campaign_pool_target; [[ ! -e "$owned_fail" ]]
-nonempty="$root/nonempty"; mkdir "$nonempty"; chmod 750 "$nonempty"; chgrp kvm "$nonempty"; : >"$nonempty/sentinel"; campaign_pool_target="$nonempty"; cleanup_campaign_pool_target
+nonempty="$root/nonempty"; mkdir "$nonempty"; chmod 750 "$nonempty"; chgrp kvm "$nonempty"; : >"$nonempty/sentinel"; campaign_pool_target="$nonempty"; cleanup_campaign_pool_target || true
 [[ -f "$nonempty/sentinel" ]]
-campaign_pool_target="$root/link"; cleanup_campaign_pool_target; [[ -L "$campaign_pool_target" ]]
+campaign_pool_target="$root/link"; cleanup_campaign_pool_target || true; [[ -L "$campaign_pool_target" ]]
 grep -Fq 'allocate_campaign_pool_target "$pool_root_realpath"' "$script"
 grep -Fq "exhausted campaign child allocation attempts" "$script"
 grep -Fq 'sudo -n chown "$(id -u):kvm"' "$script"
@@ -46,4 +47,11 @@ else
   failure_status=$?
 fi
 [[ "$failure_status" == 1 ]]
+success_cleanup_failure=''
+if bash -c "set -Eeuo pipefail; source \"\$1\"; sudo() { return 1; }; pool_root_realpath=\"\$2\"; campaign_pool_target=\"\$2/will-fail\"; mkdir \"\$campaign_pool_target\"; campaign_pool_target_created=1; fake_cleanup() { return 0; }; trap 'ea_boundary_exit_cleanup \"\$?\" fake_cleanup' EXIT; true" _ "$helper" "$root"; then
+  echo 'successful cleanup failure was masked' >&2; exit 1
+else
+  success_cleanup_failure=$?
+fi
+[[ "$success_cleanup_failure" != 0 ]]
 echo 'EA boundary owned-child contract: PASS'
