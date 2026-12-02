@@ -12,6 +12,8 @@ grep -Fq 'virt-install --connect qemu:///system' "$driver"
 grep -Fq 'postgresql-16' "$driver"
 grep -Fq 'cloud-init status --wait' "$driver"
 grep -Fq 'mkdir -p "$HOME/o3k-ea-1268"' "$driver"
+grep -Fq 'host-failure.txt' "$driver"
+grep -Fq 'failure_stage=artifact-transfer' "$driver"
 grep -Fq '"eaoperator@$ip:/home/eaoperator/o3k-ea-1268/artifact"' "$driver"
 ! grep -Fq '"eaoperator@$ip:$HOME/o3k-ea-1268/' "$driver"
 ! grep -Fq '"set -euo pipefail;' "$driver" || {

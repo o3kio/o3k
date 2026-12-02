@@ -148,6 +148,8 @@ ea_guest_validate_candidate || exit $?
 root_base="${O3K_EA_EVIDENCE_DIR:-$PWD/ea-installer-boundary-evidence}"
 mkdir -p -- "$root_base"
 root="$(mktemp -d "$root_base/run-XXXXXX")" || { echo 'NOT_RUN: unable to allocate unique evidence directory' >&2; exit 78; }
+failure_stage=guest-provisioning
+trap 'status=$?; trap - ERR; printf "failure_stage=%s\nexit_status=%s\n" "$failure_stage" "$status" >"$root/host-failure.txt"; echo "boundary harness stopped at $failure_stage (status $status); evidence retained" >&2' ERR
 printf 'image=%s\nimage_sha256=%s\n' "$O3K_EA_GUEST_IMAGE" "$guest_image_sha" >"$root/guest-image-binding"
 name="o3kint-1268-${RANDOM}-${RANDOM}"
 storage_vg="o3k${RANDOM}${RANDOM}"
@@ -265,6 +267,7 @@ scp_opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o B
 "${remote[@]}" "sudo -n pvcreate --force --yes /dev/vdb && sudo -n vgcreate '$storage_vg' /dev/vdb && sudo -n lvcreate --yes --type thin-pool -L 14G -n '$storage_pool' '$storage_vg'"
 foreign_vg="o3k-foreign-${name//[^A-Za-z0-9]/}"
 foreign_db="o3k_foreign_${name//[^A-Za-z0-9]/}"
+failure_stage=foreign-fixture-setup
 "${remote[@]}" "sudo -n pvcreate --force --yes /dev/vdc && sudo -n vgcreate '$foreign_vg' /dev/vdc && sudo -n lvcreate --yes -L 256M -n sentinel '$foreign_vg' && sudo -n dd if=/dev/urandom of=/dev/$foreign_vg/sentinel bs=1M count=8 status=none && sudo -n -u postgres createdb '$foreign_db' && sudo -n -u postgres psql -d '$foreign_db' -v ON_ERROR_STOP=1 -Atqc \"create table sentinel(value text); insert into sentinel values ('$name');\""
 "${remote[@]}" "set -eu; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d postgres -Atqc \"select datname||'|'||pg_get_userbyid(datdba)||'|'||pg_encoding_to_char(encoding)||'|'||datcollate||'|'||datctype||'|'||datallowconn||'|'||datconnlimit from pg_database where datname='$foreign_db'\"; sudo -n -u postgres pg_dump -d '$foreign_db' | sha256sum; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$root/foreign-before.txt"
 grep -Eq '^[0-9a-f]{64}  /dev/.*/sentinel$' "$root/foreign-before.txt"
@@ -356,6 +359,7 @@ REMOTE_STATE
 }
 
 # Negative admission scenarios are separate from recovery evidence.
+failure_stage=artifact-transfer
 if [[ -n "${O3K_EA_SCENARIO:-}" ]]; then
   scenario_root="$root/scenario-${O3K_EA_SCENARIO}"; mkdir -p -- "$scenario_root"
   case "$O3K_EA_SCENARIO" in
@@ -399,6 +403,7 @@ diff -u "$root/artifact.sha256" "$root/guest-artifact.sha256"
 "${remote[@]}" 'rm -rf "$HOME/o3k-ea-1268/bundle"; mkdir -p "$HOME/o3k-ea-1268/bundle"; tar -xzf "$HOME/o3k-ea-1268/artifact" -C "$HOME/o3k-ea-1268/bundle"; test -x "$HOME/o3k-ea-1268/bundle/packaging/install.sh"; test -f "$HOME/o3k-ea-1268/bundle/manifest.json"'
 
 campaign_failed=0
+failure_stage=boundary-installer
 for boundary in "$O3K_EA_BOUNDARY"; do
   boundary_root="$root/$boundary"
   mkdir -p -- "$boundary_root"
