@@ -255,6 +255,7 @@ for i in \$(seq 1 30); do
   sleep 2
 done
 test "\$(printf '%s\n' "\$rows" | wc -l)" -eq 1
+sudo mkdir -p /mnt/o3k-ea
 sudo mount "\$dev" /mnt/o3k-ea
 sudo sha256sum /mnt/o3k-ea/data
 sudo umount /mnt/o3k-ea
