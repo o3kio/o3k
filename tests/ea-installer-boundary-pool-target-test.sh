@@ -8,6 +8,13 @@ source "$helper"
 sudo() { [[ "$1" == -n ]] || return 2; shift; command "$@"; }
 pool_root_realpath="$(realpath -e "$root")"
 campaign_pool_group="$(id -gn)"
+image="$root/ubuntu.img"; : >"$image"; child="$root/child"; mkdir "$child"
+validate_guest_image_in_pool "$image" "$pool_root_realpath"
+if validate_guest_image_in_pool "$image" "$(realpath -e "$child")"; then echo 'child incorrectly accepted as pool root' >&2; exit 1; fi
+outside_image="$outside/ubuntu.img"; : >"$outside_image"
+if validate_guest_image_in_pool "$outside_image" "$pool_root_realpath"; then echo 'outside image accepted' >&2; exit 1; fi
+ln -s "$image" "$root/image-link"
+if validate_guest_image_in_pool "$root/image-link" "$pool_root_realpath"; then echo 'image symlink accepted' >&2; exit 1; fi
 mkdir "$root/existing"
 candidate_index=0
 campaign_candidate_path() { candidate_index=$((candidate_index + 1)); campaign_candidate_path_result="$pool_root_realpath/candidate-$candidate_index"; }
@@ -42,7 +49,7 @@ grep -Fq 'cleanup_campaign_pool_target' "$script"
 grep -Fq 'source "$(dirname "$(realpath -e -- "$0")")/ea-installer-pool-target.sh"' "$script"
 grep -Fq 'ea_boundary_exit_cleanup "$status" ea_guest_cleanup_partial_owned' "$script"
 grep -Fq 'ea_boundary_exit_cleanup "$status" ea_guest_cleanup_success_owned' "$script"
-grep -Fq 'guest_image_realpath" == "$pool_root_realpath"/*' "$script"
+grep -Fq 'validate_guest_image_in_pool "$O3K_EA_GUEST_IMAGE" "$pool_root_realpath"' "$script"
 grep -Fq 'O3K_EA_POOL_TARGET="$campaign_pool_target"' "$script"
 failure_status=''
 if bash -c "set -Eeuo pipefail; source \"\$1\"; sudo() { [[ \"\$1\" == -n ]] || return 2; shift; command \"\$@\"; }; pool_root_realpath=\"\$2\"; campaign_pool_target=\"\$2/owned\"; mkdir \"\$campaign_pool_target\"; campaign_pool_target_created=1; fake_cleanup() { return 42; }; trap 'ea_boundary_exit_cleanup \"\$?\" fake_cleanup' EXIT; false" _ "$helper" "$root"; then

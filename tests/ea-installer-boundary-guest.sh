@@ -48,12 +48,8 @@ sudo -n chmod 0750 -- "$campaign_pool_target" || { echo 'NOT_RUN: cannot assign 
 [[ "$(stat -c '%u:%G:%a' "$campaign_pool_target")" == "$(id -u):kvm:750" ]] || { echo 'NOT_RUN: unsafe campaign child ownership' >&2; exit 78; }
 [[ -z "$(find "$campaign_pool_target" -mindepth 1 -maxdepth 1 -print -quit)" ]] || { echo 'NOT_RUN: campaign child is not empty' >&2; exit 78; }
 O3K_EA_POOL_TARGET="$campaign_pool_target"
-[[ -f "$O3K_EA_GUEST_IMAGE" && ! -L "$O3K_EA_GUEST_IMAGE" ]] || {
-  echo 'NOT_RUN: guest image must be a regular non-symlink file' >&2; exit 78;
-}
-guest_image_realpath="$(realpath -e -- "$O3K_EA_GUEST_IMAGE")"
-[[ "$guest_image_realpath" == "$pool_root_realpath"/* ]] || {
-  echo 'NOT_RUN: guest image must be inside the authorized images pool' >&2; exit 78;
+validate_guest_image_in_pool "$O3K_EA_GUEST_IMAGE" "$pool_root_realpath" || {
+  echo 'NOT_RUN: guest image must be a regular non-symlink file inside the authorized images pool' >&2; exit 78;
 }
 [[ -f "$O3K_EA_GUEST_IMAGE" && -f "$O3K_EA_ARTIFACT" && -f "$O3K_EA_STATEMENT" &&
   -f "$O3K_EA_SIGNATURE" && -f "$O3K_EA_PUBLIC_KEY" ]] || {

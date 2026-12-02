@@ -4,6 +4,13 @@ campaign_candidate_path() {
   campaign_candidate_path_result="$1/o3k-ea-boundary-${RANDOM}-${RANDOM}"
 }
 
+validate_guest_image_in_pool() {
+  local image="$1" pool_root="$2" image_realpath
+  [[ -f "$image" && ! -L "$image" ]] || return 78
+  image_realpath="$(realpath -e -- "$image")"
+  [[ "$image_realpath" == "$pool_root"/* ]]
+}
+
 allocate_campaign_pool_target() {
   local pool_root_realpath="$1" candidate attempt
   campaign_pool_target=''
