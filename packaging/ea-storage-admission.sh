@@ -157,11 +157,15 @@ o3k_validate_storage_transaction() {
     -v device="$device" -v vg="$vg" -v pool="$pool" '
     BEGIN { allowed["artifact_sha256"]=1; allowed["installation_id"]=1; allowed["device"]=1; allowed["device_identity"]=1; allowed["vg"]=1; allowed["pool"]=1; allowed["phase"]=1; allowed["pv_uuid"]=1; allowed["vg_uuid"]=1; allowed["pool_uuid"]=1; }
     NR == 1 { if ($0 != "o3k-storage-transaction-v2") exit 2; next }
-    NF != 2 || !allowed[$1] || seen[$1]++ { exit 2 }
-    { value[$1]=$2 }
+    NF < 2 || !allowed[$1] || seen[$1]++ { exit 2 }
+    { value[$1]=substr($0, index($0, "=") + 1) }
     END {
       if (value["artifact_sha256"] != artifact || value["installation_id"] != installation || value["device"] != device || value["vg"] != vg || value["pool"] != pool) exit 2
       if (value["phase"] !~ /^(disk-selected|pv-created|vg-created|pool-created|owned)$/) exit 2
+      if (value["device_identity"] !~ /^(ID_SERIAL|ID_WWN)=[^[:space:]]+$/) exit 2
+      if (value["phase"] == "disk-selected" && (seen["pv_uuid"] || seen["vg_uuid"] || seen["pool_uuid"])) exit 2
+      if (value["phase"] == "pv-created" && (seen["vg_uuid"] || seen["pool_uuid"])) exit 2
+      if (value["phase"] == "vg-created" && seen["pool_uuid"]) exit 2
       if (value["phase"] ~ /^(pv-created|vg-created|pool-created|owned)$/ && value["pv_uuid"] !~ /^[0-9A-Fa-f-]{36}$/) exit 2
       if (value["phase"] ~ /^(vg-created|pool-created|owned)$/ && value["vg_uuid"] !~ /^[0-9A-Fa-f-]{36}$/) exit 2
       if (value["phase"] ~ /^(pool-created|owned)$/ && value["pool_uuid"] !~ /^[0-9A-Fa-f-]{36}$/) exit 2
