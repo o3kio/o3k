@@ -1447,17 +1447,10 @@ if [[ "$PROFILE" == libvirt ]]; then
     "O3K_COMPUTE_AUTHORIZED_AGENTS=$agent_authorization"; do
     o3k_upsert_env_setting "$ENV_FILE" "$setting"
   done
-  if [[ "$ROLE" == controller && "$EA_INSTALL" == 1 ]]; then
-    # Keep the authenticated remote-compute listener separate from the local
-    # plaintext API and trust only this installation's client CA bundle.
-    for setting in \
-      "O3K_API_TLS_LISTEN_ADDR=0.0.0.0:50051" \
-      "O3K_API_TLS_SERVER_CERTIFICATE=$TLS_DIR/server.pem" \
-      "O3K_API_TLS_SERVER_PRIVATE_KEY=$TLS_DIR/server-key.pem" \
-      "O3K_API_TLS_CLIENT_CA=$COMPUTE_CLIENT_CA"; do
-      o3k_upsert_env_setting "$ENV_FILE" "$setting"
-    done
-  fi
+  # The remote authenticated listener remains disabled until the enrollment
+  # transport amendment is accepted and its orchestration is implemented.
+  # Do not expose the full control-plane router on a new network port merely
+  # because this controller is an Early Access installation.
   if [[ "$STORAGE_ENABLED" == 1 ]]; then
     for setting in \
       "O3K_STORAGE_ENDPOINT=https://127.0.0.1:9444" \

@@ -41,16 +41,10 @@ if bash "$ROOT_DIR/packaging/install.sh" --role compute --profile libvirt \
 fi
 [[ ! -e "$WORK_DIR/compute-prefix" && ! -e "$WORK_DIR/compute-data" && ! -e "$WORK_DIR/compute-config" ]]
 
-# EA controller installs must actually wire the mTLS listener consumed by
-# o3kd; merely generating the CA and authorization settings is insufficient.
-for tls_setting in \
-  'O3K_API_TLS_LISTEN_ADDR=0.0.0.0:50051' \
-  'O3K_API_TLS_SERVER_CERTIFICATE=' \
-  'O3K_API_TLS_SERVER_PRIVATE_KEY=' \
-  'O3K_API_TLS_CLIENT_CA='; do
-  grep -Fq "$tls_setting" "$ROOT_DIR/packaging/install.sh" \
-    || { echo "installer does not wire required mTLS setting: $tls_setting" >&2; exit 1; }
-done
+# The remote mTLS listener is proposed but not enabled until its enrollment
+# amendment and orchestration are accepted.
+! grep -Fq 'O3K_API_TLS_LISTEN_ADDR=0.0.0.0:50051' "$ROOT_DIR/packaging/install.sh"
+grep -Fq 'remote authenticated listener remains disabled' "$ROOT_DIR/packaging/install.sh"
 
 BINARY="${O3K_PACKAGING_BINARY:-${ROOT_DIR}/target/debug/o3kd}"
 if [[ ! -x "$BINARY" ]]; then
