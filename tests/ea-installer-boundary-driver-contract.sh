@@ -51,6 +51,7 @@ grep -Fq 'storage_scope_begin' "$driver"
 grep -Fq 'source checkout does not match authenticated candidate' "$driver"
 grep -Fq 'derive-ea-migration-digest.py' "$driver"
 grep -Fq 'migration_digest' "$driver"
+grep -Fq 'tar -xzf "/home/eaoperator/o3k-ea-1268/artifact" --strip-components=1' "$driver"
 python3 "$root/tests/derive-ea-migration-digest-test.py"
 python3 - "$driver" <<'PY'
 import pathlib, py_compile, sys, tempfile

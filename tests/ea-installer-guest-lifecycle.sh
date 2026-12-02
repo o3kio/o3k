@@ -169,7 +169,7 @@ ea_guest_admit_artifact() {
   "${remote[@]}" 'sha256sum "$HOME/o3k-ea-1268/artifact" | awk "{print \$1}"' >"$root/guest-artifact.sha256"
   diff -u "$root/artifact.sha256" "$root/guest-artifact.sha256"
   "${remote[@]}" 'openssl pkeyutl -verify -pubin -inkey "$HOME/o3k-ea-1268/public-key" -rawin -in "$HOME/o3k-ea-1268/statement" -sigfile "$HOME/o3k-ea-1268/signature" >/dev/null'
-  "${remote[@]}" 'rm -rf "$HOME/o3k-ea-1268/bundle"; mkdir -p "$HOME/o3k-ea-1268/bundle"; tar -xzf "$HOME/o3k-ea-1268/artifact" -C "$HOME/o3k-ea-1268/bundle"'
+  "${remote[@]}" 'rm -rf "$HOME/o3k-ea-1268/bundle"; mkdir -p "$HOME/o3k-ea-1268/bundle"; tar -xzf "$HOME/o3k-ea-1268/artifact" --strip-components=1 -C "$HOME/o3k-ea-1268/bundle"'
 }
 
 ea_guest_capture_state() {

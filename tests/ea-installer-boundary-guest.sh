@@ -403,7 +403,7 @@ failure_stage=artifact-signature
 "${remote[@]}" 'openssl pkeyutl -verify -pubin -inkey "/home/eaoperator/o3k-ea-1268/public-key" -rawin -in "/home/eaoperator/o3k-ea-1268/statement" -sigfile "/home/eaoperator/o3k-ea-1268/signature" >/dev/null'
 "${remote[@]}" 'test "$(sha256sum "/home/eaoperator/o3k-ea-1268/artifact" | awk "{print \$1}")" = "'"$actual_sha"'"'
 failure_stage=bundle-extraction
-"${remote[@]}" 'rm -rf "/home/eaoperator/o3k-ea-1268/bundle"; mkdir -p "/home/eaoperator/o3k-ea-1268/bundle"; tar -xzf "/home/eaoperator/o3k-ea-1268/artifact" -C "/home/eaoperator/o3k-ea-1268/bundle"; test -x "/home/eaoperator/o3k-ea-1268/bundle/packaging/install.sh"; test -f "/home/eaoperator/o3k-ea-1268/bundle/manifest.json"'
+"${remote[@]}" 'rm -rf "/home/eaoperator/o3k-ea-1268/bundle"; mkdir -p "/home/eaoperator/o3k-ea-1268/bundle"; tar -xzf "/home/eaoperator/o3k-ea-1268/artifact" --strip-components=1 -C "/home/eaoperator/o3k-ea-1268/bundle"; test -x "/home/eaoperator/o3k-ea-1268/bundle/packaging/install.sh"; test -f "/home/eaoperator/o3k-ea-1268/bundle/manifest.json"'
 
 campaign_failed=0
 failure_stage=boundary-installer
