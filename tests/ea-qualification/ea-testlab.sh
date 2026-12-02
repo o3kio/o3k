@@ -235,13 +235,21 @@ provision() {
   local required_free_gib="${EA_MIN_FREE_GIB:-20}" available_kib
   [[ "$required_free_gib" =~ ^[1-9][0-9]*$ ]] || { echo 'EA_MIN_FREE_GIB must be a positive integer' >&2; exit 2; }
   available_kib="$(df --output=avail -k "$EA_IMAGE_ROOT" | awk 'NR==2 {print $1}')"
-  [[ "$available_kib" =~ ^[0-9]+$ ]] && (( available_kib >= required_free_gib * 1024 * 1024 )) || {
-    echo "insufficient free campaign storage under $EA_IMAGE_ROOT (need ${required_free_gib} GiB)" >&2; exit 1;
+  local required_disk_gib=$(( requested_hosts * (20 + EA_LVM_DISK_GIB) + 1 ))
+  [[ "$available_kib" =~ ^[0-9]+$ ]] && (( available_kib >= required_disk_gib * 1024 * 1024 )) || {
+    echo "insufficient free campaign storage under $EA_IMAGE_ROOT (need ${required_disk_gib} GiB)" >&2; exit 1;
   }
   for tool in virsh virt-install qemu-img virt-customize genisoimage ssh ssh-keygen uuidgen; do
     command -v "$tool" >/dev/null || { echo "required host tool is missing: $tool" >&2; exit 1; }
   done
   [[ -c /dev/kvm ]] || { echo "/dev/kvm is unavailable" >&2; exit 1; }
+  local required_ram_mb required_vcpus node_mem_mb node_cpus
+  required_ram_mb=$(( requested_hosts == 1 ? 8192 : 8192 + (requested_hosts - 1) * 6144 ))
+  required_vcpus=$(( requested_hosts * 4 ))
+  node_mem_mb="$(virsh -c qemu:///system nodeinfo 2>/dev/null | awk -F: '/^Memory size:/ {gsub(/[[:space:]]/, "", $2); print int($2/1024)}')"
+  node_cpus="$(virsh -c qemu:///system nodeinfo 2>/dev/null | awk -F: '/^CPU\(s\):/ {gsub(/[[:space:]]/, "", $2); print $2}')"
+  [[ "$node_mem_mb" =~ ^[0-9]+$ && "$node_cpus" =~ ^[0-9]+$ && "$node_mem_mb" -ge "$required_ram_mb" && "$node_cpus" -ge "$required_vcpus" ]] || { echo "insufficient libvirt host capacity (need ${required_vcpus} vCPU/${required_ram_mb} MiB)" >&2; exit 1; }
+  virsh -c qemu:///system net-info "$EA_NETWORK" >/dev/null 2>&1 || { echo "campaign network is unavailable before provisioning: $EA_NETWORK" >&2; exit 1; }
   [[ ! -e "$STATE" ]] || { echo "campaign marker already exists; use inventory or cleanup first" >&2; exit 1; }
   for letter in "${hosts[@]}"; do
     local domain disk seed lvmdisk hostkey ip user_pub
@@ -364,6 +372,9 @@ EOF
       --disk "path=$lvmdisk,format=qcow2,bus=virtio" \
       --disk "path=$seed,device=cdrom" --network "network=$EA_NETWORK,model=virtio" \
       --os-variant ubuntu24.04 --cpu host-passthrough --graphics none --noautoconsole --quiet
+    printf 'host_%s_files=%s|%s|%s\n' "$letter" \
+      "$(stat -c '%d:%i' -- "$disk")" "$(stat -c '%d:%i' -- "$lvmdisk")" \
+      "$(stat -c '%d:%i' -- "$seed")" >>"$STATE"
     ip="$(lookup_ip "$domain")"
     for _ in $(seq 1 120); do
       if ssh_guest "$letter" 'test -c /dev/kvm && test -r /dev/kvm && id -nG | tr " " "\n" | grep -Fxq kvm'; then
@@ -391,13 +402,18 @@ cleanup() {
   esac
   verify_cleanup_ids || { echo "refusing cleanup: network/pool ownership mismatch" >&2; exit 1; }
   for letter in "${hosts[@]}"; do
-    local record domain role expected_uuid disk seed lvmdisk extra current_uuid sources
+    local record domain role expected_uuid disk seed lvmdisk extra current_uuid sources file_record disk_id lvm_id seed_id
     record="$(sed -n "s/^host_${letter}=//p" "$STATE")"
     [[ -n "$record" ]] || { echo "incomplete ownership record for host $letter" >&2; exit 1; }
     IFS='|' read -r domain role expected_uuid disk seed lvmdisk extra <<<"$record"
     [[ "$role" == "$(role_for_letter "$letter")" && -n "$lvmdisk" && -z "$extra" ]] || {
       echo "unexpected ownership record field count for host $letter" >&2; exit 1;
     }
+    file_record="$(sed -n "s/^host_${letter}_files=//p" "$STATE")"
+    IFS='|' read -r disk_id lvm_id seed_id extra <<<"$file_record"
+    [[ -n "$disk_id" && -n "$lvm_id" && -n "$seed_id" && -z "$extra" ]] || { echo "refusing cleanup: missing file attestation for host $letter" >&2; exit 1; }
+    [[ ! -L "$disk" && ! -L "$lvmdisk" && ! -L "$seed" && -e "$disk" && -e "$lvmdisk" && -e "$seed" ]] || { echo "refusing cleanup: campaign file is missing or symlinked for host $letter" >&2; exit 1; }
+    [[ "$(stat -c '%d:%i' -- "$disk")" == "$disk_id" && "$(stat -c '%d:%i' -- "$lvmdisk")" == "$lvm_id" && "$(stat -c '%d:%i' -- "$seed")" == "$seed_id" ]] || { echo "refusing cleanup: campaign file identity changed for host $letter" >&2; exit 1; }
     [[ "$domain" == "${EA_DOMAIN_PREFIX}${letter}" \
       && "$disk" == "$EA_POOL_ROOT/$domain.qcow2" \
       && "$seed" == "$EA_POOL_ROOT/$domain-seed.iso" \
