@@ -10,7 +10,7 @@ cat >"$tmp/bin/openstack" <<'EOF'
 #!/usr/bin/env bash
 set -Eeuo pipefail
 case "$*" in
-  "token issue -f json") echo '{"id":"token"}' ;;
+  "token issue -f value -c id") echo 'sensitive-test-token' ;;
   "endpoint list -f json") echo '[{"Service":"compute"}]' ;;
   "compute service list -f json") echo '[{"Host":"host-1","State":"up","Status":"enabled"},{"Host":"host-2","State":"up","Status":"enabled"},{"Host":"host-3","State":"up","Status":"enabled"}]' ;;
   "resource provider list --sort-column name -f json")
@@ -93,6 +93,12 @@ common=(PATH="$tmp/bin:$PATH" FAKE_POOL_ROOT="$tmp/campaign" EA_SOURCE_SHA="$sou
 if env "${common[@]}" EA_EVIDENCE_DIR="$tmp/evidence" "$script" evidence; then
   echo 'epoch-gated evidence unexpectedly passed' >&2
   exit 1
+fi
+[[ "$(jq -c . "$tmp/evidence/authentication.json")" == '{"authenticated":true,"token_recorded":false}' ]] || {
+  echo 'authentication evidence was not reduced to a non-secret marker' >&2; exit 1;
+}
+if grep -Fq 'sensitive-test-token' "$tmp/evidence/authentication.json"; then
+  echo 'authentication token was persisted in evidence' >&2; exit 1
 fi
 [[ -s "$tmp/evidence/server-list.json" && -s "$tmp/evidence/network-list.json" && -s "$tmp/evidence/volume-list.json" ]] || {
   echo 'partial evidence did not retain workload observations' >&2
