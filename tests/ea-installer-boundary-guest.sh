@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 source "$(dirname "$(realpath -e -- "$0")")/ea-installer-guest-primitives.sh"
+source "$(dirname "$(realpath -e -- "$0")")/ea-installer-guest-lifecycle.sh"
 
 # Real-host driver for #1268. It intentionally refuses to allocate a guest
 # unless the operator explicitly authorizes disposable TestLab resources.
@@ -33,21 +34,7 @@ if [[ -z "${O3K_EA_BOUNDARY:-}" ]]; then
   done
   exit "$campaign_failed"
 fi
-command -v virt-install >/dev/null || { echo 'NOT_RUN: virt-install unavailable' >&2; exit 78; }
-command -v virsh >/dev/null || { echo 'NOT_RUN: virsh unavailable' >&2; exit 78; }
-command -v qemu-img >/dev/null || { echo 'NOT_RUN: qemu-img unavailable' >&2; exit 78; }
-command -v genisoimage >/dev/null || { echo 'NOT_RUN: genisoimage unavailable' >&2; exit 78; }
-command -v ssh >/dev/null || { echo 'NOT_RUN: ssh unavailable' >&2; exit 78; }
-command -v ssh-keygen >/dev/null || { echo 'NOT_RUN: ssh-keygen unavailable' >&2; exit 78; }
-command -v virt-customize >/dev/null || { echo 'NOT_RUN: virt-customize unavailable' >&2; exit 78; }
-command -v uuidgen >/dev/null || { echo 'NOT_RUN: uuidgen unavailable' >&2; exit 78; }
-[[ "$O3K_EA_POOL_TARGET" == /* && "$O3K_EA_POOL_TARGET" != *..* ]] || { echo 'NOT_RUN: invalid pool target' >&2; exit 78; }
-pool_state="$(virsh -c qemu:///system pool-info images 2>/dev/null | awk -F: '$1 ~ /^[[:space:]]*State[[:space:]]*$/ {gsub(/[[:space:]]/, "", $2); print tolower($2)}')"
-[[ "$pool_state" == running ]] || { echo 'NOT_RUN: images pool is not active' >&2; exit 78; }
-pool_target_actual="$(virsh -c qemu:///system pool-dumpxml images | sed -n 's:.*<path>\(.*\)</path>.*:\1:p' | head -1)"
-[[ -n "$pool_target_actual" && "$pool_target_actual" == "$O3K_EA_POOL_TARGET" ]] || { echo 'NOT_RUN: images pool target mismatch' >&2; exit 78; }
-[[ -d "$pool_target_actual" && ! -L "$pool_target_actual" ]] || { echo 'NOT_RUN: images pool target is not a real directory' >&2; exit 78; }
-[[ "$(realpath -e -- "$pool_target_actual")" == "$(realpath -e -- "$O3K_EA_POOL_TARGET")" ]] || { echo 'NOT_RUN: images pool target canonical path mismatch' >&2; exit 78; }
+ea_guest_validate_host_prereqs || exit $?
 [[ -f "$O3K_EA_GUEST_IMAGE" && -f "$O3K_EA_ARTIFACT" && -f "$O3K_EA_STATEMENT" &&
   -f "$O3K_EA_SIGNATURE" && -f "$O3K_EA_PUBLIC_KEY" ]] || {
   echo 'NOT_RUN: guest image or authenticated artifact missing' >&2; exit 78;
@@ -136,6 +123,11 @@ with open(sys.argv[1], encoding='utf-8') as stream:
     print(json.load(stream)['bundle_manifest_sha256'])
 PY
 )"
+
+# Keep candidate admission available to clean-install runners as a shared,
+# side-effect-free lifecycle phase. The legacy inline checks below remain
+# until the provisioning/capture phases are extracted together.
+ea_guest_validate_candidate || exit $?
 
 root_base="${O3K_EA_EVIDENCE_DIR:-$PWD/ea-installer-boundary-evidence}"
 mkdir -p -- "$root_base"
