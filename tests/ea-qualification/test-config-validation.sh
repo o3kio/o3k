@@ -95,4 +95,12 @@ if grep -Fq 'campaign network is unavailable before provisioning' "$ROOT_DIR/tes
   exit 1
 fi
 grep -Fq 'o3k-ea-qualification-owned-v2' "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"
+for prerequisite in libvirt-daemon-system libvirt-clients qemu-system-x86 qemu-utils; do
+  grep -Fq "  - $prerequisite" "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh" || {
+    echo "guest cloud-init is missing prerequisite package: $prerequisite" >&2
+    exit 1
+  }
+done
+grep -Fq '[systemctl, enable, --now, libvirtd]' "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"
+grep -Fq 'systemctl is-active --quiet libvirtd' "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"
 echo "EA qualification config validation: PASS"

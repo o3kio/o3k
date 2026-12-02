@@ -355,16 +355,25 @@ EOF
     cat >"$userdata" <<EOF
 #cloud-config
 hostname: $domain
+package_update: true
+packages:
+  - libvirt-daemon-system
+  - libvirt-clients
+  - qemu-system-x86
+  - qemu-utils
 users:
   - name: ea
     sudo: ALL=(ALL) NOPASSWD:ALL
     shell: /bin/bash
-    groups: [sudo, kvm]
+    groups: [sudo, kvm, libvirt]
     lock_passwd: true
     ssh_authorized_keys:
       - $user_pub
 disable_root: true
 ssh_pwauth: false
+runcmd:
+  - [systemctl, enable, --now, libvirtd]
+  - [usermod, -aG, libvirt, ea]
 EOF
     printf 'instance-id: %s\nlocal-hostname: %s\n' "$domain" "$domain" >"$metadata"
     # NoCloud requires these exact filenames at the ISO root. The earlier
@@ -383,13 +392,13 @@ EOF
       "$(stat -c '%d:%i' -- "$seed")" >>"$STATE"
     ip="$(lookup_ip "$domain")"
     for _ in $(seq 1 120); do
-      if ssh_guest "$letter" 'test -c /dev/kvm && test -r /dev/kvm && id -nG | tr " " "\n" | grep -Fxq kvm'; then
+      if ssh_guest "$letter" 'test -c /dev/kvm && test -r /dev/kvm && command -v virsh >/dev/null && command -v qemu-img >/dev/null && systemctl is-active --quiet libvirtd && id -nG | tr " " "\n" | grep -Fxq kvm'; then
         break
       fi
       sleep 5
     done
-    ssh_guest "$letter" 'test -c /dev/kvm && test -r /dev/kvm && id -nG | tr " " "\n" | grep -Fxq kvm' || {
-      echo "nested KVM or SSH identity check failed for $domain ($ip)" >&2; exit 1;
+    ssh_guest "$letter" 'test -c /dev/kvm && test -r /dev/kvm && command -v virsh >/dev/null && command -v qemu-img >/dev/null && systemctl is-active --quiet libvirtd && id -nG | tr " " "\n" | grep -Fxq kvm' || {
+      echo "nested KVM, libvirt/QEMU prerequisite, or SSH identity check failed for $domain ($ip)" >&2; exit 1;
     }
     printf 'host=%s\trole=%s\tip=%s\tuuid=%s\tvcpus=4\tram_mb=%s\tnested_kvm=verified\n' \
       "$domain" "$(role_for_letter "$letter")" "$ip" "$uuid" "$ram_mb" >>"$EA_POOL_ROOT/inventory.tsv"
