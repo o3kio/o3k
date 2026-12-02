@@ -921,7 +921,7 @@ impl PlacementRepository for PostgresStore {
         let row = sqlx::query(
             "INSERT INTO placement_providers (id, node_id, state, generation)
              VALUES ($1, $1, $2, 1)
-             ON CONFLICT (node_id) DO UPDATE
+             ON CONFLICT DO UPDATE
              SET state = CASE
                      WHEN placement_providers.state IN ('Draining', 'Deleted')
                           AND EXCLUDED.state = 'Enabled'
