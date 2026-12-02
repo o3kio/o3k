@@ -153,13 +153,8 @@ if virsh -c qemu:///system dominfo "$name" >/dev/null 2>&1; then
 fi
 provision_phase=prepared
 partial_cleanup() {
-  local status=$?
-  if [[ "$provision_phase" == prepared && "$status" != 0 ]]; then
-    # Only exact, pre-owned campaign objects may be removed after a failed
-    # provisioning call. Once the guest is running, all state is retained.
-    DOMAIN="$name" EXPECTED_UUID="$expected_uuid" DISK="$disk" STORAGE_DISK="$storage_disk" SEED="$seed" o3k_guest_cleanup_partial
-  fi
-  exit "$status"
+  ea_guest_cleanup_partial_owned
+  exit $?
 }
 trap partial_cleanup EXIT
 ssh-keygen -q -t ed25519 -N '' -C "$name" -f "$key"
@@ -214,14 +209,7 @@ guest_uuid="$expected_uuid"
 campaign_success=0
 printf 'guest=%s\nuuid=%s\n' "$name" "$guest_uuid" >"$root/$name-ownership"
 cleanup_guest() {
-  local current
-  [[ "$campaign_success" == 1 ]] || return 0
-  current="$(virsh -c qemu:///system domuuid "$name" 2>/dev/null || true)"
-  [[ -n "$current" && "$current" == "$guest_uuid" ]] || return 0
-  virsh -c qemu:///system destroy "$name" >/dev/null 2>&1 || true
-  virsh -c qemu:///system undefine "$name" --nvram >/dev/null 2>&1 || \
-    virsh -c qemu:///system undefine "$name" >/dev/null 2>&1 || true
-  rm -f -- "$disk" "$storage_disk" "$fixture_disk" "$seed"
+  ea_guest_cleanup_success_owned
 }
 trap cleanup_guest EXIT
 provision_phase=running

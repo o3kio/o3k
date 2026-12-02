@@ -45,3 +45,27 @@ print(json.load(open(sys.argv[1]))['bundle_manifest_sha256'])
 PY
 )"
 }
+
+# Cleanup is deliberately exact-identity scoped. Callers provide DOMAIN,
+# EXPECTED_UUID, DISK, STORAGE_DISK, SEED and (for successful runs) FIXTURE_DISK
+# as globals. Unknown or ambiguous domains are preserved.
+ea_guest_cleanup_partial_owned() {
+  local status=$?
+  if [[ "${provision_phase:-}" == prepared && "$status" != 0 ]]; then
+    DOMAIN="${name:-}" EXPECTED_UUID="${expected_uuid:-}" DISK="${disk:-}" \
+      STORAGE_DISK="${storage_disk:-}" SEED="${seed:-}" \
+      o3k_guest_cleanup_partial
+  fi
+  return "$status"
+}
+
+ea_guest_cleanup_success_owned() {
+  [[ "${campaign_success:-0}" == 1 ]] || return 0
+  local current
+  current="$(virsh -c qemu:///system domuuid "$name" 2>/dev/null || true)"
+  [[ -n "$current" && "$current" == "$guest_uuid" ]] || return 0
+  virsh -c qemu:///system destroy "$name" >/dev/null 2>&1 || true
+  virsh -c qemu:///system undefine "$name" --nvram >/dev/null 2>&1 || \
+    virsh -c qemu:///system undefine "$name" >/dev/null 2>&1 || true
+  rm -f -- "$disk" "$storage_disk" "$fixture_disk" "$seed"
+}
