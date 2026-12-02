@@ -1554,16 +1554,18 @@ impl PlacementRepository for PostgresStore {
             .as_deref()
             .is_some_and(|id| id != provider.node_id)
         {
-            tracing::warn!(
-                target: "o3k.placement.registration",
-                operation = "import_provider.identity_check",
-                requested_provider_id = %provider.id,
-                requested_node_id = %provider.node_id,
-                existing_node_id = ?existing_node_id,
-                error_kind = "identity_conflict",
-                transaction_outcome = "rolled_back",
-                "provider import rejected"
-            );
+            drop(tx);
+            log_provider_registration_failure_with_context(
+                self,
+                "import_provider.identity_check",
+                &provider.node_id,
+                &crate::ProviderMutationContext {
+                    origin: "legacy-import".to_owned(),
+                    ..Default::default()
+                },
+                &StoreError::ProviderReferenceAlreadyExists,
+            )
+            .await;
             return Err(StoreError::ProviderReferenceAlreadyExists);
         }
 
@@ -1596,15 +1598,17 @@ impl PlacementRepository for PostgresStore {
         };
         if inserted.rows_affected() != 1 {
             drop(tx);
-            tracing::warn!(
-                target: "o3k.placement.registration",
-                operation = "import_provider.insert",
-                requested_provider_id = %provider.id,
-                requested_node_id = %provider.node_id,
-                error_kind = "identity_conflict",
-                transaction_outcome = "rolled_back",
-                "provider import rejected"
-            );
+            log_provider_registration_failure_with_context(
+                self,
+                "import_provider.insert",
+                &provider.node_id,
+                &crate::ProviderMutationContext {
+                    origin: "legacy-import".to_owned(),
+                    ..Default::default()
+                },
+                &StoreError::ProviderReferenceAlreadyExists,
+            )
+            .await;
             return Err(StoreError::ProviderReferenceAlreadyExists);
         }
 
@@ -1807,12 +1811,26 @@ impl PostgresStore {
                 return Err(StoreError::Database(error));
             }
         };
-        let current: Option<i64> =
-            sqlx::query_scalar("SELECT generation FROM placement_providers WHERE id = $1")
-                .bind(provider_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(StoreError::Database)?;
+        let current = sqlx::query_scalar::<_, i64>(
+            "SELECT generation FROM placement_providers WHERE id = $1",
+        )
+        .bind(provider_id)
+        .fetch_optional(&mut *tx)
+        .await;
+        let current = match current {
+            Ok(value) => value,
+            Err(error) => {
+                drop(tx);
+                log_provider_registration_failure(
+                    self,
+                    "update_provider_metadata.lookup",
+                    provider_id,
+                    &error,
+                )
+                .await;
+                return Err(StoreError::Database(error));
+            }
+        };
         let Some(current) = current else {
             return Err(StoreError::PlacementProviderNotFound);
         };
@@ -1820,12 +1838,25 @@ impl PostgresStore {
             return Err(StoreError::PlacementStaleGeneration);
         }
         if let Some(parent) = parent_provider_id {
-            let exists: Option<String> =
-                sqlx::query_scalar("SELECT id FROM placement_providers WHERE id = $1")
+            let exists =
+                sqlx::query_scalar::<_, String>("SELECT id FROM placement_providers WHERE id = $1")
                     .bind(parent)
                     .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(StoreError::Database)?;
+                    .await;
+            let exists = match exists {
+                Ok(value) => value,
+                Err(error) => {
+                    drop(tx);
+                    log_provider_registration_failure(
+                        self,
+                        "update_provider_metadata.parent_lookup",
+                        provider_id,
+                        &error,
+                    )
+                    .await;
+                    return Err(StoreError::Database(error));
+                }
+            };
             if exists.is_none() {
                 return Err(StoreError::PlacementProviderNotFound);
             }
@@ -1837,8 +1868,21 @@ impl PostgresStore {
             "SELECT id, parent_provider_id FROM placement_providers ORDER BY id FOR UPDATE",
         )
         .fetch_all(&mut *tx)
-        .await
-        .map_err(StoreError::Database)?;
+        .await;
+        let hierarchy_rows = match hierarchy_rows {
+            Ok(rows) => rows,
+            Err(error) => {
+                drop(tx);
+                log_provider_registration_failure(
+                    self,
+                    "update_provider_metadata.hierarchy_lock",
+                    provider_id,
+                    &error,
+                )
+                .await;
+                return Err(StoreError::Database(error));
+            }
+        };
         let mut seen = std::collections::BTreeSet::new();
         let mut cursor = parent_provider_id.map(str::to_owned);
         for _ in 0..64 {
