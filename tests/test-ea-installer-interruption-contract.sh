@@ -11,4 +11,6 @@ grep -Fq 'O3K_TEST_FIXTURE_READY' "$script"
 grep -Fq 'existing_vg_uuid=' "$installer"
 grep -Fq 'existing_pool_uuid=' "$installer"
 grep -Fq 'refusing ambiguous resume' "$installer"
+grep -Fq 'unbound storage state at disk-selected' "$installer"
+grep -Fq 'unbound PV at disk-selected' "$installer"
 echo 'EA installer interruption admission contract: PASS'

@@ -993,6 +993,13 @@ PY
   storage_fault_phase() { [[ "${O3K_INSTALL_FAULT_PHASE:-}" == "$1" ]] && { echo "deterministic installer fault at $1" >&2; exit 97; } || true; }
   storage_phase="$(sed -n 's/^phase=//p' "$storage_transaction")"
   storage_fault_phase disk-selected
+  if [[ "$EA_INSTALL_STATE" == interrupted && "$storage_phase" == disk-selected ]]; then
+    # No PV UUID was durably bound before the interruption. Any signature or
+    # PV now present is therefore unprovable state; never force-overwrite it.
+    [[ -z "$(wipefs -n "$raw_device" 2>/dev/null | awk 'NF')" ]] || { echo "unbound storage state at disk-selected; deterministic clean rebuild is required" >&2; exit 2; }
+    [[ -z "$(blkid "$raw_device" 2>/dev/null)" ]] || { echo "unbound storage signature at disk-selected; deterministic clean rebuild is required" >&2; exit 2; }
+    [[ -z "$(pvs --noheadings "$raw_device" 2>/dev/null | awk 'NF')" ]] || { echo "unbound PV at disk-selected; deterministic clean rebuild is required" >&2; exit 2; }
+  fi
   if [[ "$storage_phase" == disk-selected ]]; then
     pvcreate --yes --force "$raw_device" >/dev/null
     pv_uuid="$(pvs --noheadings -o pv_uuid "$raw_device" | awk 'NF {print $1}')"
