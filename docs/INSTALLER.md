@@ -509,18 +509,33 @@ publication are release-gated evidence steps, tracked in
 [`docs/plan/alpha-2-release.md`](plan/alpha-2-release.md) (the release-model
 changes) and [`docs/plan/one-line-installer.md`](plan/one-line-installer.md)
 (the original one-line installer milestone record).
-### Fresh native-storage admission
+### Proposed fresh native-storage transaction (governance pending)
 
-When an operator prepares a dedicated VG and thin pool before a fresh Early
-Access installation, the storage setup transaction must write a root-owned
-`0600` attestation at `storage/provisioning-attestation` containing:
+The current pre-created-VG admission is superseded by this proposed contract;
+it is not release-accepted until ADR/SPEC review. The installer receives one
+explicit disposable whole disk through `O3K_STORAGE_DEVICE`. It must reject
+partitions, mounts, signatures, existing PV metadata, and any device not
+owned by the campaign. Before `pvcreate`, it durably writes a root-owned
+`0600` transaction record containing the signed artifact digest, canonical
+installation ID, disk major/minor and stable identity (serial/WWN when
+available), derived VG/pool names, and phase `disk-selected`.
 
 ```
-o3k-storage-provisioning-v1
-vg=<configured VG>
-pool=<configured thin pool>
+o3k-storage-transaction-v2
+artifact_sha256=<authenticated artifact digest>
+installation_id=<canonical installation ID>
+device_major_minor=<major>:<minor>
+device_identity=<stable device identity>
+vg=<derived VG>
+pool=<derived thin pool>
+phase=disk-selected
 ```
 
 The installer verifies this binding before publishing O3K ownership tags. A
-pre-existing untagged VG/thin pool without the attestation is ambiguous and is
-rejected; use the documented disposable-storage rebuild procedure instead.
+Only the exact transaction may resume. Resume requires matching artifact,
+installation identity, device identity, PV/VG/thin-pool UUIDs, names, and a
+valid phase transition. Mismatched, foreign, ambiguous, or corrupt state is
+rejected without cleanup. A clean disposable rebuild is the only recovery
+path for a transaction that cannot be proven exact. This proposal is
+explicitly NOT accepted release behavior until governance and independent
+review complete.
