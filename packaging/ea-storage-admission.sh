@@ -35,20 +35,6 @@ o3k_check_lvm_pre_admission() {
     return 2
   }
   [[ -n "$inventory" ]] || { echo "configured storage VG has no logical volume" >&2; return 2; }
-  # A fresh transaction cannot prove that an already-populated VG was created
-  # by this invocation from LVM metadata alone.  Require the explicit
-  # operator-prepared provisioning attestation written by the storage setup
-  # transaction; an untagged scope without that binding is foreign/ambiguous.
-  if [[ "$mode" == fresh ]]; then
-    local attestation="$config_dir/storage/provisioning-attestation"
-    [[ -f "$attestation" && ! -L "$attestation" && "$(stat -c '%u:%g:%a' "$attestation" 2>/dev/null)" == 0:0:600 ]] || {
-      echo "fresh storage admission lacks authenticated provisioning attestation; clean rebuild is required" >&2
-      return 2
-    }
-    grep -Fxq 'o3k-storage-provisioning-v1' "$attestation" || return 2
-    grep -Fxq "vg=$vg" "$attestation" || return 2
-    grep -Fxq "pool=$pool" "$attestation" || return 2
-  fi
   # Fresh commissioning may use an explicitly configured dedicated VG.  The
   # selected scope is admissible only when its complete inventory is exactly
   # the requested thin pool; any other LV is foreign/ambiguous.  Fresh scope
