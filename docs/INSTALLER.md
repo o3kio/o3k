@@ -354,44 +354,15 @@ always a restore, never a down-migration.
 Early Access installation records an atomic `.o3k-install-transaction` marker
 before payload and configuration mutation. If an install is interrupted before
 `.o3k-installed` is published, a retry may resume only when the marker's
-prefix, authenticated artifact digest, profile, authority, and selected
-native-storage VG/thin-pool (including an explicit no-storage selection) match
-exactly. A completed install's `.o3k-installed` ownership rows must match the
-exact file set derived from that same artifact and profile before the installer
-can replace a file. The storage ownership key, storage environment, installed
-file manifest, and configuration ledger use same-directory temporary files
-with final permissions set before atomic publication. An orphan publication
-temporary fails closed and requires the documented clean rebuild. Malformed,
-altered, or mismatched markers fail closed; the
-installer never treats a partial footprint as a fresh target or removes
-foreign state. The marker is retained after `.o3k-installed` publication until service activation,
-readiness, ownership-ledger publication, and the completion boundary finish;
-this makes an interruption in any later phase an exact-transaction retry rather
-than an ambiguous completed install.
-
-The supported Early Access installer states are deliberately explicit:
-
-* A fresh install requires no existing O3K footprint, no transaction marker,
-  and an empty O3K data root. It creates a new installation identity and
-  transaction marker before publishing payload.
-* An interrupted install may continue only when the durable marker, artifact
-  digest, profile, authority, installation paths, and every published object
-  match the same transaction. Unknown or partially owned objects fail closed.
-* A completed install may be invoked again only with the exact installed
-  artifact and valid installation-local identity, ownership ledger, and storage
-  scope. The invocation converges idempotently; it does not adopt state by
-  name.
-* Foreign, ambiguous, malformed, unreadable, corrupt, or mismatched state is
-  rejected before mutation. There is no numeric `EA_EXISTING` operator mode
-  and no implicit existing-state adoption.
-* Destructive rebuild is an explicit operator procedure outside ordinary
-  installer retry. It preserves only data that the documented provider and
-  operator procedure explicitly protects; it is not controller-state restore.
-
-The publication boundaries are therefore either exact-transaction continuation
-(payload, identity, ownership, storage, manifest, activation, and completion)
-or fail-closed rejection with the documented clean-rebuild procedure. A
-transaction marker is removed only at the final completion boundary.
+prefix, authenticated artifact digest, profile, and authority match exactly.
+Malformed or mismatched markers fail closed; the installer never treats a
+partial footprint as a fresh target or removes foreign state. The durable
+`.o3k-installed` completion record is retained as the installed artifact
+identity. The transaction marker is removed only after all publication,
+service activation, and final readiness work in that invocation succeeds; if
+the process stops after completion publication but before that final cleanup,
+the next invocation validates the same artifact and transaction and resumes or
+fails closed according to the recorded state.
 
 Failure recovery: a failure in any phase aborts with no mutation before the
 backup exists, restores the old binaries on a partial switch, or restores the
