@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+driver="$root/tests/ea-installer-boundary-guest.sh"
+grep -Fq 'O3K_EA_BOUNDARY="$requested_boundary"' "$driver"
+grep -Fq 'for boundary in "$O3K_EA_BOUNDARY"' "$driver"
+for scenario in mismatched-artifact corrupt-transaction ambiguous-state conflicting-identity; do
+  grep -Fq "$scenario" "$driver" || { echo "missing negative scenario: $scenario" >&2; exit 1; }
+done
+grep -Fq 'virt-install --connect qemu:///system' "$driver"
+grep -Fq 'postgresql-16' "$driver"
+grep -Fq 'cloud-init status --wait' "$driver"
+grep -Fq 'qemu-img create -f qcow2 "$storage_disk" 20G' "$driver"
+grep -Fq 'lvcreate --yes --type thin-pool -L 14G' "$driver"
+grep -Fq 'O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool' "$driver"
+grep -Fq 'state-after-interruption.txt' "$driver"
+grep -Fq 'state-before-retry.txt' "$driver"
+grep -Fq 'state-after-retry.txt' "$driver"
+grep -Fq 'state-before-retry.tgz' "$driver"
+grep -Fq 'state-after-retry.tgz' "$driver"
+grep -Fq 'evidence-format=ea-installer-boundary-v2' "$driver"
+grep -Fq 'require_boundary_evidence' "$driver"
+grep -Fq 'artifact_sha256=' "$driver"
+grep -Fq 'manifest_sha256=' "$driver"
+capture_line="$(grep -n 'capture_guest_state \"\$boundary_root/state-after-retry.txt\"' "$driver" | tail -1 | cut -d: -f1)"
+require_line="$(grep -n 'require_boundary_evidence \"\$boundary_root/state-after-retry.txt\"' "$driver" | tail -1 | cut -d: -f1)"
+[[ -n "$capture_line" && -n "$require_line" && "$capture_line" -lt "$require_line" ]] || {
+  echo 'retry evidence must be captured before validation' >&2
+  exit 1
+}
+archive_line="$(grep -n 'state-after-retry.tgz' "$driver" | tail -1 | cut -d: -f1)"
+validate_line="$(grep -n 'O3K_EA_VALIDATE_SCRIPT' "$driver" | tail -1 | cut -d: -f1)"
+[[ -n "$archive_line" && -n "$validate_line" && "$archive_line" -lt "$validate_line" ]] || { echo 'archive must precede validation' >&2; exit 1; }
+grep -Fq 'http://127.0.0.1:18080/healthz' "$driver"
+grep -Fq 'migration_count=' "$driver"
+grep -Fq 'storage_scope_begin' "$driver"
+grep -Fq 'source checkout does not match authenticated candidate' "$driver"
+grep -Fq 'derive-ea-migration-digest.py' "$driver"
+grep -Fq 'migration_digest' "$driver"
+python3 "$root/tests/derive-ea-migration-digest-test.py"
+python3 - "$driver" <<'PY'
+import pathlib, py_compile, sys, tempfile
+s=pathlib.Path(sys.argv[1]).read_text()
+body=s.split("<<'PY'", 1)[1].split("\nPY", 1)[0].lstrip("\n")
+with tempfile.NamedTemporaryFile('w', suffix='.py') as f:
+    f.write(body); f.flush(); py_compile.compile(f.name, doraise=True)
+PY
+grep -Fq 'O3K_EA_POOL_TARGET' "$driver"
+grep -Fq 'pool_target_realpath="$(realpath -e -- "$O3K_EA_POOL_TARGET")"' "$driver"
+grep -Fq '[[ -f "$O3K_EA_GUEST_IMAGE" && ! -L "$O3K_EA_GUEST_IMAGE" ]]' "$driver"
+grep -Fq 'guest_image_realpath" == "$pool_target_realpath"/*' "$driver"
+grep -Fq 'disk="$O3K_EA_POOL_TARGET/' "$driver"
+grep -Fq 'fixture_disk=' "$driver"
+grep -Fq 'vgcreate.*foreign_vg' "$driver" || grep -Fq 'vgcreate' "$driver"
+grep -Fq 'createdb' "$driver"
+grep -Fq 'foreign-before.txt' "$driver"
+grep -Fq 'foreign-after.txt' "$driver"
+! grep -Fq 'pathlib.Path(before).read_text() != pathlib.Path(after).read_text()' "$driver"
+grep -Fq 'foreign_before_bytes != foreign_after_bytes' "$driver"
+grep -Fq 'pg_dump -d' "$driver"
+grep -Fq 'datcollate' "$driver"
+grep -Fq "grep -Eq '^[0-9a-f]{64}  /dev/.*/sentinel$' \"\$root/foreign-before.txt\"" "$driver"
+grep -Fq "tail -n 1 \"\$root/foreign-before.txt\" | grep -Eq '^[0-9a-f]{32}$'" "$driver"
+grep -Fq 'realpath -e' "$driver"
+grep -Fq 'post-retry-snapshot.json' "$driver"
+grep -Fq 'capture_guest_state' "$driver"
+grep -Fq 'json.dumps(snapshot' "$driver"
+grep -Fq 'O3K_EA_SOURCE_SHA' "$driver"
+grep -Fq 'provision_phase=running' "$driver"
+grep -Fq 'expected_uuid=' "$driver"
+grep -Fq 'O3K_EA_GUEST_IMAGE_SHA256' "$driver"
+grep -Fq 'guest_image_sha="$(sha256sum "$O3K_EA_GUEST_IMAGE"' "$driver"
+grep -Fq '! -L "$O3K_EA_GUEST_IMAGE"' "$driver"
+grep -Fq 'guest_image_realpath="$(realpath -e -- "$O3K_EA_GUEST_IMAGE")"' "$driver"
+grep -Fq 'guest image must be inside the authorized images pool' "$driver"
+grep -Fq 'seed="$O3K_EA_POOL_TARGET/$name-seed.iso"' "$driver"
+grep -Fq 'printf '\''%s %s\n'\'' "$ip" "$(cat "$root/$name-hostkey.pub")"' "$driver"
+! grep -Fq 'printf '\''%s ssh-ed25519 %s\n'\'' "$ip"' "$driver"
+grep -Fq 'O3K_EA_STATEMENT' "$driver"
+grep -Fq 'O3K_EA_SIGNATURE' "$driver"
+grep -Fq 'O3K_EA_PUBLIC_KEY' "$driver"
+grep -Fq 'openssl pkeyutl -verify' "$driver"
+grep -Fq 'release_acceptance' "$driver"
+grep -Fq 'virt-install --connect qemu:///system --name "$name" --uuid "$expected_uuid"' "$driver"
+grep -Fq -- '--osinfo detect=on,require=off' "$driver"
+echo 'EA installer boundary driver contract: PASS'

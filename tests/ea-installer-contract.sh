@@ -149,6 +149,23 @@ assert installer.index('o3k_transaction_reject_publication_temps') < installer.i
 admission = installer.index('pre-existing Early Access storage identity transaction blocks fresh admission')
 payload = installer.index('bundle_missing_binary()')
 assert admission < payload
+manifest_validation = installer.index('o3k_install_manifest_validate "$INSTALL_MANIFEST" "$PREFIX" "${INSTALLED_FILES[@]}"')
+transaction_recording = installer.index('o3k_transaction_record_paths')
+first_payload_write = installer.index('install_owned_file "$BINARY" "$PREFIX/bin/o3kd"')
+assert manifest_validation < transaction_recording < first_payload_write
+partial_storage_guard = installer.index('Early Access native storage requires both a dedicated volume group and thin pool')
+fresh_storage_admission = installer.index('o3k_check_storage_admission fresh')
+assert partial_storage_guard < fresh_storage_admission
+manifest_temp_mode = installer.index('chmod 0644 "$MANIFEST_TEMP"')
+manifest_publish = installer.index('mv -f -- "$MANIFEST_TEMP" "$INSTALL_MANIFEST"')
+assert manifest_temp_mode < manifest_publish
+ledger_temp_mode = installer.index('chmod 0600 "$ledger_tmp"')
+ledger_publish = installer.index('mv -f -- "$ledger_tmp" "$CONFIG_FILE_LEDGER"')
+assert ledger_temp_mode < ledger_publish
+storage_key_atomic = installer.index('mv -f -- "$ownership_key_temp" "$CONFIG_DIR/storage/ownership.key"')
+storage_env_atomic = installer.index('mv -f -- "$storage_env_temp" "$CONFIG_DIR/storage/o3k-storage.env"')
+assert installer.index('openssl rand -hex 32 >"$ownership_key_temp"') < storage_key_atomic
+assert installer.index('>"$storage_env_temp"') < storage_env_atomic
 vg_tag = installer.index('vgchange --addtag "o3k_storage_${storage_scope_hex}"')
 pool_tag = installer.index('lvchange --addtag "o3k_pool_${pool_scope_hex}"')
 service_start = installer.index('systemctl enable --now o3k-storage.service')

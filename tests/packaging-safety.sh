@@ -604,4 +604,5 @@ if [[ "$EUID" -eq 0 ]] && id o3k >/dev/null 2>&1 && id o3k-compute >/dev/null 2>
     --clear-groups -- cat "$tls_boundary/agent-key.pem" >/dev/null 2>&1 \
     || { echo "compute identity cannot read its agent private key" >&2; exit 1; }
 fi
+bash "$ROOT_DIR/tests/rootfs-cleanup.sh"
 echo "packaging safety tests passed"

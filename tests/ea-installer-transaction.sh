@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+umask 022
 
 # Isolated failure-injection contract for the EA ownership transaction. This
 # models the installer publication boundary without touching /etc, /usr/local,
@@ -38,12 +39,34 @@ if ! declare -F o3k_transaction_reject_publication_temps >/dev/null; then
   echo 'missing publication-temp fail-closed guard' >&2
   exit 1
 fi
+
+# The real-installer seam is inert by default and cannot be armed without the
+# explicit isolated transaction test guard.
+unset O3K_INSTALLER_TEST_MODE O3K_INSTALLER_FAULT_BOUNDARY O3K_INSTALLER_FAULT_EVIDENCE_DIR
+o3k_test_fault_boundary payload
+set +e
+(O3K_INSTALLER_TEST_MODE=1 O3K_TRANSACTION_TESTING=0 O3K_INSTALLER_FAULT_BOUNDARY=payload \
+  O3K_INSTALLER_FAULT_EVIDENCE_DIR="$ROOT/evidence" o3k_test_fault_boundary payload)
+status=$?
+set -e
+[[ "$status" == 2 ]] || { echo "unguarded seam status=$status" >&2; exit 1; }
+set +e
+(O3K_INSTALLER_TEST_MODE=1 O3K_TRANSACTION_TESTING=1 \
+  O3K_INSTALLER_FAULT_BOUNDARY=payload O3K_INSTALLER_FAULT_EVIDENCE_DIR="$ROOT/evidence" \
+  o3k_test_fault_boundary payload)
+status=$?
+set -e
+[[ "$status" == 97 ]] || { echo "unexpected seam status=$status" >&2; exit 1; }
+[[ -s "$ROOT/evidence/interrupted" ]]
 CONFIG_LEDGER="$ROOT/config/.o3k-config-files"
-mkdir -p "$(dirname "$CONFIG_LEDGER")"
-for publication in "$MARKER" "$MANIFEST" "$CONFIG_LEDGER"; do
+OWNERSHIP_KEY="$ROOT/config/storage/ownership.key"
+STORAGE_ENV="$ROOT/config/storage/o3k-storage.env"
+mkdir -p "$(dirname "$CONFIG_LEDGER")" "$(dirname "$OWNERSHIP_KEY")"
+PUBLICATIONS=("$MARKER" "$MANIFEST" "$CONFIG_LEDGER" "$OWNERSHIP_KEY" "$STORAGE_ENV")
+for publication in "${PUBLICATIONS[@]}"; do
   temporary="$publication.tmp-fault-injection"
   printf 'foreign-temp-bytes\n' >"$temporary"
-  if o3k_transaction_reject_publication_temps "$MARKER" "$MANIFEST" "$CONFIG_LEDGER"; then
+  if o3k_transaction_reject_publication_temps "${PUBLICATIONS[@]}"; then
     echo "orphan publication temp was treated as fresh state: $temporary" >&2
     exit 1
   fi
@@ -65,14 +88,49 @@ if resume bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 2>/de
 fi
 RELEASE_ARTIFACT_SHA256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
+# A transaction is also bound to its installation prefix and EA authority
+# profile.  A marker copied from another target or profile must not authorize
+# this retry, even when its artifact digest happens to match.
+sed -i "s#o3k-install-transaction-v1 prefix=$PREFIX#o3k-install-transaction-v1 prefix=$PREFIX/foreign#" "$MARKER"
+if o3k_transaction_validate 2>/dev/null; then
+  echo 'marker from a different installation prefix resumed unexpectedly' >&2
+  exit 1
+fi
+sed -i "s#o3k-install-transaction-v1 prefix=$PREFIX/foreign#o3k-install-transaction-v1 prefix=$PREFIX#" "$MARKER"
+sed -i 's#profile=o3k-early-access-v1 authority=installation-local#profile=o3k-foreign authority=installation-local#' "$MARKER"
+if o3k_transaction_validate 2>/dev/null; then
+  echo 'marker from a different deployment profile resumed unexpectedly' >&2
+  exit 1
+fi
+sed -i 's#profile=o3k-foreign authority=installation-local#profile=o3k-early-access-v1 authority=installation-local#' "$MARKER"
+
 # Manifest publication uses the same temporary-sibling + atomic-rename
 # sequence as the installer. A crash after the rename but before transaction
 # completion leaves a valid resumable marker.
 MANIFEST_TEMP="$MANIFEST.tmp-after-publication"
 printf 'o3k-installed-v1 prefix=%s\nbin/o3kd\n' "$PREFIX" >"$MANIFEST_TEMP"
 mv -f -- "$MANIFEST_TEMP" "$MANIFEST"
+printf 'payload\n' >"$PREFIX/bin/o3kd"
+chmod 755 "$PREFIX/bin/o3kd"
 resume "$RELEASE_ARTIFACT_SHA256"
 [[ -e "$MARKER" ]]
+o3k_install_manifest_syntax_validate "$MANIFEST" "$PREFIX"
+o3k_install_manifest_validate "$MANIFEST" "$PREFIX" bin/o3kd
+printf 'o3k-installed-v1 prefix=%s\nbin/o3kd\nbin/o3kd\n' "$PREFIX" >"$MANIFEST"
+! o3k_install_manifest_syntax_validate "$MANIFEST" "$PREFIX"
+printf 'o3k-installed-v1 prefix=%s\nbin/o3kd\nbin/foreign\n' "$PREFIX" >"$MANIFEST"
+! o3k_install_manifest_validate "$MANIFEST" "$PREFIX" bin/o3kd
+printf 'o3k-installed-v1 prefix=%s\nbin/foreign\n' "$PREFIX" >"$MANIFEST"
+! o3k_install_manifest_validate "$MANIFEST" "$PREFIX" bin/o3kd
+printf 'o3k-installed-v1 prefix=%s\nbin/../foreign\n' "$PREFIX" >"$MANIFEST"
+! o3k_install_manifest_validate "$MANIFEST" "$PREFIX" bin/o3kd
+printf 'o3k-installed-v1 prefix=%s\nbin/o3kd\n' "$PREFIX/foreign" >"$MANIFEST"
+! o3k_install_manifest_validate "$MANIFEST" "$PREFIX" bin/o3kd
+printf 'o3k-installed-v1 prefix=%s\nbin/o3kd\n' "$PREFIX" >"$MANIFEST"
+chmod 0600 "$MANIFEST"
+! o3k_install_manifest_syntax_validate "$MANIFEST" "$PREFIX"
+chmod 0644 "$MANIFEST"
+o3k_install_manifest_syntax_validate "$MANIFEST" "$PREFIX"
 [[ "$(cat "$FOREIGN")" == 'foreign-bytes' ]]
 o3k_transaction_complete
 [[ ! -e "$MARKER" ]]
@@ -129,5 +187,23 @@ o3k_transaction_validate
 [[ "$(cat "$FOREIGN")" == 'foreign-bytes' ]]
 o3k_transaction_record_paths
 resume "$RELEASE_ARTIFACT_SHA256"
+
+# A resumed transaction retains the exact operator-selected native storage
+# scope. Re-running the same artifact with a different VG or pool must not
+# retag a different foreign storage target.
+rm -f -- "$MARKER"
+O3K_LVM_VOLUME_GROUP=ea-owned-vg
+O3K_LVM_THIN_POOL=ea-owned-pool
+o3k_transaction_begin
+o3k_transaction_record_paths
+o3k_transaction_validate
+O3K_LVM_VOLUME_GROUP=operator-vg
+! o3k_transaction_validate
+O3K_LVM_VOLUME_GROUP=ea-owned-vg
+O3K_LVM_THIN_POOL=other-pool
+! o3k_transaction_validate
+O3K_LVM_THIN_POOL=ea-owned-pool
+o3k_transaction_validate
+rm -f -- "$MARKER"
 
 echo 'EA installer transaction fault-injection: PASS'

@@ -207,7 +207,8 @@ PY
   INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
   CONFIG_FILE_LEDGER="$CONFIG_DIR/.o3k-config-files"
   if ! o3k_transaction_reject_publication_temps \
-    "$INSTALL_TRANSACTION" "$INSTALL_MANIFEST" "$CONFIG_FILE_LEDGER"; then
+    "$INSTALL_TRANSACTION" "$INSTALL_MANIFEST" "$CONFIG_FILE_LEDGER" \
+    "$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env"; then
     echo "unpublished Early Access state requires deterministic clean rebuild; refusing fresh admission" >&2
     exit 2
   fi
@@ -217,6 +218,10 @@ PY
       && -x "$PREFIX/bin/o3k" && -n "$RELEASE_ARTIFACT_SHA256" ]] || {
       echo "incomplete or foreign installation state blocks Early Access admission" >&2
       exit 1
+    }
+    o3k_install_manifest_syntax_validate "$INSTALLED_LEDGER" "$PREFIX" || {
+      echo "corrupt Early Access installed-file ownership manifest blocks admission: $INSTALLED_LEDGER" >&2
+      exit 2
     }
     python3 - "$INSTALLED_RELEASE" "$RELEASE_ARTIFACT_SHA256" <<'PY'
 import json, sys
@@ -278,6 +283,12 @@ PY
     if [[ -e "$DATA_DIR" ]] && find "$DATA_DIR" -mindepth 1 -maxdepth 1 -print -quit | grep -q .; then
       echo "Early Access requires an empty fresh state directory: $DATA_DIR" >&2
       exit 1
+    fi
+    if [[ -n "${O3K_LVM_VOLUME_GROUP:-}" || -n "${O3K_LVM_THIN_POOL:-}" ]]; then
+      [[ -n "${O3K_LVM_VOLUME_GROUP:-}" && -n "${O3K_LVM_THIN_POOL:-}" ]] || {
+        echo "Early Access native storage requires both a dedicated volume group and thin pool" >&2
+        exit 2
+      }
     fi
     o3k_check_storage_admission fresh "$CONFIG_DIR" "${O3K_LVM_VOLUME_GROUP:-}" "${O3K_LVM_THIN_POOL:-}" o3k
     # A fresh EA admission must not consume a half-published storage
@@ -814,6 +825,12 @@ fi
 if [[ "$STORAGE_ENABLED" == 1 ]]; then
   INSTALLED_FILES+=(bin/o3k-storage-bin share/o3k/o3k-storage.service)
 fi
+if [[ "$EA_INSTALL" == 1 && -e "$INSTALL_MANIFEST" ]]; then
+  o3k_install_manifest_validate "$INSTALL_MANIFEST" "$PREFIX" "${INSTALLED_FILES[@]}" || {
+    echo "corrupt or mismatched Early Access installed-file ownership manifest blocks retry: $INSTALL_MANIFEST" >&2
+    exit 2
+  }
+fi
 O3K_TRANSACTION_ALLOWED_PATHS=("${INSTALLED_FILES[@]}")
 if [[ "$EA_INSTALL" == 1 ]]; then
   O3K_TRANSACTION_ALLOWED_PATHS+=(
@@ -967,6 +984,7 @@ if [[ "$PROFILE" == libvirt && -n "$NETWORK_BINARY" ]]; then
     install -d -o o3k-network -g o3k-network -m 0700 "$DATA_DIR/network"
   fi
 fi
+o3k_test_fault_boundary payload
 if [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 0 ]]; then
   "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
     || { echo "Early Access installation-local trust provisioning failed before storage scope admission" >&2; exit 1; }
@@ -1023,10 +1041,19 @@ if [[ "$STORAGE_ENABLED" == 1 ]]; then
       exit 2
     fi
     if [[ ! -e "$CONFIG_DIR/storage/ownership.key" ]]; then
+      ownership_key_temp="$CONFIG_DIR/storage/ownership.key.tmp-$$"
       umask 077
-      openssl rand -hex 32 >"$CONFIG_DIR/storage/ownership.key"
-      chown root:root "$CONFIG_DIR/storage/ownership.key"
-      chmod 0600 "$CONFIG_DIR/storage/ownership.key"
+      openssl rand -hex 32 >"$ownership_key_temp" || {
+        echo "unable to generate Early Access storage ownership key" >&2; exit 1;
+      }
+      [[ -f "$ownership_key_temp" && ! -L "$ownership_key_temp" \
+        && "$(wc -c <"$ownership_key_temp")" -eq 65 \
+        && "$(cat "$ownership_key_temp")" =~ ^[0-9a-f]{64}$ ]] || {
+        echo "generated Early Access storage ownership key is malformed" >&2; exit 1;
+      }
+      chown root:root "$ownership_key_temp"
+      chmod 0600 "$ownership_key_temp"
+      mv -f -- "$ownership_key_temp" "$CONFIG_DIR/storage/ownership.key"
     fi
     if [[ "$EA_EXISTING" == 1 ]]; then
       [[ -f "$CONFIG_DIR/storage/ownership.key" && ! -L "$CONFIG_DIR/storage/ownership.key" && -f "$CONFIG_DIR/storage/o3k-storage.env" && ! -L "$CONFIG_DIR/storage/o3k-storage.env" ]] || {
@@ -1078,9 +1105,11 @@ for rel in ('installation-identity.json','storage/ownership.key','storage/o3k-st
 PY
     fi
     if [[ ! -f "$CONFIG_DIR/storage/o3k-storage.env" ]]; then
+      storage_env_temp="$CONFIG_DIR/storage/o3k-storage.env.tmp-$$"
       umask 077
-      printf 'O3K_STORAGE_LISTEN=127.0.0.1:9444\nO3K_STORAGE_JOURNAL=/var/lib/o3k/storage/journal.json\nO3K_STORAGE_AGENT_ID=%s\nO3K_STORAGE_AGENT_EPOCH=1\nO3K_STORAGE_VOLUME_GROUP=%s\nO3K_STORAGE_THIN_POOL=%s\nO3K_STORAGE_NAMESPACE=%s\nO3K_STORAGE_OWNERSHIP_KEY_FILE=%s/storage/ownership.key\nO3K_STORAGE_INSTALLATION_ID_FILE=%s/installation-identity.json\nO3K_STORAGE_TLS_CERT=%s/server.pem\nO3K_STORAGE_TLS_KEY=%s/server-key.pem\nO3K_STORAGE_TLS_CLIENT_CA=%s/ca.pem\nO3K_STORAGE_CONTROLLER_IDENTITY=urn:o3k:compute:agent:%s\n' "$storage_agent_id" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" "$storage_namespace" "$CONFIG_DIR" "$CONFIG_DIR" "$TLS_DIR" "$TLS_DIR" "$TLS_DIR" "$storage_agent_id" >"$CONFIG_DIR/storage/o3k-storage.env"
-      chmod 0600 "$CONFIG_DIR/storage/o3k-storage.env"
+      printf 'O3K_STORAGE_LISTEN=127.0.0.1:9444\nO3K_STORAGE_JOURNAL=/var/lib/o3k/storage/journal.json\nO3K_STORAGE_AGENT_ID=%s\nO3K_STORAGE_AGENT_EPOCH=1\nO3K_STORAGE_VOLUME_GROUP=%s\nO3K_STORAGE_THIN_POOL=%s\nO3K_STORAGE_NAMESPACE=%s\nO3K_STORAGE_OWNERSHIP_KEY_FILE=%s/storage/ownership.key\nO3K_STORAGE_INSTALLATION_ID_FILE=%s/installation-identity.json\nO3K_STORAGE_TLS_CERT=%s/server.pem\nO3K_STORAGE_TLS_KEY=%s/server-key.pem\nO3K_STORAGE_TLS_CLIENT_CA=%s/ca.pem\nO3K_STORAGE_CONTROLLER_IDENTITY=urn:o3k:compute:agent:%s\n' "$storage_agent_id" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" "$storage_namespace" "$CONFIG_DIR" "$CONFIG_DIR" "$TLS_DIR" "$TLS_DIR" "$TLS_DIR" "$storage_agent_id" >"$storage_env_temp"
+      chmod 0600 "$storage_env_temp"
+      mv -f -- "$storage_env_temp" "$CONFIG_DIR/storage/o3k-storage.env"
     elif ! grep -Fqx "O3K_STORAGE_INSTALLATION_ID_FILE=$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/o3k-storage.env"; then
       echo "existing storage environment lacks the current installation identity binding" >&2
       exit 2
@@ -1214,13 +1243,15 @@ EOF
     systemctl daemon-reload
   fi
 fi
+o3k_test_fault_boundary storage
 MANIFEST_TEMP="$INSTALL_MANIFEST.tmp-$$"
 {
   printf 'o3k-installed-v1 prefix=%s\n' "$PREFIX"
   printf '%s\n' "${INSTALLED_FILES[@]}"
 } >"$MANIFEST_TEMP"
+chmod 0644 "$MANIFEST_TEMP"
 mv -f -- "$MANIFEST_TEMP" "$INSTALL_MANIFEST"
-chmod 0644 "$INSTALL_MANIFEST"
+o3k_test_fault_boundary manifest
 ENV_FILE="$CONFIG_DIR/o3kd.env"
 source "$ROOT_DIR/packaging/config-env.sh"
 # Verify the previous content ledger before generating passwords or migrating
@@ -1312,6 +1343,7 @@ if [[ "$EA_INSTALL" == 1 ]]; then
   else
     "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
       || { echo "Early Access installation-local trust provisioning failed" >&2; exit 1; }
+    o3k_test_fault_boundary identity
   fi
 fi
 if [[ "$PROFILE" == libvirt ]]; then
@@ -1712,8 +1744,9 @@ if [[ -f "$CONFIG_FILE_LEDGER" ]]; then
     printf 'o3k-config-file-v1\t%s\t%s\n' "$relative" "$digest" >>"$ledger_tmp"
   done <"$CONFIG_FILE_LEDGER"
 fi
+chmod 0600 "$ledger_tmp"
 mv -f -- "$ledger_tmp" "$CONFIG_FILE_LEDGER"
-chmod 0600 "$CONFIG_FILE_LEDGER"
+o3k_test_fault_boundary ownership
 if [[ $EUID -eq 0 && $SYSTEM_INSTALL -eq 1 ]]; then
   chown -R o3k:o3k-compute "$DATA_DIR"
   chown -R o3k:o3k "$LOG_DIR"
@@ -1794,6 +1827,7 @@ if [[ $EUID -eq 0 && $SYSTEM_INSTALL -eq 1 ]]; then
   if [[ "$ROLE" == controller && "$STORAGE_ENABLED" == 1 && "$C1_PREPARE_ONLY" != 1 ]]; then
     systemctl enable --now o3k-storage.service
   fi
+  o3k_test_fault_boundary activation
 fi
 # The runtime access model applies to every root install and mirrors the
 # disposable-testlab bootstrap: the QEMU process (primary group kvm) must
@@ -1854,4 +1888,5 @@ if [[ -f "$PREFIX/share/o3k/backup-trust.example.json" ]]; then
   fi
   echo "backup trust template: $PREFIX/share/o3k/backup-trust.example.json (install as $CONFIG_DIR/backup-trust.json with the packaged mode $TRUST_POSTURE; an existing document is validated and the install aborts unless its owner, group and mode match the installed/TestLab posture; replace placeholders; capture uses recipient.x25519_public_key only; keep the X25519 private key on the recovery/operator host as 0600 and set recipient.x25519_private_key_file there for verify; fields: format, site_id, installation_id, profile_id, artifact_signing{key_id, ed25519_public_key}, recipient{key_id, x25519_public_key[, x25519_private_key_file]}, revoked_key_ids, custody{record_id, purpose, key_fingerprint, threshold, custodians, storage_class, expires_at})"
 fi
+o3k_test_fault_boundary completion
 o3k_transaction_complete

@@ -31,12 +31,15 @@ o3k_transaction_validate() {
   [[ "$RELEASE_ARTIFACT_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || return 1
   grep -Fqx 'profile=o3k-early-access-v1 authority=installation-local' "$INSTALL_TRANSACTION" || return 1
   local line path header_count=0 artifact_count=0 profile_count=0 phase_count=0
+  local storage_vg_count=0 storage_thin_pool_count=0
   declare -A seen=()
   while IFS= read -r line; do
     case "$line" in
       'o3k-install-transaction-v1 prefix='*) header_count=$((header_count + 1)) ;;
       "artifact_sha256=$RELEASE_ARTIFACT_SHA256") artifact_count=$((artifact_count + 1)) ;;
       'profile=o3k-early-access-v1 authority=installation-local') profile_count=$((profile_count + 1)) ;;
+      "storage_vg=${O3K_LVM_VOLUME_GROUP:-}") storage_vg_count=$((storage_vg_count + 1)) ;;
+      "storage_thin_pool=${O3K_LVM_THIN_POOL:-}") storage_thin_pool_count=$((storage_thin_pool_count + 1)) ;;
       'phase=payload') phase_count=$((phase_count + 1)) ;;
       path=*)
         path="${line#path=}"
@@ -46,7 +49,8 @@ o3k_transaction_validate() {
       *) return 1 ;;
     esac
   done <"$INSTALL_TRANSACTION"
-  [[ "$header_count" == 1 && "$artifact_count" == 1 && "$profile_count" == 1 && "$phase_count" == 1 ]]
+  [[ "$header_count" == 1 && "$artifact_count" == 1 && "$profile_count" == 1 \
+    && "$storage_vg_count" == 1 && "$storage_thin_pool_count" == 1 && "$phase_count" == 1 ]]
 }
 
 o3k_transaction_begin() {
@@ -60,6 +64,8 @@ o3k_transaction_begin() {
     printf 'o3k-install-transaction-v1 prefix=%s\n' "$PREFIX"
     printf 'artifact_sha256=%s\n' "$RELEASE_ARTIFACT_SHA256"
     printf 'profile=o3k-early-access-v1 authority=installation-local\n'
+    printf 'storage_vg=%s\n' "${O3K_LVM_VOLUME_GROUP:-}"
+    printf 'storage_thin_pool=%s\n' "${O3K_LVM_THIN_POOL:-}"
     printf 'phase=payload\n'
   } >"$temporary"
   chmod 0600 "$temporary"
@@ -92,4 +98,97 @@ o3k_transaction_owns() {
 o3k_transaction_complete() {
   [[ "$EA_INSTALL" == 1 ]] || return 0
   rm -f -- "$INSTALL_TRANSACTION"
+}
+
+# Development-only interruption seam. It is deliberately inert unless both
+# test mode and the transaction test guard are explicitly enabled; production
+# installs cannot turn this into an admission or ownership bypass.
+o3k_test_fault_boundary() {
+  local boundary="${1:-}"
+  [[ "${O3K_INSTALLER_TEST_MODE:-0}" == 1 ]] || return 0
+  [[ "${O3K_TRANSACTION_TESTING:-0}" == 1 ]] || {
+    echo "installer fault injection requires transaction test mode" >&2
+    return 2
+  }
+  [[ "${O3K_INSTALLER_FAULT_BOUNDARY:-}" == "$boundary" ]] || return 0
+  local evidence="${O3K_INSTALLER_FAULT_EVIDENCE_DIR:-}"
+  [[ -n "$evidence" && "$evidence" != / && "$evidence" != /etc* \
+    && "$evidence" != /usr* && "$evidence" != /var* ]] || {
+    echo "installer fault evidence directory must be an isolated test path" >&2
+    return 2
+  }
+  mkdir -p -- "$evidence" || return 2
+  printf 'boundary=%s\ntransaction=%s\n' "$boundary" "${INSTALL_TRANSACTION:-}" >"$evidence/interrupted"
+  echo "test-only installer interruption at boundary=$boundary" >&2
+  exit 97
+}
+
+# Validate the ownership record before any EA host mutation. The caller may
+# later compare it with the artifact's exact installed-file set, once that
+# set has been derived from the selected profile.
+o3k_install_manifest_syntax_validate() {
+  local manifest="$1" prefix="$2" expected_header line component
+  local -a manifest_lines=() components=()
+  local -A seen=()
+  [[ -f "$manifest" && ! -L "$manifest" ]] || return 1
+  local manifest_stat
+  manifest_stat="$(stat -c '%u:%g:%a' "$manifest")" || return 1
+  if [[ "${O3K_TRANSACTION_TESTING:-0}" == 1 ]]; then
+    [[ "${manifest_stat##*:}" == 644 ]] || return 1
+  else
+    [[ "$manifest_stat" == "0:0:644" ]] || return 1
+  fi
+  mapfile -t manifest_lines < "$manifest" || return 1
+  expected_header="o3k-installed-v1 prefix=$prefix"
+  [[ "${#manifest_lines[@]}" -ge 2 && "${manifest_lines[0]:-}" == "$expected_header" ]] || return 1
+  for line in "${manifest_lines[@]:1}"; do
+    [[ -n "$line" && "$line" != /* && "$line" != *$'\r'* && "$line" != *$'\t'* \
+      && "$line" =~ ^[A-Za-z0-9._/-]+$ ]] || return 1
+    [[ -z "${seen[$line]:-}" ]] || return 1
+    IFS=/ read -ra components <<< "$line"
+    for component in "${components[@]}"; do
+      [[ -n "$component" && "$component" != . && "$component" != .. ]] || return 1
+    done
+    seen["$line"]=1
+  done
+}
+
+# The installed-file manifest is the authority for replacing files during a
+# completed-install rerun. Validate the whole ordered record against the
+# authenticated artifact's expected file set before consulting it. A matching
+# header alone is not proof of ownership: a truncated or edited list could
+# otherwise grant overwrite authority to a path the installer never
+# published. This is intentionally limited to exact-artifact EA reruns.
+o3k_install_manifest_validate() {
+  local manifest="$1" prefix="$2" expected_header index component
+  shift 2
+  local -a expected_files=("$@")
+  local -a manifest_lines=() components=()
+  o3k_install_manifest_syntax_validate "$manifest" "$prefix" || return 1
+  expected_header="o3k-installed-v1 prefix=$prefix"
+  mapfile -t manifest_lines < "$manifest" || return 1
+  [[ "${#manifest_lines[@]}" == "$((${#expected_files[@]} + 1))" \
+    && "${manifest_lines[0]:-}" == "$expected_header" ]] || return 1
+  for index in "${!expected_files[@]}"; do
+    local line="${manifest_lines[$((index + 1))]}"
+    [[ -n "$line" && "$line" != /* && "$line" != *$'\r'* && "$line" != *$'\t'* ]] || return 1
+    IFS=/ read -ra components <<< "$line"
+    for component in "${components[@]}"; do
+      [[ -n "$component" && "$component" != . && "$component" != .. ]] || return 1
+    done
+    [[ "$line" == "${expected_files[$index]}" ]] || return 1
+    local destination="$prefix/$line" mode expected_owner
+    [[ -f "$destination" && ! -L "$destination" ]] || return 1
+    mode="$(stat -c '%a' "$destination")" || return 1
+    if [[ "$line" == bin/* ]]; then
+      [[ "$mode" == 755 ]] || return 1
+    else
+      [[ "$mode" == 644 ]] || return 1
+    fi
+    expected_owner="$(stat -c '%u:%g' "$destination")" || return 1
+    if [[ "${O3K_TRANSACTION_TESTING:-0}" != 1 ]]; then
+      [[ "$expected_owner" == 0:0 ]] || return 1
+    fi
+  done
+  return 0
 }
