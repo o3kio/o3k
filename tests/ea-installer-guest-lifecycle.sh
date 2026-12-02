@@ -69,3 +69,52 @@ ea_guest_cleanup_success_owned() {
     virsh -c qemu:///system undefine "$name" >/dev/null 2>&1 || true
   rm -f -- "$disk" "$storage_disk" "$fixture_disk" "$seed"
 }
+
+# Host lifecycle hooks. These are intentionally parameterized through the
+# caller's globals so boundary and clean runners cannot accidentally share a
+# transaction or guest identity.
+ea_guest_provision() {
+  : "${root:?}" "${name:?}" "${disk:?}" "${storage_disk:?}" "${fixture_disk:?}" "${seed:?}" "${O3K_EA_GUEST_IMAGE:?}"
+  key="$root/$name-ed25519"
+  ssh-keygen -q -t ed25519 -N '' -C "$name" -f "$key"
+  printf 'ssh_deletekeys: false\n' >"$root/$name-cloud.cfg"
+  cat >"$root/$name-user-data" <<EOF
+#cloud-config
+hostname: $name
+users:
+  - name: eaoperator
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    groups: [sudo]
+    lock_passwd: true
+    ssh_authorized_keys:
+      - $(cat "$key.pub")
+ssh_pwauth: false
+EOF
+  printf 'instance-id: %s\nlocal-hostname: %s\n' "$name" "$name" >"$root/$name-meta-data"
+  genisoimage -quiet -output "$seed" -volid cidata -joliet -rock -graft-points \
+    "user-data=$root/$name-user-data" "meta-data=$root/$name-meta-data"
+  qemu-img create -f qcow2 -F qcow2 -b "$O3K_EA_GUEST_IMAGE" "$disk" >/dev/null
+  qemu-img create -f qcow2 "$storage_disk" 20G >/dev/null
+  qemu-img create -f qcow2 "$fixture_disk" 2G >/dev/null
+  virt-install --connect qemu:///system --name "$name" --uuid "$expected_uuid" --memory 4096 --vcpus 2 \
+    --disk "path=$disk,format=qcow2,bus=virtio" --disk "path=$storage_disk,format=qcow2,bus=virtio" \
+    --disk "path=$fixture_disk,format=qcow2,bus=virtio" --disk "path=$seed,device=cdrom" \
+    --cpu host-passthrough --import --network network=default --noautoconsole --wait 0
+  [[ "$(virsh -c qemu:///system domuuid "$name" 2>/dev/null || true)" == "$expected_uuid" ]]
+}
+
+ea_guest_wait_ssh() {
+  : "${root:?}" "${name:?}" "${key:?}"
+  ip=''
+  for _ in $(seq 1 60); do
+    ip="$(virsh -c qemu:///system domifaddr "$name" --source lease 2>/dev/null | awk '/ipv4/ {sub(/\/.*$/, "", $4); print $4; exit}')"
+    [[ -n "$ip" ]] && break
+    sleep 2
+  done
+  [[ -n "$ip" ]] || return 1
+  ssh-keygen -y -f "$root/$name-hostkey" >"$root/$name-hostkey.pub" 2>/dev/null || true
+  printf '%s ssh-ed25519 %s\n' "$ip" "$(cat "$root/$name-hostkey.pub" 2>/dev/null || cat "$key.pub")" >"$known_hosts"
+  remote=(ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o BatchMode=yes -i "$key" "eaoperator@$ip")
+  for _ in $(seq 1 60); do "${remote[@]}" true 2>/dev/null && return 0; sleep 2; done
+  return 1
+}
