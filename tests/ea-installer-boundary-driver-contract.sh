@@ -88,6 +88,7 @@ grep -Fq "grep -Eq '^[0-9a-f]{64}  /dev/.*/sentinel$' \"\$root/foreign-before.tx
 grep -Fq "tail -n 1 \"\$root/foreign-before.txt\" | grep -Eq '^[0-9a-f]{32}$'" "$driver"
 grep -Fq 'realpath -e' "$driver"
 grep -Fq 'post-retry-snapshot.json' "$driver"
+grep -Fq 'out, artifact, source, tree, expected_manifest_digest, expected_migration_digest, interrupted_state, state, foreign_before, foreign_after, storage_vg, storage_pool = sys.argv[1:]' "$driver"
 grep -Fq 'capture_guest_state' "$driver"
 grep -Fq 'json.dumps(snapshot' "$driver"
 grep -Fq 'O3K_EA_SOURCE_SHA' "$driver"

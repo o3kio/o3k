@@ -458,7 +458,7 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   if [[ "$retry_status" == 0 ]]; then
     python3 - "$boundary_root/post-retry-snapshot.json" "$actual_sha" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" "$expected_bundle_manifest_sha256" "$O3K_EA_EXPECTED_MIGRATIONS_SHA256" "$boundary_root/state-before-retry.txt" "$boundary_root/state-after-retry.txt" "$root/foreign-before.txt" "$boundary_root/foreign-after.txt" "$storage_vg" "$storage_pool" <<'PY' || retry_status=99
 import hashlib, json, pathlib, sys
-out, artifact, source, tree, expected_manifest_digest, expected_migration_digest, interrupted_state, state, before, after, foreign_before, foreign_after, storage_vg, storage_pool = sys.argv[1:]
+out, artifact, source, tree, expected_manifest_digest, expected_migration_digest, interrupted_state, state, foreign_before, foreign_after, storage_vg, storage_pool = sys.argv[1:]
 text = pathlib.Path(state).read_text(encoding="utf-8")
 interrupted_text = pathlib.Path(interrupted_state).read_text(encoding="utf-8")
 if "api_readiness_status=0" not in text or "migration_status=0" not in text or "migration_rows_begin" not in text or "migration_rows_end" not in text or "storage_scope_begin" not in text:
