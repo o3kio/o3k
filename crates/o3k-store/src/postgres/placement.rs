@@ -499,6 +499,7 @@ impl PlacementRepository for PostgresStore {
              ON CONFLICT DO UPDATE
              SET state = 'Enabled', generation = placement_providers.generation + 1
              WHERE placement_providers.id = EXCLUDED.id
+               AND placement_providers.node_id = EXCLUDED.node_id
              RETURNING id, node_id, state, generation",
         )
         .bind(node_id)
@@ -626,6 +627,7 @@ impl PlacementRepository for PostgresStore {
              ON CONFLICT DO UPDATE
              SET state = 'Enabled', generation = placement_providers.generation + 1
              WHERE placement_providers.id = EXCLUDED.id
+               AND placement_providers.node_id = EXCLUDED.node_id
              RETURNING id, generation",
         )
         .bind(node_id)
@@ -928,6 +930,7 @@ impl PlacementRepository for PostgresStore {
                  END,
                  generation = placement_providers.generation + 1
              WHERE placement_providers.id = EXCLUDED.id
+               AND placement_providers.node_id = EXCLUDED.node_id
              RETURNING id, node_id, state, generation",
         )
         .bind(node_id)
