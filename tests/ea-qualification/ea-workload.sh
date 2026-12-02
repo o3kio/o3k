@@ -211,6 +211,35 @@ readiness() {
   record readiness
 }
 
+guest_write_script() {
+  local device_q="$1"
+  cat <<REMOTE_GUEST_WRITE
+set -eu
+root=\$(findmnt -no SOURCE /)
+rootpk=\$(lsblk -no PKNAME "\$root" | tr -d ' ')
+dev=$device_q
+test "\$dev" != "/dev/\$rootpk"
+rows=
+for i in \$(seq 1 30); do
+  rows=\$(lsblk -dn -o NAME,TYPE,SERIAL,SIZE | awk -v want="\${dev#/dev/}" '\$1==want && \$2=="disk" {print}')
+  [ "\$(printf '%s\n' "\$rows" | wc -l)" -eq 1 ] && break
+  sleep 2
+done
+test "\$(printf '%s\n' "\$rows" | wc -l)" -eq 1
+printf 'selected_device=%s\n' "\$dev"
+lsblk -o NAME,TYPE,PKNAME,MOUNTPOINT,SERIAL,SIZE
+echo "formatting=\$dev"
+sudo mkfs.ext4 -F "\$dev"
+echo filesystem_created
+sudo mkdir -p /mnt/o3k-ea
+sudo mount "\$dev" /mnt/o3k-ea
+printf o3k-ea-data | sudo tee /mnt/o3k-ea/data
+sudo sha256sum /mnt/o3k-ea/data
+sync
+sudo umount /mnt/o3k-ea
+REMOTE_GUEST_WRITE
+}
+
 run() {
   trap cleanup EXIT
   readiness
@@ -291,7 +320,7 @@ run() {
     sudo virsh domblklist "$(sudo virsh list --name | head -n1)" >"$OUT/libvirt-blocks-attached.txt" 2>"$OUT/libvirt-blocks-attached.stderr" || true
     sudo virsh dumpxml "$(sudo virsh list --name | head -n1)" >"$OUT/libvirt-domain-attached.xml" 2>"$OUT/libvirt-domain-attached.stderr" || true
     sudo lvs -o vg_name,lv_name,lv_path,lv_attr,lv_tags >"$OUT/lvm-after-attach.txt" 2>"$OUT/lvm-after-attach.stderr" || true
-    if ! guest "$server_id" "set -eu; root=\$(findmnt -no SOURCE /); rootpk=\$(lsblk -no PKNAME \"\$root\" | tr -d ' '); dev=$attached_device_q; test \"\$dev\" != \"/dev/\$rootpk\"; rows=; for i in \$(seq 1 30); do rows=\$(lsblk -dn -o NAME,TYPE,SERIAL,SIZE | awk -v want=\"\${dev#/dev/}\" '\''\$1==want && \$2==\"disk\" {print}'\''); [ \"\$(printf '%s\\n' \"\$rows\" | wc -l)\" -eq 1 ] && break; sleep 2; done; test \"\$(printf '%s\\n' \"\$rows\" | wc -l)\" -eq 1; printf 'selected_device=%s\\n' \"\$dev\"; lsblk -o NAME,TYPE,PKNAME,MOUNTPOINT,SERIAL,SIZE; echo \"formatting=\$dev\"; sudo mkfs.ext4 -F \"\$dev\"; echo filesystem_created; sudo mkdir -p /mnt/o3k-ea; sudo mount \"\$dev\" /mnt/o3k-ea; printf o3k-ea-data | sudo tee /mnt/o3k-ea/data; sudo sha256sum /mnt/o3k-ea/data; sync; sudo umount /mnt/o3k-ea" >"$OUT/guest-write.txt" 2>"$OUT/guest-write.stderr"; then
+    if ! guest "$server_id" "$(guest_write_script "$attached_device_q")" >"$OUT/guest-write.txt" 2>"$OUT/guest-write.stderr"; then
       record guest_volume_write_failed
       exit 1
     fi
@@ -435,4 +464,4 @@ cleanup() {
   fi
 }
 
-case "${1:-}" in readiness) readiness ;; run) run ;; cleanup) cleanup ;; guest-target) guest_target "${2:?server id required}" "${3:?network name required}" ;; *) echo "usage: $0 readiness|run|cleanup|guest-target" >&2; exit 2 ;; esac
+case "${1:-}" in readiness) readiness ;; run) run ;; cleanup) cleanup ;; guest-target) guest_target "${2:?server id required}" "${3:?network name required}" ;; print-guest-write) guest_write_script "$(printf '%q' "${2:?device required}")" ;; *) echo "usage: $0 readiness|run|cleanup|guest-target|print-guest-write" >&2; exit 2 ;; esac
