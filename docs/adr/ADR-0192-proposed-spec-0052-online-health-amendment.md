@@ -19,6 +19,21 @@ operator-health evidence from the supported Early Access deployment:
 > status for an unhealthy aggregate. Evidence must include the exact source,
 > artifact digest, endpoint configuration, sanitized JSON result and exit status.
 
+This proposal adopts the status vocabulary, component semantics, aggregate
+precedence, and machine-readable behavior specified by
+`docs/proposals/SPEC-0045-online-health-amendment.md`: component statuses are
+`healthy`, `degraded`, `unavailable`, `stale`, or `unknown`, with bounded
+reasons; the aggregate is the documented worst component status. In
+particular, unauthorized authentication is represented in JSON as an
+`unauthorized` failure result, dependency failure as `unavailable`, and an
+absent or unsupported projection as `unknown`; none may be inferred healthy.
+The CLI returns zero only for an aggregate accepted as healthy (including any
+explicitly documented degraded/advisory result), and returns nonzero for
+unhealthy, unauthorized, unavailable, or unknown aggregates. JSON remains the
+source of the precise distinction; exit status is only the automation gate.
+These mappings are proposed together and must not be implemented as a new
+normative contract until both proposals are accepted.
+
 This amendment does not make `o3k health` an offline diagnostic tool and does
 not alter the accepted D8 semantics. `o3k doctor` remains the mandatory
 offline, exclusive-store-lock, deep installation diagnostic. Online `o3k health`
@@ -38,4 +53,3 @@ reported as unknown rather than inferred healthy.
 This file is a proposal only. The accepted SPEC-0052 text is intentionally
 unchanged pending review. No release acceptance may cite this proposal as an
 approved contract until the amendment is accepted and linked from SPEC-0052.
-
