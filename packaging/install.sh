@@ -1075,7 +1075,7 @@ if [[ "$STORAGE_ENABLED" == 1 ]]; then
     visudo -cf /etc/sudoers.d/o3k-sync-storage-epoch >/dev/null
     test "$(stat -c '%u:%a' /usr/local/libexec/o3k-sync-storage-epoch)" = "0:755"
     test "$(stat -c '%u:%a' /etc/sudoers.d/o3k-sync-storage-epoch)" = "0:440"
-    o3k_install_fault storage-config-complete
+    o3k_install_fault storage-helper-config-complete
   fi
   if [[ $EUID -eq 0 ]]; then
     install -d -o root -g root -m 0700 /var/lib/o3k/storage
@@ -1291,6 +1291,7 @@ EOF
       echo "storage installer: unable to apply the O3K pool scope tag to $O3K_LVM_VOLUME_GROUP/$O3K_LVM_THIN_POOL" >&2
       exit 1
     }
+    o3k_install_fault storage-ownership-config-complete
     o3k_install_fault ownership-tags-before-transaction-record
     if [[ -n "${O3K_STORAGE_DEVICE:-}" && -f "$CONFIG_DIR/storage/o3k-storage-transaction" ]]; then
       o3k_update_storage_transaction "$CONFIG_DIR/storage/o3k-storage-transaction" owned || exit 2
