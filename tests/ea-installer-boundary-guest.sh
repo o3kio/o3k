@@ -35,6 +35,14 @@ if [[ -z "${O3K_EA_BOUNDARY:-}" ]]; then
   exit "$campaign_failed"
 fi
 ea_guest_validate_host_prereqs || exit $?
+[[ -f "$O3K_EA_GUEST_IMAGE" && ! -L "$O3K_EA_GUEST_IMAGE" ]] || {
+  echo 'NOT_RUN: guest image must be a regular non-symlink file' >&2; exit 78;
+}
+guest_image_realpath="$(realpath -e -- "$O3K_EA_GUEST_IMAGE")"
+pool_target_realpath="$(realpath -e -- "$O3K_EA_POOL_TARGET")"
+[[ "$guest_image_realpath" == "$pool_target_realpath"/* ]] || {
+  echo 'NOT_RUN: guest image must be inside the authorized images pool' >&2; exit 78;
+}
 [[ -f "$O3K_EA_GUEST_IMAGE" && -f "$O3K_EA_ARTIFACT" && -f "$O3K_EA_STATEMENT" &&
   -f "$O3K_EA_SIGNATURE" && -f "$O3K_EA_PUBLIC_KEY" ]] || {
   echo 'NOT_RUN: guest image or authenticated artifact missing' >&2; exit 78;
