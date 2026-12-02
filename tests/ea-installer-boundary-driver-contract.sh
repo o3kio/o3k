@@ -92,12 +92,14 @@ grep -Fq 'state-before-first-run.txt' "$driver"
 python3 - "$root/packaging/install.sh" <<'PY'
 import pathlib, sys
 installer = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-start = installer.index('if [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 0 ]]; then')
-provision = installer.index('installation-local-provision --data-root "$DATA_DIR"', start)
+start = installer.index('o3k_test_fault_boundary payload')
 identity_fault = installer.index('o3k_test_fault_boundary identity', start)
 storage_fault = installer.index('o3k_test_fault_boundary storage', start)
+provision = installer.index('installation-local-provision --data-root "$DATA_DIR"', start)
 if not (provision < identity_fault < storage_fault):
-    raise SystemExit("identity fault seam must follow fresh identity publication and precede storage publication")
+    raise SystemExit("identity fault seam must follow identity publication and precede storage publication")
+if installer.count('identity_published=1', start, identity_fault) != 2:
+    raise SystemExit("fresh and interrupted identity publication must both activate the identity fault seam")
 if installer.count('o3k_test_fault_boundary identity') != 1:
     raise SystemExit("identity fault seam must have one reachable publication boundary")
 PY

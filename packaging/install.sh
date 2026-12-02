@@ -985,10 +985,11 @@ if [[ "$PROFILE" == libvirt && -n "$NETWORK_BINARY" ]]; then
   fi
 fi
 o3k_test_fault_boundary payload
+identity_published=0
 if [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 0 ]]; then
   "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
     || { echo "Early Access installation-local trust provisioning failed before storage scope admission" >&2; exit 1; }
-  o3k_test_fault_boundary identity
+  identity_published=1
 elif [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 1 ]]; then
   "$PREFIX/bin/o3k" installation-local-verify --data-root "$DATA_DIR" \
     || { echo "existing Early Access installation-local trust verification failed before storage scope admission" >&2; exit 1; }
@@ -1008,7 +1009,11 @@ elif [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 2 ]]; then
       }
     "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
       || { echo "interrupted Early Access installation-local trust provisioning failed before storage scope admission" >&2; exit 1; }
+    identity_published=1
   fi
+fi
+if [[ "$identity_published" == 1 ]]; then
+  o3k_test_fault_boundary identity
 fi
 if [[ "$STORAGE_ENABLED" == 1 ]]; then
   # This is needed both when the storage environment is first published and
