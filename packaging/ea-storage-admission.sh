@@ -35,6 +35,14 @@ o3k_check_lvm_pre_admission() {
     return 2
   }
   [[ -n "$inventory" ]] || { echo "configured storage VG has no logical volume" >&2; return 2; }
+  # A fresh transaction cannot prove that an already-populated VG was created
+  # by this invocation.  Even an untagged thin pool with the expected name may
+  # be foreign operator storage, so fail closed and require the documented
+  # disposable-storage rebuild path rather than adopting it.
+  if [[ "$mode" == fresh ]]; then
+    echo "fresh storage admission refuses pre-existing logical volumes; clean rebuild is required" >&2
+    return 2
+  fi
   # Fresh commissioning may use an explicitly configured dedicated VG.  The
   # selected scope is admissible only when its complete inventory is exactly
   # the requested thin pool; any other LV is foreign/ambiguous.  Fresh scope
