@@ -33,14 +33,29 @@ transport, provisioning authority, rotation rules and security review are
 accepted, the listener and credential path remain unimplemented and remote
 enrollment remains fail-closed.
 
+This proposed remote enrollment credential is distinct from the existing
+installation bootstrap secret. The existing secret remains local-only: it is
+used by the current installer/controller bootstrap channel and is never copied
+to a remote host, accepted on the remote HTTPS listener, or returned through an
+API. The proposed credential is a separate, per-attempt bearer verifier whose
+only remote transport is the explicitly enabled, certificate-validated HTTPS
+management listener described above; its out-of-band delivery channel is an
+operator-controlled provisioning boundary, not an O3K API or a proxy for the
+local secret. No implementation may treat one credential as interchangeable
+with the other.
+
 ## Proposed protocol
 
-`POST /o3k/v1/bootstrap/init` remains controller-mediated. It is authenticated
-with the existing installation bootstrap secret over the controller's local
-bootstrap channel; it is not a public unauthenticated endpoint. The server
-resolves installation and site identity from that authenticated installation
-record and configuration. Client-supplied installation/site fields are not
-authority and are rejected if present or mismatched.
+`POST /o3k/v1/bootstrap/init` remains controller-mediated. For the existing
+local workflow it is authenticated with the existing installation bootstrap
+secret over the controller's local bootstrap channel. A future remote workflow
+would authenticate the same operation with the distinct, per-attempt
+credential over the explicitly enabled HTTPS management listener; it would not
+accept the local secret remotely. In either case it is not a public
+unauthenticated endpoint. The server resolves installation and site identity
+from the authenticated installation record and configuration. Client-supplied
+installation/site fields are not authority and are rejected if present or
+mismatched.
 
 The proposed request is JSON (all identifiers are lowercase canonical strings):
 
