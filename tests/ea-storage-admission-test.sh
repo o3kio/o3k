@@ -10,6 +10,8 @@ cat >"$temporary/config/installation-identity.json" <<'JSON'
 JSON
 printf '%064d\n' 0 >"$temporary/config/storage/ownership.key"
 chmod 0600 "$temporary/config/storage/ownership.key"
+printf 'o3k-storage-provisioning-v1\nvg=vg-test\npool=pool\n' >"$temporary/config/storage/provisioning-attestation"
+chmod 0600 "$temporary/config/storage/provisioning-attestation"
 
 LVS_INVENTORY='pool:twi-a-tz--'
 LVS_TAGS=''
@@ -23,9 +25,18 @@ lvs() {
 }
 vgs() { printf '%s\n' "$VGS_TAGS"; }
 command() { [[ "$1" == -v ]] || return 2; return 0; }
+stat() {
+  if [[ "$*" == *provisioning-attestation* ]]; then
+    printf '0:0:600\n'
+  else
+    builtin command stat "$@"
+  fi
+}
 
+o3k_check_lvm_pre_admission fresh "$temporary/config" vg-test pool o3k
+rm -f "$temporary/config/storage/provisioning-attestation"
 if o3k_check_lvm_pre_admission fresh "$temporary/config" vg-test pool o3k 2>/dev/null; then
-  echo 'fresh admission adopted a pre-existing untagged thin pool' >&2
+  echo 'fresh admission adopted an unproven untagged thin pool' >&2
   exit 1
 fi
 

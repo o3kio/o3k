@@ -509,3 +509,18 @@ publication are release-gated evidence steps, tracked in
 [`docs/plan/alpha-2-release.md`](plan/alpha-2-release.md) (the release-model
 changes) and [`docs/plan/one-line-installer.md`](plan/one-line-installer.md)
 (the original one-line installer milestone record).
+### Fresh native-storage admission
+
+When an operator prepares a dedicated VG and thin pool before a fresh Early
+Access installation, the storage setup transaction must write a root-owned
+`0600` attestation at `storage/provisioning-attestation` containing:
+
+```
+o3k-storage-provisioning-v1
+vg=<configured VG>
+pool=<configured thin pool>
+```
+
+The installer verifies this binding before publishing O3K ownership tags. A
+pre-existing untagged VG/thin pool without the attestation is ambiguous and is
+rejected; use the documented disposable-storage rebuild procedure instead.
