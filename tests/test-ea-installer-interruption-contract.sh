@@ -3,12 +3,20 @@ set -Eeuo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 script="$root/tests/ea-installer-interruption-prereq.sh"
 installer="$root/packaging/install.sh"
+guest_helper="$root/tests/ea-qualification/dev-package-guest-install.sh"
 # The optional compute/network and native-storage tiers are source-ordered
 # here; installer conditionals determine whether each hook applies.
 grep -Fq 'verify-release-bundle.sh' "$script"
 grep -Fq 'authorized_disposable=true' "$script"
 grep -Fq 'canonical_device=' "$script"
 grep -Fq 'stable_id=' "$script"
+# The guest helper must pass a verified blank device to the installer.  LVM
+# publication belongs to the install transaction so interruption/resume can
+# validate its durable UUIDs; the helper must never precreate/adopt a VG.
+grep -Fq 'export O3K_STORAGE_DEVICE=' "$guest_helper"
+! grep -Fq 'pvcreate ' "$guest_helper"
+! grep -Fq 'vgcreate ' "$guest_helper"
+! grep -Fq 'lvcreate ' "$guest_helper"
 grep -Fq 'existing_vg_uuid=' "$installer"
 grep -Fq 'existing_pool_uuid=' "$installer"
 grep -Fq 'refusing ambiguous resume' "$installer"
