@@ -5,7 +5,7 @@ import json
 import pathlib
 import sys
 
-if len(sys.argv) != 5:
+if len(sys.argv) != 6:
     raise SystemExit(2)
 root = pathlib.Path(sys.argv[1])
 expected, foreign_before, local_digest, guest_digest = sys.argv[2:]
