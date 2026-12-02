@@ -125,11 +125,15 @@ o3k_check_raw_storage_device() {
   local device="$1"
   [[ "$device" =~ ^/dev/[A-Za-z0-9._/-]+$ && "$device" != */..* ]] || return 2
   [[ -b "$device" ]] || return 2
-  [[ "$(lsblk -nrpo TYPE "$device" 2>/dev/null)" == disk ]] || return 2
-  [[ -z "$(lsblk -nrpo NAME "$device" 2>/dev/null | awk -v d="$device" '$0 != d {print}')" ]] || return 2
-  [[ -z "$(findmnt -rn -S "$device" -o TARGET 2>/dev/null)" ]] || return 2
-  [[ -z "$(wipefs -n "$device" 2>/dev/null | awk 'NF')" ]] || return 2
-  [[ -z "$(blkid "$device" 2>/dev/null)" ]] || return 2
+  local canonical
+  canonical="$(readlink -f -- "$device" 2>/dev/null)" || return 2
+  [[ -b "$canonical" ]] || return 2
+  [[ "$(lsblk -nrpo TYPE "$canonical" 2>/dev/null)" == disk ]] || return 2
+  [[ -z "$(lsblk -nrpo NAME "$canonical" 2>/dev/null | while read -r child; do [[ "$(readlink -f -- "$child" 2>/dev/null)" == "$canonical" ]] || printf '%s\n' "$child"; done)" ]] || return 2
+  [[ -z "$(findmnt -rn -S "$canonical" -o TARGET 2>/dev/null)" ]] || return 2
+  [[ -z "$(wipefs -n "$canonical" 2>/dev/null | awk 'NF')" ]] || return 2
+  [[ -z "$(blkid "$canonical" 2>/dev/null)" ]] || return 2
+  udevadm info --query=property --name "$canonical" 2>/dev/null | grep -Eq '^(ID_SERIAL|ID_WWN)=[^[:space:]]+$' || return 2
   return 0
 }
 

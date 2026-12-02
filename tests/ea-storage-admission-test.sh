@@ -5,6 +5,8 @@ source "$ROOT/packaging/ea-storage-admission.sh"
 grep -Fq 'o3k_check_raw_storage_device()' "$ROOT/packaging/ea-storage-admission.sh"
 grep -Fq 'lsblk -nrpo TYPE' "$ROOT/packaging/ea-storage-admission.sh"
 grep -Fq 'wipefs -n' "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq 'readlink -f' "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq 'ID_SERIAL|ID_WWN' "$ROOT/packaging/ea-storage-admission.sh"
 temporary="$(mktemp -d)"
 trap 'rm -rf -- "$temporary"' EXIT
 mkdir -p "$temporary/config/storage"
