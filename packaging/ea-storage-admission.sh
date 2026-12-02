@@ -133,6 +133,18 @@ o3k_check_raw_storage_device() {
   return 0
 }
 
+o3k_write_storage_transaction() {
+  local path="$1" artifact="$2" installation="$3" device="$4" vg="$5" pool="$6"
+  [[ "$path" = /* && "$artifact" =~ ^[0-9a-f]{64}$ && -n "$installation" ]] || return 2
+  mkdir -p "$(dirname "$path")" || return 2
+  chmod 0700 "$(dirname "$path")" || return 2
+  umask 077
+  printf 'o3k-storage-transaction-v2\nartifact_sha256=%s\ninstallation_id=%s\ndevice=%s\nvg=%s\npool=%s\nphase=disk-selected\n' \
+    "$artifact" "$installation" "$device" "$vg" "$pool" >"$path" || return 2
+  if [[ "$EUID" == 0 ]]; then chown root:root "$path" || return 2; fi
+  chmod 0600 "$path"
+}
+
 o3k_check_storage_admission() {
   local mode="$1" root="$2" vg="$3" pool="$4" namespace="$5" path
   if [[ "$mode" == fresh ]]; then

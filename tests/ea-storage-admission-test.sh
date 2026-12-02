@@ -8,6 +8,12 @@ grep -Fq 'wipefs -n' "$ROOT/packaging/ea-storage-admission.sh"
 temporary="$(mktemp -d)"
 trap 'rm -rf -- "$temporary"' EXIT
 mkdir -p "$temporary/config/storage"
+chown() { return 0; }
+install() { command install "$@"; }
+transaction="$temporary/config/storage/transaction"
+o3k_write_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool
+grep -Fqx 'phase=disk-selected' "$transaction"
+grep -Fqx 'artifact_sha256=0000000000000000000000000000000000000000000000000000000000000001' "$transaction"
 cat >"$temporary/config/installation-identity.json" <<'JSON'
 {"payload":{"installation_id":"install-test"}}
 JSON
