@@ -86,8 +86,19 @@ o3k_check_lvm_pre_admission() {
       pool_owned=1
     fi
   done <<<"$pool_tags"
-  if [[ "$mode" != fresh && ( "$vg_owned" != 1 || "$pool_owned" != 1 ) ]]; then
+  # A tag publication is not atomic across the VG and thin pool.  An
+  # interrupted transaction may therefore have published either tag first.
+  # For an authenticated interrupted transaction, accept only the expected
+  # tags when at least one marker proves that this VG/pool was claimed by this
+  # installation.  A zero-tag scope is ambiguous (it may be foreign state)
+  # and must use the documented clean rebuild. Completed invocations require
+  # both markers; they must never silently repair an incomplete scope.
+  if [[ "$mode" == existing && ( "$vg_owned" != 1 || "$pool_owned" != 1 ) ]]; then
     echo "continuation storage scope is missing its authenticated VG or thin-pool ownership tag" >&2
+    return 2
+  fi
+  if [[ "$mode" == interrupted && "$vg_owned" != 1 && "$pool_owned" != 1 ]]; then
+    echo "interrupted storage scope has no authenticated ownership marker; clean rebuild is required" >&2
     return 2
   fi
   [[ "$mode" == fresh || "$mode" == existing || "$mode" == interrupted ]] || return 2

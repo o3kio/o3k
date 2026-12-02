@@ -54,20 +54,26 @@ expected_vg="o3k_storage_$(o3k_storage_scope_digest "$temporary/config/installat
 expected_pool="o3k_pool_$(o3k_storage_scope_digest "$temporary/config/installation-identity.json" "$temporary/config/storage/ownership.key" o3k pool)"
 VGS_TAGS=''
 LVS_TAGS="$expected_pool"
-if o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k 2>/dev/null; then
-  echo 'continuation admitted without the authenticated VG ownership tag' >&2
-  exit 1
-fi
+o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k
 VGS_TAGS="$expected_vg"
 LVS_TAGS=''
-if o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k 2>/dev/null; then
-  echo 'continuation admitted without the authenticated thin-pool ownership tag' >&2
-  exit 1
-fi
+o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k
 VGS_TAGS="$expected_vg"
 LVS_TAGS="$expected_pool"
 o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k
+VGS_TAGS=''
+LVS_TAGS=''
+if o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k 2>/dev/null; then
+  echo 'interrupted admission accepted an unclaimed storage scope' >&2
+  exit 1
+fi
+if o3k_check_lvm_pre_admission existing "$temporary/config" vg-test pool o3k 2>/dev/null; then
+  echo 'completed admission repaired a partially published ownership scope' >&2
+  exit 1
+fi
 
+VGS_TAGS="$expected_vg"
+LVS_TAGS="$expected_pool"
 if o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool other-project 2>/dev/null; then
   echo 'continuation admitted with a mismatched project/resource namespace' >&2
   exit 1
