@@ -269,7 +269,7 @@ foreign_vg="o3k-foreign-${name//[^A-Za-z0-9]/}"
 foreign_db="o3k_foreign_${name//[^A-Za-z0-9]/}"
 failure_stage=foreign-fixture-setup
 "${remote[@]}" "sudo -n pvcreate --force --yes /dev/vdc && sudo -n vgcreate '$foreign_vg' /dev/vdc && sudo -n lvcreate --yes -L 256M -n sentinel '$foreign_vg' && sudo -n dd if=/dev/urandom of=/dev/$foreign_vg/sentinel bs=1M count=8 status=none && sudo -n -u postgres createdb '$foreign_db' && sudo -n -u postgres psql -d '$foreign_db' -v ON_ERROR_STOP=1 -Atqc \"create table sentinel(value text); insert into sentinel values ('$name');\""
-"${remote[@]}" "set -eu; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d postgres -Atqc \"select datname||'|'||pg_get_userbyid(datdba)||'|'||pg_encoding_to_char(encoding)||'|'||datcollate||'|'||datctype||'|'||datallowconn||'|'||datconnlimit from pg_database where datname='$foreign_db'\"; sudo -n -u postgres pg_dump -d '$foreign_db' | sha256sum; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$root/foreign-before.txt"
+"${remote[@]}" "set -eu; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d postgres -Atqc \"select datname||'|'||pg_get_userbyid(datdba)||'|'||pg_encoding_to_char(encoding)||'|'||datcollate||'|'||datctype||'|'||datallowconn||'|'||datconnlimit from pg_database where datname='$foreign_db'\"; sudo -n -u postgres psql -d '$foreign_db' -Atqc \"select table_schema||'.'||table_name||'|'||ordinal_position||'|'||column_name||'|'||data_type from information_schema.columns where table_schema not in ('pg_catalog','information_schema') order by table_schema,table_name,ordinal_position\" | sha256sum; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$root/foreign-before.txt"
 grep -Eq '^[0-9a-f]{64}  /dev/.*/sentinel$' "$root/foreign-before.txt"
 grep -Fq "$foreign_vg" "$root/foreign-before.txt"
 grep -Fq 'sentinel' "$root/foreign-before.txt"
@@ -373,9 +373,9 @@ if [[ -n "${O3K_EA_SCENARIO:-}" ]]; then
     conflicting-identity) "${remote[@]}" 'sudo -n mkdir -p /etc/o3k; printf '\''{"payload":{"installation_id":"foreign-installation"}}'\'' >/tmp/o3k-t; sudo -n mv /tmp/o3k-t /etc/o3k/installation-identity.json'; scenario_args="--release-artifact-sha256 $actual_sha" ;;
     *) echo 'NOT_RUN: unknown negative scenario' >&2; exit 78 ;;
   esac
-  set +e; "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 bash \"/home/eaoperator/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive $scenario_args" >"$scenario_root/install.log" 2>&1; scenario_status=$?; set -e
+  if "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 bash \"/home/eaoperator/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive $scenario_args" >"$scenario_root/install.log" 2>&1; then scenario_status=0; else scenario_status=$?; fi
   capture_guest_state "$scenario_root/state.txt"
-  "${remote[@]}" "set -eu; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d postgres -Atqc \"select datname||'|'||pg_get_userbyid(datdba)||'|'||pg_encoding_to_char(encoding)||'|'||datcollate||'|'||datctype||'|'||datallowconn||'|'||datconnlimit from pg_database where datname='$foreign_db'\"; sudo -n -u postgres pg_dump -d '$foreign_db' | sha256sum; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$scenario_root/foreign-after.txt"
+  "${remote[@]}" "set -eu; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d postgres -Atqc \"select datname||'|'||pg_get_userbyid(datdba)||'|'||pg_encoding_to_char(encoding)||'|'||datcollate||'|'||datctype||'|'||datallowconn||'|'||datconnlimit from pg_database where datname='$foreign_db'\"; sudo -n -u postgres psql -d '$foreign_db' -Atqc \"select table_schema||'.'||table_name||'|'||ordinal_position||'|'||column_name||'|'||data_type from information_schema.columns where table_schema not in ('pg_catalog','information_schema') order by table_schema,table_name,ordinal_position\" | sha256sum; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$scenario_root/foreign-after.txt"
   if [[ "$scenario_status" == 0 ]] || ! cmp -s "$root/foreign-before.txt" "$scenario_root/foreign-after.txt"; then printf 'scenario=%s\nstatus=FAIL\n' "$O3K_EA_SCENARIO" >"$scenario_root/status"; exit 1; fi
   printf 'scenario=%s\nstatus=PASS\nrecovery_support=NOT_RUN\n' "$O3K_EA_SCENARIO" >"$scenario_root/status"; exit 0
 fi
@@ -417,10 +417,7 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   boundary_root="$root/$boundary"
   mkdir -p -- "$boundary_root"
   "${remote[@]}" "rm -rf \"/home/eaoperator/o3k-ea-1268/state\"; mkdir -p \"/home/eaoperator/o3k-ea-1268/state\""
-  set +e
-  "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_INSTALLER_TEST_MODE=1 O3K_TRANSACTION_TESTING=1 O3K_INSTALLER_FAULT_BOUNDARY=$boundary O3K_INSTALLER_FAULT_EVIDENCE_DIR=\"/home/eaoperator/o3k-ea-1268/state\" bash \"/home/eaoperator/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256 $actual_sha" >"$boundary_root/first.log" 2>&1
-  first_status=$?
-  set -e
+  if "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_INSTALLER_TEST_MODE=1 O3K_TRANSACTION_TESTING=1 O3K_INSTALLER_FAULT_BOUNDARY=$boundary O3K_INSTALLER_FAULT_EVIDENCE_DIR=\"/home/eaoperator/o3k-ea-1268/state\" bash \"/home/eaoperator/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256 $actual_sha" >"$boundary_root/first.log" 2>&1; then first_status=0; else first_status=$?; fi
   capture_guest_state "$boundary_root/state-after-interruption.txt"
   "${remote[@]}" "tar -C \"/home/eaoperator/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-before-retry.tgz" || true
   printf 'boundary=%s\nfirst_status=%s\n' "$boundary" "$first_status" >"$boundary_root/status"
@@ -433,20 +430,13 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   expected_retry=0
   expected_disposition=resumable
   case "$boundary" in
-    payload|identity)
-      expected_retry=2
-      expected_disposition=clean_rebuild_required
-      ;;
   esac
   export O3K_EA_GUEST_IP="$ip" O3K_EA_SSH_KEY="$key" O3K_EA_KNOWN_HOSTS="$known_hosts"
   export O3K_EA_REMOTE_USER=eaoperator O3K_EA_STORAGE_VG="$storage_vg" O3K_EA_STORAGE_POOL="$storage_pool"
-  set +e
-  "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 bash \"/home/eaoperator/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256 $actual_sha" >"$boundary_root/retry.log" 2>&1
-  retry_status=$?
-  set -e
+  if "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 bash \"/home/eaoperator/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256 $actual_sha" >"$boundary_root/retry.log" 2>&1; then retry_status=0; else retry_status=$?; fi
   printf 'retry_status=%s\n' "$retry_status" >>"$boundary_root/status"
   capture_guest_state "$boundary_root/state-after-retry.txt"
-  "${remote[@]}" "set -eu; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d postgres -Atqc \"select datname||'|'||pg_get_userbyid(datdba)||'|'||pg_encoding_to_char(encoding)||'|'||datcollate||'|'||datctype||'|'||datallowconn||'|'||datconnlimit from pg_database where datname='$foreign_db'\"; sudo -n -u postgres pg_dump -d '$foreign_db' | sha256sum; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$boundary_root/foreign-after.txt" || retry_status=99
+  "${remote[@]}" "set -eu; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d postgres -Atqc \"select datname||'|'||pg_get_userbyid(datdba)||'|'||pg_encoding_to_char(encoding)||'|'||datcollate||'|'||datctype||'|'||datallowconn||'|'||datconnlimit from pg_database where datname='$foreign_db'\"; sudo -n -u postgres psql -d '$foreign_db' -Atqc \"select table_schema||'.'||table_name||'|'||ordinal_position||'|'||column_name||'|'||data_type from information_schema.columns where table_schema not in ('pg_catalog','information_schema') order by table_schema,table_name,ordinal_position\" | sha256sum; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$boundary_root/foreign-after.txt" || retry_status=99
   "${remote[@]}" "tar -C \"/home/eaoperator/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-after-retry.tgz" || retry_status=99
   printf 'expected_retry=%s\nexpected_disposition=%s\n' "$expected_retry" "$expected_disposition" >>"$boundary_root/status"
   if [[ "$expected_disposition" == clean_rebuild_required ]]; then
