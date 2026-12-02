@@ -222,7 +222,7 @@ test "\$dev" != "/dev/\$rootpk"
 rows=
 for i in \$(seq 1 30); do
   rows=\$(lsblk -dn -o NAME,TYPE,SERIAL,SIZE | awk -v want="\${dev#/dev/}" '\$1==want && \$2=="disk" {print}')
-  [ "\$(printf '%s\n' "\$rows" | wc -l)" -eq 1 ] && break
+  [ -n "\$rows" ] && [ "\$(printf '%s\n' "\$rows" | wc -l)" -eq 1 ] && break
   sleep 2
 done
 test "\$(printf '%s\n' "\$rows" | wc -l)" -eq 1
@@ -251,7 +251,7 @@ test "\$dev" != "/dev/\$rootpk"
 rows=
 for i in \$(seq 1 30); do
   rows=\$(lsblk -dn -o NAME,TYPE,SERIAL,SIZE | awk -v want="\${dev#/dev/}" '\$1==want && \$2=="disk" {print}')
-  [ "\$(printf '%s\n' "\$rows" | wc -l)" -eq 1 ] && break
+  [ -n "\$rows" ] && [ "\$(printf '%s\n' "\$rows" | wc -l)" -eq 1 ] && break
   sleep 2
 done
 test "\$(printf '%s\n' "\$rows" | wc -l)" -eq 1
