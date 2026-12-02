@@ -36,12 +36,18 @@ if [[ -z "${O3K_EA_BOUNDARY:-}" ]]; then
 fi
 ea_guest_validate_host_prereqs || exit $?
 pool_root_realpath="$(realpath -e -- "$O3K_EA_POOL_TARGET")"
+campaign_pool_target=''
 for _ in $(seq 1 16); do
   campaign_pool_target="$pool_root_realpath/o3k-ea-boundary-${RANDOM}-${RANDOM}"
   [[ "$campaign_pool_target" == "$pool_root_realpath"/* && ! -e "$campaign_pool_target" && ! -L "$campaign_pool_target" ]] || continue
-  sudo -n install -d -o "$(id -u)" -g kvm -m 0750 -- "$campaign_pool_target" || { echo 'NOT_RUN: cannot create owned campaign child' >&2; exit 78; }
-  break
+  if sudo -n mkdir -- "$campaign_pool_target"; then
+    break
+  fi
+  campaign_pool_target=''
 done
+[[ -n "$campaign_pool_target" ]] || { echo 'NOT_RUN: exhausted campaign child allocation attempts' >&2; exit 78; }
+sudo -n chown "$(id -u):kvm" -- "$campaign_pool_target" || { echo 'NOT_RUN: cannot assign campaign child ownership' >&2; exit 78; }
+sudo -n chmod 0750 -- "$campaign_pool_target" || { echo 'NOT_RUN: cannot assign campaign child mode' >&2; exit 78; }
 [[ -d "$campaign_pool_target" && ! -L "$campaign_pool_target" && "$(realpath -e -- "$campaign_pool_target")" == "$pool_root_realpath"/* ]] || { echo 'NOT_RUN: unsafe campaign child' >&2; exit 78; }
 [[ "$(stat -c '%u:%G:%a' "$campaign_pool_target")" == "$(id -u):kvm:750" ]] || { echo 'NOT_RUN: unsafe campaign child ownership' >&2; exit 78; }
 [[ -z "$(find "$campaign_pool_target" -mindepth 1 -maxdepth 1 -print -quit)" ]] || { echo 'NOT_RUN: campaign child is not empty' >&2; exit 78; }

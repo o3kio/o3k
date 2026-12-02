@@ -1,7 +1,15 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ea-installer-boundary-guest.sh"
-grep -Fq 'sudo -n install -d -o "$(id -u)" -g kvm -m 0750' "$script"
+root="$(mktemp -d)"; outside="$(mktemp -d)"; trap 'rmdir "$root" "$outside" 2>/dev/null || true' EXIT
+mkdir "$root/existing"
+if mkdir -- "$root/existing" 2>/dev/null; then echo 'existing path was accepted' >&2; exit 1; fi
+ln -s "$outside" "$root/link"
+if [[ "$(realpath -e "$root/link")" == "$(realpath -e "$root")"/* ]]; then echo 'symlink escaped containment' >&2; exit 1; fi
+if [[ "$(realpath -e "$outside")" == "$(realpath -e "$root")"/* ]]; then echo 'outside-root fixture invalid' >&2; exit 1; fi
+grep -Fq 'sudo -n mkdir -- "$campaign_pool_target"' "$script"
+grep -Fq "exhausted campaign child allocation attempts" "$script"
+grep -Fq 'sudo -n chown "$(id -u):kvm"' "$script"
 grep -Fq '&& ! -e "$campaign_pool_target" && ! -L "$campaign_pool_target"' "$script"
 grep -Fq 'realpath -e -- "$campaign_pool_target"' "$script"
 grep -Fq "stat -c '%u:%G:%a'" "$script"
