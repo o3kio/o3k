@@ -243,7 +243,7 @@ scp_opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o B
 foreign_vg="o3k-foreign-${name//[^A-Za-z0-9]/}"
 foreign_db="o3k_foreign_${name//[^A-Za-z0-9]/}"
 "${remote[@]}" "sudo -n pvcreate --force --yes /dev/vdc && sudo -n vgcreate '$foreign_vg' /dev/vdc && sudo -n lvcreate --yes -L 256M -n sentinel '$foreign_vg' && sudo -n dd if=/dev/urandom of=/dev/$foreign_vg/sentinel bs=1M count=8 status=none && sudo -n -u postgres createdb '$foreign_db' && sudo -n -u postgres psql -d '$foreign_db' -v ON_ERROR_STOP=1 -Atqc \"create table sentinel(value text); insert into sentinel values ('$name');\""
-"${remote[@]}" "sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$root/foreign-before.txt"
+"${remote[@]}" "set -e; printf '%s\\n' foreign-state-v1; sha256sum /dev/$foreign_vg/sentinel; lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select datname,pg_catalog.pg_get_userbyid(datdba),pg_encoding_to_char(encoding),datcollate,datctype from pg_database where datname = '\''$foreign_db'\'''; sudo -n -u postgres pg_dump --no-owner --no-privileges --format=plain '$foreign_db'" >"$root/foreign-before.txt"
 capture_guest_state() {
   local destination="$1"
   "${remote[@]}" "sudo -n env HOME=/home/eaoperator O3K_OPERATOR_HOME=/home/eaoperator O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool bash -s" >"$destination" <<'REMOTE_STATE'
@@ -378,13 +378,15 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   set -e
   printf 'retry_status=%s\n' "$retry_status" >>"$boundary_root/status"
   capture_guest_state "$boundary_root/state-after-retry.txt"
-  "${remote[@]}" "sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$boundary_root/foreign-after.txt" || retry_status=99
+  "${remote[@]}" "set -e; printf '%s\\n' foreign-state-v1; sha256sum /dev/$foreign_vg/sentinel; lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select datname,pg_catalog.pg_get_userbyid(datdba),pg_encoding_to_char(encoding),datcollate,datctype from pg_database where datname = '\''$foreign_db'\'''; sudo -n -u postgres pg_dump --no-owner --no-privileges --format=plain '$foreign_db'" >"$boundary_root/foreign-after.txt" || retry_status=99
   "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-after-retry.tgz" || retry_status=99
   if [[ "$retry_status" == 0 ]]; then
     python3 - "$boundary_root/post-retry-snapshot.json" "$actual_sha" "$O3K_EA_SOURCE_SHA" "$O3K_EA_TREE_SHA" "$expected_bundle_manifest_sha256" "$O3K_EA_EXPECTED_MIGRATIONS_SHA256" "$boundary_root/state-before-retry.txt" "$boundary_root/state-after-retry.txt" "$root/foreign-before.txt" "$boundary_root/foreign-after.txt" "$storage_vg" "$storage_pool" <<'PY' || retry_status=99
 import hashlib, json, pathlib, sys
-out, artifact, source, tree, expected_manifest_digest, expected_migration_digest, interrupted_state, state, before, after, storage_vg, storage_pool = sys.argv[1:]
-text = pathlib.Path(state).read_text(encoding="utf-8")
+    out, artifact, source, tree, expected_manifest_digest, expected_migration_digest, interrupted_state, state, before, after, storage_vg, storage_pool = sys.argv[1:]
+    text = pathlib.Path(state).read_text(encoding="utf-8")
+    if pathlib.Path(before).read_bytes() != pathlib.Path(after).read_bytes():
+        raise SystemExit("foreign LVM, database metadata, dump, or sentinel state changed")
 interrupted_text = pathlib.Path(interrupted_state).read_text(encoding="utf-8")
 if "api_readiness_status=0" not in text or "migration_status=0" not in text or "migration_rows_begin" not in text or "migration_rows_end" not in text or "storage_scope_begin" not in text:
     raise SystemExit(1)
@@ -456,7 +458,7 @@ snapshot = {
     "migrations": {"status": "complete", "applied": rows, "digest_sha256": migration_digest},
     "services": {"status": "pass", "observed": services},
     "readiness": {"status": "pass", "api": "healthz", "api_status": 0},
-    "storage_ownership": {"status": "pass", "foreign_resources_unchanged": True, "foreign_fixture_sha256": hashlib.sha256(pathlib.Path(before).read_bytes()).hexdigest(), "volume_group": storage["O3K_STORAGE_VOLUME_GROUP"], "thin_pool": storage["O3K_STORAGE_THIN_POOL"], "vg_tags": observed_vg, "pool_tags": observed_pool},
+        "storage_ownership": {"status": "pass", "foreign_resources_unchanged": pathlib.Path(before).read_bytes() == pathlib.Path(after).read_bytes(), "foreign_fixture_sha256": hashlib.sha256(pathlib.Path(before).read_bytes()).hexdigest(), "foreign_after_sha256": hashlib.sha256(pathlib.Path(after).read_bytes()).hexdigest(), "volume_group": storage["O3K_STORAGE_VOLUME_GROUP"], "thin_pool": storage["O3K_STORAGE_THIN_POOL"], "vg_tags": observed_vg, "pool_tags": observed_pool},
 }
 pathlib.Path(out).write_text(json.dumps(snapshot, sort_keys=True) + "\n", encoding="utf-8")
 PY
