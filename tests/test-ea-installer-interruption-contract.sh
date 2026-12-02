@@ -37,6 +37,10 @@ grep -Fq 'O3K_INSTALL_FAULT_INJECTION' "$installer"
 grep -Fq 'storage_fault_phase() { o3k_install_fault' "$installer"
 grep -Fq 'if [[ "$PROFILE" == libvirt ]]; then' "$installer"
 grep -Fq 'o3k_install_fault ownership-tags-before-transaction-record' "$installer"
+grep -Fq 'o3k_install_fault ownership-ledger-publication' "$installer"
+ledger_line=$(grep -n 'o3k_install_fault ownership-ledger-publication' "$installer" | cut -d: -f1)
+ledger_write_line=$(grep -n 'mv -f -- "\$ledger_tmp" "\$CONFIG_FILE_LEDGER"' "$installer" | cut -d: -f1)
+[[ "$ledger_write_line" -lt "$ledger_line" ]]
 grep -Fq 'completion-marker-before' "$installer"
 grep -Fq 'completion-marker-after' "$installer"
 echo 'EA installer interruption admission contract: PASS'

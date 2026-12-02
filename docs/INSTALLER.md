@@ -524,14 +524,16 @@ available), derived VG/pool names, and phase `disk-selected`.
 o3k-storage-transaction-v2
 artifact_sha256=<authenticated artifact digest>
 installation_id=<canonical installation ID>
-device_major_minor=<major>:<minor>
+device=<canonical whole-disk path>
 device_identity=<stable device identity>
 vg=<derived VG>
 pool=<derived thin pool>
 phase=disk-selected
 ```
 
-The installer verifies this binding before publishing O3K ownership tags. A
+The installer verifies this binding before publishing O3K ownership tags. The
+canonical device path and stable identity are authoritative; major/minor
+numbers are diagnostic only and are not relied upon for admission or resume. A
 Only the exact transaction may resume. Resume requires matching artifact,
 installation identity, device identity, PV/VG/thin-pool UUIDs, names, and a
 valid phase transition. Mismatched, foreign, ambiguous, or corrupt state is

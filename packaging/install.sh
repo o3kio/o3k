@@ -1804,6 +1804,7 @@ if [[ -f "$CONFIG_FILE_LEDGER" ]]; then
 fi
 mv -f -- "$ledger_tmp" "$CONFIG_FILE_LEDGER"
 chmod 0600 "$CONFIG_FILE_LEDGER"
+o3k_install_fault ownership-ledger-publication
 if [[ $EUID -eq 0 && $SYSTEM_INSTALL -eq 1 ]]; then
   chown -R o3k:o3k-compute "$DATA_DIR"
   chown -R o3k:o3k "$LOG_DIR"
