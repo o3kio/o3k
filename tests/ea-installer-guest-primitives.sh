@@ -16,6 +16,7 @@ o3k_guest_assert_unique_paths() {
   for path in "$@"; do
     [[ -e "$path" || -L "$path" ]] && return 1
   done
+  return 0
 }
 
 o3k_guest_assert_new_transaction() {
@@ -23,4 +24,3 @@ o3k_guest_assert_new_transaction() {
   [[ "$expected_artifact" =~ ^[0-9a-fA-F]{64}$ ]] || return 1
   [[ "$transaction_artifact" == "$expected_artifact" ]]
 }
-
