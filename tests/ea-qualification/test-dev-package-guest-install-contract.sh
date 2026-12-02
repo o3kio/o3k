@@ -6,6 +6,8 @@ bash -n "$script"
 grep -Fq 'installation-identity.json' "$script"
 grep -Fq 'cloud-init status --wait' "$script"
 grep -Fq "cloud-init provisioning failed" "$script"
+grep -Fq 'timeout --foreground --signal=TERM --kill-after=30s 30m cloud-init status --wait' "$script"
+grep -Fq 'cloud-init provisioning timed out; guest retained for diagnosis' "$script"
 cloud_wait_line=$(grep -nF 'cloud-init status --wait' "$script" | head -1 | cut -d: -f1)
 apt_line=$(grep -nF 'apt-get update' "$script" | head -1 | cut -d: -f1)
 [[ "$cloud_wait_line" =~ ^[0-9]+$ && "$apt_line" =~ ^[0-9]+$ && "$cloud_wait_line" -lt "$apt_line" ]] || {

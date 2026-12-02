@@ -53,7 +53,16 @@ die(){ echo "guest admission: $*" >&2; exit 1; }
 # can hold the dpkg lock. Wait for its terminal result before package work;
 # never race it or continue after a failed provisioning transaction.
 command -v cloud-init >/dev/null 2>&1 || die 'cloud-init is required for prerequisite synchronization'
-cloud-init status --wait || die 'cloud-init provisioning failed'
+command -v timeout >/dev/null 2>&1 || die 'coreutils timeout is required for prerequisite synchronization'
+set +e
+timeout --foreground --signal=TERM --kill-after=30s 30m cloud-init status --wait
+cloud_init_rc=$?
+set -e
+case "$cloud_init_rc" in
+  0) ;;
+  124|137) die 'cloud-init provisioning timed out; guest retained for diagnosis' ;;
+  *) die "cloud-init provisioning failed (status $cloud_init_rc)" ;;
+esac
 test "$(sha256sum "$archive" | awk '{print $1}')" = "$expected" || die 'archive digest mismatch'
 test "$(sha256sum /var/tmp/o3k-ea-public-key | awk '{print $1}')" = "$expected_key" || die 'guest key fingerprint mismatch'
 openssl pkeyutl -verify -pubin -inkey /var/tmp/o3k-ea-public-key -rawin -in /var/tmp/o3k-ea-statement -sigfile /var/tmp/o3k-ea-signature >/dev/null 2>&1 || die 'admission signature invalid'
