@@ -26,6 +26,11 @@ ea_guest_cleanup_success_owned
 grep -Fq 'suspend evidence-guest' "$preserve_log"
 ! grep -Eq 'destroy|undefine|unexpected rm' "$preserve_log"
 printf '' >"$preserve_log"
+name=evidence-guest guest_uuid=evidence-uuid campaign_success=0
+ea_guest_cleanup_success_owned
+grep -Fq 'suspend evidence-guest' "$preserve_log"
+! grep -Eq 'destroy|undefine|unexpected rm' "$preserve_log"
+printf '' >"$preserve_log"
 name=evidence-guest expected_uuid=evidence-uuid provision_phase=running
 if ea_guest_cleanup_partial_owned 78; then
   echo 'partial cleanup must preserve the failing status' >&2

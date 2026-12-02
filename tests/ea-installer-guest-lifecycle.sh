@@ -78,7 +78,13 @@ ea_guest_cleanup_partial_owned() {
 }
 
 ea_guest_cleanup_success_owned() {
-  [[ "${campaign_success:-0}" == 1 ]] || return 0
+  if [[ "${campaign_success:-0}" != 1 ]]; then
+    # The driver installs this trap once the guest is running. Preserve a
+    # failed campaign here too; it no longer has the earlier partial-setup
+    # trap, and its durable failure state is evidence.
+    ea_guest_preserve_exact "$name" "$guest_uuid" || true
+    return 0
+  fi
   ea_guest_preserve_exact "$name" "$guest_uuid" && return 0
   local current
   current="$(virsh -c qemu:///system domuuid "$name" 2>/dev/null || true)"
