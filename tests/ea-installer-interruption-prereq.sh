@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Real-installer interruption campaign entrypoint for #1268.
+# Real-installer interruption campaign prerequisite check for #1268.
 # This deliberately does not emulate LVM: when run as root on a disposable
 # guest, the caller supplies an authenticated EA bundle and a disposable raw
 # disk via O3K_TEST_BUNDLE/O3K_TEST_DEVICE.  Without those prerequisites the

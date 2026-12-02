@@ -485,7 +485,7 @@ if [[ "$EA_INSTALL" == 1 && "$PROFILE" == libvirt && -n "${O3K_LVM_VOLUME_GROUP:
     else cargo build --release --manifest-path "$ROOT_DIR/Cargo.toml" --bin o3k-storage-bin; STORAGE_BINARY="$ROOT_DIR/target/release/o3k-storage-bin"; fi
   fi
   [[ -x "$STORAGE_BINARY" ]] || { echo "storage binary is not executable: $STORAGE_BINARY" >&2; exit 1; }
-  if [[ -n "${O3K_STORAGE_DEVICE:-}" ]]; then
+  if [[ -n "${O3K_STORAGE_DEVICE:-}" && "$EA_INSTALL_STATE" == fresh ]]; then
     o3k_check_raw_storage_device "$O3K_STORAGE_DEVICE" || {
       echo "raw storage device admission failed; refusing foreign or ambiguous device" >&2
       exit 2
@@ -977,14 +977,18 @@ PY
 )"
   [[ "$installation_id" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo "invalid installation identity for storage transaction" >&2; exit 2; }
   raw_device="$(readlink -f -- "$O3K_STORAGE_DEVICE")"
+  raw_device_identity="$(udevadm info --query=property --name "$raw_device" 2>/dev/null | awk -F= '/^(ID_SERIAL|ID_WWN)=/{print $1 "=" $2; exit}')"
+  [[ -n "$raw_device_identity" ]] || { echo "raw storage device lacks stable identity" >&2; exit 2; }
   if [[ "$EA_INSTALL_STATE" == fresh ]]; then
     [[ ! -e "$storage_transaction" ]] || { echo "fresh storage transaction already exists" >&2; exit 2; }
     install -d -o root -g root -m 0700 "$CONFIG_DIR/storage"
     o3k_write_storage_transaction "$storage_transaction" "$RELEASE_ARTIFACT_SHA256" "$installation_id" "$raw_device" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" || exit 2
+    o3k_update_storage_transaction "$storage_transaction" disk-selected device_identity "$raw_device_identity" || exit 2
   else
     o3k_validate_storage_transaction "$storage_transaction" "$RELEASE_ARTIFACT_SHA256" "$installation_id" "$raw_device" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" || {
       echo "storage transaction is not an exact authenticated continuation" >&2; exit 2;
     }
+    grep -Fxq "device_identity=$raw_device_identity" "$storage_transaction" || { echo "storage device identity changed" >&2; exit 2; }
   fi
   storage_fault_phase() { [[ "${O3K_INSTALL_FAULT_PHASE:-}" == "$1" ]] && { echo "deterministic installer fault at $1" >&2; exit 97; } || true; }
   storage_phase="$(sed -n 's/^phase=//p' "$storage_transaction")"
@@ -1002,7 +1006,8 @@ PY
     [[ "$(pvs --noheadings -o pv_uuid "$raw_device" 2>/dev/null | awk 'NF {print $1}')" == "$pv_uuid" ]] || { echo "storage PV UUID does not match transaction" >&2; exit 2; }
     existing_vg_uuid="$(vgs --noheadings -o vg_uuid --select "vg_name=${O3K_LVM_VOLUME_GROUP}" 2>/dev/null | awk 'NF {print $1}')"
     if [[ -n "$existing_vg_uuid" ]]; then
-      [[ "$(pvs --noheadings -o pv_uuid --select "vg_name=${O3K_LVM_VOLUME_GROUP}" 2>/dev/null | awk 'NF {print $1}')" == "$pv_uuid" ]] || { echo "existing VG is not the exact transaction PV" >&2; exit 2; }
+      echo "existing VG is not durably bound to this transaction; deterministic rebuild is required" >&2
+      exit 2
     else
       vgcreate "$O3K_LVM_VOLUME_GROUP" "$raw_device" >/dev/null
     fi

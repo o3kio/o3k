@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-script="$root/tests/ea-installer-interruption-test.sh"
+script="$root/tests/ea-installer-interruption-prereq.sh"
 installer="$root/packaging/install.sh"
 grep -Fq 'verify-release-bundle.sh' "$script"
 grep -Fq 'authorized_disposable=true' "$script"
