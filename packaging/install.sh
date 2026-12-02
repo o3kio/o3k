@@ -988,6 +988,7 @@ o3k_test_fault_boundary payload
 if [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 0 ]]; then
   "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
     || { echo "Early Access installation-local trust provisioning failed before storage scope admission" >&2; exit 1; }
+  o3k_test_fault_boundary identity
 elif [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 1 ]]; then
   "$PREFIX/bin/o3k" installation-local-verify --data-root "$DATA_DIR" \
     || { echo "existing Early Access installation-local trust verification failed before storage scope admission" >&2; exit 1; }
@@ -1343,7 +1344,6 @@ if [[ "$EA_INSTALL" == 1 ]]; then
   else
     "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
       || { echo "Early Access installation-local trust provisioning failed" >&2; exit 1; }
-    o3k_test_fault_boundary identity
   fi
 fi
 if [[ "$PROFILE" == libvirt ]]; then

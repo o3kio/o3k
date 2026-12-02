@@ -89,6 +89,18 @@ grep -Fq "tail -n 1 \"\$root/foreign-before.txt\" | grep -Eq '^[0-9a-f]{32}$'" "
 grep -Fq 'realpath -e' "$driver"
 grep -Fq 'post-retry-snapshot.json' "$driver"
 grep -Fq 'state-before-first-run.txt' "$driver"
+python3 - "$root/packaging/install.sh" <<'PY'
+import pathlib, sys
+installer = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+start = installer.index('if [[ "$EA_INSTALL" == 1 && "$EA_EXISTING" == 0 ]]; then')
+provision = installer.index('installation-local-provision --data-root "$DATA_DIR"', start)
+identity_fault = installer.index('o3k_test_fault_boundary identity', start)
+storage_fault = installer.index('o3k_test_fault_boundary storage', start)
+if not (provision < identity_fault < storage_fault):
+    raise SystemExit("identity fault seam must follow fresh identity publication and precede storage publication")
+if installer.count('o3k_test_fault_boundary identity') != 1:
+    raise SystemExit("identity fault seam must have one reachable publication boundary")
+PY
 grep -Fq 'out, artifact, source, tree, expected_manifest_digest, expected_migration_digest, interrupted_state, state, foreign_before, foreign_after, storage_vg, storage_pool = sys.argv[1:]' "$driver"
 grep -Fq 'prior and prior != "absent" and prior != current' "$driver"
 grep -Fq 'prior and prior != "absent" and prior != current' "$root/tests/validate-boundary-evidence.py"
