@@ -98,8 +98,8 @@ assert 'install -m 0755 "$BINARIES_DIR/o3k-enrollment-issuer" "$OUT_DIR/bin/o3k-
 assert 'cargo build --release --locked --bin o3k-enrollment-issuer' in binary_builder
 assert 'o3k-enrollment-issuer o3k-storage > SHA256SUMS' in binary_builder
 qualification = (root / "tests/ea-qualification/ea-testlab.sh").read_text()
-assert '"ea@$ip" "$@"' in qualification
-assert '- name: ea' in qualification
+assert '"eaoperator@$ip" "$@"' in qualification
+assert '- name: eaoperator' in qualification
 assert '- name: o3k\n' not in qualification
 PY
 bash "$ROOT/packaging/get-o3k-worker/sync.sh" --check
@@ -174,7 +174,7 @@ assert '/usr/local/libexec/o3k-sync-storage-epoch "$epoch"' in wrapper
 PY
 grep -Fq 'o3k-enrollment-issuer" --export-ca' "$ROOT/packaging/install.sh"
 grep -Fq 'O3K_COMPUTE_CLIENT_CA=$COMPUTE_CLIENT_CA' "$ROOT/packaging/install.sh"
-grep -Fq 'O3K_COMPUTE_CONTROL_ENDPOINT=https://127.0.0.1:50051' "$ROOT/packaging/install.sh"
+grep -Fq 'O3K_COMPUTE_CONTROL_ENDPOINT=$CONTROLLER_ENDPOINT' "$ROOT/packaging/install.sh"
 grep -Fq 'compute-client-ca.pem' "$ROOT/packaging/install.sh"
 grep -Fq 'install -d -m 0750 -o root -g o3k "$CONFIG_DIR/ea"' "$ROOT/packaging/install.sh"
 grep -Fq 'Some("--export-ca")' "$ROOT/bins/o3k-enrollment-issuer/src/main.rs"
