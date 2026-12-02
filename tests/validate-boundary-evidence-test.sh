@@ -63,6 +63,22 @@ validate() {
     "$root/foreign-before.txt" "$root/artifact.sha256" "$root/guest-artifact.sha256"
 }
 validate
+cp "$root/post-retry-snapshot.json" "$root/post-retry-snapshot.original"
+python3 - "$root/post-retry-snapshot.json" <<'PY'
+import json, sys
+p=sys.argv[1]; d=json.load(open(p)); d["transaction"]["paths"]=["/etc/shadow"]; json.dump(d,open(p,"w"))
+PY
+if validate; then
+  echo 'validator accepted an unowned absolute transaction path' >&2; exit 1
+fi
+python3 - "$root/post-retry-snapshot.json" <<'PY'
+import json, sys
+p=sys.argv[1]; d=json.load(open(p)); d["transaction"]["paths"]=["../etc/passwd"]; json.dump(d,open(p,"w"))
+PY
+if validate; then
+  echo 'validator accepted a transaction path traversal' >&2; exit 1
+fi
+cp "$root/post-retry-snapshot.original" "$root/post-retry-snapshot.json"
 cp "$root/state-before-retry.txt" "$root/state-before-retry.original"
 cp "$root/state-after-retry.txt" "$root/state-after-retry.original"
 python3 - "$root/state-before-retry.txt" <<'PY'
