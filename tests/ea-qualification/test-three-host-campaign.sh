@@ -13,7 +13,12 @@ case "$*" in
   "token issue -f json") echo '{"id":"token"}' ;;
   "endpoint list -f json") echo '[{"Service":"compute"}]' ;;
   "compute service list -f json") echo '[{"Host":"host-1","State":"up","Status":"enabled"},{"Host":"host-2","State":"up","Status":"enabled"},{"Host":"host-3","State":"up","Status":"enabled"}]' ;;
-  "resource provider list --sort-column name -f json") echo '[{"uuid":"11111111-1111-1111-1111-111111111111","name":"host-1","generation":1},{"uuid":"22222222-2222-2222-2222-222222222222","name":"host-2","generation":2},{"uuid":"33333333-3333-3333-3333-333333333333","name":"host-3","generation":3}]' ;;
+  "resource provider list --sort-column name -f json")
+    if [[ "${EA_FAKE_MODE:-}" == extra-provider ]]; then
+      echo '[{"uuid":"11111111-1111-1111-1111-111111111111","name":"host-1","generation":1},{"uuid":"22222222-2222-2222-2222-222222222222","name":"host-2","generation":2},{"uuid":"33333333-3333-3333-3333-333333333333","name":"host-3","generation":3},{"uuid":"44444444-4444-4444-4444-444444444444","name":"host-4","generation":1}]'
+    else
+      echo '[{"uuid":"11111111-1111-1111-1111-111111111111","name":"host-1","generation":1},{"uuid":"22222222-2222-2222-2222-222222222222","name":"host-2","generation":2},{"uuid":"33333333-3333-3333-3333-333333333333","name":"host-3","generation":3}]'
+    fi ;;
   "resource provider stats show -f json") echo '{"vcpus":12,"memory_mb":3072,"disk_gb":60}' ;;
   resource\ provider\ inventory\ list\ *\ -f\ json) echo '[{"resource_class":"VCPU","total":4},{"resource_class":"MEMORY_MB","total":1024},{"resource_class":"DISK_GB","total":20}]' ;;
   resource\ provider\ usage\ show\ *\ -f\ json)
@@ -95,6 +100,14 @@ fi
 }
 [[ "$(jq -r .status "$tmp/evidence/compute-agent-epochs.json")" == NOT_RUN ]] || exit 1
 [[ "$(jq -r .status "$tmp/evidence/qualification-status.json")" == NOT_RUN ]] || exit 1
+if env "${common[@]}" EA_FAKE_MODE=extra-provider EA_EVIDENCE_DIR="$tmp/extra-provider" "$script" evidence; then
+  echo 'unexpected extra provider was accepted' >&2
+  exit 1
+fi
+if env "${common[@]}" EA_EXPECTED_HOSTS=host-1,host-2,wrong-host EA_EVIDENCE_DIR="$tmp/mapping-mismatch" "$script" evidence; then
+  echo 'provider-to-host mapping mismatch was accepted' >&2
+  exit 1
+fi
 chmod g+w "$storage_probe"
 if env "${common[@]}" EA_EVIDENCE_DIR="$tmp/untrusted-probe" "$script" evidence 2>"$tmp/untrusted-probe.stderr"; then
   echo 'group-writable topology probe was accepted' >&2; exit 1

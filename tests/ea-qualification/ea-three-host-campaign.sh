@@ -29,6 +29,21 @@ IFS=',' read -r -a providers <<<"$EA_EXPECTED_PROVIDERS"
 [[ ${#providers[@]} -eq 3 ]] || { echo 'exactly three providers are required' >&2; exit 2; }
 for p in "${providers[@]}"; do [[ "$p" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo 'invalid provider ID' >&2; exit 2; }; done
 [[ "${providers[0]}" != "${providers[1]}" && "${providers[0]}" != "${providers[2]}" && "${providers[1]}" != "${providers[2]}" ]] || { echo 'provider IDs must be distinct' >&2; exit 2; }
+# A Placement root provider is optional and may be present in the API result.
+# If present, its identity must be explicitly supplied; arbitrary additional
+# providers are rejected so a three-host campaign cannot silently qualify a
+# larger or different topology.
+placement_root_id="${EA_PLACEMENT_ROOT_PROVIDER_ID:-}"
+if [[ -n "$placement_root_id" && ! "$placement_root_id" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+  echo 'invalid Placement root provider ID' >&2; exit 2
+fi
+expected_hosts=()
+if [[ -n "${EA_EXPECTED_HOSTS:-}" ]]; then
+  IFS=',' read -r -a expected_hosts <<<"$EA_EXPECTED_HOSTS"
+  [[ "${#expected_hosts[@]}" -eq 3 ]] || { echo 'EA_EXPECTED_HOSTS must list exactly three hosts' >&2; exit 2; }
+  for host in "${expected_hosts[@]}"; do [[ "$host" =~ ^[A-Za-z0-9_.:-]+$ ]] || { echo 'invalid expected compute host' >&2; exit 2; }; done
+  [[ "${expected_hosts[0]}" != "${expected_hosts[1]}" && "${expected_hosts[0]}" != "${expected_hosts[2]}" && "${expected_hosts[1]}" != "${expected_hosts[2]}" ]] || { echo 'expected compute hosts must be distinct' >&2; exit 2; }
+fi
 required_classes="${EA_REQUIRED_RESOURCE_CLASSES:-VCPU,MEMORY_MB,DISK_GB}"
 IFS=',' read -r -a required <<<"$required_classes"
 for class in "${required[@]}"; do [[ "$class" =~ ^[A-Za-z0-9_:-]+$ ]] || { echo 'invalid required resource class' >&2; exit 2; }; done
@@ -59,7 +74,26 @@ preflight() {
   jq -e 'map(select((.State // .state // "" | ascii_downcase) == "up" and ((.Status // .status // "") | ascii_downcase) == "enabled")) | length >= 3' "$EA_EVIDENCE_DIR/compute-services.json" >/dev/null || { echo 'fewer than three enabled/up compute services' >&2; return 1; }
   local expected_json
   expected_json=$(printf '%s\n' "${providers[@]}" | jq -R . | jq -s .)
-  jq -e --argjson expected "$expected_json" 'map(.uuid // .UUID // .id // .ID) as $ids | all($ids[]; tostring | test("^[0-9a-fA-F-]{36}$")) and (($ids | unique | length) == ($ids | length)) and all($expected[]; . as $wanted | ([ $ids[] | select(. == $wanted) ] | length == 1))' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || { echo 'expected providers not present exactly once or IDs malformed/duplicated' >&2; return 1; }
+  jq -e --argjson expected "$expected_json" --arg root "$placement_root_id" '
+    (map(.uuid // .UUID // .id // .ID) | map(tostring)) as $ids |
+    all($ids[]; test("^[0-9a-fA-F-]{36}$")) and (($ids | unique | length) == ($ids | length)) and
+    all($expected[]; . as $wanted | ([ $ids[] | select(. == $wanted) ] | length == 1)) and
+    (if $root == "" then ($ids | length == 3) else (($ids | length == 4) and ([ $ids[] | select(. == $root) ] | length == 1)) end)
+  ' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || { echo 'provider inventory does not contain exactly the expected compute providers plus the explicitly configured Placement root' >&2; return 1; }
+  if ((${#expected_hosts[@]} == 3)); then
+    local host_json
+    host_json=$(printf '%s\n' "${expected_hosts[@]}" | jq -R . | jq -s .)
+    jq -e --argjson expected "$expected_json" --argjson hosts "$host_json" --arg root "$placement_root_id" '
+      [ .[] | select((.uuid // .UUID // .id // .ID | tostring) as $id | ($expected | index($id)) != null) |
+        {id: ((.uuid // .UUID // .id // .ID) | tostring), host: (.name // .Name // .host // .Host // "")} ] as $rows |
+      ($rows | length == 3) and
+      ($rows | map(.id) | unique | length == 3) and
+      ($rows | map(.host)) as $names |
+      ($names | all(. != "")) and (($names | unique | length) == 3) and
+      (all($expected[]; . as $id | ([ $rows[] | select(.id == $id) ] | length == 1))) and
+      (all($hosts[]; . as $host | ([ $rows[] | select(.host == $host) ] | length == 1)))
+    ' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || { echo 'expected provider-to-host mapping is not one-to-one' >&2; return 1; }
+  fi
   jq -e --slurpfile services "$EA_EVIDENCE_DIR/compute-services.json" 'all(.[]; (.name // .Name) as $n | any($services[0][]; ((.Host // .host // "") == $n) and ((.State // .state // "" | ascii_downcase) == "up") and (((.Status // .status // "") | ascii_downcase) == "enabled")))' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || { echo 'canonical providers are not all enabled/up' >&2; return 1; }
   jq -e 'all(.[]; ((.generation // .Generation) != null) and (((.generation // .Generation) | tonumber) >= 0))' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || { echo 'provider generation is missing or invalid' >&2; return 1; }
   sudo -n systemctl is-active --quiet postgresql.service || { echo 'PostgreSQL service is not active' >&2; return 1; }
