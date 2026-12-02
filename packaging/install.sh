@@ -1000,7 +1000,12 @@ PY
   if [[ "$storage_phase" == pv-created ]]; then
     pv_uuid="$(sed -n 's/^pv_uuid=//p' "$storage_transaction")"
     [[ "$(pvs --noheadings -o pv_uuid "$raw_device" 2>/dev/null | awk 'NF {print $1}')" == "$pv_uuid" ]] || { echo "storage PV UUID does not match transaction" >&2; exit 2; }
-    vgcreate "$O3K_LVM_VOLUME_GROUP" "$raw_device" >/dev/null
+    existing_vg_uuid="$(vgs --noheadings -o vg_uuid --select "vg_name=${O3K_LVM_VOLUME_GROUP}" 2>/dev/null | awk 'NF {print $1}')"
+    if [[ -n "$existing_vg_uuid" ]]; then
+      [[ "$(pvs --noheadings -o pv_uuid --select "vg_name=${O3K_LVM_VOLUME_GROUP}" 2>/dev/null | awk 'NF {print $1}')" == "$pv_uuid" ]] || { echo "existing VG is not the exact transaction PV" >&2; exit 2; }
+    else
+      vgcreate "$O3K_LVM_VOLUME_GROUP" "$raw_device" >/dev/null
+    fi
     vg_uuid="$(vgs --noheadings -o vg_uuid "$O3K_LVM_VOLUME_GROUP" | awk 'NF {print $1}')"
     [[ "$vg_uuid" =~ ^[0-9A-Fa-f-]{36}$ ]] || { echo "vgcreate did not produce a stable UUID" >&2; exit 2; }
     o3k_update_storage_transaction "$storage_transaction" vg-created vg_uuid "$vg_uuid" || exit 2
@@ -1010,6 +1015,11 @@ PY
   if [[ "$storage_phase" == vg-created ]]; then
     vg_uuid="$(sed -n 's/^vg_uuid=//p' "$storage_transaction")"
     [[ "$(vgs --noheadings -o vg_uuid "$O3K_LVM_VOLUME_GROUP" 2>/dev/null | awk 'NF {print $1}')" == "$vg_uuid" ]] || { echo "storage VG UUID does not match transaction" >&2; exit 2; }
+    existing_pool_uuid="$(lvs --noheadings -o lv_uuid --select "vg_name=${O3K_LVM_VOLUME_GROUP} && lv_name=${O3K_LVM_THIN_POOL}" 2>/dev/null | awk 'NF {print $1}')"
+    if [[ -n "$existing_pool_uuid" ]]; then
+      echo "existing thin pool found while transaction is vg-created; refusing ambiguous resume" >&2
+      exit 2
+    fi
     lvcreate --type thin-pool --zero y --yes -l 90%FREE -n "$O3K_LVM_THIN_POOL" "$O3K_LVM_VOLUME_GROUP" >/dev/null
     pool_uuid="$(lvs --noheadings -o lv_uuid "$O3K_LVM_VOLUME_GROUP/$O3K_LVM_THIN_POOL" | awk 'NF {print $1}')"
     [[ "$pool_uuid" =~ ^[0-9A-Fa-f-]{36}$ ]] || { echo "lvcreate did not produce a stable UUID" >&2; exit 2; }
