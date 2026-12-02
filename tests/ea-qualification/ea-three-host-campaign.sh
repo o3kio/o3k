@@ -66,8 +66,12 @@ preflight() {
   [[ "${EA_RUNNER_ROLE:-}" == controller ]] || { echo 'preflight must run on active controller (EA_RUNNER_ROLE=controller)' >&2; return 2; }
   : "${EA_API_HEALTH_URL:?EA_API_HEALTH_URL must identify the configured TLS API health endpoint}"
   : "${EA_API_CA_FILE:?EA_API_CA_FILE must identify the installation-local CA bundle}"
+  : "${EA_API_CA_SHA256:?EA_API_CA_SHA256 must bind the configured CA bundle}"
+  [[ "$EA_API_CA_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || { echo 'invalid configured API CA digest' >&2; return 1; }
   [[ -f "$EA_API_CA_FILE" && ! -L "$EA_API_CA_FILE" ]] || { echo 'configured API CA bundle is missing or symlinked' >&2; return 1; }
-  sha256sum "$EA_API_CA_FILE" | awk '{print $1}' >"$EA_EVIDENCE_DIR/api-ca-sha256.txt"
+  api_ca_sha256=$(sha256sum "$EA_API_CA_FILE" | awk '{print $1}')
+  [[ "$api_ca_sha256" == "${EA_API_CA_SHA256,,}" ]] || { echo 'configured API CA bundle digest mismatch' >&2; return 1; }
+  printf '%s\n' "$api_ca_sha256" >"$EA_EVIDENCE_DIR/api-ca-sha256.txt"
   curl --fail --silent --show-error --proto '=https' --tlsv1.2 --cacert "$EA_API_CA_FILE" "$EA_API_HEALTH_URL" >"$EA_EVIDENCE_DIR/api-health.json" || { echo 'TLS API health probe failed' >&2; return 1; }
   openstack token issue -f json >"$EA_EVIDENCE_DIR/authentication.json" || { echo 'authenticated API preflight failed' >&2; return 1; }
   run_os endpoint-list.json endpoint list -f json
