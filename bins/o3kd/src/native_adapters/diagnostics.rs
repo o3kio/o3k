@@ -402,7 +402,7 @@ impl DiagnosticsReader for DiagnosticsReaderAdapter {
                 engine: self.store.backend_name().to_owned(),
                 reason: None,
             }),
-            Ok(health) => Ok(DatabaseDiagnostics {
+            Ok(_) => Ok(DatabaseDiagnostics {
                 status: DiagnosticStatus::Degraded,
                 engine: self.store.backend_name().to_owned(),
                 reason: Some(DiagnosticReason::ReadinessFailed),
@@ -995,7 +995,7 @@ mod tests {
         let adapter = diagnostics_adapter(store);
         let database = adapter.database().await.expect("database diagnostics");
         assert_eq!(database.status, DiagnosticStatus::Healthy);
-        assert_eq!(database.engine, "memory");
+        assert_eq!(database.engine, "sqlite");
         assert_eq!(database.reason, None);
     }
 
