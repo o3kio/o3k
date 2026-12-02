@@ -265,7 +265,7 @@ ssh_guest() {
   # the guest through its DHCP address. Keep both names bound to the exact
   # injected key so OpenSSH never falls back to an unpinned IP lookup.
   local pinned
-  pinned="$(ssh-keygen -F "$domain" -f "$KNOWN_HOSTS" 2>/dev/null | awk 'NF >= 3 {print $2, $3; exit}')"
+  pinned="$(ssh-keygen -F "$domain" -f "$KNOWN_HOSTS" 2>/dev/null | awk '!/^#/ && NF >= 3 {print $2, $3; exit}')"
   [[ "$pinned" =~ ^ssh-ed25519[[:space:]][A-Za-z0-9+/=]+$ ]] || {
     echo "missing or malformed pinned host key for $domain" >&2
     return 1

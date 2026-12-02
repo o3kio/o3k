@@ -4,6 +4,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 bash -n "$here/dev-package-guest-install.sh"
 grep -Fq 'StrictHostKeyChecking=yes' "$here/dev-package-guest-install.sh"
 grep -Fq 'HostKeyAlias=' "$here/dev-package-guest-install.sh"
+grep -Fq "awk '!/^#/ && NF >= 3 {print \$2, \$3; exit}'" "$here/ea-testlab.sh"
 grep -Fq -- '--installation-security-profile early-access-v1' "$here/dev-package-guest-install.sh"
 grep -Fq -- '--release-artifact-sha256 "$expected"' "$here/dev-package-guest-install.sh"
 grep -Fq 'expected_installer' "$here/dev-package-guest-install.sh"
