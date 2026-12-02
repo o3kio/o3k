@@ -49,10 +49,27 @@ PY
 # Cleanup is deliberately exact-identity scoped. Callers provide DOMAIN,
 # EXPECTED_UUID, DISK, STORAGE_DISK, SEED and (for successful runs) FIXTURE_DISK
 # as globals. Unknown or ambiguous domains are preserved.
+ea_guest_preserve_exact() {
+  [[ "${O3K_EA_PRESERVE_GUEST:-1}" == 1 ]] || return 1
+  local observed_uuid state
+  observed_uuid="$(virsh -c qemu:///system domuuid "$1" 2>/dev/null || true)"
+  [[ -n "$observed_uuid" && "$observed_uuid" == "$2" ]] || return 1
+  state="$(virsh -c qemu:///system domstate "$1" 2>/dev/null || true)"
+  if [[ "$state" == running ]]; then
+    virsh -c qemu:///system suspend "$1" >/dev/null 2>&1 \
+      || echo "could not suspend retained evidence guest $1; leaving it running" >&2
+  fi
+  echo "retaining exact-identity evidence guest $1 ($observed_uuid)" >&2
+  return 0
+}
+
 ea_guest_cleanup_partial_owned() {
   local status
   if [[ $# -gt 0 ]]; then status="$1"; else status=$?; fi
   if [[ "${provision_phase:-}" == prepared && "$status" != 0 ]]; then
+    if ea_guest_preserve_exact "${name:-}" "${expected_uuid:-}"; then
+      return "$status"
+    fi
     DOMAIN="${name:-}" EXPECTED_UUID="${expected_uuid:-}" DISK="${disk:-}" \
       STORAGE_DISK="${storage_disk:-}" FIXTURE_DISK="${fixture_disk:-}" SEED="${seed:-}" \
       o3k_guest_cleanup_partial
@@ -62,6 +79,7 @@ ea_guest_cleanup_partial_owned() {
 
 ea_guest_cleanup_success_owned() {
   [[ "${campaign_success:-0}" == 1 ]] || return 0
+  ea_guest_preserve_exact "$name" "$guest_uuid" && return 0
   local current
   current="$(virsh -c qemu:///system domuuid "$name" 2>/dev/null || true)"
   [[ -n "$current" && "$current" == "$guest_uuid" ]] || return 0
