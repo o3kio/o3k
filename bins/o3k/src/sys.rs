@@ -681,6 +681,13 @@ impl HttpClient for SystemHttpClient {
     async fn get(&self, url: &str) -> Result<HttpResponse, String> {
         request(url, "GET", None)
     }
+    async fn get_with_header(
+        &self,
+        url: &str,
+        header: Option<(&str, &str)>,
+    ) -> Result<HttpResponse, String> {
+        request_with_key(url, "GET", None, None, header).map_err(|error| error.message().to_owned())
+    }
 
     async fn post_json(&self, url: &str, body: &str) -> Result<HttpResponse, String> {
         request(url, "POST", Some(body))
@@ -826,6 +833,33 @@ mod tests {
         .expect("request should succeed against an answering stub");
         assert_eq!(response.status, 200);
         assert_eq!(response.body, "{}");
+        server.join().expect("server thread");
+    }
+
+    #[test]
+    fn system_http_client_get_with_header_sends_authorization() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("local_addr");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let request = read_stub_request(&mut stream);
+            let request = String::from_utf8_lossy(&request);
+            assert!(request.contains("Authorization: Bearer health-token\r\n"));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                .expect("stub write");
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let response = runtime
+            .block_on(SystemHttpClient.get_with_header(
+                &format!("http://{address}/operator/diagnostics"),
+                Some(("Authorization", "Bearer health-token")),
+            ))
+            .expect("authenticated GET should succeed");
+        assert_eq!(response.status, 200);
         server.join().expect("server thread");
     }
 }

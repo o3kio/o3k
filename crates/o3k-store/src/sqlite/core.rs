@@ -768,7 +768,7 @@ impl SqliteStore {
             None
         };
 
-        let status = if integrity_check.eq_ignore_ascii_case("ok") {
+        let status = if foreign_keys && integrity_check.eq_ignore_ascii_case("ok") {
             "ok".to_owned()
         } else {
             "degraded".to_owned()

@@ -8,6 +8,8 @@ use o3k::upgrade::output::{UpgradeJson, UpgradeStatus};
 use o3k::upgrade::runner::SystemUpgradeIo;
 use o3k::{Context, ReleaseVersion, SqlxDoctorDb, SystemExec, SystemHttpClient, native_cli};
 
+mod health;
+
 #[derive(Parser)]
 #[command(name = "o3k", version, about = "O3K operator and cloud-user CLI", long_about = None)]
 struct Cli {
@@ -19,6 +21,12 @@ struct Cli {
 enum Commands {
     /// Run read-only installation diagnostics
     Doctor {
+        /// Machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Query the running control plane without taking the offline doctor lock
+    Health {
         /// Machine-readable JSON output
         #[arg(long)]
         json: bool,
@@ -297,6 +305,7 @@ fn main() -> ExitCode {
 
     match cli.command {
         Commands::Doctor { json } => run_doctor(json),
+        Commands::Health { json } => health::run(json),
         Commands::Version => run_version(),
         Commands::InstallationProvision {
             policy,

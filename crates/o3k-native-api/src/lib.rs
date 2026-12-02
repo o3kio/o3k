@@ -422,6 +422,7 @@ pub fn router(state: NativeApiState) -> Router {
             axum::routing::delete(governance::delete_operator_assignment),
         )
         .route("/operator/diagnostics", get(diagnostics::summary))
+        .route("/operator/diagnostics/database", get(diagnostics::database))
         .route("/operator/diagnostics/services", get(diagnostics::services))
         .route(
             "/operator/diagnostics/providers",
@@ -547,6 +548,7 @@ pub async fn api_root() -> Json<ApiRootResponse> {
             "/o3k/v1/operator/quotas/{project}",
             "/o3k/v1/operator/quotas/{project}/{namespace}/{dimension}",
             "/o3k/v1/operator/diagnostics",
+            "/o3k/v1/operator/diagnostics/database",
             "/o3k/v1/operator/diagnostics/services",
             "/o3k/v1/operator/diagnostics/providers",
             "/o3k/v1/operator/diagnostics/capacity",
