@@ -392,12 +392,12 @@ EOF
       "$(stat -c '%d:%i' -- "$seed")" >>"$STATE"
     ip="$(lookup_ip "$domain")"
     for _ in $(seq 1 120); do
-      if ssh_guest "$letter" 'test -c /dev/kvm && test -r /dev/kvm && command -v virsh >/dev/null && command -v qemu-img >/dev/null && systemctl is-active --quiet libvirtd && id -nG | tr " " "\n" | grep -Fxq kvm'; then
+      if ssh_guest "$letter" 'test -c /dev/kvm && test -r /dev/kvm && command -v virsh >/dev/null && command -v qemu-img >/dev/null && systemctl is-active --quiet libvirtd.socket && systemctl is-active --quiet libvirtd-ro.socket && virsh -c qemu:///system list --all --name >/dev/null && id -nG | tr " " "\n" | grep -Fxq kvm'; then
         break
       fi
       sleep 5
     done
-    ssh_guest "$letter" 'test -c /dev/kvm && test -r /dev/kvm && command -v virsh >/dev/null && command -v qemu-img >/dev/null && systemctl is-active --quiet libvirtd && id -nG | tr " " "\n" | grep -Fxq kvm' || {
+    ssh_guest "$letter" 'test -c /dev/kvm && test -r /dev/kvm && command -v virsh >/dev/null && command -v qemu-img >/dev/null && systemctl is-active --quiet libvirtd.socket && systemctl is-active --quiet libvirtd-ro.socket && virsh -c qemu:///system list --all --name >/dev/null && id -nG | tr " " "\n" | grep -Fxq kvm' || {
       echo "nested KVM, libvirt/QEMU prerequisite, or SSH identity check failed for $domain ($ip)" >&2; exit 1;
     }
     printf 'host=%s\trole=%s\tip=%s\tuuid=%s\tvcpus=4\tram_mb=%s\tnested_kvm=verified\n' \

@@ -102,5 +102,7 @@ for prerequisite in libvirt-daemon-system libvirt-clients qemu-system-x86 qemu-u
   }
 done
 grep -Fq '[systemctl, enable, --now, libvirtd]' "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"
-grep -Fq 'systemctl is-active --quiet libvirtd' "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"
+grep -Fq 'systemctl is-active --quiet libvirtd.socket' "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"
+grep -Fq 'systemctl is-active --quiet libvirtd-ro.socket' "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"
+grep -Fq 'virsh -c qemu:///system list --all --name' "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"
 echo "EA qualification config validation: PASS"
