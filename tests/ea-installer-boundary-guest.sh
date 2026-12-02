@@ -232,7 +232,9 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 [[ -n "$ip" ]] || { echo 'NOT_RUN: guest address unavailable; evidence retained' >&2; exit 78; }
-printf '%s ssh-ed25519 %s\n' "$ip" "$(cat "$root/$name-hostkey.pub")" >"$known_hosts"
+# ssh-keygen -y already emits the complete "type base64" public-key field;
+# do not prepend a second key type or strict host-key verification will fail.
+printf '%s %s\n' "$ip" "$(cat "$root/$name-hostkey.pub")" >"$known_hosts"
 printf 'guest=%s\nip=%s\nartifact=%s\nstorage_vg=%s\nstorage_pool=%s\n' \
   "$name" "$ip" "$O3K_EA_ARTIFACT" "$storage_vg" "$storage_pool" >"$root/README"
 for _ in $(seq 1 60); do
