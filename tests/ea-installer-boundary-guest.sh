@@ -347,7 +347,7 @@ if [[ -n "${O3K_EA_SCENARIO:-}" ]]; then
   esac
   set +e; "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 bash \"\$HOME/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive $scenario_args" >"$scenario_root/install.log" 2>&1; scenario_status=$?; set -e
   capture_guest_state "$scenario_root/state.txt"
-  "${remote[@]}" "set -e; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres pg_dump -d '$foreign_db' | sha256sum" >"$scenario_root/foreign-after.txt"
+  "${remote[@]}" "set -euo pipefail; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d postgres -Atqc \"select datname||'|'||pg_get_userbyid(datdba)||'|'||pg_encoding_to_char(encoding)||'|'||datcollate||'|'||datctype||'|'||datallowconn||'|'||datconnlimit from pg_database where datname='$foreign_db'\"; sudo -n -u postgres pg_dump -d '$foreign_db' | sha256sum; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$scenario_root/foreign-after.txt"
   if [[ "$scenario_status" == 0 ]] || ! cmp -s "$root/foreign-before.txt" "$scenario_root/foreign-after.txt"; then printf 'scenario=%s\nstatus=FAIL\n' "$O3K_EA_SCENARIO" >"$scenario_root/status"; exit 1; fi
   printf 'scenario=%s\nstatus=PASS\nrecovery_support=NOT_RUN\n' "$O3K_EA_SCENARIO" >"$scenario_root/status"; exit 0
 fi
