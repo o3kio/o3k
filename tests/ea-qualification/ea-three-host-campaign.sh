@@ -73,7 +73,12 @@ preflight() {
   [[ "$api_ca_sha256" == "${EA_API_CA_SHA256,,}" ]] || { echo 'configured API CA bundle digest mismatch' >&2; return 1; }
   printf '%s\n' "$api_ca_sha256" >"$EA_EVIDENCE_DIR/api-ca-sha256.txt"
   curl --fail --silent --show-error --proto '=https' --tlsv1.2 --cacert "$EA_API_CA_FILE" "$EA_API_HEALTH_URL" >"$EA_EVIDENCE_DIR/api-health.json" || { echo 'TLS API health probe failed' >&2; return 1; }
-  openstack token issue -f json >"$EA_EVIDENCE_DIR/authentication.json" || { echo 'authenticated API preflight failed' >&2; return 1; }
+  if openstack token issue -f value -c id >/dev/null 2>&1; then
+    printf '%s\n' '{"authenticated":true,"token_recorded":false}' >"$EA_EVIDENCE_DIR/authentication.json"
+  else
+    echo 'authenticated API preflight failed' >&2
+    return 1
+  fi
   run_os endpoint-list.json endpoint list -f json
   run_os compute-services.json compute service list -f json
   run_os providers.json resource provider list --sort-column name -f json

@@ -144,6 +144,33 @@ define_network_and_pool() {
     echo "campaign pool path escapes the configured image root" >&2
     exit 1
   }
+  local network_names network_name network_xml network_xml_dir
+  network_xml_dir="$(mktemp -d)"
+  network_probe_cleanup() {
+    trap - RETURN
+    rm -rf -- "$network_xml_dir"
+  }
+  trap network_probe_cleanup RETURN
+  network_names="$(virsh net-list --all --name)" || { echo "cannot inspect defined libvirt networks" >&2; exit 1; }
+  local network_index=0
+  while IFS= read -r network_name; do
+    [[ -n "$network_name" && "$network_name" != "$EA_NETWORK" ]] || continue
+    network_index=$((network_index + 1))
+    network_xml="$network_xml_dir/network-$network_index.xml"
+    virsh net-dumpxml "$network_name" >"$network_xml" || { echo "cannot inspect network: $network_name" >&2; exit 1; }
+  done <<<"$network_names"
+  local host_routes
+  host_routes="$(ip -o route show table all)" || { echo "cannot inspect host routes" >&2; exit 1; }
+  printf '%s\n' "$host_routes" >"$network_xml_dir/routes"
+  ip -o -4 addr show >"$network_xml_dir/addresses"
+  local network_xml_args=()
+  shopt -s nullglob
+  network_xml_args=("$network_xml_dir"/*.xml)
+  shopt -u nullglob
+  cidr_checker="${EA_NETWORK_CIDR_CHECKER:-$(dirname "$0")/check-network-cidr.py}"
+  [[ -f "$cidr_checker" && ! -L "$cidr_checker" ]] || { echo "CIDR checker missing" >&2; exit 1; }
+  python3 "$cidr_checker" "$EA_NETWORK_CIDR" \
+    "${network_xml_args[@]}" "$network_xml_dir/routes" "$network_xml_dir/addresses"
   if virsh net-info "$EA_NETWORK" >/dev/null 2>&1; then
     [[ "$(virsh net-uuid "$EA_NETWORK")" == "$EA_NETWORK_UUID" ]] || {
       echo "refusing existing network with a different UUID: $EA_NETWORK" >&2; exit 1;
@@ -170,6 +197,23 @@ XML
   if virsh pool-info "$EA_POOL" >/dev/null 2>&1; then
     [[ "$(virsh pool-uuid "$EA_POOL")" == "$EA_POOL_UUID" ]] || {
       echo "refusing existing storage pool with a different UUID: $EA_POOL" >&2; exit 1;
+    }
+    # virsh pool-list lists active pools unless --all is requested.  The
+    # state-running option is not supported by the libvirt virsh shipped on
+    # the supported Ubuntu/Debian hosts, so keep the portable active-list
+    # query and fail closed when the pool is merely defined but inactive.
+    virsh pool-list --name | grep -Fxq "$EA_POOL" || {
+      echo "refusing inactive existing storage pool: $EA_POOL" >&2; exit 1;
+    }
+    local existing_pool_target
+    existing_pool_target="$(virsh pool-dumpxml "$EA_POOL" | python3 -c 'import sys,xml.etree.ElementTree as ET; r=ET.fromstring(sys.stdin.read()); print((r.findtext("./name") or "") + "\t" + (r.findtext("./uuid") or "") + "\t" + (r.findtext("./target/path") or ""))')" || {
+      echo "refusing unreadable or malformed storage pool XML: $EA_POOL" >&2; exit 1;
+    }
+    IFS=$'\t' read -r existing_pool_name existing_pool_uuid existing_pool_target <<<"$existing_pool_target"
+    [[ "$existing_pool_name" == "$EA_POOL" && "$existing_pool_uuid" == "$EA_POOL_UUID" \
+      && -n "$existing_pool_target" && -d "$existing_pool_target" && ! -L "$existing_pool_target" \
+      && "$(realpath -e -- "$existing_pool_target")" == "$(realpath -e -- "$EA_POOL_ROOT")" ]] || {
+      echo "refusing existing storage pool with an unexpected target: $EA_POOL" >&2; exit 1;
     }
   else
     local pool_xml
@@ -217,10 +261,22 @@ ssh_guest() {
   domain="${EA_DOMAIN_PREFIX}${letter}"
   shift
   ip="$(lookup_ip "$domain")"
+  # The connection uses the stable domain alias while the transport reaches
+  # the guest through its DHCP address. Keep both names bound to the exact
+  # injected key so OpenSSH never falls back to an unpinned IP lookup.
+  local pinned
+  pinned="$(ssh-keygen -F "$domain" -f "$KNOWN_HOSTS" 2>/dev/null | awk '!/^#/ && NF >= 3 {print $2, $3; exit}')"
+  [[ "$pinned" =~ ^ssh-ed25519[[:space:]][A-Za-z0-9+/=]+$ ]] || {
+    echo "missing or malformed pinned host key for $domain" >&2
+    return 1
+  }
+  if ! ssh-keygen -F "$ip" -f "$KNOWN_HOSTS" >/dev/null 2>&1; then
+    printf '%s,%s %s\n' "$domain" "$ip" "$pinned" >>"$KNOWN_HOSTS"
+  fi
   ssh -i "$SSH_KEY" \
     -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes \
     -o UserKnownHostsFile="$KNOWN_HOSTS" -o HostKeyAlias="$domain" \
-    "ea@$ip" "$@"
+    "eaoperator@$ip" "$@"
 }
 
 provision() {
@@ -317,9 +373,16 @@ EOF
   [[ ! -e "$SSH_KEY" ]] || { echo "refusing preexisting SSH client key" >&2; exit 1; }
   ssh-keygen -q -t ed25519 -N '' -C "$EA_RUN_ID operator" -f "$SSH_KEY"
   chmod 0600 "$SSH_KEY"
+  # Provisioning may require root for system libvirt, but subsequent `ssh`
+  # actions run as the invoking operator. Keep private campaign credentials
+  # readable only by that same operator identity.
+  local campaign_uid="${SUDO_UID:-$(id -u)}"
+  local campaign_gid="${SUDO_GID:-$(id -g)}"
+  chown "$campaign_uid:$campaign_gid" "$SSH_KEY" "$SSH_KEY.pub"
   user_pub="$(cat "$SSH_KEY.pub")"
   : >"$KNOWN_HOSTS"
   chmod 0600 "$KNOWN_HOSTS"
+  chown "$campaign_uid:$campaign_gid" "$KNOWN_HOSTS"
   for letter in "${hosts[@]}"; do
     local domain disk seed lvmdisk hostkey hostpub hostcfg userdata metadata uuid ram_mb
     domain="${EA_DOMAIN_PREFIX}${letter}"
@@ -362,7 +425,7 @@ packages:
   - qemu-system-x86
   - qemu-utils
 users:
-  - name: ea
+  - name: eaoperator
     sudo: ALL=(ALL) NOPASSWD:ALL
     shell: /bin/bash
     groups: [sudo, kvm, libvirt]
@@ -373,7 +436,7 @@ disable_root: true
 ssh_pwauth: false
 runcmd:
   - [systemctl, enable, --now, libvirtd]
-  - [usermod, -aG, libvirt, ea]
+  - [usermod, -aG, libvirt, eaoperator]
 EOF
     printf 'instance-id: %s\nlocal-hostname: %s\n' "$domain" "$domain" >"$metadata"
     # NoCloud requires these exact filenames at the ISO root. The earlier

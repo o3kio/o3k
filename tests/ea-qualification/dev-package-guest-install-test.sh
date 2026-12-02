@@ -4,9 +4,13 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 bash -n "$here/dev-package-guest-install.sh"
 grep -Fq 'StrictHostKeyChecking=yes' "$here/dev-package-guest-install.sh"
 grep -Fq 'HostKeyAlias=' "$here/dev-package-guest-install.sh"
+grep -Fq "awk '!/^#/ && NF >= 3 {print \$2, \$3; exit}'" "$here/ea-testlab.sh"
 grep -Fq -- '--installation-security-profile early-access-v1' "$here/dev-package-guest-install.sh"
 grep -Fq -- '--release-artifact-sha256 "$expected"' "$here/dev-package-guest-install.sh"
 grep -Fq 'expected_installer' "$here/dev-package-guest-install.sh"
+verify_line=$(grep -nF 'verify-release-bundle.sh" "$bundle" || die' "$here/dev-package-guest-install.sh" | cut -d: -f1)
+pvcreate_line=$(grep -nF 'pvcreate --yes --force' "$here/dev-package-guest-install.sh" | cut -d: -f1)
+[[ -n "$verify_line" && -n "$pvcreate_line" && "$verify_line" -lt "$pvcreate_line" ]]
 grep -Fq 'bash "$bundle/packaging/bootstrap-certs.sh" --output-dir /etc/o3k/tls' "$here/dev-package-guest-install.sh"
 if grep -Fq 'mkdir -p /etc/o3k/tls' "$here/dev-package-guest-install.sh"; then
   echo 'certificate bootstrap must claim the /etc/o3k parent before creating tls' >&2
