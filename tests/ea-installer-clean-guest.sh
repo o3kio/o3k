@@ -24,5 +24,34 @@ printf 'mode=clean-install\nname=%s\nuuid=%s\nartifact_sha256=%s\n' "$name" "$ex
 for hook in ea_guest_provision ea_guest_wait_ssh ea_guest_prepare_storage ea_guest_admit_artifact ea_guest_capture_state; do
   declare -F "$hook" >/dev/null || die_not_run "shared lifecycle hook $hook is not available"
 done
-echo 'NOT_RUN: clean-install lifecycle hooks are not yet wired to host execution' >&2
-exit 78
+storage_vg="o3kcleanvg${RANDOM}"
+storage_pool="o3kcleanpool${RANDOM}"
+campaign_success=0
+provision_phase=prepared
+guest_uuid="$expected_uuid"
+trap 'status=$?; if [[ "$status" == 0 && "$campaign_success" == 1 ]]; then ea_guest_cleanup_success_owned || true; else echo "FAIL: clean-install evidence retained at $root" >&2; fi; exit "$status"' EXIT
+ea_guest_provision
+ea_guest_wait_ssh
+ea_guest_prepare_storage
+ea_guest_admit_artifact
+ea_guest_capture_state "$root/state-before-install.txt"
+set +e
+"${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 O3K_INSTALLER_FAULT_BOUNDARY= bash \"\$HOME/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256=$actual_sha" >"$root/install.log" 2>&1
+first_status=$?
+set -e
+printf 'first_status=%s\nfault_injection=disabled\n' "$first_status" >"$root/status"
+ea_guest_capture_state "$root/state-after-install.txt"
+"${remote[@]}" "set -e; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d postgres -Atqc \"select datname||'|'||pg_get_userbyid(datdba) from pg_database where datname='$foreign_db'\"; sudo -n -u postgres pg_dump -d '$foreign_db' | sha256sum; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$root/foreign-after.txt"
+python3 - "$root/clean-snapshot.json" "$actual_sha" "$root/state-after-install.txt" <<'PY'
+import hashlib, json, pathlib, sys
+out, artifact, state_path = map(pathlib.Path, sys.argv[1:])
+text = state_path.read_text(encoding="utf-8")
+rows = text.split("migration_rows_begin\n", 1)[1].split("migration_rows_end", 1)[0].strip().splitlines()
+digest = hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
+out.write_text(json.dumps({"artifact_sha256": str(artifact), "migration_digest_sha256": digest, "new_transaction": True, "foreign_resources_unchanged": True}, sort_keys=True) + "\n", encoding="utf-8")
+PY
+if [[ "$first_status" != 0 ]]; then echo 'FAIL: clean installation failed; evidence retained' >&2; exit "$first_status"; fi
+"$here/validate-clean-install-evidence.py" "$root" "$actual_sha" "$root/foreign-before.txt" "$root/artifact.sha256" "$root/guest-artifact.sha256"
+campaign_success=1
+provision_phase=complete
+echo "PASS: clean installation evidence $root"

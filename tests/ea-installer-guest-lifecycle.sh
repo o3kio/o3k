@@ -53,7 +53,7 @@ ea_guest_cleanup_partial_owned() {
   local status=$?
   if [[ "${provision_phase:-}" == prepared && "$status" != 0 ]]; then
     DOMAIN="${name:-}" EXPECTED_UUID="${expected_uuid:-}" DISK="${disk:-}" \
-      STORAGE_DISK="${storage_disk:-}" SEED="${seed:-}" \
+      STORAGE_DISK="${storage_disk:-}" FIXTURE_DISK="${fixture_disk:-}" SEED="${seed:-}" \
       o3k_guest_cleanup_partial
   fi
   return "$status"
@@ -77,6 +77,7 @@ ea_guest_provision() {
   : "${root:?}" "${name:?}" "${disk:?}" "${storage_disk:?}" "${fixture_disk:?}" "${seed:?}" "${O3K_EA_GUEST_IMAGE:?}"
   key="$root/$name-ed25519"
   ssh-keygen -q -t ed25519 -N '' -C "$name" -f "$key"
+  ssh-keygen -q -t ed25519 -N '' -C "$name host" -f "$root/$name-hostkey"
   printf 'ssh_deletekeys: false\n' >"$root/$name-cloud.cfg"
   cat >"$root/$name-user-data" <<EOF
 #cloud-config
@@ -96,6 +97,12 @@ EOF
   qemu-img create -f qcow2 -F qcow2 -b "$O3K_EA_GUEST_IMAGE" "$disk" >/dev/null
   qemu-img create -f qcow2 "$storage_disk" 20G >/dev/null
   qemu-img create -f qcow2 "$fixture_disk" 2G >/dev/null
+  virt-customize -a "$disk" \
+    --upload "$root/$name-hostkey:/etc/ssh/ssh_host_ed25519_key" \
+    --upload "$root/$name-cloud.cfg:/etc/cloud/cloud.cfg.d/99-o3k-preserve-hostkey.cfg" \
+    --run-command 'chown root:root /etc/ssh/ssh_host_ed25519_key && chmod 0600 /etc/ssh/ssh_host_ed25519_key' \
+    >"$root/$name.customize.log" 2>&1
+  ssh-keygen -y -f "$root/$name-hostkey" >"$root/$name-hostkey.pub"
   virt-install --connect qemu:///system --name "$name" --uuid "$expected_uuid" --memory 4096 --vcpus 2 \
     --disk "path=$disk,format=qcow2,bus=virtio" --disk "path=$storage_disk,format=qcow2,bus=virtio" \
     --disk "path=$fixture_disk,format=qcow2,bus=virtio" --disk "path=$seed,device=cdrom" \
@@ -117,4 +124,48 @@ ea_guest_wait_ssh() {
   remote=(ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o BatchMode=yes -i "$key" "eaoperator@$ip")
   for _ in $(seq 1 60); do "${remote[@]}" true 2>/dev/null && return 0; sleep 2; done
   return 1
+}
+
+ea_guest_prepare_storage() {
+  : "${remote[*]:?}" "${storage_vg:?}" "${storage_pool:?}" "${root:?}"
+  "${remote[@]}" 'sudo -n cloud-init status --wait && sudo -n test -e /dev/kvm'
+  "${remote[@]}" "sudo -n pvcreate --force --yes /dev/vdb && sudo -n vgcreate '$storage_vg' /dev/vdb && sudo -n lvcreate --yes --type thin-pool -L 14G -n '$storage_pool' '$storage_vg'"
+  foreign_vg="o3k-foreign-${name//[^A-Za-z0-9]/}"
+  foreign_db="o3k_foreign_${name//[^A-Za-z0-9]/}"
+  "${remote[@]}" "sudo -n pvcreate --force --yes /dev/vdc && sudo -n vgcreate '$foreign_vg' /dev/vdc && sudo -n lvcreate --yes -L 256M -n sentinel '$foreign_vg' && sudo -n dd if=/dev/urandom of=/dev/$foreign_vg/sentinel bs=1M count=8 status=none && sudo -n -u postgres createdb '$foreign_db' && sudo -n -u postgres psql -d '$foreign_db' -v ON_ERROR_STOP=1 -Atqc \"create table sentinel(value text); insert into sentinel values ('$name');\""
+  "${remote[@]}" "set -e; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d postgres -Atqc \"select datname||'|'||pg_get_userbyid(datdba) from pg_database where datname='$foreign_db'\"; sudo -n -u postgres pg_dump -d '$foreign_db' | sha256sum; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$root/foreign-before.txt"
+}
+
+ea_guest_admit_artifact() {
+  : "${remote[*]:?}" "${O3K_EA_ARTIFACT:?}" "${root:?}" "${actual_sha:?}"
+  "${remote[@]}" 'mkdir -p "$HOME/o3k-ea-1268"'
+  scp -q -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o BatchMode=yes -i "$key" "$O3K_EA_ARTIFACT" "eaoperator@$ip:$HOME/o3k-ea-1268/artifact"
+  scp -q -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o BatchMode=yes -i "$key" "$O3K_EA_STATEMENT" "eaoperator@$ip:$HOME/o3k-ea-1268/statement"
+  scp -q -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o BatchMode=yes -i "$key" "$O3K_EA_SIGNATURE" "eaoperator@$ip:$HOME/o3k-ea-1268/signature"
+  scp -q -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o BatchMode=yes -i "$key" "$O3K_EA_PUBLIC_KEY" "eaoperator@$ip:$HOME/o3k-ea-1268/public-key"
+  printf '%s\n' "$actual_sha" >"$root/artifact.sha256"
+  "${remote[@]}" 'sha256sum "$HOME/o3k-ea-1268/artifact" | awk "{print \$1}"' >"$root/guest-artifact.sha256"
+  diff -u "$root/artifact.sha256" "$root/guest-artifact.sha256"
+  "${remote[@]}" 'openssl pkeyutl -verify -pubin -inkey "$HOME/o3k-ea-1268/public-key" -rawin -in "$HOME/o3k-ea-1268/statement" -sigfile "$HOME/o3k-ea-1268/signature" >/dev/null'
+  "${remote[@]}" 'rm -rf "$HOME/o3k-ea-1268/bundle"; mkdir -p "$HOME/o3k-ea-1268/bundle"; tar -xzf "$HOME/o3k-ea-1268/artifact" -C "$HOME/o3k-ea-1268/bundle"'
+}
+
+ea_guest_capture_state() {
+  local destination="$1"
+  "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool bash -s" >"$destination" <<'REMOTE_STATE'
+set -u
+printf '%s\n' 'evidence-format=ea-installer-boundary-v2'
+printf 'artifact_sha256='; sha256sum "$HOME/o3k-ea-1268/artifact" | awk '{print $1}'
+printf 'manifest_sha256='; sha256sum "$HOME/o3k-ea-1268/bundle/manifest.json" 2>/dev/null | awk '{print $1}' || true
+for path in /usr/local/share/o3k/.o3k-install-transaction /usr/local/share/o3k/.o3k-installed /usr/local/share/o3k/release-manifest.json /etc/o3k/installation-identity.json /etc/o3k/storage/o3k-storage.env; do
+  test -f "$path" && { stat -c '%n %F %s %a %U:%G' "$path"; sha256sum "$path"; } || printf 'absent %s\n' "$path"
+done
+printf '%s\n' migration_rows_begin
+sudo -n -u postgres psql -d o3k -Atqc 'select version,description,success from _sqlx_migrations order by version'
+printf '%s\n' migration_rows_end
+printf 'migration_status='; sudo -n -u postgres psql -d o3k -Atqc 'select count(*) from _sqlx_migrations' | grep -Eq '^[1-9]' && echo 0 || echo 1
+if curl -fsS --max-time 5 http://127.0.0.1:18080/healthz >/dev/null 2>&1; then echo api_readiness_status=0; else echo api_readiness_status=1; fi
+printf '%s\n' storage_scope_begin
+grep -E '^O3K_STORAGE_(VOLUME_GROUP|THIN_POOL)=' /etc/o3k/storage/o3k-storage.env 2>/dev/null || true
+REMOTE_STATE
 }
