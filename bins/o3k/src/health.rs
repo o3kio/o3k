@@ -317,6 +317,24 @@ fn projection_status(name: &str, body: &str) -> (&'static str, String) {
                                 .all(|key| dimension.get(*key).and_then(Value::as_u64).is_some())
                     })
             }),
+        "database" => {
+            value
+                .get("engine")
+                .and_then(Value::as_str)
+                .is_some_and(|engine| !engine.is_empty() && engine.len() <= 64)
+                && value
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|status| {
+                        matches!(
+                            status,
+                            "healthy" | "degraded" | "unavailable" | "stale" | "unknown"
+                        )
+                    })
+                && value
+                    .get("reason")
+                    .is_none_or(|reason| reason.is_null() || reason.as_str().is_some())
+        }
         _ => false,
     };
     if !shape_valid {
@@ -984,6 +1002,46 @@ mod tests {
                 r#"{"status":"healthy","dimensions":[{"resource_class":"VCPU","available":1}]}"#
             )
             .0,
+            "unknown"
+        );
+    }
+
+    #[test]
+    fn database_projection_accepts_supported_health_states_and_rejects_bad_shapes() {
+        assert_eq!(
+            super::projection_status(
+                "database",
+                r#"{"status":"healthy","engine":"postgresql","reason":null}"#
+            )
+            .0,
+            "healthy"
+        );
+        assert_eq!(
+            super::projection_status(
+                "database",
+                r#"{"status":"degraded","engine":"sqlite","reason":"integrity_check_failed"}"#
+            )
+            .0,
+            "unhealthy"
+        );
+        assert_eq!(
+            super::projection_status("database", r#"{"status":"healthy","engine":""}"#).0,
+            "unknown"
+        );
+        assert_eq!(
+            super::projection_status("database", r#"{"status":"healthy"}"#).0,
+            "unknown"
+        );
+        assert_eq!(
+            super::projection_status(
+                "database",
+                r#"{"status":"healthy","engine":"postgresql","reason":7}"#
+            )
+            .0,
+            "unknown"
+        );
+        assert_eq!(
+            super::projection_status("database", r#"{"status":"mystery","engine":"postgresql"}"#).0,
             "unknown"
         );
     }
