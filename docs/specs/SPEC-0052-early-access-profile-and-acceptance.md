@@ -260,4 +260,10 @@ persist an artifact/installation/device-bound transaction before pvcreate, and
 resume only when all persisted and on-disk identities match exactly. Foreign,
 ambiguous, malformed, or mismatched state fails closed without cleanup. This
 amendment is not accepted release behavior until ADR/SPEC review and focused
-independent security review. -->
+independent security review. The device binding must use a canonicalized whole
+disk path plus a stable udev ID_SERIAL or ID_WWN; major/minor numbers or a
+reusable path alone are insufficient and absence of a stable identity is a
+fail-closed admission result. The transaction records phase transitions and
+the PV, VG, and thin-pool UUIDs before permitting the next publication step.
+Stable aliases such as /dev/disk/by-id are canonicalized before comparison.
+-->

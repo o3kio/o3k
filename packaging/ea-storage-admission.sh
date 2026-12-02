@@ -149,6 +149,21 @@ o3k_write_storage_transaction() {
   chmod 0600 "$path"
 }
 
+o3k_validate_storage_transaction() {
+  local path="$1" artifact="$2" installation="$3" device="$4" vg="$5" pool="$6"
+  [[ -f "$path" && ! -L "$path" ]] || return 2
+  [[ "$(stat -c '%u:%a' "$path" 2>/dev/null)" == '0:600' ]] || return 2
+  grep -Fxq 'o3k-storage-transaction-v2' "$path" || return 2
+  grep -Fxq "artifact_sha256=$artifact" "$path" || return 2
+  grep -Fxq "installation_id=$installation" "$path" || return 2
+  grep -Fxq "device=$device" "$path" || return 2
+  grep -Fxq "vg=$vg" "$path" || return 2
+  grep -Fxq "pool=$pool" "$path" || return 2
+  local phase
+  phase="$(sed -n 's/^phase=//p' "$path")"
+  [[ "$phase" =~ ^(disk-selected|pv-created|vg-created|pool-created|owned)$ ]] || return 2
+}
+
 o3k_check_storage_admission() {
   local mode="$1" root="$2" vg="$3" pool="$4" namespace="$5" path
   if [[ "$mode" == fresh ]]; then

@@ -15,6 +15,12 @@ install() { command install "$@"; }
 transaction="$temporary/config/storage/transaction"
 o3k_write_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool
 grep -Fqx 'phase=disk-selected' "$transaction"
+stat() { printf '0:600\n'; }
+o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool
+if o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 2)" install-1 /dev/vdb vg-test pool; then exit 1; fi
+sed -i 's/^phase=disk-selected$/phase=bogus/' "$transaction"
+if o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool; then exit 1; fi
+unset -f stat
 grep -Fqx 'artifact_sha256=0000000000000000000000000000000000000000000000000000000000000001' "$transaction"
 cat >"$temporary/config/installation-identity.json" <<'JSON'
 {"payload":{"installation_id":"install-test"}}
