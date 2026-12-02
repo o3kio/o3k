@@ -134,6 +134,10 @@ apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl openssl openssh-client binutils coreutils libvirt-daemon-system libvirt-clients qemu-utils qemu-kvm iproute2 dnsmasq-base polkitd genisoimage python3 python3-openstackclient postgresql-16 lvm2
 systemctl enable --now libvirtd postgresql
 bash "$bundle/packaging/preflight.sh" --profile libvirt --data-dir /var/lib/o3k
+# Complete artifact admission before changing the disposable storage device.
+# In particular, the ABI gate must reject a bundle before pvcreate can alter
+# even the campaign-owned disk.
+bash "$bundle/packaging/verify-release-bundle.sh" "$bundle" || die 'full bundle verification failed'
 test -b "$storage_device" || die 'dedicated storage device is not a block device'
 test -z "$(lsblk -nrpo NAME "$storage_device" | awk -v d="$storage_device" '$0 != d {print}')" || die 'storage device has child partitions'
 test -z "$(findmnt -rn -S "$storage_device" -o TARGET || true)" || die 'storage device is mounted'
@@ -145,7 +149,6 @@ pvcreate --yes --force "$storage_device"
 vgcreate "$storage_vg" "$storage_device"
 lvcreate --type thin-pool --zero y --yes -l 90%FREE -n "$storage_pool" "$storage_vg"
 export O3K_LVM_VOLUME_GROUP="$storage_vg" O3K_LVM_THIN_POOL="$storage_pool"
-bash "$bundle/packaging/verify-release-bundle.sh" "$bundle"
 bash "$bundle/packaging/bootstrap-certs.sh" --output-dir /etc/o3k/tls --server-name o3k-control-plane --agent-id compute-agent
 O3K_RELEASE_ARTIFACT_SHA256="$expected" bash "$bundle/packaging/install.sh" \
   --profile libvirt --installation-security-profile early-access-v1 \
