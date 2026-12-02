@@ -207,7 +207,7 @@ genisoimage -quiet -output "$seed" -volid cidata -joliet -rock \
 qemu-img create -f qcow2 -F qcow2 -b "$O3K_EA_GUEST_IMAGE" "$disk" >/dev/null
 qemu-img create -f qcow2 "$storage_disk" 20G >/dev/null
 qemu-img create -f qcow2 "$fixture_disk" 2G >/dev/null
-virt-customize -a "$disk" \
+sudo -n virt-customize -a "$disk" \
   --upload "$root/$name-hostkey:/etc/ssh/ssh_host_ed25519_key" \
   --upload "$root/$name-cloud.cfg:/etc/cloud/cloud.cfg.d/99-o3k-preserve-hostkey.cfg" \
   --run-command 'chown root:root /etc/ssh/ssh_host_ed25519_key && chmod 0600 /etc/ssh/ssh_host_ed25519_key' \
