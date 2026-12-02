@@ -373,9 +373,16 @@ EOF
   [[ ! -e "$SSH_KEY" ]] || { echo "refusing preexisting SSH client key" >&2; exit 1; }
   ssh-keygen -q -t ed25519 -N '' -C "$EA_RUN_ID operator" -f "$SSH_KEY"
   chmod 0600 "$SSH_KEY"
+  # Provisioning may require root for system libvirt, but subsequent `ssh`
+  # actions run as the invoking operator. Keep private campaign credentials
+  # readable only by that same operator identity.
+  local campaign_uid="${SUDO_UID:-$(id -u)}"
+  local campaign_gid="${SUDO_GID:-$(id -g)}"
+  chown "$campaign_uid:$campaign_gid" "$SSH_KEY" "$SSH_KEY.pub"
   user_pub="$(cat "$SSH_KEY.pub")"
   : >"$KNOWN_HOSTS"
   chmod 0600 "$KNOWN_HOSTS"
+  chown "$campaign_uid:$campaign_gid" "$KNOWN_HOSTS"
   for letter in "${hosts[@]}"; do
     local domain disk seed lvmdisk hostkey hostpub hostcfg userdata metadata uuid ram_mb
     domain="${EA_DOMAIN_PREFIX}${letter}"
