@@ -1,7 +1,9 @@
 # ADR-0192 — Proposed SPEC-0052 §8.15 Online Health Amendment
 
-Status: Proposal; not accepted and not normative until owner and independent
+Affected-services: diagnostics, o3k-cli, iam, governance
+Status: proposed — not accepted and not normative until owner and independent
 review approval are recorded through the governance process.
+Date: 2026-12-02
 
 Related: ADR-0191, SPEC-0045, SPEC-0052
 
