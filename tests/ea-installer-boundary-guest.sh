@@ -337,7 +337,7 @@ printf '%s\n' 'pg_isready_begin'; pg_isready 2>&1
 if curl -fsS --max-time 5 http://127.0.0.1:18080/healthz >/dev/null 2>&1; then printf 'api_readiness_status=0\n'; else printf 'api_readiness_status=1\n'; fi
 if count=$(sudo -n -u postgres psql -d o3k -Atqc 'select count(*) from _sqlx_migrations' 2>/dev/null) && [[ "$count" =~ ^[0-9]+$ ]]; then printf 'migration_status=0\nmigration_count=%s\n' "$count"; else printf 'migration_status=1\nmigration_count=unknown\n'; fi
 printf '%s\n' migration_rows_begin
-sudo -n -u postgres psql -d o3k -Atqc 'select version,description,encode(checksum,\'hex\'),success from _sqlx_migrations order by version'
+sudo -n -u postgres psql -d o3k -Atqc "select version,description,encode(checksum,'hex'),success from _sqlx_migrations order by version"
 printf '%s\n' migration_rows_end
 if test -f /etc/o3k/storage/o3k-storage.env; then printf '%s\n' storage_scope_begin; grep -E '^O3K_STORAGE_(VOLUME_GROUP|THIN_POOL|NAMESPACE|INSTALLATION_ID_FILE)=' /etc/o3k/storage/o3k-storage.env || true; printf '%s\n' storage_scope_end; fi
 if test -f /etc/o3k/installation-identity.json && test -f /etc/o3k/storage/ownership.key; then
@@ -363,10 +363,10 @@ failure_stage=artifact-transfer
 if [[ -n "${O3K_EA_SCENARIO:-}" ]]; then
   scenario_root="$root/scenario-${O3K_EA_SCENARIO}"; mkdir -p -- "$scenario_root"
   case "$O3K_EA_SCENARIO" in
-    mismatched-artifact) scenario_args="--release-artifact-sha256=$(printf '0%.0s' {1..64})" ;;
-    corrupt-transaction) "${remote[@]}" 'sudo -n mkdir -p /usr/local/share/o3k; printf corrupt >/tmp/o3k-t; sudo -n mv /tmp/o3k-t /usr/local/share/o3k/.o3k-install-transaction'; scenario_args="--release-artifact-sha256=$actual_sha" ;;
-    ambiguous-state) "${remote[@]}" 'sudo -n mkdir -p /etc/o3k; printf "{}" >/tmp/o3k-t; sudo -n mv /tmp/o3k-t /etc/o3k/installation-identity.json'; scenario_args="--release-artifact-sha256=$actual_sha" ;;
-    conflicting-identity) "${remote[@]}" 'sudo -n mkdir -p /etc/o3k; printf '\''{"payload":{"installation_id":"foreign-installation"}}'\'' >/tmp/o3k-t; sudo -n mv /tmp/o3k-t /etc/o3k/installation-identity.json'; scenario_args="--release-artifact-sha256=$actual_sha" ;;
+    mismatched-artifact) scenario_args="--release-artifact-sha256 $(printf '0%.0s' {1..64})" ;;
+    corrupt-transaction) "${remote[@]}" 'sudo -n mkdir -p /usr/local/share/o3k; printf corrupt >/tmp/o3k-t; sudo -n mv /tmp/o3k-t /usr/local/share/o3k/.o3k-install-transaction'; scenario_args="--release-artifact-sha256 $actual_sha" ;;
+    ambiguous-state) "${remote[@]}" 'sudo -n mkdir -p /etc/o3k; printf "{}" >/tmp/o3k-t; sudo -n mv /tmp/o3k-t /etc/o3k/installation-identity.json'; scenario_args="--release-artifact-sha256 $actual_sha" ;;
+    conflicting-identity) "${remote[@]}" 'sudo -n mkdir -p /etc/o3k; printf '\''{"payload":{"installation_id":"foreign-installation"}}'\'' >/tmp/o3k-t; sudo -n mv /tmp/o3k-t /etc/o3k/installation-identity.json'; scenario_args="--release-artifact-sha256 $actual_sha" ;;
     *) echo 'NOT_RUN: unknown negative scenario' >&2; exit 78 ;;
   esac
   set +e; "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 bash \"/home/eaoperator/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive $scenario_args" >"$scenario_root/install.log" 2>&1; scenario_status=$?; set -e
@@ -412,7 +412,7 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   mkdir -p -- "$boundary_root"
   "${remote[@]}" "rm -rf \"/home/eaoperator/o3k-ea-1268/state\"; mkdir -p \"/home/eaoperator/o3k-ea-1268/state\""
   set +e
-  "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_INSTALLER_TEST_MODE=1 O3K_TRANSACTION_TESTING=1 O3K_INSTALLER_FAULT_BOUNDARY=$boundary O3K_INSTALLER_FAULT_EVIDENCE_DIR=\"/home/eaoperator/o3k-ea-1268/state\" bash \"/home/eaoperator/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256=$actual_sha" >"$boundary_root/first.log" 2>&1
+  "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_INSTALLER_TEST_MODE=1 O3K_TRANSACTION_TESTING=1 O3K_INSTALLER_FAULT_BOUNDARY=$boundary O3K_INSTALLER_FAULT_EVIDENCE_DIR=\"/home/eaoperator/o3k-ea-1268/state\" bash \"/home/eaoperator/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256 $actual_sha" >"$boundary_root/first.log" 2>&1
   first_status=$?
   set -e
   capture_guest_state "$boundary_root/state-after-interruption.txt"
@@ -435,7 +435,7 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   export O3K_EA_GUEST_IP="$ip" O3K_EA_SSH_KEY="$key" O3K_EA_KNOWN_HOSTS="$known_hosts"
   export O3K_EA_REMOTE_USER=eaoperator O3K_EA_STORAGE_VG="$storage_vg" O3K_EA_STORAGE_POOL="$storage_pool"
   set +e
-  "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 bash \"/home/eaoperator/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256=$actual_sha" >"$boundary_root/retry.log" 2>&1
+  "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 bash \"/home/eaoperator/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256 $actual_sha" >"$boundary_root/retry.log" 2>&1
   retry_status=$?
   set -e
   printf 'retry_status=%s\n' "$retry_status" >>"$boundary_root/status"

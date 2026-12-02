@@ -51,14 +51,20 @@ grep -Fq 'storage_scope_begin' "$driver"
 grep -Fq 'source checkout does not match authenticated candidate' "$driver"
 grep -Fq 'derive-ea-migration-digest.py' "$driver"
 grep -Fq 'migration_digest' "$driver"
+grep -Fq -- '--release-artifact-sha256 $actual_sha' "$driver"
+! grep -Fq -- '--release-artifact-sha256=$actual_sha' "$driver"
 grep -Fq 'tar -xzf "/home/eaoperator/o3k-ea-1268/artifact" --strip-components=2' "$driver"
 python3 "$root/tests/derive-ea-migration-digest-test.py"
 python3 - "$driver" <<'PY'
-import pathlib, py_compile, sys, tempfile
+import pathlib, py_compile, subprocess, sys, tempfile
 s=pathlib.Path(sys.argv[1]).read_text()
 body=s.split("<<'PY'", 1)[1].split("\nPY", 1)[0].lstrip("\n")
 with tempfile.NamedTemporaryFile('w', suffix='.py') as f:
     f.write(body); f.flush(); py_compile.compile(f.name, doraise=True)
+remote=s.split("<<'REMOTE_STATE'", 1)[1].split("\nREMOTE_STATE", 1)[0].lstrip("\n")
+with tempfile.NamedTemporaryFile('w', suffix='.sh') as f:
+    f.write(remote); f.flush()
+    subprocess.run(['bash', '-n', f.name], check=True)
 PY
 grep -Fq 'O3K_EA_POOL_TARGET' "$driver"
 grep -Fq 'pool_root_realpath="$(realpath -e -- "$O3K_EA_POOL_TARGET")"' "$driver"
