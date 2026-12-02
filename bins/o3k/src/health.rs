@@ -273,7 +273,7 @@ fn endpoint_is_safe(endpoint: &str) -> bool {
 }
 
 fn safe_endpoint(endpoint: &str) -> String {
-    if endpoint.contains(['@', '?', '#']) {
+    if !endpoint_is_safe(endpoint) {
         "<redacted-invalid-endpoint>".into()
     } else {
         endpoint.to_owned()
@@ -1115,6 +1115,14 @@ mod tests {
         assert!(!super::endpoint_is_safe(
             "http://example.invalid/o3k/v1\r\nX-Leak: yes"
         ));
+        assert_eq!(
+            super::safe_endpoint("http://example.invalid/o3k/v1\r\nX-Leak: yes"),
+            "<redacted-invalid-endpoint>"
+        );
+        assert_eq!(
+            super::safe_endpoint("ftp://example.invalid/o3k/v1"),
+            "<redacted-invalid-endpoint>"
+        );
     }
 
     #[test]
