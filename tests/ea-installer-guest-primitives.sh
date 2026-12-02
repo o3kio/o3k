@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Shared, exact-identity guest lifecycle primitives for EA TestLab runners.
-# Callers must set DOMAIN, EXPECTED_UUID, DISK, STORAGE_DISK and SEED.
+# Callers must set DOMAIN, EXPECTED_UUID, DISK, STORAGE_DISK, FIXTURE_DISK and SEED.
 
 o3k_guest_cleanup_partial() {
   local observed_uuid
@@ -8,7 +8,7 @@ o3k_guest_cleanup_partial() {
   [[ "$observed_uuid" == "$EXPECTED_UUID" ]] || return 0
   virsh -c qemu:///system destroy "$DOMAIN" >/dev/null 2>&1 || true
   virsh -c qemu:///system undefine "$DOMAIN" >/dev/null 2>&1 || true
-  rm -f -- "$DISK" "$STORAGE_DISK" "$SEED"
+  rm -f -- "$DISK" "$STORAGE_DISK" "$FIXTURE_DISK" "$SEED"
 }
 
 o3k_guest_assert_unique_paths() {
