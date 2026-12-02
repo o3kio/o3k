@@ -35,11 +35,18 @@ o3k_check_lvm_pre_admission() {
     return 2
   }
   [[ -n "$inventory" ]] || { echo "configured storage VG has no logical volume" >&2; return 2; }
-  # Fresh commissioning may use an explicitly configured dedicated VG.  The
-  # selected scope is admissible only when its complete inventory is exactly
-  # the requested thin pool; any other LV is foreign/ambiguous.  Fresh scope
-  # commissioning has no prior O3K identity, so it must not contain any O3K
-  # marker (the later publication binds the generated identity and tags).
+  # A fresh invocation cannot establish that an already-populated untagged VG
+  # was created for this transaction.  Refuse adoption; fresh storage must use
+  # the blank, stable-identity device path so the installer can create and bind
+  # the PV/VG/thin-pool transactionally.  Existing/interrupted invocations are
+  # admitted only through the authenticated ownership markers below.
+  if [[ "$mode" == fresh ]]; then
+    echo "fresh storage admission cannot adopt a pre-created untagged VG; use a blank authorized storage device" >&2
+    return 2
+  fi
+  # For an authenticated continuation, the selected scope is admissible only
+  # when its complete inventory is exactly the requested thin pool; any other
+  # LV is foreign/ambiguous.
   while IFS=: read -r tag attr; do
     [[ "$tag" == "$pool" && "$attr" == t* ]] || {
       echo "configured storage VG contains foreign or non-thin-pool logical volume" >&2

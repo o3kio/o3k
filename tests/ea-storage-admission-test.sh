@@ -59,7 +59,10 @@ vgs() { printf '%s\n' "$VGS_TAGS"; }
 command() { [[ "$1" == -v ]] || return 2; return 0; }
 stat() { builtin command stat "$@"; }
 
-o3k_check_lvm_pre_admission fresh "$temporary/config" vg-test pool o3k
+if o3k_check_lvm_pre_admission fresh "$temporary/config" vg-test pool o3k 2>/dev/null; then
+  echo 'fresh admission adopted a pre-created untagged thin pool' >&2
+  exit 1
+fi
 
 rm -f "$temporary/config/installation-identity.json" "$temporary/config/storage/ownership.key"
 if o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k 2>/dev/null; then
