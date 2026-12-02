@@ -53,6 +53,42 @@ o3k_transaction_validate() {
     && "$storage_vg_count" == 1 && "$storage_thin_pool_count" == 1 && "$phase_count" == 1 ]]
 }
 
+# A payload interruption can happen after the release manifest has been
+# atomically published but before the installed-file ownership ledger exists.
+# Admit that state only when the root-owned transaction marker and the
+# published manifest both identify this exact authenticated EA artifact.
+o3k_transaction_resume_admission() {
+  local release_manifest="$1" installed_ledger="$2"
+  [[ -e "$INSTALL_TRANSACTION" && -n "$RELEASE_ARTIFACT_SHA256" ]] || return 1
+  o3k_transaction_validate || return 1
+  [[ -f "$release_manifest" && ! -L "$release_manifest" ]] || return 1
+  if [[ -e "$installed_ledger" || -L "$installed_ledger" ]]; then
+    [[ -f "$installed_ledger" && ! -L "$installed_ledger" ]] || return 1
+  fi
+  python3 - "$release_manifest" "$RELEASE_ARTIFACT_SHA256" <<'PY'
+import json, sys
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate release manifest key")
+        result[key] = value
+    return result
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as stream:
+        value = json.load(stream, object_pairs_hook=unique_object)
+except (OSError, ValueError):
+    raise SystemExit(1)
+
+if (value.get("profile_id"), value.get("installation_security_profile"),
+    value.get("installation_authority"), value.get("release_artifact_sha256")) != (
+        "o3k-early-access-v1", "early-access-v1", "installation-local", sys.argv[2]):
+    raise SystemExit(1)
+PY
+}
+
 o3k_transaction_begin() {
   [[ "$EA_INSTALL" == 1 ]] || return 0
   if [[ -e "$INSTALL_TRANSACTION" ]]; then
