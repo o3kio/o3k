@@ -254,3 +254,19 @@ automatic evacuation, live migration, enterprise SLA, or general DR.
 These are not unconditional dependencies of a supported EA release. The owner
 may prioritize them without changing the existing profile unless a new
 accepted ADR or profile amendment makes them mandatory.
+<!-- Proposed amendment: fresh native-storage transaction v2 (governance pending).
+The installer must accept only an explicitly selected disposable whole disk,
+persist an artifact/installation/device-bound transaction before pvcreate, and
+resume only when all persisted and on-disk identities match exactly. Foreign,
+ambiguous, malformed, or mismatched state fails closed without cleanup. This
+amendment is not accepted release behavior until ADR/SPEC review and focused
+independent security review. The device binding must use a canonicalized whole
+disk path plus a stable udev ID_SERIAL or ID_WWN; major/minor numbers or a
+reusable path alone are insufficient and absence of a stable identity is a
+fail-closed admission result. The transaction records the canonical whole-disk
+path as `device` and a stable `device_identity`; major/minor numbers are
+diagnostic only and are not relied upon for admission or resume. It records
+phase transitions and the PV, VG, and thin-pool UUIDs before permitting the
+next publication step.
+Stable aliases such as /dev/disk/by-id are canonicalized before comparison.
+-->

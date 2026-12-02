@@ -354,44 +354,15 @@ always a restore, never a down-migration.
 Early Access installation records an atomic `.o3k-install-transaction` marker
 before payload and configuration mutation. If an install is interrupted before
 `.o3k-installed` is published, a retry may resume only when the marker's
-prefix, authenticated artifact digest, profile, authority, and selected
-native-storage VG/thin-pool (including an explicit no-storage selection) match
-exactly. A completed install's `.o3k-installed` ownership rows must match the
-exact file set derived from that same artifact and profile before the installer
-can replace a file. The storage ownership key, storage environment, installed
-file manifest, and configuration ledger use same-directory temporary files
-with final permissions set before atomic publication. An orphan publication
-temporary fails closed and requires the documented clean rebuild. Malformed,
-altered, or mismatched markers fail closed; the
-installer never treats a partial footprint as a fresh target or removes
-foreign state. The marker is retained after `.o3k-installed` publication until service activation,
-readiness, ownership-ledger publication, and the completion boundary finish;
-this makes an interruption in any later phase an exact-transaction retry rather
-than an ambiguous completed install.
-
-The supported Early Access installer states are deliberately explicit:
-
-* A fresh install requires no existing O3K footprint, no transaction marker,
-  and an empty O3K data root. It creates a new installation identity and
-  transaction marker before publishing payload.
-* An interrupted install may continue only when the durable marker, artifact
-  digest, profile, authority, installation paths, and every published object
-  match the same transaction. Unknown or partially owned objects fail closed.
-* A completed install may be invoked again only with the exact installed
-  artifact and valid installation-local identity, ownership ledger, and storage
-  scope. The invocation converges idempotently; it does not adopt state by
-  name.
-* Foreign, ambiguous, malformed, unreadable, corrupt, or mismatched state is
-  rejected before mutation. There is no numeric `EA_EXISTING` operator mode
-  and no implicit existing-state adoption.
-* Destructive rebuild is an explicit operator procedure outside ordinary
-  installer retry. It preserves only data that the documented provider and
-  operator procedure explicitly protects; it is not controller-state restore.
-
-The publication boundaries are therefore either exact-transaction continuation
-(payload, identity, ownership, storage, manifest, activation, and completion)
-or fail-closed rejection with the documented clean-rebuild procedure. A
-transaction marker is removed only at the final completion boundary.
+prefix, authenticated artifact digest, profile, and authority match exactly.
+Malformed or mismatched markers fail closed; the installer never treats a
+partial footprint as a fresh target or removes foreign state. The durable
+`.o3k-installed` completion record is retained as the installed artifact
+identity. The transaction marker is removed only after all publication,
+service activation, and final readiness work in that invocation succeeds; if
+the process stops after completion publication but before that final cleanup,
+the next invocation validates the same artifact and transaction and resumes or
+fails closed according to the recorded state.
 
 Failure recovery: a failure in any phase aborts with no mutation before the
 backup exists, restores the old binaries on a partial switch, or restores the
@@ -538,3 +509,35 @@ publication are release-gated evidence steps, tracked in
 [`docs/plan/alpha-2-release.md`](plan/alpha-2-release.md) (the release-model
 changes) and [`docs/plan/one-line-installer.md`](plan/one-line-installer.md)
 (the original one-line installer milestone record).
+### Proposed fresh native-storage transaction (governance pending)
+
+The current pre-created-VG admission is superseded by this proposed contract;
+it is not release-accepted until ADR/SPEC review. The installer receives one
+explicit disposable whole disk through `O3K_STORAGE_DEVICE`. It must reject
+partitions, mounts, signatures, existing PV metadata, and any device not
+owned by the campaign. Before `pvcreate`, it durably writes a root-owned
+`0600` transaction record containing the signed artifact digest, canonical
+installation ID, disk major/minor and stable identity (serial/WWN when
+available), derived VG/pool names, and phase `disk-selected`.
+
+```
+o3k-storage-transaction-v2
+artifact_sha256=<authenticated artifact digest>
+installation_id=<canonical installation ID>
+device=<canonical whole-disk path>
+device_identity=<stable device identity>
+vg=<derived VG>
+pool=<derived thin pool>
+phase=disk-selected
+```
+
+The installer verifies this binding before publishing O3K ownership tags. The
+canonical device path and stable identity are authoritative; major/minor
+numbers are diagnostic only and are not relied upon for admission or resume. A
+Only the exact transaction may resume. Resume requires matching artifact,
+installation identity, device identity, PV/VG/thin-pool UUIDs, names, and a
+valid phase transition. Mismatched, foreign, ambiguous, or corrupt state is
+rejected without cleanup. A clean disposable rebuild is the only recovery
+path for a transaction that cannot be proven exact. This proposal is
+explicitly NOT accepted release behavior until governance and independent
+review complete.
