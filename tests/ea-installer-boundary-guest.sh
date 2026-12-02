@@ -39,6 +39,7 @@ ea_guest_validate_host_prereqs || exit $?
 pool_root_realpath="$(realpath -e -- "$O3K_EA_POOL_TARGET")"
 campaign_pool_target=''
 campaign_pool_target_created=0
+campaign_pool_group=kvm
 allocate_campaign_pool_target "$pool_root_realpath" || { echo 'NOT_RUN: exhausted campaign child allocation attempts' >&2; exit 78; }
 trap cleanup_campaign_pool_target EXIT
 sudo -n chown "$(id -u):kvm" -- "$campaign_pool_target" || { echo 'NOT_RUN: cannot assign campaign child ownership' >&2; exit 78; }

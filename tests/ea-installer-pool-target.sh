@@ -23,7 +23,7 @@ allocate_campaign_pool_target() {
 
 cleanup_campaign_pool_target() {
   [[ -n "${campaign_pool_target:-}" ]] || return 0
-  local target_realpath target_parent
+  local target_realpath target_parent expected_group="${campaign_pool_group:-kvm}"
   target_realpath="$(realpath -e -- "$campaign_pool_target" 2>/dev/null || true)"
   target_parent="$(realpath -e -- "$(dirname -- "$campaign_pool_target")" 2>/dev/null || true)"
   if [[ -z "$target_realpath" || -z "$target_parent" ||
@@ -33,7 +33,7 @@ cleanup_campaign_pool_target() {
     echo "retaining unsafe campaign child: $campaign_pool_target" >&2
     return 1
   fi
-  if [[ "$(stat -c '%u:%G:%a' "$campaign_pool_target" 2>/dev/null || true)" != "$(id -u):kvm:750" ]]; then
+  if [[ "$(stat -c '%u:%G:%a' "$campaign_pool_target" 2>/dev/null || true)" != "$(id -u):$expected_group:750" ]]; then
     if [[ "${campaign_pool_target_created:-0}" == 1 && -z "$(find "$campaign_pool_target" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
       if sudo -n rmdir -- "$campaign_pool_target"; then
         return 0

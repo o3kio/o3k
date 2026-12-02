@@ -7,6 +7,7 @@ root="$(mktemp -d)"; outside="$(mktemp -d)"; trap 'rm -rf "$root" "$outside"' EX
 source "$helper"
 sudo() { [[ "$1" == -n ]] || return 2; shift; command "$@"; }
 pool_root_realpath="$(realpath -e "$root")"
+campaign_pool_group="$(id -gn)"
 mkdir "$root/existing"
 candidate_index=0
 campaign_candidate_path() { candidate_index=$((candidate_index + 1)); campaign_candidate_path_result="$pool_root_realpath/candidate-$candidate_index"; }
@@ -25,9 +26,9 @@ if allocate_campaign_pool_target "$pool_root_realpath"; then echo 'allocator ado
 ln -s "$outside" "$root/link"
 if [[ "$(realpath -e "$root/link")" == "$(realpath -e "$root")"/* ]]; then echo 'symlink escaped containment' >&2; exit 1; fi
 if [[ "$(realpath -e "$outside")" == "$(realpath -e "$root")"/* ]]; then echo 'outside-root fixture invalid' >&2; exit 1; fi
-empty="$root/empty"; mkdir "$empty"; chmod 750 "$empty"; chgrp kvm "$empty"; campaign_pool_target="$empty"; campaign_pool_target_created=1; cleanup_campaign_pool_target; [[ ! -e "$empty" ]]
+empty="$root/empty"; mkdir "$empty"; chmod 750 "$empty"; chgrp "$campaign_pool_group" "$empty"; campaign_pool_target="$empty"; campaign_pool_target_created=1; cleanup_campaign_pool_target; [[ ! -e "$empty" ]]
 owned_fail="$root/owned-fail"; mkdir "$owned_fail"; campaign_pool_target="$owned_fail"; campaign_pool_target_created=1; cleanup_campaign_pool_target; [[ ! -e "$owned_fail" ]]
-nonempty="$root/nonempty"; mkdir "$nonempty"; chmod 750 "$nonempty"; chgrp kvm "$nonempty"; : >"$nonempty/sentinel"; campaign_pool_target="$nonempty"; cleanup_campaign_pool_target || true
+nonempty="$root/nonempty"; mkdir "$nonempty"; chmod 750 "$nonempty"; chgrp "$campaign_pool_group" "$nonempty"; : >"$nonempty/sentinel"; campaign_pool_target="$nonempty"; cleanup_campaign_pool_target || true
 [[ -f "$nonempty/sentinel" ]]
 campaign_pool_target="$root/link"; cleanup_campaign_pool_target || true; [[ -L "$campaign_pool_target" ]]
 grep -Fq 'allocate_campaign_pool_target "$pool_root_realpath"' "$script"
