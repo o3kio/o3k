@@ -28,10 +28,28 @@ case "$1" in
     [[ "${MOCK_POOL_XML_FAILURE:-0}" == 0 ]] || exit 92
     cat "$MOCK_POOL_XML"
     ;;
+  net-list)
+    [[ "${2:-}" == --all && "${3:-}" == --name && $# -eq 3 ]] || exit 90
+    printf '%s\n' mock-existing-network
+    ;;
+  net-dumpxml)
+    [[ "$2" == mock-existing-network ]] || exit 91
+    printf '%s\n' "<network><name>mock-existing-network</name><ip address='192.0.2.1' netmask='255.255.255.0'/></network>"
+    ;;
   *) echo "unexpected virsh invocation: $*" >&2; exit 93 ;;
 esac
 MOCK_VIRSH
 chmod 0755 "$tmp/bin/virsh"
+cat >"$tmp/bin/ip" <<'MOCK_IP'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+case "$*" in
+  *'route show table all'*) printf '%s\n' 'default via 192.0.2.1 dev test0' ;;
+  *'-4 addr show'*) printf '%s\n' '1: test0    inet 192.0.2.2/24 scope global test0' ;;
+  *) echo "unexpected ip invocation: $*" >&2; exit 94 ;;
+esac
+MOCK_IP
+chmod 0755 "$tmp/bin/ip"
 
 valid_xml="$tmp/valid.xml"
 cat >"$valid_xml" <<XML
@@ -64,6 +82,8 @@ run_case() {
     MOCK_POOL_UUID="$uuid" \
     MOCK_POOL_XML="$xml" \
     MOCK_POOL_XML_FAILURE="$xml_failure" \
+    EA_NETWORK_CIDR=10.253.240.0/24 \
+    EA_NETWORK_CIDR_CHECKER="$root/tests/ea-qualification/check-network-cidr.py" \
     bash "$runner" >"$tmp/$name.out" 2>&1 || rc=$?
   if [[ "$expected" == pass && "$rc" -ne 0 ]]; then
     cat "$tmp/$name.out" >&2

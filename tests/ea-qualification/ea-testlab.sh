@@ -167,7 +167,9 @@ define_network_and_pool() {
   shopt -s nullglob
   network_xml_args=("$network_xml_dir"/*.xml)
   shopt -u nullglob
-  python3 "$(dirname "$0")/check-network-cidr.py" "$EA_NETWORK_CIDR" \
+  cidr_checker="${EA_NETWORK_CIDR_CHECKER:-$(dirname "$0")/check-network-cidr.py}"
+  [[ -f "$cidr_checker" && ! -L "$cidr_checker" ]] || { echo "CIDR checker missing" >&2; exit 1; }
+  python3 "$cidr_checker" "$EA_NETWORK_CIDR" \
     "${network_xml_args[@]}" "$network_xml_dir/routes" "$network_xml_dir/addresses"
   if virsh net-info "$EA_NETWORK" >/dev/null 2>&1; then
     [[ "$(virsh net-uuid "$EA_NETWORK")" == "$EA_NETWORK_UUID" ]] || {
