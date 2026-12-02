@@ -212,14 +212,14 @@ fn operator_password_token(
     {
         return None;
     }
-    let project_scope = if let Some(project_id) = &credentials.project_id {
-        serde_json::json!({"id": project_id})
-    } else {
-        serde_json::json!({"name": credentials.project_name.as_ref()?, "domain": {"name": credentials.project_domain.as_deref()?}})
-    };
     let scope = if credentials.system_scope {
         serde_json::json!({"system": {"all": true}})
     } else {
+        let project_scope = if let Some(project_id) = &credentials.project_id {
+            serde_json::json!({"id": project_id})
+        } else {
+            serde_json::json!({"name": credentials.project_name.as_ref()?, "domain": {"name": credentials.project_domain.as_deref()?}})
+        };
         serde_json::json!({"project": project_scope})
     };
     let body = serde_json::json!({"auth":{"identity":{"methods":["password"],"password":{"user":{"name":credentials.username,"password":credentials.password,"domain":{"name":credentials.user_domain}}}},"scope":scope}}).to_string();
@@ -1203,6 +1203,40 @@ mod tests {
             .is_none()
         );
         let _ = join.join().unwrap();
+    }
+
+    #[test]
+    fn system_scoped_credentials_do_not_require_project_fields() {
+        let (endpoint, join) = http_fixture(
+            b"HTTP/1.1 201 Created\r\nX-Subject-Token: issued-system-token\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+        );
+        let credentials = super::OperatorPasswordCredentials {
+            auth_url: None,
+            username: "operator".into(),
+            password: "password-secret".into(),
+            project_id: None,
+            project_name: None,
+            user_domain: "Default".into(),
+            project_domain: None,
+            system_scope: true,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        assert_eq!(
+            super::operator_password_token(
+                &super::SystemHttpClient,
+                &runtime,
+                &endpoint,
+                &credentials,
+            )
+            .as_deref(),
+            Some("issued-system-token")
+        );
+        let request = String::from_utf8(join.join().unwrap()).unwrap();
+        assert!(request.contains(r#""scope":{"system":{"all":true}}"#));
+        assert!(!request.contains("project"));
     }
 
     #[test]
