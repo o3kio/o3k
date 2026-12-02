@@ -596,7 +596,11 @@ async fn postgres_p13_f1_interrupted_registration_retry_is_exact_and_idempotent(
 /// silently re-enabling the lifecycle-held row. The pre-#1263
 /// `ON CONFLICT (node_id) DO UPDATE SET state = 'Enabled'` upsert hijacked
 /// the holder row and flipped it back to Enabled, so this test is fail-before
-/// evidence for that regression.
+/// evidence for that regression. The current contract reports every
+/// mismatched durable node/provider identity as
+/// `ProviderReferenceAlreadyExists`, including lifecycle-held rows; the row
+/// state and generation assertions below verify that the conflict remains
+/// fail-closed and does not re-enable or otherwise mutate the holder.
 #[tokio::test]
 #[ignore = "requires the configured PostgreSQL conformance database"]
 async fn postgres_p13_f1_registration_collision_preserves_draining_and_deleted_holders() {
@@ -627,8 +631,8 @@ async fn postgres_p13_f1_registration_collision_preserves_draining_and_deleted_h
             .await
             .expect_err("a lifecycle-held node id must remain unique");
         assert!(
-            matches!(err, StoreError::Database(_)),
-            "collision against a {state} holder must surface as a database error: {err:?}"
+            matches!(err, StoreError::ProviderReferenceAlreadyExists),
+            "collision against a {state} holder must surface as an identity conflict: {err:?}"
         );
 
         let holder =
