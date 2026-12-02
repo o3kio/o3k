@@ -17,7 +17,24 @@ use crate::{
     PlacementRepository, PlacementResourceRecord, ResourceRecord, StoreError,
 };
 
-fn log_sqlite_provider_failure(
+fn bounded_sqlite_log_value(value: &str, limit: usize) -> String {
+    let mut output = String::new();
+    for character in value.chars() {
+        if output.chars().count() >= limit {
+            output.push('…');
+            break;
+        }
+        output.push(if character.is_control() {
+            '�'
+        } else {
+            character
+        });
+    }
+    output
+}
+
+async fn log_sqlite_provider_failure(
+    store: &SqliteStore,
     operation: &'static str,
     node_id: &str,
     context: &crate::ProviderMutationContext,
@@ -47,6 +64,8 @@ fn log_sqlite_provider_failure(
         .ok()
         .map(|value| bounded(&value, 128))
         .unwrap_or_else(|| "unavailable".to_owned());
+    let (existing_provider_rows, existing_provider_rows_status) =
+        sqlite_provider_rows(store, node_id).await;
     tracing::warn!(
         target: "o3k.placement.registration",
         event_name = "provider_registration_diagnostic",
@@ -71,12 +90,46 @@ fn log_sqlite_provider_failure(
             StoreError::Database(_) => "database",
             _ => "store_error",
         },
-        existing_provider_rows = "unavailable",
-        existing_provider_rows_status = "sqlite_row_snapshot_not_collected",
+        existing_provider_rows = %existing_provider_rows,
+        existing_provider_rows_status = %existing_provider_rows_status,
         controller_instance_id = %controller_instance_id,
         process_id = std::process::id(),
         "correlated SQLite placement provider mutation failure"
     );
+}
+
+async fn sqlite_provider_rows(store: &SqliteStore, node_id: &str) -> (String, &'static str) {
+    let rows = sqlx::query(
+        "SELECT id, node_id, state, generation FROM placement_providers
+         WHERE id = ? OR node_id = ? ORDER BY id LIMIT 16",
+    )
+    .bind(node_id)
+    .bind(node_id)
+    .fetch_all(&store.pool)
+    .await;
+    match rows {
+        Ok(rows) => {
+            let mut values = Vec::with_capacity(rows.len());
+            for row in rows {
+                let id = row.try_get::<String, _>("id");
+                let stored_node = row.try_get::<String, _>("node_id");
+                let state = row.try_get::<String, _>("state");
+                let generation = row.try_get::<i64, _>("generation");
+                match (id, stored_node, state, generation) {
+                    (Ok(id), Ok(stored_node), Ok(state), Ok(generation)) => values.push(format!(
+                        "id={} node_id={} state={} generation={}",
+                        bounded_sqlite_log_value(&id, 128),
+                        bounded_sqlite_log_value(&stored_node, 128),
+                        bounded_sqlite_log_value(&state, 64),
+                        generation
+                    )),
+                    _ => return (String::new(), "row_decode_failed"),
+                }
+            }
+            (values.join(";"), "available")
+        }
+        Err(_error) => (String::new(), "query_failed"),
+    }
 }
 
 impl SqliteStore {
@@ -1689,7 +1742,7 @@ impl PlacementRepository for SqliteStore {
     ) -> Result<PlacementProviderRecord, StoreError> {
         let result = self.register_provider(node_id, inventories).await;
         if let Err(error) = &result {
-            log_sqlite_provider_failure("register_provider", node_id, context, error);
+            log_sqlite_provider_failure(self, "register_provider", node_id, context, error).await;
         }
         result
     }
@@ -1731,11 +1784,13 @@ impl PlacementRepository for SqliteStore {
             .await;
         if let Err(error) = &result {
             log_sqlite_provider_failure(
+                self,
                 "register_provider_metadata",
                 metadata.node_id,
                 context,
                 error,
-            );
+            )
+            .await;
         }
         result
     }
@@ -1778,7 +1833,7 @@ impl PlacementRepository for SqliteStore {
     ) -> Result<PlacementProviderRecord, StoreError> {
         let result = self.sync_provider(node_id, state, inventories).await;
         if let Err(error) = &result {
-            log_sqlite_provider_failure("sync_provider", node_id, context, error);
+            log_sqlite_provider_failure(self, "sync_provider", node_id, context, error).await;
         }
         result
     }
@@ -1855,7 +1910,8 @@ impl PlacementRepository for SqliteStore {
     ) -> Result<(), StoreError> {
         let result = self.import_provider(provider).await;
         if let Err(error) = &result {
-            log_sqlite_provider_failure("import_provider", &provider.node_id, context, error);
+            log_sqlite_provider_failure(self, "import_provider", &provider.node_id, context, error)
+                .await;
         }
         result
     }

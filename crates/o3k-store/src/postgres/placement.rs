@@ -153,7 +153,8 @@ async fn log_provider_registration_failure(
         return;
     }
     let existing = sqlx::query(
-        "SELECT id, node_id, state, generation FROM placement_providers WHERE node_id = $1 ORDER BY id LIMIT 16",
+        "SELECT id, node_id, state, generation FROM placement_providers
+         WHERE id = $1 OR node_id = $1 ORDER BY id LIMIT 16",
     )
     .bind(node_id)
     .fetch_all(&store.pool)
@@ -226,7 +227,8 @@ async fn log_provider_registration_failure_with_context(
         _ => (None, None, "store_error"),
     };
     let existing = sqlx::query(
-        "SELECT id, node_id, state, generation FROM placement_providers WHERE node_id = $1 ORDER BY id LIMIT 16",
+        "SELECT id, node_id, state, generation FROM placement_providers
+         WHERE id = $1 OR node_id = $1 ORDER BY id LIMIT 16",
     )
     .bind(node_id)
     .fetch_all(&store.pool)
