@@ -14,9 +14,13 @@ chown() { return 0; }
 install() { command install "$@"; }
 transaction="$temporary/config/storage/transaction"
 o3k_write_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool
-printf 'device_identity=ID_SERIAL=test-disk\n' >>"$transaction"
 grep -Fqx 'phase=disk-selected' "$transaction"
 stat() { printf '0:600\n'; }
+if o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool; then
+  echo 'transaction without stable device identity was accepted' >&2
+  exit 1
+fi
+printf 'device_identity=ID_SERIAL=test-disk\n' >>"$transaction"
 o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool
 o3k_update_storage_transaction "$transaction" pv-created pv_uuid 11111111-1111-1111-1111-111111111111
 grep -Fqx 'phase=pv-created' "$transaction"
