@@ -236,19 +236,26 @@ provision() {
   [[ "$required_free_gib" =~ ^[1-9][0-9]*$ ]] || { echo 'EA_MIN_FREE_GIB must be a positive integer' >&2; exit 2; }
   available_kib="$(df --output=avail -k "$EA_IMAGE_ROOT" | awk 'NR==2 {print $1}')"
   local required_disk_gib=$(( requested_hosts * (20 + EA_LVM_DISK_GIB) + 1 ))
-  [[ "$available_kib" =~ ^[0-9]+$ ]] && (( available_kib >= required_disk_gib * 1024 * 1024 )) || {
-    echo "insufficient free campaign storage under $EA_IMAGE_ROOT (need ${required_disk_gib} GiB)" >&2; exit 1;
+  local required_storage_gib="$required_disk_gib"
+  (( required_storage_gib < required_free_gib )) && required_storage_gib="$required_free_gib"
+  [[ "$available_kib" =~ ^[0-9]+$ ]] && (( available_kib >= required_storage_gib * 1024 * 1024 )) || {
+    echo "insufficient free campaign storage under $EA_IMAGE_ROOT (need ${required_storage_gib} GiB)" >&2; exit 1;
   }
   for tool in virsh virt-install qemu-img virt-customize genisoimage ssh ssh-keygen uuidgen; do
     command -v "$tool" >/dev/null || { echo "required host tool is missing: $tool" >&2; exit 1; }
   done
   [[ -c /dev/kvm ]] || { echo "/dev/kvm is unavailable" >&2; exit 1; }
-  local required_ram_mb required_vcpus node_mem_mb node_cpus
+  local required_ram_mb required_vcpus node_mem_mb node_cpus available_mem_mb
   required_ram_mb=$(( requested_hosts == 1 ? 8192 : 8192 + (requested_hosts - 1) * 6144 ))
   required_vcpus=$(( requested_hosts * 4 ))
   node_mem_mb="$(virsh -c qemu:///system nodeinfo 2>/dev/null | awk -F: '/^Memory size:/ {gsub(/[[:space:]]/, "", $2); print int($2/1024)}')"
   node_cpus="$(virsh -c qemu:///system nodeinfo 2>/dev/null | awk -F: '/^CPU\(s\):/ {gsub(/[[:space:]]/, "", $2); print $2}')"
-  [[ "$node_mem_mb" =~ ^[0-9]+$ && "$node_cpus" =~ ^[0-9]+$ && "$node_mem_mb" -ge "$required_ram_mb" && "$node_cpus" -ge "$required_vcpus" ]] || { echo "insufficient libvirt host capacity (need ${required_vcpus} vCPU/${required_ram_mb} MiB)" >&2; exit 1; }
+  available_mem_mb="$(awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || true)"
+  [[ "$node_mem_mb" =~ ^[0-9]+$ && "$node_cpus" =~ ^[0-9]+$ && "$available_mem_mb" =~ ^[0-9]+$ \
+    && "$node_mem_mb" -ge "$required_ram_mb" && "$available_mem_mb" -ge "$required_ram_mb" \
+    && "$node_cpus" -ge "$required_vcpus" ]] || {
+    echo "insufficient available libvirt host capacity (need ${required_vcpus} vCPU/${required_ram_mb} MiB; available ${available_mem_mb:-unknown} MiB)" >&2; exit 1;
+  }
   [[ ! -e "$STATE" ]] || { echo "campaign marker already exists; use inventory or cleanup first" >&2; exit 1; }
   for letter in "${hosts[@]}"; do
     local domain disk seed lvmdisk hostkey ip user_pub
