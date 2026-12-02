@@ -38,10 +38,12 @@ fi
 ea_guest_validate_host_prereqs || exit $?
 pool_root_realpath="$(realpath -e -- "$O3K_EA_POOL_TARGET")"
 campaign_pool_target=''
+campaign_pool_target_created=0
 for _ in $(seq 1 16); do
   campaign_pool_target="$pool_root_realpath/o3k-ea-boundary-${RANDOM}-${RANDOM}"
   [[ "$campaign_pool_target" == "$pool_root_realpath"/* && ! -e "$campaign_pool_target" && ! -L "$campaign_pool_target" ]] || continue
   if sudo -n mkdir -- "$campaign_pool_target"; then
+    campaign_pool_target_created=1
     break
   fi
   campaign_pool_target=''
@@ -184,9 +186,7 @@ fi
 provision_phase=prepared
 partial_cleanup() {
   local status=$?
-  ea_guest_cleanup_partial_owned
-  cleanup_campaign_pool_target
-  exit "$status"
+  ea_boundary_exit_cleanup "$status" ea_guest_cleanup_partial_owned
 }
 trap partial_cleanup EXIT
 ssh-keygen -q -t ed25519 -N '' -C "$name" -f "$key"
@@ -243,9 +243,7 @@ campaign_success=0
 printf 'guest=%s\nuuid=%s\n' "$name" "$guest_uuid" >"$root/$name-ownership"
 cleanup_guest() {
   local status=$?
-  ea_guest_cleanup_success_owned
-  cleanup_campaign_pool_target
-  exit "$status"
+  ea_boundary_exit_cleanup "$status" ea_guest_cleanup_success_owned
 }
 trap cleanup_guest EXIT
 provision_phase=running

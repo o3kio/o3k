@@ -13,6 +13,10 @@ cleanup_campaign_pool_target() {
     return 0
   fi
   if [[ "$(stat -c '%u:%G:%a' "$campaign_pool_target" 2>/dev/null || true)" != "$(id -u):kvm:750" ]]; then
+    if [[ "${campaign_pool_target_created:-0}" == 1 && -z "$(find "$campaign_pool_target" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+      sudo -n rmdir -- "$campaign_pool_target" || true
+      return 0
+    fi
     echo "retaining campaign child with unexpected ownership: $campaign_pool_target" >&2
     return 0
   fi
@@ -22,4 +26,11 @@ cleanup_campaign_pool_target() {
   fi
   sudo -n rmdir -- "$campaign_pool_target" ||
     echo "retaining campaign child after rmdir failure: $campaign_pool_target" >&2
+}
+
+ea_boundary_exit_cleanup() {
+  local status="$1" cleanup="$2"
+  "$cleanup" || true
+  cleanup_campaign_pool_target || true
+  exit "$status"
 }
