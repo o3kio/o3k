@@ -148,12 +148,15 @@ expected_uuid="$(uuidgen)"
 disk="$O3K_EA_POOL_TARGET/$name.qcow2"
 storage_disk="$O3K_EA_POOL_TARGET/$name-storage.qcow2"
 fixture_disk="$O3K_EA_POOL_TARGET/$name-foreign.qcow2"
-seed="$root/$name-seed.iso"
+# libvirt-qemu cannot traverse root-only evidence directories.  Keep the
+# cloud-init seed in the already-authorized images pool, alongside the disks,
+# while retaining logs and evidence under the operator-selected evidence root.
+seed="$O3K_EA_POOL_TARGET/$name-seed.iso"
 key="$root/$name-ed25519"
 known_hosts="$root/$name-known-hosts"
 o3k_guest_assert_unique_paths "$disk" "$storage_disk" "$fixture_disk" "$seed" "$key" || { echo 'refusing pre-existing campaign paths' >&2; exit 2; }
 set -o noclobber
-printf 'campaign=%s\nboundary=%s\npool_target=%s\n' "$name" "$O3K_EA_BOUNDARY" "$O3K_EA_POOL_TARGET" >"$root/ownership"
+printf 'campaign=%s\nboundary=%s\npool_target=%s\nseed=%s\n' "$name" "$O3K_EA_BOUNDARY" "$O3K_EA_POOL_TARGET" "$seed" >"$root/ownership"
 set +o noclobber
 if virsh -c qemu:///system dominfo "$name" >/dev/null 2>&1; then
   echo 'NOT_RUN: generated domain name already exists' >&2
