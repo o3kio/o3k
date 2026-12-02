@@ -78,4 +78,31 @@ if ! EA_CONFIG_FILE="$config" "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh" i
   echo "valid config with EA_LVM_DISK_GIB was rejected" >&2
   exit 1
 fi
+sed -i 's/^EA_HOSTS=.*/EA_HOSTS=4/' "$config"
+if ! EA_CONFIG_FILE="$config" "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh" inventory >/dev/null 2>&1; then
+  echo "supported controller-plus-three-compute topology was rejected" >&2
+  exit 1
+fi
+grep -Fq 'host_${letter}=${domain}|$(role_for_letter "$letter")' "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"
+if grep -Fq 'hosts=(a b c d e)' "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"; then
+  echo "five-guest topology is unexpectedly supported" >&2
+  exit 1
+fi
+# A fresh campaign is allowed to create its own network; the preflight must not
+# require the network to exist before define_network_and_pool runs.
+if grep -Fq 'campaign network is unavailable before provisioning' "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"; then
+  echo "provision still requires a pre-existing campaign network" >&2
+  exit 1
+fi
+grep -Fq 'o3k-ea-qualification-owned-v2' "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"
+for prerequisite in libvirt-daemon-system libvirt-clients qemu-system-x86 qemu-utils; do
+  grep -Fq "  - $prerequisite" "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh" || {
+    echo "guest cloud-init is missing prerequisite package: $prerequisite" >&2
+    exit 1
+  }
+done
+grep -Fq '[systemctl, enable, --now, libvirtd]' "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"
+grep -Fq 'systemctl is-active --quiet libvirtd.socket' "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"
+grep -Fq 'systemctl is-active --quiet libvirtd-ro.socket' "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"
+grep -Fq 'virsh -c qemu:///system list --all --name' "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"
 echo "EA qualification config validation: PASS"

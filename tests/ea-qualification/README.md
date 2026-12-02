@@ -1,6 +1,6 @@
 # O3K Early Access qualification substrate
 
-This directory owns the repeatable one- and three-host nested-KVM substrate
+This directory owns the repeatable one-, three-, and four-domain nested-KVM substrate
 used by the EA qualification profile. It is deliberately separate from the PP.5 harness.
 It verifies the pinned Ubuntu 24.04 cloud image, defines an isolated campaign
 NAT network and directory storage pool, creates backed qcow2 overlays and
@@ -17,8 +17,13 @@ bash tests/ea-qualification/ea-testlab.sh ssh a 'hostnamectl --static'
 bash tests/ea-qualification/ea-testlab.sh cleanup
 ```
 
-Use `provision 1` for the single-host campaign and `provision 3` for the
-three-host substrate. The NoCloud seed contains root-level `user-data` and
+Use `provision 1` for the single-host campaign, `provision 3` for a three-domain
+exploratory substrate, or `provision 4` for one controller and three distinct
+compute domains. The four-domain mode only provisions disposable Ubuntu guests;
+it does not assert that the pending deployment-topology proposal is accepted or
+that O3K compute enrollment is qualified. Cleanup uses the host count and role
+map persisted in the ownership record, so it remains exact even if the shell
+configuration changes after provisioning. The NoCloud seed contains root-level `user-data` and
 `meta-data` files, preserves the injected per-guest SSH host key, and must pass
 strict host-key authentication plus an in-guest nested-KVM check before it
 records a host as ready.
@@ -45,30 +50,38 @@ After provisioning, qualify the authenticated release artifact through its
 public installer and Sigstore checks. The `ssh` action pins every connection;
 never disable host-key checking or put credentials on the remote command line.
 
-For a provisioned three-host deployment, collect direct Placement evidence with
-the read-only qualification command:
+For three-host evidence collection, first load the supported operator
+credentials in the current shell. Set the exact source, tree, package digest,
+API endpoint, network and pool identities for the admitted development
+artifact; the runner refuses missing or mismatched bindings. Then run:
 
 ```sh
-EA_EVIDENCE_DIR=/var/tmp/o3k-ea-three-host-$(date +%s) \
-EA_EXPECTED_PROVIDERS=provider-a,provider-b,provider-c \
-bash tests/ea-qualification/ea-three-host-qualification.sh all
+export EA_SOURCE_SHA=REPLACE_WITH_40_HEX_SOURCE_COMMIT
+export EA_TREE_ID=REPLACE_WITH_40_HEX_SOURCE_TREE
+export EA_ARTIFACT_FILE=/absolute/path/to/admitted-development-package.tar.gz
+export EA_ARTIFACT_SHA256=REPLACE_WITH_64_HEX_PACKAGE_DIGEST
+export EA_API_HEALTH_URL=https://REPLACE_WITH_CONFIGURED_API_ENDPOINT/health
+export EA_EXPECTED_PROVIDERS=REPLACE_WITH_PROVIDER_UUID_A,REPLACE_WITH_PROVIDER_UUID_B,REPLACE_WITH_PROVIDER_UUID_C
+export EA_NETWORK=REPLACE_WITH_CAMPAIGN_NETWORK_NAME
+export EA_NETWORK_UUID=REPLACE_WITH_CAMPAIGN_NETWORK_UUID
+export EA_POOL=REPLACE_WITH_CAMPAIGN_POOL_NAME
+export EA_POOL_UUID=REPLACE_WITH_CAMPAIGN_POOL_UUID
+export EA_POOL_ROOT=/replace/with/campaign/pool/root
+export EA_STORAGE_LOCALITY_PROBE="$PWD/tests/ea-qualification/probes/storage-locality.sh"
+export EA_STORAGE_LOCALITY_PROBE_SHA256="$(sha256sum "$EA_STORAGE_LOCALITY_PROBE" | cut -d' ' -f1)"
+export EA_GUEST_NETWORK_PROBE="$PWD/tests/ea-qualification/probes/guest-network.sh"
+export EA_GUEST_NETWORK_PROBE_SHA256="$(sha256sum "$EA_GUEST_NETWORK_PROBE" | cut -d' ' -f1)"
+EA_EVIDENCE_DIR=/absolute/new/evidence/path \
+bash tests/ea-qualification/ea-three-host-campaign.sh evidence
 ```
 
-The provider IDs must be the canonical IDs reported by the authenticated control
-plane. The command records endpoint discovery, enabled/up compute services, the
-direct Placement provider list, and separate inventory and usage JSON responses
-for each expected provider. This follows the official osc-placement command
-contract: `resource provider inventory list <uuid>` reports inventory fields
-such as total, reserved and allocation ratio, while
-`resource provider usage show <uuid>` reports per-class usage
-([osc-placement CLI documentation](https://docs.openstack.org/osc-placement/latest/cli/index.html)).
-It accepts additional provider rows (for example a Placement root provider) but
-requires each expected provider exactly once. Inventory validation requires the
-configured resource classes (`VCPU,MEMORY_MB,DISK_GB` by default) and positive
-totals. Usage must be present, numeric and nonnegative for every required class;
-the harness joins usage to inventory by resource class and rejects usage above
-the corresponding total. Missing usage is treated as unknown and fails closed;
-the harness never fabricates zero usage or infers Placement from the hypervisor
-view. Restart, outage, drain/replacement,
-networking, storage, and negative-security scenarios require separate approved
-campaign actions with raw API evidence.
+The runner records raw canonical Placement inventories and API observations.
+The lifecycle mode also requires `EA_ALLOW_MUTATION=1`, a unique
+`EA_CAMPAIGN_PREFIX=o3k-ea-3h-*`, explicit image/flavor/network inputs, and a
+source-bound `EA_WORKLOAD_SCRIPT` plus `EA_WORKLOAD_SCRIPT_SHA256`. It invokes
+the existing tenant/volume workload under a separate evidence directory.
+Cross-host guest east-west connectivity and native volume provider locality
+are explicitly recorded as `NOT_RUN` until a workload and supported evidence
+source cover those assertions. The harness does not claim unsupported HA,
+evacuation, migration, DR, or shared-storage behavior. See
+`THREE-HOST-PLAN.md` for scope and host-gated scenarios.

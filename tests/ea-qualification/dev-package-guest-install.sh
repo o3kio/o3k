@@ -49,6 +49,20 @@ ssh "${ssh_opts[@]}" "$ssh_user@$target" "sudo bash -s -- '$remote_path' '$archi
 set -Eeuo pipefail
 archive=$1; expected=$2; expected_installer=$3; storage_device=$4; storage_vg=$5; storage_pool=$6; expected_key=$7
 die(){ echo "guest admission: $*" >&2; exit 1; }
+# Provisioning cloud-init installs the guest libvirt/QEMU prerequisites and
+# can hold the dpkg lock. Wait for its terminal result before package work;
+# never race it or continue after a failed provisioning transaction.
+command -v cloud-init >/dev/null 2>&1 || die 'cloud-init is required for prerequisite synchronization'
+command -v timeout >/dev/null 2>&1 || die 'coreutils timeout is required for prerequisite synchronization'
+set +e
+timeout --foreground --signal=TERM --kill-after=30s 30m cloud-init status --wait
+cloud_init_rc=$?
+set -e
+case "$cloud_init_rc" in
+  0) ;;
+  124|137) die 'cloud-init provisioning timed out; guest retained for diagnosis' ;;
+  *) die "cloud-init provisioning failed (status $cloud_init_rc)" ;;
+esac
 test "$(sha256sum "$archive" | awk '{print $1}')" = "$expected" || die 'archive digest mismatch'
 test "$(sha256sum /var/tmp/o3k-ea-public-key | awk '{print $1}')" = "$expected_key" || die 'guest key fingerprint mismatch'
 openssl pkeyutl -verify -pubin -inkey /var/tmp/o3k-ea-public-key -rawin -in /var/tmp/o3k-ea-statement -sigfile /var/tmp/o3k-ea-signature >/dev/null 2>&1 || die 'admission signature invalid'
@@ -160,8 +174,18 @@ rm -f /var/lib/o3k/.installer-enrollment-token
 O3K_STORAGE_AGENT_EPOCH="$epoch" /usr/local/libexec/o3k-sync-storage-epoch "$epoch"
 systemctl start o3k-compute.service
 for url in http://127.0.0.1:9100/readyz http://127.0.0.1:18080/readyz; do
-  for _ in $(seq 1 60); do curl -fsS "$url" >/dev/null && break; sleep 2; done
-  curl -fsS "$url" >/dev/null || die "readiness failed: $url"
+  # Service activation can lag the systemd start acknowledgement while the
+  # agent reconciles its authenticated epoch. Keep the wait bounded but allow
+  # a full six minutes for that supported transient state.
+  ready=0
+  for _ in $(seq 1 180); do
+    if curl -fsS --connect-timeout 2 --max-time 10 "$url" >/dev/null; then ready=1; break; fi
+    sleep 2
+  done
+  [[ "$ready" == 1 ]] || {
+    curl -sS --connect-timeout 2 --max-time 10 "$url" || true
+    die "readiness failed after 360 seconds: $url"
+  }
 done
 # Supported installation gates are direct, profile-specific observations.  The
 # doctor report is retained as diagnostics when available, but its aggregate
