@@ -119,8 +119,11 @@ ea_guest_wait_ssh() {
     sleep 2
   done
   [[ -n "$ip" ]] || return 1
-  ssh-keygen -y -f "$root/$name-hostkey" >"$root/$name-hostkey.pub" 2>/dev/null || true
-  printf '%s ssh-ed25519 %s\n' "$ip" "$(cat "$root/$name-hostkey.pub" 2>/dev/null || cat "$key.pub")" >"$known_hosts"
+  ssh-keygen -y -f "$root/$name-hostkey" >"$root/$name-hostkey.pub" 2>/dev/null || return 1
+  [[ -s "$root/$name-hostkey.pub" ]] || return 1
+  # ssh-keygen -y emits the complete "type base64" field.  Never fall back
+  # to the client authentication key or duplicate the key type.
+  printf '%s %s\n' "$ip" "$(cat "$root/$name-hostkey.pub")" >"$known_hosts"
   remote=(ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o BatchMode=yes -i "$key" "eaoperator@$ip")
   for _ in $(seq 1 60); do "${remote[@]}" true 2>/dev/null && return 0; sleep 2; done
   return 1
