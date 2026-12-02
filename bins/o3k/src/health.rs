@@ -46,10 +46,10 @@ fn configured_endpoint() -> String {
     // The installer publishes the operator endpoint in admin-openrc.  Read
     // only the generated assignment (never execute the file); this also lets
     // a root operator run health without first exporting shell state.
-    if let Some(auth_url) = openrc_value("OS_AUTH_URL") {
-        if let Some(origin) = auth_url.strip_suffix("/v3") {
-            return format!("{origin}/o3k/v1");
-        }
+    if let Some(origin) =
+        openrc_value("OS_AUTH_URL").and_then(|url| url.strip_suffix("/v3").map(str::to_owned))
+    {
+        return format!("{origin}/o3k/v1");
     }
     format!(
         "http://{}/o3k/v1",
