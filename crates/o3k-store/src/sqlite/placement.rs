@@ -1804,15 +1804,31 @@ impl PlacementRepository for SqliteStore {
         failure_domains: &[String],
         location: Option<&str>,
     ) -> Result<PlacementProviderRecord, StoreError> {
-        self.update_provider_metadata(
-            provider_id,
-            expected_generation,
-            parent_provider_id,
-            traits,
-            failure_domains,
-            location,
-        )
-        .await
+        let result = self
+            .update_provider_metadata(
+                provider_id,
+                expected_generation,
+                parent_provider_id,
+                traits,
+                failure_domains,
+                location,
+            )
+            .await;
+        if let Err(error) = &result {
+            let context = crate::ProviderMutationContext {
+                origin: "provider-metadata-update".to_owned(),
+                ..Default::default()
+            };
+            log_sqlite_provider_failure(
+                self,
+                "update_provider_metadata",
+                provider_id,
+                &context,
+                error,
+            )
+            .await;
+        }
+        result
     }
 
     async fn sync_provider(
@@ -1849,7 +1865,16 @@ impl PlacementRepository for SqliteStore {
     }
 
     async fn set_provider_state(&self, provider_id: &str, state: &str) -> Result<(), StoreError> {
-        self.set_provider_state(provider_id, state).await
+        let result = self.set_provider_state(provider_id, state).await;
+        if let Err(error) = &result {
+            let context = crate::ProviderMutationContext {
+                origin: "provider-state-update".to_owned(),
+                ..Default::default()
+            };
+            log_sqlite_provider_failure(self, "set_provider_state", provider_id, &context, error)
+                .await;
+        }
+        result
     }
 
     async fn commit_allocation(

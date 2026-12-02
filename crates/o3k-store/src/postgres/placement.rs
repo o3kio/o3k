@@ -930,7 +930,7 @@ impl PlacementRepository for PostgresStore {
         failure_domains: &[String],
         location: Option<&str>,
     ) -> Result<PlacementProviderRecord, StoreError> {
-        PostgresStore::update_provider_metadata(
+        let result = PostgresStore::update_provider_metadata(
             self,
             provider_id,
             expected_generation,
@@ -939,7 +939,22 @@ impl PlacementRepository for PostgresStore {
             failure_domains,
             location,
         )
-        .await
+        .await;
+        if let Err(error) = &result {
+            let context = crate::ProviderMutationContext {
+                origin: "provider-metadata-update".to_owned(),
+                ..Default::default()
+            };
+            log_provider_registration_failure_with_context(
+                self,
+                "update_provider_metadata",
+                provider_id,
+                &context,
+                error,
+            )
+            .await;
+        }
+        result
     }
 
     async fn sync_provider(
@@ -1165,19 +1180,37 @@ impl PlacementRepository for PostgresStore {
     }
 
     async fn set_provider_state(&self, provider_id: &str, state: &str) -> Result<(), StoreError> {
-        let res = sqlx::query(
+        let result = async {
+            let res = sqlx::query(
             "UPDATE placement_providers SET state = $1, generation = generation + 1 WHERE id = $2",
-        )
-        .bind(state)
-        .bind(provider_id)
-        .execute(&self.pool)
-        .await
-        .map_err(StoreError::Database)?;
+            )
+            .bind(state)
+            .bind(provider_id)
+            .execute(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
 
-        if res.rows_affected() == 0 {
-            return Err(StoreError::PlacementProviderNotFound);
+            if res.rows_affected() == 0 {
+                return Err(StoreError::PlacementProviderNotFound);
+            }
+            Ok(())
         }
-        Ok(())
+        .await;
+        if let Err(error) = &result {
+            let context = crate::ProviderMutationContext {
+                origin: "provider-state-update".to_owned(),
+                ..Default::default()
+            };
+            log_provider_registration_failure_with_context(
+                self,
+                "set_provider_state",
+                provider_id,
+                &context,
+                error,
+            )
+            .await;
+        }
+        result
     }
 
     async fn commit_allocation(
