@@ -23,10 +23,13 @@ wal_free_before_bytes="0"
 wal_free_after_bytes="0"
 recovery_mode="not_observed"
 ready_at_start=""
+ready_at_start_monotonic_ns=""
 unavailable_at=""
+unavailable_at_monotonic_ns=""
 readiness_at_reserve_release="unknown"
 postmaster_at_reserve_release="unknown"
 ready_at_recovery=""
+ready_at_recovery_monotonic_ns=""
 secrets_scan_status="not_run"
 resource_id=""
 operation_id=""
@@ -40,6 +43,10 @@ port=""
 
 mkdir -p "$(dirname "$evidence_output")"
 
+monotonic_now_ns() {
+  python3 -c 'import time; print(time.monotonic_ns())'
+}
+
 write_evidence() {
   local disposition="$1"
   python3 - "$evidence_output" "$root_dir" "$source_commit" "$source_tree" \
@@ -49,7 +56,9 @@ write_evidence() {
     "$operation_id" "$post_restart_resource_id" "$observed_sqlstate" \
     "$successful_pressure_rows" "$server_unavailable_observed" "$wal_free_before_bytes" \
     "$wal_free_after_bytes" "$recovery_mode" "$ready_at_start" "$unavailable_at" \
+    "$ready_at_start_monotonic_ns" "$unavailable_at_monotonic_ns" \
     "$readiness_at_reserve_release" "$postmaster_at_reserve_release" "$ready_at_recovery" \
+    "$ready_at_recovery_monotonic_ns" \
     "$secrets_scan_status" "$disposition" <<'PY'
 import datetime, json, os, platform, subprocess, sys
 (
@@ -58,8 +67,10 @@ import datetime, json, os, platform, subprocess, sys
     post_restart_write_observed, cleanup_state, resource_id, operation_id,
     post_restart_resource_id, observed_sqlstate, successful_pressure_rows,
     server_unavailable_observed, wal_free_before_bytes, wal_free_after_bytes,
-    recovery_mode, ready_at_start, unavailable_at, readiness_at_reserve_release,
-    postmaster_at_reserve_release, ready_at_recovery, secrets_scan_status, disposition,
+    recovery_mode, ready_at_start, unavailable_at, ready_at_start_monotonic_ns,
+    unavailable_at_monotonic_ns, readiness_at_reserve_release,
+    postmaster_at_reserve_release, ready_at_recovery, ready_at_recovery_monotonic_ns,
+    secrets_scan_status, disposition,
 ) = sys.argv[1:]
 
 def command(*args):
@@ -111,6 +122,9 @@ document = {
         "readiness_at_reserve_release": readiness_at_reserve_release,
         "postmaster_at_reserve_release": postmaster_at_reserve_release,
         "ready_after_recovery_at_epoch_ms": int(ready_at_recovery or 0),
+        "initial_ready_at_monotonic_ns": int(ready_at_start_monotonic_ns or 0),
+        "unavailable_observed_at_monotonic_ns": int(unavailable_at_monotonic_ns or 0),
+        "ready_after_recovery_at_monotonic_ns": int(ready_at_recovery_monotonic_ns or 0),
     },
     "observations": {
         "baseline_resource_id": resource_id,
@@ -242,6 +256,7 @@ for _ in $(seq 1 60); do
 done
 docker exec --user postgres "$container_id" pg_isready -h 127.0.0.1 -p "$port" -U o3k -d postgres >/dev/null
 ready_at_start="$(date +%s%3N)"
+ready_at_start_monotonic_ns="$(monotonic_now_ns)"
 server_version="$(docker exec --user postgres "$container_id" psql -h 127.0.0.1 -p "$port" -U o3k -d postgres -Atqc 'SHOW server_version')"
 [[ "$server_version" == 16.4* ]] || { echo "expected PostgreSQL 16.4, got $server_version" >&2; exit 1; }
 wal_link="$(docker exec --user postgres "$container_id" readlink "$pgdata/pg_wal")"
@@ -311,6 +326,7 @@ for _ in $(seq 1 30); do
   if ! docker exec --user postgres "$container_id" pg_isready -h 127.0.0.1 -p "$port" -U o3k -d postgres >/dev/null 2>&1; then
     server_unavailable_observed="true"
     unavailable_at="$(date +%s%3N)"
+    unavailable_at_monotonic_ns="$(monotonic_now_ns)"
     break
   fi
   sleep 1
@@ -374,6 +390,7 @@ if ! docker exec --user postgres "$container_id" pg_isready -h 127.0.0.1 -p "$po
   fi
 fi
 ready_at_recovery="$(date +%s%3N)"
+ready_at_recovery_monotonic_ns="$(monotonic_now_ns)"
 if ! docker exec --user postgres "$container_id" sh -c "grep -Eiq 'database system was interrupted|redo starts at' '$pgdata/server.log'"; then
   docker exec --user postgres "$container_id" tail -n 60 "$pgdata/server.log" >&2 || true
   echo "PostgreSQL crash recovery was not observed after WAL PANIC" >&2

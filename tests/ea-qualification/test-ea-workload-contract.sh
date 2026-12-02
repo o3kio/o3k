@@ -3,6 +3,27 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 script="$root/tests/ea-qualification/ea-workload.sh"
 bash -n "$script"
+grep -Fq 'GUEST_USER="${EA_GUEST_USER:-}"' "$script"
+grep -Fq 'set EA_GUEST_USER to the account provisioned by the digest-pinned workload image' "$script"
+grep -Fq 'guest-target) guest_target' "$script"
+grep -Fq 'invalid EA_GUEST_USER' "$script"
+if grep -Fq 'EA_GUEST_USER:-ubuntu' "$script"; then
+  echo 'workload helper must use the provisioned TestLab account' >&2
+  exit 1
+fi
+grep -Fq 'qualification_scope=exploratory-minimum-single-host' "$script"
+grep -Fq 'placement_evidence=NOT_COLLECTED' "$script"
+grep -Fq 'three_host_qualification=NOT_RUN' "$script"
+if grep -Eq 'openstack (compute service|hypervisor) list' "$script"; then
+  echo 'EA workload readiness must not depend on unprofiled compute-service or hypervisor routes' >&2
+  exit 1
+fi
+grep -Fq 'controller_root="${O3K_CONTROLLER_ENDPOINT:-${native_base%/o3k/v1}}"' "$script"
+grep -Fq 'O3K_COMPUTE_HEALTH_ADDR' "$script"
+grep -Fq 'O3K_COMPUTE_HEALTH_URL:-http://${compute_health_addr:-127.0.0.1:9100}/readyz' "$script"
+grep -Fq 'curl --fail-with-body --silent --show-error' "$script"
+grep -Fq 'native_api "$native_base/services"' "$script"
+grep -Fq 'native_api "$native_base/resource-types"' "$script"
 grep -Fq 'Authorization: Bearer' "$script"
 grep -Fq 'volume/volumes' "$script"
 grep -Fq 'os-volume_attachments' "$script"
@@ -28,10 +49,28 @@ grep -Fq 'security-group-rule.id' "$script"
 grep -Fq 'openstack security group rule delete "$rule_id"' "$script"
 grep -Fq 'wait_openstack_absent security-group-rule' "$script"
 grep -Fq 'guest-write.sha256' "$script"
+guest_write_script="$(mktemp)"
+EA_GUEST_USER=tenant bash "$script" print-guest-write /dev/vdb >"$guest_write_script"
+bash -n "$guest_write_script"
+grep -Fq 'test "$dev" != "/dev/$rootpk"' "$guest_write_script"
+grep -Fq 'awk -v want=' "$guest_write_script"
+grep -Fq "printf '%s\\n' o3k-ea-data" "$guest_write_script"
+grep -Fq '[ -n "$rows" ] &&' "$guest_write_script"
+grep -Fq "grep -E '^[0-9a-f]{64}  '" "$script"
+rm -f -- "$guest_write_script"
+guest_reattach_script="$(mktemp)"
+EA_GUEST_USER=tenant bash "$script" print-guest-reattach /dev/vdb >"$guest_reattach_script"
+bash -n "$guest_reattach_script"
+grep -Fq 'sudo sha256sum /mnt/o3k-ea/data' "$guest_reattach_script"
+grep -Fq 'awk -v want=' "$guest_reattach_script"
+grep -Fq 'test "$dev" != "/dev/$rootpk"' "$guest_reattach_script"
+grep -Fq 'sudo mkdir -p /mnt/o3k-ea' "$guest_reattach_script"
+grep -Fq '[ -n "$rows" ] &&' "$guest_reattach_script"
+rm -f -- "$guest_reattach_script"
 grep -Fq 'sudo sha256sum /mnt/o3k-ea/data' "$script"
 grep -Fq 'guest-reattach.txt' "$script"
 grep -Fq 'seq 1 30' "$script"
-grep -Fq 'lsblk -dn -o NAME,TYPE,SIZE' "$script"
+grep -Fq 'lsblk -dn -o NAME,TYPE,SERIAL,SIZE' "$script"
 grep -Fq 'systemctl restart o3k-storage.service' "$script"
 grep -Fq 'systemctl restart o3kd.service' "$script"
 grep -Fq 'systemctl is-active' "$script"
@@ -39,4 +78,80 @@ grep -Fq 'wait_compute_agent_lease' "$script"
 if grep -Eq 'O3K_CINDER_ENDPOINT|volume/volume_attachment|openstack volume (create|show|delete|list)' "$script"; then exit 1; fi
 if grep -Fq 'openstack server add volume' "$script"; then exit 1; fi
 if grep -Eq 'token issue[^;]*\.json' "$script"; then exit 1; fi
+fake_bin="$(mktemp -d)"
+trap 'rm -rf -- "$fake_bin"' EXIT
+cat >"$fake_bin/openstack" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' '{"addresses":{"campaign-net":[{"addr":"192.0.2.10"}],"unrelated":[{"addr":"198.51.100.10"}]}}'
+EOF
+chmod +x "$fake_bin/openstack"
+target="$(PATH="$fake_bin:$PATH" EA_GUEST_USER=tenant bash "$script" guest-target server-1 campaign-net)"
+[[ "$target" == 'tenant@192.0.2.10' ]]
+if PATH="$fake_bin:$PATH" env -u EA_GUEST_USER bash "$script" guest-target server-1 campaign-net >/dev/null 2>&1; then
+  echo 'missing EA_GUEST_USER unexpectedly accepted' >&2; exit 1
+fi
+if PATH="$fake_bin:$PATH" EA_GUEST_USER='bad user' bash "$script" guest-target server-1 campaign-net >/dev/null 2>&1; then
+  echo 'invalid EA_GUEST_USER unexpectedly accepted' >&2; exit 1
+fi
+if PATH="$fake_bin:$PATH" EA_GUEST_USER=tenant bash "$script" guest-target server-1 missing-network >/dev/null 2>&1; then
+  echo 'missing campaign network unexpectedly accepted' >&2; exit 1
+fi
+
+# Exercise online readiness with fake endpoints: success requires controller,
+# compute-agent and authenticated native API checks; failures at each boundary
+# must remain unhealthy. The fake token must never appear in output or files.
+cat >"$fake_bin/openstack" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == 'token issue' ]] && { printf '%s\n' 'sensitive-test-token'; exit 0; }
+[[ "$*" == 'token issue -f value -c id' ]] && { printf '%s\n' 'sensitive-test-token'; exit 0; }
+exit 2
+EOF
+cat >"$fake_bin/curl" <<'EOF'
+#!/usr/bin/env bash
+url="${!#}"
+config=''
+while (($#)); do
+  if [[ "$1" == --config && $# -ge 2 ]]; then config="$2"; shift 2; else shift; fi
+done
+if [[ -n "${EA_TEST_FAIL_MATCH:-}" && "$url" == *"$EA_TEST_FAIL_MATCH"* ]]; then
+  echo 'injected endpoint failure' >&2
+  exit 22
+fi
+if [[ -n "${EA_TEST_BAD_MATCH:-}" && "$url" == *"$EA_TEST_BAD_MATCH"* ]]; then
+  printf '%s\n' '{"status":"unhealthy"}'
+  exit 0
+fi
+case "$url" in
+  */healthz) printf '%s\n' '{"status":"ok"}' ;;
+  */readyz) printf '%s\n' '{"status":"ready"}' ;;
+  */services|*/resource-types)
+    [[ -n "$config" ]] && grep -Fq 'Authorization: Bearer sensitive-test-token' "$config" || exit 23
+    if [[ "$url" == */services ]]; then printf '%s\n' '{"services":[],"count":0}'; else printf '%s\n' '{"resource_types":[],"count":0}'; fi
+    ;;
+  *) echo "unexpected endpoint path" >&2; exit 2 ;;
+esac
+EOF
+chmod +x "$fake_bin/openstack" "$fake_bin/curl"
+readiness_out="$(mktemp -d)"
+trap 'rm -rf -- "$fake_bin" "$readiness_out"' EXIT
+if ! PATH="$fake_bin:$PATH" EA_GUEST_USER=tenant O3K_COMPUTE_HEALTH_URL=http://compute.test/readyz EA_EVIDENCE_DIR="$readiness_out/success" bash "$script" readiness >"$readiness_out/stdout" 2>"$readiness_out/stderr"; then
+  cat "$readiness_out/stderr" >&2
+  exit 1
+fi
+grep -Fq 'readiness' "$readiness_out/success/events.log"
+if rg -l 'sensitive-test-token' "$readiness_out" >/dev/null; then
+  echo 'readiness evidence leaked an authentication token' >&2; exit 1
+fi
+for failure in /healthz /readyz compute.test/readyz /services /resource-types; do
+  if PATH="$fake_bin:$PATH" EA_GUEST_USER=tenant O3K_COMPUTE_HEALTH_URL=http://compute.test/readyz EA_EVIDENCE_DIR="$readiness_out/failure" EA_TEST_FAIL_MATCH="$failure" bash "$script" readiness >/dev/null 2>&1; then
+    echo "readiness passed despite endpoint failure: $failure" >&2; exit 1
+  fi
+  rm -rf -- "$readiness_out/failure"
+done
+for bad_response in /readyz compute.test/readyz /services; do
+  if PATH="$fake_bin:$PATH" EA_GUEST_USER=tenant O3K_COMPUTE_HEALTH_URL=http://compute.test/readyz EA_EVIDENCE_DIR="$readiness_out/bad" EA_TEST_BAD_MATCH="$bad_response" bash "$script" readiness >/dev/null 2>&1; then
+    echo "readiness passed with invalid response: $bad_response" >&2; exit 1
+  fi
+  rm -rf -- "$readiness_out/bad"
+done
 echo 'EA workload contract: PASS'

@@ -101,8 +101,17 @@ def validate(
     recovered_at = fault.get("ready_after_recovery_at_epoch_ms")
     if not all(isinstance(value, int) and value > 0 for value in (initial_ready, unavailable_at, recovered_at)):
         raise ValueError("readiness transition timestamps are required")
-    if not initial_ready <= unavailable_at <= recovered_at:
-        raise ValueError("readiness transition timestamps are not ordered")
+    # Epoch timestamps are retained for cross-system correlation, but their
+    # wall clock can step during a run. Verify event order with the monotonic
+    # clock captured at the same transition points.
+    initial_ready_monotonic = fault.get("initial_ready_at_monotonic_ns")
+    unavailable_monotonic = fault.get("unavailable_observed_at_monotonic_ns")
+    recovered_monotonic = fault.get("ready_after_recovery_at_monotonic_ns")
+    monotonic_values = (initial_ready_monotonic, unavailable_monotonic, recovered_monotonic)
+    if not all(isinstance(value, int) and value > 0 for value in monotonic_values):
+        raise ValueError("monotonic readiness transition timestamps are required")
+    if not initial_ready_monotonic <= unavailable_monotonic <= recovered_monotonic:
+        raise ValueError("monotonic readiness transition timestamps are not ordered")
     if fault.get("readiness_at_reserve_release") not in {"ready", "unavailable"}:
         raise ValueError("readiness state immediately before reserve release is required")
     if fault.get("postmaster_at_reserve_release") not in {"running", "stopped"}:
@@ -202,6 +211,9 @@ def self_test() -> None:
             "readiness_at_reserve_release": "unavailable",
             "postmaster_at_reserve_release": "stopped",
             "ready_after_recovery_at_epoch_ms": 300,
+            "initial_ready_at_monotonic_ns": 1000,
+            "unavailable_observed_at_monotonic_ns": 2000,
+            "ready_after_recovery_at_monotonic_ns": 3000,
         },
         "observations": {
             "baseline_resource_id": "11111111-1111-4111-8111-111111111111",
@@ -219,6 +231,13 @@ def self_test() -> None:
         "cleanup": {"status": "passed"},
     }
     validate(valid, repository=repository)
+    clock_adjusted = json.loads(json.dumps(valid))
+    clock_adjusted["fault_injection"]["unavailable_observed_at_epoch_ms"] = 301
+    clock_adjusted["fault_injection"]["ready_after_recovery_at_epoch_ms"] = 300
+    validate(clock_adjusted, repository=repository)
+    invalid = json.loads(json.dumps(valid))
+    invalid["fault_injection"].pop("unavailable_observed_at_monotonic_ns")
+    expect_rejected(invalid, repository, "missing monotonic outage observation")
     invalid = json.loads(json.dumps(valid))
     invalid["source"]["commit"] = "0" * 40
     expect_rejected(invalid, repository, "mismatched source commit")
