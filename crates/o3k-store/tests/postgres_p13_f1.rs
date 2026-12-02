@@ -82,7 +82,10 @@ async fn postgres_p13_f1_provider_reenrollment_rejects_stale_id_and_node_collisi
     .expect("seed stale canonical provider row");
 
     let stale = store.register_provider("compute-agent", &[]).await;
-    assert!(matches!(stale, Err(StoreError::Database(_))));
+    assert!(matches!(
+        stale,
+        Err(StoreError::ProviderReferenceAlreadyExists)
+    ));
     let stale_row = sqlx::query(
         "SELECT node_id, state, generation FROM placement_providers WHERE id = 'compute-agent'",
     )
