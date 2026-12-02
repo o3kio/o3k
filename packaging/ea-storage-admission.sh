@@ -118,6 +118,21 @@ o3k_check_lvm_pre_admission() {
   [[ "$mode" == fresh || "$mode" == existing || "$mode" == interrupted ]] || return 2
 }
 
+# Proposal-only raw-device fence. This performs no mutation; the installer must
+# call it before any future pvcreate transaction. Pre-created VG adoption is
+# intentionally rejected whenever a raw device is selected.
+o3k_check_raw_storage_device() {
+  local device="$1"
+  [[ "$device" =~ ^/dev/[A-Za-z0-9._/-]+$ && "$device" != */..* ]] || return 2
+  [[ -b "$device" ]] || return 2
+  [[ "$(lsblk -nrpo TYPE "$device" 2>/dev/null)" == disk ]] || return 2
+  [[ -z "$(lsblk -nrpo NAME "$device" 2>/dev/null | awk -v d="$device" '$0 != d {print}')" ]] || return 2
+  [[ -z "$(findmnt -rn -S "$device" -o TARGET 2>/dev/null)" ]] || return 2
+  [[ -z "$(wipefs -n "$device" 2>/dev/null | awk 'NF')" ]] || return 2
+  [[ -z "$(blkid "$device" 2>/dev/null)" ]] || return 2
+  return 0
+}
+
 o3k_check_storage_admission() {
   local mode="$1" root="$2" vg="$3" pool="$4" namespace="$5" path
   if [[ "$mode" == fresh ]]; then

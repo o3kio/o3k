@@ -2,6 +2,9 @@
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq 'o3k_check_raw_storage_device()' "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq 'lsblk -nrpo TYPE' "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq 'wipefs -n' "$ROOT/packaging/ea-storage-admission.sh"
 temporary="$(mktemp -d)"
 trap 'rm -rf -- "$temporary"' EXIT
 mkdir -p "$temporary/config/storage"
