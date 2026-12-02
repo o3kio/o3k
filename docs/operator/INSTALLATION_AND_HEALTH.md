@@ -120,14 +120,15 @@ exchanges use the configured scheme; HTTPS validates against the system trust
 store or `O3K_CA_FILE` and never downgrades to HTTP. Credentials, tokens and API
 response bodies are never printed.
 
-The command reports controller, service, provider and capacity projection
+The command reports controller, database readiness, service, provider and capacity projection
 statuses as healthy, unhealthy, unauthorized, unavailable, or unknown. Provider
 and capacity status includes stale, disabled, unavailable, and degraded states
-from the canonical diagnostics projection. The projection may reflect
-database-backed control-plane queries, but it has no dedicated PostgreSQL
-readiness field; `o3k health` therefore does not claim PostgreSQL readiness or
-make a direct database connection. It also performs no privileged host-local
-libvirt permission check. Those checks require a supported API or separately
-reviewed contract/interface and remain outside this command. Raw agent epochs
-remain excluded by the SPEC-0045 projection contract; epoch freshness fields
-require a separately reviewed contract amendment.
+from the canonical diagnostics projection. The database projection is the
+supported control-plane readiness signal; the CLI does not make a direct
+database connection. Native storage readiness is not exposed by the current
+accepted diagnostics contract, so the CLI does not infer it from unrelated
+service rows. It also performs no privileged host-local libvirt permission
+check. Those checks require a supported API or separately reviewed
+contract/interface and remain outside this command. Raw agent epochs remain
+excluded by the SPEC-0045 projection contract; the provider projection does
+expose bounded observation freshness and stale or unavailable status.
