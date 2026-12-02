@@ -76,9 +76,11 @@ EOF
 chmod 700 "$tmp/bin/virsh"
 storage_probe="$root/tests/ea-qualification/probes/storage-locality.sh"
 network_probe="$root/tests/ea-qualification/probes/guest-network.sh"
-storage_probe_mode=$(stat -c '%a' "$storage_probe")
-network_probe_mode=$(stat -c '%a' "$network_probe")
-trap 'chmod "$storage_probe_mode" "$storage_probe"; chmod "$network_probe_mode" "$network_probe"; rm -rf "$tmp"' EXIT
+storage_probe_original_mode=$(stat -c '%a' "$storage_probe")
+network_probe_original_mode=$(stat -c '%a' "$network_probe")
+trap 'chmod "$storage_probe_original_mode" "$storage_probe"; chmod "$network_probe_original_mode" "$network_probe"; rm -rf "$tmp"' EXIT
+chmod 700 "$storage_probe" "$network_probe"
+storage_probe_mode=700
 storage_probe_sha=$(sha256sum "$storage_probe" | awk '{print $1}')
 network_probe_sha=$(sha256sum "$network_probe" | awk '{print $1}')
 mkdir "$tmp/epochs"
