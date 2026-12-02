@@ -11,6 +11,11 @@ done
 grep -Fq 'virt-install --connect qemu:///system' "$driver"
 grep -Fq 'postgresql-16' "$driver"
 grep -Fq 'cloud-init status --wait' "$driver"
+! grep -Fq '"set -euo pipefail;' "$driver" || {
+  echo 'SSH remote commands must not require bash-only pipefail' >&2
+  exit 1
+}
+grep -Fq '"set -eu; sudo -n sha256sum /dev/$foreign_vg/sentinel;' "$driver"
 grep -Fq 'qemu-img create -f qcow2 "$storage_disk" 20G' "$driver"
 grep -Fq 'qemu-img create -f qcow2 -F qcow2 -b "$O3K_EA_GUEST_IMAGE" "$disk" 32G' "$driver"
 grep -Fq 'lvcreate --yes --type thin-pool -L 14G' "$driver"
