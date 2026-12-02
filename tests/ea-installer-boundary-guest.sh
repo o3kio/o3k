@@ -247,7 +247,8 @@ ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -i "$key" 
 remote=(ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o BatchMode=yes -i "$key" "eaoperator@$ip")
 scp_opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o BatchMode=yes -i "$key")
 "${remote[@]}" 'sudo -n cloud-init status --wait && sudo -n test -e /dev/kvm && sudo -n virsh -c qemu:///system uri >/dev/null'
-"${remote[@]}" "sudo -n pvcreate --force --yes /dev/vdb && sudo -n vgcreate '$storage_vg' /dev/vdb && sudo -n lvcreate --yes --type thin-pool -L 14G -n '$storage_pool' '$storage_vg'"
+# /dev/vdb is deliberately left blank: the installer owns PV/VG/thin-pool
+# creation and records UUIDs transactionally for interruption recovery.
 foreign_vg="o3k-foreign-${name//[^A-Za-z0-9]/}"
 foreign_db="o3k_foreign_${name//[^A-Za-z0-9]/}"
 "${remote[@]}" "sudo -n pvcreate --force --yes /dev/vdc && sudo -n vgcreate '$foreign_vg' /dev/vdc && sudo -n lvcreate --yes -L 256M -n sentinel '$foreign_vg' && sudo -n dd if=/dev/urandom of=/dev/$foreign_vg/sentinel bs=1M count=8 status=none && sudo -n -u postgres createdb '$foreign_db' && sudo -n -u postgres psql -d '$foreign_db' -v ON_ERROR_STOP=1 -Atqc \"create table sentinel(value text); insert into sentinel values ('$name');\""
@@ -350,7 +351,7 @@ if [[ -n "${O3K_EA_SCENARIO:-}" ]]; then
     conflicting-identity) "${remote[@]}" 'sudo -n mkdir -p /etc/o3k; printf '\''{"payload":{"installation_id":"foreign-installation"}}'\'' >/tmp/o3k-t; sudo -n mv /tmp/o3k-t /etc/o3k/installation-identity.json'; scenario_args="--release-artifact-sha256=$actual_sha" ;;
     *) echo 'NOT_RUN: unknown negative scenario' >&2; exit 78 ;;
   esac
-  set +e; "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 bash \"\$HOME/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive $scenario_args" >"$scenario_root/install.log" 2>&1; scenario_status=$?; set -e
+  set +e; "${remote[@]}" "sudo -n env O3K_STORAGE_DEVICE=/dev/vdb O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 bash \"\$HOME/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive $scenario_args" >"$scenario_root/install.log" 2>&1; scenario_status=$?; set -e
   capture_guest_state "$scenario_root/state.txt"
   "${remote[@]}" "set -euo pipefail; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d postgres -Atqc \"select datname||'|'||pg_get_userbyid(datdba)||'|'||pg_encoding_to_char(encoding)||'|'||datcollate||'|'||datctype||'|'||datallowconn||'|'||datconnlimit from pg_database where datname='$foreign_db'\"; sudo -n -u postgres pg_dump -d '$foreign_db' | sha256sum; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$scenario_root/foreign-after.txt"
   if [[ "$scenario_status" == 0 ]] || ! cmp -s "$root/foreign-before.txt" "$scenario_root/foreign-after.txt"; then printf 'scenario=%s\nstatus=FAIL\n' "$O3K_EA_SCENARIO" >"$scenario_root/status"; exit 1; fi
@@ -389,7 +390,7 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   mkdir -p -- "$boundary_root"
   "${remote[@]}" "rm -rf \"\$HOME/o3k-ea-1268/state\"; mkdir -p \"\$HOME/o3k-ea-1268/state\""
   set +e
-  "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_INSTALLER_TEST_MODE=1 O3K_TRANSACTION_TESTING=1 O3K_INSTALLER_FAULT_BOUNDARY=$boundary O3K_INSTALLER_FAULT_EVIDENCE_DIR=\"\$HOME/o3k-ea-1268/state\" bash \"\$HOME/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256=$actual_sha" >"$boundary_root/first.log" 2>&1
+  "${remote[@]}" "sudo -n env O3K_STORAGE_DEVICE=/dev/vdb O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_INSTALLER_TEST_MODE=1 O3K_TRANSACTION_TESTING=1 O3K_INSTALLER_FAULT_BOUNDARY=$boundary O3K_INSTALLER_FAULT_EVIDENCE_DIR=\"\$HOME/o3k-ea-1268/state\" bash \"\$HOME/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256=$actual_sha" >"$boundary_root/first.log" 2>&1
   first_status=$?
   set -e
   capture_guest_state "$boundary_root/state-after-interruption.txt"
@@ -412,7 +413,7 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   export O3K_EA_GUEST_IP="$ip" O3K_EA_SSH_KEY="$key" O3K_EA_KNOWN_HOSTS="$known_hosts"
   export O3K_EA_REMOTE_USER=eaoperator O3K_EA_STORAGE_VG="$storage_vg" O3K_EA_STORAGE_POOL="$storage_pool"
   set +e
-  "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 bash \"\$HOME/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256=$actual_sha" >"$boundary_root/retry.log" 2>&1
+  "${remote[@]}" "sudo -n env O3K_STORAGE_DEVICE=/dev/vdb O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 bash \"\$HOME/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256=$actual_sha" >"$boundary_root/retry.log" 2>&1
   retry_status=$?
   set -e
   printf 'retry_status=%s\n' "$retry_status" >>"$boundary_root/status"

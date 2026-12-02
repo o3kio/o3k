@@ -724,6 +724,30 @@ pub struct PlacementInventoryRecord {
     pub used: u64,
 }
 
+/// Redacted provenance for a provider mutation. This is internal diagnostic
+/// context; it must never contain tokens, keys, headers, or payloads.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProviderMutationContext {
+    pub origin: String,
+    pub site_identity: Option<String>,
+    pub installation_identity: Option<String>,
+    pub operation_id: Option<String>,
+    pub request_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub agent_epoch: Option<String>,
+    pub bootstrap_phase: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PlacementProviderMetadata<'a> {
+    pub node_id: &'a str,
+    pub inventories: &'a [PlacementInventoryRecord],
+    pub parent_provider_id: Option<&'a str>,
+    pub traits: &'a [String],
+    pub failure_domains: &'a [String],
+    pub location: Option<&'a str>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlacementResourceRecord {
     pub resource_class: String,

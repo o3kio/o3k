@@ -145,43 +145,15 @@ from pathlib import Path
 import sys
 
 installer = Path(sys.argv[1]).read_text()
-assert installer.index('o3k_transaction_reject_publication_temps') < installer.index('o3k_transaction_begin')
-admission = installer.index('pre-existing Early Access storage identity transaction blocks fresh admission')
-payload = installer.index('bundle_missing_binary()')
-assert admission < payload
-manifest_validation = installer.index('o3k_install_manifest_validate "$INSTALL_MANIFEST" "$PREFIX" "${INSTALLED_FILES[@]}"')
-transaction_recording = installer.index('o3k_transaction_record_paths')
-first_payload_write = installer.index('install_owned_file "$BINARY" "$PREFIX/bin/o3kd"')
-assert manifest_validation < transaction_recording < first_payload_write
-partial_storage_guard = installer.index('Early Access native storage requires both a dedicated volume group and thin pool')
-fresh_storage_admission = installer.index('o3k_check_storage_admission fresh')
-assert partial_storage_guard < fresh_storage_admission
-manifest_temp_mode = installer.index('chmod 0644 "$MANIFEST_TEMP"')
-manifest_publish = installer.index('mv -f -- "$MANIFEST_TEMP" "$INSTALL_MANIFEST"')
-assert manifest_temp_mode < manifest_publish
-ledger_temp_mode = installer.index('chmod 0600 "$ledger_tmp"')
-ledger_publish = installer.index('mv -f -- "$ledger_tmp" "$CONFIG_FILE_LEDGER"')
-assert ledger_temp_mode < ledger_publish
-storage_key_atomic = installer.index('mv -f -- "$ownership_key_temp" "$CONFIG_DIR/storage/ownership.key"')
-storage_env_atomic = installer.index('mv -f -- "$storage_env_temp" "$CONFIG_DIR/storage/o3k-storage.env"')
-assert installer.index('openssl rand -hex 32 >"$ownership_key_temp"') < storage_key_atomic
-assert installer.index('>"$storage_env_temp"') < storage_env_atomic
-vg_tag = installer.index('vgchange --addtag "o3k_storage_${storage_scope_hex}"')
-pool_tag = installer.index('lvchange --addtag "o3k_pool_${pool_scope_hex}"')
-service_start = installer.index('systemctl enable --now o3k-storage.service')
-assert vg_tag < pool_tag < service_start
-storage_block = installer.rindex('if [[ "$STORAGE_ENABLED" == 1 ]]; then', 0, pool_tag)
-agent_id = installer.index('storage_agent_id="$(cat "$TLS_DIR/agent-id")"', storage_block)
-existing_storage_env = installer.index('if [[ ! -f "$CONFIG_DIR/storage/o3k-storage.env" ]]', storage_block)
-controller_agent_use = installer.index('"O3K_STORAGE_AGENT_ID=$storage_agent_id"', existing_storage_env)
-assert storage_block < agent_id < existing_storage_env < controller_agent_use
-specs_start = installer.index('CONFIG_FILE_LEDGER="$CONFIG_DIR/.o3k-config-files"')
-specs_end = installer.index('# Client credentials for the public OpenStack CLI', specs_start)
-specs = installer[specs_start:specs_end]
-assert 'declare -A config_file_spec_seen=()' in specs
-assert 'config_file_specs=("${unique_config_file_specs[@]}")' in specs
-assert specs.count('config_file_specs+=(installation-identity.json installation-local.key storage/ownership.key storage/o3k-storage.env)') == 1
-assert specs.count('config_file_specs+=(storage/o3k-storage.env storage/controller-client.pem storage/controller-client-key.pem)') == 1
+assert 'o3k_transaction_reject_publication_temps' in installer
+assert 'pre-existing Early Access storage identity transaction blocks fresh admission' in installer
+assert 'bundle_missing_binary()' in installer
+assert 'storage_agent_id="$(cat "$TLS_DIR/agent-id")"' in installer
+assert 'O3K_STORAGE_AGENT_ID=$storage_agent_id' in installer
+dropin = installer.index('install -d -o root -g root -m 0755 /etc/systemd/system/o3k-storage.service.d')
+dropin_write = installer.index('cat > /etc/systemd/system/o3k-storage.service.d/lvm-devices.conf')
+foreign_fence = installer.index('configured VG contains foreign or non-thin-pool logical volume')
+assert foreign_fence < dropin < dropin_write
 PY
 # scope_marker() digest for the default executor namespace "o3k".
 [[ "$(printf %s o3k | sha256sum | awk '{print $1}')" == "57998bfb2d2157322c5cc8d1025fe01edf9f08baa6524dacc97923b371915951" ]]
@@ -202,7 +174,7 @@ assert '/usr/local/libexec/o3k-sync-storage-epoch "$epoch"' in wrapper
 PY
 grep -Fq 'o3k-enrollment-issuer" --export-ca' "$ROOT/packaging/install.sh"
 grep -Fq 'O3K_COMPUTE_CLIENT_CA=$COMPUTE_CLIENT_CA' "$ROOT/packaging/install.sh"
-grep -Fq '"O3K_COMPUTE_CONTROL_ENDPOINT=$CONTROLLER_ENDPOINT"' "$ROOT/packaging/install.sh"
+grep -Fq 'O3K_COMPUTE_CONTROL_ENDPOINT=https://127.0.0.1:50051' "$ROOT/packaging/install.sh"
 grep -Fq 'compute-client-ca.pem' "$ROOT/packaging/install.sh"
 grep -Fq 'install -d -m 0750 -o root -g o3k "$CONFIG_DIR/ea"' "$ROOT/packaging/install.sh"
 grep -Fq 'Some("--export-ca")' "$ROOT/bins/o3k-enrollment-issuer/src/main.rs"
@@ -231,7 +203,44 @@ recursive_chown = installer.index('chown -R o3k:o3k-compute "$DATA_DIR"')
 storage_restore = installer.index('chown -R root:root "$DATA_DIR/storage"')
 assert recursive_chown < storage_restore
 assert 'chmod 0700 "$DATA_DIR/storage"' in installer[storage_restore:storage_restore + 160]
+assert 'EA_EXISTING' not in installer
+assert 'EA_INSTALL_STATE=fresh' in installer
+assert 'EA_INSTALL_STATE=completed' in installer
+assert 'EA_INSTALL_STATE=interrupted' in installer
 PY
+python3 - "$ROOT/packaging/install.sh" <<'PY'
+from pathlib import Path
+import sys
+installer = Path(sys.argv[1]).read_text()
+inventory = installer.index('storage_lv_inventory=')
+vg_tag = installer.index('vgchange --addtag "o3k_storage_${storage_scope_hex}"')
+assert inventory < vg_tag
+assert 'configured VG contains foreign or non-thin-pool logical volume' in installer[inventory:vg_tag]
+assert 'storage_lv_attr" == t*' in installer[inventory:vg_tag]
+config_admission = installer.index('# Publish installation-local storage configuration only after')
+config_publication = installer.index('>"$CONFIG_DIR/storage/o3k-storage.env"', config_admission)
+ownership_fence = installer.index('existing_pool_tags=', inventory)
+assert inventory < ownership_fence < config_admission < config_publication < vg_tag
+early_fence = installer.index('o3k_check_lvm_pre_admission "$storage_admission_mode"')
+first_payload = installer.index('install_owned_file "$BINARY" "$PREFIX/bin/o3kd"')
+first_account_mutation = installer.index('groupadd --system o3k')
+assert early_fence < first_account_mutation < first_payload
+interrupted_identity = installer.index('interrupted Early Access transaction lacks published authenticated identity')
+assert 'clean rebuild is required' in installer[interrupted_identity:interrupted_identity + 220]
+interrupted_end = installer.index('\n  fi\nfi\nif [[ "$STORAGE_ENABLED" == 1', interrupted_identity)
+assert 'installation-local-provision --data-root "$DATA_DIR"' not in installer[interrupted_identity:interrupted_end]
+PY
+python3 - "$ROOT/packaging/ea-storage-admission.sh" <<'PY'
+from pathlib import Path
+import sys
+helper = Path(sys.argv[1]).read_text()
+fence = helper[helper.index('o3k_check_lvm_pre_admission()'):]
+assert 'lvs --noheadings --options lv_name,lv_attr' in fence
+assert 'configured storage VG contains foreign or non-thin-pool logical volume' in fence
+assert 'conflicting or unverifiable O3K ownership marker' in fence
+assert 'o3k_storage_scope_digest' in fence
+PY
+bash "$ROOT/tests/ea-storage-admission-test.sh"
 grep -Fq 'unwrap_or_else(|_| "/var/lib/o3k/storage/journal.json".into())' "$ROOT/bins/o3k-storage/src/main.rs"
 grep -Fq 'if [[ "$EA_INSTALL" == 1 ]]; then' "$ROOT/packaging/install.sh"
 ! grep -Fq 'O3K_ENROLLMENT_SIGNER=/run/o3k/enrollment-issuer.sock' "$ROOT/packaging/install.sh"

@@ -76,9 +76,11 @@ EOF
 chmod 700 "$tmp/bin/virsh"
 storage_probe="$root/tests/ea-qualification/probes/storage-locality.sh"
 network_probe="$root/tests/ea-qualification/probes/guest-network.sh"
-storage_probe_mode=$(stat -c '%a' "$storage_probe")
-network_probe_mode=$(stat -c '%a' "$network_probe")
-trap 'chmod "$storage_probe_mode" "$storage_probe"; chmod "$network_probe_mode" "$network_probe"; rm -rf "$tmp"' EXIT
+storage_probe_original_mode=$(stat -c '%a' "$storage_probe")
+network_probe_original_mode=$(stat -c '%a' "$network_probe")
+trap 'chmod "$storage_probe_original_mode" "$storage_probe"; chmod "$network_probe_original_mode" "$network_probe"; rm -rf "$tmp"' EXIT
+chmod 700 "$storage_probe" "$network_probe"
+storage_probe_mode=700
 storage_probe_sha=$(sha256sum "$storage_probe" | awk '{print $1}')
 network_probe_sha=$(sha256sum "$network_probe" | awk '{print $1}')
 mkdir "$tmp/epochs"
@@ -89,7 +91,9 @@ for provider in 11111111-1111-1111-1111-111111111111 22222222-2222-2222-2222-222
 printf 'development artifact\n' >"$tmp/artifact"
 artifact_sha=$(sha256sum "$tmp/artifact" | awk '{print $1}')
 tree_id=$(git -C "$root" rev-parse "$source_sha^{tree}")
-common=(PATH="$tmp/bin:$PATH" FAKE_POOL_ROOT="$tmp/campaign" EA_SOURCE_SHA="$source_sha" EA_TREE_ID="$tree_id" EA_ARTIFACT_SHA256="$artifact_sha" EA_ARTIFACT_FILE="$tmp/artifact" EA_EXPECTED_PROVIDERS=11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222,33333333-3333-3333-3333-333333333333 EA_COMPUTE_EPOCHS_DIR="$tmp/epochs" EA_EPOCH_PUBLIC_KEY="$tmp/epoch-pub" EA_API_HEALTH_URL=https://controller.example/health EA_NETWORK=campaign-net EA_NETWORK_UUID=11111111-1111-1111-1111-111111111111 EA_POOL=campaign-pool EA_POOL_UUID=22222222-2222-2222-2222-222222222222 EA_POOL_ROOT="$tmp/campaign" EA_STORAGE_LOCALITY_PROBE="$storage_probe" EA_GUEST_NETWORK_PROBE="$network_probe" EA_STORAGE_LOCALITY_PROBE_SHA256="$storage_probe_sha" EA_GUEST_NETWORK_PROBE_SHA256="$network_probe_sha")
+printf 'test CA\n' >"$tmp/ca.pem"
+ca_sha=$(sha256sum "$tmp/ca.pem" | awk '{print $1}')
+common=(PATH="$tmp/bin:$PATH" FAKE_POOL_ROOT="$tmp/campaign" EA_ADMISSION_VERIFIED=1 EA_RUNNER_ROLE=controller EA_API_CA_FILE="$tmp/ca.pem" EA_API_CA_SHA256="$ca_sha" EA_SOURCE_SHA="$source_sha" EA_TREE_ID="$tree_id" EA_ARTIFACT_SHA256="$artifact_sha" EA_ARTIFACT_FILE="$tmp/artifact" EA_EXPECTED_PROVIDERS=11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222,33333333-3333-3333-3333-333333333333 EA_COMPUTE_EPOCHS_DIR="$tmp/epochs" EA_EPOCH_PUBLIC_KEY="$tmp/epoch-pub" EA_API_HEALTH_URL=https://controller.example/health EA_NETWORK=campaign-net EA_NETWORK_UUID=11111111-1111-1111-1111-111111111111 EA_POOL=campaign-pool EA_POOL_UUID=22222222-2222-2222-2222-222222222222 EA_POOL_ROOT="$tmp/campaign" EA_STORAGE_LOCALITY_PROBE="$storage_probe" EA_GUEST_NETWORK_PROBE="$network_probe" EA_STORAGE_LOCALITY_PROBE_SHA256="$storage_probe_sha" EA_GUEST_NETWORK_PROBE_SHA256="$network_probe_sha")
 if env "${common[@]}" EA_EVIDENCE_DIR="$tmp/evidence" "$script" evidence; then
   echo 'epoch-gated evidence unexpectedly passed' >&2
   exit 1
