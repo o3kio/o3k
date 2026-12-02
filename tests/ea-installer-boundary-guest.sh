@@ -35,6 +35,17 @@ if [[ -z "${O3K_EA_BOUNDARY:-}" ]]; then
   exit "$campaign_failed"
 fi
 ea_guest_validate_host_prereqs || exit $?
+pool_root_realpath="$(realpath -e -- "$O3K_EA_POOL_TARGET")"
+for _ in $(seq 1 16); do
+  campaign_pool_target="$pool_root_realpath/o3k-ea-boundary-${RANDOM}-${RANDOM}"
+  [[ "$campaign_pool_target" == "$pool_root_realpath"/* && ! -e "$campaign_pool_target" && ! -L "$campaign_pool_target" ]] || continue
+  sudo -n install -d -o "$(id -u)" -g kvm -m 0750 -- "$campaign_pool_target" || { echo 'NOT_RUN: cannot create owned campaign child' >&2; exit 78; }
+  break
+done
+[[ -d "$campaign_pool_target" && ! -L "$campaign_pool_target" && "$(realpath -e -- "$campaign_pool_target")" == "$pool_root_realpath"/* ]] || { echo 'NOT_RUN: unsafe campaign child' >&2; exit 78; }
+[[ "$(stat -c '%u:%G:%a' "$campaign_pool_target")" == "$(id -u):kvm:750" ]] || { echo 'NOT_RUN: unsafe campaign child ownership' >&2; exit 78; }
+[[ -z "$(find "$campaign_pool_target" -mindepth 1 -maxdepth 1 -print -quit)" ]] || { echo 'NOT_RUN: campaign child is not empty' >&2; exit 78; }
+O3K_EA_POOL_TARGET="$campaign_pool_target"
 [[ -f "$O3K_EA_GUEST_IMAGE" && ! -L "$O3K_EA_GUEST_IMAGE" ]] || {
   echo 'NOT_RUN: guest image must be a regular non-symlink file' >&2; exit 78;
 }
