@@ -127,7 +127,8 @@ from the canonical diagnostics projection. The database projection is the
 supported control-plane readiness signal; the CLI does not make a direct
 database connection. Native storage readiness is not exposed by the current
 accepted diagnostics contract, so the CLI does not infer it from unrelated
-service rows. It also performs no privileged host-local libvirt permission
+service rows. The CLI reports storage as `unknown` and keeps the aggregate
+unhealthy until a supported storage projection is accepted. It also performs no privileged host-local libvirt permission
 check. Those checks require a supported API or separately reviewed
 contract/interface and remain outside this command. Raw agent epochs remain
 excluded by the SPEC-0045 projection contract; the provider projection does

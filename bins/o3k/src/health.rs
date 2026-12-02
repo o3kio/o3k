@@ -554,7 +554,18 @@ pub fn run(json: bool) -> ExitCode {
     let endpoint = configured_endpoint();
     let client = SystemHttpClient;
     let mut checks = BTreeMap::new();
-    let mut unhealthy = false;
+    // SPEC-0052 requires storage readiness, but the accepted online
+    // diagnostics contract has no storage projection yet. Keep that gap
+    // explicit and fail the aggregate closed; never infer storage health from
+    // unrelated service or provider rows.
+    checks.insert(
+        "storage".into(),
+        Check {
+            status: "unknown",
+            detail: "no supported online storage readiness projection".into(),
+        },
+    );
+    let mut unhealthy = true;
     if !endpoint_is_safe(&endpoint) {
         checks.insert(
             "controller".into(),
@@ -1373,6 +1384,35 @@ mod tests {
                 std::process::ExitCode::from(1)
             );
         }
+    }
+
+    #[test]
+    fn aggregate_health_remains_unhealthy_without_storage_projection() {
+        let mut checks = BTreeMap::new();
+        checks.insert(
+            "controller".to_owned(),
+            super::Check {
+                status: "healthy",
+                detail: "ready".to_owned(),
+            },
+        );
+        checks.insert(
+            "storage".to_owned(),
+            super::Check {
+                status: "unknown",
+                detail: "no supported online storage readiness projection".to_owned(),
+            },
+        );
+        let report = super::Report {
+            version: env!("CARGO_PKG_VERSION"),
+            endpoint: "http://127.0.0.1:18080/o3k/v1".to_owned(),
+            overall_status: "unhealthy",
+            checks,
+        };
+        let rendered = super::rendered_report(true, &report).expect("JSON report");
+        assert_eq!(report.overall_status, "unhealthy");
+        assert_eq!(report.checks["storage"].status, "unknown");
+        assert!(rendered.contains("no supported online storage readiness projection"));
     }
 
     #[test]
