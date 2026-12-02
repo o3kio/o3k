@@ -167,6 +167,50 @@ async fn postgres_p13_f1_import_rejects_provider_id_rebinding() {
     assert_eq!(row.get::<i64, _>("generation"), 7);
 }
 
+#[tokio::test]
+#[ignore = "requires the configured PostgreSQL conformance database"]
+async fn postgres_p13_f1_import_rejects_foreign_node_id_holder() {
+    let url = database_url();
+    let _database_guard = acquire_database_guard(&url).await;
+    let pool = fresh_pool(&url).await;
+    let store = PostgresStore::connect_pool(pool.clone())
+        .await
+        .expect("run canonical migrations");
+    sqlx::query(
+        "INSERT INTO placement_providers (id, node_id, state, generation) VALUES ($1, $2, 'Enabled', 7)",
+    )
+    .bind("existing-provider")
+    .bind("owned-node")
+    .execute(&pool)
+    .await
+    .expect("seed node owner");
+    let imported = PlacementProviderRecord {
+        id: "new-provider".to_owned(),
+        node_id: "owned-node".to_owned(),
+        state: "Enabled".to_owned(),
+        generation: 99,
+        inventories: Vec::new(),
+        allocations: Vec::new(),
+        parent_provider_id: None,
+        traits: Vec::new(),
+        failure_domains: Vec::new(),
+        location: None,
+    };
+    assert!(matches!(
+        store.import_provider(&imported).await,
+        Err(StoreError::ProviderReferenceAlreadyExists)
+    ));
+    let row = sqlx::query(
+        "SELECT id, node_id, state, generation FROM placement_providers WHERE id = 'existing-provider'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read preserved node owner");
+    assert_eq!(row.get::<String, _>("id"), "existing-provider");
+    assert_eq!(row.get::<String, _>("node_id"), "owned-node");
+    assert_eq!(row.get::<i64, _>("generation"), 7);
+}
+
 /// SPEC-0052 §8 / #1241: concurrent registrations must not repair or adopt a
 /// durable provider row whose node identity differs from the request.
 #[tokio::test]

@@ -1628,6 +1628,20 @@ impl PlacementRepository for PostgresStore {
             Ok(result) => result,
             Err(error) => {
                 drop(tx);
+                if is_provider_identity_conflict(&error) {
+                    log_provider_registration_failure_with_context(
+                        self,
+                        "import_provider.identity_conflict",
+                        &provider.node_id,
+                        &crate::ProviderMutationContext {
+                            origin: "legacy-import".to_owned(),
+                            ..Default::default()
+                        },
+                        &StoreError::ProviderReferenceAlreadyExists,
+                    )
+                    .await;
+                    return Err(StoreError::ProviderReferenceAlreadyExists);
+                }
                 log_provider_registration_failure(
                     self,
                     "import_provider.insert",
