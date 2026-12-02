@@ -164,6 +164,23 @@ o3k_validate_storage_transaction() {
   [[ "$phase" =~ ^(disk-selected|pv-created|vg-created|pool-created|owned)$ ]] || return 2
 }
 
+o3k_update_storage_transaction() {
+  local path="$1" phase="$2" key="${3:-}" value="${4:-}" tmp
+  [[ "$phase" =~ ^(disk-selected|pv-created|vg-created|pool-created|owned)$ ]] || return 2
+  [[ -f "$path" && ! -L "$path" ]] || return 2
+  tmp="$(mktemp "${path}.tmp.XXXXXX")" || return 2
+  awk -v phase="$phase" -v key="$key" -v value="$value" '
+    BEGIN { phase_done=0; key_done=0 }
+    /^phase=/ { if (!phase_done) { print "phase=" phase; phase_done=1 }; next }
+    (key != "" && index($0, key "=") == 1) { if (!key_done) { print key "=" value; key_done=1 }; next }
+    { print }
+    END { if (!phase_done) print "phase=" phase; if (key != "" && !key_done) print key "=" value }
+  ' "$path" >"$tmp" || { rm -f -- "$tmp"; return 2; }
+  chmod 0600 "$tmp" || { rm -f -- "$tmp"; return 2; }
+  if [[ "$EUID" == 0 ]]; then chown root:root "$tmp" || { rm -f -- "$tmp"; return 2; }; fi
+  mv -f -- "$tmp" "$path"
+}
+
 o3k_check_storage_admission() {
   local mode="$1" root="$2" vg="$3" pool="$4" namespace="$5" path
   if [[ "$mode" == fresh ]]; then

@@ -17,8 +17,12 @@ o3k_write_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /de
 grep -Fqx 'phase=disk-selected' "$transaction"
 stat() { printf '0:600\n'; }
 o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool
+o3k_update_storage_transaction "$transaction" pv-created pv_uuid 11111111-1111-1111-1111-111111111111
+grep -Fqx 'phase=pv-created' "$transaction"
+grep -Fqx 'pv_uuid=11111111-1111-1111-1111-111111111111' "$transaction"
+[[ "$(grep -c '^phase=' "$transaction")" == 1 ]]
 if o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 2)" install-1 /dev/vdb vg-test pool; then exit 1; fi
-sed -i 's/^phase=disk-selected$/phase=bogus/' "$transaction"
+sed -i 's/^phase=pv-created$/phase=bogus/' "$transaction"
 if o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool; then exit 1; fi
 unset -f stat
 grep -Fqx 'artifact_sha256=0000000000000000000000000000000000000000000000000000000000000001' "$transaction"

@@ -485,6 +485,12 @@ if [[ "$EA_INSTALL" == 1 && "$PROFILE" == libvirt && -n "${O3K_LVM_VOLUME_GROUP:
     else cargo build --release --manifest-path "$ROOT_DIR/Cargo.toml" --bin o3k-storage-bin; STORAGE_BINARY="$ROOT_DIR/target/release/o3k-storage-bin"; fi
   fi
   [[ -x "$STORAGE_BINARY" ]] || { echo "storage binary is not executable: $STORAGE_BINARY" >&2; exit 1; }
+  if [[ -n "${O3K_STORAGE_DEVICE:-}" ]]; then
+    o3k_check_raw_storage_device "$O3K_STORAGE_DEVICE" || {
+      echo "raw storage device admission failed; refusing foreign or ambiguous device" >&2
+      exit 2
+    }
+  fi
 fi
 if [[ "$STORAGE_ENABLED" == 1 ]]; then
   storage_admission_mode=fresh
@@ -492,11 +498,13 @@ if [[ "$STORAGE_ENABLED" == 1 ]]; then
     completed) storage_admission_mode=existing ;;
     interrupted) storage_admission_mode=interrupted ;;
   esac
-  o3k_check_lvm_pre_admission "$storage_admission_mode" "$CONFIG_DIR" \
-    "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" o3k || {
-      echo "storage ownership admission failed before installer publication" >&2
-      exit 2
-    }
+  if [[ -z "${O3K_STORAGE_DEVICE:-}" ]]; then
+    o3k_check_lvm_pre_admission "$storage_admission_mode" "$CONFIG_DIR" \
+      "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" o3k || {
+        echo "storage ownership admission failed before installer publication" >&2
+        exit 2
+      }
+  fi
 fi
 TLS_DIR="$CONFIG_DIR/tls"
 if [[ "$PROFILE" == libvirt ]]; then
@@ -957,6 +965,63 @@ elif [[ "$EA_INSTALL" == 1 && "$EA_INSTALL_STATE" == interrupted ]]; then
     exit 2
   fi
 fi
+if [[ "$STORAGE_ENABLED" == 1 && -n "${O3K_STORAGE_DEVICE:-}" ]]; then
+  storage_transaction="$CONFIG_DIR/storage/o3k-storage-transaction"
+  installation_id="$(python3 - "$CONFIG_DIR/installation-identity.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as stream:
+    value = json.load(stream)
+payload = value.get('payload', {})
+print(payload.get('installation_id', ''))
+PY
+)"
+  [[ "$installation_id" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo "invalid installation identity for storage transaction" >&2; exit 2; }
+  raw_device="$(readlink -f -- "$O3K_STORAGE_DEVICE")"
+  if [[ "$EA_INSTALL_STATE" == fresh ]]; then
+    [[ ! -e "$storage_transaction" ]] || { echo "fresh storage transaction already exists" >&2; exit 2; }
+    install -d -o root -g root -m 0700 "$CONFIG_DIR/storage"
+    o3k_write_storage_transaction "$storage_transaction" "$RELEASE_ARTIFACT_SHA256" "$installation_id" "$raw_device" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" || exit 2
+  else
+    o3k_validate_storage_transaction "$storage_transaction" "$RELEASE_ARTIFACT_SHA256" "$installation_id" "$raw_device" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" || {
+      echo "storage transaction is not an exact authenticated continuation" >&2; exit 2;
+    }
+  fi
+  storage_fault_phase() { [[ "${O3K_INSTALL_FAULT_PHASE:-}" == "$1" ]] && { echo "deterministic installer fault at $1" >&2; exit 97; } || true; }
+  storage_phase="$(sed -n 's/^phase=//p' "$storage_transaction")"
+  storage_fault_phase disk-selected
+  if [[ "$storage_phase" == disk-selected ]]; then
+    pvcreate --yes --force "$raw_device" >/dev/null
+    pv_uuid="$(pvs --noheadings -o pv_uuid "$raw_device" | awk 'NF {print $1}')"
+    [[ "$pv_uuid" =~ ^[0-9A-Fa-f-]{36}$ ]] || { echo "pvcreate did not produce a stable UUID" >&2; exit 2; }
+    o3k_update_storage_transaction "$storage_transaction" pv-created pv_uuid "$pv_uuid" || exit 2
+    storage_phase=pv-created
+    storage_fault_phase pv-created
+  fi
+  if [[ "$storage_phase" == pv-created ]]; then
+    pv_uuid="$(sed -n 's/^pv_uuid=//p' "$storage_transaction")"
+    [[ "$(pvs --noheadings -o pv_uuid "$raw_device" 2>/dev/null | awk 'NF {print $1}')" == "$pv_uuid" ]] || { echo "storage PV UUID does not match transaction" >&2; exit 2; }
+    vgcreate "$O3K_LVM_VOLUME_GROUP" "$raw_device" >/dev/null
+    vg_uuid="$(vgs --noheadings -o vg_uuid "$O3K_LVM_VOLUME_GROUP" | awk 'NF {print $1}')"
+    [[ "$vg_uuid" =~ ^[0-9A-Fa-f-]{36}$ ]] || { echo "vgcreate did not produce a stable UUID" >&2; exit 2; }
+    o3k_update_storage_transaction "$storage_transaction" vg-created vg_uuid "$vg_uuid" || exit 2
+    storage_phase=vg-created
+    storage_fault_phase vg-created
+  fi
+  if [[ "$storage_phase" == vg-created ]]; then
+    vg_uuid="$(sed -n 's/^vg_uuid=//p' "$storage_transaction")"
+    [[ "$(vgs --noheadings -o vg_uuid "$O3K_LVM_VOLUME_GROUP" 2>/dev/null | awk 'NF {print $1}')" == "$vg_uuid" ]] || { echo "storage VG UUID does not match transaction" >&2; exit 2; }
+    lvcreate --type thin-pool --zero y --yes -l 90%FREE -n "$O3K_LVM_THIN_POOL" "$O3K_LVM_VOLUME_GROUP" >/dev/null
+    pool_uuid="$(lvs --noheadings -o lv_uuid "$O3K_LVM_VOLUME_GROUP/$O3K_LVM_THIN_POOL" | awk 'NF {print $1}')"
+    [[ "$pool_uuid" =~ ^[0-9A-Fa-f-]{36}$ ]] || { echo "lvcreate did not produce a stable UUID" >&2; exit 2; }
+    o3k_update_storage_transaction "$storage_transaction" pool-created pool_uuid "$pool_uuid" || exit 2
+    storage_phase=pool-created
+    storage_fault_phase pool-created
+  fi
+  if [[ "$storage_phase" == pool-created || "$storage_phase" == owned ]]; then
+    pool_uuid="$(sed -n 's/^pool_uuid=//p' "$storage_transaction")"
+    [[ "$(lvs --noheadings -o lv_uuid "$O3K_LVM_VOLUME_GROUP/$O3K_LVM_THIN_POOL" 2>/dev/null | awk 'NF {print $1}')" == "$pool_uuid" ]] || { echo "storage thin-pool UUID does not match transaction" >&2; exit 2; }
+  fi
+fi
 if [[ "$STORAGE_ENABLED" == 1 ]]; then
   # This is needed both when the storage environment is first published and
   # when an interrupted installer resumes after that publication.
@@ -1190,6 +1255,10 @@ EOF
       echo "storage installer: unable to apply the O3K pool scope tag to $O3K_LVM_VOLUME_GROUP/$O3K_LVM_THIN_POOL" >&2
       exit 1
     }
+    if [[ -n "${O3K_STORAGE_DEVICE:-}" && -f "$CONFIG_DIR/storage/o3k-storage-transaction" ]]; then
+      o3k_update_storage_transaction "$CONFIG_DIR/storage/o3k-storage-transaction" owned || exit 2
+      storage_fault_phase owned
+    fi
     # LVM exposes the active pool and its data/metadata LVs as mapper nodes.
     # The thin-pool target name is not itself a device-mapper node; asking for
     # a synthetic "-tpool" path rejects valid active pools on Ubuntu 24.04.
