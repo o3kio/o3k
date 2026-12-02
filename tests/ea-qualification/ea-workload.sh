@@ -184,21 +184,30 @@ readiness() {
   record 'qualification_scope=exploratory-minimum-single-host'
   record 'placement_evidence=NOT_COLLECTED'
   record 'three_host_qualification=NOT_RUN'
-  openstack compute service list -f json >"$OUT/compute-services.json"
-  openstack hypervisor list -f json >"$OUT/hypervisors.json"
-  jq -e 'map(select((.State // .state // "" | ascii_downcase) == "up" and ((.Status // .status // "") | ascii_downcase) == "enabled")) | length > 0' \
-    "$OUT/compute-services.json" >/dev/null || {
-    echo 'no enabled/up compute provider registration observed' >&2
-    exit 1
-  }
-  jq -e 'map(select(((.vcpus // 0) | tonumber) > 0 and (((.vcpus_used // 0) | tonumber) <= ((.vcpus // 0) | tonumber)))) | length > 0' \
-    "$OUT/hypervisors.json" >/dev/null || {
-    echo 'no nonzero hypervisor capacity observed' >&2
-    exit 1
-  }
   local native_base="${O3K_NATIVE_API_URL:-http://127.0.0.1:18080/o3k/v1}"
+  local controller_root="${O3K_CONTROLLER_ENDPOINT:-${native_base%/o3k/v1}}"
+  local compute_health_addr="${O3K_COMPUTE_HEALTH_ADDR:-}"
+  if [[ -z "$compute_health_addr" && -r /etc/o3k/o3k-compute.env ]]; then
+    compute_health_addr="$(awk -F= '$1 == "O3K_COMPUTE_HEALTH_ADDR" {sub(/^[^=]*=/, ""); gsub(/^"|"$/, ""); print; exit}' /etc/o3k/o3k-compute.env)"
+  fi
+  local compute_ready="${O3K_COMPUTE_HEALTH_URL:-http://${compute_health_addr:-127.0.0.1:9100}/readyz}"
+  # healthz/readyz are public liveness probes. Keep curl's normal CA and
+  # hostname validation for configured HTTPS endpoints; native discovery below
+  # remains authenticated using the operator's current OpenStack token.
+  curl --fail-with-body --silent --show-error "${controller_root%/}/healthz" >"$OUT/controller-healthz.json"
+  curl --fail-with-body --silent --show-error "${controller_root%/}/readyz" >"$OUT/controller-readyz.json"
+  curl --fail-with-body --silent --show-error "$compute_ready" >"$OUT/compute-readyz.json"
+  jq -e 'type == "object" and (.status == "ok" or .status == "ready")' "$OUT/controller-healthz.json" >/dev/null
+  jq -e '.status == "ready"' "$OUT/controller-readyz.json" >/dev/null
+  jq -e '.status == "ready"' "$OUT/compute-readyz.json" >/dev/null
+  # Never persist or print the bearer token; a successful authenticated native
+  # request is the access proof. Provider identity and capacity are checked by
+  # the installation qualification harness using canonical Placement evidence.
+  openstack token issue >/dev/null
   native_api "$native_base/services" >"$OUT/services.json"
   native_api "$native_base/resource-types" >"$OUT/resource-types.json"
+  jq -e '(.services | type == "array") and (.count | type == "number")' "$OUT/services.json" >/dev/null
+  jq -e '(.resource_types | type == "array") and (.count | type == "number")' "$OUT/resource-types.json" >/dev/null
   record readiness
 }
 
