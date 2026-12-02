@@ -522,7 +522,7 @@ for path in ("/etc/o3k/installation-identity.json", "/etc/o3k/storage/ownership.
     # Payload interruption precedes identity and ownership publication. Exact
     # continuation is expected to create those files; only an already
     # published durable identity must remain byte-for-byte unchanged.
-    if prior and not prior.startswith("absent ") and prior != current: raise SystemExit(1)
+    if prior and prior != "absent" and prior != current: raise SystemExit(1)
 migration_digest = hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
 if migration_digest != expected_migration_digest: raise SystemExit(1)
 services = dict(line[8:].split(" state=", 1) for line in text.splitlines() if line.startswith("service=") and " state=" in line)

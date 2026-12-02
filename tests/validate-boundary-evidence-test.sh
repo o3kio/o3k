@@ -70,7 +70,7 @@ import pathlib, sys
 p=pathlib.Path(sys.argv[1]); value=p.read_text()
 for path in ("/etc/o3k/installation-identity.json", "/etc/o3k/storage/ownership.key", "/etc/o3k/storage/o3k-storage.env"):
     import re
-    value=re.sub(r"^[a-f0-9]{64} ("+re.escape(path)+r")$", r"absent \\1", value, flags=re.M)
+    value=re.sub(r"^[a-f0-9]{64} ("+re.escape(path)+r")$", r"absent \1", value, flags=re.M)
 p.write_text(value)
 PY
 validate
