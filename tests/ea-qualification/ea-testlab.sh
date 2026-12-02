@@ -144,6 +144,31 @@ define_network_and_pool() {
     echo "campaign pool path escapes the configured image root" >&2
     exit 1
   }
+  local network_names network_name network_xml network_xml_dir
+  network_xml_dir="$(mktemp -d)"
+  network_probe_cleanup() {
+    trap - RETURN
+    rm -rf -- "$network_xml_dir"
+  }
+  trap network_probe_cleanup RETURN
+  network_names="$(virsh net-list --all --name)" || { echo "cannot inspect defined libvirt networks" >&2; exit 1; }
+  local network_index=0
+  while IFS= read -r network_name; do
+    [[ -n "$network_name" && "$network_name" != "$EA_NETWORK" ]] || continue
+    network_index=$((network_index + 1))
+    network_xml="$network_xml_dir/network-$network_index.xml"
+    virsh net-dumpxml "$network_name" >"$network_xml" || { echo "cannot inspect network: $network_name" >&2; exit 1; }
+  done <<<"$network_names"
+  local host_routes
+  host_routes="$(ip -o route show table all)" || { echo "cannot inspect host routes" >&2; exit 1; }
+  printf '%s\n' "$host_routes" >"$network_xml_dir/routes"
+  ip -o -4 addr show >"$network_xml_dir/addresses"
+  local network_xml_args=()
+  shopt -s nullglob
+  network_xml_args=("$network_xml_dir"/*.xml)
+  shopt -u nullglob
+  python3 "$(dirname "$0")/check-network-cidr.py" "$EA_NETWORK_CIDR" \
+    "${network_xml_args[@]}" "$network_xml_dir/routes" "$network_xml_dir/addresses"
   if virsh net-info "$EA_NETWORK" >/dev/null 2>&1; then
     [[ "$(virsh net-uuid "$EA_NETWORK")" == "$EA_NETWORK_UUID" ]] || {
       echo "refusing existing network with a different UUID: $EA_NETWORK" >&2; exit 1;
