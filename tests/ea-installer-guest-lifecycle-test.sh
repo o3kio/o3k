@@ -25,6 +25,16 @@ name=evidence-guest guest_uuid=evidence-uuid campaign_success=1
 ea_guest_cleanup_success_owned
 grep -Fq 'suspend evidence-guest' "$preserve_log"
 ! grep -Eq 'destroy|undefine|unexpected rm' "$preserve_log"
+printf '' >"$preserve_log"
+name=evidence-guest expected_uuid=evidence-uuid provision_phase=running
+if ea_guest_cleanup_partial_owned 78; then
+  echo 'partial cleanup must preserve the failing status' >&2
+  exit 1
+else
+  [[ "$?" == 78 ]]
+fi
+grep -Fq 'suspend evidence-guest' "$preserve_log"
+! grep -Eq 'destroy|undefine|unexpected rm' "$preserve_log"
 command rm -f -- "$preserve_log"
 if grep -Fq 'virsh .* destroy' "$here/ea-installer-guest-lifecycle.sh"; then
   echo 'candidate lifecycle admission must not mutate guests' >&2

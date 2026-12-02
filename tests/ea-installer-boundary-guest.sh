@@ -259,6 +259,9 @@ ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -i "$key" 
 remote=(ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o BatchMode=yes -i "$key" "eaoperator@$ip")
 scp_opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o BatchMode=yes -i "$key")
 "${remote[@]}" 'sudo -n cloud-init status --wait && sudo -n test -e /dev/kvm && sudo -n virsh -c qemu:///system uri >/dev/null'
+"${remote[@]}" 'umask 077; mkdir -p "$HOME/o3k-ea-1268"' || {
+  echo 'NOT_RUN: guest artifact staging directory could not be created; evidence retained' >&2; exit 78;
+}
 "${remote[@]}" "sudo -n pvcreate --force --yes /dev/vdb && sudo -n vgcreate '$storage_vg' /dev/vdb && sudo -n lvcreate --yes --type thin-pool -L 14G -n '$storage_pool' '$storage_vg'"
 foreign_vg="o3k-foreign-${name//[^A-Za-z0-9]/}"
 foreign_db="o3k_foreign_${name//[^A-Za-z0-9]/}"

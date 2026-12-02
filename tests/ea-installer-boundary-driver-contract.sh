@@ -11,6 +11,7 @@ done
 grep -Fq 'virt-install --connect qemu:///system' "$driver"
 grep -Fq 'postgresql-16' "$driver"
 grep -Fq 'cloud-init status --wait' "$driver"
+grep -Fq 'mkdir -p "$HOME/o3k-ea-1268"' "$driver"
 ! grep -Fq '"set -euo pipefail;' "$driver" || {
   echo 'SSH remote commands must not require bash-only pipefail' >&2
   exit 1
