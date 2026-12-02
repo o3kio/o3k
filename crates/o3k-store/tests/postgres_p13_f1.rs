@@ -541,6 +541,40 @@ async fn postgres_p13_f1_concurrent_equivalent_registration_converges() {
     assert_eq!(provider.inventories, inventories);
 }
 
+/// Join-time registration and the inventory publisher may race on the same
+/// canonical `(id, node_id)` row.  Both equivalent writes must converge even
+/// when PostgreSQL reports the primary-key arbiter rather than node_id.
+#[tokio::test]
+#[ignore = "requires the configured PostgreSQL conformance database"]
+async fn postgres_p13_f1_join_and_inventory_sync_converge_on_same_identity() {
+    let url = database_url();
+    let _database_guard = acquire_database_guard(&url).await;
+    let pool = fresh_pool(&url).await;
+    let store = PostgresStore::connect_pool(pool.clone())
+        .await
+        .expect("run canonical migrations");
+    let inventories = vec![o3k_store::PlacementInventoryRecord {
+        resource_class: "VCPU".to_owned(),
+        total: 4,
+        reserved: 0,
+        allocation_ratio: 1.0,
+        used: 0,
+    }];
+    let (join, inventory) = tokio::join!(
+        store.register_provider("racing-node", &inventories),
+        store.sync_provider("racing-node", "Enabled", &inventories)
+    );
+    assert!(join.is_ok(), "join registration failed: {join:?}");
+    assert!(inventory.is_ok(), "inventory sync failed: {inventory:?}");
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM placement_providers WHERE id = 'racing-node' AND node_id = 'racing-node'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("count canonical provider rows");
+    assert_eq!(rows, 1);
+}
+
 #[tokio::test]
 #[ignore = "requires the configured PostgreSQL conformance database"]
 async fn postgres_p13_f1_interrupted_registration_retry_is_exact_and_idempotent() {
