@@ -54,6 +54,8 @@ EA_GUEST_USER=tenant bash "$script" print-guest-write /dev/vdb >"$guest_write_sc
 bash -n "$guest_write_script"
 grep -Fq 'test "$dev" != "/dev/$rootpk"' "$guest_write_script"
 grep -Fq 'awk -v want=' "$guest_write_script"
+grep -Fq "printf '%s\\n' o3k-ea-data" "$guest_write_script"
+grep -Fq "grep -E '^[0-9a-f]{64}  '" "$script"
 rm -f -- "$guest_write_script"
 guest_reattach_script="$(mktemp)"
 EA_GUEST_USER=tenant bash "$script" print-guest-reattach /dev/vdb >"$guest_reattach_script"
