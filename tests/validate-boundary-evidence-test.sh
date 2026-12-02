@@ -63,6 +63,28 @@ validate() {
     "$root/foreign-before.txt" "$root/artifact.sha256" "$root/guest-artifact.sha256"
 }
 validate
+cp "$root/state-before-retry.txt" "$root/state-before-retry.original"
+cp "$root/state-after-retry.txt" "$root/state-after-retry.original"
+python3 - "$root/state-before-retry.txt" <<'PY'
+import pathlib, sys
+p=pathlib.Path(sys.argv[1]); value=p.read_text()
+for path in ("/etc/o3k/installation-identity.json", "/etc/o3k/storage/ownership.key", "/etc/o3k/storage/o3k-storage.env"):
+    import re
+    value=re.sub(r"^[a-f0-9]{64} ("+re.escape(path)+r")$", r"absent \\1", value, flags=re.M)
+p.write_text(value)
+PY
+validate
+cp "$root/state-before-retry.original" "$root/state-before-retry.txt"
+python3 - "$root/state-after-retry.txt" <<'PY'
+import pathlib, sys
+p=pathlib.Path(sys.argv[1]); value=p.read_text()
+value=value.replace("a"*64+" /etc/o3k/installation-identity.json", "f"*64+" /etc/o3k/installation-identity.json")
+p.write_text(value)
+PY
+if validate; then
+  echo 'validator accepted changed already-published installation identity' >&2; exit 1
+fi
+cp "$root/state-after-retry.original" "$root/state-after-retry.txt"
 printf 'foreign state changed\n' >"$root/foreign-after.txt"
 if validate; then
   echo 'validator accepted changed foreign-state evidence' >&2; exit 1
