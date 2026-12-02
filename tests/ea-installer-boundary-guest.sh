@@ -335,10 +335,14 @@ for service in postgresql o3kd o3k-compute o3k-storage; do
 done
 printf '%s\n' 'pg_isready_begin'; pg_isready 2>&1
 if curl -fsS --max-time 5 http://127.0.0.1:18080/healthz >/dev/null 2>&1; then printf 'api_readiness_status=0\n'; else printf 'api_readiness_status=1\n'; fi
-if count=$(sudo -n -u postgres psql -d o3k -Atqc 'select count(*) from _sqlx_migrations' 2>/dev/null) && [[ "$count" =~ ^[0-9]+$ ]]; then printf 'migration_status=0\nmigration_count=%s\n' "$count"; else printf 'migration_status=1\nmigration_count=unknown\n'; fi
-printf '%s\n' migration_rows_begin
-sudo -n -u postgres psql -d o3k -Atqc "select version,description,encode(checksum,'hex'),success from _sqlx_migrations order by version"
-printf '%s\n' migration_rows_end
+if db_exists=$(sudo -n -u postgres psql -d postgres -Atqc "select 1 from pg_database where datname='o3k'" 2>/dev/null) && [[ "$db_exists" == 1 ]]; then
+  if count=$(sudo -n -u postgres psql -d o3k -Atqc 'select count(*) from _sqlx_migrations' 2>/dev/null) && [[ "$count" =~ ^[0-9]+$ ]]; then printf 'migration_status=0\nmigration_count=%s\n' "$count"; else printf 'migration_status=1\nmigration_count=unknown\n'; fi
+  printf '%s\n' migration_rows_begin
+  sudo -n -u postgres psql -d o3k -Atqc "select version,description,encode(checksum,'hex'),success from _sqlx_migrations order by version" || true
+  printf '%s\n' migration_rows_end
+else
+  printf 'migration_status=1\nmigration_count=unknown\nmigration_rows_unavailable\n'
+fi
 if test -f /etc/o3k/storage/o3k-storage.env; then printf '%s\n' storage_scope_begin; grep -E '^O3K_STORAGE_(VOLUME_GROUP|THIN_POOL|NAMESPACE|INSTALLATION_ID_FILE)=' /etc/o3k/storage/o3k-storage.env || true; printf '%s\n' storage_scope_end; fi
 if test -f /etc/o3k/installation-identity.json && test -f /etc/o3k/storage/ownership.key; then
   python3 - <<'PY'
@@ -404,6 +408,8 @@ failure_stage=artifact-signature
 "${remote[@]}" 'test "$(sha256sum "/home/eaoperator/o3k-ea-1268/artifact" | awk "{print \$1}")" = "'"$actual_sha"'"'
 failure_stage=bundle-extraction
 "${remote[@]}" 'rm -rf "/home/eaoperator/o3k-ea-1268/bundle"; mkdir -p "/home/eaoperator/o3k-ea-1268/bundle"; tar -xzf "/home/eaoperator/o3k-ea-1268/artifact" --strip-components=2 -C "/home/eaoperator/o3k-ea-1268/bundle"; test -x "/home/eaoperator/o3k-ea-1268/bundle/packaging/install.sh"; test -f "/home/eaoperator/o3k-ea-1268/bundle/manifest.json"'
+failure_stage=tls-bootstrap
+"${remote[@]}" 'sudo -n bash "/home/eaoperator/o3k-ea-1268/bundle/packaging/bootstrap-certs.sh" --output-dir /etc/o3k/tls'
 
 campaign_failed=0
 failure_stage=boundary-installer
