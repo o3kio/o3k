@@ -1,5 +1,26 @@
 #!/usr/bin/env bash
 
+campaign_candidate_path() {
+  campaign_candidate_path_result="$1/o3k-ea-boundary-${RANDOM}-${RANDOM}"
+}
+
+allocate_campaign_pool_target() {
+  local pool_root_realpath="$1" candidate attempt
+  campaign_pool_target=''
+  campaign_pool_target_created=0
+  for attempt in $(seq 1 16); do
+    campaign_candidate_path "$pool_root_realpath" "$attempt"
+    candidate="$campaign_candidate_path_result"
+    [[ "$candidate" == "$pool_root_realpath"/* && ! -e "$candidate" && ! -L "$candidate" ]] || continue
+    if sudo -n mkdir -- "$candidate"; then
+      campaign_pool_target="$candidate"
+      campaign_pool_target_created=1
+      return 0
+    fi
+  done
+  return 78
+}
+
 cleanup_campaign_pool_target() {
   [[ -n "${campaign_pool_target:-}" ]] || return 0
   local target_realpath target_parent
