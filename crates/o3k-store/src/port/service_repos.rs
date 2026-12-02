@@ -786,6 +786,10 @@ pub trait PlacementRepository: Send + Sync {
         &self,
         provider_id: &str,
     ) -> Result<Option<PlacementProviderRecord>, StoreError>;
+    /// Resolve the canonical provider id for a durable node identity without
+    /// loading inventories or allocations.
+    async fn get_provider_id_by_node_id(&self, node_id: &str)
+    -> Result<Option<String>, StoreError>;
     async fn list_providers(&self) -> Result<Vec<PlacementProviderRecord>, StoreError>;
 
     /// Bounded, paginated provider read for operator diagnostics.
@@ -822,6 +826,14 @@ pub trait PlacementRepository: Send + Sync {
         node_id: &str,
         inventories: &[PlacementInventoryRecord],
     ) -> Result<PlacementProviderRecord, StoreError>;
+    async fn register_provider_with_context(
+        &self,
+        node_id: &str,
+        inventories: &[PlacementInventoryRecord],
+        _context: &crate::ProviderMutationContext,
+    ) -> Result<PlacementProviderRecord, StoreError> {
+        self.register_provider(node_id, inventories).await
+    }
     async fn register_provider_metadata(
         &self,
         node_id: &str,
@@ -831,6 +843,21 @@ pub trait PlacementRepository: Send + Sync {
         failure_domains: &[String],
         location: Option<&str>,
     ) -> Result<PlacementProviderRecord, StoreError>;
+    async fn register_provider_metadata_with_context(
+        &self,
+        metadata: crate::PlacementProviderMetadata<'_>,
+        _context: &crate::ProviderMutationContext,
+    ) -> Result<PlacementProviderRecord, StoreError> {
+        self.register_provider_metadata(
+            metadata.node_id,
+            metadata.inventories,
+            metadata.parent_provider_id,
+            metadata.traits,
+            metadata.failure_domains,
+            metadata.location,
+        )
+        .await
+    }
     async fn update_provider_metadata(
         &self,
         provider_id: &str,
@@ -846,6 +873,15 @@ pub trait PlacementRepository: Send + Sync {
         state: &str,
         inventories: &[PlacementInventoryRecord],
     ) -> Result<PlacementProviderRecord, StoreError>;
+    async fn sync_provider_with_context(
+        &self,
+        node_id: &str,
+        state: &str,
+        inventories: &[PlacementInventoryRecord],
+        _context: &crate::ProviderMutationContext,
+    ) -> Result<PlacementProviderRecord, StoreError> {
+        self.sync_provider(node_id, state, inventories).await
+    }
     async fn refresh_inventories(
         &self,
         provider_id: &str,
@@ -879,6 +915,13 @@ pub trait PlacementRepository: Send + Sync {
         durable_consumer_ids: &[String],
     ) -> Result<PlacementReconcileRecord, StoreError>;
     async fn import_provider(&self, provider: &PlacementProviderRecord) -> Result<(), StoreError>;
+    async fn import_provider_with_context(
+        &self,
+        provider: &PlacementProviderRecord,
+        _context: &crate::ProviderMutationContext,
+    ) -> Result<(), StoreError> {
+        self.import_provider(provider).await
+    }
 }
 
 /// The persistence surface of the compute application service.

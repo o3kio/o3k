@@ -131,6 +131,17 @@ pub struct DiagnosticsSummary {
     pub counts: StatusCounts,
     pub control_plane: Option<ControlPlaneStatus>,
     pub locations: LocationDiagnostics,
+    /// Internal projection retained for adapter compatibility; online callers
+    /// use the dedicated database endpoint below so the v1 summary stays stable.
+    #[serde(skip_serializing)]
+    pub database: DatabaseDiagnostics,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DatabaseDiagnostics {
+    pub status: DiagnosticStatus,
+    pub engine: String,
+    pub reason: Option<DiagnosticReason>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize)]
@@ -434,6 +445,13 @@ fn query_error(code: ErrorCode, request_id: &str) -> Response {
 #[async_trait::async_trait]
 pub trait DiagnosticsReader: Send + Sync {
     async fn summary(&self) -> Result<DiagnosticsSummary, DiagnosticsError>;
+    async fn database(&self) -> Result<DatabaseDiagnostics, DiagnosticsError> {
+        Ok(DatabaseDiagnostics {
+            status: DiagnosticStatus::Unknown,
+            engine: "unknown".to_owned(),
+            reason: Some(DiagnosticReason::Unsupported),
+        })
+    }
     async fn services(
         &self,
         limit: usize,
@@ -483,6 +501,25 @@ pub async fn summary(auth: BearerAuth, State(state): State<NativeApiState>) -> R
     };
     match reader.summary().await {
         Ok(summary) => Json(summary).into_response(),
+        Err(error) => diagnostics_error(error, auth.0.request_id()),
+    }
+}
+
+/// Read-only database readiness projection for the online operator health CLI.
+/// It is deliberately separate from the stable diagnostics summary contract.
+pub async fn database(auth: BearerAuth, State(state): State<NativeApiState>) -> Response {
+    if !authorize(&state, &auth.0) {
+        return ProblemDetails::new(ErrorCode::Forbidden)
+            .with_request_id(auth.0.request_id().to_owned())
+            .into_response();
+    }
+    let Some(reader) = state.diagnostics_reader.as_ref() else {
+        return ProblemDetails::new(ErrorCode::NotAvailable)
+            .with_request_id(auth.0.request_id().to_owned())
+            .into_response();
+    };
+    match reader.database().await {
+        Ok(database) => Json(database).into_response(),
         Err(error) => diagnostics_error(error, auth.0.request_id()),
     }
 }
@@ -768,6 +805,11 @@ mod tests {
                 regions: 2,
                 availability_domains: 3,
             },
+            database: DatabaseDiagnostics {
+                status: DiagnosticStatus::Healthy,
+                engine: "sqlite".to_owned(),
+                reason: None,
+            },
         }
     }
 
@@ -791,6 +833,30 @@ mod tests {
         };
         validator
             .validate(&serde_json::to_value(no_control_plane).unwrap())
+            .unwrap();
+    }
+
+    #[test]
+    fn database_projection_validates_against_diagnostics_contract_schema() {
+        let schema: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../contracts/native-diagnostics-v1.schema.json"
+        )))
+        .unwrap();
+        let projection = serde_json::to_value(DatabaseDiagnostics {
+            status: DiagnosticStatus::Healthy,
+            engine: "postgresql".to_owned(),
+            reason: None,
+        })
+        .unwrap();
+        let wrapper = serde_json::json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$ref": "#/definitions/databaseDiagnostics",
+            "definitions": schema["definitions"].clone()
+        });
+        jsonschema::validator_for(&wrapper)
+            .unwrap()
+            .validate(&projection)
             .unwrap();
     }
 

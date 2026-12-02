@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -7,6 +8,18 @@ use async_trait::async_trait;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+fn installation_diagnostic_identity() -> Option<String> {
+    let data_dir = std::env::var_os("O3K_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/var/lib/o3k"));
+    o3k_store::installation_token(&data_dir).ok().map(|token| {
+        // The installation token authenticates the local backup socket.
+        // Keep diagnostics correlation-only; never emit the token itself.
+        let fingerprint = Sha256::digest(token);
+        format!("sha256:{fingerprint:x}")
+    })
+}
 
 use o3k_kernel::{
     AuthContext, BootstrapPhase, BootstrapState, BuildingBlock, BuildingBlockState, OwnershipScope,
@@ -577,6 +590,14 @@ impl BootstrapWorkflow for BootstrapAdapter {
     }
 
     async fn join(&self, request: JoinRequest) -> Result<JoinResponse, BootstrapFailure> {
+        self.join_with_request_id(request, "none").await
+    }
+
+    async fn join_with_request_id(
+        &self,
+        request: JoinRequest,
+        request_id: &str,
+    ) -> Result<JoinResponse, BootstrapFailure> {
         if request.agent_id.trim().is_empty()
             || request.agent_epoch.trim().is_empty()
             || request.enrollment_token.trim().is_empty()
@@ -744,7 +765,7 @@ impl BootstrapWorkflow for BootstrapAdapter {
                     o3k_compute_agent::certificate_der(request.certificate.as_bytes()),
                 )
             {
-                let _ = self
+                let replay_registration = self
                     .agents
                     .register_prepared(
                         &request.agent_id,
@@ -753,6 +774,41 @@ impl BootstrapWorkflow for BootstrapAdapter {
                         capabilities,
                     )
                     .await;
+                match replay_registration {
+                    Ok(_) => tracing::info!(
+                        target: "o3kd::bootstrap",
+                        origin = "authenticated_join_replay",
+                        bootstrap_phase = ?state.phase,
+                        canonical_node_id = %request.agent_id,
+                        agent_principal = %request.agent_id,
+                        agent_epoch = %request.agent_epoch,
+                        request_id,
+                        operation_id = "none",
+                        controller_instance_id = ?std::env::var("O3K_CONTROLLER_INSTANCE_ID").ok(),
+                        process_id = std::process::id(),
+                        enrollment_order = "agent_reprojection_before_building_block_readiness",
+                        "replayed agent registration succeeded"
+                    ),
+                    Err(_error) => {
+                        tracing::warn!(
+                        target: "o3kd::bootstrap",
+                        origin = "authenticated_join_replay",
+                        bootstrap_phase = ?state.phase,
+                        canonical_node_id = %request.agent_id,
+                        agent_principal = %request.agent_id,
+                        agent_epoch = %request.agent_epoch,
+                        request_id,
+                        operation_id = "none",
+                        controller_instance_id = ?std::env::var("O3K_CONTROLLER_INSTANCE_ID").ok(),
+                        process_id = std::process::id(),
+                        transaction_outcome = "replay_registration_rejected",
+                        enrollment_order = "agent_reprojection_before_building_block_readiness",
+                        error_kind = "agent_registration_error",
+                        "replayed agent registration failed"
+                        );
+                        return Err(BootstrapFailure::Internal);
+                    }
+                }
             }
             let block_id = Uuid::new_v5(
                 &Uuid::NAMESPACE_URL,
@@ -794,6 +850,48 @@ impl BootstrapWorkflow for BootstrapAdapter {
         let capabilities = parse_capabilities(&request.capabilities)?;
         let certificate_der = o3k_compute_agent::certificate_der(request.certificate.as_bytes())
             .map_err(|_| BootstrapFailure::Invalid)?;
+        // Capture the durable and authenticated context before provider
+        // mutation.  These fields are identifiers/epochs only; enrollment
+        // tokens and certificate material are deliberately excluded.
+        let (existing_provider_id, existing_provider_lookup_status) =
+            match self.placement.provider_id_for_node(&request.agent_id).await {
+                Ok(Some(provider_id)) => (Some(provider_id), "found"),
+                Ok(None) => (None, "absent"),
+                Err(error) => {
+                    let status = match error {
+                        o3k_placement::PlacementError::Store(o3k_store::StoreError::Database(
+                            _,
+                        )) => "database_error",
+                        o3k_placement::PlacementError::Store(o3k_store::StoreError::Corrupt(_)) => {
+                            "corrupt_state"
+                        }
+                        _ => "lookup_error",
+                    };
+                    (None, status)
+                }
+            };
+        let controller_instance_id = std::env::var("O3K_CONTROLLER_INSTANCE_ID").ok();
+        tracing::info!(
+            target: "o3kd::bootstrap",
+            origin = "authenticated_join",
+            bootstrap_phase = ?state.phase,
+            site_identity = %state.cloud_identity_id,
+            cloud_profile_id = %state.cloud_profile_id,
+            canonical_node_id = %request.agent_id,
+            requested_provider_id = %request.agent_id,
+            existing_provider_id = ?existing_provider_id,
+            existing_provider_lookup_status,
+            agent_principal = %request.agent_id,
+            agent_epoch = %request.agent_epoch,
+            enrollment_grant_id = ?grant_id,
+            request_id,
+            operation_id = "none",
+            certificate_fingerprint = %fingerprint,
+            controller_instance_id = ?controller_instance_id,
+            process_id = std::process::id(),
+            enrollment_order = "agent_registration_then_provider_registration",
+            "bootstrap provider registration start"
+        );
         self.agents
             .register_prepared(
                 &request.agent_id,
@@ -805,16 +903,43 @@ impl BootstrapWorkflow for BootstrapAdapter {
             .map_err(|_| BootstrapFailure::Unauthorized)?;
         let provider = self
             .placement
-            .register_provider_hierarchical(
+            .register_provider_hierarchical_with_context(
                 &request.agent_id,
                 parse_inventory(&request.inventories),
-                None,
-                BTreeSet::new(),
-                request.failure_domain_id.iter().cloned().collect(),
-                request.region.as_deref(),
+                o3k_placement::ProviderRegistrationMetadata {
+                    parent_provider_id: None,
+                    traits: &BTreeSet::new(),
+                    failure_domains: &request.failure_domain_id.iter().cloned().collect(),
+                    location: request.region.as_deref(),
+                    mutation_context: &o3k_store::ProviderMutationContext {
+                        origin: "authenticated-join".to_owned(),
+                        site_identity: Some(state.cloud_identity_id.clone()),
+                        installation_identity: installation_diagnostic_identity(),
+                        request_id: Some(request_id.to_owned()),
+                        agent_id: Some(request.agent_id.clone()),
+                        agent_epoch: Some(request.agent_epoch.clone()),
+                        bootstrap_phase: Some(
+                            "agent-registration-then-provider-registration".to_owned(),
+                        ),
+                        ..Default::default()
+                    },
+                },
             )
             .await
             .map_err(|error| {
+                let error_kind = match &error {
+                    o3k_placement::PlacementError::Store(o3k_store::StoreError::Database(_)) => {
+                        "database"
+                    }
+                    o3k_placement::PlacementError::Store(o3k_store::StoreError::Corrupt(_)) => {
+                        "corrupt_state"
+                    }
+                    o3k_placement::PlacementError::Store(
+                        o3k_store::StoreError::ProviderReferenceAlreadyExists,
+                    ) => "provider_identity_conflict",
+                    o3k_placement::PlacementError::NotFound => "provider_not_found",
+                    _ => "store_error",
+                };
                 // Keep the public problem deliberately generic, but leave a
                 // non-secret operator diagnostic identifying which canonical
                 // authority rejected enrollment. Protected TestLab evidence
@@ -822,8 +947,26 @@ impl BootstrapWorkflow for BootstrapAdapter {
                 // conflicts without exposing tokens or certificates.
                 tracing::warn!(
                     target: "o3kd::bootstrap",
+                    origin = "authenticated_join",
+                    bootstrap_phase = ?state.phase,
+                    site_identity = %state.cloud_identity_id,
+                    cloud_profile_id = %state.cloud_profile_id,
                     agent_id = %request.agent_id,
-                    error = %error,
+                    canonical_node_id = %request.agent_id,
+                    requested_provider_id = %request.agent_id,
+                    existing_provider_id = ?existing_provider_id,
+                    existing_provider_lookup_status,
+                    agent_principal = %request.agent_id,
+                    agent_epoch = %request.agent_epoch,
+                    enrollment_grant_id = ?grant_id,
+                    request_id,
+                    operation_id = "none",
+                    certificate_fingerprint = %fingerprint,
+                    controller_instance_id = ?controller_instance_id,
+                    process_id = std::process::id(),
+                    transaction_outcome = "rolled_back_or_unknown",
+                    enrollment_order = "agent_registration_then_provider_registration",
+                    error_kind,
                     "bootstrap provider registration rejected"
                 );
                 BootstrapFailure::Conflict

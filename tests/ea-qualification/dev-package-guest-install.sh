@@ -146,10 +146,12 @@ test -z "$(wipefs -n "$storage_device" 2>/dev/null | awk 'NF' || true)" || die '
 test -z "$(blkid "$storage_device" 2>/dev/null || true)" || die 'storage device has a filesystem signature'
 lsblk -nrpo TYPE "$storage_device" | grep -Eq '^(disk)$' || die 'storage selector is not a whole disk'
 if pvs --noheadings "$storage_device" >/dev/null 2>&1; then die 'storage device already belongs to LVM'; fi
+udevadm info --query=property --name "$(readlink -f -- "$storage_device")" | grep -Eq '^(ID_SERIAL|ID_WWN)=[^[:space:]]+$' || die 'storage device lacks stable udev identity'
 pvcreate --yes --force "$storage_device"
 vgcreate "$storage_vg" "$storage_device"
 lvcreate --type thin-pool --zero y --yes -l 90%FREE -n "$storage_pool" "$storage_vg"
-export O3K_LVM_VOLUME_GROUP="$storage_vg" O3K_LVM_THIN_POOL="$storage_pool"
+export O3K_STORAGE_DEVICE="$storage_device" O3K_LVM_VOLUME_GROUP="$storage_vg" O3K_LVM_THIN_POOL="$storage_pool"
+bash "$bundle/packaging/verify-release-bundle.sh" "$bundle"
 bash "$bundle/packaging/bootstrap-certs.sh" --output-dir /etc/o3k/tls --server-name o3k-control-plane --agent-id compute-agent
 O3K_RELEASE_ARTIFACT_SHA256="$expected" bash "$bundle/packaging/install.sh" \
   --profile libvirt --installation-security-profile early-access-v1 \

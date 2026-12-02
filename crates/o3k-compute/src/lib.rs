@@ -6737,6 +6737,12 @@ mod tests {
         ) -> Result<Option<o3k_store::PlacementProviderRecord>, o3k_store::StoreError> {
             self.inner.get_provider(provider_id).await
         }
+        async fn get_provider_id_by_node_id(
+            &self,
+            node_id: &str,
+        ) -> Result<Option<String>, o3k_store::StoreError> {
+            self.inner.get_provider_id_by_node_id(node_id).await
+        }
         async fn list_providers(
             &self,
         ) -> Result<Vec<o3k_store::PlacementProviderRecord>, o3k_store::StoreError> {
