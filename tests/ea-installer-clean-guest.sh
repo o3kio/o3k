@@ -20,7 +20,8 @@ storage_disk="$O3K_EA_POOL_TARGET/$name-storage.qcow2"
 fixture_disk="$O3K_EA_POOL_TARGET/$name-foreign.qcow2"
 seed="$root/$name-seed.iso"
 o3k_guest_assert_unique_paths "$disk" "$storage_disk" "$fixture_disk" "$seed" || die_not_run 'clean-run paths already exist'
-printf 'mode=clean-install\nname=%s\nuuid=%s\nartifact_sha256=%s\n' "$name" "$expected_uuid" "$actual_sha" >"$root/README"
+printf 'mode=clean-install\nname=%s\nuuid=%s\nevidence_root=%s\ndisk=%s\nstorage_disk=%s\nfixture_disk=%s\nseed=%s\nartifact_sha256=%s\n' \
+  "$name" "$expected_uuid" "$root" "$disk" "$storage_disk" "$fixture_disk" "$seed" "$actual_sha" >"$root/README"
 for hook in ea_guest_provision ea_guest_wait_ssh ea_guest_prepare_storage ea_guest_admit_artifact ea_guest_capture_state; do
   declare -F "$hook" >/dev/null || die_not_run "shared lifecycle hook $hook is not available"
 done
