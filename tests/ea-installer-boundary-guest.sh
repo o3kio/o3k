@@ -417,6 +417,10 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   boundary_root="$root/$boundary"
   mkdir -p -- "$boundary_root"
   "${remote[@]}" "rm -rf \"/home/eaoperator/o3k-ea-1268/state\"; mkdir -p \"/home/eaoperator/o3k-ea-1268/state\""
+  # Capture the guest before fault injection so a campaign proves its
+  # starting state and can distinguish an unexpected pre-existing install
+  # from a publication-boundary resume result.
+  capture_guest_state "$boundary_root/state-before-first-run.txt"
   if "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_INSTALLER_TEST_MODE=1 O3K_TRANSACTION_TESTING=1 O3K_INSTALLER_FAULT_BOUNDARY=$boundary O3K_INSTALLER_FAULT_EVIDENCE_DIR=\"/home/eaoperator/o3k-ea-1268/state\" bash \"/home/eaoperator/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256 $actual_sha" >"$boundary_root/first.log" 2>&1; then first_status=0; else first_status=$?; fi
   capture_guest_state "$boundary_root/state-after-interruption.txt"
   "${remote[@]}" "tar -C \"/home/eaoperator/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-before-retry.tgz" || true

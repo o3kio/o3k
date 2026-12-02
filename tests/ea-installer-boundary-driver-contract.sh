@@ -88,6 +88,7 @@ grep -Fq "grep -Eq '^[0-9a-f]{64}  /dev/.*/sentinel$' \"\$root/foreign-before.tx
 grep -Fq "tail -n 1 \"\$root/foreign-before.txt\" | grep -Eq '^[0-9a-f]{32}$'" "$driver"
 grep -Fq 'realpath -e' "$driver"
 grep -Fq 'post-retry-snapshot.json' "$driver"
+grep -Fq 'state-before-first-run.txt' "$driver"
 grep -Fq 'out, artifact, source, tree, expected_manifest_digest, expected_migration_digest, interrupted_state, state, foreign_before, foreign_after, storage_vg, storage_pool = sys.argv[1:]' "$driver"
 grep -Fq 'prior and prior != "absent" and prior != current' "$driver"
 grep -Fq 'prior and prior != "absent" and prior != current' "$root/tests/validate-boundary-evidence.py"
