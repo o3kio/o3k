@@ -519,7 +519,10 @@ if not expected_vg or not expected_pool or expected_vg not in observed_vg.split(
 for path in ("/etc/o3k/installation-identity.json", "/etc/o3k/storage/ownership.key", "/etc/o3k/storage/o3k-storage.env"):
     prior = next((line.split()[0] for line in interrupted_text.splitlines() if line.endswith(" " + path) and len(line.split()) == 2), None)
     current = next((line.split()[0] for line in text.splitlines() if line.endswith(" " + path) and len(line.split()) == 2), None)
-    if prior and prior != current: raise SystemExit(1)
+    # Payload interruption precedes identity and ownership publication. Exact
+    # continuation is expected to create those files; only an already
+    # published durable identity must remain byte-for-byte unchanged.
+    if prior and not prior.startswith("absent ") and prior != current: raise SystemExit(1)
 migration_digest = hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
 if migration_digest != expected_migration_digest: raise SystemExit(1)
 services = dict(line[8:].split(" state=", 1) for line in text.splitlines() if line.startswith("service=") and " state=" in line)
