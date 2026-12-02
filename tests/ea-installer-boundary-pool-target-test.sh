@@ -35,7 +35,7 @@ if [[ "$(realpath -e "$root/link")" == "$(realpath -e "$root")"/* ]]; then echo 
 if [[ "$(realpath -e "$outside")" == "$(realpath -e "$root")"/* ]]; then echo 'outside-root fixture invalid' >&2; exit 1; fi
 empty="$root/empty"; mkdir "$empty"; chmod 750 "$empty"; chgrp "$campaign_pool_group" "$empty"; campaign_pool_target="$empty"; campaign_pool_target_created=1; cleanup_campaign_pool_target; [[ ! -e "$empty" ]]
 owned_fail="$root/owned-fail"; mkdir "$owned_fail"; campaign_pool_target="$owned_fail"; campaign_pool_target_created=1; cleanup_campaign_pool_target; [[ ! -e "$owned_fail" ]]
-nonempty="$root/nonempty"; mkdir "$nonempty"; chmod 750 "$nonempty"; chgrp "$campaign_pool_group" "$nonempty"; : >"$nonempty/sentinel"; campaign_pool_target="$nonempty"; cleanup_campaign_pool_target || true
+nonempty="$root/nonempty"; mkdir "$nonempty"; chmod 750 "$nonempty"; chgrp "$campaign_pool_group" "$nonempty"; : >"$nonempty/sentinel"; campaign_pool_target="$nonempty"; cleanup_campaign_pool_target
 [[ -f "$nonempty/sentinel" ]]
 campaign_pool_target="$root/link"; cleanup_campaign_pool_target || true; [[ -L "$campaign_pool_target" ]]
 grep -Fq 'allocate_campaign_pool_target "$pool_root_realpath"' "$script"

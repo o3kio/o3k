@@ -53,7 +53,9 @@ cleanup_campaign_pool_target() {
   fi
   if [[ -n "$(find "$campaign_pool_target" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
     echo "retaining non-empty campaign child for evidence: $campaign_pool_target" >&2
-    return 1
+    # Non-empty is expected when a campaign deliberately preserves its guest
+    # and raw evidence. Retention is successful cleanup policy.
+    return 0
   fi
   if ! sudo -n rmdir -- "$campaign_pool_target"; then
     echo "retaining campaign child after rmdir failure: $campaign_pool_target" >&2
