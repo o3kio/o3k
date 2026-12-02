@@ -22,6 +22,7 @@ service_line=$(grep -n 'o3k_install_fault service-activation-decisions' "$instal
 grep -Fq 'O3K_INSTALL_FAULT_INJECTION' "$installer"
 grep -Fq 'storage_fault_phase() { o3k_install_fault' "$installer"
 grep -Fq 'if [[ "$PROFILE" == libvirt ]]; then' "$installer"
+grep -Fq 'o3k_install_fault ownership-tags-before-transaction-record' "$installer"
 grep -Fq 'completion-marker-before' "$installer"
 grep -Fq 'completion-marker-after' "$installer"
 echo 'EA installer interruption admission contract: PASS'

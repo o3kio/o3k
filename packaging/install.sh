@@ -1291,7 +1291,7 @@ EOF
       echo "storage installer: unable to apply the O3K pool scope tag to $O3K_LVM_VOLUME_GROUP/$O3K_LVM_THIN_POOL" >&2
       exit 1
     }
-    o3k_install_fault ownership-record
+    o3k_install_fault ownership-tags-before-transaction-record
     if [[ -n "${O3K_STORAGE_DEVICE:-}" && -f "$CONFIG_DIR/storage/o3k-storage-transaction" ]]; then
       o3k_update_storage_transaction "$CONFIG_DIR/storage/o3k-storage-transaction" owned || exit 2
       storage_fault_phase owned
