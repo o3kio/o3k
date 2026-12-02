@@ -87,7 +87,7 @@ def owned_path_is_safe(path):
         return path in absolute_owned_paths
     parts = path.split("/")
     return (not any(part in ("", ".", "..") for part in parts)
-            and bool(re.fullmatch(r"[A-Za-z0-9._/-]+", path))
+            and bool(re.fullmatch(r"[A-Za-z0-9._@/-]+", path))
             and (path.startswith("bin/") or path.startswith("share/o3k/")))
 if not isinstance(paths, list) or len(paths) != len(set(paths)) or any(not owned_path_is_safe(path) for path in paths):
     raise SystemExit("transaction owned-path set is malformed")

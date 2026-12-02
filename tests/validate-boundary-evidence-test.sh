@@ -25,6 +25,7 @@ storage_vg=vg
 storage_thin_pool=pool
 phase=payload
 path=bin/o3kd
+path=share/o3k/o3k-enrollment-issuer@.service
 transaction_contents_end
 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa /etc/o3k/installation-identity.json
 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb /etc/o3k/storage/ownership.key
@@ -53,7 +54,7 @@ import hashlib, json, sys
 rows=["1|bootstrap|aa|t", "2|storage|bb|t"]
 json.dump({"artifact_sha256":"a"*64,"source_sha":"b"*40,"tree_id":"c"*40,
  "bundle_manifest_sha256":"e"*64,
- "transaction":{"artifact_sha256":"a"*64,"profile":"o3k-early-access-v1 authority=installation-local","prefix":"/usr/local","storage_vg":"vg","storage_thin_pool":"pool","phase":"payload","paths":["bin/o3kd"]},
+ "transaction":{"artifact_sha256":"a"*64,"profile":"o3k-early-access-v1 authority=installation-local","prefix":"/usr/local","storage_vg":"vg","storage_thin_pool":"pool","phase":"payload","paths":["bin/o3kd","share/o3k/o3k-enrollment-issuer@.service"]},
  "migrations":{"status":"complete","applied":rows,"digest_sha256":hashlib.sha256("\n".join(rows).encode()).hexdigest()},
  "services":{"status":"pass"},"readiness":{"status":"pass"},
  "storage_ownership":{"status":"pass","foreign_resources_unchanged":True,"volume_group":"vg","thin_pool":"pool","vg_tags":"o3k_storage_test","pool_tags":"o3k_pool_test"}},open(sys.argv[1],"w"))
