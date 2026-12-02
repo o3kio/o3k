@@ -213,17 +213,30 @@ PY
     exit 2
   fi
   if [[ -e "$INSTALLED_RELEASE" || -e "$INSTALLED_LEDGER" ]]; then
-    [[ -f "$INSTALLED_RELEASE" && ! -L "$INSTALLED_RELEASE" \
-      && -f "$INSTALLED_LEDGER" && ! -L "$INSTALLED_LEDGER" \
-      && -x "$PREFIX/bin/o3k" && -n "$RELEASE_ARTIFACT_SHA256" ]] || {
-      echo "incomplete or foreign installation state blocks Early Access admission" >&2
-      exit 1
-    }
-    o3k_install_manifest_syntax_validate "$INSTALLED_LEDGER" "$PREFIX" || {
-      echo "corrupt Early Access installed-file ownership manifest blocks admission: $INSTALLED_LEDGER" >&2
-      exit 2
-    }
-    python3 - "$INSTALLED_RELEASE" "$RELEASE_ARTIFACT_SHA256" <<'PY'
+    if [[ -e "$INSTALL_TRANSACTION" ]]; then
+      o3k_transaction_resume_admission "$INSTALLED_RELEASE" "$INSTALLED_LEDGER" || {
+        echo "interrupted Early Access publication does not match this exact transaction and artifact" >&2
+        exit 1
+      }
+      if [[ -e "$INSTALLED_LEDGER" ]]; then
+        o3k_install_manifest_syntax_validate "$INSTALLED_LEDGER" "$PREFIX" || {
+          echo "corrupt Early Access installed-file ownership manifest blocks admission: $INSTALLED_LEDGER" >&2
+          exit 2
+        }
+      fi
+      EA_EXISTING=2
+    else
+      [[ -f "$INSTALLED_RELEASE" && ! -L "$INSTALLED_RELEASE" \
+        && -f "$INSTALLED_LEDGER" && ! -L "$INSTALLED_LEDGER" \
+        && -x "$PREFIX/bin/o3k" && -n "$RELEASE_ARTIFACT_SHA256" ]] || {
+        echo "incomplete or foreign installation state blocks Early Access admission" >&2
+        exit 1
+      }
+      o3k_install_manifest_syntax_validate "$INSTALLED_LEDGER" "$PREFIX" || {
+        echo "corrupt Early Access installed-file ownership manifest blocks admission: $INSTALLED_LEDGER" >&2
+        exit 2
+      }
+      python3 - "$INSTALLED_RELEASE" "$RELEASE_ARTIFACT_SHA256" <<'PY'
 import json, sys
 def unique_object(pairs):
     result = {}
@@ -242,10 +255,6 @@ if (value.get("profile_id"), value.get("installation_security_profile"),
         "o3k-early-access-v1", "early-access-v1", "installation-local", sys.argv[2]):
     raise SystemExit("O3K installer: existing installation is not this exact Early Access artifact")
 PY
-    if [[ -e "$INSTALL_TRANSACTION" ]]; then
-      o3k_transaction_validate || { echo "completed manifest has an invalid interrupted-install transaction" >&2; exit 1; }
-      EA_EXISTING=2
-    else
       "$PREFIX/bin/o3k" installation-local-verify --data-root "$DATA_DIR" \
         || { echo "existing Early Access installation identity is invalid" >&2; exit 1; }
       EA_EXISTING=1

@@ -81,6 +81,33 @@ install -m 0755 /bin/true "$PREFIX/bin/o3kd"
 resume "$RELEASE_ARTIFACT_SHA256"
 [[ ! -e "$MANIFEST" ]]
 
+# The payload boundary publishes release-manifest.json before the installed
+# ownership ledger. An exact transaction must be resumable in that state.
+RELEASE_MANIFEST="$PREFIX/share/o3k/release-manifest.json"
+cat >"$RELEASE_MANIFEST" <<JSON
+{"profile_id":"o3k-early-access-v1","installation_security_profile":"early-access-v1","installation_authority":"installation-local","release_artifact_sha256":"$RELEASE_ARTIFACT_SHA256"}
+JSON
+if ! declare -F o3k_transaction_resume_admission >/dev/null; then
+  echo 'missing exact-transaction admission for the published-release boundary' >&2
+  exit 1
+fi
+o3k_transaction_resume_admission "$RELEASE_MANIFEST" "$MANIFEST"
+[[ ! -e "$MANIFEST" ]]
+sed -i 's/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/' "$RELEASE_MANIFEST"
+if o3k_transaction_resume_admission "$RELEASE_MANIFEST" "$MANIFEST" 2>/dev/null; then
+  echo 'published release from a different artifact resumed unexpectedly' >&2
+  exit 1
+fi
+cat >"$RELEASE_MANIFEST" <<JSON
+{"profile_id":"o3k-early-access-v1","installation_security_profile":"early-access-v1","installation_authority":"installation-local","release_artifact_sha256":"$RELEASE_ARTIFACT_SHA256"}
+JSON
+ln -s "$FOREIGN" "$MANIFEST"
+if o3k_transaction_resume_admission "$RELEASE_MANIFEST" "$MANIFEST" 2>/dev/null; then
+  echo 'symlinked ownership ledger was accepted during interrupted retry' >&2
+  exit 1
+fi
+rm -- "$MANIFEST"
+
 # A different authenticated artifact cannot resume the partial transaction.
 if resume bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 2>/dev/null; then
   echo 'mismatched artifact resumed unexpectedly' >&2

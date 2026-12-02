@@ -377,6 +377,11 @@ The supported Early Access installer states are deliberately explicit:
 * An interrupted install may continue only when the durable marker, artifact
   digest, profile, authority, installation paths, and every published object
   match the same transaction. Unknown or partially owned objects fail closed.
+  In particular, if payload publication has created `release-manifest.json`
+  before `.o3k-installed`, continuation requires a valid transaction marker
+  and a manifest matching the exact authenticated artifact, profile, and
+  installation authority. A missing or unsafe ownership ledger is never
+  treated as proof of completion.
 * A completed install may be invoked again only with the exact installed
   artifact and valid installation-local identity, ownership ledger, and storage
   scope. The invocation converges idempotently; it does not adopt state by
