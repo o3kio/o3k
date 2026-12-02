@@ -204,7 +204,10 @@ EOF
 printf 'instance-id: %s\nlocal-hostname: %s\n' "$name" "$name" >"$root/$name-meta-data"
 genisoimage -quiet -output "$seed" -volid cidata -joliet -rock \
   -graft-points "user-data=$root/$name-user-data" "meta-data=$root/$name-meta-data"
-qemu-img create -f qcow2 -F qcow2 -b "$O3K_EA_GUEST_IMAGE" "$disk" >/dev/null
+# The base cloud image is 3.5 GiB.  Guest provisioning installs PostgreSQL 16,
+# libvirt, QEMU, LVM, the O3K bundle, and test metadata; give the sparse overlay
+# enough virtual root space for those packages and interrupted-install state.
+qemu-img create -f qcow2 -F qcow2 -b "$O3K_EA_GUEST_IMAGE" "$disk" 32G >/dev/null
 qemu-img create -f qcow2 "$storage_disk" 20G >/dev/null
 qemu-img create -f qcow2 "$fixture_disk" 2G >/dev/null
 sudo -n virt-customize -a "$disk" \
