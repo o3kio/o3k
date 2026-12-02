@@ -233,7 +233,7 @@ sudo mkfs.ext4 -F "\$dev"
 echo filesystem_created
 sudo mkdir -p /mnt/o3k-ea
 sudo mount "\$dev" /mnt/o3k-ea
-printf o3k-ea-data | sudo tee /mnt/o3k-ea/data
+printf '%s\n' o3k-ea-data | sudo tee /mnt/o3k-ea/data
 sudo sha256sum /mnt/o3k-ea/data
 sync
 sudo umount /mnt/o3k-ea
