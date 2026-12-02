@@ -848,6 +848,8 @@ with open(destination, "w", encoding="utf-8") as stream:
     stream.write("\n")
 PY
 }
+# Core payload publication is complete before provenance publication.
+o3k_install_fault payload-core-complete
 # Release-bundle provenance files (issue #617): manifest.json and SHA256SUMS
 # sit at the release bundle root (packaging/make-release.sh writes them next
 # to bin/) and let `o3k doctor` verify the installed release. Repo-tree/dev
@@ -1832,7 +1834,6 @@ if [[ $EUID -eq 0 && $SYSTEM_INSTALL -eq 1 ]]; then
   if [[ "$STORAGE_ENABLED" == 1 ]]; then
     install_owned_system_file "$ROOT_DIR/packaging/o3k-storage.service" /etc/systemd/system/o3k-storage.service 0644
   fi
-  o3k_install_fault payload-complete
   systemctl daemon-reload
   if [[ "$EA_INSTALL" == 1 && "$C1_PREPARE_ONLY" != 1 ]]; then
     systemctl enable --now o3k-enrollment-issuer.socket
@@ -1852,7 +1853,7 @@ if [[ $EUID -eq 0 && $SYSTEM_INSTALL -eq 1 ]]; then
   if [[ "$STORAGE_ENABLED" == 1 && "$C1_PREPARE_ONLY" != 1 ]]; then
     systemctl enable --now o3k-storage.service
   fi
-  o3k_install_fault service-activation-complete
+  o3k_install_fault service-activation-decisions
 fi
 # The runtime access model applies to every root install and mirrors the
 # disposable-testlab bootstrap: the QEMU process (primary group kvm) must

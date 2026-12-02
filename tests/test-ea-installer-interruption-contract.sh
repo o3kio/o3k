@@ -12,10 +12,10 @@ grep -Fq 'existing_pool_uuid=' "$installer"
 grep -Fq 'refusing ambiguous resume' "$installer"
 grep -Fq 'unbound storage state at disk-selected' "$installer"
 grep -Fq 'unbound PV at disk-selected' "$installer"
-payload_line=$(grep -n 'o3k_install_fault payload-complete' "$installer" | cut -d: -f1)
+payload_line=$(grep -n 'o3k_install_fault payload-core-complete' "$installer" | cut -d: -f1)
 manifest_line=$(grep -n 'o3k_install_fault manifest' "$installer" | cut -d: -f1)
-service_line=$(grep -n 'o3k_install_fault service-activation-complete' "$installer" | cut -d: -f1)
-[[ "$payload_line" -gt "$manifest_line" && "$service_line" -gt "$payload_line" ]]
+service_line=$(grep -n 'o3k_install_fault service-activation-decisions' "$installer" | cut -d: -f1)
+[[ "$payload_line" -lt "$manifest_line" && "$service_line" -gt "$payload_line" ]]
 grep -Fq 'completion-marker-before' "$installer"
 grep -Fq 'completion-marker-after' "$installer"
 echo 'EA installer interruption admission contract: PASS'
