@@ -436,7 +436,7 @@ disable_root: true
 ssh_pwauth: false
 runcmd:
   - [systemctl, enable, --now, libvirtd]
-  - [usermod, -aG, libvirt, ea]
+  - [usermod, -aG, libvirt, eaoperator]
 EOF
     printf 'instance-id: %s\nlocal-hostname: %s\n' "$domain" "$domain" >"$metadata"
     # NoCloud requires these exact filenames at the ISO root. The earlier
