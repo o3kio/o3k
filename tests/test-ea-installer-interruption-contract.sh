@@ -20,6 +20,8 @@ manifest_line=$(grep -n 'o3k_install_fault manifest' "$installer" | cut -d: -f1)
 service_line=$(grep -n 'o3k_install_fault service-activation-decisions' "$installer" | cut -d: -f1)
 [[ "$payload_line" -lt "$manifest_line" && "$compute_line" -gt "$payload_line" && "$storage_line" -gt "$compute_line" && "$storage_config_line" -gt "$storage_line" && "$service_line" -gt "$storage_config_line" ]]
 grep -Fq 'O3K_INSTALL_FAULT_INJECTION' "$installer"
+grep -Fq 'storage_fault_phase() { o3k_install_fault' "$installer"
+grep -Fq 'if [[ "$PROFILE" == libvirt ]]; then' "$installer"
 grep -Fq 'completion-marker-before' "$installer"
 grep -Fq 'completion-marker-after' "$installer"
 echo 'EA installer interruption admission contract: PASS'

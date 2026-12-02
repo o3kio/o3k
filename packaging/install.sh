@@ -948,7 +948,9 @@ if [[ "$PROFILE" == libvirt && -n "$NETWORK_BINARY" ]]; then
     install -d -o o3k-network -g o3k-network -m 0700 "$DATA_DIR/network"
   fi
 fi
-o3k_install_fault compute-network-payload-complete
+if [[ "$PROFILE" == libvirt ]]; then
+  o3k_install_fault compute-network-payload-complete
+fi
 if [[ "$EA_INSTALL" == 1 && "$EA_INSTALL_STATE" == fresh ]]; then
   "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
     || { echo "Early Access installation-local trust provisioning failed before storage scope admission" >&2; exit 1; }
@@ -1000,7 +1002,7 @@ PY
     }
     grep -Fxq "device_identity=$raw_device_identity" "$storage_transaction" || { echo "storage device identity changed" >&2; exit 2; }
   fi
-  storage_fault_phase() { [[ "${O3K_INSTALL_FAULT_PHASE:-}" == "$1" ]] && { echo "deterministic installer fault at $1" >&2; exit 97; } || true; }
+  storage_fault_phase() { o3k_install_fault "$1"; }
   storage_phase="$(sed -n 's/^phase=//p' "$storage_transaction")"
   storage_fault_phase disk-selected
   if [[ "$EA_INSTALL_STATE" == interrupted && "$storage_phase" == disk-selected ]]; then
