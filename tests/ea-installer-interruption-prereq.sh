@@ -23,18 +23,13 @@ stable_id="$(udevadm info --query=property --name "$canonical_device" | awk -F= 
 grep -Fxq 'authorized_disposable=true' "$attestation" || { echo 'device is not explicitly authorized as disposable' >&2; exit 2; }
 grep -Fxq "canonical_device=$canonical_device" "$attestation" || { echo 'device attestation does not bind canonical device' >&2; exit 2; }
 grep -Fxq "stable_id=$stable_id" "$attestation" || { echo 'device attestation does not bind stable identity' >&2; exit 2; }
-"$root/packaging/verify-release-bundle.sh" "$bundle" --integrity-only >/dev/null || { echo 'bundle integrity admission failed' >&2; exit 2; }
+"$root/packaging/verify-release-bundle.sh" "$bundle" --integrity-only >/dev/null || { echo 'bundle checksum admission failed' >&2; exit 2; }
 # The full campaign is intentionally host-owned: it must arrange the signed
 # bundle, TLS/bootstrap inputs, PostgreSQL and an Ubuntu guest before invoking
-# install.sh. The fixture runner sets O3K_TEST_FIXTURE_READY=true only after
-# those checks; until then this entrypoint remains an honest prerequisite gate.
+# install.sh. This script is only an admission prerequisite check.
 grep -Fq 'O3K_INSTALL_FAULT_PHASE' "$root/packaging/install.sh"
 for phase in disk-selected pv-created vg-created pool-created owned; do
   grep -Fq "storage_fault_phase $phase" "$root/packaging/install.sh"
 done
-if [[ "${O3K_TEST_FIXTURE_READY:-false}" != true ]]; then
-  echo 'EA installer interruption campaign: NOT_RUN (authenticated disposable guest fixture not supplied)' >&2
-  exit 77
-fi
-echo 'EA installer interruption campaign: fixture accepted; invoke the host-owned guest runner' >&2
+echo 'EA installer interruption campaign: NOT_RUN (this script is prerequisite-only; no guest runner is implemented)' >&2
 exit 77

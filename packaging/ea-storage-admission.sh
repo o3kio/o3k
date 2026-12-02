@@ -153,15 +153,20 @@ o3k_validate_storage_transaction() {
   local path="$1" artifact="$2" installation="$3" device="$4" vg="$5" pool="$6"
   [[ -f "$path" && ! -L "$path" ]] || return 2
   [[ "$(stat -c '%u:%a' "$path" 2>/dev/null)" == '0:600' ]] || return 2
-  grep -Fxq 'o3k-storage-transaction-v2' "$path" || return 2
-  grep -Fxq "artifact_sha256=$artifact" "$path" || return 2
-  grep -Fxq "installation_id=$installation" "$path" || return 2
-  grep -Fxq "device=$device" "$path" || return 2
-  grep -Fxq "vg=$vg" "$path" || return 2
-  grep -Fxq "pool=$pool" "$path" || return 2
-  local phase
-  phase="$(sed -n 's/^phase=//p' "$path")"
-  [[ "$phase" =~ ^(disk-selected|pv-created|vg-created|pool-created|owned)$ ]] || return 2
+  awk -F= -v artifact="$artifact" -v installation="$installation" \
+    -v device="$device" -v vg="$vg" -v pool="$pool" '
+    BEGIN { allowed["artifact_sha256"]=1; allowed["installation_id"]=1; allowed["device"]=1; allowed["device_identity"]=1; allowed["vg"]=1; allowed["pool"]=1; allowed["phase"]=1; allowed["pv_uuid"]=1; allowed["vg_uuid"]=1; allowed["pool_uuid"]=1; }
+    NR == 1 { if ($0 != "o3k-storage-transaction-v2") exit 2; next }
+    NF != 2 || !allowed[$1] || seen[$1]++ { exit 2 }
+    { value[$1]=$2 }
+    END {
+      if (value["artifact_sha256"] != artifact || value["installation_id"] != installation || value["device"] != device || value["vg"] != vg || value["pool"] != pool) exit 2
+      if (value["phase"] !~ /^(disk-selected|pv-created|vg-created|pool-created|owned)$/) exit 2
+      if (value["phase"] ~ /^(pv-created|vg-created|pool-created|owned)$/ && value["pv_uuid"] !~ /^[0-9A-Fa-f-]{36}$/) exit 2
+      if (value["phase"] ~ /^(vg-created|pool-created|owned)$/ && value["vg_uuid"] !~ /^[0-9A-Fa-f-]{36}$/) exit 2
+      if (value["phase"] ~ /^(pool-created|owned)$/ && value["pool_uuid"] !~ /^[0-9A-Fa-f-]{36}$/) exit 2
+    }
+  ' "$path"
 }
 
 o3k_update_storage_transaction() {
