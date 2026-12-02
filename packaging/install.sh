@@ -800,7 +800,11 @@ if [[ "$EA_INSTALL" == 1 ]]; then
   )
 fi
 o3k_transaction_record_paths
-o3k_install_fault() { [[ "${O3K_INSTALL_FAULT_PHASE:-}" == "$1" ]] && { echo "deterministic installer fault at $1" >&2; exit 97; } || true; }
+o3k_install_fault() {
+  [[ "$EA_INSTALL" == 1 && "${O3K_INSTALL_FAULT_INJECTION:-0}" == 1 && "${O3K_INSTALL_FAULT_PHASE:-}" == "$1" ]] && {
+    echo "deterministic installer fault at $1" >&2; exit 97;
+  } || true
+}
 install_owned_file "$BINARY" "$PREFIX/bin/o3kd" bin/o3kd 0755
 install_owned_file "$O3K_BINARY" "$PREFIX/bin/o3k" bin/o3k 0755
 if [[ "$EA_INSTALL" == 1 ]]; then
@@ -1061,7 +1065,7 @@ if [[ "$STORAGE_ENABLED" == 1 ]]; then
   storage_namespace="o3k"
   install_owned_file "$STORAGE_BINARY" "$PREFIX/bin/o3k-storage-bin" bin/o3k-storage-bin 0755
   install_owned_file "$ROOT_DIR/packaging/o3k-storage.service" "$PREFIX/share/o3k/o3k-storage.service" share/o3k/o3k-storage.service 0644
-  o3k_install_fault storage-payload-complete
+  o3k_install_fault storage-binaries-complete
   if [[ $EUID -eq 0 ]]; then
     install -d -o root -g root -m 0755 /usr/local/libexec
     install_owned_system_file "$ROOT_DIR/packaging/o3k-sync-storage-epoch" /usr/local/libexec/o3k-sync-storage-epoch 0755
@@ -1069,6 +1073,7 @@ if [[ "$STORAGE_ENABLED" == 1 ]]; then
     visudo -cf /etc/sudoers.d/o3k-sync-storage-epoch >/dev/null
     test "$(stat -c '%u:%a' /usr/local/libexec/o3k-sync-storage-epoch)" = "0:755"
     test "$(stat -c '%u:%a' /etc/sudoers.d/o3k-sync-storage-epoch)" = "0:440"
+    o3k_install_fault storage-config-complete
   fi
   if [[ $EUID -eq 0 ]]; then
     install -d -o root -g root -m 0700 /var/lib/o3k/storage

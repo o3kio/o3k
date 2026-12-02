@@ -14,10 +14,12 @@ grep -Fq 'unbound storage state at disk-selected' "$installer"
 grep -Fq 'unbound PV at disk-selected' "$installer"
 payload_line=$(grep -n 'o3k_install_fault payload-core-complete' "$installer" | cut -d: -f1)
 compute_line=$(grep -n 'o3k_install_fault compute-network-payload-complete' "$installer" | cut -d: -f1)
-storage_line=$(grep -n 'o3k_install_fault storage-payload-complete' "$installer" | cut -d: -f1)
+storage_line=$(grep -n 'o3k_install_fault storage-binaries-complete' "$installer" | cut -d: -f1)
+storage_config_line=$(grep -n 'o3k_install_fault storage-config-complete' "$installer" | cut -d: -f1)
 manifest_line=$(grep -n 'o3k_install_fault manifest' "$installer" | cut -d: -f1)
 service_line=$(grep -n 'o3k_install_fault service-activation-decisions' "$installer" | cut -d: -f1)
-[[ "$payload_line" -lt "$manifest_line" && "$compute_line" -gt "$payload_line" && "$storage_line" -gt "$compute_line" && "$service_line" -gt "$storage_line" ]]
+[[ "$payload_line" -lt "$manifest_line" && "$compute_line" -gt "$payload_line" && "$storage_line" -gt "$compute_line" && "$storage_config_line" -gt "$storage_line" && "$service_line" -gt "$storage_config_line" ]]
+grep -Fq 'O3K_INSTALL_FAULT_INJECTION' "$installer"
 grep -Fq 'completion-marker-before' "$installer"
 grep -Fq 'completion-marker-after' "$installer"
 echo 'EA installer interruption admission contract: PASS'
