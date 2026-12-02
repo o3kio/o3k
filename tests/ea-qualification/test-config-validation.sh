@@ -83,4 +83,11 @@ if ! EA_CONFIG_FILE="$config" "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh" i
   echo "four-domain controller-plus-three-compute config was rejected" >&2
   exit 1
 fi
+# A fresh campaign is allowed to create its own network; the preflight must not
+# require the network to exist before define_network_and_pool runs.
+if grep -Fq 'campaign network is unavailable before provisioning' "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"; then
+  echo "provision still requires a pre-existing campaign network" >&2
+  exit 1
+fi
+grep -Fq 'o3k-ea-qualification-owned-v2' "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"
 echo "EA qualification config validation: PASS"

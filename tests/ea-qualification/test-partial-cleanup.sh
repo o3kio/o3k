@@ -41,7 +41,7 @@ for suffix in a.qcow2 a-seed.iso a-lvm.qcow2 b.qcow2 b-seed.iso b-lvm.qcow2 c.qc
   : >"$tmp/images/test-campaign/o3k-ea-test-$suffix"
 done
 cat >"$state" <<EOF
-o3k-ea-qualification-owned-v1
+o3k-ea-qualification-owned-v2
 run=test-campaign
 network=o3k-ea-test-net
 network_uuid=00000000-0000-4000-8000-000000000001

@@ -84,7 +84,7 @@ usage() {
 
 owned() {
   [[ -f "$STATE" && ! -L "$STATE" ]] \
-    && [[ "$(head -n 1 "$STATE")" == "o3k-ea-qualification-owned-v1" ]] \
+    && [[ "$(head -n 1 "$STATE")" == "o3k-ea-qualification-owned-v2" ]] \
     && grep -Fxq "run=$EA_RUN_ID" "$STATE" \
     && grep -Fxq "network=$EA_NETWORK" "$STATE" \
     && grep -Fxq "network_uuid=$EA_NETWORK_UUID" "$STATE" \
@@ -249,7 +249,6 @@ provision() {
   node_mem_mb="$(virsh -c qemu:///system nodeinfo 2>/dev/null | awk -F: '/^Memory size:/ {gsub(/[[:space:]]/, "", $2); print int($2/1024)}')"
   node_cpus="$(virsh -c qemu:///system nodeinfo 2>/dev/null | awk -F: '/^CPU\(s\):/ {gsub(/[[:space:]]/, "", $2); print $2}')"
   [[ "$node_mem_mb" =~ ^[0-9]+$ && "$node_cpus" =~ ^[0-9]+$ && "$node_mem_mb" -ge "$required_ram_mb" && "$node_cpus" -ge "$required_vcpus" ]] || { echo "insufficient libvirt host capacity (need ${required_vcpus} vCPU/${required_ram_mb} MiB)" >&2; exit 1; }
-  virsh -c qemu:///system net-info "$EA_NETWORK" >/dev/null 2>&1 || { echo "campaign network is unavailable before provisioning: $EA_NETWORK" >&2; exit 1; }
   [[ ! -e "$STATE" ]] || { echo "campaign marker already exists; use inventory or cleanup first" >&2; exit 1; }
   for letter in "${hosts[@]}"; do
     local domain disk seed lvmdisk hostkey ip user_pub
@@ -284,7 +283,7 @@ provision() {
   local state_contents
   umask 077
   state_contents="$(cat <<EOF
-o3k-ea-qualification-owned-v1
+o3k-ea-qualification-owned-v2
 run=$EA_RUN_ID
 network=$EA_NETWORK
 network_uuid=$EA_NETWORK_UUID
