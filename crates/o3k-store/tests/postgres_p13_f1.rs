@@ -81,7 +81,11 @@ async fn postgres_p13_f1_provider_reenrollment_rejects_stale_id_and_node_collisi
     .await
     .expect("seed stale canonical provider row");
 
-    let stale = store.register_provider("compute-agent", &[]).await;
+    let capture = PlacementEventCapture::default();
+    let stale = store
+        .register_provider("compute-agent", &[])
+        .with_subscriber(tracing_subscriber::registry().with(capture.clone()))
+        .await;
     assert!(matches!(
         stale,
         Err(StoreError::ProviderReferenceAlreadyExists)
@@ -95,6 +99,22 @@ async fn postgres_p13_f1_provider_reenrollment_rejects_stale_id_and_node_collisi
     assert_eq!(stale_row.get::<String, _>("node_id"), "stale-node-id");
     assert_eq!(stale_row.get::<String, _>("state"), "Unavailable");
     assert_eq!(stale_row.get::<i64, _>("generation"), 7);
+    let captured = capture.0.lock().expect("capture lock");
+    let diagnostic = captured
+        .iter()
+        .find(|fields| {
+            fields.iter().any(|(name, value)| {
+                name == "event_name" && value == "provider_registration_diagnostic"
+            })
+        })
+        .expect("stale-id collision emits diagnostic");
+    let rows = diagnostic
+        .iter()
+        .find(|(name, _)| name == "existing_provider_rows")
+        .map(|(_, value)| value)
+        .expect("diagnostic includes canonical rows");
+    assert!(rows.contains("id=compute-agent"));
+    assert!(rows.contains("node_id=stale-node-id"));
 
     sqlx::query(
         "INSERT INTO placement_providers (id, node_id, state, generation) VALUES ($1, $2, 'Enabled', 1)",

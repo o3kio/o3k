@@ -162,10 +162,10 @@ async fn sqlite_registration_failure_emits_bounded_backend_parity_event() -> Res
         assert_eq!(field("site_identity"), Some("site�control"));
         assert!(field("controller_instance_id").is_some());
         assert!(field("process_id").is_some());
-        assert_eq!(
-            field("existing_provider_rows_status"),
-            Some("sqlite_row_snapshot_not_collected")
-        );
+        assert_eq!(field("existing_provider_rows_status"), Some("available"));
+        let rows = field("existing_provider_rows").expect("snapshot rows");
+        assert!(rows.contains("id=provider-alpha"));
+        assert!(rows.contains("node_id=shared-node"));
         assert_eq!(field("error_kind"), Some("identity_conflict"));
         assert!(!format!("{diagnostic:?}").contains('\n'));
     }
