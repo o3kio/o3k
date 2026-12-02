@@ -43,48 +43,21 @@ fn configured_endpoint() -> String {
             }
         }
     }
-    // The installer publishes the operator endpoint in admin-openrc.  Read
-    // only the generated assignment (never execute the file); this also lets
-    // a root operator run health without first exporting shell state.
-    if let Some(origin) =
-        openrc_value("OS_AUTH_URL").and_then(|url| url.strip_suffix("/v3").map(str::to_owned))
-    {
-        return format!("{origin}/o3k/v1");
-    }
     format!(
         "http://{}/o3k/v1",
         listen.unwrap_or_else(|| "127.0.0.1:18080".to_owned())
     )
 }
 
-fn openrc_value(name: &str) -> Option<String> {
-    let path = std::env::var("O3K_ADMIN_OPENRC")
-        .ok()
-        .filter(|value| value.starts_with('/'))
-        .unwrap_or_else(|| "/etc/o3k/admin-openrc".to_owned());
-    let contents = fs::read_to_string(path).ok()?;
-    contents.lines().find_map(|line| {
-        let line = line.trim();
-        let assignment = line.strip_prefix("export ").unwrap_or(line);
-        let (key, value) = assignment.split_once('=')?;
-        if key != name {
-            return None;
-        }
-        let value = value.trim();
-        let value = value
-            .strip_prefix('\'')
-            .and_then(|value| value.strip_suffix('\''))
-            .or_else(|| value.strip_prefix('"').and_then(|v| v.strip_suffix('"')))
-            .unwrap_or(value);
-        (!value.is_empty() && !value.contains(['\r', '\n'])).then(|| value.to_owned())
-    })
+fn configured_value(name: &str) -> Option<String> {
+    configured_value_with(name, |key| std::env::var(key).ok())
 }
 
-fn configured_value(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .filter(|value| !value.is_empty())
-        .or_else(|| openrc_value(name))
+fn configured_value_with(
+    name: &str,
+    lookup: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
+    lookup(name).filter(|value| !value.is_empty())
 }
 
 fn read_operator_token_file(path: &str) -> Option<String> {
@@ -956,6 +929,17 @@ mod tests {
         // native API path when no environment override is present in CI.
         let endpoint = super::configured_endpoint();
         assert!(endpoint.ends_with("/o3k/v1"));
+    }
+
+    #[test]
+    fn operator_credentials_require_explicit_environment_values() {
+        assert_eq!(super::configured_value_with("OS_PASSWORD", |_| None), None);
+        assert_eq!(
+            super::configured_value_with("OS_PASSWORD", |name| {
+                (name == "OS_PASSWORD").then(|| "explicit-password".to_owned())
+            }),
+            Some("explicit-password".to_owned())
+        );
     }
 
     #[test]
