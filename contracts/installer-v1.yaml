@@ -41,6 +41,33 @@ authority_boundary:
       prebuilt release binaries and no target compilation (PP.1).
 
 installer_semantics:
+  topology_roles:
+    status: bounded-ea-extension-partial
+    profile: o3k-early-access-v1
+    controller:
+      services: [o3kd]
+      canonical_bootstrap: [init, join]
+    compute:
+      status: unsupported-until-enrollment-transaction
+      services: []
+      requires: [libvirt, authenticated_remote_controller_endpoint, controller_ca, unique_agent_identity, authorized_client_certificate]
+      must_not_start: [o3kd, o3k-compute]
+    rules:
+      - role is explicit; it is never inferred from missing files or reachability
+      - compute endpoint must use HTTPS and remain configurable per host
+      - compute hosts join the single controller through the existing authenticated join contract
+      - this does not add HA, evacuation, migration, shared storage, or a new authority
+    remote_enrollment_gap:
+      status: implementation-blocker
+      detail: >-
+        The existing issuer and `o3k join` interfaces support authenticated
+        enrollment, but the release installer only wires local init/join. A
+        supported three-host path still requires an operator-safe orchestration
+        layer that places a unique agent ID, controller CA, enrollment token,
+        and host-local private key on each compute host without exposing
+        credentials, then invokes join against the controller API. Until that
+        layer is implemented and exercised, compute-role installs are not a
+        three-host qualification claim.
   phases:
     - preflight (supported OS/hardware, disk, /dev/kvm, libvirt)
     - verify_release_artifact_integrity (sha256, bundle preflight)

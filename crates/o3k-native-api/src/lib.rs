@@ -15,6 +15,13 @@ use o3k_kernel::{ManifestRegistry, ServiceManifest};
 use serde::Serialize;
 use std::sync::{Arc, RwLock};
 
+/// Identity established by the controller's mTLS transport. This is an
+/// internal request extension; callers cannot supply it in JSON or headers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedPeerIdentity {
+    pub certificate_fingerprint: String,
+}
+
 pub mod audit;
 pub mod auth;
 pub mod bootstrap;

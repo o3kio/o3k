@@ -45,12 +45,20 @@ serde_json.workspace = true
 jsonschema.workspace = true
 serde.workspace = true
 sha2.workspace = true
+hex.workspace = true
+tower.workspace = true
 chrono.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 url.workspace = true
 rustix = { workspace = true, features = ["fs"] }
+hyper.workspace = true
+hyper-util.workspace = true
+tokio-rustls.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 o3k-api = { path = "../../crates/o3k-api", features = ["test-diagnostics"] }
@@ -61,6 +69,7 @@ o3k-network-bin = { path = "../o3k-network" }
 o3k-database-example = { path = "../../crates/o3k-database-example" }
 reqwest = { workspace = true, features = ["json", "rustls"] }
 sqlx = { workspace = true }
+tempfile.workspace = true
 
 [features]
 # Test-only crash hooks for deterministic backup handoff failure injection

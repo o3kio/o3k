@@ -532,8 +532,8 @@ pub fn join(
         inventories.insert("DISK_GB".into(), serde_json::json!(disk_gb));
     }
     let body = serde_json::json!({ "enrollment_token": token, "agent_id": agent_id, "agent_epoch": agent_epoch, "certificate": cert, "region": region, "availability_domain": availability_domain, "failure_domain_id": failure_domain_id, "capabilities": { "architecture": "unknown", "provider_name": "o3k-cli", "provider_version": env!("CARGO_PKG_VERSION") }, "inventories": inventories });
-    let client = SystemHttpClient;
     let rt = runtime()?;
+    let client = SystemHttpClient;
     let response = rt
         .block_on(client.post_json(&format!("{}/bootstrap/join", api_base()), &body.to_string()))?;
     if response.status != 200 {

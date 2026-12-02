@@ -1,4 +1,5 @@
 use o3kd::composition;
+mod api_tls;
 use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -41,6 +42,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // opening even an API listener. Keep the exact guard through composition
     // and daemon shutdown.
     let startup_guard = composition::acquire_startup_guard(&data_dir, config.database_backend)?;
+    let tls_listener = api_tls::from_environment()?;
+    api_tls::validate_plaintext_listener(listen_addr, tls_listener.is_some())
+        .map_err(std::io::Error::other)?;
     // Bind before composition starts workers or opens canonical storage, so a
     // bind failure cannot leave detached background tasks behind the lock.
     let listener = TcpListener::bind(listen_addr).await?;
@@ -74,6 +78,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let serve_state = composition.state.clone();
+    if let Some((address, config)) = tls_listener {
+        let listener = TcpListener::bind(address).await?;
+        info!(%address, "authenticated controller HTTPS listener enabled");
+        tokio::spawn(api_tls::serve(
+            listener,
+            config,
+            o3k_api::router_with_state(composition.state.clone()),
+        ));
+    }
     let shutdown_state = composition.state.clone();
     #[cfg(target_os = "linux")]
     let graceful_shutdown = composition::shutdown_signal_with_backup(
@@ -99,8 +112,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             serve_shutdown_began.notify_one();
         }
     };
-    let serve = axum::serve(listener, o3k_api::router_with_state(serve_state))
-        .with_graceful_shutdown(serve_graceful_shutdown);
+    let serve = axum::serve(
+        listener,
+        o3k_api::router_with_state(serve_state)
+            .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(serve_graceful_shutdown);
     let serve_result = tokio::select! {
         result = serve => result,
         _ = async {

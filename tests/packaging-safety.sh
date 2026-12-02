@@ -18,6 +18,34 @@ else
 fi
 WORK_DIR="$(mktemp -d "${PACKAGING_TEST_ROOT%/}/o3k-packaging.XXXXXX")"
 trap 'rm -rf -- "${WORK_DIR}"' EXIT
+
+# Topology admission is explicit and must fail before any target mutation.
+for invalid_args in \
+  "--role unknown" \
+  "--role compute --profile fake" \
+  "--role compute --profile libvirt" \
+  "--controller-endpoint http://controller.example:50051" \
+  "--controller-endpoint https://:50051" \
+  "--authorized-agent block-a=not-a-fingerprint"; do
+  if bash "$ROOT_DIR/packaging/install.sh" $invalid_args --noninteractive; then
+    echo "installer accepted invalid topology admission: $invalid_args" >&2
+    exit 1
+  fi
+done
+if bash "$ROOT_DIR/packaging/install.sh" --role compute --profile libvirt \
+  --agent-id compute-a --controller-ca "$WORK_DIR/missing-ca.pem" \
+  --prefix "$WORK_DIR/compute-prefix" --data-dir "$WORK_DIR/compute-data" \
+  --config-dir "$WORK_DIR/compute-config" --log-dir "$WORK_DIR/compute-log"; then
+  echo "installer accepted unsupported compute role" >&2
+  exit 1
+fi
+[[ ! -e "$WORK_DIR/compute-prefix" && ! -e "$WORK_DIR/compute-data" && ! -e "$WORK_DIR/compute-config" ]]
+
+# The remote mTLS listener is proposed but not enabled until its enrollment
+# amendment and orchestration are accepted.
+! grep -Fq 'O3K_API_TLS_LISTEN_ADDR=0.0.0.0:50051' "$ROOT_DIR/packaging/install.sh"
+grep -Fq 'remote authenticated listener remains disabled' "$ROOT_DIR/packaging/install.sh"
+
 BINARY="${O3K_PACKAGING_BINARY:-${ROOT_DIR}/target/debug/o3kd}"
 if [[ ! -x "$BINARY" ]]; then
   cargo build --manifest-path "$ROOT_DIR/Cargo.toml" --bin o3kd >/dev/null
