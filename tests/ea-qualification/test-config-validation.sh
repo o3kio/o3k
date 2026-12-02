@@ -80,7 +80,12 @@ if ! EA_CONFIG_FILE="$config" "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh" i
 fi
 sed -i 's/^EA_HOSTS=.*/EA_HOSTS=4/' "$config"
 if ! EA_CONFIG_FILE="$config" "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh" inventory >/dev/null 2>&1; then
-  echo "four-domain controller-plus-three-compute config was rejected" >&2
+  echo "supported controller-plus-three-compute topology was rejected" >&2
+  exit 1
+fi
+grep -Fq 'host_${letter}=${domain}|$(role_for_letter "$letter")' "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"
+if grep -Fq 'hosts=(a b c d e)' "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"; then
+  echo "five-guest topology is unexpectedly supported" >&2
   exit 1
 fi
 # A fresh campaign is allowed to create its own network; the preflight must not

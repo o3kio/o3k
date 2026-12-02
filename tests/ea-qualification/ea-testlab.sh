@@ -45,7 +45,7 @@ validate_config() {
   [[ "$EA_BASE_SHA256" =~ ^[0-9a-f]{64}$ ]] || {
     echo "invalid pinned Ubuntu image checksum" >&2; exit 2;
   }
-[[ "$EA_HOSTS" == 1 || "$EA_HOSTS" == 3 || "$EA_HOSTS" == 4 ]] || {
+  [[ "$EA_HOSTS" == 1 || "$EA_HOSTS" == 3 || "$EA_HOSTS" == 4 ]] || {
     echo "EA_HOSTS is the total domain count and must be 1, 3, or 4" >&2; exit 2;
   }
   [[ "${EA_LVM_DISK_GIB:-}" =~ ^[1-9][0-9]*$ ]] || {
