@@ -91,6 +91,11 @@ impl DiagnosticsReader for FakeDiagnosticsReader {
                 regions: 1,
                 availability_domains: 1,
             },
+            database: o3k_native_api::diagnostics::DatabaseDiagnostics {
+                status: DiagnosticStatus::Unknown,
+                engine: "unknown".to_owned(),
+                reason: Some(o3k_native_api::diagnostics::DiagnosticReason::Unsupported),
+            },
         })
     }
 
@@ -253,8 +258,9 @@ async fn request_from_router(
     Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
-const ENDPOINTS: [&str; 4] = [
+const ENDPOINTS: [&str; 5] = [
     "/o3k/v1/operator/diagnostics",
+    "/o3k/v1/operator/diagnostics/database",
     "/o3k/v1/operator/diagnostics/services",
     "/o3k/v1/operator/diagnostics/providers",
     "/o3k/v1/operator/diagnostics/capacity",
@@ -297,6 +303,9 @@ async fn native_diagnostics_routes_system_operator_reaches_all_endpoints_without
         if uri.ends_with("/services") || uri.ends_with("/providers") {
             assert!(value.get("items").is_some(), "{uri}");
             assert!(value.get("has_more").is_some(), "{uri}");
+        } else if uri.ends_with("/database") {
+            assert!(value.get("engine").is_some(), "{uri}");
+            assert!(value.get("status").is_some(), "{uri}");
         } else {
             assert_eq!(value["version"], "v1", "{uri}");
             assert!(value.get("status").is_some(), "{uri}");
@@ -309,7 +318,7 @@ async fn native_diagnostics_routes_system_operator_reaches_all_endpoints_without
 }
 
 #[derive(Default)]
-struct DiagnosticsReadCounts([AtomicUsize; 4]);
+struct DiagnosticsReadCounts([AtomicUsize; 5]);
 
 struct CountingDiagnosticsReader {
     reads: Arc<DiagnosticsReadCounts>,
@@ -317,6 +326,13 @@ struct CountingDiagnosticsReader {
 
 #[async_trait::async_trait]
 impl DiagnosticsReader for CountingDiagnosticsReader {
+    async fn database(
+        &self,
+    ) -> Result<o3k_native_api::diagnostics::DatabaseDiagnostics, DiagnosticsError> {
+        self.reads.0[1].fetch_add(1, Ordering::SeqCst);
+        FakeDiagnosticsReader.database().await
+    }
+
     async fn summary(&self) -> Result<DiagnosticsSummary, DiagnosticsError> {
         self.reads.0[0].fetch_add(1, Ordering::SeqCst);
         FakeDiagnosticsReader.summary().await
@@ -327,7 +343,7 @@ impl DiagnosticsReader for CountingDiagnosticsReader {
         limit: usize,
         after: Option<&str>,
     ) -> Result<DiagnosticsPage<ServiceDiagnostics>, DiagnosticsError> {
-        self.reads.0[1].fetch_add(1, Ordering::SeqCst);
+        self.reads.0[2].fetch_add(1, Ordering::SeqCst);
         FakeDiagnosticsReader.services(limit, after).await
     }
 
@@ -336,12 +352,12 @@ impl DiagnosticsReader for CountingDiagnosticsReader {
         limit: usize,
         after: Option<&str>,
     ) -> Result<DiagnosticsPage<ProviderDiagnostics>, DiagnosticsError> {
-        self.reads.0[2].fetch_add(1, Ordering::SeqCst);
+        self.reads.0[3].fetch_add(1, Ordering::SeqCst);
         FakeDiagnosticsReader.providers(limit, after).await
     }
 
     async fn capacity(&self) -> Result<CapacityDiagnostics, DiagnosticsError> {
-        self.reads.0[3].fetch_add(1, Ordering::SeqCst);
+        self.reads.0[4].fetch_add(1, Ordering::SeqCst);
         FakeDiagnosticsReader.capacity().await
     }
 }

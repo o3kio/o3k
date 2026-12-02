@@ -7,18 +7,31 @@
 //! that divergence with raw SQL, the same convention as the PostgreSQL
 //! sibling conformance test `postgres_p13_f1`.
 //!
-//! SQLite keeps `INSERT OR IGNORE` keyed on the provider id: the foreign
-//! insert is swallowed by the node_id UNIQUE constraint, no row is created or
-//! modified, and the failure only surfaces at read time as
-//! `StoreError::PlacementProviderNotFound`. These tests pin that fail-closed
-//! behavior: the owner row must be bit-for-bit untouched and a later
-//! legitimate re-registration by the owner's canonical id must still work.
+//! Registration derives the canonical provider id from the presented node id.
+//! A foreign row that already owns the node is rejected as
+//! `ProviderReferenceAlreadyExists`; it is never adopted or modified. These
+//! tests pin that fail-closed behavior and verify that the durable owner can
+//! still retry under its own canonical id.
 
-use std::path::PathBuf;
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
 use std::str::FromStr;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
-use o3k_store::{SqliteStore, StoreError};
+use o3k_store::{
+    PlacementProviderMetadata, PlacementProviderRecord, PlacementRepository,
+    ProviderMutationContext, SqliteStore, StoreError,
+};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+use tracing::{
+    Subscriber,
+    field::{Field, Visit},
+    instrument::WithSubscriber,
+};
+use tracing_subscriber::{Layer, layer::Context, prelude::*, registry::LookupSpan};
 use uuid::Uuid;
 
 struct DatabaseCleanup(PathBuf);
@@ -49,6 +62,117 @@ async fn raw_pool(url: &str) -> Result<SqlitePool, StoreError> {
         .map_err(StoreError::Database)
 }
 
+#[derive(Clone, Default)]
+struct PlacementEventCapture(Arc<Mutex<Vec<CapturedFields>>>);
+
+type CapturedFields = Vec<(String, String)>;
+
+impl<S> Layer<S> for PlacementEventCapture
+where
+    S: Subscriber + for<'span> LookupSpan<'span>,
+{
+    fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
+        if event.metadata().target() != "o3k.placement.registration" {
+            return;
+        }
+        let mut fields = Vec::new();
+        event.record(&mut PlacementEventVisitor(&mut fields));
+        self.0.lock().expect("capture lock").push(fields);
+    }
+}
+
+struct PlacementEventVisitor<'a>(&'a mut Vec<(String, String)>);
+
+impl Visit for PlacementEventVisitor<'_> {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        self.0.push((field.name().to_owned(), format!("{value:?}")));
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.0.push((field.name().to_owned(), value.to_owned()));
+    }
+}
+
+#[tokio::test]
+async fn sqlite_registration_failure_emits_bounded_backend_parity_event() -> Result<(), StoreError>
+{
+    let (store, _cleanup, url) = connect_store().await?;
+    let raw = raw_pool(&url).await?;
+    store.register_provider("provider-alpha", &[]).await?;
+    sqlx::query(
+        "UPDATE placement_providers SET node_id = 'shared-node' WHERE id = 'provider-alpha'",
+    )
+    .execute(&raw)
+    .await
+    .map_err(StoreError::Database)?;
+    assert_eq!(
+        store.get_provider_id_by_node_id("shared-node").await?,
+        Some("provider-alpha".to_owned()),
+        "node identity lookup must find a provider whose id differs from the node"
+    );
+
+    let context = ProviderMutationContext {
+        origin: "authenticated-join".to_owned(),
+        site_identity: Some("site\ncontrol".to_owned()),
+        request_id: Some("request-1".to_owned()),
+        agent_id: Some("agent-1".to_owned()),
+        agent_epoch: Some("epoch-1".to_owned()),
+        bootstrap_phase: Some("provider-registration".to_owned()),
+        ..Default::default()
+    };
+    let capture = PlacementEventCapture::default();
+    let outcome = store
+        .register_provider_metadata_with_context(
+            PlacementProviderMetadata {
+                node_id: "shared-node",
+                inventories: &[],
+                parent_provider_id: None,
+                traits: &[],
+                failure_domains: &[],
+                location: None,
+            },
+            &context,
+        )
+        .with_subscriber(tracing_subscriber::registry().with(capture.clone()))
+        .await;
+    assert!(matches!(
+        outcome,
+        Err(StoreError::ProviderReferenceAlreadyExists)
+    ));
+
+    {
+        let captured = capture.0.lock().expect("capture lock");
+        let diagnostic = captured.iter().find(|fields| {
+            fields.iter().any(|(name, value)| {
+                name == "event_name" && value == "provider_registration_diagnostic"
+            })
+        });
+        let field = |name: &str| {
+            diagnostic.and_then(|fields| {
+                fields
+                    .iter()
+                    .find(|(field, _)| field == name)
+                    .map(|(_, value)| value.as_str())
+            })
+        };
+        assert!(diagnostic.is_some(), "SQLite failure emits its diagnostic");
+        assert_eq!(field("sqlstate"), Some("unavailable"));
+        assert_eq!(field("constraint"), Some("unavailable"));
+        assert_eq!(field("origin"), Some("authenticated-join"));
+        assert_eq!(field("site_identity"), Some("site�control"));
+        assert!(field("controller_instance_id").is_some());
+        assert!(field("process_id").is_some());
+        assert_eq!(field("existing_provider_rows_status"), Some("available"));
+        let rows = field("existing_provider_rows").expect("snapshot rows");
+        assert!(rows.contains("id=provider-alpha"));
+        assert!(rows.contains("node_id=shared-node"));
+        assert_eq!(field("error_kind"), Some("identity_conflict"));
+        assert!(!format!("{diagnostic:?}").contains('\n'));
+    }
+    raw.close().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn sqlite_provider_collision_fails_closed_and_preserves_owner() -> Result<(), StoreError> {
     let (store, _cleanup, url) = connect_store().await?;
@@ -74,7 +198,7 @@ async fn sqlite_provider_collision_fails_closed_and_preserves_owner() -> Result<
     let collision = store.register_provider("shared-node", &[]).await;
     match collision {
         Err(err) => assert!(
-            matches!(err, StoreError::PlacementProviderNotFound),
+            matches!(err, StoreError::ProviderReferenceAlreadyExists),
             "foreign collision must fail closed without creating a row: {err:?}"
         ),
         Ok(record) => {
@@ -97,13 +221,14 @@ async fn sqlite_provider_collision_fails_closed_and_preserves_owner() -> Result<
         "the colliding registration must not leave a provider row behind"
     );
 
-    // The legitimate owner can still re-register by its canonical id. SQLite
-    // does not repair the stale node_id here (unlike the PostgreSQL upsert);
-    // the pinned guarantee is that the row survives the collision intact.
-    let re_registered = store.register_provider("provider-alpha", &[]).await?;
-    assert_eq!(re_registered.generation, 5);
-    assert_eq!(re_registered.node_id, "shared-node");
-    assert_eq!(re_registered.state, "Enabled");
+    // The stale owner mapping is also rejected until an explicit, authoritative
+    // repair restores the identity invariant; registration must not silently
+    // adopt or rewrite the row.
+    let re_registered = store.register_provider("provider-alpha", &[]).await;
+    assert!(matches!(
+        re_registered,
+        Err(StoreError::ProviderReferenceAlreadyExists)
+    ));
 
     raw.close().await;
     Ok(())
@@ -133,7 +258,7 @@ async fn sqlite_provider_collision_preserves_draining_and_deleted_holders() -> R
         let collision = store.register_provider(node_id, &[]).await;
         match collision {
             Err(err) => assert!(
-                matches!(err, StoreError::PlacementProviderNotFound),
+                matches!(err, StoreError::ProviderReferenceAlreadyExists),
                 "collision against a {state} holder must fail closed: {err:?}"
             ),
             Ok(record) => {
@@ -152,6 +277,47 @@ async fn sqlite_provider_collision_preserves_draining_and_deleted_holders() -> R
         assert_eq!(holder.generation, generation as u64);
     }
 
+    raw.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_import_rejects_provider_id_rebinding() -> Result<(), StoreError> {
+    let (store, _cleanup, url) = connect_store().await?;
+    let raw = raw_pool(&url).await?;
+    sqlx::query(
+        "INSERT INTO placement_providers (id, node_id, state, generation) VALUES (?, ?, ?, ?)",
+    )
+    .bind("provider-owner")
+    .bind("node-owner")
+    .bind("Enabled")
+    .bind(7_i64)
+    .execute(&raw)
+    .await
+    .map_err(StoreError::Database)?;
+
+    let imported = PlacementProviderRecord {
+        id: "provider-owner".to_owned(),
+        node_id: "foreign-node".to_owned(),
+        state: "Enabled".to_owned(),
+        generation: 99,
+        inventories: Vec::new(),
+        allocations: Vec::new(),
+        parent_provider_id: None,
+        traits: vec!["foreign-trait".to_owned()],
+        failure_domains: Vec::new(),
+        location: Some("foreign-location".to_owned()),
+    };
+    assert!(matches!(
+        store.import_provider(&imported).await,
+        Err(StoreError::ProviderReferenceAlreadyExists)
+    ));
+    let row = store
+        .get_provider("provider-owner")
+        .await?
+        .ok_or(StoreError::PlacementProviderNotFound)?;
+    assert_eq!(row.node_id, "node-owner");
+    assert_eq!(row.generation, 7);
     raw.close().await;
     Ok(())
 }

@@ -16,6 +16,8 @@ command -v jq >/dev/null || { echo 'jq is required' >&2; exit 1; }
 [[ "$EA_SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$EA_TREE_ID" =~ ^[0-9a-f]{40}$ && "$EA_ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo 'invalid source/tree/artifact binding' >&2; exit 2; }
 : "${EA_ARTIFACT_FILE:?EA_ARTIFACT_FILE must identify the admitted package}"
 [[ -f "$EA_ARTIFACT_FILE" && ! -L "$EA_ARTIFACT_FILE" && "$(sha256sum "$EA_ARTIFACT_FILE" | awk '{print $1}')" == "$EA_ARTIFACT_SHA256" ]] || { echo 'artifact digest does not match admitted package' >&2; exit 2; }
+: "${EA_ADMISSION_VERIFIED:?EA_ADMISSION_VERIFIED=1 is required after signed manifest source binding verification}"
+[[ "$EA_ADMISSION_VERIFIED" == 1 ]] || { echo 'signed manifest source binding has not been verified externally' >&2; exit 2; }
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 git -C "$repo_root" cat-file -e "$EA_SOURCE_SHA^{commit}" 2>/dev/null || { echo 'source revision is not present locally' >&2; exit 2; }
 [[ "$(git -C "$repo_root" rev-parse "$EA_SOURCE_SHA^{tree}")" == "$EA_TREE_ID" ]] || { echo 'source tree does not match source revision' >&2; exit 2; }
@@ -23,7 +25,7 @@ git -C "$repo_root" cat-file -e "$EA_SOURCE_SHA^{commit}" 2>/dev/null || { echo 
 : "${EA_EXPECTED_PROVIDERS:?EA_EXPECTED_PROVIDERS must list exactly three canonical provider IDs}"
 [[ "$EA_EVIDENCE_DIR" = /* && ! -e "$EA_EVIDENCE_DIR" && ! -L "$EA_EVIDENCE_DIR" ]] || { echo 'evidence directory must be unused' >&2; exit 2; }
 mkdir -m 700 -- "$EA_EVIDENCE_DIR"
-jq -n --arg source "$EA_SOURCE_SHA" --arg tree "$EA_TREE_ID" --arg digest "$EA_ARTIFACT_SHA256" --arg file "$EA_ARTIFACT_FILE" '{source_sha:$source,tree_id:$tree,artifact_sha256:$digest,artifact_file:$file,artifact_digest_verified:true,release_acceptance:false}' >"$EA_EVIDENCE_DIR/campaign-binding.json"
+jq -n --arg source "$EA_SOURCE_SHA" --arg tree "$EA_TREE_ID" --arg digest "$EA_ARTIFACT_SHA256" --arg file "$EA_ARTIFACT_FILE" '{source_sha:$source,tree_id:$tree,artifact_sha256:$digest,artifact_file:$file,artifact_digest_verified:true,signed_manifest_source_binding_verified:true,admission_verification_mode:"external_signed_manifest",release_acceptance:false}' >"$EA_EVIDENCE_DIR/campaign-binding.json"
 printf '%s\n' '{"status":"NOT_RUN","reason":"contract-backed authenticated agent readiness collector is not implemented"}' >"$EA_EVIDENCE_DIR/compute-agent-epochs.json"
 IFS=',' read -r -a providers <<<"$EA_EXPECTED_PROVIDERS"
 [[ ${#providers[@]} -eq 3 ]] || { echo 'exactly three providers are required' >&2; exit 2; }
@@ -61,8 +63,16 @@ trusted_probe() {
 }
 
 preflight() {
+  [[ "${EA_RUNNER_ROLE:-}" == controller ]] || { echo 'preflight must run on active controller (EA_RUNNER_ROLE=controller)' >&2; return 2; }
   : "${EA_API_HEALTH_URL:?EA_API_HEALTH_URL must identify the configured TLS API health endpoint}"
-  curl --fail --silent --show-error --proto '=https' --tlsv1.2 "$EA_API_HEALTH_URL" >"$EA_EVIDENCE_DIR/api-health.json" || { echo 'TLS API health probe failed' >&2; return 1; }
+  : "${EA_API_CA_FILE:?EA_API_CA_FILE must identify the installation-local CA bundle}"
+  : "${EA_API_CA_SHA256:?EA_API_CA_SHA256 must bind the configured CA bundle}"
+  [[ "$EA_API_CA_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || { echo 'invalid configured API CA digest' >&2; return 1; }
+  [[ -f "$EA_API_CA_FILE" && ! -L "$EA_API_CA_FILE" ]] || { echo 'configured API CA bundle is missing or symlinked' >&2; return 1; }
+  api_ca_sha256=$(sha256sum "$EA_API_CA_FILE" | awk '{print $1}')
+  [[ "$api_ca_sha256" == "${EA_API_CA_SHA256,,}" ]] || { echo 'configured API CA bundle digest mismatch' >&2; return 1; }
+  printf '%s\n' "$api_ca_sha256" >"$EA_EVIDENCE_DIR/api-ca-sha256.txt"
+  curl --fail --silent --show-error --proto '=https' --tlsv1.2 --cacert "$EA_API_CA_FILE" "$EA_API_HEALTH_URL" >"$EA_EVIDENCE_DIR/api-health.json" || { echo 'TLS API health probe failed' >&2; return 1; }
   openstack token issue -f json >"$EA_EVIDENCE_DIR/authentication.json" || { echo 'authenticated API preflight failed' >&2; return 1; }
   run_os endpoint-list.json endpoint list -f json
   run_os compute-services.json compute service list -f json

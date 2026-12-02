@@ -35,6 +35,14 @@ pub enum O3kStore {
 }
 
 impl O3kStore {
+    #[must_use]
+    pub fn backend_name(&self) -> &'static str {
+        match self {
+            Self::Sqlite(_) => "sqlite",
+            Self::Postgres(_) => "postgresql",
+        }
+    }
+
     pub async fn connect_sqlite_file(path: &Path) -> Result<Self, StoreError> {
         let store = SqliteStore::connect_file(path).await?;
         Ok(Self::Sqlite(store))

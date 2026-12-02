@@ -377,6 +377,11 @@ The supported Early Access installer states are deliberately explicit:
 * An interrupted install may continue only when the durable marker, artifact
   digest, profile, authority, installation paths, and every published object
   match the same transaction. Unknown or partially owned objects fail closed.
+  In particular, if payload publication has created `release-manifest.json`
+  before `.o3k-installed`, continuation requires a valid transaction marker
+  and a manifest matching the exact authenticated artifact, profile, and
+  installation authority. A missing or unsafe ownership ledger is never
+  treated as proof of completion.
 * A completed install may be invoked again only with the exact installed
   artifact and valid installation-local identity, ownership ledger, and storage
   scope. The invocation converges idempotently; it does not adopt state by
@@ -538,3 +543,35 @@ publication are release-gated evidence steps, tracked in
 [`docs/plan/alpha-2-release.md`](plan/alpha-2-release.md) (the release-model
 changes) and [`docs/plan/one-line-installer.md`](plan/one-line-installer.md)
 (the original one-line installer milestone record).
+### Proposed fresh native-storage transaction (governance pending)
+
+The current pre-created-VG admission is superseded by this proposed contract;
+it is not release-accepted until ADR/SPEC review. The installer receives one
+explicit disposable whole disk through `O3K_STORAGE_DEVICE`. It must reject
+partitions, mounts, signatures, existing PV metadata, and any device not
+owned by the campaign. Before `pvcreate`, it durably writes a root-owned
+`0600` transaction record containing the signed artifact digest, canonical
+installation ID, disk major/minor and stable identity (serial/WWN when
+available), derived VG/pool names, and phase `disk-selected`.
+
+```
+o3k-storage-transaction-v2
+artifact_sha256=<authenticated artifact digest>
+installation_id=<canonical installation ID>
+device=<canonical whole-disk path>
+device_identity=<stable device identity>
+vg=<derived VG>
+pool=<derived thin pool>
+phase=disk-selected
+```
+
+The installer verifies this binding before publishing O3K ownership tags. The
+canonical device path and stable identity are authoritative; major/minor
+numbers are diagnostic only and are not relied upon for admission or resume. A
+Only the exact transaction may resume. Resume requires matching artifact,
+installation identity, device identity, PV/VG/thin-pool UUIDs, names, and a
+valid phase transition. Mismatched, foreign, ambiguous, or corrupt state is
+rejected without cleanup. A clean disposable rebuild is the only recovery
+path for a transaction that cannot be proven exact. This proposal is
+explicitly NOT accepted release behavior until governance and independent
+review complete.

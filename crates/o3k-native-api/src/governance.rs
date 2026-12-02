@@ -1115,6 +1115,11 @@ mod tests {
                     regions: 1,
                     availability_domains: 1,
                 },
+                database: crate::diagnostics::DatabaseDiagnostics {
+                    status: crate::diagnostics::DiagnosticStatus::Unknown,
+                    engine: "unknown".to_owned(),
+                    reason: Some(crate::diagnostics::DiagnosticReason::Unsupported),
+                },
             })
         }
 
