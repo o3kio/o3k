@@ -43,10 +43,48 @@ fn configured_endpoint() -> String {
             }
         }
     }
+    // The installer publishes the operator endpoint in admin-openrc.  Read
+    // only the generated assignment (never execute the file); this also lets
+    // a root operator run health without first exporting shell state.
+    if let Some(auth_url) = openrc_value("OS_AUTH_URL") {
+        if let Some(origin) = auth_url.strip_suffix("/v3") {
+            return format!("{origin}/o3k/v1");
+        }
+    }
     format!(
         "http://{}/o3k/v1",
         listen.unwrap_or_else(|| "127.0.0.1:18080".to_owned())
     )
+}
+
+fn openrc_value(name: &str) -> Option<String> {
+    let path = std::env::var("O3K_ADMIN_OPENRC")
+        .ok()
+        .filter(|value| value.starts_with('/'))
+        .unwrap_or_else(|| "/etc/o3k/admin-openrc".to_owned());
+    let contents = fs::read_to_string(path).ok()?;
+    contents.lines().find_map(|line| {
+        let line = line.trim();
+        let assignment = line.strip_prefix("export ").unwrap_or(line);
+        let (key, value) = assignment.split_once('=')?;
+        if key != name {
+            return None;
+        }
+        let value = value.trim();
+        let value = value
+            .strip_prefix('\'')
+            .and_then(|value| value.strip_suffix('\''))
+            .or_else(|| value.strip_prefix('"').and_then(|v| v.strip_suffix('"')))
+            .unwrap_or(value);
+        (!value.is_empty() && !value.contains(['\r', '\n'])).then(|| value.to_owned())
+    })
+}
+
+fn configured_value(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .or_else(|| openrc_value(name))
 }
 
 fn read_operator_token_file(path: &str) -> Option<String> {
@@ -141,27 +179,14 @@ struct OperatorPasswordCredentials {
 }
 
 fn operator_password_credentials() -> Option<OperatorPasswordCredentials> {
-    let username = std::env::var("OS_USERNAME")
-        .ok()
-        .filter(|value| !value.is_empty())?;
-    let password = std::env::var("OS_PASSWORD")
-        .ok()
-        .filter(|value| !value.is_empty())?;
-    let project_id = std::env::var("OS_PROJECT_ID")
-        .ok()
-        .filter(|value| !value.is_empty());
-    let project_name = std::env::var("OS_PROJECT_NAME")
-        .ok()
-        .filter(|value| !value.is_empty());
-    let user_domain = std::env::var("OS_USER_DOMAIN_NAME")
-        .ok()
-        .filter(|value| !value.is_empty())?;
-    let project_domain = std::env::var("OS_PROJECT_DOMAIN_NAME")
-        .ok()
-        .filter(|value| !value.is_empty());
-    let system_scope = std::env::var("OS_SYSTEM_SCOPE")
-        .ok()
-        .is_some_and(|value| value.eq_ignore_ascii_case("all"));
+    let username = configured_value("OS_USERNAME")?;
+    let password = configured_value("OS_PASSWORD")?;
+    let project_id = configured_value("OS_PROJECT_ID");
+    let project_name = configured_value("OS_PROJECT_NAME");
+    let user_domain = configured_value("OS_USER_DOMAIN_NAME")?;
+    let project_domain = configured_value("OS_PROJECT_DOMAIN_NAME");
+    let system_scope =
+        configured_value("OS_SYSTEM_SCOPE").is_some_and(|value| value.eq_ignore_ascii_case("all"));
     let project = project_id.as_deref().or(project_name.as_deref());
     if !system_scope && (project.is_none() || project_domain.is_none()) {
         return None;
@@ -187,7 +212,7 @@ fn operator_password_credentials() -> Option<OperatorPasswordCredentials> {
         return None;
     }
     Some(OperatorPasswordCredentials {
-        auth_url: std::env::var("OS_AUTH_URL").ok(),
+        auth_url: configured_value("OS_AUTH_URL"),
         username,
         password,
         project_id,
