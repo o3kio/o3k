@@ -7,6 +7,32 @@ enrollment path. It does not expose the enrollment issuer Unix socket, enable
 a remote loopback listener, or change the current fail-closed installer/agent
 roles.
 
+## Proposed transport and bootstrap authority
+
+For a remote host, the controller exposes an explicitly enabled HTTPS
+management listener on the configured controller address and enrollment port.
+The listener is disabled by default, is advertised only after an operator
+enables this proposal's accepted profile, and is restricted by the supported
+management network policy. It never proxies or exposes the root-only issuer
+Unix socket. Plain HTTP is rejected when HTTPS is configured.
+
+The installer creates a short-lived, installation-scoped bootstrap credential
+for each operator-directed host enrollment. The credential is delivered
+out-of-band through the existing authenticated operator/install channel and is
+stored on the target with owner-only permissions; it is not placed in images,
+cloud-init metadata, logs, or the public API response. The controller stores
+only a verifier/digest, binds the credential to installation, site and a
+specific enrollment attempt, and rejects reuse after expiry or successful
+`init`. Rotation revokes outstanding credentials and issues a new one through
+the same operator authority. Credential issuance, delivery, revocation and
+operator identity must be audited without recording the credential value.
+
+The remote client uses this credential only for `init` and `issue`; `join`
+requires the resulting installation-local mTLS certificate. Until the
+transport, provisioning authority, rotation rules and security review are
+accepted, the listener and credential path remain unimplemented and remote
+enrollment remains fail-closed.
+
 ## Proposed protocol
 
 `POST /o3k/v1/bootstrap/init` remains controller-mediated. It is authenticated
@@ -41,19 +67,25 @@ The response is JSON and contains no secret material:
 
 The server validates the installation identity and site membership before
 creating the grant and computes the CSR fingerprint from `csr_pem`. A grant is
-durable state with status `issued`, `issuing`, `certificate_bound`, `consumed`,
-`expired`, or `rejected`; it includes the
-bound tuple above, `created_at`, `expires_at`, the certificate fingerprint
-when issued, and a single canonical join/provider result when consumed. The
+durable state with status `issued`, `issuing`, `certificate_bound`,
+`provider_pending`, `provider_applied`, `consumed`, `expired`, or `rejected`;
+it includes the bound tuple above, `created_at`, `expires_at`, the certificate
+fingerprint when issued, provider-operation intent/result, and a single
+canonical join/provider result when completed. The
 opaque grant value is stored only as a salted digest. The database enforces
 unique `(installation_id, site_id, agent_id, agent_epoch, csr_sha256)` for
 non-terminal grants and unique `(installation_id, site_id, agent_id,
 agent_epoch)` for a completed enrollment. A retry of the same tuple returns
 the existing non-expired grant or completed result; a different tuple never
-adopts it. Consumption is one transaction using a conditional status update
-(`certificate_bound` → `consumed`) and a unique provider binding. No provider
-mutation is permitted before this durable transition. Unknown transaction
-outcomes are observed by grant ID and canonical binding before retrying.
+adopts it. Enrollment uses durable conditional state transitions and a
+bounded saga. The controller commits the grant/agent binding and a
+deterministic provider-operation intent before invoking an execution provider;
+the provider call is outside the controller database transaction. The
+controller then observes and records the exact provider result before retrying
+or completing. Provider success followed by an unknown controller outcome is
+resolved by operation identity and canonical binding, and is never replaced by
+an unrelated provider. The proposal does not claim a cross-system transaction
+or rollback of an already committed provider mutation.
 
 The server returns `400` for malformed identifiers/fingerprints, `401` for
 missing or invalid authentication, `403` for an authenticated caller lacking
@@ -92,7 +124,17 @@ only for an `issued` grant whose tuple is unchanged. Its response is:
 The certificate is returned over the authenticated bootstrap channel; a lost
 response is resolved by repeating the request, which returns the same
 certificate only to the same authenticated installation and grant. The private
-key is never sent to or retained by the controller.
+key is never sent to or retained by the controller. Each issuance has a
+durable `attempt_id`, request fingerprint, issuer key/cert version and lease.
+The controller records `issuing` before calling the issuer. On restart or
+lease expiry it resolves that attempt by `attempt_id` and grant binding using
+the issuer's read-only status operation. An observed certificate is recorded
+once and transitions the grant to `certificate_bound`; an observed failure
+returns it to `issued` or moves it to `rejected` for a binding error. An
+unresolved issuer outcome remains blocked until status is resolved or the
+documented expiry/rejection procedure is applied; it is never retried as a
+fresh signing request. This prevents a permanently stranded `issuing` grant
+and duplicate certificates after a lost response.
 
 `POST /o3k/v1/bootstrap/join` is mutually TLS authenticated with the
 installation-local CA and requires the grant ID as an authorization field,
@@ -115,11 +157,12 @@ The ordered flow is:
    `certificate_bound`; the certificate chain is returned to the agent.
 4. The agent opens mTLS using that certificate and submits `join` with the grant
    ID and exact bound tuple.
-5. One transaction conditionally moves `certificate_bound` to `consumed`,
-   persists the enrolled-agent/provider binding, and records the completion
-   result. Provider mutation occurs only within this transaction after the
-   durable identity binding; an already-mutated provider is never described as
-   rolled back.
+5. A controller transaction conditionally records the enrolled-agent binding
+   and a deterministic provider-operation intent, then commits. The provider
+   is invoked outside that transaction with the operation identity. The
+   controller observes the provider result and durably records either
+   `provider_applied` and completion or a retryable/terminal failure. An
+   already-mutated provider is never described as rolled back.
 6. Lost responses are resolved by the durable grant/completion lookup and
    replayed only when every binding is identical.
 
@@ -149,8 +192,8 @@ The controller must persist the following fields atomically with certificate
 issuance: grant digest, installation ID, site ID, agent ID, epoch, CSR
 fingerprint, certificate fingerprint, issuance status, and issuer key/cert
 version. The storage API must provide create-or-replay-by-bound-tuple,
-conditional status transition, lookup-by-grant-digest, and completion-result
-lookup. SQLite and PostgreSQL implementations must expose the same conflict,
+conditional status transition, lookup-by-grant-digest, completion-result
+lookup, and provider-operation intent/result lookup. SQLite and PostgreSQL implementations must expose the same conflict,
 serialization, and rollback semantics; PostgreSQL uniqueness and transaction
 isolation are part of the conformance tests.
 
@@ -159,10 +202,11 @@ retriable as `issued` (or becomes `rejected` for a binding error). If the
 issuer outcome is unknown, the controller must resolve the grant by its
 durable ID before issuing again. If certificate binding is durable but the join
 response is lost, retry returns the recorded completion result. A provider
-transaction that fails before commit leaves `certificate_bound` and no new
-provider; an unknown provider transaction outcome is observed by the exact
-provider binding before any retry. The protocol never claims to roll back an
-already committed provider mutation and never adopts an unrelated provider.
+operation that fails before provider commit leaves its durable intent retryable
+(or terminally rejected by contract); an unknown provider outcome is observed
+by operation identity and exact canonical binding before any retry. The
+protocol never claims to roll back an already committed provider mutation and
+never adopts an unrelated provider.
 
 The join client must support configured HTTP and certificate-validated HTTPS
 endpoints, with no plaintext fallback for an HTTPS configuration. Tokens,
