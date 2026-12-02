@@ -99,15 +99,18 @@ async fn postgres_p13_f1_provider_reenrollment_rejects_stale_id_and_node_collisi
     assert_eq!(stale_row.get::<String, _>("node_id"), "stale-node-id");
     assert_eq!(stale_row.get::<String, _>("state"), "Unavailable");
     assert_eq!(stale_row.get::<i64, _>("generation"), 7);
-    let captured = capture.0.lock().expect("capture lock");
-    let diagnostic = captured
-        .iter()
-        .find(|fields| {
-            fields.iter().any(|(name, value)| {
-                name == "event_name" && value == "provider_registration_diagnostic"
+    let diagnostic = {
+        let captured = capture.0.lock().expect("capture lock");
+        captured
+            .iter()
+            .find(|fields| {
+                fields.iter().any(|(name, value)| {
+                    name == "event_name" && value == "provider_registration_diagnostic"
+                })
             })
-        })
-        .expect("stale-id collision emits diagnostic");
+            .expect("stale-id collision emits diagnostic")
+            .clone()
+    };
     let rows = diagnostic
         .iter()
         .find(|(name, _)| name == "existing_provider_rows")
