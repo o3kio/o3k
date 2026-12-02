@@ -642,6 +642,7 @@ pub fn run(json: bool) -> ExitCode {
     }
     for (name, path) in [
         ("control_plane", "/operator/diagnostics"),
+        ("database", "/operator/diagnostics/database"),
         ("compute", "/operator/diagnostics/providers"),
         ("services", "/operator/diagnostics/services"),
         ("placement", "/operator/diagnostics/capacity"),

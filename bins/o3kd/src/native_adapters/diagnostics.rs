@@ -301,9 +301,13 @@ fn worst_status(left: DiagnosticStatus, right: DiagnosticStatus) -> DiagnosticSt
 fn aggregate_summary_status(
     services: DiagnosticStatus,
     providers: DiagnosticStatus,
+    control_plane: DiagnosticStatus,
     database: DiagnosticStatus,
 ) -> DiagnosticStatus {
-    worst_status(worst_status(services, providers), database)
+    worst_status(
+        worst_status(worst_status(services, providers), control_plane),
+        database,
+    )
 }
 
 /// Production adapter that projects canonical O3K authority into the operator
@@ -395,12 +399,12 @@ impl DiagnosticsReader for DiagnosticsReaderAdapter {
         match self.store.database_health().await {
             Ok(health) if health.status == "ok" => Ok(DatabaseDiagnostics {
                 status: DiagnosticStatus::Healthy,
-                engine: health.journal_mode,
+                engine: "sqlite".to_owned(),
                 reason: None,
             }),
             Ok(health) => Ok(DatabaseDiagnostics {
                 status: DiagnosticStatus::Degraded,
-                engine: health.journal_mode,
+                engine: "sqlite".to_owned(),
                 reason: Some(DiagnosticReason::ReadinessFailed),
             }),
             Err(_) => Ok(DatabaseDiagnostics {
@@ -502,8 +506,12 @@ impl DiagnosticsReader for DiagnosticsReaderAdapter {
                 .sum(),
         };
 
-        let status =
-            aggregate_summary_status(services.aggregate(), providers.aggregate(), database.status);
+        let status = aggregate_summary_status(
+            services.aggregate(),
+            providers.aggregate(),
+            control_plane.status,
+            database.status,
+        );
 
         Ok(DiagnosticsSummary {
             version: DIAGNOSTICS_VERSION.to_owned(),
@@ -956,6 +964,7 @@ mod tests {
             aggregate_summary_status(
                 DiagnosticStatus::Healthy,
                 DiagnosticStatus::Healthy,
+                DiagnosticStatus::Healthy,
                 DiagnosticStatus::Healthy
             ),
             DiagnosticStatus::Healthy
@@ -964,12 +973,14 @@ mod tests {
             aggregate_summary_status(
                 DiagnosticStatus::Healthy,
                 DiagnosticStatus::Healthy,
+                DiagnosticStatus::Healthy,
                 DiagnosticStatus::Degraded
             ),
             DiagnosticStatus::Degraded
         );
         assert_eq!(
             aggregate_summary_status(
+                DiagnosticStatus::Healthy,
                 DiagnosticStatus::Healthy,
                 DiagnosticStatus::Healthy,
                 DiagnosticStatus::Unavailable

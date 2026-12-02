@@ -176,7 +176,7 @@
       "description": "Diagnostics summary response",
       "type": "object",
       "additionalProperties": false,
-      "required": ["version", "evaluated_at_unix_ms", "status", "counts", "control_plane", "locations", "database"],
+      "required": ["version", "evaluated_at_unix_ms", "status", "counts", "control_plane", "locations"],
       "properties": {
         "version": { "const": "v1" },
         "evaluated_at_unix_ms": { "type": "integer", "minimum": 0 },

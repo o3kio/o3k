@@ -131,7 +131,9 @@ pub struct DiagnosticsSummary {
     pub counts: StatusCounts,
     pub control_plane: Option<ControlPlaneStatus>,
     pub locations: LocationDiagnostics,
-    /// Read-only database readiness observed through the control-plane store.
+    /// Internal projection retained for adapter compatibility; online callers
+    /// use the dedicated database endpoint below so the v1 summary stays stable.
+    #[serde(skip_serializing)]
     pub database: DatabaseDiagnostics,
 }
 
@@ -499,6 +501,25 @@ pub async fn summary(auth: BearerAuth, State(state): State<NativeApiState>) -> R
     };
     match reader.summary().await {
         Ok(summary) => Json(summary).into_response(),
+        Err(error) => diagnostics_error(error, auth.0.request_id()),
+    }
+}
+
+/// Read-only database readiness projection for the online operator health CLI.
+/// It is deliberately separate from the stable diagnostics summary contract.
+pub async fn database(auth: BearerAuth, State(state): State<NativeApiState>) -> Response {
+    if !authorize(&state, &auth.0) {
+        return ProblemDetails::new(ErrorCode::Forbidden)
+            .with_request_id(auth.0.request_id().to_owned())
+            .into_response();
+    }
+    let Some(reader) = state.diagnostics_reader.as_ref() else {
+        return ProblemDetails::new(ErrorCode::NotAvailable)
+            .with_request_id(auth.0.request_id().to_owned())
+            .into_response();
+    };
+    match reader.database().await {
+        Ok(database) => Json(database).into_response(),
         Err(error) => diagnostics_error(error, auth.0.request_id()),
     }
 }
