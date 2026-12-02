@@ -5,6 +5,11 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 lab_script="$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"
 grep -Fq 'HostKeyAlias="$domain"' "$lab_script"
 grep -Fq 'printf '\''%s,%s %s\n'\'' "$domain" "$ip" "$pinned"' "$lab_script"
+# The SPEC-0052 topology is one controller plus three computes. Keep the
+# four-domain path covered without provisioning guests in this contract test.
+grep -Fq 'requested_hosts" == 4' "$lab_script"
+grep -Fq 'hosts=(a b c d)' "$lab_script"
+grep -Fq '4) hosts=(a b c d)' "$lab_script"
 config="$(mktemp)"
 root="$(mktemp -d)"
 trap 'rm -f -- "$config"; rm -rf -- "$root"' EXIT
@@ -26,7 +31,7 @@ EA_POOL_ROOT=$root/campaign
 EA_BASE_IMAGE=$root/noble.img
 EA_BASE_SHA256=0000000000000000000000000000000000000000000000000000000000000000
 EA_DOMAIN_PREFIX=o3k-ea-test-
-EA_HOSTS=3
+EA_HOSTS=4
 EA_LVM_DISK_GIB=20
 EOF
 
