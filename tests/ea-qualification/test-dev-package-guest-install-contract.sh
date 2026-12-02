@@ -8,6 +8,9 @@ grep -Fq 'cloud-init status --wait' "$script"
 grep -Fq "cloud-init provisioning failed" "$script"
 grep -Fq 'timeout --foreground --signal=TERM --kill-after=30s 30m cloud-init status --wait' "$script"
 grep -Fq 'cloud-init provisioning timed out; guest retained for diagnosis' "$script"
+grep -Fq 'seq 1 180' "$script"
+grep -Fq -- '--connect-timeout 2 --max-time 10' "$script"
+grep -Fq 'readiness failed after 360 seconds' "$script"
 cloud_wait_line=$(grep -nF 'cloud-init status --wait' "$script" | head -1 | cut -d: -f1)
 apt_line=$(grep -nF 'apt-get update' "$script" | head -1 | cut -d: -f1)
 [[ "$cloud_wait_line" =~ ^[0-9]+$ && "$apt_line" =~ ^[0-9]+$ && "$cloud_wait_line" -lt "$apt_line" ]] || {

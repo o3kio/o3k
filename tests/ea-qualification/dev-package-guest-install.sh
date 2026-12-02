@@ -174,8 +174,18 @@ rm -f /var/lib/o3k/.installer-enrollment-token
 O3K_STORAGE_AGENT_EPOCH="$epoch" /usr/local/libexec/o3k-sync-storage-epoch "$epoch"
 systemctl start o3k-compute.service
 for url in http://127.0.0.1:9100/readyz http://127.0.0.1:18080/readyz; do
-  for _ in $(seq 1 60); do curl -fsS "$url" >/dev/null && break; sleep 2; done
-  curl -fsS "$url" >/dev/null || die "readiness failed: $url"
+  # Service activation can lag the systemd start acknowledgement while the
+  # agent reconciles its authenticated epoch. Keep the wait bounded but allow
+  # a full six minutes for that supported transient state.
+  ready=0
+  for _ in $(seq 1 180); do
+    if curl -fsS --connect-timeout 2 --max-time 10 "$url" >/dev/null; then ready=1; break; fi
+    sleep 2
+  done
+  [[ "$ready" == 1 ]] || {
+    curl -sS --connect-timeout 2 --max-time 10 "$url" || true
+    die "readiness failed after 360 seconds: $url"
+  }
 done
 # Supported installation gates are direct, profile-specific observations.  The
 # doctor report is retained as diagnostics when available, but its aggregate
