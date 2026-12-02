@@ -42,6 +42,8 @@ grep -Fq 'cleanup_campaign_pool_target' "$script"
 grep -Fq 'source "$(dirname "$(realpath -e -- "$0")")/ea-installer-pool-target.sh"' "$script"
 grep -Fq 'ea_boundary_exit_cleanup "$status" ea_guest_cleanup_partial_owned' "$script"
 grep -Fq 'ea_boundary_exit_cleanup "$status" ea_guest_cleanup_success_owned' "$script"
+grep -Fq 'guest_image_realpath" == "$pool_root_realpath"/*' "$script"
+grep -Fq 'O3K_EA_POOL_TARGET="$campaign_pool_target"' "$script"
 failure_status=''
 if bash -c "set -Eeuo pipefail; source \"\$1\"; sudo() { [[ \"\$1\" == -n ]] || return 2; shift; command \"\$@\"; }; pool_root_realpath=\"\$2\"; campaign_pool_target=\"\$2/owned\"; mkdir \"\$campaign_pool_target\"; campaign_pool_target_created=1; fake_cleanup() { return 42; }; trap 'ea_boundary_exit_cleanup \"\$?\" fake_cleanup' EXIT; false" _ "$helper" "$root"; then
   echo 'failure status was masked by cleanup' >&2; exit 1
