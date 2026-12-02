@@ -60,6 +60,7 @@ EA_GUEST_USER=tenant bash "$script" print-guest-reattach /dev/vdb >"$guest_reatt
 bash -n "$guest_reattach_script"
 grep -Fq 'sudo sha256sum /mnt/o3k-ea/data' "$guest_reattach_script"
 grep -Fq 'awk -v want=' "$guest_reattach_script"
+grep -Fq 'test "$dev" != "/dev/$rootpk"' "$guest_reattach_script"
 rm -f -- "$guest_reattach_script"
 grep -Fq 'sudo sha256sum /mnt/o3k-ea/data' "$script"
 grep -Fq 'guest-reattach.txt' "$script"

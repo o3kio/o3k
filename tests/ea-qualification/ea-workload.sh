@@ -244,7 +244,10 @@ guest_reattach_script() {
   local device_q="$1"
   cat <<REMOTE_GUEST_REATTACH
 set -eu
+root=\$(findmnt -no SOURCE /)
+rootpk=\$(lsblk -no PKNAME "\$root" | tr -d ' ')
 dev=$device_q
+test "\$dev" != "/dev/\$rootpk"
 rows=
 for i in \$(seq 1 30); do
   rows=\$(lsblk -dn -o NAME,TYPE,SERIAL,SIZE | awk -v want="\${dev#/dev/}" '\$1==want && \$2=="disk" {print}')
