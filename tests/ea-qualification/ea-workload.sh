@@ -240,6 +240,24 @@ sudo umount /mnt/o3k-ea
 REMOTE_GUEST_WRITE
 }
 
+guest_reattach_script() {
+  local device_q="$1"
+  cat <<REMOTE_GUEST_REATTACH
+set -eu
+dev=$device_q
+rows=
+for i in \$(seq 1 30); do
+  rows=\$(lsblk -dn -o NAME,TYPE,SERIAL,SIZE | awk -v want="\${dev#/dev/}" '\$1==want && \$2=="disk" {print}')
+  [ "\$(printf '%s\n' "\$rows" | wc -l)" -eq 1 ] && break
+  sleep 2
+done
+test "\$(printf '%s\n' "\$rows" | wc -l)" -eq 1
+sudo mount "\$dev" /mnt/o3k-ea
+sudo sha256sum /mnt/o3k-ea/data
+sudo umount /mnt/o3k-ea
+REMOTE_GUEST_REATTACH
+}
+
 run() {
   trap cleanup EXIT
   readiness
@@ -352,7 +370,7 @@ run() {
     attached_device_q=$(printf '%q' "$attached_device")
     printf '%s\n' "$attachment_id" >"$OUT/attachment.id"
     compute_api "$compute_base/servers/$server_id/os-volume_attachments/$attachment_id" >"$OUT/attachment-reattached.json" || { record native_attachment_reattach_failed; exit 1; }
-    if ! guest "$server_id" "set -eu; dev=$attached_device_q; rows=; for i in \$(seq 1 30); do rows=\$(lsblk -dn -o NAME,TYPE,SERIAL,SIZE | awk -v want=\"\${dev#/dev/}\" '\''\$1==want && \$2==\"disk\" {print}'\''); [ \"\$(printf '%s\\n' \"\$rows\" | wc -l)\" -eq 1 ] && break; sleep 2; done; test \"\$(printf '%s\\n' \"\$rows\" | wc -l)\" -eq 1; sudo mount \"\$dev\" /mnt/o3k-ea; sudo sha256sum /mnt/o3k-ea/data; sudo umount /mnt/o3k-ea" >"$OUT/guest-reattach.txt" 2>"$OUT/guest-reattach.stderr"; then
+    if ! guest "$server_id" "$(guest_reattach_script "$attached_device_q")" >"$OUT/guest-reattach.txt" 2>"$OUT/guest-reattach.stderr"; then
       record guest_volume_reattach_failed
       exit 1
     fi
@@ -464,4 +482,4 @@ cleanup() {
   fi
 }
 
-case "${1:-}" in readiness) readiness ;; run) run ;; cleanup) cleanup ;; guest-target) guest_target "${2:?server id required}" "${3:?network name required}" ;; print-guest-write) guest_write_script "$(printf '%q' "${2:?device required}")" ;; *) echo "usage: $0 readiness|run|cleanup|guest-target|print-guest-write" >&2; exit 2 ;; esac
+case "${1:-}" in readiness) readiness ;; run) run ;; cleanup) cleanup ;; guest-target) guest_target "${2:?server id required}" "${3:?network name required}" ;; print-guest-write) guest_write_script "$(printf '%q' "${2:?device required}")" ;; print-guest-reattach) guest_reattach_script "$(printf '%q' "${2:?device required}")" ;; *) echo "usage: $0 readiness|run|cleanup|guest-target|print-guest-write|print-guest-reattach" >&2; exit 2 ;; esac
