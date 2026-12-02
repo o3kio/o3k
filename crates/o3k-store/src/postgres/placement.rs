@@ -40,7 +40,11 @@ struct ProviderRegistrationFailure<'a> {
 }
 
 impl ProviderRegistrationDiagnostic {
-    fn from_context(node_id: &str, context: &crate::ProviderMutationContext) -> Self {
+    fn from_context(
+        canonical_node_id: &str,
+        requested_provider_id: &str,
+        context: &crate::ProviderMutationContext,
+    ) -> Self {
         let value = |field: Option<&String>, limit| {
             field
                 .map(|value| bounded_log_value(value, limit))
@@ -48,8 +52,8 @@ impl ProviderRegistrationDiagnostic {
         };
         Self {
             origin: bounded_log_value(&context.origin, 64),
-            node_id: bounded_log_value(node_id, 128),
-            provider_id: bounded_log_value(node_id, 128),
+            node_id: bounded_log_value(canonical_node_id, 128),
+            provider_id: bounded_log_value(requested_provider_id, 128),
             request_id: value(context.request_id.as_ref(), 128),
             operation_id: value(context.operation_id.as_ref(), 128),
             agent_id: value(context.agent_id.as_ref(), 128),
@@ -256,7 +260,12 @@ async fn log_provider_registration_failure_with_context(
         Ok(rows) => (rows, existing_provider_rows_status),
         Err(_) => (Vec::new(), "row_decode_failed"),
     };
-    let diagnostic = ProviderRegistrationDiagnostic::from_context(node_id, context);
+    // Registration derives the provider id from the canonical node id. Keep
+    // this derivation explicit at the diagnostic boundary so a future caller
+    // with a distinct requested provider id cannot silently mislabel it.
+    let requested_provider_id = node_id;
+    let diagnostic =
+        ProviderRegistrationDiagnostic::from_context(node_id, requested_provider_id, context);
     diagnostic.emit(ProviderRegistrationFailure {
         operation,
         sqlstate: sqlstate.as_deref().unwrap_or("unavailable"),
@@ -2211,7 +2220,8 @@ mod tests {
             agent_epoch: Some("epoch-1".to_owned()),
             ..Default::default()
         };
-        let diagnostic = ProviderRegistrationDiagnostic::from_context("node-1", &context);
+        let diagnostic =
+            ProviderRegistrationDiagnostic::from_context("node-1", "provider-1", &context);
         tracing::subscriber::with_default(
             tracing_subscriber::registry().with(capture.clone()),
             || {
@@ -2233,9 +2243,17 @@ mod tests {
         assert!(fields.contains("constraint=placement_providers_node_id_key"));
         assert!(fields.contains("transaction_outcome=rolled_back"));
         assert!(fields.contains("request_id=req-1"));
+        assert!(fields.contains("requested_provider_id=provider-1"));
         assert!(fields.contains("existing_provider_rows_status=available"));
         assert!(fields.contains("generation=2"));
-        assert!(!fields.contains("token"));
+        for secret in [
+            "enrollment-token",
+            "private-key",
+            "authorization-header",
+            "database-password",
+        ] {
+            assert!(!fields.contains(secret), "diagnostic leaked {secret}");
+        }
     }
 
     #[test]
@@ -2245,7 +2263,7 @@ mod tests {
             request_id: Some("secret-token\nrequest".to_owned()),
             ..Default::default()
         };
-        let value = ProviderRegistrationDiagnostic::from_context("node", &context);
+        let value = ProviderRegistrationDiagnostic::from_context("node", "provider", &context);
         assert_eq!(value.origin, "authenticated-join");
         assert_eq!(value.request_id, "secret-token�request");
         assert_eq!(value.agent_id, "unavailable");
