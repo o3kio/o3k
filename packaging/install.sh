@@ -800,6 +800,8 @@ if [[ "$EA_INSTALL" == 1 ]]; then
   )
 fi
 o3k_transaction_record_paths
+o3k_install_fault() { [[ "${O3K_INSTALL_FAULT_PHASE:-}" == "$1" ]] && { echo "deterministic installer fault at $1" >&2; exit 97; } || true; }
+o3k_install_fault payload
 install_owned_file "$BINARY" "$PREFIX/bin/o3kd" bin/o3kd 0755
 install_owned_file "$O3K_BINARY" "$PREFIX/bin/o3k" bin/o3k 0755
 if [[ "$EA_INSTALL" == 1 ]]; then
@@ -865,6 +867,7 @@ if [[ -f "$ROOT_DIR/manifest.json" ]]; then
   fi
   install_owned_file "$MANIFEST_SOURCE" "$PREFIX/share/o3k/release-manifest.json" \
     share/o3k/release-manifest.json 0644
+  o3k_install_fault manifest
   :
 fi
 if [[ -f "$ROOT_DIR/SHA256SUMS" ]]; then
@@ -943,6 +946,7 @@ fi
 if [[ "$EA_INSTALL" == 1 && "$EA_INSTALL_STATE" == fresh ]]; then
   "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
     || { echo "Early Access installation-local trust provisioning failed before storage scope admission" >&2; exit 1; }
+  o3k_install_fault identity
 elif [[ "$EA_INSTALL" == 1 && "$EA_INSTALL_STATE" == completed ]]; then
   "$PREFIX/bin/o3k" installation-local-verify --data-root "$DATA_DIR" \
     || { echo "existing Early Access installation-local trust verification failed before storage scope admission" >&2; exit 1; }
@@ -1277,6 +1281,7 @@ EOF
       echo "storage installer: unable to apply the O3K pool scope tag to $O3K_LVM_VOLUME_GROUP/$O3K_LVM_THIN_POOL" >&2
       exit 1
     }
+    o3k_install_fault ownership-record
     if [[ -n "${O3K_STORAGE_DEVICE:-}" && -f "$CONFIG_DIR/storage/o3k-storage-transaction" ]]; then
       o3k_update_storage_transaction "$CONFIG_DIR/storage/o3k-storage-transaction" owned || exit 2
       storage_fault_phase owned
@@ -1835,6 +1840,7 @@ if [[ $EUID -eq 0 && $SYSTEM_INSTALL -eq 1 ]]; then
   fi
   if [[ "$C1_PREPARE_ONLY" != 1 ]]; then
     systemctl enable --now o3kd.service
+    o3k_install_fault service-activation
   fi
   if [[ "$PROFILE" == libvirt && "$C1_PREPARE_ONLY" != 1 ]]; then
     if [[ "$DEFER_COMPUTE_START" -eq 1 ]]; then
@@ -1907,3 +1913,4 @@ if [[ -f "$PREFIX/share/o3k/backup-trust.example.json" ]]; then
   echo "backup trust template: $PREFIX/share/o3k/backup-trust.example.json (install as $CONFIG_DIR/backup-trust.json with the packaged mode $TRUST_POSTURE; an existing document is validated and the install aborts unless its owner, group and mode match the installed/TestLab posture; replace placeholders; capture uses recipient.x25519_public_key only; keep the X25519 private key on the recovery/operator host as 0600 and set recipient.x25519_private_key_file there for verify; fields: format, site_id, installation_id, profile_id, artifact_signing{key_id, ed25519_public_key}, recipient{key_id, x25519_public_key[, x25519_private_key_file]}, revoked_key_ids, custody{record_id, purpose, key_fingerprint, threshold, custodians, storage_class, expires_at})"
 fi
 o3k_transaction_complete
+o3k_install_fault completion-marker
