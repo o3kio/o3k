@@ -141,11 +141,14 @@ installation-local CA and requires the grant ID as an authorization field,
 canonical agent ID and epoch, the issued certificate fingerprint, and the
 capability/inventory declaration. The controller validates the certificate
 fingerprint against the grant and authenticated TLS peer, then performs the
-durable join/provider transaction. Repeated equivalent joins after a lost
-response return the recorded completed enrollment and canonical provider ID;
-they do not return `410`. A consumed grant with a different tuple, an expired
-grant, or a grant without a matching recorded completion fails closed. Unknown
-transport outcomes are observed before retry.
+durable join binding and provider-operation saga. Repeated equivalent joins
+after a lost response return the recorded completed enrollment and canonical
+provider ID when completion is recorded; while a provider intent is pending,
+they return its durable pending state and do not start a second operation.
+They do not return `410` merely because the response was lost. A consumed
+grant with a different tuple, an expired grant, or a terminal grant without a
+matching recorded completion fails closed. Unknown transport outcomes are
+observed before retry.
 
 The ordered flow is:
 
@@ -193,7 +196,8 @@ issuance: grant digest, installation ID, site ID, agent ID, epoch, CSR
 fingerprint, certificate fingerprint, issuance status, and issuer key/cert
 version. The storage API must provide create-or-replay-by-bound-tuple,
 conditional status transition, lookup-by-grant-digest, completion-result
-lookup, and provider-operation intent/result lookup. SQLite and PostgreSQL implementations must expose the same conflict,
+lookup, and provider-operation intent/result lookup. SQLite and PostgreSQL
+implementations must expose the same conflict,
 serialization, and rollback semantics; PostgreSQL uniqueness and transaction
 isolation are part of the conformance tests.
 
