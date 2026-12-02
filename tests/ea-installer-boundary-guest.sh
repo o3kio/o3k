@@ -387,10 +387,10 @@ require_boundary_evidence() {
   grep -Fq O3K_STORAGE_VOLUME_GROUP= "$evidence" || return 1
 }
 "${remote[@]}" 'mkdir -p "$HOME/o3k-ea-1268"'
-scp "${scp_opts[@]}" "$O3K_EA_ARTIFACT" "eaoperator@$ip:$HOME/o3k-ea-1268/artifact" 
-scp "${scp_opts[@]}" "$O3K_EA_STATEMENT" "eaoperator@$ip:$HOME/o3k-ea-1268/statement"
-scp "${scp_opts[@]}" "$O3K_EA_SIGNATURE" "eaoperator@$ip:$HOME/o3k-ea-1268/signature"
-scp "${scp_opts[@]}" "$O3K_EA_PUBLIC_KEY" "eaoperator@$ip:$HOME/o3k-ea-1268/public-key"
+scp "${scp_opts[@]}" "$O3K_EA_ARTIFACT" "eaoperator@$ip:/home/eaoperator/o3k-ea-1268/artifact"
+scp "${scp_opts[@]}" "$O3K_EA_STATEMENT" "eaoperator@$ip:/home/eaoperator/o3k-ea-1268/statement"
+scp "${scp_opts[@]}" "$O3K_EA_SIGNATURE" "eaoperator@$ip:/home/eaoperator/o3k-ea-1268/signature"
+scp "${scp_opts[@]}" "$O3K_EA_PUBLIC_KEY" "eaoperator@$ip:/home/eaoperator/o3k-ea-1268/public-key"
 printf '%s\n' "$actual_sha" >"$root/artifact.sha256"
 "${remote[@]}" 'sha256sum "$HOME/o3k-ea-1268/artifact" | awk "{print \$1}"' >"$root/guest-artifact.sha256"
 diff -u "$root/artifact.sha256" "$root/guest-artifact.sha256"
