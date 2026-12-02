@@ -399,12 +399,12 @@ impl DiagnosticsReader for DiagnosticsReaderAdapter {
         match self.store.database_health().await {
             Ok(health) if health.status == "ok" => Ok(DatabaseDiagnostics {
                 status: DiagnosticStatus::Healthy,
-                engine: "sqlite".to_owned(),
+                engine: self.store.backend_name().to_owned(),
                 reason: None,
             }),
             Ok(health) => Ok(DatabaseDiagnostics {
                 status: DiagnosticStatus::Degraded,
-                engine: "sqlite".to_owned(),
+                engine: self.store.backend_name().to_owned(),
                 reason: Some(DiagnosticReason::ReadinessFailed),
             }),
             Err(_) => Ok(DatabaseDiagnostics {

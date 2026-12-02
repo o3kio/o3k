@@ -836,6 +836,30 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn database_projection_validates_against_diagnostics_contract_schema() {
+        let schema: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../contracts/native-diagnostics-v1.schema.json"
+        )))
+        .unwrap();
+        let projection = serde_json::to_value(DatabaseDiagnostics {
+            status: DiagnosticStatus::Healthy,
+            engine: "postgresql".to_owned(),
+            reason: None,
+        })
+        .unwrap();
+        let wrapper = serde_json::json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$ref": "#/definitions/databaseDiagnostics",
+            "definitions": schema["definitions"].clone()
+        });
+        jsonschema::validator_for(&wrapper)
+            .unwrap()
+            .validate(&projection)
+            .unwrap();
+    }
+
     /// Validates a single serialized DTO against one `definitions` entry of
     /// the native diagnostics contract schema by building a wrapper schema that
     /// references that definition while carrying the full `definitions` table.
