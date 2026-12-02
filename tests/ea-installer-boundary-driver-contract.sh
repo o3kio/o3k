@@ -4,6 +4,9 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 driver="$root/tests/ea-installer-boundary-guest.sh"
 grep -Fq 'O3K_EA_BOUNDARY="$requested_boundary"' "$driver"
 grep -Fq 'for boundary in "$O3K_EA_BOUNDARY"' "$driver"
+for scenario in mismatched-artifact corrupt-transaction ambiguous-state conflicting-identity; do
+  grep -Fq "$scenario" "$driver" || { echo "missing negative scenario: $scenario" >&2; exit 1; }
+done
 grep -Fq 'virt-install --connect qemu:///system' "$driver"
 grep -Fq 'postgresql-16' "$driver"
 grep -Fq 'cloud-init status --wait' "$driver"

@@ -252,6 +252,7 @@ grep -Fq "$foreign_vg" "$root/foreign-before.txt"
 grep -Fq 'sentinel' "$root/foreign-before.txt"
 grep -Fq "$foreign_db|postgres|" "$root/foreign-before.txt"
 tail -n 1 "$root/foreign-before.txt" | grep -Eq '^[0-9a-f]{32}$'
+
 capture_guest_state() {
   local destination="$1"
   "${remote[@]}" "sudo -n env HOME=/home/eaoperator O3K_OPERATOR_HOME=/home/eaoperator O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool bash -s" >"$destination" <<'REMOTE_STATE'
@@ -333,6 +334,23 @@ printf 'observed_vg_tags='; vgs --noheadings --options tags --select "vg_name=${
 printf 'observed_pool_tags='; lvs --noheadings --options tags --select "vg_name=${O3K_LVM_VOLUME_GROUP:-} && lv_name=${O3K_LVM_THIN_POOL:-}" 2>/dev/null | tr -d '[:space:]' || true; printf '\n'
 REMOTE_STATE
 }
+
+# Negative admission scenarios are separate from recovery evidence.
+if [[ -n "${O3K_EA_SCENARIO:-}" ]]; then
+  scenario_root="$root/scenario-${O3K_EA_SCENARIO}"; mkdir -p -- "$scenario_root"
+  case "$O3K_EA_SCENARIO" in
+    mismatched-artifact) scenario_args="--release-artifact-sha256=$(printf '0%.0s' {1..64})" ;;
+    corrupt-transaction) "${remote[@]}" 'sudo -n mkdir -p /usr/local/share/o3k; printf corrupt >/tmp/o3k-t; sudo -n mv /tmp/o3k-t /usr/local/share/o3k/.o3k-install-transaction'; scenario_args="--release-artifact-sha256=$actual_sha" ;;
+    ambiguous-state) "${remote[@]}" 'sudo -n mkdir -p /etc/o3k; printf "{}" >/tmp/o3k-t; sudo -n mv /tmp/o3k-t /etc/o3k/installation-identity.json'; scenario_args="--release-artifact-sha256=$actual_sha" ;;
+    conflicting-identity) "${remote[@]}" 'sudo -n mkdir -p /etc/o3k; printf '\''{"payload":{"installation_id":"foreign-installation"}}'\'' >/tmp/o3k-t; sudo -n mv /tmp/o3k-t /etc/o3k/installation-identity.json'; scenario_args="--release-artifact-sha256=$actual_sha" ;;
+    *) echo 'NOT_RUN: unknown negative scenario' >&2; exit 78 ;;
+  esac
+  set +e; "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 bash \"\$HOME/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive $scenario_args" >"$scenario_root/install.log" 2>&1; scenario_status=$?; set -e
+  capture_guest_state "$scenario_root/state.txt"
+  "${remote[@]}" "set -e; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres pg_dump -d '$foreign_db' | sha256sum" >"$scenario_root/foreign-after.txt"
+  if [[ "$scenario_status" == 0 ]] || ! cmp -s "$root/foreign-before.txt" "$scenario_root/foreign-after.txt"; then printf 'scenario=%s\nstatus=FAIL\n' "$O3K_EA_SCENARIO" >"$scenario_root/status"; exit 1; fi
+  printf 'scenario=%s\nstatus=PASS\nrecovery_support=NOT_RUN\n' "$O3K_EA_SCENARIO" >"$scenario_root/status"; exit 0
+fi
 
 require_boundary_evidence() {
   local evidence="$1"
