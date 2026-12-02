@@ -4,6 +4,14 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 script="$root/tests/ea-qualification/dev-package-guest-install.sh"
 bash -n "$script"
 grep -Fq 'installation-identity.json' "$script"
+grep -Fq 'cloud-init status --wait' "$script"
+grep -Fq "cloud-init provisioning failed" "$script"
+cloud_wait_line=$(grep -nF 'cloud-init status --wait' "$script" | head -1 | cut -d: -f1)
+apt_line=$(grep -nF 'apt-get update' "$script" | head -1 | cut -d: -f1)
+[[ "$cloud_wait_line" =~ ^[0-9]+$ && "$apt_line" =~ ^[0-9]+$ && "$cloud_wait_line" -lt "$apt_line" ]] || {
+  echo 'cloud-init must settle before apt operations' >&2
+  exit 1
+}
 grep -Fq 'systemctl is-active --quiet o3kd.service' "$script"
 grep -Fq 'systemctl is-active --quiet o3k-compute.service' "$script"
 grep -Fq 'systemctl is-active --quiet o3k-storage.service' "$script"

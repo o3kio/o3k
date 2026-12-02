@@ -49,6 +49,11 @@ ssh "${ssh_opts[@]}" "$ssh_user@$target" "sudo bash -s -- '$remote_path' '$archi
 set -Eeuo pipefail
 archive=$1; expected=$2; expected_installer=$3; storage_device=$4; storage_vg=$5; storage_pool=$6; expected_key=$7
 die(){ echo "guest admission: $*" >&2; exit 1; }
+# Provisioning cloud-init installs the guest libvirt/QEMU prerequisites and
+# can hold the dpkg lock. Wait for its terminal result before package work;
+# never race it or continue after a failed provisioning transaction.
+command -v cloud-init >/dev/null 2>&1 || die 'cloud-init is required for prerequisite synchronization'
+cloud-init status --wait || die 'cloud-init provisioning failed'
 test "$(sha256sum "$archive" | awk '{print $1}')" = "$expected" || die 'archive digest mismatch'
 test "$(sha256sum /var/tmp/o3k-ea-public-key | awk '{print $1}')" = "$expected_key" || die 'guest key fingerprint mismatch'
 openssl pkeyutl -verify -pubin -inkey /var/tmp/o3k-ea-public-key -rawin -in /var/tmp/o3k-ea-statement -sigfile /var/tmp/o3k-ea-signature >/dev/null 2>&1 || die 'admission signature invalid'
