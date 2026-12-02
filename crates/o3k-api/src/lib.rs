@@ -773,6 +773,10 @@ pub fn router_with_state(state: AppState) -> Router {
                 get(o3k_native_api::diagnostics::summary),
             )
             .route(
+                "/o3k/v1/operator/diagnostics/database",
+                get(o3k_native_api::diagnostics::database),
+            )
+            .route(
                 "/o3k/v1/operator/diagnostics/services",
                 get(o3k_native_api::diagnostics::services),
             )

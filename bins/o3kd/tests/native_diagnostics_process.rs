@@ -26,8 +26,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tower::ServiceExt;
 
-const ENDPOINTS: [&str; 4] = [
+const ENDPOINTS: [&str; 5] = [
     "/o3k/v1/operator/diagnostics",
+    "/o3k/v1/operator/diagnostics/database",
     "/o3k/v1/operator/diagnostics/services",
     "/o3k/v1/operator/diagnostics/providers",
     "/o3k/v1/operator/diagnostics/capacity",
