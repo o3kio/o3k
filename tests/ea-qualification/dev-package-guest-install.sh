@@ -139,6 +139,7 @@ bash "$bundle/packaging/preflight.sh" --profile libvirt --data-dir /var/lib/o3k
 # even the campaign-owned disk.
 bash "$bundle/packaging/verify-release-bundle.sh" "$bundle" || die 'full bundle verification failed'
 test -b "$storage_device" || die 'dedicated storage device is not a block device'
+test ! -L "$storage_device" || die 'storage device must not be a symlink'
 test -z "$(lsblk -nrpo NAME "$storage_device" | awk -v d="$storage_device" '$0 != d {print}')" || die 'storage device has child partitions'
 test -z "$(findmnt -rn -S "$storage_device" -o TARGET || true)" || die 'storage device is mounted'
 test -z "$(wipefs -n "$storage_device" 2>/dev/null | awk 'NF' || true)" || die 'storage device has signatures'
