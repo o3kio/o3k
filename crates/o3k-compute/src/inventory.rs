@@ -88,11 +88,21 @@ pub async fn sync_agent_inventory(
             }
             _ => agent_provider_state(&snapshot),
         };
+        let context = o3k_store::ProviderMutationContext {
+            origin: "inventory-publisher".to_owned(),
+            agent_id: Some(snapshot.agent_id.clone()),
+            agent_epoch: Some(snapshot.agent_epoch.to_string()),
+            bootstrap_phase: Some("inventory-publisher".to_owned()),
+            ..Default::default()
+        };
+        // Store-level contextual diagnostics are the single mutation failure
+        // record; the publisher must not emit a duplicate.
         placement
-            .sync_provider(
+            .sync_provider_with_context(
                 &snapshot.agent_id,
                 agent_inventory(&snapshot.capabilities),
                 published_state,
+                &context,
             )
             .await?;
     }
@@ -116,8 +126,20 @@ pub fn spawn_agent_inventory_publisher(
                 _ = interval.tick() => {}
                 _ = registration.notified() => {}
             }
-            if let Err(error) = sync_agent_inventory(registry.as_ref(), &placement).await {
-                tracing::warn!(%error, "agent inventory publication failed");
+            if let Err(_error) = sync_agent_inventory(registry.as_ref(), &placement).await {
+                tracing::warn!(
+                    target: "o3k.compute.inventory",
+                    origin = "inventory_publisher",
+                    site_identity = "unavailable",
+                    installation_identity = "unavailable",
+                    request_id = "unavailable",
+                    bootstrap_phase = "unavailable",
+                    controller_instance_id = ?std::env::var("O3K_CONTROLLER_INSTANCE_ID").ok(),
+                    process_id = std::process::id(),
+                    error_kind = "inventory_sync_failed",
+                    transaction_outcome = "rolled_back_or_unknown",
+                    "agent inventory publication failed"
+                );
             }
         }
     })

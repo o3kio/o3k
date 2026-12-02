@@ -178,6 +178,17 @@ pub struct PlacementLedger {
     repository: Arc<dyn o3k_store::PlacementRepository>,
 }
 
+/// Optional placement metadata and redacted mutation correlation for one
+/// provider registration.
+#[derive(Debug, Clone, Copy)]
+pub struct ProviderRegistrationMetadata<'a> {
+    pub parent_provider_id: Option<&'a str>,
+    pub traits: &'a BTreeSet<String>,
+    pub failure_domains: &'a BTreeSet<String>,
+    pub location: Option<&'a str>,
+    pub mutation_context: &'a o3k_store::ProviderMutationContext,
+}
+
 impl PlacementLedger {
     pub async fn open(
         root: impl Into<PathBuf>,
@@ -348,7 +359,14 @@ impl PlacementLedger {
         }
         let record = self
             .repository
-            .register_provider(node_id, &inventory_records(&inventories))
+            .register_provider_with_context(
+                node_id,
+                &inventory_records(&inventories),
+                &o3k_store::ProviderMutationContext {
+                    origin: "placement-api".to_owned(),
+                    ..Default::default()
+                },
+            )
             .await
             .map_err(map_store_error)?;
         provider_from_record(&record)
@@ -366,22 +384,59 @@ impl PlacementLedger {
         failure_domains: BTreeSet<String>,
         location: Option<&str>,
     ) -> Result<ResourceProvider, PlacementError> {
-        validate_metadata(parent_provider_id, &traits, &failure_domains, location)?;
+        let context = o3k_store::ProviderMutationContext {
+            origin: "placement-api".to_owned(),
+            ..Default::default()
+        };
+        self.register_provider_hierarchical_with_context(
+            node_id,
+            inventories,
+            ProviderRegistrationMetadata {
+                parent_provider_id,
+                traits: &traits,
+                failure_domains: &failure_domains,
+                location,
+                mutation_context: &context,
+            },
+        )
+        .await
+    }
+
+    pub async fn register_provider_hierarchical_with_context(
+        &self,
+        node_id: &str,
+        inventories: BTreeMap<String, Inventory>,
+        metadata: ProviderRegistrationMetadata<'_>,
+    ) -> Result<ResourceProvider, PlacementError> {
+        let ProviderRegistrationMetadata {
+            parent_provider_id,
+            traits,
+            failure_domains,
+            location,
+            mutation_context,
+        } = metadata;
+        validate_metadata(parent_provider_id, traits, failure_domains, location)?;
         let existing = self.providers().await?;
         if parent_provider_id
             .is_some_and(|parent| parent == node_id || !existing.iter().any(|p| p.id == parent))
         {
             return Err(PlacementError::InvalidHierarchy);
         }
+        let inventory_records = inventory_records(&inventories);
+        let traits = traits.iter().cloned().collect::<Vec<_>>();
+        let failure_domains = failure_domains.iter().cloned().collect::<Vec<_>>();
         let record = self
             .repository
-            .register_provider_metadata(
-                node_id,
-                &inventory_records(&inventories),
-                parent_provider_id,
-                &traits.iter().cloned().collect::<Vec<_>>(),
-                &failure_domains.iter().cloned().collect::<Vec<_>>(),
-                location,
+            .register_provider_metadata_with_context(
+                o3k_store::PlacementProviderMetadata {
+                    node_id,
+                    inventories: &inventory_records,
+                    parent_provider_id,
+                    traits: &traits,
+                    failure_domains: &failure_domains,
+                    location,
+                },
+                mutation_context,
             )
             .await
             .map_err(map_store_error)?;
@@ -565,6 +620,29 @@ impl PlacementLedger {
         provider_from_record(&record)
     }
 
+    pub async fn sync_provider_with_context(
+        &self,
+        node_id: &str,
+        inventories: BTreeMap<String, Inventory>,
+        state_value: ProviderState,
+        context: &o3k_store::ProviderMutationContext,
+    ) -> Result<ResourceProvider, PlacementError> {
+        if node_id.trim().is_empty() {
+            return Err(PlacementError::InvalidAllocation);
+        }
+        let record = self
+            .repository
+            .sync_provider_with_context(
+                node_id,
+                provider_state_as_str(state_value),
+                &inventory_records(&inventories),
+                context,
+            )
+            .await
+            .map_err(map_store_error)?;
+        provider_from_record(&record)
+    }
+
     pub async fn allocate(
         &self,
         provider_id: &str,
@@ -655,6 +733,20 @@ impl PlacementLedger {
             .map_err(map_store_error)?
             .ok_or(PlacementError::NotFound)?;
         provider_from_record(&record)
+    }
+
+    /// Resolve the durable provider identity associated with a canonical
+    /// compute-node identity without materializing inventory or allocation
+    /// state. Used by bootstrap diagnostics to distinguish absence from an
+    /// identity conflict before mutation.
+    pub async fn provider_id_for_node(
+        &self,
+        node_id: &str,
+    ) -> Result<Option<String>, PlacementError> {
+        self.repository
+            .get_provider_id_by_node_id(node_id)
+            .await
+            .map_err(map_store_error)
     }
 
     pub async fn providers(&self) -> Result<Vec<ResourceProvider>, PlacementError> {
@@ -950,8 +1042,13 @@ async fn import_legacy_files(
             {
                 continue;
             }
+            let import_context = o3k_store::ProviderMutationContext {
+                origin: "legacy-import".to_owned(),
+                bootstrap_phase: Some("placement-legacy-import".to_owned()),
+                ..Default::default()
+            };
             repository
-                .import_provider(&provider_to_record(provider))
+                .import_provider_with_context(&provider_to_record(provider), &import_context)
                 .await
                 .map_err(map_store_error)?;
             imported.insert(key.clone());
@@ -1453,6 +1550,12 @@ mod tests {
             provider_id: &str,
         ) -> Result<Option<o3k_store::PlacementProviderRecord>, o3k_store::StoreError> {
             self.inner.get_provider(provider_id).await
+        }
+        async fn get_provider_id_by_node_id(
+            &self,
+            node_id: &str,
+        ) -> Result<Option<String>, o3k_store::StoreError> {
+            self.inner.get_provider_id_by_node_id(node_id).await
         }
         async fn list_providers(
             &self,
