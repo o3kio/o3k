@@ -420,7 +420,7 @@ async fn diagnostics_http_denies_project_scoped_callers_even_with_operator_role(
     Ok(())
 }
 
-/// The system operator reaches all four endpoints, the providers page reports
+/// The system operator reaches all five endpoints, the providers page reports
 /// the registered provider as healthy, the summary carries the v1 envelope, and
 /// no 200 body leaks node identity, agent epoch, or credential material.
 #[tokio::test]
@@ -435,9 +435,12 @@ async fn diagnostics_http_system_operator_healthy_journey_with_secret_safety() -
         if uri.ends_with("/services") || uri.ends_with("/providers") {
             assert!(value.get("items").is_some(), "{uri}");
             assert!(value.get("has_more").is_some(), "{uri}");
-        } else {
+        } else if !uri.ends_with("/database") {
             assert_eq!(value["version"], "v1", "{uri}");
             assert!(value.get("status").is_some(), "{uri}");
+        } else {
+            assert!(value.get("status").is_some(), "{uri}");
+            assert!(value.get("engine").is_some(), "{uri}");
         }
         for secret in SECRETS {
             assert!(!body.contains(secret), "{secret:?} leaked into {uri}");
