@@ -3,6 +3,8 @@ set -Eeuo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 script="$root/tests/ea-installer-interruption-prereq.sh"
 installer="$root/packaging/install.sh"
+# The optional compute/network and native-storage tiers are source-ordered
+# here; installer conditionals determine whether each hook applies.
 grep -Fq 'verify-release-bundle.sh' "$script"
 grep -Fq 'authorized_disposable=true' "$script"
 grep -Fq 'canonical_device=' "$script"
@@ -19,7 +21,7 @@ storage_config_line=$(grep -n 'o3k_install_fault storage-helper-config-complete'
 storage_ownership_line=$(grep -n 'o3k_install_fault storage-ownership-config-complete' "$installer" | cut -d: -f1)
 manifest_line=$(grep -n 'o3k_install_fault manifest' "$installer" | cut -d: -f1)
 service_line=$(grep -n 'o3k_install_fault service-activation-decisions' "$installer" | cut -d: -f1)
-[[ "$payload_line" -lt "$manifest_line" && "$compute_line" -gt "$payload_line" && "$storage_line" -gt "$compute_line" && "$storage_config_line" -gt "$storage_line" && "$storage_ownership_line" -gt "$storage_config_line" && "$service_line" -gt "$storage_ownership_line" ]]
+[[ "$payload_line" -lt "$manifest_line" && "$manifest_line" -lt "$compute_line" && "$compute_line" -lt "$storage_line" && "$storage_line" -lt "$storage_config_line" && "$storage_config_line" -lt "$storage_ownership_line" && "$storage_ownership_line" -lt "$service_line" ]]
 grep -Fq 'O3K_INSTALL_FAULT_INJECTION' "$installer"
 grep -Fq 'storage_fault_phase() { o3k_install_fault' "$installer"
 grep -Fq 'if [[ "$PROFILE" == libvirt ]]; then' "$installer"
