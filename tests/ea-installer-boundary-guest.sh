@@ -149,7 +149,7 @@ root_base="${O3K_EA_EVIDENCE_DIR:-$PWD/ea-installer-boundary-evidence}"
 mkdir -p -- "$root_base"
 root="$(mktemp -d "$root_base/run-XXXXXX")" || { echo 'NOT_RUN: unable to allocate unique evidence directory' >&2; exit 78; }
 failure_stage=guest-provisioning
-trap 'status=$?; trap - ERR; printf "failure_stage=%s\nexit_status=%s\n" "$failure_stage" "$status" >"$root/host-failure.txt"; echo "boundary harness stopped at $failure_stage (status $status); evidence retained" >&2' ERR
+trap 'status=$?; trap - ERR; command_name=${BASH_COMMAND%% *}; printf "failure_stage=%s\nfailure_command=%s\nfailure_line=%s\nexit_status=%s\n" "$failure_stage" "$command_name" "$LINENO" "$status" >"$root/host-failure.txt"; echo "boundary harness stopped at $failure_stage command=$command_name (status $status); evidence retained" >&2' ERR
 printf 'image=%s\nimage_sha256=%s\n' "$O3K_EA_GUEST_IMAGE" "$guest_image_sha" >"$root/guest-image-binding"
 name="o3kint-1268-${RANDOM}-${RANDOM}"
 storage_vg="o3k${RANDOM}${RANDOM}"
@@ -261,7 +261,7 @@ ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -i "$key" 
 remote=(ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o BatchMode=yes -i "$key" "eaoperator@$ip")
 scp_opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" -o BatchMode=yes -i "$key")
 "${remote[@]}" 'sudo -n cloud-init status --wait && sudo -n test -e /dev/kvm && sudo -n virsh -c qemu:///system uri >/dev/null'
-"${remote[@]}" 'umask 077; mkdir -p "$HOME/o3k-ea-1268"' || {
+"${remote[@]}" 'umask 077; mkdir -p "/home/eaoperator/o3k-ea-1268"' || {
   echo 'NOT_RUN: guest artifact staging directory could not be created; evidence retained' >&2; exit 78;
 }
 "${remote[@]}" "sudo -n pvcreate --force --yes /dev/vdb && sudo -n vgcreate '$storage_vg' /dev/vdb && sudo -n lvcreate --yes --type thin-pool -L 14G -n '$storage_pool' '$storage_vg'"
@@ -281,8 +281,8 @@ capture_guest_state() {
   "${remote[@]}" "sudo -n env HOME=/home/eaoperator O3K_OPERATOR_HOME=/home/eaoperator O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool bash -s" >"$destination" <<'REMOTE_STATE'
 set -u
 printf '%s\n' 'evidence-format=ea-installer-boundary-v2'
-printf 'artifact_sha256='; sha256sum "$HOME/o3k-ea-1268/artifact" | awk '{print $1}'
-printf 'manifest_sha256='; sha256sum "$HOME/o3k-ea-1268/bundle/manifest.json" 2>/dev/null | awk '{print $1}' || true
+printf 'artifact_sha256='; sha256sum "/home/eaoperator/o3k-ea-1268/artifact" | awk '{print $1}'
+printf 'manifest_sha256='; sha256sum "/home/eaoperator/o3k-ea-1268/bundle/manifest.json" 2>/dev/null | awk '{print $1}' || true
 for path in /usr/local/share/o3k/.o3k-install-transaction /usr/local/share/o3k/.o3k-installed \
   /usr/local/share/o3k/release-manifest.json /etc/o3k/installation-identity.json \
   /etc/o3k/storage/ownership.key /etc/o3k/storage/o3k-storage.env; do
@@ -303,7 +303,7 @@ if test -f /usr/local/share/o3k/release-manifest.json; then
   sed -n '1,8p' /usr/local/share/o3k/release-manifest.json
   printf '%s\n' 'release_manifest_end'
 fi
-if test -f "$HOME/o3k-ea-1268/statement"; then
+if test -f "/home/eaoperator/o3k-ea-1268/statement"; then
   python3 - <<'PY'
 import json
 v=json.load(open('/home/eaoperator/o3k-ea-1268/statement', encoding='utf-8'))
@@ -369,7 +369,7 @@ if [[ -n "${O3K_EA_SCENARIO:-}" ]]; then
     conflicting-identity) "${remote[@]}" 'sudo -n mkdir -p /etc/o3k; printf '\''{"payload":{"installation_id":"foreign-installation"}}'\'' >/tmp/o3k-t; sudo -n mv /tmp/o3k-t /etc/o3k/installation-identity.json'; scenario_args="--release-artifact-sha256=$actual_sha" ;;
     *) echo 'NOT_RUN: unknown negative scenario' >&2; exit 78 ;;
   esac
-  set +e; "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 bash \"\$HOME/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive $scenario_args" >"$scenario_root/install.log" 2>&1; scenario_status=$?; set -e
+  set +e; "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 bash \"/home/eaoperator/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive $scenario_args" >"$scenario_root/install.log" 2>&1; scenario_status=$?; set -e
   capture_guest_state "$scenario_root/state.txt"
   "${remote[@]}" "set -eu; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d postgres -Atqc \"select datname||'|'||pg_get_userbyid(datdba)||'|'||pg_encoding_to_char(encoding)||'|'||datcollate||'|'||datctype||'|'||datallowconn||'|'||datconnlimit from pg_database where datname='$foreign_db'\"; sudo -n -u postgres pg_dump -d '$foreign_db' | sha256sum; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$scenario_root/foreign-after.txt"
   if [[ "$scenario_status" == 0 ]] || ! cmp -s "$root/foreign-before.txt" "$scenario_root/foreign-after.txt"; then printf 'scenario=%s\nstatus=FAIL\n' "$O3K_EA_SCENARIO" >"$scenario_root/status"; exit 1; fi
@@ -390,30 +390,33 @@ require_boundary_evidence() {
   grep -Fq storage_scope_begin "$evidence" || return 1
   grep -Fq O3K_STORAGE_VOLUME_GROUP= "$evidence" || return 1
 }
-"${remote[@]}" 'mkdir -p "$HOME/o3k-ea-1268"'
+"${remote[@]}" 'mkdir -p "/home/eaoperator/o3k-ea-1268"'
 scp "${scp_opts[@]}" "$O3K_EA_ARTIFACT" "eaoperator@$ip:/home/eaoperator/o3k-ea-1268/artifact"
 scp "${scp_opts[@]}" "$O3K_EA_STATEMENT" "eaoperator@$ip:/home/eaoperator/o3k-ea-1268/statement"
 scp "${scp_opts[@]}" "$O3K_EA_SIGNATURE" "eaoperator@$ip:/home/eaoperator/o3k-ea-1268/signature"
 scp "${scp_opts[@]}" "$O3K_EA_PUBLIC_KEY" "eaoperator@$ip:/home/eaoperator/o3k-ea-1268/public-key"
+failure_stage=artifact-digest
 printf '%s\n' "$actual_sha" >"$root/artifact.sha256"
-"${remote[@]}" 'sha256sum "$HOME/o3k-ea-1268/artifact" | awk "{print \$1}"' >"$root/guest-artifact.sha256"
+"${remote[@]}" 'sha256sum "/home/eaoperator/o3k-ea-1268/artifact" | awk "{print \$1}"' >"$root/guest-artifact.sha256"
 diff -u "$root/artifact.sha256" "$root/guest-artifact.sha256"
-"${remote[@]}" 'openssl pkeyutl -verify -pubin -inkey "$HOME/o3k-ea-1268/public-key" -rawin -in "$HOME/o3k-ea-1268/statement" -sigfile "$HOME/o3k-ea-1268/signature" >/dev/null'
-"${remote[@]}" 'test "$(sha256sum "$HOME/o3k-ea-1268/artifact" | awk "{print \$1}")" = "'"$actual_sha"'"'
-"${remote[@]}" 'rm -rf "$HOME/o3k-ea-1268/bundle"; mkdir -p "$HOME/o3k-ea-1268/bundle"; tar -xzf "$HOME/o3k-ea-1268/artifact" -C "$HOME/o3k-ea-1268/bundle"; test -x "$HOME/o3k-ea-1268/bundle/packaging/install.sh"; test -f "$HOME/o3k-ea-1268/bundle/manifest.json"'
+failure_stage=artifact-signature
+"${remote[@]}" 'openssl pkeyutl -verify -pubin -inkey "/home/eaoperator/o3k-ea-1268/public-key" -rawin -in "/home/eaoperator/o3k-ea-1268/statement" -sigfile "/home/eaoperator/o3k-ea-1268/signature" >/dev/null'
+"${remote[@]}" 'test "$(sha256sum "/home/eaoperator/o3k-ea-1268/artifact" | awk "{print \$1}")" = "'"$actual_sha"'"'
+failure_stage=bundle-extraction
+"${remote[@]}" 'rm -rf "/home/eaoperator/o3k-ea-1268/bundle"; mkdir -p "/home/eaoperator/o3k-ea-1268/bundle"; tar -xzf "/home/eaoperator/o3k-ea-1268/artifact" -C "/home/eaoperator/o3k-ea-1268/bundle"; test -x "/home/eaoperator/o3k-ea-1268/bundle/packaging/install.sh"; test -f "/home/eaoperator/o3k-ea-1268/bundle/manifest.json"'
 
 campaign_failed=0
 failure_stage=boundary-installer
 for boundary in "$O3K_EA_BOUNDARY"; do
   boundary_root="$root/$boundary"
   mkdir -p -- "$boundary_root"
-  "${remote[@]}" "rm -rf \"\$HOME/o3k-ea-1268/state\"; mkdir -p \"\$HOME/o3k-ea-1268/state\""
+  "${remote[@]}" "rm -rf \"/home/eaoperator/o3k-ea-1268/state\"; mkdir -p \"/home/eaoperator/o3k-ea-1268/state\""
   set +e
-  "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_INSTALLER_TEST_MODE=1 O3K_TRANSACTION_TESTING=1 O3K_INSTALLER_FAULT_BOUNDARY=$boundary O3K_INSTALLER_FAULT_EVIDENCE_DIR=\"\$HOME/o3k-ea-1268/state\" bash \"\$HOME/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256=$actual_sha" >"$boundary_root/first.log" 2>&1
+  "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_INSTALLER_TEST_MODE=1 O3K_TRANSACTION_TESTING=1 O3K_INSTALLER_FAULT_BOUNDARY=$boundary O3K_INSTALLER_FAULT_EVIDENCE_DIR=\"/home/eaoperator/o3k-ea-1268/state\" bash \"/home/eaoperator/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256=$actual_sha" >"$boundary_root/first.log" 2>&1
   first_status=$?
   set -e
   capture_guest_state "$boundary_root/state-after-interruption.txt"
-  "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-before-retry.tgz" || true
+  "${remote[@]}" "tar -C \"/home/eaoperator/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-before-retry.tgz" || true
   printf 'boundary=%s\nfirst_status=%s\n' "$boundary" "$first_status" >"$boundary_root/status"
   if [[ "$first_status" != 97 ]]; then
     printf 'result=FAIL\n' >>"$boundary_root/status"
@@ -432,13 +435,13 @@ for boundary in "$O3K_EA_BOUNDARY"; do
   export O3K_EA_GUEST_IP="$ip" O3K_EA_SSH_KEY="$key" O3K_EA_KNOWN_HOSTS="$known_hosts"
   export O3K_EA_REMOTE_USER=eaoperator O3K_EA_STORAGE_VG="$storage_vg" O3K_EA_STORAGE_POOL="$storage_pool"
   set +e
-  "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 bash \"\$HOME/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256=$actual_sha" >"$boundary_root/retry.log" 2>&1
+  "${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 bash \"/home/eaoperator/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256=$actual_sha" >"$boundary_root/retry.log" 2>&1
   retry_status=$?
   set -e
   printf 'retry_status=%s\n' "$retry_status" >>"$boundary_root/status"
   capture_guest_state "$boundary_root/state-after-retry.txt"
   "${remote[@]}" "set -eu; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d postgres -Atqc \"select datname||'|'||pg_get_userbyid(datdba)||'|'||pg_encoding_to_char(encoding)||'|'||datcollate||'|'||datctype||'|'||datallowconn||'|'||datconnlimit from pg_database where datname='$foreign_db'\"; sudo -n -u postgres pg_dump -d '$foreign_db' | sha256sum; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$boundary_root/foreign-after.txt" || retry_status=99
-  "${remote[@]}" "tar -C \"\$HOME/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-after-retry.tgz" || retry_status=99
+  "${remote[@]}" "tar -C \"/home/eaoperator/o3k-ea-1268/state\" -czf - ." >"$boundary_root/state-after-retry.tgz" || retry_status=99
   printf 'expected_retry=%s\nexpected_disposition=%s\n' "$expected_retry" "$expected_disposition" >>"$boundary_root/status"
   if [[ "$expected_disposition" == clean_rebuild_required ]]; then
     validation_status=99
