@@ -2,6 +2,7 @@
 set -Eeuo pipefail
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ea-installer-boundary-guest.sh"
 helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ea-installer-pool-target.sh"
+lifecycle="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ea-installer-guest-lifecycle.sh"
 root="$(mktemp -d)"; outside="$(mktemp -d)"; trap 'rm -rf "$root" "$outside"' EXIT
 source "$helper"
 sudo() { [[ "$1" == -n ]] || return 2; shift; command "$@"; }
@@ -55,10 +56,10 @@ else
 fi
 [[ "$success_cleanup_failure" != 0 ]]
 partial_cleanup_status=''
-if bash -c 'set -Eeuo pipefail; source "$1"; provision_phase=prepared; name=n; expected_uuid=u; disk=d; storage_disk=s; fixture_disk=f; seed=e; export TEST_ROOT="$2"; o3k_guest_cleanup_partial() { touch "$TEST_ROOT/partial-ran"; }; if ea_guest_cleanup_partial_owned 17; then exit 0; else exit $?; fi' _ "$PWD/tests/ea-installer-guest-lifecycle.sh" "$root"; then
+if bash -c 'set -Eeuo pipefail; source "$1"; source "$2"; sudo() { [[ "$1" == -n ]] || return 2; shift; command "$@"; }; pool_root_realpath="$3"; campaign_pool_target="$3/partial-child"; mkdir "$campaign_pool_target"; campaign_pool_target_created=1; provision_phase=prepared; name=n; expected_uuid=u; disk=d; storage_disk=s; fixture_disk=f; seed=e; export TEST_ROOT="$3"; o3k_guest_cleanup_partial() { touch "$TEST_ROOT/partial-ran"; }; set +e; false; failure=$?; set -e; ea_boundary_exit_cleanup "$failure" ea_guest_cleanup_partial_owned' _ "$helper" "$lifecycle" "$root"; then
   echo 'partial cleanup status was masked' >&2; exit 1
 else
   partial_cleanup_status=$?
 fi
-[[ "$partial_cleanup_status" == 17 && -f "$root/partial-ran" ]]
+[[ "$partial_cleanup_status" == 1 && -f "$root/partial-ran" ]]
 echo 'EA boundary owned-child contract: PASS'
