@@ -356,8 +356,13 @@ before payload and configuration mutation. If an install is interrupted before
 `.o3k-installed` is published, a retry may resume only when the marker's
 prefix, authenticated artifact digest, profile, and authority match exactly.
 Malformed or mismatched markers fail closed; the installer never treats a
-partial footprint as a fresh target or removes foreign state. Successful
-publication of `.o3k-installed` removes the transaction marker.
+partial footprint as a fresh target or removes foreign state. The durable
+`.o3k-installed` completion record is retained as the installed artifact
+identity. The transaction marker is removed only after all publication,
+service activation, and final readiness work in that invocation succeeds; if
+the process stops after completion publication but before that final cleanup,
+the next invocation validates the same artifact and transaction and resumes or
+fails closed according to the recorded state.
 
 Failure recovery: a failure in any phase aborts with no mutation before the
 backup exists, restores the old binaries on a partial switch, or restores the
