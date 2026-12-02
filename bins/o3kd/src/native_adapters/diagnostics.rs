@@ -22,10 +22,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use o3k_kernel::{ControllerRegistration, ControllerState, ManifestRegistry};
 use o3k_native_api::diagnostics::{
     CapacityDiagnostics, CapacityDimension, ComponentCounts, ControlPlaneStatus,
-    ControllerDiagnostics, DIAGNOSTICS_VERSION, DiagnosticReason, DiagnosticStatus,
-    DiagnosticsError, DiagnosticsPage, DiagnosticsReader, DiagnosticsSummary, LocationDiagnostics,
-    MAX_CAPACITY_CLASSES, ProviderCapacityDimension, ProviderDiagnostics, ServiceDiagnostics,
-    StatusCounts, encode_cursor, sort_dimensions, validate_capacity_class_count,
+    ControllerDiagnostics, DIAGNOSTICS_VERSION, DatabaseDiagnostics, DiagnosticReason,
+    DiagnosticStatus, DiagnosticsError, DiagnosticsPage, DiagnosticsReader, DiagnosticsSummary,
+    LocationDiagnostics, MAX_CAPACITY_CLASSES, ProviderCapacityDimension, ProviderDiagnostics,
+    ServiceDiagnostics, StatusCounts, encode_cursor, sort_dimensions,
+    validate_capacity_class_count,
 };
 use o3k_provider::{
     AgentAdministrativeState, AgentAvailability, AgentNodeRegistry, AgentNodeSnapshot,
@@ -297,6 +298,14 @@ fn worst_status(left: DiagnosticStatus, right: DiagnosticStatus) -> DiagnosticSt
     }
 }
 
+fn aggregate_summary_status(
+    services: DiagnosticStatus,
+    providers: DiagnosticStatus,
+    database: DiagnosticStatus,
+) -> DiagnosticStatus {
+    worst_status(worst_status(services, providers), database)
+}
+
 /// Production adapter that projects canonical O3K authority into the operator
 /// diagnostics contract.
 pub struct DiagnosticsReaderAdapter {
@@ -382,6 +391,26 @@ impl DiagnosticsReaderAdapter {
 
 #[async_trait::async_trait]
 impl DiagnosticsReader for DiagnosticsReaderAdapter {
+    async fn database(&self) -> Result<DatabaseDiagnostics, DiagnosticsError> {
+        match self.store.database_health().await {
+            Ok(health) if health.status == "ok" => Ok(DatabaseDiagnostics {
+                status: DiagnosticStatus::Healthy,
+                engine: health.journal_mode,
+                reason: None,
+            }),
+            Ok(health) => Ok(DatabaseDiagnostics {
+                status: DiagnosticStatus::Degraded,
+                engine: health.journal_mode,
+                reason: Some(DiagnosticReason::ReadinessFailed),
+            }),
+            Err(_) => Ok(DatabaseDiagnostics {
+                status: DiagnosticStatus::Unavailable,
+                engine: "unknown".to_owned(),
+                reason: Some(DiagnosticReason::DependencyUnavailable),
+            }),
+        }
+    }
+
     async fn summary(&self) -> Result<DiagnosticsSummary, DiagnosticsError> {
         let now = now_unix_ms();
 
@@ -461,6 +490,7 @@ impl DiagnosticsReader for DiagnosticsReaderAdapter {
         }
 
         let control_plane = self.control_plane_status().await;
+        let database = self.database().await?;
         let locations = LocationDiagnostics {
             configured: !self.locations.is_empty(),
             regions: self.locations.len() as u64,
@@ -472,7 +502,8 @@ impl DiagnosticsReader for DiagnosticsReaderAdapter {
                 .sum(),
         };
 
-        let status = worst_status(services.aggregate(), providers.aggregate());
+        let status =
+            aggregate_summary_status(services.aggregate(), providers.aggregate(), database.status);
 
         Ok(DiagnosticsSummary {
             version: DIAGNOSTICS_VERSION.to_owned(),
@@ -484,6 +515,7 @@ impl DiagnosticsReader for DiagnosticsReaderAdapter {
             },
             control_plane: Some(control_plane),
             locations,
+            database,
         })
     }
 
@@ -916,6 +948,44 @@ mod tests {
             store,
             o3k_kernel::LocationRegistry::default(),
         )
+    }
+
+    #[test]
+    fn database_status_participates_in_aggregate_health() {
+        assert_eq!(
+            aggregate_summary_status(
+                DiagnosticStatus::Healthy,
+                DiagnosticStatus::Healthy,
+                DiagnosticStatus::Healthy
+            ),
+            DiagnosticStatus::Healthy
+        );
+        assert_eq!(
+            aggregate_summary_status(
+                DiagnosticStatus::Healthy,
+                DiagnosticStatus::Healthy,
+                DiagnosticStatus::Degraded
+            ),
+            DiagnosticStatus::Degraded
+        );
+        assert_eq!(
+            aggregate_summary_status(
+                DiagnosticStatus::Healthy,
+                DiagnosticStatus::Healthy,
+                DiagnosticStatus::Unavailable
+            ),
+            DiagnosticStatus::Unavailable
+        );
+    }
+
+    #[tokio::test]
+    async fn database_projection_reports_sqlite_engine_and_health() {
+        let store = Arc::new(O3kStore::connect_sqlite_memory().await.expect("store"));
+        let adapter = diagnostics_adapter(store);
+        let database = adapter.database().await.expect("database diagnostics");
+        assert_eq!(database.status, DiagnosticStatus::Healthy);
+        assert_eq!(database.engine, "memory");
+        assert_eq!(database.reason, None);
     }
 
     #[tokio::test]

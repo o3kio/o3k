@@ -91,6 +91,11 @@ impl DiagnosticsReader for FakeDiagnosticsReader {
                 regions: 1,
                 availability_domains: 1,
             },
+            database: o3k_native_api::diagnostics::DatabaseDiagnostics {
+                status: DiagnosticStatus::Unknown,
+                engine: "unknown".to_owned(),
+                reason: Some(o3k_native_api::diagnostics::DiagnosticReason::Unsupported),
+            },
         })
     }
 

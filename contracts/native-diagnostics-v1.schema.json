@@ -59,6 +59,16 @@
         "availability_domains": { "type": "integer", "minimum": 0 }
       }
     },
+    "databaseDiagnostics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "engine"],
+      "properties": {
+        "status": { "$ref": "#/definitions/status" },
+        "engine": { "type": "string", "minLength": 1 },
+        "reason": { "anyOf": [{ "$ref": "#/definitions/reason" }, { "type": "null" }] }
+      }
+    },
     "controllerDiagnostics": {
       "type": "object",
       "additionalProperties": false,
@@ -166,7 +176,7 @@
       "description": "Diagnostics summary response",
       "type": "object",
       "additionalProperties": false,
-      "required": ["version", "evaluated_at_unix_ms", "status", "counts", "control_plane", "locations"],
+      "required": ["version", "evaluated_at_unix_ms", "status", "counts", "control_plane", "locations", "database"],
       "properties": {
         "version": { "const": "v1" },
         "evaluated_at_unix_ms": { "type": "integer", "minimum": 0 },
@@ -181,7 +191,8 @@
           }
         },
         "control_plane": { "anyOf": [{ "$ref": "#/definitions/controlPlane" }, { "type": "null" }] },
-        "locations": { "$ref": "#/definitions/locationDiagnostics" }
+        "locations": { "$ref": "#/definitions/locationDiagnostics" },
+        "database": { "$ref": "#/definitions/databaseDiagnostics" }
       }
     }
   ]

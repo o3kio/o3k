@@ -131,6 +131,15 @@ pub struct DiagnosticsSummary {
     pub counts: StatusCounts,
     pub control_plane: Option<ControlPlaneStatus>,
     pub locations: LocationDiagnostics,
+    /// Read-only database readiness observed through the control-plane store.
+    pub database: DatabaseDiagnostics,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DatabaseDiagnostics {
+    pub status: DiagnosticStatus,
+    pub engine: String,
+    pub reason: Option<DiagnosticReason>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize)]
@@ -434,6 +443,13 @@ fn query_error(code: ErrorCode, request_id: &str) -> Response {
 #[async_trait::async_trait]
 pub trait DiagnosticsReader: Send + Sync {
     async fn summary(&self) -> Result<DiagnosticsSummary, DiagnosticsError>;
+    async fn database(&self) -> Result<DatabaseDiagnostics, DiagnosticsError> {
+        Ok(DatabaseDiagnostics {
+            status: DiagnosticStatus::Unknown,
+            engine: "unknown".to_owned(),
+            reason: Some(DiagnosticReason::Unsupported),
+        })
+    }
     async fn services(
         &self,
         limit: usize,
@@ -767,6 +783,11 @@ mod tests {
                 configured: true,
                 regions: 2,
                 availability_domains: 3,
+            },
+            database: DatabaseDiagnostics {
+                status: DiagnosticStatus::Healthy,
+                engine: "sqlite".to_owned(),
+                reason: None,
             },
         }
     }
