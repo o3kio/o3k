@@ -50,7 +50,8 @@ PY
 # EXPECTED_UUID, DISK, STORAGE_DISK, SEED and (for successful runs) FIXTURE_DISK
 # as globals. Unknown or ambiguous domains are preserved.
 ea_guest_cleanup_partial_owned() {
-  local status=$?
+  local status
+  if [[ $# -gt 0 ]]; then status="$1"; else status=$?; fi
   if [[ "${provision_phase:-}" == prepared && "$status" != 0 ]]; then
     DOMAIN="${name:-}" EXPECTED_UUID="${expected_uuid:-}" DISK="${disk:-}" \
       STORAGE_DISK="${storage_disk:-}" FIXTURE_DISK="${fixture_disk:-}" SEED="${seed:-}" \

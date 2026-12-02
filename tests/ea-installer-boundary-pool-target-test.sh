@@ -41,7 +41,7 @@ grep -Fq 'source "$(dirname "$(realpath -e -- "$0")")/ea-installer-pool-target.s
 grep -Fq 'ea_boundary_exit_cleanup "$status" ea_guest_cleanup_partial_owned' "$script"
 grep -Fq 'ea_boundary_exit_cleanup "$status" ea_guest_cleanup_success_owned' "$script"
 failure_status=''
-if bash -c "set -Eeuo pipefail; source \"\$1\"; pool_root_realpath=\"\$2\"; campaign_pool_target=\"\$2/owned\"; mkdir \"\$campaign_pool_target\"; campaign_pool_target_created=1; fake_cleanup() { return 42; }; trap 'ea_boundary_exit_cleanup \"\$?\" fake_cleanup' EXIT; false" _ "$helper" "$root"; then
+if bash -c "set -Eeuo pipefail; source \"\$1\"; sudo() { [[ \"\$1\" == -n ]] || return 2; shift; command \"\$@\"; }; pool_root_realpath=\"\$2\"; campaign_pool_target=\"\$2/owned\"; mkdir \"\$campaign_pool_target\"; campaign_pool_target_created=1; fake_cleanup() { return 42; }; trap 'ea_boundary_exit_cleanup \"\$?\" fake_cleanup' EXIT; false" _ "$helper" "$root"; then
   echo 'failure status was masked by cleanup' >&2; exit 1
 else
   failure_status=$?
@@ -54,4 +54,11 @@ else
   success_cleanup_failure=$?
 fi
 [[ "$success_cleanup_failure" != 0 ]]
+partial_cleanup_status=''
+if bash -c 'set -Eeuo pipefail; source "$1"; provision_phase=prepared; name=n; expected_uuid=u; disk=d; storage_disk=s; fixture_disk=f; seed=e; export TEST_ROOT="$2"; o3k_guest_cleanup_partial() { touch "$TEST_ROOT/partial-ran"; }; if ea_guest_cleanup_partial_owned 17; then exit 0; else exit $?; fi' _ "$PWD/tests/ea-installer-guest-lifecycle.sh" "$root"; then
+  echo 'partial cleanup status was masked' >&2; exit 1
+else
+  partial_cleanup_status=$?
+fi
+[[ "$partial_cleanup_status" == 17 && -f "$root/partial-ran" ]]
 echo 'EA boundary owned-child contract: PASS'

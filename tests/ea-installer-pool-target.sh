@@ -56,7 +56,7 @@ cleanup_campaign_pool_target() {
 
 ea_boundary_exit_cleanup() {
   local status="$1" cleanup="$2" cleanup_status=0 pool_status=0
-  "$cleanup" || cleanup_status=$?
+  "$cleanup" "$status" || cleanup_status=$?
   cleanup_campaign_pool_target || pool_status=$?
   if [[ "$status" -ne 0 ]]; then
     exit "$status"
