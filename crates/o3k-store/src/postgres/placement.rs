@@ -130,6 +130,12 @@ fn provider_registration_error_fields(
     }
 }
 
+fn is_provider_identity_conflict(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Database(database)
+        if database.code().as_deref() == Some("23505")
+            && matches!(database.constraint(), Some("placement_providers_pkey" | "placement_providers_node_id_key")))
+}
+
 /// Emit bounded, redacted context for provider registration failures before
 /// the caller can tear down the installation or controller process.  Values
 /// are durable identifiers and database diagnostics only; credentials and SQL
@@ -496,7 +502,7 @@ impl PlacementRepository for PostgresStore {
         let row = sqlx::query(
             "INSERT INTO placement_providers (id, node_id, state, generation)
              VALUES ($1, $1, 'Enabled', 1)
-             ON CONFLICT DO UPDATE
+             ON CONFLICT (id) DO UPDATE
              SET state = 'Enabled', generation = placement_providers.generation + 1
              WHERE placement_providers.id = EXCLUDED.id
                AND placement_providers.node_id = EXCLUDED.node_id
@@ -521,6 +527,17 @@ impl PlacementRepository for PostgresStore {
             }
             Err(error) => {
                 drop(tx);
+                if is_provider_identity_conflict(&error) {
+                    log_provider_registration_failure_with_context(
+                        self,
+                        "register_provider.identity_conflict",
+                        node_id,
+                        &crate::ProviderMutationContext::default(),
+                        &StoreError::ProviderReferenceAlreadyExists,
+                    )
+                    .await;
+                    return Err(StoreError::ProviderReferenceAlreadyExists);
+                }
                 log_provider_registration_failure(
                     self,
                     "register_provider.insert",
@@ -624,7 +641,7 @@ impl PlacementRepository for PostgresStore {
         let row = sqlx::query(
             "INSERT INTO placement_providers (id, node_id, state, generation)
              VALUES ($1, $1, 'Enabled', 1)
-             ON CONFLICT DO UPDATE
+             ON CONFLICT (id) DO UPDATE
              SET state = 'Enabled', generation = placement_providers.generation + 1
              WHERE placement_providers.id = EXCLUDED.id
                AND placement_providers.node_id = EXCLUDED.node_id
@@ -649,6 +666,17 @@ impl PlacementRepository for PostgresStore {
             }
             Err(error) => {
                 drop(tx);
+                if is_provider_identity_conflict(&error) {
+                    log_provider_registration_failure_with_context(
+                        self,
+                        "register_provider_metadata.identity_conflict",
+                        node_id,
+                        &crate::ProviderMutationContext::default(),
+                        &StoreError::ProviderReferenceAlreadyExists,
+                    )
+                    .await;
+                    return Err(StoreError::ProviderReferenceAlreadyExists);
+                }
                 log_provider_registration_failure(
                     self,
                     "register_provider_metadata.insert",
@@ -921,7 +949,7 @@ impl PlacementRepository for PostgresStore {
         let row = sqlx::query(
             "INSERT INTO placement_providers (id, node_id, state, generation)
              VALUES ($1, $1, $2, 1)
-             ON CONFLICT DO UPDATE
+             ON CONFLICT (id) DO UPDATE
              SET state = CASE
                      WHEN placement_providers.state IN ('Draining', 'Deleted')
                           AND EXCLUDED.state = 'Enabled'
@@ -953,6 +981,17 @@ impl PlacementRepository for PostgresStore {
             }
             Err(error) => {
                 drop(tx);
+                if is_provider_identity_conflict(&error) {
+                    log_provider_registration_failure_with_context(
+                        self,
+                        "sync_provider.identity_conflict",
+                        node_id,
+                        &crate::ProviderMutationContext::default(),
+                        &StoreError::ProviderReferenceAlreadyExists,
+                    )
+                    .await;
+                    return Err(StoreError::ProviderReferenceAlreadyExists);
+                }
                 log_provider_registration_failure(self, "sync_provider.insert", node_id, &error)
                     .await;
                 return Err(StoreError::Database(error));
