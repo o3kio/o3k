@@ -944,6 +944,7 @@ if [[ "$PROFILE" == libvirt && -n "$NETWORK_BINARY" ]]; then
     install -d -o o3k-network -g o3k-network -m 0700 "$DATA_DIR/network"
   fi
 fi
+o3k_install_fault compute-network-payload-complete
 if [[ "$EA_INSTALL" == 1 && "$EA_INSTALL_STATE" == fresh ]]; then
   "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
     || { echo "Early Access installation-local trust provisioning failed before storage scope admission" >&2; exit 1; }
@@ -1060,6 +1061,7 @@ if [[ "$STORAGE_ENABLED" == 1 ]]; then
   storage_namespace="o3k"
   install_owned_file "$STORAGE_BINARY" "$PREFIX/bin/o3k-storage-bin" bin/o3k-storage-bin 0755
   install_owned_file "$ROOT_DIR/packaging/o3k-storage.service" "$PREFIX/share/o3k/o3k-storage.service" share/o3k/o3k-storage.service 0644
+  o3k_install_fault storage-payload-complete
   if [[ $EUID -eq 0 ]]; then
     install -d -o root -g root -m 0755 /usr/local/libexec
     install_owned_system_file "$ROOT_DIR/packaging/o3k-sync-storage-epoch" /usr/local/libexec/o3k-sync-storage-epoch 0755
