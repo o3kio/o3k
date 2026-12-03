@@ -71,12 +71,25 @@ if not transaction["storage_vg"] or not transaction["storage_thin_pool"]:
     raise SystemExit("transaction storage selection is incomplete")
 paths = transaction["paths"]
 import re
-if not isinstance(paths, list) or len(paths) != len(set(paths)) or any(
-    not isinstance(path, str) or not path or path.startswith("/") or "\\" in path
-    or any(part in ("", ".", "..") for part in path.split("/"))
-    or not re.fullmatch(r"[A-Za-z0-9._/-]+", path)
-    for path in paths
-):
+absolute_owned_paths = {
+    "/etc/o3k/o3kd.env", "/etc/o3k/admin-openrc", "/etc/o3k/clouds.yaml",
+    "/etc/o3k/.o3k-config-files", "/etc/o3k/installation-identity.json",
+    "/etc/o3k/installation-local.key", "/etc/o3k/storage/ownership.key",
+    "/etc/o3k/storage/o3k-storage.env", "/etc/o3k/storage/controller-client.pem",
+    "/etc/o3k/storage/controller-client-key.pem",
+    "/etc/systemd/system/o3k-storage.service.d/lvm-devices.conf",
+    "/usr/local/libexec/o3k-sync-storage-epoch", "/etc/sudoers.d/o3k-sync-storage-epoch",
+}
+def owned_path_is_safe(path):
+    if not isinstance(path, str) or not path or "\\" in path:
+        return False
+    if path.startswith("/"):
+        return path in absolute_owned_paths
+    parts = path.split("/")
+    return (not any(part in ("", ".", "..") for part in parts)
+            and bool(re.fullmatch(r"[A-Za-z0-9._@/-]+", path))
+            and (path.startswith("bin/") or path.startswith("share/o3k/")))
+if not isinstance(paths, list) or len(paths) != len(set(paths)) or any(not owned_path_is_safe(path) for path in paths):
     raise SystemExit("transaction owned-path set is malformed")
 if data["migrations"].get("status") != "complete" or not data["migrations"].get("applied"):
     raise SystemExit("migration evidence incomplete")
@@ -123,7 +136,9 @@ if fields != {"prefix": transaction["prefix"], "artifact_sha256": transaction["a
 for path in ("/etc/o3k/installation-identity.json", "/etc/o3k/storage/ownership.key", "/etc/o3k/storage/o3k-storage.env"):
     prior = next((line.split()[0] for line in before_text.splitlines() if line.endswith(" " + path) and len(line.split()) == 2), None)
     current = next((line.split()[0] for line in after_text.splitlines() if line.endswith(" " + path) and len(line.split()) == 2), None)
-    if prior and prior != current:
+    # The payload boundary precedes these publications; resume may create
+    # absent records. Existing identity and ownership records remain exact.
+    if prior and prior != "absent" and prior != current:
         raise SystemExit(f"published identity/ownership state changed across retry: {path}")
 if observed.get("observed_manifest_source_commit") != data["source_sha"]:
     raise SystemExit("source revision was not observed from installed manifest")

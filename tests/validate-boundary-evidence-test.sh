@@ -25,6 +25,7 @@ storage_vg=vg
 storage_thin_pool=pool
 phase=payload
 path=bin/o3kd
+path=share/o3k/o3k-enrollment-issuer@.service
 transaction_contents_end
 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa /etc/o3k/installation-identity.json
 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb /etc/o3k/storage/ownership.key
@@ -53,7 +54,7 @@ import hashlib, json, sys
 rows=["1|bootstrap|aa|t", "2|storage|bb|t"]
 json.dump({"artifact_sha256":"a"*64,"source_sha":"b"*40,"tree_id":"c"*40,
  "bundle_manifest_sha256":"e"*64,
- "transaction":{"artifact_sha256":"a"*64,"profile":"o3k-early-access-v1 authority=installation-local","prefix":"/usr/local","storage_vg":"vg","storage_thin_pool":"pool","phase":"payload","paths":["bin/o3kd"]},
+ "transaction":{"artifact_sha256":"a"*64,"profile":"o3k-early-access-v1 authority=installation-local","prefix":"/usr/local","storage_vg":"vg","storage_thin_pool":"pool","phase":"payload","paths":["bin/o3kd","share/o3k/o3k-enrollment-issuer@.service"]},
  "migrations":{"status":"complete","applied":rows,"digest_sha256":hashlib.sha256("\n".join(rows).encode()).hexdigest()},
  "services":{"status":"pass"},"readiness":{"status":"pass"},
  "storage_ownership":{"status":"pass","foreign_resources_unchanged":True,"volume_group":"vg","thin_pool":"pool","vg_tags":"o3k_storage_test","pool_tags":"o3k_pool_test"}},open(sys.argv[1],"w"))
@@ -63,6 +64,44 @@ validate() {
     "$root/foreign-before.txt" "$root/artifact.sha256" "$root/guest-artifact.sha256"
 }
 validate
+cp "$root/post-retry-snapshot.json" "$root/post-retry-snapshot.original"
+python3 - "$root/post-retry-snapshot.json" <<'PY'
+import json, sys
+p=sys.argv[1]; d=json.load(open(p)); d["transaction"]["paths"]=["/etc/shadow"]; json.dump(d,open(p,"w"))
+PY
+if validate; then
+  echo 'validator accepted an unowned absolute transaction path' >&2; exit 1
+fi
+python3 - "$root/post-retry-snapshot.json" <<'PY'
+import json, sys
+p=sys.argv[1]; d=json.load(open(p)); d["transaction"]["paths"]=["../etc/passwd"]; json.dump(d,open(p,"w"))
+PY
+if validate; then
+  echo 'validator accepted a transaction path traversal' >&2; exit 1
+fi
+cp "$root/post-retry-snapshot.original" "$root/post-retry-snapshot.json"
+cp "$root/state-before-retry.txt" "$root/state-before-retry.original"
+cp "$root/state-after-retry.txt" "$root/state-after-retry.original"
+python3 - "$root/state-before-retry.txt" <<'PY'
+import pathlib, sys
+p=pathlib.Path(sys.argv[1]); value=p.read_text()
+for path in ("/etc/o3k/installation-identity.json", "/etc/o3k/storage/ownership.key", "/etc/o3k/storage/o3k-storage.env"):
+    import re
+    value=re.sub(r"^[a-f0-9]{64} ("+re.escape(path)+r")$", r"absent \1", value, flags=re.M)
+p.write_text(value)
+PY
+validate
+cp "$root/state-before-retry.original" "$root/state-before-retry.txt"
+python3 - "$root/state-after-retry.txt" <<'PY'
+import pathlib, sys
+p=pathlib.Path(sys.argv[1]); value=p.read_text()
+value=value.replace("a"*64+" /etc/o3k/installation-identity.json", "f"*64+" /etc/o3k/installation-identity.json")
+p.write_text(value)
+PY
+if validate; then
+  echo 'validator accepted changed already-published installation identity' >&2; exit 1
+fi
+cp "$root/state-after-retry.original" "$root/state-after-retry.txt"
 printf 'foreign state changed\n' >"$root/foreign-after.txt"
 if validate; then
   echo 'validator accepted changed foreign-state evidence' >&2; exit 1
