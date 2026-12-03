@@ -66,11 +66,13 @@ run_case() {
   local name="$1" expected="$2" active="$3" uuid="$4" xml="$5" xml_failure="${6:-0}"
   local runner="$tmp/run-case.sh" rc=0
   {
+    printf '%s\n' 'set -Eeuo pipefail'
     printf '%s\n' "$function_source"
-    printf '%s\n' 'verify_ids() { return 0; }' 'define_network_and_pool'
+    printf '%s\n' 'verify_ids() { return 0; }' 'campaign_setup() { define_network_and_pool; }' 'campaign_setup'
   } >"$runner"
   env \
     PATH="$tmp/bin:$PATH" \
+    TMPDIR="$tmp" \
     EA_IMAGE_ROOT="$tmp/image-root" \
     EA_RUN_ID=run \
     EA_POOL_ROOT="$tmp/image-root/run" \
@@ -88,6 +90,10 @@ run_case() {
   if [[ "$expected" == pass && "$rc" -ne 0 ]]; then
     cat "$tmp/$name.out" >&2
     echo "pool reuse case $name unexpectedly failed (rc=$rc)" >&2
+    return 1
+  fi
+  if [[ "$name" == multiline-valid ]] && compgen -G "$tmp/tmp.*" >/dev/null; then
+    echo 'pool reuse success left the network probe temporary directory behind' >&2
     return 1
   fi
   if [[ "$expected" == refuse && "$rc" -eq 0 ]]; then

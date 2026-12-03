@@ -144,7 +144,7 @@ define_network_and_pool() {
     echo "campaign pool path escapes the configured image root" >&2
     exit 1
   }
-  local network_names network_name network_xml network_xml_dir
+  local network_names network_name network_xml
   network_xml_dir="$(mktemp -d)"
   network_probe_cleanup() {
     trap - RETURN
