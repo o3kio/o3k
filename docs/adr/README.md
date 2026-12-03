@@ -202,6 +202,7 @@ governance decisions require human approval before `Accepted`.
 - [ADR-0190](ADR-0190-pp6-interim-single-maintainer-review-gate.md) (human decision accepted; durable decision URL and protected integration pending; governance only)
 - [ADR-0191](ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md) (owner-directed EA profile accepted; implementation, security review and release evidence remain gated)
 - [ADR-0192](ADR-0192-proposed-spec-0052-online-health-amendment.md) (proposed SPEC-0052 online health amendment; non-normative pending governance approval)
+- [ADR-0193](ADR-0193-proposed-ea-installer-managed-native-storage.md) (proposed owner-approved EA installer-managed native-storage transaction; independent architecture/security review pending)
 
 ## Required audit
 
