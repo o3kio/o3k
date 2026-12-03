@@ -34,6 +34,7 @@ mkdir -m 700 -- "$evidence_dir"
 [[ "$storage_vg" =~ ^[A-Za-z0-9_.+~-]+$ && "$storage_pool" =~ ^[A-Za-z0-9_.+~-]+$ ]] || die 'invalid storage VG or thin pool'
 [[ "$key_sha" =~ ^[0-9a-f]{64}$ ]] || die 'invalid public-key digest'
 [[ "$(sha256sum "$archive" | awk '{print $1}')" == "$archive_sha" ]] || die 'archive digest changed after admission'
+bash "$(dirname "${BASH_SOURCE[0]}")/verify-campaign-storage-device.sh" "$domain" "$storage_device" || die 'storage disk is not the exact campaign-owned guest disk'
 
 ssh_opts=(-i "$ssh_key" -o BatchMode=yes -o StrictHostKeyChecking=yes
   -o UserKnownHostsFile="$known_hosts" -o HostKeyAlias="$domain")
@@ -134,22 +135,11 @@ apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl openssl openssh-client binutils coreutils libvirt-daemon-system libvirt-clients qemu-utils qemu-kvm iproute2 dnsmasq-base polkitd genisoimage python3 python3-openstackclient postgresql-16 lvm2
 systemctl enable --now libvirtd postgresql
 bash "$bundle/packaging/preflight.sh" --profile libvirt --data-dir /var/lib/o3k
-# Complete artifact admission before changing the disposable storage device.
-# In particular, the ABI gate must reject a bundle before pvcreate can alter
-# even the campaign-owned disk.
+# Complete artifact admission before the installer is allowed to initialize
+# the campaign-owned blank device. No LVM metadata is created by this helper.
 bash "$bundle/packaging/verify-release-bundle.sh" "$bundle" || die 'full bundle verification failed'
-test -b "$storage_device" || die 'dedicated storage device is not a block device'
-test ! -L "$storage_device" || die 'storage device must not be a symlink'
-test -z "$(lsblk -nrpo NAME "$storage_device" | awk -v d="$storage_device" '$0 != d {print}')" || die 'storage device has child partitions'
-test -z "$(findmnt -rn -S "$storage_device" -o TARGET || true)" || die 'storage device is mounted'
-test -z "$(wipefs -n "$storage_device" 2>/dev/null | awk 'NF' || true)" || die 'storage device has signatures'
-test -z "$(blkid "$storage_device" 2>/dev/null || true)" || die 'storage device has a filesystem signature'
-lsblk -nrpo TYPE "$storage_device" | grep -Eq '^(disk)$' || die 'storage selector is not a whole disk'
-if pvs --noheadings "$storage_device" >/dev/null 2>&1; then die 'storage device already belongs to LVM'; fi
-udevadm info --query=property --name "$(readlink -f -- "$storage_device")" | grep -Eq '^(ID_SERIAL|ID_WWN)=[^[:space:]]+$' || die 'storage device lacks stable udev identity'
-pvcreate --yes --force "$storage_device"
-vgcreate "$storage_vg" "$storage_device"
-lvcreate --type thin-pool --zero y --yes -l 90%FREE -n "$storage_pool" "$storage_vg"
+source "$bundle/packaging/ea-storage-admission.sh"
+o3k_check_raw_storage_device "$storage_device" || die 'storage device is not blank, stable, and unambiguous'
 export O3K_STORAGE_DEVICE="$storage_device" O3K_LVM_VOLUME_GROUP="$storage_vg" O3K_LVM_THIN_POOL="$storage_pool"
 bash "$bundle/packaging/verify-release-bundle.sh" "$bundle"
 bash "$bundle/packaging/bootstrap-certs.sh" --output-dir /etc/o3k/tls --server-name o3k-control-plane --agent-id compute-agent

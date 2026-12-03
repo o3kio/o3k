@@ -23,8 +23,8 @@ payload_install_line=$(grep -n 'install_owned_file "\$BINARY" "\$PREFIX/bin/o3kd
 grep -Fq 'existing_vg_uuid=' "$installer"
 grep -Fq 'existing_pool_uuid=' "$installer"
 grep -Fq 'refusing ambiguous resume' "$installer"
-grep -Fq 'unbound storage state at disk-selected' "$installer"
-grep -Fq 'unbound PV at disk-selected' "$installer"
+grep -Fq 'unbound or ambiguous storage state at disk-selected' "$installer"
+grep -Fq 'o3k_check_raw_storage_device "$raw_device"' "$installer"
 payload_line=$(grep -n 'o3k_install_fault payload-core-complete' "$installer" | cut -d: -f1)
 compute_line=$(grep -n 'o3k_install_fault compute-network-payload-complete' "$installer" | cut -d: -f1)
 storage_line=$(grep -n 'o3k_install_fault storage-binaries-complete' "$installer" | cut -d: -f1)

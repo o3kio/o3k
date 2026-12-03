@@ -111,9 +111,54 @@ o3k_check_lvm_pre_admission() {
   [[ "$mode" == fresh || "$mode" == existing || "$mode" == interrupted ]] || return 2
 }
 
-# Proposal-only raw-device fence. This performs no mutation; the installer must
-# call it before any future pvcreate transaction. Pre-created VG adoption is
-# intentionally rejected whenever a raw device is selected.
+# Raw-device fence for the proposed installer-managed fresh-storage
+# transaction. This performs no mutation and must be repeated immediately
+# before PV publication. Pre-created VG adoption remains unsupported.
+o3k_valid_lvm_uuid() {
+  [[ "${1:-}" =~ ^[A-Za-z0-9!#]{6}(-[A-Za-z0-9!#]{4}){5}-[A-Za-z0-9!#]{6}$ ]]
+}
+
+# Keep LVM report failures distinct from empty successful reports. Callers may
+# treat a successful empty optional query as absent metadata; a failed report
+# is always an unknown state and must stop the transaction.
+o3k_lvm_report() {
+  "$@" 2>/dev/null
+}
+
+o3k_lvm_optional_value() {
+  local output="$1"
+  output="${output#"${output%%[![:space:]]*}"}"
+  output="${output%"${output##*[![:space:]]}"}"
+  [[ -z "$output" || ( "$output" != *[[:space:]]* && "$output" =~ ^[A-Za-z0-9!#-]+$ ) ]] || return 2
+  printf '%s' "$output"
+}
+
+o3k_storage_command_empty() {
+  local output
+  output="$("$@" 2>/dev/null)" || return 2
+  [[ -z "${output//[[:space:]]/}" ]]
+}
+
+o3k_storage_findmnt_empty() {
+  local output rc
+  if output="$(findmnt -rn -S "$1" -o TARGET 2>/dev/null)"; then
+    [[ -z "${output//[[:space:]]/}" ]]
+  else
+    rc=$?
+    [[ "$rc" == 1 && -z "${output//[[:space:]]/}" ]]
+  fi
+}
+
+o3k_storage_blkid_empty() {
+  local output rc
+  if output="$(blkid --probe --output export -- "$1" 2>/dev/null)"; then
+    return 2
+  else
+    rc=$?
+    [[ "$rc" == 2 && -z "${output//[[:space:]]/}" ]]
+  fi
+}
+
 o3k_check_raw_storage_device() {
   local device="$1"
   [[ "$device" =~ ^/dev/[A-Za-z0-9._/-]+$ && "$device" != */..* ]] || return 2
@@ -121,12 +166,24 @@ o3k_check_raw_storage_device() {
   local canonical
   canonical="$(readlink -f -- "$device" 2>/dev/null)" || return 2
   [[ -b "$canonical" ]] || return 2
-  [[ "$(lsblk -nrpo TYPE "$canonical" 2>/dev/null)" == disk ]] || return 2
-  [[ -z "$(lsblk -nrpo NAME "$canonical" 2>/dev/null | while read -r child; do [[ "$(readlink -f -- "$child" 2>/dev/null)" == "$canonical" ]] || printf '%s\n' "$child"; done)" ]] || return 2
-  [[ -z "$(findmnt -rn -S "$canonical" -o TARGET 2>/dev/null)" ]] || return 2
-  [[ -z "$(wipefs -n "$canonical" 2>/dev/null | awk 'NF')" ]] || return 2
-  [[ -z "$(blkid "$canonical" 2>/dev/null)" ]] || return 2
-  udevadm info --query=property --name "$canonical" 2>/dev/null | grep -Eq '^(ID_SERIAL|ID_WWN)=[^[:space:]]+$' || return 2
+  local output rc
+  output="$(lsblk -nrpo TYPE -- "$canonical" 2>/dev/null)" || return 2
+  [[ "$output" == disk ]] || return 2
+  output="$(lsblk -nrpo NAME -- "$canonical" 2>/dev/null)" || return 2
+  [[ "$output" == "$canonical" ]] || return 2
+
+  # findmnt uses 1 for a successful query with no matching mount. Other
+  # errors are not evidence that the disk is unused.
+  o3k_storage_findmnt_empty "$canonical" || return 2
+  o3k_storage_command_empty wipefs --no-act --noheadings --output TYPE -- "$canonical" || return 2
+  # blkid -p returns 2 only when no signature is found. I/O and usage errors
+  # remain admission failures.
+  o3k_storage_blkid_empty "$canonical" || return 2
+  o3k_storage_command_empty pvs --readonly --noheadings --options pv_name --devices "$canonical" || return 2
+
+  output="$(udevadm info --query=property --name "$canonical" 2>/dev/null)" || return 2
+  [[ "$output" == *$'\n'* || -n "$output" ]] || return 2
+  grep -Eq '^(ID_SERIAL|ID_WWN)=[^[:space:]]+$' <<<"$output" || return 2
   return 0
 }
 
@@ -161,9 +218,9 @@ o3k_validate_storage_transaction() {
       if (value["phase"] == "disk-selected" && (seen["pv_uuid"] || seen["vg_uuid"] || seen["pool_uuid"])) exit 2
       if (value["phase"] == "pv-created" && (seen["vg_uuid"] || seen["pool_uuid"])) exit 2
       if (value["phase"] == "vg-created" && seen["pool_uuid"]) exit 2
-      if (value["phase"] ~ /^(pv-created|vg-created|pool-created|owned)$/ && value["pv_uuid"] !~ /^[0-9A-Fa-f-]{36}$/) exit 2
-      if (value["phase"] ~ /^(vg-created|pool-created|owned)$/ && value["vg_uuid"] !~ /^[0-9A-Fa-f-]{36}$/) exit 2
-      if (value["phase"] ~ /^(pool-created|owned)$/ && value["pool_uuid"] !~ /^[0-9A-Fa-f-]{36}$/) exit 2
+      if (value["phase"] ~ /^(pv-created|vg-created|pool-created|owned)$/ && value["pv_uuid"] !~ /^[A-Za-z0-9!#]{6}(-[A-Za-z0-9!#]{4}){5}-[A-Za-z0-9!#]{6}$/) exit 2
+      if (value["phase"] ~ /^(vg-created|pool-created|owned)$/ && value["vg_uuid"] !~ /^[A-Za-z0-9!#]{6}(-[A-Za-z0-9!#]{4}){5}-[A-Za-z0-9!#]{6}$/) exit 2
+      if (value["phase"] ~ /^(pool-created|owned)$/ && value["pool_uuid"] !~ /^[A-Za-z0-9!#]{6}(-[A-Za-z0-9!#]{4}){5}-[A-Za-z0-9!#]{6}$/) exit 2
     }
   ' "$path"
 }

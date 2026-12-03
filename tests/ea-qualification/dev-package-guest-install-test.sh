@@ -9,8 +9,17 @@ grep -Fq -- '--installation-security-profile early-access-v1' "$here/dev-package
 grep -Fq -- '--release-artifact-sha256 "$expected"' "$here/dev-package-guest-install.sh"
 grep -Fq 'expected_installer' "$here/dev-package-guest-install.sh"
 verify_line=$(grep -nF 'verify-release-bundle.sh" "$bundle" || die' "$here/dev-package-guest-install.sh" | cut -d: -f1)
-pvcreate_line=$(grep -nF 'pvcreate --yes --force' "$here/dev-package-guest-install.sh" | cut -d: -f1)
-[[ -n "$verify_line" && -n "$pvcreate_line" && "$verify_line" -lt "$pvcreate_line" ]]
+blank_check_line=$(grep -nF 'o3k_check_raw_storage_device "$storage_device"' "$here/dev-package-guest-install.sh" | cut -d: -f1)
+export_line=$(grep -nF 'export O3K_STORAGE_DEVICE=' "$here/dev-package-guest-install.sh" | cut -d: -f1)
+[[ -n "$verify_line" && -n "$blank_check_line" && -n "$export_line" && "$verify_line" -lt "$blank_check_line" && "$blank_check_line" -lt "$export_line" ]]
+grep -Fq 'verify-campaign-storage-device.sh' "$here/dev-package-guest-install.sh"
+bash "$here/test-verify-campaign-storage-device.sh"
+for lvm_mutation in pvcreate vgcreate lvcreate; do
+  if grep -Eq "(^|[[:space:]])${lvm_mutation}[[:space:]]" "$here/dev-package-guest-install.sh"; then
+    echo "guest helper must not run $lvm_mutation" >&2
+    exit 1
+  fi
+done
 grep -Fq 'bash "$bundle/packaging/bootstrap-certs.sh" --output-dir /etc/o3k/tls' "$here/dev-package-guest-install.sh"
 if grep -Fq 'mkdir -p /etc/o3k/tls' "$here/dev-package-guest-install.sh"; then
   echo 'certificate bootstrap must claim the /etc/o3k parent before creating tls' >&2
