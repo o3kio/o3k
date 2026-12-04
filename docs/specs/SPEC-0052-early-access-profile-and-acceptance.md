@@ -254,19 +254,36 @@ automatic evacuation, live migration, enterprise SLA, or general DR.
 These are not unconditional dependencies of a supported EA release. The owner
 may prioritize them without changing the existing profile unless a new
 accepted ADR or profile amendment makes them mandatory.
-<!-- Proposed amendment: fresh native-storage transaction v2 (governance pending).
-The installer must accept only an explicitly selected disposable whole disk,
-persist an artifact/installation/device-bound transaction before pvcreate, and
-resume only when all persisted and on-disk identities match exactly. Foreign,
-ambiguous, malformed, or mismatched state fails closed without cleanup. This
-amendment is not accepted release behavior until ADR/SPEC review and focused
-independent security review. The device binding must use a canonicalized whole
-disk path plus a stable udev ID_SERIAL or ID_WWN; major/minor numbers or a
-reusable path alone are insufficient and absence of a stable identity is a
-fail-closed admission result. The transaction records the canonical whole-disk
-path as `device` and a stable `device_identity`; major/minor numbers are
-diagnostic only and are not relied upon for admission or resume. It records
-phase transitions and the PV, VG, and thin-pool UUIDs before permitting the
-next publication step.
-Stable aliases such as /dev/disk/by-id are canonicalized before comparison.
--->
+### Owner-approved proposed amendment: installer-managed fresh native storage
+
+ADR-0193 records the project owner's approved direction for transaction v2;
+its independent architecture/security review and protected governance merge
+are still pending. Until that review is complete, this section is a proposal,
+not an accepted release contract.
+
+For fresh EA installation, the operator explicitly selects one dedicated
+blank whole disk. The authenticated installer, and only the installer,
+initializes its PV, VG, and thin pool under a durable transaction bound to the
+artifact digest, installation identity, canonical disk path, stable udev
+`ID_SERIAL` or `ID_WWN`, and expected VG/pool names. The transaction records
+phase and native LVM PV/VG/thin-pool UUIDs before permitting each subsequent
+publication step. Native LVM CLI UUIDs use seven base-62 groups
+(`6-4-4-4-4-4-6`, alphabet `0-9a-zA-Z!#`); RFC-4122 UUIDs are invalid here.
+
+Every disk and LVM inspection must distinguish a successful empty result from
+command failure. Unreadable, failed, malformed, duplicate, foreign, or
+ambiguous state fails closed. Continuation requires exact artifact,
+installation, disk, stable identity, name, phase, UUID, and membership matches.
+The new VG must contain only the selected PV, and the expected LV must be its
+sole thin pool. Mutations never use force to overwrite existing state. Unknown
+mutation outcomes stop without cleanup or automatic recovery. Arbitrary
+pre-existing VG adoption remains unsupported; the only recovery for state
+that cannot be proven exact is a documented clean disposable rebuild after
+external data is preserved.
+
+The qualification helper proves the domain UUID and guest disk mapping against
+the campaign ownership record, verifies artifact admission and blank-disk
+state, then passes the selected device to the installer. It performs no LVM
+mutation. This proposed contract does not alter C1, non-EA profiles, storage
+executor authority, or the EA topology. Independent review, protected CI, and
+real-host install/continuation/foreign-state evidence remain release gates.

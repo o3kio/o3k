@@ -543,16 +543,21 @@ publication are release-gated evidence steps, tracked in
 [`docs/plan/alpha-2-release.md`](plan/alpha-2-release.md) (the release-model
 changes) and [`docs/plan/one-line-installer.md`](plan/one-line-installer.md)
 (the original one-line installer milestone record).
-### Proposed fresh native-storage transaction (governance pending)
+### Owner-approved proposed installer-managed fresh native storage
 
-The current pre-created-VG admission is superseded by this proposed contract;
-it is not release-accepted until ADR/SPEC review. The installer receives one
-explicit disposable whole disk through `O3K_STORAGE_DEVICE`. It must reject
-partitions, mounts, signatures, existing PV metadata, and any device not
-owned by the campaign. Before `pvcreate`, it durably writes a root-owned
-`0600` transaction record containing the signed artifact digest, canonical
-installation ID, disk major/minor and stable identity (serial/WWN when
-available), derived VG/pool names, and phase `disk-selected`.
+ADR-0193 records the project owner's approved direction; independent
+architecture/security review and protected merge remain pending. This proposed
+contract is not yet accepted release behavior. The installer receives one
+explicit dedicated blank whole disk through `O3K_STORAGE_DEVICE`, verifies it
+is the exact campaign-owned guest disk, and is the only component that creates
+the PV, VG, and thin pool. Arbitrary pre-existing VG adoption remains
+unsupported. It rejects partitions, mounts, signatures, existing PV metadata,
+and any device not owned by the campaign. Every inspection command must
+succeed with a known result; a failed command is not evidence that the disk is
+blank. Before `pvcreate`, it durably writes a root-owned `0600` transaction
+record containing the authenticated artifact digest, canonical installation
+ID, canonical disk path and stable udev identity (`ID_SERIAL` or `ID_WWN`),
+derived VG/pool names, and phase `disk-selected`.
 
 ```
 o3k-storage-transaction-v2
@@ -565,13 +570,14 @@ pool=<derived thin pool>
 phase=disk-selected
 ```
 
-The installer verifies this binding before publishing O3K ownership tags. The
-canonical device path and stable identity are authoritative; major/minor
-numbers are diagnostic only and are not relied upon for admission or resume. A
-Only the exact transaction may resume. Resume requires matching artifact,
-installation identity, device identity, PV/VG/thin-pool UUIDs, names, and a
-valid phase transition. Mismatched, foreign, ambiguous, or corrupt state is
-rejected without cleanup. A clean disposable rebuild is the only recovery
-path for a transaction that cannot be proven exact. This proposal is
-explicitly NOT accepted release behavior until governance and independent
-review complete.
+The canonical device path and stable identity are both required on resume.
+The transaction records the native LVM PV, VG, and thin-pool UUIDs before
+allowing the next mutation. LVM CLI identifiers use seven base-62 groups
+(`6-4-4-4-4-4-6`, alphabet `0-9a-zA-Z!#`), not RFC-4122 syntax. The fresh VG
+must contain only the selected PV and its sole LV must be the expected thin
+pool. Exact artifact, installation, device, stable identity, names, phase,
+UUIDs, and membership are required to continue. Failed inspection, failed
+mutation, or unknown mutation outcome fails closed without cleanup. No force
+option may overwrite existing state. A clean disposable rebuild is the only
+recovery path for state that cannot be proven exact; foreign storage is never
+adopted, retagged, overwritten, or deleted.
