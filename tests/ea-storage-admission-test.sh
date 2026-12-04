@@ -79,6 +79,12 @@ if o3k_lvm_optional_value $'id-one\nid-two' >/dev/null 2>&1 \
   echo 'ambiguous LVM inspection output was accepted' >&2
   exit 1
 fi
+[[ "$(o3k_lvm_single_device_path '  /dev/vdb  ')" == /dev/vdb ]]
+if o3k_lvm_single_device_path $'  /dev/vdb\n  /dev/vdc' >/dev/null 2>&1 \
+  || o3k_lvm_single_device_path '  /dev/vdb extra' >/dev/null 2>&1; then
+  echo 'ambiguous LVM PV membership output was accepted' >&2
+  exit 1
+fi
 failing_lvm_report() { return 7; }
 if lvm_output="$(o3k_lvm_report failing_lvm_report)"; then
   echo 'failed LVM inspection was treated as successful' >&2

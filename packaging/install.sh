@@ -1129,8 +1129,9 @@ PY
     read -r vg_uuid vg_pv_count vg_extra <<<"$vg_report"
     [[ -z "${vg_extra:-}" && "$vg_pv_count" == 1 ]] || { echo "created storage VG membership is ambiguous" >&2; exit 2; }
     o3k_valid_lvm_uuid "$vg_uuid" || { echo "vgcreate did not produce a native LVM UUID" >&2; exit 2; }
-    vg_members="$(o3k_lvm_report pvs --readonly --noheadings --options pv_name --select "vg_name=${O3K_LVM_VOLUME_GROUP}")" || { echo "cannot inspect storage VG membership" >&2; exit 2; }
-    [[ "$vg_members" == "$raw_device" ]] || { echo "storage VG does not contain exactly the selected PV" >&2; exit 2; }
+    vg_members_report="$(o3k_lvm_report pvs --readonly --noheadings --options pv_name --select "vg_name=${O3K_LVM_VOLUME_GROUP}")" || { echo "cannot inspect storage VG membership" >&2; exit 2; }
+    vg_member="$(o3k_lvm_single_device_path "$vg_members_report")" || { echo "storage VG membership report is ambiguous" >&2; exit 2; }
+    [[ "$vg_member" == "$raw_device" ]] || { echo "storage VG does not contain exactly the selected PV" >&2; exit 2; }
     o3k_update_storage_transaction "$storage_transaction" vg-created vg_uuid "$vg_uuid" || exit 2
     storage_phase=vg-created
     storage_fault_phase vg-created
@@ -1142,8 +1143,9 @@ PY
     read -r observed_vg_uuid vg_pv_count vg_extra <<<"$vg_report"
     [[ -z "${vg_extra:-}" && "$observed_vg_uuid" == "$vg_uuid" && "$vg_pv_count" == 1 ]] || { echo "storage VG identity or membership does not match transaction" >&2; exit 2; }
     o3k_valid_lvm_uuid "$vg_uuid" || { echo "transaction VG UUID is malformed" >&2; exit 2; }
-    vg_members="$(o3k_lvm_report pvs --readonly --noheadings --options pv_name --select "vg_name=${O3K_LVM_VOLUME_GROUP}")" || { echo "cannot inspect transaction VG membership" >&2; exit 2; }
-    [[ "$vg_members" == "$raw_device" ]] || { echo "transaction VG contains unexpected PV membership" >&2; exit 2; }
+    vg_members_report="$(o3k_lvm_report pvs --readonly --noheadings --options pv_name --select "vg_name=${O3K_LVM_VOLUME_GROUP}")" || { echo "cannot inspect transaction VG membership" >&2; exit 2; }
+    vg_member="$(o3k_lvm_single_device_path "$vg_members_report")" || { echo "transaction VG membership report is ambiguous" >&2; exit 2; }
+    [[ "$vg_member" == "$raw_device" ]] || { echo "transaction VG contains unexpected PV membership" >&2; exit 2; }
     existing_pool_report="$(o3k_lvm_report lvs --readonly --noheadings --options lv_uuid --select "vg_name=${O3K_LVM_VOLUME_GROUP} && lv_name=${O3K_LVM_THIN_POOL}")" || { echo "cannot inspect existing thin pool" >&2; exit 2; }
     existing_pool_uuid="$(o3k_lvm_optional_value "$existing_pool_report")" || { echo "existing thin-pool report is ambiguous" >&2; exit 2; }
     if [[ -n "$existing_pool_uuid" ]]; then
@@ -1174,8 +1176,9 @@ PY
     read -r observed_vg_uuid vg_pv_count vg_extra <<<"$vg_report"
     [[ -z "${vg_extra:-}" && "$observed_vg_uuid" == "$vg_uuid" && "$vg_pv_count" == 1 ]] || { echo "storage VG identity or membership does not match transaction" >&2; exit 2; }
     o3k_valid_lvm_uuid "$vg_uuid" || { echo "transaction VG UUID is malformed" >&2; exit 2; }
-    vg_members="$(o3k_lvm_report pvs --readonly --noheadings --options pv_name --select "vg_name=${O3K_LVM_VOLUME_GROUP}")" || { echo "cannot inspect transaction VG membership" >&2; exit 2; }
-    [[ "$vg_members" == "$raw_device" ]] || { echo "transaction VG contains unexpected PV membership" >&2; exit 2; }
+    vg_members_report="$(o3k_lvm_report pvs --readonly --noheadings --options pv_name --select "vg_name=${O3K_LVM_VOLUME_GROUP}")" || { echo "cannot inspect transaction VG membership" >&2; exit 2; }
+    vg_member="$(o3k_lvm_single_device_path "$vg_members_report")" || { echo "transaction VG membership report is ambiguous" >&2; exit 2; }
+    [[ "$vg_member" == "$raw_device" ]] || { echo "transaction VG contains unexpected PV membership" >&2; exit 2; }
     pool_report="$(o3k_lvm_report lvs --readonly --noheadings --options lv_name,vg_name,lv_uuid,lv_attr --select "vg_name=${O3K_LVM_VOLUME_GROUP}")" || { echo "cannot inspect transaction thin pool" >&2; exit 2; }
     [[ "$pool_report" != *$'\n'* ]] || { echo "transaction thin-pool report is ambiguous" >&2; exit 2; }
     read -r observed_pool_name observed_pool_vg observed_pool_uuid pool_attr pool_extra <<<"$pool_report"

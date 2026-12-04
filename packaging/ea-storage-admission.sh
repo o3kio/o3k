@@ -133,6 +133,16 @@ o3k_lvm_optional_value() {
   printf '%s' "$output"
 }
 
+# pvs --noheadings retains column padding. Normalize a single device path while
+# rejecting additional rows or malformed report text before membership checks.
+o3k_lvm_single_device_path() {
+  local output="$1"
+  output="${output#"${output%%[![:space:]]*}"}"
+  output="${output%"${output##*[![:space:]]}"}"
+  [[ "$output" =~ ^/dev/[A-Za-z0-9._/+:-]+$ && "$output" != */..* ]] || return 2
+  printf '%s' "$output"
+}
+
 o3k_storage_command_empty() {
   local output
   output="$("$@" 2>/dev/null)" || return 2
