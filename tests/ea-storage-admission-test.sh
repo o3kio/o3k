@@ -4,17 +4,93 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT/packaging/ea-storage-admission.sh"
 grep -Fq 'o3k_check_raw_storage_device()' "$ROOT/packaging/ea-storage-admission.sh"
 grep -Fq 'lsblk -nrpo TYPE' "$ROOT/packaging/ea-storage-admission.sh"
-grep -Fq 'wipefs -n' "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq 'wipefs --no-act --noheadings --output TYPE' "$ROOT/packaging/ea-storage-admission.sh"
 grep -Fq 'readlink -f' "$ROOT/packaging/ea-storage-admission.sh"
 grep -Fq 'ID_SERIAL|ID_WWN' "$ROOT/packaging/ea-storage-admission.sh"
 temporary="$(mktemp -d)"
 trap 'rm -rf -- "$temporary"' EXIT
+empty_probe() { return 0; }
+signature_probe() { printf 'LVM2_member\n'; return 0; }
+failed_probe() { return 7; }
+o3k_storage_command_empty empty_probe
+if o3k_storage_command_empty signature_probe; then
+  echo 'signature-bearing disk inspection was accepted as empty' >&2
+  exit 1
+fi
+if o3k_storage_command_empty failed_probe; then
+  echo 'failed disk inspection was accepted as empty' >&2
+  exit 1
+fi
+findmnt() { return 1; }
+o3k_storage_findmnt_empty /dev/vdb
+findmnt() { printf '/\n'; return 0; }
+if o3k_storage_findmnt_empty /dev/vdb; then
+  echo 'mounted disk inspection was accepted as empty' >&2
+  exit 1
+fi
+findmnt() { return 7; }
+if o3k_storage_findmnt_empty /dev/vdb; then
+  echo 'failed mount inspection was accepted as empty' >&2
+  exit 1
+fi
+blkid() { return 2; }
+o3k_storage_blkid_empty /dev/vdb
+blkid() { printf 'TYPE=ext4\n'; return 0; }
+if o3k_storage_blkid_empty /dev/vdb; then
+  echo 'signature-bearing blkid probe was accepted as empty' >&2
+  exit 1
+fi
+blkid() { return 4; }
+if o3k_storage_blkid_empty /dev/vdb; then
+  echo 'failed blkid probe was accepted as empty' >&2
+  exit 1
+fi
+unset -f findmnt blkid empty_probe signature_probe failed_probe
 mkdir -p "$temporary/config/storage"
 chown() { return 0; }
 install() { command install "$@"; }
 transaction="$temporary/config/storage/transaction"
 o3k_write_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool
 grep -Fqx 'phase=disk-selected' "$transaction"
+native_lvm_uuid='onFF2w-1fLC-ughJ-D9eB-M7iv-6XqA-dqGeXY'
+[[ "$native_lvm_uuid" =~ ^[A-Za-z0-9!#]{6}(-[A-Za-z0-9!#]{4}){5}-[A-Za-z0-9!#]{6}$ ]]
+o3k_valid_lvm_uuid "$native_lvm_uuid"
+o3k_valid_lvm_uuid 'ABCDEF-1234-abcd-!#89-ZZzz-0a1B-XY#123' || {
+  echo 'native LVM base-62 punctuation was rejected' >&2; exit 1;
+}
+for invalid_lvm_uuid in \
+  11111111-1111-1111-1111-111111111111 \
+  onFF2w-1fLC-ughJ-D9eB-M7iv-6XqA-dqGeXY-extra \
+  onFF2w-1fLC-ughJ-D9eB-M7iv-6XqA-dqGe@Y \
+  onFF2w1fLCughJD9eBM7iv6XqAdqGeXY \
+  ''; do
+  if o3k_valid_lvm_uuid "$invalid_lvm_uuid"; then
+    echo "invalid native LVM UUID accepted: $invalid_lvm_uuid" >&2
+    exit 1
+  fi
+done
+
+# Native LVM reports may be empty only when a successful query proves the
+# object is absent. Failed and multi-value reports remain unknown.
+[[ "$(o3k_lvm_optional_value '')" == '' ]]
+[[ "$(o3k_lvm_optional_value ' onFF2w-1fLC-ughJ-D9eB-M7iv-6XqA-dqGeXY ')" == "$native_lvm_uuid" ]]
+if o3k_lvm_optional_value $'id-one\nid-two' >/dev/null 2>&1 \
+  || o3k_lvm_optional_value 'two ids' >/dev/null 2>&1; then
+  echo 'ambiguous LVM inspection output was accepted' >&2
+  exit 1
+fi
+[[ "$(o3k_lvm_single_device_path '  /dev/vdb  ')" == /dev/vdb ]]
+if o3k_lvm_single_device_path $'  /dev/vdb\n  /dev/vdc' >/dev/null 2>&1 \
+  || o3k_lvm_single_device_path '  /dev/vdb extra' >/dev/null 2>&1; then
+  echo 'ambiguous LVM PV membership output was accepted' >&2
+  exit 1
+fi
+failing_lvm_report() { return 7; }
+if lvm_output="$(o3k_lvm_report failing_lvm_report)"; then
+  echo 'failed LVM inspection was treated as successful' >&2
+  exit 1
+fi
+
 stat() { printf '0:600\n'; }
 if o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool; then
   echo 'transaction without stable device identity was accepted' >&2
@@ -22,13 +98,20 @@ if o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install
 fi
 printf 'device_identity=ID_SERIAL=test-disk\n' >>"$transaction"
 o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool
-o3k_update_storage_transaction "$transaction" pv-created pv_uuid 11111111-1111-1111-1111-111111111111
+o3k_update_storage_transaction "$transaction" pv-created pv_uuid "$native_lvm_uuid"
 grep -Fqx 'phase=pv-created' "$transaction"
-grep -Fqx 'pv_uuid=11111111-1111-1111-1111-111111111111' "$transaction"
+grep -Fqx "pv_uuid=$native_lvm_uuid" "$transaction"
 [[ "$(grep -c '^phase=' "$transaction")" == 1 ]]
+o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool
+sed -i 's/^pv_uuid=.*/pv_uuid=11111111-1111-1111-1111-111111111111/' "$transaction"
+if o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool; then
+  echo 'RFC-4122 UUID accepted as an LVM identifier' >&2
+  exit 1
+fi
+sed -i "s/^pv_uuid=.*/pv_uuid=$native_lvm_uuid/" "$transaction"
 transaction_inconsistent="$temporary/config/storage/inconsistent"
 o3k_write_storage_transaction "$transaction_inconsistent" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool
-printf 'device_identity=ID_SERIAL=test-disk\npool_uuid=11111111-1111-1111-1111-111111111111\n' >>"$transaction_inconsistent"
+printf 'device_identity=ID_SERIAL=test-disk\npool_uuid=%s\n' "$native_lvm_uuid" >>"$transaction_inconsistent"
 if o3k_validate_storage_transaction "$transaction_inconsistent" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool; then exit 1; fi
 if o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 2)" install-1 /dev/vdb vg-test pool; then exit 1; fi
 sed -i 's/^phase=pv-created$/phase=bogus/' "$transaction"

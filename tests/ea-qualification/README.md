@@ -40,11 +40,13 @@ paths before it removes guest domains and their campaign files. It keeps the
 campaign pool, network, and inventory evidence for inspection and repeat
 provisioning.
 
-The data disk is raw capacity for the EA installer's LVM thin pool: creating
-the in-guest volume group and thin pool on `/dev/vdb` (for the
-`O3K_LVM_VOLUME_GROUP`/`O3K_LVM_THIN_POOL` installer inputs) is an
-operator/campaign step run over the pinned `ssh` action. The harness
-intentionally does not run `pvcreate`/`vgcreate` inside guests itself.
+The data disk is blank raw capacity for the EA installer's LVM thin pool. The
+guest executor first proves that the domain UUID and `/dev/vdb` mapping match
+the campaign ownership record, verifies the artifact admission, and checks
+that the device is a blank whole disk with a stable identity. It then passes
+the device and derived VG/pool names to the installer. Only the authenticated
+installer creates the PV, VG, and thin pool under its durable storage
+transaction. Existing VG adoption is unsupported.
 
 After provisioning, qualify the authenticated release artifact through its
 public installer and Sigstore checks. The `ssh` action pins every connection;
