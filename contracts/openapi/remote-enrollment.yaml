@@ -1,0 +1,175 @@
+openapi: 3.1.0
+x-o3k-openapi-policy:
+  target: "3.1.2"
+  status: transitional
+x-o3k-baseline:
+  path: docs/specs/testlab-api-baseline.json
+  status: partial
+  coverage: bootstrap
+info:
+  title: O3K Remote Enrollment API
+  version: 1.0.0
+  description: >-
+    Proposed installation-scoped enrollment for explicitly enabled Early
+    Access hypervisors. This contract remains non-normative until ADR-0194 is
+    accepted. It does not expose the local issuer Unix socket.
+servers:
+  - url: https://{controller}:{port}
+    description: Certificate-validated controller management endpoint.
+    variables:
+      controller: {default: controller.example.invalid}
+      port: {default: "9443"}
+paths:
+  /o3k/v1/bootstrap/init:
+    post:
+      operationId: createRemoteEnrollmentGrant
+      summary: Create or replay a bound, short-lived enrollment grant.
+      description: >-
+        Requires the distinct per-attempt bootstrap credential over validated
+        HTTPS. The local installation bootstrap secret is never accepted here.
+        Installation and site identity are resolved by the controller, not
+        supplied by the client.
+      security: [{RemoteEnrollmentBootstrap: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EnrollmentInitRequest'}
+      responses:
+        '200':
+          description: Existing matching non-expired grant or completed result.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EnrollmentGrant'}}}
+        '201':
+          description: New grant created.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EnrollmentGrant'}}}
+        '400': {description: Malformed identifier or CSR.}
+        '401': {description: Missing or invalid per-attempt credential.}
+        '403': {description: Authenticated caller lacks enrollment authority.}
+        '409': {description: Bound tuple conflicts with an existing grant.}
+        '410': {description: Grant expired or consumed without a matching result.}
+        '429': {description: Enrollment rate limit exceeded.}
+        '503': {description: Enrollment authority or durable store unavailable.}
+  /o3k/v1/bootstrap/issue:
+    post:
+      operationId: issueRemoteEnrollmentCertificate
+      summary: Issue the installation-local certificate bound to a grant.
+      description: >-
+        Replays the same certificate only to the same authenticated installation
+        and grant. The controller never receives or persists the agent private
+        key. Unknown issuer outcomes are resolved by the durable attempt id.
+      security: [{RemoteEnrollmentBootstrap: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EnrollmentIssueRequest'}
+      responses:
+        '200':
+          description: Matching certificate-bound grant replayed.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EnrollmentCertificate'}}}
+        '201':
+          description: Certificate issued and fingerprint durably bound.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EnrollmentCertificate'}}}
+        '400': {description: Malformed request.}
+        '401': {description: Missing or invalid per-attempt credential.}
+        '403': {description: Authenticated caller lacks enrollment authority.}
+        '404': {description: Grant not found.}
+        '409': {description: Grant binding conflicts with issuance request.}
+        '410': {description: Grant expired or is terminal.}
+        '503': {description: Issuer outcome or durable state is unavailable; retry requires observation.}
+  /o3k/v1/bootstrap/join:
+    post:
+      operationId: joinRemoteComputeAgent
+      summary: Bind an enrolled agent to the controller and execution provider.
+      description: >-
+        Requires installation-local mutual TLS. The authenticated peer
+        certificate fingerprint, canonical agent identity, epoch, CSR digest,
+        and grant must all match durable issued state before a provider
+        operation is committed. Equivalent retries observe and return the
+        canonical durable result.
+      security: [{mutualTLS: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EnrollmentJoinRequest'}
+      responses:
+        '200':
+          description: Equivalent completed join replayed.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EnrollmentJoinResult'}}}
+        '202':
+          description: Durable provider operation is pending or has unknown outcome.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EnrollmentJoinResult'}}}
+        '400': {description: Malformed request or capability inventory.}
+        '401': {description: Missing or invalid client certificate.}
+        '403': {description: Authenticated principal lacks enrollment authority.}
+        '404': {description: Grant or agent not found.}
+        '409': {description: Identity, epoch, certificate, or grant binding conflict.}
+        '410': {description: Grant expired or consumed without matching completion.}
+        '503': {description: Durable enrollment or provider result is unavailable.}
+components:
+  securitySchemes:
+    RemoteEnrollmentBootstrap:
+      type: http
+      scheme: bearer
+      bearerFormat: installation-scoped, per-attempt credential
+    mutualTLS:
+      type: mutualTLS
+  schemas:
+    EnrollmentInitRequest:
+      type: object
+      additionalProperties: false
+      required: [agent_id, agent_epoch, csr_pem]
+      properties:
+        agent_id: {type: string, minLength: 1, maxLength: 128}
+        agent_epoch: {type: string, minLength: 1, maxLength: 256}
+        csr_pem: {type: string, minLength: 1}
+    EnrollmentIssueRequest:
+      type: object
+      additionalProperties: false
+      required: [grant_id]
+      properties:
+        grant_id: {type: string, format: uuid}
+    EnrollmentGrant:
+      type: object
+      additionalProperties: false
+      required: [grant_id, agent_id, agent_epoch, csr_sha256, grant_expires_at, state]
+      properties:
+        grant_id: {type: string, minLength: 1, maxLength: 256}
+        agent_id: {type: string}
+        agent_epoch: {type: string}
+        csr_sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+        grant_expires_at: {type: string, format: date-time}
+        state: {type: string, enum: [issued, issuing, certificate_bound, provider_pending, provider_applied, consumed, expired, rejected]}
+    EnrollmentCertificate:
+      type: object
+      additionalProperties: false
+      required: [grant_id, state, client_certificate_pem, client_certificate_sha256]
+      properties:
+        grant_id: {type: string, minLength: 1, maxLength: 256}
+        state: {type: string, const: certificate_bound}
+        client_certificate_pem: {type: string}
+        client_certificate_sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+    EnrollmentJoinRequest:
+      type: object
+      additionalProperties: false
+      required: [grant_id, agent_id, agent_epoch, csr_pem, client_certificate_pem, capabilities]
+      properties:
+        grant_id: {type: string, minLength: 1, maxLength: 256}
+        agent_id: {type: string}
+        agent_epoch: {type: string}
+        csr_pem: {type: string, minLength: 1}
+        client_certificate_pem: {type: string, minLength: 1}
+        capabilities:
+          type: object
+          minProperties: 1
+          additionalProperties: {type: integer, minimum: 0}
+    EnrollmentJoinResult:
+      type: object
+      additionalProperties: false
+      required: [grant_id, state]
+      properties:
+        grant_id: {type: string, minLength: 1, maxLength: 256}
+        state: {type: string, enum: [provider_pending, provider_applied, consumed, rejected]}
+        provider_id: {type: string, minLength: 1}
+        operation_id: {type: string, format: uuid}

@@ -38,6 +38,13 @@ The control plane must not treat PostgreSQL, the hypervisor, or a provider as
 canonical cloud-resource authority. Existing Cloud Kernel and execution
 boundaries remain normative.
 
+Three-host qualification requires authenticated remote compute enrollment
+under an accepted contract. The current installer remains fail-closed for a
+remote compute role. The proposed contract in ADR-0194 and its companion API
+schema are non-normative pending protected acceptance and focused independent
+architecture/security review; SPEC-0052 checks 6 and 11 remain unexecutable
+until that decision is accepted and implemented.
+
 Explicitly unsupported claims and behaviors include HA, multiple active
 controllers, automatic evacuation, live migration, enterprise SLA, general
 disaster recovery, tested restoration of tenant workload bytes, arbitrary
