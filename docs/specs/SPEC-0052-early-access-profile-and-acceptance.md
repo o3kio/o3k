@@ -165,6 +165,16 @@ continue to use O3K IAM/AuthContext, resource ownership, authorization,
 Operations/idempotency, audit, scheduling, and reconciliation. Providers never
 authorize callers or allocate public O3K IDs.
 
+For the bounded EA profile, deleting a server that has any attached native
+volume in `in_use` state is rejected with the existing conflict response before
+server, attachment, or volume state is mutated. The response must not expose
+cross-project resource existence. The server remains active and the same
+attachment and volume remain observable; the operator must detach the volume
+before deleting the server. This is an explicit, profile-scoped Nova v2.1
+deviation recorded as `server-delete-while-volume-attached` in
+`compatibility/openstack-targets.yaml`. It does not change delete behavior for
+servers without attached native volumes.
+
 Guest disks and external storage payloads are outside the O3K control-plane
 database. The install guide must require operators to protect workload data
 using the backend's own supported procedures. A clean rebuild must explicitly
@@ -198,10 +208,10 @@ profile, database and test harness. Evidence must be redacted and replayable.
 2. **Fresh install:** install on clean Ubuntu 24.04 from the authenticated public artifact without target source compilation.
 3. **PostgreSQL:** prove PostgreSQL 16 readiness, least-privilege role, migrations, restart persistence and no unintended cluster/role mutation.
 4. **Services:** prove controller, compute service, agent identity and canonical readiness.
-5. **Single-host VM lifecycle:** tenant create, boot, connectivity, stop/start/reboot, delete and canonical cleanup.
+5. **Single-host VM lifecycle:** tenant create, boot, connectivity, stop/start/reboot, reject server deletion while a native volume is attached without mutating server/attachment/volume state, then detach, delete and canonical cleanup.
 6. **Three-host placement:** repeat lifecycle and prove placement across three enrolled hypervisors; five-host claim remains deferred until separately qualified.
 7. **Networking:** tenant isolation and required east-west/external connectivity; prove teardown and no foreign network mutation.
-8. **Storage:** creation, attachment, detachment, deletion, data-path checks and zero owned-resource leaks.
+8. **Storage:** creation, attachment, in-guest filesystem/data-path checks, reject server deletion while the native volume is attached and prove unchanged attached state, then detach, verify data, delete and prove zero owned-resource leaks.
 9. **Restart/reconciliation:** controller and compute restarts converge without duplicates or manual signing.
 10. **Database outage:** PostgreSQL outage/restart produces bounded failure, resumes safely, and reconciles without state corruption or duplication.
 11. **Host lifecycle:** join, drain, remove and replace a host; no unsafe evacuation assumption or foreign-state deletion.
