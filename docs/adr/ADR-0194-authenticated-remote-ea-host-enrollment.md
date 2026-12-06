@@ -301,3 +301,45 @@ provider.
 
 Until accepted, the existing bootstrap workflow remains the only supported
 contract and the feature is not enabled for installation or release profiles.
+
+## EA scope finding and disposition
+
+The supported installer path currently enrolls the compute agent on the host
+where the installer runs. `o3k init` and `o3k join` use the local controller
+bootstrap flow for that host. The documented multi-host `o3k join` example is
+not backed by an accepted remote listener, remote grant issuance/delivery
+workflow, or installed multi-host qualification evidence. A URL-shaped
+`O3K_API_URL` and a join CLI command do not establish remote enrollment
+support.
+
+SPEC-0052 currently requires placement across three enrolled hypervisors and
+join/drain/remove/replace of a host. The local-only workflow cannot satisfy
+those acceptance checks. Remote enrollment therefore remains an EA dependency
+for the current profile and checks 6 and 11. This is a scope finding, not
+acceptance of this ADR, security approval, implementation authorization, or
+evidence that remote enrollment has passed. The listener remains disabled and
+remote enrollment remains unsupported until protected contract acceptance,
+implementation, and installed qualification.
+
+The minimum implementation sequence after acceptance is: (1) reconcile this
+ADR and `contracts/openapi/remote-enrollment.yaml` with the bootstrap,
+installation-identity, storage, and execution boundaries; (2) add the
+versioned durable grant/attempt schema and SQLite/PostgreSQL conformance;
+(3) implement server-derived installation authority, narrowly enabled
+certificate-validated HTTPS init/issue and mTLS join, with local bootstrap
+secret and issuer socket unavailable remotely; (4) implement conditional
+grant/issuer/provider operation transitions, replay and unknown-outcome
+observation, expiry/rotation, and safe audit; (5) update installer and agent
+identity provisioning without exporting private keys; (6) add independent
+security review and negative/process tests; (7) qualify fresh joins and
+replay, drain/remove/replace, controller/agent restarts, TLS failures, and
+foreign-provider preservation on independently identified remote hosts.
+No step may enable or advertise remote enrollment before all preceding
+contract, review, and evidence gates pass.
+
+The acceptance scope does not add multiple active controllers, a general
+federation or cross-cloud connector, a public enrollment API, arbitrary
+operator credentials, or remote exposure of local bootstrap authority. If
+the project owner later chooses to defer remote enrollment, a protected
+SPEC-0052 profile change must also replace the three-host placement and remote
+host-replacement checks with explicitly qualified narrower criteria.

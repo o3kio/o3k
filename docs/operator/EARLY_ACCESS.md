@@ -103,16 +103,18 @@ controller's installation-local trust material to compute hosts. Use the
 administrator credentials and CLI configuration created by the installer;
 keep them root-readable and out of logs and support reports.
 
-The accepted profile permits one to three hypervisors. Add hosts only after
-the single-host lifecycle is healthy. Drain and remove a host through the
-supported control-plane lifecycle; do not assume automatic evacuation or
-live migration. Prepare the host with its own O3K compute agent identity and
-mTLS certificate, obtain a single-use join grant through the approved
-controller enrollment flow, and invoke canonical `o3k join` with its token
-provided through a root-owned mode-0600 `O3K_ENROLLMENT_TOKEN_FILE` (never
-`--token`, which would expose it in the process command line). Supply the
-agent ID, epoch, certificate path, and observed VCPU, memory-MB, and disk-GB
-inventory. The command shape is:
+The accepted profile targets one to three hypervisors, but the currently
+supported installer enrolls only the compute agent local to the installed
+host. Remote enrollment has not passed protected contract acceptance or
+installed qualification. The following remote join command is a future
+interface sketch, not a supported current procedure; do not use it to claim
+that another host is enrolled. The EA three-host and remote replacement gates
+remain blocked until ADR-0194 is accepted, implemented, and qualified. After
+that gate, the operator procedure must use a host-specific identity and
+mTLS certificate, a single-use join grant in a root-owned mode-0600
+`O3K_ENROLLMENT_TOKEN_FILE` (never `--token`, which exposes it in process
+arguments), and the observed VCPU, memory-MB, and disk-GB inventory. The
+planned command shape is:
 
 ```sh
 sudo env \
