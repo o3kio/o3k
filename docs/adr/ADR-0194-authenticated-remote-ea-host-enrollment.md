@@ -368,11 +368,17 @@ contract: `createRemoteEnrollmentGrant`,
 lifecycle reuses the existing named operator API
 `/o3k/v1/operator/building-blocks/{id}/actions/{action_name}` with `drain` and
 `remove`, O3K IAM/AuthContext authorization, and an `expected_generation`
-compare-and-fence request. There is currently no accepted public operation ID
-for the two-identity replacement workflow. Defining that operation's request,
-response, durable state, and idempotency key is an explicit implementation and
-protected-acceptance prerequisite; this ADR does not imply that the existing
-separate `join` calls constitute replacement semantics.
+compare-and-fence request. The bounded two-identity replacement operation is
+`POST /o3k/v1/operator/building-blocks/{id}/actions/replace`, operation ID
+`replaceRemoteComputeHost`. Its request binds the expected generation,
+idempotency key, exact old identity, and exact new installation/site,
+agent/epoch, certificate, grant, and provider identities. Its result exposes a
+durable operation ID and phase (`accepted`, `fencing`, `old_removed`,
+`provider_pending`, `provider_applied`, `completed`, `rejected`, or `unknown`).
+Equivalent retries return the recorded result; timeout or lost transport is
+`unknown`/observed by operation ID and never inferred as success. The endpoint
+cannot make the new provider Ready until the old identity is fenced and
+terminally removed.
 
 Startup and recovery are fail-closed: malformed, missing, unreadable, or
 ambiguous enrollment state, epoch-fencing data, issuer status, or provider
@@ -405,6 +411,12 @@ ADR; neither document is accepted until protected integration. Tests must cover:
 - issuer unavailability and unknown transport outcome;
 - HTTPS validation and rejection of downgrade;
 - provider mutation only after durable grant/certificate binding.
+- replacement rejects a changed idempotency key or expected generation, any
+  old-identity mismatch, any stale/duplicate new identity, and any request
+  while the old identity is not terminally fenced; concurrent equivalent
+  replacement retries return one operation result, while an injected timeout
+  or lost provider response returns `unknown` and requires observation by
+  operation ID before any retry.
 
 The schema migration must be additive and versioned. It must create the grant
 table, indexes, status check, and foreign keys without rewriting existing

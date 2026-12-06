@@ -135,6 +135,43 @@ paths:
         '409': {description: Identity, epoch, certificate, or grant binding conflict.}
         '410': {description: Grant expired, revoked, or consumed without matching completion.}
         '503': {description: Durable enrollment or provider result is unavailable.}
+  /o3k/v1/operator/building-blocks/{id}/actions/replace:
+    post:
+      operationId: replaceRemoteComputeHost
+      summary: Fence a host identity and durably replace its provider identity.
+      description: >-
+        This is the bounded two-identity replacement action. The controller
+        compares expected_generation, fences the exact old identity, and only
+        then permits the new grant/agent/epoch/certificate/provider binding to
+        become Ready. The action never deletes foreign host state and does not
+        perform evacuation or live migration. Equivalent retries return the
+        same durable result by idempotency_key; a timeout or lost response is
+        reported as pending/unknown and must be observed by operation_id.
+      security: [{bearerAuth: []}]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RemoteHostReplacementRequest'}
+      responses:
+        '200':
+          description: Replacement completed or equivalent request replayed.
+          content: {application/json: {schema: {$ref: '#/components/schemas/RemoteHostReplacementResult'}}}
+        '202':
+          description: Durable replacement is pending or has unknown provider outcome.
+          content: {application/json: {schema: {$ref: '#/components/schemas/RemoteHostReplacementResult'}}}
+        '400': {description: Malformed identity binding or request.}
+        '401': {description: Missing or invalid operator credentials.}
+        '403': {description: Operator is not authorized for this provider.}
+        '404': {description: BuildingBlock or old identity not found.}
+        '409': {description: Generation, old identity, epoch, or idempotency binding conflict.}
+        '422': {description: Old identity is not durably fenced and terminally removed.}
+        '503': {description: Durable store or provider result is unavailable; observe operation_id.}
 components:
   securitySchemes:
     RemoteEnrollmentBootstrap:
@@ -148,6 +185,9 @@ components:
         rejected. The credential never authorizes join or another attempt.
     mutualTLS:
       type: mutualTLS
+    bearerAuth:
+      type: http
+      scheme: bearer
   schemas:
     EnrollmentInitRequest:
       type: object
@@ -206,3 +246,37 @@ components:
         state: {type: string, enum: [provider_pending, provider_applied, consumed, rejected]}
         provider_id: {type: string, minLength: 1}
         operation_id: {type: string, format: uuid}
+    RemoteHostReplacementRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_generation, idempotency_key, old_identity, new_identity]
+      properties:
+        expected_generation: {type: integer, minimum: 0}
+        idempotency_key: {type: string, minLength: 1, maxLength: 256}
+        old_identity: {$ref: '#/components/schemas/RemoteHostIdentity'}
+        new_identity: {$ref: '#/components/schemas/RemoteHostIdentity'}
+    RemoteHostIdentity:
+      type: object
+      additionalProperties: false
+      required: [installation_id, site_id, agent_id, agent_epoch, certificate_sha256, grant_id, provider_id]
+      properties:
+        installation_id: {type: string, minLength: 1}
+        site_id: {type: string, minLength: 1}
+        agent_id: {type: string, minLength: 1}
+        agent_epoch: {type: string, minLength: 1}
+        certificate_sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+        grant_id: {type: string, format: uuid}
+        provider_id: {type: string, minLength: 1}
+    RemoteHostReplacementResult:
+      type: object
+      additionalProperties: false
+      required: [operation_id, idempotency_key, phase, old_identity, new_identity]
+      properties:
+        operation_id: {type: string, format: uuid}
+        idempotency_key: {type: string}
+        phase: {type: string, enum: [accepted, fencing, old_removed, provider_pending, provider_applied, completed, rejected, unknown]}
+        old_identity: {$ref: '#/components/schemas/RemoteHostIdentity'}
+        new_identity: {$ref: '#/components/schemas/RemoteHostIdentity'}
+        blockers:
+          type: array
+          items: {type: string}
