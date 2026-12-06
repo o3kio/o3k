@@ -1,6 +1,6 @@
 # ADR-0193 acceptance amendment handoff
 
-Status: review packet; not an acceptance decision
+Status: Proposed
 Baseline: protected `main` `940c12d7`
 Scope: EA installer-managed native storage only
 
