@@ -319,8 +319,6 @@ ADR-0194 as Proposed; the only recorded approval on that PR was by its author.
 No independent review or implementation evidence is claimed. The host campaign
 therefore records checks 6 and 11 as BLOCKED, not PASS.
 
-## Required governance and tests
-
 ## Bounded remote host lifecycle contract
 
 The accepted EA scope is one active controller and one to three operator-managed
@@ -363,6 +361,35 @@ provider while the old identity is unfenced; (e) concurrent equivalent
 join/drain/remove/replacement requests produce one durable result; and (f) a
 crash or lost response at every issuer/provider boundary is resolved by the
 durable operation identity without duplicate providers or claims of rollback.
+
+The remote enrollment operations are normative in the companion OpenAPI
+contract: `createRemoteEnrollmentGrant`,
+`issueRemoteEnrollmentCertificate`, and `joinRemoteComputeAgent`. Host
+lifecycle reuses the existing named operator API
+`/o3k/v1/operator/building-blocks/{id}/actions/{action_name}` with `drain` and
+`remove`, O3K IAM/AuthContext authorization, and an `expected_generation`
+compare-and-fence request. There is currently no accepted public operation ID
+for the two-identity replacement workflow. Defining that operation's request,
+response, durable state, and idempotency key is an explicit implementation and
+protected-acceptance prerequisite; this ADR does not imply that the existing
+separate `join` calls constitute replacement semantics.
+
+Startup and recovery are fail-closed: malformed, missing, unreadable, or
+ambiguous enrollment state, epoch-fencing data, issuer status, or provider
+operation result prevents the remote listener from becoming ready and keeps
+affected providers out of scheduling. Recovery may resume only from an
+authenticated durable transition or an observed issuer/provider result; it
+must never infer success from a journal phase, timeout, process exit, or
+missing row.
+
+Installed qualification is mandatory on the exact authenticated EA candidate:
+one controller and three independently identified Ubuntu 24.04 hosts, remote
+join on hosts B and C, then drain with blockers, terminal drain, remove,
+replacement, controller/agent restart, stale certificate/epoch attempts, and
+lost issuer/provider responses. Evidence must bind source SHA, artifact digest,
+host identities, durable generations, provider states, blockers, and audit
+tombstones. Any unrun item is `NOT_RUN`; local-only, mocked, or repository-only
+results cannot satisfy checks 6 or 11.
 
 Acceptance requires the companion public contract at
 `contracts/openapi/remote-enrollment.yaml`, installer/agent identity changes

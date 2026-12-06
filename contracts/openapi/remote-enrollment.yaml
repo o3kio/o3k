@@ -32,6 +32,12 @@ x-o3k-host-lifecycle:
   replace:
     requires: "old identity fenced before new provider Ready"
     new_identity: "new agent_id, epoch, certificate, grant, and provider_id"
+  canonical_actions:
+    read: "GET /o3k/v1/operator/building-blocks/{id}"
+    drain: "POST /o3k/v1/operator/building-blocks/{id}/actions/drain"
+    remove: "POST /o3k/v1/operator/building-blocks/{id}/actions/remove"
+    action_auth: "existing O3K IAM/AuthContext operator authorization plus expected_generation"
+    action_result: "durable BuildingBlock generation, provider state, blockers, revocation, and audit outcome"
   replay:
     rule: "equivalent retries return one durable result; unknown outcomes are observed by operation identity"
   exclusions: [ha, multiple_active_controllers, automatic_evacuation, live_migration, cross_cloud_federation]
