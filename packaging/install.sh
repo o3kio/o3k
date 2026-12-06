@@ -1828,7 +1828,23 @@ if [[ -e "$CONFIG_DIR/doctor-profile.json" || -L "$CONFIG_DIR/doctor-profile.jso
   echo "refusing to overwrite unrecorded doctor profile: $CONFIG_DIR/doctor-profile.json" >&2
   exit 2
 fi
-install -d -o root -g o3k -m 0750 "$CONFIG_DIR"
+if [[ $EUID -eq 0 ]]; then
+  install -d -o root -g o3k -m 0750 "$CONFIG_DIR"
+  doctor_profile_uid=0
+  doctor_profile_gid="$(getent group o3k | cut -d: -f3)"
+  [[ "$doctor_profile_gid" =~ ^[0-9]+$ ]] || {
+    echo "cannot resolve the installed o3k group for the doctor profile" >&2
+    exit 2
+  }
+  doctor_profile_mode=0640
+else
+  # Development/user installs run the service as the invoking account and do
+  # not create system identities. Keep the projection private to that account.
+  install -d -m 0700 "$CONFIG_DIR"
+  doctor_profile_uid=-1
+  doctor_profile_gid=-1
+  doctor_profile_mode=0600
+fi
 doctor_backend="$(read_env_scalar O3K_DATABASE_BACKEND)"
 doctor_database_url=""
 if [[ "$doctor_backend" == postgres ]]; then
@@ -1844,9 +1860,11 @@ if [[ "$PROFILE" == libvirt ]]; then
 fi
 doctor_profile_tmp="$(mktemp "$CONFIG_DIR/.doctor-profile.XXXXXX")"
 python3 - "$doctor_profile_tmp" "$doctor_backend" "$doctor_database_url" "$DATA_DIR" \
-  "$CLIENT_LISTEN_ADDR" "$doctor_provider" "$doctor_compute_data_dir" <<'PY'
+  "$CLIENT_LISTEN_ADDR" "$doctor_provider" "$doctor_compute_data_dir" \
+  "$doctor_profile_uid" "$doctor_profile_gid" "$doctor_profile_mode" <<'PY'
 import json, os, sys
-path, backend, database_url, data_dir, listen_addr, provider, compute_data_dir = sys.argv[1:]
+(path, backend, database_url, data_dir, listen_addr, provider, compute_data_dir,
+ owner_uid, owner_gid, mode) = sys.argv[1:]
 try:
     if backend not in ('sqlite', 'postgres'):
         raise SystemExit('unsupported doctor database backend')
@@ -1872,11 +1890,9 @@ try:
         stream.write('\n')
         stream.flush()
         os.fsync(stream.fileno())
-    group_id = next(
-        int(line.split(':')[2]) for line in open('/etc/group') if line.startswith('o3k:')
-    )
-    os.chown(path, 0, group_id)
-    os.chmod(path, 0o640)
+    if int(owner_uid) >= 0:
+        os.chown(path, int(owner_uid), int(owner_gid))
+    os.chmod(path, int(mode, 8))
     directory = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY)
     os.fsync(directory)
     os.close(directory)
