@@ -81,6 +81,16 @@ that VG, with the expected name, native UUID, and thin-pool type. Foreign,
 conflicting, incomplete, unreadable, malformed, or ambiguous state is rejected
 before any further mutation.
 
+The transaction lock is installation-scoped, root-owned, and held from the
+first admission recheck through the corresponding LVM command and post-command
+observation. Lock acquisition is bounded and fail-closed; a stale lock is
+never broken automatically. The transaction file, its parent directory, and
+each intent/phase record must be flushed to stable storage before the installer
+can issue the next external mutation. A second O3K installer receives a
+retryable busy result and must not inspect or mutate through the first
+installer's transaction. This lock does not fence an unrelated privileged LVM
+writer, so the immediate identity/state recheck remains mandatory.
+
 LVM mutations must not use force options to overwrite existing state. A
 failed mutation or failed post-mutation inspection has an unknown outcome and
 must stop; it must not be interpreted as a blank/absent object or trigger
@@ -148,6 +158,12 @@ canonical device identity. It must not erase a disk, PV, VG, or LV whose
 ownership is absent or ambiguous. If the owned objects cannot be proved, the
 operator must preserve the device and use a separately prepared disposable
 blank disk; no force option or general-purpose wipe path is authorized.
+
+The rebuild confirmation records the canonical path, `dev_t`, sysfs identity,
+stable serial/WWN, transaction ID, and every object UUID in the audit event.
+The command set is limited to the proven transaction-owned objects; a whole
+disk wipe, wildcard, name-only selection, or force flag is invalid. The normal
+installer has no path to invoke this action.
 
 ### 4. Qualification and release gates
 

@@ -339,6 +339,21 @@ assert no mutation on rejection and no force options. Stateful command-boundary
 fakes must model partial effects; real-host evidence must show restart
 continuation and foreign-state preservation on a disposable device.
 
+The acceptance artifact must also prove that the transaction lock is
+installation-scoped, root-owned, bounded, and never auto-broken; concurrent
+O3K installers receive a busy result without mutation. Transaction and intent
+records must be flushed to stable storage before the next external mutation.
+The evidence must include the exact command/output fixtures accepted as a
+successful empty inspection and show that every error, timeout, malformed
+record, duplicate, or unknown result fails closed.
+
+Any disposable rebuild evidence must include an audit record containing the
+canonical path, `dev_t`, sysfs identity, stable serial/WWN, transaction ID, and
+all object UUIDs. The test must prove that rebuild commands target only those
+proven transaction-owned objects and reject whole-disk wipes, wildcard or
+name-only selection, force flags, foreign objects, and ambiguous ownership.
+The ordinary installer path must have no rebuild capability.
+
 ### Proposed ADR-0194 EA dependency decision
 
 The existing supported installer enrollment is local to the installed host.
