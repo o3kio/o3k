@@ -41,4 +41,20 @@ if grep -Eq '^O3K_DATABASE_(URL|BACKEND)=|^O3K_DATA_DIR=' "$work/env"; then
   echo "doctor process inherited database profile values" >&2
   exit 1
 fi
+# Reinstallation verifies every existing ownership-ledger digest before this
+# projection writer runs. Prove an operator-edited, previously recorded
+# projection is rejected and remains unchanged.
+mkdir "$work/config"
+printf 'original projection\n' >"$work/config/doctor-profile.json"
+projection_digest="$(sha256sum "$work/config/doctor-profile.json" | awk '{print $1}')"
+printf 'o3k-config-file-v1\tdoctor-profile.json\t%s\n' "$projection_digest" \
+  >"$work/config/.o3k-config-files"
+printf 'operator replacement\n' >"$work/config/doctor-profile.json"
+if ledger_error="$(bash -c 'source "$1/packaging/config-env.sh"; o3k_verify_config_ledger "$2"' \
+  _ "$(cd "$(dirname "$script")/.." && pwd)" "$work/config" 2>&1)"; then
+  echo "operator-modified doctor projection passed ledger verification" >&2
+  exit 1
+fi
+grep -Fq 'operator-modified configuration file: doctor-profile.json' <<<"$ledger_error"
+grep -Fqx 'operator replacement' "$work/config/doctor-profile.json"
 echo "installer doctor service-account handoff: PASS"
