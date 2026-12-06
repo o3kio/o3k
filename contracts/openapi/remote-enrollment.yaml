@@ -151,7 +151,7 @@ components:
       additionalProperties: false
       required: [grant_id, state, client_certificate_pem, client_certificate_sha256]
       properties:
-        grant_id: {type: string, minLength: 1, maxLength: 256}
+        grant_id: {type: string, format: uuid}
         state: {type: string, const: certificate_bound}
         client_certificate_pem: {type: string}
         client_certificate_sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
