@@ -165,6 +165,37 @@ The command set is limited to the proven transaction-owned objects; a whole
 disk wipe, wildcard, name-only selection, or force flag is invalid. The normal
 installer has no path to invoke this action.
 
+### 3.1 Provider scope handoff
+
+After the `owned` phase, the installer atomically publishes one
+`o3k-storage-scope-v1` record through the existing root-owned installation
+configuration handoff. The record contains the transaction ID, authenticated
+installation/site identity, release artifact digest, canonical device binding
+(`dev_t`, sysfs path, stable serial/WWN), PV/VG/thin-pool native UUIDs, the
+expected VG/pool names and types, sole-PV/sole-thin-pool membership, and the
+already accepted O3K scope/ownership markers. It is mode `0600`, root-owned,
+atomically replaced, and flushed before the provider may be started. This is a
+local configuration record, not a new network, environment-variable, command
+line, or secret-delivery channel.
+
+The provider reads the record only at startup and on every restart/reconnect.
+It verifies ownership, mode, schema, artifact and installation identity, and
+recomputes the existing marker binding with the already configured ownership
+secret. Before every inspect or mutation it performs read-only `pvs`, `vgs`,
+and `lvs` checks and requires exactly one matching device, PV, VG, and
+thin-pool UUID with the recorded names, types, and sole-membership relations.
+The record and live observations must agree; tags remain corroborating
+evidence, never authority by themselves.
+
+Missing, stale, malformed, duplicate, unreadable, permission-invalid,
+artifact-mismatched, installation-mismatched, or membership-ambiguous records
+fail closed as `ForeignResource`/`Unavailable` before any provider mutation.
+The provider does not recreate, repair, adopt, retag, delete, or overwrite a
+scope record or LVM object. A reviewer must decide whether this existing local
+configuration handoff is an acceptable authenticated authority boundary and
+which exact provider failure category is required for each record-invalid case;
+this amendment does not claim that decision has been made.
+
 ### 4. Qualification and release gates
 
 The qualification helper authenticates the exact development artifact,
