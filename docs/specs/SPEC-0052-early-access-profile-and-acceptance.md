@@ -387,16 +387,31 @@ The minimum workflow is:
 2. create an enabled project and enabled principal with durable canonical IDs,
    rejecting duplicate or conflicting identities without disclosing foreign
    existence;
-3. issue a project-scoped qualification credential with a lifetime no greater
-   than 900 seconds, deliver its secret exactly once through an approved secret
-   channel, and never return or persist the secret in API responses, logs,
-   audit records, or evidence;
+3. create or register the principal's authentication credential under the
+   selected credential-lifecycle policy, and separately issue a project-scoped
+   access token whose lifetime is no greater than 900 seconds. The credential
+   secret and the access-token value are different materials: credential
+   lifetime/rotation is governed by its own reviewed policy and is not implied
+   by the 900-second access-token bound;
 4. assign and remove project membership through durable, idempotent mutations;
 5. disable the qualification principal or project through an explicit,
    auditable mutation that rejects newly authenticated exchanges; and
 6. record each mutation with the actor, effective system scope, action, target
    IDs, request identity, and outcome in the same durable transaction as the
    IAM change.
+
+The proposed minimum secret-delivery protocol is a dedicated authenticated TLS
+response to the system operator, carrying the newly created credential secret
+exactly once. The durable record stores only a verifier/reference and a
+delivery state (`pending`, `delivered`, or `delivery-uncertain`), never the
+recoverable secret. After a successful response, the secret is irretrievable
+through the API. If the process crashes or the response outcome is unknown,
+the record enters `delivery-uncertain`; the service must not redeliver the
+secret, and the operator must explicitly rotate/revoke the credential through
+a new authenticated operation before retrying. Any alternative channel,
+redelivery rule, or recovery mechanism requires explicit architecture and
+security review. This is a proposed contract for review, not an accepted
+guarantee.
 
 The workflow must use durable request identity for replay, fail closed on
 partial or unknown outcomes, support crash/restart continuation or a documented
@@ -409,14 +424,16 @@ an installed operator workflow. Until this native workflow is implemented,
 protected, and independently reviewed, check 12 remains `NOT_RUN`/blocked.
 
 The executable check must use two independently provisioned projects and
-principals and must prove: legitimate project-scoped credential issuance;
+principals and must prove: legitimate principal-credential creation followed
+by project-scoped access-token issuance;
 cross-project resource isolation and unauthorized access denial; membership
 removal preventing new credentials from acquiring the removed scope; disabled
 principal/project rejection; stale agent identity/epoch fencing; and redacted
-secret-safe diagnostics. It must also retain one token issued before membership
-removal and verify the accepted existing-token bound. For the EA qualification
-profile, the test credential lifetime is at most 900 seconds (15 minutes),
-recorded in the evidence manifest. Role-based decisions must reflect refreshed
+secret-safe diagnostics. It must also retain one access token issued before
+membership removal and verify the accepted existing-token bound. For the EA
+qualification profile, the issued access-token lifetime is at most 900 seconds
+(15 minutes), recorded in the evidence manifest; this does not set the lifetime
+of the underlying principal authentication credential. Role-based decisions must reflect refreshed
 membership; owner-scoped authority may remain valid until the recorded expiry
 unless a separately accepted fencing contract applies. Immediate distributed
 token revocation is not an EA guarantee.

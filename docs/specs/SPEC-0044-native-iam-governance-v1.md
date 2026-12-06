@@ -176,9 +176,16 @@ The Early Access profile requires a bounded extension to this canonical
 governance authority for installed IAM qualification. The extension consists
 only of authenticated, system-scoped O3K-native governance operations to create
 an enabled project, create an enabled principal, issue a short-lived
-project-scoped qualification credential through an approved one-time secret
-channel, assign/remove project membership, and disable the qualification
-principal or project. These operations must use the canonical `AuthContext`,
+project-scoped access token through an authenticated TLS response, assign/remove
+project membership, and disable the qualification principal or project. The
+principal's long-lived authentication credential is separate from the
+short-lived access token and follows its own reviewed creation and rotation
+policy. The proposed delivery protocol returns a newly created credential
+secret exactly once in a dedicated authenticated TLS response; only a verifier
+or reference and delivery state are durable. A crash or unknown response moves
+the record to `delivery-uncertain`, forbids redelivery, and requires explicit
+credential rotation/revocation before retry. This delivery protocol remains a
+review question, not an accepted guarantee. These operations must use the canonical `AuthContext`,
 registered governance actions, durable IDs, same-transaction audit, request
 idempotency, and fail-closed crash/unknown-outcome recovery. Secret material is
 never returned in ordinary responses or written to audit, logs, or evidence.
