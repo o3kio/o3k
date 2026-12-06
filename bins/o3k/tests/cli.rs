@@ -21,7 +21,15 @@ fn run(args: &[&str]) -> (i32, String, String) {
     let mut command = Command::new(binary);
     command.args(args);
     if args.first() == Some(&"doctor") {
+        let config_dir = absent.join("etc");
+        std::fs::create_dir_all(&config_dir).expect("create an isolated doctor config directory");
+        std::fs::write(
+            config_dir.join("o3kd.env"),
+            b"O3K_DATABASE_BACKEND=sqlite\n",
+        )
+        .expect("write an explicit SQLite profile for this CLI contract case");
         command
+            .env("O3K_DOCTOR_CONFIG_DIR", &config_dir)
             .env("O3K_DOCTOR_DATA_DIR", absent.join("data"))
             .env("O3K_INSTALL_PREFIX", &absent)
             // These contract cases model a fresh SQLite/default install.
