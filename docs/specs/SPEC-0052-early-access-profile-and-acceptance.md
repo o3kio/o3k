@@ -375,26 +375,38 @@ fencing contract applies. Immediate token revocation is not an EA guarantee.
 The selected Keystone compatibility profile does not expose project/principal
 administration, and SPEC-0044 v1 governance currently supports reads and role
 assignments but not creation of projects, principals, password credentials, or
-tokens. The Early Access qualification therefore requires one of the following
-explicitly selected and independently reviewed administrative paths before
-check 12 can pass:
+tokens. The Early Access profile therefore requires a new authenticated,
+system-scoped native administrative workflow before check 12 can pass. This
+workflow is an extension of canonical O3K governance; it does not add Keystone
+administration routes or make Keystone vocabulary authoritative.
 
-1. an authenticated external identity-management workflow whose project,
-   principal, credential, membership, disable, and removal operations are
-   already supported by the selected Keystone profile; or
-2. a native system-scoped operator workflow added to the canonical governance
-   contract. It must create a project and principal, issue or install a
-   project-scoped credential, assign and remove membership, and disable the
-   principal/project. Each mutation must be authorized as a system action,
-   committed durably with its audit event, idempotent by request identity, and
-   return identifiers without returning password/token material. Credential
-   material is supplied once through an established secret channel and is
-   never persisted in test evidence or diagnostics.
+The minimum workflow is:
+
+1. authorize a system-scoped operator action using the canonical `AuthContext`
+   and governance action/resource policy;
+2. create an enabled project and enabled principal with durable canonical IDs,
+   rejecting duplicate or conflicting identities without disclosing foreign
+   existence;
+3. issue a project-scoped qualification credential with a lifetime no greater
+   than 900 seconds, deliver its secret exactly once through an approved secret
+   channel, and never return or persist the secret in API responses, logs,
+   audit records, or evidence;
+4. assign and remove project membership through durable, idempotent mutations;
+5. disable the qualification principal or project through an explicit,
+   auditable mutation that rejects newly authenticated exchanges; and
+6. record each mutation with the actor, effective system scope, action, target
+   IDs, request identity, and outcome in the same durable transaction as the
+   IAM change.
+
+The workflow must use durable request identity for replay, fail closed on
+partial or unknown outcomes, support crash/restart continuation or a documented
+safe terminal state, and preserve the existing SPEC-0020 token semantics. It
+must not introduce a parallel IAM store, database seeding, authentication
+bypass, or an immediate distributed token-revocation architecture.
 
 The existing `O3K_EXTRA_TENANT_*` bootstrap variables are testbed fixtures, not
-an installed operator workflow; database seeding and authentication bypasses
-are prohibited. Until one of the two paths is implemented, protected, and
-independently reviewed, check 12 remains `NOT_RUN`/blocked.
+an installed operator workflow. Until this native workflow is implemented,
+protected, and independently reviewed, check 12 remains `NOT_RUN`/blocked.
 
 The executable check must use two independently provisioned projects and
 principals and must prove: legitimate project-scoped credential issuance;

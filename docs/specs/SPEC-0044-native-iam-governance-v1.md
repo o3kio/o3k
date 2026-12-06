@@ -170,12 +170,34 @@ by the axum extractor with `422 UNPROCESSABLE_ENTITY` outside the
 `problem+json` application contract, consistent with the rest of the native
 surface.
 
+## EA qualification extension (protected contract required)
+
+The Early Access profile requires a bounded extension to this canonical
+governance authority for installed IAM qualification. The extension consists
+only of authenticated, system-scoped O3K-native governance operations to create
+an enabled project, create an enabled principal, issue a short-lived
+project-scoped qualification credential through an approved one-time secret
+channel, assign/remove project membership, and disable the qualification
+principal or project. These operations must use the canonical `AuthContext`,
+registered governance actions, durable IDs, same-transaction audit, request
+idempotency, and fail-closed crash/unknown-outcome recovery. Secret material is
+never returned in ordinary responses or written to audit, logs, or evidence.
+
+This is an O3K-native system operator capability only. It does not add Keystone
+project/user/credential administration routes, change the selected Keystone
+compatibility profile, create a second IAM store, or make Keystone vocabulary
+authoritative. The extension requires a protected implementation PR and
+separate architecture and security review before it is normative or usable for
+EA acceptance. Until then, the v1 governance API remains read-and-assignment
+only and SPEC-0052 check 12 is `NOT_RUN`/blocked.
+
 ## Non-goals
 
 Organization/account/customer hierarchy; IdP user lifecycle provisioning; IdP
 password or token custody; arbitrary policy-expression editing; browser custody
-of service secrets; rewriting P12-IAM authentication/token exchange; project
-self-service administration by project-scoped callers.
+of service secrets; rewriting P12-IAM authentication/token exchange; and
+project-scoped self-service administration. The EA extension is limited to the
+authenticated system-scoped operator actions described above.
 
 The response schemas are in
 [native-governance-v1.schema.json](../../contracts/native-governance-v1.schema.json).
