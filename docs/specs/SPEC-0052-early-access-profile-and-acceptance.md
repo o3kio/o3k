@@ -385,3 +385,25 @@ agent identity/epoch fencing separately. Database seeding and bypasses are
 forbidden. The provisioning path and this clarification require protected
 contract acceptance and independent security review; this proposal does not
 weaken any currently accepted authorization guarantee.
+
+### Proposed installed-doctor database-profile handoff
+
+Installed `o3k doctor` must fail closed when it cannot read a valid database
+profile. The current root-only `o3kd.env` may contain database credentials and
+must remain unreadable to the `o3k` service account. The installer should
+atomically publish a separate, root-owned mode-`0640` profile projection with
+group `o3k`. The projection contains only the explicit backend and a
+password-free PostgreSQL Unix-socket DSN (or the explicit SQLite profile); it
+must not copy the server environment, password, token, or other secret. The
+doctor validates file type, ownership/mode, syntax, backend/DSN consistency,
+and rejects missing or ambiguous values with a redacted diagnostic. The
+projection is regenerated atomically whenever the installed database profile
+changes, and its values must agree with the service's configured backend.
+
+Acceptance must run doctor as the installed `o3k` account and prove that valid
+SQLite and PostgreSQL projections are recognized; missing, unreadable,
+malformed, symlinked, inconsistent, and secret-bearing projections fail closed
+without printing their contents or attempting a different backend. The
+existing credential-bearing environment file remains root-only. This is a
+proposed minimum handoff contract, not implementation authorization or
+accepted normative behavior.
