@@ -78,6 +78,31 @@ automatic cleanup. No installer recovery path deletes, retags, adopts, or
 overwrites foreign storage. State that cannot be proven exact requires the
 documented clean disposable rebuild boundary after preserving external data.
 
+## Threat analysis and qualification traceability
+
+This section makes the proposed contract's security review surface explicit.
+It does not change the proposal's authority or make it normative.
+
+| Threat / asset at risk | Contract boundary and required disposition | Required negative evidence | Current campaign evidence |
+|---|---|---|---|
+| A stale path, replaced disk, or misleading device name targets an operator's unrelated data disk | Bind the explicitly selected canonical whole disk and its stable serial/WWN; recheck both before mutation and continuation. Ambiguous identity fails closed. | Path/serial swap, duplicate serial, changed device mapping, partition/child, mount or signature; prove zero writes to the foreign disk. | Not complete on current candidate. Exact installed read-only state on 716aae26 confirms /dev/vdb and its serial, but does not falsify all replacement/ambiguity cases. |
+| A foreign PV/VG/thin pool spoofs expected names or public tags | Names and tags are not proof of O3K ownership. Require the exact transaction-bound installation/device/PV/VG/pool identities; never adopt or delete foreign objects. | Forged tags and each installation, project, resource, volume, PV, VG and pool mismatch; byte and metadata comparison before/after. | Candidate 716aae26 real-LVM foreign archive evidence/1267-716aae26-real-lvm-foreign.tar.gz, SHA-256 caff8fdb8522b687ab1b713db9ebc9787e96d22e861e290a3a0328cbf5a38c8b: forged-tag, wrong-volume, wrong-project and conflicting cases passed with zero foreign mutations and unchanged canary. Remaining PV/VG/thin-pool identity and ambiguity cases remain open. |
+| Failed or malformed inspection is misread as “blank” | Only explicitly understood command outcomes may establish absence; errors, malformed output, duplicates and unknown states reject before mutation. | Inject command failures, truncated output, duplicate matches and malformed/native UUID values; assert no LVM mutation. | Focused local admission regressions exist; the full installed real-LVM falsification matrix is not complete for 716aae26. |
+| Crash or lost response leaves LVM mutation outcome unknown | Persist the root-owned transaction before mutation, record each identifier before the next phase, inspect by exact identity, and stop on unknown outcomes. No force or automatic cleanup. | Interrupt before/after each PV/VG/pool publication and transaction write; verify exact continuation or fail-closed behavior and preserve foreign state. | Seven-boundary #1268 evidence is from 64a99576, not 716aae26; it cannot satisfy current-candidate evidence. |
+| Installer cleanup destroys operator or foreign workload data | The installer owns only its selected blank disk and its exact transaction. No recovery path may delete, retag, adopt, or overwrite foreign storage. | Preseed unrelated PV/VG/pool and data canary; trigger every failure/cleanup path; compare bytes and metadata. | Four foreign-state cases passed on 716aae26; full cleanup and recovery matrix remains partial. |
+
+The supported operation remains fresh EA initialization of one explicitly
+selected dedicated blank disk by the authenticated EA installer. Arbitrary VG
+adoption, disk discovery, C1/non-EA storage mutation, forced overwrite and
+automatic cleanup remain unsupported.
+
+Before this proposal can become normative, independent reviewers must resolve
+whether the stated recheck and transaction-locking boundaries close device
+replacement/concurrent-installer races, and whether the evidence is sufficient
+for every PV/VG/thin-pool identity and unknown-outcome case. No such resolution
+or acceptance is asserted here. Traceability is to #1267, #1268, SPEC-0052
+checks 3, 14 and 16, and the source-bound campaign evidence identified above.
+
 ### 4. Qualification and release gates
 
 The qualification helper authenticates the exact development artifact,
