@@ -81,21 +81,19 @@ Real-host evidence must repeat the interruption/restart and foreign-state
    preservation matrix on the exact EA disposable device. Historical or
    simulated results cannot satisfy this current-candidate gate.
 
-## Gaps to close before acceptance
+## Remaining protected decisions
 
-- Specify the transaction-lock primitive, scope, lifetime, stale-lock recovery,
-  and behavior when a second installer races the first.
-- Specify the durable write/fsync boundary for the transaction and intent record.
-- Specify the exact read-only commands and accepted “no match” exit/output forms;
-  all other forms must reject.
-- Define the operator confirmation protocol and audit record for destructive
-  disposable rebuild; no general-purpose wipe command is authorized.
-- Add the accepted native LVM UUID grammar and parser rejection tests to the
-  implementation contract.
-- Map each negative case to SPEC-0052 checks 3, 14, and 16 and to the protected
-  evidence artifact identity.
-- Obtain separate independent architecture and security decisions. Empty GitHub
-  approvals or successful CI do not satisfy either decision.
+The concrete lock, durability, output grammar, UUID, and disposable-rebuild
+boundaries are proposed normatively in ADR-0193 §3.2 and mirrored in
+SPEC-0052; they are no longer unspecified gaps. Remaining decisions are:
+
+- independent architecture disposition of the complete §3.2 contract;
+- independent security disposition of foreign-state, crash-recovery, and
+  destructive-boundary controls;
+- confirmation that the negative-test matrix is mapped to SPEC-0052 checks 3,
+  14, and 16 and the final exact-candidate evidence manifest.
+
+Empty GitHub approvals and successful CI do not satisfy these decisions.
 
 ## Required files and symbols
 
