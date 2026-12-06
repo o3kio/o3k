@@ -146,8 +146,20 @@ fn doctor_quarantines_before_canonical_database_checks() -> Result<(), Box<dyn s
         .stderr(Stdio::piped());
     assert_denied(run_bounded(&mut command)?, "recovery quarantine")?;
 
-    // Empty recovery metadata cannot bypass an absent or busy lifetime guard.
+    // The following lifetime-guard checks exercise SQLite, which uses the
+    // local StoreAccessLock. PostgreSQL doctor intentionally does not use this
+    // SQLite-only lock, so switch the fixture profile after the recovery
+    // quarantine assertion above.
     fs::remove_file(&journal)?;
+    fs::write(
+        config_dir.join("o3kd.env"),
+        b"O3K_DATABASE_BACKEND=sqlite\n",
+    )?;
+    command
+        .env("O3K_DATABASE_BACKEND", "sqlite")
+        .env_remove("O3K_DATABASE_URL");
+
+    // Empty recovery metadata cannot bypass an absent or busy lifetime guard.
     assert_denied(run_bounded(&mut command)?, "store-access lock unavailable")?;
     let lock_path = data_dir.join(".o3k-store.lock");
     assert!(
