@@ -244,6 +244,34 @@ The join client must support configured HTTP and certificate-validated HTTPS
 endpoints, with no plaintext fallback for an HTTPS configuration. Tokens,
 private keys, CSRs, and issuer socket paths are never logged or returned.
 
+## Threat analysis and qualification traceability
+
+This section identifies the proposed security review surface. It adds no
+implementation authority and does not change this ADR's Proposed status.
+
+| Threat / asset at risk | Contract boundary and required disposition | Required negative evidence / reviewer question | Current campaign evidence |
+|---|---|---|---|
+| An attacker reaches or floods the remote listener | Listener remains disabled until explicit accepted-profile enablement; HTTPS and the management-network boundary are mandatory. | Prove disabled-by-default and unauthorized network reachability rejection. Review whether exposure limits and abuse controls are sufficient; this proposal does not claim rate limiting or denial-of-service resistance. | No remote enrollment listener is implemented or qualified. |
+| Bootstrap credential theft, reuse, or cross-install use | Per-attempt credential is distinct from the local installation secret, stored as a verifier, bound to installation/site/attempt, short-lived, single-use, delivered out of band and never logged. | Test expiry, replay, revocation, credential substitution, cross-install/site use, concurrent use, and secret absence from logs/errors. Review the trust and compromise assumptions of the out-of-band delivery channel. | No remote credential path or implementation evidence exists. |
+| Operator or service authority is confused with possession of a bootstrap credential | Issuance must remain under the authenticated operator/install authority; possession alone must not grant unrelated host or cloud actions. | Define and test the exact principal, action, resource and context that authorize grant issuance and revocation, plus unauthenticated and insufficient-privilege denial. | No implementation or authorization matrix exists for this proposal. |
+| Network downgrade or certificate/CSR/agent identity substitution | HTTPS configuration cannot fall back to plaintext. Join requires installation-local mTLS and exact CSR, certificate fingerprint, canonical agent and epoch bindings. | Wrong CA/hostname, absent client certificate, expired certificate, substituted CSR/certificate, wrong agent/epoch, or mismatched installation/site must fail before grant consumption/provider mutation. | Existing candidate TLS tests cover a separate TLS surface only; they are not remote-enrollment conformance evidence. |
+| Grant replay, concurrency, or database conflict creates duplicate host/provider authority | Durable conditional transitions and uniqueness bind the installation/site/agent/epoch/CSR tuple; equivalent retry returns only its recorded result. | Race equivalent and conflicting requests under SQLite and PostgreSQL; interrupt between every durable transition; prove at most one agent/provider operation and no cross-binding. | No enrollment grant store, schema, runtime implementation, or conformance evidence exists. |
+| Issuer or provider fails after an unknown outcome | Persist attempt/operation identity first, observe issuer/provider state by that identity before retry, and never describe committed provider mutation as rolled back. | Lose each response around signing and provider mutation; prove no duplicate certificate, agent, or provider object and preserve recoverable durable state. | No remote issuer saga or provider enrollment evidence exists. |
+| A compromised or misconfigured enrolled host lies about identity or capabilities | mTLS proves possession of the bound private key and certificate; it does not prove host integrity or hardware identity. | Review whether the EA claim intentionally excludes measured boot/host attestation and physical-host identity. Test false, malformed and out-of-policy capability declarations. | No remote host enrolled; no attestation claim is made by this proposal. |
+| Secrets or private material leak through diagnostics, audit, errors or recovery | Grant values, tokens, private keys, CSRs, certificate bodies and issuer socket paths remain absent from logs and safe error responses; audit records actor and outcome only. | Capture and scan success, failure, restart, issuer outage and provider-outage logs; verify redaction and audit completeness. | No remote path exists to test. |
+
+The only currently supported enrollment path remains the existing local workflow.
+Remote HTTPS init/issue/join, remote listener exposure, remote host lifecycle,
+host attestation, arbitrary enrollment, plaintext fallback and cross-cloud
+delegation remain unsupported until this contract is independently reviewed,
+accepted through protected governance, implemented and qualified.
+
+Traceability is to SPEC-0052 checks 6 and 11, ADR-0188, ADR-0191, SPEC-0020,
+and the proposed API schema. On protected source 8a4605e7, PR #1300 merged
+ADR-0194 as Proposed; the only recorded approval on that PR was by its author.
+No independent review or implementation evidence is claimed. The host campaign
+therefore records checks 6 and 11 as BLOCKED, not PASS.
+
 ## Required governance and tests
 
 Acceptance requires the companion public contract at
