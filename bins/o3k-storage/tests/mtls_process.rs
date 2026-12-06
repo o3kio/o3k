@@ -308,6 +308,22 @@ fn stop_executor(child: &mut std::process::Child) {
     );
 }
 
+async fn wait_for_executor(child: &mut std::process::Child, port: u16) {
+    for _ in 0..120 {
+        if let Some(status) = child.try_wait().expect("probe executor startup") {
+            panic!("storage executor exited before listening on {port}: {status}");
+        }
+        if tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("storage executor did not listen on 127.0.0.1:{port} within 6 seconds");
+}
+
 fn tls(root: &Path, with_client: bool, foreign: bool) -> ClientTlsConfig {
     let cert = if foreign { "foreign.pem" } else { "client.pem" };
     let key = if foreign {
@@ -396,12 +412,7 @@ async fn process_executor_enforces_ca_signed_client_certificates() {
     )
     .spawn()
     .unwrap();
-    for _ in 0..20 {
-        if TcpListener::bind(("127.0.0.1", port)).is_err() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    wait_for_executor(&mut child, port).await;
 
     let mut no_cert = connect(port, tls(root.path(), false, false))
         .await
@@ -473,12 +484,7 @@ async fn process_executor_rejects_conflicting_and_stale_duplicate_commands() {
     )
     .spawn()
     .unwrap();
-    for _ in 0..20 {
-        if TcpListener::bind(("127.0.0.1", port)).is_err() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    wait_for_executor(&mut child, port).await;
     let mut client = connect(port, tls(root.path(), true, false)).await.unwrap();
     let original_request = StorageCommand {
         envelope_json: serde_json::to_vec(&original).unwrap(),
