@@ -182,6 +182,15 @@ records and are never group-readable. This is a local configuration record,
 not a new network, environment-variable, command-line, or secret-delivery
 channel; no privilege or group-membership expansion is authorized.
 
+The containing configuration directory and its parents must be root-owned and
+not group/world-writable, with only the `o3k` traversal/read permission needed
+for this projection. The provider opens the projection as a regular file with
+`O_NOFOLLOW` (or an equivalent no-symlink guarantee), bounds the read size, and
+performs pre-read and post-read `fstat` checks. Device/inode, owner, mode, and
+size must remain identical and the file must remain non-symlink throughout the
+read; any replacement or TOCTOU discrepancy fails closed before provider use.
+The projection contains no credential, ownership key, or other secret.
+
 The provider reads the record only at startup and on every restart/reconnect.
 It verifies ownership, mode, schema, artifact and installation identity, and
 recomputes the existing marker binding with the already configured ownership
@@ -202,9 +211,10 @@ this amendment does not claim that decision has been made.
 
 Acceptance must include an installed-account regression that reads and
 validates the projection as `o3k`, rejects root-only or malformed projections,
-and confirms that credentials and ownership keys remain inaccessible. The test
-must prove that startup, admission, inspection, and mutation require no
-privilege expansion.
+rejects symlink replacement, writable parent directories, file replacement or
+size changes during bounded reads, and confirms that credentials and ownership
+keys remain inaccessible. The test must prove that startup, admission,
+inspection, and mutation require no privilege expansion.
 
 ### 3.2 Normative implementation and evidence proposal
 

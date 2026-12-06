@@ -366,9 +366,13 @@ records fail closed before mutation. The record is a local configuration
 handoff and introduces no new network, environment, command-line, or secret
 delivery channel. Credential and ownership-key files remain root-only. An
 installed-account regression must read and validate the projection as `o3k`,
-reject root-only or malformed projections, and prove no privilege expansion is
-needed. Independent architecture and security reviewers must approve the
-authority boundary and failure-category mapping before implementation.
+reject root-only or malformed projections, reject symlink replacement and
+group/world-writable parent directories, and prove no privilege expansion is
+needed. Provider reads must use a regular non-symlink open (`O_NOFOLLOW` or
+equivalent), bounded schema input, and pre/post device/inode/owner/mode/size
+consistency checks. Independent architecture and security reviewers must
+approve the authority boundary and failure-category mapping before
+implementation.
 
 The normative acceptance proposal is: use a stable root-owned lock file at
 `<config>/storage/o3k-storage-transaction.lock` with non-blocking advisory
