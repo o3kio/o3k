@@ -355,7 +355,8 @@ name-only selection, force flags, foreign objects, and ambiguous ownership.
 The ordinary installer path must have no rebuild capability.
 
 The accepted storage contract must define the installer-to-provider handoff:
-an atomically published root-owned `o3k-storage-scope-v1` record binds the
+an atomically published non-secret `o3k-storage-scope-v1` record, owned by
+`root:o3k` with mode `0640`, binds the
 installation/site, artifact, canonical device identity, PV/VG/thin-pool UUIDs,
 names/types, sole-membership relations, and existing O3K ownership markers.
 The provider must verify the record and existing marker binding at startup and
@@ -363,8 +364,11 @@ re-verify exact read-only PV/VG/LV identity and membership before each inspect
 or mutation. Missing, stale, malformed, unreadable, mismatched, or ambiguous
 records fail closed before mutation. The record is a local configuration
 handoff and introduces no new network, environment, command-line, or secret
-delivery channel. Independent architecture and security reviewers must approve
-the authority boundary and failure-category mapping before implementation.
+delivery channel. Credential and ownership-key files remain root-only. An
+installed-account regression must read and validate the projection as `o3k`,
+reject root-only or malformed projections, and prove no privilege expansion is
+needed. Independent architecture and security reviewers must approve the
+authority boundary and failure-category mapping before implementation.
 
 ### Proposed ADR-0194 EA dependency decision
 

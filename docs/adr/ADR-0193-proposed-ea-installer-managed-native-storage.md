@@ -173,10 +173,14 @@ configuration handoff. The record contains the transaction ID, authenticated
 installation/site identity, release artifact digest, canonical device binding
 (`dev_t`, sysfs path, stable serial/WWN), PV/VG/thin-pool native UUIDs, the
 expected VG/pool names and types, sole-PV/sole-thin-pool membership, and the
-already accepted O3K scope/ownership markers. It is mode `0600`, root-owned,
-atomically replaced, and flushed before the provider may be started. This is a
-local configuration record, not a new network, environment-variable, command
-line, or secret-delivery channel.
+already accepted O3K scope/ownership markers. Because the in-process provider
+is consumed by `o3kd.service` under the installed `o3k:o3k` account, this
+non-secret projection is root-owned, group `o3k`, mode `0640`, atomically
+replaced, and flushed before the provider may be started. The ownership key,
+credential material, and other secret-bearing files remain separate root-only
+records and are never group-readable. This is a local configuration record,
+not a new network, environment-variable, command-line, or secret-delivery
+channel; no privilege or group-membership expansion is authorized.
 
 The provider reads the record only at startup and on every restart/reconnect.
 It verifies ownership, mode, schema, artifact and installation identity, and
@@ -195,6 +199,12 @@ scope record or LVM object. A reviewer must decide whether this existing local
 configuration handoff is an acceptable authenticated authority boundary and
 which exact provider failure category is required for each record-invalid case;
 this amendment does not claim that decision has been made.
+
+Acceptance must include an installed-account regression that reads and
+validates the projection as `o3k`, rejects root-only or malformed projections,
+and confirms that credentials and ownership keys remain inaccessible. The test
+must prove that startup, admission, inspection, and mutation require no
+privilege expansion.
 
 ### 4. Qualification and release gates
 
