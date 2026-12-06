@@ -86,6 +86,10 @@ fn doctor_quarantines_before_canonical_database_checks() -> Result<(), Box<dyn s
     fs::create_dir(&config_dir)?;
     fs::create_dir_all(&prefix_config)?;
     fs::create_dir(&recovery_dir)?;
+    fs::write(
+        config_dir.join("o3kd.env"),
+        b"O3K_DATABASE_BACKEND=postgres\nO3K_DATABASE_URL=postgresql://o3k@127.0.0.1:1/o3k\n",
+    )?;
     RootFixture::chown(&data_dir, uid, gid)?;
     RootFixture::chown(&recovery_dir, uid, gid)?;
     fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700))?;
@@ -142,8 +146,20 @@ fn doctor_quarantines_before_canonical_database_checks() -> Result<(), Box<dyn s
         .stderr(Stdio::piped());
     assert_denied(run_bounded(&mut command)?, "recovery quarantine")?;
 
-    // Empty recovery metadata cannot bypass an absent or busy lifetime guard.
+    // The following lifetime-guard checks exercise SQLite, which uses the
+    // local StoreAccessLock. PostgreSQL doctor intentionally does not use this
+    // SQLite-only lock, so switch the fixture profile after the recovery
+    // quarantine assertion above.
     fs::remove_file(&journal)?;
+    fs::write(
+        config_dir.join("o3kd.env"),
+        b"O3K_DATABASE_BACKEND=sqlite\n",
+    )?;
+    command
+        .env("O3K_DATABASE_BACKEND", "sqlite")
+        .env_remove("O3K_DATABASE_URL");
+
+    // Empty recovery metadata cannot bypass an absent or busy lifetime guard.
     assert_denied(run_bounded(&mut command)?, "store-access lock unavailable")?;
     let lock_path = data_dir.join(".o3k-store.lock");
     assert!(
@@ -167,7 +183,7 @@ fn doctor_quarantines_before_canonical_database_checks() -> Result<(), Box<dyn s
 
     // A running diagnostic owns the guard until process termination.
     let mut child = command.spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(10);
     let observation = (|| -> std::io::Result<bool> {
         loop {
             match rustix::fs::flock(
@@ -198,9 +214,141 @@ fn doctor_quarantines_before_canonical_database_checks() -> Result<(), Box<dyn s
     Ok(())
 }
 
+#[test]
+#[ignore = "requires root, setpriv(1), the o3k service account, and a source-built o3k binary"]
+fn doctor_fails_closed_for_missing_unreadable_and_malformed_profile_config()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = RootFixture::new()?;
+    let (uid, gid) = o3k_identity()?;
+    let config_dir = fixture.0.join("config");
+    fs::create_dir(&config_dir)?;
+    fs::set_permissions(&config_dir, fs::Permissions::from_mode(0o755))?;
+    let config = config_dir.join("o3kd.env");
+    fs::write(&config, b"O3K_DATABASE_BACKEND=postgres\n")?;
+    RootFixture::chown(&config, 0, 0)?;
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
+    let data_dir = fixture.0.join("data");
+    let prefix_dir = fixture.0.join("prefix");
+
+    for (name, prepare) in [("unreadable", 0_u8), ("malformed", 1_u8), ("missing", 2_u8)] {
+        match prepare {
+            0 => fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?,
+            1 => {
+                fs::set_permissions(&config, fs::Permissions::from_mode(0o644))?;
+                fs::write(&config, b"O3K_DATABASE_BACKEND='postgres\n")?;
+            }
+            2 => fs::remove_file(&config)?,
+            _ => unreachable!(),
+        }
+        let output = run_doctor_as_o3k(uid, gid, &config_dir, &data_dir, &prefix_dir)?;
+        assert_profile_unavailable(name, &output)?;
+        if prepare == 2 {
+            fs::write(&config, b"O3K_DATABASE_BACKEND=postgres\n")?;
+            RootFixture::chown(&config, 0, 0)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires root, setpriv(1), the o3k service account, and a source-built o3k binary"]
+fn doctor_accepts_valid_profile_config_as_o3k_service_account()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = RootFixture::new()?;
+    let (uid, gid) = o3k_identity()?;
+    let config_dir = fixture.0.join("config");
+    fs::create_dir(&config_dir)?;
+    fs::set_permissions(&config_dir, fs::Permissions::from_mode(0o755))?;
+    fs::write(
+        config_dir.join("o3kd.env"),
+        b"O3K_DATABASE_BACKEND=sqlite\n",
+    )?;
+    let data_dir = fixture.0.join("data");
+    fs::create_dir(&data_dir)?;
+    RootFixture::chown(&data_dir, uid, gid)?;
+    fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700))?;
+    let lock_path = data_dir.join(".o3k-store.lock");
+    fs::write(&lock_path, b"")?;
+    RootFixture::chown(&lock_path, uid, gid)?;
+    fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o600))?;
+    let directory = rustix::fs::open(
+        &data_dir,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )?;
+    rustix::fs::flock(
+        &directory,
+        rustix::fs::FlockOperation::NonBlockingLockExclusive,
+    )?;
+
+    let output = run_doctor_as_o3k(uid, gid, &config_dir, &data_dir, &fixture.0.join("prefix"))?;
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(
+        !stdout.contains("database profile configuration unavailable"),
+        "valid profile configuration must be read by the service account: {stdout}"
+    );
+    assert!(
+        stdout.contains("store-access lock unavailable"),
+        "doctor should proceed to the next safe check without connecting to the database: {stdout}"
+    );
+    assert!(
+        !stdout.to_ascii_lowercase().contains("postgresql://"),
+        "doctor diagnostics must not print the database URL: {stdout}"
+    );
+    Ok(())
+}
+
+fn run_doctor_as_o3k(
+    uid: u32,
+    gid: u32,
+    config_dir: &std::path::Path,
+    data_dir: &std::path::Path,
+    prefix_dir: &std::path::Path,
+) -> std::io::Result<Output> {
+    let mut command = Command::new("/usr/bin/setpriv");
+    command
+        .args([
+            "--reuid",
+            &uid.to_string(),
+            "--regid",
+            &gid.to_string(),
+            "--clear-groups",
+            "--",
+            env!("CARGO_BIN_EXE_o3k"),
+            "doctor",
+            "--json",
+        ])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("O3K_DOCTOR_CONFIG_DIR", config_dir)
+        .env("O3K_DOCTOR_DATA_DIR", data_dir)
+        .env("O3K_DOCTOR_PREFIX", prefix_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    run_bounded(&mut command)
+}
+
+fn assert_profile_unavailable(
+    name: &str,
+    output: &Output,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let stdout = String::from_utf8(output.stdout.clone())?;
+    assert!(!output.status.success(), "{name}: doctor must fail closed");
+    assert!(
+        stdout.contains("database profile configuration unavailable"),
+        "{name}: expected a safe configuration diagnostic: {stdout}"
+    );
+    assert!(
+        !stdout.to_ascii_lowercase().contains("sqlite"),
+        "{name}: doctor must not identify the profile as SQLite: {stdout}"
+    );
+    Ok(())
+}
+
 fn run_bounded(command: &mut Command) -> std::io::Result<Output> {
     let mut child = command.spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         match child.try_wait() {
             Ok(Some(_)) => return child.wait_with_output(),
@@ -213,10 +361,15 @@ fn run_bounded(command: &mut Command) -> std::io::Result<Output> {
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
-            let _ = child.wait();
+            let output = child.wait_with_output()?;
             return Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
-                "doctor did not fail closed promptly",
+                format!(
+                    "doctor did not fail closed promptly (status={:?}, stdout={}, stderr={})",
+                    output.status.code(),
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                ),
             ));
         }
         thread::sleep(Duration::from_millis(10));

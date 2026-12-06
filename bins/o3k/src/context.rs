@@ -225,6 +225,9 @@ pub struct Context {
     pub tls_dir: PathBuf,
     /// Parsed `/etc/o3k/o3kd.env` (kept in memory only).
     pub o3kd_env: BTreeMap<String, String>,
+    /// True when the control-plane database profile is missing, inaccessible,
+    /// non-regular, or malformed.
+    pub o3kd_env_read_error: bool,
     /// Parsed `/etc/o3k/o3k-compute.env` (kept in memory only).
     pub compute_env: BTreeMap<String, String>,
     pub exec: Arc<dyn Exec>,
@@ -233,8 +236,10 @@ pub struct Context {
 }
 
 impl Context {
-    /// Resolves the context from the installed configuration files. Missing
-    /// or unreadable env files degrade to empty maps, never to errors.
+    /// Resolves the context from the installed configuration files. A missing,
+    /// inaccessible, non-regular, or malformed control-plane file is recorded
+    /// so doctor can fail closed instead of inferring a different database
+    /// profile.
     ///
     /// Testing/sandbox overrides (read from the process environment, not
     /// user-facing flags): `O3K_DOCTOR_CONFIG_DIR`, `O3K_DOCTOR_DATA_DIR`,
@@ -244,7 +249,15 @@ impl Context {
     pub fn load(exec: Arc<dyn Exec>, http: Arc<dyn HttpClient>, db: Arc<dyn DoctorDb>) -> Self {
         let config_dir = path_override("O3K_DOCTOR_CONFIG_DIR")
             .unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_DIR));
-        let mut o3kd_env = parse_env_file(&config_dir.join("o3kd.env"));
+        let o3kd_env_path = config_dir.join("o3kd.env");
+        let config_is_regular_file = std::fs::symlink_metadata(&o3kd_env_path)
+            .is_ok_and(|metadata| metadata.file_type().is_file());
+        let (mut o3kd_env, o3kd_env_read_error) = match std::fs::read_to_string(&o3kd_env_path) {
+            Ok(contents) if config_is_regular_file && valid_env_contents(&contents) => {
+                (parse_env_contents(&contents), false)
+            }
+            Ok(_) | Err(_) => (BTreeMap::new(), true),
+        };
         for (key, val) in std::env::vars() {
             if key.starts_with("O3K_") {
                 o3kd_env.insert(key, val);
@@ -314,6 +327,7 @@ impl Context {
             prefix_candidates,
             tls_dir: config_dir.join("tls"),
             o3kd_env,
+            o3kd_env_read_error,
             compute_env,
             exec,
             http,
@@ -447,6 +461,69 @@ pub fn parse_env_contents(contents: &str) -> BTreeMap<String, String> {
     map
 }
 
+/// Installed control-plane configuration is security-sensitive profile input.
+/// Unlike the general-purpose parser above, doctor must reject malformed or
+/// ambiguous files instead of silently falling back to SQLite defaults.
+fn valid_env_contents(contents: &str) -> bool {
+    let mut keys = std::collections::BTreeSet::new();
+    let mut database_backend = None;
+    let mut database_url = None;
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let Some((key, raw_value)) = line.split_once('=') else {
+            return false;
+        };
+        let key = key.trim();
+        if key.is_empty()
+            || !key.bytes().enumerate().all(|(index, byte)| {
+                byte == b'_'
+                    || byte.is_ascii_alphanumeric() && (index > 0 || !byte.is_ascii_digit())
+            })
+            || raw_value.contains('\0')
+        {
+            return false;
+        }
+        if matches!(key, "O3K_DATABASE_BACKEND" | "O3K_DATABASE_URL") && !keys.insert(key) {
+            return false;
+        }
+        let value = raw_value.trim();
+        if value.starts_with(['\'', '"'])
+            && (value.len() < 2 || value.as_bytes()[0] != value.as_bytes()[value.len() - 1])
+        {
+            return false;
+        }
+        let unquoted = value
+            .strip_prefix('\'')
+            .and_then(|value| value.strip_suffix('\''))
+            .or_else(|| {
+                value
+                    .strip_prefix('"')
+                    .and_then(|value| value.strip_suffix('"'))
+            })
+            .unwrap_or(value);
+        match key {
+            "O3K_DATABASE_BACKEND" => database_backend = Some(unquoted.to_ascii_lowercase()),
+            "O3K_DATABASE_URL" => database_url = Some(unquoted.to_owned()),
+            _ => {}
+        }
+    }
+    match (database_backend.as_deref(), database_url.as_deref()) {
+        (Some("postgres" | "postgresql"), Some(url)) => {
+            url.starts_with("postgres://") || url.starts_with("postgresql://")
+        }
+        (Some("postgres" | "postgresql"), None) => false,
+        (Some("sqlite"), Some(url)) => {
+            !url.starts_with("postgres://") && !url.starts_with("postgresql://")
+        }
+        (Some("sqlite"), None) => true,
+        (Some(_), _) | (None, _) => false,
+    }
+}
+
 /// Strips newlines and bounds the length of an error message so it stays a
 /// short, single-line sanitized description suitable for output.
 #[must_use]
@@ -485,6 +562,22 @@ mod tests {
         assert_eq!(map.get("O3K_KEY_2").map(String::as_str), Some("value2"));
         assert_eq!(map.get("O3K_KEY_3").map(String::as_str), Some("value3"));
         assert_eq!(map.get("EMPTY_VAL").map(String::as_str), Some(""));
+    }
+
+    #[test]
+    fn doctor_profile_config_validation_rejects_malformed_and_accepts_explicit_profiles() {
+        assert!(valid_env_contents(
+            "O3K_DATABASE_BACKEND=postgres\nO3K_DATABASE_URL=postgresql://o3k@%2Fvar%2Frun%2Fpostgresql/o3k\n"
+        ));
+        assert!(valid_env_contents("O3K_DATABASE_BACKEND=sqlite\n"));
+        assert!(!valid_env_contents("O3K_DATABASE_BACKEND=postgres\n"));
+        assert!(!valid_env_contents(
+            "O3K_DATABASE_BACKEND=sqlite\nO3K_DATABASE_URL=postgresql://o3k@localhost/o3k\n"
+        ));
+        assert!(!valid_env_contents("O3K_DATABASE_BACKEND='postgres\n"));
+        assert!(!valid_env_contents(
+            "O3K_DATABASE_BACKEND=postgres\nO3K_DATABASE_BACKEND=sqlite\n"
+        ));
     }
 
     #[test]

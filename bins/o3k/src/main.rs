@@ -855,6 +855,9 @@ fn run_doctor(json: bool) -> ExitCode {
         Arc::new(SystemHttpClient),
         Arc::new(SqlxDoctorDb),
     );
+    if context.o3kd_env_read_error {
+        return doctor_access_denied(json, "database profile configuration unavailable");
+    }
     if let Err(reason) = o3k::recovery_installation::deny_operator_startup_access(&context.data_dir)
     {
         return doctor_access_denied(json, &format!("installation authority: {reason}"));

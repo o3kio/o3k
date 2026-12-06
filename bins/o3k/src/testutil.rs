@@ -695,6 +695,7 @@ pub fn context_with(
         prefix_candidates: vec![PathBuf::from("/usr/local"), PathBuf::from("/usr")],
         tls_dir: PathBuf::from("/etc/o3k/tls"),
         o3kd_env,
+        o3kd_env_read_error: false,
         compute_env,
         exec: std::sync::Arc::new(exec),
         http: std::sync::Arc::new(http),
