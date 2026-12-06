@@ -370,10 +370,12 @@ reject root-only or malformed projections, and prove no privilege expansion is
 needed. Independent architecture and security reviewers must approve the
 authority boundary and failure-category mapping before implementation.
 
-The normative acceptance proposal is: use an `O_CREAT|O_EXCL` lock at
-`<config>/storage/o3k-storage-transaction.lock`, held across recheck, mutation,
-and post-mutation observation, with transaction ID/PID/boot ID metadata; never
-auto-break it, including after reboot. Flush intent and phase records with file
+The normative acceptance proposal is: use a stable root-owned lock file at
+`<config>/storage/o3k-storage-transaction.lock` with non-blocking advisory
+exclusive `flock`, held across recheck, mutation, and post-mutation observation.
+The kernel releases it on process exit or reboot; persistent transaction state
+is observed before safe continuation, and no stale-lock deletion, blind retry,
+or destructive action is authorized. Flush intent and phase records with file
 and directory `fsync` before mutation. Accept only the strict successful-empty
 forms and native LVM UUID grammar defined by ADR-0193 §3.2; all other reports
 fail closed. Disposable rebuild requires the typed root-only

@@ -208,16 +208,16 @@ privilege expansion.
 
 ### 3.2 Normative implementation and evidence proposal
 
-The installer uses one lock file at
-`<config>/storage/o3k-storage-transaction.lock`, created with `O_CREAT|O_EXCL`
-under the root-owned storage directory. The lock contains transaction ID,
-installer PID, boot ID, and creation time, is mode `0600`, and is held from the
-post-lock admission recheck through the LVM command and post-command read-only
-observation. A second installer returns `busy` without inspection or mutation.
-The lock is never broken automatically, including after reboot: recovery must
-read the record, compare boot ID and PID liveness, and require the separate
-typed disposable-rebuild confirmation if the prior outcome is unknown. A stale
-lock alone never authorizes retry or deletion.
+The installer uses one stable root-owned lock file at
+`<config>/storage/o3k-storage-transaction.lock` and acquires a non-blocking
+advisory exclusive `flock` on it. The lock is held from the post-lock admission
+recheck through the LVM command and post-command read-only observation. A
+second installer returns `busy` without inspection or mutation. The kernel
+releases the advisory lock on process exit or reboot; no stale-lock deletion or
+break procedure exists. Persistent transaction state remains authoritative:
+after reacquiring the lock, recovery must observe the recorded phase and live
+LVM state before any continuation. An unknown outcome never authorizes a
+destructive action or blind retry.
 
 Before each external mutation, write the intent and expected phase to a
 temporary file in the same directory, `fsync` the file, atomically rename it,
