@@ -7,6 +7,7 @@ use crate::db::{
     WorkLeaseRow,
 };
 use async_trait::async_trait;
+use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,6 +20,8 @@ pub const DEFAULT_CONFIG_DIR: &str = "/etc/o3k";
 pub const DEFAULT_LISTEN_ADDR: &str = "127.0.0.1:8080";
 /// Default compute-agent health address (mirrors `bins/o3k-compute`).
 pub const DEFAULT_COMPUTE_HEALTH_ADDR: &str = "127.0.0.1:9100";
+/// Installed, non-secret profile handoff consumed by the unprivileged doctor.
+pub const DOCTOR_PROFILE_FILE: &str = "doctor-profile.json";
 
 /// Outcome of a `systemctl is-active <unit>` probe. `NotFound` means the
 /// unit does not exist (systemctl exit 4) or the systemctl binary is
@@ -228,6 +231,9 @@ pub struct Context {
     /// True when the control-plane database profile is missing, inaccessible,
     /// non-regular, or malformed.
     pub o3kd_env_read_error: bool,
+    /// True when the installer-managed non-secret doctor projection could
+    /// not be read, validated, or admitted under its ownership contract.
+    pub doctor_profile_read_error: bool,
     /// Parsed `/etc/o3k/o3k-compute.env` (kept in memory only).
     pub compute_env: BTreeMap<String, String>,
     pub exec: Arc<dyn Exec>,
@@ -249,6 +255,11 @@ impl Context {
     pub fn load(exec: Arc<dyn Exec>, http: Arc<dyn HttpClient>, db: Arc<dyn DoctorDb>) -> Self {
         let config_dir = path_override("O3K_DOCTOR_CONFIG_DIR")
             .unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_DIR));
+        let profile_is_installed = std::env::var_os("O3K_DOCTOR_CONFIG_DIR").is_none()
+            || std::env::var("O3K_DOCTOR_REQUIRE_INSTALLED_PROFILE").as_deref() == Ok("1");
+        let (doctor_profile, doctor_profile_read_error) =
+            read_doctor_profile(&config_dir.join(DOCTOR_PROFILE_FILE), profile_is_installed)
+                .map_or((None, true), |profile| (Some(profile), false));
         let o3kd_env_path = config_dir.join("o3kd.env");
         let config_is_regular_file = std::fs::symlink_metadata(&o3kd_env_path)
             .is_ok_and(|metadata| metadata.file_type().is_file());
@@ -259,8 +270,33 @@ impl Context {
             Ok(_) | Err(_) => (BTreeMap::new(), true),
         };
         for (key, val) in std::env::vars() {
-            if key.starts_with("O3K_") {
+            if key.starts_with("O3K_")
+                && !matches!(
+                    key.as_str(),
+                    "O3K_DATABASE_BACKEND"
+                        | "O3K_DATABASE_URL"
+                        | "O3K_DATA_DIR"
+                        | "O3K_LISTEN_ADDR"
+                        | "O3K_PROVIDER"
+                        | "O3K_COMPUTE_HEALTH_ADDR"
+                        | "O3K_COMPUTE_DATA_DIR"
+                )
+            {
                 o3kd_env.insert(key, val);
+            }
+        }
+        if let Some(profile) = &doctor_profile {
+            o3kd_env.insert(
+                "O3K_DATABASE_BACKEND".to_owned(),
+                profile.database_backend.clone(),
+            );
+            if let Some(url) = &profile.database_url {
+                o3kd_env.insert("O3K_DATABASE_URL".to_owned(), url.clone());
+            }
+            o3kd_env.insert("O3K_DATA_DIR".to_owned(), profile.data_dir.clone());
+            o3kd_env.insert("O3K_LISTEN_ADDR".to_owned(), profile.listen_addr.clone());
+            if let Some(provider) = &profile.provider {
+                o3kd_env.insert("O3K_PROVIDER".to_owned(), provider.clone());
             }
         }
         let compute_env = parse_env_file(&config_dir.join("o3k-compute.env"));
@@ -300,13 +336,16 @@ impl Context {
             .get("O3K_LISTEN_ADDR")
             .cloned()
             .unwrap_or_else(|| DEFAULT_LISTEN_ADDR.to_owned());
-        let compute_health_addr = compute_env
-            .get("O3K_COMPUTE_HEALTH_ADDR")
-            .cloned()
+        let compute_health_addr = doctor_profile
+            .as_ref()
+            .and_then(|profile| profile.compute_health_addr.clone())
+            .or_else(|| compute_env.get("O3K_COMPUTE_HEALTH_ADDR").cloned())
             .unwrap_or_else(|| DEFAULT_COMPUTE_HEALTH_ADDR.to_owned());
-        let compute_data_dir = compute_env
-            .get("O3K_COMPUTE_DATA_DIR")
+        let compute_data_dir = doctor_profile
+            .as_ref()
+            .and_then(|profile| profile.compute_data_dir.as_deref())
             .map(PathBuf::from)
+            .or_else(|| compute_env.get("O3K_COMPUTE_DATA_DIR").map(PathBuf::from))
             .unwrap_or_else(|| data_dir.join("compute"));
         let libvirt_profile = o3kd_env.get("O3K_PROVIDER").map(String::as_str) == Some("agent")
             || Path::new("/etc/systemd/system/o3k-compute.service").is_file();
@@ -328,6 +367,7 @@ impl Context {
             tls_dir: config_dir.join("tls"),
             o3kd_env,
             o3kd_env_read_error,
+            doctor_profile_read_error,
             compute_env,
             exec,
             http,
@@ -386,6 +426,105 @@ impl Context {
     pub fn admin_openrc_path(&self) -> PathBuf {
         self.config_dir.join("admin-openrc")
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DoctorProfile {
+    format: String,
+    database_backend: String,
+    #[serde(default)]
+    database_url: Option<String>,
+    data_dir: String,
+    listen_addr: String,
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    compute_data_dir: Option<String>,
+    #[serde(default)]
+    compute_health_addr: Option<String>,
+}
+
+/// Reads the installer's non-secret profile handoff. Installed files must be
+/// root-owned, non-symlink regular files with the exact service-readable mode; test
+/// sandboxes retain the same type/mode/schema checks without requiring root.
+fn read_doctor_profile(path: &Path, installed: bool) -> Result<DoctorProfile, ()> {
+    use std::os::unix::fs::MetadataExt;
+
+    let before = std::fs::symlink_metadata(path).map_err(|_| ())?;
+    if !before.file_type().is_file()
+        || before.mode() & 0o7777 != 0o640
+        || (installed && (before.uid() != 0 || Some(before.gid()) != o3k_group_id()))
+        || before.len() > 16 * 1024
+    {
+        return Err(());
+    }
+    let contents = std::fs::read(path).map_err(|_| ())?;
+    let after = std::fs::symlink_metadata(path).map_err(|_| ())?;
+    if before.dev() != after.dev()
+        || before.ino() != after.ino()
+        || contents.len() as u64 != after.len()
+    {
+        return Err(());
+    }
+    let profile: DoctorProfile = serde_json::from_slice(&contents).map_err(|_| ())?;
+    if profile.format != "o3k-doctor-profile-v1"
+        || !matches!(profile.database_backend.as_str(), "sqlite" | "postgres")
+        || !is_safe_absolute_path(&profile.data_dir)
+        || !is_safe_address(&profile.listen_addr)
+        || profile
+            .provider
+            .as_deref()
+            .is_some_and(|value| value != "agent")
+        || profile
+            .compute_data_dir
+            .as_deref()
+            .is_some_and(|value| !is_safe_absolute_path(value))
+        || profile
+            .compute_health_addr
+            .as_deref()
+            .is_some_and(|value| !is_safe_address(value))
+    {
+        return Err(());
+    }
+    match (
+        profile.database_backend.as_str(),
+        profile.database_url.as_deref(),
+    ) {
+        ("sqlite", None) => {}
+        ("postgres", Some("postgresql://o3k@%2Fvar%2Frun%2Fpostgresql/o3k")) => {}
+        _ => return Err(()),
+    }
+    Ok(profile)
+}
+
+fn o3k_group_id() -> Option<u32> {
+    std::fs::read_to_string("/etc/group")
+        .ok()?
+        .lines()
+        .find_map(|line| {
+            let mut fields = line.split(':');
+            (fields.next()? == "o3k")
+                .then(|| fields.nth(1)?.parse().ok())
+                .flatten()
+        })
+}
+
+fn is_safe_absolute_path(value: &str) -> bool {
+    let path = Path::new(value);
+    path.is_absolute()
+        && !value.contains(['\n', '\r', '\0'])
+        && path
+            .components()
+            .all(|component| !matches!(component, std::path::Component::ParentDir))
+}
+
+fn is_safe_address(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 255
+        && !value
+            .bytes()
+            .any(|byte| byte.is_ascii_whitespace() || byte == 0)
 }
 
 /// Reads a testing/sandbox path override. Empty values are ignored; this is
@@ -578,6 +717,46 @@ mod tests {
         assert!(!valid_env_contents(
             "O3K_DATABASE_BACKEND=postgres\nO3K_DATABASE_BACKEND=sqlite\n"
         ));
+    }
+
+    #[test]
+    fn doctor_projection_requires_explicit_safe_profile_and_exact_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().expect("temporary config directory");
+        let path = directory.path().join(DOCTOR_PROFILE_FILE);
+        let write_profile = |contents: &[u8], mode: u32| {
+            std::fs::write(&path, contents).expect("write projection");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+                .expect("set projection mode");
+        };
+        let valid = br#"{"format":"o3k-doctor-profile-v1","database_backend":"postgres","database_url":"postgresql://o3k@%2Fvar%2Frun%2Fpostgresql/o3k","data_dir":"/var/lib/o3k","listen_addr":"127.0.0.1:18080","provider":"agent","compute_data_dir":"/var/lib/o3k/compute","compute_health_addr":"127.0.0.1:9100"}"#;
+        write_profile(valid, 0o640);
+        assert!(read_doctor_profile(&path, false).is_ok());
+
+        write_profile(valid, 0o644);
+        assert!(read_doctor_profile(&path, false).is_err());
+        write_profile(b"{malformed", 0o640);
+        assert!(read_doctor_profile(&path, false).is_err());
+        write_profile(
+            br#"{"format":"o3k-doctor-profile-v1","database_backend":"postgres","database_url":"postgresql://o3k:secret@localhost/o3k","data_dir":"/var/lib/o3k","listen_addr":"127.0.0.1:18080"}"#,
+            0o640,
+        );
+        assert!(read_doctor_profile(&path, false).is_err());
+        write_profile(
+            br#"{"format":"o3k-doctor-profile-v1","database_backend":"sqlite","database_url":"postgresql://o3k@%2Fvar%2Frun%2Fpostgresql/o3k","data_dir":"/var/lib/o3k","listen_addr":"127.0.0.1:8080"}"#,
+            0o640,
+        );
+        assert!(read_doctor_profile(&path, false).is_err());
+        write_profile(
+            br#"{"format":"o3k-doctor-profile-v1","format":"o3k-doctor-profile-v1","database_backend":"sqlite","data_dir":"/var/lib/o3k","listen_addr":"127.0.0.1:8080"}"#,
+            0o640,
+        );
+        assert!(read_doctor_profile(&path, false).is_err());
+        std::fs::remove_file(&path).expect("remove projection");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(directory.path().join("absent"), &path).expect("create symlink");
+        assert!(read_doctor_profile(&path, false).is_err());
     }
 
     #[test]

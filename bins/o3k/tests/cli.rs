@@ -26,7 +26,23 @@ fn run(args: &[&str]) -> (i32, String, String) {
             std::fs::write(
                 config_dir.join("o3kd.env"),
                 b"O3K_DATABASE_BACKEND=sqlite\n",
-            )
+            )?;
+            std::fs::write(
+                config_dir.join("doctor-profile.json"),
+                serde_json::to_vec(&serde_json::json!({
+                    "format": "o3k-doctor-profile-v1",
+                    "database_backend": "sqlite",
+                    "data_dir": absent.join("data"),
+                    "listen_addr": "127.0.0.1:8080"
+                }))
+                .map_err(std::io::Error::other)?,
+            )?;
+            #[cfg(unix)]
+            std::fs::set_permissions(
+                config_dir.join("doctor-profile.json"),
+                std::os::unix::fs::PermissionsExt::from_mode(0o640),
+            )?;
+            Ok(())
         });
         if let Err(error) = config_result {
             panic!("could not create isolated doctor SQLite profile: {error}");

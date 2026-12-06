@@ -290,7 +290,7 @@ PY
     # the testlab flavor ownership record are ledger-owned too (install.sh
     # and bootstrap-testlab.sh record them), so purge removes them under the
     # same digest-verification fence.
-    for file in o3kd.env o3kd.env.lock o3k-compute.env admin-openrc clouds.yaml testlab-key.pem testlab-flavor-id; do
+    for file in o3kd.env doctor-profile.json o3kd.env.lock o3k-compute.env admin-openrc clouds.yaml testlab-key.pem testlab-flavor-id; do
       if config_file_owned "$file"; then
         rm -f -- "$CONFIG_DIR/$file"
       elif [[ -e "$CONFIG_DIR/$file" ]]; then

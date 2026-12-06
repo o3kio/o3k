@@ -32,7 +32,10 @@ to start a recovery-designated controller.
 ### Check engine
 
 - `Context` carries resolved paths/addresses (data dir, config dir, API
-  listen addr, compute health addr, env-file key/values kept in memory only)
+  listen addr, compute health addr, and a validated non-secret installed
+  `doctor-profile.json` projection). Credential-bearing environment values
+  stay in the daemon's root-only `o3kd.env` and are never handed to the doctor
+  process.
   plus trait-based seams for process execution, HTTP, and database access so
   every check is unit-testable deterministically without root or shell shims.
 - Each check is an `async fn(&Context) -> CheckResult` producing

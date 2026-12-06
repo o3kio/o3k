@@ -72,7 +72,8 @@ if not transaction["storage_vg"] or not transaction["storage_thin_pool"]:
 paths = transaction["paths"]
 import re
 absolute_owned_paths = {
-    "/etc/o3k/o3kd.env", "/etc/o3k/admin-openrc", "/etc/o3k/clouds.yaml",
+    "/etc/o3k/o3kd.env", "/etc/o3k/doctor-profile.json",
+    "/etc/o3k/admin-openrc", "/etc/o3k/clouds.yaml",
     "/etc/o3k/.o3k-config-files", "/etc/o3k/installation-identity.json",
     "/etc/o3k/installation-local.key", "/etc/o3k/storage/ownership.key",
     "/etc/o3k/storage/o3k-storage.env", "/etc/o3k/storage/controller-client.pem",

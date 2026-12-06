@@ -391,19 +391,31 @@ weaken any currently accepted authorization guarantee.
 Installed `o3k doctor` must fail closed when it cannot read a valid database
 profile. The current root-only `o3kd.env` may contain database credentials and
 must remain unreadable to the `o3k` service account. The installer should
-atomically publish a separate, root-owned mode-`0640` profile projection with
-group `o3k`. The projection contains only the explicit backend and a
-password-free PostgreSQL Unix-socket DSN (or the explicit SQLite profile); it
-must not copy the server environment, password, token, or other secret. The
-doctor validates file type, ownership/mode, syntax, backend/DSN consistency,
-and rejects missing or ambiguous values with a redacted diagnostic. The
-projection is regenerated atomically whenever the installed database profile
-changes, and its values must agree with the service's configured backend.
+atomically publish `/etc/o3k/doctor-profile.json` as root:`o3k`, mode `0640`.
+Its strict `o3k-doctor-profile-v1` schema contains only `format`, explicit
+`database_backend`, `data_dir`, `listen_addr`, and, for the libvirt profile,
+`provider`, `compute_data_dir`, and `compute_health_addr`. `database_url` is
+present only for PostgreSQL and must be the password-free local socket DSN
+`postgresql://o3k@%2Fvar%2Frun%2Fpostgresql/o3k`; SQLite omits it. Values must
+match the installed service profile. Unknown, duplicate, inconsistent, or
+credential-bearing values are invalid. The projection must not copy the server
+environment, password, token, or other secret. The doctor validates the
+non-symlink regular file, exact ownership and mode, schema, and profile values.
+Missing, unreadable, malformed, or ambiguous projection yields an explicit
+redacted failure; doctor never infers SQLite or substitutes process-environment
+values for the installed profile. The installer writes a complete temporary
+file, fsyncs it, atomically renames it, fsyncs the containing directory, and
+records it in the ownership ledger. Reinstallation regenerates it from the
+validated service configuration. The credential-bearing environment and
+client credential files retain their protected permissions.
 
 Acceptance must run doctor as the installed `o3k` account and prove that valid
 SQLite and PostgreSQL projections are recognized; missing, unreadable,
-malformed, symlinked, inconsistent, and secret-bearing projections fail closed
-without printing their contents or attempting a different backend. The
-existing credential-bearing environment file remains root-only. This is a
+malformed, duplicate-key, unknown-field, symlinked, wrong-owner, wrong-mode,
+inconsistent, and secret-bearing projections fail closed without printing
+their contents or attempting a different backend. A valid PostgreSQL
+projection must reach PostgreSQL peer authentication as `o3k`; a protected
+`o3kd.env` that the service account cannot read must not cause SQLite fallback.
+The existing credential-bearing environment file remains root-only. This is a
 proposed minimum handoff contract, not implementation authorization or
 accepted normative behavior.

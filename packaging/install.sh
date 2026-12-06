@@ -275,7 +275,8 @@ PY
       "$CONFIG_DIR/installation-policy.json" "$CONFIG_DIR/recovery-trust.json" \
       "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/installation-local.key" \
       "$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env" \
-      "$CONFIG_DIR/o3kd.env" "$CONFIG_DIR/admin-openrc" "$CONFIG_DIR/clouds.yaml" \
+      "$CONFIG_DIR/o3kd.env" "$CONFIG_DIR/doctor-profile.json" \
+      "$CONFIG_DIR/admin-openrc" "$CONFIG_DIR/clouds.yaml" \
       "$CONFIG_DIR/.o3k-config-files" \
       "$CONFIG_DIR/storage/o3k-storage.env" "$CONFIG_DIR/storage/controller-client.pem" \
       "$CONFIG_DIR/storage/controller-client-key.pem" \
@@ -855,7 +856,8 @@ fi
 O3K_TRANSACTION_ALLOWED_PATHS=("${INSTALLED_FILES[@]}")
 if [[ "$EA_INSTALL" == 1 ]]; then
   O3K_TRANSACTION_ALLOWED_PATHS+=(
-    "$CONFIG_DIR/o3kd.env" "$CONFIG_DIR/admin-openrc" "$CONFIG_DIR/clouds.yaml"
+    "$CONFIG_DIR/o3kd.env" "$CONFIG_DIR/doctor-profile.json"
+    "$CONFIG_DIR/admin-openrc" "$CONFIG_DIR/clouds.yaml"
     "$CONFIG_DIR/.o3k-config-files" "$CONFIG_DIR/installation-identity.json"
     "$CONFIG_DIR/installation-local.key" "$CONFIG_DIR/storage/ownership.key"
     "$CONFIG_DIR/storage/o3k-storage.env" "$CONFIG_DIR/storage/controller-client.pem"
@@ -1724,7 +1726,7 @@ fi
 # at installation time; operator edits or same-path foreign replacements are
 # preserved rather than treated as O3K-owned state.
 CONFIG_FILE_LEDGER="$CONFIG_DIR/.o3k-config-files"
-config_file_specs=(o3kd.env admin-openrc clouds.yaml)
+config_file_specs=(o3kd.env doctor-profile.json admin-openrc clouds.yaml)
 if [[ "$EA_INSTALL" == 1 ]]; then
   config_file_specs+=(installation-identity.json installation-local.key storage/ownership.key storage/o3k-storage.env)
 fi
@@ -1815,6 +1817,77 @@ ledger_records() {
   awk -F $'\t' -v key="$1" '$1 == "o3k-config-file-v1" && $2 == key { found = 1 } END { exit !found }' \
     "$CONFIG_FILE_LEDGER"
 }
+# `o3k doctor` runs as the service account and must not infer the database
+# profile from the protected daemon environment file. Publish only the
+# password-free, schema-validated profile fields it needs. Keep the directory
+# traversable by the service group while all credential-bearing files retain
+# their existing root-only modes.
+if [[ -e "$CONFIG_DIR/doctor-profile.json" || -L "$CONFIG_DIR/doctor-profile.json" ]] \
+  && ! ledger_records doctor-profile.json \
+  && ! transaction_owns "$CONFIG_DIR/doctor-profile.json"; then
+  echo "refusing to overwrite unrecorded doctor profile: $CONFIG_DIR/doctor-profile.json" >&2
+  exit 2
+fi
+install -d -o root -g o3k -m 0750 "$CONFIG_DIR"
+doctor_backend="$(read_env_scalar O3K_DATABASE_BACKEND)"
+doctor_database_url=""
+if [[ "$doctor_backend" == postgres ]]; then
+  doctor_database_url="$(read_env_scalar O3K_DATABASE_URL)"
+elif [[ -z "$doctor_backend" ]]; then
+  doctor_backend=sqlite
+fi
+doctor_provider=""
+doctor_compute_data_dir=""
+if [[ "$PROFILE" == libvirt ]]; then
+  doctor_provider=agent
+  doctor_compute_data_dir="$COMPUTE_DATA_DIR"
+fi
+doctor_profile_tmp="$(mktemp "$CONFIG_DIR/.doctor-profile.XXXXXX")"
+python3 - "$doctor_profile_tmp" "$doctor_backend" "$doctor_database_url" "$DATA_DIR" \
+  "$CLIENT_LISTEN_ADDR" "$doctor_provider" "$doctor_compute_data_dir" <<'PY'
+import json, os, sys
+path, backend, database_url, data_dir, listen_addr, provider, compute_data_dir = sys.argv[1:]
+try:
+    if backend not in ('sqlite', 'postgres'):
+        raise SystemExit('unsupported doctor database backend')
+    if backend == 'postgres' and database_url != 'postgresql://o3k@%2Fvar%2Frun%2Fpostgresql/o3k':
+        raise SystemExit('unsupported Early Access doctor database URL')
+    if backend == 'sqlite' and database_url:
+        raise SystemExit('SQLite doctor profile must not contain a database URL')
+    profile = {
+        'format': 'o3k-doctor-profile-v1',
+        'database_backend': backend,
+        'data_dir': data_dir,
+        'listen_addr': listen_addr,
+    }
+    if database_url:
+        profile['database_url'] = database_url
+    if provider:
+        profile['provider'] = provider
+    if compute_data_dir:
+        profile['compute_data_dir'] = compute_data_dir
+        profile['compute_health_addr'] = '127.0.0.1:9100'
+    with open(path, 'w', encoding='utf-8') as stream:
+        json.dump(profile, stream, sort_keys=True, separators=(',', ':'))
+        stream.write('\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    group_id = next(
+        int(line.split(':')[2]) for line in open('/etc/group') if line.startswith('o3k:')
+    )
+    os.chown(path, 0, group_id)
+    os.chmod(path, 0o640)
+    directory = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY)
+    os.fsync(directory)
+    os.close(directory)
+    os.replace(path, os.path.join(os.path.dirname(path), 'doctor-profile.json'))
+    directory = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY)
+    os.fsync(directory)
+    os.close(directory)
+finally:
+    if os.path.exists(path):
+        os.unlink(path)
+PY
 # A same-path operator or foreign file is preserved, not overwritten
 # (ADR-0112/0139 owned-file semantics): only ledger-recorded files may be
 # regenerated, and the ledger verification above already confirmed their
