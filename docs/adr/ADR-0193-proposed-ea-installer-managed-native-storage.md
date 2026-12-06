@@ -206,6 +206,58 @@ and confirms that credentials and ownership keys remain inaccessible. The test
 must prove that startup, admission, inspection, and mutation require no
 privilege expansion.
 
+### 3.2 Normative implementation and evidence proposal
+
+The installer uses one lock file at
+`<config>/storage/o3k-storage-transaction.lock`, created with `O_CREAT|O_EXCL`
+under the root-owned storage directory. The lock contains transaction ID,
+installer PID, boot ID, and creation time, is mode `0600`, and is held from the
+post-lock admission recheck through the LVM command and post-command read-only
+observation. A second installer returns `busy` without inspection or mutation.
+The lock is never broken automatically, including after reboot: recovery must
+read the record, compare boot ID and PID liveness, and require the separate
+typed disposable-rebuild confirmation if the prior outcome is unknown. A stale
+lock alone never authorizes retry or deletion.
+
+Before each external mutation, write the intent and expected phase to a
+temporary file in the same directory, `fsync` the file, atomically rename it,
+then `fsync` the directory. Only after that boundary may the LVM command run.
+After the command, perform read-only observation, append the observed native
+UUID/result to a new transaction record, `fsync` file and directory, and only
+then release the lock. A lost response remains unknown until this observation
+proves one exact transaction-owned result.
+
+The only accepted “empty” LVM outputs are a successful (`exit 0`) report with
+zero non-whitespace bytes for optional absence queries, or a successful report
+containing exactly one record whose fields match the requested object. For
+`findmnt`, exit 1 with empty output means no mount; every other non-zero exit
+fails closed. For `blkid --probe`, exit 2 with empty output means no signature;
+every other result fails closed. `pvs`, `vgs`, and `lvs` errors, timeouts,
+multiple rows, extra fields, malformed JSON, duplicate keys, or non-empty
+unexpected output are unknown/ambiguous and stop before mutation.
+
+Native LVM UUIDs must match exactly
+`^[A-Za-z0-9!#]{6}(-[A-Za-z0-9!#]{4}){5}-[A-Za-z0-9!#]{6}$`; RFC-4122 UUIDs,
+whitespace, case normalization, and alternate separators are invalid. Reports
+must prove one selected PV, one VG containing only that PV, and one expected LV
+whose type is thin-pool; all recorded UUIDs, names, and memberships must match.
+
+Disposable rebuild is not an installer retry mode or an environment-variable
+switch. It requires a typed, root-only operator action containing the literal
+operation `o3k-disposable-rebuild-v1`, canonical path, `dev_t`, sysfs identity,
+serial/WWN, transaction ID, every object UUID, reason, and expiry. The action
+is accepted only after a fresh read-only proof of complete ownership and a
+second explicit confirmation of the same typed payload. Audit records contain
+the payload digest, actor, timestamp, and result. Any mismatch, expiry,
+ambiguity, foreign object, wildcard/name-only target, or force flag rejects;
+ordinary install/retry code has no call path to this action.
+
+The recommended reviewer decision is to accept these boundaries as the minimum
+EA contract. Rejecting or changing them requires naming the replacement lock,
+durability, output grammar, or destructive-action boundary and providing
+equivalent negative evidence; no implementation may proceed on an unstated
+alternative.
+
 ### 4. Qualification and release gates
 
 The qualification helper authenticates the exact development artifact,

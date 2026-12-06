@@ -370,6 +370,23 @@ reject root-only or malformed projections, and prove no privilege expansion is
 needed. Independent architecture and security reviewers must approve the
 authority boundary and failure-category mapping before implementation.
 
+The normative acceptance proposal is: use an `O_CREAT|O_EXCL` lock at
+`<config>/storage/o3k-storage-transaction.lock`, held across recheck, mutation,
+and post-mutation observation, with transaction ID/PID/boot ID metadata; never
+auto-break it, including after reboot. Flush intent and phase records with file
+and directory `fsync` before mutation. Accept only the strict successful-empty
+forms and native LVM UUID grammar defined by ADR-0193 §3.2; all other reports
+fail closed. Disposable rebuild requires the typed root-only
+`o3k-disposable-rebuild-v1` confirmation, complete ownership proof, duplicate
+confirmation, expiry, and audit digest, and is unreachable from install/retry.
+
+Executable acceptance must cover lock races/stale reboot state, fsync fault
+boundaries, every rejected output/UUID form, duplicate or extra LVM rows,
+unknown outcomes before/after each mutation, and typed rebuild rejection of
+foreign/ambiguous/wildcard/force targets. Evidence maps to SPEC-0052 checks 3,
+14, and 16 and records the exact candidate/artifact identity. These are
+proposed minimums pending independent architecture and security decisions.
+
 ### Proposed ADR-0194 EA dependency decision
 
 The existing supported installer enrollment is local to the installed host.
