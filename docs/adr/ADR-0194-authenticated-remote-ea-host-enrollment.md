@@ -321,6 +321,49 @@ therefore records checks 6 and 11 as BLOCKED, not PASS.
 
 ## Required governance and tests
 
+## Bounded remote host lifecycle contract
+
+The accepted EA scope is one active controller and one to three operator-managed
+Ubuntu 24.04/KVM hosts. Each additional host uses the authenticated remote
+`init`/`issue`/mTLS `join` flow above. A host is schedulable only after its
+durable enrollment result, current agent epoch, certificate fingerprint, and
+Placement provider are all committed. A join that is pending, unknown, stale,
+revoked, or missing any binding is never a scheduling candidate.
+
+Drain is a control-plane operation authorized with the existing O3K operator
+action/resource model. Before the drain transition is committed, the controller
+records the expected BuildingBlock generation and current resident workload,
+volume, and attachment blockers. The transition to `Draining` immediately
+removes the provider from scheduling and remains durable across restart. Drain
+completion requires observation that every blocker is terminal; the controller
+does not evacuate or migrate workloads automatically.
+
+Removal is a separate authorized operation after a successful drain. It fences
+the old `(installation, site, agent_id, agent_epoch, certificate_fingerprint)`
+tuple, revokes the agent identity, projects the provider to `Deleted`, and
+retains a tombstone and audit record. It never deletes foreign host state or
+reuses the old provider identity. A failed or unknown retirement outcome remains
+durably pending and is observed by operation identity before retry.
+
+Replacement is a durable two-identity operation. The old host must reach the
+fenced removed state before the replacement host can become `Ready`; the new
+host receives a new agent ID, epoch, certificate, grant, and provider identity.
+Replaying either side with equivalent bindings returns its recorded result.
+Changed bindings, stale epochs, old certificates, and attempts to re-enroll a
+removed identity fail before provider mutation. This contract does not add HA,
+multiple active controllers, automatic evacuation, live migration, or a general
+federation/cross-cloud enrollment mode.
+
+Executable negative criteria for acceptance are mandatory: (a) a draining or
+pending host never appears in placement candidates, including after restart;
+(b) drain with a resident workload/volume/attachment returns blockers and makes
+no removal mutation; (c) removal rejects until blockers are terminal and then
+rejects stale epoch/certificate rejoin; (d) replacement cannot enable the new
+provider while the old identity is unfenced; (e) concurrent equivalent
+join/drain/remove/replacement requests produce one durable result; and (f) a
+crash or lost response at every issuer/provider boundary is resolved by the
+durable operation identity without duplicate providers or claims of rollback.
+
 Acceptance requires the companion public contract at
 `contracts/openapi/remote-enrollment.yaml`, installer/agent identity changes
 under ADR-0188, implementation tests, protected review, and focused independent
