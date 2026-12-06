@@ -425,18 +425,45 @@ protected, and independently reviewed, check 12 remains `NOT_RUN`/blocked.
 
 The executable check must use two independently provisioned projects and
 principals and must prove: legitimate principal-credential creation followed
-by project-scoped access-token issuance;
-cross-project resource isolation and unauthorized access denial; membership
-removal preventing new credentials from acquiring the removed scope; disabled
-principal/project rejection; stale agent identity/epoch fencing; and redacted
-secret-safe diagnostics. It must also retain one access token issued before
-membership removal and verify the accepted existing-token bound. For the EA
-qualification profile, the issued access-token lifetime is at most 900 seconds
-(15 minutes), recorded in the evidence manifest; this does not set the lifetime
-of the underlying principal authentication credential. Role-based decisions must reflect refreshed
-membership; owner-scoped authority may remain valid until the recorded expiry
-unless a separately accepted fencing contract applies. Immediate distributed
-token revocation is not an EA guarantee.
+by project-scoped access-token issuance; cross-project resource isolation and
+unauthorized access denial; and redacted secret-safe diagnostics. It must then
+exercise each identity boundary separately:
+
+- **Authentication-credential disable:** disabling the long-lived
+  authentication credential blocks new token issuance with that credential. It
+  does not, by itself, immediately revoke an already-issued access token; the
+  test records the token's existing accepted authority and expiry.
+- **Membership removal:** removing the principal's project membership prevents
+  newly issued tokens from acquiring that project scope and updates role-based
+  authorization after the durable snapshot refresh. A previously issued token
+  may retain its accepted owner-scoped authority only until its recorded
+  access-token expiry (at most 900 seconds).
+- **Principal/project disable:** disabling the principal or project must follow
+  SPEC-0020 disabled-identity validation and reject token validation and
+  authorization for already-issued tokens as well as new issuance. The test
+  must prove this immediate disabled-identity boundary separately from
+  membership removal.
+- **Agent identity:** certificate and epoch fencing is a separate supported
+  agent mechanism; it must be tested independently and must not be inferred
+  from IAM token behavior.
+
+Every access token used by this EA qualification workflow, including the token
+held across membership removal, must be issued under the EA profile with a
+maximum lifetime of 900 seconds; a pre-existing longer-lived (for example,
+3600-second) token is not eligible evidence for this check. The test records
+each token's immutable issue and `exp` timestamps and proves the
+membership-removal bound (no later than that `exp` and never more than 900
+seconds). This does not set the lifetime of the underlying principal
+authentication credential. No general immediate token-revocation guarantee or
+new revocation architecture is introduced. Any deviation from these semantics
+requires an explicit SPEC-0020 amendment and independent review.
+
+No SPEC-0020 amendment is proposed for this profile-bound lifetime cap:
+SPEC-0052 is authoritative for the EA acceptance profile's maximum access-token
+lifetime, while SPEC-0020 remains authoritative for credential validation,
+disabled-principal/project rejection, scope checks, and the absence of a
+general immediate-revocation guarantee. A future change to those canonical
+identity semantics would require a separate SPEC-0020 amendment.
 
 This contract requires protected acceptance and separate independent
 architecture and security review. It does not claim that either provisioning
