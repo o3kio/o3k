@@ -38,12 +38,14 @@ The control plane must not treat PostgreSQL, the hypervisor, or a provider as
 canonical cloud-resource authority. Existing Cloud Kernel and execution
 boundaries remain normative.
 
-Three-host qualification requires authenticated remote compute enrollment
-under an accepted contract. The current installer remains fail-closed for a
-remote compute role. The proposed contract in ADR-0194 and its companion API
-schema are non-normative pending protected acceptance and focused independent
-architecture/security review; SPEC-0052 checks 6 and 11 remain unexecutable
-until that decision is accepted and implemented.
+The installed workflow currently enrolls the local compute agent. It does not
+provide the authenticated remote enrollment path required to qualify placement
+across three hypervisors and drain/remove/replace a remote host. The remote join
+example in the operator guide is not evidence that the controller exposes an
+accepted secure issuance/listener flow. ADR-0194 and its API schema therefore
+remain an EA implementation dependency while checks 6 and 11 retain their
+current three-host scope. Remote enrollment must remain disabled and
+unadvertised until its contract is accepted, implemented, and qualified.
 
 Explicitly unsupported claims and behaviors include HA, multiple active
 controllers, automatic evacuation, live migration, enterprise SLA, general
@@ -216,13 +218,13 @@ profile, database and test harness. Evidence must be redacted and replayable.
 3. **PostgreSQL:** prove PostgreSQL 16 readiness, least-privilege role, migrations, restart persistence and no unintended cluster/role mutation.
 4. **Services:** prove controller, compute service, agent identity and canonical readiness.
 5. **Single-host VM lifecycle:** tenant create, boot, connectivity, stop/start/reboot, reject server deletion while a native volume is attached without mutating server/attachment/volume state, then detach, delete and canonical cleanup.
-6. **Three-host placement:** repeat lifecycle and prove placement across three enrolled hypervisors; five-host claim remains deferred until separately qualified.
+6. **Three-host placement:** repeat lifecycle and prove placement across three enrolled hypervisors. Enrollment uses only the accepted authenticated remote-host contract; prove exact host identity, fresh inventory, and placement on each host. Five-host claim remains deferred until separately qualified.
 7. **Networking:** tenant isolation and required east-west/external connectivity; prove teardown and no foreign network mutation.
-8. **Storage:** creation, attachment, in-guest filesystem/data-path checks, reject server deletion while the native volume is attached and prove unchanged attached state, then detach, verify data, delete and prove zero owned-resource leaks.
+8. **Storage:** on a fresh EA install, prove the installer initialized the explicitly selected dedicated blank disk under the accepted transaction contract. Exercise storage creation, attachment, in-guest filesystem/data-path checks, reject server deletion while the native volume is attached and prove unchanged attached state, then detach, verify data, delete and prove zero owned-resource leaks. Preserve all foreign or ambiguous disk/LVM state across rejection and recovery tests.
 9. **Restart/reconciliation:** controller and compute restarts converge without duplicates or manual signing.
 10. **Database outage:** PostgreSQL outage/restart produces bounded failure, resumes safely, and reconciles without state corruption or duplication.
-11. **Host lifecycle:** join, drain, remove and replace a host; no unsafe evacuation assumption or foreign-state deletion.
-12. **Negative security:** basic IAM project/scope denial, TLS validation, agent identity/fencing, stale/revoked identity rejection and secret redaction.
+11. **Host lifecycle:** use the accepted authenticated enrollment contract to join, drain, remove and replace a remote host; prove stale agent identity/epoch fencing and no unsafe evacuation assumption or foreign-state deletion.
+12. **Negative security:** use two independently provisioned projects and principals through a supported IAM operator workflow to prove cross-project isolation, project-scope denial, TLS validation, agent identity/fencing, supported credential-disable/membership-removal behavior, stale agent fencing, and secret redaction. Do not create test identities directly in the database or use authentication bypasses. Immediate revocation of an already-issued token is not claimed unless an accepted IAM contract explicitly adds it.
 13. **Cross-profile security:** EA restore/activation rejection; missing/altered/corrupt/copied C1 inputs never admit EA; copied recovery state and unsupported profile transitions reject before mutation; C1 recovery tests still pass.
 14. **Authority/leaks:** zero O3K-owned resource leaks and zero foreign-state mutations across success, failure, restart and cleanup scenarios.
 15. **Diagnostics/docs:** operator can diagnose failures from redacted diagnostics without source access; docs accurately state profile, limits, security and escalation path.
@@ -304,3 +306,104 @@ state, then passes the selected device to the installer. It performs no LVM
 mutation. This proposed contract does not alter C1, non-EA profiles, storage
 executor authority, or the EA topology. Independent review, protected CI, and
 real-host install/continuation/foreign-state evidence remain release gates.
+
+### Proposed ADR-0193 acceptance detail: storage transaction and negative tests
+
+The owner has directed installer-managed native storage to be an EA
+requirement. ADR-0193 remains Proposed pending protected acceptance and
+independent architecture/security review. Its accepted form must bind the
+explicitly selected whole disk by canonical path, opened device identity,
+`dev_t`, sysfs identity, and a unique stable serial/WWN; serialize O3K
+installer transactions; recheck identity immediately before every mutation;
+and record durable mutation intent before invoking LVM. PV, VG, and thin-pool
+ownership must be proven by the durable transaction, exact device binding,
+native UUIDs, expected type/name/sole membership, and transaction tags. Tags
+alone never authorize adoption.
+
+Unknown outcomes and crash recovery begin with read-only observation. Recovery
+may continue only from one exact transaction-owned state; it never blindly
+reissues a possibly completed mutation. Foreign, partial, duplicated,
+unreadable, or ambiguous state is preserved and blocks progress. Ordinary
+installation has no destructive cleanup path. A separate disposable rebuild
+may destroy only fully proven objects from this exact transaction after
+explicit confirmation of the canonical device identity; it cannot erase
+foreign or uncertain storage, and no force-overwrite option is permitted.
+
+Protected acceptance requires executable negative coverage for device
+replacement and duplicate/missing stable identity, concurrent installers and
+external mutation races, foreign partitions/signatures/mounts/swap/holders/PV
+and VG/LV state, transaction-tag/UUID/name/type/membership mismatch, process
+termination and unknown outcomes at every mutation and journal boundary, and
+destructive rebuild rejection of foreign or ambiguous objects. Tests must
+assert no mutation on rejection and no force options. Stateful command-boundary
+fakes must model partial effects; real-host evidence must show restart
+continuation and foreign-state preservation on a disposable device.
+
+### Proposed ADR-0194 EA dependency decision
+
+The existing supported installer enrollment is local to the installed host.
+It does not satisfy mandatory three-host placement or remote-host replacement.
+Therefore remote enrollment remains required for this SPEC-0052 scope. ADR-0194
+must be accepted before implementation and must define credential issuance
+and delivery, listener enablement and TLS/mTLS, server-derived installation
+authority, durable attempt/grant/provider transactions, replay behavior,
+unknown outcomes, crash recovery, credential/certificate expiry and rotation,
+safe errors and audit, and executable independent-host qualification.
+The controller's local bootstrap secret and root-only issuer socket must never
+be exposed to remote hosts or over a network listener. If the owner later
+chooses to defer remote enrollment, that requires a protected profile change
+that also replaces the three-host and remote replacement acceptance criteria;
+this proposal does not silently reduce them.
+
+### Proposed check 12 IAM clarification
+
+SPEC-0020 permits invalid, expired, disabled-principal/project, and
+profile-enabled revoked credentials to fail validation; it does not define
+immediate distributed token revocation. SPEC-0044 explicitly leaves
+distributed token revocation out of scope and documents that membership
+removal affects newly issued credentials immediately while an already-issued
+project token retains its lifetime. Role-based authorization re-derives roles
+on verification, but removal of a principal's last project membership does
+not immediately fence owner-scoped actions that do not require a role. The
+supported guarantee is therefore: disabling credentials or an identity must
+reject newly authenticated exchanges according to the selected credential
+profile; membership removal prevents new credentials/scopes and updates
+role-based decisions; existing token authority is bounded by token TTL unless
+the underlying principal/project is disabled or an independently accepted
+fencing contract applies. Immediate token revocation is not an EA guarantee.
+
+The currently selected Keystone compatibility profile does not expose a
+project/principal creation workflow, and native governance supports reads and
+assignments but not creation of projects, principals, or password credentials.
+Accordingly, check 12 cannot be executed against two independently provisioned
+projects until a supported identity-management provisioning path is accepted
+and available. Its acceptance test must obtain credentials through that
+workflow, prove newly issued scope denial after membership removal, test the
+documented existing-token TTL behavior, test disabled-identity rejection,
+exercise unauthorized resource access across projects, and verify supported
+agent identity/epoch fencing separately. Database seeding and bypasses are
+forbidden. The provisioning path and this clarification require protected
+contract acceptance and independent security review; this proposal does not
+weaken any currently accepted authorization guarantee.
+
+### Proposed installed-doctor database-profile handoff
+
+Installed `o3k doctor` must fail closed when it cannot read a valid database
+profile. The current root-only `o3kd.env` may contain database credentials and
+must remain unreadable to the `o3k` service account. The installer should
+atomically publish a separate, root-owned mode-`0640` profile projection with
+group `o3k`. The projection contains only the explicit backend and a
+password-free PostgreSQL Unix-socket DSN (or the explicit SQLite profile); it
+must not copy the server environment, password, token, or other secret. The
+doctor validates file type, ownership/mode, syntax, backend/DSN consistency,
+and rejects missing or ambiguous values with a redacted diagnostic. The
+projection is regenerated atomically whenever the installed database profile
+changes, and its values must agree with the service's configured backend.
+
+Acceptance must run doctor as the installed `o3k` account and prove that valid
+SQLite and PostgreSQL projections are recognized; missing, unreadable,
+malformed, symlinked, inconsistent, and secret-bearing projections fail closed
+without printing their contents or attempting a different backend. The
+existing credential-bearing environment file remains root-only. This is a
+proposed minimum handoff contract, not implementation authorization or
+accepted normative behavior.

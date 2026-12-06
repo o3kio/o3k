@@ -34,14 +34,54 @@ for each operator-directed host enrollment. The credential is delivered
 out-of-band through the existing authenticated operator/install channel and is
 stored on the target with owner-only permissions; it is not placed in images,
 cloud-init metadata, logs, or the public API response. The controller stores
-only a verifier/digest, binds the credential to installation, site and a
-specific enrollment attempt, and rejects reuse after expiry or successful
-`init`. Rotation revokes outstanding credentials and issues a new one through
-the same operator authority. Credential issuance, delivery, revocation and
-operator identity must be audited without recording the credential value.
+only a verifier/digest for this bearer credential and binds it to one
+installation, site, and enrollment attempt. On the first authenticated `init`,
+the credential is conditionally bound to the canonical agent ID, epoch, and
+CSR fingerprint. The credential can then authorize only `init`/`issue` for
+that exact tuple: an equivalent retry returns the same durable grant or
+certificate result, while any changed tuple is rejected before mutation.
+After durable certificate binding, the credential remains valid only to
+retrieve that same certificate for the bound tuple until matching `join`,
+operator revocation, or expiry. Revocation immediately denies later `init` and
+`issue`. If no provider-operation intent exists, it marks the credential and
+grant `revoked`, and `join` is rejected before provider mutation. If an
+operation intent is already durable, revocation must preserve that operation
+state and observe it by identity: confirmed no-mutation state may then be
+terminalized as revoked; an applied mutation must be recorded and reconciled
+as an enrollment, never described as rolled back. Revocation after a completed
+join does not silently remove an enrolled host: removal and replacement use
+the separately authorized drain/remove/epoch-fencing lifecycle. The certificate
+may still complete TLS authentication after grant revocation, but the
+controller must reject it at the durable grant/epoch authorization check.
+Rotation revokes outstanding credentials and issues new ones through the same
+operator authority. Credential issuance, delivery, revocation, consumption,
+and operator identity must be audited without recording the credential value.
 
-The remote client uses this credential only for `init` and `issue`; `join`
-requires the resulting installation-local mTLS certificate. Until the
+Credential creation, rotation, and revocation are local installation-owner
+operations. They are authorized only through the existing root-owned local
+installer/bootstrap channel, under the authenticated installation identity,
+while the operator has explicitly enabled the bounded remote-enrollment
+profile. The authorization tuple is
+`InstallationAuthority(installation_id) ×
+Issue|Rotate|RevokeEnrollmentCredential ×
+InstallationSite(agent_id, agent_epoch, csr_sha256) ×
+{EA profile enabled, target role = compute}`. The controller derives
+`installation_id` and `site_id` from its protected installation record and
+rejects caller-supplied values. This authority is not available on the remote
+HTTPS listener and does not grant Keystone, tenant, provider, or arbitrary
+host-management actions. The authenticated installation actor and outcome are
+audited; credential bytes are never included in the audit record.
+
+`grant_id` is a stable, opaque, non-secret database identifier, not a bearer
+credential. It is persisted as an identifier so the controller can return the
+same value on an equivalent retry. Possession of `grant_id` alone authorizes
+no operation: `init`/`issue` also require the bound bootstrap credential and
+`join` requires the matching installation-local mTLS certificate. Only the
+bootstrap credential is stored as a verifier/digest.
+
+The remote client uses this credential only for `init` and `issue`, with exact
+tuple-bound idempotent retry as defined above; `join` requires the resulting
+installation-local mTLS certificate. Until the
 transport, provisioning authority, rotation rules and security review are
 accepted, the listener and credential path remain unimplemented and remote
 enrollment remains fail-closed.
@@ -94,13 +134,18 @@ The response is JSON and contains no secret material:
 ```
 
 The server validates the installation identity and site membership before
-creating the grant and computes the CSR fingerprint from `csr_pem`. A grant is
+creating the grant and computes the CSR fingerprint from `csr_pem`. `grant_id`
+is a UUID-shaped stable database identifier, not an authorization secret; its
+only returned value is the identifier needed for idempotent retry and later
+join binding. A grant is
 durable state with status `issued`, `issuing`, `certificate_bound`,
-`provider_pending`, `provider_applied`, `consumed`, `expired`, or `rejected`;
+`provider_pending`, `provider_applied`, `consumed`, `expired`, `revoked`, or
+`rejected`;
 it includes the bound tuple above, `created_at`, `expires_at`, the certificate
 fingerprint when issued, provider-operation intent/result, and a single
 canonical join/provider result when completed. The
-opaque grant value is stored only as a salted digest. The database enforces
+bootstrap bearer credential is stored only as a salted verifier/digest.
+The non-secret `grant_id` is a stable durable identifier. The database enforces
 unique `(installation_id, site_id, agent_id, agent_epoch, csr_sha256)` for
 non-terminal grants and unique `(installation_id, site_id, agent_id,
 agent_epoch)` for a completed enrollment. A retry of the same tuple returns
@@ -119,7 +164,7 @@ The server returns `400` for malformed identifiers/fingerprints, `401` for
 missing or invalid authentication, `403` for an authenticated caller lacking
 the bootstrap authority, `404` for an unknown grant, `409` for an existing
 conflicting binding or replay with different material, `410` for expired grants
-or consumed grants without a recorded completion, `422` for a
+or consumed/revoked grants without a recorded completion, `422` for a
 certificate/CSR/epoch binding mismatch, and `503`
 for unavailable issuer/store dependencies. Error bodies contain request IDs
 and safe reason codes only; they never contain grants, tokens, keys, CSRs, or
@@ -137,8 +182,10 @@ certificate fingerprint is persisted with the grant before the certificate is
 usable for join.
 
 The issuance operation is `POST /o3k/v1/bootstrap/issue` with the grant ID.
-It uses the same authenticated installation bootstrap authority and is allowed
-only for an `issued` grant whose tuple is unchanged. Its response is:
+The local workflow uses the installation bootstrap authority; the remote
+workflow uses the exact tuple-bound per-attempt credential described above.
+Issuance is allowed only for an `issued` grant whose tuple is unchanged. Its
+response is:
 
 ```json
 {
@@ -244,6 +291,34 @@ The join client must support configured HTTP and certificate-validated HTTPS
 endpoints, with no plaintext fallback for an HTTPS configuration. Tokens,
 private keys, CSRs, and issuer socket paths are never logged or returned.
 
+## Threat analysis and qualification traceability
+
+This section identifies the proposed security review surface. It adds no
+implementation authority and does not change this ADR's Proposed status.
+
+| Threat / asset at risk | Contract boundary and required disposition | Required negative evidence / reviewer question | Current campaign evidence |
+|---|---|---|---|
+| An attacker reaches or floods the remote listener | Listener remains disabled until explicit accepted-profile enablement; HTTPS and the management-network boundary are mandatory. | Prove disabled-by-default and unauthorized network reachability rejection. Review whether exposure limits and abuse controls are sufficient; this proposal does not claim rate limiting or denial-of-service resistance. | No remote enrollment listener is implemented or qualified. |
+| Bootstrap credential theft, reuse, or cross-install use | Per-attempt credential is distinct from the local installation secret, stored as a verifier, bound to installation/site/attempt and then one agent/epoch/CSR tuple, short-lived, delivered out of band, and never logged. Equivalent retries can only retrieve that exact durable result; `grant_id` is non-secret and cannot authorize an operation. | Test expiry, equivalent replay, changed-tuple replay, post-join use, revocation, credential substitution, cross-install/site use, concurrent use, and secret absence from logs/errors. Review the trust and compromise assumptions of the out-of-band delivery channel. | No remote credential path or implementation evidence exists. |
+| Operator or service authority is confused with possession of a bootstrap credential | Only the authenticated installation authority through the root-owned local installer/bootstrap channel may issue, rotate, or revoke a credential, and only for the installation's compute-host tuple while the bounded profile is explicitly enabled. The remote bearer credential can perform only exact-tuple `init`/`issue`; mTLS-bound `join` cannot issue credentials or authorize unrelated cloud/provider actions. | Test wrong installation/site/host role, disabled profile, non-root/local-channel denial, remote issuance/revocation attempts, changed tuple, and cross-install credential use before mutation. Verify installation identity and operator outcome are audited without credential bytes. | No implementation or authorization-matrix evidence exists for this proposal. |
+| Network downgrade or certificate/CSR/agent identity substitution | HTTPS configuration cannot fall back to plaintext. Join requires installation-local mTLS and exact CSR, certificate fingerprint, canonical agent and epoch bindings. | Wrong CA/hostname, absent client certificate, expired certificate, substituted CSR/certificate, wrong agent/epoch, or mismatched installation/site must fail before grant consumption/provider mutation. | Existing candidate TLS tests cover a separate TLS surface only; they are not remote-enrollment conformance evidence. |
+| Grant replay, concurrency, or database conflict creates duplicate host/provider authority | Durable conditional transitions and uniqueness bind the installation/site/agent/epoch/CSR tuple; equivalent retry returns only its recorded result. | Race equivalent and conflicting requests under SQLite and PostgreSQL; interrupt between every durable transition; prove at most one agent/provider operation and no cross-binding. | No enrollment grant store, schema, runtime implementation, or conformance evidence exists. |
+| Issuer or provider fails after an unknown outcome | Persist attempt/operation identity first, observe issuer/provider state by that identity before retry, and never describe committed provider mutation as rolled back. | Lose each response around signing and provider mutation; prove no duplicate certificate, agent, or provider object and preserve recoverable durable state. | No remote issuer saga or provider enrollment evidence exists. |
+| A compromised or misconfigured enrolled host lies about identity or capabilities | mTLS proves possession of the bound private key and certificate; it does not prove host integrity or hardware identity. | Review whether the EA claim intentionally excludes measured boot/host attestation and physical-host identity. Test false, malformed and out-of-policy capability declarations. | No remote host enrolled; no attestation claim is made by this proposal. |
+| Secrets or private material leak through diagnostics, audit, errors or recovery | Grant values, tokens, private keys, CSRs, certificate bodies and issuer socket paths remain absent from logs and safe error responses; audit records actor and outcome only. | Capture and scan success, failure, restart, issuer outage and provider-outage logs; verify redaction and audit completeness. | No remote path exists to test. |
+
+The only currently supported enrollment path remains the existing local workflow.
+Remote HTTPS init/issue/join, remote listener exposure, remote host lifecycle,
+host attestation, arbitrary enrollment, plaintext fallback and cross-cloud
+delegation remain unsupported until this contract is independently reviewed,
+accepted through protected governance, implemented and qualified.
+
+Traceability is to SPEC-0052 checks 6 and 11, ADR-0188, ADR-0191, SPEC-0020,
+and the proposed API schema. On protected source 8a4605e7, PR #1300 merged
+ADR-0194 as Proposed; the only recorded approval on that PR was by its author.
+No independent review or implementation evidence is claimed. The host campaign
+therefore records checks 6 and 11 as BLOCKED, not PASS.
+
 ## Required governance and tests
 
 Acceptance requires the companion public contract at
@@ -273,3 +348,70 @@ provider.
 
 Until accepted, the existing bootstrap workflow remains the only supported
 contract and the feature is not enabled for installation or release profiles.
+
+## EA scope finding and disposition
+
+The supported installer path currently enrolls the compute agent on the host
+where the installer runs. `o3k init` and `o3k join` use the local controller
+bootstrap flow for that host. The documented multi-host `o3k join` example is
+not backed by an accepted remote listener, remote grant issuance/delivery
+workflow, or installed multi-host qualification evidence. A URL-shaped
+`O3K_API_URL` and a join CLI command do not establish remote enrollment
+support.
+
+SPEC-0052 currently requires placement across three enrolled hypervisors and
+join/drain/remove/replace of a host. The local-only workflow cannot satisfy
+those acceptance checks. Remote enrollment therefore remains an EA dependency
+for the current profile and checks 6 and 11. This is a scope finding, not
+acceptance of this ADR, security approval, implementation authorization, or
+evidence that remote enrollment has passed. The listener remains disabled and
+remote enrollment remains unsupported until protected contract acceptance,
+implementation, and installed qualification.
+
+The minimum implementation sequence after acceptance is:
+
+1. Reconcile this ADR and `contracts/openapi/remote-enrollment.yaml` with the
+   bootstrap, installation-identity, storage, and execution boundaries.
+2. Add the versioned durable credential/grant/attempt schema and equivalent
+   SQLite/PostgreSQL uniqueness, conditional-transition, rollback, and
+   crash-recovery conformance.
+3. Add a local-only installer operation to create, rotate, and revoke a
+   credential for one approved installation/site/agent/epoch/CSR tuple. It
+   uses the installation authority defined above, stores only a salted
+   verifier, persists expiry and audit identity before delivery, and writes
+   the credential once to an explicitly selected mode-0600 file without
+   placing secret bytes in argv, environment, logs, images, or cloud-init.
+   Revoke/rotate must deny later `init`/`issue` operations. Revoke a grant
+   before provider intent without mutation; once an intent exists, preserve and
+   observe it before deciding whether the grant can become revoked or must
+   complete reconciliation. A completed join is handled by the separate
+   drain/remove/epoch-fencing lifecycle.
+4. Implement server-derived installation authority, a disabled-by-default
+   certificate-validated HTTPS listener, exact-tuple `init`/`issue`, and
+   mTLS `join`; the local bootstrap secret and issuer socket remain unavailable
+   remotely. Enforce bounded request sizes, expiry, attempt limits, and a
+   configured management-network allowlist before credential processing.
+5. Implement conditional grant/issuer/provider transitions, deterministic
+   operation identity, equivalent replay, observe-before-retry for unknown
+   outcomes, bounded expiry/rotation, and safe audit. Keep issuer calls on the
+   local Unix socket and never export host private keys.
+6. Update the installer and agent to generate keys/CSRs on the target, transfer
+   only CSR/public binding data to the local credential operation, accept the
+   credential through a protected mode-0600 file, install the returned
+   certificate atomically, and erase the bootstrap credential after join,
+   revocation, or expiry.
+7. Complete focused independent architecture/security review and negative,
+   process, store-conformance, and restart tests before enabling the listener.
+8. Qualify fresh joins and replay, drain/remove/replace, controller/agent
+   restarts, TLS and credential failures, and foreign-provider preservation on
+   independently identified remote hosts.
+
+No step may enable or advertise remote enrollment before all preceding
+contract, review, and evidence gates pass.
+
+The acceptance scope does not add multiple active controllers, a general
+federation or cross-cloud connector, a public enrollment API, arbitrary
+operator credentials, or remote exposure of local bootstrap authority. If
+the project owner later chooses to defer remote enrollment, a protected
+SPEC-0052 profile change must also replace the three-host placement and remote
+host-replacement checks with explicitly qualified narrower criteria.

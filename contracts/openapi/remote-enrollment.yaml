@@ -46,7 +46,7 @@ paths:
         '401': {description: Missing or invalid per-attempt credential.}
         '403': {description: Authenticated caller lacks enrollment authority.}
         '409': {description: Bound tuple conflicts with an existing grant.}
-        '410': {description: Grant expired or consumed without a matching result.}
+        '410': {description: Grant expired, revoked, or consumed without a matching result.}
         '429': {description: Enrollment rate limit exceeded.}
         '503': {description: Enrollment authority or durable store unavailable.}
   /o3k/v1/bootstrap/issue:
@@ -75,7 +75,7 @@ paths:
         '403': {description: Authenticated caller lacks enrollment authority.}
         '404': {description: Grant not found.}
         '409': {description: Grant binding conflicts with issuance request.}
-        '410': {description: Grant expired or is terminal.}
+        '410': {description: Grant expired, revoked, or is terminal.}
         '503': {description: Issuer outcome or durable state is unavailable; retry requires observation.}
   /o3k/v1/bootstrap/join:
     post:
@@ -105,7 +105,7 @@ paths:
         '403': {description: Authenticated principal lacks enrollment authority.}
         '404': {description: Grant or agent not found.}
         '409': {description: Identity, epoch, certificate, or grant binding conflict.}
-        '410': {description: Grant expired or consumed without matching completion.}
+        '410': {description: Grant expired, revoked, or consumed without matching completion.}
         '503': {description: Durable enrollment or provider result is unavailable.}
 components:
   securitySchemes:
@@ -113,6 +113,11 @@ components:
       type: http
       scheme: bearer
       bearerFormat: installation-scoped, per-attempt credential
+      description: >-
+        A short-lived credential bound to one installation/site/attempt and,
+        on first init, to one agent/epoch/CSR tuple. Equivalent init/issue
+        retries may retrieve the same durable result; a changed tuple is
+        rejected. The credential never authorizes join or another attempt.
     mutualTLS:
       type: mutualTLS
   schemas:
@@ -135,18 +140,18 @@ components:
       additionalProperties: false
       required: [grant_id, agent_id, agent_epoch, csr_sha256, grant_expires_at, state]
       properties:
-        grant_id: {type: string, minLength: 1, maxLength: 256}
+        grant_id: {type: string, format: uuid}
         agent_id: {type: string}
         agent_epoch: {type: string}
         csr_sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
         grant_expires_at: {type: string, format: date-time}
-        state: {type: string, enum: [issued, issuing, certificate_bound, provider_pending, provider_applied, consumed, expired, rejected]}
+        state: {type: string, enum: [issued, issuing, certificate_bound, provider_pending, provider_applied, consumed, expired, revoked, rejected]}
     EnrollmentCertificate:
       type: object
       additionalProperties: false
       required: [grant_id, state, client_certificate_pem, client_certificate_sha256]
       properties:
-        grant_id: {type: string, minLength: 1, maxLength: 256}
+        grant_id: {type: string, format: uuid}
         state: {type: string, const: certificate_bound}
         client_certificate_pem: {type: string}
         client_certificate_sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
@@ -155,7 +160,7 @@ components:
       additionalProperties: false
       required: [grant_id, agent_id, agent_epoch, csr_pem, client_certificate_pem, capabilities]
       properties:
-        grant_id: {type: string, minLength: 1, maxLength: 256}
+        grant_id: {type: string, format: uuid}
         agent_id: {type: string}
         agent_epoch: {type: string}
         csr_pem: {type: string, minLength: 1}
@@ -169,7 +174,7 @@ components:
       additionalProperties: false
       required: [grant_id, state]
       properties:
-        grant_id: {type: string, minLength: 1, maxLength: 256}
+        grant_id: {type: string, format: uuid}
         state: {type: string, enum: [provider_pending, provider_applied, consumed, rejected]}
         provider_id: {type: string, minLength: 1}
         operation_id: {type: string, format: uuid}

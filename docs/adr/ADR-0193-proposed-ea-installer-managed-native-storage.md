@@ -54,6 +54,16 @@ installation identity, canonical whole-disk path, stable udev `ID_SERIAL` or
 and thin-pool UUIDs. A reusable path or major/minor number alone is not stable
 identity. The path and stable identifier must both match on every continuation.
 
+The installer must resolve the operator-supplied path to one opened block
+device and bind the resolved `dev_t`, canonical sysfs device path, and stable
+identifier to the transaction. A missing, empty, duplicated, or changing
+`ID_SERIAL`/`ID_WWN`, or a path that resolves to a different device, is an
+admission failure. The installer must repeat the identity and whole-disk
+checks after acquiring its exclusive transaction lock and immediately before
+each mutation. The lock prevents concurrent O3K installers from racing; it
+does not claim to fence an unrelated privileged LVM writer. Any newly observed
+foreign or changed state therefore stops the transaction before another write.
+
 ### 3. Durable transaction and continuation
 
 The root-owned mode-`0600` transaction is durably published before the first
@@ -78,6 +88,67 @@ automatic cleanup. No installer recovery path deletes, retags, adopts, or
 overwrites foreign storage. State that cannot be proven exact requires the
 documented clean disposable rebuild boundary after preserving external data.
 
+## Threat analysis and qualification traceability
+
+This section makes the proposed contract's security review surface explicit.
+It does not change the proposal's authority or make it normative.
+
+| Threat / asset at risk | Contract boundary and required disposition | Required negative evidence | Current campaign evidence |
+|---|---|---|---|
+| A stale path, replaced disk, or misleading device name targets an operator's unrelated data disk | Bind the explicitly selected canonical whole disk and its stable serial/WWN; recheck both before mutation and continuation. Ambiguous identity fails closed. | Path/serial swap, duplicate serial, changed device mapping, partition/child, mount or signature; prove zero writes to the foreign disk. | Not complete on current candidate. Exact installed read-only state on 716aae26 confirms /dev/vdb and its serial, but does not falsify all replacement/ambiguity cases. |
+| A foreign PV/VG/thin pool spoofs expected names or public tags | Names and tags are not proof of O3K ownership. Require the exact transaction-bound installation/device/PV/VG/pool identities; never adopt or delete foreign objects. | Forged tags and each installation, project, resource, volume, PV, VG and pool mismatch; byte and metadata comparison before/after. | Candidate 716aae26 real-LVM foreign archive evidence/1267-716aae26-real-lvm-foreign.tar.gz, SHA-256 caff8fdb8522b687ab1b713db9ebc9787e96d22e861e290a3a0328cbf5a38c8b: forged-tag, wrong-volume, wrong-project and conflicting cases passed with zero foreign mutations and unchanged canary. Remaining PV/VG/thin-pool identity and ambiguity cases remain open. |
+| Failed or malformed inspection is misread as “blank” | Only explicitly understood command outcomes may establish absence; errors, malformed output, duplicates and unknown states reject before mutation. | Inject command failures, truncated output, duplicate matches and malformed/native UUID values; assert no LVM mutation. | Focused local admission regressions exist; the full installed real-LVM falsification matrix is not complete for 716aae26. |
+| Crash or lost response leaves LVM mutation outcome unknown | Persist the root-owned transaction before mutation, record each identifier before the next phase, inspect by exact identity, and stop on unknown outcomes. No force or automatic cleanup. | Interrupt before/after each PV/VG/pool publication and transaction write; verify exact continuation or fail-closed behavior and preserve foreign state. | Seven-boundary #1268 evidence is from 64a99576, not 716aae26; it cannot satisfy current-candidate evidence. |
+| Installer cleanup destroys operator or foreign workload data | The installer owns only its selected blank disk and its exact transaction. No recovery path may delete, retag, adopt, or overwrite foreign storage. | Preseed unrelated PV/VG/pool and data canary; trigger every failure/cleanup path; compare bytes and metadata. | Four foreign-state cases passed on 716aae26; full cleanup and recovery matrix remains partial. |
+
+The supported operation remains fresh EA initialization of one explicitly
+selected dedicated blank disk by the authenticated EA installer. Arbitrary VG
+adoption, disk discovery, C1/non-EA storage mutation, forced overwrite and
+automatic cleanup remain unsupported.
+
+Before this proposal can become normative, independent reviewers must resolve
+whether the stated recheck and transaction-locking boundaries close device
+replacement/concurrent-installer races, and whether the evidence is sufficient
+for every PV/VG/thin-pool identity and unknown-outcome case. No such resolution
+or acceptance is asserted here. Traceability is to #1267, #1268, SPEC-0052
+checks 3, 14 and 16, and the source-bound campaign evidence identified above.
+
+Each transaction has an unpredictable transaction ID. PV, VG, and thin-pool
+creation attach that ID and the canonical installation identity as LVM tags
+in the creation operation when the LVM command supports it. Tags are
+corroborating evidence only: continuation also requires the durable root-owned
+transaction, exact device binding, native UUIDs, expected object types and
+names, and exact sole-membership relationships. A tag by itself never grants
+ownership or permission to adopt an object.
+
+Before each external mutation, the installer durably records an intent with a
+unique attempt ID and the exact operation, target identity, and expected
+transaction phase. After a crash or unknown command result, recovery first
+performs read-only inspection. It may record an observed PV/VG/pool UUID and
+continue only when exactly one object proves the matching transaction tag,
+target binding, expected type/name, and all prior UUID/membership constraints.
+An absent, partial, duplicated, conflicting, unreadable, or untagged result
+remains blocked for operator-directed clean disposable rebuild; recovery never
+reissues a possibly completed mutation or performs cleanup automatically.
+
+The installer must scan relevant block-device and LVM state read-only before
+admission and continuation. A selected device that has a partition, mount,
+swap use, holder, recognized signature, existing PV, or ambiguous inspection
+is rejected. The expected VG must have exactly the selected PV, and the
+expected thin pool must be the sole thin pool in that VG. Unexpected PVs,
+LVs, tags, names, UUIDs, memberships, command errors, or malformed output
+reject continuation without changing any object. The implementation must not
+attempt foreign-storage cleanup.
+
+Destructive rebuild is a separate, explicit operator action, outside ordinary
+installer retry. It may destroy only objects whose complete transaction
+ownership is proven by the durable transaction, stable device identity, exact
+LVM UUIDs and matching tags, and only after the operator confirms the exact
+canonical device identity. It must not erase a disk, PV, VG, or LV whose
+ownership is absent or ambiguous. If the owned objects cannot be proved, the
+operator must preserve the device and use a separately prepared disposable
+blank disk; no force option or general-purpose wipe path is authorized.
+
 ### 4. Qualification and release gates
 
 The qualification helper authenticates the exact development artifact,
@@ -91,6 +162,35 @@ foreign-state preservation checks, protected review, required CI, and focused
 independent technical/security review. This ADR alone does not establish a
 release claim, accept SPEC-0052 checks, authorize RC2 publication, or permit
 arbitrary existing-storage adoption.
+
+The minimum executable negative-test matrix is:
+
+1. Missing, empty, duplicate, or changed serial/WWN; symlink/path replacement;
+   replacement at the same `/dev` path; and `dev_t`/sysfs mismatch all fail
+   before mutation.
+2. Concurrent O3K installers serialize; an external writer that changes the
+   target between preflight and mutation is detected by the immediate
+   recheck, and no subsequent mutation occurs.
+3. Existing partition, signature, mount, swap, holder, PV, foreign VG/LV,
+   multiple PVs, unexpected LV, duplicate object, malformed inspection output,
+   and inspection command failure are preserved byte-for-byte/state-for-state
+   and rejected.
+4. Inject process termination and unknown command outcome before and after
+   every PV/VG/thin-pool mutation and every durable phase write. Recovery may
+   continue only from an exact, uniquely observed transaction-owned state;
+   otherwise it remains blocked without reissuing a mutation or cleaning up.
+5. Wrong/missing transaction tags, wrong UUID/name/type, extra PV/LV, changed
+   artifact or installation identity, and stale phase fail closed.
+6. Destructive rebuild requires exact typed device confirmation and exact
+   transaction ownership; foreign or ambiguous objects are never deleted,
+   retagged, adopted, or overwritten. Assert that no LVM command uses a force
+   option.
+
+The tests must exercise the command boundary with a stateful fake that can
+represent partial side effects and unknown outcomes; a mock that simply
+repeats the expected implementation result is not sufficient. Real-host
+qualification must additionally demonstrate crash/restart continuation and
+foreign-storage preservation on the selected disposable test device.
 
 ## Consequences
 
