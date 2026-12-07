@@ -249,7 +249,7 @@ components:
       required: [grant_id, state]
       properties:
         grant_id: {type: string, format: uuid}
-        state: {type: string, enum: [provider_pending, provider_applied, consumed, rejected]}
+        state: {type: string, enum: [provider_pending, provider_applied, consumed, rejected, unknown]}
         provider_id: {type: string, minLength: 1}
         operation_id: {type: string, format: uuid}
     RemoteHostReplacementRequest:
@@ -274,7 +274,8 @@ components:
       description: >-
         Exact durable identity binding. Values are opaque identifiers at the
         protocol edge but are resolved against canonical records before a
-        provider mutation; a caller cannot choose or create a provider_id.
+        provider mutation. The provider_id is an expected canonical binding;
+        the caller cannot create, adopt, or select an arbitrary provider.
       properties:
         installation_id: {type: string, minLength: 1}
         site_id: {type: string, minLength: 1}
@@ -286,13 +287,16 @@ components:
     RemoteHostReplacementResult:
       type: object
       additionalProperties: false
-      required: [operation_id, idempotency_key, generation, phase, provider_state, old_identity, new_identity]
+      required: [operation_id, idempotency_key, generation, phase, provider_state, old_identity_fenced, old_identity_revoked, audit_event_id, old_identity, new_identity]
       properties:
         operation_id: {type: string, format: uuid}
         idempotency_key: {type: string}
         generation: {type: integer, minimum: 0}
         phase: {type: string, enum: [accepted, fencing, old_removed, provider_pending, provider_applied, completed, rejected, unknown]}
         provider_state: {type: string, enum: [pending, ready, draining, deleted, unknown]}
+        old_identity_fenced: {type: boolean}
+        old_identity_revoked: {type: boolean}
+        audit_event_id: {type: string, format: uuid}
         old_identity: {$ref: '#/components/schemas/RemoteHostIdentity'}
         new_identity: {$ref: '#/components/schemas/RemoteHostIdentity'}
         blockers:
