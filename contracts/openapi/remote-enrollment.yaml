@@ -288,10 +288,10 @@ components:
       type: object
       additionalProperties: false
       description: >-
-        The result is durable and replay-safe. A `provider_applied` or
+        The result is durable and replay-safe. An `old_removed`,
+        `provider_applied`, or
         `completed` result is valid only when both `old_identity_fenced` and
-        `old_identity_revoked` are true; `old_removed` also requires the old
-        identity to be revoked. `provider_state: ready` is valid only in
+        `old_identity_revoked` are true. `provider_state: ready` is valid only in
         `provider_applied` or `completed` with both flags true. A result with
         either flag false cannot expose the new provider as ready and remains
         pending, rejected, or unknown; an `unknown` phase can never report a
@@ -304,6 +304,7 @@ components:
             required: [phase]
           then:
             properties:
+              old_identity_fenced: {const: true}
               old_identity_revoked: {const: true}
         - if:
             properties:
