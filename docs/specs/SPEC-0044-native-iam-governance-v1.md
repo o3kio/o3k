@@ -182,8 +182,8 @@ project-scoped access token through an authenticated TLS response, assign/remove
 project membership, and disable the qualification principal or project. The
 principal's long-lived authentication credential is separate from the
 short-lived access token, whose immutable integer timestamps satisfy
-`0 < exp - iat <= 900` seconds for the EA qualification, and follows its own reviewed creation and
-rotation policy. The
+`0 < exp - iat <= 900` seconds for the EA qualification. The underlying
+credential follows its own reviewed creation and rotation policy. The
 proposed delivery protocol returns a newly created credential
 secret exactly once in a dedicated authenticated TLS response; only a verifier
 or reference and delivery state are durable. A crash or unknown response moves
