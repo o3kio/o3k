@@ -219,10 +219,13 @@ inspection, and mutation require no privilege expansion.
 ### 3.2 Normative implementation and evidence proposal
 
 The installer uses one stable root-owned lock file at
-`<config>/storage/o3k-storage-transaction.lock` and acquires a non-blocking
-advisory exclusive `flock` on it. The storage directory is root-owned, mode
-`0700`, and the lock is a regular root-owned mode-`0600` file opened without
-following symlinks. During the first authenticated fresh initialization only,
+`<config>/storage/.transaction/o3k-storage-transaction.lock` and acquires a
+non-blocking advisory exclusive `flock` on it. The dedicated transaction
+directory is root-owned, mode `0700`, and the lock is a regular root-owned
+mode-`0600` file opened without following symlinks. The parent
+`<config>/storage` directory that contains the non-secret provider projection
+remains root-owned and traversable/readable by `o3k`; the provider is never
+placed inside `.transaction`. During the first authenticated fresh initialization only,
 the installer may create this lock atomically with root-only `O_CREAT|O_EXCL`
 after validating the parent, then `fsync` the lock and containing directory
 before admitting transaction state or any external mutation; once a

@@ -374,11 +374,15 @@ consistency checks. Independent architecture and security reviewers must
 approve the authority boundary and failure-category mapping before
 implementation.
 
-The normative acceptance proposal is: use a root-owned mode-`0700` storage
-directory and one stable regular root-owned mode-`0600` lock file at
-`<config>/storage/o3k-storage-transaction.lock`, opened without following
-symlinks. During the first authenticated fresh initialization only, create the
-lock atomically with root-only `O_CREAT|O_EXCL` after validating the parent,
+The normative acceptance proposal is: use a root-owned mode-`0700` dedicated
+transaction directory at `<config>/storage/.transaction` and one stable
+regular root-owned mode-`0600` lock file at
+`<config>/storage/.transaction/o3k-storage-transaction.lock`, opened without
+following symlinks. The parent `<config>/storage` directory that contains the
+non-secret provider projection remains root-owned and traversable/readable by
+`o3k`; the projection is never placed inside `.transaction`. During the first
+authenticated fresh initialization only, create the lock atomically with
+root-only `O_CREAT|O_EXCL` after validating the parent,
 then `fsync` the lock and containing directory before admitting transaction
 state or any external mutation; once a transaction or ownership record exists,
 a missing, replaced,
