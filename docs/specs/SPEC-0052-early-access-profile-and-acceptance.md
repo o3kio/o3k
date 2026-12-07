@@ -339,6 +339,85 @@ assert no mutation on rejection and no force options. Stateful command-boundary
 fakes must model partial effects; real-host evidence must show restart
 continuation and foreign-state preservation on a disposable device.
 
+The acceptance artifact must also prove that the transaction lock and all
+transaction/intent/phase/audit records reside under the root-only
+`<config>/storage/.transaction` directory, while the non-secret scope
+projection remains in its sibling storage directory. The transaction lock is
+installation-scoped, root-owned, bounded, and never auto-broken; concurrent
+O3K installers receive a busy result without mutation. Transaction and intent
+records must be flushed to stable storage before the next external mutation.
+The evidence must include the exact command/output fixtures accepted as a
+successful empty inspection and show that every error, timeout, malformed
+record, duplicate, or unknown result fails closed.
+
+Any disposable rebuild evidence must include an audit record containing the
+canonical path, `dev_t`, sysfs identity, stable serial/WWN, transaction ID, and
+all object UUIDs. The test must prove that rebuild commands target only those
+proven transaction-owned objects and reject whole-disk wipes, wildcard or
+name-only selection, force flags, foreign objects, and ambiguous ownership.
+The ordinary installer path must have no rebuild capability.
+
+The accepted storage contract must define the installer-to-provider handoff:
+an atomically published non-secret `o3k-storage-scope-v1` record, owned by
+`root:o3k` with mode `0640`, binds the
+installation/site, artifact, canonical device identity, PV/VG/thin-pool UUIDs,
+names/types, sole-membership relations, and existing O3K ownership markers.
+The provider must verify the record and existing marker binding at startup and
+re-verify exact read-only PV/VG/LV identity and membership before each inspect
+or mutation. Missing, stale, malformed, unreadable, mismatched, or ambiguous
+records fail closed before mutation. The record is a local configuration
+handoff and introduces no new network, environment, command-line, or secret
+delivery channel. Credential and ownership-key files remain root-only. An
+installed-account regression must read and validate the projection as `o3k`,
+reject root-only or malformed projections, reject symlink replacement and
+group/world-writable parent directories, and prove no privilege expansion is
+needed. Provider reads must use a regular non-symlink open (`O_NOFOLLOW` or
+equivalent), bounded schema input, and pre/post device/inode/owner/mode/size
+consistency checks. Independent architecture and security reviewers must
+approve the authority boundary and failure-category mapping before
+implementation.
+
+The normative acceptance proposal is: use a root-owned mode-`0700` dedicated
+transaction directory at `<config>/storage/.transaction` and one stable
+regular root-owned mode-`0600` lock file at
+`<config>/storage/.transaction/o3k-storage-transaction.lock`, opened without
+following symlinks. The parent `<config>/storage` directory that contains the
+non-secret provider projection remains root-owned and traversable/readable by
+`o3k`; the projection is never placed inside `.transaction`. During the first
+authenticated fresh initialization only, create `.transaction` with a
+directory-relative no-symlink operation, root ownership, and mode `0700`, then
+flush its parent directory before creating the lock; an existing
+`.transaction` with any other type, owner, or mode fails closed. Create the lock
+atomically with root-only `O_CREAT|O_EXCL` after validating the parent,
+then `fsync` the lock and containing directory before admitting transaction
+state or any external mutation; once a transaction or ownership record exists,
+a missing, replaced,
+non-regular, or permission-invalid lock fails closed. A user-writable parent
+always fails closed. Open each parent component as a directory without
+following symlinks, verify root ownership and non-group/world-writable mode,
+and hold the validated directory descriptor while opening the lock so a path
+swap cannot redirect lock acquisition. Acquire a non-blocking advisory
+exclusive `flock`, held across recheck, mutation, and post-mutation observation.
+The kernel releases it on process exit or reboot; persistent transaction state
+is observed before safe continuation, and no stale-lock deletion, blind retry,
+or destructive action is authorized. Flush intent and phase records with file
+and directory `fsync` before mutation. Each recovery record must carry the
+same transaction identity, a strictly monotonic phase, and a unique attempt
+ID; phase regression, duplicate attempt, or identity mismatch fails closed.
+Accept only the strict successful-empty
+forms and native LVM UUID grammar defined by ADR-0193 §3.2; all other reports
+fail closed. Disposable rebuild requires the typed root-only
+`o3k-disposable-rebuild-v1` confirmation, complete ownership proof, duplicate
+confirmation, expiry, and audit digest, and is unreachable from install/retry.
+
+Executable acceptance must cover lock races, lock symlink/replacement and
+user-writable-parent rejection, stale reboot state, fsync fault
+boundaries, every rejected output/UUID form, duplicate or extra LVM rows,
+unknown outcomes before/after each mutation, and typed rebuild rejection of
+foreign/ambiguous/wildcard/force targets. Evidence maps to SPEC-0052 checks 3,
+14, and 16 and records the exact candidate/artifact identity. These are
+proposed minimums pending independent architecture and security decisions.
+
 ### Proposed ADR-0194 EA dependency decision
 
 The existing supported installer enrollment is local to the installed host.

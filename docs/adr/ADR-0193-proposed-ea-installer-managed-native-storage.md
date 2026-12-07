@@ -66,8 +66,11 @@ foreign or changed state therefore stops the transaction before another write.
 
 ### 3. Durable transaction and continuation
 
-The root-owned mode-`0600` transaction is durably published before the first
-LVM mutation. Its phases are `disk-selected`, `pv-created`, `vg-created`,
+All transaction, intent, phase, and audit records reside under the dedicated
+root-only `<config>/storage/.transaction` directory; the sibling storage
+directory remains the location for the non-secret provider projection. The
+root-owned mode-`0600` transaction is durably published before the first LVM
+mutation. Its phases are `disk-selected`, `pv-created`, `vg-created`,
 `pool-created`, and `owned`. Each phase records the corresponding identifier
 before the next mutation is permitted. UUID values use the native LVM CLI
 format: seven base-62 groups (`6-4-4-4-4-4-6`) with the LVM alphabet
@@ -80,6 +83,16 @@ expected fresh VG. The expected logical volume must be the sole thin pool in
 that VG, with the expected name, native UUID, and thin-pool type. Foreign,
 conflicting, incomplete, unreadable, malformed, or ambiguous state is rejected
 before any further mutation.
+
+The transaction lock is installation-scoped, root-owned, and held from the
+first admission recheck through the corresponding LVM command and post-command
+observation. Lock acquisition is bounded and fail-closed; a stale lock is
+never broken automatically. The transaction file, its parent directory, and
+each intent/phase record must be flushed to stable storage before the installer
+can issue the next external mutation. A second O3K installer receives a
+retryable busy result and must not inspect or mutate through the first
+installer's transaction. This lock does not fence an unrelated privileged LVM
+writer, so the immediate identity/state recheck remains mandatory.
 
 LVM mutations must not use force options to overwrite existing state. A
 failed mutation or failed post-mutation inspection has an unknown outcome and
@@ -148,6 +161,136 @@ canonical device identity. It must not erase a disk, PV, VG, or LV whose
 ownership is absent or ambiguous. If the owned objects cannot be proved, the
 operator must preserve the device and use a separately prepared disposable
 blank disk; no force option or general-purpose wipe path is authorized.
+
+The rebuild confirmation records the canonical path, `dev_t`, sysfs identity,
+stable serial/WWN, transaction ID, and every object UUID in the audit event.
+The command set is limited to the proven transaction-owned objects; a whole
+disk wipe, wildcard, name-only selection, or force flag is invalid. The normal
+installer has no path to invoke this action.
+
+### 3.1 Provider scope handoff
+
+After the `owned` phase, the installer atomically publishes one
+`o3k-storage-scope-v1` record through the existing root-owned installation
+configuration handoff. The record contains the transaction ID, authenticated
+installation/site identity, release artifact digest, canonical device binding
+(`dev_t`, sysfs path, stable serial/WWN), PV/VG/thin-pool native UUIDs, the
+expected VG/pool names and types, sole-PV/sole-thin-pool membership, and the
+already accepted O3K scope/ownership markers. Because the in-process provider
+is consumed by `o3kd.service` under the installed `o3k:o3k` account, this
+non-secret projection is root-owned, group `o3k`, mode `0640`, atomically
+replaced, and flushed before the provider may be started. The ownership key,
+credential material, and other secret-bearing files remain separate root-only
+records and are never group-readable. This is a local configuration record,
+not a new network, environment-variable, command-line, or secret-delivery
+channel; no privilege or group-membership expansion is authorized.
+
+The containing configuration directory and its parents must be root-owned and
+not group/world-writable, with only the `o3k` traversal/read permission needed
+for this projection. The provider opens the projection as a regular file with
+`O_NOFOLLOW` (or an equivalent no-symlink guarantee), bounds the read size, and
+performs pre-read and post-read `fstat` checks. Device/inode, owner, mode, and
+size must remain identical and the file must remain non-symlink throughout the
+read; any replacement or TOCTOU discrepancy fails closed before provider use.
+The projection contains no credential, ownership key, or other secret.
+
+The provider reads the record only at startup and on every restart/reconnect.
+It verifies ownership, mode, schema, artifact and installation identity, and
+recomputes the existing marker binding with the already configured ownership
+secret. Before every inspect or mutation it performs read-only `pvs`, `vgs`,
+and `lvs` checks and requires exactly one matching device, PV, VG, and
+thin-pool UUID with the recorded names, types, and sole-membership relations.
+The record and live observations must agree; tags remain corroborating
+evidence, never authority by themselves.
+
+Missing, stale, malformed, duplicate, unreadable, permission-invalid,
+artifact-mismatched, installation-mismatched, or membership-ambiguous records
+fail closed as `ForeignResource`/`Unavailable` before any provider mutation.
+The provider does not recreate, repair, adopt, retag, delete, or overwrite a
+scope record or LVM object. A reviewer must decide whether this existing local
+configuration handoff is an acceptable authenticated authority boundary and
+which exact provider failure category is required for each record-invalid case;
+this amendment does not claim that decision has been made.
+
+Acceptance must include an installed-account regression that reads and
+validates the projection as `o3k`, rejects root-only or malformed projections,
+rejects symlink replacement, writable parent directories, file replacement or
+size changes during bounded reads, and confirms that credentials and ownership
+keys remain inaccessible. The test must prove that startup, admission,
+inspection, and mutation require no privilege expansion.
+
+### 3.2 Normative implementation and evidence proposal
+
+The installer uses one stable root-owned lock file at
+`<config>/storage/.transaction/o3k-storage-transaction.lock` and acquires a
+non-blocking advisory exclusive `flock` on it. The dedicated transaction
+directory is root-owned, mode `0700`, and the lock is a regular root-owned
+mode-`0600` file opened without following symlinks. The parent
+`<config>/storage` directory that contains the non-secret provider projection
+remains root-owned and traversable/readable by `o3k`; the provider is never
+placed inside `.transaction`. During the first authenticated fresh initialization
+only, create `.transaction` with a directory-relative no-symlink operation,
+root ownership, and mode `0700`, then flush its parent directory before creating
+the lock; an existing `.transaction` with any other type, owner, or mode fails
+closed. Create the lock atomically with root-only `O_CREAT|O_EXCL` after
+validating the parent, then `fsync` the lock and containing directory
+before admitting transaction state or any external mutation; once a
+transaction or ownership record exists, a
+missing, replaced, non-regular, or permission-invalid lock path fails closed.
+The installer must not create or follow a lock through a user-writable parent.
+Each parent component is opened as a directory without following symlinks and
+checked for root ownership and non-group/world-writable mode before the lock is
+opened; the held directory descriptor prevents a path swap during acquisition.
+The lock is held from the post-lock admission
+recheck through the LVM command and post-command read-only observation. A
+second installer returns `busy` without inspection or mutation. The kernel
+releases the advisory lock on process exit or reboot; no stale-lock deletion or
+break procedure exists. Persistent transaction state remains authoritative:
+after reacquiring the lock, recovery must observe the recorded phase and live
+LVM state before any continuation. An unknown outcome never authorizes a
+destructive action or blind retry.
+
+Before each external mutation, write the intent and expected phase to a
+temporary file in the same directory, `fsync` the file, atomically rename it,
+then `fsync` the directory. Only after that boundary may the LVM command run.
+After the command, perform read-only observation, append the observed native
+UUID/result to a new transaction record with a strictly monotonic phase and
+unique attempt ID, `fsync` file and directory, and only then release the lock.
+A recovery record with a phase regression, duplicate attempt ID, or mismatched
+transaction identity is malformed and blocks continuation. A lost response
+remains unknown until this observation proves one exact transaction-owned
+result.
+
+The only accepted “empty” LVM outputs are a successful (`exit 0`) report with
+zero non-whitespace bytes for optional absence queries, or a successful report
+containing exactly one record whose fields match the requested object. For
+`findmnt`, exit 1 with empty output means no mount; every other non-zero exit
+fails closed. For `blkid --probe`, exit 2 with empty output means no signature;
+every other result fails closed. `pvs`, `vgs`, and `lvs` errors, timeouts,
+multiple rows, extra fields, malformed JSON, duplicate keys, or non-empty
+unexpected output are unknown/ambiguous and stop before mutation.
+
+Native LVM UUIDs must match exactly
+`^[A-Za-z0-9!#]{6}(-[A-Za-z0-9!#]{4}){5}-[A-Za-z0-9!#]{6}$`; RFC-4122 UUIDs,
+whitespace, case normalization, and alternate separators are invalid. Reports
+must prove one selected PV, one VG containing only that PV, and one expected LV
+whose type is thin-pool; all recorded UUIDs, names, and memberships must match.
+
+Disposable rebuild is not an installer retry mode or an environment-variable
+switch. It requires a typed, root-only operator action containing the literal
+operation `o3k-disposable-rebuild-v1`, canonical path, `dev_t`, sysfs identity,
+serial/WWN, transaction ID, every object UUID, reason, and expiry. The action
+is accepted only after a fresh read-only proof of complete ownership and a
+second explicit confirmation of the same typed payload. Audit records contain
+the payload digest, actor, timestamp, and result. Any mismatch, expiry,
+ambiguity, foreign object, wildcard/name-only target, or force flag rejects;
+ordinary install/retry code has no call path to this action.
+
+The recommended reviewer decision is to accept these boundaries as the minimum
+EA contract. Rejecting or changing them requires naming the replacement lock,
+durability, output grammar, or destructive-action boundary and providing
+equivalent negative evidence; no implementation may proceed on an unstated
+alternative.
 
 ### 4. Qualification and release gates
 
