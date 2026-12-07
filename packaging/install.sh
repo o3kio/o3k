@@ -82,7 +82,7 @@ if [[ "$ROLE" == compute && "$PROFILE" != libvirt ]]; then
   exit 2
 fi
 if [[ "$ROLE" == compute ]]; then
-  echo "compute role is unavailable: authenticated remote enrollment is not implemented" >&2
+  echo "compute role is unavailable: authenticated remote enrollment (ADR-0194) requires the operator-managed init/issue/join flow; the installer orchestration for a remote compute role remains disabled by default" >&2
   exit 2
 fi
 if [[ ! "$CONTROLLER_ENDPOINT" =~ ^https://([^/:]+|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?(/[^[:space:]]*)?$ ]]; then
@@ -1703,6 +1703,27 @@ if [[ "$PROFILE" == libvirt ]]; then
     for setting in \
       "O3K_ENROLLMENT_LISTEN_ADDR=127.0.0.1:19443" \
       "O3K_ENROLLMENT_SIGNER=$O3K_ENROLLMENT_SIGNER"; do
+      o3k_upsert_env_setting "$ENV_FILE" "$setting"
+    done
+  fi
+  # The ADR-0194 remote enrollment management listener stays disabled unless
+  # the operator explicitly enables the bounded profile AND supplies the
+  # certificate-validated TLS material plus management-network policy. There
+  # is no plaintext fallback and no default remote exposure.
+  if [[ "$EA_INSTALL" == 1 && "${O3K_EA_REMOTE_ENROLLMENT:-0}" == 1 ]]; then
+    : "${O3K_REMOTE_ENROLLMENT_TLS_SERVER_CERTIFICATE:?remote enrollment requires O3K_REMOTE_ENROLLMENT_TLS_SERVER_CERTIFICATE}"
+    : "${O3K_REMOTE_ENROLLMENT_TLS_SERVER_PRIVATE_KEY:?remote enrollment requires O3K_REMOTE_ENROLLMENT_TLS_SERVER_PRIVATE_KEY}"
+    : "${O3K_REMOTE_ENROLLMENT_TLS_CLIENT_CA:?remote enrollment requires O3K_REMOTE_ENROLLMENT_TLS_CLIENT_CA}"
+    [[ "$O3K_REMOTE_ENROLLMENT_TLS_SERVER_CERTIFICATE" == /* && "$O3K_REMOTE_ENROLLMENT_TLS_SERVER_PRIVATE_KEY" == /* && "$O3K_REMOTE_ENROLLMENT_TLS_CLIENT_CA" == /* ]] || {
+      echo "remote enrollment TLS paths must be absolute" >&2; exit 2;
+    }
+    O3K_REMOTE_ENROLLMENT_LISTEN_ADDR="${O3K_REMOTE_ENROLLMENT_LISTEN_ADDR:-0.0.0.0:9443}"
+    for setting in \
+      "O3K_REMOTE_ENROLLMENT_LISTEN_ADDR=$O3K_REMOTE_ENROLLMENT_LISTEN_ADDR" \
+      "O3K_REMOTE_ENROLLMENT_TLS_SERVER_CERTIFICATE=$O3K_REMOTE_ENROLLMENT_TLS_SERVER_CERTIFICATE" \
+      "O3K_REMOTE_ENROLLMENT_TLS_SERVER_PRIVATE_KEY=$O3K_REMOTE_ENROLLMENT_TLS_SERVER_PRIVATE_KEY" \
+      "O3K_REMOTE_ENROLLMENT_TLS_CLIENT_CA=$O3K_REMOTE_ENROLLMENT_TLS_CLIENT_CA" \
+      "O3K_REMOTE_ENROLLMENT_MANAGEMENT_CIDRS=${O3K_REMOTE_ENROLLMENT_MANAGEMENT_CIDRS:-}"; do
       o3k_upsert_env_setting "$ENV_FILE" "$setting"
     done
   fi

@@ -213,6 +213,38 @@ enum Commands {
         #[arg(long, default_value_t = 0)]
         disk_gb: u64,
     },
+    /// ADR-0194 remote enrollment credential authority (root-only, local).
+    EnrollmentCredential {
+        #[command(subcommand)]
+        action: EnrollmentCredentialAction,
+    },
+    /// ADR-0194 remote enrollment: init/issue over validated HTTPS and mTLS
+    /// join from the target host, erasing the credential after success.
+    EnrollRemote {
+        /// Controller management endpoint (https://host:9443); an https
+        /// configuration never falls back to plaintext.
+        #[arg(long)]
+        controller: String,
+        /// Mode-0600 file holding the per-attempt bootstrap credential.
+        #[arg(long)]
+        credential_file: std::path::PathBuf,
+        #[arg(long)]
+        agent_id: String,
+        #[arg(long)]
+        agent_epoch: String,
+        /// Directory receiving the atomic enrollment key/certificate install.
+        #[arg(long)]
+        out_dir: std::path::PathBuf,
+        /// PEM CA pinning the controller's TLS server certificate.
+        #[arg(long)]
+        server_ca_file: Option<std::path::PathBuf>,
+        #[arg(long, default_value_t = 1)]
+        vcpus: u64,
+        #[arg(long, default_value_t = 1024)]
+        memory_mb: u64,
+        #[arg(long, default_value_t = 10)]
+        disk_gb: u64,
+    },
     /// Signed backup artifacts (PP.6): capture and stage an encrypted artifact,
     /// then publish it after detached offline Ed25519 signing and verification
     #[cfg(target_os = "linux")]
@@ -229,6 +261,52 @@ enum Commands {
 }
 
 #[cfg(target_os = "linux")]
+#[derive(Subcommand)]
+enum EnrollmentCredentialAction {
+    /// Create a per-attempt installation-scoped bootstrap credential and
+    /// write it once to an explicitly selected mode-0600 file (root-only).
+    Create {
+        #[arg(long)]
+        agent_id: Option<String>,
+        #[arg(long)]
+        agent_epoch: Option<String>,
+        /// Optional pin to one exact CSR fingerprint.
+        #[arg(long)]
+        csr_sha256: Option<String>,
+        #[arg(long)]
+        ttl_seconds: Option<u64>,
+        /// Mode-0600 output file receiving the credential.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        #[arg(long)]
+        api_url: Option<String>,
+    },
+    /// Revoke every outstanding credential for the host tuple and issue a new
+    /// one through the same operator authority (root-only).
+    Rotate {
+        #[arg(long)]
+        agent_id: String,
+        #[arg(long)]
+        agent_epoch: String,
+        #[arg(long)]
+        csr_sha256: Option<String>,
+        #[arg(long)]
+        ttl_seconds: Option<u64>,
+        #[arg(long)]
+        out: std::path::PathBuf,
+        #[arg(long)]
+        api_url: Option<String>,
+    },
+    /// Revoke one credential; later init/issue with it is denied and its
+    /// pre-provider grants become revoked (root-only).
+    Revoke {
+        #[arg(long)]
+        credential_id: String,
+        #[arg(long)]
+        api_url: Option<String>,
+    },
+}
+
 #[derive(Subcommand)]
 enum BackupCommand {
     /// Capture an authenticated backup artifact. The command holds the
@@ -681,6 +759,66 @@ fn main() -> ExitCode {
                 disk_gb,
             )
         })()),
+        Commands::EnrollmentCredential { action } => match action {
+            EnrollmentCredentialAction::Create {
+                agent_id,
+                agent_epoch,
+                csr_sha256,
+                ttl_seconds,
+                out,
+                api_url,
+            } => handle_result(o3k::remote_enrollment_cli::credential_create(
+                api_url.as_deref(),
+                agent_id.as_deref(),
+                agent_epoch.as_deref(),
+                csr_sha256.as_deref(),
+                ttl_seconds,
+                &out,
+            )),
+            EnrollmentCredentialAction::Rotate {
+                agent_id,
+                agent_epoch,
+                csr_sha256,
+                ttl_seconds,
+                out,
+                api_url,
+            } => handle_result(o3k::remote_enrollment_cli::credential_rotate(
+                api_url.as_deref(),
+                &agent_id,
+                &agent_epoch,
+                csr_sha256.as_deref(),
+                ttl_seconds,
+                &out,
+            )),
+            EnrollmentCredentialAction::Revoke {
+                credential_id,
+                api_url,
+            } => handle_result(o3k::remote_enrollment_cli::credential_revoke(
+                api_url.as_deref(),
+                &credential_id,
+            )),
+        },
+        Commands::EnrollRemote {
+            controller,
+            credential_file,
+            agent_id,
+            agent_epoch,
+            out_dir,
+            server_ca_file,
+            vcpus,
+            memory_mb,
+            disk_gb,
+        } => handle_result(o3k::remote_enrollment_cli::enroll_remote(
+            &controller,
+            &credential_file,
+            &agent_id,
+            &agent_epoch,
+            &out_dir,
+            server_ca_file.as_deref(),
+            vcpus,
+            memory_mb,
+            disk_gb,
+        )),
         #[cfg(target_os = "linux")]
         Commands::Restore { command } => match command {
             RestoreCommand::Preflight { artifact, target } => {

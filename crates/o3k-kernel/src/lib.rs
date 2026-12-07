@@ -30,6 +30,7 @@ pub mod operation;
 pub mod principal;
 pub mod quota;
 pub mod registry;
+pub mod remote_enrollment;
 pub mod resource;
 pub mod scope;
 
@@ -94,6 +95,10 @@ pub use quota::{
 pub use registry::{
     ApiSurface, EndpointTemplate, KernelRegistry, KeystoneCatalogEndpoint, KeystoneCatalogService,
     ServiceDescriptor, ServiceId, ServiceNamespace, ServiceOwnership,
+};
+pub use remote_enrollment::{
+    RemoteCredentialState, RemoteEnrollmentError, RemoteGrantState, RemoteHostIdentity,
+    ReplacementPhase,
 };
 pub use resource::{ResourceId, ResourceTarget, ResourceType};
 pub use scope::{OwnershipScope, ScopeId, ScopeKind};

@@ -88,9 +88,10 @@ pub use domain::records::{
     PlacementCapacityClassRecord, PlacementCapacitySummary, PlacementIntentRecord,
     PlacementInventoryRecord, PlacementProviderMetadata, PlacementProviderRecord,
     PlacementProviderStateRecord, PlacementReconcileRecord, PlacementResourceRecord, PortRecord,
-    ProviderMutationContext, ProviderReference, ResourceRecord, SecurityGroupBindingRecord,
-    SecurityGroupRecord, SecurityGroupRuleRecord, StoredIdempotencyReservation, SubnetRecord,
-    VolumeAttachmentRecord,
+    ProviderMutationContext, ProviderReference, RemoteEnrollmentCredentialRecord,
+    RemoteEnrollmentGrantRecord, RemoteHostReplacementRecord, RemoteHostReplacementRequestRecord,
+    ResourceRecord, SecurityGroupBindingRecord, SecurityGroupRecord, SecurityGroupRuleRecord,
+    StoredIdempotencyReservation, SubnetRecord, VolumeAttachmentRecord,
 };
 pub(crate) use domain::records::{legacy_policy_records, validate_canonical_lifecycle_update};
 pub use domain::state::{
@@ -107,7 +108,7 @@ pub(crate) use port::durable::{
 pub use port::service_repos::{
     AuditRepository, BootstrapRepository, BuildingBlockRepository, CompositionRepository,
     ComputeRepository, IdentityRepository, ImageRepository, KeypairRepository, NetworkRepository,
-    PlacementRepository, VolumeAttachmentRepository,
+    PlacementRepository, RemoteEnrollmentRepository, VolumeAttachmentRepository,
 };
 /// Maximum attempts for an observation update contended by a concurrent
 /// SQLite writer. BEGIN IMMEDIATE makes the configured busy_timeout apply, so

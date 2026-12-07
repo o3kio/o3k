@@ -41,6 +41,11 @@ pub enum ErrorCode {
     ResourceNotFound,
     /// The requested operation conflicts with current resource state.
     Conflict,
+    /// The resource is no longer available (expired, revoked, or consumed
+    /// without a recorded completion).
+    Gone,
+    /// A certificate, CSR, epoch, or identity binding mismatch.
+    UnprocessableEntity,
     /// Request too large or pagination limit exceeded.
     RequestTooLarge,
     /// Malformed pagination cursor.
@@ -63,6 +68,8 @@ impl ErrorCode {
             Self::Forbidden => StatusCode::FORBIDDEN,
             Self::ResourceNotFound => StatusCode::NOT_FOUND,
             Self::Conflict => StatusCode::CONFLICT,
+            Self::Gone => StatusCode::GONE,
+            Self::UnprocessableEntity => StatusCode::UNPROCESSABLE_ENTITY,
             Self::RequestTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::InvalidCursor => StatusCode::BAD_REQUEST,
             Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -80,6 +87,8 @@ impl ErrorCode {
             Self::Forbidden => "Forbidden",
             Self::ResourceNotFound => "Resource Not Found",
             Self::Conflict => "Conflict",
+            Self::Gone => "Gone",
+            Self::UnprocessableEntity => "Unprocessable Entity",
             Self::RequestTooLarge => "Request Too Large",
             Self::InvalidCursor => "Invalid Cursor",
             Self::UnsupportedMediaType => "Unsupported Media Type",
@@ -98,6 +107,8 @@ impl ErrorCode {
             Self::Forbidden => "FORBIDDEN",
             Self::ResourceNotFound => "RESOURCE_NOT_FOUND",
             Self::Conflict => "CONFLICT",
+            Self::Gone => "GONE",
+            Self::UnprocessableEntity => "UNPROCESSABLE_ENTITY",
             Self::RequestTooLarge => "REQUEST_TOO_LARGE",
             Self::InvalidCursor => "INVALID_CURSOR",
             Self::UnsupportedMediaType => "UNSUPPORTED_MEDIA_TYPE",

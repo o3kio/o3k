@@ -37,6 +37,7 @@ pub mod network;
 pub mod operation;
 pub mod pagination;
 pub mod quota;
+pub mod remote_enrollment;
 pub mod resource;
 pub mod resource_contract;
 pub mod topology;
@@ -83,6 +84,14 @@ pub struct NativeApiState {
     pub composition_reader: Option<Arc<dyn composition::CompositionReader>>,
     pub building_block_reader: Option<Arc<dyn building_block::BuildingBlockReader>>,
     pub bootstrap_workflow: Option<Arc<dyn bootstrap::BootstrapWorkflow>>,
+    /// ADR-0194 remote enrollment authority (`init`/`issue`/mTLS `join`).
+    /// Mounted only on the dedicated remote HTTPS management listener.
+    pub remote_enrollment_workflow: Option<Arc<dyn remote_enrollment::RemoteEnrollmentWorkflow>>,
+    /// Local-only installer credential authority (create/rotate/revoke).
+    /// Mounted only on the local bootstrap channel.
+    pub remote_credential_authority: Option<Arc<dyn remote_enrollment::RemoteCredentialAuthority>>,
+    /// Bounded two-identity host replacement authority (operator action).
+    pub host_replacement_workflow: Option<Arc<dyn remote_enrollment::HostReplacementWorkflow>>,
 }
 
 impl NativeApiState {
@@ -169,6 +178,9 @@ impl NativeApiState {
             composition_reader: None,
             building_block_reader: None,
             bootstrap_workflow: None,
+            remote_enrollment_workflow: None,
+            remote_credential_authority: None,
+            host_replacement_workflow: None,
         })
     }
 
@@ -196,6 +208,33 @@ impl NativeApiState {
         workflow: Arc<dyn bootstrap::BootstrapWorkflow>,
     ) -> Self {
         self.bootstrap_workflow = Some(workflow);
+        self
+    }
+
+    #[must_use]
+    pub fn with_remote_enrollment_workflow(
+        mut self,
+        workflow: Arc<dyn remote_enrollment::RemoteEnrollmentWorkflow>,
+    ) -> Self {
+        self.remote_enrollment_workflow = Some(workflow);
+        self
+    }
+
+    #[must_use]
+    pub fn with_remote_credential_authority(
+        mut self,
+        authority: Arc<dyn remote_enrollment::RemoteCredentialAuthority>,
+    ) -> Self {
+        self.remote_credential_authority = Some(authority);
+        self
+    }
+
+    #[must_use]
+    pub fn with_host_replacement_workflow(
+        mut self,
+        workflow: Arc<dyn remote_enrollment::HostReplacementWorkflow>,
+    ) -> Self {
+        self.host_replacement_workflow = Some(workflow);
         self
     }
 
@@ -331,6 +370,18 @@ pub fn router(state: NativeApiState) -> Router {
         .route("/bootstrap/init", post(bootstrap::init))
         .route("/bootstrap/join", post(bootstrap::join))
         .route(
+            "/bootstrap/credentials",
+            post(remote_enrollment::create_credential),
+        )
+        .route(
+            "/bootstrap/credentials/rotate",
+            post(remote_enrollment::rotate_credential),
+        )
+        .route(
+            "/bootstrap/credentials/revoke",
+            post(remote_enrollment::revoke_credential),
+        )
+        .route(
             "/identity/scopes",
             post(identity::discover_federated_scopes),
         )
@@ -349,6 +400,10 @@ pub fn router(state: NativeApiState) -> Router {
             get(building_block::list).post(building_block::enroll),
         )
         .route("/operator/building-blocks/{id}", get(building_block::show))
+        .route(
+            "/operator/building-blocks/{id}/actions/replace",
+            post(remote_enrollment::replace),
+        )
         .route(
             "/operator/building-blocks/{id}/actions/{action_name}",
             post(building_block::action),
@@ -532,6 +587,9 @@ pub async fn api_root() -> Json<ApiRootResponse> {
             "/o3k/v1/identity/tokens",
             "/o3k/v1/identity/scopes",
             "/o3k/v1/identity/me",
+            "/o3k/v1/bootstrap/credentials",
+            "/o3k/v1/bootstrap/credentials/rotate",
+            "/o3k/v1/bootstrap/credentials/revoke",
             "/o3k/v1/operator/profile",
             "/o3k/v1/operator/building-blocks",
             "/o3k/v1/operator/building-blocks/{id}",
