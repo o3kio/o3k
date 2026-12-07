@@ -253,36 +253,56 @@ fn doctor_fails_closed_for_missing_unreadable_and_malformed_profile_projection()
     fs::create_dir(&config_dir)?;
     fs::set_permissions(&config_dir, fs::Permissions::from_mode(0o755))?;
     let config = config_dir.join("doctor-profile.json");
-    write_doctor_profile(&config_dir, &fixture.0.join("data"), "postgres")?;
-    RootFixture::chown(&config, 0, 0)?;
-    fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
     let data_dir = fixture.0.join("data");
     let prefix_dir = fixture.0.join("prefix");
-
-    for (name, prepare) in [
-        ("unreadable", 0_u8),
-        ("wrong owner", 1_u8),
-        ("malformed", 2_u8),
-        ("missing", 3_u8),
+    for case in [
+        "unreadable",
+        "wrong group",
+        "wrong owner",
+        "malformed",
+        "missing",
+        "symlink",
+        "unknown field",
+        "duplicate key",
+        "credential-bearing URL",
     ] {
-        match prepare {
-            0 => fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?,
-            1 => {
-                RootFixture::chown(&config, 0, 0)?;
-                fs::set_permissions(&config, fs::Permissions::from_mode(0o640))?;
+        write_doctor_profile(&config_dir, &data_dir, "postgres")?;
+        match case {
+            "unreadable" => fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?,
+            "wrong group" => RootFixture::chown(&config, 0, 0)?,
+            "wrong owner" => RootFixture::chown(&config, uid, gid)?,
+            "malformed" => fs::write(&config, b"{")?,
+            "missing" => fs::remove_file(&config)?,
+            "symlink" => {
+                let target = config_dir.join("valid-profile");
+                fs::rename(&config, &target)?;
+                std::os::unix::fs::symlink(target, &config)?;
             }
-            2 => {
-                fs::set_permissions(&config, fs::Permissions::from_mode(0o640))?;
-                fs::write(&config, b"{\"format\":\"o3k-doctor-profile-v1\",\"database_backend\":\"postgres\",\"database_url\":\"postgresql://o3k:secret@localhost/o3k\"}")?;
+            "duplicate key" | "unknown field" => {
+                let original = fs::read_to_string(&config)?;
+                let field = if case == "duplicate key" {
+                    "database_backend"
+                } else {
+                    "unknown"
+                };
+                fs::write(
+                    &config,
+                    original.replacen('{', &format!(r#"{{"{field}":"postgres","#), 1),
+                )?;
             }
-            3 => fs::remove_file(&config)?,
+            "credential-bearing URL" => {
+                let original = fs::read_to_string(&config)?;
+                fs::write(
+                    &config,
+                    original.replace("postgresql://o3k@", "postgresql://o3k:secret@"),
+                )?;
+            }
             _ => unreachable!(),
         }
         let output = run_doctor_as_o3k(uid, gid, &config_dir, &data_dir, &prefix_dir)?;
-        assert_profile_unavailable(name, &output)?;
-        if prepare == 3 {
-            write_doctor_profile(&config_dir, &fixture.0.join("data"), "postgres")?;
-            RootFixture::chown(&config, 0, 0)?;
+        assert_profile_unavailable(case, &output)?;
+        if case != "missing" {
+            fs::remove_file(&config)?;
         }
     }
     Ok(())
@@ -382,7 +402,7 @@ fn assert_profile_unavailable(
         "{name}: doctor must not identify the profile as SQLite: {stdout}"
     );
     assert!(
-        !stdout.contains("secret"),
+        !stdout.contains("secret") && !String::from_utf8_lossy(&output.stderr).contains("secret"),
         "{name}: doctor must not expose credential material: {stdout}"
     );
     Ok(())
