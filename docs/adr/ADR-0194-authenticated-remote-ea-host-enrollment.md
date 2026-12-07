@@ -319,7 +319,93 @@ ADR-0194 as Proposed; the only recorded approval on that PR was by its author.
 No independent review or implementation evidence is claimed. The host campaign
 therefore records checks 6 and 11 as BLOCKED, not PASS.
 
-## Required governance and tests
+## Bounded remote host lifecycle contract
+
+The accepted EA scope is one active controller and one to three operator-managed
+Ubuntu 24.04/KVM hosts. Each additional host uses the authenticated remote
+`init`/`issue`/mTLS `join` flow above. A host is schedulable only after its
+durable enrollment result, current agent epoch, certificate fingerprint, and
+Placement provider are all committed. A join that is pending, unknown, stale,
+revoked, or missing any binding is never a scheduling candidate.
+
+Drain is a control-plane operation authorized with the existing O3K operator
+action/resource model. Before the drain transition is committed, the controller
+records the expected BuildingBlock generation and current resident workload,
+volume, and attachment blockers. The transition to `Draining` immediately
+removes the provider from scheduling and remains durable across restart. Drain
+completion requires observation that every blocker is terminal; the controller
+does not evacuate or migrate workloads automatically.
+
+Removal is a separate authorized operation after a successful drain. It fences
+the old `(installation, site, agent_id, agent_epoch, certificate_fingerprint)`
+tuple, revokes the agent identity, projects the provider to `Deleted`, and
+retains a tombstone and audit record. It never deletes foreign host state or
+reuses the old provider identity. A failed or unknown retirement outcome remains
+durably pending and is observed by operation identity before retry.
+
+Replacement is a durable two-identity operation. The old host must reach the
+fenced removed state before the replacement host can become `Ready`; the new
+host receives a new agent ID, epoch, certificate, grant, and provider identity.
+Replaying either side with equivalent bindings returns its recorded result.
+Changed bindings, stale epochs, old certificates, and attempts to re-enroll a
+removed identity fail before provider mutation. This contract does not add HA,
+multiple active controllers, automatic evacuation, live migration, or a general
+federation/cross-cloud enrollment mode.
+
+Executable negative criteria for acceptance are mandatory: (a) a draining or
+pending host never appears in placement candidates, including after restart;
+(b) drain with a resident workload/volume/attachment returns blockers and makes
+no removal mutation; (c) removal rejects until blockers are terminal and then
+rejects stale epoch/certificate rejoin; (d) replacement cannot enable the new
+provider while the old identity is unfenced; (e) concurrent equivalent
+join/drain/remove/replacement requests produce one durable result; and (f) a
+crash or lost response at every issuer/provider boundary is resolved by the
+durable operation identity without duplicate providers or claims of rollback.
+
+The remote enrollment operations are normative in the companion OpenAPI
+contract: `createRemoteEnrollmentGrant`,
+`issueRemoteEnrollmentCertificate`, and `joinRemoteComputeAgent`. Host
+lifecycle reuses the existing named operator API
+`/o3k/v1/operator/building-blocks/{id}/actions/{action_name}` with `drain` and
+`remove`, O3K IAM/AuthContext authorization, and an `expected_generation`
+compare-and-fence request. The bounded two-identity replacement operation is
+`POST /o3k/v1/operator/building-blocks/{id}/actions/replace`, operation ID
+`replaceRemoteComputeHost`. Its request binds the expected generation,
+idempotency key, exact old identity, and exact new installation/site,
+agent/epoch, certificate, grant, and provider identities. Its result exposes a
+durable operation ID, resulting BuildingBlock generation, provider state, and
+phase (`accepted`, `fencing`, `old_removed`, `provider_pending`,
+`provider_applied`, `completed`, `rejected`, or `unknown`). Reusing an
+idempotency key with changed bindings is rejected. Equivalent retries return
+the recorded result; timeout or lost transport is `unknown`/observed by
+operation ID and never inferred as success. The endpoint cannot make the new
+provider Ready until the old identity is fenced and terminally removed. The
+replacement result also records whether the old identity is fenced and revoked
+and carries the durable audit event ID. `provider_state: Ready` is legal only
+after the `provider_applied` or `completed` phase with both fencing and
+revocation flags true; an `unknown` phase can never expose a ready provider.
+The provider ID in each identity is an expected canonical binding resolved by
+the controller; callers cannot create, adopt, or select an arbitrary provider
+ID. Join results use the explicit `unknown` state when a provider response is
+lost, so a `202` response never silently aliases an unknown outcome to a
+pending or successful state.
+
+Startup and recovery are fail-closed: malformed, missing, unreadable, or
+ambiguous enrollment state, epoch-fencing data, issuer status, or provider
+operation result prevents the remote listener from becoming ready and keeps
+affected providers out of scheduling. Recovery may resume only from an
+authenticated durable transition or an observed issuer/provider result; it
+must never infer success from a journal phase, timeout, process exit, or
+missing row.
+
+Installed qualification is mandatory on the exact authenticated EA candidate:
+one controller and three independently identified Ubuntu 24.04 hosts, remote
+join on hosts B and C, then drain with blockers, terminal drain, remove,
+replacement, controller/agent restart, stale certificate/epoch attempts, and
+lost issuer/provider responses. Evidence must bind source SHA, artifact digest,
+host identities, durable generations, provider states, blockers, and audit
+tombstones. Any unrun item is `NOT_RUN`; local-only, mocked, or repository-only
+results cannot satisfy checks 6 or 11.
 
 Acceptance requires the companion public contract at
 `contracts/openapi/remote-enrollment.yaml`, installer/agent identity changes
@@ -335,6 +421,12 @@ ADR; neither document is accepted until protected integration. Tests must cover:
 - issuer unavailability and unknown transport outcome;
 - HTTPS validation and rejection of downgrade;
 - provider mutation only after durable grant/certificate binding.
+- replacement rejects a changed idempotency key or expected generation, any
+  old-identity mismatch, any stale/duplicate new identity, and any request
+  while the old identity is not terminally fenced; concurrent equivalent
+  replacement retries return one operation result, while an injected timeout
+  or lost provider response returns `unknown` and requires observation by
+  operation ID before any retry.
 
 The schema migration must be additive and versioned. It must create the grant
 table, indexes, status check, and foreign keys without rewriting existing

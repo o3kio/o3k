@@ -13,6 +13,34 @@ info:
     Proposed installation-scoped enrollment for explicitly enabled Early
     Access hypervisors. This contract remains non-normative until ADR-0194 is
     accepted. It does not expose the local issuer Unix socket.
+x-o3k-host-lifecycle:
+  scope: "one active controller; one to three Ubuntu 24.04/KVM hosts"
+  scheduling:
+    ready_required: true
+    excluded_states: [pending, unknown, revoked, draining, deleted]
+    restart_rule: "durable provider and epoch state is reloaded before scheduling"
+  drain:
+    requires: "operator authorization and expected BuildingBlock generation"
+    effect: "durably remove provider from scheduling before blocker observation"
+    blockers: [workload, volume, attachment]
+    automatic_evacuation: false
+    live_migration: false
+  remove:
+    requires: "terminal drain blockers"
+    effect: "revoke old identity, project provider Deleted, retain tombstone and audit"
+    foreign_state_deletion: false
+  replace:
+    requires: "old identity fenced before new provider Ready"
+    new_identity: "new agent_id, epoch, certificate, grant, and provider_id"
+  canonical_actions:
+    read: "GET /o3k/v1/operator/building-blocks/{id}"
+    drain: "POST /o3k/v1/operator/building-blocks/{id}/actions/drain"
+    remove: "POST /o3k/v1/operator/building-blocks/{id}/actions/remove"
+    action_auth: "existing O3K IAM/AuthContext operator authorization plus expected_generation"
+    action_result: "durable BuildingBlock generation, provider state, blockers, revocation, and audit outcome"
+  replay:
+    rule: "equivalent retries return one durable result; unknown outcomes are observed by operation identity"
+  exclusions: [ha, multiple_active_controllers, automatic_evacuation, live_migration, cross_cloud_federation]
 servers:
   - url: https://{controller}:{port}
     description: Certificate-validated controller management endpoint.
@@ -107,6 +135,44 @@ paths:
         '409': {description: Identity, epoch, certificate, or grant binding conflict.}
         '410': {description: Grant expired, revoked, or consumed without matching completion.}
         '503': {description: Durable enrollment or provider result is unavailable.}
+  /o3k/v1/operator/building-blocks/{id}/actions/replace:
+    post:
+      operationId: replaceRemoteComputeHost
+      summary: Fence a host identity and durably replace its provider identity.
+      description: >-
+        This is the bounded two-identity replacement action. The controller
+        compares expected_generation, fences the exact old identity, and only
+        then permits the new grant/agent/epoch/certificate/provider binding to
+        become Ready. The action never deletes foreign host state and does not
+        perform evacuation or live migration. Equivalent retries return the
+        same durable result by idempotency_key. Reuse of that key with any
+        changed request binding is rejected. A timeout or lost response is
+        reported as pending/unknown and must be observed by operation_id.
+      security: [{bearerAuth: []}]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RemoteHostReplacementRequest'}
+      responses:
+        '200':
+          description: Replacement completed or equivalent request replayed.
+          content: {application/json: {schema: {$ref: '#/components/schemas/RemoteHostReplacementResult'}}}
+        '202':
+          description: Durable replacement is pending or has unknown provider outcome.
+          content: {application/json: {schema: {$ref: '#/components/schemas/RemoteHostReplacementResult'}}}
+        '400': {description: Malformed identity binding or request.}
+        '401': {description: Missing or invalid operator credentials.}
+        '403': {description: Operator is not authorized for this provider.}
+        '404': {description: BuildingBlock or old identity not found.}
+        '409': {description: Generation, old identity, epoch, or idempotency binding conflict.}
+        '422': {description: Old identity is not durably fenced and terminally removed.}
+        '503': {description: Durable store or provider result is unavailable; observe operation_id.}
 components:
   securitySchemes:
     RemoteEnrollmentBootstrap:
@@ -120,6 +186,14 @@ components:
         rejected. The credential never authorizes join or another attempt.
     mutualTLS:
       type: mutualTLS
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: >-
+        O3K IAM operator credential carrying the authorized AuthContext for the
+        target BuildingBlock/provider. A syntactically valid bearer token is
+        insufficient; authorization and expected_generation fencing are
+        evaluated by the controller before any mutation.
   schemas:
     EnrollmentInitRequest:
       type: object
@@ -175,6 +249,91 @@ components:
       required: [grant_id, state]
       properties:
         grant_id: {type: string, format: uuid}
-        state: {type: string, enum: [provider_pending, provider_applied, consumed, rejected]}
+        state: {type: string, enum: [provider_pending, provider_applied, consumed, rejected, unknown]}
         provider_id: {type: string, minLength: 1}
         operation_id: {type: string, format: uuid}
+    RemoteHostReplacementRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_generation, idempotency_key, old_identity, new_identity]
+      description: >-
+        The controller must reject a request whose new_identity is equal to the
+        old identity, reuses its agent, epoch, certificate, grant, or provider
+        binding, or conflicts with any existing identity. These cross-field
+        invariants are normative because JSON Schema cannot express the full
+        binding comparison.
+      properties:
+        expected_generation: {type: integer, minimum: 0}
+        idempotency_key: {type: string, minLength: 1, maxLength: 256}
+        old_identity: {$ref: '#/components/schemas/RemoteHostIdentity'}
+        new_identity: {$ref: '#/components/schemas/RemoteHostIdentity'}
+    RemoteHostIdentity:
+      type: object
+      additionalProperties: false
+      required: [installation_id, site_id, agent_id, agent_epoch, certificate_sha256, grant_id, provider_id]
+      description: >-
+        Exact durable identity binding. Values are opaque identifiers at the
+        protocol edge but are resolved against canonical records before a
+        provider mutation. The provider_id is an expected canonical binding;
+        the caller cannot create, adopt, or select an arbitrary provider.
+      properties:
+        installation_id: {type: string, minLength: 1}
+        site_id: {type: string, minLength: 1}
+        agent_id: {type: string, minLength: 1}
+        agent_epoch: {type: string, minLength: 1}
+        certificate_sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+        grant_id: {type: string, format: uuid}
+        provider_id: {type: string, minLength: 1}
+    RemoteHostReplacementResult:
+      type: object
+      additionalProperties: false
+      description: >-
+        The result is durable and replay-safe. An `old_removed`,
+        `provider_applied`, or
+        `completed` result is valid only when both `old_identity_fenced` and
+        `old_identity_revoked` are true. `provider_state: ready` is valid only in
+        `provider_applied` or `completed` with both flags true. A result with
+        either flag false cannot expose the new provider as ready and remains
+        pending, rejected, or unknown; an `unknown` phase can never report a
+        ready provider.
+      required: [operation_id, idempotency_key, generation, phase, provider_state, old_identity_fenced, old_identity_revoked, audit_event_id, old_identity, new_identity]
+      allOf:
+        - if:
+            properties:
+              phase: {enum: [old_removed, provider_applied, completed]}
+            required: [phase]
+          then:
+            properties:
+              old_identity_fenced: {const: true}
+              old_identity_revoked: {const: true}
+        - if:
+            properties:
+              phase: {enum: [provider_applied, completed]}
+            required: [phase]
+          then:
+            properties:
+              old_identity_fenced: {const: true}
+              old_identity_revoked: {const: true}
+        - if:
+            properties:
+              provider_state: {const: ready}
+            required: [provider_state]
+          then:
+            properties:
+              phase: {enum: [provider_applied, completed]}
+              old_identity_fenced: {const: true}
+              old_identity_revoked: {const: true}
+      properties:
+        operation_id: {type: string, format: uuid}
+        idempotency_key: {type: string}
+        generation: {type: integer, minimum: 0}
+        phase: {type: string, enum: [accepted, fencing, old_removed, provider_pending, provider_applied, completed, rejected, unknown]}
+        provider_state: {type: string, enum: [pending, ready, draining, deleted, unknown]}
+        old_identity_fenced: {type: boolean}
+        old_identity_revoked: {type: boolean}
+        audit_event_id: {type: string, format: uuid}
+        old_identity: {$ref: '#/components/schemas/RemoteHostIdentity'}
+        new_identity: {$ref: '#/components/schemas/RemoteHostIdentity'}
+        blockers:
+          type: array
+          items: {type: string}
