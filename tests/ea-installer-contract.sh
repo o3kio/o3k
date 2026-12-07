@@ -240,7 +240,40 @@ assert 'configured storage VG contains foreign or non-thin-pool logical volume' 
 assert 'conflicting or unverifiable O3K ownership marker' in fence
 assert 'o3k_storage_scope_digest' in fence
 PY
+# ADR-0193 §3/§3.2 normative mechanics: dedicated .transaction directory,
+# bounded exclusive lock, durable intents with attempt IDs, monotonic recovery
+# grammar, and creation-time transaction tags.
+grep -Fq '"$config_dir/storage/.transaction"' "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq '"$tx_dir/o3k-storage-transaction"' "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq 'o3k-storage-transaction.lock' "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq 'flock -n 9' "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq 'o3k_storage_attempt_begin' "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq 'o3k_storage_attempts_validate' "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq 'o3k-storage-intent-v1' "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq 'vgcreate --addtag "$storage_tx_tag" --addtag "$storage_inst_tag"' "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq 'lvcreate --addtag "$storage_tx_tag" --addtag "$storage_inst_tag"' "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq 'o3k_storage_transaction_execute "$CONFIG_DIR" "$O3K_STORAGE_DEVICE"' "$ROOT/packaging/install.sh"
+grep -Fq 'o3k_storage_transaction_own "$storage_tx_dir"' "$ROOT/packaging/install.sh"
+grep -Fq 'o3k_storage_transaction_release' "$ROOT/packaging/install.sh"
+grep -Fq 'storage transaction is busy with another Early Access installer' "$ROOT/packaging/install.sh"
+grep -Fq 'storage/o3k-storage-transaction' "$ROOT/packaging/install.sh" && { echo 'storage transaction must live under .transaction' >&2; exit 1; } || true
+python3 - "$ROOT/packaging/install.sh" <<'PY'
+from pathlib import Path
+import sys
+installer = Path(sys.argv[1]).read_text()
+execute = installer.index('o3k_storage_transaction_execute "$CONFIG_DIR"')
+busy = installer.index('storage transaction is busy with another Early Access installer')
+release = installer.index('o3k_storage_transaction_release')
+own = installer.index('o3k_storage_transaction_own "$storage_tx_dir"')
+assert execute < busy < own < release
+# The ownership-tag fence admits the corroborating transaction tags.
+fence = installer.index('existing_vg_tags=')
+assert 'storage_tx_tag' in installer[fence:fence + 700]
+PY
 bash "$ROOT/tests/ea-storage-admission-test.sh"
+# ADR-0193 §4 executable negative matrix: stateful fake at the command
+# boundary (partial effects, termination, unknown outcomes, races).
+bash "$ROOT/tests/ea-storage-transaction-negative.sh"
 bash "$ROOT/tests/ea-qualification/test-verify-campaign-storage-device.sh"
 grep -Fq 'unwrap_or_else(|_| "/var/lib/o3k/storage/journal.json".into())' "$ROOT/bins/o3k-storage/src/main.rs"
 grep -Fq 'if [[ "$EA_INSTALL" == 1 ]]; then' "$ROOT/packaging/install.sh"

@@ -275,6 +275,7 @@ PY
       "$CONFIG_DIR/installation-policy.json" "$CONFIG_DIR/recovery-trust.json" \
       "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/installation-local.key" \
       "$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env" \
+      "$CONFIG_DIR/storage/.transaction" \
       "$CONFIG_DIR/o3kd.env" "$CONFIG_DIR/doctor-profile.json" \
       "$CONFIG_DIR/admin-openrc" "$CONFIG_DIR/clouds.yaml" \
       "$CONFIG_DIR/.o3k-config-files" \
@@ -1065,128 +1066,34 @@ elif [[ "$EA_INSTALL" == 1 && "$EA_INSTALL_STATE" == interrupted ]]; then
   fi
 fi
 if [[ "$STORAGE_ENABLED" == 1 && -n "${O3K_STORAGE_DEVICE:-}" ]]; then
-  storage_transaction="$CONFIG_DIR/storage/o3k-storage-transaction"
-  installation_id="$(python3 - "$CONFIG_DIR/installation-identity.json" <<'PY'
-import json, sys
-with open(sys.argv[1], encoding='utf-8') as stream:
-    value = json.load(stream)
-payload = value.get('payload', {})
-print(payload.get('installation_id', ''))
-PY
-)"
-  [[ "$installation_id" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo "invalid installation identity for storage transaction" >&2; exit 2; }
-  raw_device="$(readlink -f -- "$O3K_STORAGE_DEVICE")"
-  raw_device_properties="$(udevadm info --query=property --name "$raw_device" 2>/dev/null)" || { echo "cannot inspect stable storage-device identity" >&2; exit 2; }
-  raw_device_identity="$(awk -F= '/^(ID_SERIAL|ID_WWN)=[^[:space:]]+$/ {print; exit}' <<<"$raw_device_properties")"
-  [[ "$raw_device_identity" =~ ^(ID_SERIAL|ID_WWN)=[^[:space:]]+$ ]] || { echo "raw storage device lacks stable identity" >&2; exit 2; }
-  [[ -n "$raw_device_identity" ]] || { echo "raw storage device lacks stable identity" >&2; exit 2; }
-  if [[ "$EA_INSTALL_STATE" == fresh ]]; then
-    [[ ! -e "$storage_transaction" ]] || { echo "fresh storage transaction already exists" >&2; exit 2; }
-    install -d -o root -g root -m 0700 "$CONFIG_DIR/storage"
-    o3k_write_storage_transaction "$storage_transaction" "$RELEASE_ARTIFACT_SHA256" "$installation_id" "$raw_device" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" || exit 2
-    o3k_update_storage_transaction "$storage_transaction" disk-selected device_identity "$raw_device_identity" || exit 2
-  else
-    o3k_validate_storage_transaction "$storage_transaction" "$RELEASE_ARTIFACT_SHA256" "$installation_id" "$raw_device" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" || {
-      echo "storage transaction is not an exact authenticated continuation" >&2; exit 2;
-    }
-    grep -Fxq "device_identity=$raw_device_identity" "$storage_transaction" || { echo "storage device identity changed" >&2; exit 2; }
-  fi
   storage_fault_phase() { o3k_install_fault "$1"; }
-  storage_phase="$(sed -n 's/^phase=//p' "$storage_transaction")"
-  storage_fault_phase disk-selected
-  if [[ "$EA_INSTALL_STATE" == interrupted && "$storage_phase" == disk-selected ]]; then
-    # No PV UUID was durably bound before the interruption. Any signature or
-    # PV now present is therefore unprovable state; never force-overwrite it.
-    o3k_check_raw_storage_device "$raw_device" || { echo "unbound or ambiguous storage state at disk-selected; deterministic clean rebuild is required" >&2; exit 2; }
+  storage_transaction_state=fresh
+  [[ "$EA_INSTALL_STATE" == interrupted ]] && storage_transaction_state=interrupted
+  [[ "$EA_INSTALL_STATE" == completed ]] && storage_transaction_state=existing
+  if [[ "$EA_INSTALL_STATE" == fresh ]]; then
+    install -d -o root -g root -m 0700 "$CONFIG_DIR/storage"
   fi
-  if [[ "$storage_phase" == disk-selected ]]; then
-    # Recheck at the mutation boundary. Never use --force: a changed or
-    # ambiguous device must not be overwritten after initial admission.
-    o3k_check_raw_storage_device "$raw_device" || { echo "raw storage device changed before PV publication" >&2; exit 2; }
-    pvcreate --yes "$raw_device" >/dev/null || { echo "PV creation failed; storage mutation outcome is unknown" >&2; exit 2; }
-    pv_report="$(o3k_lvm_report pvs --readonly --noheadings --options pv_uuid --devices "$raw_device")" || { echo "cannot inspect created storage PV" >&2; exit 2; }
-    pv_uuid="$(o3k_lvm_optional_value "$pv_report")" || { echo "created storage PV report is ambiguous" >&2; exit 2; }
-    o3k_valid_lvm_uuid "$pv_uuid" || { echo "pvcreate did not produce a native LVM UUID" >&2; exit 2; }
-    o3k_update_storage_transaction "$storage_transaction" pv-created pv_uuid "$pv_uuid" || exit 2
-    storage_phase=pv-created
-    storage_fault_phase pv-created
-  fi
-  if [[ "$storage_phase" == pv-created ]]; then
-    pv_uuid="$(sed -n 's/^pv_uuid=//p' "$storage_transaction")"
-    pv_report="$(o3k_lvm_report pvs --readonly --noheadings --options pv_name,vg_name,pv_uuid --devices "$raw_device")" || { echo "cannot inspect transaction PV" >&2; exit 2; }
-    [[ "$pv_report" != *$'\n'* ]] || { echo "transaction PV report is ambiguous" >&2; exit 2; }
-    read -r pv_name pv_vg pv_observed_uuid pv_extra <<<"$pv_report"
-    [[ -z "${pv_extra:-}" && "$pv_name" == "$raw_device" && -z "$pv_vg" && "$pv_observed_uuid" == "$pv_uuid" ]] || { echo "storage PV membership or UUID does not match transaction" >&2; exit 2; }
-    o3k_valid_lvm_uuid "$pv_uuid" || { echo "transaction PV UUID is malformed" >&2; exit 2; }
-    existing_vg_report="$(o3k_lvm_report vgs --readonly --noheadings --options vg_uuid --select "vg_name=${O3K_LVM_VOLUME_GROUP}")" || { echo "cannot inspect existing storage VG" >&2; exit 2; }
-    existing_vg_uuid="$(o3k_lvm_optional_value "$existing_vg_report")" || { echo "existing storage VG report is ambiguous" >&2; exit 2; }
-    if [[ -n "$existing_vg_uuid" ]]; then
-      echo "existing VG is not durably bound to this transaction; deterministic rebuild is required" >&2
-      exit 2
+  # The bounded exclusive transaction lock is held from this admission recheck
+  # through every LVM mutation and post-command observation; a concurrent O3K
+  # installer receives a retryable busy result and never inspects or mutates
+  # through this transaction (ADR-0193 §3).
+  storage_transaction_rc=0
+  o3k_storage_transaction_execute "$CONFIG_DIR" "$O3K_STORAGE_DEVICE" \
+    "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" "$RELEASE_ARTIFACT_SHA256" \
+    "$storage_transaction_state" || storage_transaction_rc=$?
+  if [[ "$storage_transaction_rc" != 0 ]]; then
+    if [[ "$storage_transaction_rc" == 3 ]]; then
+      echo "storage transaction is busy with another Early Access installer; retry without inspecting its state" >&2
     else
-      vgcreate "$O3K_LVM_VOLUME_GROUP" "$raw_device" >/dev/null || { echo "VG creation failed; storage mutation outcome is unknown" >&2; exit 2; }
+      echo "storage transaction failed closed; deterministic clean rebuild is required" >&2
     fi
-    vg_report="$(o3k_lvm_report vgs --readonly --noheadings --options vg_uuid,pv_count --select "vg_name=${O3K_LVM_VOLUME_GROUP}")" || { echo "cannot inspect created storage VG" >&2; exit 2; }
-    [[ "$vg_report" != *$'\n'* ]] || { echo "created storage VG report is ambiguous" >&2; exit 2; }
-    read -r vg_uuid vg_pv_count vg_extra <<<"$vg_report"
-    [[ -z "${vg_extra:-}" && "$vg_pv_count" == 1 ]] || { echo "created storage VG membership is ambiguous" >&2; exit 2; }
-    o3k_valid_lvm_uuid "$vg_uuid" || { echo "vgcreate did not produce a native LVM UUID" >&2; exit 2; }
-    vg_members_report="$(o3k_lvm_report pvs --readonly --noheadings --options pv_name --select "vg_name=${O3K_LVM_VOLUME_GROUP}")" || { echo "cannot inspect storage VG membership" >&2; exit 2; }
-    vg_member="$(o3k_lvm_single_device_path "$vg_members_report")" || { echo "storage VG membership report is ambiguous" >&2; exit 2; }
-    [[ "$vg_member" == "$raw_device" ]] || { echo "storage VG does not contain exactly the selected PV" >&2; exit 2; }
-    o3k_update_storage_transaction "$storage_transaction" vg-created vg_uuid "$vg_uuid" || exit 2
-    storage_phase=vg-created
-    storage_fault_phase vg-created
+    exit 2
   fi
-  if [[ "$storage_phase" == vg-created ]]; then
-    vg_uuid="$(sed -n 's/^vg_uuid=//p' "$storage_transaction")"
-    vg_report="$(o3k_lvm_report vgs --readonly --noheadings --options vg_uuid,pv_count --select "vg_name=${O3K_LVM_VOLUME_GROUP}")" || { echo "cannot inspect transaction VG" >&2; exit 2; }
-    [[ "$vg_report" != *$'\n'* ]] || { echo "transaction VG report is ambiguous" >&2; exit 2; }
-    read -r observed_vg_uuid vg_pv_count vg_extra <<<"$vg_report"
-    [[ -z "${vg_extra:-}" && "$observed_vg_uuid" == "$vg_uuid" && "$vg_pv_count" == 1 ]] || { echo "storage VG identity or membership does not match transaction" >&2; exit 2; }
-    o3k_valid_lvm_uuid "$vg_uuid" || { echo "transaction VG UUID is malformed" >&2; exit 2; }
-    vg_members_report="$(o3k_lvm_report pvs --readonly --noheadings --options pv_name --select "vg_name=${O3K_LVM_VOLUME_GROUP}")" || { echo "cannot inspect transaction VG membership" >&2; exit 2; }
-    vg_member="$(o3k_lvm_single_device_path "$vg_members_report")" || { echo "transaction VG membership report is ambiguous" >&2; exit 2; }
-    [[ "$vg_member" == "$raw_device" ]] || { echo "transaction VG contains unexpected PV membership" >&2; exit 2; }
-    existing_pool_report="$(o3k_lvm_report lvs --readonly --noheadings --options lv_uuid --select "vg_name=${O3K_LVM_VOLUME_GROUP} && lv_name=${O3K_LVM_THIN_POOL}")" || { echo "cannot inspect existing thin pool" >&2; exit 2; }
-    existing_pool_uuid="$(o3k_lvm_optional_value "$existing_pool_report")" || { echo "existing thin-pool report is ambiguous" >&2; exit 2; }
-    if [[ -n "$existing_pool_uuid" ]]; then
-      echo "existing thin pool found while transaction is vg-created; refusing ambiguous resume" >&2
-      exit 2
-    fi
-    lvcreate --type thin-pool --zero y --yes -l 90%FREE -n "$O3K_LVM_THIN_POOL" "$O3K_LVM_VOLUME_GROUP" >/dev/null || { echo "thin-pool creation failed; storage mutation outcome is unknown" >&2; exit 2; }
-    pool_report="$(o3k_lvm_report lvs --readonly --noheadings --options lv_name,vg_name,lv_uuid,lv_attr --select "vg_name=${O3K_LVM_VOLUME_GROUP}")" || { echo "cannot inspect created thin pool" >&2; exit 2; }
-    [[ "$pool_report" != *$'\n'* ]] || { echo "created thin-pool report is ambiguous" >&2; exit 2; }
-    read -r observed_pool_name observed_pool_vg pool_uuid pool_attr pool_extra <<<"$pool_report"
-    [[ -z "${pool_extra:-}" && "$observed_pool_name" == "$O3K_LVM_THIN_POOL" && "$observed_pool_vg" == "$O3K_LVM_VOLUME_GROUP" && "${pool_attr:0:1}" == t ]] || { echo "created logical volume is not the expected sole thin pool" >&2; exit 2; }
-    o3k_valid_lvm_uuid "$pool_uuid" || { echo "lvcreate did not produce a native LVM UUID" >&2; exit 2; }
-    o3k_update_storage_transaction "$storage_transaction" pool-created pool_uuid "$pool_uuid" || exit 2
-    storage_phase=pool-created
-    storage_fault_phase pool-created
-  fi
-  if [[ "$storage_phase" == pool-created || "$storage_phase" == owned ]]; then
-    pv_uuid="$(sed -n 's/^pv_uuid=//p' "$storage_transaction")"
-    vg_uuid="$(sed -n 's/^vg_uuid=//p' "$storage_transaction")"
-    pool_uuid="$(sed -n 's/^pool_uuid=//p' "$storage_transaction")"
-    pv_report="$(o3k_lvm_report pvs --readonly --noheadings --options pv_name,vg_name,pv_uuid --devices "$raw_device")" || { echo "cannot inspect transaction PV" >&2; exit 2; }
-    [[ "$pv_report" != *$'\n'* ]] || { echo "transaction PV report is ambiguous" >&2; exit 2; }
-    read -r pv_name pv_vg observed_pv_uuid pv_extra <<<"$pv_report"
-    [[ -z "${pv_extra:-}" && "$pv_name" == "$raw_device" && "$pv_vg" == "$O3K_LVM_VOLUME_GROUP" && "$observed_pv_uuid" == "$pv_uuid" ]] || { echo "storage PV identity or VG membership does not match transaction" >&2; exit 2; }
-    o3k_valid_lvm_uuid "$pv_uuid" || { echo "transaction PV UUID is malformed" >&2; exit 2; }
-    vg_report="$(o3k_lvm_report vgs --readonly --noheadings --options vg_uuid,pv_count --select "vg_name=${O3K_LVM_VOLUME_GROUP}")" || { echo "cannot inspect transaction VG" >&2; exit 2; }
-    [[ "$vg_report" != *$'\n'* ]] || { echo "transaction VG report is ambiguous" >&2; exit 2; }
-    read -r observed_vg_uuid vg_pv_count vg_extra <<<"$vg_report"
-    [[ -z "${vg_extra:-}" && "$observed_vg_uuid" == "$vg_uuid" && "$vg_pv_count" == 1 ]] || { echo "storage VG identity or membership does not match transaction" >&2; exit 2; }
-    o3k_valid_lvm_uuid "$vg_uuid" || { echo "transaction VG UUID is malformed" >&2; exit 2; }
-    vg_members_report="$(o3k_lvm_report pvs --readonly --noheadings --options pv_name --select "vg_name=${O3K_LVM_VOLUME_GROUP}")" || { echo "cannot inspect transaction VG membership" >&2; exit 2; }
-    vg_member="$(o3k_lvm_single_device_path "$vg_members_report")" || { echo "transaction VG membership report is ambiguous" >&2; exit 2; }
-    [[ "$vg_member" == "$raw_device" ]] || { echo "transaction VG contains unexpected PV membership" >&2; exit 2; }
-    pool_report="$(o3k_lvm_report lvs --readonly --noheadings --options lv_name,vg_name,lv_uuid,lv_attr --select "vg_name=${O3K_LVM_VOLUME_GROUP}")" || { echo "cannot inspect transaction thin pool" >&2; exit 2; }
-    [[ "$pool_report" != *$'\n'* ]] || { echo "transaction thin-pool report is ambiguous" >&2; exit 2; }
-    read -r observed_pool_name observed_pool_vg observed_pool_uuid pool_attr pool_extra <<<"$pool_report"
-    [[ -z "${pool_extra:-}" && "$observed_pool_name" == "$O3K_LVM_THIN_POOL" && "$observed_pool_vg" == "$O3K_LVM_VOLUME_GROUP" && "$observed_pool_uuid" == "$pool_uuid" && "${pool_attr:0:1}" == t ]] || { echo "storage thin-pool identity, type, or membership does not match transaction" >&2; exit 2; }
-    o3k_valid_lvm_uuid "$pool_uuid" || { echo "transaction thin-pool UUID is malformed" >&2; exit 2; }
-  fi
+  storage_transaction="$O3K_STORAGE_TRANSACTION"
+  storage_tx_dir="$O3K_STORAGE_TX_DIR"
+  raw_device="$(readlink -f -- "$O3K_STORAGE_DEVICE")"
+  storage_tx_tag="${O3K_STORAGE_TX_TAG:-}"
+  storage_inst_tag="${O3K_STORAGE_INST_TAG:-}"
 fi
 if [[ "$STORAGE_ENABLED" == 1 ]]; then
   # This is needed both when the storage environment is first published and
@@ -1387,13 +1294,17 @@ PY
     }
     existing_vg_tags="$(vgs --noheadings --options tags --select "vg_name=${O3K_LVM_VOLUME_GROUP}" 2>/dev/null | tr ',' '\n' | awk 'NF {print $1}')"
     while IFS= read -r existing_tag; do
-      [[ -z "$existing_tag" || "$existing_tag" == "o3k_storage_${storage_scope_hex}" ]] || {
+      [[ -z "$existing_tag" || "$existing_tag" == "o3k_storage_${storage_scope_hex}" \
+        || ( -n "${storage_tx_tag:-}" && "$existing_tag" == "$storage_tx_tag" ) \
+        || ( -n "${storage_inst_tag:-}" && "$existing_tag" == "$storage_inst_tag" ) ]] || {
         echo "storage installer: selected VG has a conflicting O3K ownership tag" >&2; exit 2;
       }
     done <<<"$existing_vg_tags"
     existing_pool_tags="$(lvs --noheadings --options tags --select "vg_name=${O3K_LVM_VOLUME_GROUP} && lv_name=${O3K_LVM_THIN_POOL}" 2>/dev/null | tr ',' '\n' | awk 'NF {print $1}')"
     while IFS= read -r existing_tag; do
-      [[ -z "$existing_tag" || "$existing_tag" == "o3k_pool_${pool_scope_hex}" ]] || {
+      [[ -z "$existing_tag" || "$existing_tag" == "o3k_pool_${pool_scope_hex}" \
+        || ( -n "${storage_tx_tag:-}" && "$existing_tag" == "$storage_tx_tag" ) \
+        || ( -n "${storage_inst_tag:-}" && "$existing_tag" == "$storage_inst_tag" ) ]] || {
         echo "storage installer: selected thin pool has a conflicting O3K ownership tag" >&2; exit 2;
       }
     done <<<"$existing_pool_tags"
@@ -1425,9 +1336,13 @@ EOF
     }
     o3k_install_fault storage-ownership-config-complete
     o3k_install_fault ownership-tags-before-transaction-record
-    if [[ -n "${O3K_STORAGE_DEVICE:-}" && -f "$CONFIG_DIR/storage/o3k-storage-transaction" ]]; then
-      o3k_update_storage_transaction "$CONFIG_DIR/storage/o3k-storage-transaction" owned || exit 2
-      storage_fault_phase owned
+    if [[ -n "${O3K_STORAGE_DEVICE:-}" && -f "$storage_transaction" ]]; then
+      # Final pre-handoff proof: the owned phase is recorded only when the
+      # transaction's exact PV/VG/thin-pool identity and sole membership are
+      # still observed read-only.
+      o3k_storage_transaction_own "$storage_tx_dir" "$raw_device" "$O3K_LVM_VOLUME_GROUP" "$O3K_LVM_THIN_POOL" || {
+        echo "storage transaction ownership proof failed; deterministic clean rebuild is required" >&2; exit 2;
+      }
     fi
     # LVM exposes the active pool and its data/metadata LVs as mapper nodes.
     # The thin-pool target name is not itself a device-mapper node; asking for
@@ -1443,6 +1358,11 @@ EOF
     chmod 0644 /etc/systemd/system/o3k-storage.service.d/lvm-devices.conf
     systemctl daemon-reload
   fi
+fi
+if [[ "$STORAGE_ENABLED" == 1 && -n "${O3K_STORAGE_DEVICE:-}" ]]; then
+  # The kernel also releases the advisory lock on process exit; no stale-lock
+  # deletion or break procedure exists.
+  o3k_storage_transaction_release
 fi
 MANIFEST_TEMP="$INSTALL_MANIFEST.tmp-$$"
 {

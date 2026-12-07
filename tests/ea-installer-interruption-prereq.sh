@@ -28,8 +28,11 @@ grep -Fxq "stable_id=$stable_id" "$attestation" || { echo 'device attestation do
 # bundle, TLS/bootstrap inputs, PostgreSQL and an Ubuntu guest before invoking
 # install.sh. This script is only an admission prerequisite check.
 grep -Fq 'O3K_INSTALL_FAULT_PHASE' "$root/packaging/install.sh"
+grep -Fq 'storage_fault_phase() { o3k_install_fault "$1"; }' "$root/packaging/install.sh"
+# The phase machine now lives in the admission helper; the deterministic fault
+# seam is invoked through the install.sh-defined hook at every phase boundary.
 for phase in disk-selected pv-created vg-created pool-created owned; do
-  grep -Fq "storage_fault_phase $phase" "$root/packaging/install.sh"
+  grep -Fq "o3k_storage_fault $phase" "$root/packaging/ea-storage-admission.sh"
 done
 echo 'EA installer interruption campaign: NOT_RUN (this script is prerequisite-only; no guest runner is implemented)' >&2
 exit 77
