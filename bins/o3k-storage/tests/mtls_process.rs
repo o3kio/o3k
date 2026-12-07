@@ -310,7 +310,8 @@ fn stop_executor(child: &mut std::process::Child) {
 
 async fn wait_for_executor(child: &mut std::process::Child, root: &Path, port: u16) {
     let mut last_probe = String::from("no probe completed");
-    for _ in 0..120 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    while tokio::time::Instant::now() < deadline {
         if let Some(status) = child.try_wait().expect("probe executor startup") {
             panic!("storage executor exited before listening on {port}: {status}");
         }
@@ -324,7 +325,11 @@ async fn wait_for_executor(child: &mut std::process::Child, root: &Path, port: u
             Ok(Err(error)) => error.to_string(),
             Err(_) => "TLS readiness probe timed out after 100ms".to_owned(),
         };
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep_until(std::cmp::min(
+            deadline,
+            tokio::time::Instant::now() + Duration::from_millis(50),
+        ))
+        .await;
     }
     stop_executor(child);
     panic!(
