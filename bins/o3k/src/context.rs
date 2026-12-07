@@ -508,6 +508,7 @@ fn apply_doctor_profile(env: &mut BTreeMap<String, String>, profile: &DoctorProf
 /// root-owned, non-symlink regular files with the exact service-readable mode; test
 /// sandboxes retain the same type/mode/schema checks without requiring root.
 fn read_doctor_profile(path: &Path, installed: bool) -> Result<DoctorProfile, ()> {
+    use std::io::Read;
     use std::os::unix::fs::MetadataExt;
 
     let before = std::fs::symlink_metadata(path).map_err(|_| ())?;
@@ -524,7 +525,35 @@ fn read_doctor_profile(path: &Path, installed: bool) -> Result<DoctorProfile, ()
     {
         return Err(());
     }
-    let contents = std::fs::read(path).map_err(|_| ())?;
+    let descriptor = rustix::fs::open(
+        path,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::CLOEXEC
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::NONBLOCK,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|_| ())?;
+    let descriptor_stat = rustix::fs::fstat(&descriptor).map_err(|_| ())?;
+    if rustix::fs::FileType::from_raw_mode(descriptor_stat.st_mode)
+        != rustix::fs::FileType::RegularFile
+        || descriptor_stat.st_dev != before.dev()
+        || descriptor_stat.st_ino != before.ino()
+        || descriptor_stat.st_uid != before.uid()
+        || descriptor_stat.st_gid != before.gid()
+        || descriptor_stat.st_mode != before.mode()
+        || descriptor_stat.st_size as u64 != before.len()
+    {
+        return Err(());
+    }
+    let mut contents = Vec::new();
+    std::io::Read::by_ref(&mut std::fs::File::from(descriptor))
+        .take(16 * 1024 + 1)
+        .read_to_end(&mut contents)
+        .map_err(|_| ())?;
+    if contents.len() > 16 * 1024 {
+        return Err(());
+    }
     let after = std::fs::symlink_metadata(path).map_err(|_| ())?;
     if before.dev() != after.dev()
         || before.ino() != after.ino()
