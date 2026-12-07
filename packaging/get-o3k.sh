@@ -1004,21 +1004,16 @@ pp4_stamp T1
 # exit 1 — that is still a successful diagnostic run. Only "unhealthy"
 # (any FAIL) or a doctor invocation error (exit 2) fails the install.
 run_installer_doctor() {
-  if [ "$(id -u)" -eq 0 ] && command -v runuser >/dev/null 2>&1; then
-    # EA PostgreSQL peer authentication requires the o3k service account.
-    # Keep the root-only env file unreadable and pass only non-secret inputs.
-    doctor_data_dir="$(awk -F= '$1 == "O3K_DATA_DIR" {sub(/^[^=]*=/, ""); print; exit}' "$ENV_FILE" 2>/dev/null || true)"
-    doctor_data_dir="${doctor_data_dir:-/var/lib/o3k}"
-    doctor_database_url="$(awk -F= '$1 == "O3K_DATABASE_URL" {sub(/^[^=]*=/, ""); print; exit}' "$ENV_FILE" 2>/dev/null || true)"
-    doctor_database_backend="$(awk -F= '$1 == "O3K_DATABASE_BACKEND" {sub(/^[^=]*=/, ""); print; exit}' "$ENV_FILE" 2>/dev/null || true)"
-    [ -n "$doctor_database_url" ] || return 2
-    [ "$doctor_database_backend" = postgres ] || return 2
-    [ "$doctor_database_url" = 'postgresql://o3k@%2Fvar%2Frun%2Fpostgresql/o3k' ] || return 2
-    runuser -u o3k -- env \
-      O3K_DATA_DIR="$doctor_data_dir" \
-      O3K_DATABASE_BACKEND="$doctor_database_backend" \
-      O3K_DATABASE_URL="$doctor_database_url" \
-      "$O3K_BIN" doctor --json
+  if [ "$(id -u)" -eq 0 ]; then
+    # Installed diagnostics must execute under the service identity. Falling
+    # back to root would both hide permission regressions and allow the
+    # protected daemon environment to influence the result.
+    command -v runuser >/dev/null 2>&1 \
+      || die 'runuser is unavailable; refusing to run installed doctor as root'
+    # The installer publishes a non-secret profile projection readable by
+    # the service account. The doctor resolves it itself and never receives
+    # values copied out of the protected daemon environment file.
+    runuser -u o3k -- "$O3K_BIN" doctor --json
   else
     "$O3K_BIN" doctor --json
   fi

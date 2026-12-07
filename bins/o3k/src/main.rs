@@ -855,7 +855,7 @@ fn run_doctor(json: bool) -> ExitCode {
         Arc::new(SystemHttpClient),
         Arc::new(SqlxDoctorDb),
     );
-    if context.o3kd_env_read_error {
+    if context.doctor_profile_read_error {
         return doctor_access_denied(json, "database profile configuration unavailable");
     }
     if let Err(reason) = o3k::recovery_installation::deny_operator_startup_access(&context.data_dir)
@@ -871,7 +871,7 @@ fn run_doctor(json: bool) -> ExitCode {
     // does not use the local SQLite StoreAccessLock. A running controller may
     // therefore be inspected read-only. SQLite/C1 keeps the lock denial
     // fail-closed because the local file remains the authority.
-    let _store_guard = if postgres_store_configured(&context.o3kd_env) {
+    let _store_guard = if context.is_postgres() {
         None
     } else {
         match o3k_store::StoreAccessLock::acquire_read_only(&context.data_dir) {
@@ -888,17 +888,6 @@ fn run_doctor(json: bool) -> ExitCode {
     };
     let report = runtime.block_on(o3k::run_all(&context));
     render_doctor_report(json, report)
-}
-
-fn postgres_store_configured(o3kd_env: &std::collections::BTreeMap<String, String>) -> bool {
-    o3kd_env
-        .get("O3K_DATABASE_URL")
-        .map(|url| is_postgres_url(url))
-        .unwrap_or(false)
-}
-
-fn is_postgres_url(url: &str) -> bool {
-    url.starts_with("postgres://") || url.starts_with("postgresql://")
 }
 
 fn doctor_access_denied(json: bool, reason: &str) -> ExitCode {
@@ -1065,25 +1054,5 @@ fn render_upgrade_human(command: &str, outcome: &UpgradeOutcome) {
                 eprintln!("o3k {command}: failed");
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod doctor_store_selection_tests {
-    #[test]
-    fn postgres_config_from_file_skips_local_lock_without_process_env() {
-        let mut env = std::collections::BTreeMap::new();
-        env.insert(
-            "O3K_DATABASE_URL".to_owned(),
-            "postgresql://socket/o3k".to_owned(),
-        );
-        assert!(super::postgres_store_configured(&env));
-    }
-
-    #[test]
-    fn postgres_urls_skip_local_store_lock() {
-        assert!(super::is_postgres_url("postgres://controller/db"));
-        assert!(super::is_postgres_url("postgresql://controller/db"));
-        assert!(!super::is_postgres_url("file:/var/lib/o3k/o3k.db"));
     }
 }

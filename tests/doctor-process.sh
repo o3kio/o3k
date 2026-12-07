@@ -79,6 +79,22 @@ O3K_COMPUTE_HEALTH_ADDR=127.0.0.1:$COMPUTE_PORT
 O3K_COMPUTE_DATA_DIR=$SANDBOX_DATA/compute
 O3K_COMPUTE_MAX_DISK_GB=10
 EOF
+python3 - "$SANDBOX_CONFIG/doctor-profile.json" "$SANDBOX_DATA" \
+  "$SANDBOX_DATA/compute" "127.0.0.1:$CONTROL_PORT" "127.0.0.1:$COMPUTE_PORT" <<'PY'
+import json, os, sys
+path, data_dir, compute_data_dir, listen_addr, compute_health_addr = sys.argv[1:]
+with open(path, 'w', encoding='utf-8') as stream:
+    json.dump({
+        'format': 'o3k-doctor-profile-v1',
+        'database_backend': 'sqlite',
+        'data_dir': data_dir,
+        'listen_addr': listen_addr,
+        'provider': 'agent',
+        'compute_data_dir': compute_data_dir,
+        'compute_health_addr': compute_health_addr,
+    }, stream, sort_keys=True, separators=(',', ':'))
+    stream.write('\n')
+PY
 cat >"$SANDBOX_CONFIG/admin-openrc" <<EOF
 export OS_AUTH_URL=http://127.0.0.1:$CONTROL_PORT/v3
 export OS_USERNAME=admin
@@ -102,6 +118,7 @@ EOF
 # observe the correct modes.
 chmod 0600 "$SANDBOX_CONFIG/o3kd.env" "$SANDBOX_CONFIG/o3k-compute.env" \
   "$SANDBOX_CONFIG/admin-openrc" "$SANDBOX_CONFIG/clouds.yaml"
+chmod 0640 "$SANDBOX_CONFIG/doctor-profile.json"
 
 # Data dir: a real SQLite database in WAL mode with a couple of placement rows
 # mirroring the o3k-store schema (crates/o3k-store/migrations/0017_placement.sql).

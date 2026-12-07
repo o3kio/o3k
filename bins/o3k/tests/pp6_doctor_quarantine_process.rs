@@ -44,6 +44,33 @@ impl RootFixture {
     }
 }
 
+fn write_doctor_profile(
+    config_dir: &std::path::Path,
+    data_dir: &std::path::Path,
+    backend: &str,
+) -> std::io::Result<()> {
+    let mut profile = serde_json::json!({
+        "format": "o3k-doctor-profile-v1",
+        "database_backend": backend,
+        "data_dir": data_dir,
+        "listen_addr": "127.0.0.1:8080"
+    });
+    if backend == "postgres" {
+        profile["database_url"] =
+            serde_json::json!("postgresql://o3k@%2Fvar%2Frun%2Fpostgresql/o3k");
+    }
+    fs::write(
+        config_dir.join("doctor-profile.json"),
+        serde_json::to_vec(&profile).map_err(std::io::Error::other)?,
+    )?;
+    fs::set_permissions(
+        config_dir.join("doctor-profile.json"),
+        fs::Permissions::from_mode(0o640),
+    )?;
+    let (_, gid) = o3k_identity()?;
+    RootFixture::chown(&config_dir.join("doctor-profile.json"), 0, gid)
+}
+
 impl Drop for RootFixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -90,6 +117,7 @@ fn doctor_quarantines_before_canonical_database_checks() -> Result<(), Box<dyn s
         config_dir.join("o3kd.env"),
         b"O3K_DATABASE_BACKEND=postgres\nO3K_DATABASE_URL=postgresql://o3k@127.0.0.1:1/o3k\n",
     )?;
+    write_doctor_profile(&config_dir, &data_dir, "postgres")?;
     RootFixture::chown(&data_dir, uid, gid)?;
     RootFixture::chown(&recovery_dir, uid, gid)?;
     fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700))?;
@@ -155,6 +183,7 @@ fn doctor_quarantines_before_canonical_database_checks() -> Result<(), Box<dyn s
         config_dir.join("o3kd.env"),
         b"O3K_DATABASE_BACKEND=sqlite\n",
     )?;
+    write_doctor_profile(&config_dir, &data_dir, "sqlite")?;
     command
         .env("O3K_DATABASE_BACKEND", "sqlite")
         .env_remove("O3K_DATABASE_URL");
@@ -216,35 +245,64 @@ fn doctor_quarantines_before_canonical_database_checks() -> Result<(), Box<dyn s
 
 #[test]
 #[ignore = "requires root, setpriv(1), the o3k service account, and a source-built o3k binary"]
-fn doctor_fails_closed_for_missing_unreadable_and_malformed_profile_config()
+fn doctor_fails_closed_for_missing_unreadable_and_malformed_profile_projection()
 -> Result<(), Box<dyn std::error::Error>> {
     let fixture = RootFixture::new()?;
     let (uid, gid) = o3k_identity()?;
     let config_dir = fixture.0.join("config");
     fs::create_dir(&config_dir)?;
     fs::set_permissions(&config_dir, fs::Permissions::from_mode(0o755))?;
-    let config = config_dir.join("o3kd.env");
-    fs::write(&config, b"O3K_DATABASE_BACKEND=postgres\n")?;
-    RootFixture::chown(&config, 0, 0)?;
-    fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
+    let config = config_dir.join("doctor-profile.json");
     let data_dir = fixture.0.join("data");
     let prefix_dir = fixture.0.join("prefix");
-
-    for (name, prepare) in [("unreadable", 0_u8), ("malformed", 1_u8), ("missing", 2_u8)] {
-        match prepare {
-            0 => fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?,
-            1 => {
-                fs::set_permissions(&config, fs::Permissions::from_mode(0o644))?;
-                fs::write(&config, b"O3K_DATABASE_BACKEND='postgres\n")?;
+    for case in [
+        "unreadable",
+        "wrong group",
+        "wrong owner",
+        "malformed",
+        "missing",
+        "symlink",
+        "unknown field",
+        "duplicate key",
+        "credential-bearing URL",
+    ] {
+        write_doctor_profile(&config_dir, &data_dir, "postgres")?;
+        match case {
+            "unreadable" => fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?,
+            "wrong group" => RootFixture::chown(&config, 0, 0)?,
+            "wrong owner" => RootFixture::chown(&config, uid, gid)?,
+            "malformed" => fs::write(&config, b"{")?,
+            "missing" => fs::remove_file(&config)?,
+            "symlink" => {
+                let target = config_dir.join("valid-profile");
+                fs::rename(&config, &target)?;
+                std::os::unix::fs::symlink(target, &config)?;
             }
-            2 => fs::remove_file(&config)?,
+            "duplicate key" | "unknown field" => {
+                let original = fs::read_to_string(&config)?;
+                let field = if case == "duplicate key" {
+                    "database_backend"
+                } else {
+                    "unknown"
+                };
+                fs::write(
+                    &config,
+                    original.replacen('{', &format!(r#"{{"{field}":"postgres","#), 1),
+                )?;
+            }
+            "credential-bearing URL" => {
+                let original = fs::read_to_string(&config)?;
+                fs::write(
+                    &config,
+                    original.replace("postgresql://o3k@", "postgresql://o3k:secret@"),
+                )?;
+            }
             _ => unreachable!(),
         }
         let output = run_doctor_as_o3k(uid, gid, &config_dir, &data_dir, &prefix_dir)?;
-        assert_profile_unavailable(name, &output)?;
-        if prepare == 2 {
-            fs::write(&config, b"O3K_DATABASE_BACKEND=postgres\n")?;
-            RootFixture::chown(&config, 0, 0)?;
+        assert_profile_unavailable(case, &output)?;
+        if case != "missing" {
+            fs::remove_file(&config)?;
         }
     }
     Ok(())
@@ -259,11 +317,14 @@ fn doctor_accepts_valid_profile_config_as_o3k_service_account()
     let config_dir = fixture.0.join("config");
     fs::create_dir(&config_dir)?;
     fs::set_permissions(&config_dir, fs::Permissions::from_mode(0o755))?;
+    let protected_env = config_dir.join("o3kd.env");
     fs::write(
-        config_dir.join("o3kd.env"),
-        b"O3K_DATABASE_BACKEND=sqlite\n",
+        &protected_env,
+        b"O3K_DATABASE_BACKEND=postgres\nO3K_DATABASE_URL=postgresql://o3k@%2Fvar%2Frun%2Fpostgresql/o3k\nO3K_PROVIDER=agent\n",
     )?;
+    fs::set_permissions(&protected_env, fs::Permissions::from_mode(0o600))?;
     let data_dir = fixture.0.join("data");
+    write_doctor_profile(&config_dir, &data_dir, "sqlite")?;
     fs::create_dir(&data_dir)?;
     RootFixture::chown(&data_dir, uid, gid)?;
     fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700))?;
@@ -281,20 +342,16 @@ fn doctor_accepts_valid_profile_config_as_o3k_service_account()
         rustix::fs::FlockOperation::NonBlockingLockExclusive,
     )?;
 
-    let output = run_doctor_as_o3k(uid, gid, &config_dir, &data_dir, &fixture.0.join("prefix"))?;
-    let stdout = String::from_utf8(output.stdout)?;
-    assert!(
-        !stdout.contains("database profile configuration unavailable"),
-        "valid profile configuration must be read by the service account: {stdout}"
-    );
-    assert!(
-        stdout.contains("store-access lock unavailable"),
-        "doctor should proceed to the next safe check without connecting to the database: {stdout}"
-    );
-    assert!(
-        !stdout.to_ascii_lowercase().contains("postgresql://"),
-        "doctor diagnostics must not print the database URL: {stdout}"
-    );
+    for (actor_uid, actor_gid) in [(0, 0), (uid, gid)] {
+        let output = run_doctor_as_o3k(
+            actor_uid,
+            actor_gid,
+            &config_dir,
+            &data_dir,
+            &fixture.0.join("prefix"),
+        )?;
+        assert_denied(output, "store-access lock unavailable")?;
+    }
     Ok(())
 }
 
@@ -322,6 +379,7 @@ fn run_doctor_as_o3k(
         .env("PATH", "/usr/bin:/bin")
         .env("O3K_DOCTOR_CONFIG_DIR", config_dir)
         .env("O3K_DOCTOR_DATA_DIR", data_dir)
+        .env("O3K_DOCTOR_REQUIRE_INSTALLED_PROFILE", "1")
         .env("O3K_DOCTOR_PREFIX", prefix_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -342,6 +400,10 @@ fn assert_profile_unavailable(
     assert!(
         !stdout.to_ascii_lowercase().contains("sqlite"),
         "{name}: doctor must not identify the profile as SQLite: {stdout}"
+    );
+    assert!(
+        !stdout.contains("secret") && !String::from_utf8_lossy(&output.stderr).contains("secret"),
+        "{name}: doctor must not expose credential material: {stdout}"
     );
     Ok(())
 }
