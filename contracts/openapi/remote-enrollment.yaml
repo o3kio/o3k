@@ -287,6 +287,12 @@ components:
     RemoteHostReplacementResult:
       type: object
       additionalProperties: false
+      description: >-
+        The result is durable and replay-safe. A `provider_applied` or
+        `completed` result is valid only when both `old_identity_fenced` and
+        `old_identity_revoked` are true; `old_removed` also requires the old
+        identity to be revoked. A result with either flag false cannot expose
+        the new provider as ready and remains pending, rejected, or unknown.
       required: [operation_id, idempotency_key, generation, phase, provider_state, old_identity_fenced, old_identity_revoked, audit_event_id, old_identity, new_identity]
       properties:
         operation_id: {type: string, format: uuid}
