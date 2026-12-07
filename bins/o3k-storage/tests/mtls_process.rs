@@ -272,7 +272,27 @@ fn stop_executor(child: &mut std::process::Child) {
         .stderr(Stdio::null())
         .status()
         .expect("sudo terminate executor process group");
-    let _ = child.wait();
+    let mut exited = false;
+    for _ in 0..80 {
+        if child.try_wait().expect("probe executor after termination").is_some() {
+            exited = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    if !exited {
+        let kill_status = Command::new("sudo")
+            .args(["-n", "kill", "-KILL", "--"])
+            .arg(&process_group)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("sudo kill executor process group after termination timeout");
+        assert!(kill_status.success(), "failed to kill executor process group");
+        child
+            .wait()
+            .expect("wait for executor after process-group kill");
+    }
     if !status.success() {
         let probe = Command::new("sudo")
             .args(["-n", "kill", "-0", "--"])
