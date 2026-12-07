@@ -373,12 +373,13 @@ compare-and-fence request. The bounded two-identity replacement operation is
 `replaceRemoteComputeHost`. Its request binds the expected generation,
 idempotency key, exact old identity, and exact new installation/site,
 agent/epoch, certificate, grant, and provider identities. Its result exposes a
-durable operation ID and phase (`accepted`, `fencing`, `old_removed`,
-`provider_pending`, `provider_applied`, `completed`, `rejected`, or `unknown`).
-Equivalent retries return the recorded result; timeout or lost transport is
-`unknown`/observed by operation ID and never inferred as success. The endpoint
-cannot make the new provider Ready until the old identity is fenced and
-terminally removed.
+durable operation ID, resulting BuildingBlock generation, provider state, and
+phase (`accepted`, `fencing`, `old_removed`, `provider_pending`,
+`provider_applied`, `completed`, `rejected`, or `unknown`). Reusing an
+idempotency key with changed bindings is rejected. Equivalent retries return
+the recorded result; timeout or lost transport is `unknown`/observed by
+operation ID and never inferred as success. The endpoint cannot make the new
+provider Ready until the old identity is fenced and terminally removed.
 
 Startup and recovery are fail-closed: malformed, missing, unreadable, or
 ambiguous enrollment state, epoch-fencing data, issuer status, or provider

@@ -145,7 +145,8 @@ paths:
         then permits the new grant/agent/epoch/certificate/provider binding to
         become Ready. The action never deletes foreign host state and does not
         perform evacuation or live migration. Equivalent retries return the
-        same durable result by idempotency_key; a timeout or lost response is
+        same durable result by idempotency_key. Reuse of that key with any
+        changed request binding is rejected. A timeout or lost response is
         reported as pending/unknown and must be observed by operation_id.
       security: [{bearerAuth: []}]
       parameters:
@@ -188,6 +189,11 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
+      description: >-
+        O3K IAM operator credential carrying the authorized AuthContext for the
+        target BuildingBlock/provider. A syntactically valid bearer token is
+        insufficient; authorization and expected_generation fencing are
+        evaluated by the controller before any mutation.
   schemas:
     EnrollmentInitRequest:
       type: object
@@ -250,6 +256,12 @@ components:
       type: object
       additionalProperties: false
       required: [expected_generation, idempotency_key, old_identity, new_identity]
+      description: >-
+        The controller must reject a request whose new_identity is equal to the
+        old identity, reuses its agent, epoch, certificate, grant, or provider
+        binding, or conflicts with any existing identity. These cross-field
+        invariants are normative because JSON Schema cannot express the full
+        binding comparison.
       properties:
         expected_generation: {type: integer, minimum: 0}
         idempotency_key: {type: string, minLength: 1, maxLength: 256}
@@ -259,6 +271,10 @@ components:
       type: object
       additionalProperties: false
       required: [installation_id, site_id, agent_id, agent_epoch, certificate_sha256, grant_id, provider_id]
+      description: >-
+        Exact durable identity binding. Values are opaque identifiers at the
+        protocol edge but are resolved against canonical records before a
+        provider mutation; a caller cannot choose or create a provider_id.
       properties:
         installation_id: {type: string, minLength: 1}
         site_id: {type: string, minLength: 1}
@@ -270,11 +286,13 @@ components:
     RemoteHostReplacementResult:
       type: object
       additionalProperties: false
-      required: [operation_id, idempotency_key, phase, old_identity, new_identity]
+      required: [operation_id, idempotency_key, generation, phase, provider_state, old_identity, new_identity]
       properties:
         operation_id: {type: string, format: uuid}
         idempotency_key: {type: string}
+        generation: {type: integer, minimum: 0}
         phase: {type: string, enum: [accepted, fencing, old_removed, provider_pending, provider_applied, completed, rejected, unknown]}
+        provider_state: {type: string, enum: [pending, ready, draining, deleted, unknown]}
         old_identity: {$ref: '#/components/schemas/RemoteHostIdentity'}
         new_identity: {$ref: '#/components/schemas/RemoteHostIdentity'}
         blockers:
