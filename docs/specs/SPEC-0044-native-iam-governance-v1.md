@@ -112,10 +112,12 @@ Every governance mutation commits its required durable `AuditEvent` **in the
 same transaction** as the domain change (SPEC-0042). If the audit insert fails or
 collides, the domain change is rolled back and the request fails; there is no
 observable partial authority. The audit record carries the actor and effective
-scope from the `AuthContext`, the action, the target assignment/operator
-assignment identifier, the target project (or `system`) as the owner scope, and
-the request/audit correlation identifiers. Audit records never contain
-credentials. An idempotent replay that performs no write emits no audit event.
+scope from the `AuthContext`, the action, the target durable identifier
+(including project, principal, credential, token-issuance operation,
+assignment, or operator-assignment as applicable), the target project (or
+`system`) as the owner scope, and the request/audit correlation identifiers.
+Audit records never contain credentials, tokens, request keys, or delivery
+material. An idempotent replay that performs no write emits no audit event.
 
 ## Authorization convergence
 
@@ -179,8 +181,9 @@ an enabled project, create an enabled principal, issue a short-lived
 project-scoped access token through an authenticated TLS response, assign/remove
 project membership, and disable the qualification principal or project. The
 principal's long-lived authentication credential is separate from the
-short-lived access token, which is capped at 900 seconds for the EA
-qualification, and follows its own reviewed creation and rotation policy. The
+short-lived access token, whose immutable `exp - iat` lifetime is capped at 900
+seconds for the EA qualification, and follows its own reviewed creation and
+rotation policy. The
 proposed delivery protocol returns a newly created credential
 secret exactly once in a dedicated authenticated TLS response; only a verifier
 or reference and delivery state are durable. A crash or unknown response moves
