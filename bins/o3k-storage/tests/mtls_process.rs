@@ -313,10 +313,12 @@ async fn wait_for_executor(child: &mut std::process::Child, port: u16) {
         if let Some(status) = child.try_wait().expect("probe executor startup") {
             panic!("storage executor exited before listening on {port}: {status}");
         }
-        if tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .is_ok()
-        {
+        let probe = tokio::time::timeout(
+            Duration::from_millis(100),
+            tokio::net::TcpStream::connect(("127.0.0.1", port)),
+        )
+        .await;
+        if matches!(probe, Ok(Ok(_))) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
