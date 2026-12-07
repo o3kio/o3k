@@ -331,7 +331,11 @@ fn stop_executor(child: &mut std::process::Child) {
     );
 }
 
-async fn wait_for_executor(child: &mut std::process::Child, root: &Path, port: u16) {
+async fn wait_for_executor(
+    child: &mut std::process::Child,
+    root: &Path,
+    port: u16,
+) -> Result<(), String> {
     let mut last_probe = String::from("no probe completed");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
     loop {
@@ -340,7 +344,9 @@ async fn wait_for_executor(child: &mut std::process::Child, root: &Path, port: u
             break;
         }
         if let Some(status) = child.try_wait().expect("probe executor startup") {
-            panic!("storage executor exited before listening on {port}: {status}");
+            return Err(format!(
+                "storage executor exited before listening on {port}: {status}"
+            ));
         }
         let probe = tokio::time::timeout(
             remaining.min(Duration::from_millis(100)),
@@ -348,7 +354,7 @@ async fn wait_for_executor(child: &mut std::process::Child, root: &Path, port: u
         )
         .await;
         last_probe = match probe {
-            Ok(Ok(_)) => return,
+            Ok(Ok(_)) => return Ok(()),
             Ok(Err(error)) => error.to_string(),
             Err(_) => "TLS readiness probe timed out after 100ms".to_owned(),
         };
@@ -359,10 +365,10 @@ async fn wait_for_executor(child: &mut std::process::Child, root: &Path, port: u
         .await;
     }
     stop_executor(child);
-    panic!(
+    Err(format!(
         "storage executor did not listen on 127.0.0.1:{port} within 6 seconds; \
          last readiness probe: {last_probe}"
-    );
+    ))
 }
 
 fn tls(root: &Path, with_client: bool, foreign: bool) -> ClientTlsConfig {
@@ -453,7 +459,11 @@ async fn process_executor_enforces_ca_signed_client_certificates() {
     )
     .spawn()
     .unwrap();
-    wait_for_executor(&mut child, root.path(), port).await;
+    let readiness = wait_for_executor(&mut child, root.path(), port).await;
+    assert!(
+        readiness.is_ok(),
+        "executor readiness failed: {readiness:?}"
+    );
 
     let mut no_cert = connect(port, tls(root.path(), false, false))
         .await
@@ -525,7 +535,11 @@ async fn process_executor_rejects_conflicting_and_stale_duplicate_commands() {
     )
     .spawn()
     .unwrap();
-    wait_for_executor(&mut child, root.path(), port).await;
+    let readiness = wait_for_executor(&mut child, root.path(), port).await;
+    assert!(
+        readiness.is_ok(),
+        "executor readiness failed: {readiness:?}"
+    );
     let mut client = connect(port, tls(root.path(), true, false)).await.unwrap();
     let original_request = StorageCommand {
         envelope_json: serde_json::to_vec(&original).unwrap(),
