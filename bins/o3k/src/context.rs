@@ -255,7 +255,7 @@ impl Context {
     pub fn load(exec: Arc<dyn Exec>, http: Arc<dyn HttpClient>, db: Arc<dyn DoctorDb>) -> Self {
         let config_dir = path_override("O3K_DOCTOR_CONFIG_DIR")
             .unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_DIR));
-        let profile_is_installed = std::env::var_os("O3K_DOCTOR_CONFIG_DIR").is_none()
+        let profile_is_installed = config_dir == Path::new(DEFAULT_CONFIG_DIR)
             || std::env::var("O3K_DOCTOR_REQUIRE_INSTALLED_PROFILE").as_deref() == Ok("1");
         let (doctor_profile, doctor_profile_read_error) =
             read_doctor_profile(&config_dir.join(DOCTOR_PROFILE_FILE), profile_is_installed)
@@ -452,6 +452,7 @@ fn read_doctor_profile(path: &Path, installed: bool) -> Result<DoctorProfile, ()
     use std::os::unix::fs::MetadataExt;
 
     let before = std::fs::symlink_metadata(path).map_err(|_| ())?;
+    validate_profile_parent_chain(path, installed)?;
     let mode_allowed = if installed {
         before.mode() & 0o7777 == 0o640
     } else {
@@ -468,6 +469,9 @@ fn read_doctor_profile(path: &Path, installed: bool) -> Result<DoctorProfile, ()
     let after = std::fs::symlink_metadata(path).map_err(|_| ())?;
     if before.dev() != after.dev()
         || before.ino() != after.ino()
+        || before.uid() != after.uid()
+        || before.gid() != after.gid()
+        || before.mode() != after.mode()
         || contents.len() as u64 != after.len()
     {
         return Err(());
@@ -509,6 +513,29 @@ fn read_doctor_profile(path: &Path, installed: bool) -> Result<DoctorProfile, ()
         _ => return Err(()),
     }
     Ok(profile)
+}
+
+fn validate_profile_parent_chain(path: &Path, installed: bool) -> Result<(), ()> {
+    use std::os::unix::fs::MetadataExt;
+
+    if !installed {
+        return Ok(());
+    }
+    let mut current = path.parent().ok_or(())?;
+    loop {
+        let metadata = std::fs::symlink_metadata(current).map_err(|_| ())?;
+        if !metadata.file_type().is_dir()
+            || metadata.mode() & 0o022 != 0
+            || (installed && metadata.uid() != 0)
+        {
+            return Err(());
+        }
+        if current == Path::new("/") {
+            break;
+        }
+        current = current.parent().ok_or(())?;
+    }
+    Ok(())
 }
 
 fn o3k_group_id() -> Option<u32> {
