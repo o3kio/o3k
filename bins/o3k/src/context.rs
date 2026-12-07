@@ -760,52 +760,53 @@ mod tests {
     }
 
     #[test]
-    fn doctor_projection_requires_explicit_safe_profile_and_exact_mode() {
+    fn doctor_projection_requires_explicit_safe_profile_and_exact_mode()
+    -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
 
-        let directory = tempfile::tempdir().expect("temporary config directory");
+        let directory = tempfile::tempdir()?;
         let path = directory.path().join(DOCTOR_PROFILE_FILE);
-        let write_profile = |contents: &[u8], mode: u32| {
-            std::fs::write(&path, contents).expect("write projection");
+        let write_profile = |contents: &[u8], mode: u32| -> std::io::Result<()> {
+            std::fs::write(&path, contents)?;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
-                .expect("set projection mode");
         };
         let valid = br#"{"format":"o3k-doctor-profile-v1","database_backend":"postgres","database_url":"postgresql://o3k@%2Fvar%2Frun%2Fpostgresql/o3k","data_dir":"/var/lib/o3k","listen_addr":"127.0.0.1:18080","provider":"agent","compute_data_dir":"/var/lib/o3k/compute","compute_health_addr":"127.0.0.1:9100"}"#;
-        write_profile(valid, 0o640);
+        write_profile(valid, 0o640)?;
         assert!(read_doctor_profile(&path, false).is_ok());
 
-        write_profile(valid, 0o600);
+        write_profile(valid, 0o600)?;
         assert!(read_doctor_profile(&path, false).is_ok());
 
         write_profile(
             br#"{"format":"o3k-doctor-profile-v1","database_backend":"sqlite","data_dir":"/var/lib/o3k","listen_addr":"127.0.0.1:8080","compute_data_dir":"/var/lib/o3k/compute"}"#,
             0o640,
-        );
+        )?;
         assert!(read_doctor_profile(&path, false).is_err());
 
-        write_profile(valid, 0o644);
+        write_profile(valid, 0o644)?;
         assert!(read_doctor_profile(&path, false).is_err());
-        write_profile(b"{malformed", 0o640);
+        write_profile(b"{malformed", 0o640)?;
         assert!(read_doctor_profile(&path, false).is_err());
         write_profile(
             br#"{"format":"o3k-doctor-profile-v1","database_backend":"postgres","database_url":"postgresql://o3k:secret@localhost/o3k","data_dir":"/var/lib/o3k","listen_addr":"127.0.0.1:18080"}"#,
             0o640,
-        );
+        )?;
         assert!(read_doctor_profile(&path, false).is_err());
         write_profile(
             br#"{"format":"o3k-doctor-profile-v1","database_backend":"sqlite","database_url":"postgresql://o3k@%2Fvar%2Frun%2Fpostgresql/o3k","data_dir":"/var/lib/o3k","listen_addr":"127.0.0.1:8080"}"#,
             0o640,
-        );
+        )?;
         assert!(read_doctor_profile(&path, false).is_err());
         write_profile(
             br#"{"format":"o3k-doctor-profile-v1","format":"o3k-doctor-profile-v1","database_backend":"sqlite","data_dir":"/var/lib/o3k","listen_addr":"127.0.0.1:8080"}"#,
             0o640,
-        );
+        )?;
         assert!(read_doctor_profile(&path, false).is_err());
-        std::fs::remove_file(&path).expect("remove projection");
+        std::fs::remove_file(&path)?;
         #[cfg(unix)]
-        std::os::unix::fs::symlink(directory.path().join("absent"), &path).expect("create symlink");
+        std::os::unix::fs::symlink(directory.path().join("absent"), &path)?;
         assert!(read_doctor_profile(&path, false).is_err());
+        Ok(())
     }
 
     #[test]
