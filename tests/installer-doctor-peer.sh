@@ -13,18 +13,10 @@ if grep -Fq 'DOCTOR_OUT="$("$O3K_BIN" doctor --json 2>/dev/null)"' "$script"; th
   exit 1
 fi
 bash -n "$script"
-# Execute the installer's projection authority validator against accepted and
-# rejected authorities; this guards the shell/Python handoff rather than merely
-# checking its source text.
-projection_validator="$(sed -n '/^python3 - "\$CLIENT_LISTEN_ADDR" "\$DATA_DIR" "\$COMPUTE_DATA_DIR" <<'"'"'PY'"'"'$/,/^PY$/p' "$script" | sed '1d;$d')"
-python3 - 127.0.0.1:8080 /var/lib/o3k /var/lib/o3k/compute <<<"$projection_validator"
-python3 - '[::1]:8080' /var/lib/o3k /var/lib/o3k/compute <<<"$projection_validator"
-if python3 - '::1:8080' /var/lib/o3k /var/lib/o3k/compute <<<"$projection_validator"; then exit 1; fi
-if python3 '127.0.0.1:08_080' /var/lib/o3k /var/lib/o3k/compute <<<"$projection_validator"; then exit 1; fi
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/bin"
-printf '#!/usr/bin/env bash\necho 0\n' >"$work/bin/id"
+printf '#!/bin/sh\necho 0\n' >"$work/bin/id"
 chmod +x "$work/bin/id"
 cat >"$work/bin/runuser" <<'EOF'
 #!/usr/bin/env bash
@@ -40,6 +32,22 @@ export PATH="$work/bin:$PATH" RUNUSER_ENV_CAPTURE="$work/env" RUNUSER_ARGS_CAPTU
 export O3K_BIN="$work/doctor"
 printf '#!/usr/bin/env bash\nexit 99\n' >"$work/doctor"
 chmod +x "$work/doctor"
+installer="$(dirname "$script")/install.sh"
+validator="$(sed -n '/^python3 - "\$CLIENT_LISTEN_ADDR" "\$DATA_DIR" "\$COMPUTE_DATA_DIR" /,/^PY$/p' "$installer" | sed '1d;$d')"
+[[ -n "$validator" ]]
+for address in '127.0.0.1:8080' '[::1]:8080'; do
+  python3 - "$address" /var/lib/o3k /var/lib/o3k/compute <<<"$validator"
+done
+for address in '::1:8080' '127.0.0.1:08_080'; do
+  if python3 - "$address" /var/lib/o3k /var/lib/o3k/compute <<<"$validator"; then exit 1; fi
+done
+eval "$(sed -n '/^read_env_scalar()/,/^}/p' "$installer")"
+ENV_FILE="$work/scalars"
+: >"$ENV_FILE"
+[[ -z "$(read_env_scalar O3K_DATABASE_URL)" ]]
+printf '%s\n' O3K_DATA_DIR=/first O3K_DATA_DIR=/second >"$ENV_FILE"
+if read_env_scalar O3K_DATA_DIR; then exit 1; fi
+eval "$(sed -n '/^die() {/p' "$script")"
 eval "$(sed -n '/^run_installer_doctor()/,/^}/p' "$script")"
 output="$(run_installer_doctor)"
 grep -Fq 'overall_status' <<<"$output"
@@ -54,7 +62,12 @@ fi
 # Root installs must fail closed if the service-account launcher is absent;
 # never silently run the installed doctor with root's protected environment.
 rm -f "$work/bin/runuser"
-if error_output="$(run_installer_doctor 2>&1)"; then
+saved_path="$PATH"
+PATH="$work/bin"; export PATH
+error_rc=0
+error_output="$(run_installer_doctor 2>&1)" || error_rc=$?
+PATH="$saved_path"; export PATH
+if [ "$error_rc" -eq 0 ]; then
   echo "root doctor invocation fell back without runuser" >&2
   exit 1
 fi
