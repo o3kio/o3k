@@ -222,9 +222,15 @@ The installer uses one stable root-owned lock file at
 `<config>/storage/o3k-storage-transaction.lock` and acquires a non-blocking
 advisory exclusive `flock` on it. The storage directory is root-owned, mode
 `0700`, and the lock is a regular root-owned mode-`0600` file opened without
-following symlinks. A missing, replaced, non-regular, or permission-invalid
-lock path fails closed; the installer must not create or follow a lock through
-a user-writable parent. The lock is held from the post-lock admission
+following symlinks. During the first authenticated fresh initialization only,
+the installer may create this lock atomically with root-only `O_CREAT|O_EXCL`
+after validating the parent; once a transaction or ownership record exists, a
+missing, replaced, non-regular, or permission-invalid lock path fails closed.
+The installer must not create or follow a lock through a user-writable parent.
+Each parent component is opened as a directory without following symlinks and
+checked for root ownership and non-group/world-writable mode before the lock is
+opened; the held directory descriptor prevents a path swap during acquisition.
+The lock is held from the post-lock admission
 recheck through the LVM command and post-command read-only observation. A
 second installer returns `busy` without inspection or mutation. The kernel
 releases the advisory lock on process exit or reboot; no stale-lock deletion or
