@@ -309,6 +309,7 @@ fn stop_executor(child: &mut std::process::Child) {
 }
 
 async fn wait_for_executor(child: &mut std::process::Child, root: &Path, port: u16) {
+    let mut last_probe = String::from("no probe completed");
     for _ in 0..120 {
         if let Some(status) = child.try_wait().expect("probe executor startup") {
             panic!("storage executor exited before listening on {port}: {status}");
@@ -318,13 +319,18 @@ async fn wait_for_executor(child: &mut std::process::Child, root: &Path, port: u
             connect(port, tls(root, true, false)),
         )
         .await;
-        if matches!(probe, Ok(Ok(_))) {
-            return;
-        }
+        last_probe = match probe {
+            Ok(Ok(_)) => return,
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => "TLS readiness probe timed out after 100ms".to_owned(),
+        };
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     stop_executor(child);
-    panic!("storage executor did not listen on 127.0.0.1:{port} within 6 seconds");
+    panic!(
+        "storage executor did not listen on 127.0.0.1:{port} within 6 seconds; "
+            "last readiness probe: {last_probe}"
+    );
 }
 
 fn tls(root: &Path, with_client: bool, foreign: bool) -> ClientTlsConfig {
