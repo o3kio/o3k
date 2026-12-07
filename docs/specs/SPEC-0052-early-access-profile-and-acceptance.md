@@ -389,8 +389,8 @@ The minimum workflow is:
    existence;
 3. create or register the principal's authentication credential under the
    selected credential-lifecycle policy, and separately issue a project-scoped
-   access token whose `exp - iat` lifetime is no greater than 900 seconds,
-   measured from the token's immutable timestamps. The credential
+   access token whose immutable integer timestamps satisfy `0 < exp - iat <=
+   900` seconds, measured from the token's immutable timestamps. The credential
    secret and the access-token value are different materials: credential
    lifetime/rotation is governed by its own reviewed policy and is not implied
    by the 900-second access-token bound;
@@ -405,7 +405,9 @@ The protected implementation must register the bounded actions
 `governance:ManageProject`, `governance:ManagePrincipal`,
 `governance:ManageCredential`, `governance:IssueProjectToken`, and
 `governance:DisableIdentity` against the `governance:governance` resource type,
-with the `operator` role and an effective `System` scope. Membership changes
+with an enabled durable `operator_assignments` record for the authenticated
+principal using the `operator-console` profile and an effective `System` scope.
+Membership changes
 remain under `governance:ManageAssignment`. Every mutation requires an opaque
 request identity/idempotency key; keys and error responses must not carry or
 echo passwords, credential secrets, access tokens, or other bearer material.
@@ -467,7 +469,7 @@ exercise each identity boundary separately:
 
 Every access token used by this EA qualification workflow, including the token
 held across membership removal, must be issued under the EA profile with
-`exp - iat <= 900` seconds; a pre-existing longer-lived (for example,
+`0 < exp - iat <= 900` seconds; a pre-existing longer-lived (for example,
 3600-second) token is not eligible evidence for this check. The test records
 each token's immutable issue and `exp` timestamps and proves the
 membership-removal bound (no later than that `exp` and never more than 900

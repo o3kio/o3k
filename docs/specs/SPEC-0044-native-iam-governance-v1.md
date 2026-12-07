@@ -181,8 +181,8 @@ an enabled project, create an enabled principal, issue a short-lived
 project-scoped access token through an authenticated TLS response, assign/remove
 project membership, and disable the qualification principal or project. The
 principal's long-lived authentication credential is separate from the
-short-lived access token, whose immutable `exp - iat` lifetime is capped at 900
-seconds for the EA qualification, and follows its own reviewed creation and
+short-lived access token, whose immutable integer timestamps satisfy
+`0 < exp - iat <= 900` seconds for the EA qualification, and follows its own reviewed creation and
 rotation policy. The
 proposed delivery protocol returns a newly created credential
 secret exactly once in a dedicated authenticated TLS response; only a verifier
@@ -206,8 +206,9 @@ The extension's actions are explicit and use the same system-scoped policy
 registration as the v1 actions: `governance:ManageProject`,
 `governance:ManagePrincipal`, `governance:ManageCredential`,
 `governance:IssueProjectToken`, and `governance:DisableIdentity`. Each action
-uses the `governance:governance` resource type, requires the `operator` role,
-and rejects a non-`System` effective scope. Project membership mutations
+uses the `governance:governance` resource type, requires an enabled durable
+`operator_assignments` record for the authenticated principal with the
+`operator-console` profile, and rejects a non-`System` effective scope. Project membership mutations
 continue to use `governance:ManageAssignment`. The implementation must expose
 stable operation IDs for these actions and require a caller-supplied request
 identity/idempotency key; the key is opaque metadata and must not contain or
