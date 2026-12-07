@@ -452,8 +452,13 @@ fn read_doctor_profile(path: &Path, installed: bool) -> Result<DoctorProfile, ()
     use std::os::unix::fs::MetadataExt;
 
     let before = std::fs::symlink_metadata(path).map_err(|_| ())?;
+    let mode_allowed = if installed {
+        before.mode() & 0o7777 == 0o640
+    } else {
+        matches!(before.mode() & 0o7777, 0o600 | 0o640)
+    };
     if !before.file_type().is_file()
-        || before.mode() & 0o7777 != 0o640
+        || !mode_allowed
         || (installed && (before.uid() != 0 || Some(before.gid()) != o3k_group_id()))
         || before.len() > 16 * 1024
     {
@@ -493,6 +498,14 @@ fn read_doctor_profile(path: &Path, installed: bool) -> Result<DoctorProfile, ()
     ) {
         ("sqlite", None) => {}
         ("postgres", Some("postgresql://o3k@%2Fvar%2Frun%2Fpostgresql/o3k")) => {}
+        _ => return Err(()),
+    }
+    match (
+        profile.provider.as_deref(),
+        profile.compute_data_dir.as_deref(),
+        profile.compute_health_addr.as_deref(),
+    ) {
+        (Some("agent"), Some(_), Some(_)) | (None, None, None) => {}
         _ => return Err(()),
     }
     Ok(profile)
@@ -733,6 +746,15 @@ mod tests {
         let valid = br#"{"format":"o3k-doctor-profile-v1","database_backend":"postgres","database_url":"postgresql://o3k@%2Fvar%2Frun%2Fpostgresql/o3k","data_dir":"/var/lib/o3k","listen_addr":"127.0.0.1:18080","provider":"agent","compute_data_dir":"/var/lib/o3k/compute","compute_health_addr":"127.0.0.1:9100"}"#;
         write_profile(valid, 0o640);
         assert!(read_doctor_profile(&path, false).is_ok());
+
+        write_profile(valid, 0o600);
+        assert!(read_doctor_profile(&path, false).is_ok());
+
+        write_profile(
+            br#"{"format":"o3k-doctor-profile-v1","database_backend":"sqlite","data_dir":"/var/lib/o3k","listen_addr":"127.0.0.1:8080","compute_data_dir":"/var/lib/o3k/compute"}"#,
+            0o640,
+        );
+        assert!(read_doctor_profile(&path, false).is_err());
 
         write_profile(valid, 0o644);
         assert!(read_doctor_profile(&path, false).is_err());
