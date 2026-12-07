@@ -381,11 +381,14 @@ the recorded result; timeout or lost transport is `unknown`/observed by
 operation ID and never inferred as success. The endpoint cannot make the new
 provider Ready until the old identity is fenced and terminally removed. The
 replacement result also records whether the old identity is fenced and revoked
-and carries the durable audit event ID. The provider ID in each identity is an
-expected canonical binding resolved by the controller; callers cannot create,
-adopt, or select an arbitrary provider ID. Join results use the explicit
-`unknown` state when a provider response is lost, so a `202` response never
-silently aliases an unknown outcome to a pending or successful state.
+and carries the durable audit event ID. `provider_state: Ready` is legal only
+after the `provider_applied` or `completed` phase with both fencing and
+revocation flags true; an `unknown` phase can never expose a ready provider.
+The provider ID in each identity is an expected canonical binding resolved by
+the controller; callers cannot create, adopt, or select an arbitrary provider
+ID. Join results use the explicit `unknown` state when a provider response is
+lost, so a `202` response never silently aliases an unknown outcome to a
+pending or successful state.
 
 Startup and recovery are fail-closed: malformed, missing, unreadable, or
 ambiguous enrollment state, epoch-fencing data, issuer status, or provider
