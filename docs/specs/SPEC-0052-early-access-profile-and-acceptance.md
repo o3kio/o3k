@@ -434,7 +434,7 @@ chooses to defer remote enrollment, that requires a protected profile change
 that also replaces the three-host and remote replacement acceptance criteria;
 this proposal does not silently reduce them.
 
-### Proposed check 12 IAM clarification
+### Check 12 IAM qualification contract
 
 SPEC-0020 permits invalid, expired, disabled-principal/project, and
 profile-enabled revoked credentials to fail validation; it does not define
@@ -451,19 +451,122 @@ role-based decisions; existing token authority is bounded by token TTL unless
 the underlying principal/project is disabled or an independently accepted
 fencing contract applies. Immediate token revocation is not an EA guarantee.
 
-The currently selected Keystone compatibility profile does not expose a
-project/principal creation workflow, and native governance supports reads and
-assignments but not creation of projects, principals, or password credentials.
-Accordingly, check 12 cannot be executed against two independently provisioned
-projects until a supported identity-management provisioning path is accepted
-and available. Its acceptance test must obtain credentials through that
-workflow, prove newly issued scope denial after membership removal, test the
-documented existing-token TTL behavior, test disabled-identity rejection,
-exercise unauthorized resource access across projects, and verify supported
-agent identity/epoch fencing separately. Database seeding and bypasses are
-forbidden. The provisioning path and this clarification require protected
-contract acceptance and independent security review; this proposal does not
-weaken any currently accepted authorization guarantee.
+The selected Keystone compatibility profile does not expose project/principal
+administration, and SPEC-0044 v1 governance currently supports reads and role
+assignments but not creation of projects, principals, password credentials, or
+tokens. The Early Access profile therefore requires a new authenticated,
+system-scoped native administrative workflow before check 12 can pass. This
+workflow is an extension of canonical O3K governance; it does not add Keystone
+administration routes or make Keystone vocabulary authoritative.
+
+The minimum workflow is:
+
+1. authorize a system-scoped operator action using the canonical `AuthContext`
+   and governance action/resource policy;
+2. create an enabled project and enabled principal with durable canonical IDs,
+   rejecting duplicate or conflicting identities without disclosing foreign
+   existence;
+3. create or register the principal's authentication credential under the
+   selected credential-lifecycle policy, and separately issue a project-scoped
+   access token whose immutable integer timestamps satisfy `0 < exp - iat <=
+   900` seconds, measured from the token's immutable timestamps. The credential
+   secret and the access-token value are different materials: credential
+   lifetime/rotation is governed by its own reviewed policy and is not implied
+   by the 900-second access-token bound;
+4. assign and remove project membership through durable, idempotent mutations;
+5. disable the qualification principal or project through an explicit,
+   auditable mutation that rejects newly authenticated exchanges; and
+6. record each mutation with the actor, effective system scope, action, target
+   IDs, request identity, and outcome in the same durable transaction as the
+   IAM change.
+
+The protected implementation must register the bounded actions
+`governance:ManageProject`, `governance:ManagePrincipal`,
+`governance:ManageCredential`, `governance:IssueProjectToken`, and
+`governance:DisableIdentity` against the `governance:governance` resource type,
+with an enabled durable `operator_assignments` record for the authenticated
+principal using the `operator-console` profile and an effective `System` scope.
+Membership changes
+remain under `governance:ManageAssignment`. Every mutation requires an opaque
+request identity/idempotency key; keys and error responses must not carry or
+echo passwords, credential secrets, access tokens, or other bearer material.
+
+The proposed minimum secret-delivery protocol is a dedicated authenticated TLS
+response to the system operator, carrying the newly created credential secret
+exactly once. The durable record stores only a verifier/reference and a
+delivery state (`pending`, `delivered`, or `delivery-uncertain`), never the
+recoverable secret. After a successful response, the secret is irretrievable
+through the API. If the process crashes or the response outcome is unknown,
+the record enters `delivery-uncertain`; the service must not redeliver the
+secret, and the operator must explicitly rotate/revoke the credential through
+a new authenticated operation before retrying. Any alternative channel,
+redelivery rule, or recovery mechanism requires explicit architecture and
+security review. This is a proposed contract for review, not an accepted
+guarantee.
+
+The workflow must use durable request identity for replay, fail closed on
+partial or unknown outcomes, support crash/restart continuation or a documented
+safe terminal state, and preserve the existing SPEC-0020 token semantics. It
+must not introduce a parallel IAM store, database seeding, authentication
+bypass, or an immediate distributed token-revocation architecture.
+
+Equivalent retries return the original durable result without repeating a
+mutation or secret delivery. Reusing a request identity with a different
+request is rejected without cross-project or cross-principal existence
+disclosure. If credential delivery is uncertain, retries return only the
+durable operation and `delivery-uncertain` state; they never redeliver or
+reconstruct the secret. Rotation or revocation after that state is a separate
+authenticated operation and request identity.
+
+The existing `O3K_EXTRA_TENANT_*` bootstrap variables are testbed fixtures, not
+an installed operator workflow. Until this native workflow is implemented,
+protected, and independently reviewed, check 12 remains `NOT_RUN`/blocked.
+
+The executable check must use two independently provisioned projects and
+principals and must prove: legitimate principal-credential creation followed
+by project-scoped access-token issuance; cross-project resource isolation and
+unauthorized access denial; and redacted secret-safe diagnostics. It must then
+exercise each identity boundary separately:
+
+- **Authentication-credential disable:** disabling the long-lived
+  authentication credential blocks new token issuance with that credential. It
+  does not, by itself, immediately revoke an already-issued access token; the
+  test records the token's existing accepted authority and expiry.
+- **Membership removal:** removing the principal's project membership prevents
+  newly issued tokens from acquiring that project scope and updates role-based
+  authorization after the durable snapshot refresh. A previously issued token
+  may retain its accepted owner-scoped authority only until its recorded
+  access-token expiry (at most 900 seconds).
+- **Principal/project disable:** disabling the principal or project must follow
+  SPEC-0020 disabled-identity validation and reject token validation and
+  authorization for already-issued tokens as well as new issuance. The test
+  must prove this immediate disabled-identity boundary separately from
+  membership removal.
+- **Agent identity:** certificate and epoch fencing is a separate supported
+  agent mechanism; it must be tested independently and must not be inferred
+  from IAM token behavior.
+
+Every access token used by this EA qualification workflow, including the token
+held across membership removal, must be issued under the EA profile with
+`0 < exp - iat <= 900` seconds; a pre-existing longer-lived (for example,
+3600-second) token is not eligible evidence for this check. The test records
+each token's immutable issue and `exp` timestamps and proves the
+membership-removal bound (no later than that `exp` and never more than 900
+seconds). This does not set the lifetime of the underlying principal
+authentication credential. No general immediate token-revocation guarantee or
+new revocation architecture is introduced. Any deviation from these semantics
+requires an explicit SPEC-0020 amendment and independent review.
+
+No SPEC-0020 amendment is proposed for this profile-bound lifetime cap:
+SPEC-0052 is authoritative for the EA acceptance profile's maximum access-token
+lifetime, while SPEC-0020 remains authoritative for credential validation,
+disabled-principal/project rejection, scope checks, and the absence of a
+general immediate-revocation guarantee. A future change to those canonical
+identity semantics would require a separate SPEC-0020 amendment.
+
+This contract requires protected acceptance and separate independent
+architecture and security review. It does not claim that either provisioning
+path or check 12 has passed.
 
 ### Proposed installed-doctor database-profile handoff
 

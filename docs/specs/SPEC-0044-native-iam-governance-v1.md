@@ -112,10 +112,12 @@ Every governance mutation commits its required durable `AuditEvent` **in the
 same transaction** as the domain change (SPEC-0042). If the audit insert fails or
 collides, the domain change is rolled back and the request fails; there is no
 observable partial authority. The audit record carries the actor and effective
-scope from the `AuthContext`, the action, the target assignment/operator
-assignment identifier, the target project (or `system`) as the owner scope, and
-the request/audit correlation identifiers. Audit records never contain
-credentials. An idempotent replay that performs no write emits no audit event.
+scope from the `AuthContext`, the action, the target durable identifier
+(including project, principal, credential, token-issuance operation,
+assignment, or operator-assignment as applicable), the target project (or
+`system`) as the owner scope, and the request/audit correlation identifiers.
+Audit records never contain credentials, tokens, request keys, or delivery
+material. An idempotent replay that performs no write emits no audit event.
 
 ## Authorization convergence
 
@@ -170,12 +172,65 @@ by the axum extractor with `422 UNPROCESSABLE_ENTITY` outside the
 `problem+json` application contract, consistent with the rest of the native
 surface.
 
+## EA qualification extension (protected contract required)
+
+The Early Access profile requires a bounded extension to this canonical
+governance authority for installed IAM qualification. The extension consists
+only of authenticated, system-scoped O3K-native governance operations to create
+an enabled project, create an enabled principal, issue a short-lived
+project-scoped access token through an authenticated TLS response, assign/remove
+project membership, and disable the qualification principal or project. The
+principal's long-lived authentication credential is separate from the
+short-lived access token, whose immutable integer timestamps satisfy
+`0 < exp - iat <= 900` seconds for the EA qualification. The underlying
+credential follows its own reviewed creation and rotation policy. The
+proposed delivery protocol returns a newly created credential
+secret exactly once in a dedicated authenticated TLS response; only a verifier
+or reference and delivery state are durable. A crash or unknown response moves
+the record to `delivery-uncertain`, forbids redelivery, and requires explicit
+credential rotation/revocation before retry. This delivery protocol remains a
+review question, not an accepted guarantee. These operations must use the canonical `AuthContext`,
+registered governance actions, durable IDs, same-transaction audit, request
+idempotency, and fail-closed crash/unknown-outcome recovery. Secret material is
+never returned in ordinary responses or written to audit, logs, or evidence.
+
+This is an O3K-native system operator capability only. It does not add Keystone
+project/user/credential administration routes, change the selected Keystone
+compatibility profile, create a second IAM store, or make Keystone vocabulary
+authoritative. The extension requires a protected implementation PR and
+separate architecture and security review before it is normative or usable for
+EA acceptance. Until then, the v1 governance API remains read-and-assignment
+only and SPEC-0052 check 12 is `NOT_RUN`/blocked.
+
+The extension's actions are explicit and use the same system-scoped policy
+registration as the v1 actions: `governance:ManageProject`,
+`governance:ManagePrincipal`, `governance:ManageCredential`,
+`governance:IssueProjectToken`, and `governance:DisableIdentity`. Each action
+uses the `governance:governance` resource type, requires an enabled durable
+`operator_assignments` record for the authenticated principal with the
+`operator-console` profile, and rejects a non-`System` effective scope. Project membership mutations
+continue to use `governance:ManageAssignment`. The implementation must expose
+stable operation IDs for these actions and require a caller-supplied request
+identity/idempotency key; the key is opaque metadata and must not contain or
+echo credential or token material.
+
+Create, credential, token-issue, assignment, and disable requests must be
+replay-safe. A replay with the same key and an equivalent request returns the
+original durable result without creating authority or delivering a secret a
+second time. Reuse of a key with a different request is rejected without
+revealing whether a foreign resource exists. A response whose delivery outcome
+is unknown returns only the durable `delivery-uncertain` state and operation
+identity; it never includes, reconstructs, or redelivers the credential
+secret. Credential rotation/revocation after that state is a new explicitly
+authorized operation with its own request identity.
+
 ## Non-goals
 
 Organization/account/customer hierarchy; IdP user lifecycle provisioning; IdP
 password or token custody; arbitrary policy-expression editing; browser custody
-of service secrets; rewriting P12-IAM authentication/token exchange; project
-self-service administration by project-scoped callers.
+of service secrets; rewriting P12-IAM authentication/token exchange; and
+project-scoped self-service administration. The EA extension is limited to the
+authenticated system-scoped operator actions described above.
 
 The response schemas are in
 [native-governance-v1.schema.json](../../contracts/native-governance-v1.schema.json).
