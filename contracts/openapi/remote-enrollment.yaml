@@ -297,6 +297,31 @@ components:
         pending, rejected, or unknown; an `unknown` phase can never report a
         ready provider.
       required: [operation_id, idempotency_key, generation, phase, provider_state, old_identity_fenced, old_identity_revoked, audit_event_id, old_identity, new_identity]
+      allOf:
+        - if:
+            properties:
+              phase: {enum: [old_removed, provider_applied, completed]}
+            required: [phase]
+          then:
+            properties:
+              old_identity_revoked: {const: true}
+        - if:
+            properties:
+              phase: {enum: [provider_applied, completed]}
+            required: [phase]
+          then:
+            properties:
+              old_identity_fenced: {const: true}
+              old_identity_revoked: {const: true}
+        - if:
+            properties:
+              provider_state: {const: ready}
+            required: [provider_state]
+          then:
+            properties:
+              phase: {enum: [provider_applied, completed]}
+              old_identity_fenced: {const: true}
+              old_identity_revoked: {const: true}
       properties:
         operation_id: {type: string, format: uuid}
         idempotency_key: {type: string}
