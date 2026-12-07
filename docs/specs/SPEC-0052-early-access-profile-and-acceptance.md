@@ -374,19 +374,26 @@ consistency checks. Independent architecture and security reviewers must
 approve the authority boundary and failure-category mapping before
 implementation.
 
-The normative acceptance proposal is: use a stable root-owned lock file at
-`<config>/storage/o3k-storage-transaction.lock` with non-blocking advisory
-exclusive `flock`, held across recheck, mutation, and post-mutation observation.
+The normative acceptance proposal is: use a root-owned mode-`0700` storage
+directory and one stable regular root-owned mode-`0600` lock file at
+`<config>/storage/o3k-storage-transaction.lock`, opened without following
+symlinks. A missing, replaced, non-regular, permission-invalid lock or
+user-writable parent fails closed. Acquire a non-blocking advisory exclusive
+`flock`, held across recheck, mutation, and post-mutation observation.
 The kernel releases it on process exit or reboot; persistent transaction state
 is observed before safe continuation, and no stale-lock deletion, blind retry,
 or destructive action is authorized. Flush intent and phase records with file
-and directory `fsync` before mutation. Accept only the strict successful-empty
+and directory `fsync` before mutation. Each recovery record must carry the
+same transaction identity, a strictly monotonic phase, and a unique attempt
+ID; phase regression, duplicate attempt, or identity mismatch fails closed.
+Accept only the strict successful-empty
 forms and native LVM UUID grammar defined by ADR-0193 §3.2; all other reports
 fail closed. Disposable rebuild requires the typed root-only
 `o3k-disposable-rebuild-v1` confirmation, complete ownership proof, duplicate
 confirmation, expiry, and audit digest, and is unreachable from install/retry.
 
-Executable acceptance must cover lock races/stale reboot state, fsync fault
+Executable acceptance must cover lock races, lock symlink/replacement and
+user-writable-parent rejection, stale reboot state, fsync fault
 boundaries, every rejected output/UUID form, duplicate or extra LVM rows,
 unknown outcomes before/after each mutation, and typed rebuild rejection of
 foreign/ambiguous/wildcard/force targets. Evidence maps to SPEC-0052 checks 3,

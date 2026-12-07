@@ -24,7 +24,10 @@ existing PV, or ambiguous inspection is a hard failure before mutation. A
 command error, timeout, malformed output, or unknown result is never equivalent
 to “blank”.
 
-The installer acquires one root-owned transaction lock and repeats the complete
+The installer creates one root-owned mode-`0700` storage directory and opens a
+regular root-owned mode-`0600` transaction lock without following symlinks.
+Missing, replaced, non-regular, permission-invalid, or user-writable lock
+parents fail closed. The installer acquires that lock and repeats the complete
 identity and blank-state admission after the lock and immediately before each
 LVM mutation. The lock serializes O3K installers only; it is not a claim to
 fence unrelated privileged writers. Any changed identity or newly observed

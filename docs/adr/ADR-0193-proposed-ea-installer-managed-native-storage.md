@@ -220,7 +220,11 @@ inspection, and mutation require no privilege expansion.
 
 The installer uses one stable root-owned lock file at
 `<config>/storage/o3k-storage-transaction.lock` and acquires a non-blocking
-advisory exclusive `flock` on it. The lock is held from the post-lock admission
+advisory exclusive `flock` on it. The storage directory is root-owned, mode
+`0700`, and the lock is a regular root-owned mode-`0600` file opened without
+following symlinks. A missing, replaced, non-regular, or permission-invalid
+lock path fails closed; the installer must not create or follow a lock through
+a user-writable parent. The lock is held from the post-lock admission
 recheck through the LVM command and post-command read-only observation. A
 second installer returns `busy` without inspection or mutation. The kernel
 releases the advisory lock on process exit or reboot; no stale-lock deletion or
@@ -233,9 +237,12 @@ Before each external mutation, write the intent and expected phase to a
 temporary file in the same directory, `fsync` the file, atomically rename it,
 then `fsync` the directory. Only after that boundary may the LVM command run.
 After the command, perform read-only observation, append the observed native
-UUID/result to a new transaction record, `fsync` file and directory, and only
-then release the lock. A lost response remains unknown until this observation
-proves one exact transaction-owned result.
+UUID/result to a new transaction record with a strictly monotonic phase and
+unique attempt ID, `fsync` file and directory, and only then release the lock.
+A recovery record with a phase regression, duplicate attempt ID, or mismatched
+transaction identity is malformed and blocks continuation. A lost response
+remains unknown until this observation proves one exact transaction-owned
+result.
 
 The only accepted “empty” LVM outputs are a successful (`exit 0`) report with
 zero non-whitespace bytes for optional absence queries, or a successful report
