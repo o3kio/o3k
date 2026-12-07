@@ -356,7 +356,7 @@ async fn wait_for_executor(child: &mut std::process::Child, root: &Path, port: u
     }
     stop_executor(child);
     panic!(
-        "storage executor did not listen on 127.0.0.1:{port} within 6 seconds; "
+        "storage executor did not listen on 127.0.0.1:{port} within 6 seconds; ",
             "last readiness probe: {last_probe}"
     );
 }
