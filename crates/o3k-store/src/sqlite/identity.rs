@@ -4,10 +4,10 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::{
-    FederatedBindingRecord, IdentityRepository, KeypairRecord, KeypairRepository,
-    KeystoneDomainRecord, KeystoneEndpointRecord, KeystoneProjectRecord, KeystoneRegionRecord,
-    KeystoneRoleAssignmentRecord, KeystoneRoleRecord, KeystoneServiceRecord, KeystoneUserRecord,
-    OperatorAssignmentRecord, StoreError, validate_public_key,
+    FederatedBindingRecord, GovernanceCredentialRecord, IdentityRepository, KeypairRecord,
+    KeypairRepository, KeystoneDomainRecord, KeystoneEndpointRecord, KeystoneProjectRecord,
+    KeystoneRegionRecord, KeystoneRoleAssignmentRecord, KeystoneRoleRecord, KeystoneServiceRecord,
+    KeystoneUserRecord, OperatorAssignmentRecord, StoreError, validate_public_key,
 };
 
 impl SqliteStore {
@@ -752,6 +752,28 @@ impl IdentityRepository for SqliteStore {
         enabled: bool,
     ) -> Result<(), StoreError> {
         self.set_operator_assignment_enabled(id, enabled).await
+    }
+    async fn list_governance_credentials(
+        &self,
+    ) -> Result<Vec<GovernanceCredentialRecord>, StoreError> {
+        let rows = sqlx::query("SELECT id, principal_id, kind, verifier, status, delivery_state, created_at, updated_at FROM governance_credentials ORDER BY id ASC")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        rows.iter()
+            .map(|r| {
+                Ok(GovernanceCredentialRecord {
+                    id: r.try_get("id").map_err(StoreError::Database)?,
+                    principal_id: r.try_get("principal_id").map_err(StoreError::Database)?,
+                    kind: r.try_get("kind").map_err(StoreError::Database)?,
+                    verifier: r.try_get("verifier").map_err(StoreError::Database)?,
+                    status: r.try_get("status").map_err(StoreError::Database)?,
+                    delivery_state: r.try_get("delivery_state").map_err(StoreError::Database)?,
+                    created_at: r.try_get("created_at").map_err(StoreError::Database)?,
+                    updated_at: r.try_get("updated_at").map_err(StoreError::Database)?,
+                })
+            })
+            .collect()
     }
 
     async fn insert_keystone_role(&self, role: &KeystoneRoleRecord) -> Result<(), StoreError> {

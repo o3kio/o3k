@@ -1874,6 +1874,34 @@ pub async fn build_composition_with_guard(
     let governance_identity = identity
         .as_ref()
         .map(|id_service| std::sync::Arc::new(id_service.clone()));
+    // SPEC-0052 check 12 bounded native administrative IAM workflow. Startup
+    // recovery promotes any credential delivery record that was still pending
+    // when the previous process died to `delivery-uncertain` before the API
+    // accepts traffic: the secret is never redeliverable and the operator
+    // must rotate or revoke through a new authenticated operation.
+    let governance_admin_adapter =
+        std::sync::Arc::new(crate::native_adapters::GovernanceAdminAdapter {
+            store: native_api_store.clone(),
+            identity: governance_identity.clone(),
+        });
+    match governance_admin_adapter
+        .recover_uncertain_deliveries()
+        .await
+    {
+        Ok(reconciled) if reconciled > 0 => {
+            tracing::warn!(
+                reconciled,
+                "promoted pending governance credential deliveries to delivery-uncertain"
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            return Err(format!(
+                "governance credential delivery recovery required before startup: {error:?}"
+            )
+            .into());
+        }
+    }
     let storage_intent_epoch = storage_intent_epoch(&controller_epoch);
     let mut storage_fence_for_drain = None;
     let native_attachment_workflow: Option<Arc<dyn o3k_api::NativeAttachmentWorkflow>> =
@@ -2129,6 +2157,7 @@ pub async fn build_composition_with_guard(
                 identity: governance_identity,
             },
         ))
+        .with_governance_admin(governance_admin_adapter)
         .with_resource_application(generic_application)
         .with_authorizer(std::sync::Arc::new(o3k_kernel::StaticAuthorizer::standard()));
     let native_lifecycle_registry = native_state

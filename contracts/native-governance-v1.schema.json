@@ -14,7 +14,15 @@
     { "$ref": "#/$defs/principal" },
     { "$ref": "#/$defs/role" },
     { "$ref": "#/$defs/assignment" },
-    { "$ref": "#/$defs/operatorAssignment" }
+    { "$ref": "#/$defs/operatorAssignment" },
+    { "$ref": "#/$defs/projectCreated" },
+    { "$ref": "#/$defs/principalCreated" },
+    { "$ref": "#/$defs/credentialCreated" },
+    { "$ref": "#/$defs/credential" },
+    { "$ref": "#/$defs/tokenIssued" },
+    { "$ref": "#/$defs/identityDisabled" },
+    { "$ref": "#/$defs/membershipAssigned" },
+    { "$ref": "#/$defs/membershipRemoved" }
   ],
   "$defs": {
     "project": {
@@ -153,5 +161,98 @@
         "items": { "type": "array", "items": { "$ref": "#/$defs/capability" } }
       }
     }
+    ,
+    "credential": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "principal_id", "kind", "status", "delivery_state", "created_at", "updated_at"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "principal_id": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "enum": ["password"] },
+        "status": { "type": "string", "enum": ["active", "disabled"] },
+        "delivery_state": {
+          "type": "string",
+          "enum": ["pending", "delivered", "delivery-uncertain"]
+        },
+        "created_at": { "type": "string", "minLength": 1 },
+        "updated_at": { "type": "string", "minLength": 1 }
+      }
+    },
+    "projectCreated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "project"],
+      "properties": {
+        "operation_id": { "type": "string", "minLength": 1 },
+        "project": { "$ref": "#/$defs/project" }
+      }
+    },
+    "principalCreated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "principal"],
+      "properties": {
+        "operation_id": { "type": "string", "minLength": 1 },
+        "principal": { "$ref": "#/$defs/principal" }
+      }
+    },
+    "credentialCreated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "credential"],
+      "properties": {
+        "operation_id": { "type": "string", "minLength": 1 },
+        "credential": { "$ref": "#/$defs/credential" },
+        "secret": { "type": "string", "minLength": 32 }
+      },
+      "description": "The newly created credential secret is carried exactly once on the authenticated delivery response; replays and durable state omit it."
+    },
+    "tokenIssued": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "token_type", "token", "issued_at", "expires_at"],
+      "properties": {
+        "operation_id": { "type": "string", "minLength": 1 },
+        "token_type": { "type": "string", "const": "Bearer" },
+        "token": { "type": "string", "minLength": 1 },
+        "issued_at": { "type": "integer", "minimum": 1 },
+        "expires_at": { "type": "integer", "minimum": 2 }
+      },
+      "description": "SPEC-0052 check 12 EA bound is enforced at issuance: 0 < expires_at - issued_at <= 900."
+    },
+    "identityDisabled": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "kind", "id", "enabled"],
+      "properties": {
+        "operation_id": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "enum": ["principal", "project"] },
+        "id": { "type": "string", "minLength": 1 },
+        "enabled": { "type": "boolean", "const": false }
+      }
+    },
+    "membershipAssigned": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "assignment"],
+      "properties": {
+        "operation_id": { "type": "string", "minLength": 1 },
+        "assignment": { "$ref": "#/$defs/assignment" }
+      }
+    },
+    "membershipRemoved": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "principal_id", "project_id", "role_id", "removed"],
+      "properties": {
+        "operation_id": { "type": "string", "minLength": 1 },
+        "principal_id": { "type": "string", "minLength": 1 },
+        "project_id": { "type": "string", "minLength": 1 },
+        "role_id": { "type": "string", "minLength": 1 },
+        "removed": { "type": "boolean", "const": true }
+      }
+    }
   }
 }
+

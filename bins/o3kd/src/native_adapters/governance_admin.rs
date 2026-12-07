@@ -1,0 +1,927 @@
+//! SPEC-0052 check 12 bounded native administrative IAM workflow adapter
+//! (SPEC-0044 EA qualification extension).
+//!
+//! Implements the `GovernanceAdmin` port over the canonical durable O3K IAM
+//! authority plus the shared identity snapshot. Every mutation:
+//! - resolves durable request-identity replay first (equivalent retries
+//!   return the original secret-free durable result; a reused identity with
+//!   different content is a bounded conflict without existence disclosure);
+//! - commits the domain change, the required audit event, and the request pin
+//!   in ONE store transaction;
+//! - reloads the identity snapshot after successful durable changes so
+//!   authentication, scope discovery, and disabled-identity validation
+//!   converge without a process restart.
+//!
+//! Credential secrets are generated in-process, delivered exactly once over
+//! the authenticated response, and are never persisted or logged. A crash or
+//! unknown response outcome leaves the record `delivery-uncertain`; the
+//! operator must rotate or revoke through a new authenticated operation.
+
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use o3k_kernel::{
+    ActionId, AuditEvent, AuditOutcome, AuthContext, OwnershipScope, ResourceId, ResourceType,
+    ScopeId, ServiceNamespace,
+};
+use o3k_native_api::governance_admin::{
+    CredentialCreatedView, CredentialView, GovernanceAdmin, GovernanceAdminError,
+    IdentityDisabledView, IssueProjectTokenRequest, MembershipAssignedView, MembershipRemovedView,
+    PrincipalCreatedView, ProjectCreatedView, TokenIssuedView, request_fingerprint,
+};
+use o3k_store::governance::{
+    CreateAssignmentOutcome, CreateGovernanceIdentityOutcome, GOVERNANCE_CREDENTIAL_KIND_PASSWORD,
+    GOVERNANCE_CREDENTIAL_STATUS_ACTIVE, GOVERNANCE_CREDENTIAL_STATUS_DISABLED,
+    GOVERNANCE_DELIVERY_DELIVERED, GOVERNANCE_DELIVERY_PENDING, GovernanceRepository,
+};
+use o3k_store::{
+    GovernanceCredentialRecord, GovernanceRequestRecord, IdentityRepository, KeystoneProjectRecord,
+    KeystoneRoleAssignmentRecord, KeystoneUserRecord, StoreError,
+};
+
+const SERVICE: &str = "governance";
+const RESOURCE: &str = "governance";
+const DEFAULT_DOMAIN_ID: &str = "default";
+
+pub struct GovernanceAdminAdapter {
+    pub store: Arc<o3k_store::unified::O3kStore>,
+    /// Canonical identity service. Token issuance and the post-mutation
+    /// snapshot reload both run through this shared snapshot.
+    pub identity: Option<Arc<o3k_identity::TokenService>>,
+}
+
+fn now_rfc3339() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+fn map_store(error: StoreError) -> GovernanceAdminError {
+    match error {
+        StoreError::ResourceNotFound => GovernanceAdminError::NotFound,
+        StoreError::ResourceAlreadyExists | StoreError::IdempotencyConflict => {
+            GovernanceAdminError::Conflict
+        }
+        StoreError::Corrupt(_) => GovernanceAdminError::Internal,
+        _ => GovernanceAdminError::Unavailable,
+    }
+}
+
+fn json<T: serde::Serialize>(value: &T) -> Result<serde_json::Value, GovernanceAdminError> {
+    serde_json::to_value(value).map_err(|_| GovernanceAdminError::Internal)
+}
+
+fn parse_stored(response_json: &str) -> Result<serde_json::Value, GovernanceAdminError> {
+    serde_json::from_str(response_json).map_err(|_| GovernanceAdminError::Internal)
+}
+
+impl GovernanceAdminAdapter {
+    /// Startup/test recovery: a `pending` delivery record that survived the
+    /// process died before the response outcome was known. Promote it to
+    /// `delivery-uncertain`; the secret is never redeliverable.
+    pub async fn recover_uncertain_deliveries(&self) -> Result<u64, GovernanceAdminError> {
+        self.store
+            .reconcile_governance_pending_deliveries(&now_rfc3339())
+            .await
+            .map_err(map_store)
+    }
+
+    fn audit(
+        auth: &AuthContext,
+        action: &str,
+        resource_id: &str,
+        operation_id: &str,
+        reason: &str,
+    ) -> o3k_store::AuditEventRecord {
+        let event = AuditEvent::from_auth(
+            auth,
+            ServiceNamespace::new_unchecked(SERVICE.to_owned()),
+            ActionId::new_unchecked(SERVICE, action),
+            AuditOutcome::Succeeded,
+        )
+        .with_resource(
+            ResourceType::new_unchecked(SERVICE, RESOURCE),
+            Some(ResourceId::new_unchecked(resource_id.to_owned())),
+            Some(auth.effective_scope().clone()),
+        )
+        .with_operation(
+            uuid::Uuid::parse_str(operation_id).unwrap_or_else(|_| uuid::Uuid::now_v7()),
+        )
+        .with_reason(reason.to_owned());
+        o3k_store::AuditEventRecord::from_kernel_event(&event)
+    }
+
+    fn pin(
+        request_id: &str,
+        action: &str,
+        body: &serde_json::Value,
+        operation_id: &str,
+        response: &serde_json::Value,
+    ) -> GovernanceRequestRecord {
+        GovernanceRequestRecord {
+            request_id: request_id.to_owned(),
+            action: format!("{SERVICE}:{action}"),
+            fingerprint: request_fingerprint(body),
+            operation_id: operation_id.to_owned(),
+            response_json: response.to_string(),
+            created_at: now_rfc3339(),
+        }
+    }
+
+    /// Durable replay resolution. An equivalent retry returns the original
+    /// durable result; a reused identity with different content is a bounded
+    /// conflict that never discloses whether the original request succeeded.
+    async fn replay(
+        &self,
+        request_id: &str,
+        body: &serde_json::Value,
+    ) -> Result<Option<serde_json::Value>, GovernanceAdminError> {
+        let Some(stored) = self
+            .store
+            .get_governance_request(request_id)
+            .await
+            .map_err(map_store)?
+        else {
+            return Ok(None);
+        };
+        if stored.fingerprint != request_fingerprint(body) {
+            return Err(GovernanceAdminError::Conflict);
+        }
+        Ok(Some(parse_stored(&stored.response_json)?))
+    }
+
+    /// Re-read and return the durable result after a raced request pin. The
+    /// winner's fingerprint necessarily matches (identical bodies raced), so
+    /// this converges without repeating the mutation.
+    async fn raced_replay(
+        &self,
+        request_id: &str,
+    ) -> Result<serde_json::Value, GovernanceAdminError> {
+        let stored = self
+            .store
+            .get_governance_request(request_id)
+            .await
+            .map_err(map_store)?
+            .ok_or(GovernanceAdminError::Conflict)?;
+        parse_stored(&stored.response_json)
+    }
+
+    async fn reload_identity(&self) -> Result<(), GovernanceAdminError> {
+        let Some(identity) = self.identity.as_ref() else {
+            return Ok(());
+        };
+        let store: Arc<dyn IdentityRepository> = self.store.clone();
+        identity.reload(store).await.map_err(|error| {
+            tracing::warn!(%error, "identity snapshot reload after governance admin mutation failed");
+            GovernanceAdminError::Unavailable
+        })
+    }
+
+    fn credential_view(record: &GovernanceCredentialRecord) -> CredentialView {
+        CredentialView {
+            id: record.id.clone(),
+            principal_id: record.principal_id.clone(),
+            kind: record.kind.clone(),
+            status: record.status.clone(),
+            delivery_state: record.delivery_state.clone(),
+            created_at: record.created_at.clone(),
+            updated_at: record.updated_at.clone(),
+        }
+    }
+
+    /// Delivers the secret for a freshly persisted `pending` credential:
+    /// marks the delivery durable, then returns the response view carrying
+    /// the secret. Any failure leaves the record `delivery-uncertain` (best
+    /// effort) and the operator must rotate or revoke before retrying; the
+    /// secret is never reconstructed or redelivered.
+    async fn complete_delivery(
+        &self,
+        credential_id: &str,
+        operation_id: &str,
+        record: &GovernanceCredentialRecord,
+        secret: o3k_identity::Secret,
+    ) -> Result<serde_json::Value, GovernanceAdminError> {
+        if !self
+            .store
+            .mark_governance_credential_delivered(credential_id, &now_rfc3339())
+            .await
+            .map_err(map_store)?
+        {
+            let _ = self
+                .store
+                .mark_governance_credential_delivery_uncertain(credential_id, &now_rfc3339())
+                .await;
+            return Err(GovernanceAdminError::DeliveryUncertain);
+        }
+        let mut view = Self::credential_view(record);
+        view.delivery_state = GOVERNANCE_DELIVERY_DELIVERED.to_owned();
+        let response = CredentialCreatedView {
+            operation_id: operation_id.to_owned(),
+            credential: view,
+            secret: Some(o3k_native_api::governance_admin::RedactedSecret::new(
+                secret.expose().to_owned(),
+            )),
+        };
+        json(&response)
+    }
+
+    async fn issue_credential(
+        &self,
+        auth: &AuthContext,
+        principal_id: &str,
+        request_id: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, GovernanceAdminError> {
+        if let Some(response) = self.replay(request_id, body).await? {
+            return Ok(response);
+        }
+        let operation_id = uuid::Uuid::now_v7().to_string();
+        let principal = self
+            .store
+            .get_governance_principal(principal_id)
+            .await
+            .map_err(map_store)?
+            .ok_or(GovernanceAdminError::InvalidReference)?;
+        if !principal.enabled {
+            return Err(GovernanceAdminError::InvalidReference);
+        }
+        let secret = o3k_identity::generate_credential_secret();
+        let verifier = o3k_identity::PasswordHash::derive(secret.expose())
+            .map_err(|_| GovernanceAdminError::Internal)?;
+        let timestamp = now_rfc3339();
+        let credential = GovernanceCredentialRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            principal_id: principal_id.to_owned(),
+            kind: GOVERNANCE_CREDENTIAL_KIND_PASSWORD.to_owned(),
+            verifier: verifier.encoded().to_owned(),
+            status: GOVERNANCE_CREDENTIAL_STATUS_ACTIVE.to_owned(),
+            delivery_state: GOVERNANCE_DELIVERY_PENDING.to_owned(),
+            created_at: timestamp.clone(),
+            updated_at: timestamp,
+        };
+        // The durable response pins the pre-delivery state; the secret exists
+        // only in this process and only the live success response carries it.
+        let durable_response = json(&CredentialCreatedView {
+            operation_id: operation_id.clone(),
+            credential: Self::credential_view(&credential),
+            secret: None,
+        })?;
+        let audit = Self::audit(
+            auth,
+            "ManageCredential",
+            &credential.id,
+            &operation_id,
+            &format!("credential-create;principal={principal_id}"),
+        );
+        let pin = Self::pin(
+            request_id,
+            "ManageCredential",
+            body,
+            &operation_id,
+            &durable_response,
+        );
+        if !self
+            .store
+            .create_governance_credential_with_audit(&credential, &audit, &pin)
+            .await
+            .map_err(map_store)?
+        {
+            // An active credential already exists; rotation is the separate,
+            // explicitly authorized path. Never disclose which identity owns
+            // the conflicting record beyond the caller's own reference.
+            return Err(GovernanceAdminError::Conflict);
+        }
+        self.complete_delivery(&credential.id, &operation_id, &credential, secret)
+            .await
+    }
+}
+
+#[async_trait::async_trait]
+impl GovernanceAdmin for GovernanceAdminAdapter {
+    async fn create_project(
+        &self,
+        auth: &AuthContext,
+        request: &o3k_native_api::governance_admin::CreateProjectRequest,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, GovernanceAdminError> {
+        if let Some(response) = self.replay(&request.request_id, body).await? {
+            return Ok(response);
+        }
+        let domain_id = request.domain_id.as_deref().unwrap_or(DEFAULT_DOMAIN_ID);
+        let domain_known = self
+            .store
+            .list_keystone_domains()
+            .await
+            .map_err(map_store)?
+            .iter()
+            .any(|domain| domain.id == domain_id);
+        if !domain_known {
+            return Err(GovernanceAdminError::InvalidReference);
+        }
+        let project = KeystoneProjectRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            domain_id: domain_id.to_owned(),
+            name: request.name.clone(),
+            description: request.description.clone(),
+            enabled: true,
+            created_at: now_rfc3339(),
+        };
+        let response = json(&ProjectCreatedView {
+            operation_id: uuid::Uuid::now_v7().to_string(),
+            project: o3k_native_api::governance::ProjectView {
+                id: project.id.clone(),
+                domain_id: project.domain_id.clone(),
+                name: project.name.clone(),
+                description: project.description.clone(),
+                enabled: project.enabled,
+                created_at: project.created_at.clone(),
+            },
+        })?;
+        let operation_id = response["operation_id"]
+            .as_str()
+            .ok_or(GovernanceAdminError::Internal)?
+            .to_owned();
+        let audit = Self::audit(
+            auth,
+            "ManageProject",
+            &project.id,
+            &operation_id,
+            &format!("domain={domain_id}"),
+        );
+        let pin = Self::pin(
+            &request.request_id,
+            "ManageProject",
+            body,
+            &operation_id,
+            &response,
+        );
+        match self
+            .store
+            .create_governance_project_with_audit(&project, &audit, &pin)
+            .await
+            .map_err(map_store)?
+        {
+            CreateGovernanceIdentityOutcome::Created(_) => {
+                self.reload_identity().await?;
+                Ok(response)
+            }
+            CreateGovernanceIdentityOutcome::Existing(_) => Err(GovernanceAdminError::Conflict),
+        }
+    }
+
+    async fn create_principal(
+        &self,
+        auth: &AuthContext,
+        request: &o3k_native_api::governance_admin::CreatePrincipalRequest,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, GovernanceAdminError> {
+        if let Some(response) = self.replay(&request.request_id, body).await? {
+            return Ok(response);
+        }
+        let domain_id = request.domain_id.as_deref().unwrap_or(DEFAULT_DOMAIN_ID);
+        let domain_known = self
+            .store
+            .list_keystone_domains()
+            .await
+            .map_err(map_store)?
+            .iter()
+            .any(|domain| domain.id == domain_id);
+        if !domain_known {
+            return Err(GovernanceAdminError::InvalidReference);
+        }
+        let user = KeystoneUserRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            domain_id: domain_id.to_owned(),
+            name: request.name.clone(),
+            // Non-authenticating placeholder: authentication for this
+            // principal runs through its governance-registered credential.
+            password_hash: o3k_identity::placeholder_password_hash(),
+            email: request.email.clone(),
+            enabled: true,
+            created_at: now_rfc3339(),
+        };
+        let response = json(&PrincipalCreatedView {
+            operation_id: uuid::Uuid::now_v7().to_string(),
+            principal: o3k_native_api::governance::PrincipalView {
+                id: user.id.clone(),
+                domain_id: user.domain_id.clone(),
+                name: user.name.clone(),
+                kind: "user".to_owned(),
+                email: user.email.clone(),
+                enabled: user.enabled,
+                created_at: user.created_at.clone(),
+            },
+        })?;
+        let operation_id = response["operation_id"]
+            .as_str()
+            .ok_or(GovernanceAdminError::Internal)?
+            .to_owned();
+        let audit = Self::audit(
+            auth,
+            "ManagePrincipal",
+            &user.id,
+            &operation_id,
+            &format!("domain={domain_id}"),
+        );
+        let pin = Self::pin(
+            &request.request_id,
+            "ManagePrincipal",
+            body,
+            &operation_id,
+            &response,
+        );
+        match self
+            .store
+            .create_governance_principal_with_audit(&user, &audit, &pin)
+            .await
+            .map_err(map_store)?
+        {
+            CreateGovernanceIdentityOutcome::Created(_) => {
+                self.reload_identity().await?;
+                Ok(response)
+            }
+            CreateGovernanceIdentityOutcome::Existing(_) => Err(GovernanceAdminError::Conflict),
+        }
+    }
+
+    async fn create_credential(
+        &self,
+        auth: &AuthContext,
+        request: &o3k_native_api::governance_admin::CreateCredentialRequest,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, GovernanceAdminError> {
+        let response = self
+            .issue_credential(auth, &request.principal_id, &request.request_id, body)
+            .await?;
+        self.reload_identity().await?;
+        Ok(response)
+    }
+
+    async fn show_credential(&self, id: &str) -> Result<serde_json::Value, GovernanceAdminError> {
+        let record = self
+            .store
+            .get_governance_credential(id)
+            .await
+            .map_err(map_store)?
+            .ok_or(GovernanceAdminError::NotFound)?;
+        json(&Self::credential_view(&record))
+    }
+
+    async fn rotate_credential(
+        &self,
+        auth: &AuthContext,
+        id: &str,
+        request: &o3k_native_api::governance_admin::CredentialActionRequest,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, GovernanceAdminError> {
+        if let Some(response) = self.replay(&request.request_id, body).await? {
+            return Ok(response);
+        }
+        let existing = self
+            .store
+            .get_governance_credential(id)
+            .await
+            .map_err(map_store)?
+            .ok_or(GovernanceAdminError::NotFound)?;
+        if existing.status != GOVERNANCE_CREDENTIAL_STATUS_ACTIVE {
+            return Err(GovernanceAdminError::Conflict);
+        }
+        let secret = o3k_identity::generate_credential_secret();
+        let verifier = o3k_identity::PasswordHash::derive(secret.expose())
+            .map_err(|_| GovernanceAdminError::Internal)?;
+        let timestamp = now_rfc3339();
+        let replacement = GovernanceCredentialRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            principal_id: existing.principal_id.clone(),
+            kind: existing.kind.clone(),
+            verifier: verifier.encoded().to_owned(),
+            status: GOVERNANCE_CREDENTIAL_STATUS_ACTIVE.to_owned(),
+            delivery_state: GOVERNANCE_DELIVERY_PENDING.to_owned(),
+            created_at: timestamp.clone(),
+            updated_at: timestamp,
+        };
+        let operation_id = uuid::Uuid::now_v7().to_string();
+        let durable_response = json(&CredentialCreatedView {
+            operation_id: operation_id.clone(),
+            credential: Self::credential_view(&replacement),
+            secret: None,
+        })?;
+        let audit = Self::audit(
+            auth,
+            "ManageCredential",
+            &replacement.id,
+            &operation_id,
+            &format!(
+                "credential-rotate;replaced={id};principal={}",
+                existing.principal_id
+            ),
+        );
+        let pin = Self::pin(
+            &request.request_id,
+            "ManageCredential",
+            body,
+            &operation_id,
+            &durable_response,
+        );
+        let rotated = self
+            .store
+            .rotate_governance_credential_with_audit(id, &replacement, &audit, &pin, &now_rfc3339())
+            .await
+            .map_err(map_store)?
+            .ok_or(GovernanceAdminError::Conflict)?;
+        let response = self
+            .complete_delivery(&rotated.id, &operation_id, &rotated, secret)
+            .await?;
+        self.reload_identity().await?;
+        Ok(response)
+    }
+
+    async fn disable_credential(
+        &self,
+        auth: &AuthContext,
+        id: &str,
+        request: &o3k_native_api::governance_admin::CredentialActionRequest,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, GovernanceAdminError> {
+        if let Some(response) = self.replay(&request.request_id, body).await? {
+            return Ok(response);
+        }
+        let existing = self
+            .store
+            .get_governance_credential(id)
+            .await
+            .map_err(map_store)?
+            .ok_or(GovernanceAdminError::NotFound)?;
+        let operation_id = uuid::Uuid::now_v7().to_string();
+        let mut view = Self::credential_view(&existing);
+        view.status = GOVERNANCE_CREDENTIAL_STATUS_DISABLED.to_owned();
+        let response = json(&CredentialCreatedView {
+            operation_id: operation_id.clone(),
+            credential: view,
+            secret: None,
+        })?;
+        let audit = Self::audit(
+            auth,
+            "ManageCredential",
+            id,
+            &operation_id,
+            &format!("credential-disable;principal={}", existing.principal_id),
+        );
+        let pin = Self::pin(
+            &request.request_id,
+            "ManageCredential",
+            body,
+            &operation_id,
+            &response,
+        );
+        if !self
+            .store
+            .disable_governance_credential_with_audit(id, &audit, &pin, &now_rfc3339())
+            .await
+            .map_err(map_store)?
+        {
+            return Err(GovernanceAdminError::Conflict);
+        }
+        self.reload_identity().await?;
+        Ok(response)
+    }
+
+    async fn issue_project_token(
+        &self,
+        auth: &AuthContext,
+        request: &IssueProjectTokenRequest,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, GovernanceAdminError> {
+        if let Some(response) = self.replay(&request.request_id, body).await? {
+            return Ok(response);
+        }
+        let identity = self
+            .identity
+            .as_ref()
+            .ok_or(GovernanceAdminError::Unavailable)?;
+        let (token, issued, expires) = {
+            let (token, _response) = identity
+                .issue_project_token(
+                    &request.principal_id,
+                    &request.project_id,
+                    SystemTime::now(),
+                    std::time::Duration::from_secs(
+                        o3k_native_api::governance_admin::EA_ACCESS_TOKEN_TTL_MAX_SECS,
+                    ),
+                )
+                .map_err(|error| {
+                    tracing::debug!(%error, "governance project token issuance rejected");
+                    GovernanceAdminError::InvalidReference
+                })?;
+            // The immutable integer timestamps are taken from the issued token
+            // claims themselves, never from wall-clock re-measurement.
+            let verified = identity
+                .verify(&token, SystemTime::now())
+                .map_err(|_| GovernanceAdminError::Internal)?;
+            (token, verified.issued, verified.expires)
+        };
+        let operation_id = uuid::Uuid::now_v7().to_string();
+        let view = TokenIssuedView {
+            operation_id: operation_id.clone(),
+            token_type: "Bearer".to_owned(),
+            token,
+            issued_at: issued,
+            expires_at: expires,
+        };
+        let response = json(&view)?;
+        let audit = Self::audit(
+            auth,
+            "IssueProjectToken",
+            &operation_id,
+            &operation_id,
+            &format!(
+                "principal={};project={};expires_at={expires}",
+                request.principal_id, request.project_id
+            ),
+        );
+        let pin = Self::pin(
+            &request.request_id,
+            "IssueProjectToken",
+            body,
+            &operation_id,
+            &response,
+        );
+        if let Err(error) = self
+            .store
+            .record_governance_audit_request(&audit, &pin)
+            .await
+        {
+            return match error {
+                StoreError::IdempotencyConflict => {
+                    // A raced equivalent request pinned first; answer with the
+                    // durable winner instead of this duplicate issuance.
+                    self.raced_replay(&request.request_id).await
+                }
+                other => Err(map_store(other)),
+            };
+        }
+        Ok(response)
+    }
+
+    async fn disable_identity(
+        &self,
+        auth: &AuthContext,
+        request: &o3k_native_api::governance_admin::DisableIdentityRequest,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, GovernanceAdminError> {
+        use o3k_native_api::governance_admin::IdentityKind;
+        if let Some(response) = self.replay(&request.request_id, body).await? {
+            return Ok(response);
+        }
+        let (response, disabled) = match request.kind {
+            IdentityKind::Principal => {
+                let exists = self
+                    .store
+                    .get_governance_principal(&request.id)
+                    .await
+                    .map_err(map_store)?
+                    .is_some();
+                if !exists {
+                    return Err(GovernanceAdminError::NotFound);
+                }
+                let operation_id = uuid::Uuid::now_v7().to_string();
+                let response = json(&IdentityDisabledView {
+                    operation_id: operation_id.clone(),
+                    kind: "principal".to_owned(),
+                    id: request.id.clone(),
+                    enabled: false,
+                })?;
+                let audit = Self::audit(
+                    auth,
+                    "DisableIdentity",
+                    &request.id,
+                    &operation_id,
+                    "kind=principal",
+                );
+                let pin = Self::pin(
+                    &request.request_id,
+                    "DisableIdentity",
+                    body,
+                    &operation_id,
+                    &response,
+                );
+                let disabled = self
+                    .store
+                    .disable_governance_user_with_audit(&request.id, &audit, &pin)
+                    .await
+                    .map_err(map_store)?;
+                (response, disabled)
+            }
+            IdentityKind::Project => {
+                let exists = self
+                    .store
+                    .get_governance_project(&request.id)
+                    .await
+                    .map_err(map_store)?
+                    .is_some();
+                if !exists {
+                    return Err(GovernanceAdminError::NotFound);
+                }
+                let operation_id = uuid::Uuid::now_v7().to_string();
+                let response = json(&IdentityDisabledView {
+                    operation_id: operation_id.clone(),
+                    kind: "project".to_owned(),
+                    id: request.id.clone(),
+                    enabled: false,
+                })?;
+                let audit = Self::audit(
+                    auth,
+                    "DisableIdentity",
+                    &request.id,
+                    &operation_id,
+                    "kind=project",
+                );
+                let pin = Self::pin(
+                    &request.request_id,
+                    "DisableIdentity",
+                    body,
+                    &operation_id,
+                    &response,
+                );
+                let disabled = self
+                    .store
+                    .disable_governance_project_with_audit(&request.id, &audit, &pin)
+                    .await
+                    .map_err(map_store)?;
+                (response, disabled)
+            }
+        };
+        if !disabled {
+            return Err(GovernanceAdminError::Conflict);
+        }
+        // SPEC-0020 disabled-identity validation is enforced by the token
+        // service against the refreshed snapshot; already-issued tokens for
+        // the disabled identity are rejected on their next validation.
+        self.reload_identity().await?;
+        Ok(response)
+    }
+
+    async fn assign_membership(
+        &self,
+        auth: &AuthContext,
+        request: &o3k_native_api::governance_admin::MembershipAssignRequest,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, GovernanceAdminError> {
+        if let Some(response) = self.replay(&request.request_id, body).await? {
+            return Ok(response);
+        }
+        let references = self
+            .store
+            .check_governance_references(
+                &request.principal_id,
+                &request.project_id,
+                &request.role_id,
+            )
+            .await
+            .map_err(map_store)?;
+        if !references.principal_exists
+            || !references.principal_enabled
+            || !references.project_exists
+            || !references.project_enabled
+            || !references.role_exists
+        {
+            return Err(GovernanceAdminError::InvalidReference);
+        }
+        let assignment = KeystoneRoleAssignmentRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            user_id: request.principal_id.clone(),
+            project_id: request.project_id.clone(),
+            role_id: request.role_id.clone(),
+            created_at: now_rfc3339(),
+        };
+        let operation_id = uuid::Uuid::now_v7().to_string();
+        let response = json(&MembershipAssignedView {
+            operation_id: operation_id.clone(),
+            assignment: o3k_native_api::governance::AssignmentView {
+                id: assignment.id.clone(),
+                principal_id: assignment.user_id.clone(),
+                project_id: assignment.project_id.clone(),
+                role_id: assignment.role_id.clone(),
+                created_at: assignment.created_at.clone(),
+            },
+        })?;
+        let audit = Self::audit(
+            auth,
+            "ManageAssignment",
+            &assignment.id,
+            &operation_id,
+            &format!("role={}", request.role_id),
+        );
+        let pin = Self::pin(
+            &request.request_id,
+            "ManageAssignment",
+            body,
+            &operation_id,
+            &response,
+        );
+        match self
+            .store
+            .create_governance_assignment_with_audit(&assignment, &audit, &pin)
+            .await
+            .map_err(map_store)?
+        {
+            CreateAssignmentOutcome::Created(_) => {
+                self.reload_identity().await?;
+                Ok(response)
+            }
+            CreateAssignmentOutcome::Existing(existing) => {
+                // No authority changed: pin THIS request identity to the
+                // canonical row so an equivalent retry returns it verbatim.
+                let corrected = json(&MembershipAssignedView {
+                    operation_id: operation_id.clone(),
+                    assignment: o3k_native_api::governance::AssignmentView {
+                        id: existing.id.clone(),
+                        principal_id: existing.user_id.clone(),
+                        project_id: existing.project_id.clone(),
+                        role_id: existing.role_id.clone(),
+                        created_at: existing.created_at.clone(),
+                    },
+                })?;
+                let pin = Self::pin(
+                    &request.request_id,
+                    "ManageAssignment",
+                    body,
+                    &operation_id,
+                    &corrected,
+                );
+                match self.store.insert_governance_request(&pin).await {
+                    Ok(true) => Ok(corrected),
+                    Ok(false) | Err(StoreError::IdempotencyConflict) => {
+                        self.raced_replay(&request.request_id).await
+                    }
+                    Err(other) => Err(map_store(other)),
+                }
+            }
+        }
+    }
+
+    async fn remove_membership(
+        &self,
+        auth: &AuthContext,
+        request: &o3k_native_api::governance_admin::MembershipRemoveRequest,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, GovernanceAdminError> {
+        if let Some(response) = self.replay(&request.request_id, body).await? {
+            return Ok(response);
+        }
+        let existing = self
+            .store
+            .get_governance_assignment_by_triple(
+                &request.principal_id,
+                &request.project_id,
+                &request.role_id,
+            )
+            .await
+            .map_err(map_store)?
+            .ok_or(GovernanceAdminError::NotFound)?;
+        let operation_id = uuid::Uuid::now_v7().to_string();
+        let response = json(&MembershipRemovedView {
+            operation_id: operation_id.clone(),
+            principal_id: existing.user_id.clone(),
+            project_id: existing.project_id.clone(),
+            role_id: existing.role_id.clone(),
+            removed: true,
+        })?;
+        let owner_scope = OwnershipScope::project(
+            ScopeId::new_unchecked(existing.project_id.clone()),
+            None,
+            None,
+        );
+        let event = AuditEvent::from_auth(
+            auth,
+            ServiceNamespace::new_unchecked(SERVICE.to_owned()),
+            ActionId::new_unchecked(SERVICE, "ManageAssignment"),
+            AuditOutcome::Succeeded,
+        )
+        .with_resource(
+            ResourceType::new_unchecked(SERVICE, RESOURCE),
+            Some(ResourceId::new_unchecked(existing.id.clone())),
+            Some(owner_scope),
+        )
+        .with_operation(
+            uuid::Uuid::parse_str(&operation_id).unwrap_or_else(|_| uuid::Uuid::now_v7()),
+        )
+        .with_reason(format!("role={}", existing.role_id));
+        let audit = o3k_store::AuditEventRecord::from_kernel_event(&event);
+        let pin = Self::pin(
+            &request.request_id,
+            "ManageAssignment",
+            body,
+            &operation_id,
+            &response,
+        );
+        if !self
+            .store
+            .delete_governance_assignment_with_audit(&existing.id, &audit, &pin)
+            .await
+            .map_err(map_store)?
+        {
+            return Err(GovernanceAdminError::NotFound);
+        }
+        self.reload_identity().await?;
+        Ok(response)
+    }
+}

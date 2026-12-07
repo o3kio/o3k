@@ -3,10 +3,10 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::{
-    FederatedBindingRecord, IdentityRepository, KeypairRecord, KeypairRepository,
-    KeystoneDomainRecord, KeystoneEndpointRecord, KeystoneProjectRecord, KeystoneRegionRecord,
-    KeystoneRoleAssignmentRecord, KeystoneRoleRecord, KeystoneServiceRecord, KeystoneUserRecord,
-    OperatorAssignmentRecord, StoreError,
+    FederatedBindingRecord, GovernanceCredentialRecord, IdentityRepository, KeypairRecord,
+    KeypairRepository, KeystoneDomainRecord, KeystoneEndpointRecord, KeystoneProjectRecord,
+    KeystoneRegionRecord, KeystoneRoleAssignmentRecord, KeystoneRoleRecord, KeystoneServiceRecord,
+    KeystoneUserRecord, OperatorAssignmentRecord, StoreError,
 };
 
 use super::{PostgresStore, helpers::parse_uuid};
@@ -247,6 +247,26 @@ impl IdentityRepository for PostgresStore {
         sqlx::query("UPDATE operator_assignments SET enabled = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2")
             .bind(enabled).bind(id).execute(&self.pool).await.map_err(StoreError::Database)?;
         Ok(())
+    }
+
+    async fn list_governance_credentials(
+        &self,
+    ) -> Result<Vec<GovernanceCredentialRecord>, StoreError> {
+        let rows = sqlx::query("SELECT id, principal_id, kind, verifier, status, delivery_state, created_at, updated_at FROM governance_credentials ORDER BY id ASC")
+            .fetch_all(&self.pool).await.map_err(StoreError::Database)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| GovernanceCredentialRecord {
+                id: r.get("id"),
+                principal_id: r.get("principal_id"),
+                kind: r.get("kind"),
+                verifier: r.get("verifier"),
+                status: r.get("status"),
+                delivery_state: r.get("delivery_state"),
+                created_at: r.get("created_at"),
+                updated_at: r.get("updated_at"),
+            })
+            .collect())
     }
 
     async fn insert_keystone_role(&self, role: &KeystoneRoleRecord) -> Result<(), StoreError> {
