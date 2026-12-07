@@ -233,9 +233,7 @@ only, create `.transaction` with a directory-relative no-symlink operation,
 root ownership, and mode `0700`, then flush its parent directory before creating
 the lock; an existing `.transaction` with any other type, owner, or mode fails
 closed. Create the lock atomically with root-only `O_CREAT|O_EXCL` after
-validating the parent,
-the installer may create this lock atomically with root-only `O_CREAT|O_EXCL`
-after validating the parent, then `fsync` the lock and containing directory
+validating the parent, then `fsync` the lock and containing directory
 before admitting transaction state or any external mutation; once a
 transaction or ownership record exists, a
 missing, replaced, non-regular, or permission-invalid lock path fails closed.
