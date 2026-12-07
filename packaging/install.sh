@@ -1846,12 +1846,62 @@ else
   doctor_profile_mode=0600
 fi
 doctor_backend="$(read_env_scalar O3K_DATABASE_BACKEND)"
-doctor_database_url=""
-if [[ "$doctor_backend" == postgres ]]; then
-  doctor_database_url="$(read_env_scalar O3K_DATABASE_URL)"
-elif [[ -z "$doctor_backend" ]]; then
+doctor_database_url="$(read_env_scalar O3K_DATABASE_URL)"
+if [[ -z "$doctor_backend" ]]; then
   doctor_backend=sqlite
 fi
+# Validate before placing any value in the Python argv.  The projection is
+# intentionally narrower than the general daemon configuration: accepting an
+# arbitrary DSN here would both leak it through process arguments and create a
+# doctor authority path the installed profile contract does not support.
+case "$doctor_backend" in
+  sqlite)
+    [[ -z "$doctor_database_url" ]] || {
+      echo "SQLite doctor profile cannot contain O3K_DATABASE_URL" >&2
+      exit 2
+    }
+    doctor_database_url=""
+    ;;
+  postgres)
+    [[ "$doctor_database_url" == 'postgresql://o3k@%2Fvar%2Frun%2Fpostgresql/o3k' ]] || {
+      echo "unsupported Early Access doctor database URL" >&2
+      exit 2
+    }
+    ;;
+  *)
+    echo "unsupported doctor database backend" >&2
+    exit 2
+    ;;
+esac
+# Validate the values consumed by the installed doctor before creating the
+# temporary projection.  Invalid input must leave an existing projection
+# untouched.  Numeric IPv4 and IPv6 authorities are accepted; hostnames are
+# deliberately not accepted because the runtime authority is a SocketAddr.
+python3 - "$CLIENT_LISTEN_ADDR" "$DATA_DIR" "$COMPUTE_DATA_DIR" <<'PY'
+import ipaddress
+import os
+import sys
+
+listen, data_dir, compute_dir = sys.argv[1:]
+if any(not value or any(char in value for char in "\r\n\x00") for value in (listen, data_dir, compute_dir)):
+    raise SystemExit("doctor projection contains an empty or control-character field")
+try:
+    host, port = (listen[1:].rsplit("]:", 1) if listen.startswith("[") else listen.rsplit(":", 1))
+    if listen.startswith("["):
+        if "%" in host:
+            raise ValueError
+        ipaddress.IPv6Address(host)
+    else:
+        ipaddress.IPv4Address(host)
+    if not port.isascii() or not port.isdecimal() or not 1 <= int(port) <= 65535:
+        raise ValueError
+except (ValueError, IndexError):
+    raise SystemExit("doctor projection listen address must be numeric IPv4/IPv6 with a valid port")
+for path in (data_dir, compute_dir):
+    parts = path.split("/")[1:]
+    if not os.path.isabs(path) or any(part in ("", ".", "..") for part in parts):
+        raise SystemExit("doctor projection directory must be an absolute path without dot components")
+PY
 doctor_provider=""
 doctor_compute_data_dir=""
 if [[ "$PROFILE" == libvirt ]]; then
@@ -1888,11 +1938,11 @@ try:
     with open(path, 'w', encoding='utf-8') as stream:
         json.dump(profile, stream, sort_keys=True, separators=(',', ':'))
         stream.write('\n')
-        stream.flush()
-        os.fsync(stream.fileno())
     if int(owner_uid) >= 0:
         os.chown(path, int(owner_uid), int(owner_gid))
     os.chmod(path, int(mode, 8))
+    with open(path, 'rb') as stream:
+        os.fsync(stream.fileno())
     directory = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY)
     os.fsync(directory)
     os.close(directory)

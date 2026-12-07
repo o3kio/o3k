@@ -297,10 +297,12 @@ fn doctor_accepts_valid_profile_config_as_o3k_service_account()
     let config_dir = fixture.0.join("config");
     fs::create_dir(&config_dir)?;
     fs::set_permissions(&config_dir, fs::Permissions::from_mode(0o755))?;
+    let protected_env = config_dir.join("o3kd.env");
     fs::write(
-        config_dir.join("o3kd.env"),
-        b"O3K_DATABASE_BACKEND=sqlite\n",
+        &protected_env,
+        b"O3K_DATABASE_BACKEND=postgres\nO3K_DATABASE_URL=postgresql://o3k@%2Fvar%2Frun%2Fpostgresql/o3k\nO3K_PROVIDER=agent\n",
     )?;
+    fs::set_permissions(&protected_env, fs::Permissions::from_mode(0o600))?;
     let data_dir = fixture.0.join("data");
     write_doctor_profile(&config_dir, &data_dir, "sqlite")?;
     fs::create_dir(&data_dir)?;
@@ -320,20 +322,16 @@ fn doctor_accepts_valid_profile_config_as_o3k_service_account()
         rustix::fs::FlockOperation::NonBlockingLockExclusive,
     )?;
 
-    let output = run_doctor_as_o3k(uid, gid, &config_dir, &data_dir, &fixture.0.join("prefix"))?;
-    let stdout = String::from_utf8(output.stdout)?;
-    assert!(
-        !stdout.contains("database profile configuration unavailable"),
-        "valid profile configuration must be read by the service account: {stdout}"
-    );
-    assert!(
-        stdout.contains("store-access lock unavailable"),
-        "doctor should proceed to the next safe check without connecting to the database: {stdout}"
-    );
-    assert!(
-        !stdout.to_ascii_lowercase().contains("postgresql://"),
-        "doctor diagnostics must not print the database URL: {stdout}"
-    );
+    for (actor_uid, actor_gid) in [(0, 0), (uid, gid)] {
+        let output = run_doctor_as_o3k(
+            actor_uid,
+            actor_gid,
+            &config_dir,
+            &data_dir,
+            &fixture.0.join("prefix"),
+        )?;
+        assert_denied(output, "store-access lock unavailable")?;
+    }
     Ok(())
 }
 
