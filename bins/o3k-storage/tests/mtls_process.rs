@@ -274,7 +274,11 @@ fn stop_executor(child: &mut std::process::Child) {
         .expect("sudo terminate executor process group");
     let mut exited = false;
     for _ in 0..80 {
-        if child.try_wait().expect("probe executor after termination").is_some() {
+        if child
+            .try_wait()
+            .expect("probe executor after termination")
+            .is_some()
+        {
             exited = true;
             break;
         }
@@ -356,8 +360,8 @@ async fn wait_for_executor(child: &mut std::process::Child, root: &Path, port: u
     }
     stop_executor(child);
     panic!(
-        "storage executor did not listen on 127.0.0.1:{port} within 6 seconds; ",
-            "last readiness probe: {last_probe}"
+        "storage executor did not listen on 127.0.0.1:{port} within 6 seconds; \
+         last readiness probe: {last_probe}"
     );
 }
 
