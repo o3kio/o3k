@@ -224,7 +224,9 @@ advisory exclusive `flock` on it. The storage directory is root-owned, mode
 `0700`, and the lock is a regular root-owned mode-`0600` file opened without
 following symlinks. During the first authenticated fresh initialization only,
 the installer may create this lock atomically with root-only `O_CREAT|O_EXCL`
-after validating the parent; once a transaction or ownership record exists, a
+after validating the parent, then `fsync` the lock and containing directory
+before admitting transaction state or any external mutation; once a
+transaction or ownership record exists, a
 missing, replaced, non-regular, or permission-invalid lock path fails closed.
 The installer must not create or follow a lock through a user-writable parent.
 Each parent component is opened as a directory without following symlinks and

@@ -378,8 +378,10 @@ The normative acceptance proposal is: use a root-owned mode-`0700` storage
 directory and one stable regular root-owned mode-`0600` lock file at
 `<config>/storage/o3k-storage-transaction.lock`, opened without following
 symlinks. During the first authenticated fresh initialization only, create the
-lock atomically with root-only `O_CREAT|O_EXCL` after validating the parent;
-once a transaction or ownership record exists, a missing, replaced,
+lock atomically with root-only `O_CREAT|O_EXCL` after validating the parent,
+then `fsync` the lock and containing directory before admitting transaction
+state or any external mutation; once a transaction or ownership record exists,
+a missing, replaced,
 non-regular, or permission-invalid lock fails closed. A user-writable parent
 always fails closed. Open each parent component as a directory without
 following symlinks, verify root ownership and non-group/world-writable mode,
