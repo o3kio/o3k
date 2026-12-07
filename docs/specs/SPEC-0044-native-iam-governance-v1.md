@@ -199,6 +199,27 @@ separate architecture and security review before it is normative or usable for
 EA acceptance. Until then, the v1 governance API remains read-and-assignment
 only and SPEC-0052 check 12 is `NOT_RUN`/blocked.
 
+The extension's actions are explicit and use the same system-scoped policy
+registration as the v1 actions: `governance:ManageProject`,
+`governance:ManagePrincipal`, `governance:ManageCredential`,
+`governance:IssueProjectToken`, and `governance:DisableIdentity`. Each action
+uses the `governance:governance` resource type, requires the `operator` role,
+and rejects a non-`System` effective scope. Project membership mutations
+continue to use `governance:ManageAssignment`. The implementation must expose
+stable operation IDs for these actions and require a caller-supplied request
+identity/idempotency key; the key is opaque metadata and must not contain or
+echo credential or token material.
+
+Create, credential, token-issue, assignment, and disable requests must be
+replay-safe. A replay with the same key and an equivalent request returns the
+original durable result without creating authority or delivering a secret a
+second time. Reuse of a key with a different request is rejected without
+revealing whether a foreign resource exists. A response whose delivery outcome
+is unknown returns only the durable `delivery-uncertain` state and operation
+identity; it never includes, reconstructs, or redelivers the credential
+secret. Credential rotation/revocation after that state is a new explicitly
+authorized operation with its own request identity.
+
 ## Non-goals
 
 Organization/account/customer hierarchy; IdP user lifecycle provisioning; IdP

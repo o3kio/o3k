@@ -400,6 +400,15 @@ The minimum workflow is:
    IDs, request identity, and outcome in the same durable transaction as the
    IAM change.
 
+The protected implementation must register the bounded actions
+`governance:ManageProject`, `governance:ManagePrincipal`,
+`governance:ManageCredential`, `governance:IssueProjectToken`, and
+`governance:DisableIdentity` against the `governance:governance` resource type,
+with the `operator` role and an effective `System` scope. Membership changes
+remain under `governance:ManageAssignment`. Every mutation requires an opaque
+request identity/idempotency key; keys and error responses must not carry or
+echo passwords, credential secrets, access tokens, or other bearer material.
+
 The proposed minimum secret-delivery protocol is a dedicated authenticated TLS
 response to the system operator, carrying the newly created credential secret
 exactly once. The durable record stores only a verifier/reference and a
@@ -418,6 +427,14 @@ partial or unknown outcomes, support crash/restart continuation or a documented
 safe terminal state, and preserve the existing SPEC-0020 token semantics. It
 must not introduce a parallel IAM store, database seeding, authentication
 bypass, or an immediate distributed token-revocation architecture.
+
+Equivalent retries return the original durable result without repeating a
+mutation or secret delivery. Reusing a request identity with a different
+request is rejected without cross-project or cross-principal existence
+disclosure. If credential delivery is uncertain, retries return only the
+durable operation and `delivery-uncertain` state; they never redeliver or
+reconstruct the secret. Rotation or revocation after that state is a separate
+authenticated operation and request identity.
 
 The existing `O3K_EXTRA_TENANT_*` bootstrap variables are testbed fixtures, not
 an installed operator workflow. Until this native workflow is implemented,
