@@ -66,8 +66,11 @@ foreign or changed state therefore stops the transaction before another write.
 
 ### 3. Durable transaction and continuation
 
-The root-owned mode-`0600` transaction is durably published before the first
-LVM mutation. Its phases are `disk-selected`, `pv-created`, `vg-created`,
+All transaction, intent, phase, and audit records reside under the dedicated
+root-only `<config>/storage/.transaction` directory; the sibling storage
+directory remains the location for the non-secret provider projection. The
+root-owned mode-`0600` transaction is durably published before the first LVM
+mutation. Its phases are `disk-selected`, `pv-created`, `vg-created`,
 `pool-created`, and `owned`. Each phase records the corresponding identifier
 before the next mutation is permitted. UUID values use the native LVM CLI
 format: seven base-62 groups (`6-4-4-4-4-4-6`) with the LVM alphabet

@@ -339,7 +339,10 @@ assert no mutation on rejection and no force options. Stateful command-boundary
 fakes must model partial effects; real-host evidence must show restart
 continuation and foreign-state preservation on a disposable device.
 
-The acceptance artifact must also prove that the transaction lock is
+The acceptance artifact must also prove that the transaction lock and all
+transaction/intent/phase/audit records reside under the root-only
+`<config>/storage/.transaction` directory, while the non-secret scope
+projection remains in its sibling storage directory. The transaction lock is
 installation-scoped, root-owned, bounded, and never auto-broken; concurrent
 O3K installers receive a busy result without mutation. Transaction and intent
 records must be flushed to stable storage before the next external mutation.
