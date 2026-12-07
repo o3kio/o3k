@@ -308,14 +308,14 @@ fn stop_executor(child: &mut std::process::Child) {
     );
 }
 
-async fn wait_for_executor(child: &mut std::process::Child, port: u16) {
+async fn wait_for_executor(child: &mut std::process::Child, root: &Path, port: u16) {
     for _ in 0..120 {
         if let Some(status) = child.try_wait().expect("probe executor startup") {
             panic!("storage executor exited before listening on {port}: {status}");
         }
         let probe = tokio::time::timeout(
             Duration::from_millis(100),
-            tokio::net::TcpStream::connect(("127.0.0.1", port)),
+            connect(port, tls(root, true, false)),
         )
         .await;
         if matches!(probe, Ok(Ok(_))) {
@@ -323,6 +323,7 @@ async fn wait_for_executor(child: &mut std::process::Child, port: u16) {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    stop_executor(child);
     panic!("storage executor did not listen on 127.0.0.1:{port} within 6 seconds");
 }
 
@@ -414,7 +415,7 @@ async fn process_executor_enforces_ca_signed_client_certificates() {
     )
     .spawn()
     .unwrap();
-    wait_for_executor(&mut child, port).await;
+    wait_for_executor(&mut child, root.path(), port).await;
 
     let mut no_cert = connect(port, tls(root.path(), false, false))
         .await
@@ -486,7 +487,7 @@ async fn process_executor_rejects_conflicting_and_stale_duplicate_commands() {
     )
     .spawn()
     .unwrap();
-    wait_for_executor(&mut child, port).await;
+    wait_for_executor(&mut child, root.path(), port).await;
     let mut client = connect(port, tls(root.path(), true, false)).await.unwrap();
     let original_request = StorageCommand {
         envelope_json: serde_json::to_vec(&original).unwrap(),
