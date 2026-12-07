@@ -311,12 +311,16 @@ fn stop_executor(child: &mut std::process::Child) {
 async fn wait_for_executor(child: &mut std::process::Child, root: &Path, port: u16) {
     let mut last_probe = String::from("no probe completed");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
-    while tokio::time::Instant::now() < deadline {
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
         if let Some(status) = child.try_wait().expect("probe executor startup") {
             panic!("storage executor exited before listening on {port}: {status}");
         }
         let probe = tokio::time::timeout(
-            Duration::from_millis(100),
+            remaining.min(Duration::from_millis(100)),
             connect(port, tls(root, true, false)),
         )
         .await;
