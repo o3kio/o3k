@@ -597,7 +597,7 @@ fn issue_with_journal(
         .get_or_init(|| std::sync::Mutex::new(()))
         .lock()
         .map_err(|_| "issuer journal unavailable")?;
-    let _process_guard = process_lock(&journal_path())?;
+    let _process_guard = process_lock(journal)?;
     if req.grant_id.trim().is_empty()
         || req.token.is_empty()
         || req.agent_id.is_empty()
@@ -1006,6 +1006,34 @@ mod tests {
         set_test_crash_window(None);
         let replay = issue_with_journal(request, &key, &ca, &path).unwrap();
         assert_eq!(saved, replay);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn concurrent_identical_requests_converge_to_one_result() {
+        let root = test_dir("concurrent-identical");
+        let path = root.join("journal.sqlite");
+        let (key, ca, request) = issuer_material();
+        let attempt = attempt_id("g", &hex::encode(Sha256::digest(&request.csr_pem)));
+        let first_request = request.clone();
+        let second_request = request;
+        let path_one = path.clone();
+        let path_two = path.clone();
+        let first = std::thread::spawn(move || {
+            issue_with_journal(first_request, &key, &ca, &path_one).unwrap()
+        });
+        // The issuer's process lock makes this safe even when the requests
+        // arrive concurrently; the second caller recovers the committed row.
+        let (key_two, ca_two, _) = issuer_material();
+        let second = std::thread::spawn(move || {
+            issue_with_journal(second_request, &key_two, &ca_two, &path_two).unwrap()
+        });
+        let first_response = first.join().unwrap();
+        let second_response = second.join().unwrap();
+        assert_eq!(first_response, second_response);
+        let entry = journal_read(&path, &attempt).unwrap().unwrap();
+        assert_eq!(entry.status, "completed");
+        assert!(entry.certificate_serial.is_some());
         let _ = std::fs::remove_dir_all(root);
     }
 
