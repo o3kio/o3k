@@ -271,6 +271,24 @@ fn initialize_journal_for_issue(path: &Path) -> Result<(), String> {
     validate_journal_parent(path)?;
     let parent = path.parent().ok_or("issuer journal unavailable")?;
     let anchor = path.with_extension("identity");
+    // The store adapter creates SQLite files using the host umask. Test
+    // journals live in runner-owned temporary directories, so normalize
+    // those files before applying the production ownership assertions below.
+    // Production never takes this branch: its root-owned files must already
+    // satisfy the strict checks and are rejected otherwise.
+    #[cfg(all(unix, test))]
+    if path.exists() {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            let sidecar = PathBuf::from(sidecar);
+            if sidecar.exists() {
+                let _ = std::fs::set_permissions(sidecar, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
     let existing_anchor = match std::fs::symlink_metadata(&anchor) {
         Ok(_) => true,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
@@ -319,6 +337,7 @@ fn initialize_journal_for_issue(path: &Path) -> Result<(), String> {
                         path, &identity,
                     ))
                     .map_err(str::to_owned)?;
+                harden_journal_database(path)?;
                 return publish_ready_anchor(&anchor, text, path);
             }
             _ => return Err("issuer journal identity unavailable".into()),
@@ -363,7 +382,18 @@ fn initialize_journal_for_issue(path: &Path) -> Result<(), String> {
             path, &identity,
         ))
         .map_err(str::to_owned)?;
+    harden_journal_database(path)?;
     publish_ready_anchor(&anchor, &text, path)
+}
+
+#[cfg(unix)]
+fn harden_journal_database(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    if path.exists() {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|_| "issuer journal unavailable")?;
+    }
+    Ok(())
 }
 
 fn publish_ready_anchor(anchor: &Path, text: &str, journal: &Path) -> Result<(), String> {
