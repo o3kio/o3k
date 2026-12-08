@@ -261,16 +261,43 @@ fn initialize_journal_for_issue(path: &Path) -> Result<(), String> {
             .map_err(str::to_owned)?;
         let ready = text.replace("state=initializing", "state=ready");
         let tmp = path.with_extension("identity.tmp");
-        std::fs::write(&tmp, ready.as_bytes())
+        let mut tmp_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|_| "issuer journal identity unavailable")?;
+        tmp_file
+            .write_all(ready.as_bytes())
+            .map_err(|_| "issuer journal identity unavailable")?;
+        tmp_file
+            .sync_all()
             .map_err(|_| "issuer journal identity unavailable")?;
         std::fs::rename(tmp, path.with_extension("identity"))
             .map_err(|_| "issuer journal identity unavailable")?;
+        if let Some(parent) = path.parent() {
+            std::fs::File::open(parent)
+                .and_then(|f| f.sync_all())
+                .map_err(|_| "issuer journal identity unavailable")?;
+        }
         return Ok(());
     }
     let mut bytes = [0u8; 16];
     openssl::rand::rand_bytes(&mut bytes).map_err(|_| "issuer journal identity unavailable")?;
     let installation = configured_identity(true, "test-installation")?;
     let site = configured_identity(false, "test-site")?;
+    let parent = path.parent().ok_or("issuer journal unavailable")?;
+    let mut current = PathBuf::from("/");
+    for component in parent.components().skip(1) {
+        current.push(component);
+        let meta = std::fs::symlink_metadata(&current).map_err(|_| "issuer journal unavailable")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if !meta.file_type().is_dir() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+                return Err("issuer journal ownership unsafe".into());
+            }
+        }
+    }
     let anchor = path.with_extension("identity");
     let text = format!(
         "schema=1\nstate=initializing\ninstallation={installation}\nsite={site}\njournal_uuid={}\n",
@@ -301,8 +328,23 @@ fn initialize_journal_for_issue(path: &Path) -> Result<(), String> {
         .map_err(str::to_owned)?;
     let ready = text.replace("state=initializing", "state=ready");
     let tmp = anchor.with_extension("identity.tmp");
-    std::fs::write(&tmp, ready.as_bytes()).map_err(|_| "issuer journal identity unavailable")?;
+    let mut tmp_file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|_| "issuer journal identity unavailable")?;
+    tmp_file
+        .write_all(ready.as_bytes())
+        .map_err(|_| "issuer journal identity unavailable")?;
+    tmp_file
+        .sync_all()
+        .map_err(|_| "issuer journal identity unavailable")?;
     std::fs::rename(tmp, anchor).map_err(|_| "issuer journal identity unavailable")?;
+    if let Some(parent) = path.parent() {
+        std::fs::File::open(parent)
+            .and_then(|f| f.sync_all())
+            .map_err(|_| "issuer journal identity unavailable")?;
+    }
     Ok(())
 }
 
@@ -331,13 +373,6 @@ fn journal_has_serial(path: &Path, serial: &str) -> Result<bool, String> {
         .build()
         .map_err(|_| "issuer journal unavailable")?;
     let identity = journal_identity(path)?;
-    if !path.exists() {
-        runtime
-            .block_on(o3k_store::enrollment_issuer_journal::initialize(
-                path, &identity,
-            ))
-            .map_err(str::to_owned)?;
-    }
     let has_serial = runtime
         .block_on(o3k_store::enrollment_issuer_journal::has_serial(
             path, serial, &identity,
@@ -354,13 +389,6 @@ fn journal_append(path: &Path, entry: &JournalEntry) -> Result<(), String> {
         .build()
         .map_err(|_| "issuer journal unavailable")?;
     let identity = journal_identity(path)?;
-    if !path.exists() {
-        runtime
-            .block_on(o3k_store::enrollment_issuer_journal::initialize(
-                path, &identity,
-            ))
-            .map_err(str::to_owned)?;
-    }
     let json = serde_json::to_string(entry).map_err(|_| "issuer journal encode")?;
     runtime
         .block_on(o3k_store::enrollment_issuer_journal::append(
