@@ -54,6 +54,7 @@ fn process_lock(path: &Path) -> Result<ProcessLock, String> {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .open(&lock)
         .map_err(|_| "issuer journal lock unavailable")?;
     for _ in 0..100 {
@@ -129,7 +130,7 @@ fn validate_journal_path(path: &Path) -> Result<(), String> {
     #[cfg(test)]
     {
         let _ = path;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(test))]
     {
@@ -161,7 +162,7 @@ fn journal_read(path: &Path, id: &str) -> Result<Option<JournalEntry>, String> {
         .enable_all()
         .build()
         .map_err(|_| "issuer journal unavailable")?;
-    return runtime.block_on(async {
+    runtime.block_on(async {
         use sqlx::{Connection, Row};
         let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path).create_if_missing(true)
             .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
@@ -170,7 +171,7 @@ fn journal_read(path: &Path, id: &str) -> Result<Option<JournalEntry>, String> {
         sqlx::query("CREATE TABLE IF NOT EXISTS issuer_attempts (attempt_id TEXT PRIMARY KEY, serial TEXT UNIQUE, status TEXT NOT NULL, entry_json TEXT NOT NULL)").execute(&mut conn).await.map_err(|_| "issuer journal unavailable")?;
         let row = sqlx::query("SELECT entry_json FROM issuer_attempts WHERE attempt_id = ?").bind(id).fetch_optional(&mut conn).await.map_err(|_| "issuer journal unavailable")?;
         row.map(|r| serde_json::from_str::<JournalEntry>(r.get("entry_json")).map_err(|_| "issuer journal corrupt".into())).transpose()
-    });
+    })
 }
 
 fn journal_has_serial(path: &Path, serial: &str) -> Result<bool, String> {
@@ -179,7 +180,7 @@ fn journal_has_serial(path: &Path, serial: &str) -> Result<bool, String> {
         .enable_all()
         .build()
         .map_err(|_| "issuer journal unavailable")?;
-    return runtime.block_on(async {
+    runtime.block_on(async {
         use sqlx::Connection;
         let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path).create_if_missing(true)
             .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
@@ -188,7 +189,7 @@ fn journal_has_serial(path: &Path, serial: &str) -> Result<bool, String> {
         sqlx::query("CREATE TABLE IF NOT EXISTS issuer_attempts (attempt_id TEXT PRIMARY KEY, serial TEXT UNIQUE, status TEXT NOT NULL, entry_json TEXT NOT NULL)").execute(&mut conn).await.map_err(|_| "issuer journal unavailable")?;
         let row = sqlx::query("SELECT 1 FROM issuer_attempts WHERE serial = ?").bind(serial).fetch_optional(&mut conn).await.map_err(|_| "issuer journal unavailable")?;
         Ok(row.is_some())
-    });
+    })
 }
 
 fn journal_append(path: &Path, entry: &JournalEntry) -> Result<(), String> {
@@ -642,7 +643,7 @@ fn issue_with_journal(
     }
     let grant_id = req.grant_id.clone();
     let attempt = attempt_id(&grant_id, &csr_sha256);
-    if let Some(previous) = journal_read(&journal, &attempt)? {
+    if let Some(previous) = journal_read(journal, &attempt)? {
         return recover_previous_attempt(
             previous,
             &req,
@@ -658,7 +659,7 @@ fn issue_with_journal(
     let serial = openssl::bn::BigNum::from_slice(&serial_bytes).map_err(|_| "cert serial")?;
     let serial = serial.to_asn1_integer().map_err(|_| "cert serial")?;
     let serial_hex = hex::encode(serial.to_bn().map_err(|_| "cert serial")?.to_vec());
-    if journal_has_serial(&journal, &serial_hex)? {
+    if journal_has_serial(journal, &serial_hex)? {
         return Err("certificate serial collision".into());
     }
     #[cfg(test)]
@@ -666,7 +667,7 @@ fn issue_with_journal(
         return Err("issuer attempt outcome unresolved".into());
     }
     journal_append(
-        &journal,
+        journal,
         &JournalEntry {
             attempt_id: attempt.clone(),
             grant_id: req.grant_id.clone(),
@@ -749,7 +750,7 @@ fn issue_with_journal(
         rotation_deadline_unix_ms: rotation,
     };
     journal_append(
-        &journal,
+        journal,
         &JournalEntry {
             attempt_id: attempt,
             grant_id,
