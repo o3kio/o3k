@@ -59,7 +59,7 @@ fn process_lock(path: &Path) -> Result<ProcessLock, String> {
     .map_err(|_| "issuer journal lock unavailable")?;
     let file = std::fs::File::from(fd);
     validate_journal_parent(path)?;
-    #[cfg(all(unix, not(test)))]
+    #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         let metadata = file
@@ -277,18 +277,7 @@ fn initialize_journal_for_issue(path: &Path) -> Result<(), String> {
     // Production never takes this branch: its root-owned files must already
     // satisfy the strict checks and are rejected otherwise.
     #[cfg(all(unix, test))]
-    if path.exists() {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let mut sidecar = path.as_os_str().to_os_string();
-            sidecar.push(suffix);
-            let sidecar = PathBuf::from(sidecar);
-            if sidecar.exists() {
-                let _ = std::fs::set_permissions(sidecar, std::fs::Permissions::from_mode(0o600));
-            }
-        }
-    }
+    harden_journal_database(path)?;
     let existing_anchor = match std::fs::symlink_metadata(&anchor) {
         Ok(_) => true,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
@@ -389,8 +378,22 @@ fn initialize_journal_for_issue(path: &Path) -> Result<(), String> {
 #[cfg(unix)]
 fn harden_journal_database(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    if path.exists() {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+    for candidate in std::iter::once(path.to_path_buf()).chain(
+        ["-wal", "-shm", "-journal"].into_iter().map(|suffix| {
+            let mut value = path.as_os_str().to_os_string();
+            value.push(suffix);
+            PathBuf::from(value)
+        }),
+    ) {
+        let metadata = match std::fs::symlink_metadata(&candidate) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err("issuer journal unavailable".into()),
+        };
+        if !metadata.file_type().is_file() || metadata.nlink() != 1 {
+            return Err("issuer journal ownership unsafe".into());
+        }
+        std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o600))
             .map_err(|_| "issuer journal unavailable")?;
     }
     Ok(())
