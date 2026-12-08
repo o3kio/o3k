@@ -705,12 +705,15 @@ fn safe_component(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
+fn status_authorized(uid: u32) -> bool {
+    uid == 0
+}
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("--status") {
         let id = std::env::args().nth(2).ok_or("missing attempt id")?;
         #[cfg(unix)]
         {
-            if rustix::process::geteuid().as_raw() != 0 {
+            if !status_authorized(rustix::process::geteuid().as_raw()) {
                 return Err("issuer status is root-only".into());
             }
         }
@@ -767,6 +770,13 @@ mod tests {
         IssuedEnrollment, types::EnrollmentIdentity, validate_issued_enrollment,
     };
     use sqlx::Connection;
+
+    #[test]
+    fn status_authorization_is_root_only() {
+        assert!(status_authorized(0));
+        assert!(!status_authorized(1));
+        assert!(!status_authorized(u32::MAX));
+    }
 
     fn test_dir(label: &str) -> PathBuf {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
