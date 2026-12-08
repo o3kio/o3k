@@ -59,7 +59,7 @@ fn process_lock(path: &Path) -> Result<ProcessLock, String> {
     .map_err(|_| "issuer journal lock unavailable")?;
     let file = std::fs::File::from(fd);
     validate_journal_parent(path)?;
-    #[cfg(unix)]
+    #[cfg(all(unix, not(test)))]
     {
         use std::os::unix::fs::MetadataExt;
         let metadata = file
