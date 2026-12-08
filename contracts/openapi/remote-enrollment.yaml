@@ -120,15 +120,17 @@ paths:
         fingerprint and binding metadata are durable. After the required
         root-owned issuer journal is implemented, equivalent authorized
         retries return the same persisted certificate only to the same
-        authenticated installation and grant. The issuer must persist the
-        completed certificate result before exposing it. After receiving that
-        result, the controller may persist the public certificate chain and
-        binding metadata as the enrollment result; the issuer journal remains
-        authoritative for resolving an uncertain issuer outcome. The
-        controller never receives or persists the agent private key. Unknown
-        issuer outcomes are resolved by exact attempt identity and a root-only
-        status operation; an uncertain signing operation is never blindly
-        repeated.
+        authenticated installation and grant. The issuer persists the
+        completed certificate result before exposing it and reads that exact
+        journal attempt under lock before signing on every retry. Unresolved
+        intent without a completed result fails closed and is never signed
+        again. After receiving a completed result, the controller may persist
+        the public certificate chain and binding metadata as the enrollment
+        result; the issuer journal remains authoritative for an uncertain
+        issuer outcome. The controller never receives or persists the agent
+        private key and does not receive issuer status access. A separate
+        root-only local status operation reports bounded attempt metadata
+        without certificate PEM for operator diagnosis.
       security: [{RemoteEnrollmentBootstrap: []}]
       requestBody:
         required: true

@@ -209,14 +209,15 @@ remains authoritative for an uncertain issuer outcome. The private key is
 never sent to or retained by the controller. Each issuance has a durable
 `attempt_id`, request fingerprint, CA/signing-key identity, reserved
 certificate serial, and lifecycle metadata. The controller records `issuing`
-before calling the issuer. On restart or lease expiry it observes that exact
-attempt using the issuer's root-only local status operation. An observed
-completed result is recorded once and transitions the grant to
-`certificate_bound`; an observed failure returns it to `issued` only when the
-issuer proves no signing intent was persisted, or moves it to `rejected` for a
-binding error. Once intent is durable without a completed result, the attempt
-remains unresolved and is never signed again; fail closed if exact safe
-continuation cannot be proven. A completed result remains replayable after CA
+before calling the issuer. An authorized retry resends the same grant and CSR
+through the existing local signing interface. Under the issuer lock, the
+issuer reads the durable attempt before any signing: a completed attempt
+returns its exact certificate result; an intent without a completed result
+stays unresolved and fails closed without another signing operation. The
+controller does not receive issuer status access. A separate root-only local
+status operation reports bounded attempt metadata without certificate PEM for
+operator diagnosis and recovery decisions. A completed result remains
+replayable after CA
 rotation or signing-key retirement. Unresolved attempts are never pruned;
 completed entries are retained for the installation lifetime, with cleanup
 only during explicit installation teardown after enrollment authority

@@ -438,9 +438,15 @@ The serial is durably reserved with the intent before signing. A failure before
 intent persistence leaves no attempt and permits a normal retry. Once intent is
 committed, any outcome without a completed result remains unresolved and must
 not be signed again; preserve it and fail closed if exact safe continuation
-cannot be proven. A completed result is replayed exactly after a lost response,
-including after CA rotation or signing-key retirement. Unresolved attempts are
-preserved. The EA issuer has no automatic journal pruning: retain all entries
+cannot be proven. An authorized controller retry resends the exact grant and
+CSR through the existing signing interface, whose issuer-side journal lookup
+must happen under the issuer lock before signing. It returns an exact completed
+result or fails closed on unresolved intent. The controller does not receive
+the root-only status operation. That separate local operation exposes bounded
+metadata without certificate PEM to root operators. A completed result is
+replayed exactly after a lost response, including after CA rotation or
+signing-key retirement. Unresolved attempts are preserved. The EA issuer has
+no automatic journal pruning: retain all entries
 for the installation lifetime and permit cleanup only during explicit
 installation teardown after enrollment authority retirement. EA evidence must
 exercise every issuer crash window, concurrent and conflicting attempts,
