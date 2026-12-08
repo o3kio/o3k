@@ -376,15 +376,33 @@ fn initialize_journal_for_issue(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(unix)]
+fn harden_opened_journal_file(file: &std::fs::File, allow_unlinked: bool) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let metadata = file.metadata().map_err(|_| "issuer journal unavailable")?;
+    let valid_link_count = metadata.nlink() == 1 || (allow_unlinked && metadata.nlink() == 0);
+    if !metadata.file_type().is_file()
+        || !valid_link_count
+        || metadata.uid() != expected_owner_uid()
+    {
+        return Err("issuer journal ownership unsafe".into());
+    }
+    // SQLite can unlink its transient WAL shared-memory file while an open
+    // descriptor still refers to it. Keep that non-authoritative inode private
+    // and allow zero links only for the `-shm` descriptor.
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .map_err(|_| "issuer journal unavailable".into())
+}
+
+#[cfg(unix)]
 fn harden_journal_database(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    for candidate in std::iter::once(path.to_path_buf()).chain(
+    let candidates = std::iter::once((path.to_path_buf(), false)).chain(
         ["-wal", "-shm", "-journal"].into_iter().map(|suffix| {
             let mut value = path.as_os_str().to_os_string();
             value.push(suffix);
-            PathBuf::from(value)
+            (PathBuf::from(value), suffix == "-shm")
         }),
-    ) {
+    );
+    for (candidate, allow_unlinked) in candidates {
         let fd = match rustix::fs::open(
             &candidate,
             rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
@@ -395,36 +413,7 @@ fn harden_journal_database(path: &Path) -> Result<(), String> {
             Err(_) => return Err("issuer journal unavailable".into()),
         };
         let file = std::fs::File::from(fd);
-        let metadata = file.metadata().map_err(|_| "issuer journal unavailable")?;
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        if !metadata.file_type().is_file()
-            || metadata.nlink() != 1
-            || metadata.uid() != expected_owner_uid()
-        {
-            #[cfg(test)]
-            {
-                let reason = if !metadata.file_type().is_file() {
-                    "issuer journal ownership unsafe: non-regular file"
-                } else if metadata.nlink() != 1 {
-                    return Err(format!(
-                        "issuer journal ownership unsafe: link count for {} was {}",
-                        candidate
-                            .file_name()
-                            .and_then(std::ffi::OsStr::to_str)
-                            .unwrap_or("unknown component"),
-                        metadata.nlink()
-                    ));
-                } else {
-                    "issuer journal ownership unsafe: owner"
-                };
-                return Err(reason.into());
-            }
-            #[cfg(not(test))]
-            return Err("issuer journal ownership unsafe".into());
-        }
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(|_| "issuer journal unavailable")?;
+        harden_opened_journal_file(&file, allow_unlinked)?;
     }
     Ok(())
 }
@@ -1188,6 +1177,29 @@ mod tests {
         let parent_link = root.join("parent-link");
         symlink(&parent_target, &parent_link).unwrap();
         assert!(validate_journal_parent(&parent_link.join("journal.sqlite")).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn journal_hardening_allows_only_unlinked_shm_descriptors() {
+        use std::os::unix::fs::MetadataExt;
+
+        let root = test_dir("journal-unlinked-shm");
+        let shm_path = root.join("journal.sqlite-shm");
+        std::fs::write(&shm_path, b"sqlite shared memory").unwrap();
+        let shm = std::fs::File::open(&shm_path).unwrap();
+        std::fs::remove_file(&shm_path).unwrap();
+        assert_eq!(shm.metadata().unwrap().nlink(), 0);
+        harden_opened_journal_file(&shm, true).unwrap();
+        assert_eq!(shm.metadata().unwrap().mode() & 0o077, 0);
+
+        let database_path = root.join("journal.sqlite");
+        std::fs::write(&database_path, b"sqlite database").unwrap();
+        let database = std::fs::File::open(&database_path).unwrap();
+        std::fs::remove_file(&database_path).unwrap();
+        assert_eq!(database.metadata().unwrap().nlink(), 0);
+        assert!(harden_opened_journal_file(&database, false).is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 
