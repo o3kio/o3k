@@ -1369,6 +1369,17 @@ impl TokenService {
         now: SystemTime,
         max_ttl: Duration,
     ) -> Result<ProjectTokenReplayRecord, AuthError> {
+        self.prepare_project_token_replay_record_with_binding(user_id, project_id, now, max_ttl, "")
+    }
+
+    pub fn prepare_project_token_replay_record_with_binding(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        now: SystemTime,
+        max_ttl: Duration,
+        request_binding: &str,
+    ) -> Result<ProjectTokenReplayRecord, AuthError> {
         let roles = {
             let snapshot = self.snapshot_guard();
             let user = snapshot
@@ -1414,6 +1425,7 @@ impl TokenService {
             issued,
             expires,
             signing_key_id: self.project_token_signing_key_id(),
+            request_binding: request_binding.to_owned(),
             proof: String::new(),
         };
         record.proof = self.project_token_replay_proof(&record)?;
@@ -1429,6 +1441,15 @@ impl TokenService {
         record: &ProjectTokenReplayRecord,
         now: SystemTime,
     ) -> Result<String, AuthError> {
+        self.replay_project_token_with_binding(record, now, "")
+    }
+
+    pub fn replay_project_token_with_binding(
+        &self,
+        record: &ProjectTokenReplayRecord,
+        now: SystemTime,
+        expected_binding: &str,
+    ) -> Result<String, AuthError> {
         let now_secs = now
             .duration_since(UNIX_EPOCH)
             .map_err(|_| AuthError::InvalidRequest)?
@@ -1438,6 +1459,7 @@ impl TokenService {
             || record.expires - record.issued > 900
             || now_secs >= record.expires
             || record.signing_key_id != self.project_token_signing_key_id()
+            || record.request_binding != expected_binding
             || record.proof != self.project_token_replay_proof(record)?
         {
             return Err(AuthError::InvalidRequest);
@@ -1505,6 +1527,7 @@ impl TokenService {
             issued: verified.issued,
             expires: verified.expires,
             signing_key_id: self.project_token_signing_key_id(),
+            request_binding: String::new(),
             proof: String::new(),
         };
         record.proof = self.project_token_replay_proof(&record)?;
@@ -1523,6 +1546,7 @@ impl TokenService {
             record.issued,
             record.expires,
             &record.signing_key_id,
+            &record.request_binding,
         ))
         .map_err(|_| AuthError::InvalidRequest)?;
         sign(&self.signing_key, &material)
@@ -2123,6 +2147,7 @@ pub struct ProjectTokenReplayRecord {
     issued: u64,
     expires: u64,
     signing_key_id: String,
+    request_binding: String,
     proof: String,
 }
 
@@ -2135,6 +2160,11 @@ impl ProjectTokenReplayRecord {
     #[must_use]
     pub fn expires_at(&self) -> u64 {
         self.expires
+    }
+
+    #[must_use]
+    pub fn request_binding(&self) -> &str {
+        &self.request_binding
     }
 }
 

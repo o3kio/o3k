@@ -84,6 +84,14 @@ struct TokenReplayRecord {
 }
 
 impl GovernanceAdminAdapter {
+    fn token_request_binding(
+        request_id: &str,
+        body: &serde_json::Value,
+        operation_id: &str,
+    ) -> String {
+        format!("{request_id}:{}:{operation_id}", request_fingerprint(body))
+    }
+
     fn token_request_body(auth: &AuthContext, body: &serde_json::Value) -> serde_json::Value {
         serde_json::json!({
             "request": body,
@@ -193,12 +201,22 @@ impl GovernanceAdminAdapter {
         }
         let replay: TokenReplayRecord = serde_json::from_str(&stored.response_json)
             .map_err(|_| GovernanceAdminError::Internal)?;
+        if replay.operation_id != stored.operation_id
+            || replay.claims.request_binding()
+                != Self::token_request_binding(request_id, body, &stored.operation_id)
+        {
+            return Err(GovernanceAdminError::Internal);
+        }
         let identity = self
             .identity
             .as_ref()
             .ok_or(GovernanceAdminError::Unavailable)?;
         let token = identity
-            .replay_project_token(&replay.claims, SystemTime::now())
+            .replay_project_token_with_binding(
+                &replay.claims,
+                SystemTime::now(),
+                &Self::token_request_binding(request_id, body, &stored.operation_id),
+            )
             .map_err(|error| match error {
                 o3k_identity::AuthError::Unauthorized => GovernanceAdminError::InvalidReference,
                 o3k_identity::AuthError::IdentityUnavailable => GovernanceAdminError::Unavailable,
@@ -668,14 +686,18 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
             .identity
             .as_ref()
             .ok_or(GovernanceAdminError::Unavailable)?;
+        let operation_id = uuid::Uuid::now_v7().to_string();
+        let request_binding =
+            Self::token_request_binding(&request.request_id, &token_body, &operation_id);
         let replay_claims = identity
-            .prepare_project_token_replay_record(
+            .prepare_project_token_replay_record_with_binding(
                 &request.principal_id,
                 &request.project_id,
                 SystemTime::now(),
                 std::time::Duration::from_secs(
                     o3k_native_api::governance_admin::EA_ACCESS_TOKEN_TTL_MAX_SECS,
                 ),
+                &request_binding,
             )
             .map_err(|error| {
                 tracing::debug!(%error, "governance project token issuance rejected");
@@ -687,7 +709,6 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
                     _ => GovernanceAdminError::InvalidRequest,
                 }
             })?;
-        let operation_id = uuid::Uuid::now_v7().to_string();
         let audit = Self::audit(
             auth,
             "IssueProjectToken",
@@ -731,7 +752,11 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
         // request ID can therefore replay the winner exactly without signing
         // or disclosing a second token.
         let token = identity
-            .replay_project_token(&replay_record.claims, SystemTime::now())
+            .replay_project_token_with_binding(
+                &replay_record.claims,
+                SystemTime::now(),
+                &request_binding,
+            )
             .map_err(|error| {
                 tracing::debug!(%error, "reserved governance project token could not be reconstructed");
                 match error {
