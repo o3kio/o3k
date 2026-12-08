@@ -47,16 +47,28 @@ struct ProcessLock {
 }
 fn process_lock(path: &Path) -> Result<ProcessLock, String> {
     let lock = path.with_extension("lock");
-    if let Some(parent) = lock.parent() {
-        std::fs::create_dir_all(parent).map_err(|_| "issuer journal lock unavailable")?;
+    validate_journal_path(path)?;
+    let fd = rustix::fs::open(
+        &lock,
+        rustix::fs::OFlags::RDWR
+            | rustix::fs::OFlags::CREATE
+            | rustix::fs::OFlags::CLOEXEC
+            | rustix::fs::OFlags::NOFOLLOW,
+        rustix::fs::Mode::from_raw_mode(0o600),
+    )
+    .map_err(|_| "issuer journal lock unavailable")?;
+    let file = std::fs::File::from(fd);
+    validate_journal_path(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file
+            .metadata()
+            .map_err(|_| "issuer journal lock unavailable")?;
+        if metadata.uid() != expected_owner_uid() || metadata.mode() & 0o077 != 0 {
+            return Err("issuer journal lock ownership unsafe".into());
+        }
     }
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock)
-        .map_err(|_| "issuer journal lock unavailable")?;
     for _ in 0..100 {
         match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
             Ok(_) => return Ok(ProcessLock { _file: file }),
@@ -98,7 +110,7 @@ fn journal_path() -> PathBuf {
             }
             #[cfg(not(test))]
             {
-                PathBuf::from("/var/lib/o3k/enrollment-issuer/journal.sqlite")
+                PathBuf::from("/var/lib/o3k-enrollment-issuer/journal.sqlite")
             }
         })
 }
@@ -109,20 +121,24 @@ fn attempt_id(grant_id: &str, csr_sha256: &str) -> String {
     ))
 }
 
-fn configured_identity(name: &str, fallback: &str) -> Result<String, String> {
-    match std::env::var(name) {
-        Ok(value) => Ok(value),
-        Err(_) => {
-            #[cfg(test)]
-            {
-                Ok(fallback.to_owned())
-            }
-            #[cfg(not(test))]
-            {
-                let _ = fallback;
-                Err("issuer installation identity unavailable".into())
-            }
-        }
+fn configured_identity(installation: bool, _fallback: &str) -> Result<String, String> {
+    #[cfg(test)]
+    {
+        let _ = installation;
+        Ok(_fallback.to_owned())
+    }
+    #[cfg(not(test))]
+    {
+        let tokens = o3k_store::identity_tokens(Path::new("/var/lib/o3k"))
+            .map_err(|_| "issuer installation identity unavailable")?;
+        let token = if installation { tokens.0 } else { tokens.1 };
+        let digest = hex::encode(Sha256::digest(token));
+        let kind = if installation { "installation" } else { "site" };
+        Ok(uuid::Uuid::new_v5(
+            &uuid::Uuid::NAMESPACE_URL,
+            format!("o3k:remote-enrollment:{kind}:{digest}").as_bytes(),
+        )
+        .to_string())
     }
 }
 
@@ -134,26 +150,58 @@ fn validate_journal_path(path: &Path) -> Result<(), String> {
     }
     #[cfg(not(test))]
     {
-        let parent = path.parent().ok_or("issuer journal unavailable")?;
-        let meta = std::fs::metadata(parent).map_err(|_| "issuer journal unavailable")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if meta.uid() != 0 || meta.mode() & 0o077 != 0 {
-                return Err("issuer journal ownership unsafe".into());
-            }
+        if !path.is_absolute() {
+            return Err("issuer journal path is unsafe".into());
         }
-        if let Ok(file) = std::fs::symlink_metadata(path) {
+        let parent = path.parent().ok_or("issuer journal unavailable")?;
+        let mut current = PathBuf::from("/");
+        for component in parent.components().skip(1) {
+            current.push(component);
+            let meta =
+                std::fs::symlink_metadata(&current).map_err(|_| "issuer journal unavailable")?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;
-                if file.uid() != 0 || file.mode() & 0o077 != 0 || !file.file_type().is_file() {
+                if !meta.file_type().is_dir()
+                    || meta.uid() != 0
+                    || meta.mode() & 0o022 != 0
+                    || (current == parent && meta.mode() & 0o077 != 0)
+                {
                     return Err("issuer journal ownership unsafe".into());
                 }
             }
         }
+        let mut protected_files = vec![path.to_path_buf(), path.with_extension("lock")];
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            protected_files.push(PathBuf::from(sidecar));
+        }
+        for protected_path in protected_files {
+            validate_protected_file(&protected_path, 0)?;
+        }
         Ok(())
     }
+}
+
+fn validate_protected_file(path: &Path, expected_uid: u32) -> Result<(), String> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err("issuer journal metadata unavailable".into()),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if !metadata.file_type().is_file()
+            || metadata.uid() != expected_uid
+            || metadata.mode() & 0o077 != 0
+            || metadata.nlink() != 1
+        {
+            return Err("issuer journal ownership unsafe".into());
+        }
+    }
+    Ok(())
 }
 
 fn journal_read(path: &Path, id: &str) -> Result<Option<JournalEntry>, String> {
@@ -162,16 +210,12 @@ fn journal_read(path: &Path, id: &str) -> Result<Option<JournalEntry>, String> {
         .enable_all()
         .build()
         .map_err(|_| "issuer journal unavailable")?;
-    runtime.block_on(async {
-        use sqlx::{Connection, Row};
-        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path).create_if_missing(true)
-            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-            .synchronous(sqlx::sqlite::SqliteSynchronous::Full);
-        let mut conn = sqlx::SqliteConnection::connect_with(&options).await.map_err(|_| "issuer journal unavailable")?;
-        sqlx::query("CREATE TABLE IF NOT EXISTS issuer_attempts (attempt_id TEXT PRIMARY KEY, serial TEXT UNIQUE, status TEXT NOT NULL, entry_json TEXT NOT NULL)").execute(&mut conn).await.map_err(|_| "issuer journal unavailable")?;
-        let row = sqlx::query("SELECT entry_json FROM issuer_attempts WHERE attempt_id = ?").bind(id).fetch_optional(&mut conn).await.map_err(|_| "issuer journal unavailable")?;
-        row.map(|r| serde_json::from_str::<JournalEntry>(r.get("entry_json")).map_err(|_| "issuer journal corrupt".into())).transpose()
-    })
+    let json = runtime
+        .block_on(o3k_store::enrollment_issuer_journal::read(path, id))
+        .map_err(str::to_owned)?;
+    validate_journal_path(path)?;
+    json.map(|json| serde_json::from_str(&json).map_err(|_| "issuer journal corrupt".into()))
+        .transpose()
 }
 
 fn journal_has_serial(path: &Path, serial: &str) -> Result<bool, String> {
@@ -180,42 +224,32 @@ fn journal_has_serial(path: &Path, serial: &str) -> Result<bool, String> {
         .enable_all()
         .build()
         .map_err(|_| "issuer journal unavailable")?;
-    runtime.block_on(async {
-        use sqlx::Connection;
-        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path).create_if_missing(true)
-            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-            .synchronous(sqlx::sqlite::SqliteSynchronous::Full);
-        let mut conn = sqlx::SqliteConnection::connect_with(&options).await.map_err(|_| "issuer journal unavailable")?;
-        sqlx::query("CREATE TABLE IF NOT EXISTS issuer_attempts (attempt_id TEXT PRIMARY KEY, serial TEXT UNIQUE, status TEXT NOT NULL, entry_json TEXT NOT NULL)").execute(&mut conn).await.map_err(|_| "issuer journal unavailable")?;
-        let row = sqlx::query("SELECT 1 FROM issuer_attempts WHERE serial = ?").bind(serial).fetch_optional(&mut conn).await.map_err(|_| "issuer journal unavailable")?;
-        Ok(row.is_some())
-    })
+    let has_serial = runtime
+        .block_on(o3k_store::enrollment_issuer_journal::has_serial(
+            path, serial,
+        ))
+        .map_err(str::to_owned)?;
+    validate_journal_path(path)?;
+    Ok(has_serial)
 }
 
 fn journal_append(path: &Path, entry: &JournalEntry) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|_| "issuer journal unavailable")?;
-    }
     validate_journal_path(path)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|_| "issuer journal unavailable")?;
-    let result = runtime.block_on(async {
-        use sqlx::Connection;
-        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path).create_if_missing(true)
-            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-            .synchronous(sqlx::sqlite::SqliteSynchronous::Full);
-        let mut conn = sqlx::SqliteConnection::connect_with(&options).await.map_err(|_| "issuer journal unavailable")?;
-        sqlx::query("CREATE TABLE IF NOT EXISTS issuer_attempts (attempt_id TEXT PRIMARY KEY, serial TEXT UNIQUE, status TEXT NOT NULL, entry_json TEXT NOT NULL)").execute(&mut conn).await.map_err(|_| "issuer journal unavailable")?;
-        let mut tx = conn.begin().await.map_err(|_| "issuer journal unavailable")?;
-        let json = serde_json::to_string(entry).map_err(|_| "issuer journal encode")?;
-        sqlx::query("INSERT INTO issuer_attempts (attempt_id, serial, status, entry_json) VALUES (?, ?, ?, ?) ON CONFLICT(attempt_id) DO UPDATE SET serial=excluded.serial, status=excluded.status, entry_json=excluded.entry_json")
-            .bind(&entry.attempt_id).bind(entry.certificate_serial.as_deref()).bind(&entry.status).bind(json)
-            .execute(&mut *tx).await.map_err(|_| "issuer journal unavailable")?;
-        tx.commit().await.map_err(|_| "issuer journal unavailable")
-    });
-    result.map_err(str::to_owned)
+    let json = serde_json::to_string(entry).map_err(|_| "issuer journal encode")?;
+    runtime
+        .block_on(o3k_store::enrollment_issuer_journal::append(
+            path,
+            &entry.attempt_id,
+            entry.certificate_serial.as_deref(),
+            &entry.status,
+            &json,
+        ))
+        .map_err(str::to_owned)?;
+    validate_journal_path(path)
 }
 
 #[cfg(all(unix, test))]
@@ -635,9 +669,8 @@ fn issue_with_journal(
         key.public_key_to_der()
             .map_err(|_| "signing key identity")?,
     ));
-    let installation_id =
-        configured_identity("O3K_ENROLLMENT_INSTALLATION_ID", "test-installation")?;
-    let site_id = configured_identity("O3K_ENROLLMENT_SITE_ID", "test-site")?;
+    let installation_id = configured_identity(true, "test-installation")?;
+    let site_id = configured_identity(false, "test-site")?;
     if !safe_component(&installation_id) || !safe_component(&site_id) {
         return Err("issuer installation identity invalid".into());
     }
@@ -853,6 +886,31 @@ mod tests {
         assert!(status_authorized(0));
         assert!(!status_authorized(1));
         assert!(!status_authorized(u32::MAX));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn journal_protected_files_reject_symlinks_and_shared_modes() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = test_dir("journal-protected-files");
+        let file = root.join("journal.sqlite-wal");
+        std::fs::write(&file, b"wal").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let uid = rustix::process::geteuid().as_raw();
+        assert!(validate_protected_file(&file, uid).is_ok());
+
+        let shared = root.join("journal.sqlite-shm");
+        std::fs::write(&shared, b"shm").unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(validate_protected_file(&shared, uid).is_err());
+
+        let target = root.join("target");
+        std::fs::write(&target, b"target").unwrap();
+        let link = root.join("journal.sqlite.lock");
+        symlink(&target, &link).unwrap();
+        assert!(validate_protected_file(&link, uid).is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     fn test_dir(label: &str) -> PathBuf {

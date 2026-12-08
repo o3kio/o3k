@@ -176,6 +176,7 @@ pub use storage::{
 
 mod sqlite;
 pub use sqlite::SqliteStore;
+pub use sqlite::issuer_journal as enrollment_issuer_journal;
 pub use sqlite::validate_public_key;
 pub(crate) use sqlite::{
     checked_generation, map_canonical_insert_error, parse_uuid, sqlite_sequence,

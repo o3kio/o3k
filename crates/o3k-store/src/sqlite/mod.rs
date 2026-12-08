@@ -15,6 +15,7 @@ mod core;
 mod helpers;
 mod identity;
 mod image;
+pub mod issuer_journal;
 mod metering;
 mod network;
 mod placement;

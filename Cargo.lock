@@ -2056,6 +2056,7 @@ version = "0.4.1-rc.1"
 dependencies = [
  "hex",
  "o3k-compute-agent",
+ "o3k-store",
  "openssl",
  "rustix 0.38.44",
  "serde",
@@ -2063,6 +2064,7 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
