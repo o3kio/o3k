@@ -259,13 +259,27 @@ The ordered flow is:
 ### Root issuer durable recovery
 
 Durable issuer-side recovery is mandatory for EA and is independent of the
-controller's enrollment grant store. The root-owned issuer uses a local
-transactional journal (prefer SQLite where it matches reviewed repository
-persistence conventions). The database and its parent directory are root-owned
-and mode-restricted (directory `0700`, database and SQLite sidecar files
-`0600`); the issuer rejects symlinks, unsafe ownership, or unsafe modes.
-Journal access and any status interface are root-only; there is no remotely
-exposed issuer socket, and the controller never receives the CA private key.
+controller's enrollment grant store. The journal is initialized exactly once
+during installation under authenticated installation authority, before remote
+enrollment is enabled. Initialization binds an immutable journal identity to
+the installation and site identity in root-protected installation state. Every
+open validates that binding and expected journal identity before reading or
+writing. A missing, copied to another installation, replaced, truncated,
+reset, mismatched, corrupt, or unavailable journal is ambiguous state, never
+an empty healthy journal. It returns 503 and requires bounded operator
+recovery; the issuer must not recreate it, reset signing history, reuse serials,
+or sign after ambiguous loss.
+
+The root-owned issuer uses a local transactional SQLite journal. The database,
+its parent directory, and SQLite sidecar files are root-owned and
+mode-restricted (directory `0700`, database and sidecars `0600`); the issuer
+rejects symlinks, unsafe ownership, unsafe modes, or an unexpected file
+identity. SQLite transactions use durable commit settings and serialize writes
+across processes; grant-to-attempt and serial uniqueness constraints are
+enforced by the database. Database and sidecar creation, replacement, and
+permission checks are performed without following symlinks. Journal access and
+any status interface are root-only; there is no remotely exposed issuer
+socket, and the controller never receives the CA private key.
 The issuer provides a root-only exact-attempt status operation keyed by the
 durable attempt identity; no broad journal dump is exposed.
 

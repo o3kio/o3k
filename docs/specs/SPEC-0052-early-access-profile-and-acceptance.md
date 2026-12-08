@@ -428,8 +428,12 @@ and delivery, listener enablement and TLS/mTLS, server-derived installation
 authority, durable attempt/grant/provider transactions, replay behavior,
 unknown outcomes, crash recovery, credential/certificate expiry and rotation,
 safe errors and audit, and executable independent-host qualification.
-The root issuer must have its own root-owned durable transactional journal and
-exact-attempt status operation. It binds the installation/site/agent/epoch/CSR,
+The root issuer must have its own root-owned durable transactional SQLite
+journal and exact-attempt status operation. Initialize it exactly once under
+authenticated installation authority before enabling remote enrollment. Bind
+its immutable identity to the installation and site in root-protected
+installation state and validate that identity on every open. The journal binds
+the installation/site/agent/epoch/CSR,
 CA and signing-key identity, serial, result, lifecycle, expiry, and audit
 metadata; it persists intent before signing and the certificate result before
 exposing it. Equivalent retries recover the exact result, conflicting requests
@@ -456,6 +460,15 @@ is root-only and returns bounded metadata without certificate PEM; it is local,
 not an HTTP or controller/issuer-socket operation. The controller never
 receives the CA key and no issuer socket is remotely exposed. SQLite is the
 minimal EA journal, using the reviewed repository persistence conventions.
+The journal database, parent directory, and SQLite sidecars are root-owned
+(directory mode `0700`, files mode `0600`). Reject symlinks, unsafe ownership or
+modes, and unexpected journal file identity. SQLite commits must be durable and
+writes serialized across issuer processes, with database-enforced unique
+grant-to-attempt and serial bindings. Missing, copied, replaced, truncated,
+reset, mismatched, corrupt, or unavailable journal state is an ambiguous 503,
+never an empty healthy journal; do not recreate it, reset history, reuse a
+serial, or sign after ambiguous loss. Root-only diagnostics identify the exact
+attempt and bounded lifecycle metadata without exposing PEM or credentials.
 The controller's local bootstrap secret and root-only issuer socket must never
 be exposed to remote hosts or over a network listener. If the owner later
 chooses to defer remote enrollment, that requires a protected profile change
