@@ -56,7 +56,8 @@ paths:
         Requires the distinct per-attempt bootstrap credential over validated
         HTTPS. The local installation bootstrap secret is never accepted here.
         Installation and site identity are resolved by the controller, not
-        supplied by the client.
+        supplied by the client. The CSR is validated and its fingerprint is
+        persisted with the exact grant tuple; CSR bytes are not persisted.
       security: [{RemoteEnrollmentBootstrap: []}]
       requestBody:
         required: true
@@ -82,9 +83,14 @@ paths:
       operationId: issueRemoteEnrollmentCertificate
       summary: Issue the installation-local certificate bound to a grant.
       description: >-
-        Replays the same certificate only to the same authenticated installation
-        and grant. The controller never receives or persists the agent private
-        key. Unknown issuer outcomes are resolved by the durable attempt id.
+        The client resends the CSR. Before signing, the controller verifies it
+        against the CSR fingerprint and identity tuple in the original durable
+        grant. Replays return the same durably journaled certificate only to
+        the same authenticated installation and grant. The issuer persists the
+        completed certificate result before exposing it. The controller never
+        receives or persists the agent private key. Unknown issuer outcomes are
+        resolved by exact attempt identity and a root-only status operation;
+        an uncertain signing operation is never blindly repeated.
       security: [{RemoteEnrollmentBootstrap: []}]
       requestBody:
         required: true
@@ -206,9 +212,10 @@ components:
     EnrollmentIssueRequest:
       type: object
       additionalProperties: false
-      required: [grant_id]
+      required: [grant_id, csr_pem]
       properties:
         grant_id: {type: string, format: uuid}
+        csr_pem: {type: string, minLength: 1}
     EnrollmentGrant:
       type: object
       additionalProperties: false

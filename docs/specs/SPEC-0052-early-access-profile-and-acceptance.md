@@ -428,6 +428,19 @@ and delivery, listener enablement and TLS/mTLS, server-derived installation
 authority, durable attempt/grant/provider transactions, replay behavior,
 unknown outcomes, crash recovery, credential/certificate expiry and rotation,
 safe errors and audit, and executable independent-host qualification.
+The root issuer must have its own root-owned durable transactional journal and
+exact-attempt status operation. It binds the installation/site/agent/epoch/CSR,
+CA and signing-key identity, serial, result, lifecycle, expiry, and audit
+metadata; it persists intent before signing and the certificate result before
+exposing it. Equivalent retries recover the exact result, conflicting requests
+reject before signing, and unknown outcomes are observed before continuation.
+Unresolved attempts are preserved and fail closed. EA evidence must exercise
+every issuer crash window, concurrent and conflicting attempts, journal
+failure/corruption, serial uniqueness, CA rotation/key retirement, retention,
+revocation, and stale identity fencing. The issuer status interface is
+root-only; the controller never receives the CA key and no issuer socket is
+remotely exposed. SQLite is the preferred minimal journal when consistent with
+reviewed repository persistence conventions.
 The controller's local bootstrap secret and root-only issuer socket must never
 be exposed to remote hosts or over a network listener. If the owner later
 chooses to defer remote enrollment, that requires a protected profile change
@@ -491,18 +504,28 @@ remain under `governance:ManageAssignment`. Every mutation requires an opaque
 request identity/idempotency key; keys and error responses must not carry or
 echo passwords, credential secrets, access tokens, or other bearer material.
 
-The proposed minimum secret-delivery protocol is a dedicated authenticated TLS
-response to the system operator, carrying the newly created credential secret
-exactly once. The durable record stores only a verifier/reference and a
-delivery state (`pending`, `delivered`, or `delivery-uncertain`), never the
-recoverable secret. After a successful response, the secret is irretrievable
-through the API. If the process crashes or the response outcome is unknown,
-the record enters `delivery-uncertain`; the service must not redeliver the
-secret, and the operator must explicitly rotate/revoke the credential through
-a new authenticated operation before retrying. Any alternative channel,
-redelivery rule, or recovery mechanism requires explicit architecture and
-security review. This is a proposed contract for review, not an accepted
-guarantee.
+The minimum credential disclosure protocol follows SPEC-0044's
+`disclosure-committed` semantics. It provides at-most-once application-level
+disclosure authorization, not guaranteed client receipt or durable storage.
+The service commits disclosure authorization before responding, returns the
+secret only to the winning authenticated request, and sets `Cache-Control:
+no-store`. Retries and all read/audit/trace/log/idempotency surfaces remain
+secret-free. A lost response before commitment may be retried only when durable
+state proves no winner exists; after commitment or an unknown outcome, the
+secret is never reconstructed or replayed and recovery requires authenticated
+rotation or revocation. Startup reconciliation completes before request serving
+and preserves active concurrent issuances. A client acknowledgement does not
+prove durable storage, and EA requires no acknowledgement protocol.
+
+Project-token replay persists immutable secret-free claims and an
+identity-service integrity proof, with exact deterministic reconstruction
+tied to the original signing-key identity and timestamps. The raw JWT is never
+persisted and the proof is not a bearer token. Retry authorization and request
+identity are bound; concurrent equivalent retries converge. Expired replay,
+tampering, unavailable signing key, disabled identities, or any inability to
+reconstruct the exact original token fails closed without minting a replacement.
+The 900-second EA TTL and existing SPEC-0020 membership-removal authority
+semantics remain unchanged.
 
 The workflow must use durable request identity for replay, fail closed on
 partial or unknown outcomes, support crash/restart continuation or a documented
@@ -514,7 +537,7 @@ Equivalent retries return the original durable result without repeating a
 mutation or secret delivery. Reusing a request identity with a different
 request is rejected without cross-project or cross-principal existence
 disclosure. If credential delivery is uncertain, retries return only the
-durable operation and `delivery-uncertain` state; they never redeliver or
+durable operation and `disclosure-uncertain` state; they never redisclose or
 reconstruct the secret. Rotation or revocation after that state is a separate
 authenticated operation and request identity.
 

@@ -184,8 +184,11 @@ usable for join.
 The issuance operation is `POST /o3k/v1/bootstrap/issue` with the grant ID.
 The local workflow uses the installation bootstrap authority; the remote
 workflow uses the exact tuple-bound per-attempt credential described above.
-Issuance is allowed only for an `issued` grant whose tuple is unchanged. Its
-response is:
+The agent resends the CSR in this request. Before contacting the issuer, the
+controller verifies the CSR signature, canonical agent/SAN/epoch, and SHA-256
+fingerprint against the original durable grant. The controller persists only
+the fingerprint and exact enrollment tuple, never CSR bytes. Issuance is
+allowed only for an `issued` grant whose tuple is unchanged. Its response is:
 
 ```json
 {
@@ -243,6 +246,42 @@ The ordered flow is:
    already-mutated provider is never described as rolled back.
 6. Lost responses are resolved by the durable grant/completion lookup and
    replayed only when every binding is identical.
+
+### Root issuer durable recovery
+
+Durable issuer-side recovery is mandatory for EA and is independent of the
+controller's enrollment grant store. The root-owned issuer uses a local
+transactional journal (prefer SQLite where it matches reviewed repository
+persistence conventions). Journal access and any status interface are
+root-only; there is no remotely exposed issuer socket, and the controller never
+receives the CA private key. The issuer provides a root-only exact-attempt
+status operation keyed by the durable attempt identity; no broad journal dump
+is exposed.
+
+Each journal record binds the attempt identity, installation and site IDs,
+canonical agent ID and epoch, CSR fingerprint, CA identity and signing-key
+identity, certificate serial, immutable validity/expiration timestamps,
+issuance result, lifecycle status, and bounded audit metadata. The issuer
+validates every supplied tuple field against its durable grant/attempt input
+before signing. It persists intent before signing and the completed certificate
+result before returning any certificate bytes outside the issuer. Equivalent
+authorized retries return that exact persisted result. Conflicting identity,
+CSR, CA/key, or attempt bindings reject before signing. An unknown outcome is
+observed by exact attempt identity before any continuation; an unresolved
+attempt is preserved and fails closed. The issuer never blindly repeats a
+signing operation whose outcome is uncertain.
+
+The required crash/failure matrix covers: before intent persistence; after
+intent persistence; during signing; after signing but before result persistence;
+after result persistence but before response; concurrent equivalent attempts;
+conflicting CSR or identity; journal corruption or unavailability; serial
+uniqueness; CA rotation and signing-key retirement; retention and cleanup;
+revocation and stale identity fencing. Crash after signing but before durable
+result persistence remains unresolved unless the issuer can prove exact safe
+continuation; it is never guessed from process state or a timeout. Journal
+cleanup must retain unresolved attempts and every result still reachable by a
+valid grant/certificate retry. Status, retry, and revocation behavior must
+remain fail closed across CA rotation and key retirement.
 
 The join request is:
 
@@ -488,13 +527,17 @@ The minimum implementation sequence after acceptance is:
    outcomes, bounded expiry/rotation, and safe audit. Keep issuer calls on the
    local Unix socket and never export host private keys.
 6. Update the installer and agent to generate keys/CSRs on the target, transfer
-   only CSR/public binding data to the local credential operation, accept the
+   only CSR/public binding data to the local credential operation and resend
+   the CSR with `issue`, accept the
    credential through a protected mode-0600 file, install the returned
    certificate atomically, and erase the bootstrap credential after join,
    revocation, or expiry.
-7. Complete focused independent architecture/security review and negative,
+7. Implement and verify the root-owned durable issuer journal and exact-attempt
+   status operation, including the complete crash/concurrency/key-rotation
+   matrix above. No unresolved attempt may be discarded or blindly re-signed.
+8. Complete focused independent architecture/security review and negative,
    process, store-conformance, and restart tests before enabling the listener.
-8. Qualify fresh joins and replay, drain/remove/replace, controller/agent
+9. Qualify fresh joins and replay, drain/remove/replace, controller/agent
    restarts, TLS and credential failures, and foreign-provider preservation on
    independently identified remote hosts.
 

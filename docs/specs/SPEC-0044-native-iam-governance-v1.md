@@ -183,13 +183,35 @@ project membership, and disable the qualification principal or project. The
 principal's long-lived authentication credential is separate from the
 short-lived access token, whose immutable integer timestamps satisfy
 `0 < exp - iat <= 900` seconds for the EA qualification. The underlying
-credential follows its own reviewed creation and rotation policy. The
-proposed delivery protocol returns a newly created credential
-secret exactly once in a dedicated authenticated TLS response; only a verifier
-or reference and delivery state are durable. A crash or unknown response moves
-the record to `delivery-uncertain`, forbids redelivery, and requires explicit
-credential rotation/revocation before retry. This delivery protocol remains a
-review question, not an accepted guarantee. These operations must use the canonical `AuthContext`,
+credential follows its own reviewed creation and rotation policy. Credential
+disclosure is at-most-once at the application response boundary. It does not
+guarantee client receipt or durable client storage, and a client acknowledgement
+does not prove durable storage. The service uses a cryptographically secure
+random generator and persists only a verifier and non-secret metadata. It
+durably commits disclosure authorization before returning a secret-bearing
+response, and exactly one concurrent request can win for a given issuance.
+The states are `pending`, `disclosure-committed`, and
+`disclosure-uncertain`; they describe server authorization, not client receipt.
+Secret-bearing responses set `Cache-Control: no-store`; secrets are absent
+from retries, reads, logs, traces, audit events, and idempotency records. A
+lost response before commitment is retryable only when durable state proves no
+winner exists. A lost or unknown response after commitment is never replayed;
+recovery requires explicit authenticated rotation or revocation. Startup
+reconciliation completes before request serving and cannot classify an active
+concurrent issuance as abandoned. No mandatory client acknowledgement is
+required for EA.
+
+Project-token idempotency persists immutable claims and an identity-service
+integrity proof, never the raw JWT. Exact replay reconstructs the token from
+those claims and the same signing-key identity, with immutable original issue
+and expiration timestamps and no increase to the 900-second EA TTL. The proof
+is not a bearer access token. Replay binds authenticated actor, effective
+scope, operation identity, and request body; concurrent equivalent retries
+converge on one durable result. Tampering, expired replay, unavailable or
+changed signing keys, and any inability to reconstruct the exact token fail
+closed without minting a replacement. Disabled principals/projects retain
+canonical IAM rejection semantics. Membership-removal behavior remains bounded
+by the accepted token authority contract. These operations must use the canonical `AuthContext`,
 registered governance actions, durable IDs, same-transaction audit, request
 idempotency, and fail-closed crash/unknown-outcome recovery. Secret material is
 never returned in ordinary responses or written to audit, logs, or evidence.
@@ -219,8 +241,8 @@ replay-safe. A replay with the same key and an equivalent request returns the
 original durable result without creating authority or delivering a secret a
 second time. Reuse of a key with a different request is rejected without
 revealing whether a foreign resource exists. A response whose delivery outcome
-is unknown returns only the durable `delivery-uncertain` state and operation
-identity; it never includes, reconstructs, or redelivers the credential
+is unknown returns only the durable `disclosure-uncertain` state and operation
+identity; it never includes, reconstructs, or rediscloses the credential
 secret. Credential rotation/revocation after that state is a new explicitly
 authorized operation with its own request identity.
 
