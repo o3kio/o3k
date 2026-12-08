@@ -227,7 +227,7 @@ fn expected_owner_uid() -> u32 {
     0
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Request {
     grant_id: String,
     token: Vec<u8>,
@@ -235,7 +235,7 @@ struct Request {
     agent_epoch: String,
     csr_pem: Vec<u8>,
 }
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, PartialEq, Serialize, Deserialize, Clone)]
 struct Response {
     agent_id: String,
     agent_epoch: String,
@@ -558,6 +558,41 @@ fn recover_previous_attempt(
 
 #[allow(deprecated)]
 fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, String> {
+    issue_with_journal(req, key, ca, &journal_path())
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CrashWindow {
+    BeforeIntent,
+    AfterIntent,
+    DuringSigning,
+    AfterSigningBeforeResult,
+    AfterResultBeforeResponse,
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CRASH_WINDOW: std::cell::Cell<Option<CrashWindow>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn test_crash_window() -> Option<CrashWindow> {
+    TEST_CRASH_WINDOW.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn set_test_crash_window(window: Option<CrashWindow>) {
+    TEST_CRASH_WINDOW.with(|slot| slot.set(window));
+}
+
+#[allow(deprecated)]
+fn issue_with_journal(
+    req: Request,
+    key: &PKey<Private>,
+    ca: &X509,
+    journal: &Path,
+) -> Result<Response, String> {
     let _journal_guard = JOURNAL_LOCK
         .get_or_init(|| std::sync::Mutex::new(()))
         .lock()
@@ -607,7 +642,6 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
     }
     let grant_id = req.grant_id.clone();
     let attempt = attempt_id(&grant_id, &csr_sha256);
-    let journal = journal_path();
     if let Some(previous) = journal_read(&journal, &attempt)? {
         return recover_previous_attempt(
             previous,
@@ -626,6 +660,10 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
     let serial_hex = hex::encode(serial.to_bn().map_err(|_| "cert serial")?.to_vec());
     if journal_has_serial(&journal, &serial_hex)? {
         return Err("certificate serial collision".into());
+    }
+    #[cfg(test)]
+    if test_crash_window() == Some(CrashWindow::BeforeIntent) {
+        return Err("issuer attempt outcome unresolved".into());
     }
     journal_append(
         &journal,
@@ -646,6 +684,10 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
             audit_metadata: Some("certificate-issuance".into()),
         },
     )?;
+    #[cfg(test)]
+    if test_crash_window() == Some(CrashWindow::AfterIntent) {
+        return Err("issuer attempt outcome unresolved".into());
+    }
     let mut b = X509::builder().map_err(|_| "cert builder")?;
     b.set_version(2).map_err(|_| "cert version")?;
     b.set_subject_name(csr.subject_name())
@@ -677,8 +719,16 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
     let after = Asn1Time::days_from_now(365).map_err(|_| "cert time")?;
     b.set_not_before(&before).map_err(|_| "cert time")?;
     b.set_not_after(&after).map_err(|_| "cert time")?;
+    #[cfg(test)]
+    if test_crash_window() == Some(CrashWindow::DuringSigning) {
+        return Err("issuer attempt outcome unresolved".into());
+    }
     b.sign(key, MessageDigest::sha256())
         .map_err(|_| "cert sign")?;
+    #[cfg(test)]
+    if test_crash_window() == Some(CrashWindow::AfterSigningBeforeResult) {
+        return Err("issuer attempt outcome unresolved".into());
+    }
     let cert = b.build();
     let ca_pem = ca.to_pem().map_err(|_| "CA encode")?;
     let ca_der = ca.to_der().map_err(|_| "CA encode")?;
@@ -717,6 +767,10 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
             audit_metadata: Some("certificate-issuance".into()),
         },
     )?;
+    #[cfg(test)]
+    if test_crash_window() == Some(CrashWindow::AfterResultBeforeResponse) {
+        return Err("response lost after durable result".into());
+    }
     Ok(response)
 }
 
@@ -864,51 +918,47 @@ mod tests {
         entry
     }
 
-    #[derive(Clone, Copy)]
-    enum CrashWindow {
-        BeforeIntent,
-        AfterIntent,
-        DuringSigning,
-        AfterSigningBeforeResult,
-        AfterResultBeforeResponse,
-    }
-
-    // This test-only harness models the durable boundaries around the real
-    // issuer path. It intentionally never bypasses journal writes or invokes
-    // signing; each injected stop is represented by the durable row that a
-    // process crash would leave behind.
-    fn simulate_crash_window(path: &Path, window: CrashWindow) -> Result<Option<Response>, String> {
-        let csr = b"csr-bytes";
-        if matches!(window, CrashWindow::BeforeIntent) {
-            return Ok(None);
-        }
-        journal_append(path, &journal_entry("attempt-1", "serial-1"))?;
-        if matches!(
-            window,
-            CrashWindow::AfterIntent
-                | CrashWindow::DuringSigning
-                | CrashWindow::AfterSigningBeforeResult
-        ) {
-            return Err("issuer attempt outcome unresolved".into());
-        }
-        let completed = completed_entry(csr);
-        journal_append(path, &completed)?;
-        if matches!(window, CrashWindow::AfterResultBeforeResponse) {
-            return Ok(None);
-        }
-        Ok(completed.result)
+    fn issuer_material() -> (PKey<Private>, X509, Request) {
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        let key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "test CA").unwrap();
+        let name = name.build();
+        let mut builder = X509::builder().unwrap();
+        builder.set_version(2).unwrap();
+        builder.set_subject_name(&name).unwrap();
+        builder.set_issuer_name(&name).unwrap();
+        builder.set_pubkey(&key).unwrap();
+        builder
+            .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        builder
+            .set_not_after(&Asn1Time::days_from_now(365).unwrap())
+            .unwrap();
+        builder.sign(&key, MessageDigest::sha256()).unwrap();
+        let ca = builder.build();
+        let identity = EnrollmentIdentity::generate("agent-test", "epoch-test").unwrap();
+        let request = Request {
+            grant_id: "g".into(),
+            token: vec![1],
+            agent_id: identity.agent_id().into(),
+            agent_epoch: identity.agent_epoch().into(),
+            csr_pem: identity.csr_pem().to_vec(),
+        };
+        (key, ca, request)
     }
 
     #[test]
     fn crash_before_intent_allows_a_normal_retry() {
         let root = test_dir("crash-before-intent");
         let path = root.join("journal.sqlite");
-        assert!(
-            simulate_crash_window(&path, CrashWindow::BeforeIntent)
-                .unwrap()
-                .is_none()
-        );
-        assert!(journal_read(&path, "attempt-1").unwrap().is_none());
+        let (key, ca, request) = issuer_material();
+        set_test_crash_window(Some(CrashWindow::BeforeIntent));
+        assert!(issue_with_journal(request.clone(), &key, &ca, &path).is_err());
+        let id = attempt_id("g", &hex::encode(Sha256::digest(&request.csr_pem)));
+        assert!(journal_read(&path, &id).unwrap().is_none());
+        set_test_crash_window(None);
+        assert!(issue_with_journal(request, &key, &ca, &path).is_ok());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -921,19 +971,25 @@ mod tests {
         ] {
             let root = test_dir(label);
             let path = root.join("journal.sqlite");
+            let (key, ca, request) = issuer_material();
+            set_test_crash_window(Some(window));
+            assert!(issue_with_journal(request.clone(), &key, &ca, &path).is_err());
+            let entry = journal_read(
+                &path,
+                &attempt_id("g", &hex::encode(Sha256::digest(&request.csr_pem))),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(entry.status, "intent");
+            assert!(issue_with_journal(request, &key, &ca, &path).is_err());
             assert_eq!(
-                simulate_crash_window(&path, window).unwrap_err(),
-                "issuer attempt outcome unresolved"
-            );
-            assert_eq!(
-                journal_read(&path, "attempt-1").unwrap().unwrap().status,
+                journal_read(&path, &entry.attempt_id)
+                    .unwrap()
+                    .unwrap()
+                    .status,
                 "intent"
             );
-            assert!(simulate_crash_window(&path, window).is_err());
-            assert_eq!(
-                journal_read(&path, "attempt-1").unwrap().unwrap().status,
-                "intent"
-            );
+            set_test_crash_window(None);
             let _ = std::fs::remove_dir_all(root);
         }
     }
@@ -942,18 +998,14 @@ mod tests {
     fn crash_after_result_replays_exact_certificate() {
         let root = test_dir("crash-after-result");
         let path = root.join("journal.sqlite");
-        assert!(
-            simulate_crash_window(&path, CrashWindow::AfterResultBeforeResponse)
-                .unwrap()
-                .is_none()
-        );
-        let saved = journal_read(&path, "attempt-1")
-            .unwrap()
-            .unwrap()
-            .result
-            .unwrap();
-        assert_eq!(saved.client_certificate_chain_pem, b"certificate");
-        assert_eq!(saved.ca_certificate_pem, b"ca");
+        let (key, ca, request) = issuer_material();
+        set_test_crash_window(Some(CrashWindow::AfterResultBeforeResponse));
+        assert!(issue_with_journal(request.clone(), &key, &ca, &path).is_err());
+        let id = attempt_id("g", &hex::encode(Sha256::digest(&request.csr_pem)));
+        let saved = journal_read(&path, &id).unwrap().unwrap().result.unwrap();
+        set_test_crash_window(None);
+        let replay = issue_with_journal(request, &key, &ca, &path).unwrap();
+        assert_eq!(saved, replay);
         let _ = std::fs::remove_dir_all(root);
     }
 
