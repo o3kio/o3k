@@ -2147,6 +2147,7 @@ pub struct ProjectTokenReplayRecord {
     issued: u64,
     expires: u64,
     signing_key_id: String,
+    #[serde(default)]
     request_binding: String,
     proof: String,
 }
@@ -3989,6 +3990,37 @@ mod tests {
         assert_eq!(verified.method, "governance");
         let replayed = service.replay_project_token(&replay_record, now)?;
         assert_eq!(replayed, token, "replayed claims must reproduce the JWT");
+        let bound = service.prepare_project_token_replay_record_with_binding(
+            "qualification-user",
+            "qualification-project",
+            now,
+            Duration::from_secs(900),
+            "[\"request-1\",\"fingerprint-1\",\"operation-1\"]",
+        )?;
+        let bound_token = service.replay_project_token_with_binding(
+            &bound,
+            now,
+            "[\"request-1\",\"fingerprint-1\",\"operation-1\"]",
+        )?;
+        assert_eq!(bound_token, replayed);
+        assert!(matches!(
+            service.replay_project_token_with_binding(
+                &bound,
+                now,
+                "[\"request-2\",\"fingerprint-1\",\"operation-1\"]"
+            ),
+            Err(AuthError::InvalidRequest)
+        ));
+        let mut swapped = bound.clone();
+        swapped.request_binding = "[\"request-1\",\"fingerprint-2\",\"operation-1\"]".to_owned();
+        assert!(matches!(
+            service.replay_project_token_with_binding(
+                &swapped,
+                now,
+                "[\"request-1\",\"fingerprint-2\",\"operation-1\"]"
+            ),
+            Err(AuthError::InvalidRequest)
+        ));
         assert_eq!(service.verify(&replayed, now)?.token_id, verified.token_id);
         let mut tampered = replay_record.clone();
         tampered.project_id = "other-project".to_owned();

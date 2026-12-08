@@ -89,7 +89,8 @@ impl GovernanceAdminAdapter {
         body: &serde_json::Value,
         operation_id: &str,
     ) -> String {
-        format!("{request_id}:{}:{operation_id}", request_fingerprint(body))
+        serde_json::to_string(&(request_id, request_fingerprint(body), operation_id))
+            .expect("string tuple serialization cannot fail")
     }
 
     fn token_request_body(auth: &AuthContext, body: &serde_json::Value) -> serde_json::Value {
