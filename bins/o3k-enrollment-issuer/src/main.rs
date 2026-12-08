@@ -16,7 +16,7 @@ use std::{
 
 const MAX: usize = 1024 * 1024;
 
-/// Root-owned, append-only attempt journal. The issuer persists intent before
+/// Root-owned transactional attempt journal. The issuer persists intent before
 /// touching the CA key and persists the public result before returning it.
 /// The journal contains no bearer token or private key material.
 #[derive(Debug, Serialize, Deserialize)]
@@ -764,6 +764,7 @@ mod tests {
     use o3k_compute_agent::{
         IssuedEnrollment, types::EnrollmentIdentity, validate_issued_enrollment,
     };
+    use sqlx::Connection;
 
     fn test_dir(label: &str) -> PathBuf {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -782,6 +783,87 @@ mod tests {
         #[cfg(not(unix))]
         std::fs::create_dir(&path).unwrap();
         path
+    }
+
+    fn journal_entry(attempt: &str, serial: &str) -> JournalEntry {
+        JournalEntry {
+            attempt_id: attempt.into(),
+            grant_id: "grant".into(),
+            agent_id: "agent".into(),
+            agent_epoch: "epoch".into(),
+            csr_sha256: "csr".into(),
+            ca_fingerprint_sha256: "ca".into(),
+            signing_key_id_sha256: Some("key".into()),
+            certificate_serial: Some(serial.into()),
+            status: "intent".into(),
+            result: None,
+            installation_id: Some("installation".into()),
+            site_id: Some("site".into()),
+            certificate_expires_at_unix_ms: None,
+            audit_metadata: Some("test".into()),
+        }
+    }
+
+    #[test]
+    fn sqlite_journal_reserves_serials_and_rejects_duplicates() {
+        let root = test_dir("journal-serial");
+        let path = root.join("journal.sqlite");
+        journal_append(&path, &journal_entry("attempt-1", "serial-1")).unwrap();
+        assert!(journal_has_serial(&path, "serial-1").unwrap());
+        let duplicate = journal_append(&path, &journal_entry("attempt-2", "serial-1"));
+        assert!(duplicate.is_err());
+        assert!(journal_read(&path, "attempt-2").unwrap().is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn sqlite_journal_preserves_unresolved_intent_for_fail_closed_recovery() {
+        let root = test_dir("journal-intent");
+        let path = root.join("journal.sqlite");
+        journal_append(&path, &journal_entry("attempt-1", "serial-1")).unwrap();
+        let entry = journal_read(&path, "attempt-1").unwrap().unwrap();
+        assert_eq!(entry.status, "intent");
+        assert!(entry.result.is_none());
+        assert_eq!(entry.certificate_serial.as_deref(), Some("serial-1"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn sqlite_journal_corruption_fails_closed() {
+        let root = test_dir("journal-corrupt");
+        let path = root.join("journal.sqlite");
+        journal_append(&path, &journal_entry("attempt-1", "serial-1")).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let options = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(false);
+            let mut conn = sqlx::SqliteConnection::connect_with(&options)
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE issuer_attempts SET entry_json = 'not-json' WHERE attempt_id = 'attempt-1'",
+            )
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        });
+        assert_eq!(
+            journal_read(&path, "attempt-1").unwrap_err(),
+            "issuer journal corrupt"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn sqlite_journal_missing_parent_is_unavailable() {
+        let path = std::env::temp_dir()
+            .join(format!("o3k-missing-{}", std::process::id()))
+            .join("journal.sqlite");
+        assert!(journal_read(&path, "attempt").is_err());
     }
 
     #[allow(deprecated)]
