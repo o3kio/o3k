@@ -8,6 +8,7 @@ use sqlx::{Connection, Row};
 use std::path::Path;
 
 async fn connect(path: &Path) -> Result<sqlx::SqliteConnection, &'static str> {
+    let existed = path.exists();
     let options = sqlx::sqlite::SqliteConnectOptions::new()
         .filename(path)
         .create_if_missing(true)
@@ -16,6 +17,20 @@ async fn connect(path: &Path) -> Result<sqlx::SqliteConnection, &'static str> {
     let mut connection = sqlx::SqliteConnection::connect_with(&options)
         .await
         .map_err(|_| "issuer journal unavailable")?;
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut connection)
+        .await
+        .map_err(|_| "issuer journal unavailable")?;
+    if existed {
+        if version != 1 {
+            return Err("issuer journal identity unavailable");
+        }
+    } else {
+        sqlx::query("PRAGMA user_version = 1")
+            .execute(&mut connection)
+            .await
+            .map_err(|_| "issuer journal unavailable")?;
+    }
     sqlx::query("CREATE TABLE IF NOT EXISTS issuer_attempts (attempt_id TEXT PRIMARY KEY, grant_id TEXT NOT NULL, serial TEXT UNIQUE, status TEXT NOT NULL, entry_json TEXT NOT NULL)")
         .execute(&mut connection)
         .await
