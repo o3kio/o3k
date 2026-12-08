@@ -32,6 +32,19 @@ struct JournalEntry {
     result: Option<Response>,
 }
 static JOURNAL_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+struct ProcessLock(PathBuf);
+impl Drop for ProcessLock { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
+fn process_lock(path: &Path) -> Result<ProcessLock, String> {
+    let lock = path.with_extension("lock");
+    for _ in 0..100 {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
+            Ok(_) => return Ok(ProcessLock(lock)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(_) => return Err("issuer journal lock unavailable".into()),
+        }
+    }
+    Err("issuer journal lock timeout".into())
+}
 
 fn journal_path() -> PathBuf {
     std::env::var_os("O3K_ENROLLMENT_JOURNAL")
@@ -351,6 +364,7 @@ fn generate_ca() -> Result<(PKey<Private>, X509), String> {
 fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, String> {
     let _journal_guard = JOURNAL_LOCK.get_or_init(|| std::sync::Mutex::new(())).lock()
         .map_err(|_| "issuer journal unavailable")?;
+    let _process_guard = process_lock(&journal_path())?;
     if req.grant_id.trim().is_empty()
         || req.token.is_empty()
         || req.agent_id.is_empty()
