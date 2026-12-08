@@ -16,10 +16,20 @@ async fn connect(path: &Path) -> Result<sqlx::SqliteConnection, &'static str> {
     let mut connection = sqlx::SqliteConnection::connect_with(&options)
         .await
         .map_err(|_| "issuer journal unavailable")?;
-    sqlx::query("CREATE TABLE IF NOT EXISTS issuer_attempts (attempt_id TEXT PRIMARY KEY, serial TEXT UNIQUE, status TEXT NOT NULL, entry_json TEXT NOT NULL)")
+    sqlx::query("CREATE TABLE IF NOT EXISTS issuer_attempts (attempt_id TEXT PRIMARY KEY, grant_id TEXT NOT NULL, serial TEXT UNIQUE, status TEXT NOT NULL, entry_json TEXT NOT NULL)")
         .execute(&mut connection)
         .await
         .map_err(|_| "issuer journal unavailable")?;
+    // Migrate journals created before immutable grant binding was introduced.
+    let _ = sqlx::query("ALTER TABLE issuer_attempts ADD COLUMN grant_id TEXT")
+        .execute(&mut connection)
+        .await;
+    sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS issuer_attempts_grant_id ON issuer_attempts(grant_id)",
+    )
+    .execute(&mut connection)
+    .await
+    .map_err(|_| "issuer journal unavailable")?;
     Ok(connection)
 }
 
@@ -59,8 +69,17 @@ pub async fn append(
         .begin()
         .await
         .map_err(|_| "issuer journal unavailable")?;
-    sqlx::query("INSERT INTO issuer_attempts (attempt_id, serial, status, entry_json) VALUES (?, ?, ?, ?) ON CONFLICT(attempt_id) DO UPDATE SET serial=excluded.serial, status=excluded.status, entry_json=excluded.entry_json")
+    let grant_id = serde_json::from_str::<serde_json::Value>(entry_json)
+        .ok()
+        .and_then(|v| {
+            v.get("grant_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        })
+        .ok_or("issuer journal corrupt")?;
+    sqlx::query("INSERT INTO issuer_attempts (attempt_id, grant_id, serial, status, entry_json) VALUES (?, ?, ?, ?, ?) ON CONFLICT(attempt_id) DO UPDATE SET serial=excluded.serial, status=excluded.status, entry_json=excluded.entry_json")
         .bind(attempt_id)
+        .bind(grant_id)
         .bind(serial)
         .bind(status)
         .bind(entry_json)
