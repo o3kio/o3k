@@ -252,11 +252,13 @@ The ordered flow is:
 Durable issuer-side recovery is mandatory for EA and is independent of the
 controller's enrollment grant store. The root-owned issuer uses a local
 transactional journal (prefer SQLite where it matches reviewed repository
-persistence conventions). Journal access and any status interface are
-root-only; there is no remotely exposed issuer socket, and the controller never
-receives the CA private key. The issuer provides a root-only exact-attempt
-status operation keyed by the durable attempt identity; no broad journal dump
-is exposed.
+persistence conventions). The database and its parent directory are root-owned
+and mode-restricted (directory `0700`, database and SQLite sidecar files
+`0600`); the issuer rejects symlinks, unsafe ownership, or unsafe modes.
+Journal access and any status interface are root-only; there is no remotely
+exposed issuer socket, and the controller never receives the CA private key.
+The issuer provides a root-only exact-attempt status operation keyed by the
+durable attempt identity; no broad journal dump is exposed.
 
 Each journal record binds the attempt identity, installation and site IDs,
 canonical agent ID and epoch, CSR fingerprint, CA identity and signing-key
@@ -266,10 +268,12 @@ derives installation and site identity from root-protected local installation
 state, not caller-supplied values. Before contacting it, the controller
 validates the resent CSR and full agent/epoch/fingerprint tuple against the
 original durable grant. The issuer durably binds that exact authorized attempt,
-allocates a serial under a durable uniqueness constraint, and rejects any
-conflicting attempt before signing. It persists intent before signing and the
-completed certificate result before returning any certificate bytes outside
-the issuer. Equivalent authorized retries return that exact persisted result.
+allocates a serial under a durable uniqueness constraint in the same
+transaction as intent, and rejects any conflicting attempt before signing.
+For SQLite, a write-serializing transaction and unique constraints must fence
+concurrent issuer processes as well as threads. It persists intent before
+signing and the completed certificate result before returning any certificate
+bytes outside the issuer. Equivalent authorized retries return that exact persisted result.
 An unknown outcome is observed by exact attempt identity before any
 continuation; an unresolved attempt is preserved and fails closed. The issuer
 never blindly repeats a signing operation whose outcome is uncertain.
