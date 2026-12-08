@@ -522,6 +522,40 @@ fn generate_ca() -> Result<(PKey<Private>, X509), String> {
     let cert = b.build();
     Ok((key, cert))
 }
+
+fn recover_previous_attempt(
+    previous: JournalEntry,
+    request: &Request,
+    installation_id: &str,
+    site_id: &str,
+    ca_fingerprint_sha256: &str,
+    signing_key_id_sha256: &str,
+) -> Result<Response, String> {
+    if previous.csr_sha256 != hex::encode(Sha256::digest(&request.csr_pem))
+        || previous.grant_id != request.grant_id
+        || previous.agent_id != request.agent_id
+        || previous.agent_epoch != request.agent_epoch
+        || previous.installation_id.as_deref() != Some(installation_id)
+        || previous.site_id.as_deref() != Some(site_id)
+    {
+        return Err("conflicting issuer attempt".into());
+    }
+    // A completed result is authoritative and remains replayable across CA
+    // rotation or signing-key retirement. The result was durably committed
+    // before it could leave the issuer.
+    if previous.status == "completed" {
+        return previous
+            .result
+            .ok_or_else(|| "issuer journal corrupt".into());
+    }
+    if previous.ca_fingerprint_sha256 != ca_fingerprint_sha256
+        || previous.signing_key_id_sha256.as_deref() != Some(signing_key_id_sha256)
+    {
+        return Err("issuer attempt outcome unresolved".into());
+    }
+    Err("issuer attempt outcome unresolved".into())
+}
+
 #[allow(deprecated)]
 fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, String> {
     let _journal_guard = JOURNAL_LOCK
@@ -575,26 +609,14 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
     let attempt = attempt_id(&grant_id, &csr_sha256);
     let journal = journal_path();
     if let Some(previous) = journal_read(&journal, &attempt)? {
-        if previous.csr_sha256 != csr_sha256
-            || previous.grant_id != req.grant_id
-            || previous.agent_id != req.agent_id
-            || previous.agent_epoch != req.agent_epoch
-            || previous.installation_id.as_deref() != Some(installation_id.as_str())
-            || previous.site_id.as_deref() != Some(site_id.as_str())
-        {
-            return Err("conflicting issuer attempt".into());
-        }
-        if previous.status == "completed" {
-            return previous
-                .result
-                .ok_or_else(|| "issuer journal corrupt".into());
-        }
-        if previous.ca_fingerprint_sha256 != ca_fingerprint_sha256
-            || previous.signing_key_id_sha256.as_deref() != Some(signing_key_id_sha256.as_str())
-        {
-            return Err("issuer attempt outcome unresolved".into());
-        }
-        return Err("issuer attempt outcome unresolved".into());
+        return recover_previous_attempt(
+            previous,
+            &req,
+            &installation_id,
+            &site_id,
+            &ca_fingerprint_sha256,
+            &signing_key_id_sha256,
+        );
     }
     let mut serial_bytes = [0u8; 16];
     openssl::rand::rand_bytes(&mut serial_bytes).map_err(|_| "cert serial")?;
@@ -814,6 +836,82 @@ mod tests {
             certificate_expires_at_unix_ms: None,
             audit_metadata: Some("test".into()),
         }
+    }
+
+    fn recovery_request(csr: &[u8]) -> Request {
+        Request {
+            grant_id: "grant".into(),
+            token: vec![1],
+            agent_id: "agent".into(),
+            agent_epoch: "epoch".into(),
+            csr_pem: csr.to_vec(),
+        }
+    }
+
+    fn completed_entry(csr: &[u8]) -> JournalEntry {
+        let mut entry = journal_entry("attempt-1", "serial-1");
+        entry.csr_sha256 = hex::encode(Sha256::digest(csr));
+        entry.status = "completed".into();
+        entry.result = Some(Response {
+            agent_id: "agent".into(),
+            agent_epoch: "epoch".into(),
+            client_certificate_chain_pem: b"certificate".to_vec(),
+            ca_certificate_pem: b"ca".to_vec(),
+            ca_fingerprint_sha256: "ca".into(),
+            certificate_expires_at_unix_ms: 10,
+            rotation_deadline_unix_ms: 9,
+        });
+        entry
+    }
+
+    #[test]
+    fn completed_attempt_replays_after_key_rotation() {
+        let csr = b"csr-bytes";
+        let response = recover_previous_attempt(
+            completed_entry(csr),
+            &recovery_request(csr),
+            "installation",
+            "site",
+            "new-ca",
+            "new-signing-key",
+        )
+        .unwrap();
+        assert_eq!(response.client_certificate_chain_pem, b"certificate");
+    }
+
+    #[test]
+    fn unresolved_attempt_fails_closed_after_key_retirement() {
+        let csr = b"csr-bytes";
+        let mut entry = journal_entry("attempt-1", "serial-1");
+        entry.csr_sha256 = hex::encode(Sha256::digest(csr));
+        let error = recover_previous_attempt(
+            entry,
+            &recovery_request(csr),
+            "installation",
+            "site",
+            "retired-ca",
+            "retired-signing-key",
+        )
+        .unwrap_err();
+        assert_eq!(error, "issuer attempt outcome unresolved");
+    }
+
+    #[test]
+    fn conflicting_attempt_bindings_reject_before_signing() {
+        let csr = b"csr-bytes";
+        let mut entry = journal_entry("attempt-1", "serial-1");
+        entry.csr_sha256 = hex::encode(Sha256::digest(csr));
+        entry.grant_id = "other-grant".into();
+        let error = recover_previous_attempt(
+            entry,
+            &recovery_request(csr),
+            "installation",
+            "site",
+            "ca",
+            "key",
+        )
+        .unwrap_err();
+        assert_eq!(error, "conflicting issuer attempt");
     }
 
     #[test]
