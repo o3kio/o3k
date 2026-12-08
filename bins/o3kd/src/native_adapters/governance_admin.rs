@@ -88,9 +88,9 @@ impl GovernanceAdminAdapter {
         request_id: &str,
         body: &serde_json::Value,
         operation_id: &str,
-    ) -> String {
+    ) -> Result<String, GovernanceAdminError> {
         serde_json::to_string(&(request_id, request_fingerprint(body), operation_id))
-            .expect("string tuple serialization cannot fail")
+            .map_err(|_| GovernanceAdminError::Internal)
     }
 
     fn token_request_body(auth: &AuthContext, body: &serde_json::Value) -> serde_json::Value {
@@ -202,9 +202,9 @@ impl GovernanceAdminAdapter {
         }
         let replay: TokenReplayRecord = serde_json::from_str(&stored.response_json)
             .map_err(|_| GovernanceAdminError::Internal)?;
+        let expected_binding = Self::token_request_binding(request_id, body, &stored.operation_id)?;
         if replay.operation_id != stored.operation_id
-            || replay.claims.request_binding()
-                != Self::token_request_binding(request_id, body, &stored.operation_id)
+            || replay.claims.request_binding() != expected_binding.as_str()
         {
             return Err(GovernanceAdminError::Internal);
         }
@@ -213,11 +213,7 @@ impl GovernanceAdminAdapter {
             .as_ref()
             .ok_or(GovernanceAdminError::Unavailable)?;
         let token = identity
-            .replay_project_token_with_binding(
-                &replay.claims,
-                SystemTime::now(),
-                &Self::token_request_binding(request_id, body, &stored.operation_id),
-            )
+            .replay_project_token_with_binding(&replay.claims, SystemTime::now(), &expected_binding)
             .map_err(|error| match error {
                 o3k_identity::AuthError::Unauthorized => GovernanceAdminError::InvalidReference,
                 o3k_identity::AuthError::IdentityUnavailable => GovernanceAdminError::Unavailable,
@@ -689,7 +685,7 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
             .ok_or(GovernanceAdminError::Unavailable)?;
         let operation_id = uuid::Uuid::now_v7().to_string();
         let request_binding =
-            Self::token_request_binding(&request.request_id, &token_body, &operation_id);
+            Self::token_request_binding(&request.request_id, &token_body, &operation_id)?;
         let replay_claims = identity
             .prepare_project_token_replay_record_with_binding(
                 &request.principal_id,
