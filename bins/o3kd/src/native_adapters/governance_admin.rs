@@ -662,9 +662,8 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
             .identity
             .as_ref()
             .ok_or(GovernanceAdminError::Unavailable)?;
-        let (token, replay_claims) = {
-            let (token, _response) = identity
-                .issue_project_token(
+        let replay_claims = identity
+                .prepare_project_token_replay_record(
                     &request.principal_id,
                     &request.project_id,
                     SystemTime::now(),
@@ -684,22 +683,7 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
                         _ => GovernanceAdminError::InvalidRequest,
                     }
                 })?;
-            // The immutable integer timestamps are taken from the issued token
-            // claims themselves, never from wall-clock re-measurement.
-            let replay_claims = identity
-                .project_token_replay_record(&token, SystemTime::now())
-                .map_err(|_| GovernanceAdminError::Internal)?;
-            (token, replay_claims)
-        };
         let operation_id = uuid::Uuid::now_v7().to_string();
-        let view = TokenIssuedView {
-            operation_id: operation_id.clone(),
-            token_type: "Bearer".to_owned(),
-            token,
-            issued_at: replay_claims.issued_at(),
-            expires_at: replay_claims.expires_at(),
-        };
-        let response = json(&view)?;
         let audit = Self::audit(
             auth,
             "IssueProjectToken",
@@ -739,6 +723,20 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
                 other => Err(map_store(other)),
             };
         }
+        // Persist authorization and immutable claims before signing. A raced
+        // request ID can therefore replay the winner exactly without signing
+        // or disclosing a second token.
+        let token = identity
+            .replay_project_token(&replay_record.claims, SystemTime::now())
+            .map_err(|_| GovernanceAdminError::Internal)?;
+        let view = TokenIssuedView {
+            operation_id,
+            token_type: "Bearer".to_owned(),
+            token,
+            issued_at: replay_record.claims.issued_at(),
+            expires_at: replay_record.claims.expires_at(),
+        };
+        let response = json(&view)?;
         Ok(response)
     }
 

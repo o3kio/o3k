@@ -1353,6 +1353,22 @@ impl TokenService {
         now: SystemTime,
         max_ttl: Duration,
     ) -> Result<(String, TokenResponse), AuthError> {
+        let replay = self.prepare_project_token_replay_record(user_id, project_id, now, max_ttl)?;
+        let token = self.replay_project_token(&replay, now)?;
+        let response = self.verify_details(&token, now)?;
+        Ok((token, response))
+    }
+
+    /// Validates the canonical identity state and reserves immutable claims
+    /// without signing a bearer token. Callers persist these claims before
+    /// reconstructing the token so request-identity races converge exactly.
+    pub fn prepare_project_token_replay_record(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        now: SystemTime,
+        max_ttl: Duration,
+    ) -> Result<ProjectTokenReplayRecord, AuthError> {
         let roles = {
             let snapshot = self.snapshot_guard();
             let user = snapshot
@@ -1381,15 +1397,16 @@ impl TokenService {
         if effective_ttl.is_zero() {
             return Err(AuthError::InvalidRequest);
         }
-        self.issue_with_scope_and_ttl(
-            user_id,
-            TokenScope::Project(project_id.to_owned()),
-            &roles,
-            "governance",
-            None,
-            now,
-            effective_ttl,
-        )
+        let issued = now.duration_since(UNIX_EPOCH).map_err(|_| AuthError::InvalidRequest)?.as_secs();
+        let expires = issued.checked_add(effective_ttl.as_secs()).ok_or(AuthError::InvalidRequest)?;
+        if roles.is_empty() || expires <= issued { return Err(AuthError::Unauthorized); }
+        let mut record = ProjectTokenReplayRecord {
+            user_id: user_id.to_owned(), project_id: project_id.to_owned(),
+            token_id: Uuid::now_v7().to_string(), issued, expires,
+            signing_key_id: self.project_token_signing_key_id(), proof: String::new(),
+        };
+        record.proof = self.project_token_replay_proof(&record)?;
+        Ok(record)
     }
 
     /// Reconstructs an already-issued governance token from its immutable
