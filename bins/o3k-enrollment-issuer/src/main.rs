@@ -60,7 +60,9 @@ fn process_lock(path: &Path) -> Result<ProcessLock, String> {
     )
     .map_err(|_| "issuer journal lock unavailable")?;
     let file = std::fs::File::from(fd);
-    validate_journal_path(path)?;
+    if path.exists() {
+        validate_journal_path(path)?;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -241,6 +243,24 @@ fn journal_identity(
 
 fn initialize_journal_for_issue(path: &Path) -> Result<(), String> {
     if path.exists() {
+        let anchor = path.with_extension("identity");
+        validate_protected_file(&anchor, expected_owner_uid())?;
+        let text =
+            std::fs::read_to_string(&anchor).map_err(|_| "issuer journal identity unavailable")?;
+        if text.contains("state=initializing\n") {
+            let ready = text.replace("state=initializing", "state=ready");
+            let tmp = anchor.with_extension("identity.tmp");
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .map_err(|_| "issuer journal identity unavailable")?;
+            f.write_all(ready.as_bytes())
+                .map_err(|_| "issuer journal identity unavailable")?;
+            f.sync_all()
+                .map_err(|_| "issuer journal identity unavailable")?;
+            std::fs::rename(tmp, anchor).map_err(|_| "issuer journal identity unavailable")?;
+        }
         return Ok(());
     }
     if path.with_extension("identity").exists() {
@@ -293,7 +313,11 @@ fn initialize_journal_for_issue(path: &Path) -> Result<(), String> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            if !meta.file_type().is_dir() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+            if !meta.file_type().is_dir()
+                || meta.uid() != 0
+                || meta.mode() & 0o022 != 0
+                || (current == parent && meta.mode() & 0o077 != 0)
+            {
                 return Err("issuer journal ownership unsafe".into());
             }
         }
