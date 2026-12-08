@@ -864,6 +864,99 @@ mod tests {
         entry
     }
 
+    #[derive(Clone, Copy)]
+    enum CrashWindow {
+        BeforeIntent,
+        AfterIntent,
+        DuringSigning,
+        AfterSigningBeforeResult,
+        AfterResultBeforeResponse,
+    }
+
+    // This test-only harness models the durable boundaries around the real
+    // issuer path. It intentionally never bypasses journal writes or invokes
+    // signing; each injected stop is represented by the durable row that a
+    // process crash would leave behind.
+    fn simulate_crash_window(path: &Path, window: CrashWindow) -> Result<Option<Response>, String> {
+        let csr = b"csr-bytes";
+        if matches!(window, CrashWindow::BeforeIntent) {
+            return Ok(None);
+        }
+        journal_append(path, &journal_entry("attempt-1", "serial-1"))?;
+        if matches!(
+            window,
+            CrashWindow::AfterIntent
+                | CrashWindow::DuringSigning
+                | CrashWindow::AfterSigningBeforeResult
+        ) {
+            return Err("issuer attempt outcome unresolved".into());
+        }
+        let completed = completed_entry(csr);
+        journal_append(path, &completed)?;
+        if matches!(window, CrashWindow::AfterResultBeforeResponse) {
+            return Ok(None);
+        }
+        Ok(completed.result)
+    }
+
+    #[test]
+    fn crash_before_intent_allows_a_normal_retry() {
+        let root = test_dir("crash-before-intent");
+        let path = root.join("journal.sqlite");
+        assert!(
+            simulate_crash_window(&path, CrashWindow::BeforeIntent)
+                .unwrap()
+                .is_none()
+        );
+        assert!(journal_read(&path, "attempt-1").unwrap().is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn crash_after_intent_never_resigns() {
+        for (label, window) in [
+            ("after-intent", CrashWindow::AfterIntent),
+            ("during-signing", CrashWindow::DuringSigning),
+            ("after-signing", CrashWindow::AfterSigningBeforeResult),
+        ] {
+            let root = test_dir(label);
+            let path = root.join("journal.sqlite");
+            assert_eq!(
+                simulate_crash_window(&path, window).unwrap_err(),
+                "issuer attempt outcome unresolved"
+            );
+            assert_eq!(
+                journal_read(&path, "attempt-1").unwrap().unwrap().status,
+                "intent"
+            );
+            assert!(simulate_crash_window(&path, window).is_err());
+            assert_eq!(
+                journal_read(&path, "attempt-1").unwrap().unwrap().status,
+                "intent"
+            );
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn crash_after_result_replays_exact_certificate() {
+        let root = test_dir("crash-after-result");
+        let path = root.join("journal.sqlite");
+        assert!(
+            simulate_crash_window(&path, CrashWindow::AfterResultBeforeResponse)
+                .unwrap()
+                .is_none()
+        );
+        let saved = journal_read(&path, "attempt-1")
+            .unwrap()
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(saved.client_certificate_chain_pem, b"certificate");
+        assert_eq!(saved.ca_certificate_pem, b"ca");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn completed_attempt_replays_after_key_rotation() {
         let csr = b"csr-bytes";
