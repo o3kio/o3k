@@ -28,7 +28,7 @@ domain_uuid="$(virsh domuuid "$domain" 2>/dev/null)" || die 'cannot inspect libv
 [[ "$domain_uuid" =~ ^[0-9a-fA-F-]{36}$ ]] || die 'libvirt returned an invalid domain UUID'
 domain_xml="$(virsh dumpxml --inactive "$domain" 2>/dev/null)" || die 'cannot inspect inactive domain definition'
 owner_record="$(python3 - "$state" "$domain" "$domain_uuid" "$EA_POOL_ROOT" "$domain_xml" <<'PY'
-import pathlib, sys, xml.etree.ElementTree as ET
+import pathlib, re, sys, xml.etree.ElementTree as ET
 state, domain, domain_uuid, pool_root, xml = sys.argv[1:]
 values = {}
 for line in pathlib.Path(state).read_text().splitlines()[1:]:
@@ -40,7 +40,9 @@ for line in pathlib.Path(state).read_text().splitlines()[1:]:
     values[key] = value
 matches = []
 for key, value in values.items():
-    if not key.startswith('host_'):
+    # STATE v2 also persists host_<l>_files=<3 inode attestations>; only
+    # host_<letter> keys encode the six-field host ownership record.
+    if not re.fullmatch(r'host_[abcd]', key):
         continue
     fields = value.split('|')
     if len(fields) != 6:
@@ -78,7 +80,10 @@ PY
 )" || die 'campaign disk/domain ownership verification failed'
 [[ -n "$owner_record" ]] || die 'campaign data disk identity is empty'
 [[ "$(virsh domstate "$domain" 2>/dev/null)" == running ]] || die 'campaign guest must be running for the installer handoff'
-disk_info="$(qemu-img info --output=json "$owner_record" 2>/dev/null)" || die 'cannot inspect campaign data disk image'
+# --force-share: inspect read-only without taking the write lock the running
+# campaign domain legitimately holds; format/backing/virtual-size are static
+# for this standalone data disk.
+disk_info="$(qemu-img info --output=json --force-share "$owner_record" 2>/dev/null)" || die 'cannot inspect campaign data disk image'
 python3 - "$disk_info" <<'PY'
 import json, sys
 try:
