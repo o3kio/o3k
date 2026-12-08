@@ -248,6 +248,16 @@ fn initialize_journal_for_issue(path: &Path) -> Result<(), String> {
         let text =
             std::fs::read_to_string(&anchor).map_err(|_| "issuer journal identity unavailable")?;
         if text.contains("state=initializing\n") {
+            let identity = journal_identity(path)?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| "issuer journal unavailable")?;
+            runtime
+                .block_on(o3k_store::enrollment_issuer_journal::initialize(
+                    path, &identity,
+                ))
+                .map_err(str::to_owned)?;
             let ready = text.replace("state=initializing", "state=ready");
             let tmp = anchor.with_extension("identity.tmp");
             let mut f = std::fs::OpenOptions::new()
