@@ -161,28 +161,13 @@ fn validate_journal_path(path: &Path) -> Result<(), String> {
         validate_protected_file(&anchor, 0)?;
         match std::fs::read_to_string(&anchor) {
             Ok(actual)
-                if actual.starts_with(&expected_prefix) && actual.contains("journal_uuid=") => {}
+                if actual.starts_with(&expected_prefix)
+                    && actual.contains("state=ready\n")
+                    && actual.contains("journal_uuid=")
+                    && path.exists() => {}
             Ok(_) => return Err("issuer journal identity mismatch".into()),
             Err(_) if path.exists() => return Err("issuer journal identity unavailable".into()),
-            Err(_) => {
-                let mut bytes = [0u8; 16];
-                openssl::rand::rand_bytes(&mut bytes)
-                    .map_err(|_| "issuer journal identity unavailable")?;
-                let expected = format!("{}journal_uuid={}\n", expected_prefix, hex::encode(bytes));
-                use std::io::Write;
-                let mut options = std::fs::OpenOptions::new();
-                options.write(true).create_new(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    options.mode(0o600);
-                }
-                let mut file = options
-                    .open(&anchor)
-                    .map_err(|_| "issuer journal identity unavailable")?;
-                file.write_all(expected.as_bytes())
-                    .map_err(|_| "issuer journal identity unavailable")?;
-            }
+            Err(_) => return Err("issuer journal identity unavailable".into()),
         }
         validate_protected_file(&anchor, 0)?;
         let parent = path.parent().ok_or("issuer journal unavailable")?;
@@ -250,6 +235,49 @@ fn journal_identity(
         site_id: configured_identity(false, "test-site")?,
         journal_uuid: uuid.to_owned(),
     })
+}
+
+fn initialize_journal_for_issue(path: &Path) -> Result<(), String> {
+    if path.exists() || path.with_extension("identity").exists() {
+        return Ok(());
+    }
+    let mut bytes = [0u8; 16];
+    openssl::rand::rand_bytes(&mut bytes).map_err(|_| "issuer journal identity unavailable")?;
+    let installation = configured_identity(true, "test-installation")?;
+    let site = configured_identity(false, "test-site")?;
+    let anchor = path.with_extension("identity");
+    let text = format!(
+        "schema=1\nstate=initializing\ninstallation={installation}\nsite={site}\njournal_uuid={}\n",
+        hex::encode(bytes)
+    );
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&anchor)
+        .map_err(|_| "issuer journal identity unavailable")?;
+    file.write_all(text.as_bytes())
+        .map_err(|_| "issuer journal identity unavailable")?;
+    let identity = journal_identity(path)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "issuer journal unavailable")?;
+    runtime
+        .block_on(o3k_store::enrollment_issuer_journal::initialize(
+            path, &identity,
+        ))
+        .map_err(str::to_owned)?;
+    let ready = text.replace("state=initializing", "state=ready");
+    let tmp = anchor.with_extension("identity.tmp");
+    std::fs::write(&tmp, ready.as_bytes()).map_err(|_| "issuer journal identity unavailable")?;
+    std::fs::rename(tmp, anchor).map_err(|_| "issuer journal identity unavailable")?;
+    Ok(())
 }
 
 fn journal_read(path: &Path, id: &str) -> Result<Option<JournalEntry>, String> {
@@ -745,6 +773,7 @@ fn issue_with_journal(
     }
     let grant_id = req.grant_id.clone();
     let attempt = attempt_id(&grant_id, &csr_sha256);
+    initialize_journal_for_issue(journal)?;
     if let Some(previous) = journal_read(journal, &attempt)? {
         return recover_previous_attempt(
             previous,
