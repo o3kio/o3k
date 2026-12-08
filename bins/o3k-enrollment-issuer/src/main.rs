@@ -576,11 +576,11 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
     let journal = journal_path();
     if let Some(previous) = journal_read(&journal, &attempt)? {
         if previous.csr_sha256 != csr_sha256
+            || previous.grant_id != req.grant_id
             || previous.agent_id != req.agent_id
             || previous.agent_epoch != req.agent_epoch
             || previous.installation_id.as_deref() != Some(installation_id.as_str())
             || previous.site_id.as_deref() != Some(site_id.as_str())
-            || previous.signing_key_id_sha256.as_deref() != Some(signing_key_id_sha256.as_str())
         {
             return Err("conflicting issuer attempt".into());
         }
@@ -589,7 +589,9 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
                 .result
                 .ok_or_else(|| "issuer journal corrupt".into());
         }
-        if previous.ca_fingerprint_sha256 != ca_fingerprint_sha256 {
+        if previous.ca_fingerprint_sha256 != ca_fingerprint_sha256
+            || previous.signing_key_id_sha256.as_deref() != Some(signing_key_id_sha256.as_str())
+        {
             return Err("issuer attempt outcome unresolved".into());
         }
         return Err("issuer attempt outcome unresolved".into());
