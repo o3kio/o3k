@@ -407,7 +407,14 @@ fn harden_journal_database(path: &Path) -> Result<(), String> {
                 let reason = if !metadata.file_type().is_file() {
                     "issuer journal ownership unsafe: non-regular file"
                 } else if metadata.nlink() != 1 {
-                    "issuer journal ownership unsafe: link count"
+                    return Err(format!(
+                        "issuer journal ownership unsafe: link count for {} was {}",
+                        candidate
+                            .file_name()
+                            .and_then(std::ffi::OsStr::to_str)
+                            .unwrap_or("unknown component"),
+                        metadata.nlink()
+                    ));
                 } else {
                     "issuer journal ownership unsafe: owner"
                 };
