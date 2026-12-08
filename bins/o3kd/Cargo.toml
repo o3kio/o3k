@@ -61,6 +61,9 @@ rustls-pki-types.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# Test-only certificate authority for ADR-0194 remote enrollment saga tests
+# (mirrors the production issuer's signing logic against generated fixtures).
+openssl.workspace = true
 o3k-api = { path = "../../crates/o3k-api", features = ["test-diagnostics"] }
 rustls.workspace = true
 tower.workspace = true

@@ -19,6 +19,7 @@ mod metering;
 mod network;
 mod placement;
 mod relationship;
+mod remote_enrollment;
 mod topology;
 mod volume_attachment;
 

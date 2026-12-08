@@ -2109,6 +2109,40 @@ pub async fn build_composition_with_guard(
         network_reader,
     )?;
     let lifecycle_lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+    // ADR-0194 remote enrollment authority. The installation/site identity is
+    // derived from the protected installation record; the per-attempt
+    // credential, grant, and replacement stores live behind the same durable
+    // store. Issuance stays on the root-only Unix issuer socket and is never
+    // reachable on the remote listener. Without an installation identity the
+    // workflows stay detached and every endpoint fails closed (503).
+    let remote_identity =
+        match crate::native_adapters::InstallationIdentity::from_data_dir(&config.data_dir) {
+            Ok(identity) => Some(identity),
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    "remote enrollment unavailable: installation identity is not established"
+                );
+                None
+            }
+        };
+    let remote_enrollment_adapter: std::sync::Arc<crate::native_adapters::RemoteEnrollmentAdapter> =
+        std::sync::Arc::new(crate::native_adapters::RemoteEnrollmentAdapter {
+            store: store.clone(),
+            placement: placement.clone(),
+            agents: std::sync::Arc::new(registry.clone()),
+            locations: native_locations.clone(),
+            signer: std::env::var_os("O3K_ENROLLMENT_SIGNER").map(|path| {
+                std::sync::Arc::new(o3k_compute_agent::UnixSocketEnrollmentSigner::new(path))
+                    as std::sync::Arc<dyn o3k_compute_agent::EnrollmentSigner>
+            }),
+            identity: remote_identity,
+            bootstrap_secret: config
+                .bootstrap_secret()
+                .map(|secret| secret.expose().to_owned()),
+            lock: lifecycle_lock.clone(),
+            readiness: state.clone(),
+        });
     let native_state = native_state
         .with_bootstrap_workflow(std::sync::Arc::new(
             crate::native_adapters::BootstrapAdapter {
@@ -2135,9 +2169,12 @@ pub async fn build_composition_with_guard(
                 placement: placement.clone(),
                 agents: std::sync::Arc::new(registry.clone()),
                 locations: native_locations.clone(),
-                lifecycle_lock,
+                lifecycle_lock: lifecycle_lock.clone(),
             },
         ))
+        .with_remote_enrollment_workflow(remote_enrollment_adapter.clone())
+        .with_remote_credential_authority(remote_enrollment_adapter.clone())
+        .with_host_replacement_workflow(remote_enrollment_adapter)
         .with_locations(std::sync::Arc::new(
             o3k_native_api::topology::TopologyGuard::new(native_locations.clone()),
         ))

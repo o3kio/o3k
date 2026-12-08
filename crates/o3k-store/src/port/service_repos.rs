@@ -15,8 +15,10 @@ use crate::domain::records::{
     NetworkAddressAllocationRecord, NetworkIntentRecord, NetworkRecord, OperatorAssignmentRecord,
     PlacementAllocationRecord, PlacementCapacitySummary, PlacementIntentRecord,
     PlacementInventoryRecord, PlacementProviderRecord, PlacementProviderStateRecord,
-    PlacementReconcileRecord, PortRecord, ResourceRecord, SecurityGroupBindingRecord,
-    SecurityGroupRecord, SecurityGroupRuleRecord, SubnetRecord, VolumeAttachmentRecord,
+    PlacementReconcileRecord, PortRecord, RemoteEnrollmentCredentialRecord,
+    RemoteEnrollmentGrantRecord, RemoteHostReplacementRecord, ResourceRecord,
+    SecurityGroupBindingRecord, SecurityGroupRecord, SecurityGroupRuleRecord, SubnetRecord,
+    VolumeAttachmentRecord,
 };
 use crate::port::durable::DurableStore;
 use crate::quota::QuotaRepository;
@@ -97,6 +99,187 @@ pub trait BootstrapRepository: Send + Sync {
         certificate_fingerprint_sha256: &str,
         now_unix_ms: u64,
     ) -> Result<EnrollmentResultRecord, StoreError>;
+}
+
+/// Durable ADR-0194 remote enrollment authority: per-attempt bootstrap
+/// credentials (verifier only), tuple-bound grants with validated conditional
+/// transitions, and two-identity replacement operations.
+///
+/// Every mutation is a single conditional statement (or one transaction) so
+/// SQLite and PostgreSQL expose equivalent conflict and serialization
+/// semantics. A conditional transition that matches no row because the state
+/// differs returns `StoreError::OwnershipConflict`; a missing row returns
+/// `StoreError::ResourceNotFound`.
+#[async_trait]
+#[allow(clippy::too_many_arguments)]
+pub trait RemoteEnrollmentRepository: Send + Sync {
+    // ── Per-attempt bootstrap credentials (verifier only) ────────────────
+    async fn insert_remote_credential(
+        &self,
+        credential: &RemoteEnrollmentCredentialRecord,
+    ) -> Result<(), StoreError>;
+    async fn get_remote_credential(
+        &self,
+        credential_id: &str,
+    ) -> Result<Option<RemoteEnrollmentCredentialRecord>, StoreError>;
+    /// Active credentials pinned to one host tuple (rotation target set).
+    async fn list_active_remote_credentials_for_host(
+        &self,
+        installation_id: &str,
+        site_id: &str,
+        agent_id: &str,
+        agent_epoch: &str,
+    ) -> Result<Vec<RemoteEnrollmentCredentialRecord>, StoreError>;
+    /// Conditional `active -> revoked`; conflicts when already terminal.
+    async fn revoke_remote_credential(
+        &self,
+        credential_id: &str,
+        now_unix_ms: u64,
+    ) -> Result<RemoteEnrollmentCredentialRecord, StoreError>;
+    /// Conditional `active -> consumed`, binding the completed grant.
+    async fn consume_remote_credential(
+        &self,
+        credential_id: &str,
+        grant_id: &str,
+        now_unix_ms: u64,
+    ) -> Result<RemoteEnrollmentCredentialRecord, StoreError>;
+    /// Best-effort expiry sweep for active credentials past their deadline.
+    async fn expire_remote_credentials(&self, now_unix_ms: u64) -> Result<u64, StoreError>;
+
+    // ── Tuple-bound enrollment grants ────────────────────────────────────
+    async fn insert_remote_grant(
+        &self,
+        grant: &RemoteEnrollmentGrantRecord,
+    ) -> Result<(), StoreError>;
+    async fn get_remote_grant(
+        &self,
+        grant_id: &str,
+    ) -> Result<Option<RemoteEnrollmentGrantRecord>, StoreError>;
+    /// The most recent grant bound to one credential, in any state. A
+    /// per-attempt credential authorizes at most one enrollment attempt.
+    async fn find_remote_grant_by_credential(
+        &self,
+        credential_id: &str,
+    ) -> Result<Option<RemoteEnrollmentGrantRecord>, StoreError>;
+    /// The most recent grant for an exact tuple, in any state. Callers decide
+    /// whether to replay it, reject the retry, or create a fresh grant.
+    async fn find_remote_grant_by_tuple(
+        &self,
+        installation_id: &str,
+        site_id: &str,
+        agent_id: &str,
+        agent_epoch: &str,
+        csr_sha256: &str,
+    ) -> Result<Option<RemoteEnrollmentGrantRecord>, StoreError>;
+
+    // Conditional issuance saga transitions.
+    async fn begin_remote_issuance(
+        &self,
+        grant_id: &str,
+        attempt_id: &str,
+        now_unix_ms: u64,
+    ) -> Result<RemoteEnrollmentGrantRecord, StoreError>;
+    async fn complete_remote_issuance(
+        &self,
+        grant_id: &str,
+        attempt_id: &str,
+        certificate_fingerprint_sha256: &str,
+        certificate_chain_pem: &str,
+        certificate_ca_pem: &str,
+        certificate_expires_at_unix_ms: u64,
+        now_unix_ms: u64,
+    ) -> Result<RemoteEnrollmentGrantRecord, StoreError>;
+    /// Observed issuance failure: returns the grant to `issued` for a
+    /// retryable error, or moves it to `rejected` for a binding error.
+    async fn fail_remote_issuance(
+        &self,
+        grant_id: &str,
+        attempt_id: &str,
+        rejected: bool,
+        reason: &str,
+        now_unix_ms: u64,
+    ) -> Result<RemoteEnrollmentGrantRecord, StoreError>;
+
+    // Conditional join/provider saga transitions.
+    async fn begin_remote_provider_operation(
+        &self,
+        grant_id: &str,
+        provider_operation_id: &str,
+        now_unix_ms: u64,
+    ) -> Result<RemoteEnrollmentGrantRecord, StoreError>;
+    async fn record_remote_provider_applied(
+        &self,
+        grant_id: &str,
+        provider_operation_id: &str,
+        provider_id: &str,
+        now_unix_ms: u64,
+    ) -> Result<RemoteEnrollmentGrantRecord, StoreError>;
+    async fn complete_remote_join_consumption(
+        &self,
+        grant_id: &str,
+        provider_operation_id: &str,
+        now_unix_ms: u64,
+    ) -> Result<RemoteEnrollmentGrantRecord, StoreError>;
+    async fn reject_remote_provider_operation(
+        &self,
+        grant_id: &str,
+        provider_operation_id: &str,
+        reason: &str,
+        now_unix_ms: u64,
+    ) -> Result<RemoteEnrollmentGrantRecord, StoreError>;
+    /// Records an unknown provider outcome without leaving `provider_pending`:
+    /// the result is observed by operation identity before any retry.
+    async fn mark_remote_provider_unknown(
+        &self,
+        grant_id: &str,
+        provider_operation_id: &str,
+        now_unix_ms: u64,
+    ) -> Result<RemoteEnrollmentGrantRecord, StoreError>;
+
+    // Revocation and expiry.
+    /// Conditional `issued | certificate_bound -> revoked` for every grant
+    /// bound to one credential. Grants with a durable provider-operation
+    /// intent are preserved (never revoked behind an applied mutation's back);
+    /// returns the number of grants revoked.
+    async fn revoke_remote_grants_for_credential(
+        &self,
+        credential_id: &str,
+        now_unix_ms: u64,
+    ) -> Result<u64, StoreError>;
+    /// Conditional `issued | certificate_bound -> revoked`. Grants with a
+    /// durable provider-operation intent are preserved (never revoked behind
+    /// an applied mutation's back).
+    async fn revoke_remote_grant(
+        &self,
+        grant_id: &str,
+        now_unix_ms: u64,
+    ) -> Result<RemoteEnrollmentGrantRecord, StoreError>;
+    /// Documented expiry procedure for grants whose deadline passed while
+    /// non-terminal (including an unresolved `issuing` or `provider_pending`
+    /// intent). Applied provider mutations are never expired behind their
+    /// reconciliation.
+    async fn expire_remote_grants(&self, now_unix_ms: u64) -> Result<u64, StoreError>;
+
+    // ── Two-identity replacement operations ──────────────────────────────
+    async fn insert_remote_host_replacement(
+        &self,
+        replacement: &RemoteHostReplacementRecord,
+    ) -> Result<(), StoreError>;
+    async fn get_remote_host_replacement(
+        &self,
+        operation_id: &str,
+    ) -> Result<Option<RemoteHostReplacementRecord>, StoreError>;
+    async fn find_remote_host_replacement_by_key(
+        &self,
+        block_id: &str,
+        idempotency_key: &str,
+    ) -> Result<Option<RemoteHostReplacementRecord>, StoreError>;
+    /// Full-record upsert keyed on `operation_id` (the o3kd lifecycle lock
+    /// serializes phase progression).
+    async fn upsert_remote_host_replacement(
+        &self,
+        replacement: &RemoteHostReplacementRecord,
+    ) -> Result<RemoteHostReplacementRecord, StoreError>;
 }
 
 /// Durable BuildingBlock lifecycle/link authority.  Implementations persist

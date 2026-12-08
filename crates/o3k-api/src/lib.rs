@@ -651,6 +651,18 @@ pub fn router_with_state(state: AppState) -> Router {
                 post(o3k_native_api::bootstrap::join),
             )
             .route(
+                "/o3k/v1/bootstrap/credentials",
+                post(o3k_native_api::remote_enrollment::create_credential),
+            )
+            .route(
+                "/o3k/v1/bootstrap/credentials/rotate",
+                post(o3k_native_api::remote_enrollment::rotate_credential),
+            )
+            .route(
+                "/o3k/v1/bootstrap/credentials/revoke",
+                post(o3k_native_api::remote_enrollment::revoke_credential),
+            )
+            .route(
                 "/o3k/v1/identity/scopes",
                 post(o3k_native_api::identity::discover_federated_scopes),
             )
@@ -670,6 +682,10 @@ pub fn router_with_state(state: AppState) -> Router {
             .route(
                 "/o3k/v1/operator/building-blocks/{id}",
                 get(o3k_native_api::building_block::show),
+            )
+            .route(
+                "/o3k/v1/operator/building-blocks/{id}/actions/replace",
+                post(o3k_native_api::remote_enrollment::replace),
             )
             .route(
                 "/o3k/v1/operator/building-blocks/{id}/actions/{action_name}",

@@ -73,7 +73,7 @@ pub trait BuildingBlockReader: Send + Sync {
     ) -> Result<BuildingBlockView, String>;
 }
 
-fn authorize(state: &NativeApiState, auth: &AuthContext, action: &str) -> bool {
+pub(crate) fn authorize(state: &NativeApiState, auth: &AuthContext, action: &str) -> bool {
     state.authorizer.as_ref().is_some_and(|authorizer| {
         matches!(
             authorizer.authorize(&AuthorizationRequest {

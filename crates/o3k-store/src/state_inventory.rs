@@ -248,7 +248,14 @@ pub const REPOSITORY_FAMILIES: &[RepositoryFamily] = &[
     RepositoryFamily {
         repository_id: "bootstrap",
         state_family: "bootstrap_enrollment_and_revocation",
-        tables: &["bootstrap_state", "enrollment_grants", "enrollment_results"],
+        tables: &[
+            "bootstrap_state",
+            "enrollment_grants",
+            "enrollment_results",
+            "remote_enrollment_credentials",
+            "remote_enrollment_grants",
+            "remote_host_replacements",
+        ],
     },
     RepositoryFamily {
         repository_id: "canonical_network",
@@ -4215,9 +4222,11 @@ mod tests {
             assert_eq!(postgres_tables, family.tables.to_vec());
             total_tables += tables.len();
         }
-        // 80 tables: 78 pre-check-12 plus governance_credentials and
-        // governance_requests (SPEC-0052 check 12 bounded admin workflow).
-        assert_eq!(total_tables, 80);
+        // 83 tables: 78 pre-EA-campaign plus governance_credentials,
+        // governance_requests (SPEC-0052 check 12 bounded admin workflow), and
+        // remote_enrollment_credentials, remote_enrollment_grants,
+        // remote_host_replacements (ADR-0194 remote enrollment).
+        assert_eq!(total_tables, 83);
 
         let release = inventory
             .iter()

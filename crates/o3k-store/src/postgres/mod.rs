@@ -29,6 +29,7 @@ mod network;
 mod placement;
 mod quota;
 mod relationship;
+mod remote_enrollment;
 mod topology;
 mod volume_attachment;
 
