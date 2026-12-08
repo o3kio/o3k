@@ -2064,7 +2064,6 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -2359,6 +2358,7 @@ dependencies = [
  "async-trait",
  "base64",
  "chrono",
+ "hex",
  "md-5",
  "o3k-domain",
  "o3k-kernel",

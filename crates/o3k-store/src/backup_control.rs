@@ -312,6 +312,25 @@ pub fn identity_tokens(data_dir: &Path) -> io::Result<([u8; 16], [u8; 16])> {
     Ok((installation_token(data_dir)?, site_token(data_dir)?))
 }
 
+/// Derives the public remote-enrollment installation and site IDs from the
+/// same canonical data-root tokens used by the controller and local issuer.
+pub fn remote_enrollment_identity(data_dir: &Path) -> io::Result<(String, String)> {
+    fn public_id(kind: &str, token: [u8; 16]) -> String {
+        let digest = hex::encode(Sha256::digest(token));
+        Uuid::new_v5(
+            &Uuid::NAMESPACE_URL,
+            format!("o3k:remote-enrollment:{kind}:{digest}").as_bytes(),
+        )
+        .to_string()
+    }
+
+    let (installation, site) = identity_tokens(data_dir)?;
+    Ok((
+        public_id("installation", installation),
+        public_id("site", site),
+    ))
+}
+
 fn derive_token(domain: &[u8], data_dir: &Path) -> io::Result<[u8; 16]> {
     let canonical = fs::canonicalize(data_dir)?;
     let mut hasher = Sha256::new();

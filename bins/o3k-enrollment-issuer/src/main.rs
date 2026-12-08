@@ -129,16 +129,13 @@ fn configured_identity(installation: bool, _fallback: &str) -> Result<String, St
     }
     #[cfg(not(test))]
     {
-        let tokens = o3k_store::identity_tokens(Path::new("/var/lib/o3k"))
+        let identities = o3k_store::remote_enrollment_identity(Path::new("/var/lib/o3k"))
             .map_err(|_| "issuer installation identity unavailable")?;
-        let token = if installation { tokens.0 } else { tokens.1 };
-        let digest = hex::encode(Sha256::digest(token));
-        let kind = if installation { "installation" } else { "site" };
-        Ok(uuid::Uuid::new_v5(
-            &uuid::Uuid::NAMESPACE_URL,
-            format!("o3k:remote-enrollment:{kind}:{digest}").as_bytes(),
-        )
-        .to_string())
+        Ok(if installation {
+            identities.0
+        } else {
+            identities.1
+        })
     }
 }
 

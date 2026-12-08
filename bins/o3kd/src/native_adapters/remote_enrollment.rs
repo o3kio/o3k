@@ -83,19 +83,8 @@ pub struct InstallationIdentity {
 
 impl InstallationIdentity {
     pub fn from_data_dir(data_dir: &Path) -> Result<Self, RemoteEnrollmentFailure> {
-        let token = o3k_store::installation_token(data_dir)
+        let (installation_id, site_id) = o3k_store::remote_enrollment_identity(data_dir)
             .map_err(|_| RemoteEnrollmentFailure::Internal)?;
-        let digest = sha256_hex(&token);
-        let installation_id = Uuid::new_v5(
-            &Uuid::NAMESPACE_URL,
-            format!("o3k:remote-enrollment:installation:{digest}").as_bytes(),
-        )
-        .to_string();
-        let site_id = Uuid::new_v5(
-            &Uuid::NAMESPACE_URL,
-            format!("o3k:remote-enrollment:site:{digest}").as_bytes(),
-        )
-        .to_string();
         Ok(Self {
             installation_id,
             site_id,
@@ -1818,6 +1807,18 @@ mod tests {
     };
     use std::sync::Mutex;
     use uuid::Uuid;
+
+    #[test]
+    fn remote_enrollment_identity_uses_shared_installation_and_site_tokens() {
+        let data_dir = std::env::temp_dir().join(format!("o3k-identity-parity-{}", Uuid::now_v7()));
+        std::fs::create_dir(&data_dir).unwrap();
+        let identity = InstallationIdentity::from_data_dir(&data_dir).unwrap();
+        let expected = o3k_store::remote_enrollment_identity(&data_dir).unwrap();
+        assert_eq!(identity.installation_id, expected.0);
+        assert_eq!(identity.site_id, expected.1);
+        assert_ne!(identity.installation_id, identity.site_id);
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
 
     /// Injection signer with a real test CA; `fail` simulates issuer outages
     /// (definite no-mutation vs unknown outcome by message).
