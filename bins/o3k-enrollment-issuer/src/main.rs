@@ -222,6 +222,42 @@ struct ErrorResponse {
     error: String,
 }
 
+/// Root status intentionally excludes certificate and CA PEM material. The
+/// issuer process can use the journal internally for exact replay, while an
+/// operator status query only observes lifecycle and binding metadata.
+#[derive(Serialize)]
+struct StatusResponse {
+    attempt_id: String,
+    grant_id: String,
+    installation_id: Option<String>,
+    site_id: Option<String>,
+    agent_id: String,
+    agent_epoch: String,
+    csr_sha256: String,
+    ca_fingerprint_sha256: String,
+    certificate_serial: Option<String>,
+    status: String,
+    certificate_expires_at_unix_ms: Option<u64>,
+}
+
+impl From<JournalEntry> for StatusResponse {
+    fn from(entry: JournalEntry) -> Self {
+        Self {
+            attempt_id: entry.attempt_id,
+            grant_id: entry.grant_id,
+            installation_id: entry.installation_id,
+            site_id: entry.site_id,
+            agent_id: entry.agent_id,
+            agent_epoch: entry.agent_epoch,
+            csr_sha256: entry.csr_sha256,
+            ca_fingerprint_sha256: entry.ca_fingerprint_sha256,
+            certificate_serial: entry.certificate_serial,
+            status: entry.status,
+            certificate_expires_at_unix_ms: entry.certificate_expires_at_unix_ms,
+        }
+    }
+}
+
 fn bounded<R: Read>(stream: &mut R) -> Result<Vec<u8>, String> {
     let mut b = Vec::new();
     stream
@@ -640,7 +676,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         let entry = journal_read(&journal_path(), &id)?.ok_or("attempt not found")?;
-        serde_json::to_writer(std::io::stdout(), &entry)?;
+        serde_json::to_writer(std::io::stdout(), &StatusResponse::from(entry))?;
         return Ok(());
     }
     let legacy_key = PathBuf::from(
