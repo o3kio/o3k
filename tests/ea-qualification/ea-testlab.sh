@@ -409,6 +409,8 @@ EOF
     sudo chown "$(id -u):$(id -g)" "$disk"
     # Standalone data disk (no backing file) reserved for the in-guest LVM
     # thin pool; it appears as /dev/vdb so /dev/vda stays the cloud image.
+    # The EA installer binds its storage transaction to the device identity
+    # (ID_SERIAL), so the disk carries a campaign-stable serial.
     qemu-img create -q -f qcow2 "$lvmdisk" "${EA_LVM_DISK_GIB}G"
     printf '%s %s\n' "$domain" "$(awk '{print $1, $2}' "$hostpub")" >>"$KNOWN_HOSTS"
     rm -f -- "$hostkey" "$hostpub" "$hostcfg"
@@ -447,7 +449,7 @@ EOF
     rm -f -- "$userdata" "$metadata"
     virt-install --connect qemu:///system --name "$domain" --uuid "$uuid" --import \
       --ram "$ram_mb" --vcpus 4 --disk "path=$disk,format=qcow2,bus=virtio" \
-      --disk "path=$lvmdisk,format=qcow2,bus=virtio" \
+      --disk "path=$lvmdisk,format=qcow2,bus=virtio,serial=${EA_RUN_ID}-lvm${letter}" \
       --disk "path=$seed,device=cdrom" --network "network=$EA_NETWORK,model=virtio" \
       --os-variant ubuntu24.04 --cpu host-passthrough --graphics none --noautoconsole --quiet
     printf 'host_%s_files=%s|%s|%s\n' "$letter" \

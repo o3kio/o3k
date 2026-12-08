@@ -85,7 +85,28 @@ if not all(isinstance(s[k],str) and re.fullmatch(r'[0-9a-f]{40}',s[k]) for k in 
 if not all(isinstance(s[k],str) and re.fullmatch(r'[0-9a-f]{64}',s[k]) for k in ('archive_sha256','bundle_manifest_sha256','installer_sha256')): raise SystemExit('statement digest invalid')
 PY
 stage=$(mktemp -d /var/tmp/o3k-ea-install.XXXXXX)
-cleanup(){ rm -rf -- "$stage" "$archive" /var/tmp/o3k-ea-statement /var/tmp/o3k-ea-signature /var/tmp/o3k-ea-public-key; }
+ea_pg_side_effect=0
+cleanup(){
+  local rc=$?
+  rm -rf -- "$stage" "$archive" /var/tmp/o3k-ea-statement /var/tmp/o3k-ea-signature /var/tmp/o3k-ea-public-key
+  # On failure, remove only the PostgreSQL cluster this attempt created as an
+  # apt package side effect: ea-preflight proved no cluster existed before
+  # apt ran (ea_pg_side_effect=1). A cluster that predates this attempt, or
+  # that holds any non-default database, is foreign or already adopted by
+  # install.sh and is never touched. Without this, a retry of a failed
+  # attempt would die at ea-preflight on its own previous side effect.
+  if (( rc != 0 && ea_pg_side_effect == 1 )) && command -v pg_lsclusters >/dev/null 2>&1; then
+    local version cluster port _status _owner rest dbs
+    while read -r version cluster port _status _owner rest; do
+      [[ "$version" =~ ^[0-9]+$ && -n "$cluster" && "$port" =~ ^[0-9]+$ ]] || continue
+      dbs="$(runuser -u postgres -- psql -p "$port" -d postgres -Atqc 'select datname from pg_database order by datname' 2>/dev/null)" || continue
+      if [[ "$dbs" == "$(printf 'postgres\ntemplate0\ntemplate1')" ]]; then
+        pg_dropcluster --stop "$version" "$cluster" >/dev/null 2>&1 || true
+      fi
+    done < <(pg_lsclusters --no-header 2>/dev/null)
+  fi
+  exit "$rc"
+}
 trap cleanup EXIT
 log=/var/tmp/o3k-ea-guest-install.log
 exec > >(tee "$log") 2>&1
@@ -131,6 +152,9 @@ PY
 test -r /etc/os-release && . /etc/os-release && test "$ID" = ubuntu && test "$VERSION_ID" = 24.04 || die 'EA requires Ubuntu 24.04'
 test -c /dev/kvm && test -r /dev/kvm || die 'nested KVM unavailable'
 bash "$bundle/packaging/ea-preflight.sh"
+# ea-preflight refuses any pre-existing cluster, so a cluster appearing from
+# this point on can only be this transaction's own package side effect.
+ea_pg_side_effect=1
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl openssl openssh-client binutils coreutils libvirt-daemon-system libvirt-clients qemu-utils qemu-kvm iproute2 dnsmasq-base polkitd genisoimage python3 python3-openstackclient postgresql-16 lvm2
 systemctl enable --now libvirtd postgresql
