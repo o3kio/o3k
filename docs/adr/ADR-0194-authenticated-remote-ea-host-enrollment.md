@@ -209,8 +209,9 @@ return the completed result or fail closed on unresolved intent. The
 controller does not receive access to the root-only status operation.
 The local workflow uses the installation bootstrap authority; the remote
 workflow uses the exact tuple-bound per-attempt credential described above.
-Issuance is allowed only for an `issued` grant whose tuple is unchanged. Its
-response is:
+Initial issuance is allowed only for an `issued` grant whose tuple is
+unchanged. An `issuing` grant accepts only an authorized exact retry with the
+same CSR and tuple. The response is:
 
 ```json
 {
@@ -222,19 +223,22 @@ response is:
 ```
 
 The certificate is returned over the authenticated bootstrap channel; a lost
-response is resolved by repeating the request, which returns the same
+response is resolved by repeating the exact request, which returns the same
 certificate only to the same authenticated installation and grant. The private
 key is never sent to or retained by the controller. Each issuance has a
-durable `attempt_id`, request fingerprint, issuer key/cert version and lease.
-The controller records `issuing` before calling the issuer. On restart or
-lease expiry it resolves that attempt by `attempt_id` and grant binding using
-the issuer's read-only status operation. An observed certificate is recorded
-once and transitions the grant to `certificate_bound`; an observed failure
-returns it to `issued` or moves it to `rejected` for a binding error. An
-unresolved issuer outcome remains blocked until status is resolved or the
-documented expiry/rejection procedure is applied; it is never retried as a
-fresh signing request. This prevents a permanently stranded `issuing` grant
-and duplicate certificates after a lost response.
+durable `attempt_id`, request fingerprint, CA/signing-key identity, reserved
+serial, and lifecycle metadata. The controller records `issuing` before
+calling the issuer. An authorized retry resends the same grant and CSR through
+the existing local signing interface. Under the issuer lock, the issuer reads
+the durable attempt before any signing: a completed attempt returns its exact
+certificate result; an intent without a completed result stays unresolved and
+fails closed without another signing operation. The controller does not
+receive issuer status access. A separate root-only local status operation
+reports bounded attempt metadata without certificate PEM for operator
+diagnosis and recovery decisions. Unresolved attempts remain blocked unless
+the exact completed result is durably available; they are never retried as a
+fresh signing operation. This prevents duplicate certificates after a lost
+response.
 
 `POST /o3k/v1/bootstrap/join` is mutually TLS authenticated with the
 installation-local CA and requires the grant ID as an authorization field,

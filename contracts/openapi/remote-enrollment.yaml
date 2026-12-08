@@ -85,9 +85,11 @@ paths:
         Replays the same certificate only to the same authenticated installation
         and grant. The client resends its CSR; the controller compares its
         fingerprint with the grant and does not persist CSR bytes. The
-        controller never receives or persists the agent private key. Unknown
-        issuer outcomes are resolved through the root-only issuer's durable
-        read-only status operation by attempt id.
+        controller never receives or persists the agent private key. On an
+        authorized exact retry, the issuer reads its durable attempt journal
+        before signing and either returns the completed result or fails closed
+        on unresolved intent. The controller does not receive status access;
+        a separate root-only local status command is for operator diagnosis.
       security: [{RemoteEnrollmentBootstrap: []}]
       requestBody:
         required: true
