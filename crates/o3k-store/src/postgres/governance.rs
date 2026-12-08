@@ -3,13 +3,15 @@ use sqlx::Row;
 
 use super::PostgresStore;
 use crate::governance::{
-    CreateAssignmentOutcome, GovernanceAssignmentFilter, GovernancePrincipalRecord,
-    GovernanceReferences, GovernanceRepository, GovernanceRoleGrantRecord,
+    CreateAssignmentOutcome, CreateGovernanceIdentityOutcome, GovernanceAssignmentFilter,
+    GovernancePrincipalRecord, GovernanceReferences, GovernanceRepository,
+    GovernanceRoleGrantRecord,
 };
 use crate::port::durable::bounded_fetch_limit;
 use crate::{
-    AuditEventRecord, KeystoneProjectRecord, KeystoneRoleAssignmentRecord, KeystoneRoleRecord,
-    OperatorAssignmentRecord, RepositoryPage, StoreError,
+    AuditEventRecord, GovernanceCredentialRecord, GovernanceRequestRecord, KeystoneProjectRecord,
+    KeystoneRoleAssignmentRecord, KeystoneRoleRecord, KeystoneUserRecord, OperatorAssignmentRecord,
+    RepositoryPage, StoreError,
 };
 
 fn project_row(r: &sqlx::postgres::PgRow) -> Result<KeystoneProjectRecord, StoreError> {
@@ -68,6 +70,42 @@ fn operator_row(r: &sqlx::postgres::PgRow) -> Result<OperatorAssignmentRecord, S
         enabled: r.try_get("enabled").map_err(StoreError::Database)?,
         created_at: r.try_get("created_at").map_err(StoreError::Database)?,
         updated_at: r.try_get("updated_at").map_err(StoreError::Database)?,
+    })
+}
+
+fn credential_row(r: &sqlx::postgres::PgRow) -> Result<GovernanceCredentialRecord, StoreError> {
+    Ok(GovernanceCredentialRecord {
+        id: r.try_get("id").map_err(StoreError::Database)?,
+        principal_id: r.try_get("principal_id").map_err(StoreError::Database)?,
+        kind: r.try_get("kind").map_err(StoreError::Database)?,
+        verifier: r.try_get("verifier").map_err(StoreError::Database)?,
+        status: r.try_get("status").map_err(StoreError::Database)?,
+        delivery_state: r.try_get("delivery_state").map_err(StoreError::Database)?,
+        created_at: r.try_get("created_at").map_err(StoreError::Database)?,
+        updated_at: r.try_get("updated_at").map_err(StoreError::Database)?,
+    })
+}
+
+fn request_row(r: &sqlx::postgres::PgRow) -> Result<GovernanceRequestRecord, StoreError> {
+    Ok(GovernanceRequestRecord {
+        request_id: r.try_get("request_id").map_err(StoreError::Database)?,
+        action: r.try_get("action").map_err(StoreError::Database)?,
+        fingerprint: r.try_get("fingerprint").map_err(StoreError::Database)?,
+        operation_id: r.try_get("operation_id").map_err(StoreError::Database)?,
+        response_json: r.try_get("response_json").map_err(StoreError::Database)?,
+        created_at: r.try_get("created_at").map_err(StoreError::Database)?,
+    })
+}
+
+fn postgres_user_row(r: &sqlx::postgres::PgRow) -> Result<KeystoneUserRecord, StoreError> {
+    Ok(KeystoneUserRecord {
+        id: r.try_get("id").map_err(StoreError::Database)?,
+        domain_id: r.try_get("domain_id").map_err(StoreError::Database)?,
+        name: r.try_get("name").map_err(StoreError::Database)?,
+        password_hash: r.try_get("password_hash").map_err(StoreError::Database)?,
+        email: r.try_get("email").map_err(StoreError::Database)?,
+        enabled: r.try_get("enabled").map_err(StoreError::Database)?,
+        created_at: r.try_get("created_at").map_err(StoreError::Database)?,
     })
 }
 
@@ -385,6 +423,410 @@ impl GovernanceRepository for PostgresStore {
         tx.commit().await.map_err(StoreError::Database)?;
         Ok(true)
     }
+
+    async fn create_governance_project_with_audit(
+        &self,
+        project: &KeystoneProjectRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<CreateGovernanceIdentityOutcome<KeystoneProjectRecord>, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let inserted = sqlx::query("INSERT INTO keystone_projects (id, domain_id, name, description, enabled, created_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (domain_id, name) DO NOTHING")
+            .bind(&project.id)
+            .bind(&project.domain_id)
+            .bind(&project.name)
+            .bind(&project.description)
+            .bind(project.enabled)
+            .bind(&project.created_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        if inserted.rows_affected() == 1 {
+            insert_required_audit(&mut tx, audit).await?;
+            insert_required_request(&mut tx, request).await?;
+            tx.commit().await.map_err(StoreError::Database)?;
+            return Ok(CreateGovernanceIdentityOutcome::Created(project.clone()));
+        }
+        tx.rollback().await.map_err(StoreError::Database)?;
+        let existing = sqlx::query("SELECT id, domain_id, name, description, enabled, created_at FROM keystone_projects WHERE domain_id = $1 AND name = $2")
+            .bind(&project.domain_id)
+            .bind(&project.name)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)?
+            .ok_or(StoreError::ResourceAlreadyExists)?;
+        Ok(CreateGovernanceIdentityOutcome::Existing(project_row(
+            &existing,
+        )?))
+    }
+
+    async fn create_governance_principal_with_audit(
+        &self,
+        user: &KeystoneUserRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<CreateGovernanceIdentityOutcome<KeystoneUserRecord>, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let inserted = sqlx::query("INSERT INTO keystone_users (id, domain_id, name, password_hash, email, enabled, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (name) DO NOTHING")
+            .bind(&user.id)
+            .bind(&user.domain_id)
+            .bind(&user.name)
+            .bind(&user.password_hash)
+            .bind(&user.email)
+            .bind(user.enabled)
+            .bind(&user.created_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        if inserted.rows_affected() == 1 {
+            insert_required_audit(&mut tx, audit).await?;
+            insert_required_request(&mut tx, request).await?;
+            tx.commit().await.map_err(StoreError::Database)?;
+            return Ok(CreateGovernanceIdentityOutcome::Created(user.clone()));
+        }
+        tx.rollback().await.map_err(StoreError::Database)?;
+        // The principal name is globally unique; report the conflicting row so
+        // the caller can answer with a bounded conflict instead of disclosing
+        // which identity owns it.
+        let existing = sqlx::query("SELECT id, domain_id, name, password_hash, email, enabled, created_at FROM keystone_users WHERE name = $1")
+            .bind(&user.name)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)?
+            .ok_or(StoreError::ResourceAlreadyExists)?;
+        Ok(CreateGovernanceIdentityOutcome::Existing(
+            postgres_user_row(&existing)?,
+        ))
+    }
+
+    async fn create_governance_credential_with_audit(
+        &self,
+        credential: &GovernanceCredentialRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let inserted = sqlx::query("INSERT INTO governance_credentials (id, principal_id, kind, verifier, status, delivery_state, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (principal_id) WHERE status = 'active' DO NOTHING")
+            .bind(&credential.id)
+            .bind(&credential.principal_id)
+            .bind(&credential.kind)
+            .bind(&credential.verifier)
+            .bind(&credential.status)
+            .bind(&credential.delivery_state)
+            .bind(&credential.created_at)
+            .bind(&credential.updated_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        if inserted.rows_affected() != 1 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(false);
+        }
+        insert_required_audit(&mut tx, audit).await?;
+        insert_required_request(&mut tx, request).await?;
+        tx.commit().await.map_err(StoreError::Database)?;
+        Ok(true)
+    }
+
+    async fn rotate_governance_credential_with_audit(
+        &self,
+        old_id: &str,
+        replacement: &GovernanceCredentialRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+        now: &str,
+    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let disabled = sqlx::query(
+            "UPDATE governance_credentials SET status = 'disabled', updated_at = $1 WHERE id = $2 AND status = 'active'",
+        )
+        .bind(now)
+        .bind(old_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(StoreError::Database)?;
+        if disabled.rows_affected() != 1 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(None);
+        }
+        sqlx::query("INSERT INTO governance_credentials (id, principal_id, kind, verifier, status, delivery_state, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)")
+            .bind(&replacement.id)
+            .bind(&replacement.principal_id)
+            .bind(&replacement.kind)
+            .bind(&replacement.verifier)
+            .bind(&replacement.status)
+            .bind(&replacement.delivery_state)
+            .bind(&replacement.created_at)
+            .bind(&replacement.updated_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        insert_required_audit(&mut tx, audit).await?;
+        insert_required_request(&mut tx, request).await?;
+        tx.commit().await.map_err(StoreError::Database)?;
+        Ok(Some(replacement.clone()))
+    }
+
+    async fn disable_governance_credential_with_audit(
+        &self,
+        id: &str,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+        now: &str,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let disabled = sqlx::query(
+            "UPDATE governance_credentials SET status = 'disabled', updated_at = $1 WHERE id = $2 AND status = 'active'",
+        )
+        .bind(now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(StoreError::Database)?;
+        if disabled.rows_affected() != 1 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(false);
+        }
+        insert_required_audit(&mut tx, audit).await?;
+        insert_required_request(&mut tx, request).await?;
+        tx.commit().await.map_err(StoreError::Database)?;
+        Ok(true)
+    }
+
+    async fn mark_governance_credential_delivered(
+        &self,
+        id: &str,
+        now: &str,
+    ) -> Result<bool, StoreError> {
+        let updated = sqlx::query(
+            "UPDATE governance_credentials SET delivery_state = 'delivered', updated_at = $1 WHERE id = $2 AND delivery_state = 'pending'",
+        )
+        .bind(now)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(StoreError::Database)?;
+        Ok(updated.rows_affected() == 1)
+    }
+
+    async fn mark_governance_credential_delivery_uncertain(
+        &self,
+        id: &str,
+        now: &str,
+    ) -> Result<bool, StoreError> {
+        let updated = sqlx::query(
+            "UPDATE governance_credentials SET delivery_state = 'delivery-uncertain', updated_at = $1 WHERE id = $2 AND delivery_state = 'pending'",
+        )
+        .bind(now)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(StoreError::Database)?;
+        Ok(updated.rows_affected() == 1)
+    }
+
+    async fn reconcile_governance_pending_deliveries(&self, now: &str) -> Result<u64, StoreError> {
+        let updated = sqlx::query(
+            "UPDATE governance_credentials SET delivery_state = 'delivery-uncertain', updated_at = $1 WHERE delivery_state = 'pending'",
+        )
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(StoreError::Database)?;
+        Ok(updated.rows_affected())
+    }
+
+    async fn disable_governance_user_with_audit(
+        &self,
+        id: &str,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let disabled = sqlx::query(
+            "UPDATE keystone_users SET enabled = FALSE WHERE id = $1 AND enabled = TRUE",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(StoreError::Database)?;
+        if disabled.rows_affected() != 1 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(false);
+        }
+        insert_required_audit(&mut tx, audit).await?;
+        insert_required_request(&mut tx, request).await?;
+        tx.commit().await.map_err(StoreError::Database)?;
+        Ok(true)
+    }
+
+    async fn disable_governance_project_with_audit(
+        &self,
+        id: &str,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let disabled = sqlx::query(
+            "UPDATE keystone_projects SET enabled = FALSE WHERE id = $1 AND enabled = TRUE",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(StoreError::Database)?;
+        if disabled.rows_affected() != 1 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(false);
+        }
+        insert_required_audit(&mut tx, audit).await?;
+        insert_required_request(&mut tx, request).await?;
+        tx.commit().await.map_err(StoreError::Database)?;
+        Ok(true)
+    }
+
+    async fn get_governance_credential(
+        &self,
+        id: &str,
+    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
+        let row = sqlx::query("SELECT id, principal_id, kind, verifier, status, delivery_state, created_at, updated_at FROM governance_credentials WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        row.as_ref().map(credential_row).transpose()
+    }
+
+    async fn get_active_governance_credential_for_principal(
+        &self,
+        principal_id: &str,
+    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
+        let row = sqlx::query("SELECT id, principal_id, kind, verifier, status, delivery_state, created_at, updated_at FROM governance_credentials WHERE principal_id = $1 AND status = 'active'")
+            .bind(principal_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        row.as_ref().map(credential_row).transpose()
+    }
+
+    async fn get_governance_request(
+        &self,
+        request_id: &str,
+    ) -> Result<Option<GovernanceRequestRecord>, StoreError> {
+        let row = sqlx::query("SELECT request_id, action, fingerprint, operation_id, response_json, created_at FROM governance_requests WHERE request_id = $1")
+            .bind(request_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        row.as_ref().map(request_row).transpose()
+    }
+
+    async fn insert_governance_request(
+        &self,
+        request: &GovernanceRequestRecord,
+    ) -> Result<bool, StoreError> {
+        let inserted = sqlx::query("INSERT INTO governance_requests (request_id, action, fingerprint, operation_id, response_json, created_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (request_id) DO NOTHING")
+            .bind(&request.request_id)
+            .bind(&request.action)
+            .bind(&request.fingerprint)
+            .bind(&request.operation_id)
+            .bind(&request.response_json)
+            .bind(&request.created_at)
+            .execute(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        if inserted.rows_affected() != 1 {
+            return Err(StoreError::IdempotencyConflict);
+        }
+        Ok(true)
+    }
+
+    async fn get_governance_assignment_by_triple(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        role_id: &str,
+    ) -> Result<Option<KeystoneRoleAssignmentRecord>, StoreError> {
+        let row = sqlx::query("SELECT id, user_id, project_id, role_id, created_at FROM keystone_role_assignments WHERE user_id = $1 AND project_id = $2 AND role_id = $3")
+            .bind(user_id)
+            .bind(project_id)
+            .bind(role_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        row.as_ref().map(assignment_row).transpose()
+    }
+
+    async fn create_governance_assignment_with_audit(
+        &self,
+        assignment: &KeystoneRoleAssignmentRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<CreateAssignmentOutcome, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let inserted = sqlx::query("INSERT INTO keystone_role_assignments (id, user_id, project_id, role_id, created_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (user_id, project_id, role_id) DO NOTHING")
+            .bind(&assignment.id)
+            .bind(&assignment.user_id)
+            .bind(&assignment.project_id)
+            .bind(&assignment.role_id)
+            .bind(&assignment.created_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        if inserted.rows_affected() == 1 {
+            insert_required_audit(&mut tx, audit).await?;
+            insert_required_request(&mut tx, request).await?;
+            tx.commit().await.map_err(StoreError::Database)?;
+            return Ok(CreateAssignmentOutcome::Created(assignment.clone()));
+        }
+        // No authority changed: no audit event and no request pin (the caller
+        // pins this request identity to the canonical row it learns next, so
+        // the pinned response always names the durable assignment).
+        tx.rollback().await.map_err(StoreError::Database)?;
+        let existing = sqlx::query("SELECT id, user_id, project_id, role_id, created_at FROM keystone_role_assignments WHERE user_id = $1 AND project_id = $2 AND role_id = $3")
+            .bind(&assignment.user_id)
+            .bind(&assignment.project_id)
+            .bind(&assignment.role_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        Ok(CreateAssignmentOutcome::Existing(assignment_row(
+            &existing,
+        )?))
+    }
+
+    async fn delete_governance_assignment_with_audit(
+        &self,
+        id: &str,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let deleted = sqlx::query("DELETE FROM keystone_role_assignments WHERE id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        if deleted.rows_affected() != 1 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(false);
+        }
+        insert_required_audit(&mut tx, audit).await?;
+        insert_required_request(&mut tx, request).await?;
+        tx.commit().await.map_err(StoreError::Database)?;
+        Ok(true)
+    }
+
+    async fn record_governance_audit_request(
+        &self,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        insert_required_audit(&mut tx, audit).await?;
+        insert_required_request(&mut tx, request).await?;
+        tx.commit().await.map_err(StoreError::Database)?;
+        Ok(())
+    }
 }
 
 fn page<T>(
@@ -411,6 +853,23 @@ async fn insert_required_audit(
         .execute(&mut **tx).await.map_err(StoreError::Database)?;
     if result.rows_affected() != 1 {
         return Err(StoreError::AuditEventConflict);
+    }
+    Ok(())
+}
+
+/// Persists the durable request identity in the same transaction as the IAM
+/// change. A conflict means a concurrent equivalent request already pinned
+/// the key; the whole mutation rolls back and the caller answers from the
+/// durable record instead of repeating the change.
+async fn insert_required_request(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    request: &GovernanceRequestRecord,
+) -> Result<(), StoreError> {
+    let result = sqlx::query("INSERT INTO governance_requests (request_id,action,fingerprint,operation_id,response_json,created_at) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (request_id) DO NOTHING")
+        .bind(&request.request_id).bind(&request.action).bind(&request.fingerprint).bind(&request.operation_id).bind(&request.response_json).bind(&request.created_at)
+        .execute(&mut **tx).await.map_err(StoreError::Database)?;
+    if result.rows_affected() != 1 {
+        return Err(StoreError::IdempotencyConflict);
     }
     Ok(())
 }

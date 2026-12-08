@@ -489,6 +489,18 @@ impl StaticAuthorizer {
         reg_system("ReadGovernance");
         reg_system("ManageAssignment");
         reg_system("ManageOperatorAssignment");
+        // SPEC-0052 check 12 bounded native administrative IAM workflow
+        // (SPEC-0044 EA qualification extension): project/principal/credential
+        // creation, bounded project-token issuance, and identity disable are
+        // system-scoped operator authority over the same canonical IAM store.
+        // The durable `operator_assignments` gate is the `operator` role on a
+        // System-scope AuthContext, which the identity layer only projects
+        // when an enabled `operator-console` assignment exists.
+        reg_system("ManageProject");
+        reg_system("ManagePrincipal");
+        reg_system("ManageCredential");
+        reg_system("IssueProjectToken");
+        reg_system("DisableIdentity");
 
         if let (Ok(action), Ok(expected_resource_type)) = (
             ActionId::new("operator", "ReadProfile"),

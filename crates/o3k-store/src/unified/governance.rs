@@ -2,12 +2,14 @@ use async_trait::async_trait;
 
 use super::O3kStore;
 use crate::governance::{
-    CreateAssignmentOutcome, GovernanceAssignmentFilter, GovernancePrincipalRecord,
-    GovernanceReferences, GovernanceRepository, GovernanceRoleGrantRecord,
+    CreateAssignmentOutcome, CreateGovernanceIdentityOutcome, GovernanceAssignmentFilter,
+    GovernancePrincipalRecord, GovernanceReferences, GovernanceRepository,
+    GovernanceRoleGrantRecord,
 };
 use crate::{
-    AuditEventRecord, KeystoneProjectRecord, KeystoneRoleAssignmentRecord, KeystoneRoleRecord,
-    OperatorAssignmentRecord, RepositoryPage, StoreError,
+    AuditEventRecord, GovernanceCredentialRecord, GovernanceRequestRecord, KeystoneProjectRecord,
+    KeystoneRoleAssignmentRecord, KeystoneRoleRecord, KeystoneUserRecord, OperatorAssignmentRecord,
+    RepositoryPage, StoreError,
 };
 
 #[async_trait]
@@ -222,6 +224,281 @@ impl GovernanceRepository for O3kStore {
         match self {
             Self::Sqlite(s) => s.delete_operator_assignment_with_audit(id, audit).await,
             Self::Postgres(s) => s.delete_operator_assignment_with_audit(id, audit).await,
+        }
+    }
+
+    async fn create_governance_project_with_audit(
+        &self,
+        project: &KeystoneProjectRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<CreateGovernanceIdentityOutcome<KeystoneProjectRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.create_governance_project_with_audit(project, audit, request)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.create_governance_project_with_audit(project, audit, request)
+                    .await
+            }
+        }
+    }
+
+    async fn create_governance_principal_with_audit(
+        &self,
+        user: &KeystoneUserRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<CreateGovernanceIdentityOutcome<KeystoneUserRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.create_governance_principal_with_audit(user, audit, request)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.create_governance_principal_with_audit(user, audit, request)
+                    .await
+            }
+        }
+    }
+
+    async fn create_governance_credential_with_audit(
+        &self,
+        credential: &GovernanceCredentialRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<bool, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.create_governance_credential_with_audit(credential, audit, request)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.create_governance_credential_with_audit(credential, audit, request)
+                    .await
+            }
+        }
+    }
+
+    async fn rotate_governance_credential_with_audit(
+        &self,
+        old_id: &str,
+        replacement: &GovernanceCredentialRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+        now: &str,
+    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.rotate_governance_credential_with_audit(old_id, replacement, audit, request, now)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.rotate_governance_credential_with_audit(old_id, replacement, audit, request, now)
+                    .await
+            }
+        }
+    }
+
+    async fn disable_governance_credential_with_audit(
+        &self,
+        id: &str,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+        now: &str,
+    ) -> Result<bool, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.disable_governance_credential_with_audit(id, audit, request, now)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.disable_governance_credential_with_audit(id, audit, request, now)
+                    .await
+            }
+        }
+    }
+
+    async fn mark_governance_credential_delivered(
+        &self,
+        id: &str,
+        now: &str,
+    ) -> Result<bool, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.mark_governance_credential_delivered(id, now).await,
+            Self::Postgres(s) => s.mark_governance_credential_delivered(id, now).await,
+        }
+    }
+
+    async fn mark_governance_credential_delivery_uncertain(
+        &self,
+        id: &str,
+        now: &str,
+    ) -> Result<bool, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.mark_governance_credential_delivery_uncertain(id, now)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.mark_governance_credential_delivery_uncertain(id, now)
+                    .await
+            }
+        }
+    }
+
+    async fn reconcile_governance_pending_deliveries(&self, now: &str) -> Result<u64, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.reconcile_governance_pending_deliveries(now).await,
+            Self::Postgres(s) => s.reconcile_governance_pending_deliveries(now).await,
+        }
+    }
+
+    async fn disable_governance_user_with_audit(
+        &self,
+        id: &str,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<bool, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.disable_governance_user_with_audit(id, audit, request)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.disable_governance_user_with_audit(id, audit, request)
+                    .await
+            }
+        }
+    }
+
+    async fn disable_governance_project_with_audit(
+        &self,
+        id: &str,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<bool, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.disable_governance_project_with_audit(id, audit, request)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.disable_governance_project_with_audit(id, audit, request)
+                    .await
+            }
+        }
+    }
+
+    async fn get_governance_credential(
+        &self,
+        id: &str,
+    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.get_governance_credential(id).await,
+            Self::Postgres(s) => s.get_governance_credential(id).await,
+        }
+    }
+
+    async fn get_active_governance_credential_for_principal(
+        &self,
+        principal_id: &str,
+    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.get_active_governance_credential_for_principal(principal_id)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.get_active_governance_credential_for_principal(principal_id)
+                    .await
+            }
+        }
+    }
+
+    async fn get_governance_request(
+        &self,
+        request_id: &str,
+    ) -> Result<Option<GovernanceRequestRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.get_governance_request(request_id).await,
+            Self::Postgres(s) => s.get_governance_request(request_id).await,
+        }
+    }
+
+    async fn insert_governance_request(
+        &self,
+        request: &GovernanceRequestRecord,
+    ) -> Result<bool, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.insert_governance_request(request).await,
+            Self::Postgres(s) => s.insert_governance_request(request).await,
+        }
+    }
+
+    async fn get_governance_assignment_by_triple(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        role_id: &str,
+    ) -> Result<Option<KeystoneRoleAssignmentRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.get_governance_assignment_by_triple(user_id, project_id, role_id)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.get_governance_assignment_by_triple(user_id, project_id, role_id)
+                    .await
+            }
+        }
+    }
+
+    async fn create_governance_assignment_with_audit(
+        &self,
+        assignment: &KeystoneRoleAssignmentRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<CreateAssignmentOutcome, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.create_governance_assignment_with_audit(assignment, audit, request)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.create_governance_assignment_with_audit(assignment, audit, request)
+                    .await
+            }
+        }
+    }
+
+    async fn delete_governance_assignment_with_audit(
+        &self,
+        id: &str,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<bool, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.delete_governance_assignment_with_audit(id, audit, request)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.delete_governance_assignment_with_audit(id, audit, request)
+                    .await
+            }
+        }
+    }
+
+    async fn record_governance_audit_request(
+        &self,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<(), StoreError> {
+        match self {
+            Self::Sqlite(s) => s.record_governance_audit_request(audit, request).await,
+            Self::Postgres(s) => s.record_governance_audit_request(audit, request).await,
         }
     }
 }

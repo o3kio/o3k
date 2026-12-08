@@ -3,8 +3,9 @@ use sqlx::Row;
 
 use crate::port::durable::bounded_fetch_limit;
 use crate::{
-    AuditEventRecord, KeystoneProjectRecord, KeystoneRoleAssignmentRecord, KeystoneRoleRecord,
-    OperatorAssignmentRecord, RepositoryPage, SqliteStore, StoreError,
+    AuditEventRecord, GovernanceCredentialRecord, GovernanceRequestRecord, KeystoneProjectRecord,
+    KeystoneRoleAssignmentRecord, KeystoneRoleRecord, KeystoneUserRecord, OperatorAssignmentRecord,
+    RepositoryPage, SqliteStore, StoreError,
 };
 
 /// A bounded, password-free projection of a native IAM principal. The durable
@@ -48,6 +49,31 @@ pub enum CreateAssignmentOutcome {
     Created(KeystoneRoleAssignmentRecord),
     Existing(KeystoneRoleAssignmentRecord),
 }
+
+/// The outcome of an atomic create against a durable unique identity key
+/// (project `(domain_id, name)`, principal `name`). `Existing` reports the
+/// conflicting durable record so the caller can answer with a bounded,
+/// existence-disclosing-free conflict instead of a second mutation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreateGovernanceIdentityOutcome<T> {
+    Created(T),
+    Existing(T),
+}
+
+/// Credential lifecycle status values persisted in `governance_credentials`.
+pub const GOVERNANCE_CREDENTIAL_STATUS_ACTIVE: &str = "active";
+pub const GOVERNANCE_CREDENTIAL_STATUS_DISABLED: &str = "disabled";
+
+/// One-time delivery states persisted in `governance_credentials`. `pending`
+/// is in-flight only: it must never survive a controller restart (a surviving
+/// `pending` record means the process died before the response outcome was
+/// known and is promoted to `delivery-uncertain` by recovery).
+pub const GOVERNANCE_DELIVERY_PENDING: &str = "pending";
+pub const GOVERNANCE_DELIVERY_DELIVERED: &str = "delivered";
+pub const GOVERNANCE_DELIVERY_UNCERTAIN: &str = "delivery-uncertain";
+
+/// The only credential kind the bounded EA qualification workflow registers.
+pub const GOVERNANCE_CREDENTIAL_KIND_PASSWORD: &str = "password";
 
 /// Server-side filters for the assignment collection. Every set field is
 /// pushed into SQL.
@@ -141,6 +167,174 @@ pub trait GovernanceRepository: Send + Sync {
         id: &str,
         audit: &AuditEventRecord,
     ) -> Result<bool, StoreError>;
+
+    // ── SPEC-0052 check 12 bounded native administrative IAM workflow ──────
+    //
+    // Every mutation below commits its domain change, its required audit
+    // event, and its durable request-identity record in ONE transaction, so
+    // there is no observable partial authority and an equivalent retry can
+    // return the original durable result without repeating the mutation.
+
+    /// Atomically creates a canonical project. A conflicting `(domain_id,
+    /// name)` is reported as `Existing` with the durable record; no audit
+    /// event or request record is written for the conflict path.
+    async fn create_governance_project_with_audit(
+        &self,
+        project: &KeystoneProjectRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<CreateGovernanceIdentityOutcome<KeystoneProjectRecord>, StoreError>;
+
+    /// Atomically creates a canonical principal. The durable `name` key is
+    /// globally unique; a conflict is reported as `Existing`.
+    async fn create_governance_principal_with_audit(
+        &self,
+        user: &KeystoneUserRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<CreateGovernanceIdentityOutcome<KeystoneUserRecord>, StoreError>;
+
+    /// Atomically registers a credential. The partial unique index allows at
+    /// most one active credential per principal; `Ok(false)` reports that an
+    /// active credential already exists (creation and rotation are serialized
+    /// durably, never by a process-local lock).
+    async fn create_governance_credential_with_audit(
+        &self,
+        credential: &GovernanceCredentialRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<bool, StoreError>;
+
+    /// Atomically rotates a credential: the old record is disabled and the
+    /// replacement inserted in one transaction. `Ok(None)` reports that no
+    /// active credential with `old_id` exists.
+    async fn rotate_governance_credential_with_audit(
+        &self,
+        old_id: &str,
+        replacement: &GovernanceCredentialRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+        now: &str,
+    ) -> Result<Option<GovernanceCredentialRecord>, StoreError>;
+
+    /// Atomically disables a credential. `Ok(false)` reports that no active
+    /// credential with `id` exists.
+    async fn disable_governance_credential_with_audit(
+        &self,
+        id: &str,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+        now: &str,
+    ) -> Result<bool, StoreError>;
+
+    /// Marks a credential's one-time delivery as completed. Only a `pending`
+    /// record transitions; `Ok(false)` reports the record is no longer
+    /// pending (disabled or already terminal).
+    async fn mark_governance_credential_delivered(
+        &self,
+        id: &str,
+        now: &str,
+    ) -> Result<bool, StoreError>;
+
+    /// Promotes a still-`pending` record to `delivery-uncertain` when the
+    /// response outcome is unknown; never redelivers.
+    async fn mark_governance_credential_delivery_uncertain(
+        &self,
+        id: &str,
+        now: &str,
+    ) -> Result<bool, StoreError>;
+
+    /// Startup/test recovery: any `pending` record that survived the process
+    /// died before the response outcome was known. Returns affected rows.
+    async fn reconcile_governance_pending_deliveries(&self, now: &str) -> Result<u64, StoreError>;
+
+    /// Atomically disables a canonical principal (`enabled = 1 → 0`).
+    /// `Ok(false)` reports the principal is absent or already disabled.
+    async fn disable_governance_user_with_audit(
+        &self,
+        id: &str,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<bool, StoreError>;
+
+    /// Atomically disables a canonical project (`enabled = 1 → 0`).
+    /// `Ok(false)` reports the project is absent or already disabled.
+    async fn disable_governance_project_with_audit(
+        &self,
+        id: &str,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<bool, StoreError>;
+
+    /// Reads one credential record (verifier + delivery state; never a
+    /// recoverable secret, which is unrepresentable here).
+    async fn get_governance_credential(
+        &self,
+        id: &str,
+    ) -> Result<Option<GovernanceCredentialRecord>, StoreError>;
+
+    /// Reads the active credential for a principal, if any.
+    async fn get_active_governance_credential_for_principal(
+        &self,
+        principal_id: &str,
+    ) -> Result<Option<GovernanceCredentialRecord>, StoreError>;
+
+    /// Reads a durable request-identity record for replay detection.
+    async fn get_governance_request(
+        &self,
+        request_id: &str,
+    ) -> Result<Option<GovernanceRequestRecord>, StoreError>;
+
+    /// Pins a durable request identity without a domain change (the
+    /// assignment-create replay path where authority already existed).
+    /// `Ok(false)` reports a raced key conflict; the caller must re-read the
+    /// stored record and answer with it. This insert is idempotent-convergent:
+    /// it never overwrites an existing key.
+    async fn insert_governance_request(
+        &self,
+        request: &GovernanceRequestRecord,
+    ) -> Result<bool, StoreError>;
+
+    /// Resolves an assignment by its durable triple.
+    async fn get_governance_assignment_by_triple(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        role_id: &str,
+    ) -> Result<Option<KeystoneRoleAssignmentRecord>, StoreError>;
+
+    /// Atomically assigns membership, mirroring
+    /// [`GovernanceRepository::create_role_assignment_with_audit`] while also
+    /// pinning the request identity for this workflow. The audit event and
+    /// request pin are written only when authority is actually created; the
+    /// `Existing` path performs no write (the caller pins this request
+    /// identity to the canonical row it already learned, so the pinned
+    /// response always names the durable assignment).
+    async fn create_governance_assignment_with_audit(
+        &self,
+        assignment: &KeystoneRoleAssignmentRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<CreateAssignmentOutcome, StoreError>;
+
+    /// Atomically removes membership and pins the request identity.
+    async fn delete_governance_assignment_with_audit(
+        &self,
+        id: &str,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<bool, StoreError>;
+
+    /// Atomically records the required audit event and request pin for a
+    /// workflow mutation with no domain-table change (EA-bounded token
+    /// issuance). A request-identity conflict rolls back both inserts so the
+    /// caller answers from the durable record instead of repeating the
+    /// issuance.
+    async fn record_governance_audit_request(
+        &self,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<(), StoreError>;
 }
 
 fn project_row(r: &sqlx::sqlite::SqliteRow) -> Result<KeystoneProjectRecord, StoreError> {
@@ -205,6 +399,45 @@ fn operator_row(r: &sqlx::sqlite::SqliteRow) -> Result<OperatorAssignmentRecord,
             != 0,
         created_at: r.try_get("created_at").map_err(StoreError::Database)?,
         updated_at: r.try_get("updated_at").map_err(StoreError::Database)?,
+    })
+}
+
+fn credential_row(r: &sqlx::sqlite::SqliteRow) -> Result<GovernanceCredentialRecord, StoreError> {
+    Ok(GovernanceCredentialRecord {
+        id: r.try_get("id").map_err(StoreError::Database)?,
+        principal_id: r.try_get("principal_id").map_err(StoreError::Database)?,
+        kind: r.try_get("kind").map_err(StoreError::Database)?,
+        verifier: r.try_get("verifier").map_err(StoreError::Database)?,
+        status: r.try_get("status").map_err(StoreError::Database)?,
+        delivery_state: r.try_get("delivery_state").map_err(StoreError::Database)?,
+        created_at: r.try_get("created_at").map_err(StoreError::Database)?,
+        updated_at: r.try_get("updated_at").map_err(StoreError::Database)?,
+    })
+}
+
+fn request_row(r: &sqlx::sqlite::SqliteRow) -> Result<GovernanceRequestRecord, StoreError> {
+    Ok(GovernanceRequestRecord {
+        request_id: r.try_get("request_id").map_err(StoreError::Database)?,
+        action: r.try_get("action").map_err(StoreError::Database)?,
+        fingerprint: r.try_get("fingerprint").map_err(StoreError::Database)?,
+        operation_id: r.try_get("operation_id").map_err(StoreError::Database)?,
+        response_json: r.try_get("response_json").map_err(StoreError::Database)?,
+        created_at: r.try_get("created_at").map_err(StoreError::Database)?,
+    })
+}
+
+fn sqlite_user_row(r: &sqlx::sqlite::SqliteRow) -> Result<KeystoneUserRecord, StoreError> {
+    Ok(KeystoneUserRecord {
+        id: r.try_get("id").map_err(StoreError::Database)?,
+        domain_id: r.try_get("domain_id").map_err(StoreError::Database)?,
+        name: r.try_get("name").map_err(StoreError::Database)?,
+        password_hash: r.try_get("password_hash").map_err(StoreError::Database)?,
+        email: r.try_get("email").map_err(StoreError::Database)?,
+        enabled: r
+            .try_get::<i32, _>("enabled")
+            .map_err(StoreError::Database)?
+            != 0,
+        created_at: r.try_get("created_at").map_err(StoreError::Database)?,
     })
 }
 
@@ -524,6 +757,408 @@ impl GovernanceRepository for SqliteStore {
         tx.commit().await.map_err(StoreError::Database)?;
         Ok(true)
     }
+
+    async fn create_governance_project_with_audit(
+        &self,
+        project: &KeystoneProjectRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<CreateGovernanceIdentityOutcome<KeystoneProjectRecord>, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let inserted = sqlx::query("INSERT INTO keystone_projects (id, domain_id, name, description, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(domain_id, name) DO NOTHING")
+            .bind(&project.id)
+            .bind(&project.domain_id)
+            .bind(&project.name)
+            .bind(&project.description)
+            .bind(if project.enabled { 1 } else { 0 })
+            .bind(&project.created_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        if inserted.rows_affected() == 1 {
+            insert_required_audit(&mut tx, audit).await?;
+            insert_required_request(&mut tx, request).await?;
+            tx.commit().await.map_err(StoreError::Database)?;
+            return Ok(CreateGovernanceIdentityOutcome::Created(project.clone()));
+        }
+        tx.rollback().await.map_err(StoreError::Database)?;
+        let existing = sqlx::query("SELECT id, domain_id, name, description, enabled, created_at FROM keystone_projects WHERE domain_id = ? AND name = ?")
+            .bind(&project.domain_id)
+            .bind(&project.name)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)?
+            .ok_or(StoreError::ResourceAlreadyExists)?;
+        Ok(CreateGovernanceIdentityOutcome::Existing(project_row(
+            &existing,
+        )?))
+    }
+
+    async fn create_governance_principal_with_audit(
+        &self,
+        user: &KeystoneUserRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<CreateGovernanceIdentityOutcome<KeystoneUserRecord>, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let inserted = sqlx::query("INSERT INTO keystone_users (id, domain_id, name, password_hash, email, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(name) DO NOTHING")
+            .bind(&user.id)
+            .bind(&user.domain_id)
+            .bind(&user.name)
+            .bind(&user.password_hash)
+            .bind(&user.email)
+            .bind(if user.enabled { 1 } else { 0 })
+            .bind(&user.created_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        if inserted.rows_affected() == 1 {
+            insert_required_audit(&mut tx, audit).await?;
+            insert_required_request(&mut tx, request).await?;
+            tx.commit().await.map_err(StoreError::Database)?;
+            return Ok(CreateGovernanceIdentityOutcome::Created(user.clone()));
+        }
+        tx.rollback().await.map_err(StoreError::Database)?;
+        // The principal name is globally unique; report the conflicting row so
+        // the caller can answer with a bounded conflict instead of disclosing
+        // which identity owns it.
+        let existing = sqlx::query("SELECT id, domain_id, name, password_hash, email, enabled, created_at FROM keystone_users WHERE name = ?")
+            .bind(&user.name)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)?
+            .ok_or(StoreError::ResourceAlreadyExists)?;
+        Ok(CreateGovernanceIdentityOutcome::Existing(sqlite_user_row(
+            &existing,
+        )?))
+    }
+
+    async fn create_governance_credential_with_audit(
+        &self,
+        credential: &GovernanceCredentialRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let inserted = sqlx::query("INSERT INTO governance_credentials (id, principal_id, kind, verifier, status, delivery_state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(principal_id) WHERE status = 'active' DO NOTHING")
+            .bind(&credential.id)
+            .bind(&credential.principal_id)
+            .bind(&credential.kind)
+            .bind(&credential.verifier)
+            .bind(&credential.status)
+            .bind(&credential.delivery_state)
+            .bind(&credential.created_at)
+            .bind(&credential.updated_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        if inserted.rows_affected() != 1 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(false);
+        }
+        insert_required_audit(&mut tx, audit).await?;
+        insert_required_request(&mut tx, request).await?;
+        tx.commit().await.map_err(StoreError::Database)?;
+        Ok(true)
+    }
+
+    async fn rotate_governance_credential_with_audit(
+        &self,
+        old_id: &str,
+        replacement: &GovernanceCredentialRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+        now: &str,
+    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let disabled = sqlx::query(
+            "UPDATE governance_credentials SET status = 'disabled', updated_at = ? WHERE id = ? AND status = 'active'",
+        )
+        .bind(now)
+        .bind(old_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(StoreError::Database)?;
+        if disabled.rows_affected() != 1 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(None);
+        }
+        sqlx::query("INSERT INTO governance_credentials (id, principal_id, kind, verifier, status, delivery_state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+            .bind(&replacement.id)
+            .bind(&replacement.principal_id)
+            .bind(&replacement.kind)
+            .bind(&replacement.verifier)
+            .bind(&replacement.status)
+            .bind(&replacement.delivery_state)
+            .bind(&replacement.created_at)
+            .bind(&replacement.updated_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        insert_required_audit(&mut tx, audit).await?;
+        insert_required_request(&mut tx, request).await?;
+        tx.commit().await.map_err(StoreError::Database)?;
+        Ok(Some(replacement.clone()))
+    }
+
+    async fn disable_governance_credential_with_audit(
+        &self,
+        id: &str,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+        now: &str,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let disabled = sqlx::query(
+            "UPDATE governance_credentials SET status = 'disabled', updated_at = ? WHERE id = ? AND status = 'active'",
+        )
+        .bind(now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(StoreError::Database)?;
+        if disabled.rows_affected() != 1 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(false);
+        }
+        insert_required_audit(&mut tx, audit).await?;
+        insert_required_request(&mut tx, request).await?;
+        tx.commit().await.map_err(StoreError::Database)?;
+        Ok(true)
+    }
+
+    async fn mark_governance_credential_delivered(
+        &self,
+        id: &str,
+        now: &str,
+    ) -> Result<bool, StoreError> {
+        let updated = sqlx::query(
+            "UPDATE governance_credentials SET delivery_state = 'delivered', updated_at = ? WHERE id = ? AND delivery_state = 'pending'",
+        )
+        .bind(now)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(StoreError::Database)?;
+        Ok(updated.rows_affected() == 1)
+    }
+
+    async fn mark_governance_credential_delivery_uncertain(
+        &self,
+        id: &str,
+        now: &str,
+    ) -> Result<bool, StoreError> {
+        let updated = sqlx::query(
+            "UPDATE governance_credentials SET delivery_state = 'delivery-uncertain', updated_at = ? WHERE id = ? AND delivery_state = 'pending'",
+        )
+        .bind(now)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(StoreError::Database)?;
+        Ok(updated.rows_affected() == 1)
+    }
+
+    async fn reconcile_governance_pending_deliveries(&self, now: &str) -> Result<u64, StoreError> {
+        let updated = sqlx::query(
+            "UPDATE governance_credentials SET delivery_state = 'delivery-uncertain', updated_at = ? WHERE delivery_state = 'pending'",
+        )
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(StoreError::Database)?;
+        Ok(updated.rows_affected())
+    }
+
+    async fn disable_governance_user_with_audit(
+        &self,
+        id: &str,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let disabled =
+            sqlx::query("UPDATE keystone_users SET enabled = 0 WHERE id = ? AND enabled = 1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(StoreError::Database)?;
+        if disabled.rows_affected() != 1 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(false);
+        }
+        insert_required_audit(&mut tx, audit).await?;
+        insert_required_request(&mut tx, request).await?;
+        tx.commit().await.map_err(StoreError::Database)?;
+        Ok(true)
+    }
+
+    async fn disable_governance_project_with_audit(
+        &self,
+        id: &str,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let disabled =
+            sqlx::query("UPDATE keystone_projects SET enabled = 0 WHERE id = ? AND enabled = 1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(StoreError::Database)?;
+        if disabled.rows_affected() != 1 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(false);
+        }
+        insert_required_audit(&mut tx, audit).await?;
+        insert_required_request(&mut tx, request).await?;
+        tx.commit().await.map_err(StoreError::Database)?;
+        Ok(true)
+    }
+
+    async fn get_governance_credential(
+        &self,
+        id: &str,
+    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
+        let row = sqlx::query("SELECT id, principal_id, kind, verifier, status, delivery_state, created_at, updated_at FROM governance_credentials WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        row.as_ref().map(credential_row).transpose()
+    }
+
+    async fn get_active_governance_credential_for_principal(
+        &self,
+        principal_id: &str,
+    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
+        let row = sqlx::query("SELECT id, principal_id, kind, verifier, status, delivery_state, created_at, updated_at FROM governance_credentials WHERE principal_id = ? AND status = 'active'")
+            .bind(principal_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        row.as_ref().map(credential_row).transpose()
+    }
+
+    async fn get_governance_request(
+        &self,
+        request_id: &str,
+    ) -> Result<Option<GovernanceRequestRecord>, StoreError> {
+        let row = sqlx::query("SELECT request_id, action, fingerprint, operation_id, response_json, created_at FROM governance_requests WHERE request_id = ?")
+            .bind(request_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        row.as_ref().map(request_row).transpose()
+    }
+
+    async fn insert_governance_request(
+        &self,
+        request: &GovernanceRequestRecord,
+    ) -> Result<bool, StoreError> {
+        let inserted = sqlx::query("INSERT INTO governance_requests (request_id, action, fingerprint, operation_id, response_json, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING")
+            .bind(&request.request_id)
+            .bind(&request.action)
+            .bind(&request.fingerprint)
+            .bind(&request.operation_id)
+            .bind(&request.response_json)
+            .bind(&request.created_at)
+            .execute(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        if inserted.rows_affected() != 1 {
+            return Err(StoreError::IdempotencyConflict);
+        }
+        Ok(true)
+    }
+
+    async fn get_governance_assignment_by_triple(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        role_id: &str,
+    ) -> Result<Option<KeystoneRoleAssignmentRecord>, StoreError> {
+        let row = sqlx::query("SELECT id, user_id, project_id, role_id, created_at FROM keystone_role_assignments WHERE user_id = ? AND project_id = ? AND role_id = ?")
+            .bind(user_id)
+            .bind(project_id)
+            .bind(role_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        row.as_ref().map(assignment_row).transpose()
+    }
+
+    async fn create_governance_assignment_with_audit(
+        &self,
+        assignment: &KeystoneRoleAssignmentRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<CreateAssignmentOutcome, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let inserted = sqlx::query("INSERT INTO keystone_role_assignments (id, user_id, project_id, role_id, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, project_id, role_id) DO NOTHING")
+            .bind(&assignment.id)
+            .bind(&assignment.user_id)
+            .bind(&assignment.project_id)
+            .bind(&assignment.role_id)
+            .bind(&assignment.created_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        if inserted.rows_affected() == 1 {
+            insert_required_audit(&mut tx, audit).await?;
+            insert_required_request(&mut tx, request).await?;
+            tx.commit().await.map_err(StoreError::Database)?;
+            return Ok(CreateAssignmentOutcome::Created(assignment.clone()));
+        }
+        // No authority changed: no audit event and no request pin (the caller
+        // pins this request identity to the canonical row it learns next, so
+        // the pinned response always names the durable assignment).
+        tx.rollback().await.map_err(StoreError::Database)?;
+        let existing = sqlx::query("SELECT id, user_id, project_id, role_id, created_at FROM keystone_role_assignments WHERE user_id = ? AND project_id = ? AND role_id = ?")
+            .bind(&assignment.user_id)
+            .bind(&assignment.project_id)
+            .bind(&assignment.role_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        Ok(CreateAssignmentOutcome::Existing(assignment_row(
+            &existing,
+        )?))
+    }
+
+    async fn delete_governance_assignment_with_audit(
+        &self,
+        id: &str,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let deleted = sqlx::query("DELETE FROM keystone_role_assignments WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        if deleted.rows_affected() != 1 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(false);
+        }
+        insert_required_audit(&mut tx, audit).await?;
+        insert_required_request(&mut tx, request).await?;
+        tx.commit().await.map_err(StoreError::Database)?;
+        Ok(true)
+    }
+
+    async fn record_governance_audit_request(
+        &self,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        insert_required_audit(&mut tx, audit).await?;
+        insert_required_request(&mut tx, request).await?;
+        tx.commit().await.map_err(StoreError::Database)?;
+        Ok(())
+    }
 }
 
 /// Builds a validated bounded page from a look-ahead fetch. `rows` holds at
@@ -558,9 +1193,27 @@ async fn insert_required_audit(
     Ok(())
 }
 
+/// Persists the durable request identity in the same transaction as the IAM
+/// change. A conflict means a concurrent equivalent request already pinned
+/// the key; the whole mutation rolls back and the caller answers from the
+/// durable record instead of repeating the change.
+async fn insert_required_request(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    request: &GovernanceRequestRecord,
+) -> Result<(), StoreError> {
+    let result = sqlx::query("INSERT INTO governance_requests (request_id,action,fingerprint,operation_id,response_json,created_at) VALUES (?,?,?,?,?,?) ON CONFLICT(request_id) DO NOTHING")
+        .bind(&request.request_id).bind(&request.action).bind(&request.fingerprint).bind(&request.operation_id).bind(&request.response_json).bind(&request.created_at)
+        .execute(&mut **tx).await.map_err(StoreError::Database)?;
+    if result.rows_affected() != 1 {
+        return Err(StoreError::IdempotencyConflict);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::port::service_repos::IdentityRepository;
     use crate::{KeystoneDomainRecord, KeystoneUserRecord};
 
     const NOW: &str = "2026-01-01T00:00:00Z";
@@ -1100,6 +1753,445 @@ mod tests {
         assert_eq!(audit_count(&store).await?, 1);
         drop(store);
         let _ = std::fs::remove_file(&path);
+        Ok(())
+    }
+
+    // ── SPEC-0052 check 12 bounded admin workflow store semantics ──────────
+
+    fn request_record(tag: &str) -> GovernanceRequestRecord {
+        GovernanceRequestRecord {
+            request_id: format!("req-{tag}-{}", uuid::Uuid::now_v7()),
+            action: "governance:ManageProject".to_owned(),
+            fingerprint: format!("fp-{tag}"),
+            operation_id: uuid::Uuid::now_v7().to_string(),
+            response_json: serde_json::json!({ "operation_id": tag }).to_string(),
+            created_at: NOW.to_owned(),
+        }
+    }
+
+    fn credential(id: &str, principal: &str) -> GovernanceCredentialRecord {
+        GovernanceCredentialRecord {
+            id: id.to_owned(),
+            principal_id: principal.to_owned(),
+            kind: crate::governance::GOVERNANCE_CREDENTIAL_KIND_PASSWORD.to_owned(),
+            verifier: "pbkdf2-sha256$1000$c2FsdA==$ZGllZXN0dWJzdGl0dXRl".to_owned(),
+            status: crate::governance::GOVERNANCE_CREDENTIAL_STATUS_ACTIVE.to_owned(),
+            delivery_state: crate::governance::GOVERNANCE_DELIVERY_PENDING.to_owned(),
+            created_at: NOW.to_owned(),
+            updated_at: NOW.to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn governance_admin_project_create_pins_request_and_rejects_duplicates()
+    -> Result<(), StoreError> {
+        let store = crate::testkit::open_memory().await?;
+        seed_domain(&store).await?;
+
+        let project = KeystoneProjectRecord {
+            id: "proj-new".to_owned(),
+            domain_id: "default".to_owned(),
+            name: "qualification".to_owned(),
+            description: None,
+            enabled: true,
+            created_at: NOW.to_owned(),
+        };
+        let request = request_record("project");
+        let outcome = store
+            .create_governance_project_with_audit(&project, &audit_event("admin-project"), &request)
+            .await?;
+        assert_eq!(
+            outcome,
+            CreateGovernanceIdentityOutcome::Created(project.clone())
+        );
+        assert_eq!(audit_count(&store).await?, 1);
+        assert_eq!(
+            store.get_governance_request(&request.request_id).await?,
+            Some(request.clone())
+        );
+
+        // A conflicting name converges on the durable row without repeating
+        // the mutation, the audit, or the request pin.
+        let conflicting = KeystoneProjectRecord {
+            id: "proj-other".to_owned(),
+            ..project.clone()
+        };
+        let other_request = request_record("project-dup");
+        let duplicate = store
+            .create_governance_project_with_audit(
+                &conflicting,
+                &audit_event("admin-project-dup"),
+                &other_request,
+            )
+            .await?;
+        let CreateGovernanceIdentityOutcome::Existing(existing) = duplicate else {
+            return Err(StoreError::Corrupt(
+                "duplicate project was reported as created".to_owned(),
+            ));
+        };
+        assert_eq!(existing.id, "proj-new");
+        assert_eq!(audit_count(&store).await?, 1);
+        assert!(
+            store
+                .get_governance_request(&other_request.request_id)
+                .await?
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn governance_admin_principal_create_rejects_duplicate_names() -> Result<(), StoreError> {
+        let store = crate::testkit::open_memory().await?;
+        seed_domain(&store).await?;
+
+        let user = KeystoneUserRecord {
+            id: "user-new".to_owned(),
+            domain_id: "default".to_owned(),
+            name: "qualification-user".to_owned(),
+            password_hash: "pbkdf2-sha256$1000$c2FsdA==$ZGllZXN0dWJzdGl0dXRl".to_owned(),
+            email: None,
+            enabled: true,
+            created_at: NOW.to_owned(),
+        };
+        let request = request_record("principal");
+        let outcome = store
+            .create_governance_principal_with_audit(
+                &user,
+                &audit_event("admin-principal"),
+                &request,
+            )
+            .await?;
+        assert_eq!(
+            outcome,
+            CreateGovernanceIdentityOutcome::Created(user.clone())
+        );
+
+        let conflicting = KeystoneUserRecord {
+            id: "user-other".to_owned(),
+            ..user.clone()
+        };
+        let duplicate = store
+            .create_governance_principal_with_audit(
+                &conflicting,
+                &audit_event("admin-principal-dup"),
+                &request_record("principal-dup"),
+            )
+            .await?;
+        let CreateGovernanceIdentityOutcome::Existing(existing) = duplicate else {
+            return Err(StoreError::Corrupt(
+                "duplicate principal was reported as created".to_owned(),
+            ));
+        };
+        assert_eq!(existing.id, "user-new");
+        assert_eq!(audit_count(&store).await?, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn governance_admin_credential_lifecycle_and_delivery_states() -> Result<(), StoreError> {
+        let store = crate::testkit::open_memory().await?;
+        seed_domain(&store).await?;
+        seed_user(&store, "user-1", true).await?;
+
+        let first = credential("cred-1", "user-1");
+        assert!(
+            store
+                .create_governance_credential_with_audit(
+                    &first,
+                    &audit_event("cred-create"),
+                    &request_record("cred-create"),
+                )
+                .await?
+        );
+        // The partial unique index admits at most one active credential.
+        assert!(
+            !store
+                .create_governance_credential_with_audit(
+                    &credential("cred-2", "user-1"),
+                    &audit_event("cred-dup"),
+                    &request_record("cred-dup"),
+                )
+                .await?
+        );
+        assert_eq!(audit_count(&store).await?, 1);
+        let listed = store.list_governance_credentials().await?;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "cred-1");
+
+        // One-time delivery: pending -> delivered exactly once.
+        assert!(
+            store
+                .mark_governance_credential_delivered("cred-1", NOW)
+                .await?
+        );
+        assert!(
+            !store
+                .mark_governance_credential_delivered("cred-1", NOW)
+                .await?
+        );
+        assert_eq!(
+            store
+                .get_governance_credential("cred-1")
+                .await?
+                .map(|record| record.delivery_state),
+            Some(crate::governance::GOVERNANCE_DELIVERY_DELIVERED.to_owned())
+        );
+
+        // Rotation disables the old record and inserts the replacement in one
+        // transaction; rotating a non-active credential reports None.
+        let replacement = credential("cred-2", "user-1");
+        let rotated = store
+            .rotate_governance_credential_with_audit(
+                "cred-1",
+                &replacement,
+                &audit_event("cred-rotate"),
+                &request_record("cred-rotate"),
+                NOW,
+            )
+            .await?;
+        assert_eq!(rotated, Some(replacement.clone()));
+        assert_eq!(
+            store
+                .get_governance_credential("cred-1")
+                .await?
+                .map(|record| record.status),
+            Some(crate::governance::GOVERNANCE_CREDENTIAL_STATUS_DISABLED.to_owned())
+        );
+        assert!(
+            store
+                .rotate_governance_credential_with_audit(
+                    "cred-1",
+                    &credential("cred-3", "user-1"),
+                    &audit_event("cred-rotate-missing"),
+                    &request_record("cred-rotate-missing"),
+                    NOW,
+                )
+                .await?
+                .is_none()
+        );
+
+        // Disable of the active credential is audited; a second disable and a
+        // create against the now-disabled principal fail closed.
+        assert!(
+            store
+                .disable_governance_credential_with_audit(
+                    "cred-2",
+                    &audit_event("cred-disable"),
+                    &request_record("cred-disable"),
+                    NOW,
+                )
+                .await?
+        );
+        assert!(
+            !store
+                .disable_governance_credential_with_audit(
+                    "cred-2",
+                    &audit_event("cred-disable-dup"),
+                    &request_record("cred-disable-dup"),
+                    NOW,
+                )
+                .await?
+        );
+        assert!(
+            !store
+                .get_active_governance_credential_for_principal("user-1")
+                .await?
+                .is_some()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn governance_admin_pending_delivery_reconciles_to_uncertain() -> Result<(), StoreError> {
+        let store = crate::testkit::open_memory().await?;
+        seed_domain(&store).await?;
+        seed_user(&store, "user-1", true).await?;
+        store
+            .create_governance_credential_with_audit(
+                &credential("cred-1", "user-1"),
+                &audit_event("cred-create"),
+                &request_record("cred-create"),
+            )
+            .await?;
+
+        // A `pending` record that survived the process died before the
+        // response outcome was known: recovery promotes it to uncertain and
+        // the secret is never redeliverable.
+        let reconciled = store.reconcile_governance_pending_deliveries(NOW).await?;
+        assert_eq!(reconciled, 1);
+        assert_eq!(store.reconcile_governance_pending_deliveries(NOW).await?, 0);
+        assert_eq!(
+            store
+                .get_governance_credential("cred-1")
+                .await?
+                .map(|record| record.delivery_state),
+            Some(crate::governance::GOVERNANCE_DELIVERY_UNCERTAIN.to_owned())
+        );
+        assert!(
+            !store
+                .mark_governance_credential_delivery_uncertain("cred-1", NOW)
+                .await?
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn governance_admin_identity_disable_is_audited_and_terminal() -> Result<(), StoreError> {
+        let store = crate::testkit::open_memory().await?;
+        seed_domain(&store).await?;
+        seed_user(&store, "user-1", true).await?;
+        seed_project(&store, "proj-1", true).await?;
+
+        assert!(
+            store
+                .disable_governance_user_with_audit(
+                    "user-1",
+                    &audit_event("user-disable"),
+                    &request_record("user-disable"),
+                )
+                .await?
+        );
+        assert!(
+            !store
+                .disable_governance_user_with_audit(
+                    "user-1",
+                    &audit_event("user-disable-dup"),
+                    &request_record("user-disable-dup"),
+                )
+                .await?
+        );
+        assert!(
+            !store
+                .disable_governance_user_with_audit(
+                    "missing-user",
+                    &audit_event("user-disable-missing"),
+                    &request_record("user-disable-missing"),
+                )
+                .await?
+        );
+        assert!(
+            store
+                .disable_governance_project_with_audit(
+                    "proj-1",
+                    &audit_event("project-disable"),
+                    &request_record("project-disable"),
+                )
+                .await?
+        );
+        assert!(
+            !store
+                .disable_governance_project_with_audit(
+                    "proj-1",
+                    &audit_event("project-disable-dup"),
+                    &request_record("project-disable-dup"),
+                )
+                .await?
+        );
+        let user = store
+            .get_governance_principal("user-1")
+            .await?
+            .ok_or_else(|| StoreError::Corrupt("principal missing".to_owned()))?;
+        assert!(!user.enabled);
+        let project = store
+            .get_governance_project("proj-1")
+            .await?
+            .ok_or_else(|| StoreError::Corrupt("project missing".to_owned()))?;
+        assert!(!project.enabled);
+        assert_eq!(audit_count(&store).await?, 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn governance_admin_membership_mutations_pin_request_identity() -> Result<(), StoreError>
+    {
+        let store = crate::testkit::open_memory().await?;
+        seed_domain(&store).await?;
+        seed_user(&store, "user-1", true).await?;
+        seed_user(&store, "user-2", true).await?;
+        seed_project(&store, "proj-1", true).await?;
+        seed_role(&store, "role-1").await?;
+
+        let assign = assignment("assign-1", "user-1", "proj-1", "role-1");
+        let assign_request = request_record("assign");
+        let created = store
+            .create_governance_assignment_with_audit(
+                &assign,
+                &audit_event("assign-create"),
+                &assign_request,
+            )
+            .await?;
+        assert_eq!(created, CreateAssignmentOutcome::Created(assign.clone()));
+        assert_eq!(
+            store
+                .get_governance_request(&assign_request.request_id)
+                .await?,
+            Some(assign_request.clone())
+        );
+
+        // Assigning an existing triple performs no write: the caller learns
+        // the canonical row and pins THIS request identity afterwards.
+        let replay_request = request_record("assign-replay");
+        let replayed = store
+            .create_governance_assignment_with_audit(
+                &assignment("assign-other", "user-1", "proj-1", "role-1"),
+                &audit_event("assign-replay"),
+                &replay_request,
+            )
+            .await?;
+        let CreateAssignmentOutcome::Existing(existing) = replayed else {
+            return Err(StoreError::Corrupt(
+                "replayed assignment was reported as created".to_owned(),
+            ));
+        };
+        assert_eq!(existing.id, "assign-1");
+        assert!(
+            store
+                .get_governance_request(&replay_request.request_id)
+                .await?
+                .is_none()
+        );
+        assert_eq!(audit_count(&store).await?, 1);
+
+        // Triple lookup + removal; the removed assignment answers NotFound.
+        let found = store
+            .get_governance_assignment_by_triple("user-1", "proj-1", "role-1")
+            .await?;
+        assert_eq!(found, Some(assign.clone()));
+        let remove_request = request_record("remove");
+        assert!(
+            store
+                .delete_governance_assignment_with_audit(
+                    "assign-1",
+                    &audit_event("assign-remove"),
+                    &remove_request,
+                )
+                .await?
+        );
+        assert!(
+            !store
+                .delete_governance_assignment_with_audit(
+                    "assign-1",
+                    &audit_event("assign-remove-dup"),
+                    &request_record("remove-dup"),
+                )
+                .await?
+        );
+        assert_eq!(audit_count(&store).await?, 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn governance_admin_request_pins_are_never_overwritten() -> Result<(), StoreError> {
+        let store = crate::testkit::open_memory().await?;
+        let first = request_record("first");
+        assert!(store.insert_governance_request(&first).await?);
+        let conflict = store.insert_governance_request(&first).await;
+        assert!(matches!(conflict, Err(StoreError::IdempotencyConflict)));
+        assert_eq!(
+            store.get_governance_request(&first.request_id).await?,
+            Some(first)
+        );
         Ok(())
     }
 }

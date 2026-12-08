@@ -9,8 +9,8 @@ use crate::domain::records::{
     CanonicalL3GatewayRecord, CanonicalNetworkPolicyRecord, CanonicalNetworkRecord,
     CanonicalOperationLifecycleUpdate, CanonicalRealmBindingRecord, CloudProfileRecord,
     EnrollmentGrantRecord, EnrollmentResultRecord, FabricHostTransportIdentityRecord,
-    FederatedBindingRecord, ImageMetadataRecord, KeypairRecord, KeystoneDomainRecord,
-    KeystoneEndpointRecord, KeystoneProjectRecord, KeystoneRegionRecord,
+    FederatedBindingRecord, GovernanceCredentialRecord, ImageMetadataRecord, KeypairRecord,
+    KeystoneDomainRecord, KeystoneEndpointRecord, KeystoneProjectRecord, KeystoneRegionRecord,
     KeystoneRoleAssignmentRecord, KeystoneRoleRecord, KeystoneServiceRecord, KeystoneUserRecord,
     NetworkAddressAllocationRecord, NetworkIntentRecord, NetworkRecord, OperatorAssignmentRecord,
     PlacementAllocationRecord, PlacementCapacitySummary, PlacementIntentRecord,
@@ -195,6 +195,13 @@ pub trait IdentityRepository: Send + Sync {
         id: &str,
         enabled: bool,
     ) -> Result<(), StoreError>;
+    /// Loads the native administrative credential records (verifier + state
+    /// only) so token authentication can validate against enabled
+    /// governance-registered credentials. The recoverable secret is never
+    /// representable here.
+    async fn list_governance_credentials(
+        &self,
+    ) -> Result<Vec<GovernanceCredentialRecord>, StoreError>;
     async fn insert_keystone_role(&self, role: &KeystoneRoleRecord) -> Result<(), StoreError>;
     async fn list_keystone_roles(&self) -> Result<Vec<KeystoneRoleRecord>, StoreError>;
     async fn insert_keystone_role_assignment(

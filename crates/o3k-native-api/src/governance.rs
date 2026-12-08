@@ -146,7 +146,7 @@ pub struct OperatorAssignmentCreateRequest {
     pub profile: Option<String>,
 }
 
-fn valid_identifier(value: &str) -> bool {
+pub(crate) fn valid_identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_IDENTIFIER_LENGTH
         && !value.bytes().any(|byte| byte == 0)

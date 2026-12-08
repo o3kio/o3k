@@ -290,6 +290,19 @@ pub struct SnapshotOperatorAssignment {
     pub enabled: bool,
 }
 
+/// A governance-registered native administrative authentication credential.
+/// The snapshot carries only the verifier and lifecycle flags; the
+/// recoverable secret never exists in durable or in-memory snapshot state
+/// beyond the one-time authenticated response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotCredential {
+    pub id: String,
+    pub principal_id: String,
+    pub kind: String,
+    pub verifier: PasswordHash,
+    pub enabled: bool,
+}
+
 /// Public-safe projection of an effective O3K assignment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DiscoverableScope {
@@ -352,6 +365,7 @@ pub struct IdentitySnapshot {
     pub assignments: Vec<SnapshotAssignment>,
     pub federated_bindings: Vec<SnapshotFederatedBinding>,
     pub operator_assignments: Vec<SnapshotOperatorAssignment>,
+    pub credentials: Vec<SnapshotCredential>,
     pub services: Vec<SnapshotService>,
     pub endpoints: Vec<SnapshotEndpoint>,
     pub regions: Vec<SnapshotRegion>,
@@ -448,6 +462,17 @@ impl IdentitySnapshot {
             assignment.enabled && assignment.user_id == user_id && assignment.profile == profile
         })
     }
+
+    /// Enabled governance-registered credential verifiers for a principal.
+    /// Password authentication accepts any of these in addition to the
+    /// canonical user-row verifier, so disabling or rotating a credential is
+    /// effective after the next snapshot reload without touching the user row.
+    fn enabled_credentials_for(&self, principal_id: &str) -> Vec<&SnapshotCredential> {
+        self.credentials
+            .iter()
+            .filter(|credential| credential.enabled && credential.principal_id == principal_id)
+            .collect()
+    }
 }
 
 /// PBKDF2-HMAC-SHA256 password hash stored as a self-describing string:
@@ -458,7 +483,8 @@ pub struct PasswordHash {
 }
 
 impl PasswordHash {
-    const ITERATIONS: u32 = 120_000;
+    /// Production PBKDF2 iteration count, recorded in every encoded verifier.
+    pub const ITERATIONS: u32 = 120_000;
     const DK_LEN: usize = 32;
 
     pub fn derive(password: &str) -> Result<Self, AuthError> {
@@ -573,6 +599,39 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
         diff |= l ^ r;
     }
     diff == 0
+}
+
+/// Generates a new high-entropy credential secret for the bounded native
+/// administrative workflow (SPEC-0052 check 12). The value is produced by the
+/// operating system's CSPRNG (via UUIDv4), is returned to the operator
+/// exactly once over the authenticated response, and is never persisted:
+/// only its PBKDF2 verifier is durable.
+#[must_use]
+pub fn generate_credential_secret() -> Secret {
+    let mut bytes = Vec::with_capacity(32);
+    bytes.extend_from_slice(Uuid::new_v4().as_bytes());
+    bytes.extend_from_slice(Uuid::new_v4().as_bytes());
+    Secret::new(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// Builds the non-authenticating placeholder verifier stored on user rows
+/// created by the governance workflow: a syntactically valid PBKDF2 record
+/// whose salt and digest are independent random values, so it matches no
+/// password. Authentication for such principals runs exclusively through
+/// their governance-registered credential.
+#[must_use]
+pub fn placeholder_password_hash() -> String {
+    let mut salt = Vec::with_capacity(16);
+    salt.extend_from_slice(Uuid::new_v4().as_bytes());
+    let mut digest = Vec::with_capacity(32);
+    digest.extend_from_slice(Uuid::new_v4().as_bytes());
+    digest.extend_from_slice(Uuid::new_v4().as_bytes());
+    format!(
+        "pbkdf2-sha256${}${}${}",
+        PasswordHash::ITERATIONS,
+        BASE64.encode(salt),
+        BASE64.encode(digest)
+    )
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -1154,7 +1213,18 @@ impl TokenService {
                 if !user.enabled {
                     return Err(AuthError::Unauthorized);
                 }
-                if !user.password_hash.verify(&user_ref.password) {
+                // The user-row verifier remains valid for the canonical
+                // bootstrap identity. Governance-registered credentials
+                // (SPEC-0052 check 12) are additional verifiers: disabling or
+                // rotating one removes it from the snapshot, so new
+                // authenticated exchanges with that credential fail here.
+                if !user.password_hash.verify(&user_ref.password)
+                    && !self
+                        .snapshot_guard()
+                        .enabled_credentials_for(&user.id)
+                        .iter()
+                        .any(|credential| credential.verifier.verify(&user_ref.password))
+                {
                     return Err(AuthError::Unauthorized);
                 }
                 user.id.clone()
@@ -1263,6 +1333,65 @@ impl TokenService {
         })
     }
 
+    /// Issues a project-scoped access token through the bounded native
+    /// administrative workflow (SPEC-0052 check 12 `governance:IssueProjectToken`).
+    ///
+    /// This path does not authenticate a credential: the caller is the
+    /// system-scoped operator authorized by the governance action policy. The
+    /// target principal and project must still exist and be enabled in the
+    /// durable snapshot, and the principal must hold at least one role
+    /// assignment in the project, so the issued token never fabricates scope.
+    ///
+    /// The EA profile caps the token lifetime: the effective TTL is
+    /// `min(configured_ttl, max_ttl)`, so `0 < exp - iat <= max_ttl` holds for
+    /// the immutable integer claims. `max_ttl` does not affect the credential
+    /// lifecycle, which is governed by its own reviewed policy.
+    pub fn issue_project_token(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        now: SystemTime,
+        max_ttl: Duration,
+    ) -> Result<(String, TokenResponse), AuthError> {
+        let roles = {
+            let snapshot = self.snapshot_guard();
+            let user = snapshot
+                .user_by_id(user_id)
+                .filter(|user| user.enabled)
+                .ok_or(AuthError::Unauthorized)?;
+            snapshot
+                .domain_by_id(&user.domain_id)
+                .filter(|domain| domain.enabled)
+                .ok_or(AuthError::Unauthorized)?;
+            let project = snapshot
+                .project_by_id(project_id)
+                .filter(|project| project.enabled)
+                .ok_or(AuthError::Unauthorized)?;
+            snapshot
+                .domain_by_id(&project.domain_id)
+                .filter(|domain| domain.enabled)
+                .ok_or(AuthError::Unauthorized)?;
+            let roles = snapshot.role_names_for(user_id, project_id);
+            if roles.is_empty() {
+                return Err(AuthError::Unauthorized);
+            }
+            roles
+        };
+        let effective_ttl = self.token_ttl.min(max_ttl);
+        if effective_ttl.is_zero() {
+            return Err(AuthError::InvalidRequest);
+        }
+        self.issue_with_scope_and_ttl(
+            user_id,
+            TokenScope::Project(project_id.to_owned()),
+            &roles,
+            "governance",
+            None,
+            now,
+            effective_ttl,
+        )
+    }
+
     fn issue_scoped(
         &self,
         user_id: &str,
@@ -1311,6 +1440,30 @@ impl TokenService {
         external_expires_at: Option<u64>,
         now: SystemTime,
     ) -> Result<(String, TokenResponse), AuthError> {
+        self.issue_with_scope_and_ttl(
+            user_id,
+            scope,
+            roles,
+            method,
+            external_expires_at,
+            now,
+            self.token_ttl,
+        )
+    }
+
+    // The bounded-issuance split keeps the call sites readable; the grouped
+    // TTL parameter is deliberate (EA profile cap vs configured TTL).
+    #[allow(clippy::too_many_arguments)]
+    fn issue_with_scope_and_ttl(
+        &self,
+        user_id: &str,
+        scope: TokenScope,
+        roles: &[(String, String)],
+        method: &str,
+        external_expires_at: Option<u64>,
+        now: SystemTime,
+        ttl: Duration,
+    ) -> Result<(String, TokenResponse), AuthError> {
         let issued = now
             .duration_since(UNIX_EPOCH)
             .map_err(|_| AuthError::InvalidRequest)?
@@ -1319,7 +1472,7 @@ impl TokenService {
             return Err(AuthError::Unauthorized);
         }
         let expires = issued
-            .saturating_add(self.token_ttl.as_secs())
+            .saturating_add(ttl.as_secs())
             .min(external_expires_at.unwrap_or(u64::MAX));
         if expires <= issued {
             return Err(AuthError::Unauthorized);
@@ -1967,6 +2120,21 @@ async fn load_snapshot(store: &dyn IdentityRepository) -> Result<IdentitySnapsho
             },
         )
         .collect();
+    let credentials = store
+        .list_governance_credentials()
+        .await
+        .map_err(map_error)?
+        .into_iter()
+        .map(
+            |record: o3k_store::GovernanceCredentialRecord| SnapshotCredential {
+                id: record.id,
+                principal_id: record.principal_id,
+                kind: record.kind,
+                verifier: PasswordHash::from_encoded(record.verifier),
+                enabled: record.status == "active",
+            },
+        )
+        .collect();
     let services = store
         .list_keystone_services()
         .await
@@ -2011,6 +2179,7 @@ async fn load_snapshot(store: &dyn IdentityRepository) -> Result<IdentitySnapsho
         assignments,
         federated_bindings,
         operator_assignments,
+        credentials,
         services,
         endpoints,
         regions,
@@ -2313,6 +2482,7 @@ mod tests {
                 profile: "operator-console".to_owned(),
                 enabled: true,
             }],
+            credentials: Vec::new(),
             services: vec![
                 SnapshotService {
                     id: "identity".to_owned(),
@@ -3488,6 +3658,481 @@ mod tests {
             verified.scope,
             TokenScope::Project("eba29e2d-53de-461d-ae91-ede7402713cb".to_owned())
         );
+        Ok(())
+    }
+
+    // ── SPEC-0052 check 12: governance credential auth + bounded issuance ──
+
+    fn service_with_governance_credential(
+        credential_enabled: bool,
+    ) -> Result<TokenService, AuthError> {
+        let mut snapshot = service_with_snapshot()?.snapshot().clone();
+        snapshot.users.push(SnapshotUser {
+            id: "qualification-user".to_owned(),
+            domain_id: "default".to_owned(),
+            name: "qualification".to_owned(),
+            // The workflow-created user row carries a random unusable verifier;
+            // authentication runs through the registered credential only.
+            password_hash: PasswordHash::derive_with_iterations_for_testing(
+                "not-the-credential-secret",
+                1_000,
+            )?,
+            enabled: true,
+        });
+        snapshot.projects.push(SnapshotProject {
+            id: "qualification-project".to_owned(),
+            domain_id: "default".to_owned(),
+            name: "qualification".to_owned(),
+            enabled: true,
+        });
+        snapshot.assignments.push(SnapshotAssignment {
+            user_id: "qualification-user".to_owned(),
+            project_id: "qualification-project".to_owned(),
+            role_id: "member".to_owned(),
+        });
+        snapshot.credentials.push(SnapshotCredential {
+            id: "credential-1".to_owned(),
+            principal_id: "qualification-user".to_owned(),
+            kind: "password".to_owned(),
+            verifier: PasswordHash::derive_with_iterations_for_testing("credential-secret", 1_000)?,
+            enabled: credential_enabled,
+        });
+        TokenService::from_snapshot(
+            snapshot,
+            Secret::new("a-secure-signing-key-with-at-least-32-bytes".to_owned()),
+            Duration::from_secs(3600),
+        )
+    }
+
+    fn qualification_password_request(password: &str) -> TokenRequest {
+        TokenRequest {
+            auth: Auth {
+                identity: Identity {
+                    methods: vec!["password".to_owned()],
+                    token: None,
+                    password: Some(PasswordIdentity {
+                        user: UserReference {
+                            id: Some("qualification-user".to_owned()),
+                            name: None,
+                            domain: None,
+                            password: password.to_owned(),
+                        },
+                    }),
+                },
+                scope: Some(ScopeRequest::Structured(StructuredScope {
+                    project: Some(ProjectReference {
+                        id: Some("qualification-project".to_owned()),
+                        name: None,
+                        domain: None,
+                    }),
+                })),
+            },
+        }
+    }
+
+    #[test]
+    fn governance_credential_authenticates_and_disable_blocks_new_exchanges()
+    -> Result<(), AuthError> {
+        let service = service_with_governance_credential(true)?;
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        let (token, _) =
+            service.issue(&qualification_password_request("credential-secret"), now)?;
+        let verified = service.verify(&token, now)?;
+        assert_eq!(verified.user_id, "qualification-user");
+        assert_eq!(
+            verified.scope,
+            TokenScope::Project("qualification-project".to_owned())
+        );
+
+        // A wrong secret is rejected even though the user-row verifier also
+        // does not match it.
+        assert!(matches!(
+            service.issue(&qualification_password_request("wrong"), now),
+            Err(AuthError::Unauthorized)
+        ));
+
+        // Disabling the credential (snapshot reload semantics) rejects newly
+        // authenticated exchanges with that credential.
+        let disabled = service_with_governance_credential(false)?;
+        assert!(matches!(
+            disabled.issue(&qualification_password_request("credential-secret"), now),
+            Err(AuthError::Unauthorized)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn governance_project_token_is_bounded_and_fail_closed() -> Result<(), AuthError> {
+        let service = service_with_governance_credential(true)?;
+        let now = UNIX_EPOCH + Duration::from_secs(10_000);
+
+        // EA profile bound: 0 < exp - iat <= 900 even though the configured
+        // token TTL is one hour.
+        let (token, response) = service.issue_project_token(
+            "qualification-user",
+            "qualification-project",
+            now,
+            Duration::from_secs(900),
+        )?;
+        let verified = service.verify(&token, now)?;
+        assert!(verified.expires > verified.issued);
+        assert!(
+            verified.expires - verified.issued <= 900,
+            "EA access-token bound violated: {} - {} = {}",
+            verified.expires,
+            verified.issued,
+            verified.expires - verified.issued
+        );
+        assert_eq!(verified.method, "governance");
+        assert_eq!(
+            response.token.project().map(|project| project.id.as_str()),
+            Some("qualification-project")
+        );
+
+        // A shorter configured TTL wins (still within the EA bound).
+        let short_ttl = TokenService::from_snapshot(
+            service.snapshot().clone(),
+            Secret::new("a-secure-signing-key-with-at-least-32-bytes".to_owned()),
+            Duration::from_secs(300),
+        )?;
+        let (short, _) = short_ttl.issue_project_token(
+            "qualification-user",
+            "qualification-project",
+            now,
+            Duration::from_secs(900),
+        )?;
+        let short_verified = short_ttl.verify(&short, now)?;
+        assert_eq!(short_verified.expires - short_verified.issued, 300);
+
+        // A zero cap is a bounded rejection.
+        assert!(matches!(
+            service.issue_project_token(
+                "qualification-user",
+                "qualification-project",
+                now,
+                Duration::ZERO,
+            ),
+            Err(AuthError::InvalidRequest)
+        ));
+
+        // No membership, disabled principal, and disabled project fail closed.
+        assert!(matches!(
+            service.issue_project_token(
+                "cinder",
+                "qualification-project",
+                now,
+                Duration::from_secs(900)
+            ),
+            Err(AuthError::Unauthorized)
+        ));
+        let mut disabled_user = service.snapshot().clone();
+        disabled_user
+            .users
+            .iter_mut()
+            .find(|user| user.id == "qualification-user")
+            .ok_or(AuthError::InvalidRequest)?
+            .enabled = false;
+        let disabled_user_service = TokenService::from_snapshot(
+            disabled_user,
+            Secret::new("a-secure-signing-key-with-at-least-32-bytes".to_owned()),
+            Duration::from_secs(3600),
+        )?;
+        assert!(matches!(
+            disabled_user_service.issue_project_token(
+                "qualification-user",
+                "qualification-project",
+                now,
+                Duration::from_secs(900),
+            ),
+            Err(AuthError::Unauthorized)
+        ));
+        let mut disabled_project = service.snapshot().clone();
+        disabled_project
+            .projects
+            .iter_mut()
+            .find(|project| project.id == "qualification-project")
+            .ok_or(AuthError::InvalidRequest)?
+            .enabled = false;
+        let disabled_project_service = TokenService::from_snapshot(
+            disabled_project,
+            Secret::new("a-secure-signing-key-with-at-least-32-bytes".to_owned()),
+            Duration::from_secs(3600),
+        )?;
+        assert!(matches!(
+            disabled_project_service.issue_project_token(
+                "qualification-user",
+                "qualification-project",
+                now,
+                Duration::from_secs(900),
+            ),
+            Err(AuthError::Unauthorized)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn disabled_identity_rejects_already_issued_tokens() -> Result<(), AuthError> {
+        // SPEC-0020 disabled-identity validation: disabling the principal or
+        // the project rejects validation/authorization of already-issued
+        // tokens, separately from membership removal.
+        let service = service_with_governance_credential(true)?;
+        let now = UNIX_EPOCH + Duration::from_secs(20_000);
+        let (token, _) = service.issue_project_token(
+            "qualification-user",
+            "qualification-project",
+            now,
+            Duration::from_secs(900),
+        )?;
+        assert!(service.verify(&token, now).is_ok());
+
+        let mut disabled_user = service.snapshot().clone();
+        disabled_user
+            .users
+            .iter_mut()
+            .find(|user| user.id == "qualification-user")
+            .ok_or(AuthError::InvalidRequest)?
+            .enabled = false;
+        let user_service = TokenService::from_snapshot(
+            disabled_user,
+            Secret::new("a-secure-signing-key-with-at-least-32-bytes".to_owned()),
+            Duration::from_secs(3600),
+        )?;
+        assert!(matches!(
+            user_service.verify(&token, now),
+            Err(AuthError::InvalidToken)
+        ));
+
+        let mut disabled_project = service.snapshot().clone();
+        disabled_project
+            .projects
+            .iter_mut()
+            .find(|project| project.id == "qualification-project")
+            .ok_or(AuthError::InvalidRequest)?
+            .enabled = false;
+        let project_service = TokenService::from_snapshot(
+            disabled_project,
+            Secret::new("a-secure-signing-key-with-at-least-32-bytes".to_owned()),
+            Duration::from_secs(3600),
+        )?;
+        assert!(matches!(
+            project_service.verify(&token, now),
+            Err(AuthError::InvalidToken)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn membership_removal_keeps_owner_scoped_authority_until_expiry() -> Result<(), AuthError> {
+        // SPEC-0044 existing-token semantics: removing the last membership
+        // prevents new scoped issuance immediately, while an already-issued
+        // token is bounded only by its (EA-capped) expiry.
+        let service = service_with_governance_credential(true)?;
+        let now = UNIX_EPOCH + Duration::from_secs(30_000);
+        let (token, _) = service.issue_project_token(
+            "qualification-user",
+            "qualification-project",
+            now,
+            Duration::from_secs(900),
+        )?;
+
+        let mut removed = service.snapshot().clone();
+        removed
+            .assignments
+            .retain(|assignment| assignment.user_id != "qualification-user");
+        let removed_service = TokenService::from_snapshot(
+            removed,
+            Secret::new("a-secure-signing-key-with-at-least-32-bytes".to_owned()),
+            Duration::from_secs(3600),
+        )?;
+
+        // New issuance no longer acquires the project scope.
+        assert!(matches!(
+            removed_service.issue_project_token(
+                "qualification-user",
+                "qualification-project",
+                now,
+                Duration::from_secs(900),
+            ),
+            Err(AuthError::Unauthorized)
+        ));
+        // Role re-derivation drops the membership roles...
+        let details = removed_service.verify_details(&token, now)?;
+        assert!(details.token.roles().is_empty());
+        // ...while the token itself stays valid until its recorded expiry.
+        let verified = removed_service.verify(&token, now)?;
+        let now_secs = now
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| AuthError::InvalidRequest)?
+            .as_secs();
+        assert_eq!(verified.expires, now_secs + 900);
+        assert!(matches!(
+            removed_service.verify(&token, UNIX_EPOCH + Duration::from_secs(30_000 + 901)),
+            Err(AuthError::ExpiredToken)
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reload_picks_up_credential_disable() -> Result<(), AuthError> {
+        use o3k_store::governance::{
+            GOVERNANCE_CREDENTIAL_KIND_PASSWORD, GOVERNANCE_CREDENTIAL_STATUS_ACTIVE,
+            GOVERNANCE_DELIVERY_DELIVERED, GOVERNANCE_DELIVERY_PENDING, GovernanceRepository,
+        };
+        let store = Arc::new(
+            o3k_store::testkit::open_memory()
+                .await
+                .map_err(|_| AuthError::IdentityUnavailable)?,
+        );
+        seed_identity_defaults(
+            store.as_ref(),
+            &BootstrapConfig {
+                catalog_endpoint: "http://127.0.0.1:8080".to_owned(),
+                bootstrap_password: Secret::new("password".to_owned()),
+                cinder_password: None,
+                cinder_endpoint: None,
+                pbkdf2_iterations: 1_000,
+                extra_projects: Vec::new(),
+            },
+        )
+        .await
+        .map_err(|_| AuthError::IdentityUnavailable)?;
+        store
+            .insert_keystone_user(&o3k_store::KeystoneUserRecord {
+                id: "qualification-user".to_owned(),
+                domain_id: "default".to_owned(),
+                name: "qualification".to_owned(),
+                password_hash: PasswordHash::derive_with_iterations("placeholder", 1_000)
+                    .map_err(|_| AuthError::IdentityUnavailable)?
+                    .encoded()
+                    .to_owned(),
+                email: None,
+                enabled: true,
+                created_at: now_rfc3339(),
+            })
+            .await
+            .map_err(|_| AuthError::IdentityUnavailable)?;
+        store
+            .insert_keystone_project(&o3k_store::KeystoneProjectRecord {
+                id: "qualification-project".to_owned(),
+                domain_id: "default".to_owned(),
+                name: "qualification".to_owned(),
+                description: None,
+                enabled: true,
+                created_at: now_rfc3339(),
+            })
+            .await
+            .map_err(|_| AuthError::IdentityUnavailable)?;
+        store
+            .insert_keystone_role_assignment(&o3k_store::KeystoneRoleAssignmentRecord {
+                id: "assignment-qualification-1".to_owned(),
+                user_id: "qualification-user".to_owned(),
+                project_id: "qualification-project".to_owned(),
+                role_id: "member".to_owned(),
+                created_at: now_rfc3339(),
+            })
+            .await
+            .map_err(|_| AuthError::IdentityUnavailable)?;
+        let verifier = PasswordHash::derive_with_iterations("credential-secret", 1_000)
+            .map_err(|_| AuthError::IdentityUnavailable)?;
+        let service = TokenService::load(
+            store.clone(),
+            Secret::new("a-secure-signing-key-with-at-least-32-bytes".to_owned()),
+            Duration::from_secs(3600),
+        )
+        .await?;
+        let now = SystemTime::now();
+        assert!(matches!(
+            service.issue(&qualification_password_request("credential-secret"), now),
+            Err(AuthError::Unauthorized)
+        ));
+
+        // Register the credential durably through the governance repository,
+        // reload, and authentication works.
+        let timestamp = now_rfc3339();
+        let audit = |tag: &str| o3k_store::AuditEventRecord {
+            event_id: format!("credential-audit-{tag}"),
+            timestamp: timestamp.clone(),
+            request_id: format!("credential-request-{tag}"),
+            audit_id: format!("credential-audit-id-{tag}"),
+            principal_id: "operator".to_owned(),
+            principal_kind: "user".to_owned(),
+            effective_scope: "system".to_owned(),
+            service: "governance".to_owned(),
+            action: "governance:ManageCredential".to_owned(),
+            resource_type: Some("governance:governance".to_owned()),
+            resource_id: Some("credential-1".to_owned()),
+            owner_scope: Some("system".to_owned()),
+            operation_id: Some(format!("credential-operation-{tag}")),
+            outcome: "succeeded".to_owned(),
+            reason_category: None,
+        };
+        let request = |tag: &str| o3k_store::GovernanceRequestRecord {
+            request_id: format!("credential-request-{tag}"),
+            action: "governance:ManageCredential".to_owned(),
+            fingerprint: format!("credential-fingerprint-{tag}"),
+            operation_id: format!("credential-operation-{tag}"),
+            response_json: "{}".to_owned(),
+            created_at: timestamp.clone(),
+        };
+        let credential = o3k_store::GovernanceCredentialRecord {
+            id: "credential-1".to_owned(),
+            principal_id: "qualification-user".to_owned(),
+            kind: GOVERNANCE_CREDENTIAL_KIND_PASSWORD.to_owned(),
+            verifier: verifier.encoded().to_owned(),
+            status: GOVERNANCE_CREDENTIAL_STATUS_ACTIVE.to_owned(),
+            delivery_state: GOVERNANCE_DELIVERY_PENDING.to_owned(),
+            created_at: timestamp.clone(),
+            updated_at: timestamp.clone(),
+        };
+        assert!(
+            store
+                .create_governance_credential_with_audit(
+                    &credential,
+                    &audit("create"),
+                    &request("create"),
+                )
+                .await
+                .map_err(|_| AuthError::IdentityUnavailable)?
+        );
+        assert!(
+            store
+                .mark_governance_credential_delivered("credential-1", &timestamp)
+                .await
+                .map_err(|_| AuthError::IdentityUnavailable)?
+        );
+        service.reload(store.clone()).await?;
+        let (token, _) =
+            service.issue(&qualification_password_request("credential-secret"), now)?;
+        assert!(service.verify(&token, now).is_ok());
+        assert_eq!(
+            store
+                .get_governance_credential("credential-1")
+                .await
+                .map_err(|_| AuthError::IdentityUnavailable)?
+                .map(|record| record.delivery_state),
+            Some(GOVERNANCE_DELIVERY_DELIVERED.to_owned())
+        );
+
+        // Disabling the credential plus reload blocks new exchanges, while the
+        // already-issued token is unaffected (credential disable does not
+        // revoke issued tokens).
+        assert!(
+            store
+                .disable_governance_credential_with_audit(
+                    "credential-1",
+                    &audit("disable"),
+                    &request("disable"),
+                    &timestamp,
+                )
+                .await
+                .map_err(|_| AuthError::IdentityUnavailable)?
+        );
+        service.reload(store.clone()).await?;
+        assert!(matches!(
+            service.issue(&qualification_password_request("credential-secret"), now),
+            Err(AuthError::Unauthorized)
+        ));
+        assert!(service.verify(&token, now).is_ok());
         Ok(())
     }
 }

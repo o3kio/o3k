@@ -61,6 +61,7 @@
     "migrations/0056_bootstrap_agent_epochs.sql": "e73dd97353448c7700f1d9835b5ea5c0f9913fdffd790f69b20671797ec09b76",
     "migrations/0057_canonical_volume_operation_reference.sql": "d4d3c8d966e14c5d353323d38f1c5aca29f207298787c9a0415a78db508b0c76",
     "migrations/0058_agent_command_operation_resource.sql": "c975b9a74a4c89f8c5f404aeafe6a01e1e4e5b92aa8ad645b4de3ba76e89a8d1",
+    "migrations/0059_governance_admin_workflow.sql": "a33541d3f3214b72a33f15f7f4e13720a995fe681f0ab91fcc86eecb528b6f64",
     "migrations_postgres/0001_initial.sql": "f462a76803a706b0fcd7a83050672e00599da654aa8910f467fca63de1b31d56",
     "migrations_postgres/0002_coordination.sql": "74bb6f71c6023e879ae45adaf7c044f657e977d5152a078ca545263ec65932d6",
     "migrations_postgres/0003_network_intents.sql": "b14343337e1e74fba60cfe1c174fea0b7587bcf4b987ae03853f7e0b1edf36ce",
@@ -101,7 +102,8 @@
     "migrations_postgres/0038_enrollment_results.sql": "536cc5206c13cdedb14452756a37afa008fe8fe58fe00753e42b3ce3d3e32563",
     "migrations_postgres/0039_bootstrap_agent_epochs.sql": "f8d5611a3fce76563a2c9f2a9e2ac5b1640822108044b5a028b5264b4c7442a9",
     "migrations_postgres/0057_canonical_volume_operation_reference.sql": "b6f5e38ac33a3f4b636754bfff62e9ce7999ac6f0f3bd561965385eee1b2edcb",
-    "migrations_postgres/0058_agent_command_operation_resource.sql": "cf89d76570a9a15468dc537fe2a174da46a29226ff66aa355201387e4bf3a9d0"
+    "migrations_postgres/0058_agent_command_operation_resource.sql": "cf89d76570a9a15468dc537fe2a174da46a29226ff66aa355201387e4bf3a9d0",
+    "migrations_postgres/0059_governance_admin_workflow.sql": "ec0bb0e7495987afd96726a731a54f37d2e35634b0cc46f58d0d19ce9a0e88ac"
   },
   "repositories": [
     {
@@ -964,6 +966,66 @@
         "0009_resource_relationships",
         "0021_canonical_operation_integrity",
         "0026_resource_relationships"
+      ]
+    },
+    {
+      "repository_id": "governance",
+      "state_family": "iam_and_security_scope",
+      "empty_state_included": false,
+      "sqlite_objects": [
+        {
+          "kind": "table",
+          "schema": "main",
+          "name": "governance_credentials",
+          "definition_sha256": "e11726b1e17e45577617ec2e130655ddab90576abab2f32cf1422e2f4d07baae"
+        },
+        {
+          "kind": "table",
+          "schema": "main",
+          "name": "governance_requests",
+          "definition_sha256": "781903bdeb2d4a2a9308098b65409cfd43c21cc2e9c298bf3b04475ae09a0bd8"
+        },
+        {
+          "kind": "index",
+          "schema": "main",
+          "name": "idx_governance_credentials_active_principal",
+          "definition_sha256": "5948b00b2dc58278b64437a4b0fe1aceb98552313d56f83ab750b8103b758b8d"
+        },
+        {
+          "kind": "index",
+          "schema": "main",
+          "name": "idx_governance_credentials_principal",
+          "definition_sha256": "7ef4901d2cd3bf39ba1e4193520e82d427fdf42f2a148ff31672d49d74451bb6"
+        }
+      ],
+      "postgres_objects": [
+        {
+          "kind": "table",
+          "schema": "public",
+          "name": "governance_credentials",
+          "definition_sha256": "9743428aa63a2d893fb752126a012cb248029e24f1bbadab2091fa94918ea1dc"
+        },
+        {
+          "kind": "table",
+          "schema": "public",
+          "name": "governance_requests",
+          "definition_sha256": "781903bdeb2d4a2a9308098b65409cfd43c21cc2e9c298bf3b04475ae09a0bd8"
+        },
+        {
+          "kind": "index",
+          "schema": "public",
+          "name": "idx_governance_credentials_active_principal",
+          "definition_sha256": "5948b00b2dc58278b64437a4b0fe1aceb98552313d56f83ab750b8103b758b8d"
+        },
+        {
+          "kind": "index",
+          "schema": "public",
+          "name": "idx_governance_credentials_principal",
+          "definition_sha256": "7ef4901d2cd3bf39ba1e4193520e82d427fdf42f2a148ff31672d49d74451bb6"
+        }
+      ],
+      "migration_ids": [
+        "0059_governance_admin_workflow"
       ]
     },
     {
@@ -2430,7 +2492,8 @@
         "0055_enrollment_results",
         "0056_bootstrap_agent_epochs",
         "0057_canonical_volume_operation_reference",
-        "0058_agent_command_operation_resource"
+        "0058_agent_command_operation_resource",
+        "0059_governance_admin_workflow"
       ]
     },
     {
