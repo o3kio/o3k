@@ -1620,7 +1620,7 @@ async fn orphaned_bound_endpoint_is_unbound_then_released_by_the_shipped_sweep()
         !harness.port_present(port).await,
         "the shipped sweep did not delete the unbound orphan"
     );
-    let report = sweep_reports().last().cloned().unwrap_or_default();
+    let report = sweep_reports().first().cloned().unwrap_or_default();
     assert!(
         report_field(&report, "released") >= 1,
         "the sweep must have released the bound orphan: {report}"
@@ -2479,7 +2479,7 @@ async fn postgres_bound_orphan_is_unbound_and_released_by_the_shipped_sweep()
         !restarted.port_present(port).await,
         "the shipped sweep did not delete the PostgreSQL bound orphan"
     );
-    let report = sweep_reports().last().cloned().unwrap_or_default();
+    let report = sweep_reports().first().cloned().unwrap_or_default();
     assert!(
         report_field(&report, "released") >= 1,
         "the sweep must have released the bound orphan: {report}"
