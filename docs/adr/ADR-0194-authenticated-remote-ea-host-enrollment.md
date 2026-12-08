@@ -262,14 +262,17 @@ Each journal record binds the attempt identity, installation and site IDs,
 canonical agent ID and epoch, CSR fingerprint, CA identity and signing-key
 identity, certificate serial, immutable validity/expiration timestamps,
 issuance result, lifecycle status, and bounded audit metadata. The issuer
-validates every supplied tuple field against its durable grant/attempt input
-before signing. It persists intent before signing and the completed certificate
-result before returning any certificate bytes outside the issuer. Equivalent
-authorized retries return that exact persisted result. Conflicting identity,
-CSR, CA/key, or attempt bindings reject before signing. An unknown outcome is
-observed by exact attempt identity before any continuation; an unresolved
-attempt is preserved and fails closed. The issuer never blindly repeats a
-signing operation whose outcome is uncertain.
+derives installation and site identity from root-protected local installation
+state, not caller-supplied values. Before contacting it, the controller
+validates the resent CSR and full agent/epoch/fingerprint tuple against the
+original durable grant. The issuer durably binds that exact authorized attempt,
+allocates a serial under a durable uniqueness constraint, and rejects any
+conflicting attempt before signing. It persists intent before signing and the
+completed certificate result before returning any certificate bytes outside
+the issuer. Equivalent authorized retries return that exact persisted result.
+An unknown outcome is observed by exact attempt identity before any
+continuation; an unresolved attempt is preserved and fails closed. The issuer
+never blindly repeats a signing operation whose outcome is uncertain.
 
 The required crash/failure matrix covers: before intent persistence; after
 intent persistence; during signing; after signing but before result persistence;
