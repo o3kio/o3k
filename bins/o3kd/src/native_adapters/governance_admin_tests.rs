@@ -1,7 +1,7 @@
 //! SPEC-0052 check 12 adapter tests: the bounded native administrative IAM
 //! workflow exercised against a real durable store and the real identity
 //! snapshot. These tests prove the authority boundary the issue is about:
-//! durable replay, one-time secret delivery, TTL bounds, membership and
+//! durable replay, at-most-once secret disclosure, TTL bounds, membership and
 //! disable semantics, and secret-free audit — not mock repetitions.
 
 #[cfg(test)]
@@ -22,7 +22,7 @@ mod governance_admin_workflow_tests {
     };
     use o3k_store::governance::{
         GOVERNANCE_CREDENTIAL_KIND_PASSWORD, GOVERNANCE_CREDENTIAL_STATUS_ACTIVE,
-        GOVERNANCE_DELIVERY_PENDING, GovernanceRepository,
+        GOVERNANCE_DISCLOSURE_PENDING, GovernanceRepository,
     };
     use o3k_store::port::service_repos::IdentityRepository;
     use o3k_store::{GovernanceCredentialRecord, GovernanceRequestRecord, O3kStore};
@@ -240,12 +240,13 @@ mod governance_admin_workflow_tests {
         let (project_id, principal_id, credential_id, secret) =
             provision_member(&adapter, "e2e").await;
 
-        // Credential secret was delivered exactly once with delivery state.
+        // The application committed authorization for one secret-bearing
+        // response; client receipt is outside this observable state.
         let credential = adapter
             .show_credential(&credential_id)
             .await
             .expect("show credential");
-        assert_eq!(credential["delivery_state"], "delivered");
+        assert_eq!(credential["disclosure_state"], "disclosure-committed");
         assert_eq!(credential["status"], "active");
         assert!(credential.get("secret").is_none());
         assert!(!credential.to_string().contains(&secret));
@@ -309,7 +310,7 @@ mod governance_admin_workflow_tests {
 
     #[tokio::test]
     async fn equivalent_retries_return_original_results_and_key_reuse_conflicts() {
-        let (_store, adapter, _identity) = testbed().await;
+        let (store, adapter, _identity) = testbed().await;
 
         let request = CreateProjectRequest {
             request_id: "key-1".to_owned(),
@@ -342,8 +343,9 @@ mod governance_admin_workflow_tests {
             .await;
         assert!(matches!(conflict, Err(GovernanceAdminError::Conflict)));
 
-        // Token issuance replays return the original durable result,
-        // including the originally issued token.
+        // Token issuance replays return the original token while the durable
+        // request record contains only the immutable claims needed to rebuild
+        // it, never the bearer value itself.
         let project_id = first["project"]["id"].as_str().unwrap().to_owned();
         let principal = create_test_principal(&adapter, "key-2", "qa-replay-user").await;
         let principal_id = principal["principal"]["id"].as_str().unwrap().to_owned();
@@ -351,20 +353,35 @@ mod governance_admin_workflow_tests {
         assign_membership(&adapter, "key-4", &principal_id, &project_id).await;
         let issue = IssueProjectTokenRequest {
             request_id: "key-5".to_owned(),
-            principal_id,
-            project_id,
+            principal_id: principal_id.clone(),
+            project_id: project_id.clone(),
         };
         let issue_body = to_body(&issue);
-        let first_issue = adapter
-            .issue_project_token(&operator_context(), &issue, &issue_body)
-            .await
-            .expect("issue token");
+        let auth_a = operator_context();
+        let auth_b = operator_context();
+        let (first_issue, concurrent_issue) = tokio::join!(
+            adapter.issue_project_token(&auth_a, &issue, &issue_body),
+            adapter.issue_project_token(&auth_b, &issue, &issue_body),
+        );
+        let first_issue = first_issue.expect("issue token");
+        let concurrent_issue = concurrent_issue.expect("concurrent issue replay");
         let replay_issue = adapter
             .issue_project_token(&operator_context(), &issue, &issue_body)
             .await
             .expect("replay issue token");
         assert_eq!(first_issue, replay_issue);
         assert_eq!(first_issue["token"], replay_issue["token"]);
+        assert_eq!(first_issue, concurrent_issue);
+        let stored = store
+            .get_governance_request("key-5")
+            .await
+            .expect("read token request")
+            .expect("token request is pinned");
+        assert!(
+            !stored
+                .response_json
+                .contains(first_issue["token"].as_str().unwrap())
+        );
     }
 
     #[tokio::test]
@@ -404,15 +421,14 @@ mod governance_admin_workflow_tests {
     }
 
     #[tokio::test]
-    async fn crash_before_response_leaves_delivery_uncertain_and_rotation_recovers() {
+    async fn crash_before_response_leaves_disclosure_uncertain_and_rotation_recovers() {
         let (store, adapter, identity) = testbed().await;
         let principal = create_test_principal(&adapter, "crash-1", "qa-crash-user").await;
         let principal_id = principal["principal"]["id"].as_str().unwrap().to_owned();
 
-        // Simulate the crash window: the create transaction committed with a
-        // `pending` delivery, then the process died before marking the
-        // response delivered. The durable request pin is the pre-delivery,
-        // secret-free response.
+        // Simulate an interrupted issuance before disclosure commitment: the
+        // create transaction committed with a `pending` record, then the
+        // process ended. The durable request pin is secret-free.
         let secret = o3k_identity::generate_credential_secret();
         let verifier =
             o3k_identity::PasswordHash::derive(secret.expose()).expect("derive verifier");
@@ -423,7 +439,7 @@ mod governance_admin_workflow_tests {
             kind: GOVERNANCE_CREDENTIAL_KIND_PASSWORD.to_owned(),
             verifier: verifier.encoded().to_owned(),
             status: GOVERNANCE_CREDENTIAL_STATUS_ACTIVE.to_owned(),
-            delivery_state: GOVERNANCE_DELIVERY_PENDING.to_owned(),
+            disclosure_state: GOVERNANCE_DISCLOSURE_PENDING.to_owned(),
             created_at: timestamp.clone(),
             updated_at: timestamp.clone(),
         };
@@ -436,7 +452,7 @@ mod governance_admin_workflow_tests {
             operation_id: "crash-operation".to_owned(),
             response_json: serde_json::json!({
                 "operation_id": "crash-operation",
-                "credential": {"id": "credential-crashed", "delivery_state": "pending"},
+                "credential": {"id": "credential-crashed", "disclosure_state": "pending"},
             })
             .to_string(),
             created_at: timestamp.clone(),
@@ -466,7 +482,7 @@ mod governance_admin_workflow_tests {
         );
 
         // Startup recovery promotes the surviving pending record; the secret
-        // is never redeliverable.
+        // is never disclosed again.
         let reconciled = adapter
             .recover_uncertain_deliveries()
             .await
@@ -476,7 +492,7 @@ mod governance_admin_workflow_tests {
             .show_credential("credential-crashed")
             .await
             .expect("show uncertain credential");
-        assert_eq!(shown["delivery_state"], "delivery-uncertain");
+        assert_eq!(shown["disclosure_state"], "disclosure-uncertain");
 
         // An equivalent retry answers with the durable (secret-free) result.
         let replay_request = CreateCredentialRequest {
@@ -495,7 +511,7 @@ mod governance_admin_workflow_tests {
         assert!(replay.get("secret").is_none());
 
         // Rotation is the separate, explicitly authorized recovery: a new
-        // credential is delivered exactly once with the replacement secret.
+        // credential is disclosure-committed exactly once with the replacement secret.
         let rotate_request = CredentialActionRequest {
             request_id: "crash-rotate".to_owned(),
         };
@@ -508,10 +524,10 @@ mod governance_admin_workflow_tests {
             )
             .await
             .expect("rotate uncertain credential");
-        let new_secret = rotated["secret"].as_str().expect("new secret delivered");
+        let new_secret = rotated["secret"].as_str().expect("new secret disclosure-committed");
         assert_ne!(new_secret, secret.expose());
         let new_credential_id = rotated["credential"]["id"].as_str().unwrap().to_owned();
-        assert_eq!(rotated["credential"]["delivery_state"], "delivered");
+        assert_eq!(rotated["credential"]["disclosure_state"], "disclosure-committed");
         assert_eq!(rotated["credential"]["status"], "active");
 
         // The old credential is disabled; the new one authenticates.
@@ -647,14 +663,25 @@ mod governance_admin_workflow_tests {
         assert!(identity.auth_context(&token, now).is_err());
         let reissue = IssueProjectTokenRequest {
             request_id: "pdis-reissue".to_owned(),
-            principal_id,
-            project_id,
+            principal_id: principal_id.clone(),
+            project_id: project_id.clone(),
         };
         let conflict = adapter
             .issue_project_token(&operator_context(), &reissue, &to_body(&reissue))
             .await;
         assert!(matches!(
             conflict,
+            Err(GovernanceAdminError::InvalidReference)
+        ));
+        let replay = IssueProjectTokenRequest {
+            request_id: "pdis-token".to_owned(),
+            principal_id: principal_id.clone(),
+            project_id: project_id.clone(),
+        };
+        assert!(matches!(
+            adapter
+                .issue_project_token(&operator_context(), &replay, &to_body(&replay))
+                .await,
             Err(GovernanceAdminError::InvalidReference)
         ));
     }
@@ -682,14 +709,25 @@ mod governance_admin_workflow_tests {
         assert!(identity.auth_context(&token, now).is_err());
         let reissue = IssueProjectTokenRequest {
             request_id: "jdis-reissue".to_owned(),
-            principal_id,
-            project_id,
+            principal_id: principal_id.clone(),
+            project_id: project_id.clone(),
         };
         let conflict = adapter
             .issue_project_token(&operator_context(), &reissue, &to_body(&reissue))
             .await;
         assert!(matches!(
             conflict,
+            Err(GovernanceAdminError::InvalidReference)
+        ));
+        let replay = IssueProjectTokenRequest {
+            request_id: "jdis-token".to_owned(),
+            principal_id: principal_id.clone(),
+            project_id: project_id.clone(),
+        };
+        assert!(matches!(
+            adapter
+                .issue_project_token(&operator_context(), &replay, &to_body(&replay))
+                .await,
             Err(GovernanceAdminError::InvalidReference)
         ));
     }
