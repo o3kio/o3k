@@ -47,9 +47,7 @@ struct ProcessLock {
 }
 fn process_lock(path: &Path) -> Result<ProcessLock, String> {
     let lock = path.with_extension("lock");
-    if path.exists() {
-        validate_journal_path(path)?;
-    }
+    validate_journal_parent(path)?;
     let fd = rustix::fs::open(
         &lock,
         rustix::fs::OFlags::RDWR
@@ -60,9 +58,7 @@ fn process_lock(path: &Path) -> Result<ProcessLock, String> {
     )
     .map_err(|_| "issuer journal lock unavailable")?;
     let file = std::fs::File::from(fd);
-    if path.exists() {
-        validate_journal_path(path)?;
-    }
+    validate_journal_parent(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -80,6 +76,35 @@ fn process_lock(path: &Path) -> Result<ProcessLock, String> {
         }
     }
     Err("issuer journal lock timeout".into())
+}
+
+fn validate_journal_parent(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err("issuer journal path is unsafe".into());
+    }
+    let parent = path.parent().ok_or("issuer journal unavailable")?;
+    let mut current = PathBuf::from("/");
+    for component in parent.components().skip(1) {
+        current.push(component);
+        let metadata =
+            std::fs::symlink_metadata(&current).map_err(|_| "issuer journal unavailable")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let mode = metadata.mode();
+            let is_final = current == parent;
+            let sticky_intermediate = !is_final && mode & 0o1000 != 0;
+            let expected_uid = if is_final { expected_owner_uid() } else { 0 };
+            if !metadata.file_type().is_dir()
+                || metadata.uid() != expected_uid
+                || (mode & 0o022 != 0 && !sticky_intermediate)
+                || (is_final && mode & 0o077 != 0)
+            {
+                return Err("issuer journal ownership unsafe".into());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn journal_path() -> PathBuf {
@@ -154,43 +179,16 @@ fn validate_journal_path(path: &Path) -> Result<(), String> {
     }
     #[cfg(not(test))]
     {
-        if !path.is_absolute() {
-            return Err("issuer journal path is unsafe".into());
-        }
+        validate_journal_parent(path)?;
         let anchor = path.with_extension("identity");
-        let installation = configured_identity(true, "test-installation")?;
-        let site = configured_identity(false, "test-site")?;
-        let expected_prefix = format!("schema=1\ninstallation={}\nsite={}\n", installation, site);
-        // Inspect the anchor without following links before reading it.
-        validate_protected_file(&anchor, 0)?;
-        match std::fs::read_to_string(&anchor) {
-            Ok(actual)
-                if actual.starts_with(&expected_prefix)
-                    && actual.contains("state=ready\n")
-                    && actual.contains("journal_uuid=")
-                    && path.exists() => {}
-            Ok(_) => return Err("issuer journal identity mismatch".into()),
-            Err(_) if path.exists() => return Err("issuer journal identity unavailable".into()),
-            Err(_) => return Err("issuer journal identity unavailable".into()),
+        if !path.exists() {
+            return Err("issuer journal identity unavailable".into());
         }
-        validate_protected_file(&anchor, 0)?;
-        let parent = path.parent().ok_or("issuer journal unavailable")?;
-        let mut current = PathBuf::from("/");
-        for component in parent.components().skip(1) {
-            current.push(component);
-            let meta =
-                std::fs::symlink_metadata(&current).map_err(|_| "issuer journal unavailable")?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                if !meta.file_type().is_dir()
-                    || meta.uid() != 0
-                    || meta.mode() & 0o022 != 0
-                    || (current == parent && meta.mode() & 0o077 != 0)
-                {
-                    return Err("issuer journal ownership unsafe".into());
-                }
-            }
+        let _identity = journal_identity(path)?;
+        let state =
+            std::fs::read_to_string(&anchor).map_err(|_| "issuer journal identity unavailable")?;
+        if !state.lines().any(|line| line == "state=ready") {
+            return Err("issuer journal identity unavailable".into());
         }
         let mut protected_files = vec![path.to_path_buf(), path.with_extension("lock")];
         for suffix in ["-wal", "-shm", "-journal"] {
@@ -225,114 +223,114 @@ fn validate_protected_file(path: &Path, expected_uid: u32) -> Result<(), String>
     Ok(())
 }
 
+fn validate_existing_journal_files(path: &Path) -> Result<(), String> {
+    validate_protected_file(path, expected_owner_uid())?;
+    validate_protected_file(&path.with_extension("lock"), expected_owner_uid())?;
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        validate_protected_file(&PathBuf::from(sidecar), expected_owner_uid())?;
+    }
+    Ok(())
+}
+
 fn journal_identity(
     path: &Path,
 ) -> Result<o3k_store::enrollment_issuer_journal::JournalIdentity, String> {
-    let text = std::fs::read_to_string(path.with_extension("identity"))
-        .map_err(|_| "issuer journal identity unavailable")?;
+    validate_journal_parent(path)?;
+    let anchor = path.with_extension("identity");
+    validate_protected_file(&anchor, expected_owner_uid())?;
+    let text =
+        std::fs::read_to_string(anchor).map_err(|_| "issuer journal identity unavailable")?;
+    let expected_installation = configured_identity(true, "test-installation")?;
+    let expected_site = configured_identity(false, "test-site")?;
+    let lines: Vec<_> = text.lines().collect();
+    if lines.len() != 5
+        || lines[0] != "schema=1"
+        || !matches!(lines[1], "state=initializing" | "state=ready")
+        || lines[2] != format!("installation={expected_installation}")
+        || lines[3] != format!("site={expected_site}")
+    {
+        return Err("issuer journal identity mismatch".into());
+    }
     let uuid = text
         .lines()
         .find_map(|line| line.strip_prefix("journal_uuid="))
         .ok_or("issuer journal identity unavailable")?;
+    if uuid.len() != 32 || !uuid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("issuer journal identity unavailable".into());
+    }
     Ok(o3k_store::enrollment_issuer_journal::JournalIdentity {
-        installation_id: configured_identity(true, "test-installation")?,
-        site_id: configured_identity(false, "test-site")?,
+        installation_id: expected_installation,
+        site_id: expected_site,
         journal_uuid: uuid.to_owned(),
     })
 }
 
 fn initialize_journal_for_issue(path: &Path) -> Result<(), String> {
-    if path.exists() {
-        let anchor = path.with_extension("identity");
+    validate_journal_parent(path)?;
+    let parent = path.parent().ok_or("issuer journal unavailable")?;
+    let anchor = path.with_extension("identity");
+    let existing_anchor = match std::fs::symlink_metadata(&anchor) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return Err("issuer journal identity unavailable".into()),
+    };
+    if existing_anchor {
         validate_protected_file(&anchor, expected_owner_uid())?;
-        let text =
-            std::fs::read_to_string(&anchor).map_err(|_| "issuer journal identity unavailable")?;
-        if text.contains("state=initializing\n") {
-            let identity = journal_identity(path)?;
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|_| "issuer journal unavailable")?;
-            runtime
-                .block_on(o3k_store::enrollment_issuer_journal::initialize(
-                    path, &identity,
-                ))
-                .map_err(str::to_owned)?;
-            let ready = text.replace("state=initializing", "state=ready");
-            let tmp = anchor.with_extension("identity.tmp");
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)
-                .map_err(|_| "issuer journal identity unavailable")?;
-            f.write_all(ready.as_bytes())
-                .map_err(|_| "issuer journal identity unavailable")?;
-            f.sync_all()
-                .map_err(|_| "issuer journal identity unavailable")?;
-            std::fs::rename(tmp, anchor).map_err(|_| "issuer journal identity unavailable")?;
-        }
-        return Ok(());
     }
-    if path.with_extension("identity").exists() {
+    let database_present = match std::fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return Err("issuer journal unavailable".into()),
+    };
+    if database_present {
+        validate_existing_journal_files(path)?;
+    }
+    let state_text = if existing_anchor {
+        Some(std::fs::read_to_string(&anchor).map_err(|_| "issuer journal identity unavailable")?)
+    } else {
+        None
+    };
+    if database_present && state_text.is_none() {
+        return Err("issuer journal identity unavailable".into());
+    }
+    if let Some(text) = &state_text {
         let identity = journal_identity(path)?;
-        let text = std::fs::read_to_string(path.with_extension("identity"))
-            .map_err(|_| "issuer journal identity unavailable")?;
-        if !text.contains("state=initializing\n") {
-            return Err("issuer journal identity unavailable".into());
-        }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|_| "issuer journal unavailable")?;
-        runtime
-            .block_on(o3k_store::enrollment_issuer_journal::initialize(
-                path, &identity,
-            ))
-            .map_err(str::to_owned)?;
-        let ready = text.replace("state=initializing", "state=ready");
-        let tmp = path.with_extension("identity.tmp");
-        let mut tmp_file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .map_err(|_| "issuer journal identity unavailable")?;
-        tmp_file
-            .write_all(ready.as_bytes())
-            .map_err(|_| "issuer journal identity unavailable")?;
-        tmp_file
-            .sync_all()
-            .map_err(|_| "issuer journal identity unavailable")?;
-        std::fs::rename(tmp, path.with_extension("identity"))
-            .map_err(|_| "issuer journal identity unavailable")?;
-        if let Some(parent) = path.parent() {
-            std::fs::File::open(parent)
-                .and_then(|f| f.sync_all())
-                .map_err(|_| "issuer journal identity unavailable")?;
+        match (
+            text.contains("state=ready\n"),
+            text.contains("state=initializing\n"),
+        ) {
+            (true, false) if database_present => {
+                runtime
+                    .block_on(o3k_store::enrollment_issuer_journal::read(
+                        path, "", &identity,
+                    ))
+                    .map_err(str::to_owned)?;
+                return Ok(());
+            }
+            (false, true) => {
+                runtime
+                    .block_on(o3k_store::enrollment_issuer_journal::initialize(
+                        path, &identity,
+                    ))
+                    .map_err(str::to_owned)?;
+                return publish_ready_anchor(&anchor, text, path);
+            }
+            _ => return Err("issuer journal identity unavailable".into()),
         }
-        return Ok(());
+    }
+    if database_present {
+        return Err("issuer journal identity unavailable".into());
     }
     let mut bytes = [0u8; 16];
     openssl::rand::rand_bytes(&mut bytes).map_err(|_| "issuer journal identity unavailable")?;
     let installation = configured_identity(true, "test-installation")?;
     let site = configured_identity(false, "test-site")?;
-    let parent = path.parent().ok_or("issuer journal unavailable")?;
-    let mut current = PathBuf::from("/");
-    for component in parent.components().skip(1) {
-        current.push(component);
-        let meta = std::fs::symlink_metadata(&current).map_err(|_| "issuer journal unavailable")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if !meta.file_type().is_dir()
-                || meta.uid() != 0
-                || meta.mode() & 0o022 != 0
-                || (current == parent && meta.mode() & 0o077 != 0)
-            {
-                return Err("issuer journal ownership unsafe".into());
-            }
-        }
-    }
-    let anchor = path.with_extension("identity");
     let text = format!(
         "schema=1\nstate=initializing\ninstallation={installation}\nsite={site}\njournal_uuid={}\n",
         hex::encode(bytes)
@@ -350,6 +348,11 @@ fn initialize_journal_for_issue(path: &Path) -> Result<(), String> {
         .map_err(|_| "issuer journal identity unavailable")?;
     file.write_all(text.as_bytes())
         .map_err(|_| "issuer journal identity unavailable")?;
+    file.sync_all()
+        .map_err(|_| "issuer journal identity unavailable")?;
+    std::fs::File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|_| "issuer journal identity unavailable")?;
     let identity = journal_identity(path)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -360,11 +363,30 @@ fn initialize_journal_for_issue(path: &Path) -> Result<(), String> {
             path, &identity,
         ))
         .map_err(str::to_owned)?;
+    publish_ready_anchor(&anchor, &text, path)
+}
+
+fn publish_ready_anchor(anchor: &Path, text: &str, journal: &Path) -> Result<(), String> {
     let ready = text.replace("state=initializing", "state=ready");
-    let tmp = anchor.with_extension("identity.tmp");
-    let mut tmp_file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut nonce = [0u8; 8];
+    openssl::rand::rand_bytes(&mut nonce).map_err(|_| "issuer journal identity unavailable")?;
+    let tmp_name = format!(
+        ".{}.ready-{}",
+        anchor
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .ok_or("issuer journal identity unavailable")?,
+        hex::encode(nonce)
+    );
+    let tmp = anchor.with_file_name(tmp_name);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut tmp_file = options
         .open(&tmp)
         .map_err(|_| "issuer journal identity unavailable")?;
     tmp_file
@@ -374,7 +396,7 @@ fn initialize_journal_for_issue(path: &Path) -> Result<(), String> {
         .sync_all()
         .map_err(|_| "issuer journal identity unavailable")?;
     std::fs::rename(tmp, anchor).map_err(|_| "issuer journal identity unavailable")?;
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = journal.parent() {
         std::fs::File::open(parent)
             .and_then(|f| f.sync_all())
             .map_err(|_| "issuer journal identity unavailable")?;
@@ -1096,6 +1118,13 @@ mod tests {
         let link = root.join("journal.sqlite.lock");
         symlink(&target, &link).unwrap();
         assert!(validate_protected_file(&link, uid).is_err());
+
+        let parent_target = root.join("parent-target");
+        std::fs::create_dir(&parent_target).unwrap();
+        std::fs::set_permissions(&parent_target, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let parent_link = root.join("parent-link");
+        symlink(&parent_target, &parent_link).unwrap();
+        assert!(validate_journal_parent(&parent_link.join("journal.sqlite")).is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1116,6 +1145,42 @@ mod tests {
         #[cfg(not(unix))]
         std::fs::create_dir(&path).unwrap();
         path
+    }
+
+    fn write_test_anchor(path: &Path) -> o3k_store::enrollment_issuer_journal::JournalIdentity {
+        let mut bytes = [0u8; 16];
+        openssl::rand::rand_bytes(&mut bytes).unwrap();
+        let identity = o3k_store::enrollment_issuer_journal::JournalIdentity {
+            installation_id: "test-installation".into(),
+            site_id: "test-site".into(),
+            journal_uuid: hex::encode(bytes),
+        };
+        let anchor = path.with_extension("identity");
+        std::fs::write(
+            &anchor,
+            format!(
+                "schema=1\nstate=initializing\ninstallation={}\nsite={}\njournal_uuid={}\n",
+                identity.installation_id, identity.site_id, identity.journal_uuid
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&anchor, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        identity
+    }
+
+    fn make_test_journal_ready(path: &Path) {
+        initialize_journal_for_issue(path).unwrap();
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
     }
 
     fn journal_entry(attempt: &str, serial: &str) -> JournalEntry {
@@ -1336,11 +1401,18 @@ mod tests {
     fn sqlite_journal_reserves_serials_and_rejects_duplicates() {
         let root = test_dir("journal-serial");
         let path = root.join("journal.sqlite");
+        make_test_journal_ready(&path);
         journal_append(&path, &journal_entry("attempt-1", "serial-1")).unwrap();
         assert!(journal_has_serial(&path, "serial-1").unwrap());
-        let duplicate = journal_append(&path, &journal_entry("attempt-2", "serial-1"));
-        assert!(duplicate.is_err());
+        let mut grant_conflict = journal_entry("attempt-2", "serial-2");
+        grant_conflict.grant_id = "grant".to_owned();
+        assert!(journal_append(&path, &grant_conflict).is_err());
         assert!(journal_read(&path, "attempt-2").unwrap().is_none());
+
+        let mut serial_conflict = journal_entry("attempt-3", "serial-1");
+        serial_conflict.grant_id = "different-grant".to_owned();
+        assert!(journal_append(&path, &serial_conflict).is_err());
+        assert!(journal_read(&path, "attempt-3").unwrap().is_none());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1348,6 +1420,7 @@ mod tests {
     fn sqlite_journal_preserves_unresolved_intent_for_fail_closed_recovery() {
         let root = test_dir("journal-intent");
         let path = root.join("journal.sqlite");
+        make_test_journal_ready(&path);
         journal_append(&path, &journal_entry("attempt-1", "serial-1")).unwrap();
         let entry = journal_read(&path, "attempt-1").unwrap().unwrap();
         assert_eq!(entry.status, "intent");
@@ -1360,6 +1433,7 @@ mod tests {
     fn sqlite_journal_corruption_fails_closed() {
         let root = test_dir("journal-corrupt");
         let path = root.join("journal.sqlite");
+        make_test_journal_ready(&path);
         journal_append(&path, &journal_entry("attempt-1", "serial-1")).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1392,6 +1466,140 @@ mod tests {
             .join(format!("o3k-missing-{}", std::process::id()))
             .join("journal.sqlite");
         assert!(journal_read(&path, "attempt").is_err());
+    }
+
+    #[test]
+    fn fresh_issuer_initialization_publishes_ready_before_issue() {
+        let root = test_dir("journal-fresh-init");
+        let path = root.join("journal.sqlite");
+        let _lock = process_lock(&path).unwrap();
+        assert!(initialize_journal_for_issue(&path).is_ok());
+        assert!(path.exists());
+        let anchor = std::fs::read_to_string(path.with_extension("identity")).unwrap();
+        assert!(anchor.contains("state=ready\n"));
+        assert!(journal_read(&path, "first-attempt").unwrap().is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn interrupted_initialization_resumes_before_and_after_database_creation() {
+        let before_root = test_dir("journal-init-before-db");
+        let before = before_root.join("journal.sqlite");
+        write_test_anchor(&before);
+        initialize_journal_for_issue(&before).unwrap();
+        assert!(
+            std::fs::read_to_string(before.with_extension("identity"))
+                .unwrap()
+                .contains("state=ready\n")
+        );
+        assert!(journal_read(&before, "attempt").unwrap().is_none());
+
+        let after_root = test_dir("journal-init-after-db");
+        let after = after_root.join("journal.sqlite");
+        let identity = write_test_anchor(&after);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime
+            .block_on(o3k_store::enrollment_issuer_journal::initialize(
+                &after, &identity,
+            ))
+            .unwrap();
+        initialize_journal_for_issue(&after).unwrap();
+        assert!(
+            std::fs::read_to_string(after.with_extension("identity"))
+                .unwrap()
+                .contains("state=ready\n")
+        );
+        assert!(journal_read(&after, "attempt").unwrap().is_none());
+        let _ = std::fs::remove_dir_all(before_root);
+        let _ = std::fs::remove_dir_all(after_root);
+    }
+
+    #[test]
+    fn interrupted_initialization_with_an_attempt_is_preserved_and_not_promoted() {
+        let root = test_dir("journal-init-with-attempt");
+        let path = root.join("journal.sqlite");
+        let identity = write_test_anchor(&path);
+        let runtime = runtime();
+        runtime
+            .block_on(o3k_store::enrollment_issuer_journal::initialize(
+                &path, &identity,
+            ))
+            .unwrap();
+        journal_append(&path, &journal_entry("attempt-1", "serial-1")).unwrap();
+
+        assert!(initialize_journal_for_issue(&path).is_err());
+        let text = std::fs::read_to_string(path.with_extension("identity")).unwrap();
+        assert!(text.contains("state=initializing\n"));
+        assert_eq!(
+            journal_read(&path, "attempt-1").unwrap().unwrap().status,
+            "intent"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ready_journal_loss_replacement_and_identity_reset_fail_closed() {
+        let deleted_root = test_dir("journal-deleted");
+        let deleted = deleted_root.join("journal.sqlite");
+        make_test_journal_ready(&deleted);
+        std::fs::remove_file(&deleted).unwrap();
+        assert!(journal_read(&deleted, "attempt").is_err());
+
+        let replacement_root = test_dir("journal-empty-replacement");
+        let replacement = replacement_root.join("journal.sqlite");
+        make_test_journal_ready(&replacement);
+        std::fs::remove_file(&replacement).unwrap();
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&replacement)
+            .create_if_missing(true);
+        runtime()
+            .block_on(async {
+                sqlx::SqliteConnection::connect_with(&options)
+                    .await
+                    .map(|_| ())
+            })
+            .unwrap();
+        assert!(journal_read(&replacement, "attempt").is_err());
+
+        let reset_root = test_dir("journal-reset-identity");
+        let reset = reset_root.join("journal.sqlite");
+        make_test_journal_ready(&reset);
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&reset)
+            .create_if_missing(false);
+        runtime()
+            .block_on(async {
+                let mut connection = sqlx::SqliteConnection::connect_with(&options).await?;
+                sqlx::query("UPDATE issuer_journal_metadata SET journal_uuid = 'reset'")
+                    .execute(&mut connection)
+                    .await?;
+                Ok::<_, sqlx::Error>(())
+            })
+            .unwrap();
+        assert!(journal_read(&reset, "attempt").is_err());
+        let _ = std::fs::remove_dir_all(deleted_root);
+        let _ = std::fs::remove_dir_all(replacement_root);
+        let _ = std::fs::remove_dir_all(reset_root);
+    }
+
+    #[test]
+    fn missing_anchor_and_status_reads_never_initialize_a_journal() {
+        let missing_root = test_dir("journal-missing-anchor");
+        let missing = missing_root.join("journal.sqlite");
+        make_test_journal_ready(&missing);
+        std::fs::remove_file(missing.with_extension("identity")).unwrap();
+        assert!(journal_read(&missing, "attempt").is_err());
+
+        let fresh_root = test_dir("journal-status-no-init");
+        let fresh = fresh_root.join("journal.sqlite");
+        assert!(journal_read(&fresh, "attempt").is_err());
+        assert!(!fresh.exists());
+        assert!(!fresh.with_extension("identity").exists());
+        let _ = std::fs::remove_dir_all(missing_root);
+        let _ = std::fs::remove_dir_all(fresh_root);
     }
 
     #[allow(deprecated)]
