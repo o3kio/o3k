@@ -236,6 +236,22 @@ fn validate_protected_file(path: &Path, expected_uid: u32) -> Result<(), String>
     Ok(())
 }
 
+fn journal_identity(
+    path: &Path,
+) -> Result<o3k_store::enrollment_issuer_journal::JournalIdentity, String> {
+    let text = std::fs::read_to_string(path.with_extension("identity"))
+        .map_err(|_| "issuer journal identity unavailable")?;
+    let uuid = text
+        .lines()
+        .find_map(|line| line.strip_prefix("journal_uuid="))
+        .ok_or("issuer journal identity unavailable")?;
+    Ok(o3k_store::enrollment_issuer_journal::JournalIdentity {
+        installation_id: configured_identity(true, "test-installation")?,
+        site_id: configured_identity(false, "test-site")?,
+        journal_uuid: uuid.to_owned(),
+    })
+}
+
 fn journal_read(path: &Path, id: &str) -> Result<Option<JournalEntry>, String> {
     validate_journal_path(path)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -243,7 +259,11 @@ fn journal_read(path: &Path, id: &str) -> Result<Option<JournalEntry>, String> {
         .build()
         .map_err(|_| "issuer journal unavailable")?;
     let json = runtime
-        .block_on(o3k_store::enrollment_issuer_journal::read(path, id))
+        .block_on(o3k_store::enrollment_issuer_journal::read(
+            path,
+            id,
+            &journal_identity(path)?,
+        ))
         .map_err(str::to_owned)?;
     validate_journal_path(path)?;
     json.map(|json| serde_json::from_str(&json).map_err(|_| "issuer journal corrupt".into()))
@@ -256,9 +276,17 @@ fn journal_has_serial(path: &Path, serial: &str) -> Result<bool, String> {
         .enable_all()
         .build()
         .map_err(|_| "issuer journal unavailable")?;
+    let identity = journal_identity(path)?;
+    if !path.exists() {
+        runtime
+            .block_on(o3k_store::enrollment_issuer_journal::initialize(
+                path, &identity,
+            ))
+            .map_err(str::to_owned)?;
+    }
     let has_serial = runtime
         .block_on(o3k_store::enrollment_issuer_journal::has_serial(
-            path, serial,
+            path, serial, &identity,
         ))
         .map_err(str::to_owned)?;
     validate_journal_path(path)?;
@@ -271,6 +299,14 @@ fn journal_append(path: &Path, entry: &JournalEntry) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|_| "issuer journal unavailable")?;
+    let identity = journal_identity(path)?;
+    if !path.exists() {
+        runtime
+            .block_on(o3k_store::enrollment_issuer_journal::initialize(
+                path, &identity,
+            ))
+            .map_err(str::to_owned)?;
+    }
     let json = serde_json::to_string(entry).map_err(|_| "issuer journal encode")?;
     runtime
         .block_on(o3k_store::enrollment_issuer_journal::append(
@@ -279,6 +315,7 @@ fn journal_append(path: &Path, entry: &JournalEntry) -> Result<(), String> {
             entry.certificate_serial.as_deref(),
             &entry.status,
             &json,
+            &identity,
         ))
         .map_err(str::to_owned)?;
     validate_journal_path(path)
