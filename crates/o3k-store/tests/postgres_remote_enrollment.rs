@@ -5,7 +5,7 @@
 //! must match the SQLite adapter. Skipped when O3K_DATABASE_URL is absent.
 
 use o3k_store::{
-    O3kStore, PostgresStore, RemoteEnrollmentCredentialRecord, RemoteEnrollmentGrantRecord,
+    O3kStore, RemoteEnrollmentCredentialRecord, RemoteEnrollmentGrantRecord,
     RemoteEnrollmentRepository,
 };
 use sqlx::postgres::PgPoolOptions;
@@ -197,11 +197,16 @@ async fn postgres_remote_enrollment_matches_sqlite_conflict_semantics() {
     }
     assert_eq!(succeeded, 1, "exactly one concurrent insert survives");
 
-    let pool = PostgresStore::connect(&isolated_url)
+    let admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(admin_url.as_str())
         .await
-        .expect("reconnect for cleanup check");
+        .expect("connect to admin database for cleanup");
+    // FORCE terminates the test's still-open pooled sessions; the drop runs
+    // on the admin connection, never from inside the isolated database.
     sqlx::query(&format!("DROP DATABASE {database} WITH (FORCE)"))
-        .execute(pool.pool())
+        .execute(&admin)
         .await
         .expect("drop isolated database");
+    admin.close().await;
 }
