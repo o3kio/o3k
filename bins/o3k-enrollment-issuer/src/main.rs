@@ -157,6 +157,8 @@ fn validate_journal_path(path: &Path) -> Result<(), String> {
         let installation = configured_identity(true, "test-installation")?;
         let site = configured_identity(false, "test-site")?;
         let expected = format!("schema=1\ninstallation={}\nsite={}\n", installation, site);
+        // Inspect the anchor without following links before reading it.
+        validate_protected_file(&anchor, 0)?;
         match std::fs::read_to_string(&anchor) {
             Ok(actual) if actual == expected => {}
             Ok(_) => return Err("issuer journal identity mismatch".into()),

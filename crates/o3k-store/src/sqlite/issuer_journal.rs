@@ -8,6 +8,7 @@ use sqlx::{Connection, Row};
 use std::path::Path;
 
 async fn connect(path: &Path) -> Result<sqlx::SqliteConnection, &'static str> {
+    const JOURNAL_APPLICATION_ID: i64 = 0x4f334b31;
     let existed = path.exists();
     let options = sqlx::sqlite::SqliteConnectOptions::new()
         .filename(path)
@@ -21,12 +22,20 @@ async fn connect(path: &Path) -> Result<sqlx::SqliteConnection, &'static str> {
         .fetch_one(&mut connection)
         .await
         .map_err(|_| "issuer journal unavailable")?;
+    let application_id: i64 = sqlx::query_scalar("PRAGMA application_id")
+        .fetch_one(&mut connection)
+        .await
+        .map_err(|_| "issuer journal unavailable")?;
     if existed {
-        if version != 1 {
+        if version != 1 || application_id != JOURNAL_APPLICATION_ID {
             return Err("issuer journal identity unavailable");
         }
     } else {
         sqlx::query("PRAGMA user_version = 1")
+            .execute(&mut connection)
+            .await
+            .map_err(|_| "issuer journal unavailable")?;
+        sqlx::query(&format!("PRAGMA application_id = {JOURNAL_APPLICATION_ID}"))
             .execute(&mut connection)
             .await
             .map_err(|_| "issuer journal unavailable")?;
