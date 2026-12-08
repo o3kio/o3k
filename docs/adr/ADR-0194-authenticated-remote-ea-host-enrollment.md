@@ -292,12 +292,59 @@ intent persistence; during signing; after signing but before result persistence;
 after result persistence but before response; concurrent equivalent attempts;
 conflicting CSR or identity; journal corruption or unavailability; serial
 uniqueness; CA rotation and signing-key retirement; retention and cleanup;
-revocation and stale identity fencing. Crash after signing but before durable
-result persistence remains unresolved unless the issuer can prove exact safe
-continuation; it is never guessed from process state or a timeout. Journal
-cleanup must retain unresolved attempts and every result still reachable by a
-valid grant/certificate retry. Status, retry, and revocation behavior must
-remain fail closed across CA rotation and key retirement.
+revocation and stale identity fencing. Crash after intent persistence without
+a durable completed result remains unresolved: the issuer never repeats the
+uncertain signing operation, regardless of timeout or process state. Journal
+cleanup must retain unresolved attempts and completed results through explicit
+installation teardown after authority retirement. Status, retry, and
+revocation behavior must remain fail closed across CA rotation and key
+retirement. The issuer exposes
+only an exact-attempt status operation on its root-local interface; it returns
+attempt identity, immutable bindings, serial, and lifecycle status, never CSR,
+private-key, or certificate bytes.
+
+For this remote EA protocol, the CSR is required on every public `issue`
+request and on every authenticated controller retry. It is request-local
+transport data: the controller stores only its fingerprint and tuple, and the
+local issuer receives the resent CSR through its internal interface after
+validation. That interface is not a second public CSR protocol or authority
+decision. The existing local bootstrap `init`/`join` contract and C1 behavior
+remain unchanged; if a future implementation shares issuer internals with
+those callers, any protocol adaptation must be coordinated without changing
+their public contract. Authentication and authority
+precede request validation: 401 covers invalid credentials; installation and
+grant authorization is checked before grant state, with foreign or absent
+grants hidden as 404 and an authenticated but unauthorized action returning
+403. Revoked, expired, joined/consumed, or epoch-fenced grants return 410 before
+CSR validation. Malformed CSR returns 400, a valid but conflicting tuple
+returns 409, and unavailable durable state or an unresolved issuer outcome
+returns 503. A first successful issuance returns 201. Before calling the
+issuer, the controller durably binds exactly one immutable issuer attempt to
+the grant and transitions `issued` to `issuing`. An `issuing` retry must use
+that same attempt and observe its journal: an absent row in a healthy,
+installation-bound initialized journal may start that reserved attempt, a
+completed row is durably bound by the controller and replayed as 200, and an
+unresolved row remains 503 without signing again. `certificate_bound` only
+replays the exact previously bound result as 200. A join, revocation, expiry,
+or epoch fence that wins before result binding prevents later binding or
+readiness; retaining a result never restores grant or certificate trust.
+
+There is exactly one issuer attempt per grant, regardless of CSR or caller
+attempt identifiers. The durable grant-to-attempt binding includes the CSR
+fingerprint, installation/site, agent/epoch, CA and signing-key identities,
+and reserved serial; any alternate attempt ID or changed binding for that grant
+is rejected before signing. Journal initialization is installation-bound. A
+missing, replaced, reset, mismatched, corrupt, or unavailable journal is an
+unknown 503 outcome, not evidence that signing did not occur; no empty-journal
+fallback or replacement attempt is permitted. The root-owned issuer journal is
+execution-local signing durability, not a canonical grant, IAM, or cloud
+resource store. Unresolved rows and serial reservations are never automatically
+pruned. An operator may revoke the old grant and fence its identity, but must
+preserve the unresolved record; a new enrollment requires a separately
+authorized grant and must not allow a late result to restore old authority.
+Completed and unresolved records remain until explicit installation teardown
+after grant/certificate authority retirement, with no time-based cleanup that
+could remove a result needed for exact replay or diagnosis.
 
 The join request is:
 

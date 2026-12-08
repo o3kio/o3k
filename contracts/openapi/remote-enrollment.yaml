@@ -151,6 +151,24 @@ paths:
         '409': {description: Grant binding conflicts with issuance request.}
         '410': {description: Grant expired, revoked, or is terminal.}
         '503': {description: Issuer outcome or durable state is unavailable; retry requires observation.}
+      x-o3k-contract:
+        request_scope: >-
+          This remote EA operation requires the CSR on every request, including
+          authenticated controller retries. CSR bytes are request-local. The
+          existing local bootstrap and C1 contracts are unchanged; the local
+          issuer handoff is not a second public CSR protocol.
+        precedence: >-
+          Authenticate first (401), then resolve installation/grant authority
+          (403/404), then validate tuple and CSR (400/409). Durable or issuer
+          uncertainty is 503 and never an implicit retry or re-sign.
+        transitions: >-
+          First successful issuance is 201. Exactly one issuer attempt is
+          durably bound to each grant before the issuer call. An issuing retry
+          observes that same attempt; completed replay is 200, unresolved
+          issuing returns 503, and certificate_bound replays the same result
+          with 200. Joined, revoked, expired, or epoch-fenced grants return 410.
+          Journal loss or reset is 503 and never allocates a replacement
+          attempt.
   /o3k/v1/bootstrap/join:
     post:
       operationId: joinRemoteComputeAgent
