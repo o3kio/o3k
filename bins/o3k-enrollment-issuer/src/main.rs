@@ -129,7 +129,10 @@ fn configured_identity(installation: bool, _fallback: &str) -> Result<String, St
     }
     #[cfg(not(test))]
     {
-        let identities = o3k_store::remote_enrollment_identity(Path::new("/var/lib/o3k"))
+        let data_dir = std::env::var_os("O3K_DATA_DIR")
+            .map(PathBuf::from)
+            .ok_or("issuer installation data root unavailable")?;
+        let identities = o3k_store::remote_enrollment_identity(&data_dir)
             .map_err(|_| "issuer installation identity unavailable")?;
         Ok(if installation {
             identities.0

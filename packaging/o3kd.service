@@ -13,7 +13,7 @@ EnvironmentFile=-/etc/o3k/o3kd.env
 # and O3K_LISTEN_ADDR from /etc/o3k/o3kd.env must be able to change it — the
 # packaged libvirt profile sets 127.0.0.1:18080 there, matching the
 # disposable-testlab path.
-ExecStart=/usr/local/bin/o3kd --data-dir /var/lib/o3k --log-filter info
+ExecStart=/usr/local/bin/o3kd --log-filter info
 Restart=on-failure
 NoNewPrivileges=true
 UMask=0077
