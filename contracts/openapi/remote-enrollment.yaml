@@ -83,8 +83,11 @@ paths:
       summary: Issue the installation-local certificate bound to a grant.
       description: >-
         Replays the same certificate only to the same authenticated installation
-        and grant. The controller never receives or persists the agent private
-        key. Unknown issuer outcomes are resolved by the durable attempt id.
+        and grant. The client resends its CSR; the controller compares its
+        fingerprint with the grant and does not persist CSR bytes. The
+        controller never receives or persists the agent private key. Unknown
+        issuer outcomes are resolved through the root-only issuer's durable
+        read-only status operation by attempt id.
       security: [{RemoteEnrollmentBootstrap: []}]
       requestBody:
         required: true
@@ -202,13 +205,14 @@ components:
       properties:
         agent_id: {type: string, minLength: 1, maxLength: 128}
         agent_epoch: {type: string, minLength: 1, maxLength: 256}
-        csr_pem: {type: string, minLength: 1}
+        csr_pem: {type: string, minLength: 1, maxLength: 131072, description: Validated and fingerprinted; CSR bytes are not retained.}
     EnrollmentIssueRequest:
       type: object
       additionalProperties: false
-      required: [grant_id]
+      required: [grant_id, csr_pem]
       properties:
         grant_id: {type: string, format: uuid}
+        csr_pem: {type: string, minLength: 1, maxLength: 131072, description: Must match the CSR fingerprint bound to grant_id.}
     EnrollmentGrant:
       type: object
       additionalProperties: false

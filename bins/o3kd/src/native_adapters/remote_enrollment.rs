@@ -458,32 +458,31 @@ impl RemoteEnrollmentAdapter {
                     },
                 ))
             }
-            RemoteGrantState::Issuing => {
-                // Unresolved issuer outcome: blocked until the attempt is
-                // resolved by observation or the documented expiry/rejection
-                // procedure; never retried as a fresh signing here.
-                Err(RemoteEnrollmentFailure::Unavailable)
-            }
-            RemoteGrantState::Issued => {
+            RemoteGrantState::Issued | RemoteGrantState::Issuing => {
                 let attempt_id = issuance_attempt_id(&grant.grant_id);
-                self.store
-                    .begin_remote_issuance(&grant.grant_id, &attempt_id, now)
-                    .await
-                    .map_err(map_transition_error)?;
-                // The issuer call is outside the controller transaction and
-                // outside any store lock; the durable `issuing` intent above
-                // is the recovery identity.
-                let Some(signer) = self.signer.as_ref() else {
+                let recovering_unknown = state == RemoteGrantState::Issuing;
+                if !recovering_unknown {
                     self.store
-                        .fail_remote_issuance(
-                            &grant.grant_id,
-                            &attempt_id,
-                            false,
-                            "issuer_not_configured",
-                            now,
-                        )
+                        .begin_remote_issuance(&grant.grant_id, &attempt_id, now)
                         .await
                         .map_err(map_transition_error)?;
+                }
+                // The issuer call is outside the controller transaction and
+                // outside any store lock. On recovery this exact same request
+                // observes the issuer's journal before it can sign again.
+                let Some(signer) = self.signer.as_ref() else {
+                    if !recovering_unknown {
+                        self.store
+                            .fail_remote_issuance(
+                                &grant.grant_id,
+                                &attempt_id,
+                                false,
+                                "issuer_not_configured",
+                                now,
+                            )
+                            .await
+                            .map_err(map_transition_error)?;
+                    }
                     return Err(RemoteEnrollmentFailure::Unavailable);
                 };
                 // The agent-resubmitted CSR was validated against the durable
@@ -549,8 +548,11 @@ impl RemoteEnrollmentAdapter {
                         ))
                     }
                     Err(error) => {
-                        if error.contains("cannot connect") || error.contains("unavailable") {
-                            // Observed no-mutation failure: retryable.
+                        if !recovering_unknown && error == "cannot connect to enrollment issuer" {
+                            // A refused Unix connect proves this initial
+                            // request did not reach the issuer. Do not apply
+                            // this classification to any other error or to an
+                            // already-unknown attempt.
                             self.store
                                 .fail_remote_issuance(
                                     &grant.grant_id,
@@ -1823,6 +1825,8 @@ mod tests {
         ca_key: PKey<Private>,
         ca_cert: X509,
         fail: Mutex<Option<String>>,
+        durable_results:
+            Mutex<std::collections::HashMap<String, o3k_compute_agent::IssuedEnrollment>>,
     }
 
     impl o3k_compute_agent::EnrollmentSigner for FakeSigner {
@@ -1834,11 +1838,39 @@ mod tests {
             agent_epoch: &str,
             csr_pem: &[u8],
         ) -> Result<o3k_compute_agent::IssuedEnrollment, String> {
-            let _ = (grant_id, token);
-            if let Some(error) = self.fail.lock().unwrap().as_ref() {
-                return Err(error.clone());
+            let _ = token;
+            let request_id = format!("{grant_id}:{}", sha256_hex(csr_pem));
+            if let Some(result) = self.durable_results.lock().unwrap().get(&request_id) {
+                return Ok(result.clone());
             }
-            issue_test_certificate(&self.ca_key, &self.ca_cert, agent_id, agent_epoch, csr_pem)
+            if let Some(error) = self.fail.lock().unwrap().clone() {
+                if error == "signer completed before response lost" {
+                    let result = issue_test_certificate(
+                        &self.ca_key,
+                        &self.ca_cert,
+                        agent_id,
+                        agent_epoch,
+                        csr_pem,
+                    )?;
+                    self.durable_results
+                        .lock()
+                        .unwrap()
+                        .insert(request_id, result);
+                }
+                return Err(error);
+            }
+            let result = issue_test_certificate(
+                &self.ca_key,
+                &self.ca_cert,
+                agent_id,
+                agent_epoch,
+                csr_pem,
+            )?;
+            self.durable_results
+                .lock()
+                .unwrap()
+                .insert(request_id, result.clone());
+            Ok(result)
         }
     }
 
@@ -1972,6 +2004,7 @@ mod tests {
             ca_key,
             ca_cert,
             fail: Mutex::new(None),
+            durable_results: Mutex::new(std::collections::HashMap::new()),
         });
         let adapter = Arc::new(RemoteEnrollmentAdapter {
             store: store.clone(),
@@ -2034,6 +2067,7 @@ mod tests {
         adapter: &RemoteEnrollmentAdapter,
         credential: &str,
         grant_id: &str,
+        identity: &EnrollmentIdentity,
         now: u64,
     ) -> RemoteCertificateView {
         adapter
@@ -2041,7 +2075,7 @@ mod tests {
                 credential,
                 RemoteIssueRequest {
                     grant_id: grant_id.to_owned(),
-                    csr_pem: String::new(),
+                    csr_pem: String::from_utf8(identity.csr_pem().to_vec()).unwrap(),
                 },
                 now,
             )
@@ -2060,7 +2094,8 @@ mod tests {
         let credential = mint(adapter, Some(agent_id), Some(agent_epoch), Some(3600), now).await;
         let identity = EnrollmentIdentity::generate(agent_id, agent_epoch).unwrap();
         let (_, grant) = init_grant(adapter, &credential, &identity, now).await;
-        let certificate = issue_certificate(adapter, &credential, &grant.grant_id, now).await;
+        let certificate =
+            issue_certificate(adapter, &credential, &grant.grant_id, &identity, now).await;
         (credential, grant.grant_id, identity, certificate)
     }
 
@@ -2214,14 +2249,14 @@ mod tests {
         let (_, grant) = init_grant(&adapter, &credential, &identity, 200).await;
 
         let (created, certificate) =
-            issue_certificate_pair(&adapter, &credential, &grant.grant_id, 300).await;
+            issue_certificate_pair(&adapter, &credential, &grant.grant_id, &identity, 300).await;
         assert!(created);
         assert_eq!(certificate.state, "certificate_bound");
         assert_eq!(certificate.client_certificate_sha256.len(), 64);
 
         // Lost-response replay returns the identical recorded certificate.
         let (replayed, replay) =
-            issue_certificate_pair(&adapter, &credential, &grant.grant_id, 400).await;
+            issue_certificate_pair(&adapter, &credential, &grant.grant_id, &identity, 400).await;
         assert!(!replayed);
         assert_eq!(
             replay.client_certificate_pem,
@@ -2264,6 +2299,7 @@ mod tests {
         adapter: &RemoteEnrollmentAdapter,
         credential: &str,
         grant_id: &str,
+        identity: &EnrollmentIdentity,
         now: u64,
     ) -> (bool, RemoteCertificateView) {
         adapter
@@ -2271,7 +2307,7 @@ mod tests {
                 credential,
                 RemoteIssueRequest {
                     grant_id: grant_id.to_owned(),
-                    csr_pem: String::new(),
+                    csr_pem: String::from_utf8(identity.csr_pem().to_vec()).unwrap(),
                 },
                 now,
             )
@@ -2294,7 +2330,7 @@ mod tests {
             .unwrap()
             .replace("cannot connect to enrollment issuer".to_owned());
         let unavailable =
-            issue_certificate_result(&adapter, &credential, &grant.grant_id, 300).await;
+            issue_certificate_result(&adapter, &credential, &grant.grant_id, &identity, 300).await;
         assert!(matches!(
             unavailable,
             Err(RemoteEnrollmentFailure::Unavailable)
@@ -2306,7 +2342,7 @@ mod tests {
             .unwrap();
         assert_eq!(record.state, "issued");
         signer.fail.lock().unwrap().take();
-        issue_certificate(&adapter, &credential, &grant.grant_id, 350).await;
+        issue_certificate(&adapter, &credential, &grant.grant_id, &identity, 350).await;
 
         // Unknown outcome (signer died mid-request) on a fresh grant: the
         // grant stays blocked in issuing and a later issue never starts a
@@ -2320,7 +2356,8 @@ mod tests {
             .unwrap()
             .replace("signer timed out".to_owned());
         let unavailable =
-            issue_certificate_result(&adapter, &credential2, &grant2.grant_id, 400).await;
+            issue_certificate_result(&adapter, &credential2, &grant2.grant_id, &identity2, 400)
+                .await;
         assert!(matches!(
             unavailable,
             Err(RemoteEnrollmentFailure::Unavailable)
@@ -2332,7 +2369,9 @@ mod tests {
             .unwrap();
         assert_eq!(record.state, "issuing");
         assert!(record.attempt_id.is_some());
-        let blocked = issue_certificate_result(&adapter, &credential2, &grant2.grant_id, 500).await;
+        let blocked =
+            issue_certificate_result(&adapter, &credential2, &grant2.grant_id, &identity2, 500)
+                .await;
         assert!(matches!(blocked, Err(RemoteEnrollmentFailure::Unavailable)));
         signer.fail.lock().unwrap().take();
 
@@ -2344,14 +2383,58 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(stranded.state, "expired");
-        let expired = issue_certificate_result(&adapter, &credential2, &grant2.grant_id, 600).await;
+        let expired =
+            issue_certificate_result(&adapter, &credential2, &grant2.grant_id, &identity2, 600)
+                .await;
         assert!(matches!(expired, Err(RemoteEnrollmentFailure::Gone)));
+
+        // The issuer committed its result but the first response was lost.
+        // An exact authorized retry re-observes and returns that result.
+        let credential3 = mint(&adapter, None, None, Some(3600), 610).await;
+        let identity3 = EnrollmentIdentity::generate("agent-c", "epoch-1").unwrap();
+        let (_, grant3) = init_grant(&adapter, &credential3, &identity3, 620).await;
+        signer
+            .fail
+            .lock()
+            .unwrap()
+            .replace("signer completed before response lost".to_owned());
+        let lost =
+            issue_certificate_result(&adapter, &credential3, &grant3.grant_id, &identity3, 630)
+                .await;
+        assert!(matches!(lost, Err(RemoteEnrollmentFailure::Unavailable)));
+        let record = store
+            .get_remote_grant(&grant3.grant_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.state, "issuing");
+        let recovered =
+            issue_certificate_result(&adapter, &credential3, &grant3.grant_id, &identity3, 640)
+                .await
+                .unwrap();
+        assert!(recovered.0);
+        assert_eq!(recovered.1.state, "certificate_bound");
+        let replay =
+            issue_certificate_result(&adapter, &credential3, &grant3.grant_id, &identity3, 650)
+                .await
+                .unwrap();
+        assert!(!replay.0);
+        assert_eq!(replay.1.state, recovered.1.state);
+        assert_eq!(
+            replay.1.client_certificate_sha256,
+            recovered.1.client_certificate_sha256
+        );
+        assert_eq!(
+            replay.1.client_certificate_pem,
+            recovered.1.client_certificate_pem
+        );
     }
 
     async fn issue_certificate_result(
         adapter: &RemoteEnrollmentAdapter,
         credential: &str,
         grant_id: &str,
+        identity: &EnrollmentIdentity,
         now: u64,
     ) -> Result<(bool, RemoteCertificateView), RemoteEnrollmentFailure> {
         adapter
@@ -2359,7 +2442,7 @@ mod tests {
                 credential,
                 RemoteIssueRequest {
                     grant_id: grant_id.to_owned(),
-                    csr_pem: String::new(),
+                    csr_pem: String::from_utf8(identity.csr_pem().to_vec()).unwrap(),
                 },
                 now,
             )

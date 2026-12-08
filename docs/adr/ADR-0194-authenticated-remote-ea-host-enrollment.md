@@ -134,7 +134,11 @@ The response is JSON and contains no secret material:
 ```
 
 The server validates the installation identity and site membership before
-creating the grant and computes the CSR fingerprint from `csr_pem`. `grant_id`
+creating the grant and computes the CSR fingerprint from `csr_pem`; the CSR
+bytes are discarded after validation and are not written to controller state,
+logs, or audit. The client retains its CSR and sends it again in the
+authenticated `issue` request. The controller checks that its digest equals
+the grant's stored fingerprint before contacting the issuer. `grant_id`
 is a UUID-shaped stable database identifier, not an authorization secret; its
 only returned value is the identifier needed for idempotent retry and later
 join binding. A grant is
@@ -181,7 +185,28 @@ the opaque grant ID; the client stores the private key locally and the
 certificate fingerprint is persisted with the grant before the certificate is
 usable for join.
 
-The issuance operation is `POST /o3k/v1/bootstrap/issue` with the grant ID.
+The root-only issuer protocol binds every sign request to a durable
+`attempt_id`, grant ID, installation/site/agent/epoch tuple, and CSR
+fingerprint. A repeated sign request with that same identity and fingerprint
+returns the original completed result; reuse of an attempt ID with changed
+bindings is rejected. Before any signing operation, the issuer observes the
+attempt under its lock: a durable intent without a completed result stays
+unresolved and fails closed. A separate root-only read-only status request by
+exact attempt ID reports bounded lifecycle and binding metadata without
+certificate PEM and never signs. The issuer owns a root-owned SQLite journal
+with full synchronous durability, serial uniqueness, and durable intent/result
+ordering. Unresolved attempts are preserved; completed results remain
+replayable after CA rotation or key retirement. Automatic pruning is disabled;
+cleanup is allowed only during explicit installation teardown after
+enrollment authority retirement. Controller state stores only the CSR
+fingerprint and enrollment tuple, never CSR bytes.
+
+The issuance operation is `POST /o3k/v1/bootstrap/issue` with the grant ID and
+the original CSR bytes, which must match the grant's stored fingerprint. An
+authorized retry of an `issuing` grant resends the exact request through the
+issuer's existing local signing interface, allowing the issuer journal to
+return the completed result or fail closed on unresolved intent. The
+controller does not receive access to the root-only status operation.
 The local workflow uses the installation bootstrap authority; the remote
 workflow uses the exact tuple-bound per-attempt credential described above.
 Issuance is allowed only for an `issued` grant whose tuple is unchanged. Its
