@@ -27,6 +27,8 @@ struct JournalEntry {
     agent_epoch: String,
     csr_sha256: String,
     ca_fingerprint_sha256: String,
+    #[serde(default)]
+    signing_key_id_sha256: Option<String>,
     certificate_serial: Option<String>,
     status: String,
     result: Option<Response>,
@@ -89,13 +91,13 @@ fn journal_path() -> PathBuf {
                                 std::fs::Permissions::from_mode(0o700),
                             );
                         }
-                        dir.join("journal.jsonl")
+                        dir.join("journal.sqlite")
                     })
                     .clone()
             }
             #[cfg(not(test))]
             {
-                PathBuf::from("/var/lib/o3k/enrollment-issuer/journal.jsonl")
+                PathBuf::from("/var/lib/o3k/enrollment-issuer/journal.sqlite")
             }
         })
 }
@@ -123,78 +125,86 @@ fn configured_identity(name: &str, fallback: &str) -> Result<String, String> {
     }
 }
 
+fn validate_journal_path(path: &Path) -> Result<(), String> {
+    #[cfg(test)]
+    {
+        let _ = path;
+        return Ok(());
+    }
+    #[cfg(not(test))]
+    {
+        let parent = path.parent().ok_or("issuer journal unavailable")?;
+        let meta = std::fs::metadata(parent).map_err(|_| "issuer journal unavailable")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.uid() != 0 || meta.mode() & 0o077 != 0 {
+                return Err("issuer journal ownership unsafe".into());
+            }
+        }
+        if let Ok(file) = std::fs::symlink_metadata(path) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if file.uid() != 0 || file.mode() & 0o077 != 0 || !file.file_type().is_file() {
+                    return Err("issuer journal ownership unsafe".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 fn journal_read(path: &Path, id: &str) -> Result<Option<JournalEntry>, String> {
+    validate_journal_path(path)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|_| "issuer journal unavailable")?;
     return runtime.block_on(async {
         use sqlx::{Connection, Row};
-        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path).create_if_missing(true);
+        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path).create_if_missing(true)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .synchronous(sqlx::sqlite::SqliteSynchronous::Full);
         let mut conn = sqlx::SqliteConnection::connect_with(&options).await.map_err(|_| "issuer journal unavailable")?;
         sqlx::query("CREATE TABLE IF NOT EXISTS issuer_attempts (attempt_id TEXT PRIMARY KEY, serial TEXT UNIQUE, status TEXT NOT NULL, entry_json TEXT NOT NULL)").execute(&mut conn).await.map_err(|_| "issuer journal unavailable")?;
         let row = sqlx::query("SELECT entry_json FROM issuer_attempts WHERE attempt_id = ?").bind(id).fetch_optional(&mut conn).await.map_err(|_| "issuer journal unavailable")?;
         row.map(|r| serde_json::from_str::<JournalEntry>(r.get("entry_json")).map_err(|_| "issuer journal corrupt".into())).transpose()
     });
-    /*
-    let data = match std::fs::read_to_string(path) {
-        Ok(v) => v,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err("issuer journal unavailable".into()),
-    };
-    let mut found = None;
-    for line in data.lines() {
-        let entry: JournalEntry =
-            serde_json::from_str(line).map_err(|_| "issuer journal corrupt")?;
-        if entry.attempt_id == id {
-            found = Some(entry);
-        }
-    }
-    Ok(found)
-    */
 }
 
 fn journal_has_serial(path: &Path, serial: &str) -> Result<bool, String> {
+    validate_journal_path(path)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|_| "issuer journal unavailable")?;
     return runtime.block_on(async {
         use sqlx::Connection;
-        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path).create_if_missing(true);
+        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path).create_if_missing(true)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .synchronous(sqlx::sqlite::SqliteSynchronous::Full);
         let mut conn = sqlx::SqliteConnection::connect_with(&options).await.map_err(|_| "issuer journal unavailable")?;
         sqlx::query("CREATE TABLE IF NOT EXISTS issuer_attempts (attempt_id TEXT PRIMARY KEY, serial TEXT UNIQUE, status TEXT NOT NULL, entry_json TEXT NOT NULL)").execute(&mut conn).await.map_err(|_| "issuer journal unavailable")?;
         let row = sqlx::query("SELECT 1 FROM issuer_attempts WHERE serial = ?").bind(serial).fetch_optional(&mut conn).await.map_err(|_| "issuer journal unavailable")?;
         Ok(row.is_some())
     });
-    /*
-    let data = match std::fs::read_to_string(path) {
-        Ok(v) => v,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(_) => return Err("issuer journal unavailable".into()),
-    };
-    for line in data.lines() {
-        let entry: JournalEntry =
-            serde_json::from_str(line).map_err(|_| "issuer journal corrupt")?;
-        if entry.certificate_serial.as_deref() == Some(serial) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-    */
 }
 
 fn journal_append(path: &Path, entry: &JournalEntry) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|_| "issuer journal unavailable")?;
     }
+    validate_journal_path(path)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|_| "issuer journal unavailable")?;
     let result = runtime.block_on(async {
         use sqlx::Connection;
-        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path).create_if_missing(true);
+        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path).create_if_missing(true)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .synchronous(sqlx::sqlite::SqliteSynchronous::Full);
         let mut conn = sqlx::SqliteConnection::connect_with(&options).await.map_err(|_| "issuer journal unavailable")?;
         sqlx::query("CREATE TABLE IF NOT EXISTS issuer_attempts (attempt_id TEXT PRIMARY KEY, serial TEXT UNIQUE, status TEXT NOT NULL, entry_json TEXT NOT NULL)").execute(&mut conn).await.map_err(|_| "issuer journal unavailable")?;
         let mut tx = conn.begin().await.map_err(|_| "issuer journal unavailable")?;
@@ -205,35 +215,6 @@ fn journal_append(path: &Path, entry: &JournalEntry) -> Result<(), String> {
         tx.commit().await.map_err(|_| "issuer journal unavailable")
     });
     result.map_err(str::to_owned)
-    /*
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        #[cfg(not(test))]
-        let parent = path.parent().ok_or("issuer journal unavailable")?;
-        #[cfg(not(test))]
-        use std::os::unix::fs::MetadataExt;
-        #[cfg(not(test))]
-        let meta = std::fs::metadata(parent).map_err(|_| "issuer journal unavailable")?;
-        #[cfg(not(test))]
-        if meta.uid() != 0 || meta.mode() & 0o077 != 0 {
-            return Err("issuer journal ownership unsafe".into());
-        }
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(path)
-        .map_err(|_| "issuer journal unavailable")?;
-    let line = serde_json::to_vec(entry).map_err(|_| "issuer journal encode")?;
-    file.write_all(&line)
-        .map_err(|_| "issuer journal unavailable")?;
-    file.write_all(b"\n")
-        .map_err(|_| "issuer journal unavailable")?;
-    file.sync_all()
-        .map_err(|_| "issuer journal unavailable".to_owned())
-    */
 }
 
 #[cfg(all(unix, test))]
@@ -580,6 +561,10 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
     }
     let csr_sha256 = hex::encode(Sha256::digest(&req.csr_pem));
     let ca_fingerprint_sha256 = hex::encode(Sha256::digest(ca.to_der().map_err(|_| "CA encode")?));
+    let signing_key_id_sha256 = hex::encode(Sha256::digest(
+        key.public_key_to_der()
+            .map_err(|_| "signing key identity")?,
+    ));
     let installation_id =
         configured_identity("O3K_ENROLLMENT_INSTALLATION_ID", "test-installation")?;
     let site_id = configured_identity("O3K_ENROLLMENT_SITE_ID", "test-site")?;
@@ -593,6 +578,9 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
         if previous.csr_sha256 != csr_sha256
             || previous.agent_id != req.agent_id
             || previous.agent_epoch != req.agent_epoch
+            || previous.installation_id.as_deref() != Some(installation_id.as_str())
+            || previous.site_id.as_deref() != Some(site_id.as_str())
+            || previous.signing_key_id_sha256.as_deref() != Some(signing_key_id_sha256.as_str())
         {
             return Err("conflicting issuer attempt".into());
         }
@@ -606,6 +594,15 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
         }
         return Err("issuer attempt outcome unresolved".into());
     }
+    let mut serial_bytes = [0u8; 16];
+    openssl::rand::rand_bytes(&mut serial_bytes).map_err(|_| "cert serial")?;
+    serial_bytes[0] &= 0x7f;
+    let serial = openssl::bn::BigNum::from_slice(&serial_bytes).map_err(|_| "cert serial")?;
+    let serial = serial.to_asn1_integer().map_err(|_| "cert serial")?;
+    let serial_hex = hex::encode(serial.to_bn().map_err(|_| "cert serial")?.to_vec());
+    if journal_has_serial(&journal, &serial_hex)? {
+        return Err("certificate serial collision".into());
+    }
     journal_append(
         &journal,
         &JournalEntry {
@@ -615,7 +612,8 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
             agent_epoch: req.agent_epoch.clone(),
             csr_sha256: csr_sha256.clone(),
             ca_fingerprint_sha256: ca_fingerprint_sha256.clone(),
-            certificate_serial: None,
+            certificate_serial: Some(serial_hex.clone()),
+            signing_key_id_sha256: Some(signing_key_id_sha256.clone()),
             status: "intent".into(),
             result: None,
             installation_id: Some(installation_id.clone()),
@@ -631,15 +629,6 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
     b.set_issuer_name(ca.subject_name())
         .map_err(|_| "cert issuer")?;
     b.set_pubkey(&pubkey).map_err(|_| "cert key")?;
-    let mut serial_bytes = [0u8; 16];
-    openssl::rand::rand_bytes(&mut serial_bytes).map_err(|_| "cert serial")?;
-    serial_bytes[0] &= 0x7f;
-    let serial = openssl::bn::BigNum::from_slice(&serial_bytes).map_err(|_| "cert serial")?;
-    let serial = serial.to_asn1_integer().map_err(|_| "cert serial")?;
-    let serial_hex = hex::encode(serial.to_bn().map_err(|_| "cert serial")?.to_vec());
-    if journal_has_serial(&journal, &serial_hex)? {
-        return Err("certificate serial collision".into());
-    }
     b.set_serial_number(&serial).map_err(|_| "cert serial")?;
     let san = X509Extension::new_nid(
         None,
@@ -694,6 +683,7 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
             agent_epoch: response.agent_epoch.clone(),
             csr_sha256,
             ca_fingerprint_sha256,
+            signing_key_id_sha256: Some(signing_key_id_sha256),
             certificate_serial: Some(serial_hex),
             status: "completed".into(),
             result: Some(response.clone()),
