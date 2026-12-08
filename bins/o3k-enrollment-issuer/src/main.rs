@@ -153,6 +153,28 @@ fn validate_journal_path(path: &Path) -> Result<(), String> {
         if !path.is_absolute() {
             return Err("issuer journal path is unsafe".into());
         }
+        let anchor = path.with_extension("identity");
+        let expected = format!(
+            "schema=1\ninstallation={}\nsite={}\n",
+            std::env::var("O3K_ENROLLMENT_INSTALLATION_ID")
+                .map_err(|_| "issuer installation identity unavailable")?,
+            std::env::var("O3K_ENROLLMENT_SITE_ID")
+                .map_err(|_| "issuer site identity unavailable")?
+        );
+        match std::fs::read_to_string(&anchor) {
+            Ok(actual) if actual == expected => {}
+            Ok(_) => return Err("issuer journal identity mismatch".into()),
+            Err(_) if path.exists() => return Err("issuer journal identity unavailable".into()),
+            Err(_) => {
+                std::fs::write(&anchor, expected.as_bytes())
+                    .map_err(|_| "issuer journal identity unavailable")?;
+                #[cfg(unix)]
+                use std::os::unix::fs::PermissionsExt;
+                #[cfg(unix)]
+                std::fs::set_permissions(&anchor, std::fs::Permissions::from_mode(0o600))
+                    .map_err(|_| "issuer journal identity unavailable")?;
+            }
+        }
         let parent = path.parent().ok_or("issuer journal unavailable")?;
         let mut current = PathBuf::from("/");
         for component in parent.components().skip(1) {
