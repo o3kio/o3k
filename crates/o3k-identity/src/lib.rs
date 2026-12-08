@@ -4180,7 +4180,7 @@ mod tests {
     async fn reload_picks_up_credential_disable() -> Result<(), AuthError> {
         use o3k_store::governance::{
             GOVERNANCE_CREDENTIAL_KIND_PASSWORD, GOVERNANCE_CREDENTIAL_STATUS_ACTIVE,
-            GOVERNANCE_DISCLOSURE_COMMITTED, GOVERNANCE_DISCLOSURE_PENDING, GovernanceRepository,
+            GOVERNANCE_DISCLOSURE_COMMITTED, GovernanceRepository,
         };
         let store = Arc::new(
             o3k_store::testkit::open_memory()
@@ -4250,8 +4250,8 @@ mod tests {
             Err(AuthError::Unauthorized)
         ));
 
-        // Register the credential durably through the governance repository,
-        // reload, and authentication works.
+        // Register the already disclosure-committed credential atomically with
+        // its audit event and request pin, reload, and authenticate.
         let timestamp = now_rfc3339();
         let audit = |tag: &str| o3k_store::AuditEventRecord {
             event_id: format!("credential-audit-{tag}"),
@@ -4284,7 +4284,7 @@ mod tests {
             kind: GOVERNANCE_CREDENTIAL_KIND_PASSWORD.to_owned(),
             verifier: verifier.encoded().to_owned(),
             status: GOVERNANCE_CREDENTIAL_STATUS_ACTIVE.to_owned(),
-            disclosure_state: GOVERNANCE_DISCLOSURE_PENDING.to_owned(),
+            disclosure_state: GOVERNANCE_DISCLOSURE_COMMITTED.to_owned(),
             created_at: timestamp.clone(),
             updated_at: timestamp.clone(),
         };
@@ -4295,12 +4295,6 @@ mod tests {
                     &audit("create"),
                     &request("create"),
                 )
-                .await
-                .map_err(|_| AuthError::IdentityUnavailable)?
-        );
-        assert!(
-            store
-                .commit_governance_credential_disclosure("credential-1", &timestamp)
                 .await
                 .map_err(|_| AuthError::IdentityUnavailable)?
         );
