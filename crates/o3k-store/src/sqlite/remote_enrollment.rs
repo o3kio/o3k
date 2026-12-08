@@ -1267,11 +1267,11 @@ mod tests {
         assert!(loaded.old_identity_fenced && loaded.old_identity_revoked);
     }
 
-    /// Migration 0059 is applied by the transactional migration runner: a
+    /// Migration 0060 is applied by the transactional migration runner: a
     /// failure mid-migration leaves no partial remote-enrollment schema. The
     /// guarantee rests on SQLite transactional DDL, which this test locks in.
     #[tokio::test]
-    async fn migration_0059_rolls_back_atomically_on_failure() {
+    async fn migration_0060_rolls_back_atomically_on_failure() {
         let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
         sqlx::migrate!("./migrations").run(&pool).await.unwrap();
         // Re-running the same tree is a no-op; simulate a mid-migration
@@ -1301,7 +1301,7 @@ mod tests {
     /// The migration must be additive: an existing database with real
     /// enrollment rows gains the new tables without rewriting them.
     #[tokio::test]
-    async fn migration_0059_is_additive_over_existing_enrollment_rows() {
+    async fn migration_0060_is_additive_over_existing_enrollment_rows() {
         let store = store().await;
         // Pre-migration-style rows (created by migrations 0050-0056) remain
         // readable and untouched after the new tables exist.

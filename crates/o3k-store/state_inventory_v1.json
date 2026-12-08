@@ -61,7 +61,7 @@
     "migrations/0056_bootstrap_agent_epochs.sql": "e73dd97353448c7700f1d9835b5ea5c0f9913fdffd790f69b20671797ec09b76",
     "migrations/0057_canonical_volume_operation_reference.sql": "d4d3c8d966e14c5d353323d38f1c5aca29f207298787c9a0415a78db508b0c76",
     "migrations/0058_agent_command_operation_resource.sql": "c975b9a74a4c89f8c5f404aeafe6a01e1e4e5b92aa8ad645b4de3ba76e89a8d1",
-    "migrations/0059_remote_enrollment.sql": "f4973351965137a3899d0f1517c1f971f402a5033302df2cb842fb6d0008f4ea",
+    "migrations/0060_remote_enrollment.sql": "f4973351965137a3899d0f1517c1f971f402a5033302df2cb842fb6d0008f4ea",
     "migrations_postgres/0001_initial.sql": "f462a76803a706b0fcd7a83050672e00599da654aa8910f467fca63de1b31d56",
     "migrations_postgres/0002_coordination.sql": "74bb6f71c6023e879ae45adaf7c044f657e977d5152a078ca545263ec65932d6",
     "migrations_postgres/0003_network_intents.sql": "b14343337e1e74fba60cfe1c174fea0b7587bcf4b987ae03853f7e0b1edf36ce",
@@ -103,7 +103,7 @@
     "migrations_postgres/0039_bootstrap_agent_epochs.sql": "f8d5611a3fce76563a2c9f2a9e2ac5b1640822108044b5a028b5264b4c7442a9",
     "migrations_postgres/0057_canonical_volume_operation_reference.sql": "b6f5e38ac33a3f4b636754bfff62e9ce7999ac6f0f3bd561965385eee1b2edcb",
     "migrations_postgres/0058_agent_command_operation_resource.sql": "cf89d76570a9a15468dc537fe2a174da46a29226ff66aa355201387e4bf3a9d0",
-    "migrations_postgres/0059_remote_enrollment.sql": "3c310842cf103a915c6b26560e1a70ff9d2c87a5e8610b362a1701dd503f569f"
+    "migrations_postgres/0060_remote_enrollment.sql": "3c310842cf103a915c6b26560e1a70ff9d2c87a5e8610b362a1701dd503f569f"
   },
   "repositories": [
     {
@@ -426,7 +426,7 @@
         "0054_enrollment_grant_epoch",
         "0055_enrollment_results",
         "0056_bootstrap_agent_epochs",
-        "0059_remote_enrollment"
+        "0060_remote_enrollment"
       ]
     },
     {
@@ -2542,7 +2542,7 @@
         "0056_bootstrap_agent_epochs",
         "0057_canonical_volume_operation_reference",
         "0058_agent_command_operation_resource",
-        "0059_remote_enrollment"
+        "0060_remote_enrollment"
       ]
     },
     {
