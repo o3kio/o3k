@@ -381,11 +381,7 @@ mod governance_admin_workflow_tests {
             project_id: issue.project_id.clone(),
         };
         let changed_body_result = adapter
-            .issue_project_token(
-                &operator_context(),
-                &changed_body,
-                &to_body(&changed_body),
-            )
+            .issue_project_token(&operator_context(), &changed_body, &to_body(&changed_body))
             .await;
         assert!(matches!(
             changed_body_result,
