@@ -1158,8 +1158,18 @@ impl RemoteEnrollmentWorkflow for RemoteEnrollmentAdapter {
             // The credential authorizes only its own bound attempt.
             return Err(RemoteEnrollmentFailure::Forbidden);
         }
+        // CSR bytes are supplied by the agent for every issue attempt. Verify
+        // the durable fingerprint and tuple before any issuer operation.
+        validate_csr_identity(&request.csr_pem, &grant.agent_id, &grant.agent_epoch)?;
+        if sha256_hex(request.csr_pem.as_bytes()) != grant.csr_sha256 {
+            return Err(RemoteEnrollmentFailure::Conflict);
+        }
         let _guard = self.lock.lock().await;
-        self.issue_for_grant(&credential_record, credential, &grant, now)
+        // Use the freshly supplied CSR as the signing input. The durable
+        // fingerprint remains the authority for exact replay.
+        let mut grant_for_issue = grant.clone();
+        grant_for_issue.csr_pem = request.csr_pem;
+        self.issue_for_grant(&credential_record, credential, &grant_for_issue, now)
             .await
     }
 
@@ -2033,6 +2043,7 @@ mod tests {
                 credential,
                 RemoteIssueRequest {
                     grant_id: grant_id.to_owned(),
+                    csr_pem: String::new(),
                 },
                 now,
             )
@@ -2230,6 +2241,7 @@ mod tests {
                 &foreign,
                 RemoteIssueRequest {
                     grant_id: grant.grant_id.clone(),
+                    csr_pem: String::new(),
                 },
                 600,
             )
@@ -2242,6 +2254,7 @@ mod tests {
                 &credential,
                 RemoteIssueRequest {
                     grant_id: Uuid::new_v4().to_string(),
+                    csr_pem: String::new(),
                 },
                 600,
             )
@@ -2260,6 +2273,7 @@ mod tests {
                 credential,
                 RemoteIssueRequest {
                     grant_id: grant_id.to_owned(),
+                    csr_pem: String::new(),
                 },
                 now,
             )
@@ -2347,6 +2361,7 @@ mod tests {
                 credential,
                 RemoteIssueRequest {
                     grant_id: grant_id.to_owned(),
+                    csr_pem: String::new(),
                 },
                 now,
             )

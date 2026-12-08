@@ -16,6 +16,57 @@ use std::{
 
 const MAX: usize = 1024 * 1024;
 
+/// Root-owned, append-only attempt journal. The issuer persists intent before
+/// touching the CA key and persists the public result before returning it.
+/// The journal contains no bearer token or private key material.
+#[derive(Debug, Serialize, Deserialize)]
+struct JournalEntry {
+    attempt_id: String,
+    grant_id: String,
+    agent_id: String,
+    agent_epoch: String,
+    csr_sha256: String,
+    ca_fingerprint_sha256: String,
+    status: String,
+    result: Option<Response>,
+}
+
+fn journal_path() -> PathBuf {
+    std::env::var_os("O3K_ENROLLMENT_JOURNAL")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/var/lib/o3k/enrollment-issuer/journal.jsonl"))
+}
+
+fn attempt_id(grant_id: &str, csr_sha256: &str) -> String {
+    hex::encode(Sha256::digest(format!("{grant_id}\0{csr_sha256}").as_bytes()))
+}
+
+fn journal_read(path: &Path, id: &str) -> Result<Option<JournalEntry>, String> {
+    let data = match std::fs::read_to_string(path) {
+        Ok(v) => v,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("issuer journal unavailable".into()),
+    };
+    let mut found = None;
+    for line in data.lines() {
+        let entry: JournalEntry = serde_json::from_str(line).map_err(|_| "issuer journal corrupt")?;
+        if entry.attempt_id == id {
+            found = Some(entry);
+        }
+    }
+    Ok(found)
+}
+
+fn journal_append(path: &Path, entry: &JournalEntry) -> Result<(), String> {
+    if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(|_| "issuer journal unavailable")?; }
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)
+        .map_err(|_| "issuer journal unavailable")?;
+    let line = serde_json::to_vec(entry).map_err(|_| "issuer journal encode")?;
+    file.write_all(&line).map_err(|_| "issuer journal unavailable")?;
+    file.write_all(b"\n").map_err(|_| "issuer journal unavailable")?;
+    file.sync_all().map_err(|_| "issuer journal unavailable".to_owned())
+}
+
 #[cfg(all(unix, test))]
 fn expected_owner_uid() -> u32 {
     rustix::process::geteuid().as_raw()
@@ -34,7 +85,7 @@ struct Request {
     agent_epoch: String,
     csr_pem: Vec<u8>,
 }
-#[derive(Serialize)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 struct Response {
     agent_id: String,
     agent_epoch: String,
@@ -317,6 +368,25 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
     if !csr.verify(&pubkey).unwrap_or(false) {
         return Err("CSR signature invalid".into());
     }
+    let csr_sha256 = hex::encode(Sha256::digest(&req.csr_pem));
+    let ca_fingerprint_sha256 = hex::encode(Sha256::digest(ca.to_der().map_err(|_| "CA encode")?));
+    let attempt = attempt_id(&req.grant_id, &csr_sha256);
+    let journal = journal_path();
+    if let Some(previous) = journal_read(&journal, &attempt)? {
+        if previous.csr_sha256 != csr_sha256 || previous.agent_id != req.agent_id
+            || previous.agent_epoch != req.agent_epoch || previous.ca_fingerprint_sha256 != ca_fingerprint_sha256 {
+            return Err("conflicting issuer attempt".into());
+        }
+        if previous.status == "completed" {
+            return previous.result.ok_or_else(|| "issuer journal corrupt".into());
+        }
+        return Err("issuer attempt outcome unresolved".into());
+    }
+    journal_append(&journal, &JournalEntry {
+        attempt_id: attempt.clone(), grant_id: req.grant_id.clone(), agent_id: req.agent_id.clone(),
+        agent_epoch: req.agent_epoch.clone(), csr_sha256: csr_sha256.clone(),
+        ca_fingerprint_sha256: ca_fingerprint_sha256.clone(), status: "intent".into(), result: None,
+    })?;
     let mut b = X509::builder().map_err(|_| "cert builder")?;
     b.set_version(2).map_err(|_| "cert version")?;
     b.set_subject_name(csr.subject_name())
@@ -365,7 +435,7 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
         .map_err(|_| "cert expiry")?
         .as_millis() as u64;
     let rotation = expires.saturating_sub(30 * 24 * 60 * 60 * 1000);
-    Ok(Response {
+    let response = Response {
         agent_id: req.agent_id,
         agent_epoch: req.agent_epoch,
         client_certificate_chain_pem: cert.to_pem().map_err(|_| "cert encode")?,
@@ -373,7 +443,13 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
         ca_fingerprint_sha256: hex::encode(Sha256::digest(&ca_der)),
         certificate_expires_at_unix_ms: expires,
         rotation_deadline_unix_ms: rotation,
-    })
+    };
+    journal_append(&journal, &JournalEntry {
+        attempt_id: attempt, grant_id: response.agent_id.clone(), agent_id: response.agent_id.clone(),
+        agent_epoch: response.agent_epoch.clone(), csr_sha256, ca_fingerprint_sha256,
+        status: "completed".into(), result: Some(response.clone()),
+    })?;
+    Ok(response)
 }
 
 fn safe_component(value: &str) -> bool {

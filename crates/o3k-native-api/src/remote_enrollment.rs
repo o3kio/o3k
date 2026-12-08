@@ -55,6 +55,9 @@ pub struct RemoteGrantView {
 #[serde(deny_unknown_fields)]
 pub struct RemoteIssueRequest {
     pub grant_id: String,
+    /// The agent resends the original CSR; the controller does not rely on
+    /// persisted CSR bytes when recovering an enrollment attempt.
+    pub csr_pem: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
