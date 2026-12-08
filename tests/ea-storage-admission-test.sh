@@ -2,6 +2,7 @@
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT/packaging/ea-storage-admission.sh"
+export O3K_TRANSACTION_TESTING=1
 grep -Fq 'o3k_check_raw_storage_device()' "$ROOT/packaging/ea-storage-admission.sh"
 grep -Fq 'lsblk -nrpo TYPE' "$ROOT/packaging/ea-storage-admission.sh"
 grep -Fq 'wipefs --no-act --noheadings --output TYPE' "$ROOT/packaging/ea-storage-admission.sh"
@@ -50,8 +51,11 @@ mkdir -p "$temporary/config/storage"
 chown() { return 0; }
 install() { command install "$@"; }
 transaction="$temporary/config/storage/transaction"
-o3k_write_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool
+mkdir -p "$temporary/config/storage/.transaction"
+transaction="$temporary/config/storage/.transaction/o3k-storage-transaction"
+o3k_write_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 "$(printf '%064d' 2)" /dev/vdb 'ID_SERIAL=test-disk' vg-test pool
 grep -Fqx 'phase=disk-selected' "$transaction"
+grep -Fqx "transaction_id=$(printf '%064d' 2)" "$transaction"
 native_lvm_uuid='onFF2w-1fLC-ughJ-D9eB-M7iv-6XqA-dqGeXY'
 [[ "$native_lvm_uuid" =~ ^[A-Za-z0-9!#]{6}(-[A-Za-z0-9!#]{4}){5}-[A-Za-z0-9!#]{6}$ ]]
 o3k_valid_lvm_uuid "$native_lvm_uuid"
@@ -92,13 +96,17 @@ if lvm_output="$(o3k_lvm_report failing_lvm_report)"; then
 fi
 
 stat() { printf '0:600\n'; }
+sed -i '/^device_identity=/d' "$transaction"
 if o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool; then
   echo 'transaction without stable device identity was accepted' >&2
   exit 1
 fi
 printf 'device_identity=ID_SERIAL=test-disk\n' >>"$transaction"
 o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool
-o3k_update_storage_transaction "$transaction" pv-created pv_uuid "$native_lvm_uuid"
+attempt_id="$(o3k_storage_attempt_begin "$temporary/config/storage/.transaction" "$(printf '%064d' 2)" pvcreate /dev/vdb pv-created)"
+[[ "$attempt_id" =~ ^[0-9a-f]{16}$ ]]
+[[ -f "$temporary/config/storage/.transaction/attempt-$attempt_id.intent" ]]
+o3k_update_storage_transaction "$transaction" pv-created "$attempt_id" pv_uuid "$native_lvm_uuid"
 grep -Fqx 'phase=pv-created' "$transaction"
 grep -Fqx "pv_uuid=$native_lvm_uuid" "$transaction"
 [[ "$(grep -c '^phase=' "$transaction")" == 1 ]]
@@ -109,9 +117,9 @@ if o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install
   exit 1
 fi
 sed -i "s/^pv_uuid=.*/pv_uuid=$native_lvm_uuid/" "$transaction"
-transaction_inconsistent="$temporary/config/storage/inconsistent"
-o3k_write_storage_transaction "$transaction_inconsistent" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool
-printf 'device_identity=ID_SERIAL=test-disk\npool_uuid=%s\n' "$native_lvm_uuid" >>"$transaction_inconsistent"
+transaction_inconsistent="$temporary/config/storage/.transaction/inconsistent"
+o3k_write_storage_transaction "$transaction_inconsistent" "$(printf '%064d' 1)" install-1 "$(printf '%064d' 2)" /dev/vdb 'ID_SERIAL=test-disk' vg-test pool
+printf 'pool_uuid=%s\n' "$native_lvm_uuid" >>"$transaction_inconsistent"
 if o3k_validate_storage_transaction "$transaction_inconsistent" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool; then exit 1; fi
 if o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 2)" install-1 /dev/vdb vg-test pool; then exit 1; fi
 sed -i 's/^phase=pv-created$/phase=bogus/' "$transaction"
