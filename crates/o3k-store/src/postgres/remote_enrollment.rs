@@ -154,6 +154,14 @@ fn i64_ms(value: u64, what: &str) -> Result<i64, StoreError> {
     i64::try_from(value).map_err(|_| StoreError::Corrupt(format!("{what} overflow")))
 }
 
+/// Heterogeneous bind for conditional-transition SET assignments.
+/// PostgreSQL is strictly typed (unlike SQLite), so numeric assignments must
+/// be bound as integers, not text.
+enum ExtrasBind<'a> {
+    Text(&'a str),
+    Integer(i64),
+}
+
 const CREDENTIAL_COLUMNS: &str = "credential_id,installation_id,site_id,verifier,bound_grant_id,pinned_agent_id,pinned_agent_epoch,pinned_csr_sha256,state,created_at_unix_ms,expires_at_unix_ms,updated_at_unix_ms";
 
 const REPLACEMENT_COLUMNS: &str = "operation_id,idempotency_key,block_id,installation_id,site_id,expected_generation,request_json,phase,provider_state,old_identity_fenced,old_identity_revoked,audit_event_id,blockers_json,created_at_unix_ms,updated_at_unix_ms";
@@ -270,7 +278,7 @@ impl PostgresStore {
         from_states: &[&str],
         to_state: &str,
         extras: &str,
-        extras_binds: &[&str],
+        extras_binds: &[ExtrasBind<'_>],
         predicate: &str,
         predicate_binds: &[&str],
         now_unix_ms: u64,
@@ -304,18 +312,32 @@ impl PostgresStore {
             "UPDATE remote_enrollment_grants SET state=$1, updated_at_unix_ms=$2{extras_sql} \
              WHERE grant_id=${grant_param} AND state IN ({from_list}){predicate_sql}"
         );
+        if std::env::var_os("O3K_DEBUG_TRANSITIONS").is_some() {
+            eprintln!("DEBUG transition sql: {sql}");
+        }
         let mut query = sqlx::query(&sql).bind(to_state).bind(now);
         for value in extras_binds {
-            query = query.bind(*value);
+            query = match value {
+                ExtrasBind::Text(text) => query.bind(*text),
+                ExtrasBind::Integer(number) => query.bind(*number),
+            };
         }
         query = query.bind(grant_id);
         for value in predicate_binds {
             query = query.bind(*value);
         }
-        let updated = query
-            .execute(&self.pool)
-            .await
-            .map_err(StoreError::Database)?;
+        let updated = query.execute(&self.pool).await.map_err(|error| {
+            if std::env::var_os("O3K_DEBUG_TRANSITIONS").is_some() {
+                eprintln!("DEBUG transition execute error: {error}");
+            }
+            StoreError::Database(error)
+        })?;
+        if std::env::var_os("O3K_DEBUG_TRANSITIONS").is_some() {
+            eprintln!(
+                "DEBUG transition rows_affected={} for grant {grant_id}",
+                updated.rows_affected()
+            );
+        }
         if updated.rows_affected() != 1 {
             return match self.get_remote_grant(grant_id).await? {
                 Some(_) => Err(StoreError::OwnershipConflict),
@@ -527,7 +549,7 @@ impl RemoteEnrollmentRepository for PostgresStore {
             &["issued"],
             "issuing",
             ", attempt_id=?",
-            &[attempt_id],
+            &[ExtrasBind::Text(attempt_id)],
             "",
             &[],
             now_unix_ms,
@@ -556,10 +578,10 @@ impl RemoteEnrollmentRepository for PostgresStore {
             "certificate_bound",
             ", certificate_fingerprint_sha256=?, certificate_chain_pem=?, certificate_ca_pem=?, certificate_expires_at_unix_ms=?, issuer_error=NULL",
             &[
-                certificate_fingerprint_sha256,
-                certificate_chain_pem,
-                certificate_ca_pem,
-                &expires.to_string(),
+                ExtrasBind::Text(certificate_fingerprint_sha256),
+                ExtrasBind::Text(certificate_chain_pem),
+                ExtrasBind::Text(certificate_ca_pem),
+                ExtrasBind::Integer(expires),
             ],
             " AND attempt_id=?",
             &[attempt_id],
@@ -590,7 +612,7 @@ impl RemoteEnrollmentRepository for PostgresStore {
             &["issuing"],
             next,
             ", issuer_error=?",
-            &[reason],
+            &[ExtrasBind::Text(reason)],
             " AND attempt_id=?",
             &[attempt_id],
             now_unix_ms,
@@ -613,7 +635,7 @@ impl RemoteEnrollmentRepository for PostgresStore {
             &["certificate_bound"],
             "provider_pending",
             ", provider_operation_id=?, provider_result='pending'",
-            &[provider_operation_id],
+            &[ExtrasBind::Text(provider_operation_id)],
             "",
             &[],
             now_unix_ms,
@@ -638,7 +660,7 @@ impl RemoteEnrollmentRepository for PostgresStore {
             &["provider_pending"],
             "provider_applied",
             ", provider_id=?, provider_result='applied'",
-            &[provider_id],
+            &[ExtrasBind::Text(provider_id)],
             " AND provider_operation_id=?",
             &[provider_operation_id],
             now_unix_ms,
@@ -691,7 +713,7 @@ impl RemoteEnrollmentRepository for PostgresStore {
             &["provider_pending"],
             "rejected",
             ", rejection_reason=?, provider_result=?",
-            &[reason, reason],
+            &[ExtrasBind::Text(reason), ExtrasBind::Text(reason)],
             " AND provider_operation_id=?",
             &[provider_operation_id],
             now_unix_ms,
