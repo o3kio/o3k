@@ -17,12 +17,33 @@ x-o3k-issuer-journal:
   status: required-before-remote-enrollment-enable
   authority: root-owned local issuer process
   journal: >-
-    Transactional durable store; SQLite is preferred if it follows reviewed
-    repository persistence conventions.
-  exact_attempt_status: "root-only local --status <attempt-id> operation; returns bounded attempt metadata, not a journal dump"
-  transport: not an HTTP endpoint and not exposed through the controller or issuer socket
-  recovery: "observe exact attempt before continuation; preserve unresolved attempts and never repeat an uncertain signing operation"
-  persisted_result: "complete certificate result must commit before certificate bytes leave the issuer"
+    Root-owned transactional SQLite in the EA package, using the reviewed
+    repository SQLx/SQLite conventions and a private state directory.
+  binds: >-
+    Attempt ID, grant, installation/site, agent/epoch, CSR fingerprint, CA and
+    signing-key identity, reserved certificate serial, result, lifecycle,
+    expiry, and audit metadata.
+  durability: >-
+    Reserve a unique serial and commit intent before signing. Commit the exact
+    completed certificate result before any certificate bytes leave the issuer.
+  exact_attempt_status: >-
+    Root-only local --status <attempt-id>; return bounded redacted metadata,
+    never a journal dump or certificate/CA PEM.
+  transport: >-
+    Not an HTTP endpoint and not exposed through the controller or issuer
+    socket. The controller never receives the CA private key.
+  recovery: >-
+    Observe the exact attempt before continuation. Before intent persistence,
+    a retry may start normally. After intent without a completed result, retain
+    the unresolved attempt and fail closed without signing again. After result
+    persistence, an equivalent authorized retry returns that exact result,
+    including after CA rotation or signing-key retirement. Binding conflicts
+    reject before signing.
+  retention: >-
+    Do not automatically delete issuer attempts in EA. Preserve all unresolved
+    attempts; completed entries remain for the installation lifetime. Cleanup
+    is limited to explicit installation teardown after the enrollment authority
+    has been retired.
 x-o3k-host-lifecycle:
   scope: "one active controller; one to three Ubuntu 24.04/KVM hosts"
   scheduling:
@@ -100,11 +121,14 @@ paths:
         root-owned issuer journal is implemented, equivalent authorized
         retries return the same persisted certificate only to the same
         authenticated installation and grant. The issuer must persist the
-        completed certificate result before exposing it; the controller does
-        not persist the certificate result. The controller never receives or
-        persists the agent private key. Unknown issuer outcomes are
-        resolved by exact attempt identity and a root-only status operation;
-        an uncertain signing operation is never blindly repeated.
+        completed certificate result before exposing it. After receiving that
+        result, the controller may persist the public certificate chain and
+        binding metadata as the enrollment result; the issuer journal remains
+        authoritative for resolving an uncertain issuer outcome. The
+        controller never receives or persists the agent private key. Unknown
+        issuer outcomes are resolved by exact attempt identity and a root-only
+        status operation; an uncertain signing operation is never blindly
+        repeated.
       security: [{RemoteEnrollmentBootstrap: []}]
       requestBody:
         required: true

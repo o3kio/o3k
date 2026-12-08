@@ -201,18 +201,26 @@ allowed only for an `issued` grant whose tuple is unchanged. Its response is:
 
 The certificate is returned over the authenticated bootstrap channel; a lost
 response is resolved by repeating the request, which returns the same
-certificate only to the same authenticated installation and grant. The private
-key is never sent to or retained by the controller. Each issuance has a
-durable `attempt_id`, request fingerprint, issuer key/cert version and lease.
-The controller records `issuing` before calling the issuer. On restart or
-lease expiry it resolves that attempt by `attempt_id` and grant binding using
-the issuer's read-only status operation. An observed certificate is recorded
-once and transitions the grant to `certificate_bound`; an observed failure
-returns it to `issued` or moves it to `rejected` for a binding error. An
-unresolved issuer outcome remains blocked until status is resolved or the
-documented expiry/rejection procedure is applied; it is never retried as a
-fresh signing request. This prevents a permanently stranded `issuing` grant
-and duplicate certificates after a lost response.
+certificate only to the same authenticated installation and grant. The issuer
+commits the exact certificate result before it crosses the issuer boundary.
+After receiving that result, the controller may persist a public certificate
+copy and its grant binding for the enrollment result; the issuer journal
+remains authoritative for an uncertain issuer outcome. The private key is
+never sent to or retained by the controller. Each issuance has a durable
+`attempt_id`, request fingerprint, CA/signing-key identity, reserved
+certificate serial, and lifecycle metadata. The controller records `issuing`
+before calling the issuer. On restart or lease expiry it observes that exact
+attempt using the issuer's root-only local status operation. An observed
+completed result is recorded once and transitions the grant to
+`certificate_bound`; an observed failure returns it to `issued` only when the
+issuer proves no signing intent was persisted, or moves it to `rejected` for a
+binding error. Once intent is durable without a completed result, the attempt
+remains unresolved and is never signed again; fail closed if exact safe
+continuation cannot be proven. A completed result remains replayable after CA
+rotation or signing-key retirement. Unresolved attempts are never pruned;
+completed entries are retained for the installation lifetime, with cleanup
+only during explicit installation teardown after enrollment authority
+retirement. This prevents duplicate certificates after a lost response.
 
 `POST /o3k/v1/bootstrap/join` is mutually TLS authenticated with the
 installation-local CA and requires the grant ID as an authorization field,

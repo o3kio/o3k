@@ -434,13 +434,22 @@ CA and signing-key identity, serial, result, lifecycle, expiry, and audit
 metadata; it persists intent before signing and the certificate result before
 exposing it. Equivalent retries recover the exact result, conflicting requests
 reject before signing, and unknown outcomes are observed before continuation.
-Unresolved attempts are preserved and fail closed. EA evidence must exercise
-every issuer crash window, concurrent and conflicting attempts, journal
-failure/corruption, serial uniqueness, CA rotation/key retirement, retention,
-revocation, and stale identity fencing. The issuer status interface is
-root-only; the controller never receives the CA key and no issuer socket is
-remotely exposed. SQLite is the preferred minimal journal when consistent with
-reviewed repository persistence conventions.
+The serial is durably reserved with the intent before signing. A failure before
+intent persistence leaves no attempt and permits a normal retry. Once intent is
+committed, any outcome without a completed result remains unresolved and must
+not be signed again; preserve it and fail closed if exact safe continuation
+cannot be proven. A completed result is replayed exactly after a lost response,
+including after CA rotation or signing-key retirement. Unresolved attempts are
+preserved. The EA issuer has no automatic journal pruning: retain all entries
+for the installation lifetime and permit cleanup only during explicit
+installation teardown after enrollment authority retirement. EA evidence must
+exercise every issuer crash window, concurrent and conflicting attempts,
+journal failure/corruption, serial uniqueness, CA rotation/key retirement,
+retention, revocation, and stale identity fencing. The issuer status interface
+is root-only and returns bounded metadata without certificate PEM; it is local,
+not an HTTP or controller/issuer-socket operation. The controller never
+receives the CA key and no issuer socket is remotely exposed. SQLite is the
+minimal EA journal, using the reviewed repository persistence conventions.
 The controller's local bootstrap secret and root-only issuer socket must never
 be exposed to remote hosts or over a network listener. If the owner later
 chooses to defer remote enrollment, that requires a protected profile change
