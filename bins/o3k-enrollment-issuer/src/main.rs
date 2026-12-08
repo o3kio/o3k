@@ -47,7 +47,9 @@ struct ProcessLock {
 }
 fn process_lock(path: &Path) -> Result<ProcessLock, String> {
     let lock = path.with_extension("lock");
-    validate_journal_path(path)?;
+    if path.exists() {
+        validate_journal_path(path)?;
+    }
     let fd = rustix::fs::open(
         &lock,
         rustix::fs::OFlags::RDWR
@@ -238,7 +240,31 @@ fn journal_identity(
 }
 
 fn initialize_journal_for_issue(path: &Path) -> Result<(), String> {
-    if path.exists() || path.with_extension("identity").exists() {
+    if path.exists() {
+        return Ok(());
+    }
+    if path.with_extension("identity").exists() {
+        let identity = journal_identity(path)?;
+        let text = std::fs::read_to_string(path.with_extension("identity"))
+            .map_err(|_| "issuer journal identity unavailable")?;
+        if !text.contains("state=initializing\n") {
+            return Err("issuer journal identity unavailable".into());
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| "issuer journal unavailable")?;
+        runtime
+            .block_on(o3k_store::enrollment_issuer_journal::initialize(
+                path, &identity,
+            ))
+            .map_err(str::to_owned)?;
+        let ready = text.replace("state=initializing", "state=ready");
+        let tmp = path.with_extension("identity.tmp");
+        std::fs::write(&tmp, ready.as_bytes())
+            .map_err(|_| "issuer journal identity unavailable")?;
+        std::fs::rename(tmp, path.with_extension("identity"))
+            .map_err(|_| "issuer journal identity unavailable")?;
         return Ok(());
     }
     let mut bytes = [0u8; 16];
