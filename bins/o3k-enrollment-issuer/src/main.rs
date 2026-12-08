@@ -402,6 +402,18 @@ fn harden_journal_database(path: &Path) -> Result<(), String> {
             || metadata.nlink() != 1
             || metadata.uid() != expected_owner_uid()
         {
+            #[cfg(test)]
+            {
+                let reason = if !metadata.file_type().is_file() {
+                    "issuer journal ownership unsafe: non-regular file"
+                } else if metadata.nlink() != 1 {
+                    "issuer journal ownership unsafe: link count"
+                } else {
+                    "issuer journal ownership unsafe: owner"
+                };
+                return Err(reason.into());
+            }
+            #[cfg(not(test))]
             return Err("issuer journal ownership unsafe".into());
         }
         file.set_permissions(std::fs::Permissions::from_mode(0o600))
