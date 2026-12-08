@@ -551,6 +551,16 @@ The minimum implementation sequence after acceptance is:
 7. Implement and verify the root-owned durable issuer journal and exact-attempt
    status operation, including the complete crash/concurrency/key-rotation
    matrix above. No unresolved attempt may be discarded or blindly re-signed.
+   The packaged controller and root issuer must consume the same canonical
+   installation data root from the installation-managed, root-controlled
+   runtime environment when deriving installation/site identity. Missing,
+   divergent, or non-root-controlled data-root configuration is an
+   installation/startup failure; neither process may silently substitute a
+   default identity root. The issuer journal remains in its separate root-only
+   state directory and is not placed under or made accessible through the
+   controller data root. Installed qualification verifies matching derived
+   identities for the selected data root and rejects a mismatched or absent
+   configuration before signing.
 8. Complete focused independent architecture/security review and negative,
    process, store-conformance, and restart tests before enabling the listener.
 9. Qualify fresh joins and replay, drain/remove/replace, controller/agent
