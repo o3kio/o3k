@@ -32,4 +32,10 @@ grep -Fq '"$remote_user@$target"' "$script"
 grep -Fq 'bundle manifest digest mismatch' "$script"
 grep -Fq "re.fullmatch(r'[0-9a-f]{64}'" "$script"
 if grep -Fq "overall_status" "$script"; then echo 'doctor aggregate status must not gate EA install' >&2; exit 1; fi
+# A failed attempt must clean up only the PostgreSQL cluster its own apt step
+# created, or the next retry dies at ea-preflight on that side effect.
+grep -Fq 'ea_pg_side_effect=1' "$script"
+grep -Fq 'rc != 0 && ea_pg_side_effect == 1' "$script"
+grep -Fq 'pg_dropcluster --stop' "$script"
+grep -Fq 'select datname from pg_database order by datname' "$script"
 echo 'EA guest install direct readiness contract: PASS'
