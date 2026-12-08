@@ -22,7 +22,7 @@ mod governance_admin_workflow_tests {
     };
     use o3k_store::governance::{
         GOVERNANCE_CREDENTIAL_KIND_PASSWORD, GOVERNANCE_CREDENTIAL_STATUS_ACTIVE,
-        GOVERNANCE_DISCLOSURE_PENDING, GovernanceRepository,
+        GOVERNANCE_DISCLOSURE_COMMITTED, GovernanceRepository,
     };
     use o3k_store::port::service_repos::IdentityRepository;
     use o3k_store::{GovernanceCredentialRecord, GovernanceRequestRecord, O3kStore};
@@ -427,8 +427,8 @@ mod governance_admin_workflow_tests {
         let principal_id = principal["principal"]["id"].as_str().unwrap().to_owned();
 
         // Simulate an interrupted issuance before disclosure commitment: the
-        // create transaction committed with a `pending` record, then the
-        // process ended. The durable request pin is secret-free.
+        // A committed credential and secret-free request pin survive a lost
+        // response; startup does not classify any issuance.
         let secret = o3k_identity::generate_credential_secret();
         let verifier =
             o3k_identity::PasswordHash::derive(secret.expose()).expect("derive verifier");
@@ -439,7 +439,7 @@ mod governance_admin_workflow_tests {
             kind: GOVERNANCE_CREDENTIAL_KIND_PASSWORD.to_owned(),
             verifier: verifier.encoded().to_owned(),
             status: GOVERNANCE_CREDENTIAL_STATUS_ACTIVE.to_owned(),
-            disclosure_state: GOVERNANCE_DISCLOSURE_PENDING.to_owned(),
+            disclosure_state: GOVERNANCE_DISCLOSURE_COMMITTED.to_owned(),
             created_at: timestamp.clone(),
             updated_at: timestamp.clone(),
         };
@@ -452,7 +452,7 @@ mod governance_admin_workflow_tests {
             operation_id: "crash-operation".to_owned(),
             response_json: serde_json::json!({
                 "operation_id": "crash-operation",
-                "credential": {"id": "credential-crashed", "disclosure_state": "pending"},
+                "credential": {"id": "credential-crashed", "disclosure_state": "disclosure-committed"},
             })
             .to_string(),
             created_at: timestamp.clone(),
@@ -481,18 +481,18 @@ mod governance_admin_workflow_tests {
                 .expect("persist crashed create")
         );
 
-        // Startup recovery promotes the surviving pending record; the secret
-        // is never disclosed again.
+        // Disclosure authorization is committed atomically with the durable
+        // credential, so startup has no pending issuance to classify.
         let reconciled = adapter
             .recover_uncertain_disclosures()
             .await
             .expect("reconcile pending deliveries");
-        assert_eq!(reconciled, 1);
+        assert_eq!(reconciled, 0);
         let shown = adapter
             .show_credential("credential-crashed")
             .await
             .expect("show uncertain credential");
-        assert_eq!(shown["disclosure_state"], "disclosure-uncertain");
+        assert_eq!(shown["disclosure_state"], "disclosure-committed");
 
         // An equivalent retry answers with the durable (secret-free) result.
         let replay_request = CreateCredentialRequest {

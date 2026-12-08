@@ -34,7 +34,7 @@ use o3k_native_api::governance_admin::{
 use o3k_store::governance::{
     CreateAssignmentOutcome, CreateGovernanceIdentityOutcome, GOVERNANCE_CREDENTIAL_KIND_PASSWORD,
     GOVERNANCE_CREDENTIAL_STATUS_ACTIVE, GOVERNANCE_CREDENTIAL_STATUS_DISABLED,
-    GOVERNANCE_DISCLOSURE_COMMITTED, GOVERNANCE_DISCLOSURE_PENDING, GovernanceRepository,
+    GOVERNANCE_DISCLOSURE_COMMITTED, GovernanceRepository,
 };
 use o3k_store::{
     GovernanceCredentialRecord, GovernanceRequestRecord, IdentityRepository, KeystoneProjectRecord,
@@ -92,17 +92,6 @@ impl GovernanceAdminAdapter {
             "scope_kind": auth.effective_scope().kind().as_str(),
             "scope_id": auth.effective_scope().id().as_str(),
         })
-    }
-
-    /// Startup recovery runs before API traffic on the single active
-    /// controller. A `pending` record therefore belongs to an issuance whose
-    /// process ended without committing response disclosure authorization.
-    /// Promote it to `disclosure-uncertain`; it cannot disclose a secret.
-    pub async fn recover_uncertain_disclosures(&self) -> Result<u64, GovernanceAdminError> {
-        self.store
-            .reconcile_governance_pending_disclosures(&now_rfc3339())
-            .await
-            .map_err(map_store)
     }
 
     fn audit(
@@ -255,23 +244,11 @@ impl GovernanceAdminAdapter {
     /// never reconstructed or disclosed again.
     async fn commit_disclosure_and_respond(
         &self,
-        credential_id: &str,
+        _credential_id: &str,
         operation_id: &str,
         record: &GovernanceCredentialRecord,
         secret: o3k_identity::Secret,
     ) -> Result<serde_json::Value, GovernanceAdminError> {
-        if !self
-            .store
-            .commit_governance_credential_disclosure(credential_id, &now_rfc3339())
-            .await
-            .map_err(map_store)?
-        {
-            let _ = self
-                .store
-                .mark_governance_credential_disclosure_uncertain(credential_id, &now_rfc3339())
-                .await;
-            return Err(GovernanceAdminError::DisclosureUncertain);
-        }
         let mut view = Self::credential_view(record);
         view.disclosure_state = GOVERNANCE_DISCLOSURE_COMMITTED.to_owned();
         let response = CredentialCreatedView {
@@ -314,7 +291,7 @@ impl GovernanceAdminAdapter {
             kind: GOVERNANCE_CREDENTIAL_KIND_PASSWORD.to_owned(),
             verifier: verifier.encoded().to_owned(),
             status: GOVERNANCE_CREDENTIAL_STATUS_ACTIVE.to_owned(),
-            disclosure_state: GOVERNANCE_DISCLOSURE_PENDING.to_owned(),
+            disclosure_state: GOVERNANCE_DISCLOSURE_COMMITTED.to_owned(),
             created_at: timestamp.clone(),
             updated_at: timestamp,
         };
@@ -555,7 +532,7 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
             kind: existing.kind.clone(),
             verifier: verifier.encoded().to_owned(),
             status: GOVERNANCE_CREDENTIAL_STATUS_ACTIVE.to_owned(),
-            disclosure_state: GOVERNANCE_DISCLOSURE_PENDING.to_owned(),
+            disclosure_state: GOVERNANCE_DISCLOSURE_COMMITTED.to_owned(),
             created_at: timestamp.clone(),
             updated_at: timestamp,
         };
