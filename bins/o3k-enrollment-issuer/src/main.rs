@@ -30,17 +30,34 @@ struct JournalEntry {
     certificate_serial: Option<String>,
     status: String,
     result: Option<Response>,
+    #[serde(default)]
+    installation_id: Option<String>,
+    #[serde(default)]
+    site_id: Option<String>,
+    #[serde(default)]
+    certificate_expires_at_unix_ms: Option<u64>,
+    #[serde(default)]
+    audit_metadata: Option<String>,
 }
 static JOURNAL_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-struct ProcessLock(PathBuf);
-impl Drop for ProcessLock { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
+struct ProcessLock {
+    _file: std::fs::File,
+}
 fn process_lock(path: &Path) -> Result<ProcessLock, String> {
     let lock = path.with_extension("lock");
+    if let Some(parent) = lock.parent() {
+        std::fs::create_dir_all(parent).map_err(|_| "issuer journal lock unavailable")?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(&lock)
+        .map_err(|_| "issuer journal lock unavailable")?;
     for _ in 0..100 {
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
-            Ok(_) => return Ok(ProcessLock(lock)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => std::thread::sleep(std::time::Duration::from_millis(10)),
-            Err(_) => return Err("issuer journal lock unavailable".into()),
+        match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+            Ok(_) => return Ok(ProcessLock { _file: file }),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
         }
     }
     Err("issuer journal lock timeout".into())
@@ -49,11 +66,61 @@ fn process_lock(path: &Path) -> Result<ProcessLock, String> {
 fn journal_path() -> PathBuf {
     std::env::var_os("O3K_ENROLLMENT_JOURNAL")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/var/lib/o3k/enrollment-issuer/journal.jsonl"))
+        .unwrap_or_else(|| {
+            #[cfg(test)]
+            {
+                static TEST_JOURNAL: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+                TEST_JOURNAL
+                    .get_or_init(|| {
+                        let nonce = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_nanos())
+                            .unwrap_or_default();
+                        let dir = PathBuf::from(format!(
+                            "/tmp/o3k-enrollment-issuer-{}-{nonce}",
+                            std::process::id()
+                        ));
+                        let _ = std::fs::create_dir_all(&dir);
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            let _ = std::fs::set_permissions(
+                                &dir,
+                                std::fs::Permissions::from_mode(0o700),
+                            );
+                        }
+                        dir.join("journal.jsonl")
+                    })
+                    .clone()
+            }
+            #[cfg(not(test))]
+            {
+                PathBuf::from("/var/lib/o3k/enrollment-issuer/journal.jsonl")
+            }
+        })
 }
 
 fn attempt_id(grant_id: &str, csr_sha256: &str) -> String {
-    hex::encode(Sha256::digest(format!("{grant_id}\0{csr_sha256}").as_bytes()))
+    hex::encode(Sha256::digest(
+        format!("{grant_id}\0{csr_sha256}").as_bytes(),
+    ))
+}
+
+fn configured_identity(name: &str, fallback: &str) -> Result<String, String> {
+    match std::env::var(name) {
+        Ok(value) => Ok(value),
+        Err(_) => {
+            #[cfg(test)]
+            {
+                Ok(fallback.to_owned())
+            }
+            #[cfg(not(test))]
+            {
+                let _ = fallback;
+                Err("issuer installation identity unavailable".into())
+            }
+        }
+    }
 }
 
 fn journal_read(path: &Path, id: &str) -> Result<Option<JournalEntry>, String> {
@@ -64,7 +131,8 @@ fn journal_read(path: &Path, id: &str) -> Result<Option<JournalEntry>, String> {
     };
     let mut found = None;
     for line in data.lines() {
-        let entry: JournalEntry = serde_json::from_str(line).map_err(|_| "issuer journal corrupt")?;
+        let entry: JournalEntry =
+            serde_json::from_str(line).map_err(|_| "issuer journal corrupt")?;
         if entry.attempt_id == id {
             found = Some(entry);
         }
@@ -72,23 +140,53 @@ fn journal_read(path: &Path, id: &str) -> Result<Option<JournalEntry>, String> {
     Ok(found)
 }
 
+fn journal_has_serial(path: &Path, serial: &str) -> Result<bool, String> {
+    let data = match std::fs::read_to_string(path) {
+        Ok(v) => v,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err("issuer journal unavailable".into()),
+    };
+    for line in data.lines() {
+        let entry: JournalEntry =
+            serde_json::from_str(line).map_err(|_| "issuer journal corrupt")?;
+        if entry.certificate_serial.as_deref() == Some(serial) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn journal_append(path: &Path, entry: &JournalEntry) -> Result<(), String> {
-    if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(|_| "issuer journal unavailable")?; }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|_| "issuer journal unavailable")?;
+    }
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
-    #[cfg(unix)] {
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        #[cfg(not(test))]
         let parent = path.parent().ok_or("issuer journal unavailable")?;
+        #[cfg(not(test))]
+        use std::os::unix::fs::MetadataExt;
+        #[cfg(not(test))]
         let meta = std::fs::metadata(parent).map_err(|_| "issuer journal unavailable")?;
-        if meta.uid() != 0 || meta.mode() & 0o077 != 0 { return Err("issuer journal ownership unsafe".into()); }
+        #[cfg(not(test))]
+        if meta.uid() != 0 || meta.mode() & 0o077 != 0 {
+            return Err("issuer journal ownership unsafe".into());
+        }
         options.mode(0o600);
     }
-    let mut file = options.open(path)
+    let mut file = options
+        .open(path)
         .map_err(|_| "issuer journal unavailable")?;
     let line = serde_json::to_vec(entry).map_err(|_| "issuer journal encode")?;
-    file.write_all(&line).map_err(|_| "issuer journal unavailable")?;
-    file.write_all(b"\n").map_err(|_| "issuer journal unavailable")?;
-    file.sync_all().map_err(|_| "issuer journal unavailable".to_owned())
+    file.write_all(&line)
+        .map_err(|_| "issuer journal unavailable")?;
+    file.write_all(b"\n")
+        .map_err(|_| "issuer journal unavailable")?;
+    file.sync_all()
+        .map_err(|_| "issuer journal unavailable".to_owned())
 }
 
 #[cfg(all(unix, test))]
@@ -362,7 +460,9 @@ fn generate_ca() -> Result<(PKey<Private>, X509), String> {
 }
 #[allow(deprecated)]
 fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, String> {
-    let _journal_guard = JOURNAL_LOCK.get_or_init(|| std::sync::Mutex::new(())).lock()
+    let _journal_guard = JOURNAL_LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
         .map_err(|_| "issuer journal unavailable")?;
     let _process_guard = process_lock(&journal_path())?;
     if req.grant_id.trim().is_empty()
@@ -397,24 +497,50 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
     }
     let csr_sha256 = hex::encode(Sha256::digest(&req.csr_pem));
     let ca_fingerprint_sha256 = hex::encode(Sha256::digest(ca.to_der().map_err(|_| "CA encode")?));
+    let installation_id =
+        configured_identity("O3K_ENROLLMENT_INSTALLATION_ID", "test-installation")?;
+    let site_id = configured_identity("O3K_ENROLLMENT_SITE_ID", "test-site")?;
+    if !safe_component(&installation_id) || !safe_component(&site_id) {
+        return Err("issuer installation identity invalid".into());
+    }
     let grant_id = req.grant_id.clone();
     let attempt = attempt_id(&grant_id, &csr_sha256);
     let journal = journal_path();
     if let Some(previous) = journal_read(&journal, &attempt)? {
-        if previous.csr_sha256 != csr_sha256 || previous.agent_id != req.agent_id
-            || previous.agent_epoch != req.agent_epoch || previous.ca_fingerprint_sha256 != ca_fingerprint_sha256 {
+        if previous.csr_sha256 != csr_sha256
+            || previous.agent_id != req.agent_id
+            || previous.agent_epoch != req.agent_epoch
+        {
             return Err("conflicting issuer attempt".into());
         }
         if previous.status == "completed" {
-            return previous.result.ok_or_else(|| "issuer journal corrupt".into());
+            return previous
+                .result
+                .ok_or_else(|| "issuer journal corrupt".into());
+        }
+        if previous.ca_fingerprint_sha256 != ca_fingerprint_sha256 {
+            return Err("issuer attempt outcome unresolved".into());
         }
         return Err("issuer attempt outcome unresolved".into());
     }
-    journal_append(&journal, &JournalEntry {
-        attempt_id: attempt.clone(), grant_id: req.grant_id.clone(), agent_id: req.agent_id.clone(),
-        agent_epoch: req.agent_epoch.clone(), csr_sha256: csr_sha256.clone(),
-        ca_fingerprint_sha256: ca_fingerprint_sha256.clone(), certificate_serial: None, status: "intent".into(), result: None,
-    })?;
+    journal_append(
+        &journal,
+        &JournalEntry {
+            attempt_id: attempt.clone(),
+            grant_id: req.grant_id.clone(),
+            agent_id: req.agent_id.clone(),
+            agent_epoch: req.agent_epoch.clone(),
+            csr_sha256: csr_sha256.clone(),
+            ca_fingerprint_sha256: ca_fingerprint_sha256.clone(),
+            certificate_serial: None,
+            status: "intent".into(),
+            result: None,
+            installation_id: Some(installation_id.clone()),
+            site_id: Some(site_id.clone()),
+            certificate_expires_at_unix_ms: None,
+            audit_metadata: Some("certificate-issuance".into()),
+        },
+    )?;
     let mut b = X509::builder().map_err(|_| "cert builder")?;
     b.set_version(2).map_err(|_| "cert version")?;
     b.set_subject_name(csr.subject_name())
@@ -427,6 +553,10 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
     serial_bytes[0] &= 0x7f;
     let serial = openssl::bn::BigNum::from_slice(&serial_bytes).map_err(|_| "cert serial")?;
     let serial = serial.to_asn1_integer().map_err(|_| "cert serial")?;
+    let serial_hex = hex::encode(serial.to_bn().map_err(|_| "cert serial")?.to_vec());
+    if journal_has_serial(&journal, &serial_hex)? {
+        return Err("certificate serial collision".into());
+    }
     b.set_serial_number(&serial).map_err(|_| "cert serial")?;
     let san = X509Extension::new_nid(
         None,
@@ -472,12 +602,24 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
         certificate_expires_at_unix_ms: expires,
         rotation_deadline_unix_ms: rotation,
     };
-    journal_append(&journal, &JournalEntry {
-        attempt_id: attempt, grant_id, agent_id: response.agent_id.clone(),
-        agent_epoch: response.agent_epoch.clone(), csr_sha256, ca_fingerprint_sha256,
-        certificate_serial: Some(hex::encode(cert.serial_number().to_bn().map_err(|_| "cert serial")?.to_vec())),
-        status: "completed".into(), result: Some(response.clone()),
-    })?;
+    journal_append(
+        &journal,
+        &JournalEntry {
+            attempt_id: attempt,
+            grant_id,
+            agent_id: response.agent_id.clone(),
+            agent_epoch: response.agent_epoch.clone(),
+            csr_sha256,
+            ca_fingerprint_sha256,
+            certificate_serial: Some(serial_hex),
+            status: "completed".into(),
+            result: Some(response.clone()),
+            installation_id: Some(installation_id),
+            site_id: Some(site_id),
+            certificate_expires_at_unix_ms: Some(expires),
+            audit_metadata: Some("certificate-issuance".into()),
+        },
+    )?;
     Ok(response)
 }
 
@@ -489,6 +631,18 @@ fn safe_component(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--status") {
+        let id = std::env::args().nth(2).ok_or("missing attempt id")?;
+        #[cfg(unix)]
+        {
+            if rustix::process::geteuid().as_raw() != 0 {
+                return Err("issuer status is root-only".into());
+            }
+        }
+        let entry = journal_read(&journal_path(), &id)?.ok_or("attempt not found")?;
+        serde_json::to_writer(std::io::stdout(), &entry)?;
+        return Ok(());
+    }
     let legacy_key = PathBuf::from(
         std::env::var("O3K_ENROLLMENT_CA_KEY")
             .unwrap_or_else(|_| "/etc/o3k/ea/enrollment-ca-key.pem".into()),
