@@ -510,12 +510,15 @@ disclosure authorization, not guaranteed client receipt or durable storage.
 The service commits disclosure authorization before responding, returns the
 secret only to the winning authenticated request, and sets `Cache-Control:
 no-store`. Retries and all read/audit/trace/log/idempotency surfaces remain
-secret-free. A lost response before commitment may be retried only when durable
-state proves no winner exists; after commitment or an unknown outcome, the
-secret is never reconstructed or replayed and recovery requires authenticated
-rotation or revocation. Startup reconciliation completes before request serving
-and preserves active concurrent issuances. A client acknowledgement does not
-prove durable storage, and EA requires no acknowledgement protocol.
+secret-free. The verifier, disclosure authorization, audit event, and
+secret-free request result commit in one transaction. No durable `pending`
+issuance exists: a transaction that does not commit leaves no credential or
+request pin, and retry is safe once durable state is available. If commit
+outcome cannot yet be observed, serving fails closed until durable request
+identity can be resolved. After commitment, a lost or unknown response is never
+reconstructed or replayed with the secret, and recovery requires authenticated
+rotation or revocation. A client acknowledgement does not prove durable
+storage, and EA requires no acknowledgement protocol.
 
 Project-token replay persists immutable secret-free claims and an
 identity-service integrity proof, with exact deterministic reconstruction
@@ -537,10 +540,10 @@ Equivalent retries return the original durable result without repeating a
 mutation or authorizing secret disclosure a second time. Reusing a request
 identity with a different request is rejected without cross-project or
 cross-principal existence
-disclosure. If credential delivery is uncertain, retries return only the
-durable operation and `disclosure-uncertain` state; they never redisclose or
-reconstruct the secret. Rotation or revocation after that state is a separate
-authenticated operation and request identity.
+disclosure. If the response outcome is unknown after disclosure commitment,
+retries return only the durable operation and `disclosure-committed` state; they
+never redisclose or reconstruct the secret. Rotation or revocation is a
+separate authenticated operation and request identity.
 
 The existing `O3K_EXTRA_TENANT_*` bootstrap variables are testbed fixtures, not
 an installed operator workflow. Until this native workflow is implemented,

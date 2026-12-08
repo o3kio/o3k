@@ -13,6 +13,16 @@ info:
     Proposed installation-scoped enrollment for explicitly enabled Early
     Access hypervisors. This contract remains non-normative until ADR-0194 is
     accepted. It does not expose the local issuer Unix socket.
+x-o3k-issuer-journal:
+  status: required-before-remote-enrollment-enable
+  authority: root-owned local issuer process
+  journal: >-
+    Transactional durable store; SQLite is preferred if it follows reviewed
+    repository persistence conventions.
+  exact_attempt_status: "root-only local --status <attempt-id> operation; returns bounded attempt metadata, not a journal dump"
+  transport: not an HTTP endpoint and not exposed through the controller or issuer socket
+  recovery: "observe exact attempt before continuation; preserve unresolved attempts and never repeat an uncertain signing operation"
+  persisted_result: "complete certificate result must commit before certificate bytes leave the issuer"
 x-o3k-host-lifecycle:
   scope: "one active controller; one to three Ubuntu 24.04/KVM hosts"
   scheduling:
@@ -85,10 +95,14 @@ paths:
       description: >-
         The client resends the CSR. Before signing, the controller verifies it
         against the CSR fingerprint and identity tuple in the original durable
-        grant. Replays return the same durably journaled certificate only to
-        the same authenticated installation and grant. The issuer persists the
-        completed certificate result before exposing it. The controller never
-        receives or persists the agent private key. Unknown issuer outcomes are
+        grant. CSR bytes are request-local and are never persisted; only the
+        fingerprint and binding metadata are durable. After the required
+        root-owned issuer journal is implemented, equivalent authorized
+        retries return the same persisted certificate only to the same
+        authenticated installation and grant. The issuer must persist the
+        completed certificate result before exposing it; the controller does
+        not persist the certificate result. The controller never receives or
+        persists the agent private key. Unknown issuer outcomes are
         resolved by exact attempt identity and a root-only status operation;
         an uncertain signing operation is never blindly repeated.
       security: [{RemoteEnrollmentBootstrap: []}]

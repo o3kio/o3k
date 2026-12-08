@@ -190,19 +190,17 @@ does not prove durable storage. The service uses a cryptographically secure
 random generator and persists only a verifier and non-secret metadata. It
 durably commits disclosure authorization before returning a secret-bearing
 response, and exactly one concurrent request can win for a given issuance.
-The states are `pending`, `disclosure-committed`, and
-`disclosure-uncertain`: `pending` means no response has been authorized;
-`disclosure-committed` means one response may contain the secret and no second
-response may; `disclosure-uncertain` means the request handler cannot prove
-whether commitment won and must never reconstruct or return the secret. They
-describe server authorization, not client receipt.
-Secret-bearing responses set `Cache-Control: no-store`; secrets are absent
-from retries, reads, logs, traces, audit events, and idempotency records. A
-lost response before commitment is retryable only when durable state proves no
-winner exists. A lost or unknown response after commitment is never replayed;
-recovery requires explicit authenticated rotation or revocation. Startup
-reconciliation completes before request serving and cannot classify an active
-concurrent issuance as abandoned. No mandatory client acknowledgement is
+`disclosure-committed` means the application durably authorized one response;
+it does not assert client receipt or storage. The verifier, disclosure
+authorization, audit event, and secret-free request result commit atomically.
+No durable `pending` issuance exists: a transaction that does not commit leaves
+no credential or request pin, and retry is safe once durable state is
+available. If the commit outcome cannot yet be observed, serving fails closed
+until the store can resolve the durable request identity. Once committed, a
+lost or unknown response is never replayed with the secret; recovery requires
+explicit authenticated rotation or revocation. Secret-bearing responses set
+`Cache-Control: no-store`; secrets are absent from retries, reads, logs, traces,
+audit events, and idempotency records. No mandatory client acknowledgement is
 required for EA.
 
 Project-token idempotency persists immutable claims and an identity-service
@@ -245,11 +243,12 @@ replay-safe. A replay with the same key and an equivalent request returns the
 original durable result without creating authority or authorizing secret
 disclosure a second time. Reuse of a key with a different request is rejected
 without revealing whether a foreign resource exists. If the handler cannot
-prove whether disclosure commitment won, it returns only the durable
-`disclosure-uncertain` state and operation identity; it never includes,
-reconstructs, or rediscloses the credential secret. Credential
-rotation/revocation after that state is a new explicitly authorized operation
-with its own request identity.
+observe whether disclosure commitment won, it fails closed until the durable
+request identity can be read. Once committed, retries return only the durable
+`disclosure-committed` state and operation identity; they never include,
+reconstruct, or redisclose the credential secret. Credential rotation or
+revocation is a new explicitly authorized operation with its own request
+identity.
 
 ## Non-goals
 
