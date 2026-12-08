@@ -3989,7 +3989,7 @@ mod tests {
         );
         assert_eq!(verified.method, "governance");
         let replayed = service.replay_project_token(&replay_record, now)?;
-        assert_eq!(replayed, token, "replayed claims must reproduce the JWT");
+        assert!(replayed == token, "replayed claims must reproduce the JWT");
         let bound = service.prepare_project_token_replay_record_with_binding(
             "qualification-user",
             "qualification-project",
@@ -4002,7 +4002,19 @@ mod tests {
             now,
             "[\"request-1\",\"fingerprint-1\",\"operation-1\"]",
         )?;
-        assert_eq!(bound_token, replayed);
+        let bound_retry = service.replay_project_token_with_binding(
+            &bound,
+            now,
+            "[\"request-1\",\"fingerprint-1\",\"operation-1\"]",
+        )?;
+        assert!(
+            bound_retry == bound_token,
+            "bound retries must reproduce the same JWT"
+        );
+        assert!(
+            bound_token != replayed,
+            "separate issuances must retain distinct token IDs"
+        );
         assert!(matches!(
             service.replay_project_token_with_binding(
                 &bound,
