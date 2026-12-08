@@ -27,9 +27,11 @@ struct JournalEntry {
     agent_epoch: String,
     csr_sha256: String,
     ca_fingerprint_sha256: String,
+    certificate_serial: Option<String>,
     status: String,
     result: Option<Response>,
 }
+static JOURNAL_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
 
 fn journal_path() -> PathBuf {
     std::env::var_os("O3K_ENROLLMENT_JOURNAL")
@@ -59,7 +61,16 @@ fn journal_read(path: &Path, id: &str) -> Result<Option<JournalEntry>, String> {
 
 fn journal_append(path: &Path, entry: &JournalEntry) -> Result<(), String> {
     if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(|_| "issuer journal unavailable")?; }
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)] {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let parent = path.parent().ok_or("issuer journal unavailable")?;
+        let meta = std::fs::metadata(parent).map_err(|_| "issuer journal unavailable")?;
+        if meta.uid() != 0 || meta.mode() & 0o077 != 0 { return Err("issuer journal ownership unsafe".into()); }
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)
         .map_err(|_| "issuer journal unavailable")?;
     let line = serde_json::to_vec(entry).map_err(|_| "issuer journal encode")?;
     file.write_all(&line).map_err(|_| "issuer journal unavailable")?;
@@ -338,6 +349,8 @@ fn generate_ca() -> Result<(PKey<Private>, X509), String> {
 }
 #[allow(deprecated)]
 fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, String> {
+    let _journal_guard = JOURNAL_LOCK.get_or_init(|| std::sync::Mutex::new(())).lock()
+        .map_err(|_| "issuer journal unavailable")?;
     if req.grant_id.trim().is_empty()
         || req.token.is_empty()
         || req.agent_id.is_empty()
@@ -370,7 +383,8 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
     }
     let csr_sha256 = hex::encode(Sha256::digest(&req.csr_pem));
     let ca_fingerprint_sha256 = hex::encode(Sha256::digest(ca.to_der().map_err(|_| "CA encode")?));
-    let attempt = attempt_id(&req.grant_id, &csr_sha256);
+    let grant_id = req.grant_id.clone();
+    let attempt = attempt_id(&grant_id, &csr_sha256);
     let journal = journal_path();
     if let Some(previous) = journal_read(&journal, &attempt)? {
         if previous.csr_sha256 != csr_sha256 || previous.agent_id != req.agent_id
@@ -385,7 +399,7 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
     journal_append(&journal, &JournalEntry {
         attempt_id: attempt.clone(), grant_id: req.grant_id.clone(), agent_id: req.agent_id.clone(),
         agent_epoch: req.agent_epoch.clone(), csr_sha256: csr_sha256.clone(),
-        ca_fingerprint_sha256: ca_fingerprint_sha256.clone(), status: "intent".into(), result: None,
+        ca_fingerprint_sha256: ca_fingerprint_sha256.clone(), certificate_serial: None, status: "intent".into(), result: None,
     })?;
     let mut b = X509::builder().map_err(|_| "cert builder")?;
     b.set_version(2).map_err(|_| "cert version")?;
@@ -445,8 +459,9 @@ fn issue(req: Request, key: &PKey<Private>, ca: &X509) -> Result<Response, Strin
         rotation_deadline_unix_ms: rotation,
     };
     journal_append(&journal, &JournalEntry {
-        attempt_id: attempt, grant_id: response.agent_id.clone(), agent_id: response.agent_id.clone(),
+        attempt_id: attempt, grant_id, agent_id: response.agent_id.clone(),
         agent_epoch: response.agent_epoch.clone(), csr_sha256, ca_fingerprint_sha256,
+        certificate_serial: Some(hex::encode(cert.serial_number().to_bn().map_err(|_| "cert serial")?.to_vec())),
         status: "completed".into(), result: Some(response.clone()),
     })?;
     Ok(response)
