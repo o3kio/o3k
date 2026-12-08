@@ -320,41 +320,6 @@ impl GovernanceRepository for O3kStore {
         }
     }
 
-    async fn mark_governance_credential_delivered(
-        &self,
-        id: &str,
-        now: &str,
-    ) -> Result<bool, StoreError> {
-        match self {
-            Self::Sqlite(s) => s.mark_governance_credential_delivered(id, now).await,
-            Self::Postgres(s) => s.mark_governance_credential_delivered(id, now).await,
-        }
-    }
-
-    async fn mark_governance_credential_delivery_uncertain(
-        &self,
-        id: &str,
-        now: &str,
-    ) -> Result<bool, StoreError> {
-        match self {
-            Self::Sqlite(s) => {
-                s.mark_governance_credential_delivery_uncertain(id, now)
-                    .await
-            }
-            Self::Postgres(s) => {
-                s.mark_governance_credential_delivery_uncertain(id, now)
-                    .await
-            }
-        }
-    }
-
-    async fn reconcile_governance_pending_deliveries(&self, now: &str) -> Result<u64, StoreError> {
-        match self {
-            Self::Sqlite(s) => s.reconcile_governance_pending_deliveries(now).await,
-            Self::Postgres(s) => s.reconcile_governance_pending_deliveries(now).await,
-        }
-    }
-
     async fn disable_governance_user_with_audit(
         &self,
         id: &str,

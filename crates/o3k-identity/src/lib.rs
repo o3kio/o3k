@@ -1397,13 +1397,24 @@ impl TokenService {
         if effective_ttl.is_zero() {
             return Err(AuthError::InvalidRequest);
         }
-        let issued = now.duration_since(UNIX_EPOCH).map_err(|_| AuthError::InvalidRequest)?.as_secs();
-        let expires = issued.checked_add(effective_ttl.as_secs()).ok_or(AuthError::InvalidRequest)?;
-        if roles.is_empty() || expires <= issued { return Err(AuthError::Unauthorized); }
+        let issued = now
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| AuthError::InvalidRequest)?
+            .as_secs();
+        let expires = issued
+            .checked_add(effective_ttl.as_secs())
+            .ok_or(AuthError::InvalidRequest)?;
+        if roles.is_empty() || expires <= issued {
+            return Err(AuthError::Unauthorized);
+        }
         let mut record = ProjectTokenReplayRecord {
-            user_id: user_id.to_owned(), project_id: project_id.to_owned(),
-            token_id: Uuid::now_v7().to_string(), issued, expires,
-            signing_key_id: self.project_token_signing_key_id(), proof: String::new(),
+            user_id: user_id.to_owned(),
+            project_id: project_id.to_owned(),
+            token_id: Uuid::now_v7().to_string(),
+            issued,
+            expires,
+            signing_key_id: self.project_token_signing_key_id(),
+            proof: String::new(),
         };
         record.proof = self.project_token_replay_proof(&record)?;
         Ok(record)

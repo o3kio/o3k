@@ -490,19 +490,38 @@ Membership changes
 remain under `governance:ManageAssignment`. Every mutation requires an opaque
 request identity/idempotency key; keys and error responses must not carry or
 echo passwords, credential secrets, access tokens, or other bearer material.
+The durable replay record for access-token issuance stores the exact immutable
+claims (including original subject, project, issue/expiry timestamps, token ID,
+and signing-key identity), operation identity, and an identity-service
+integrity proof, never the serialized bearer token. Only claims extracted from
+a valid, already-issued governance token can produce this proof; the proof is
+not a bearer credential. Replay verifies it before deterministically rebuilding
+the exact same signed token with the original signing key. Replay authorization
+binds the actor, effective scope, operation identity, and request body, and
+concurrent equivalent retries converge on one durable record. The TTL remains
+`0 < exp - iat <= 900` seconds and replay never extends either timestamp. If the
+record is tampered, expired, or its signing key is unavailable, replay fails
+closed and does not mint a replacement. Disabled principal/project rejection
+continues to use canonical SPEC-0020 semantics; membership-removal behavior
+remains bounded by the accepted token authority contract.
 
-The proposed minimum secret-delivery protocol is a dedicated authenticated TLS
-response to the system operator, carrying the newly created credential secret
-exactly once. The durable record stores only a verifier/reference and a
-delivery state (`pending`, `delivered`, or `delivery-uncertain`), never the
-recoverable secret. After a successful response, the secret is irretrievable
-through the API. If the process crashes or the response outcome is unknown,
-the record enters `delivery-uncertain`; the service must not redeliver the
-secret, and the operator must explicitly rotate/revoke the credential through
-a new authenticated operation before retrying. Any alternative channel,
-redelivery rule, or recovery mechanism requires explicit architecture and
-security review. This is a proposed contract for review, not an accepted
-guarantee.
+The credential secret follows an at-most-once application-level disclosure
+contract. It does not guarantee client receipt or durable client storage, and a
+client acknowledgement is not proof of durable storage. The service generates
+secrets using a cryptographically secure random generator and persists only a
+verifier and non-secret metadata. It durably commits disclosure authorization
+before returning a secret-bearing response; one concurrent request wins for a
+credential issuance. `disclosure-committed` means the application authorized
+one response, not that the client received or stored it. Secret-bearing
+responses disable caching with `Cache-Control: no-store`. Secrets never appear
+in retries, reads, logs, traces, audit events, or idempotency records. A lost
+response before commitment may be retried only when durable state proves no
+winner exists. A lost or unknown response after commitment is never replayed;
+recovery requires explicit authenticated rotation or revocation. Credential
+creation commits the verifier, disclosure authorization, audit event, and
+secret-free request result atomically, so startup recovery never marks a live
+issuance abandoned. No mandatory client acknowledgement protocol is required
+for EA.
 
 The workflow must use durable request identity for replay, fail closed on
 partial or unknown outcomes, support crash/restart continuation or a documented
@@ -511,12 +530,12 @@ must not introduce a parallel IAM store, database seeding, authentication
 bypass, or an immediate distributed token-revocation architecture.
 
 Equivalent retries return the original durable result without repeating a
-mutation or secret delivery. Reusing a request identity with a different
+mutation or secret disclosure. Reusing a request identity with a different
 request is rejected without cross-project or cross-principal existence
-disclosure. If credential delivery is uncertain, retries return only the
-durable operation and `delivery-uncertain` state; they never redeliver or
-reconstruct the secret. Rotation or revocation after that state is a separate
-authenticated operation and request identity.
+disclosure. If the response outcome is unknown after disclosure commitment,
+retries return only the durable operation and `disclosure-committed` state; they
+never redisclose or reconstruct the secret. Rotation or revocation is a
+separate authenticated operation and request identity.
 
 The existing `O3K_EXTRA_TENANT_*` bootstrap variables are testbed fixtures, not
 an installed operator workflow. Until this native workflow is implemented,

@@ -252,7 +252,7 @@ impl IdentityRepository for PostgresStore {
     async fn list_governance_credentials(
         &self,
     ) -> Result<Vec<GovernanceCredentialRecord>, StoreError> {
-        let rows = sqlx::query("SELECT id, principal_id, kind, verifier, status, delivery_state, created_at, updated_at FROM governance_credentials ORDER BY id ASC")
+        let rows = sqlx::query("SELECT id, principal_id, kind, verifier, status, disclosure_state, created_at, updated_at FROM governance_credentials ORDER BY id ASC")
             .fetch_all(&self.pool).await.map_err(StoreError::Database)?;
         Ok(rows
             .into_iter()
@@ -262,7 +262,7 @@ impl IdentityRepository for PostgresStore {
                 kind: r.get("kind"),
                 verifier: r.get("verifier"),
                 status: r.get("status"),
-                delivery_state: r.get("delivery_state"),
+                disclosure_state: r.get("disclosure_state"),
                 created_at: r.get("created_at"),
                 updated_at: r.get("updated_at"),
             })

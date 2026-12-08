@@ -15,9 +15,8 @@
 //! Credential secrets are generated in-process and are never persisted or
 //! logged. The application durably commits authorization for one secret-bearing
 //! response before returning it; this does not assert client receipt or durable
-//! storage. A crash or unknown outcome leaves `disclosure-uncertain`; an
-//! operator must explicitly rotate or revoke through a new authenticated
-//! operation.
+//! storage. An unknown response is never redisclosed; recovery requires an
+//! explicitly authenticated rotation or revocation.
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -316,12 +315,29 @@ impl GovernanceAdminAdapter {
             &operation_id,
             &durable_response,
         );
-        if !self
+        let created = self
             .store
             .create_governance_credential_with_audit(&credential, &audit, &pin)
-            .await
-            .map_err(map_store)?
-        {
+            .await;
+        let created = match created {
+            Ok(created) => created,
+            Err(StoreError::IdempotencyConflict) => {
+                // The exact same request identity may have been pinned by a
+                // concurrent winner. Replay performs the body comparison.
+                if let Some(response) = self.replay(request_id, body).await? {
+                    return Ok(response);
+                }
+                return Err(GovernanceAdminError::Conflict);
+            }
+            Err(error) => return Err(map_store(error)),
+        };
+        if !created {
+            // A concurrent equivalent request may have installed the durable
+            // pin while this request was deriving its verifier. Return only
+            // that secret-free result; never return this request's secret.
+            if let Some(response) = self.replay(request_id, body).await? {
+                return Ok(response);
+            }
             // An active credential already exists; rotation is the separate,
             // explicitly authorized path. Never disclose which identity owns
             // the conflicting record beyond the caller's own reference.
@@ -562,9 +578,25 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
         let rotated = self
             .store
             .rotate_governance_credential_with_audit(id, &replacement, &audit, &pin, &now_rfc3339())
-            .await
-            .map_err(map_store)?
-            .ok_or(GovernanceAdminError::Conflict)?;
+            .await;
+        let rotated = match rotated {
+            Ok(rotated) => rotated,
+            Err(StoreError::IdempotencyConflict) => {
+                if let Some(response) = self.replay(&request.request_id, body).await? {
+                    return Ok(response);
+                }
+                return Err(GovernanceAdminError::Conflict);
+            }
+            Err(error) => return Err(map_store(error)),
+        };
+        let Some(rotated) = rotated else {
+            // A concurrent equivalent rotation may have won the request pin.
+            // Its durable response contains no secret, so it is safe to replay.
+            if let Some(response) = self.replay(&request.request_id, body).await? {
+                return Ok(response);
+            }
+            return Err(GovernanceAdminError::Conflict);
+        };
         let response = self
             .commit_disclosure_and_respond(&rotated.id, &operation_id, &rotated, secret)
             .await?;
@@ -629,10 +661,7 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
         body: &serde_json::Value,
     ) -> Result<serde_json::Value, GovernanceAdminError> {
         let token_body = Self::token_request_body(auth, body);
-        if let Some(response) = self
-            .replay_token(&request.request_id, &token_body)
-            .await?
-        {
+        if let Some(response) = self.replay_token(&request.request_id, &token_body).await? {
             return Ok(response);
         }
         let identity = self
@@ -640,26 +669,24 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
             .as_ref()
             .ok_or(GovernanceAdminError::Unavailable)?;
         let replay_claims = identity
-                .prepare_project_token_replay_record(
-                    &request.principal_id,
-                    &request.project_id,
-                    SystemTime::now(),
-                    std::time::Duration::from_secs(
-                        o3k_native_api::governance_admin::EA_ACCESS_TOKEN_TTL_MAX_SECS,
-                    ),
-                )
-                .map_err(|error| {
-                    tracing::debug!(%error, "governance project token issuance rejected");
-                    match error {
-                        o3k_identity::AuthError::IdentityUnavailable => {
-                            GovernanceAdminError::Unavailable
-                        }
-                        o3k_identity::AuthError::Unauthorized => {
-                            GovernanceAdminError::InvalidReference
-                        }
-                        _ => GovernanceAdminError::InvalidRequest,
+            .prepare_project_token_replay_record(
+                &request.principal_id,
+                &request.project_id,
+                SystemTime::now(),
+                std::time::Duration::from_secs(
+                    o3k_native_api::governance_admin::EA_ACCESS_TOKEN_TTL_MAX_SECS,
+                ),
+            )
+            .map_err(|error| {
+                tracing::debug!(%error, "governance project token issuance rejected");
+                match error {
+                    o3k_identity::AuthError::IdentityUnavailable => {
+                        GovernanceAdminError::Unavailable
                     }
-                })?;
+                    o3k_identity::AuthError::Unauthorized => GovernanceAdminError::InvalidReference,
+                    _ => GovernanceAdminError::InvalidRequest,
+                }
+            })?;
         let operation_id = uuid::Uuid::now_v7().to_string();
         let audit = Self::audit(
             auth,
@@ -705,7 +732,20 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
         // or disclosing a second token.
         let token = identity
             .replay_project_token(&replay_record.claims, SystemTime::now())
-            .map_err(|_| GovernanceAdminError::Internal)?;
+            .map_err(|error| {
+                tracing::debug!(%error, "reserved governance project token could not be reconstructed");
+                match error {
+                    o3k_identity::AuthError::IdentityUnavailable => {
+                        GovernanceAdminError::Unavailable
+                    }
+                    o3k_identity::AuthError::ExpiredToken => GovernanceAdminError::Conflict,
+                    o3k_identity::AuthError::Unauthorized
+                    | o3k_identity::AuthError::InvalidToken => {
+                        GovernanceAdminError::InvalidReference
+                    }
+                    _ => GovernanceAdminError::Internal,
+                }
+            })?;
         let view = TokenIssuedView {
             operation_id,
             token_type: "Bearer".to_owned(),

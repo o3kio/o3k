@@ -80,7 +80,9 @@ fn credential_row(r: &sqlx::postgres::PgRow) -> Result<GovernanceCredentialRecor
         kind: r.try_get("kind").map_err(StoreError::Database)?,
         verifier: r.try_get("verifier").map_err(StoreError::Database)?,
         status: r.try_get("status").map_err(StoreError::Database)?,
-        delivery_state: r.try_get("delivery_state").map_err(StoreError::Database)?,
+        disclosure_state: r
+            .try_get("disclosure_state")
+            .map_err(StoreError::Database)?,
         created_at: r.try_get("created_at").map_err(StoreError::Database)?,
         updated_at: r.try_get("updated_at").map_err(StoreError::Database)?,
     })
@@ -506,13 +508,13 @@ impl GovernanceRepository for PostgresStore {
         request: &GovernanceRequestRecord,
     ) -> Result<bool, StoreError> {
         let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
-        let inserted = sqlx::query("INSERT INTO governance_credentials (id, principal_id, kind, verifier, status, delivery_state, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (principal_id) WHERE status = 'active' DO NOTHING")
+        let inserted = sqlx::query("INSERT INTO governance_credentials (id, principal_id, kind, verifier, status, disclosure_state, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (principal_id) WHERE status = 'active' DO NOTHING")
             .bind(&credential.id)
             .bind(&credential.principal_id)
             .bind(&credential.kind)
             .bind(&credential.verifier)
             .bind(&credential.status)
-            .bind(&credential.delivery_state)
+            .bind(&credential.disclosure_state)
             .bind(&credential.created_at)
             .bind(&credential.updated_at)
             .execute(&mut *tx)
@@ -549,13 +551,13 @@ impl GovernanceRepository for PostgresStore {
             tx.rollback().await.map_err(StoreError::Database)?;
             return Ok(None);
         }
-        sqlx::query("INSERT INTO governance_credentials (id, principal_id, kind, verifier, status, delivery_state, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)")
+        sqlx::query("INSERT INTO governance_credentials (id, principal_id, kind, verifier, status, disclosure_state, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)")
             .bind(&replacement.id)
             .bind(&replacement.principal_id)
             .bind(&replacement.kind)
             .bind(&replacement.verifier)
             .bind(&replacement.status)
-            .bind(&replacement.delivery_state)
+            .bind(&replacement.disclosure_state)
             .bind(&replacement.created_at)
             .bind(&replacement.updated_at)
             .execute(&mut *tx)
@@ -591,49 +593,6 @@ impl GovernanceRepository for PostgresStore {
         insert_required_request(&mut tx, request).await?;
         tx.commit().await.map_err(StoreError::Database)?;
         Ok(true)
-    }
-
-    async fn mark_governance_credential_delivered(
-        &self,
-        id: &str,
-        now: &str,
-    ) -> Result<bool, StoreError> {
-        let updated = sqlx::query(
-            "UPDATE governance_credentials SET delivery_state = 'delivered', updated_at = $1 WHERE id = $2 AND delivery_state = 'pending'",
-        )
-        .bind(now)
-        .bind(id)
-        .execute(&self.pool)
-        .await
-        .map_err(StoreError::Database)?;
-        Ok(updated.rows_affected() == 1)
-    }
-
-    async fn mark_governance_credential_delivery_uncertain(
-        &self,
-        id: &str,
-        now: &str,
-    ) -> Result<bool, StoreError> {
-        let updated = sqlx::query(
-            "UPDATE governance_credentials SET delivery_state = 'delivery-uncertain', updated_at = $1 WHERE id = $2 AND delivery_state = 'pending'",
-        )
-        .bind(now)
-        .bind(id)
-        .execute(&self.pool)
-        .await
-        .map_err(StoreError::Database)?;
-        Ok(updated.rows_affected() == 1)
-    }
-
-    async fn reconcile_governance_pending_deliveries(&self, now: &str) -> Result<u64, StoreError> {
-        let updated = sqlx::query(
-            "UPDATE governance_credentials SET delivery_state = 'delivery-uncertain', updated_at = $1 WHERE delivery_state = 'pending'",
-        )
-        .bind(now)
-        .execute(&self.pool)
-        .await
-        .map_err(StoreError::Database)?;
-        Ok(updated.rows_affected())
     }
 
     async fn disable_governance_user_with_audit(
@@ -688,7 +647,7 @@ impl GovernanceRepository for PostgresStore {
         &self,
         id: &str,
     ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
-        let row = sqlx::query("SELECT id, principal_id, kind, verifier, status, delivery_state, created_at, updated_at FROM governance_credentials WHERE id = $1")
+        let row = sqlx::query("SELECT id, principal_id, kind, verifier, status, disclosure_state, created_at, updated_at FROM governance_credentials WHERE id = $1")
             .bind(id)
             .fetch_optional(&self.pool)
             .await
@@ -700,7 +659,7 @@ impl GovernanceRepository for PostgresStore {
         &self,
         principal_id: &str,
     ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
-        let row = sqlx::query("SELECT id, principal_id, kind, verifier, status, delivery_state, created_at, updated_at FROM governance_credentials WHERE principal_id = $1 AND status = 'active'")
+        let row = sqlx::query("SELECT id, principal_id, kind, verifier, status, disclosure_state, created_at, updated_at FROM governance_credentials WHERE principal_id = $1 AND status = 'active'")
             .bind(principal_id)
             .fetch_optional(&self.pool)
             .await

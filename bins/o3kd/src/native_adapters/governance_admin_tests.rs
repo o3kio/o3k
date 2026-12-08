@@ -382,6 +382,44 @@ mod governance_admin_workflow_tests {
                 .response_json
                 .contains(first_issue["token"].as_str().unwrap())
         );
+
+        // A concurrent credential create has one secret-bearing winner. The
+        // other request converges on the durable secret-free result.
+        let credential_principal =
+            create_test_principal(&adapter, "key-6", "qa-replay-credential-user").await;
+        let credential_principal_id = credential_principal["principal"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let credential_request = CreateCredentialRequest {
+            request_id: "key-7".to_owned(),
+            principal_id: credential_principal_id,
+            kind: None,
+        };
+        let credential_body = to_body(&credential_request);
+        let credential_auth_a = operator_context();
+        let credential_auth_b = operator_context();
+        let (credential_a, credential_b) = tokio::join!(
+            adapter.create_credential(&credential_auth_a, &credential_request, &credential_body,),
+            adapter.create_credential(&credential_auth_b, &credential_request, &credential_body,),
+        );
+        let credential_a = credential_a.expect("first credential create");
+        let credential_b = credential_b.expect("concurrent credential create");
+        assert_eq!(
+            credential_a["credential"]["id"],
+            credential_b["credential"]["id"]
+        );
+        assert_ne!(
+            credential_a.get("secret").is_some(),
+            credential_b.get("secret").is_some(),
+            "exactly one concurrent response carries the secret"
+        );
+        let credential_pin = store
+            .get_governance_request("key-7")
+            .await
+            .expect("read credential request")
+            .expect("credential request is pinned");
+        assert!(!credential_pin.response_json.contains("secret"));
     }
 
     #[tokio::test]
@@ -421,14 +459,14 @@ mod governance_admin_workflow_tests {
     }
 
     #[tokio::test]
-    async fn crash_before_response_leaves_disclosure_uncertain_and_rotation_recovers() {
+    async fn lost_response_after_disclosure_commit_requires_rotation_for_recovery() {
         let (store, adapter, identity) = testbed().await;
         let principal = create_test_principal(&adapter, "crash-1", "qa-crash-user").await;
         let principal_id = principal["principal"]["id"].as_str().unwrap().to_owned();
 
-        // Simulate an interrupted issuance before disclosure commitment: the
-        // A committed credential and secret-free request pin survive a lost
-        // response; startup does not classify any issuance.
+        // Simulate a lost response after disclosure commitment. The
+        // credential and secret-free request pin survive; startup does not
+        // classify an issuance as abandoned.
         let secret = o3k_identity::generate_credential_secret();
         let verifier =
             o3k_identity::PasswordHash::derive(secret.expose()).expect("derive verifier");
@@ -482,16 +520,11 @@ mod governance_admin_workflow_tests {
         );
 
         // Disclosure authorization is committed atomically with the durable
-        // credential, so startup has no pending issuance to classify.
-        let reconciled = adapter
-            .recover_uncertain_disclosures()
-            .await
-            .expect("reconcile pending deliveries");
-        assert_eq!(reconciled, 0);
+        // credential, so startup cannot mistake a live issuance as abandoned.
         let shown = adapter
             .show_credential("credential-crashed")
             .await
-            .expect("show uncertain credential");
+            .expect("show committed credential");
         assert_eq!(shown["disclosure_state"], "disclosure-committed");
 
         // An equivalent retry answers with the durable (secret-free) result.
@@ -507,11 +540,11 @@ mod governance_admin_workflow_tests {
                 &to_body(&replay_request),
             )
             .await
-            .expect("replay of uncertain create");
+            .expect("secret-free replay after lost response");
         assert!(replay.get("secret").is_none());
 
         // Rotation is the separate, explicitly authorized recovery: a new
-        // credential is disclosure-committed exactly once with the replacement secret.
+        // credential is disclosure-committed exactly once with its secret.
         let rotate_request = CredentialActionRequest {
             request_id: "crash-rotate".to_owned(),
         };
@@ -523,11 +556,16 @@ mod governance_admin_workflow_tests {
                 &to_body(&rotate_request),
             )
             .await
-            .expect("rotate uncertain credential");
-        let new_secret = rotated["secret"].as_str().expect("new secret disclosure-committed");
+            .expect("rotate committed credential");
+        let new_secret = rotated["secret"]
+            .as_str()
+            .expect("new secret disclosure-committed");
         assert_ne!(new_secret, secret.expose());
         let new_credential_id = rotated["credential"]["id"].as_str().unwrap().to_owned();
-        assert_eq!(rotated["credential"]["disclosure_state"], "disclosure-committed");
+        assert_eq!(
+            rotated["credential"]["disclosure_state"],
+            "disclosure-committed"
+        );
         assert_eq!(rotated["credential"]["status"], "active");
 
         // The old credential is disabled; the new one authenticates.

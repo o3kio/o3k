@@ -756,7 +756,7 @@ impl IdentityRepository for SqliteStore {
     async fn list_governance_credentials(
         &self,
     ) -> Result<Vec<GovernanceCredentialRecord>, StoreError> {
-        let rows = sqlx::query("SELECT id, principal_id, kind, verifier, status, delivery_state, created_at, updated_at FROM governance_credentials ORDER BY id ASC")
+        let rows = sqlx::query("SELECT id, principal_id, kind, verifier, status, disclosure_state, created_at, updated_at FROM governance_credentials ORDER BY id ASC")
             .fetch_all(&self.pool)
             .await
             .map_err(StoreError::Database)?;
@@ -768,7 +768,9 @@ impl IdentityRepository for SqliteStore {
                     kind: r.try_get("kind").map_err(StoreError::Database)?,
                     verifier: r.try_get("verifier").map_err(StoreError::Database)?,
                     status: r.try_get("status").map_err(StoreError::Database)?,
-                    delivery_state: r.try_get("delivery_state").map_err(StoreError::Database)?,
+                    disclosure_state: r
+                        .try_get("disclosure_state")
+                        .map_err(StoreError::Database)?,
                     created_at: r.try_get("created_at").map_err(StoreError::Database)?,
                     updated_at: r.try_get("updated_at").map_err(StoreError::Database)?,
                 })

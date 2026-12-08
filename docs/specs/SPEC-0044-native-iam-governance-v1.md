@@ -184,12 +184,21 @@ principal's long-lived authentication credential is separate from the
 short-lived access token, whose immutable integer timestamps satisfy
 `0 < exp - iat <= 900` seconds for the EA qualification. The underlying
 credential follows its own reviewed creation and rotation policy. The
-proposed delivery protocol returns a newly created credential
-secret exactly once in a dedicated authenticated TLS response; only a verifier
-or reference and delivery state are durable. A crash or unknown response moves
-the record to `delivery-uncertain`, forbids redelivery, and requires explicit
-credential rotation/revocation before retry. This delivery protocol remains a
-review question, not an accepted guarantee. These operations must use the canonical `AuthContext`,
+credential secret follows an at-most-once application-level disclosure
+contract. It does not guarantee client receipt or durable client storage, and a
+client acknowledgement is not proof of durable storage. The service generates
+secrets using a cryptographically secure random generator and persists only a
+verifier and non-secret metadata. It commits disclosure authorization in the
+same transaction as the credential, audit event, and secret-free request
+result before returning a secret-bearing response; one concurrent request wins
+for an issuance. `disclosure-committed` records application authorization, not
+client receipt or storage. A failed transaction before commitment leaves no
+credential or request pin and can be retried after durable state is available.
+After commitment, a lost or unknown response is never replayed with the secret;
+recovery requires explicit authenticated rotation or revocation. Secret-bearing
+responses use `Cache-Control: no-store`; secrets never appear in retries,
+reads, logs, traces, audit events, or idempotency records. No mandatory client
+acknowledgement protocol is required for EA. These operations must use the canonical `AuthContext`,
 registered governance actions, durable IDs, same-transaction audit, request
 idempotency, and fail-closed crash/unknown-outcome recovery. Secret material is
 never returned in ordinary responses or written to audit, logs, or evidence.
@@ -218,10 +227,10 @@ Create, credential, token-issue, assignment, and disable requests must be
 replay-safe. A replay with the same key and an equivalent request returns the
 original durable result without creating authority or delivering a secret a
 second time. Reuse of a key with a different request is rejected without
-revealing whether a foreign resource exists. A response whose delivery outcome
-is unknown returns only the durable `delivery-uncertain` state and operation
-identity; it never includes, reconstructs, or redelivers the credential
-secret. Credential rotation/revocation after that state is a new explicitly
+revealing whether a foreign resource exists. If response delivery is unknown
+after commitment, a retry returns only the durable `disclosure-committed`
+state and operation identity; it never includes, reconstructs, or redelivers
+the credential secret. Credential rotation/revocation is a new explicitly
 authorized operation with its own request identity.
 
 ## Non-goals

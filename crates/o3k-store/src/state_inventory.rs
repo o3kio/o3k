@@ -297,7 +297,7 @@ pub const REPOSITORY_FAMILIES: &[RepositoryFamily] = &[
     RepositoryFamily {
         // SPEC-0052 check 12 bounded native administrative IAM workflow
         // (SPEC-0044 EA qualification extension): credential lifecycle
-        // (verifier + delivery state only) and durable request identity.
+        // (verifier + disclosure state only) and durable request identity.
         repository_id: "governance",
         state_family: "iam_and_security_scope",
         tables: &["governance_credentials", "governance_requests"],

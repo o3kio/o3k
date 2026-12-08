@@ -64,13 +64,12 @@ pub enum CreateGovernanceIdentityOutcome<T> {
 pub const GOVERNANCE_CREDENTIAL_STATUS_ACTIVE: &str = "active";
 pub const GOVERNANCE_CREDENTIAL_STATUS_DISABLED: &str = "disabled";
 
-/// One-time delivery states persisted in `governance_credentials`. `pending`
-/// is in-flight only: it must never survive a controller restart (a surviving
-/// `pending` record means the process died before the response outcome was
-/// known and is promoted to `delivery-uncertain` by recovery).
-pub const GOVERNANCE_DELIVERY_PENDING: &str = "pending";
-pub const GOVERNANCE_DELIVERY_DELIVERED: &str = "delivered";
-pub const GOVERNANCE_DELIVERY_UNCERTAIN: &str = "delivery-uncertain";
+/// Application-level credential state persisted in `governance_credentials`.
+/// It means the application durably authorized one response to contain the
+/// secret; it does not claim client receipt or durable storage. A committed
+/// issuance is never replayed with its secret. Recovery after an unknown
+/// response requires authenticated rotation or revocation.
+pub const GOVERNANCE_DISCLOSURE_COMMITTED: &str = "disclosure-committed";
 
 /// The only credential kind the bounded EA qualification workflow registers.
 pub const GOVERNANCE_CREDENTIAL_KIND_PASSWORD: &str = "password";
@@ -227,27 +226,6 @@ pub trait GovernanceRepository: Send + Sync {
         now: &str,
     ) -> Result<bool, StoreError>;
 
-    /// Marks a credential's one-time delivery as completed. Only a `pending`
-    /// record transitions; `Ok(false)` reports the record is no longer
-    /// pending (disabled or already terminal).
-    async fn mark_governance_credential_delivered(
-        &self,
-        id: &str,
-        now: &str,
-    ) -> Result<bool, StoreError>;
-
-    /// Promotes a still-`pending` record to `delivery-uncertain` when the
-    /// response outcome is unknown; never redelivers.
-    async fn mark_governance_credential_delivery_uncertain(
-        &self,
-        id: &str,
-        now: &str,
-    ) -> Result<bool, StoreError>;
-
-    /// Startup/test recovery: any `pending` record that survived the process
-    /// died before the response outcome was known. Returns affected rows.
-    async fn reconcile_governance_pending_deliveries(&self, now: &str) -> Result<u64, StoreError>;
-
     /// Atomically disables a canonical principal (`enabled = 1 → 0`).
     /// `Ok(false)` reports the principal is absent or already disabled.
     async fn disable_governance_user_with_audit(
@@ -266,7 +244,7 @@ pub trait GovernanceRepository: Send + Sync {
         request: &GovernanceRequestRecord,
     ) -> Result<bool, StoreError>;
 
-    /// Reads one credential record (verifier + delivery state; never a
+    /// Reads one credential record (verifier + disclosure state; never a
     /// recoverable secret, which is unrepresentable here).
     async fn get_governance_credential(
         &self,
@@ -409,7 +387,9 @@ fn credential_row(r: &sqlx::sqlite::SqliteRow) -> Result<GovernanceCredentialRec
         kind: r.try_get("kind").map_err(StoreError::Database)?,
         verifier: r.try_get("verifier").map_err(StoreError::Database)?,
         status: r.try_get("status").map_err(StoreError::Database)?,
-        delivery_state: r.try_get("delivery_state").map_err(StoreError::Database)?,
+        disclosure_state: r
+            .try_get("disclosure_state")
+            .map_err(StoreError::Database)?,
         created_at: r.try_get("created_at").map_err(StoreError::Database)?,
         updated_at: r.try_get("updated_at").map_err(StoreError::Database)?,
     })
@@ -840,13 +820,13 @@ impl GovernanceRepository for SqliteStore {
         request: &GovernanceRequestRecord,
     ) -> Result<bool, StoreError> {
         let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
-        let inserted = sqlx::query("INSERT INTO governance_credentials (id, principal_id, kind, verifier, status, delivery_state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(principal_id) WHERE status = 'active' DO NOTHING")
+        let inserted = sqlx::query("INSERT INTO governance_credentials (id, principal_id, kind, verifier, status, disclosure_state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(principal_id) WHERE status = 'active' DO NOTHING")
             .bind(&credential.id)
             .bind(&credential.principal_id)
             .bind(&credential.kind)
             .bind(&credential.verifier)
             .bind(&credential.status)
-            .bind(&credential.delivery_state)
+            .bind(&credential.disclosure_state)
             .bind(&credential.created_at)
             .bind(&credential.updated_at)
             .execute(&mut *tx)
@@ -883,13 +863,13 @@ impl GovernanceRepository for SqliteStore {
             tx.rollback().await.map_err(StoreError::Database)?;
             return Ok(None);
         }
-        sqlx::query("INSERT INTO governance_credentials (id, principal_id, kind, verifier, status, delivery_state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        sqlx::query("INSERT INTO governance_credentials (id, principal_id, kind, verifier, status, disclosure_state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
             .bind(&replacement.id)
             .bind(&replacement.principal_id)
             .bind(&replacement.kind)
             .bind(&replacement.verifier)
             .bind(&replacement.status)
-            .bind(&replacement.delivery_state)
+            .bind(&replacement.disclosure_state)
             .bind(&replacement.created_at)
             .bind(&replacement.updated_at)
             .execute(&mut *tx)
@@ -925,49 +905,6 @@ impl GovernanceRepository for SqliteStore {
         insert_required_request(&mut tx, request).await?;
         tx.commit().await.map_err(StoreError::Database)?;
         Ok(true)
-    }
-
-    async fn mark_governance_credential_delivered(
-        &self,
-        id: &str,
-        now: &str,
-    ) -> Result<bool, StoreError> {
-        let updated = sqlx::query(
-            "UPDATE governance_credentials SET delivery_state = 'delivered', updated_at = ? WHERE id = ? AND delivery_state = 'pending'",
-        )
-        .bind(now)
-        .bind(id)
-        .execute(&self.pool)
-        .await
-        .map_err(StoreError::Database)?;
-        Ok(updated.rows_affected() == 1)
-    }
-
-    async fn mark_governance_credential_delivery_uncertain(
-        &self,
-        id: &str,
-        now: &str,
-    ) -> Result<bool, StoreError> {
-        let updated = sqlx::query(
-            "UPDATE governance_credentials SET delivery_state = 'delivery-uncertain', updated_at = ? WHERE id = ? AND delivery_state = 'pending'",
-        )
-        .bind(now)
-        .bind(id)
-        .execute(&self.pool)
-        .await
-        .map_err(StoreError::Database)?;
-        Ok(updated.rows_affected() == 1)
-    }
-
-    async fn reconcile_governance_pending_deliveries(&self, now: &str) -> Result<u64, StoreError> {
-        let updated = sqlx::query(
-            "UPDATE governance_credentials SET delivery_state = 'delivery-uncertain', updated_at = ? WHERE delivery_state = 'pending'",
-        )
-        .bind(now)
-        .execute(&self.pool)
-        .await
-        .map_err(StoreError::Database)?;
-        Ok(updated.rows_affected())
     }
 
     async fn disable_governance_user_with_audit(
@@ -1020,7 +957,7 @@ impl GovernanceRepository for SqliteStore {
         &self,
         id: &str,
     ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
-        let row = sqlx::query("SELECT id, principal_id, kind, verifier, status, delivery_state, created_at, updated_at FROM governance_credentials WHERE id = ?")
+        let row = sqlx::query("SELECT id, principal_id, kind, verifier, status, disclosure_state, created_at, updated_at FROM governance_credentials WHERE id = ?")
             .bind(id)
             .fetch_optional(&self.pool)
             .await
@@ -1032,7 +969,7 @@ impl GovernanceRepository for SqliteStore {
         &self,
         principal_id: &str,
     ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
-        let row = sqlx::query("SELECT id, principal_id, kind, verifier, status, delivery_state, created_at, updated_at FROM governance_credentials WHERE principal_id = ? AND status = 'active'")
+        let row = sqlx::query("SELECT id, principal_id, kind, verifier, status, disclosure_state, created_at, updated_at FROM governance_credentials WHERE principal_id = ? AND status = 'active'")
             .bind(principal_id)
             .fetch_optional(&self.pool)
             .await
@@ -1776,7 +1713,7 @@ mod tests {
             kind: crate::governance::GOVERNANCE_CREDENTIAL_KIND_PASSWORD.to_owned(),
             verifier: "pbkdf2-sha256$1000$c2FsdA==$ZGllZXN0dWJzdGl0dXRl".to_owned(),
             status: crate::governance::GOVERNANCE_CREDENTIAL_STATUS_ACTIVE.to_owned(),
-            delivery_state: crate::governance::GOVERNANCE_DELIVERY_PENDING.to_owned(),
+            disclosure_state: crate::governance::GOVERNANCE_DISCLOSURE_COMMITTED.to_owned(),
             created_at: NOW.to_owned(),
             updated_at: NOW.to_owned(),
         }
@@ -1889,7 +1826,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn governance_admin_credential_lifecycle_and_delivery_states() -> Result<(), StoreError> {
+    async fn governance_admin_credential_lifecycle_and_disclosure_commit() -> Result<(), StoreError>
+    {
         let store = crate::testkit::open_memory().await?;
         seed_domain(&store).await?;
         seed_user(&store, "user-1", true).await?;
@@ -1919,23 +1857,12 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, "cred-1");
 
-        // One-time delivery: pending -> delivered exactly once.
-        assert!(
-            store
-                .mark_governance_credential_delivered("cred-1", NOW)
-                .await?
-        );
-        assert!(
-            !store
-                .mark_governance_credential_delivered("cred-1", NOW)
-                .await?
-        );
         assert_eq!(
             store
                 .get_governance_credential("cred-1")
                 .await?
-                .map(|record| record.delivery_state),
-            Some(crate::governance::GOVERNANCE_DELIVERY_DELIVERED.to_owned())
+                .map(|record| record.disclosure_state),
+            Some(crate::governance::GOVERNANCE_DISCLOSURE_COMMITTED.to_owned())
         );
 
         // Rotation disables the old record and inserts the replacement in one
@@ -1998,40 +1925,6 @@ mod tests {
                 .get_active_governance_credential_for_principal("user-1")
                 .await?
                 .is_some()
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn governance_admin_pending_delivery_reconciles_to_uncertain() -> Result<(), StoreError> {
-        let store = crate::testkit::open_memory().await?;
-        seed_domain(&store).await?;
-        seed_user(&store, "user-1", true).await?;
-        store
-            .create_governance_credential_with_audit(
-                &credential("cred-1", "user-1"),
-                &audit_event("cred-create"),
-                &request_record("cred-create"),
-            )
-            .await?;
-
-        // A `pending` record that survived the process died before the
-        // response outcome was known: recovery promotes it to uncertain and
-        // the secret is never redeliverable.
-        let reconciled = store.reconcile_governance_pending_deliveries(NOW).await?;
-        assert_eq!(reconciled, 1);
-        assert_eq!(store.reconcile_governance_pending_deliveries(NOW).await?, 0);
-        assert_eq!(
-            store
-                .get_governance_credential("cred-1")
-                .await?
-                .map(|record| record.delivery_state),
-            Some(crate::governance::GOVERNANCE_DELIVERY_UNCERTAIN.to_owned())
-        );
-        assert!(
-            !store
-                .mark_governance_credential_delivery_uncertain("cred-1", NOW)
-                .await?
         );
         Ok(())
     }

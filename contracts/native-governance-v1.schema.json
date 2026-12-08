@@ -165,15 +165,15 @@
     "credential": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "principal_id", "kind", "status", "delivery_state", "created_at", "updated_at"],
+      "required": ["id", "principal_id", "kind", "status", "disclosure_state", "created_at", "updated_at"],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "principal_id": { "type": "string", "minLength": 1 },
         "kind": { "type": "string", "enum": ["password"] },
         "status": { "type": "string", "enum": ["active", "disabled"] },
-        "delivery_state": {
+        "disclosure_state": {
           "type": "string",
-          "enum": ["pending", "delivered", "delivery-uncertain"]
+          "const": "disclosure-committed"
         },
         "created_at": { "type": "string", "minLength": 1 },
         "updated_at": { "type": "string", "minLength": 1 }
@@ -206,7 +206,7 @@
         "credential": { "$ref": "#/$defs/credential" },
         "secret": { "type": "string", "minLength": 32 }
       },
-      "description": "The newly created credential secret is carried exactly once on the authenticated delivery response; replays and durable state omit it."
+      "description": "The newly created credential secret may appear only on the single authenticated response whose disclosure authorization was durably committed; client receipt or storage is not guaranteed. Replays and durable state omit the secret."
     },
     "tokenIssued": {
       "type": "object",

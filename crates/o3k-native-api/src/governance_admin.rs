@@ -4,8 +4,8 @@
 //! This surface extends canonical O3K governance with authenticated,
 //! system-scoped operator operations to provision the Early Access IAM
 //! qualification identity universe: create an enabled project and principal,
-//! register a principal authentication credential with one-time secret
-//! delivery, issue EA-bounded project-scoped access tokens, assign/remove
+//! register a principal authentication credential with at-most-once
+//! application-level secret disclosure, issue EA-bounded project-scoped access tokens, assign/remove
 //! membership, and disable a principal or project.
 //!
 //! It does not add Keystone administration routes, does not create a parallel
@@ -44,7 +44,8 @@ pub const ACTION_MANAGE_PROJECT: &str = "ManageProject";
 /// `governance:ManagePrincipal` — create an enabled canonical principal.
 pub const ACTION_MANAGE_PRINCIPAL: &str = "ManagePrincipal";
 /// `governance:ManageCredential` — register/rotate/disable a principal
-/// authentication credential with one-time secret delivery.
+/// authentication credential with at-most-once application-level secret
+/// disclosure authorization.
 pub const ACTION_MANAGE_CREDENTIAL: &str = "ManageCredential";
 /// `governance:IssueProjectToken` — issue an EA-bounded project-scoped token.
 pub const ACTION_ISSUE_PROJECT_TOKEN: &str = "IssueProjectToken";
@@ -348,7 +349,7 @@ pub struct PrincipalCreatedView {
     pub principal: PrincipalView,
 }
 
-/// Canonical credential metadata. Only the verifier reference and delivery
+/// Canonical credential metadata. Only the verifier reference and disclosure
 /// state are representable; the recoverable secret is structurally absent.
 #[derive(Debug, Clone, Serialize)]
 pub struct CredentialView {
@@ -356,7 +357,7 @@ pub struct CredentialView {
     pub principal_id: String,
     pub kind: String,
     pub status: String,
-    pub delivery_state: String,
+    pub disclosure_state: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -366,7 +367,7 @@ pub struct CredentialCreatedView {
     pub operation_id: String,
     pub credential: CredentialView,
     /// Present exactly once, on the authenticated response that completes the
-    /// one-time delivery. Replays and durable state never carry it.
+    /// one-time disclosure. Replays and durable state never carry it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret: Option<RedactedSecret>,
 }
@@ -420,12 +421,9 @@ pub enum GovernanceAdminError {
     /// The request is malformed before it reaches storage.
     InvalidRequest,
     /// The request conflicts with durable state (duplicate identity, reused
-    /// request identity with different content, delivery in flight). Responses
+    /// request identity with different content). Responses
     /// never disclose cross-principal existence.
     Conflict,
-    /// The response delivery outcome of a previous create is uncertain;
-    /// rotate or revoke through a new authenticated operation before retry.
-    DeliveryUncertain,
     /// Durable state is corrupt or an internal invariant failed.
     Internal,
 }
@@ -441,10 +439,6 @@ impl GovernanceAdminError {
             ),
             GovernanceAdminError::InvalidRequest => (ErrorCode::BadRequest, None),
             GovernanceAdminError::Conflict => (ErrorCode::Conflict, None),
-            GovernanceAdminError::DeliveryUncertain => (
-                ErrorCode::Conflict,
-                Some("credential delivery is uncertain; rotate or revoke before retry"),
-            ),
             GovernanceAdminError::Internal => (ErrorCode::InternalError, None),
         };
         let problem = match detail {
@@ -516,7 +510,7 @@ pub fn request_fingerprint(value: &serde_json::Value) -> String {
 /// Bounded native administrative IAM workflow port. Implementations own
 /// durable request-identity replay: an equivalent retry returns the original
 /// durable result (as JSON) without repeating the mutation or a secret
-/// delivery; a reused identity with different content is a bounded conflict.
+/// disclosure; a reused identity with different content is a bounded conflict.
 #[async_trait::async_trait]
 pub trait GovernanceAdmin: Send + Sync {
     async fn create_project(
@@ -533,9 +527,9 @@ pub trait GovernanceAdmin: Send + Sync {
         body: &serde_json::Value,
     ) -> Result<serde_json::Value, GovernanceAdminError>;
 
-    /// Registers the credential and completes the one-time secret delivery on
-    /// success. The returned JSON carries the new secret only when this call
-    /// performed the delivery; replays never do.
+    /// Registers the credential and durably commits one application-level
+    /// secret disclosure before returning it. Replays never contain the
+    /// secret; the committed state does not assert client receipt or storage.
     async fn create_credential(
         &self,
         auth: &AuthContext,
@@ -546,7 +540,7 @@ pub trait GovernanceAdmin: Send + Sync {
     async fn show_credential(&self, id: &str) -> Result<serde_json::Value, GovernanceAdminError>;
 
     /// Rotates the credential: the previous record is disabled and the
-    /// replacement delivered exactly once in the same authenticated response.
+    /// replacement disclosure-committed exactly once in the same authenticated response.
     async fn rotate_credential(
         &self,
         auth: &AuthContext,
@@ -634,6 +628,15 @@ fn bad_request(detail: &'static str, request_id: &str) -> Response {
         .into_response()
 }
 
+fn secret_bearing_response(value: serde_json::Value) -> Response {
+    let mut response = (StatusCode::OK, Json(value)).into_response();
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
 pub async fn create_project(
     auth: BearerAuth,
     State(state): State<NativeApiState>,
@@ -692,7 +695,7 @@ pub async fn create_credential(
     }
     let body = serde_json::to_value(&request).unwrap_or(serde_json::Value::Null);
     match workflow.create_credential(&auth.0, &request, &body).await {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
+        Ok(value) => secret_bearing_response(value),
         Err(error) => error.problem(auth.0.request_id()),
     }
 }
@@ -740,7 +743,7 @@ pub async fn rotate_credential(
         .rotate_credential(&auth.0, &id, &request, &body)
         .await
     {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
+        Ok(value) => secret_bearing_response(value),
         Err(error) => error.problem(auth.0.request_id()),
     }
 }
@@ -962,7 +965,7 @@ mod tests {
                 "principal_id": "user-1",
                 "kind": "password",
                 "status": "active",
-                "delivery_state": "delivered",
+                "disclosure_state": "disclosure-committed",
                 "created_at": "2026-01-01T00:00:00Z",
                 "updated_at": "2026-01-01T00:00:00Z",
             }))
@@ -1286,6 +1289,18 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(!body.to_string().contains("user-1"));
+    }
+
+    #[test]
+    fn secret_bearing_responses_disable_caching() {
+        let response = secret_bearing_response(serde_json::json!({"secret": "one-time"}));
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("no-store")
+        );
     }
 
     #[tokio::test]
