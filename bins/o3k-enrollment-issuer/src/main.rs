@@ -124,6 +124,19 @@ fn configured_identity(name: &str, fallback: &str) -> Result<String, String> {
 }
 
 fn journal_read(path: &Path, id: &str) -> Result<Option<JournalEntry>, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "issuer journal unavailable")?;
+    return runtime.block_on(async {
+        use sqlx::{Connection, Row};
+        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path).create_if_missing(true);
+        let mut conn = sqlx::SqliteConnection::connect_with(&options).await.map_err(|_| "issuer journal unavailable")?;
+        sqlx::query("CREATE TABLE IF NOT EXISTS issuer_attempts (attempt_id TEXT PRIMARY KEY, serial TEXT UNIQUE, status TEXT NOT NULL, entry_json TEXT NOT NULL)").execute(&mut conn).await.map_err(|_| "issuer journal unavailable")?;
+        let row = sqlx::query("SELECT entry_json FROM issuer_attempts WHERE attempt_id = ?").bind(id).fetch_optional(&mut conn).await.map_err(|_| "issuer journal unavailable")?;
+        row.map(|r| serde_json::from_str::<JournalEntry>(r.get("entry_json")).map_err(|_| "issuer journal corrupt".into())).transpose()
+    });
+    /*
     let data = match std::fs::read_to_string(path) {
         Ok(v) => v,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -138,9 +151,23 @@ fn journal_read(path: &Path, id: &str) -> Result<Option<JournalEntry>, String> {
         }
     }
     Ok(found)
+    */
 }
 
 fn journal_has_serial(path: &Path, serial: &str) -> Result<bool, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "issuer journal unavailable")?;
+    return runtime.block_on(async {
+        use sqlx::Connection;
+        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path).create_if_missing(true);
+        let mut conn = sqlx::SqliteConnection::connect_with(&options).await.map_err(|_| "issuer journal unavailable")?;
+        sqlx::query("CREATE TABLE IF NOT EXISTS issuer_attempts (attempt_id TEXT PRIMARY KEY, serial TEXT UNIQUE, status TEXT NOT NULL, entry_json TEXT NOT NULL)").execute(&mut conn).await.map_err(|_| "issuer journal unavailable")?;
+        let row = sqlx::query("SELECT 1 FROM issuer_attempts WHERE serial = ?").bind(serial).fetch_optional(&mut conn).await.map_err(|_| "issuer journal unavailable")?;
+        Ok(row.is_some())
+    });
+    /*
     let data = match std::fs::read_to_string(path) {
         Ok(v) => v,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -154,12 +181,31 @@ fn journal_has_serial(path: &Path, serial: &str) -> Result<bool, String> {
         }
     }
     Ok(false)
+    */
 }
 
 fn journal_append(path: &Path, entry: &JournalEntry) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|_| "issuer journal unavailable")?;
     }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "issuer journal unavailable")?;
+    let result = runtime.block_on(async {
+        use sqlx::Connection;
+        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path).create_if_missing(true);
+        let mut conn = sqlx::SqliteConnection::connect_with(&options).await.map_err(|_| "issuer journal unavailable")?;
+        sqlx::query("CREATE TABLE IF NOT EXISTS issuer_attempts (attempt_id TEXT PRIMARY KEY, serial TEXT UNIQUE, status TEXT NOT NULL, entry_json TEXT NOT NULL)").execute(&mut conn).await.map_err(|_| "issuer journal unavailable")?;
+        let mut tx = conn.begin().await.map_err(|_| "issuer journal unavailable")?;
+        let json = serde_json::to_string(entry).map_err(|_| "issuer journal encode")?;
+        sqlx::query("INSERT INTO issuer_attempts (attempt_id, serial, status, entry_json) VALUES (?, ?, ?, ?) ON CONFLICT(attempt_id) DO UPDATE SET serial=excluded.serial, status=excluded.status, entry_json=excluded.entry_json")
+            .bind(&entry.attempt_id).bind(entry.certificate_serial.as_deref()).bind(&entry.status).bind(json)
+            .execute(&mut *tx).await.map_err(|_| "issuer journal unavailable")?;
+        tx.commit().await.map_err(|_| "issuer journal unavailable")
+    });
+    result.map_err(str::to_owned)
+    /*
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
@@ -187,6 +233,7 @@ fn journal_append(path: &Path, entry: &JournalEntry) -> Result<(), String> {
         .map_err(|_| "issuer journal unavailable")?;
     file.sync_all()
         .map_err(|_| "issuer journal unavailable".to_owned())
+    */
 }
 
 #[cfg(all(unix, test))]
