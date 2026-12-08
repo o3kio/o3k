@@ -372,6 +372,77 @@ mod governance_admin_workflow_tests {
         assert_eq!(first_issue, replay_issue);
         assert_eq!(first_issue["token"], replay_issue["token"]);
         assert_eq!(first_issue, concurrent_issue);
+        // Request identity is bound to the complete canonical request,
+        // authenticated actor, and effective scope. Each changed binding is a
+        // conflict and cannot expose the stored JWT.
+        let changed_body = IssueProjectTokenRequest {
+            request_id: issue.request_id.clone(),
+            principal_id: "different-principal".to_owned(),
+            project_id: issue.project_id.clone(),
+        };
+        let changed_body_result = adapter
+            .issue_project_token(
+                &operator_context(),
+                &changed_body,
+                &to_body(&changed_body),
+            )
+            .await;
+        assert!(matches!(
+            changed_body_result,
+            Err(GovernanceAdminError::Conflict)
+        ));
+        let other_actor = AuthContext::new(
+            Principal::User(UserPrincipal::new(
+                PrincipalId::new_unchecked("operator-2"),
+                "operator-2",
+                None,
+            )),
+            OwnershipScope::new(
+                ScopeId::new_unchecked("system"),
+                ScopeKind::System,
+                Some("System".to_owned()),
+                None,
+            ),
+            vec!["operator".to_owned()],
+            1,
+            2,
+            "audit-test",
+            "request-test",
+            None,
+        );
+        let changed_actor_result = adapter
+            .issue_project_token(&other_actor, &issue, &issue_body)
+            .await;
+        assert!(matches!(
+            changed_actor_result,
+            Err(GovernanceAdminError::Conflict)
+        ));
+        let changed_scope = AuthContext::new(
+            Principal::User(UserPrincipal::new(
+                PrincipalId::new_unchecked("operator-1"),
+                "operator",
+                None,
+            )),
+            OwnershipScope::new(
+                ScopeId::new_unchecked("other-scope"),
+                ScopeKind::Project,
+                Some("Other".to_owned()),
+                None,
+            ),
+            vec!["operator".to_owned()],
+            1,
+            2,
+            "audit-test",
+            "request-test",
+            None,
+        );
+        let changed_scope_result = adapter
+            .issue_project_token(&changed_scope, &issue, &issue_body)
+            .await;
+        assert!(matches!(
+            changed_scope_result,
+            Err(GovernanceAdminError::Conflict)
+        ));
         let stored = store
             .get_governance_request("key-5")
             .await
@@ -381,6 +452,14 @@ mod governance_admin_workflow_tests {
             !stored
                 .response_json
                 .contains(first_issue["token"].as_str().unwrap())
+        );
+        let stored_replay: serde_json::Value =
+            serde_json::from_str(&stored.response_json).expect("stored replay record JSON");
+        assert_eq!(
+            stored.operation_id,
+            stored_replay["operation_id"]
+                .as_str()
+                .expect("replay operation id")
         );
 
         // A concurrent credential create has one secret-bearing winner. The
