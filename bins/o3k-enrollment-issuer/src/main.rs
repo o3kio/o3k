@@ -385,15 +385,26 @@ fn harden_journal_database(path: &Path) -> Result<(), String> {
             PathBuf::from(value)
         }),
     ) {
-        let metadata = match std::fs::symlink_metadata(&candidate) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+        let fd = match rustix::fs::open(
+            &candidate,
+            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(error) if error == rustix::io::Errno::NOENT => continue,
             Err(_) => return Err("issuer journal unavailable".into()),
         };
-        if !metadata.file_type().is_file() || metadata.nlink() != 1 {
+        let file = std::fs::File::from(fd);
+        let metadata = file.metadata().map_err(|_| "issuer journal unavailable")?;
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        if !metadata.file_type().is_file()
+            || metadata.nlink() != 1
+            || metadata.uid() != expected_owner_uid()
+        {
             return Err("issuer journal ownership unsafe".into());
         }
-        std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o600))
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
             .map_err(|_| "issuer journal unavailable")?;
     }
     Ok(())
