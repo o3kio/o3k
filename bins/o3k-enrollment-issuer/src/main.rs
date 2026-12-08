@@ -156,14 +156,19 @@ fn validate_journal_path(path: &Path) -> Result<(), String> {
         let anchor = path.with_extension("identity");
         let installation = configured_identity(true, "test-installation")?;
         let site = configured_identity(false, "test-site")?;
-        let expected = format!("schema=1\ninstallation={}\nsite={}\n", installation, site);
+        let expected_prefix = format!("schema=1\ninstallation={}\nsite={}\n", installation, site);
         // Inspect the anchor without following links before reading it.
         validate_protected_file(&anchor, 0)?;
         match std::fs::read_to_string(&anchor) {
-            Ok(actual) if actual == expected => {}
+            Ok(actual)
+                if actual.starts_with(&expected_prefix) && actual.contains("journal_uuid=") => {}
             Ok(_) => return Err("issuer journal identity mismatch".into()),
             Err(_) if path.exists() => return Err("issuer journal identity unavailable".into()),
             Err(_) => {
+                let mut bytes = [0u8; 16];
+                openssl::rand::rand_bytes(&mut bytes)
+                    .map_err(|_| "issuer journal identity unavailable")?;
+                let expected = format!("{}journal_uuid={}\n", expected_prefix, hex::encode(bytes));
                 use std::io::Write;
                 let mut options = std::fs::OpenOptions::new();
                 options.write(true).create_new(true);

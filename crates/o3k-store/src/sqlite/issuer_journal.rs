@@ -7,6 +7,12 @@
 use sqlx::{Connection, Row};
 use std::path::Path;
 
+fn anchor_uuid(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path.with_extension("identity")).ok()?;
+    text.lines()
+        .find_map(|line| line.strip_prefix("journal_uuid=").map(str::to_owned))
+}
+
 async fn connect(path: &Path) -> Result<sqlx::SqliteConnection, &'static str> {
     const JOURNAL_APPLICATION_ID: i64 = 0x4f334b31;
     let existed = path.exists();
@@ -26,6 +32,10 @@ async fn connect(path: &Path) -> Result<sqlx::SqliteConnection, &'static str> {
         .fetch_one(&mut connection)
         .await
         .map_err(|_| "issuer journal unavailable")?;
+    let anchor = anchor_uuid(path);
+    if path.exists() && path.with_extension("identity").exists() && anchor.is_none() {
+        return Err("issuer journal identity unavailable");
+    }
     if existed {
         if version != 1 || application_id != JOURNAL_APPLICATION_ID {
             return Err("issuer journal identity unavailable");
@@ -54,6 +64,34 @@ async fn connect(path: &Path) -> Result<sqlx::SqliteConnection, &'static str> {
     .execute(&mut connection)
     .await
     .map_err(|_| "issuer journal unavailable")?;
+    if let Some(uuid) = anchor {
+        if existed {
+            let present: Option<String> = sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type='table' AND name='issuer_journal_metadata'")
+                .fetch_optional(&mut connection).await.map_err(|_| "issuer journal unavailable")?;
+            if present.is_none() {
+                return Err("issuer journal identity unavailable");
+            }
+        }
+        sqlx::query("CREATE TABLE IF NOT EXISTS issuer_journal_metadata (journal_uuid TEXT PRIMARY KEY NOT NULL, schema_version INTEGER NOT NULL)")
+            .execute(&mut connection).await.map_err(|_| "issuer journal unavailable")?;
+        let row: Option<(String, i64)> = sqlx::query_as(
+            "SELECT journal_uuid, schema_version FROM issuer_journal_metadata LIMIT 1",
+        )
+        .fetch_optional(&mut connection)
+        .await
+        .map_err(|_| "issuer journal unavailable")?;
+        match row {
+            Some((existing, 1)) if existing == uuid => {}
+            Some(_) => return Err("issuer journal identity mismatch"),
+            None => sqlx::query(
+                "INSERT INTO issuer_journal_metadata (journal_uuid, schema_version) VALUES (?, 1)",
+            )
+            .bind(uuid)
+            .execute(&mut connection)
+            .await
+            .map_err(|_| "issuer journal unavailable")?,
+        }
+    }
     Ok(connection)
 }
 
