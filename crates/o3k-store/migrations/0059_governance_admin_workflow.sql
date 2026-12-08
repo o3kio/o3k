@@ -9,10 +9,10 @@ CREATE TABLE IF NOT EXISTS governance_credentials (
     kind TEXT NOT NULL CHECK (kind IN ('password')),
     verifier TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('active', 'disabled')),
-    delivery_state TEXT NOT NULL CHECK (delivery_state IN ('pending', 'delivered', 'delivery-uncertain')),
+    disclosure_state TEXT NOT NULL CHECK (disclosure_state IN ('pending', 'disclosure-committed', 'disclosure-uncertain')),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    FOREIGN KEY(principal_id) REFERENCES keystone_users(id)
+    FOREIGN KEY(principal_id) REFERENCES keystone_users(id) ON DELETE CASCADE
 );
 
 -- At most one active credential per principal: creation and rotation are

@@ -10,7 +10,7 @@ use base64::{
 };
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -1392,6 +1392,119 @@ impl TokenService {
         )
     }
 
+    /// Reconstructs an already-issued governance token from its immutable
+    /// claims. The caller must only use claims pinned by the durable
+    /// governance request record; this exists so the replay record need not
+    /// retain a raw bearer token at rest.
+    pub fn replay_project_token(
+        &self,
+        record: &ProjectTokenReplayRecord,
+        now: SystemTime,
+    ) -> Result<String, AuthError> {
+        let now_secs = now
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| AuthError::InvalidRequest)?
+            .as_secs();
+        if record.token_id.is_empty()
+            || record.expires <= record.issued
+            || record.expires - record.issued > 900
+            || now_secs >= record.expires
+            || record.signing_key_id != self.project_token_signing_key_id()
+            || record.proof != self.project_token_replay_proof(record)?
+        {
+            return Err(AuthError::InvalidRequest);
+        }
+        // Replay is an exact reconstruction of the original token, but it
+        // must still pass the canonical identity liveness boundary.  This
+        // prevents a durable idempotency record from bypassing the normal
+        // disabled-principal/project rejection semantics.
+        {
+            let snapshot = self.snapshot_guard();
+            let user = snapshot
+                .user_by_id(&record.user_id)
+                .filter(|user| user.enabled)
+                .ok_or(AuthError::Unauthorized)?;
+            let user_domain = snapshot
+                .domain_by_id(&user.domain_id)
+                .filter(|domain| domain.enabled)
+                .ok_or(AuthError::Unauthorized)?;
+            let project = snapshot
+                .project_by_id(&record.project_id)
+                .filter(|project| project.enabled)
+                .ok_or(AuthError::Unauthorized)?;
+            let project_domain = snapshot
+                .domain_by_id(&project.domain_id)
+                .filter(|domain| domain.enabled)
+                .ok_or(AuthError::Unauthorized)?;
+            let _ = (user_domain, project_domain);
+        }
+        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(
+            serde_json::to_vec(&Claims {
+                sub: record.user_id.clone(),
+                project: Some(record.project_id.clone()),
+                issued: record.issued,
+                expires: record.expires,
+                token_id: record.token_id.clone(),
+                method: "governance".to_owned(),
+            })
+            .map_err(|_| AuthError::InvalidRequest)?,
+        );
+        let signing_input = format!("{header}.{payload}");
+        let signature = sign(&self.signing_key, signing_input.as_bytes())?;
+        Ok(format!("{signing_input}.{signature}"))
+    }
+
+    /// Extracts an integrity-sealed replay record from a currently valid
+    /// governance token. The record contains no bearer token and can be
+    /// persisted for an idempotent retry.
+    pub fn project_token_replay_record(
+        &self,
+        token: &str,
+        now: SystemTime,
+    ) -> Result<ProjectTokenReplayRecord, AuthError> {
+        let verified = self.verify(token, now)?;
+        if verified.method != "governance" {
+            return Err(AuthError::InvalidRequest);
+        }
+        let TokenScope::Project(project_id) = verified.scope else {
+            return Err(AuthError::InvalidRequest);
+        };
+        let mut record = ProjectTokenReplayRecord {
+            user_id: verified.user_id,
+            project_id,
+            token_id: verified.token_id,
+            issued: verified.issued,
+            expires: verified.expires,
+            signing_key_id: self.project_token_signing_key_id(),
+            proof: String::new(),
+        };
+        record.proof = self.project_token_replay_proof(&record)?;
+        Ok(record)
+    }
+
+    fn project_token_replay_proof(
+        &self,
+        record: &ProjectTokenReplayRecord,
+    ) -> Result<String, AuthError> {
+        let material = serde_json::to_vec(&(
+            "o3k-identity-project-token-replay-v1",
+            &record.user_id,
+            &record.project_id,
+            &record.token_id,
+            record.issued,
+            record.expires,
+            &record.signing_key_id,
+        ))
+        .map_err(|_| AuthError::InvalidRequest)?;
+        sign(&self.signing_key, &material)
+    }
+
+    fn project_token_signing_key_id(&self) -> String {
+        let digest = Sha256::digest(self.signing_key.expose().as_bytes());
+        format!("sha256:{}", URL_SAFE_NO_PAD.encode(digest))
+    }
+
     fn issue_scoped(
         &self,
         user_id: &str,
@@ -1968,6 +2081,33 @@ pub struct VerifiedToken {
     pub issued: u64,
     pub expires: u64,
     pub method: String,
+}
+
+/// Integrity-sealed metadata for replaying a previously issued governance
+/// token without persisting its bearer value. Fields stay private so callers
+/// cannot construct arbitrary claims; deserialized values are verified before
+/// use by `TokenService::replay_project_token`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectTokenReplayRecord {
+    user_id: String,
+    project_id: String,
+    token_id: String,
+    issued: u64,
+    expires: u64,
+    signing_key_id: String,
+    proof: String,
+}
+
+impl ProjectTokenReplayRecord {
+    #[must_use]
+    pub fn issued_at(&self) -> u64 {
+        self.issued
+    }
+
+    #[must_use]
+    pub fn expires_at(&self) -> u64 {
+        self.expires
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -3775,6 +3915,11 @@ mod tests {
             Duration::from_secs(900),
         )?;
         let verified = service.verify(&token, now)?;
+        let replay_record = service.project_token_replay_record(&token, now)?;
+        assert!(matches!(
+            service.verify(&replay_record.proof, now),
+            Err(AuthError::InvalidToken)
+        ));
         assert!(verified.expires > verified.issued);
         assert!(
             verified.expires - verified.issued <= 900,
@@ -3784,6 +3929,28 @@ mod tests {
             verified.expires - verified.issued
         );
         assert_eq!(verified.method, "governance");
+        let replayed = service.replay_project_token(&replay_record, now)?;
+        assert_eq!(replayed, token, "replayed claims must reproduce the JWT");
+        assert_eq!(service.verify(&replayed, now)?.token_id, verified.token_id);
+        let mut tampered = replay_record.clone();
+        tampered.project_id = "other-project".to_owned();
+        assert!(matches!(
+            service.replay_project_token(&tampered, now),
+            Err(AuthError::InvalidRequest)
+        ));
+        assert!(matches!(
+            service.replay_project_token(&replay_record, UNIX_EPOCH + Duration::from_secs(10_901)),
+            Err(AuthError::InvalidRequest)
+        ));
+        let retired_key = TokenService::from_snapshot(
+            service.snapshot().clone(),
+            Secret::new("a-different-signing-key-with-at-least-32-bytes".to_owned()),
+            Duration::from_secs(900),
+        )?;
+        assert!(matches!(
+            retired_key.replay_project_token(&replay_record, now),
+            Err(AuthError::InvalidRequest)
+        ));
         assert_eq!(
             response.token.project().map(|project| project.id.as_str()),
             Some("qualification-project")
@@ -3883,6 +4050,7 @@ mod tests {
             now,
             Duration::from_secs(900),
         )?;
+        let replay_record = service.project_token_replay_record(&token, now)?;
         assert!(service.verify(&token, now).is_ok());
 
         let mut disabled_user = service.snapshot().clone();
@@ -3901,6 +4069,10 @@ mod tests {
             user_service.verify(&token, now),
             Err(AuthError::InvalidToken)
         ));
+        assert!(matches!(
+            user_service.replay_project_token(&replay_record, now),
+            Err(AuthError::Unauthorized)
+        ));
 
         let mut disabled_project = service.snapshot().clone();
         disabled_project
@@ -3917,6 +4089,10 @@ mod tests {
         assert!(matches!(
             project_service.verify(&token, now),
             Err(AuthError::InvalidToken)
+        ));
+        assert!(matches!(
+            project_service.replay_project_token(&replay_record, now),
+            Err(AuthError::Unauthorized)
         ));
         Ok(())
     }
@@ -3976,7 +4152,7 @@ mod tests {
     async fn reload_picks_up_credential_disable() -> Result<(), AuthError> {
         use o3k_store::governance::{
             GOVERNANCE_CREDENTIAL_KIND_PASSWORD, GOVERNANCE_CREDENTIAL_STATUS_ACTIVE,
-            GOVERNANCE_DELIVERY_DELIVERED, GOVERNANCE_DELIVERY_PENDING, GovernanceRepository,
+            GOVERNANCE_DISCLOSURE_COMMITTED, GOVERNANCE_DISCLOSURE_PENDING, GovernanceRepository,
         };
         let store = Arc::new(
             o3k_store::testkit::open_memory()
@@ -4080,7 +4256,7 @@ mod tests {
             kind: GOVERNANCE_CREDENTIAL_KIND_PASSWORD.to_owned(),
             verifier: verifier.encoded().to_owned(),
             status: GOVERNANCE_CREDENTIAL_STATUS_ACTIVE.to_owned(),
-            delivery_state: GOVERNANCE_DELIVERY_PENDING.to_owned(),
+            disclosure_state: GOVERNANCE_DISCLOSURE_PENDING.to_owned(),
             created_at: timestamp.clone(),
             updated_at: timestamp.clone(),
         };
@@ -4096,7 +4272,7 @@ mod tests {
         );
         assert!(
             store
-                .mark_governance_credential_delivered("credential-1", &timestamp)
+                .commit_governance_credential_disclosure("credential-1", &timestamp)
                 .await
                 .map_err(|_| AuthError::IdentityUnavailable)?
         );
@@ -4109,8 +4285,8 @@ mod tests {
                 .get_governance_credential("credential-1")
                 .await
                 .map_err(|_| AuthError::IdentityUnavailable)?
-                .map(|record| record.delivery_state),
-            Some(GOVERNANCE_DELIVERY_DELIVERED.to_owned())
+                .map(|record| record.disclosure_state),
+            Some(GOVERNANCE_DISCLOSURE_COMMITTED.to_owned())
         );
 
         // Disabling the credential plus reload blocks new exchanges, while the
