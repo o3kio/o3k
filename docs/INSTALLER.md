@@ -555,14 +555,23 @@ unsupported. It rejects partitions, mounts, signatures, existing PV metadata,
 and any device not owned by the campaign. Every inspection command must
 succeed with a known result; a failed command is not evidence that the disk is
 blank. Before `pvcreate`, it durably writes a root-owned `0600` transaction
-record containing the authenticated artifact digest, canonical installation
-ID, canonical disk path and stable udev identity (`ID_SERIAL` or `ID_WWN`),
-derived VG/pool names, and phase `disk-selected`.
+record under the dedicated root-only mode-`0700`
+`<config>/storage/.transaction` directory, bound to an exclusive,
+installation-scoped, non-blocking advisory lock at
+`<config>/storage/.transaction/o3k-storage-transaction.lock` (a second
+installer receives a retryable busy result; no stale-lock break exists). The
+record contains the authenticated artifact digest, canonical installation ID,
+an unpredictable transaction ID, canonical disk path and stable udev identity
+(`ID_SERIAL` or `ID_WWN`), derived VG/pool names, and phase `disk-selected`.
+Before each LVM mutation the installer durably records a unique attempt ID,
+the exact operation and target, and the expected phase; after the command it
+records the observed native UUID and a strictly monotonic phase.
 
 ```
 o3k-storage-transaction-v2
 artifact_sha256=<authenticated artifact digest>
 installation_id=<canonical installation ID>
+transaction_id=<unpredictable transaction ID>
 device=<canonical whole-disk path>
 device_identity=<stable device identity>
 vg=<derived VG>
@@ -575,9 +584,11 @@ The transaction records the native LVM PV, VG, and thin-pool UUIDs before
 allowing the next mutation. LVM CLI identifiers use seven base-62 groups
 (`6-4-4-4-4-4-6`, alphabet `0-9a-zA-Z!#`), not RFC-4122 syntax. The fresh VG
 must contain only the selected PV and its sole LV must be the expected thin
-pool. Exact artifact, installation, device, stable identity, names, phase,
-UUIDs, and membership are required to continue. Failed inspection, failed
-mutation, or unknown mutation outcome fails closed without cleanup. No force
-option may overwrite existing state. A clean disposable rebuild is the only
-recovery path for state that cannot be proven exact; foreign storage is never
-adopted, retagged, overwritten, or deleted.
+pool. Exact artifact, installation, transaction, device, stable identity,
+names, phase, UUIDs, membership, and the corroborating transaction tags
+(`o3k_tx_<transaction ID>`, `o3k_inst_<installation digest>`, attached in the
+`vgcreate`/`lvcreate` creation operations) are required to continue. Failed
+inspection, failed mutation, or unknown mutation outcome fails closed without
+cleanup. No force option may overwrite existing state. A clean disposable
+rebuild is the only recovery path for state that cannot be proven exact;
+foreign storage is never adopted, retagged, overwritten, or deleted.
