@@ -484,7 +484,7 @@ mod governance_admin_workflow_tests {
         // Startup recovery promotes the surviving pending record; the secret
         // is never disclosed again.
         let reconciled = adapter
-            .recover_uncertain_deliveries()
+            .recover_uncertain_disclosures()
             .await
             .expect("reconcile pending deliveries");
         assert_eq!(reconciled, 1);

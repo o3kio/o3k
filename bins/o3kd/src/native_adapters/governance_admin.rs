@@ -12,10 +12,12 @@
 //!   authentication, scope discovery, and disabled-identity validation
 //!   converge without a process restart.
 //!
-//! Credential secrets are generated in-process, delivered exactly once over
-//! the authenticated response, and are never persisted or logged. A crash or
-//! unknown response outcome leaves the record `delivery-uncertain`; the
-//! operator must rotate or revoke through a new authenticated operation.
+//! Credential secrets are generated in-process and are never persisted or
+//! logged. The application durably commits authorization for one secret-bearing
+//! response before returning it; this does not assert client receipt or durable
+//! storage. A crash or unknown outcome leaves `disclosure-uncertain`; an
+//! operator must explicitly rotate or revoke through a new authenticated
+//! operation.
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -32,7 +34,7 @@ use o3k_native_api::governance_admin::{
 use o3k_store::governance::{
     CreateAssignmentOutcome, CreateGovernanceIdentityOutcome, GOVERNANCE_CREDENTIAL_KIND_PASSWORD,
     GOVERNANCE_CREDENTIAL_STATUS_ACTIVE, GOVERNANCE_CREDENTIAL_STATUS_DISABLED,
-    GOVERNANCE_DELIVERY_DELIVERED, GOVERNANCE_DELIVERY_PENDING, GovernanceRepository,
+    GOVERNANCE_DISCLOSURE_COMMITTED, GOVERNANCE_DISCLOSURE_PENDING, GovernanceRepository,
 };
 use o3k_store::{
     GovernanceCredentialRecord, GovernanceRequestRecord, IdentityRepository, KeystoneProjectRecord,
@@ -73,13 +75,32 @@ fn parse_stored(response_json: &str) -> Result<serde_json::Value, GovernanceAdmi
     serde_json::from_str(response_json).map_err(|_| GovernanceAdminError::Internal)
 }
 
+/// Secret-free durable metadata for replaying an issued token. The bearer
+/// token itself is reconstructed through the identity service from the exact
+/// signed claims, so it is never stored in the governance request table.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct TokenReplayRecord {
+    operation_id: String,
+    claims: o3k_identity::ProjectTokenReplayRecord,
+}
+
 impl GovernanceAdminAdapter {
-    /// Startup/test recovery: a `pending` delivery record that survived the
-    /// process died before the response outcome was known. Promote it to
-    /// `delivery-uncertain`; the secret is never redeliverable.
-    pub async fn recover_uncertain_deliveries(&self) -> Result<u64, GovernanceAdminError> {
+    fn token_request_body(auth: &AuthContext, body: &serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "request": body,
+            "actor_id": auth.principal().id().as_str(),
+            "scope_kind": auth.effective_scope().kind().as_str(),
+            "scope_id": auth.effective_scope().id().as_str(),
+        })
+    }
+
+    /// Startup recovery runs before API traffic on the single active
+    /// controller. A `pending` record therefore belongs to an issuance whose
+    /// process ended without committing response disclosure authorization.
+    /// Promote it to `disclosure-uncertain`; it cannot disclose a secret.
+    pub async fn recover_uncertain_disclosures(&self) -> Result<u64, GovernanceAdminError> {
         self.store
-            .reconcile_governance_pending_deliveries(&now_rfc3339())
+            .reconcile_governance_pending_disclosures(&now_rfc3339())
             .await
             .map_err(map_store)
     }
@@ -164,6 +185,46 @@ impl GovernanceAdminAdapter {
         parse_stored(&stored.response_json)
     }
 
+    async fn replay_token(
+        &self,
+        request_id: &str,
+        body: &serde_json::Value,
+    ) -> Result<Option<serde_json::Value>, GovernanceAdminError> {
+        let Some(stored) = self
+            .store
+            .get_governance_request(request_id)
+            .await
+            .map_err(map_store)?
+        else {
+            return Ok(None);
+        };
+        if stored.fingerprint != request_fingerprint(body)
+            || stored.action != "governance:IssueProjectToken"
+        {
+            return Err(GovernanceAdminError::Conflict);
+        }
+        let replay: TokenReplayRecord = serde_json::from_str(&stored.response_json)
+            .map_err(|_| GovernanceAdminError::Internal)?;
+        let identity = self
+            .identity
+            .as_ref()
+            .ok_or(GovernanceAdminError::Unavailable)?;
+        let token = identity
+            .replay_project_token(&replay.claims, SystemTime::now())
+            .map_err(|error| match error {
+                o3k_identity::AuthError::Unauthorized => GovernanceAdminError::InvalidReference,
+                o3k_identity::AuthError::IdentityUnavailable => GovernanceAdminError::Unavailable,
+                _ => GovernanceAdminError::Internal,
+            })?;
+        Ok(Some(json(&TokenIssuedView {
+            operation_id: replay.operation_id,
+            token_type: "Bearer".to_owned(),
+            token,
+            issued_at: replay.claims.issued_at(),
+            expires_at: replay.claims.expires_at(),
+        })?))
+    }
+
     async fn reload_identity(&self) -> Result<(), GovernanceAdminError> {
         let Some(identity) = self.identity.as_ref() else {
             return Ok(());
@@ -181,18 +242,18 @@ impl GovernanceAdminAdapter {
             principal_id: record.principal_id.clone(),
             kind: record.kind.clone(),
             status: record.status.clone(),
-            delivery_state: record.delivery_state.clone(),
+            disclosure_state: record.disclosure_state.clone(),
             created_at: record.created_at.clone(),
             updated_at: record.updated_at.clone(),
         }
     }
 
-    /// Delivers the secret for a freshly persisted `pending` credential:
-    /// marks the delivery durable, then returns the response view carrying
-    /// the secret. Any failure leaves the record `delivery-uncertain` (best
-    /// effort) and the operator must rotate or revoke before retrying; the
-    /// secret is never reconstructed or redelivered.
-    async fn complete_delivery(
+    /// Commits authorization for one secret-bearing response, then returns
+    /// it. This is an at-most-once application disclosure contract; it cannot
+    /// guarantee client receipt or storage. A lost response after commitment
+    /// requires explicit authenticated rotation or revocation; the secret is
+    /// never reconstructed or disclosed again.
+    async fn commit_disclosure_and_respond(
         &self,
         credential_id: &str,
         operation_id: &str,
@@ -201,18 +262,18 @@ impl GovernanceAdminAdapter {
     ) -> Result<serde_json::Value, GovernanceAdminError> {
         if !self
             .store
-            .mark_governance_credential_delivered(credential_id, &now_rfc3339())
+            .commit_governance_credential_disclosure(credential_id, &now_rfc3339())
             .await
             .map_err(map_store)?
         {
             let _ = self
                 .store
-                .mark_governance_credential_delivery_uncertain(credential_id, &now_rfc3339())
+                .mark_governance_credential_disclosure_uncertain(credential_id, &now_rfc3339())
                 .await;
-            return Err(GovernanceAdminError::DeliveryUncertain);
+            return Err(GovernanceAdminError::DisclosureUncertain);
         }
         let mut view = Self::credential_view(record);
-        view.delivery_state = GOVERNANCE_DELIVERY_DELIVERED.to_owned();
+        view.disclosure_state = GOVERNANCE_DISCLOSURE_COMMITTED.to_owned();
         let response = CredentialCreatedView {
             operation_id: operation_id.to_owned(),
             credential: view,
@@ -253,12 +314,12 @@ impl GovernanceAdminAdapter {
             kind: GOVERNANCE_CREDENTIAL_KIND_PASSWORD.to_owned(),
             verifier: verifier.encoded().to_owned(),
             status: GOVERNANCE_CREDENTIAL_STATUS_ACTIVE.to_owned(),
-            delivery_state: GOVERNANCE_DELIVERY_PENDING.to_owned(),
+            disclosure_state: GOVERNANCE_DISCLOSURE_PENDING.to_owned(),
             created_at: timestamp.clone(),
             updated_at: timestamp,
         };
-        // The durable response pins the pre-delivery state; the secret exists
-        // only in this process and only the live success response carries it.
+        // The replay pin remains secret-free. The secret exists only in this
+        // process and only the winning live response can carry it.
         let durable_response = json(&CredentialCreatedView {
             operation_id: operation_id.clone(),
             credential: Self::credential_view(&credential),
@@ -289,7 +350,7 @@ impl GovernanceAdminAdapter {
             // the conflicting record beyond the caller's own reference.
             return Err(GovernanceAdminError::Conflict);
         }
-        self.complete_delivery(&credential.id, &operation_id, &credential, secret)
+        self.commit_disclosure_and_respond(&credential.id, &operation_id, &credential, secret)
             .await
     }
 }
@@ -494,7 +555,7 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
             kind: existing.kind.clone(),
             verifier: verifier.encoded().to_owned(),
             status: GOVERNANCE_CREDENTIAL_STATUS_ACTIVE.to_owned(),
-            delivery_state: GOVERNANCE_DELIVERY_PENDING.to_owned(),
+            disclosure_state: GOVERNANCE_DISCLOSURE_PENDING.to_owned(),
             created_at: timestamp.clone(),
             updated_at: timestamp,
         };
@@ -528,7 +589,7 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
             .map_err(map_store)?
             .ok_or(GovernanceAdminError::Conflict)?;
         let response = self
-            .complete_delivery(&rotated.id, &operation_id, &rotated, secret)
+            .commit_disclosure_and_respond(&rotated.id, &operation_id, &rotated, secret)
             .await?;
         self.reload_identity().await?;
         Ok(response)
@@ -590,14 +651,18 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
         request: &IssueProjectTokenRequest,
         body: &serde_json::Value,
     ) -> Result<serde_json::Value, GovernanceAdminError> {
-        if let Some(response) = self.replay(&request.request_id, body).await? {
+        let token_body = Self::token_request_body(auth, body);
+        if let Some(response) = self
+            .replay_token(&request.request_id, &token_body)
+            .await?
+        {
             return Ok(response);
         }
         let identity = self
             .identity
             .as_ref()
             .ok_or(GovernanceAdminError::Unavailable)?;
-        let (token, issued, expires) = {
+        let (token, replay_claims) = {
             let (token, _response) = identity
                 .issue_project_token(
                     &request.principal_id,
@@ -609,22 +674,30 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
                 )
                 .map_err(|error| {
                     tracing::debug!(%error, "governance project token issuance rejected");
-                    GovernanceAdminError::InvalidReference
+                    match error {
+                        o3k_identity::AuthError::IdentityUnavailable => {
+                            GovernanceAdminError::Unavailable
+                        }
+                        o3k_identity::AuthError::Unauthorized => {
+                            GovernanceAdminError::InvalidReference
+                        }
+                        _ => GovernanceAdminError::InvalidRequest,
+                    }
                 })?;
             // The immutable integer timestamps are taken from the issued token
             // claims themselves, never from wall-clock re-measurement.
-            let verified = identity
-                .verify(&token, SystemTime::now())
+            let replay_claims = identity
+                .project_token_replay_record(&token, SystemTime::now())
                 .map_err(|_| GovernanceAdminError::Internal)?;
-            (token, verified.issued, verified.expires)
+            (token, replay_claims)
         };
         let operation_id = uuid::Uuid::now_v7().to_string();
         let view = TokenIssuedView {
             operation_id: operation_id.clone(),
             token_type: "Bearer".to_owned(),
             token,
-            issued_at: issued,
-            expires_at: expires,
+            issued_at: replay_claims.issued_at(),
+            expires_at: replay_claims.expires_at(),
         };
         let response = json(&view)?;
         let audit = Self::audit(
@@ -633,16 +706,22 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
             &operation_id,
             &operation_id,
             &format!(
-                "principal={};project={};expires_at={expires}",
-                request.principal_id, request.project_id
+                "principal={};project={};expires_at={}",
+                request.principal_id,
+                request.project_id,
+                replay_claims.expires_at()
             ),
         );
+        let replay_record = TokenReplayRecord {
+            operation_id: operation_id.clone(),
+            claims: replay_claims,
+        };
         let pin = Self::pin(
             &request.request_id,
             "IssueProjectToken",
-            body,
+            &token_body,
             &operation_id,
-            &response,
+            &json(&replay_record)?,
         );
         if let Err(error) = self
             .store
@@ -653,7 +732,9 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
                 StoreError::IdempotencyConflict => {
                     // A raced equivalent request pinned first; answer with the
                     // durable winner instead of this duplicate issuance.
-                    self.raced_replay(&request.request_id).await
+                    self.replay_token(&request.request_id, &token_body)
+                        .await?
+                        .ok_or(GovernanceAdminError::Conflict)
                 }
                 other => Err(map_store(other)),
             };
