@@ -29,10 +29,6 @@ CREATE TABLE IF NOT EXISTS remote_enrollment_grants (
     agent_id TEXT NOT NULL,
     agent_epoch TEXT NOT NULL,
     csr_sha256 TEXT NOT NULL CHECK (length(csr_sha256) = 64),
-    -- Transport artifact retained solely so the controller can re-submit
-    -- the exact fingerprint-bound CSR to the root-only issuer; the SHA-256
-    -- fingerprint remains the only durable authority.
-    csr_pem TEXT NOT NULL,
     state TEXT NOT NULL CHECK (state IN (
         'issued', 'issuing', 'certificate_bound', 'provider_pending',
         'provider_applied', 'consumed', 'expired', 'revoked', 'rejected'

@@ -42,8 +42,6 @@ fn grant_record(
         agent_id: agent.to_owned(),
         agent_epoch: epoch.to_owned(),
         csr_sha256: csr.to_owned(),
-        csr_pem: "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n"
-            .to_owned(),
         state: "issued".to_owned(),
         certificate_fingerprint_sha256: None,
         certificate_chain_pem: None,

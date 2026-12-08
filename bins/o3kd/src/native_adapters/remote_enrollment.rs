@@ -430,6 +430,7 @@ impl RemoteEnrollmentAdapter {
         credential_record: &RemoteEnrollmentCredentialRecord,
         credential: &str,
         grant: &RemoteEnrollmentGrantRecord,
+        csr_pem: &str,
         now: u64,
     ) -> Result<(bool, RemoteCertificateView), RemoteEnrollmentFailure> {
         let state = grant
@@ -485,15 +486,14 @@ impl RemoteEnrollmentAdapter {
                         .map_err(map_transition_error)?;
                     return Err(RemoteEnrollmentFailure::Unavailable);
                 };
-                // The CSR bytes are the exact transport artifact retained
-                // at init and fingerprint-bound to this grant; the issuer
-                // validates the SAN binding again before signing.
+                // The agent-resubmitted CSR was validated against the durable
+                // fingerprint and tuple before this method was entered.
                 let issued = signer.sign_csr(
                     &grant.grant_id,
                     credential.as_bytes(),
                     &grant.agent_id,
                     &grant.agent_epoch,
-                    grant.csr_pem.as_bytes(),
+                    csr_pem.as_bytes(),
                 );
                 match issued {
                     Ok(issued) => {
@@ -1107,7 +1107,6 @@ impl RemoteEnrollmentWorkflow for RemoteEnrollmentAdapter {
                         &request.agent_id,
                         &request.agent_epoch,
                         &csr_sha256,
-                        &request.csr_pem,
                         now,
                     )
                     .await
@@ -1127,7 +1126,6 @@ impl RemoteEnrollmentWorkflow for RemoteEnrollmentAdapter {
             &request.agent_id,
             &request.agent_epoch,
             &csr_sha256,
-            &request.csr_pem,
             now,
         )
         .await
@@ -1165,12 +1163,14 @@ impl RemoteEnrollmentWorkflow for RemoteEnrollmentAdapter {
             return Err(RemoteEnrollmentFailure::Conflict);
         }
         let _guard = self.lock.lock().await;
-        // Use the freshly supplied CSR as the signing input. The durable
-        // fingerprint remains the authority for exact replay.
-        let mut grant_for_issue = grant.clone();
-        grant_for_issue.csr_pem = request.csr_pem;
-        self.issue_for_grant(&credential_record, credential, &grant_for_issue, now)
-            .await
+        self.issue_for_grant(
+            &credential_record,
+            credential,
+            &grant,
+            &request.csr_pem,
+            now,
+        )
+        .await
     }
 
     async fn join(
@@ -1315,7 +1315,6 @@ impl RemoteEnrollmentAdapter {
         agent_id: &str,
         agent_epoch: &str,
         csr_sha256: &str,
-        csr_pem: &str,
         now: u64,
     ) -> Result<(bool, RemoteGrantView), RemoteEnrollmentFailure> {
         let identity = self.identity()?;
@@ -1327,7 +1326,6 @@ impl RemoteEnrollmentAdapter {
             agent_id: agent_id.to_owned(),
             agent_epoch: agent_epoch.to_owned(),
             csr_sha256: csr_sha256.to_owned(),
-            csr_pem: csr_pem.to_owned(),
             state: RemoteGrantState::Issued.as_str().to_owned(),
             certificate_fingerprint_sha256: None,
             certificate_chain_pem: None,

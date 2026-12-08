@@ -55,7 +55,7 @@ fn credential(
     })
 }
 
-const GRANT_COLUMNS: &str = "grant_id,installation_id,site_id,credential_id,agent_id,agent_epoch,csr_sha256,csr_pem,state,certificate_fingerprint_sha256,certificate_chain_pem,certificate_ca_pem,certificate_expires_at_unix_ms,attempt_id,issuer_error,provider_operation_id,provider_id,provider_result,rejection_reason,created_at_unix_ms,expires_at_unix_ms,updated_at_unix_ms,consumed_at_unix_ms";
+const GRANT_COLUMNS: &str = "grant_id,installation_id,site_id,credential_id,agent_id,agent_epoch,csr_sha256,state,certificate_fingerprint_sha256,certificate_chain_pem,certificate_ca_pem,certificate_expires_at_unix_ms,attempt_id,issuer_error,provider_operation_id,provider_id,provider_result,rejection_reason,created_at_unix_ms,expires_at_unix_ms,updated_at_unix_ms,consumed_at_unix_ms";
 
 fn timestamp(row: &sqlx::sqlite::SqliteRow, name: &str) -> Result<u64, StoreError> {
     let value: i64 = row.try_get(name).map_err(StoreError::Database)?;
@@ -86,7 +86,6 @@ fn grant(row: sqlx::sqlite::SqliteRow) -> Result<RemoteEnrollmentGrantRecord, St
         agent_id: row.try_get("agent_id").map_err(StoreError::Database)?,
         agent_epoch: row.try_get("agent_epoch").map_err(StoreError::Database)?,
         csr_sha256: row.try_get("csr_sha256").map_err(StoreError::Database)?,
-        csr_pem: row.try_get("csr_pem").map_err(StoreError::Database)?,
         state: row.try_get("state").map_err(StoreError::Database)?,
         certificate_fingerprint_sha256: row
             .try_get("certificate_fingerprint_sha256")
@@ -433,7 +432,7 @@ impl RemoteEnrollmentRepository for SqliteStore {
         grant: &RemoteEnrollmentGrantRecord,
     ) -> Result<(), StoreError> {
         sqlx::query(&format!(
-            "INSERT INTO remote_enrollment_grants({GRANT_COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            "INSERT INTO remote_enrollment_grants({GRANT_COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
         ))
         .bind(&grant.grant_id)
         .bind(&grant.installation_id)
@@ -442,7 +441,6 @@ impl RemoteEnrollmentRepository for SqliteStore {
         .bind(&grant.agent_id)
         .bind(&grant.agent_epoch)
         .bind(&grant.csr_sha256)
-        .bind(&grant.csr_pem)
         .bind(&grant.state)
         .bind(&grant.certificate_fingerprint_sha256)
         .bind(&grant.certificate_chain_pem)
@@ -885,9 +883,6 @@ mod tests {
             agent_id: agent.to_owned(),
             agent_epoch: epoch.to_owned(),
             csr_sha256: csr.to_owned(),
-            csr_pem:
-                "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n"
-                    .to_owned(),
             state: "issued".to_owned(),
             certificate_fingerprint_sha256: None,
             certificate_chain_pem: None,

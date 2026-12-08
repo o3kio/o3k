@@ -200,9 +200,6 @@ pub struct RemoteEnrollmentGrantRecord {
     pub agent_id: String,
     pub agent_epoch: String,
     pub csr_sha256: String,
-    /// Exact CSR bytes retained as a transport artifact for issuer
-    /// submission; the fingerprint is the durable authority.
-    pub csr_pem: String,
     pub state: String,
     pub certificate_fingerprint_sha256: Option<String>,
     pub certificate_chain_pem: Option<String>,

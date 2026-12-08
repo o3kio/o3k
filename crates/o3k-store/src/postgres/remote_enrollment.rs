@@ -53,7 +53,7 @@ fn credential(row: sqlx::postgres::PgRow) -> Result<RemoteEnrollmentCredentialRe
     })
 }
 
-const GRANT_COLUMNS: &str = "grant_id,installation_id,site_id,credential_id,agent_id,agent_epoch,csr_sha256,csr_pem,state,certificate_fingerprint_sha256,certificate_chain_pem,certificate_ca_pem,certificate_expires_at_unix_ms,attempt_id,issuer_error,provider_operation_id,provider_id,provider_result,rejection_reason,created_at_unix_ms,expires_at_unix_ms,updated_at_unix_ms,consumed_at_unix_ms";
+const GRANT_COLUMNS: &str = "grant_id,installation_id,site_id,credential_id,agent_id,agent_epoch,csr_sha256,state,certificate_fingerprint_sha256,certificate_chain_pem,certificate_ca_pem,certificate_expires_at_unix_ms,attempt_id,issuer_error,provider_operation_id,provider_id,provider_result,rejection_reason,created_at_unix_ms,expires_at_unix_ms,updated_at_unix_ms,consumed_at_unix_ms";
 
 fn timestamp(row: &sqlx::postgres::PgRow, name: &str) -> Result<u64, StoreError> {
     let value: i64 = row.try_get(name).map_err(StoreError::Database)?;
@@ -81,7 +81,6 @@ fn grant(row: sqlx::postgres::PgRow) -> Result<RemoteEnrollmentGrantRecord, Stor
         agent_id: row.try_get("agent_id").map_err(StoreError::Database)?,
         agent_epoch: row.try_get("agent_epoch").map_err(StoreError::Database)?,
         csr_sha256: row.try_get("csr_sha256").map_err(StoreError::Database)?,
-        csr_pem: row.try_get("csr_pem").map_err(StoreError::Database)?,
         state: row.try_get("state").map_err(StoreError::Database)?,
         certificate_fingerprint_sha256: row
             .try_get("certificate_fingerprint_sha256")
@@ -471,7 +470,7 @@ impl RemoteEnrollmentRepository for PostgresStore {
         grant: &RemoteEnrollmentGrantRecord,
     ) -> Result<(), StoreError> {
         sqlx::query(&format!(
-            "INSERT INTO remote_enrollment_grants({GRANT_COLUMNS}) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)"
+            "INSERT INTO remote_enrollment_grants({GRANT_COLUMNS}) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)"
         ))
         .bind(&grant.grant_id)
         .bind(&grant.installation_id)
@@ -480,7 +479,6 @@ impl RemoteEnrollmentRepository for PostgresStore {
         .bind(&grant.agent_id)
         .bind(&grant.agent_epoch)
         .bind(&grant.csr_sha256)
-        .bind(&grant.csr_pem)
         .bind(&grant.state)
         .bind(&grant.certificate_fingerprint_sha256)
         .bind(&grant.certificate_chain_pem)
