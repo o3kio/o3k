@@ -534,8 +534,9 @@ must not introduce a parallel IAM store, database seeding, authentication
 bypass, or an immediate distributed token-revocation architecture.
 
 Equivalent retries return the original durable result without repeating a
-mutation or secret delivery. Reusing a request identity with a different
-request is rejected without cross-project or cross-principal existence
+mutation or authorizing secret disclosure a second time. Reusing a request
+identity with a different request is rejected without cross-project or
+cross-principal existence
 disclosure. If credential delivery is uncertain, retries return only the
 durable operation and `disclosure-uncertain` state; they never redisclose or
 reconstruct the secret. Rotation or revocation after that state is a separate

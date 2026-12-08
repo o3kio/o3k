@@ -116,7 +116,7 @@ scope from the `AuthContext`, the action, the target durable identifier
 (including project, principal, credential, token-issuance operation,
 assignment, or operator-assignment as applicable), the target project (or
 `system`) as the owner scope, and the request/audit correlation identifiers.
-Audit records never contain credentials, tokens, request keys, or delivery
+Audit records never contain credentials, tokens, request keys, or secret
 material. An idempotent replay that performs no write emits no audit event.
 
 ## Authorization convergence
@@ -191,7 +191,11 @@ random generator and persists only a verifier and non-secret metadata. It
 durably commits disclosure authorization before returning a secret-bearing
 response, and exactly one concurrent request can win for a given issuance.
 The states are `pending`, `disclosure-committed`, and
-`disclosure-uncertain`; they describe server authorization, not client receipt.
+`disclosure-uncertain`: `pending` means no response has been authorized;
+`disclosure-committed` means one response may contain the secret and no second
+response may; `disclosure-uncertain` means the request handler cannot prove
+whether commitment won and must never reconstruct or return the secret. They
+describe server authorization, not client receipt.
 Secret-bearing responses set `Cache-Control: no-store`; secrets are absent
 from retries, reads, logs, traces, audit events, and idempotency records. A
 lost response before commitment is retryable only when durable state proves no
@@ -238,13 +242,14 @@ echo credential or token material.
 
 Create, credential, token-issue, assignment, and disable requests must be
 replay-safe. A replay with the same key and an equivalent request returns the
-original durable result without creating authority or delivering a secret a
-second time. Reuse of a key with a different request is rejected without
-revealing whether a foreign resource exists. A response whose delivery outcome
-is unknown returns only the durable `disclosure-uncertain` state and operation
-identity; it never includes, reconstructs, or rediscloses the credential
-secret. Credential rotation/revocation after that state is a new explicitly
-authorized operation with its own request identity.
+original durable result without creating authority or authorizing secret
+disclosure a second time. Reuse of a key with a different request is rejected
+without revealing whether a foreign resource exists. If the handler cannot
+prove whether disclosure commitment won, it returns only the durable
+`disclosure-uncertain` state and operation identity; it never includes,
+reconstructs, or rediscloses the credential secret. Credential
+rotation/revocation after that state is a new explicitly authorized operation
+with its own request identity.
 
 ## Non-goals
 
