@@ -61,6 +61,7 @@
     "migrations/0056_bootstrap_agent_epochs.sql": "e73dd97353448c7700f1d9835b5ea5c0f9913fdffd790f69b20671797ec09b76",
     "migrations/0057_canonical_volume_operation_reference.sql": "d4d3c8d966e14c5d353323d38f1c5aca29f207298787c9a0415a78db508b0c76",
     "migrations/0058_agent_command_operation_resource.sql": "c975b9a74a4c89f8c5f404aeafe6a01e1e4e5b92aa8ad645b4de3ba76e89a8d1",
+    "migrations/0059_governance_admin_workflow.sql": "e68bef26dbfc71ecb61e6eba0095f97690eaf4e2899485dc76caa2561fb70f0a",
     "migrations/0060_remote_enrollment.sql": "74756ab88f965c83b3d03d1b57196abb8bb5b54b559efb5f4afa52dd857d80e1",
     "migrations_postgres/0001_initial.sql": "f462a76803a706b0fcd7a83050672e00599da654aa8910f467fca63de1b31d56",
     "migrations_postgres/0002_coordination.sql": "74bb6f71c6023e879ae45adaf7c044f657e977d5152a078ca545263ec65932d6",
@@ -103,6 +104,7 @@
     "migrations_postgres/0039_bootstrap_agent_epochs.sql": "f8d5611a3fce76563a2c9f2a9e2ac5b1640822108044b5a028b5264b4c7442a9",
     "migrations_postgres/0057_canonical_volume_operation_reference.sql": "b6f5e38ac33a3f4b636754bfff62e9ce7999ac6f0f3bd561965385eee1b2edcb",
     "migrations_postgres/0058_agent_command_operation_resource.sql": "cf89d76570a9a15468dc537fe2a174da46a29226ff66aa355201387e4bf3a9d0",
+    "migrations_postgres/0059_governance_admin_workflow.sql": "3224a66cf37368e7b4ee73811a8a9e1856743309c56ef502882844ab511438e5",
     "migrations_postgres/0060_remote_enrollment.sql": "22ae9e07344d8817ae98a6303139232172b48997693a935449cca3cdd4aeddfa"
   },
   "repositories": [
@@ -1075,6 +1077,66 @@
         "0009_resource_relationships",
         "0021_canonical_operation_integrity",
         "0026_resource_relationships"
+      ]
+    },
+    {
+      "repository_id": "governance",
+      "state_family": "iam_and_security_scope",
+      "empty_state_included": false,
+      "sqlite_objects": [
+        {
+          "kind": "table",
+          "schema": "main",
+          "name": "governance_credentials",
+          "definition_sha256": "0b7eca3535f2d4f38e884cba917b9f136ce2dc6320d5e7ebf7cb1e8c941fc58c"
+        },
+        {
+          "kind": "table",
+          "schema": "main",
+          "name": "governance_requests",
+          "definition_sha256": "781903bdeb2d4a2a9308098b65409cfd43c21cc2e9c298bf3b04475ae09a0bd8"
+        },
+        {
+          "kind": "index",
+          "schema": "main",
+          "name": "idx_governance_credentials_active_principal",
+          "definition_sha256": "5948b00b2dc58278b64437a4b0fe1aceb98552313d56f83ab750b8103b758b8d"
+        },
+        {
+          "kind": "index",
+          "schema": "main",
+          "name": "idx_governance_credentials_principal",
+          "definition_sha256": "7ef4901d2cd3bf39ba1e4193520e82d427fdf42f2a148ff31672d49d74451bb6"
+        }
+      ],
+      "postgres_objects": [
+        {
+          "kind": "table",
+          "schema": "public",
+          "name": "governance_credentials",
+          "definition_sha256": "488864aa0fb0b6362dd39e6ffa4999b059b0c77dabafe8a2e929e244b2d2ef87"
+        },
+        {
+          "kind": "table",
+          "schema": "public",
+          "name": "governance_requests",
+          "definition_sha256": "781903bdeb2d4a2a9308098b65409cfd43c21cc2e9c298bf3b04475ae09a0bd8"
+        },
+        {
+          "kind": "index",
+          "schema": "public",
+          "name": "idx_governance_credentials_active_principal",
+          "definition_sha256": "5948b00b2dc58278b64437a4b0fe1aceb98552313d56f83ab750b8103b758b8d"
+        },
+        {
+          "kind": "index",
+          "schema": "public",
+          "name": "idx_governance_credentials_principal",
+          "definition_sha256": "7ef4901d2cd3bf39ba1e4193520e82d427fdf42f2a148ff31672d49d74451bb6"
+        }
+      ],
+      "migration_ids": [
+        "0059_governance_admin_workflow"
       ]
     },
     {
@@ -2542,6 +2604,7 @@
         "0056_bootstrap_agent_epochs",
         "0057_canonical_volume_operation_reference",
         "0058_agent_command_operation_resource",
+        "0059_governance_admin_workflow",
         "0060_remote_enrollment"
       ]
     },

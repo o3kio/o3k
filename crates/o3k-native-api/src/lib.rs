@@ -31,6 +31,7 @@ pub mod compute;
 pub mod diagnostics;
 pub mod error;
 pub mod governance;
+pub mod governance_admin;
 pub mod identity;
 pub mod metering;
 pub mod network;
@@ -59,6 +60,9 @@ pub struct NativeApiState {
     pub audit_reader: Option<std::sync::Arc<dyn audit::AuditReader>>,
     pub quota_reader: Option<std::sync::Arc<dyn quota::QuotaReader>>,
     pub governance_reader: Option<std::sync::Arc<dyn governance::GovernanceReader>>,
+    /// SPEC-0052 check 12 bounded native administrative IAM workflow
+    /// (SPEC-0044 EA qualification extension).
+    pub governance_admin: Option<std::sync::Arc<dyn governance_admin::GovernanceAdmin>>,
     pub diagnostics_reader: Option<std::sync::Arc<dyn diagnostics::DiagnosticsReader>>,
     pub metering_reader: Option<std::sync::Arc<dyn metering::MeteringReader>>,
     /// Validated generic resource descriptors.  This is the northbound
@@ -168,6 +172,7 @@ impl NativeApiState {
             audit_reader: None,
             quota_reader: None,
             governance_reader: None,
+            governance_admin: None,
             diagnostics_reader: None,
             metering_reader: None,
             resource_index,
@@ -280,6 +285,15 @@ impl NativeApiState {
         reader: std::sync::Arc<dyn governance::GovernanceReader>,
     ) -> Self {
         self.governance_reader = Some(reader);
+        self
+    }
+
+    #[must_use]
+    pub fn with_governance_admin(
+        mut self,
+        workflow: std::sync::Arc<dyn governance_admin::GovernanceAdmin>,
+    ) -> Self {
+        self.governance_admin = Some(workflow);
         self
     }
 
@@ -441,7 +455,7 @@ pub fn router(state: NativeApiState) -> Router {
         .route("/operations/{id}", get(operation::show_operation))
         .route(
             "/operator/governance/projects",
-            get(governance::list_projects),
+            get(governance::list_projects).post(governance_admin::create_project),
         )
         .route(
             "/operator/governance/projects/{id}",
@@ -449,7 +463,7 @@ pub fn router(state: NativeApiState) -> Router {
         )
         .route(
             "/operator/governance/principals",
-            get(governance::list_principals),
+            get(governance::list_principals).post(governance_admin::create_principal),
         )
         .route(
             "/operator/governance/principals/{id}",
@@ -475,6 +489,38 @@ pub fn router(state: NativeApiState) -> Router {
         .route(
             "/operator/governance/operator-assignments/{id}",
             axum::routing::delete(governance::delete_operator_assignment),
+        )
+        .route(
+            "/operator/governance/credentials",
+            post(governance_admin::create_credential),
+        )
+        .route(
+            "/operator/governance/credentials/{id}",
+            get(governance_admin::show_credential),
+        )
+        .route(
+            "/operator/governance/credentials/{id}/actions/rotate",
+            post(governance_admin::rotate_credential),
+        )
+        .route(
+            "/operator/governance/credentials/{id}/actions/disable",
+            post(governance_admin::disable_credential),
+        )
+        .route(
+            "/operator/governance/identities/actions/disable",
+            post(governance_admin::disable_identity),
+        )
+        .route(
+            "/operator/governance/tokens",
+            post(governance_admin::issue_project_token),
+        )
+        .route(
+            "/operator/governance/memberships",
+            post(governance_admin::assign_membership),
+        )
+        .route(
+            "/operator/governance/memberships/actions/remove",
+            post(governance_admin::remove_membership),
         )
         .route("/operator/diagnostics", get(diagnostics::summary))
         .route("/operator/diagnostics/database", get(diagnostics::database))
@@ -616,6 +662,13 @@ pub async fn api_root() -> Json<ApiRootResponse> {
             "/o3k/v1/operator/governance/projects/{id}",
             "/o3k/v1/operator/governance/principals",
             "/o3k/v1/operator/governance/principals/{id}",
+            "/o3k/v1/operator/governance/credentials/{id}",
+            "/o3k/v1/operator/governance/credentials/{id}/actions/rotate",
+            "/o3k/v1/operator/governance/credentials/{id}/actions/disable",
+            "/o3k/v1/operator/governance/identities/actions/disable",
+            "/o3k/v1/operator/governance/tokens",
+            "/o3k/v1/operator/governance/memberships",
+            "/o3k/v1/operator/governance/memberships/actions/remove",
             "/o3k/v1/operator/governance/roles",
             "/o3k/v1/operator/governance/capabilities",
             "/o3k/v1/operator/governance/assignments",

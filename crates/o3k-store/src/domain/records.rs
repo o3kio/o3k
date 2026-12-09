@@ -1023,6 +1023,39 @@ pub struct OperatorAssignmentRecord {
     pub updated_at: String,
 }
 
+/// Durable record of a principal's native administrative authentication
+/// credential (SPEC-0052 check 12 / SPEC-0044 EA qualification extension).
+/// Only the verifier and application disclosure state are durable. The
+/// recoverable secret is generated in-process and can be included in only the
+/// winning authenticated response; commitment does not prove client receipt
+/// or storage, and the secret is never persisted or logged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GovernanceCredentialRecord {
+    pub id: String,
+    pub principal_id: String,
+    pub kind: String,
+    pub verifier: String,
+    pub status: String,
+    pub disclosure_state: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Durable request identity for the bounded native administrative IAM
+/// workflow. `response_json` pins the original secret-free durable result so
+/// an equivalent retry returns it verbatim without repeating a mutation or a
+/// secret disclosure; a key reuse with different request content is rejected by
+/// fingerprint mismatch without disclosing existence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GovernanceRequestRecord {
+    pub request_id: String,
+    pub action: String,
+    pub fingerprint: String,
+    pub operation_id: String,
+    pub response_json: String,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeystoneRoleRecord {
     pub id: String,
