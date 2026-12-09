@@ -116,7 +116,7 @@ scope from the `AuthContext`, the action, the target durable identifier
 (including project, principal, credential, token-issuance operation,
 assignment, or operator-assignment as applicable), the target project (or
 `system`) as the owner scope, and the request/audit correlation identifiers.
-Audit records never contain credentials, tokens, request keys, or delivery
+Audit records never contain credentials, tokens, request keys, or secret
 material. An idempotent replay that performs no write emits no audit event.
 
 ## Authorization convergence
@@ -183,13 +183,37 @@ project membership, and disable the qualification principal or project. The
 principal's long-lived authentication credential is separate from the
 short-lived access token, whose immutable integer timestamps satisfy
 `0 < exp - iat <= 900` seconds for the EA qualification. The underlying
-credential follows its own reviewed creation and rotation policy. The
-proposed delivery protocol returns a newly created credential
-secret exactly once in a dedicated authenticated TLS response; only a verifier
-or reference and delivery state are durable. A crash or unknown response moves
-the record to `delivery-uncertain`, forbids redelivery, and requires explicit
-credential rotation/revocation before retry. This delivery protocol remains a
-review question, not an accepted guarantee. These operations must use the canonical `AuthContext`,
+credential follows its own reviewed creation and rotation policy. Credential
+disclosure is at-most-once at the application response boundary. It does not
+guarantee client receipt or durable client storage, and a client acknowledgement
+does not prove durable storage. The service uses a cryptographically secure
+random generator and persists only a verifier and non-secret metadata. It
+durably commits disclosure authorization before returning a secret-bearing
+response, and exactly one concurrent request can win for a given issuance.
+`disclosure-committed` means the application durably authorized one response;
+it does not assert client receipt or storage. The verifier, disclosure
+authorization, audit event, and secret-free request result commit atomically.
+No durable `pending` issuance exists: a transaction that does not commit leaves
+no credential or request pin, and retry is safe once durable state is
+available. If the commit outcome cannot yet be observed, serving fails closed
+until the store can resolve the durable request identity. Once committed, a
+lost or unknown response is never replayed with the secret; recovery requires
+explicit authenticated rotation or revocation. Secret-bearing responses set
+`Cache-Control: no-store`; secrets are absent from retries, reads, logs, traces,
+audit events, and idempotency records. No mandatory client acknowledgement is
+required for EA.
+
+Project-token idempotency persists immutable claims and an identity-service
+integrity proof, never the raw JWT. Exact replay reconstructs the token from
+those claims and the same signing-key identity, with immutable original issue
+and expiration timestamps and no increase to the 900-second EA TTL. The proof
+is not a bearer access token. Replay binds authenticated actor, effective
+scope, operation identity, and request body; concurrent equivalent retries
+converge on one durable result. Tampering, expired replay, unavailable or
+changed signing keys, and any inability to reconstruct the exact token fail
+closed without minting a replacement. Disabled principals/projects retain
+canonical IAM rejection semantics. Membership-removal behavior remains bounded
+by the accepted token authority contract. These operations must use the canonical `AuthContext`,
 registered governance actions, durable IDs, same-transaction audit, request
 idempotency, and fail-closed crash/unknown-outcome recovery. Secret material is
 never returned in ordinary responses or written to audit, logs, or evidence.
@@ -216,13 +240,15 @@ echo credential or token material.
 
 Create, credential, token-issue, assignment, and disable requests must be
 replay-safe. A replay with the same key and an equivalent request returns the
-original durable result without creating authority or delivering a secret a
-second time. Reuse of a key with a different request is rejected without
-revealing whether a foreign resource exists. A response whose delivery outcome
-is unknown returns only the durable `delivery-uncertain` state and operation
-identity; it never includes, reconstructs, or redelivers the credential
-secret. Credential rotation/revocation after that state is a new explicitly
-authorized operation with its own request identity.
+original durable result without creating authority or authorizing secret
+disclosure a second time. Reuse of a key with a different request is rejected
+without revealing whether a foreign resource exists. If the handler cannot
+observe whether disclosure commitment won, it fails closed until the durable
+request identity can be read. Once committed, retries return only the durable
+`disclosure-committed` state and operation identity; they never include,
+reconstruct, or redisclose the credential secret. Credential rotation or
+revocation is a new explicitly authorized operation with its own request
+identity.
 
 ## Non-goals
 
