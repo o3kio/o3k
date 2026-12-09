@@ -10,7 +10,7 @@ grep -Fq "invalid storage device" "$script"
 grep -Fq 'invalid storage VG or thin pool' "$script"
 grep -Fq 'invalid public-key digest' "$script"
 grep -Fq '"$storage_device" =~ ^/dev/' "$script"
-grep -Fq 'test ! -L "$storage_device"' "$script"
+grep -Fq 'verify-campaign-storage-device.sh" "$domain" "$storage_device"' "$script"
 grep -Fq 'usermod, -aG, libvirt, eaoperator' "$root/tests/ea-qualification/ea-testlab.sh"
 if grep -Fq 'usermod, -aG, libvirt, ea]' "$root/tests/ea-qualification/ea-testlab.sh"; then
   echo 'cloud-init must grant libvirt access to the provisioned account' >&2
