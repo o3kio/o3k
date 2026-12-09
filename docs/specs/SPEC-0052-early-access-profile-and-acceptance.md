@@ -216,7 +216,7 @@ profile, database and test harness. Evidence must be redacted and replayable.
 1. **Release authentication:** verify release signature/provenance/Sigstore, manifest, bundle and each executable; reject changed digest, wrong identity and malformed bundle.
 2. **Fresh install:** install on clean Ubuntu 24.04 from the authenticated public artifact without target source compilation.
 3. **PostgreSQL:** prove PostgreSQL 16 readiness, least-privilege role, migrations, restart persistence and no unintended cluster/role mutation.
-4. **Services:** prove controller, compute service, agent identity and canonical readiness.
+4. **Services:** prove controller, compute service, agent identity and canonical readiness. For remote enrollment, verify the controller and root issuer receive the same canonical installation data root from protected installation-managed configuration, derive the same installation/site identity, and fail closed on missing or divergent configuration. Verify the issuer journal remains in its separate root-only state directory.
 5. **Single-host VM lifecycle:** tenant create, boot, connectivity, stop/start/reboot, reject server deletion while a native volume is attached without mutating server/attachment/volume state, then detach, delete and canonical cleanup.
 6. **Three-host placement:** repeat lifecycle and prove placement across three enrolled hypervisors. Enrollment uses only the accepted authenticated remote-host contract; prove exact installation/site, agent ID, epoch, CSR, certificate, and fresh inventory bindings on each host. A host is excluded from scheduling until its durable join result and Placement provider are committed; pending, draining, revoked, stale, or unknown identities must never be candidates, including after controller restart. Five-host claim remains deferred until separately qualified.
 7. **Networking:** tenant isolation and required east-west/external connectivity; prove teardown and no foreign network mutation.
@@ -428,6 +428,47 @@ and delivery, listener enablement and TLS/mTLS, server-derived installation
 authority, durable attempt/grant/provider transactions, replay behavior,
 unknown outcomes, crash recovery, credential/certificate expiry and rotation,
 safe errors and audit, and executable independent-host qualification.
+The root issuer must have its own root-owned durable transactional SQLite
+journal and exact-attempt status operation. Initialize it exactly once under
+authenticated installation authority before enabling remote enrollment. Bind
+its immutable identity to the installation and site in root-protected
+installation state and validate that identity on every open. The journal binds
+the installation/site/agent/epoch/CSR,
+CA and signing-key identity, serial, result, lifecycle, expiry, and audit
+metadata; it persists intent before signing and the certificate result before
+exposing it. Equivalent retries recover the exact result, conflicting requests
+reject before signing, and unknown outcomes are observed before continuation.
+The serial is durably reserved with the intent before signing. A failure before
+intent persistence leaves no attempt and permits a normal retry. Once intent is
+committed, any outcome without a completed result remains unresolved and must
+not be signed again; preserve it and fail closed if exact safe continuation
+cannot be proven. An authorized controller retry resends the exact grant and
+CSR through the existing signing interface, whose issuer-side journal lookup
+must happen under the issuer lock before signing. It returns an exact completed
+result or fails closed on unresolved intent. The controller does not receive
+the root-only status operation. That separate local operation exposes bounded
+metadata without certificate PEM to root operators. A completed result is
+replayed exactly after a lost response, including after CA rotation or
+signing-key retirement. Unresolved attempts are preserved. The EA issuer has
+no automatic journal pruning: retain all entries
+for the installation lifetime and permit cleanup only during explicit
+installation teardown after enrollment authority retirement. EA evidence must
+exercise every issuer crash window, concurrent and conflicting attempts,
+journal failure/corruption, serial uniqueness, CA rotation/key retirement,
+retention, revocation, and stale identity fencing. The issuer status interface
+is root-only and returns bounded metadata without certificate PEM; it is local,
+not an HTTP or controller/issuer-socket operation. The controller never
+receives the CA key and no issuer socket is remotely exposed. SQLite is the
+minimal EA journal, using the reviewed repository persistence conventions.
+The journal database, parent directory, and SQLite sidecars are root-owned
+(directory mode `0700`, files mode `0600`). Reject symlinks, unsafe ownership or
+modes, and unexpected journal file identity. SQLite commits must be durable and
+writes serialized across issuer processes, with database-enforced unique
+grant-to-attempt and serial bindings. Missing, copied, replaced, truncated,
+reset, mismatched, corrupt, or unavailable journal state is an ambiguous 503,
+never an empty healthy journal; do not recreate it, reset history, reuse a
+serial, or sign after ambiguous loss. Root-only diagnostics identify the exact
+attempt and bounded lifecycle metadata without exposing PEM or credentials.
 The controller's local bootstrap secret and root-only issuer socket must never
 be exposed to remote hosts or over a network listener. If the owner later
 chooses to defer remote enrollment, that requires a protected profile change
@@ -490,38 +531,32 @@ Membership changes
 remain under `governance:ManageAssignment`. Every mutation requires an opaque
 request identity/idempotency key; keys and error responses must not carry or
 echo passwords, credential secrets, access tokens, or other bearer material.
-The durable replay record for access-token issuance stores the exact immutable
-claims (including original subject, project, issue/expiry timestamps, token ID,
-and signing-key identity), operation identity, and an identity-service
-integrity proof, never the serialized bearer token. Only claims extracted from
-a valid, already-issued governance token can produce this proof; the proof is
-not a bearer credential. Replay verifies it before deterministically rebuilding
-the exact same signed token with the original signing key. Replay authorization
-binds the actor, effective scope, operation identity, and request body, and
-concurrent equivalent retries converge on one durable record. The TTL remains
-`0 < exp - iat <= 900` seconds and replay never extends either timestamp. If the
-record is tampered, expired, or its signing key is unavailable, replay fails
-closed and does not mint a replacement. Disabled principal/project rejection
-continues to use canonical SPEC-0020 semantics; membership-removal behavior
-remains bounded by the accepted token authority contract.
 
-The credential secret follows an at-most-once application-level disclosure
-contract. It does not guarantee client receipt or durable client storage, and a
-client acknowledgement is not proof of durable storage. The service generates
-secrets using a cryptographically secure random generator and persists only a
-verifier and non-secret metadata. It durably commits disclosure authorization
-before returning a secret-bearing response; one concurrent request wins for a
-credential issuance. `disclosure-committed` means the application authorized
-one response, not that the client received or stored it. Secret-bearing
-responses disable caching with `Cache-Control: no-store`. Secrets never appear
-in retries, reads, logs, traces, audit events, or idempotency records. A lost
-response before commitment may be retried only when durable state proves no
-winner exists. A lost or unknown response after commitment is never replayed;
-recovery requires explicit authenticated rotation or revocation. Credential
-creation commits the verifier, disclosure authorization, audit event, and
-secret-free request result atomically, so startup recovery never marks a live
-issuance abandoned. No mandatory client acknowledgement protocol is required
-for EA.
+The minimum credential disclosure protocol follows SPEC-0044's
+`disclosure-committed` semantics. It provides at-most-once application-level
+disclosure authorization, not guaranteed client receipt or durable storage.
+The service commits disclosure authorization before responding, returns the
+secret only to the winning authenticated request, and sets `Cache-Control:
+no-store`. Retries and all read/audit/trace/log/idempotency surfaces remain
+secret-free. The verifier, disclosure authorization, audit event, and
+secret-free request result commit in one transaction. No durable `pending`
+issuance exists: a transaction that does not commit leaves no credential or
+request pin, and retry is safe once durable state is available. If commit
+outcome cannot yet be observed, serving fails closed until durable request
+identity can be resolved. After commitment, a lost or unknown response is never
+reconstructed or replayed with the secret, and recovery requires authenticated
+rotation or revocation. A client acknowledgement does not prove durable
+storage, and EA requires no acknowledgement protocol.
+
+Project-token replay persists immutable secret-free claims and an
+identity-service integrity proof, with exact deterministic reconstruction
+tied to the original signing-key identity and timestamps. The raw JWT is never
+persisted and the proof is not a bearer token. Retry authorization and request
+identity are bound; concurrent equivalent retries converge. Expired replay,
+tampering, unavailable signing key, disabled identities, or any inability to
+reconstruct the exact original token fails closed without minting a replacement.
+The 900-second EA TTL and existing SPEC-0020 membership-removal authority
+semantics remain unchanged.
 
 The workflow must use durable request identity for replay, fail closed on
 partial or unknown outcomes, support crash/restart continuation or a documented
@@ -530,8 +565,9 @@ must not introduce a parallel IAM store, database seeding, authentication
 bypass, or an immediate distributed token-revocation architecture.
 
 Equivalent retries return the original durable result without repeating a
-mutation or secret disclosure. Reusing a request identity with a different
-request is rejected without cross-project or cross-principal existence
+mutation or authorizing secret disclosure a second time. Reusing a request
+identity with a different request is rejected without cross-project or
+cross-principal existence
 disclosure. If the response outcome is unknown after disclosure commitment,
 retries return only the durable operation and `disclosure-committed` state; they
 never redisclose or reconstruct the secret. Rotation or revocation is a

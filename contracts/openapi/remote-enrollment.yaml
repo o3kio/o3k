@@ -13,6 +13,49 @@ info:
     Proposed installation-scoped enrollment for explicitly enabled Early
     Access hypervisors. This contract remains non-normative until ADR-0194 is
     accepted. It does not expose the local issuer Unix socket.
+x-o3k-issuer-journal:
+  status: required-before-remote-enrollment-enable
+  authority: root-owned local issuer process
+  journal: >-
+    Root-owned transactional SQLite initialized once during installation
+    under authenticated installation authority, before enrollment is enabled.
+    Its immutable identity is bound to the installation and site in
+    root-protected installation state and checked on every open.
+  binds: >-
+    Attempt ID, grant, installation/site, agent/epoch, CSR fingerprint, CA and
+    signing-key identity, reserved certificate serial, result, lifecycle,
+    expiry, and audit metadata.
+  durability: >-
+    Reserve a unique serial and commit intent before signing. Commit the exact
+    completed certificate result before any certificate bytes leave the issuer.
+    Use durable SQLite commits, cross-process write serialization, and durable
+    uniqueness constraints for grant-to-attempt and serial bindings. The
+    database, parent directory, and sidecars are root-owned; the directory is
+    mode 0700 and files are mode 0600. Reject symlinks, unsafe ownership or
+    modes, and unexpected journal file identity.
+  exact_attempt_status: >-
+    Root-only local --status <attempt-id>; return bounded redacted metadata,
+    never a journal dump or certificate/CA PEM.
+  transport: >-
+    Not an HTTP endpoint and not exposed through the controller or issuer
+    socket. The controller never receives the CA private key.
+  recovery: >-
+    Observe the exact attempt before continuation. Before intent persistence,
+    a retry may start normally. After intent without a completed result, retain
+    the unresolved attempt and fail closed without signing again. After result
+    persistence, an equivalent authorized retry returns that exact result,
+    including after CA rotation or signing-key retirement. Binding conflicts
+    reject before signing.
+  retention: >-
+    Do not automatically delete issuer attempts in EA. Preserve all unresolved
+    attempts; completed entries remain for the installation lifetime. Cleanup
+    is limited to explicit installation teardown after the enrollment authority
+    has been retired.
+  invalid_journal: >-
+    Missing, copied, replaced, truncated, reset, mismatched, corrupt, or
+    unavailable state returns 503 as ambiguous state. Never treat it as an
+    empty healthy journal, recreate it, reset history, reuse a serial, or sign
+    after ambiguous loss.
 x-o3k-host-lifecycle:
   scope: "one active controller; one to three Ubuntu 24.04/KVM hosts"
   scheduling:
@@ -56,7 +99,8 @@ paths:
         Requires the distinct per-attempt bootstrap credential over validated
         HTTPS. The local installation bootstrap secret is never accepted here.
         Installation and site identity are resolved by the controller, not
-        supplied by the client.
+        supplied by the client. The CSR is validated and its fingerprint is
+        persisted with the exact grant tuple; CSR bytes are not persisted.
       security: [{RemoteEnrollmentBootstrap: []}]
       requestBody:
         required: true
@@ -82,9 +126,23 @@ paths:
       operationId: issueRemoteEnrollmentCertificate
       summary: Issue the installation-local certificate bound to a grant.
       description: >-
-        Replays the same certificate only to the same authenticated installation
-        and grant. The controller never receives or persists the agent private
-        key. Unknown issuer outcomes are resolved by the durable attempt id.
+        The client resends the CSR. Before signing, the controller verifies it
+        against the CSR fingerprint and identity tuple in the original durable
+        grant. CSR bytes are request-local and are never persisted; only the
+        fingerprint and binding metadata are durable. After the required
+        root-owned issuer journal is implemented, equivalent authorized
+        retries return the same persisted certificate only to the same
+        authenticated installation and grant. The issuer persists the
+        completed certificate result before exposing it and reads that exact
+        journal attempt under lock before signing on every retry. Unresolved
+        intent without a completed result fails closed and is never signed
+        again. After receiving a completed result, the controller may persist
+        the public certificate chain and binding metadata as the enrollment
+        result; the issuer journal remains authoritative for an uncertain
+        issuer outcome. The controller never receives or persists the agent
+        private key and does not receive issuer status access. A separate
+        root-only local status operation reports bounded attempt metadata
+        without certificate PEM for operator diagnosis.
       security: [{RemoteEnrollmentBootstrap: []}]
       requestBody:
         required: true
@@ -105,6 +163,24 @@ paths:
         '409': {description: Grant binding conflicts with issuance request.}
         '410': {description: Grant expired, revoked, or is terminal.}
         '503': {description: Issuer outcome or durable state is unavailable; retry requires observation.}
+      x-o3k-contract:
+        request_scope: >-
+          This remote EA operation requires the CSR on every request, including
+          authenticated controller retries. CSR bytes are request-local. The
+          existing local bootstrap and C1 contracts are unchanged; the local
+          issuer handoff is not a second public CSR protocol.
+        precedence: >-
+          Authenticate first (401), then resolve installation/grant authority
+          (403/404), then validate tuple and CSR (400/409). Durable or issuer
+          uncertainty is 503 and never an implicit retry or re-sign.
+        transitions: >-
+          First successful issuance is 201. Exactly one issuer attempt is
+          durably bound to each grant before the issuer call. An issuing retry
+          observes that same attempt; completed replay is 200, unresolved
+          issuing returns 503, and certificate_bound replays the same result
+          with 200. Joined, revoked, expired, or epoch-fenced grants return 410.
+          Journal loss or reset is 503 and never allocates a replacement
+          attempt.
   /o3k/v1/bootstrap/join:
     post:
       operationId: joinRemoteComputeAgent
@@ -206,9 +282,10 @@ components:
     EnrollmentIssueRequest:
       type: object
       additionalProperties: false
-      required: [grant_id]
+      required: [grant_id, csr_pem]
       properties:
         grant_id: {type: string, format: uuid}
+        csr_pem: {type: string, minLength: 1}
     EnrollmentGrant:
       type: object
       additionalProperties: false
