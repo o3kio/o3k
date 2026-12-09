@@ -2,10 +2,10 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::{
-    FederatedBindingRecord, IdentityRepository, KeypairRecord, KeypairRepository,
-    KeystoneDomainRecord, KeystoneEndpointRecord, KeystoneProjectRecord, KeystoneRegionRecord,
-    KeystoneRoleAssignmentRecord, KeystoneRoleRecord, KeystoneServiceRecord, KeystoneUserRecord,
-    OperatorAssignmentRecord, StoreError,
+    FederatedBindingRecord, GovernanceCredentialRecord, IdentityRepository, KeypairRecord,
+    KeypairRepository, KeystoneDomainRecord, KeystoneEndpointRecord, KeystoneProjectRecord,
+    KeystoneRegionRecord, KeystoneRoleAssignmentRecord, KeystoneRoleRecord, KeystoneServiceRecord,
+    KeystoneUserRecord, OperatorAssignmentRecord, StoreError,
 };
 
 use super::O3kStore;
@@ -122,6 +122,14 @@ impl IdentityRepository for O3kStore {
         match self {
             Self::Sqlite(s) => s.set_operator_assignment_enabled(id, enabled).await,
             Self::Postgres(s) => s.set_operator_assignment_enabled(id, enabled).await,
+        }
+    }
+    async fn list_governance_credentials(
+        &self,
+    ) -> Result<Vec<GovernanceCredentialRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.list_governance_credentials().await,
+            Self::Postgres(s) => s.list_governance_credentials().await,
         }
     }
 

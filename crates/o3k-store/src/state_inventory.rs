@@ -295,6 +295,14 @@ pub const REPOSITORY_FAMILIES: &[RepositoryFamily] = &[
         tables: &["provider_refs", "resource_relationships", "resources"],
     },
     RepositoryFamily {
+        // SPEC-0052 check 12 bounded native administrative IAM workflow
+        // (SPEC-0044 EA qualification extension): credential lifecycle
+        // (verifier + disclosure state only) and durable request identity.
+        repository_id: "governance",
+        state_family: "iam_and_security_scope",
+        tables: &["governance_credentials", "governance_requests"],
+    },
+    RepositoryFamily {
         repository_id: "identity",
         state_family: "iam_and_security_scope",
         tables: &[
@@ -4207,7 +4215,9 @@ mod tests {
             assert_eq!(postgres_tables, family.tables.to_vec());
             total_tables += tables.len();
         }
-        assert_eq!(total_tables, 78);
+        // 80 tables: 78 pre-check-12 plus governance_credentials and
+        // governance_requests (SPEC-0052 check 12 bounded admin workflow).
+        assert_eq!(total_tables, 80);
 
         let release = inventory
             .iter()
