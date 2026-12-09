@@ -1804,6 +1804,7 @@ dependencies = [
  "o3k-provider-contract",
  "o3k-store",
  "openssl",
+ "reqwest",
  "ring",
  "rustix 0.38.44",
  "serde",
@@ -2055,11 +2056,14 @@ version = "0.4.1-rc.1"
 dependencies = [
  "hex",
  "o3k-compute-agent",
+ "o3k-store",
  "openssl",
  "rustix 0.38.44",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx",
+ "tokio",
 ]
 
 [[package]]
@@ -2354,6 +2358,7 @@ dependencies = [
  "async-trait",
  "base64",
  "chrono",
+ "hex",
  "md-5",
  "o3k-domain",
  "o3k-kernel",
@@ -2410,6 +2415,7 @@ dependencies = [
  "o3k-service-sdk",
  "o3k-storage",
  "o3k-store",
+ "openssl",
  "reqwest",
  "rustix 0.38.44",
  "rustls",

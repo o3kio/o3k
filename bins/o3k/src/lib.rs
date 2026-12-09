@@ -66,6 +66,7 @@ pub mod db;
 pub mod engine;
 pub mod native_cli;
 pub mod output;
+pub mod remote_enrollment_cli;
 #[cfg(target_os = "linux")]
 pub use backup_pg_dump::restore_pg_validation;
 #[cfg(target_os = "linux")]

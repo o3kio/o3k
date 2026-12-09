@@ -278,14 +278,14 @@ components:
       properties:
         agent_id: {type: string, minLength: 1, maxLength: 128}
         agent_epoch: {type: string, minLength: 1, maxLength: 256}
-        csr_pem: {type: string, minLength: 1}
+        csr_pem: {type: string, minLength: 1, maxLength: 131072, description: Validated and fingerprinted; CSR bytes are not retained.}
     EnrollmentIssueRequest:
       type: object
       additionalProperties: false
       required: [grant_id, csr_pem]
       properties:
         grant_id: {type: string, format: uuid}
-        csr_pem: {type: string, minLength: 1}
+        csr_pem: {type: string, minLength: 1, maxLength: 131072, description: Must match the CSR fingerprint bound to grant_id.}
     EnrollmentGrant:
       type: object
       additionalProperties: false

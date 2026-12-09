@@ -62,6 +62,7 @@
     "migrations/0057_canonical_volume_operation_reference.sql": "d4d3c8d966e14c5d353323d38f1c5aca29f207298787c9a0415a78db508b0c76",
     "migrations/0058_agent_command_operation_resource.sql": "c975b9a74a4c89f8c5f404aeafe6a01e1e4e5b92aa8ad645b4de3ba76e89a8d1",
     "migrations/0059_governance_admin_workflow.sql": "e68bef26dbfc71ecb61e6eba0095f97690eaf4e2899485dc76caa2561fb70f0a",
+    "migrations/0060_remote_enrollment.sql": "74756ab88f965c83b3d03d1b57196abb8bb5b54b559efb5f4afa52dd857d80e1",
     "migrations_postgres/0001_initial.sql": "f462a76803a706b0fcd7a83050672e00599da654aa8910f467fca63de1b31d56",
     "migrations_postgres/0002_coordination.sql": "74bb6f71c6023e879ae45adaf7c044f657e977d5152a078ca545263ec65932d6",
     "migrations_postgres/0003_network_intents.sql": "b14343337e1e74fba60cfe1c174fea0b7587bcf4b987ae03853f7e0b1edf36ce",
@@ -103,7 +104,8 @@
     "migrations_postgres/0039_bootstrap_agent_epochs.sql": "f8d5611a3fce76563a2c9f2a9e2ac5b1640822108044b5a028b5264b4c7442a9",
     "migrations_postgres/0057_canonical_volume_operation_reference.sql": "b6f5e38ac33a3f4b636754bfff62e9ce7999ac6f0f3bd561965385eee1b2edcb",
     "migrations_postgres/0058_agent_command_operation_resource.sql": "cf89d76570a9a15468dc537fe2a174da46a29226ff66aa355201387e4bf3a9d0",
-    "migrations_postgres/0059_governance_admin_workflow.sql": "3224a66cf37368e7b4ee73811a8a9e1856743309c56ef502882844ab511438e5"
+    "migrations_postgres/0059_governance_admin_workflow.sql": "3224a66cf37368e7b4ee73811a8a9e1856743309c56ef502882844ab511438e5",
+    "migrations_postgres/0060_remote_enrollment.sql": "22ae9e07344d8817ae98a6303139232172b48997693a935449cca3cdd4aeddfa"
   },
   "repositories": [
     {
@@ -265,6 +267,24 @@
           "definition_sha256": "ebf37422878ba15a024feb282d6bc1a79597ad9794efb64c811b7a75f4378f4a"
         },
         {
+          "kind": "table",
+          "schema": "main",
+          "name": "remote_enrollment_credentials",
+          "definition_sha256": "32b2e276df8ef6c3bfd3eec09527aa3650337e10bf36f7873274c2e13abd225a"
+        },
+        {
+          "kind": "table",
+          "schema": "main",
+          "name": "remote_enrollment_grants",
+          "definition_sha256": "62523aeb388eadeabbb2c20ffbe47383bce7e271b81c51ccd5779958b342a11e"
+        },
+        {
+          "kind": "table",
+          "schema": "main",
+          "name": "remote_host_replacements",
+          "definition_sha256": "fd208f5d724c381ba6d8e3c0623f9d201a46d3861f3095f213ceaa594fd28085"
+        },
+        {
           "kind": "index",
           "schema": "main",
           "name": "enrollment_grants_agent_idx",
@@ -275,6 +295,42 @@
           "schema": "main",
           "name": "enrollment_results_agent_idx",
           "definition_sha256": "2cd3656a6b5b62fe8587d0a29126a3414d7d3ab3dce52c1ec44e4ace82e60881"
+        },
+        {
+          "kind": "index",
+          "schema": "main",
+          "name": "remote_enrollment_credentials_host_idx",
+          "definition_sha256": "81b3d28b95622d9f9cff2137a223d32d7394fbc6f5e33970724be169d7d25316"
+        },
+        {
+          "kind": "index",
+          "schema": "main",
+          "name": "remote_enrollment_grants_active_tuple_uidx",
+          "definition_sha256": "3f0a71d4195178eb435cb648370f8b71ec5117d7cd9522fbf8f5bfbe7f6bbc67"
+        },
+        {
+          "kind": "index",
+          "schema": "main",
+          "name": "remote_enrollment_grants_consumed_host_uidx",
+          "definition_sha256": "fc0494f99c5c7d362e9d22eef81fbc7907f54e7cbe1734c36d9e837112e2d6d4"
+        },
+        {
+          "kind": "index",
+          "schema": "main",
+          "name": "remote_enrollment_grants_credential_idx",
+          "definition_sha256": "9c3063c67e4059f09f3c5e2e1ee04fcba988b24d6838bd605f7bcb7c2f518c49"
+        },
+        {
+          "kind": "index",
+          "schema": "main",
+          "name": "remote_enrollment_grants_host_idx",
+          "definition_sha256": "5128c800e645c9713ddd030a0628e90d7a1c473a4ab75e0466bca67e912b97d3"
+        },
+        {
+          "kind": "index",
+          "schema": "main",
+          "name": "remote_host_replacements_key_uidx",
+          "definition_sha256": "3d1b23190e9a597febdb8bb92a1aa81176fe8a302664911e3e23f890674ddc2f"
         }
       ],
       "postgres_objects": [
@@ -297,6 +353,24 @@
           "definition_sha256": "7f24d4a8950a5dedab3b70d190e2873e9afb767efab5ddc79c166eb6b01e2a79"
         },
         {
+          "kind": "table",
+          "schema": "public",
+          "name": "remote_enrollment_credentials",
+          "definition_sha256": "aba95de848145bedfbd277fb865dbdf9178c7b7fd2883eb7faf3f64832fbb681"
+        },
+        {
+          "kind": "table",
+          "schema": "public",
+          "name": "remote_enrollment_grants",
+          "definition_sha256": "62b6d4fd4d4a2e44731ed9f9ae2ed31b10de65fe334bb1721cf7eb905c47975d"
+        },
+        {
+          "kind": "table",
+          "schema": "public",
+          "name": "remote_host_replacements",
+          "definition_sha256": "26ee6d7f7f1a11320971370947d0493c63d786edf482a794eb48eb0ebc98833c"
+        },
+        {
           "kind": "index",
           "schema": "public",
           "name": "enrollment_grants_agent_idx",
@@ -307,6 +381,42 @@
           "schema": "public",
           "name": "enrollment_results_agent_idx",
           "definition_sha256": "2cd3656a6b5b62fe8587d0a29126a3414d7d3ab3dce52c1ec44e4ace82e60881"
+        },
+        {
+          "kind": "index",
+          "schema": "public",
+          "name": "remote_enrollment_credentials_host_idx",
+          "definition_sha256": "81b3d28b95622d9f9cff2137a223d32d7394fbc6f5e33970724be169d7d25316"
+        },
+        {
+          "kind": "index",
+          "schema": "public",
+          "name": "remote_enrollment_grants_active_tuple_uidx",
+          "definition_sha256": "3f0a71d4195178eb435cb648370f8b71ec5117d7cd9522fbf8f5bfbe7f6bbc67"
+        },
+        {
+          "kind": "index",
+          "schema": "public",
+          "name": "remote_enrollment_grants_consumed_host_uidx",
+          "definition_sha256": "fc0494f99c5c7d362e9d22eef81fbc7907f54e7cbe1734c36d9e837112e2d6d4"
+        },
+        {
+          "kind": "index",
+          "schema": "public",
+          "name": "remote_enrollment_grants_credential_idx",
+          "definition_sha256": "9c3063c67e4059f09f3c5e2e1ee04fcba988b24d6838bd605f7bcb7c2f518c49"
+        },
+        {
+          "kind": "index",
+          "schema": "public",
+          "name": "remote_enrollment_grants_host_idx",
+          "definition_sha256": "5128c800e645c9713ddd030a0628e90d7a1c473a4ab75e0466bca67e912b97d3"
+        },
+        {
+          "kind": "index",
+          "schema": "public",
+          "name": "remote_host_replacements_key_uidx",
+          "definition_sha256": "3d1b23190e9a597febdb8bb92a1aa81176fe8a302664911e3e23f890674ddc2f"
         }
       ],
       "migration_ids": [
@@ -317,7 +427,8 @@
         "0050_bootstrap",
         "0054_enrollment_grant_epoch",
         "0055_enrollment_results",
-        "0056_bootstrap_agent_epochs"
+        "0056_bootstrap_agent_epochs",
+        "0060_remote_enrollment"
       ]
     },
     {
@@ -2493,7 +2604,8 @@
         "0056_bootstrap_agent_epochs",
         "0057_canonical_volume_operation_reference",
         "0058_agent_command_operation_resource",
-        "0059_governance_admin_workflow"
+        "0059_governance_admin_workflow",
+        "0060_remote_enrollment"
       ]
     },
     {

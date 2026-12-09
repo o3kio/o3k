@@ -58,7 +58,8 @@ pub use backup_control::{
     AcceptedBackupRequest, BACKUP_CONTROL_DIR, BACKUP_CONTROL_SOCKET, BackupControlError,
     BackupControlListener, BackupHandoffRequest, ExpectedExecutor, HandoffRejectReason,
     PeerIdentity, connect_and_request, connect_control, identity_tokens, installation_token,
-    reject_already_active, send_request_and_read_accept, site_token, verify_daemon_peer,
+    reject_already_active, remote_enrollment_identity, send_request_and_read_accept, site_token,
+    verify_daemon_peer,
 };
 pub use coordination::{
     ControllerEpoch, ControllerId, ControllerSession, ControllerState, CoordinationRepository,
@@ -89,8 +90,10 @@ pub use domain::records::{
     PlacementCapacitySummary, PlacementIntentRecord, PlacementInventoryRecord,
     PlacementProviderMetadata, PlacementProviderRecord, PlacementProviderStateRecord,
     PlacementReconcileRecord, PlacementResourceRecord, PortRecord, ProviderMutationContext,
-    ProviderReference, ResourceRecord, SecurityGroupBindingRecord, SecurityGroupRecord,
-    SecurityGroupRuleRecord, StoredIdempotencyReservation, SubnetRecord, VolumeAttachmentRecord,
+    ProviderReference, RemoteEnrollmentCredentialRecord, RemoteEnrollmentGrantRecord,
+    RemoteHostReplacementRecord, RemoteHostReplacementRequestRecord, ResourceRecord,
+    SecurityGroupBindingRecord, SecurityGroupRecord, SecurityGroupRuleRecord,
+    StoredIdempotencyReservation, SubnetRecord, VolumeAttachmentRecord,
 };
 pub(crate) use domain::records::{legacy_policy_records, validate_canonical_lifecycle_update};
 pub use domain::state::{
@@ -107,7 +110,7 @@ pub(crate) use port::durable::{
 pub use port::service_repos::{
     AuditRepository, BootstrapRepository, BuildingBlockRepository, CompositionRepository,
     ComputeRepository, IdentityRepository, ImageRepository, KeypairRepository, NetworkRepository,
-    PlacementRepository, VolumeAttachmentRepository,
+    PlacementRepository, RemoteEnrollmentRepository, VolumeAttachmentRepository,
 };
 /// Maximum attempts for an observation update contended by a concurrent
 /// SQLite writer. BEGIN IMMEDIATE makes the configured busy_timeout apply, so
@@ -175,6 +178,7 @@ pub use storage::{
 
 mod sqlite;
 pub use sqlite::SqliteStore;
+pub use sqlite::issuer_journal as enrollment_issuer_journal;
 pub use sqlite::validate_public_key;
 pub(crate) use sqlite::{
     checked_generation, map_canonical_insert_error, parse_uuid, sqlite_sequence,

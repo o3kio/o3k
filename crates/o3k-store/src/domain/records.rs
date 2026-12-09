@@ -160,6 +160,114 @@ pub struct EnrollmentResultRecord {
     pub registered_at_unix_ms: Option<u64>,
 }
 
+/// Durable per-attempt remote enrollment bootstrap credential (ADR-0194).
+/// Only the salted verifier is persisted; the bearer credential itself is
+/// never stored, logged, or returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteEnrollmentCredentialRecord {
+    pub credential_id: String,
+    pub installation_id: String,
+    pub site_id: String,
+    /// `"v1$<salt-hex>$<sha256-hex(salt || credential)>"`.
+    pub verifier: String,
+    pub bound_grant_id: Option<String>,
+    pub pinned_agent_id: String,
+    pub pinned_agent_epoch: String,
+    pub pinned_csr_sha256: String,
+    pub state: String,
+    pub created_at_unix_ms: u64,
+    pub expires_at_unix_ms: u64,
+    pub updated_at_unix_ms: u64,
+}
+
+impl RemoteEnrollmentCredentialRecord {
+    pub fn credential_state(&self) -> Result<o3k_kernel::RemoteCredentialState, StoreError> {
+        o3k_kernel::RemoteCredentialState::parse(&self.state)
+            .map_err(|_| StoreError::Corrupt(format!("remote credential state: {0}", self.state)))
+    }
+}
+
+/// Durable tuple-bound remote enrollment grant (ADR-0194). Carries the exact
+/// `(installation, site, agent, epoch, csr)` binding, the issuance saga
+/// (`attempt_id`), and the provider-operation identity/result. Only SHA-256
+/// fingerprints of secret-bearing material are persisted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteEnrollmentGrantRecord {
+    pub grant_id: String,
+    pub installation_id: String,
+    pub site_id: String,
+    pub credential_id: String,
+    pub agent_id: String,
+    pub agent_epoch: String,
+    pub csr_sha256: String,
+    pub state: String,
+    pub certificate_fingerprint_sha256: Option<String>,
+    pub certificate_chain_pem: Option<String>,
+    pub certificate_ca_pem: Option<String>,
+    pub certificate_expires_at_unix_ms: Option<u64>,
+    pub attempt_id: Option<String>,
+    pub issuer_error: Option<String>,
+    pub provider_operation_id: Option<String>,
+    pub provider_id: Option<String>,
+    /// `pending` | `applied` | `unknown` | terminal failure reason category.
+    pub provider_result: Option<String>,
+    pub rejection_reason: Option<String>,
+    pub created_at_unix_ms: u64,
+    pub expires_at_unix_ms: u64,
+    pub updated_at_unix_ms: u64,
+    pub consumed_at_unix_ms: Option<u64>,
+}
+
+impl RemoteEnrollmentGrantRecord {
+    pub fn grant_state(&self) -> Result<o3k_kernel::RemoteGrantState, StoreError> {
+        o3k_kernel::RemoteGrantState::parse(&self.state)
+            .map_err(|_| StoreError::Corrupt(format!("remote grant state: {0}", self.state)))
+    }
+}
+
+/// Durable two-identity host replacement operation (ADR-0194). The full
+/// request binding is retained so equivalent replays return the recorded
+/// result and a changed binding under the same idempotency key is rejected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteHostReplacementRecord {
+    pub operation_id: String,
+    pub idempotency_key: String,
+    pub block_id: String,
+    pub installation_id: String,
+    pub site_id: String,
+    pub expected_generation: u64,
+    pub request_json: String,
+    pub phase: String,
+    pub provider_state: String,
+    pub old_identity_fenced: bool,
+    pub old_identity_revoked: bool,
+    pub audit_event_id: String,
+    pub blockers_json: String,
+    pub created_at_unix_ms: u64,
+    pub updated_at_unix_ms: u64,
+}
+
+impl RemoteHostReplacementRecord {
+    pub fn replacement_phase(&self) -> Result<o3k_kernel::ReplacementPhase, StoreError> {
+        o3k_kernel::ReplacementPhase::parse(&self.phase)
+            .map_err(|_| StoreError::Corrupt(format!("remote replacement phase: {0}", self.phase)))
+    }
+
+    pub fn request(&self) -> Result<RemoteHostReplacementRequestRecord, StoreError> {
+        serde_json::from_str(&self.request_json)
+            .map_err(|e| StoreError::Corrupt(format!("remote replacement request: {e}")))
+    }
+}
+
+/// Serde-stable shape of the durable replacement request binding.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RemoteHostReplacementRequestRecord {
+    pub expected_generation: u64,
+    pub idempotency_key: String,
+    pub old_identity: o3k_kernel::RemoteHostIdentity,
+    pub new_identity: o3k_kernel::RemoteHostIdentity,
+}
+
 impl BuildingBlockRecord {
     pub fn from_block(
         block: &o3k_kernel::BuildingBlock,
