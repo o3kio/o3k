@@ -202,16 +202,16 @@ enrollment authority retirement. Controller state stores only the CSR
 fingerprint and enrollment tuple, never CSR bytes.
 
 The issuance operation is `POST /o3k/v1/bootstrap/issue` with the grant ID and
-the original CSR bytes, which must match the grant's stored fingerprint. An
-authorized retry of an `issuing` grant resends the exact request through the
-issuer's existing local signing interface, allowing the issuer journal to
-return the completed result or fail closed on unresolved intent. The
-controller does not receive access to the root-only status operation.
-The local workflow uses the installation bootstrap authority; the remote
-workflow uses the exact tuple-bound per-attempt credential described above.
-Initial issuance is allowed only for an `issued` grant whose tuple is
-unchanged. An `issuing` grant accepts only an authorized exact retry with the
-same CSR and tuple. The response is:
+the original CSR bytes. The local workflow uses the installation bootstrap
+authority; the remote workflow uses the exact tuple-bound per-attempt
+credential described above.
+The agent resends the CSR in this request. Before contacting the issuer, the
+controller verifies the CSR signature, canonical agent/SAN/epoch, and SHA-256
+fingerprint against the original durable grant. The controller persists only
+the fingerprint and exact enrollment tuple, never CSR bytes. Initial issuance
+is allowed only for an `issued` grant whose tuple is unchanged. An `issuing`
+grant accepts only an authorized exact retry with the same CSR and tuple. Its
+response is:
 
 ```json
 {
@@ -223,22 +223,29 @@ same CSR and tuple. The response is:
 ```
 
 The certificate is returned over the authenticated bootstrap channel; a lost
-response is resolved by repeating the exact request, which returns the same
-certificate only to the same authenticated installation and grant. The private
-key is never sent to or retained by the controller. Each issuance has a
-durable `attempt_id`, request fingerprint, CA/signing-key identity, reserved
-serial, and lifecycle metadata. The controller records `issuing` before
-calling the issuer. An authorized retry resends the same grant and CSR through
-the existing local signing interface. Under the issuer lock, the issuer reads
-the durable attempt before any signing: a completed attempt returns its exact
-certificate result; an intent without a completed result stays unresolved and
-fails closed without another signing operation. The controller does not
-receive issuer status access. A separate root-only local status operation
-reports bounded attempt metadata without certificate PEM for operator
-diagnosis and recovery decisions. Unresolved attempts remain blocked unless
-the exact completed result is durably available; they are never retried as a
-fresh signing operation. This prevents duplicate certificates after a lost
-response.
+response is resolved by repeating the request, which returns the same
+certificate only to the same authenticated installation and grant. The issuer
+commits the exact certificate result before it crosses the issuer boundary.
+After receiving that result, the controller may persist a public certificate
+copy and its grant binding for the enrollment result; the issuer journal
+remains authoritative for an uncertain issuer outcome. The private key is
+never sent to or retained by the controller. Each issuance has a durable
+`attempt_id`, request fingerprint, CA/signing-key identity, reserved
+certificate serial, and lifecycle metadata. The controller records `issuing`
+before calling the issuer. An authorized retry resends the same grant and CSR
+through the existing local signing interface. Under the issuer lock, the
+issuer reads the durable attempt before any signing: a completed attempt
+returns its exact certificate result; an intent without a completed result
+stays unresolved and fails closed without another signing operation. The
+controller does not receive issuer status access. A separate root-only local
+status operation reports bounded attempt metadata without certificate PEM for
+operator diagnosis and recovery decisions. Unresolved attempts remain blocked
+unless the exact completed result is durably available; they are never retried
+as a fresh signing operation. A completed result remains replayable after CA
+rotation or signing-key retirement. Unresolved attempts are never pruned;
+completed entries are retained for the installation lifetime, with cleanup
+only during explicit installation teardown after enrollment authority
+retirement. This prevents duplicate certificates after a lost response.
 
 `POST /o3k/v1/bootstrap/join` is mutually TLS authenticated with the
 installation-local CA and requires the grant ID as an authorization field,
@@ -272,6 +279,110 @@ The ordered flow is:
    already-mutated provider is never described as rolled back.
 6. Lost responses are resolved by the durable grant/completion lookup and
    replayed only when every binding is identical.
+
+### Root issuer durable recovery
+
+Durable issuer-side recovery is mandatory for EA and is independent of the
+controller's enrollment grant store. The journal is initialized exactly once
+during installation under authenticated installation authority, before remote
+enrollment is enabled. Initialization binds an immutable journal identity to
+the installation and site identity in root-protected installation state. Every
+open validates that binding and expected journal identity before reading or
+writing. A missing, copied to another installation, replaced, truncated,
+reset, mismatched, corrupt, or unavailable journal is ambiguous state, never
+an empty healthy journal. It returns 503 and requires bounded operator
+recovery; the issuer must not recreate it, reset signing history, reuse serials,
+or sign after ambiguous loss.
+
+The root-owned issuer uses a local transactional SQLite journal. The database,
+its parent directory, and SQLite sidecar files are root-owned and
+mode-restricted (directory `0700`, database and sidecars `0600`); the issuer
+rejects symlinks, unsafe ownership, unsafe modes, or an unexpected file
+identity. SQLite transactions use durable commit settings and serialize writes
+across processes; grant-to-attempt and serial uniqueness constraints are
+enforced by the database. Database and sidecar creation, replacement, and
+permission checks are performed without following symlinks. Journal access and
+any status interface are root-only; there is no remotely exposed issuer
+socket, and the controller never receives the CA private key.
+The issuer provides a root-only exact-attempt status operation keyed by the
+durable attempt identity; no broad journal dump is exposed.
+
+Each journal record binds the attempt identity, installation and site IDs,
+canonical agent ID and epoch, CSR fingerprint, CA identity and signing-key
+identity, certificate serial, immutable validity/expiration timestamps,
+issuance result, lifecycle status, and bounded audit metadata. The issuer
+derives installation and site identity from root-protected local installation
+state, not caller-supplied values. Before contacting it, the controller
+validates the resent CSR and full agent/epoch/fingerprint tuple against the
+original durable grant. The issuer durably binds that exact authorized attempt,
+allocates a serial under a durable uniqueness constraint in the same
+transaction as intent, and rejects any conflicting attempt before signing.
+For SQLite, a write-serializing transaction and unique constraints must fence
+concurrent issuer processes as well as threads. It persists intent before
+signing and the completed certificate result before returning any certificate
+bytes outside the issuer. Equivalent authorized retries return that exact persisted result.
+An unknown outcome is observed by exact attempt identity before any
+continuation; an unresolved attempt is preserved and fails closed. The issuer
+never blindly repeats a signing operation whose outcome is uncertain.
+
+The required crash/failure matrix covers: before intent persistence; after
+intent persistence; during signing; after signing but before result persistence;
+after result persistence but before response; concurrent equivalent attempts;
+conflicting CSR or identity; journal corruption or unavailability; serial
+uniqueness; CA rotation and signing-key retirement; retention and cleanup;
+revocation and stale identity fencing. Crash after intent persistence without
+a durable completed result remains unresolved: the issuer never repeats the
+uncertain signing operation, regardless of timeout or process state. Journal
+cleanup must retain unresolved attempts and completed results through explicit
+installation teardown after authority retirement. Status, retry, and
+revocation behavior must remain fail closed across CA rotation and key
+retirement. The issuer exposes
+only an exact-attempt status operation on its root-local interface; it returns
+attempt identity, immutable bindings, serial, and lifecycle status, never CSR,
+private-key, or certificate bytes.
+
+For this remote EA protocol, the CSR is required on every public `issue`
+request and on every authenticated controller retry. It is request-local
+transport data: the controller stores only its fingerprint and tuple, and the
+local issuer receives the resent CSR through its internal interface after
+validation. That interface is not a second public CSR protocol or authority
+decision. The existing local bootstrap `init`/`join` contract and C1 behavior
+remain unchanged; if a future implementation shares issuer internals with
+those callers, any protocol adaptation must be coordinated without changing
+their public contract. Authentication and authority
+precede request validation: 401 covers invalid credentials; installation and
+grant authorization is checked before grant state, with foreign or absent
+grants hidden as 404 and an authenticated but unauthorized action returning
+403. Revoked, expired, joined/consumed, or epoch-fenced grants return 410 before
+CSR validation. Malformed CSR returns 400, a valid but conflicting tuple
+returns 409, and unavailable durable state or an unresolved issuer outcome
+returns 503. A first successful issuance returns 201. Before calling the
+issuer, the controller durably binds exactly one immutable issuer attempt to
+the grant and transitions `issued` to `issuing`. An `issuing` retry must use
+that same attempt and observe its journal: an absent row in a healthy,
+installation-bound initialized journal may start that reserved attempt, a
+completed row is durably bound by the controller and replayed as 200, and an
+unresolved row remains 503 without signing again. `certificate_bound` only
+replays the exact previously bound result as 200. A join, revocation, expiry,
+or epoch fence that wins before result binding prevents later binding or
+readiness; retaining a result never restores grant or certificate trust.
+
+There is exactly one issuer attempt per grant, regardless of CSR or caller
+attempt identifiers. The durable grant-to-attempt binding includes the CSR
+fingerprint, installation/site, agent/epoch, CA and signing-key identities,
+and reserved serial; any alternate attempt ID or changed binding for that grant
+is rejected before signing. Journal initialization is installation-bound. A
+missing, replaced, reset, mismatched, corrupt, or unavailable journal is an
+unknown 503 outcome, not evidence that signing did not occur; no empty-journal
+fallback or replacement attempt is permitted. The root-owned issuer journal is
+execution-local signing durability, not a canonical grant, IAM, or cloud
+resource store. Unresolved rows and serial reservations are never automatically
+pruned. An operator may revoke the old grant and fence its identity, but must
+preserve the unresolved record; a new enrollment requires a separately
+authorized grant and must not allow a late result to restore old authority.
+Completed and unresolved records remain until explicit installation teardown
+after grant/certificate authority retirement, with no time-based cleanup that
+could remove a result needed for exact replay or diagnosis.
 
 The join request is:
 
@@ -517,13 +628,27 @@ The minimum implementation sequence after acceptance is:
    outcomes, bounded expiry/rotation, and safe audit. Keep issuer calls on the
    local Unix socket and never export host private keys.
 6. Update the installer and agent to generate keys/CSRs on the target, transfer
-   only CSR/public binding data to the local credential operation, accept the
+   only CSR/public binding data to the local credential operation and resend
+   the CSR with `issue`, accept the
    credential through a protected mode-0600 file, install the returned
    certificate atomically, and erase the bootstrap credential after join,
    revocation, or expiry.
-7. Complete focused independent architecture/security review and negative,
+7. Implement and verify the root-owned durable issuer journal and exact-attempt
+   status operation, including the complete crash/concurrency/key-rotation
+   matrix above. No unresolved attempt may be discarded or blindly re-signed.
+   The packaged controller and root issuer must consume the same canonical
+   installation data root from the installation-managed, root-controlled
+   runtime environment when deriving installation/site identity. Missing,
+   divergent, or non-root-controlled data-root configuration is an
+   installation/startup failure; neither process may silently substitute a
+   default identity root. The issuer journal remains in its separate root-only
+   state directory and is not placed under or made accessible through the
+   controller data root. Installed qualification verifies matching derived
+   identities for the selected data root and rejects a mismatched or absent
+   configuration before signing.
+8. Complete focused independent architecture/security review and negative,
    process, store-conformance, and restart tests before enabling the listener.
-8. Qualify fresh joins and replay, drain/remove/replace, controller/agent
+9. Qualify fresh joins and replay, drain/remove/replace, controller/agent
    restarts, TLS and credential failures, and foreign-provider preservation on
    independently identified remote hosts.
 
