@@ -804,6 +804,7 @@ async fn registered_agent_console_reads_fall_back_to_durable_cache()
         .ok_or_else(|| std::io::Error::other("token missing"))?
         .to_str()?
         .to_owned();
+    eprintln!("image-lifecycle phase=auth");
     let create = o3k_api::router_with_state(state.clone())
         .oneshot(
             Request::builder()
@@ -2007,6 +2008,7 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload()
         )
         .await?;
     assert_eq!(create_response.status(), StatusCode::CREATED);
+    eprintln!("image-lifecycle phase=create");
     let create_json: Value =
         serde_json::from_slice(&axum::body::to_bytes(create_response.into_body(), 4096).await?)?;
     let id = create_json["id"]
@@ -2025,6 +2027,7 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload()
         )
         .await?;
     assert_eq!(checksum_mismatch.status(), StatusCode::BAD_REQUEST);
+    eprintln!("image-lifecycle phase=checksum-rejection");
     let upload_response = o3k_api::router_with_state(state.clone())
         .oneshot(
             Request::builder()
@@ -2036,6 +2039,7 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload()
         )
         .await?;
     assert_eq!(upload_response.status(), StatusCode::NO_CONTENT);
+    eprintln!("image-lifecycle phase=upload-success");
     let second_upload = o3k_api::router_with_state(state.clone())
         .oneshot(
             Request::builder()
@@ -2047,6 +2051,7 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload()
         )
         .await?;
     assert_eq!(second_upload.status(), StatusCode::CONFLICT);
+    eprintln!("image-lifecycle phase=upload-conflict");
     let show_response = o3k_api::router_with_state(state.clone())
         .oneshot(
             Request::builder()
@@ -2059,6 +2064,7 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload()
         serde_json::from_slice(&axum::body::to_bytes(show_response.into_body(), 4096).await?)?;
     assert_eq!(show_json["status"], "active");
     assert_eq!(show_json["size"], 13);
+    eprintln!("image-lifecycle phase=show");
     let download_response = o3k_api::router_with_state(state.clone())
         .oneshot(
             Request::builder()
@@ -2082,6 +2088,7 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload()
         axum::body::to_bytes(download_response.into_body(), 4096).await?,
         "image-content"
     );
+    eprintln!("image-lifecycle phase=download");
     let invalid_format = o3k_api::router_with_state(state.clone())
         .oneshot(
             Request::builder()
@@ -2095,6 +2102,7 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload()
         )
         .await?;
     assert_eq!(invalid_format.status(), StatusCode::BAD_REQUEST);
+    eprintln!("image-lifecycle phase=invalid-format");
     let delete_response = o3k_api::router_with_state(state.clone())
         .oneshot(
             Request::builder()
@@ -2105,6 +2113,7 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload()
         )
         .await?;
     assert_eq!(delete_response.status(), StatusCode::NO_CONTENT);
+    eprintln!("image-lifecycle phase=delete");
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
