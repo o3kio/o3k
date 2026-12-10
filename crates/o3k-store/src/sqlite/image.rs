@@ -9,7 +9,7 @@ use crate::{
 
 impl SqliteStore {
     pub async fn create_image_receiving(&self, r: &ImageReceivingRecord) -> Result<(), StoreError> {
-        sqlx::query("INSERT INTO image_receiving (upload_id,image_id,project_id,temporary_path,final_path) VALUES (?,?,?,?,?)").bind(r.upload_id.to_string()).bind(r.image_id.to_string()).bind(&r.project_id).bind(&r.temporary_path).bind(&r.final_path).execute(&self.pool).await.map_err(StoreError::Database)?;
+        sqlx::query("INSERT INTO image_receiving (upload_id,image_id,project_id,temporary_path,final_path,expected_size,expected_checksum) VALUES (?,?,?,?,?,?,?)").bind(r.upload_id.to_string()).bind(r.image_id.to_string()).bind(&r.project_id).bind(&r.temporary_path).bind(&r.final_path).bind(r.expected_size.map(|v| i64::try_from(v).unwrap_or(i64::MAX))).bind(&r.expected_checksum).execute(&self.pool).await.map_err(StoreError::Database)?;
         Ok(())
     }
     pub async fn delete_image_receiving(
@@ -27,7 +27,7 @@ impl SqliteStore {
     }
     pub async fn list_image_receiving(&self) -> Result<Vec<ImageReceivingRecord>, StoreError> {
         let rows = sqlx::query(
-            "SELECT upload_id,image_id,project_id,temporary_path,final_path FROM image_receiving",
+            "SELECT upload_id,image_id,project_id,temporary_path,final_path,expected_size,expected_checksum FROM image_receiving",
         )
         .fetch_all(&self.pool)
         .await
@@ -48,6 +48,17 @@ impl SqliteStore {
                         .try_get("temporary_path")
                         .map_err(StoreError::Database)?,
                     final_path: row.try_get("final_path").map_err(StoreError::Database)?,
+                    expected_size: row
+                        .try_get::<Option<i64>, _>("expected_size")
+                        .map_err(StoreError::Database)?
+                        .map(|v| {
+                            u64::try_from(v)
+                                .map_err(|_| StoreError::Corrupt("negative receiving size".into()))
+                        })
+                        .transpose()?,
+                    expected_checksum: row
+                        .try_get("expected_checksum")
+                        .map_err(StoreError::Database)?,
                 })
             })
             .collect()

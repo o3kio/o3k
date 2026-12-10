@@ -1124,6 +1124,13 @@ impl ImageService {
                 if !metadata.file_type().is_file() {
                     return Err(ImageError::InvalidPath);
                 }
+                let (Some(expected_size), Some(expected_checksum)) = (
+                    receiving.expected_size,
+                    receiving.expected_checksum.as_deref(),
+                ) else {
+                    return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+                };
+                verify_publication_file(&path, expected_size, expected_checksum).await?;
                 tokio::fs::remove_file(&path)
                     .await
                     .map_err(ImageError::Storage)?;
@@ -2043,6 +2050,8 @@ impl ImageService {
                 project_id: project_id.to_owned(),
                 temporary_path: temporary_relative.clone(),
                 final_path: final_relative.clone(),
+                expected_size: declared_size,
+                expected_checksum: declared_checksum.map(str::to_owned),
             })
             .await
             .map_err(Self::map_store_error)?;
@@ -2316,6 +2325,7 @@ impl ImageService {
                     if !metadata.file_type().is_file() {
                         return Err(ImageError::InvalidPath);
                     }
+                    verify_publication_file(&path, publication.size, &publication.checksum).await?;
                     fs::remove_file(path).map_err(ImageError::Storage)?;
                 }
             }

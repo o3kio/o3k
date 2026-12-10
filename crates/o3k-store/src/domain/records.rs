@@ -486,6 +486,8 @@ pub struct ImageReceivingRecord {
     pub project_id: String,
     pub temporary_path: String,
     pub final_path: String,
+    pub expected_size: Option<u64>,
+    pub expected_checksum: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
