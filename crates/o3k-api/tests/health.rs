@@ -2109,7 +2109,7 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload()
     Ok(())
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::path::PathBuf::from(format!("/tmp/o3k-api-truncated-{}", std::process::id()));
@@ -2161,16 +2161,17 @@ async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request()
     let mut truncated = vec![0_u8; 4096];
     truncated[0..4].copy_from_slice(b"QFI\xfb");
     truncated[4..8].copy_from_slice(&3_u32.to_be_bytes());
-    let upload_response = o3k_api::router_with_state(state.clone())
-        .oneshot(
+    let upload_response = tokio::spawn(
+        o3k_api::router_with_state(state.clone()).oneshot(
             Request::builder()
                 .method(Method::PUT)
                 .uri(format!("/v2/images/{id}/file"))
                 .header("x-auth-token", &token)
                 .header(header::CONTENT_TYPE, "application/octet-stream")
                 .body(Body::from(truncated))?,
-        )
-        .await?;
+        ),
+    )
+    .await??;
     assert_eq!(upload_response.status(), StatusCode::BAD_REQUEST);
     let show_response = o3k_api::router_with_state(state.clone())
         .oneshot(
