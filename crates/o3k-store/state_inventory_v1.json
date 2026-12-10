@@ -2665,7 +2665,11 @@
         "0057_canonical_volume_operation_reference",
         "0058_agent_command_operation_resource",
         "0059_governance_admin_workflow",
-        "0060_remote_enrollment"
+        "0060_remote_enrollment",
+        "0061_image_publication",
+        "0062_image_receiving",
+        "0063_image_receiving_expectations",
+        "0064_image_receiving_file_identity"
       ]
     },
     {

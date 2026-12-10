@@ -87,6 +87,20 @@ impl ImageRepository for O3kStore {
         }
     }
 
+    async fn list_queued_images(&self) -> Result<Vec<ImageMetadataRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.list_queued_images().await,
+            Self::Postgres(s) => s.list_queued_images().await,
+        }
+    }
+
+    async fn list_pending_image_create_operations(&self) -> Result<Vec<String>, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.list_pending_image_create_operations().await,
+            Self::Postgres(s) => s.list_pending_image_create_operations().await,
+        }
+    }
+
     async fn get_image(
         &self,
         project_id: &str,

@@ -551,6 +551,10 @@ pub trait ImageRepository: Send + Sync + QuotaRepository {
         to_phase: &str,
     ) -> Result<(), StoreError>;
     async fn insert_image(&self, image: &ImageMetadataRecord) -> Result<(), StoreError>;
+    /// Enumerate queued image metadata for startup reconciliation. Queued rows
+    /// are durable create intents and must be owner-bound by project_id.
+    async fn list_queued_images(&self) -> Result<Vec<ImageMetadataRecord>, StoreError>;
+    async fn list_pending_image_create_operations(&self) -> Result<Vec<String>, StoreError>;
     async fn list_images(&self, project_id: &str) -> Result<Vec<ImageMetadataRecord>, StoreError>;
     async fn get_image(
         &self,

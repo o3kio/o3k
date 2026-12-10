@@ -3702,6 +3702,35 @@ fn describe_drift(generated: &str, committed: &str) -> String {
             committed_entries.get(&repository),
         ) {
             (Some(generated_entry), Some(committed_entry)) => {
+                if generated_entry.state_family != committed_entry.state_family {
+                    changes.push(format!(
+                        "repository {repository:?} state family changed from {:?} to {:?}",
+                        committed_entry.state_family, generated_entry.state_family
+                    ));
+                }
+                if generated_entry.empty_state_included != committed_entry.empty_state_included {
+                    changes.push(format!(
+                        "repository {repository:?} empty-state inclusion changed from {} to {}",
+                        committed_entry.empty_state_included, generated_entry.empty_state_included
+                    ));
+                }
+                if generated_entry.migration_ids != committed_entry.migration_ids {
+                    let generated_ids: BTreeSet<_> = generated_entry.migration_ids.iter().collect();
+                    let committed_ids: BTreeSet<_> = committed_entry.migration_ids.iter().collect();
+                    let added: Vec<_> = generated_ids
+                        .difference(&committed_ids)
+                        .map(|id| id.as_str())
+                        .collect();
+                    let removed: Vec<_> = committed_ids
+                        .difference(&generated_ids)
+                        .map(|id| id.as_str())
+                        .collect();
+                    changes.push(format!(
+                        "repository {repository:?} migration ids changed (added: [{}], removed: [{}])",
+                        added.join(", "),
+                        removed.join(", ")
+                    ));
+                }
                 let generated_objects = entry_object_keys(generated_entry);
                 let committed_objects = entry_object_keys(committed_entry);
                 let added: Vec<_> = generated_objects
@@ -4224,9 +4253,10 @@ mod tests {
             assert_eq!(postgres_tables, family.tables.to_vec());
             total_tables += tables.len();
         }
-        // 83 tables: 78 baseline tables, the two SPEC-0052 check-12 governance
-        // tables, and the three remote-enrollment tables.
-        assert_eq!(total_tables, 83);
+        // 85 tables: the 78 baseline tables, two SPEC-0052 check-12 governance
+        // tables, three remote-enrollment tables, and two image-transfer state
+        // tables (publication and receiving).
+        assert_eq!(total_tables, 85);
 
         let release = inventory
             .iter()

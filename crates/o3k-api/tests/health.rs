@@ -1972,18 +1972,12 @@ async fn keystone_horizon_login_sequence_establishes_a_usable_scoped_session()
 #[tokio::test]
 async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload()
 -> Result<(), Box<dyn std::error::Error>> {
-    eprintln!("image-lifecycle wrapper=before-construction");
     let future = glance_image_lifecycle_is_project_scoped_and_immutable_after_upload_inner();
-    eprintln!(
-        "image-lifecycle wrapper=after-construction size={}",
-        std::mem::size_of_val(&future)
-    );
     Box::pin(future).await
 }
 
 async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload_inner()
 -> Result<(), Box<dyn std::error::Error>> {
-    eprintln!("image-lifecycle inner=polled");
     let root = std::path::PathBuf::from(format!("/tmp/o3k-api-images-{}", std::process::id()));
     let identity = test_service("http://127.0.0.1:8080").await?;
     let store = std::sync::Arc::new(o3k_store::testkit::open_memory().await?);
@@ -1992,7 +1986,6 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload_inn
         .with_identity(identity)
         .with_image(image);
     let auth_body = serde_json::json!({"auth":{"identity":{"methods":["password"],"password":{"user":{"name":"admin","password":"password"}}},"scope":{"project":{"name":"admin"}}}});
-    eprintln!("image-lifecycle phase=auth-submit");
     let auth_response = o3k_api::router_with_state(state.clone())
         .oneshot(
             Request::builder()
@@ -2008,7 +2001,6 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload_inn
         .ok_or_else(|| std::io::Error::other("token missing"))?
         .to_str()?
         .to_owned();
-    eprintln!("image-lifecycle phase=auth-response");
     let create_body = serde_json::json!({"name":"test-image","visibility":"private","container_format":"bare","disk_format":"raw"});
     let create_response = o3k_api::router_with_state(state.clone())
         .oneshot(
@@ -2021,7 +2013,6 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload_inn
         )
         .await?;
     assert_eq!(create_response.status(), StatusCode::CREATED);
-    eprintln!("image-lifecycle phase=create");
     let create_json: Value =
         serde_json::from_slice(&axum::body::to_bytes(create_response.into_body(), 4096).await?)?;
     let id = create_json["id"]
@@ -2040,7 +2031,6 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload_inn
         )
         .await?;
     assert_eq!(checksum_mismatch.status(), StatusCode::BAD_REQUEST);
-    eprintln!("image-lifecycle phase=checksum-rejection");
     let upload_response = o3k_api::router_with_state(state.clone())
         .oneshot(
             Request::builder()
@@ -2052,7 +2042,6 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload_inn
         )
         .await?;
     assert_eq!(upload_response.status(), StatusCode::NO_CONTENT);
-    eprintln!("image-lifecycle phase=upload-success");
     let second_upload = o3k_api::router_with_state(state.clone())
         .oneshot(
             Request::builder()
@@ -2064,7 +2053,6 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload_inn
         )
         .await?;
     assert_eq!(second_upload.status(), StatusCode::CONFLICT);
-    eprintln!("image-lifecycle phase=upload-conflict");
     let show_response = o3k_api::router_with_state(state.clone())
         .oneshot(
             Request::builder()
@@ -2077,7 +2065,6 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload_inn
         serde_json::from_slice(&axum::body::to_bytes(show_response.into_body(), 4096).await?)?;
     assert_eq!(show_json["status"], "active");
     assert_eq!(show_json["size"], 13);
-    eprintln!("image-lifecycle phase=show");
     let download_response = o3k_api::router_with_state(state.clone())
         .oneshot(
             Request::builder()
@@ -2101,7 +2088,6 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload_inn
         axum::body::to_bytes(download_response.into_body(), 4096).await?,
         "image-content"
     );
-    eprintln!("image-lifecycle phase=download");
     let invalid_format = o3k_api::router_with_state(state.clone())
         .oneshot(
             Request::builder()
@@ -2115,7 +2101,6 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload_inn
         )
         .await?;
     assert_eq!(invalid_format.status(), StatusCode::BAD_REQUEST);
-    eprintln!("image-lifecycle phase=invalid-format");
     let delete_response = o3k_api::router_with_state(state.clone())
         .oneshot(
             Request::builder()
@@ -2126,7 +2111,6 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload_inn
         )
         .await?;
     assert_eq!(delete_response.status(), StatusCode::NO_CONTENT);
-    eprintln!("image-lifecycle phase=delete");
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -2140,30 +2124,19 @@ async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request()
 
 async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request_inner()
 -> Result<(), Box<dyn std::error::Error>> {
-    eprintln!("corrupt-qcow2 phase=entry");
     let root = std::path::PathBuf::from(format!("/tmp/o3k-api-truncated-{}", std::process::id()));
-    eprintln!("corrupt-qcow2 phase=root-before-cleanup");
     let _ = std::fs::remove_dir_all(&root);
-    eprintln!("corrupt-qcow2 phase=root-after-cleanup");
-    eprintln!("corrupt-qcow2 phase=test-service-before");
     let identity = test_service("http://127.0.0.1:8080").await?;
-    eprintln!("corrupt-qcow2 phase=test-service-after");
-    eprintln!("corrupt-qcow2 phase=store-before");
     let store = std::sync::Arc::new(o3k_store::testkit::open_memory().await?);
-    eprintln!("corrupt-qcow2 phase=store-after");
-    eprintln!("corrupt-qcow2 phase=image-open-before");
     let image_root = root.clone();
     let image = tokio::spawn(async move {
         ImageService::open_for_test(&image_root, DEFAULT_MAX_UPLOAD_BYTES, store).await
     })
     .await??;
-    eprintln!("corrupt-qcow2 phase=image-open-after");
     let state = o3k_api::AppState::new()
         .with_identity(identity)
         .with_image(image);
-    eprintln!("corrupt-qcow2 phase=state-after");
     let auth_body = serde_json::json!({"auth":{"identity":{"methods":["password"],"password":{"user":{"name":"admin","password":"password"}}},"scope":{"project":{"name":"admin"}}}});
-    eprintln!("corrupt-qcow2 phase=auth-router");
     let auth_response = o3k_api::router_with_state(state.clone())
         .oneshot(
             Request::builder()
@@ -2179,7 +2152,6 @@ async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request_inner()
         .ok_or_else(|| std::io::Error::other("token missing"))?
         .to_str()?
         .to_owned();
-    eprintln!("corrupt-qcow2 phase=auth-response");
     let create_response = o3k_api::router_with_state(state.clone())
         .oneshot(
             Request::builder()
@@ -2195,7 +2167,6 @@ async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request_inner()
     assert_eq!(create_response.status(), StatusCode::CREATED);
     let create_json: Value =
         serde_json::from_slice(&axum::body::to_bytes(create_response.into_body(), 4096).await?)?;
-    eprintln!("corrupt-qcow2 phase=create-response");
     let id = create_json["id"]
         .as_str()
         .ok_or_else(|| std::io::Error::other("image id missing"))?
@@ -2216,17 +2187,12 @@ async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request_inner()
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .body(Body::from_stream(upload_body))?;
     let upload_state = state.clone();
-    eprintln!("corrupt-qcow2 phase=upload-submit");
     let upload_response = tokio::spawn(async move {
         o3k_api::router_with_state(upload_state)
             .oneshot(upload_request)
             .await
     })
     .await??;
-    eprintln!(
-        "corrupt-qcow2 phase=upload-response status={}",
-        upload_response.status()
-    );
     assert_eq!(upload_response.status(), StatusCode::BAD_REQUEST);
     let show_response = o3k_api::router_with_state(state.clone())
         .oneshot(
@@ -2236,7 +2202,6 @@ async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request_inner()
                 .body(Body::empty())?,
         )
         .await?;
-    eprintln!("corrupt-qcow2 phase=show-response");
     let show_json: Value =
         serde_json::from_slice(&axum::body::to_bytes(show_response.into_body(), 4096).await?)?;
     assert_eq!(show_json["status"], "queued");

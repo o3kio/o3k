@@ -219,6 +219,26 @@ impl SqliteStore {
         rows.iter().map(image_metadata_from_row).collect()
     }
 
+    pub async fn list_queued_images(&self) -> Result<Vec<ImageMetadataRecord>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, name, project_id, status, visibility, container_format, disk_format, size, checksum FROM image_metadata WHERE status = 'queued' ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(StoreError::Database)?;
+        rows.iter().map(image_metadata_from_row).collect()
+    }
+
+    pub async fn list_pending_image_create_operations(&self) -> Result<Vec<String>, StoreError> {
+        let rows = sqlx::query("SELECT operation_id FROM quota_reservations WHERE state = 'pending' AND operation_id LIKE 'o3k:image:create:%'")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        rows.into_iter()
+            .map(|row| row.try_get("operation_id").map_err(StoreError::Database))
+            .collect()
+    }
+
     pub async fn get_image(
         &self,
         project_id: &str,
@@ -326,6 +346,14 @@ impl ImageRepository for SqliteStore {
 
     async fn list_images(&self, project_id: &str) -> Result<Vec<ImageMetadataRecord>, StoreError> {
         self.list_images(project_id).await
+    }
+
+    async fn list_queued_images(&self) -> Result<Vec<ImageMetadataRecord>, StoreError> {
+        self.list_queued_images().await
+    }
+
+    async fn list_pending_image_create_operations(&self) -> Result<Vec<String>, StoreError> {
+        self.list_pending_image_create_operations().await
     }
 
     async fn get_image(

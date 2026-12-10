@@ -181,6 +181,24 @@ impl ImageRepository for PostgresStore {
         rows.iter().map(parse_pg_image).collect()
     }
 
+    async fn list_queued_images(&self) -> Result<Vec<ImageMetadataRecord>, StoreError> {
+        let rows = sqlx::query("SELECT * FROM image_metadata WHERE status = 'queued' ORDER BY id")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        rows.iter().map(parse_pg_image).collect()
+    }
+
+    async fn list_pending_image_create_operations(&self) -> Result<Vec<String>, StoreError> {
+        let rows = sqlx::query("SELECT operation_id FROM quota_reservations WHERE state = 'pending' AND operation_id LIKE 'o3k:image:create:%'")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_pg_error)?;
+        rows.into_iter()
+            .map(|row| row.try_get("operation_id").map_err(map_pg_error))
+            .collect()
+    }
+
     async fn get_image(
         &self,
         project_id: &str,
