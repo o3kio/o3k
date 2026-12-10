@@ -30,6 +30,25 @@ impl ImageRepository for PostgresStore {
             .map_err(map_pg_error)?;
         Ok(())
     }
+    async fn list_image_receiving(&self) -> Result<Vec<ImageReceivingRecord>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT upload_id,image_id,project_id,temporary_path,final_path FROM image_receiving",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_pg_error)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(ImageReceivingRecord {
+                    upload_id: row.try_get("upload_id").map_err(map_pg_error)?,
+                    image_id: row.try_get("image_id").map_err(map_pg_error)?,
+                    project_id: row.try_get("project_id").map_err(map_pg_error)?,
+                    temporary_path: row.try_get("temporary_path").map_err(map_pg_error)?,
+                    final_path: row.try_get("final_path").map_err(map_pg_error)?,
+                })
+            })
+            .collect()
+    }
     async fn create_image_publication(&self, p: &ImagePublicationRecord) -> Result<(), StoreError> {
         sqlx::query("INSERT INTO image_publication (upload_id,image_id,project_id,temporary_path,final_path,checksum,size,quota_reservation_id,phase) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(p.upload_id).bind(p.image_id).bind(&p.project_id).bind(&p.temporary_path).bind(&p.final_path).bind(&p.checksum).bind(i64::try_from(p.size).map_err(|_| StoreError::Corrupt("image size exceeds PostgreSQL range".into()))?).bind(&p.quota_reservation_id).bind(&p.phase).execute(&self.pool).await.map_err(map_pg_error)?;
         Ok(())

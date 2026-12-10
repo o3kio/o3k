@@ -530,6 +530,7 @@ pub trait ImageRepository: Send + Sync + QuotaRepository {
         project_id: &str,
         upload_id: &Uuid,
     ) -> Result<(), StoreError>;
+    async fn list_image_receiving(&self) -> Result<Vec<ImageReceivingRecord>, StoreError>;
     async fn create_image_publication(
         &self,
         publication: &ImagePublicationRecord,

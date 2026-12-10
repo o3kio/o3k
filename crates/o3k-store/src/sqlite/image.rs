@@ -25,6 +25,33 @@ impl SqliteStore {
             .map_err(StoreError::Database)?;
         Ok(())
     }
+    pub async fn list_image_receiving(&self) -> Result<Vec<ImageReceivingRecord>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT upload_id,image_id,project_id,temporary_path,final_path FROM image_receiving",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(StoreError::Database)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(ImageReceivingRecord {
+                    upload_id: Uuid::parse_str(
+                        row.try_get("upload_id").map_err(StoreError::Database)?,
+                    )
+                    .map_err(|e| StoreError::Corrupt(e.to_string()))?,
+                    image_id: Uuid::parse_str(
+                        row.try_get("image_id").map_err(StoreError::Database)?,
+                    )
+                    .map_err(|e| StoreError::Corrupt(e.to_string()))?,
+                    project_id: row.try_get("project_id").map_err(StoreError::Database)?,
+                    temporary_path: row
+                        .try_get("temporary_path")
+                        .map_err(StoreError::Database)?,
+                    final_path: row.try_get("final_path").map_err(StoreError::Database)?,
+                })
+            })
+            .collect()
+    }
     pub async fn create_image_publication(
         &self,
         p: &ImagePublicationRecord,
@@ -226,6 +253,9 @@ impl SqliteStore {
 
 #[async_trait]
 impl ImageRepository for SqliteStore {
+    async fn list_image_receiving(&self) -> Result<Vec<ImageReceivingRecord>, StoreError> {
+        self.list_image_receiving().await
+    }
     async fn create_image_receiving(&self, r: &ImageReceivingRecord) -> Result<(), StoreError> {
         self.create_image_receiving(r).await
     }

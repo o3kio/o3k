@@ -223,16 +223,6 @@ impl ImageCapacityAdmission for ReservedImageCapacity {
     }
 }
 
-#[derive(Debug, Default)]
-struct UnboundedImageCapacity;
-
-impl ImageCapacityAdmission for UnboundedImageCapacity {
-    fn reserve(&self, _bytes: u64) -> Result<(), ImageError> {
-        Ok(())
-    }
-    fn release(&self, _bytes: u64) {}
-}
-
 struct CapacityHold {
     admission: Arc<dyn ImageCapacityAdmission>,
     bytes: u64,
@@ -1107,6 +1097,41 @@ impl ImageService {
     }
 
     async fn recover_publications(&self) -> Result<(), ImageError> {
+        for receiving in self
+            .inner
+            .repository
+            .list_image_receiving()
+            .await
+            .map_err(Self::map_store_error)?
+        {
+            let expected = format!(
+                "content/{}.upload-{}",
+                receiving.image_id, receiving.upload_id
+            );
+            if receiving.project_id.is_empty()
+                || receiving.temporary_path != expected
+                || receiving.final_path != format!("content/{}", receiving.image_id)
+            {
+                return Err(ImageError::InvalidPath);
+            }
+            let path = self.inner.root.join(&receiving.temporary_path);
+            if !path.starts_with(&self.inner.root) {
+                return Err(ImageError::InvalidPath);
+            }
+            if let Ok(metadata) = tokio::fs::symlink_metadata(&path).await {
+                if !metadata.file_type().is_file() {
+                    return Err(ImageError::InvalidPath);
+                }
+                tokio::fs::remove_file(&path)
+                    .await
+                    .map_err(ImageError::Storage)?;
+            }
+            self.inner
+                .repository
+                .delete_image_receiving(&receiving.project_id, &receiving.upload_id)
+                .await
+                .map_err(Self::map_store_error)?;
+        }
         for publication in self
             .inner
             .repository

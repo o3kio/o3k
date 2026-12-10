@@ -25,6 +25,12 @@ impl ImageRepository for O3kStore {
             Self::Postgres(s) => s.delete_image_receiving(project_id, upload_id).await,
         }
     }
+    async fn list_image_receiving(&self) -> Result<Vec<ImageReceivingRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.list_image_receiving().await,
+            Self::Postgres(s) => s.list_image_receiving().await,
+        }
+    }
     async fn create_image_publication(&self, p: &ImagePublicationRecord) -> Result<(), StoreError> {
         match self {
             Self::Sqlite(s) => s.create_image_publication(p).await,
