@@ -1818,42 +1818,10 @@ impl ImageService {
         auth: &AuthContext,
         id: Uuid,
     ) -> Result<ImageDownload, ImageError> {
-        let artifact = self.resolve_artifact_metadata(auth, id).await?;
-        let path = content_path(&self.inner.root, id);
-        let mut file = fs::File::open(&path).map_err(ImageError::Storage)?;
-        let mut hash = Sha256::new();
-        let mut md5 = Md5::new();
-        let mut buf = [0_u8; 64 * 1024];
-        let mut size = 0_u64;
-        loop {
-            let n = file.read(&mut buf).map_err(ImageError::Storage)?;
-            if n == 0 {
-                break;
-            }
-            size += n as u64;
-            hash.update(&buf[..n]);
-            md5.update(&buf[..n]);
-        }
-        if size != artifact.size || format!("{:x}", hash.finalize()) != artifact.checksum {
-            return Err(ImageError::ChecksumMismatch);
-        }
-        #[cfg(unix)]
-        let identity = {
-            let metadata = file.metadata().map_err(ImageError::Storage)?;
-            (metadata.dev(), metadata.ino())
-        };
-        file.seek(SeekFrom::Start(0)).map_err(ImageError::Storage)?;
-        Ok(ImageDownload {
-            id: artifact.id,
-            checksum: artifact.checksum,
-            content_md5: format!("{:x}", md5.finalize()),
-            size,
-            format: artifact.format,
-            file,
-            path,
-            #[cfg(unix)]
-            identity,
-        })
+        // The metadata resolver opens and validates one no-follow descriptor;
+        // return that descriptor directly so streaming cannot reopen a path
+        // after validation.
+        self.resolve_artifact_metadata(auth, id).await
     }
 
     /// File-backed, bounded-I/O resolution for internal execution consumers.
@@ -3219,6 +3187,39 @@ mod tests {
             service.resolve_download(&auth("project-a"), image.id).await,
             Err(ImageError::ChecksumMismatch)
         ));
+        fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn public_download_resolution_rejects_symlinked_content()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::symlink;
+
+        let path = root("download-public-symlink");
+        let store = Arc::new(o3k_store::testkit::open_memory().await?);
+        let service = ImageService::open_for_test(&path, DEFAULT_MAX_UPLOAD_BYTES, store).await?;
+        let image = service
+            .create(
+                &auth("project-a"),
+                "test".to_owned(),
+                "private".to_owned(),
+                "bare".to_owned(),
+                "raw".to_owned(),
+            )
+            .await?;
+        service.upload(&auth("project-a"), image.id, b"abc").await?;
+        let managed = path.join("content").join(image.id.to_string());
+        let foreign = path.join("foreign");
+        fs::write(&foreign, b"abc")?;
+        fs::remove_file(&managed)?;
+        symlink(&foreign, &managed)?;
+        assert!(matches!(
+            service.resolve_download(&auth("project-a"), image.id).await,
+            Err(ImageError::InvalidPath)
+        ));
+        fs::remove_file(&managed)?;
         fs::remove_dir_all(path)?;
         Ok(())
     }
