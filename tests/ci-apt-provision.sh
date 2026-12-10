@@ -63,4 +63,15 @@ O3K_CI_APT_ROOT="$root" O3K_CI_APT_REQUIRED_DOMAINS=packages.example.invalid \
   "$helper" render "$required"
 grep -R -q 'packages.example.invalid' "$required"
 
+fallback_root="$root/fallback-root"
+fallback="$root/fallback-rendered"
+mkdir -p "$fallback_root/etc"
+cat > "$fallback_root/etc/os-release" <<'EOF'
+ID=ubuntu
+VERSION_CODENAME=noble
+EOF
+O3K_CI_APT_ROOT="$fallback_root" "$helper" render "$fallback"
+grep -q '^deb https://archive.ubuntu.com/ubuntu noble main restricted universe multiverse$' "$fallback/sources.list"
+! grep -R -q 'packages.example.invalid\|dl.google.com' "$fallback"
+
 echo 'APT source hygiene tests: PASS'
