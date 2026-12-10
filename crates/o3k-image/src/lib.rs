@@ -1976,6 +1976,7 @@ impl ImageService {
         {
             return Err(ImageError::NotFound);
         }
+        let mut hash = Sha256::new();
         let mut md5 = Md5::new();
         let mut buf = [0_u8; 64 * 1024];
         loop {
@@ -1983,7 +1984,11 @@ impl ImageService {
             if n == 0 {
                 break;
             }
+            hash.update(&buf[..n]);
             md5.update(&buf[..n]);
+        }
+        if format!("{:x}", hash.finalize()) != checksum {
+            return Err(ImageError::ChecksumMismatch);
         }
         file.seek(SeekFrom::Start(0)).map_err(ImageError::Storage)?;
         #[cfg(unix)]
@@ -3188,6 +3193,31 @@ mod tests {
         assert!(matches!(
             service.resolve_artifact(&auth("project-a"), image.id).await,
             Err(ImageError::TooLarge)
+        ));
+        fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn download_resolution_rejects_same_size_tampered_content()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = root("download-tampered-same-size");
+        let store = Arc::new(o3k_store::testkit::open_memory().await?);
+        let service = ImageService::open_for_test(&path, DEFAULT_MAX_UPLOAD_BYTES, store).await?;
+        let image = service
+            .create(
+                &auth("project-a"),
+                "test".to_owned(),
+                "private".to_owned(),
+                "bare".to_owned(),
+                "raw".to_owned(),
+            )
+            .await?;
+        service.upload(&auth("project-a"), image.id, b"abc").await?;
+        fs::write(path.join("content").join(image.id.to_string()), b"xyz")?;
+        assert!(matches!(
+            service.resolve_download(&auth("project-a"), image.id).await,
+            Err(ImageError::ChecksumMismatch)
         ));
         fs::remove_dir_all(path)?;
         Ok(())
