@@ -4866,4 +4866,42 @@ esac
         let _ = fs::remove_dir_all(&path);
         Ok(())
     }
+
+    #[tokio::test]
+    async fn unknown_length_quota_rejection_cleans_staged_upload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use o3k_store::QuotaRepository;
+
+        let path = root("unknown-length-quota");
+        let store = Arc::new(o3k_store::testkit::open_memory().await?);
+        let service = ImageService::open_for_test(&path, 1024, store.clone()).await?;
+        let scope = OwnershipScope::project(ScopeId::new_unchecked("proj-unknown"), None, None);
+        store
+            .set_limit(&scope, &LimitKey::image_bytes(), LimitValue::Maximum(0))
+            .await?;
+        let auth_context = auth("proj-unknown");
+        let image = service
+            .create(
+                &auth_context,
+                "unknown".to_owned(),
+                "private".to_owned(),
+                "bare".to_owned(),
+                "raw".to_owned(),
+            )
+            .await?;
+        let mut reader = std::io::Cursor::new(b"abc".to_vec());
+        assert!(matches!(
+            service
+                .upload_reader_for_project("proj-unknown", image.id, &mut reader, None, None)
+                .await,
+            Err(ImageError::QuotaExceeded { .. })
+        ));
+        assert!(store.list_image_receiving().await?.is_empty());
+        assert!(store.list_pending_image_publications().await?.is_empty());
+        for entry in fs::read_dir(path.join("content"))? {
+            assert!(!entry?.file_name().to_string_lossy().contains("upload-"));
+        }
+        fs::remove_dir_all(path)?;
+        Ok(())
+    }
 }
