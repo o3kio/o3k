@@ -1337,7 +1337,6 @@ impl ImageService {
         let quota_res = match quota_result {
             Ok(reservation) => reservation,
             Err(error) => {
-                let _ = fs::remove_file(&temporary_path);
                 return Err(error);
             }
         };
@@ -1934,9 +1933,17 @@ impl ImageService {
             })
             .await
             .map_err(Self::map_store_error)?;
-        let mut file = tokio::fs::File::create(&temporary_path)
-            .await
-            .map_err(ImageError::Storage)?;
+        let mut file = match tokio::fs::File::create(&temporary_path).await {
+            Ok(file) => file,
+            Err(error) => {
+                let _ = self
+                    .inner
+                    .repository
+                    .delete_image_receiving(project_id, &upload_id)
+                    .await;
+                return Err(ImageError::Storage(error));
+            }
+        };
         let mut hasher = Sha256::new();
         let mut size = 0_u64;
         let mut buffer = vec![0_u8; 1024 * 1024];
@@ -1964,6 +1971,11 @@ impl ImageService {
         .await;
         if let Err(error) = result {
             let _ = tokio::fs::remove_file(&temporary_path).await;
+            let _ = self
+                .inner
+                .repository
+                .delete_image_receiving(project_id, &upload_id)
+                .await;
             return Err(error);
         }
         drop(file);
@@ -1972,6 +1984,11 @@ impl ImageService {
                 .is_some_and(|expected| expected != format!("{:x}", hasher.clone().finalize()))
         {
             let _ = fs::remove_file(&temporary_path);
+            let _ = self
+                .inner
+                .repository
+                .delete_image_receiving(project_id, &upload_id)
+                .await;
             return Err(ImageError::ChecksumMismatch);
         }
         if record.disk_format == "qcow2" {
@@ -1982,6 +1999,11 @@ impl ImageService {
             })();
             if let Err(error) = validation_result {
                 let _ = fs::remove_file(&temporary_path);
+                let _ = self
+                    .inner
+                    .repository
+                    .delete_image_receiving(project_id, &upload_id)
+                    .await;
                 return Err(error);
             }
         }
@@ -2013,6 +2035,11 @@ impl ImageService {
             Ok(reservation) => reservation,
             Err(error) => {
                 let _ = fs::remove_file(&temporary_path);
+                let _ = self
+                    .inner
+                    .repository
+                    .delete_image_receiving(project_id, &upload_id)
+                    .await;
                 return Err(error);
             }
         };
@@ -2034,6 +2061,11 @@ impl ImageService {
             .await
         {
             let _ = fs::remove_file(&temporary_path);
+            let _ = self
+                .inner
+                .repository
+                .delete_image_receiving(project_id, &upload_id)
+                .await;
             let _ = self
                 .inner
                 .repository

@@ -42,16 +42,18 @@ impl ImageRepository for PostgresStore {
         let row=sqlx::query("SELECT upload_id,image_id,project_id,temporary_path,final_path,checksum,size,quota_reservation_id,phase FROM image_publication WHERE upload_id=$1 AND project_id=$2").bind(upload_id).bind(project_id).fetch_optional(&self.pool).await.map_err(StoreError::Database)?;
         row.map(|r| {
             Ok(ImagePublicationRecord {
-                upload_id: r.try_get("upload_id")?,
-                image_id: r.try_get("image_id")?,
-                project_id: r.try_get("project_id")?,
-                temporary_path: r.try_get("temporary_path")?,
-                final_path: r.try_get("final_path")?,
-                checksum: r.try_get("checksum")?,
-                size: u64::try_from(r.try_get::<i64, _>("size")?)
+                upload_id: r.try_get("upload_id").map_err(StoreError::Database)?,
+                image_id: r.try_get("image_id").map_err(StoreError::Database)?,
+                project_id: r.try_get("project_id").map_err(StoreError::Database)?,
+                temporary_path: r.try_get("temporary_path").map_err(StoreError::Database)?,
+                final_path: r.try_get("final_path").map_err(StoreError::Database)?,
+                checksum: r.try_get("checksum").map_err(StoreError::Database)?,
+                size: u64::try_from(r.try_get::<i64, _>("size").map_err(StoreError::Database)?)
                     .map_err(|_| StoreError::Corrupt("negative image size".into()))?,
-                quota_reservation_id: r.try_get("quota_reservation_id")?,
-                phase: r.try_get("phase")?,
+                quota_reservation_id: r
+                    .try_get("quota_reservation_id")
+                    .map_err(StoreError::Database)?,
+                phase: r.try_get("phase").map_err(StoreError::Database)?,
             })
         })
         .transpose()
@@ -68,7 +70,11 @@ impl ImageRepository for PostgresStore {
         let mut out = Vec::with_capacity(rows.len());
         for r in rows {
             let p = self
-                .get_image_publication(r.try_get("project_id")?, &r.try_get("upload_id")?)
+                .get_image_publication(
+                    &r.try_get::<String, _>("project_id")
+                        .map_err(StoreError::Database)?,
+                    &r.try_get("upload_id").map_err(StoreError::Database)?,
+                )
                 .await?
                 .ok_or_else(|| StoreError::Corrupt("publication disappeared".into()))?;
             out.push(p);
