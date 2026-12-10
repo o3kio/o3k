@@ -403,12 +403,9 @@ pub(crate) async fn delete_image(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::body::Bytes;
     use o3k_kernel::{AuthContext, OwnershipScope, Principal, PrincipalId, ScopeId, UserPrincipal};
     use o3k_store::QuotaRepository;
-    use tokio::sync::mpsc;
-    use tokio_stream::wrappers::ReceiverStream;
-    use tokio_util::io::StreamReader;
+    use tokio::io::AsyncWriteExt;
 
     fn test_auth() -> AuthContext {
         AuthContext::new(
@@ -455,8 +452,7 @@ mod tests {
             )
             .await?;
 
-        let (sender, receiver) = mpsc::channel::<Result<Bytes, std::io::Error>>(2);
-        let reader = StreamReader::new(ReceiverStream::new(receiver));
+        let (mut writer, reader) = tokio::io::duplex(16);
         let request_task = tokio::spawn(upload_with_detached_worker(
             service,
             auth,
@@ -465,7 +461,7 @@ mod tests {
             Some(7),
             None,
         ));
-        sender.send(Ok(Bytes::from_static(b"par"))).await?;
+        writer.write_all(b"par").await?;
 
         let receiving = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
@@ -478,10 +474,7 @@ mod tests {
         })
         .await??;
         let upload_id = receiving[0].upload_id;
-        sender
-            .send(Err(std::io::Error::other("client disconnected")))
-            .await?;
-        drop(sender);
+        drop(writer);
         let worker_result = request_task.await??;
         assert!(worker_result.is_err());
 
