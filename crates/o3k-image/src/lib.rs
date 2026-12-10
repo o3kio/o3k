@@ -974,16 +974,16 @@ impl ImageService {
                 || publication.final_path != expected_final
                 || !is_checksum(&publication.checksum)
             {
-                continue;
+                return Err(ImageError::InvalidPath);
             }
             let relative = match publication.phase.as_str() {
                 "prepared" => &publication.temporary_path,
                 "renamed" => &publication.final_path,
-                _ => continue,
+                _ => return Err(ImageError::InvalidPath),
             };
             let target = self.inner.root.join(relative);
             if !target.starts_with(&self.inner.root) {
-                continue;
+                return Err(ImageError::InvalidPath);
             }
             if target.exists() {
                 let _ = tokio::fs::remove_file(&target).await;
@@ -1007,7 +1007,6 @@ impl ImageService {
                 )
                 .await;
         }
-        remove_temporary_files(&self.inner.root.join("content"), TemporaryKind::Upload)?;
         Ok(())
     }
 
@@ -1601,7 +1600,10 @@ impl ImageService {
         let quota_res = quota_result?;
 
         let content_path = content_path(&self.inner.root, id);
-        let temporary_path = content_path.with_extension(format!("upload-{}", Uuid::now_v7()));
+        // The upload identity is part of the durable publication intent. Generate it
+        // before opening the file so recovery names exactly the file written here.
+        let upload_id = Uuid::now_v7();
+        let temporary_path = content_path.with_extension(format!("upload-{upload_id}"));
         if let Err(error) = fs::write(&temporary_path, content) {
             let _ = fs::remove_file(&temporary_path);
             let _ = self
@@ -1804,7 +1806,6 @@ impl ImageService {
             }
         };
         let checksum = format!("{:x}", hasher.finalize());
-        let upload_id = Uuid::now_v7();
         let temporary_relative = format!("content/{}.upload-{}", id, upload_id);
         let final_relative = format!("content/{}", id);
         if let Err(error) = self
@@ -1926,6 +1927,55 @@ impl ImageService {
 
     pub async fn delete_for_project(&self, project_id: &str, id: Uuid) -> Result<(), ImageError> {
         let _guard = self.lock.lock().await;
+        // A delete may race with a publication crash window. Reconcile only the
+        // exact, owner-bound paths recorded by the canonical publication store;
+        // never sweep by filename or prefix.
+        for publication in self
+            .inner
+            .repository
+            .list_pending_image_publications()
+            .await
+            .map_err(Self::map_store_error)?
+            .into_iter()
+            .filter(|publication| {
+                publication.project_id == project_id && publication.image_id == id
+            })
+        {
+            let expected_temp = format!("content/{}.upload-{}", id, publication.upload_id);
+            let expected_final = format!("content/{}", id);
+            if publication.temporary_path != expected_temp
+                || publication.final_path != expected_final
+            {
+                return Err(ImageError::InvalidPath);
+            }
+            for relative in [&publication.temporary_path, &publication.final_path] {
+                let path = self.inner.root.join(relative);
+                if !path.starts_with(&self.inner.root) {
+                    return Err(ImageError::InvalidPath);
+                }
+                if path.exists() {
+                    fs::remove_file(path).map_err(ImageError::Storage)?;
+                }
+            }
+            if let Ok(reservation) = ReservationId::parse(publication.quota_reservation_id.clone())
+            {
+                let _ = self
+                    .inner
+                    .repository
+                    .release_reservation(&reservation)
+                    .await;
+            }
+            self.inner
+                .repository
+                .transition_image_publication(
+                    project_id,
+                    &publication.upload_id,
+                    &publication.phase,
+                    "recovered",
+                )
+                .await
+                .map_err(Self::map_store_error)?;
+        }
         self.inner
             .repository
             .delete_image(project_id, &id)
@@ -2379,8 +2429,47 @@ mod tests {
         fs::write(&unrelated, b"keep")?;
         let store = Arc::new(o3k_store::testkit::open_memory().await?);
         let _service = ImageService::open_for_test(&path, 1024, store).await?;
-        assert!(!stale.exists());
+        // Without a durable publication intent this file is not provably
+        // campaign-owned, so restart recovery must preserve it.
+        assert!(stale.exists());
         assert_eq!(fs::read(&unrelated)?, b"keep");
+        fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publication_recovery_removes_exact_prepared_and_renamed_paths()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = root("publication-crash-windows");
+        let _ = fs::remove_dir_all(&path);
+        let store = Arc::new(o3k_store::testkit::open_memory().await?);
+        for phase in ["prepared", "renamed"] {
+            let image_id = Uuid::now_v7();
+            let upload_id = Uuid::now_v7();
+            let relative = if phase == "prepared" {
+                format!("content/{image_id}.upload-{upload_id}")
+            } else {
+                format!("content/{image_id}")
+            };
+            let absolute = path.join(&relative);
+            fs::create_dir_all(absolute.parent().expect("content parent"))?;
+            fs::write(&absolute, b"crash-window")?;
+            store
+                .create_image_publication(&ImagePublicationRecord {
+                    upload_id,
+                    image_id,
+                    project_id: "project-a".to_owned(),
+                    temporary_path: format!("content/{image_id}.upload-{upload_id}"),
+                    final_path: format!("content/{image_id}"),
+                    checksum: format!("{:x}", Sha256::digest(b"crash-window")),
+                    size: 12,
+                    quota_reservation_id: "reservation-missing".to_owned(),
+                    phase: phase.to_owned(),
+                })
+                .await?;
+        }
+        let _service = ImageService::open_for_test(&path, 1024, store).await?;
+        assert!(!fs::read_dir(path.join("content"))?.next().is_some());
         fs::remove_dir_all(path)?;
         Ok(())
     }
