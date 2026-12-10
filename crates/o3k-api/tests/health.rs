@@ -2134,7 +2134,8 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload_inn
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request()
 -> Result<(), Box<dyn std::error::Error>> {
-    Box::pin(glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request_inner()).await
+    Box::pin(async { glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request_inner().await })
+        .await
 }
 
 async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request_inner()
