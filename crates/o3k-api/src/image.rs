@@ -330,16 +330,22 @@ pub(crate) async fn upload_image(
     // a spawned task then continues consuming the body and lets
     // `upload_reader` run its normal cleanup path. Runtime shutdown still
     // relies on the durable receiving record and startup reconciliation.
-    match upload_with_detached_worker(
-        Arc::clone(service),
-        auth,
-        id,
-        reader,
-        declared_size,
-        declared_checksum,
-    )
-    .await
-    {
+    let task = tokio::spawn({
+        let service = Arc::clone(service);
+        let auth = auth.clone();
+        async move {
+            service
+                .upload_reader(
+                    &auth,
+                    id,
+                    reader,
+                    declared_size,
+                    declared_checksum.as_deref(),
+                )
+                .await
+        }
+    });
+    match task.await {
         Ok(Ok(_)) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(error)) => image_error(error),
         Err(error) => {
@@ -351,31 +357,6 @@ pub(crate) async fn upload_image(
             )
         }
     }
-}
-
-async fn upload_with_detached_worker<R>(
-    service: Arc<o3k_image::ImageService>,
-    auth: o3k_kernel::AuthContext,
-    id: uuid::Uuid,
-    reader: R,
-    declared_size: Option<u64>,
-    declared_checksum: Option<String>,
-) -> Result<Result<ImageRecord, ImageError>, tokio::task::JoinError>
-where
-    R: tokio::io::AsyncRead + Unpin + Send + 'static,
-{
-    tokio::spawn(async move {
-        service
-            .upload_reader(
-                &auth,
-                id,
-                reader,
-                declared_size,
-                declared_checksum.as_deref(),
-            )
-            .await
-    })
-    .await
 }
 
 pub(crate) async fn delete_image(
@@ -397,110 +378,5 @@ pub(crate) async fn delete_image(
     match service.delete(&auth, id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => image_error(error),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use o3k_kernel::{AuthContext, OwnershipScope, Principal, PrincipalId, ScopeId, UserPrincipal};
-    use o3k_store::QuotaRepository;
-    use tokio::io::AsyncWriteExt;
-
-    fn test_auth() -> AuthContext {
-        AuthContext::new(
-            Principal::User(UserPrincipal::new(
-                PrincipalId::new_unchecked("admin-user"),
-                "admin",
-                None,
-            )),
-            OwnershipScope::project(
-                ScopeId::new_unchecked("admin-project"),
-                Some("admin".to_owned()),
-                None,
-            ),
-            vec!["admin".to_owned(), "member".to_owned()],
-            0,
-            u64::MAX,
-            "upload-cancel-audit",
-            "upload-cancel-request",
-            None,
-        )
-    }
-
-    #[tokio::test]
-    async fn disconnected_body_cleans_receiving_upload() -> Result<(), Box<dyn std::error::Error>> {
-        let root =
-            std::env::temp_dir().join(format!("o3k-api-image-disconnect-{}", uuid::Uuid::now_v7()));
-        let store = Arc::new(o3k_store::testkit::open_memory().await?);
-        let service = Arc::new(
-            o3k_image::ImageService::open_for_test(
-                &root,
-                o3k_image::DEFAULT_MAX_UPLOAD_BYTES,
-                store.clone(),
-            )
-            .await?,
-        );
-        let auth = test_auth();
-        let image = service
-            .create(
-                &auth,
-                "cancelled-image".to_owned(),
-                "private".to_owned(),
-                "bare".to_owned(),
-                "raw".to_owned(),
-            )
-            .await?;
-
-        let (mut writer, reader) = tokio::io::duplex(16);
-        let request_task = tokio::spawn(upload_with_detached_worker(
-            service,
-            auth,
-            image.id,
-            reader,
-            Some(7),
-            None,
-        ));
-        writer.write_all(b"par").await?;
-
-        let receiving = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                let rows = store.list_image_receiving().await?;
-                if !rows.is_empty() {
-                    return Ok::<_, o3k_store::StoreError>(rows);
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await??;
-        let upload_id = receiving[0].upload_id;
-        drop(writer);
-        let worker_result = request_task.await??;
-        assert!(worker_result.is_err());
-
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                if store.list_image_receiving().await?.is_empty() {
-                    return Ok::<_, o3k_store::StoreError>(());
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await??;
-        assert!(store.list_pending_image_publications().await?.is_empty());
-        let operation_id = format!("o3k:image:upload:{upload_id}");
-        let reservation = store
-            .get_reservation_for_operation(&operation_id)
-            .await?
-            .ok_or_else(|| std::io::Error::other("upload reservation missing after cleanup"))?;
-        assert_eq!(reservation.state, o3k_kernel::ReservationState::Released);
-        let content = root.join("content");
-        if let Ok(entries) = std::fs::read_dir(content) {
-            for entry in entries {
-                assert!(!entry?.file_name().to_string_lossy().contains("upload-"));
-            }
-        }
-        std::fs::remove_dir_all(root)?;
-        Ok(())
     }
 }

@@ -2843,6 +2843,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn interrupted_stream_releases_reservation_and_temporary_content()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = root("stream-interrupted");
+        let store = Arc::new(o3k_store::testkit::open_memory().await?);
+        let service =
+            ImageService::open_for_test(&path, DEFAULT_MAX_UPLOAD_BYTES, store.clone()).await?;
+        let image = service
+            .create(
+                &auth("project-a"),
+                "interrupted".to_owned(),
+                "private".to_owned(),
+                "bare".to_owned(),
+                "raw".to_owned(),
+            )
+            .await?;
+
+        let (mut writer, reader) = tokio::io::duplex(16);
+        let upload = tokio::spawn(async move {
+            service
+                .upload_reader_for_project("project-a", image.id, reader, Some(7), None)
+                .await
+        });
+        tokio::io::AsyncWriteExt::write_all(&mut writer, b"par").await?;
+
+        let receiving = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let rows = store.list_image_receiving().await?;
+                if !rows.is_empty() {
+                    return Ok::<_, StoreError>(rows);
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await??;
+        let upload_id = receiving[0].upload_id;
+        drop(writer);
+
+        let upload_result = upload.await?;
+        assert!(matches!(upload_result, Err(ImageError::ChecksumMismatch)));
+        assert!(store.list_image_receiving().await?.is_empty());
+        assert!(store.list_pending_image_publications().await?.is_empty());
+        let operation_id = format!("o3k:image:upload:{upload_id}");
+        let reservation = store
+            .get_reservation_for_operation(&operation_id)
+            .await?
+            .ok_or_else(|| std::io::Error::other("upload reservation missing after cleanup"))?;
+        assert_eq!(reservation.state, o3k_kernel::ReservationState::Released);
+        for entry in fs::read_dir(path.join("content"))? {
+            assert!(!entry?.file_name().to_string_lossy().contains("upload-"));
+        }
+        fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn streaming_upload_rejects_declared_size_above_configured_limit_before_body_read()
     -> Result<(), Box<dyn std::error::Error>> {
         let path = root("stream-limit");
