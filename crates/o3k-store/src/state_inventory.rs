@@ -334,6 +334,8 @@ pub const REPOSITORY_FAMILIES: &[RepositoryFamily] = &[
             "artifact_transfers",
             "image_metadata",
             "image_overlay_ownership",
+            "image_publication",
+            "image_receiving",
         ],
     },
     RepositoryFamily {

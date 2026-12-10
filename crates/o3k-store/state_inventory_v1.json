@@ -1414,6 +1414,18 @@
           "definition_sha256": "7877b5f3364b20c14590c23ea522ec9feedc5fb9c8682832cf37d9838ad052bb"
         },
         {
+          "kind": "table",
+          "schema": "main",
+          "name": "image_publication",
+          "definition_sha256": "764e7f713a9520dcae214f7ccd38104fa29ede6a915cd266978b7a85fcd01eff"
+        },
+        {
+          "kind": "table",
+          "schema": "main",
+          "name": "image_receiving",
+          "definition_sha256": "f5be7019a7f132643df68ae83e7404d00057e8ed0f08a4e446ed23f6a7745f2c"
+        },
+        {
           "kind": "index",
           "schema": "main",
           "name": "artifact_transfers_agent_epoch_idx",
@@ -1436,6 +1448,18 @@
           "schema": "main",
           "name": "idx_image_metadata_project",
           "definition_sha256": "909316b562e042350dcdafd1a5eee1a58383d659f553bdb7e7a32ce5d435811a"
+        },
+        {
+          "kind": "index",
+          "schema": "main",
+          "name": "idx_image_publication_phase",
+          "definition_sha256": "f742ded3c011b801056b6606f2e34d41d845325b00bc7927e78610fa49cc678f"
+        },
+        {
+          "kind": "index",
+          "schema": "main",
+          "name": "idx_image_receiving_project",
+          "definition_sha256": "c281d1f92b6502b31016430b92d9eb014efcae2d38935eba9c10e638e5ea7d51"
         },
         {
           "kind": "index",
@@ -1476,6 +1500,18 @@
           "definition_sha256": "7877b5f3364b20c14590c23ea522ec9feedc5fb9c8682832cf37d9838ad052bb"
         },
         {
+          "kind": "table",
+          "schema": "public",
+          "name": "image_publication",
+          "definition_sha256": "db255e6844aa1638e7202007cf3c83d61d9adf821f4ccbd06feb433a674f58c7"
+        },
+        {
+          "kind": "table",
+          "schema": "public",
+          "name": "image_receiving",
+          "definition_sha256": "6da35c5d02ed4f50bee1c6175359ddcdf301178a72c4bfd88fac1025f199ef91"
+        },
+        {
           "kind": "index",
           "schema": "public",
           "name": "artifact_transfers_agent_epoch_idx",
@@ -1502,6 +1538,18 @@
         {
           "kind": "index",
           "schema": "public",
+          "name": "idx_image_publication_phase",
+          "definition_sha256": "f742ded3c011b801056b6606f2e34d41d845325b00bc7927e78610fa49cc678f"
+        },
+        {
+          "kind": "index",
+          "schema": "public",
+          "name": "idx_image_receiving_project",
+          "definition_sha256": "c281d1f92b6502b31016430b92d9eb014efcae2d38935eba9c10e638e5ea7d51"
+        },
+        {
+          "kind": "index",
+          "schema": "public",
           "name": "image_overlay_ownership_base_ref_idx",
           "definition_sha256": "6895604e1b9a8164cc10b8c0157b5b3afdcffe50d9b71de63bf1797d9cd2b7d5"
         },
@@ -1523,7 +1571,11 @@
         "0008_artifact_transfers",
         "0009_image_overlay_ownership",
         "0010_artifact_transfer_expiry",
-        "0015_image_metadata"
+        "0015_image_metadata",
+        "0061_image_publication",
+        "0062_image_receiving",
+        "0063_image_receiving_expectations",
+        "0064_image_receiving_file_identity"
       ]
     },
     {
