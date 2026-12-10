@@ -271,6 +271,38 @@ fn open_verified_download(path: &Path, identity: (u64, u64)) -> Result<fs::File,
     Ok(file)
 }
 
+/// Open a managed content entry without following a final symlink. Callers
+/// validate the returned descriptor's metadata and digest before publishing it
+/// to a consumer, so the checks and subsequent stream refer to one inode.
+fn open_managed_download(path: &Path) -> Result<fs::File, ImageError> {
+    #[cfg(unix)]
+    {
+        let parent = path.parent().ok_or(ImageError::InvalidPath)?;
+        let name = path.file_name().ok_or(ImageError::InvalidPath)?;
+        let directory = rustix::fs::open(
+            parent,
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::DIRECTORY
+                | rustix::fs::OFlags::CLOEXEC
+                | rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|_| ImageError::InvalidPath)?;
+        let descriptor = rustix::fs::openat(
+            &directory,
+            name,
+            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|_| ImageError::InvalidPath)?;
+        Ok(fs::File::from(descriptor))
+    }
+    #[cfg(not(unix))]
+    {
+        fs::File::open(path).map_err(ImageError::Storage)
+    }
+}
+
 impl ImageDownload {
     /// Reopen the already-authorized managed content from offset zero. The
     /// path remains private to the image service boundary. On Unix, open the
@@ -683,7 +715,7 @@ impl ImageCache {
             return Err(ImageError::ChecksumMismatch);
         }
 
-        let mut file = fs::File::open(&path).map_err(ImageError::Storage)?;
+        let mut file = open_managed_download(&path)?;
         let opened_metadata = file.metadata().map_err(ImageError::Storage)?;
         if !opened_metadata.file_type().is_file() || opened_metadata.len() != expected_size {
             return Err(ImageError::ChecksumMismatch);
@@ -1847,12 +1879,12 @@ impl ImageService {
             return Err(ImageError::NotFound);
         }
         let path = content_path(&self.inner.root, id);
-        let meta = fs::symlink_metadata(&path).map_err(ImageError::Storage)?;
+        let mut file = open_managed_download(&path)?;
+        let meta = file.metadata().map_err(ImageError::Storage)?;
         if !meta.file_type().is_file() || meta.len() != size || size > self.max_upload_bytes as u64
         {
             return Err(ImageError::NotFound);
         }
-        let mut file = fs::File::open(&path).map_err(ImageError::Storage)?;
         let mut hash = Sha256::new();
         let mut md5 = Md5::new();
         let mut buf = [0_u8; 64 * 1024];
@@ -1934,14 +1966,14 @@ impl ImageService {
             return Err(ImageError::NotFound);
         }
         let path = content_path(&self.inner.root, id);
-        let meta = fs::symlink_metadata(&path).map_err(ImageError::Storage)?;
+        let mut file = open_managed_download(&path)?;
+        let meta = file.metadata().map_err(ImageError::Storage)?;
         if !meta.file_type().is_file()
             || meta.len() != size
             || meta.len() > self.max_upload_bytes as u64
         {
             return Err(ImageError::NotFound);
         }
-        let mut file = fs::File::open(&path).map_err(ImageError::Storage)?;
         let mut md5 = Md5::new();
         let mut buf = [0_u8; 64 * 1024];
         loop {
@@ -2822,6 +2854,30 @@ mod tests {
             Err(ImageError::InvalidPath)
         ));
         assert_eq!(fs::read(&foreign)?, b"foreign bytes");
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn initial_download_open_rejects_symlink_before_validation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::symlink;
+
+        let directory = root("download-initial-symlink");
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory)?;
+        let managed = directory.join("managed-image");
+        let foreign = directory.join("foreign-image");
+        fs::write(&foreign, b"foreign bytes")?;
+        symlink(&foreign, &managed)?;
+
+        assert!(matches!(
+            open_managed_download(&managed),
+            Err(ImageError::InvalidPath)
+        ));
+        assert_eq!(fs::read(&foreign)?, b"foreign bytes");
+        fs::remove_file(&managed)?;
         fs::remove_dir_all(directory)?;
         Ok(())
     }
