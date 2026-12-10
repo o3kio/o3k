@@ -2059,6 +2059,10 @@ impl ImageService {
         }
         let scope =
             OwnershipScope::project(ScopeId::new_unchecked(project_id.to_owned()), None, None);
+        // Allocate the upload identity before quota reservation so retries use
+        // a fresh, recoverable operation identity.
+        let upload_id = Uuid::now_v7();
+        let op_id = format!("o3k:image:upload:{}", upload_id);
         let amounts = vec![ResourceAmount::new(
             LimitKey::image_bytes(),
             content.len() as u64,
@@ -2088,8 +2092,6 @@ impl ImageService {
         let content_path = content_path(&self.inner.root, id);
         // The upload identity is part of the durable publication intent. Generate it
         // before opening the file so recovery names exactly the file written here.
-        let upload_id = Uuid::now_v7();
-        let op_id = format!("o3k:image:upload:{}", upload_id);
         let temporary_path = content_path.with_extension(format!("upload-{upload_id}"));
         if let Err(error) = fs::write(&temporary_path, content) {
             let _ = fs::remove_file(&temporary_path);
@@ -2224,12 +2226,12 @@ impl ImageService {
         };
         let scope =
             OwnershipScope::project(ScopeId::new_unchecked(project_id.to_owned()), None, None);
-        let op_id = format!("o3k:image:upload:{}:{}", project_id, id);
         let mut pre_reserved: Option<Reservation> = None;
         // Allocate the durable publication identity before touching the
         // filesystem. The same identifier names the temporary file and the
         // repository record, so restart reconciliation can prove ownership.
         let upload_id = Uuid::now_v7();
+        let op_id = format!("o3k:image:upload:{}", upload_id);
         let content_path = content_path(&self.inner.root, id);
         let temporary_path = content_path.with_extension(format!("upload-{upload_id}"));
         let temporary_relative = format!("content/{}.upload-{}", id, upload_id);
