@@ -38,6 +38,13 @@ URIs: mirror+file:/etc/apt/untrusted-mirrors.txt
 Suites: noble
 Components: main
 EOF
+cat > "$root/etc/apt/sources.list.d/untrusted-continuation.sources" <<'EOF'
+Types: deb
+URIs: http://archive.ubuntu.com/ubuntu
+ https://packages.example.invalid/ubuntu
+Suites: noble
+Components: main
+EOF
 
 rendered="$root/rendered.list"
 O3K_CI_APT_ROOT="$root" "$helper" render "$rendered"

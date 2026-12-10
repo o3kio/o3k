@@ -39,8 +39,19 @@ source_allowed() {
     mapfile -t urls < <(
       awk '
         /^[[:space:]]*#/ { next }
-        /^[[:space:]]*URIs:[[:space:]]*/ {
-          sub(/^[[:space:]]*URIs:[[:space:]]*/, "")
+        /^[[:space:]]*$/ { in_uris = 0; next }
+        /^[[:space:]]/ {
+          if (in_uris) {
+            sub(/^[[:space:]]+/, "")
+            count = split($0, values, /[[:space:]]+/)
+            for (i = 1; i <= count; i++) if (values[i] != "") print values[i]
+          }
+          next
+        }
+        {
+          in_uris = (tolower($0) ~ /^uris:[[:space:]]*/)
+          if (!in_uris) next
+          sub(/^[^:]+:[[:space:]]*/, "")
           count = split($0, values, /[[:space:]]+/)
           for (i = 1; i <= count; i++) if (values[i] != "") print values[i]
         }
