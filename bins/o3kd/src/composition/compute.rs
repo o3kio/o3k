@@ -10,7 +10,6 @@ use o3k_provider::{
     ResolvedConfigDrive, ResolvedCreateArtifact, ResolvedCreateInputs, ResolvedCreateResolver,
 };
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;

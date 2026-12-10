@@ -319,6 +319,7 @@ run() {
   printf '%s\n' "$image_sha" >"$OUT/image.sha256"
   if ! curl --config "$IMAGE_CFG" --fail-with-body --silent --show-error \
     -X PUT "$image_endpoint/images/$image_id/file" \
+    -H 'Content-Type:' \
     -H 'Content-Type: application/octet-stream' --data-binary "@$image_file" \
     >"$OUT/image-upload.json"; then
     rm -f -- "$IMAGE_CFG"
