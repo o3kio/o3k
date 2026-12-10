@@ -488,6 +488,8 @@ pub struct ImageReceivingRecord {
     pub final_path: String,
     pub expected_size: Option<u64>,
     pub expected_checksum: Option<String>,
+    pub file_device: Option<u64>,
+    pub file_inode: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

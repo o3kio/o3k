@@ -69,6 +69,16 @@ async fn verify_and_remove_file(path: &Path, size: u64, checksum: &str) -> Resul
     fs::remove_file(path).map_err(ImageError::Storage)
 }
 
+fn remove_owned_partial(path: &Path, device: u64, inode: u64) -> Result<(), ImageError> {
+    let file = fs::File::open(path).map_err(ImageError::Storage)?;
+    let metadata = file.metadata().map_err(ImageError::Storage)?;
+    #[cfg(unix)]
+    if metadata.dev() != device || metadata.ino() != inode {
+        return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+    }
+    fs::remove_file(path).map_err(ImageError::Storage)
+}
+
 mod execution;
 
 use execution::{
@@ -1169,6 +1179,17 @@ impl ImageService {
                     receiving.expected_size,
                     receiving.expected_checksum.as_deref(),
                 ) else {
+                    if let (Some(device), Some(inode)) =
+                        (receiving.file_device, receiving.file_inode)
+                    {
+                        remove_owned_partial(&path, device, inode)?;
+                        self.inner
+                            .repository
+                            .delete_image_receiving(&receiving.project_id, &receiving.upload_id)
+                            .await
+                            .map_err(Self::map_store_error)?;
+                        continue;
+                    }
                     return Err(ImageError::CorruptMetadata(corrupt_metadata()));
                 };
                 verify_and_remove_file(&path, expected_size, expected_checksum).await?;
@@ -2120,6 +2141,8 @@ impl ImageService {
                 final_path: final_relative.clone(),
                 expected_size: declared_size,
                 expected_checksum: declared_checksum.map(str::to_owned),
+                file_device: None,
+                file_inode: None,
             })
             .await
             .map_err(Self::map_store_error)?;

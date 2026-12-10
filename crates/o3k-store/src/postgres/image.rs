@@ -14,7 +14,7 @@ use super::{
 #[async_trait]
 impl ImageRepository for PostgresStore {
     async fn create_image_receiving(&self, r: &ImageReceivingRecord) -> Result<(), StoreError> {
-        sqlx::query("INSERT INTO image_receiving (upload_id,image_id,project_id,temporary_path,final_path,expected_size,expected_checksum) VALUES ($1,$2,$3,$4,$5,$6,$7)").bind(r.upload_id).bind(r.image_id).bind(&r.project_id).bind(&r.temporary_path).bind(&r.final_path).bind(r.expected_size.map(|v| i64::try_from(v).unwrap_or(i64::MAX))).bind(&r.expected_checksum).execute(&self.pool).await.map_err(map_pg_error)?;
+        sqlx::query("INSERT INTO image_receiving (upload_id,image_id,project_id,temporary_path,final_path,expected_size,expected_checksum,file_device,file_inode) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(r.upload_id).bind(r.image_id).bind(&r.project_id).bind(&r.temporary_path).bind(&r.final_path).bind(r.expected_size.map(|v| i64::try_from(v).unwrap_or(i64::MAX))).bind(&r.expected_checksum).bind(r.file_device.map(|v| i64::try_from(v).unwrap_or(i64::MAX))).bind(r.file_inode.map(|v| i64::try_from(v).unwrap_or(i64::MAX))).execute(&self.pool).await.map_err(map_pg_error)?;
         Ok(())
     }
     async fn delete_image_receiving(
@@ -32,7 +32,7 @@ impl ImageRepository for PostgresStore {
     }
     async fn list_image_receiving(&self) -> Result<Vec<ImageReceivingRecord>, StoreError> {
         let rows = sqlx::query(
-            "SELECT upload_id,image_id,project_id,temporary_path,final_path,expected_size,expected_checksum FROM image_receiving",
+            "SELECT upload_id,image_id,project_id,temporary_path,final_path,expected_size,expected_checksum,file_device,file_inode FROM image_receiving",
         )
         .fetch_all(&self.pool)
         .await
@@ -54,6 +54,23 @@ impl ImageRepository for PostgresStore {
                         })
                         .transpose()?,
                     expected_checksum: row.try_get("expected_checksum").map_err(map_pg_error)?,
+                    file_device: row
+                        .try_get::<Option<i64>, _>("file_device")
+                        .map_err(map_pg_error)?
+                        .map(|v| {
+                            u64::try_from(v).map_err(|_| {
+                                StoreError::Corrupt("negative receiving device".into())
+                            })
+                        })
+                        .transpose()?,
+                    file_inode: row
+                        .try_get::<Option<i64>, _>("file_inode")
+                        .map_err(map_pg_error)?
+                        .map(|v| {
+                            u64::try_from(v)
+                                .map_err(|_| StoreError::Corrupt("negative receiving inode".into()))
+                        })
+                        .transpose()?,
                 })
             })
             .collect()
