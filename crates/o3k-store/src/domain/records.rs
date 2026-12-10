@@ -480,6 +480,15 @@ pub struct ImagePublicationRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageReceivingRecord {
+    pub upload_id: Uuid,
+    pub image_id: Uuid,
+    pub project_id: String,
+    pub temporary_path: String,
+    pub final_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkRecord {
     pub id: Uuid,
     pub name: String,

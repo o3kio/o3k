@@ -12,7 +12,9 @@ use o3k_kernel::{
     ResourceAmount, ResourceId, ResourceTarget, ResourceType, ScopeId, ServiceNamespace,
     StaticAuthorizer,
 };
-use o3k_store::{ImageMetadataRecord, ImagePublicationRecord, ImageRepository, StoreError};
+use o3k_store::{
+    ImageMetadataRecord, ImagePublicationRecord, ImageReceivingRecord, ImageRepository, StoreError,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -1919,6 +1921,19 @@ impl ImageService {
         let upload_id = Uuid::now_v7();
         let content_path = content_path(&self.inner.root, id);
         let temporary_path = content_path.with_extension(format!("upload-{upload_id}"));
+        let temporary_relative = format!("content/{}.upload-{}", id, upload_id);
+        let final_relative = format!("content/{}", id);
+        self.inner
+            .repository
+            .create_image_receiving(&ImageReceivingRecord {
+                upload_id,
+                image_id: id,
+                project_id: project_id.to_owned(),
+                temporary_path: temporary_relative.clone(),
+                final_path: final_relative.clone(),
+            })
+            .await
+            .map_err(Self::map_store_error)?;
         let mut file = tokio::fs::File::create(&temporary_path)
             .await
             .map_err(ImageError::Storage)?;
@@ -2002,8 +2017,6 @@ impl ImageService {
             }
         };
         let checksum = format!("{:x}", hasher.finalize());
-        let temporary_relative = format!("content/{}.upload-{}", id, upload_id);
-        let final_relative = format!("content/{}", id);
         if let Err(error) = self
             .inner
             .repository
@@ -2028,6 +2041,11 @@ impl ImageService {
                 .await;
             return Err(Self::map_store_error(error));
         }
+        let _ = self
+            .inner
+            .repository
+            .delete_image_receiving(project_id, &upload_id)
+            .await;
         if let Err(error) = fs::rename(&temporary_path, &content_path) {
             let _ = fs::remove_file(&temporary_path);
             let _ = self

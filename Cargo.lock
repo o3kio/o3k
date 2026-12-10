@@ -2106,6 +2106,7 @@ dependencies = [
  "futures-util",
  "o3k-kernel",
  "o3k-store",
+ "rustix 0.38.44",
  "serde",
  "serde_json",
  "sha2 0.10.9",

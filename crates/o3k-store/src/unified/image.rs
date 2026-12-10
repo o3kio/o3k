@@ -1,12 +1,30 @@
 use async_trait::async_trait;
 use uuid::Uuid;
 
-use crate::{ImageMetadataRecord, ImagePublicationRecord, ImageRepository, StoreError};
+use crate::{
+    ImageMetadataRecord, ImagePublicationRecord, ImageReceivingRecord, ImageRepository, StoreError,
+};
 
 use super::O3kStore;
 
 #[async_trait]
 impl ImageRepository for O3kStore {
+    async fn create_image_receiving(&self, r: &ImageReceivingRecord) -> Result<(), StoreError> {
+        match self {
+            Self::Sqlite(s) => s.create_image_receiving(r).await,
+            Self::Postgres(s) => s.create_image_receiving(r).await,
+        }
+    }
+    async fn delete_image_receiving(
+        &self,
+        project_id: &str,
+        upload_id: &Uuid,
+    ) -> Result<(), StoreError> {
+        match self {
+            Self::Sqlite(s) => s.delete_image_receiving(project_id, upload_id).await,
+            Self::Postgres(s) => s.delete_image_receiving(project_id, upload_id).await,
+        }
+    }
     async fn create_image_publication(&self, p: &ImagePublicationRecord) -> Result<(), StoreError> {
         match self {
             Self::Sqlite(s) => s.create_image_publication(p).await,

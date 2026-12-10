@@ -10,15 +10,16 @@ use crate::domain::records::{
     CanonicalOperationLifecycleUpdate, CanonicalRealmBindingRecord, CloudProfileRecord,
     EnrollmentGrantRecord, EnrollmentResultRecord, FabricHostTransportIdentityRecord,
     FederatedBindingRecord, GovernanceCredentialRecord, ImageMetadataRecord,
-    ImagePublicationRecord, KeypairRecord, KeystoneDomainRecord, KeystoneEndpointRecord,
-    KeystoneProjectRecord, KeystoneRegionRecord, KeystoneRoleAssignmentRecord, KeystoneRoleRecord,
-    KeystoneServiceRecord, KeystoneUserRecord, NetworkAddressAllocationRecord, NetworkIntentRecord,
-    NetworkRecord, OperatorAssignmentRecord, PlacementAllocationRecord, PlacementCapacitySummary,
-    PlacementIntentRecord, PlacementInventoryRecord, PlacementProviderRecord,
-    PlacementProviderStateRecord, PlacementReconcileRecord, PortRecord,
-    RemoteEnrollmentCredentialRecord, RemoteEnrollmentGrantRecord, RemoteHostReplacementRecord,
-    ResourceRecord, SecurityGroupBindingRecord, SecurityGroupRecord, SecurityGroupRuleRecord,
-    SubnetRecord, VolumeAttachmentRecord,
+    ImagePublicationRecord, ImageReceivingRecord, KeypairRecord, KeystoneDomainRecord,
+    KeystoneEndpointRecord, KeystoneProjectRecord, KeystoneRegionRecord,
+    KeystoneRoleAssignmentRecord, KeystoneRoleRecord, KeystoneServiceRecord, KeystoneUserRecord,
+    NetworkAddressAllocationRecord, NetworkIntentRecord, NetworkRecord, OperatorAssignmentRecord,
+    PlacementAllocationRecord, PlacementCapacitySummary, PlacementIntentRecord,
+    PlacementInventoryRecord, PlacementProviderRecord, PlacementProviderStateRecord,
+    PlacementReconcileRecord, PortRecord, RemoteEnrollmentCredentialRecord,
+    RemoteEnrollmentGrantRecord, RemoteHostReplacementRecord, ResourceRecord,
+    SecurityGroupBindingRecord, SecurityGroupRecord, SecurityGroupRuleRecord, SubnetRecord,
+    VolumeAttachmentRecord,
 };
 use crate::port::durable::DurableStore;
 use crate::quota::QuotaRepository;
@@ -520,6 +521,15 @@ pub trait VolumeAttachmentRepository: Send + Sync {
 /// the concrete `SqliteStore` adapter.
 #[async_trait]
 pub trait ImageRepository: Send + Sync + QuotaRepository {
+    async fn create_image_receiving(
+        &self,
+        receiving: &ImageReceivingRecord,
+    ) -> Result<(), StoreError>;
+    async fn delete_image_receiving(
+        &self,
+        project_id: &str,
+        upload_id: &Uuid,
+    ) -> Result<(), StoreError>;
     async fn create_image_publication(
         &self,
         publication: &ImagePublicationRecord,

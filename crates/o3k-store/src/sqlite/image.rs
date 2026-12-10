@@ -3,9 +3,28 @@ use async_trait::async_trait;
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::{ImageMetadataRecord, ImagePublicationRecord, ImageRepository, StoreError};
+use crate::{
+    ImageMetadataRecord, ImagePublicationRecord, ImageReceivingRecord, ImageRepository, StoreError,
+};
 
 impl SqliteStore {
+    pub async fn create_image_receiving(&self, r: &ImageReceivingRecord) -> Result<(), StoreError> {
+        sqlx::query("INSERT INTO image_receiving (upload_id,image_id,project_id,temporary_path,final_path) VALUES (?,?,?,?,?)").bind(r.upload_id.to_string()).bind(r.image_id.to_string()).bind(&r.project_id).bind(&r.temporary_path).bind(&r.final_path).execute(&self.pool).await.map_err(StoreError::Database)?;
+        Ok(())
+    }
+    pub async fn delete_image_receiving(
+        &self,
+        project_id: &str,
+        upload_id: &Uuid,
+    ) -> Result<(), StoreError> {
+        sqlx::query("DELETE FROM image_receiving WHERE upload_id=? AND project_id=?")
+            .bind(upload_id.to_string())
+            .bind(project_id)
+            .execute(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        Ok(())
+    }
     pub async fn create_image_publication(
         &self,
         p: &ImagePublicationRecord,
@@ -193,6 +212,16 @@ impl SqliteStore {
 
 #[async_trait]
 impl ImageRepository for SqliteStore {
+    async fn create_image_receiving(&self, r: &ImageReceivingRecord) -> Result<(), StoreError> {
+        self.create_image_receiving(r).await
+    }
+    async fn delete_image_receiving(
+        &self,
+        project_id: &str,
+        upload_id: &Uuid,
+    ) -> Result<(), StoreError> {
+        self.delete_image_receiving(project_id, upload_id).await
+    }
     async fn create_image_publication(&self, p: &ImagePublicationRecord) -> Result<(), StoreError> {
         self.create_image_publication(p).await
     }

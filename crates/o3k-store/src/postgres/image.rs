@@ -2,7 +2,9 @@ use async_trait::async_trait;
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::{ImageMetadataRecord, ImagePublicationRecord, ImageRepository, StoreError};
+use crate::{
+    ImageMetadataRecord, ImagePublicationRecord, ImageReceivingRecord, ImageRepository, StoreError,
+};
 
 use super::{
     PostgresStore,
@@ -11,6 +13,23 @@ use super::{
 
 #[async_trait]
 impl ImageRepository for PostgresStore {
+    async fn create_image_receiving(&self, r: &ImageReceivingRecord) -> Result<(), StoreError> {
+        sqlx::query("INSERT INTO image_receiving (upload_id,image_id,project_id,temporary_path,final_path) VALUES ($1,$2,$3,$4,$5)").bind(r.upload_id).bind(r.image_id).bind(&r.project_id).bind(&r.temporary_path).bind(&r.final_path).execute(&self.pool).await.map_err(map_pg_error)?;
+        Ok(())
+    }
+    async fn delete_image_receiving(
+        &self,
+        project_id: &str,
+        upload_id: &Uuid,
+    ) -> Result<(), StoreError> {
+        sqlx::query("DELETE FROM image_receiving WHERE upload_id=$1 AND project_id=$2")
+            .bind(upload_id)
+            .bind(project_id)
+            .execute(&self.pool)
+            .await
+            .map_err(map_pg_error)?;
+        Ok(())
+    }
     async fn create_image_publication(&self, p: &ImagePublicationRecord) -> Result<(), StoreError> {
         sqlx::query("INSERT INTO image_publication (upload_id,image_id,project_id,temporary_path,final_path,checksum,size,quota_reservation_id,phase) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(p.upload_id).bind(p.image_id).bind(&p.project_id).bind(&p.temporary_path).bind(&p.final_path).bind(&p.checksum).bind(i64::try_from(p.size).map_err(|_| StoreError::Corrupt("image size exceeds PostgreSQL range".into()))?).bind(&p.quota_reservation_id).bind(&p.phase).execute(&self.pool).await.map_err(map_pg_error)?;
         Ok(())
