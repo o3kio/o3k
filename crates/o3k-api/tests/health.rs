@@ -2122,14 +2122,24 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request()
 -> Result<(), Box<dyn std::error::Error>> {
+    eprintln!("corrupt-qcow2 phase=entry");
     let root = std::path::PathBuf::from(format!("/tmp/o3k-api-truncated-{}", std::process::id()));
+    eprintln!("corrupt-qcow2 phase=root-before-cleanup");
     let _ = std::fs::remove_dir_all(&root);
+    eprintln!("corrupt-qcow2 phase=root-after-cleanup");
+    eprintln!("corrupt-qcow2 phase=test-service-before");
     let identity = test_service("http://127.0.0.1:8080").await?;
+    eprintln!("corrupt-qcow2 phase=test-service-after");
+    eprintln!("corrupt-qcow2 phase=store-before");
     let store = std::sync::Arc::new(o3k_store::testkit::open_memory().await?);
+    eprintln!("corrupt-qcow2 phase=store-after");
+    eprintln!("corrupt-qcow2 phase=image-open-before");
     let image = ImageService::open_for_test(&root, DEFAULT_MAX_UPLOAD_BYTES, store).await?;
+    eprintln!("corrupt-qcow2 phase=image-open-after");
     let state = o3k_api::AppState::new()
         .with_identity(identity)
         .with_image(image);
+    eprintln!("corrupt-qcow2 phase=state-after");
     let auth_body = serde_json::json!({"auth":{"identity":{"methods":["password"],"password":{"user":{"name":"admin","password":"password"}}},"scope":{"project":{"name":"admin"}}}});
     eprintln!("corrupt-qcow2 phase=auth-router");
     let auth_response = o3k_api::router_with_state(state.clone())
