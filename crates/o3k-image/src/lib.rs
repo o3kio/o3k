@@ -98,6 +98,7 @@ pub struct ImageArtifact {
 pub struct ImageDownload {
     pub checksum: String,
     pub size: u64,
+    pub format: String,
     pub file: fs::File,
 }
 
@@ -107,6 +108,41 @@ pub struct ImageDownload {
 pub trait ImageCapacityAdmission: Send + Sync {
     fn reserve(&self, bytes: u64) -> Result<(), ImageError>;
     fn release(&self, bytes: u64);
+}
+
+/// Process-local bounded reservation authority. Composition must initialize
+/// this from an operator-approved capacity budget; no implicit host probing is
+/// performed, so concurrent uploads cannot oversubscribe the budget.
+pub struct ReservedImageCapacity {
+    remaining: std::sync::Mutex<u64>,
+}
+
+impl ReservedImageCapacity {
+    #[must_use]
+    pub fn new(bytes: u64) -> Self {
+        Self {
+            remaining: std::sync::Mutex::new(bytes),
+        }
+    }
+}
+
+impl ImageCapacityAdmission for ReservedImageCapacity {
+    fn reserve(&self, bytes: u64) -> Result<(), ImageError> {
+        let mut remaining = self
+            .remaining
+            .lock()
+            .map_err(|_| ImageError::CapacityRejected)?;
+        if *remaining < bytes {
+            return Err(ImageError::CapacityRejected);
+        }
+        *remaining -= bytes;
+        Ok(())
+    }
+    fn release(&self, bytes: u64) {
+        if let Ok(mut remaining) = self.remaining.lock() {
+            *remaining = remaining.saturating_add(bytes);
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1415,6 +1451,7 @@ impl ImageService {
         Ok(ImageDownload {
             checksum: artifact.checksum,
             size,
+            format: artifact.format,
             file,
         })
     }
@@ -1468,6 +1505,7 @@ impl ImageService {
         Ok(ImageDownload {
             checksum,
             size,
+            format: record.disk_format,
             file,
         })
     }
@@ -1529,6 +1567,7 @@ impl ImageService {
         Ok(ImageDownload {
             checksum,
             size,
+            format: record.disk_format,
             file,
         })
     }

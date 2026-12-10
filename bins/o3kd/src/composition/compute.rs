@@ -10,9 +10,9 @@ use o3k_provider::{
     ResolvedCreateArtifact, ResolvedCreateInputs, ResolvedCreateResolver,
 };
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use std::{io::Read, path::PathBuf};
 use tracing;
 use uuid::Uuid;
 
@@ -66,10 +66,28 @@ impl DaemonCreateResolver {
             .ok_or(ProviderError::InvalidRequest)?
             .parse::<Uuid>()
             .map_err(|_| ProviderError::InvalidRequest)?;
-        self.image
-            .resolve_artifact_for_project(&request.project_id, image_id)
+        let download = self
+            .image
+            .resolve_download_for_project(&request.project_id, image_id)
             .await
-            .map_err(|_| ProviderError::InvalidRequest)
+            .map_err(|_| ProviderError::InvalidRequest)?;
+        let o3k_image::ImageDownload {
+            checksum,
+            size,
+            format,
+            mut file,
+        } = download;
+        let mut bytes = Vec::new();
+        file.take(size)
+            .read_to_end(&mut bytes)
+            .map_err(|_| ProviderError::InvalidRequest)?;
+        Ok(o3k_image::ImageArtifact {
+            id: image_id,
+            checksum,
+            format,
+            size,
+            content: bytes,
+        })
     }
 
     pub(crate) async fn resolve_network(
