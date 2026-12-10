@@ -1972,6 +1972,11 @@ async fn keystone_horizon_login_sequence_establishes_a_usable_scoped_session()
 #[tokio::test]
 async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload()
 -> Result<(), Box<dyn std::error::Error>> {
+    Box::pin(glance_image_lifecycle_is_project_scoped_and_immutable_after_upload_inner()).await
+}
+
+async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload_inner()
+-> Result<(), Box<dyn std::error::Error>> {
     let root = std::path::PathBuf::from(format!("/tmp/o3k-api-images-{}", std::process::id()));
     let identity = test_service("http://127.0.0.1:8080").await?;
     let store = std::sync::Arc::new(o3k_store::testkit::open_memory().await?);
