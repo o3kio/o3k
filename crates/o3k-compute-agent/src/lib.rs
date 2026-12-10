@@ -5458,7 +5458,8 @@ mod tests {
     }
     impl std::io::Read for ShortReader {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            self.cursor.read(&mut buf[..buf.len().min(1)])
+            let limit = buf.len().min(1);
+            self.cursor.read(&mut buf[..limit])
         }
     }
 
@@ -6119,10 +6120,10 @@ mod tests {
             .dispatch_artifact_from_source(offer, source, 0)
             .await?;
         let _ = receiver.recv().await.ok_or("artifact offer")??;
-        for expected in [b"abcd".as_slice(), b"efgh".as_slice()] {
+        for (index, expected) in [(0u32, b"abcd".as_slice()), (1u32, b"efgh".as_slice())] {
             let response = receiver.recv().await.ok_or("artifact chunk")??;
             assert!(
-                matches!(response.body, Some(proto::control_response::Body::ArtifactChunk(chunk)) if chunk.data == expected)
+                matches!(response.body, Some(proto::control_response::Body::ArtifactChunk(chunk)) if chunk.chunk_index == index && chunk.offset_bytes == u64::from(index) * 4 && chunk.data == expected)
             );
         }
         let end = receiver.recv().await.ok_or("artifact end")??;
