@@ -6,6 +6,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+#[cfg(unix)]
+use std::os::fd::AsFd;
+
 use o3k_kernel::{
     ActionId, AuditEvent, AuditOutcome, AuthContext, AuthorizationRequest, Authorizer, LimitKey,
     LimitValue, MemoryAuditSink, OwnershipScope, RequiredAuditPublisher, ReservationId,
@@ -54,19 +57,58 @@ async fn verify_publication_file(path: &Path, size: u64, checksum: &str) -> Resu
 /// second identity check closes the replacement window for ordinary cleanup;
 /// callers already serialize mutations through the image-service lock.
 async fn verify_and_remove_file(path: &Path, size: u64, checksum: &str) -> Result<(), ImageError> {
-    verify_publication_file(path, size, checksum).await?;
-    let opened = fs::File::open(path).map_err(ImageError::Storage)?;
-    let before = opened.metadata().map_err(ImageError::Storage)?;
-    let current = fs::symlink_metadata(path).map_err(ImageError::Storage)?;
-    if !current.file_type().is_file() {
-        return Err(ImageError::InvalidPath);
-    }
     #[cfg(unix)]
-    if before.dev() != current.dev() || before.ino() != current.ino() {
-        return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+    {
+        let parent = path.parent().ok_or(ImageError::InvalidPath)?;
+        let name = path.file_name().ok_or(ImageError::InvalidPath)?;
+        let directory = rustix::fs::open(
+            parent,
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::DIRECTORY
+                | rustix::fs::OFlags::CLOEXEC
+                | rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|_| ImageError::InvalidPath)?;
+        let descriptor = rustix::fs::openat(
+            &directory,
+            name,
+            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|_| ImageError::InvalidPath)?;
+        let file = fs::File::from(descriptor);
+        let metadata = file.metadata().map_err(ImageError::Storage)?;
+        if !metadata.file_type().is_file() || metadata.len() != size {
+            return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+        }
+        let mut reader = &file;
+        let mut hasher = Sha256::new();
+        let mut buffer = [0u8; 1024 * 1024];
+        loop {
+            let count = reader.read(&mut buffer).map_err(ImageError::Storage)?;
+            if count == 0 {
+                break;
+            }
+            hasher.update(&buffer[..count]);
+        }
+        if format!("{:x}", hasher.finalize()) != checksum {
+            return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+        }
+        let current = rustix::fs::fstat(&file)
+            .map_err(|_| ImageError::Storage(io::Error::other("fstat failed")))?;
+        if current.st_ino != metadata.ino() || current.st_dev != metadata.dev() {
+            return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+        }
+        rustix::fs::unlinkat(&directory, name, rustix::fs::AtFlags::empty())
+            .map_err(|error| ImageError::Storage(io::Error::other(error.to_string())))?;
+        return Ok(());
     }
-    drop(opened);
-    fs::remove_file(path).map_err(ImageError::Storage)
+    #[cfg(not(unix))]
+    {
+        verify_publication_file(path, size, checksum).await?;
+        fs::remove_file(path).map_err(ImageError::Storage)
+    }
 }
 
 fn remove_owned_partial(path: &Path, device: u64, inode: u64) -> Result<(), ImageError> {
