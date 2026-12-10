@@ -1858,12 +1858,17 @@ if [[ "$PROFILE" == libvirt ]]; then
   doctor_compute_data_dir="$COMPUTE_DATA_DIR"
 fi
 doctor_profile_tmp="$(mktemp "$CONFIG_DIR/.doctor-profile.XXXXXX")"
+# The authorization projection contains only agent IDs and public certificate
+# fingerprints.  It lets the service-account doctor validate the installed
+# identity without reading the root-only daemon environment or private keys.
+doctor_authorized_agents="${agent_authorization:-}"
 python3 - "$doctor_profile_tmp" "$doctor_backend" "$doctor_database_url" "$DATA_DIR" \
   "$CLIENT_LISTEN_ADDR" "$doctor_provider" "$doctor_compute_data_dir" \
+  "$doctor_authorized_agents" \
   "$doctor_profile_uid" "$doctor_profile_gid" "$doctor_profile_mode" <<'PY'
 import json, os, sys
 (path, backend, database_url, data_dir, listen_addr, provider, compute_data_dir,
- owner_uid, owner_gid, mode) = sys.argv[1:]
+ authorized_agents, owner_uid, owner_gid, mode) = sys.argv[1:]
 try:
     if backend not in ('sqlite', 'postgres'):
         raise SystemExit('unsupported doctor database backend')
@@ -1884,6 +1889,9 @@ try:
     if compute_data_dir:
         profile['compute_data_dir'] = compute_data_dir
         profile['compute_health_addr'] = '127.0.0.1:9100'
+        if not authorized_agents:
+            raise SystemExit('libvirt doctor profile requires authorized agents')
+        profile['authorized_agents'] = authorized_agents
     with open(path, 'w', encoding='utf-8') as stream:
         json.dump(profile, stream, sort_keys=True, separators=(',', ':'))
         stream.write('\n')
