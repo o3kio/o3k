@@ -126,6 +126,53 @@ impl ReservedImageCapacity {
     }
 }
 
+/// Filesystem-backed admission which preserves a hard free-space reserve and
+/// serializes in-flight reservations. The filesystem is observed at each
+/// reservation; successful publications therefore consume real capacity.
+pub struct FilesystemImageCapacity {
+    root: PathBuf,
+    reserve: u64,
+    in_flight: std::sync::Mutex<u64>,
+}
+
+impl FilesystemImageCapacity {
+    pub fn new(root: impl Into<PathBuf>, reserve: u64) -> Self {
+        Self {
+            root: root.into(),
+            reserve,
+            in_flight: std::sync::Mutex::new(0),
+        }
+    }
+}
+
+impl ImageCapacityAdmission for FilesystemImageCapacity {
+    fn reserve(&self, bytes: u64) -> Result<(), ImageError> {
+        let stats = rustix::fs::statvfs(&self.root).map_err(|_| ImageError::CapacityRejected)?;
+        let available = (stats.f_bavail as u128)
+            .saturating_mul(stats.f_frsize as u128)
+            .min(u64::MAX as u128) as u64;
+        let mut in_flight = self
+            .in_flight
+            .lock()
+            .map_err(|_| ImageError::CapacityRejected)?;
+        let required = self
+            .reserve
+            .saturating_add(*in_flight)
+            .saturating_add(bytes);
+        if available < required {
+            return Err(ImageError::CapacityRejected);
+        }
+        *in_flight = in_flight.saturating_add(bytes);
+        Ok(())
+    }
+
+    fn release(&self, bytes: u64) {
+        if let Ok(mut in_flight) = self.in_flight.lock() {
+            *in_flight = in_flight.saturating_sub(bytes);
+        }
+    }
+}
+
 impl ImageCapacityAdmission for ReservedImageCapacity {
     fn reserve(&self, bytes: u64) -> Result<(), ImageError> {
         let mut remaining = self
@@ -1866,8 +1913,12 @@ impl ImageService {
             admission: Arc::clone(&self.capacity),
             bytes: admission_bytes,
         };
+        // Allocate the durable publication identity before touching the
+        // filesystem. The same identifier names the temporary file and the
+        // repository record, so restart reconciliation can prove ownership.
+        let upload_id = Uuid::now_v7();
         let content_path = content_path(&self.inner.root, id);
-        let temporary_path = content_path.with_extension(format!("upload-{}", Uuid::now_v7()));
+        let temporary_path = content_path.with_extension(format!("upload-{upload_id}"));
         let mut file = tokio::fs::File::create(&temporary_path)
             .await
             .map_err(ImageError::Storage)?;
