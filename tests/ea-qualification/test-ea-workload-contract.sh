@@ -7,7 +7,9 @@ grep -Fq 'GUEST_USER="${EA_GUEST_USER:-}"' "$script"
 grep -Fq 'set EA_GUEST_USER to the account provisioned by the digest-pinned workload image' "$script"
 grep -Fq 'hostkey_pin_source=authenticated_openstack_server_console_log' "$script"
 grep -Fq 'openstack console log show --lines 500' "$script"
-grep -Fq 'EA_GUEST_HOSTKEY_MARKER' "$script"
+grep -Fq -- '-----BEGIN SSH HOST KEY KEYS-----' "$script"
+grep -Fq -- '-----END SSH HOST KEY KEYS-----' "$script"
+grep -Fq "== '1 1'" "$script"
 grep -Fq 'guest-target) guest_target' "$script"
 grep -Fq 'invalid EA_GUEST_USER' "$script"
 if grep -Fq 'EA_GUEST_USER:-ubuntu' "$script"; then
@@ -156,5 +158,40 @@ for bad_response in /readyz compute.test/readyz /services; do
     echo "readiness passed with invalid response: $bad_response" >&2; exit 1
   fi
   rm -rf -- "$readiness_out/bad"
+done
+
+# The CirrOS console projection is the only approved source for a new guest
+# host key.  Exercise the production parser with public-only fixture data and
+# ensure malformed, missing, and duplicate projections fail closed.
+console_fixture="$(mktemp -d)"
+trap 'rm -rf -- "$fake_bin" "$readiness_out" "$console_fixture"' EXIT
+ssh-keygen -q -t rsa -b 2048 -N '' -f "$console_fixture/rsa" >/dev/null
+ssh-keygen -q -t ecdsa -b 256 -N '' -f "$console_fixture/ecdsa" >/dev/null
+rsa_pub="$(<"$console_fixture/rsa.pub")"
+ecdsa_pub="$(<"$console_fixture/ecdsa.pub")"
+cat >"$fake_bin/openstack" <<EOF
+#!/usr/bin/env bash
+cat "\${EA_CONSOLE_FIXTURE:?}"
+EOF
+chmod +x "$fake_bin/openstack"
+printf '%s\n%s\n%s\n' \
+  '-----BEGIN SSH HOST KEY KEYS-----' "$rsa_pub" "$ecdsa_pub" \
+  '-----END SSH HOST KEY KEYS-----' >"$console_fixture/valid"
+PATH="$fake_bin:$PATH" EA_GUEST_USER=tenant EA_GUEST_HOST_KEY_ALIAS=cirros-test \
+  EA_GUEST_KNOWN_HOSTS="$console_fixture/known_hosts" EA_EVIDENCE_DIR="$console_fixture/out" \
+  EA_CONSOLE_FIXTURE="$console_fixture/valid" bash "$script" pin-host-key server-1
+ssh-keygen -F cirros-test -f "$console_fixture/known_hosts" >/dev/null
+for case_name in missing duplicate malformed; do
+  case "$case_name" in
+    missing) printf '%s\n%s\n' '-----BEGIN SSH HOST KEY KEYS-----' "$rsa_pub" >"$console_fixture/$case_name" ;;
+    duplicate) printf '%s\n%s\n%s\n' '-----BEGIN SSH HOST KEY KEYS-----' "$rsa_pub" "$rsa_pub" >"$console_fixture/$case_name" ;;
+    malformed) printf '%s\n%s\n' '-----BEGIN SSH HOST KEY KEYS-----' 'ssh-rsa not-a-key' >"$console_fixture/$case_name" ;;
+  esac
+  if PATH="$fake_bin:$PATH" EA_GUEST_USER=tenant EA_GUEST_HOST_KEY_ALIAS=cirros-test \
+    EA_GUEST_KNOWN_HOSTS="$console_fixture/$case_name.known_hosts" EA_EVIDENCE_DIR="$console_fixture/$case_name.out" \
+    EA_CONSOLE_FIXTURE="$console_fixture/$case_name" bash "$script" pin-host-key server-1; then
+    echo "console host-key parser accepted $case_name fixture" >&2
+    exit 1
+  fi
 done
 echo 'EA workload contract: PASS'
