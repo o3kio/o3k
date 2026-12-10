@@ -84,6 +84,11 @@ pub(crate) fn image_error(error: ImageError) -> axum::response::Response {
             "Request Entity Too Large",
             "image upload exceeds the configured limit",
         ),
+        ImageError::CapacityRejected => keystone_error(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "Insufficient Storage",
+            "image storage does not have enough admitted capacity",
+        ),
         ImageError::QuotaExceeded {
             ref key,
             limit,

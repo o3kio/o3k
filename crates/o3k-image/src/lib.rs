@@ -1061,7 +1061,14 @@ impl ImageService {
             max_upload_bytes,
             authorizer: Arc::new(StaticAuthorizer::standard()),
             audit_sink,
-            capacity: Arc::new(UnboundedImageCapacity),
+            capacity: Arc::new(FilesystemImageCapacity::new(
+                root.clone(),
+                std::env::var("O3K_IMAGE_FREE_RESERVE_BYTES")
+                    .ok()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .filter(|value| *value > 0)
+                    .unwrap_or(2 * 1024 * 1024 * 1024),
+            )),
         };
         service.recover_publications().await?;
         Ok(service)
@@ -1094,19 +1101,22 @@ impl ImageService {
             if !target.starts_with(&self.inner.root) {
                 return Err(ImageError::InvalidPath);
             }
-            if target.exists() {
-                let _ = tokio::fs::remove_file(&target).await;
+            if let Ok(metadata) = tokio::fs::symlink_metadata(&target).await {
+                if !metadata.file_type().is_file() {
+                    return Err(ImageError::InvalidPath);
+                }
+                tokio::fs::remove_file(&target)
+                    .await
+                    .map_err(ImageError::Storage)?;
             }
-            if let Ok(reservation) = ReservationId::parse(publication.quota_reservation_id.clone())
-            {
-                let _ = self
-                    .inner
-                    .repository
-                    .release_reservation(&reservation)
-                    .await;
-            }
-            let _ = self
-                .inner
+            let reservation = ReservationId::parse(publication.quota_reservation_id.clone())
+                .map_err(|_| ImageError::CorruptMetadata("invalid quota reservation".into()))?;
+            self.inner
+                .repository
+                .release_reservation(&reservation)
+                .await
+                .map_err(Self::map_store_error)?;
+            self.inner
                 .repository
                 .transition_image_publication(
                     &publication.project_id,
@@ -1114,7 +1124,8 @@ impl ImageService {
                     &publication.phase,
                     "recovered",
                 )
-                .await;
+                .await
+                .map_err(Self::map_store_error)?;
         }
         Ok(())
     }
@@ -2190,18 +2201,20 @@ impl ImageService {
                 if !path.starts_with(&self.inner.root) {
                     return Err(ImageError::InvalidPath);
                 }
-                if path.exists() {
+                if let Ok(metadata) = fs::symlink_metadata(&path) {
+                    if !metadata.file_type().is_file() {
+                        return Err(ImageError::InvalidPath);
+                    }
                     fs::remove_file(path).map_err(ImageError::Storage)?;
                 }
             }
-            if let Ok(reservation) = ReservationId::parse(publication.quota_reservation_id.clone())
-            {
-                let _ = self
-                    .inner
-                    .repository
-                    .release_reservation(&reservation)
-                    .await;
-            }
+            let reservation = ReservationId::parse(publication.quota_reservation_id.clone())
+                .map_err(|_| ImageError::CorruptMetadata("invalid quota reservation".into()))?;
+            self.inner
+                .repository
+                .release_reservation(&reservation)
+                .await
+                .map_err(Self::map_store_error)?;
             self.inner
                 .repository
                 .transition_image_publication(
