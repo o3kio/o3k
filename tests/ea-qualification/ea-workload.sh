@@ -141,11 +141,30 @@ guest_target() {
   local ip; ip="$(guest_ip "$1" "$2")"
   printf '%s@%s\n' "$GUEST_USER" "$ip"
 }
+pin_guest_host_key_from_console() {
+  local server_id="$1" console_file key_file
+  console_file="$OUT/console-hostkey.log"
+  key_file="$OUT/console-hostkey.txt"
+  openstack console log show --lines 500 "$server_id" >"$console_file" 2>"$OUT/console-hostkey.stderr" || return 1
+  tr -d '\r' <"$console_file" | awk '
+    /-----BEGIN SSH HOST KEY KEYS-----/ {inside=1; next}
+    /-----END SSH HOST KEY KEYS-----/ {inside=0; next}
+    inside && NF >= 2 && ($1 == "ssh-rsa" || $1 == "ecdsa-sha2-nistp256") {print}
+  ' >"$key_file"
+  [[ "$(awk '$1 == "ssh-rsa" {rsa++} $1 == "ecdsa-sha2-nistp256" {ecdsa++} END {print rsa+0, ecdsa+0}' "$key_file")" == '1 1' ]] || return 1
+  [[ "$(wc -l <"$key_file")" == 2 ]] || return 1
+  ssh-keygen -lf "$key_file" >"$OUT/console-hostkey-fingerprints.txt"
+  awk -v alias="$EA_GUEST_HOST_KEY_ALIAS" '{print alias, $0}' "$key_file" >>"$EA_GUEST_KNOWN_HOSTS"
+  record 'hostkey_pin_source=authenticated_openstack_server_console_log'
+}
 guest() {
   : "${EA_GUEST_SSH_KEY:?set EA_GUEST_SSH_KEY for guest verification}"
   : "${EA_GUEST_KNOWN_HOSTS:?set EA_GUEST_KNOWN_HOSTS with the pinned guest host key}"
   : "${EA_GUEST_HOST_KEY_ALIAS:?set the pinned guest SSH host-key alias}"
   local ip; ip="$(guest_ip "$1" "$EA_WORKLOAD_NETWORK_ID")"
+  if ! ssh-keygen -F "$EA_GUEST_HOST_KEY_ALIAS" -f "$EA_GUEST_KNOWN_HOSTS" >/dev/null; then
+    pin_guest_host_key_from_console "$1" || true
+  fi
   if ! ssh-keygen -F "$EA_GUEST_HOST_KEY_ALIAS" -f "$EA_GUEST_KNOWN_HOSTS" >/dev/null; then
     [[ "${EA_DEV_ISOLATED_KEYSCAN:-0}" == 1 ]] || { echo "pinned guest host key is missing: $EA_GUEST_HOST_KEY_ALIAS" >&2; return 1; }
     local scan_file; scan_file="$(mktemp "$OUT/hostkey-scan.XXXXXX")"
@@ -535,4 +554,4 @@ cleanup() {
   fi
 }
 
-case "${1:-}" in readiness) readiness ;; run) run ;; cleanup) cleanup ;; guest-target) guest_target "${2:?server id required}" "${3:?network name required}" ;; print-guest-write) guest_write_script "$(printf '%q' "${2:?device required}")" ;; print-guest-reattach) guest_reattach_script "$(printf '%q' "${2:?device required}")" ;; *) echo "usage: $0 readiness|run|cleanup|guest-target|print-guest-write|print-guest-reattach" >&2; exit 2 ;; esac
+case "${1:-}" in readiness) readiness ;; run) run ;; cleanup) cleanup ;; guest-target) guest_target "${2:?server id required}" "${3:?network name required}" ;; pin-host-key) pin_guest_host_key_from_console "${2:?server id required}" ;; print-guest-write) guest_write_script "$(printf '%q' "${2:?device required}")" ;; print-guest-reattach) guest_reattach_script "$(printf '%q' "${2:?device required}")" ;; *) echo "usage: $0 readiness|run|cleanup|guest-target|pin-host-key|print-guest-write|print-guest-reattach" >&2; exit 2 ;; esac
