@@ -38,7 +38,7 @@ pub enum AgentAdministrativeState {
 }
 
 /// A named, versioned capability flag negotiated by the agent.
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentCapabilityFlag {
     pub name: String,
     pub supported: bool,
@@ -186,10 +186,10 @@ pub trait ReopenableArtifactSource: Send + Sync {
 
 /// Bounded in-memory source for small artifacts and tests. Production image
 /// resolution should use a file-backed implementation.
-pub struct MemoryArtifactSource(Arc<Vec<u8>>);
+pub struct MemoryArtifactSource(Arc<[u8]>);
 impl MemoryArtifactSource {
     pub fn new(bytes: Vec<u8>) -> Self {
-        Self(Arc::new(bytes))
+        Self(Arc::from(bytes))
     }
 }
 impl ReopenableArtifactSource for MemoryArtifactSource {
