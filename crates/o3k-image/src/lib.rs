@@ -23,7 +23,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use uuid::Uuid;
 
 fn corrupt_metadata() -> serde_json::Error {
-    serde_json::from_str::<()>("invalid").unwrap_err()
+    serde_json::Error::io(io::Error::other("corrupt image metadata"))
 }
 
 async fn verify_publication_file(path: &Path, size: u64, checksum: &str) -> Result<(), ImageError> {
@@ -100,7 +100,7 @@ async fn verify_and_remove_file(path: &Path, size: u64, checksum: &str) -> Resul
         }
         rustix::fs::unlinkat(&directory, name, rustix::fs::AtFlags::empty())
             .map_err(|error| ImageError::Storage(io::Error::other(error.to_string())))?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(unix))]
     {
@@ -139,7 +139,7 @@ fn remove_owned_partial(path: &Path, device: u64, inode: u64) -> Result<(), Imag
         }
         rustix::fs::unlinkat(&directory, name, rustix::fs::AtFlags::empty())
             .map_err(|error| ImageError::Storage(io::Error::other(error.to_string())))?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(unix))]
     {
@@ -279,7 +279,7 @@ impl ImageDownload {
     pub fn reopen(&self) -> Result<fs::File, ImageError> {
         #[cfg(unix)]
         {
-            return open_verified_download(&self.path, self.identity);
+            open_verified_download(&self.path, self.identity)
         }
         #[cfg(not(unix))]
         {
@@ -1358,39 +1358,34 @@ impl ImageService {
             if !target.starts_with(&self.inner.root) {
                 return Err(ImageError::InvalidPath);
             }
-            if publication.phase == "renamed" {
-                if let Ok(Some(image)) = self
+            if publication.phase == "renamed"
+                && let Ok(Some(image)) = self
                     .inner
                     .repository
                     .get_image(&publication.project_id, &publication.image_id)
                     .await
-                {
-                    if image.size == i64::try_from(publication.size).ok()
-                        && image.checksum.as_deref() == Some(publication.checksum.as_str())
-                    {
-                        verify_publication_file(&target, publication.size, &publication.checksum)
-                            .await?;
-                        let reservation =
-                            ReservationId::parse(publication.quota_reservation_id.clone())
-                                .map_err(|_| ImageError::CorruptMetadata(corrupt_metadata()))?;
-                        self.inner
-                            .repository
-                            .commit_reservation(&reservation)
-                            .await
-                            .map_err(Self::map_store_error)?;
-                        self.inner
-                            .repository
-                            .transition_image_publication(
-                                &publication.project_id,
-                                &publication.upload_id,
-                                "renamed",
-                                "activated",
-                            )
-                            .await
-                            .map_err(Self::map_store_error)?;
-                        continue;
-                    }
-                }
+                && image.size == i64::try_from(publication.size).ok()
+                && image.checksum.as_deref() == Some(publication.checksum.as_str())
+            {
+                verify_publication_file(&target, publication.size, &publication.checksum).await?;
+                let reservation = ReservationId::parse(publication.quota_reservation_id.clone())
+                    .map_err(|_| ImageError::CorruptMetadata(corrupt_metadata()))?;
+                self.inner
+                    .repository
+                    .commit_reservation(&reservation)
+                    .await
+                    .map_err(Self::map_store_error)?;
+                self.inner
+                    .repository
+                    .transition_image_publication(
+                        &publication.project_id,
+                        &publication.upload_id,
+                        "renamed",
+                        "activated",
+                    )
+                    .await
+                    .map_err(Self::map_store_error)?;
+                continue;
             }
             if let Ok(metadata) = tokio::fs::symlink_metadata(&target).await {
                 if !metadata.file_type().is_file() {
