@@ -2213,15 +2213,19 @@ impl ImageService {
             self.record_required_audit(&event).await?;
             return Err(ImageError::NotFound);
         }
-        let result = self
-            .upload_reader_for_project(
-                auth.effective_scope().id().as_str(),
-                id,
-                reader,
-                declared_size,
-                declared_checksum,
-            )
-            .await;
+        // Keep the large streaming/publication state machine off the request
+        // worker stack.  This future includes all of the bounded I/O,
+        // validation, quota and recovery branches; pinning it here preserves
+        // the existing behavior while avoiding an oversized inline future in
+        // the authenticated wrapper.
+        let result = Box::pin(self.upload_reader_for_project(
+            auth.effective_scope().id().as_str(),
+            id,
+            reader,
+            declared_size,
+            declared_checksum,
+        ))
+        .await;
         let outcome = if result.is_ok() {
             AuditOutcome::Succeeded
         } else {
