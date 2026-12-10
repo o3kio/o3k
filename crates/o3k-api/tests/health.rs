@@ -2152,8 +2152,9 @@ async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request_inner()
     let store = std::sync::Arc::new(o3k_store::testkit::open_memory().await?);
     eprintln!("corrupt-qcow2 phase=store-after");
     eprintln!("corrupt-qcow2 phase=image-open-before");
+    let image_root = root.clone();
     let image = tokio::spawn(async move {
-        ImageService::open_for_test(&root, DEFAULT_MAX_UPLOAD_BYTES, store).await
+        ImageService::open_for_test(&image_root, DEFAULT_MAX_UPLOAD_BYTES, store).await
     })
     .await??;
     eprintln!("corrupt-qcow2 phase=image-open-after");
