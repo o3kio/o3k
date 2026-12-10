@@ -1,4 +1,4 @@
-use axum::body::{Body, HttpBody};
+use axum::body::{Body, Bytes, HttpBody};
 use http::{HeaderValue, Method, Request, StatusCode, header};
 use o3k_compute::ComputeService;
 use o3k_domain::Ipv4Prefix;
@@ -10,7 +10,7 @@ use o3k_network::{
     NetworkService, PublicAddressAllocator, PublicAddressPool,
 };
 use o3k_provider::{FailureInjection, FakeComputeProvider};
-use o3k_store::DurableStore;
+use o3k_store::{DurableStore, QuotaRepository};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -2102,6 +2102,103 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload()
         .await?;
     assert_eq!(delete_response.status(), StatusCode::NO_CONTENT);
     std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelled_image_request_worker_cleans_receiving_upload()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root =
+        std::path::PathBuf::from(format!("/tmp/o3k-api-image-cancel-{}", std::process::id()));
+    let identity = test_service("http://127.0.0.1:8080").await?;
+    let store = std::sync::Arc::new(o3k_store::testkit::open_memory().await?);
+    let image = ImageService::open_for_test(&root, DEFAULT_MAX_UPLOAD_BYTES, store.clone()).await?;
+    let state = o3k_api::AppState::new()
+        .with_identity(identity)
+        .with_image(image);
+    let auth_body = serde_json::json!({"auth":{"identity":{"methods":["password"],"password":{"user":{"name":"admin","password":"password"}}},"scope":{"project":{"name":"admin"}}}});
+    let auth_response = o3k_api::router_with_state(state.clone())
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v3/auth/tokens")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(auth_body.to_string()))?,
+        )
+        .await?;
+    let token = auth_response
+        .headers()
+        .get("x-subject-token")
+        .ok_or_else(|| std::io::Error::other("token missing"))?
+        .to_str()?
+        .to_owned();
+    let create_response = o3k_api::router_with_state(state.clone())
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v2/images")
+                .header("x-auth-token", &token)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({"name":"cancelled-image","visibility":"private","container_format":"bare","disk_format":"raw"}).to_string(),
+                ))?,
+        )
+        .await?;
+    let create_json: Value =
+        serde_json::from_slice(&axum::body::to_bytes(create_response.into_body(), 4096).await?)?;
+    let id = create_json["id"]
+        .as_str()
+        .ok_or_else(|| std::io::Error::other("image id missing"))?
+        .to_owned();
+
+    let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(2);
+    let stream = futures_util::stream::unfold(receiver, |mut receiver| async {
+        receiver.recv().await.map(|item| (item, receiver))
+    });
+    let request = Request::builder()
+        .method(Method::PUT)
+        .uri(format!("/v2/images/{id}/file"))
+        .header("x-auth-token", &token)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_LENGTH, "7")
+        .body(Body::from_stream(stream))?;
+    let request_task = tokio::spawn(o3k_api::router_with_state(state).oneshot(request));
+    sender.send(Ok(Bytes::from_static(b"par"))).await?;
+
+    for _ in 0..100 {
+        if !store.list_image_receiving().await?.is_empty() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(!store.list_image_receiving().await?.is_empty());
+    request_task.abort();
+    let _ = request_task.await;
+    sender
+        .send(Err(std::io::Error::other("client disconnected")))
+        .await?;
+    drop(sender);
+
+    for _ in 0..100 {
+        if store.list_image_receiving().await?.is_empty() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(store.list_image_receiving().await?.is_empty());
+    assert!(store.list_pending_image_publications().await?.is_empty());
+    let operation_id = format!("o3k:image:upload:{ADMIN_PROJECT_ID}:{id}");
+    let reservation = store
+        .get_reservation_for_operation(&operation_id)
+        .await?
+        .ok_or_else(|| std::io::Error::other("upload reservation missing after cleanup"))?;
+    assert_eq!(reservation.state, o3k_kernel::ReservationState::Released);
+    let content = root.join("content");
+    if let Ok(mut entries) = tokio::fs::read_dir(content).await {
+        while let Some(entry) = entries.next_entry().await? {
+            assert!(!entry.file_name().to_string_lossy().contains("upload-"));
+        }
+    }
     Ok(())
 }
 
