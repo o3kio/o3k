@@ -2104,6 +2104,7 @@ name = "o3k-image"
 version = "0.4.1-rc.1"
 dependencies = [
  "futures-util",
+ "md-5",
  "o3k-kernel",
  "o3k-store",
  "rustix 0.38.44",
