@@ -2161,12 +2161,15 @@ async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request()
     let mut truncated = vec![0_u8; 4096];
     truncated[0..4].copy_from_slice(b"QFI\xfb");
     truncated[4..8].copy_from_slice(&3_u32.to_be_bytes());
+    let upload_body = futures_util::stream::once(async move {
+        Ok::<_, std::convert::Infallible>(Bytes::from(truncated))
+    });
     let upload_request = Request::builder()
         .method(Method::PUT)
         .uri(format!("/v2/images/{id}/file"))
         .header("x-auth-token", &token)
         .header(header::CONTENT_TYPE, "application/octet-stream")
-        .body(Body::from(truncated))?;
+        .body(Body::from_stream(upload_body))?;
     let upload_state = state.clone();
     let upload_response = tokio::spawn(async move {
         o3k_api::router_with_state(upload_state)
