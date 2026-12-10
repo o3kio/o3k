@@ -405,8 +405,9 @@ mod tests {
     use super::*;
     use axum::body::Bytes;
     use o3k_kernel::{AuthContext, OwnershipScope, Principal, PrincipalId, ScopeId, UserPrincipal};
-    use o3k_store::{ImageRepository, QuotaRepository};
+    use o3k_store::QuotaRepository;
     use tokio::sync::mpsc;
+    use tokio_stream::wrappers::ReceiverStream;
     use tokio_util::io::StreamReader;
 
     fn test_auth() -> AuthContext {
@@ -455,10 +456,7 @@ mod tests {
             .await?;
 
         let (sender, receiver) = mpsc::channel::<Result<Bytes, std::io::Error>>(2);
-        let stream = futures_util::stream::unfold(receiver, |mut receiver| async {
-            receiver.recv().await.map(|item| (item, receiver))
-        });
-        let reader = StreamReader::new(stream);
+        let reader = StreamReader::new(ReceiverStream::new(receiver));
         let request_task = tokio::spawn(upload_with_detached_worker(
             service,
             auth,
