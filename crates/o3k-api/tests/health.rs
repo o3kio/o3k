@@ -2171,7 +2171,9 @@ async fn cancelled_image_request_worker_cleans_receiving_upload()
         }
         tokio::task::yield_now().await;
     }
-    assert!(!store.list_image_receiving().await?.is_empty());
+    let receiving = store.list_image_receiving().await?;
+    assert!(!receiving.is_empty());
+    let upload_id = receiving[0].upload_id;
     request_task.abort();
     let _ = request_task.await;
     sender
@@ -2187,7 +2189,7 @@ async fn cancelled_image_request_worker_cleans_receiving_upload()
     }
     assert!(store.list_image_receiving().await?.is_empty());
     assert!(store.list_pending_image_publications().await?.is_empty());
-    let operation_id = format!("o3k:image:upload:{ADMIN_PROJECT_ID}:{id}");
+    let operation_id = format!("o3k:image:upload:{upload_id}");
     let reservation = store
         .get_reservation_for_operation(&operation_id)
         .await?
