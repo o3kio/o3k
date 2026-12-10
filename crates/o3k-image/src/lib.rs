@@ -15,6 +15,7 @@ use o3k_store::{ImageMetadataRecord, ImageRepository, StoreError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use uuid::Uuid;
 
 mod execution;
@@ -27,7 +28,9 @@ use execution::{
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
-pub const DEFAULT_MAX_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
+/// EA image transfer ceiling. The route and service use this same bounded
+/// limit; request bodies are streamed to owned temporary storage.
+pub const DEFAULT_MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024 * 1024;
 pub const DEFAULT_MAX_CACHE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 #[cfg(test)]
 use execution::O3K_TEST_QEMU_IMG_FAIL;
@@ -1449,6 +1452,184 @@ impl ImageService {
             .inner
             .repository
             .activate_image(project_id, &id, content.len() as u64, &checksum)
+            .await
+        {
+            Ok(record) => {
+                let _ = self
+                    .inner
+                    .repository
+                    .commit_reservation(&quota_res.id)
+                    .await;
+                image_from_store(record)
+            }
+            Err(error) => {
+                let _ = fs::remove_file(&content_path);
+                let _ = self
+                    .inner
+                    .repository
+                    .release_reservation(&quota_res.id)
+                    .await;
+                Err(Self::map_store_error(error))
+            }
+        }
+    }
+
+    pub async fn upload_reader<R: AsyncRead + Unpin + Send>(
+        &self,
+        auth: &AuthContext,
+        id: Uuid,
+        reader: R,
+        declared_size: Option<u64>,
+        declared_checksum: Option<&str>,
+    ) -> Result<ImageRecord, ImageError> {
+        let ns = ServiceNamespace::new("image")
+            .unwrap_or_else(|_| ServiceNamespace::new_unchecked("image".to_owned()));
+        let act = ActionId::new("image", "UploadImage").unwrap_or_else(|_| {
+            ActionId::new_unchecked("image".to_owned(), "UploadImage".to_owned())
+        });
+        let req = AuthorizationRequest {
+            auth_context: auth,
+            action: act.clone(),
+            resource_target: ResourceTarget::instance(
+                ResourceType::new("image", "image").map_err(|_| ImageError::InvalidMetadata)?,
+                ResourceId::new(id.to_string()).map_err(|_| ImageError::InvalidMetadata)?,
+                Some(auth.effective_scope().id().clone()),
+            ),
+        };
+        let decision = self.authorizer.authorize(&req);
+        if !decision.is_allowed() {
+            let event = AuditEvent::from_auth(auth, ns, act, AuditOutcome::Denied)
+                .with_decision(decision)
+                .with_reason("unauthorized");
+            self.record_required_audit(&event).await?;
+            return Err(ImageError::NotFound);
+        }
+        let result = self
+            .upload_reader_for_project(
+                auth.effective_scope().id().as_str(),
+                id,
+                reader,
+                declared_size,
+                declared_checksum,
+            )
+            .await;
+        let outcome = if result.is_ok() {
+            AuditOutcome::Succeeded
+        } else {
+            AuditOutcome::Failed
+        };
+        let event = AuditEvent::from_auth(auth, ns, act, outcome);
+        self.record_required_audit(&event).await?;
+        result
+    }
+
+    /// Streams an image into the service-owned temporary area before
+    /// validation and publication. The request body is never accumulated in
+    /// memory; `max_upload_bytes` is enforced while reading.
+    pub async fn upload_reader_for_project<R: AsyncRead + Unpin + Send>(
+        &self,
+        project_id: &str,
+        id: Uuid,
+        mut reader: R,
+        declared_size: Option<u64>,
+        declared_checksum: Option<&str>,
+    ) -> Result<ImageRecord, ImageError> {
+        let _guard = self.lock.lock().await;
+        let record = self
+            .inner
+            .repository
+            .get_image(project_id, &id)
+            .await
+            .map_err(Self::map_store_error)?
+            .ok_or(ImageError::NotFound)?;
+        let record = image_from_store(record)?;
+        if record.status == ImageStatus::Active {
+            return Err(ImageError::Conflict);
+        }
+        let content_path = content_path(&self.inner.root, id);
+        let temporary_path = content_path.with_extension(format!("upload-{}", Uuid::now_v7()));
+        let mut file = tokio::fs::File::create(&temporary_path)
+            .await
+            .map_err(ImageError::Storage)?;
+        let mut hasher = Sha256::new();
+        let mut size = 0_u64;
+        let mut buffer = vec![0_u8; 1024 * 1024];
+        let result = async {
+            loop {
+                let count = reader
+                    .read(&mut buffer)
+                    .await
+                    .map_err(ImageError::Storage)?;
+                if count == 0 {
+                    break;
+                }
+                size = size.saturating_add(count as u64);
+                if size > self.max_upload_bytes as u64 {
+                    return Err(ImageError::TooLarge);
+                }
+                tokio::io::AsyncWriteExt::write_all(&mut file, &buffer[..count])
+                    .await
+                    .map_err(ImageError::Storage)?;
+                hasher.update(&buffer[..count]);
+            }
+            file.sync_all().await.map_err(ImageError::Storage)?;
+            Ok::<_, ImageError>(())
+        }
+        .await;
+        if let Err(error) = result {
+            let _ = tokio::fs::remove_file(&temporary_path).await;
+            return Err(error);
+        }
+        drop(file);
+        if declared_size.is_some_and(|expected| expected != size)
+            || declared_checksum
+                .is_some_and(|expected| expected != format!("{:x}", hasher.clone().finalize()))
+        {
+            let _ = fs::remove_file(&temporary_path);
+            return Err(ImageError::ChecksumMismatch);
+        }
+        if record.disk_format == "qcow2" {
+            let mut validation = fs::File::open(&temporary_path).map_err(ImageError::Storage)?;
+            validate_qcow2_structure(&mut validation, size)?;
+        }
+        let scope =
+            OwnershipScope::project(ScopeId::new_unchecked(project_id.to_owned()), None, None);
+        let amounts = vec![ResourceAmount::new(LimitKey::image_bytes(), size)];
+        let op_id = format!("o3k:image:upload:{}:{}", project_id, id);
+        let quota_res = self
+            .inner
+            .repository
+            .reserve_quota(&scope, &op_id, &amounts)
+            .await
+            .map_err(|err| match err {
+                StoreError::QuotaExceeded {
+                    key,
+                    limit,
+                    used,
+                    requested,
+                } => ImageError::QuotaExceeded {
+                    key,
+                    limit,
+                    used,
+                    requested,
+                },
+                StoreError::ReservationConflict(_) => ImageError::Conflict,
+                other => ImageError::Store(other),
+            })?;
+        let checksum = format!("{:x}", hasher.finalize());
+        if let Err(error) = fs::rename(&temporary_path, &content_path) {
+            let _ = fs::remove_file(&temporary_path);
+            let _ = self
+                .inner
+                .repository
+                .release_reservation(&quota_res.id)
+                .await;
+            return Err(ImageError::Storage(error));
+        }
+        match self
+            .inner
+            .repository
+            .activate_image(project_id, &id, size, &checksum)
             .await
         {
             Ok(record) => {

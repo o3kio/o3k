@@ -3,13 +3,14 @@
 
 use axum::{
     Json,
-    body::Bytes,
+    body::Body,
     extract::{Path, State, rejection::JsonRejection},
     http::{HeaderValue, StatusCode, header},
     response::IntoResponse,
 };
+use futures_util::TryStreamExt;
 use o3k_image::{ImageError, ImageRecord};
-use sha2::{Digest, Sha256};
+use tokio_util::io::StreamReader;
 
 use crate::{AppState, auth::require_auth_context, error::keystone_error};
 
@@ -252,7 +253,7 @@ pub(crate) async fn upload_image(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
     Path(id): Path<uuid::Uuid>,
-    body: Bytes,
+    body: Body,
 ) -> axum::response::Response {
     let auth = match require_auth_context(&state, &headers) {
         Ok(auth) => auth,
@@ -276,11 +277,11 @@ pub(crate) async fn upload_image(
             "image content must be application/octet-stream",
         );
     }
-    if let Some(declared) = headers.get("x-openstack-image-size") {
+    let declared_size = if let Some(declared) = headers.get("x-openstack-image-size") {
         let Ok(declared) = declared
             .to_str()
             .ok()
-            .and_then(|value| value.parse::<usize>().ok())
+            .and_then(|value| value.parse::<u64>().ok())
             .ok_or(())
         else {
             return keystone_error(
@@ -289,15 +290,11 @@ pub(crate) async fn upload_image(
                 "image size header is invalid",
             );
         };
-        if declared != body.len() {
-            return keystone_error(
-                StatusCode::BAD_REQUEST,
-                "Bad Request",
-                "declared image size does not match content",
-            );
-        }
-    }
-    if let Some(declared) = headers.get("x-openstack-image-sha256") {
+        Some(declared)
+    } else {
+        None
+    };
+    let declared_checksum = if let Some(declared) = headers.get("x-openstack-image-sha256") {
         let Ok(declared) = declared.to_str() else {
             return keystone_error(
                 StatusCode::BAD_REQUEST,
@@ -305,16 +302,21 @@ pub(crate) async fn upload_image(
                 "image checksum header is invalid",
             );
         };
-        let actual = format!("{:x}", Sha256::digest(&body));
-        if declared != actual {
-            return keystone_error(
-                StatusCode::BAD_REQUEST,
-                "Bad Request",
-                "image checksum does not match content",
-            );
-        }
-    }
-    match service.upload(&auth, id, &body).await {
+        Some(declared.to_owned())
+    } else {
+        None
+    };
+    let reader = StreamReader::new(body.into_data_stream().map_err(std::io::Error::other));
+    match service
+        .upload_reader(
+            &auth,
+            id,
+            reader,
+            declared_size,
+            declared_checksum.as_deref(),
+        )
+        .await
+    {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => image_error(error),
     }
