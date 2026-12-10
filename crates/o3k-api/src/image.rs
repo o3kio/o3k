@@ -431,7 +431,7 @@ mod tests {
         )
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelled_worker_cleans_receiving_upload() -> Result<(), Box<dyn std::error::Error>> {
         let root =
             std::env::temp_dir().join(format!("o3k-api-image-cancel-{}", uuid::Uuid::now_v7()));
