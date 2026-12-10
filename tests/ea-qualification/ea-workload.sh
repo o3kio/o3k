@@ -289,8 +289,14 @@ run() {
   [[ "$(sha256sum "$image_file" | awk '{print $1}')" == "$image_sha" ]] || {
     echo "workload image SHA-256 does not match the independently pinned digest" >&2; exit 1;
   }
-  openstack image create "${PREFIX}-image" --file "$image_file" --disk-format qcow2 --container-format bare --private -f json >"$OUT/image-create.json"
-  image_id="$(jq -r '.id' "$OUT/image-create.json")"
+  if ! openstack image create "${PREFIX}-image" --file "$image_file" --disk-format qcow2 --container-format bare --private -f json >"$OUT/image-create.json"; then
+    echo "image creation failed; refusing to continue with an empty or partial response" >&2
+    exit 1
+  fi
+  image_id="$(jq -er '.id | strings | select(length > 0)' "$OUT/image-create.json")" || {
+    echo "image creation returned no usable image id; refusing to upload or create dependent resources" >&2
+    exit 1
+  }
   openstack image show "$image_id" -f json >"$OUT/image.json"
   printf '%s\n' "$image_id" >"$OUT/image.id"
   printf '%s\n' "$image_sha" >"$OUT/image.sha256"
