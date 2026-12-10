@@ -1225,6 +1225,12 @@ impl ImageService {
     }
 
     async fn recover_publications(&self) -> Result<(), ImageError> {
+        let pending_publications = self
+            .inner
+            .repository
+            .list_pending_image_publications()
+            .await
+            .map_err(Self::map_store_error)?;
         for receiving in self
             .inner
             .repository
@@ -1246,6 +1252,20 @@ impl ImageService {
             if !path.starts_with(&self.inner.root) {
                 return Err(ImageError::InvalidPath);
             }
+            if pending_publications.iter().any(|publication| {
+                publication.project_id == receiving.project_id
+                    && publication.upload_id == receiving.upload_id
+            }) {
+                // Publication metadata is authoritative once it exists. Keep
+                // its temporary content and reservation for publication
+                // recovery; only remove the redundant receiving intent.
+                self.inner
+                    .repository
+                    .delete_image_receiving(&receiving.project_id, &receiving.upload_id)
+                    .await
+                    .map_err(Self::map_store_error)?;
+                continue;
+            }
             if let Ok(metadata) = tokio::fs::symlink_metadata(&path).await {
                 if !metadata.file_type().is_file() {
                     return Err(ImageError::InvalidPath);
@@ -1261,21 +1281,21 @@ impl ImageService {
                 };
                 remove_owned_partial(&path, device, inode)?;
             }
-            self.inner
-                .repository
-                .delete_image_receiving(&receiving.project_id, &receiving.upload_id)
-                .await
-                .map_err(Self::map_store_error)?;
             // Quota reservation is keyed deterministically by project and
-            // image. Releasing it during receiving recovery also covers a
+            // upload. Releasing it during receiving recovery also covers a
             // process crash after reserve_quota returned an uncertain
             // outcome but before publication metadata was persisted.
             self.inner
                 .repository
                 .release_reservation_for_operation(&format!(
-                    "o3k:image:upload:{}:{}",
-                    receiving.project_id, receiving.image_id
+                    "o3k:image:upload:{}",
+                    receiving.upload_id
                 ))
+                .await
+                .map_err(Self::map_store_error)?;
+            self.inner
+                .repository
+                .delete_image_receiving(&receiving.project_id, &receiving.upload_id)
                 .await
                 .map_err(Self::map_store_error)?;
         }
@@ -2043,7 +2063,6 @@ impl ImageService {
             LimitKey::image_bytes(),
             content.len() as u64,
         )];
-        let op_id = format!("o3k:image:upload:{}:{}", project_id, id);
         let quota_result = self
             .inner
             .repository
@@ -2070,6 +2089,7 @@ impl ImageService {
         // The upload identity is part of the durable publication intent. Generate it
         // before opening the file so recovery names exactly the file written here.
         let upload_id = Uuid::now_v7();
+        let op_id = format!("o3k:image:upload:{}", upload_id);
         let temporary_path = content_path.with_extension(format!("upload-{upload_id}"));
         if let Err(error) = fs::write(&temporary_path, content) {
             let _ = fs::remove_file(&temporary_path);
