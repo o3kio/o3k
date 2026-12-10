@@ -2179,7 +2179,7 @@ async fn cancelled_image_request_worker_cleans_receiving_upload()
     assert!(!receiving.is_empty());
     let upload_id = receiving[0].upload_id;
     request_task.abort();
-    let _ = request_task.await;
+    drop(request_task);
     sender
         .send(Err(std::io::Error::other("client disconnected")))
         .await?;
