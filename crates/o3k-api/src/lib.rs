@@ -477,6 +477,10 @@ pub fn router_with_state(state: AppState) -> Router {
             "/v2/images/{id}/file",
             get(download_image).put(upload_image),
         )
+        // The image service performs the route-specific bounded streaming
+        // admission. Keeping the limit off the whole router avoids applying
+        // the image ceiling to unrelated JSON endpoints.
+        .route_layer(axum::extract::DefaultBodyLimit::disable())
         .route("/v2.0/extensions", get(list_extensions))
         .route("/v2.0/networks", get(list_networks).post(create_network))
         .route(
@@ -839,9 +843,6 @@ pub fn router_with_state(state: AppState) -> Router {
         ))
         .layer(axum::middleware::from_fn(compatibility_trace_middleware))
         .layer(axum::middleware::from_fn(microversion_middleware))
-        .layer(axum::extract::DefaultBodyLimit::max(
-            o3k_image::DEFAULT_MAX_UPLOAD_BYTES,
-        ))
         .with_state(state)
 }
 

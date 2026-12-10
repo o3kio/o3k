@@ -31,6 +31,17 @@ use std::os::unix::fs::PermissionsExt;
 /// EA image transfer ceiling. The route and service use this same bounded
 /// limit; request bodies are streamed to owned temporary storage.
 pub const DEFAULT_MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024 * 1024;
+
+/// Reads the bounded upload ceiling from the process environment. Invalid,
+/// zero, or over-2-GiB values fail closed to the EA default.
+#[must_use]
+pub fn max_upload_bytes_from_env() -> usize {
+    std::env::var("O3K_IMAGE_MAX_UPLOAD_BYTES")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| *value > 0 && *value <= DEFAULT_MAX_UPLOAD_BYTES)
+        .unwrap_or(DEFAULT_MAX_UPLOAD_BYTES)
+}
 pub const DEFAULT_MAX_CACHE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 #[cfg(test)]
 use execution::O3K_TEST_QEMU_IMG_FAIL;

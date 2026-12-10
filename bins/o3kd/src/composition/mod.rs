@@ -1209,7 +1209,7 @@ pub async fn build_composition_with_guard(
     let image_repository: Arc<dyn o3k_store::ImageRepository> = store.clone();
     let image_service = o3k_image::ImageService::open(
         config.data_dir.join("images"),
-        o3k_image::DEFAULT_MAX_UPLOAD_BYTES,
+        o3k_image::max_upload_bytes_from_env(),
         image_repository,
         audit_sink.clone(),
     )
