@@ -1217,24 +1217,16 @@ impl ImageService {
                 if !metadata.file_type().is_file() {
                     return Err(ImageError::InvalidPath);
                 }
-                let (Some(expected_size), Some(expected_checksum)) = (
-                    receiving.expected_size,
-                    receiving.expected_checksum.as_deref(),
-                ) else {
-                    if let (Some(device), Some(inode)) =
-                        (receiving.file_device, receiving.file_inode)
-                    {
-                        remove_owned_partial(&path, device, inode)?;
-                        self.inner
-                            .repository
-                            .delete_image_receiving(&receiving.project_id, &receiving.upload_id)
-                            .await
-                            .map_err(Self::map_store_error)?;
-                        continue;
-                    }
+                // A receiving record always denotes an incomplete transfer.
+                // Even when size/checksum headers were supplied, a crash can
+                // leave a valid-looking partial prefix.  Never promote or
+                // validate it as final content; remove only after the durable
+                // inode witness proves that this is our temporary file.
+                let (Some(device), Some(inode)) = (receiving.file_device, receiving.file_inode)
+                else {
                     return Err(ImageError::CorruptMetadata(corrupt_metadata()));
                 };
-                verify_and_remove_file(&path, expected_size, expected_checksum).await?;
+                remove_owned_partial(&path, device, inode)?;
             }
             self.inner
                 .repository
@@ -2168,35 +2160,7 @@ impl ImageService {
         let scope =
             OwnershipScope::project(ScopeId::new_unchecked(project_id.to_owned()), None, None);
         let op_id = format!("o3k:image:upload:{}:{}", project_id, id);
-        let pre_reserved = if declared_size.is_some() {
-            let amounts = vec![ResourceAmount::new(
-                LimitKey::image_bytes(),
-                admission_bytes,
-            )];
-            Some(
-                self.inner
-                    .repository
-                    .reserve_quota(&scope, &op_id, &amounts)
-                    .await
-                    .map_err(|err| match err {
-                        StoreError::QuotaExceeded {
-                            key,
-                            limit,
-                            used,
-                            requested,
-                        } => ImageError::QuotaExceeded {
-                            key,
-                            limit,
-                            used,
-                            requested,
-                        },
-                        StoreError::ReservationConflict(_) => ImageError::Conflict,
-                        other => ImageError::Store(other),
-                    })?,
-            )
-        } else {
-            None
-        };
+        let mut pre_reserved: Option<Reservation> = None;
         // Allocate the durable publication identity before touching the
         // filesystem. The same identifier names the temporary file and the
         // repository record, so restart reconciliation can prove ownership.
@@ -2253,14 +2217,49 @@ impl ImageService {
             .await
         {
             let _ = tokio::fs::remove_file(&temporary_path).await;
-            if let Some(reservation) = pre_reserved.as_ref() {
-                let _ = self
-                    .inner
-                    .repository
-                    .release_reservation(&reservation.id)
-                    .await;
-            }
             return Err(Self::map_store_error(error));
+        }
+        // The receiving row and inode witness precede quota reservation, so a
+        // crash cannot strand an unreferenced tenant reservation.  Recovery
+        // removes this incomplete row/file; quota is reserved before reading
+        // any request bytes.
+        if declared_size.is_some() {
+            let amounts = vec![ResourceAmount::new(
+                LimitKey::image_bytes(),
+                admission_bytes,
+            )];
+            let reservation = self
+                .inner
+                .repository
+                .reserve_quota(&scope, &op_id, &amounts)
+                .await
+                .map_err(|err| match err {
+                    StoreError::QuotaExceeded {
+                        key,
+                        limit,
+                        used,
+                        requested,
+                    } => ImageError::QuotaExceeded {
+                        key,
+                        limit,
+                        used,
+                        requested,
+                    },
+                    StoreError::ReservationConflict(_) => ImageError::Conflict,
+                    other => ImageError::Store(other),
+                });
+            match reservation {
+                Ok(reservation) => pre_reserved = Some(reservation),
+                Err(error) => {
+                    let _ = tokio::fs::remove_file(&temporary_path).await;
+                    let _ = self
+                        .inner
+                        .repository
+                        .delete_image_receiving(project_id, &upload_id)
+                        .await;
+                    return Err(error);
+                }
+            }
         }
         let mut hasher = Sha256::new();
         let mut size = 0_u64;
