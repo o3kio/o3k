@@ -21,6 +21,35 @@ use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use uuid::Uuid;
 
+fn corrupt_metadata() -> serde_json::Error {
+    serde_json::from_str::<()>("invalid").unwrap_err()
+}
+
+async fn verify_publication_file(path: &Path, size: u64, checksum: &str) -> Result<(), ImageError> {
+    let metadata = tokio::fs::symlink_metadata(path)
+        .await
+        .map_err(ImageError::Storage)?;
+    if !metadata.file_type().is_file() || metadata.len() != size {
+        return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+    }
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(ImageError::Storage)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 1024 * 1024];
+    loop {
+        let read = file.read(&mut buffer).await.map_err(ImageError::Storage)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    if format!("{:x}", hasher.finalize()) != checksum {
+        return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+    }
+    Ok(())
+}
+
 mod execution;
 
 use execution::{
@@ -1056,7 +1085,10 @@ impl ImageService {
         let content = root.join("content");
         ensure_managed_directory(&content)?;
         let service = Self {
-            inner: Arc::new(Inner { root, repository }),
+            inner: Arc::new(Inner {
+                root: root.clone(),
+                repository,
+            }),
             lock: Arc::new(tokio::sync::Mutex::new(())),
             max_upload_bytes,
             authorizer: Arc::new(StaticAuthorizer::standard()),
@@ -1101,16 +1133,68 @@ impl ImageService {
             if !target.starts_with(&self.inner.root) {
                 return Err(ImageError::InvalidPath);
             }
+            if publication.phase == "renamed" {
+                if let Ok(Some(image)) = self
+                    .inner
+                    .repository
+                    .get_image(&publication.project_id, &publication.image_id)
+                    .await
+                {
+                    if image.size == i64::try_from(publication.size).ok()
+                        && image.checksum.as_deref() == Some(publication.checksum.as_str())
+                    {
+                        verify_publication_file(&target, publication.size, &publication.checksum)
+                            .await?;
+                        let reservation =
+                            ReservationId::parse(publication.quota_reservation_id.clone())
+                                .map_err(|_| ImageError::CorruptMetadata(corrupt_metadata()))?;
+                        self.inner
+                            .repository
+                            .commit_reservation(&reservation)
+                            .await
+                            .map_err(Self::map_store_error)?;
+                        self.inner
+                            .repository
+                            .transition_image_publication(
+                                &publication.project_id,
+                                &publication.upload_id,
+                                "renamed",
+                                "activated",
+                            )
+                            .await
+                            .map_err(Self::map_store_error)?;
+                        continue;
+                    }
+                }
+            }
             if let Ok(metadata) = tokio::fs::symlink_metadata(&target).await {
                 if !metadata.file_type().is_file() {
                     return Err(ImageError::InvalidPath);
+                }
+                if metadata.len() != publication.size {
+                    return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+                }
+                let mut file = tokio::fs::File::open(&target)
+                    .await
+                    .map_err(ImageError::Storage)?;
+                let mut hasher = Sha256::new();
+                let mut buffer = [0u8; 1024 * 1024];
+                loop {
+                    let read = file.read(&mut buffer).await.map_err(ImageError::Storage)?;
+                    if read == 0 {
+                        break;
+                    }
+                    hasher.update(&buffer[..read]);
+                }
+                if format!("{:x}", hasher.finalize()) != publication.checksum {
+                    return Err(ImageError::CorruptMetadata(corrupt_metadata()));
                 }
                 tokio::fs::remove_file(&target)
                     .await
                     .map_err(ImageError::Storage)?;
             }
             let reservation = ReservationId::parse(publication.quota_reservation_id.clone())
-                .map_err(|_| ImageError::CorruptMetadata("invalid quota reservation".into()))?;
+                .map_err(|_| ImageError::CorruptMetadata(corrupt_metadata()))?;
             self.inner
                 .repository
                 .release_reservation(&reservation)
@@ -2209,7 +2293,7 @@ impl ImageService {
                 }
             }
             let reservation = ReservationId::parse(publication.quota_reservation_id.clone())
-                .map_err(|_| ImageError::CorruptMetadata("invalid quota reservation".into()))?;
+                .map_err(|_| ImageError::CorruptMetadata(corrupt_metadata()))?;
             self.inner
                 .repository
                 .release_reservation(&reservation)
