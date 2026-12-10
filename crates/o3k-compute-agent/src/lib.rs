@@ -10,7 +10,7 @@
 use std::{
     collections::HashMap,
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
     pin::Pin,
@@ -796,6 +796,122 @@ impl NodeRegistry {
             .map_err(|_| AgentError::Protocol("agent control stream is closed".to_owned()))
     }
 
+    /// Stream an opaque reopenable source without materializing the artifact.
+    /// The source is opened for each drive, and bytes are hashed/count-checked
+    /// incrementally before the end marker is emitted.
+    pub async fn dispatch_artifact_from_source(
+        &self,
+        offer: proto::ArtifactOffer,
+        source: std::sync::Arc<dyn o3k_provider::ReopenableArtifactSource>,
+        start_chunk_index: u32,
+    ) -> Result<(), AgentError> {
+        validate_artifact_metadata(&offer)?;
+        if start_chunk_index > offer.chunk_count {
+            return Err(AgentError::Protocol(
+                "artifact resume offset exceeds chunk count".to_owned(),
+            ));
+        }
+        let node = self
+            .snapshot(&offer.agent_id)
+            .await
+            .ok_or_else(|| AgentError::Protocol("agent is not registered".to_owned()))?;
+        if !node
+            .capabilities
+            .flags
+            .iter()
+            .any(|flag| flag.name == ARTIFACT_TRANSFER_CAPABILITY && flag.supported)
+            || node.agent_epoch.is_empty()
+            || node.availability != Availability::Available
+            || node.desired_state != proto::AdministrativeState::Enabled as i32
+        {
+            return Err(AgentError::Protocol(
+                "agent is unavailable or artifact transfer is unsupported".to_owned(),
+            ));
+        }
+        let connections = self.connections.read().await;
+        let connection = connections
+            .get(&offer.agent_id)
+            .filter(|c| c.epoch == node.agent_epoch)
+            .ok_or_else(|| {
+                AgentError::Protocol("agent control stream is unavailable".to_owned())
+            })?;
+        connection
+            .sender
+            .send(Ok(proto::ControlResponse {
+                body: Some(proto::control_response::Body::ArtifactOffer(offer.clone())),
+            }))
+            .await
+            .map_err(|_| AgentError::Protocol("agent control stream is closed".to_owned()))?;
+        let chunk_size = offer.chunk_size_bytes as usize;
+        let mut reader = source
+            .open()
+            .map_err(|_| AgentError::Protocol("artifact source could not be opened".to_owned()))?;
+        let mut hasher = Sha256::new();
+        let mut total = 0u64;
+        let mut index = 0u32;
+        let mut buffer = vec![0u8; chunk_size];
+        loop {
+            let count = reader
+                .read(&mut buffer)
+                .map_err(|_| AgentError::Protocol("artifact source read failed".to_owned()))?;
+            if count == 0 {
+                break;
+            }
+            total = total
+                .checked_add(count as u64)
+                .ok_or_else(|| AgentError::Protocol("artifact size overflow".to_owned()))?;
+            if total > offer.size_bytes {
+                return Err(AgentError::Protocol(
+                    "artifact source exceeds declared size".to_owned(),
+                ));
+            }
+            hasher.update(&buffer[..count]);
+            if index >= start_chunk_index {
+                connection
+                    .sender
+                    .send(Ok(proto::ControlResponse {
+                        body: Some(proto::control_response::Body::ArtifactChunk(
+                            proto::ArtifactChunk {
+                                transfer_id: offer.transfer_id.clone(),
+                                chunk_index: index,
+                                offset_bytes: index as u64 * offer.chunk_size_bytes as u64,
+                                data: buffer[..count].to_vec(),
+                                chunk_sha256: sha256_hex(&buffer[..count]),
+                            },
+                        )),
+                    }))
+                    .await
+                    .map_err(|_| {
+                        AgentError::Protocol("agent control stream is closed".to_owned())
+                    })?;
+            }
+            index = index
+                .checked_add(1)
+                .ok_or_else(|| AgentError::Protocol("artifact chunk index overflow".to_owned()))?;
+        }
+        if total != offer.size_bytes
+            || index != offer.chunk_count
+            || format!("{:x}", hasher.finalize()) != offer.sha256
+        {
+            return Err(AgentError::Protocol(
+                "artifact source digest or size does not match offer".to_owned(),
+            ));
+        }
+        connection
+            .sender
+            .send(Ok(proto::ControlResponse {
+                body: Some(proto::control_response::Body::ArtifactEnd(
+                    proto::ArtifactEnd {
+                        transfer_id: offer.transfer_id,
+                        sha256: offer.sha256,
+                        size_bytes: offer.size_bytes,
+                    },
+                )),
+            }))
+            .await
+            .map_err(|_| AgentError::Protocol("agent control stream is closed".to_owned()))
+    }
+
     /// Delivers an artifact and waits for the agent's authenticated commit
     /// acknowledgement. A timeout is deliberately reported as unknown: the
     /// agent may have durably committed the artifact after the stream stopped
@@ -808,6 +924,67 @@ impl NodeRegistry {
     ) -> Result<o3k_provider::AgentArtifactAck, AgentError> {
         self.dispatch_artifact_and_wait_from(offer, bytes, 0, timeout)
             .await
+    }
+
+    pub async fn dispatch_artifact_and_wait_source(
+        &self,
+        offer: proto::ArtifactOffer,
+        source: std::sync::Arc<dyn o3k_provider::ReopenableArtifactSource>,
+        start_chunk_index: u32,
+        timeout: Duration,
+    ) -> Result<o3k_provider::AgentArtifactAck, AgentError> {
+        let mut events = self.subscribe_events();
+        let transfer_id = offer.transfer_id.clone();
+        let command_id = offer.command_id.clone();
+        let operation_id = offer.operation_id.clone();
+        let resource_id = offer.resource_id.clone();
+        let agent_id = offer.agent_id.clone();
+        let agent_epoch = self
+            .snapshot(&agent_id)
+            .await
+            .ok_or_else(|| AgentError::Protocol("agent is not registered".to_owned()))?
+            .agent_epoch;
+        let _transfer_slot = self.acquire_artifact_transfer_slot(&agent_id).await?;
+        time::timeout(
+            timeout,
+            self.dispatch_artifact_from_source(offer, source, start_chunk_index),
+        )
+        .await
+        .map_err(|_| {
+            AgentError::Protocol(
+                "artifact transfer send timeout; the control stream is stalled".to_owned(),
+            )
+        })??;
+        time::timeout(timeout, async move {
+            loop {
+                let event = events.recv().await.map_err(|error| {
+                    AgentError::Protocol(format!("artifact acknowledgement stream error: {error}"))
+                })?;
+                if let ProviderAgentEvent::ArtifactAck(ack) = event
+                    && ack.transfer_id == transfer_id
+                    && ack.command_id == command_id
+                    && ack.operation_id.to_string() == operation_id
+                    && ack.resource_id.to_string() == resource_id
+                    && ack.agent_id == agent_id
+                    && ack.agent_epoch == agent_epoch
+                {
+                    match ack.state {
+                        o3k_provider::ArtifactTransferState::Committed => return Ok(ack),
+                        o3k_provider::ArtifactTransferState::Rejected
+                        | o3k_provider::ArtifactTransferState::Expired => {
+                            return Err(AgentError::Protocol(
+                                ack.redacted_message.unwrap_or_else(|| {
+                                    "agent rejected artifact transfer".to_owned()
+                                }),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        })
+        .await
+        .map_err(|_| AgentError::Protocol("artifact transfer outcome is unknown".to_owned()))?
     }
 
     /// Resumes an artifact transfer and waits for its authenticated commit
@@ -2344,6 +2521,38 @@ fn validate_artifact_dispatch(
         return Err(AgentError::Protocol(
             "artifact offer or payload is invalid".to_owned(),
         ));
+    }
+    Ok(())
+}
+
+fn validate_artifact_metadata(offer: &proto::ArtifactOffer) -> Result<(), AgentError> {
+    let chunk_size = usize::try_from(offer.chunk_size_bytes)
+        .map_err(|_| AgentError::Protocol("artifact chunk size is invalid".to_owned()))?;
+    let expected_chunks = offer
+        .size_bytes
+        .div_ceil(u64::from(offer.chunk_size_bytes.max(1)));
+    if !valid_reference(&offer.transfer_id)
+        || !valid_reference(&offer.command_id)
+        || !valid_reference(&offer.operation_id)
+        || !valid_reference(&offer.resource_id)
+        || !valid_reference(&offer.agent_id)
+        || !valid_reference(&offer.artifact_id)
+        || !valid_sha256(&offer.sha256)
+        || offer.size_bytes == 0
+        || offer.size_bytes > MAX_ARTIFACT_BYTES
+        || chunk_size == 0
+        || chunk_size > MAX_ARTIFACT_CHUNK_BYTES
+        || offer.chunk_count == 0
+        || offer.chunk_count > MAX_ARTIFACT_CHUNKS
+        || u64::from(offer.chunk_count) != expected_chunks
+        || expected_chunks > u64::from(u32::MAX)
+        || !matches!(offer.kind, 1 | 2)
+        || !matches!(offer.format.as_str(), "raw" | "qcow2" | "iso")
+        || (offer.kind == proto::ArtifactKind::ImageBase as i32 && offer.format == "iso")
+        || (offer.kind == proto::ArtifactKind::ConfigDriveIso as i32 && offer.format != "iso")
+        || offer.expires_at_unix_ms <= unix_ms()
+    {
+        return Err(AgentError::Protocol("artifact offer is invalid".to_owned()));
     }
     Ok(())
 }

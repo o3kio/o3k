@@ -174,6 +174,7 @@ pub struct ResolvedCreateArtifact {
     pub kind: ArtifactKind,
     pub sha256: String,
     pub format: String,
+    pub size_bytes: u64,
     /// Opaque, reopenable source. The provider never receives a host path or
     /// an entire image in memory; each retry opens a fresh bounded reader.
     pub source: Arc<dyn ReopenableArtifactSource>,

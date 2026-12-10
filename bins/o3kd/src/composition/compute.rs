@@ -571,6 +571,7 @@ impl CreateArtifactResolver for DaemonCreateResolver {
             kind: ArtifactKind::ImageBase,
             sha256: image.checksum,
             format: image.format,
+            size_bytes: image.size,
             source: Arc::new(MemoryArtifactSource::new(image.content)),
         }];
         match (&request.config_drive, &inputs.config_drive) {
@@ -585,6 +586,7 @@ impl CreateArtifactResolver for DaemonCreateResolver {
                     kind: ArtifactKind::ConfigDriveIso,
                     sha256: iso.fingerprint_sha256,
                     format: "iso".to_owned(),
+                    size_bytes: iso_bytes.len() as u64,
                     source: Arc::new(MemoryArtifactSource::new(iso_bytes)),
                 });
             }

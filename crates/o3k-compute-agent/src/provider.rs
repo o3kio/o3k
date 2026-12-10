@@ -717,20 +717,8 @@ async fn recover_artifact_transfers(
             tracing::warn!(transfer_id = %transfer.transfer_id, "artifact transfer resume index is invalid");
             continue;
         };
-        let mut reader = match artifact.source.open() {
-            Ok(reader) => reader,
-            Err(error) => {
-                tracing::warn!(transfer_id = %transfer.transfer_id, %error, "artifact source could not be opened");
-                continue;
-            }
-        };
-        let mut bytes = Vec::new();
-        if let Err(error) = std::io::Read::read_to_end(&mut reader, &mut bytes) {
-            tracing::warn!(transfer_id = %transfer.transfer_id, %error, "artifact source could not be read");
-            continue;
-        }
         match registry
-            .dispatch_artifact_and_wait_from(offer, bytes, start_chunk_index, timeout)
+            .dispatch_artifact_and_wait_source(offer, artifact.source, start_chunk_index, timeout)
             .await
         {
             Ok(_) => {
@@ -1445,14 +1433,7 @@ impl ComputeProvider for AgentComputeProvider {
             }
             seen[expected_index] = true;
             let expected = &required[expected_index];
-            let size_bytes = u64::try_from(artifact.bytes.len()).map_err(|_| {
-                tracing::warn!(
-                    resource_id = %request.o3k_server_id,
-                    artifact_kind = artifact_kind_name(artifact.kind),
-                    "create artifact size could not be represented"
-                );
-                ProviderError::InvalidRequest
-            })?;
+            let size_bytes = artifact.size_bytes;
             if size_bytes == 0
                 || artifact.artifact_id.trim().is_empty()
                 || artifact.sha256.len() != 64
@@ -1579,7 +1560,12 @@ impl ComputeProvider for AgentComputeProvider {
                 }
             }
             self.registry
-                .dispatch_artifact_and_wait(offer.clone(), artifact.bytes, self.command_timeout)
+                .dispatch_artifact_and_wait_source(
+                    offer.clone(),
+                    artifact.source,
+                    0,
+                    self.command_timeout,
+                )
                 .await
                 .map_err(|error| {
                     tracing::warn!(
@@ -3420,6 +3406,7 @@ mod tests {
                     kind: o3k_provider::ArtifactKind::ImageBase,
                     sha256: sha256_hex(IMAGE_PAYLOAD),
                     format: "qcow2".to_owned(),
+                    size_bytes: IMAGE_PAYLOAD.len() as u64,
                     source: std::sync::Arc::new(MemoryArtifactSource::new(IMAGE_PAYLOAD.to_vec())),
                 },
                 ResolvedCreateArtifact {
@@ -3427,6 +3414,7 @@ mod tests {
                     kind: o3k_provider::ArtifactKind::ConfigDriveIso,
                     sha256: sha256_hex(CONFIG_DRIVE_PAYLOAD),
                     format: "iso".to_owned(),
+                    size_bytes: CONFIG_DRIVE_PAYLOAD.len() as u64,
                     source: std::sync::Arc::new(MemoryArtifactSource::new(
                         CONFIG_DRIVE_PAYLOAD.to_vec(),
                     )),

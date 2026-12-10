@@ -73,6 +73,7 @@ impl CreateArtifactResolver for TestArtifactResolver {
             kind: ArtifactKind::ImageBase,
             sha256: inputs.image_sha256.clone(),
             format: inputs.image_format.clone(),
+            size_bytes: b"image-artifact".len() as u64,
             source: Arc::new(MemoryArtifactSource::new(b"image-artifact".to_vec())),
         }];
         if let Some(config_drive) = inputs.config_drive.as_ref() {
@@ -81,6 +82,7 @@ impl CreateArtifactResolver for TestArtifactResolver {
                 kind: ArtifactKind::ConfigDriveIso,
                 sha256: config_drive.sha256.clone(),
                 format: "iso".to_owned(),
+                size_bytes: b"config-drive-artifact".len() as u64,
                 source: Arc::new(MemoryArtifactSource::new(b"config-drive-artifact".to_vec())),
             });
         }
