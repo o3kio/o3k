@@ -2161,16 +2161,18 @@ async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request()
     let mut truncated = vec![0_u8; 4096];
     truncated[0..4].copy_from_slice(b"QFI\xfb");
     truncated[4..8].copy_from_slice(&3_u32.to_be_bytes());
-    let upload_response = tokio::spawn(
-        o3k_api::router_with_state(state.clone()).oneshot(
-            Request::builder()
-                .method(Method::PUT)
-                .uri(format!("/v2/images/{id}/file"))
-                .header("x-auth-token", &token)
-                .header(header::CONTENT_TYPE, "application/octet-stream")
-                .body(Body::from(truncated))?,
-        ),
-    )
+    let upload_request = Request::builder()
+        .method(Method::PUT)
+        .uri(format!("/v2/images/{id}/file"))
+        .header("x-auth-token", &token)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(Body::from(truncated))?;
+    let upload_state = state.clone();
+    let upload_response = tokio::spawn(async move {
+        o3k_api::router_with_state(upload_state)
+            .oneshot(upload_request)
+            .await
+    })
     .await??;
     assert_eq!(upload_response.status(), StatusCode::BAD_REQUEST);
     let show_response = o3k_api::router_with_state(state.clone())
