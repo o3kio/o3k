@@ -463,6 +463,22 @@ pub struct ImageMetadataRecord {
     pub checksum: Option<String>,
 }
 
+/// Durable ownership record for an image upload publication transaction.
+/// Paths are service-managed relative paths; this record never authorizes
+/// deleting arbitrary filesystem content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImagePublicationRecord {
+    pub upload_id: Uuid,
+    pub image_id: Uuid,
+    pub project_id: String,
+    pub temporary_path: String,
+    pub final_path: String,
+    pub checksum: String,
+    pub size: u64,
+    pub quota_reservation_id: String,
+    pub phase: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkRecord {
     pub id: Uuid,

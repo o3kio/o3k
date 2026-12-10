@@ -1,7 +1,8 @@
 use async_trait::async_trait;
+use sqlx::Row;
 use uuid::Uuid;
 
-use crate::{ImageMetadataRecord, ImageRepository, StoreError};
+use crate::{ImageMetadataRecord, ImagePublicationRecord, ImageRepository, StoreError};
 
 use super::{
     PostgresStore,
@@ -10,6 +11,71 @@ use super::{
 
 #[async_trait]
 impl ImageRepository for PostgresStore {
+    async fn create_image_publication(&self, p: &ImagePublicationRecord) -> Result<(), StoreError> {
+        sqlx::query("INSERT INTO image_publication (upload_id,image_id,project_id,temporary_path,final_path,checksum,size,quota_reservation_id,phase) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(p.upload_id).bind(p.image_id).bind(&p.project_id).bind(&p.temporary_path).bind(&p.final_path).bind(&p.checksum).bind(i64::try_from(p.size).map_err(|_| StoreError::Corrupt("image size exceeds PostgreSQL range".into()))?).bind(&p.quota_reservation_id).bind(&p.phase).execute(&self.pool).await.map_err(map_pg_error)?;
+        Ok(())
+    }
+    async fn get_image_publication(
+        &self,
+        project_id: &str,
+        upload_id: &Uuid,
+    ) -> Result<Option<ImagePublicationRecord>, StoreError> {
+        let row=sqlx::query("SELECT upload_id,image_id,project_id,temporary_path,final_path,checksum,size,quota_reservation_id,phase FROM image_publication WHERE upload_id=$1 AND project_id=$2").bind(upload_id).bind(project_id).fetch_optional(&self.pool).await.map_err(StoreError::Database)?;
+        row.map(|r| {
+            Ok(ImagePublicationRecord {
+                upload_id: r.try_get("upload_id")?,
+                image_id: r.try_get("image_id")?,
+                project_id: r.try_get("project_id")?,
+                temporary_path: r.try_get("temporary_path")?,
+                final_path: r.try_get("final_path")?,
+                checksum: r.try_get("checksum")?,
+                size: u64::try_from(r.try_get::<i64, _>("size")?)
+                    .map_err(|_| StoreError::Corrupt("negative image size".into()))?,
+                quota_reservation_id: r.try_get("quota_reservation_id")?,
+                phase: r.try_get("phase")?,
+            })
+        })
+        .transpose()
+    }
+    async fn list_pending_image_publications(
+        &self,
+    ) -> Result<Vec<ImagePublicationRecord>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT upload_id,project_id FROM image_publication WHERE phase != 'activated'",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(StoreError::Database)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let p = self
+                .get_image_publication(r.try_get("project_id")?, &r.try_get("upload_id")?)
+                .await?
+                .ok_or_else(|| StoreError::Corrupt("publication disappeared".into()))?;
+            out.push(p);
+        }
+        Ok(out)
+    }
+    async fn transition_image_publication(
+        &self,
+        project_id: &str,
+        upload_id: &Uuid,
+        from_phase: &str,
+        to_phase: &str,
+    ) -> Result<(), StoreError> {
+        let n=sqlx::query("UPDATE image_publication SET phase=$1 WHERE upload_id=$2 AND project_id=$3 AND phase=$4").bind(to_phase).bind(upload_id).bind(project_id).bind(from_phase).execute(&self.pool).await.map_err(StoreError::Database)?.rows_affected();
+        if n == 0 {
+            if self
+                .get_image_publication(project_id, upload_id)
+                .await?
+                .is_some_and(|p| p.phase == to_phase)
+            {
+                return Ok(());
+            }
+            return Err(StoreError::ImageNotFound);
+        }
+        Ok(())
+    }
     async fn insert_image(&self, image: &ImageMetadataRecord) -> Result<(), StoreError> {
         let id_str = image.id.to_string();
         sqlx::query(

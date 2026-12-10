@@ -9,16 +9,16 @@ use crate::domain::records::{
     CanonicalL3GatewayRecord, CanonicalNetworkPolicyRecord, CanonicalNetworkRecord,
     CanonicalOperationLifecycleUpdate, CanonicalRealmBindingRecord, CloudProfileRecord,
     EnrollmentGrantRecord, EnrollmentResultRecord, FabricHostTransportIdentityRecord,
-    FederatedBindingRecord, GovernanceCredentialRecord, ImageMetadataRecord, KeypairRecord,
-    KeystoneDomainRecord, KeystoneEndpointRecord, KeystoneProjectRecord, KeystoneRegionRecord,
-    KeystoneRoleAssignmentRecord, KeystoneRoleRecord, KeystoneServiceRecord, KeystoneUserRecord,
-    NetworkAddressAllocationRecord, NetworkIntentRecord, NetworkRecord, OperatorAssignmentRecord,
-    PlacementAllocationRecord, PlacementCapacitySummary, PlacementIntentRecord,
-    PlacementInventoryRecord, PlacementProviderRecord, PlacementProviderStateRecord,
-    PlacementReconcileRecord, PortRecord, RemoteEnrollmentCredentialRecord,
-    RemoteEnrollmentGrantRecord, RemoteHostReplacementRecord, ResourceRecord,
-    SecurityGroupBindingRecord, SecurityGroupRecord, SecurityGroupRuleRecord, SubnetRecord,
-    VolumeAttachmentRecord,
+    FederatedBindingRecord, GovernanceCredentialRecord, ImageMetadataRecord,
+    ImagePublicationRecord, KeypairRecord, KeystoneDomainRecord, KeystoneEndpointRecord,
+    KeystoneProjectRecord, KeystoneRegionRecord, KeystoneRoleAssignmentRecord, KeystoneRoleRecord,
+    KeystoneServiceRecord, KeystoneUserRecord, NetworkAddressAllocationRecord, NetworkIntentRecord,
+    NetworkRecord, OperatorAssignmentRecord, PlacementAllocationRecord, PlacementCapacitySummary,
+    PlacementIntentRecord, PlacementInventoryRecord, PlacementProviderRecord,
+    PlacementProviderStateRecord, PlacementReconcileRecord, PortRecord,
+    RemoteEnrollmentCredentialRecord, RemoteEnrollmentGrantRecord, RemoteHostReplacementRecord,
+    ResourceRecord, SecurityGroupBindingRecord, SecurityGroupRecord, SecurityGroupRuleRecord,
+    SubnetRecord, VolumeAttachmentRecord,
 };
 use crate::port::durable::DurableStore;
 use crate::quota::QuotaRepository;
@@ -520,6 +520,25 @@ pub trait VolumeAttachmentRepository: Send + Sync {
 /// the concrete `SqliteStore` adapter.
 #[async_trait]
 pub trait ImageRepository: Send + Sync + QuotaRepository {
+    async fn create_image_publication(
+        &self,
+        publication: &ImagePublicationRecord,
+    ) -> Result<(), StoreError>;
+    async fn get_image_publication(
+        &self,
+        project_id: &str,
+        upload_id: &Uuid,
+    ) -> Result<Option<ImagePublicationRecord>, StoreError>;
+    async fn list_pending_image_publications(
+        &self,
+    ) -> Result<Vec<ImagePublicationRecord>, StoreError>;
+    async fn transition_image_publication(
+        &self,
+        project_id: &str,
+        upload_id: &Uuid,
+        from_phase: &str,
+        to_phase: &str,
+    ) -> Result<(), StoreError>;
     async fn insert_image(&self, image: &ImageMetadataRecord) -> Result<(), StoreError>;
     async fn list_images(&self, project_id: &str) -> Result<Vec<ImageMetadataRecord>, StoreError>;
     async fn get_image(
