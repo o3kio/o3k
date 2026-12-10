@@ -10,7 +10,7 @@ use o3k_network::{
     NetworkService, PublicAddressAllocator, PublicAddressPool,
 };
 use o3k_provider::{FailureInjection, FakeComputeProvider};
-use o3k_store::{DurableStore, QuotaRepository};
+use o3k_store::DurableStore;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};

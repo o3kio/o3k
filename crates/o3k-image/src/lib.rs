@@ -2804,9 +2804,20 @@ mod tests {
         let metadata = original.metadata()?;
         let identity = (metadata.dev(), metadata.ino());
         drop(original);
+        let mut verified = open_verified_download(&managed, identity)?;
+        let mut verified_bytes = Vec::new();
+        verified.read_to_end(&mut verified_bytes)?;
+        assert_eq!(verified_bytes, b"owned bytes");
+        drop(verified);
         fs::remove_file(&managed)?;
         symlink(&foreign, &managed)?;
 
+        assert!(matches!(
+            open_verified_download(&managed, identity),
+            Err(ImageError::InvalidPath)
+        ));
+        fs::remove_file(&managed)?;
+        fs::copy(&foreign, &managed)?;
         assert!(matches!(
             open_verified_download(&managed, identity),
             Err(ImageError::InvalidPath)
