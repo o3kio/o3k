@@ -101,6 +101,35 @@ pub struct ImageDownload {
     pub file: fs::File,
 }
 
+/// Injectable host/storage admission authority. Implementations must reserve
+/// space before a request body is consumed and release it on every failed
+/// publication. The service deliberately has no filesystem probing fallback.
+pub trait ImageCapacityAdmission: Send + Sync {
+    fn reserve(&self, bytes: u64) -> Result<(), ImageError>;
+    fn release(&self, bytes: u64);
+}
+
+#[derive(Debug, Default)]
+struct UnboundedImageCapacity;
+
+impl ImageCapacityAdmission for UnboundedImageCapacity {
+    fn reserve(&self, _bytes: u64) -> Result<(), ImageError> {
+        Ok(())
+    }
+    fn release(&self, _bytes: u64) {}
+}
+
+struct CapacityHold {
+    admission: Arc<dyn ImageCapacityAdmission>,
+    bytes: u64,
+}
+
+impl Drop for CapacityHold {
+    fn drop(&mut self) {
+        self.admission.release(self.bytes);
+    }
+}
+
 /// A verified image artifact published into this process's managed cache.
 ///
 /// The path is intentionally local to the image-cache boundary. It must not
@@ -135,6 +164,8 @@ pub enum ImageError {
     },
     #[error("image storage error")]
     Storage(#[source] io::Error),
+    #[error("image storage capacity admission rejected")]
+    CapacityRejected,
     #[error("image metadata is corrupt")]
     CorruptMetadata(#[source] serde_json::Error),
     #[error("image store error")]
@@ -929,6 +960,7 @@ pub struct ImageService {
     max_upload_bytes: usize,
     authorizer: Arc<dyn Authorizer>,
     audit_sink: Arc<dyn RequiredAuditPublisher>,
+    capacity: Arc<dyn ImageCapacityAdmission>,
 }
 
 struct Inner {
@@ -953,6 +985,7 @@ impl ImageService {
             max_upload_bytes,
             authorizer: Arc::new(StaticAuthorizer::standard()),
             audit_sink,
+            capacity: Arc::new(UnboundedImageCapacity),
         };
         service.recover_publications().await?;
         Ok(service)
@@ -1028,6 +1061,12 @@ impl ImageService {
     #[must_use]
     pub fn with_authorizer(mut self, authorizer: Arc<dyn Authorizer>) -> Self {
         self.authorizer = authorizer;
+        self
+    }
+
+    #[must_use]
+    pub fn with_capacity_admission(mut self, capacity: Arc<dyn ImageCapacityAdmission>) -> Self {
+        self.capacity = capacity;
         self
     }
 
@@ -1380,6 +1419,59 @@ impl ImageService {
         })
     }
 
+    /// File-backed, bounded-I/O resolution for internal execution consumers.
+    /// Ownership is checked against the supplied canonical project before the
+    /// file is opened; callers never receive a caller-controlled path.
+    pub async fn resolve_download_for_project(
+        &self,
+        project_id: &str,
+        id: Uuid,
+    ) -> Result<ImageDownload, ImageError> {
+        let record = self
+            .inner
+            .repository
+            .get_image(project_id, &id)
+            .await
+            .map_err(Self::map_store_error)?
+            .ok_or(ImageError::NotFound)?;
+        if record.status != "active" {
+            return Err(ImageError::NotFound);
+        }
+        let checksum = record.checksum.ok_or(ImageError::NotFound)?;
+        let size = u64::try_from(record.size.ok_or(ImageError::NotFound)?)
+            .map_err(|_| ImageError::NotFound)?;
+        if !is_checksum(&checksum) || !matches!(record.disk_format.as_str(), "raw" | "qcow2") {
+            return Err(ImageError::NotFound);
+        }
+        let path = content_path(&self.inner.root, id);
+        let meta = fs::symlink_metadata(&path).map_err(ImageError::Storage)?;
+        if !meta.file_type().is_file() || meta.len() != size || size > self.max_upload_bytes as u64
+        {
+            return Err(ImageError::NotFound);
+        }
+        let mut file = fs::File::open(&path).map_err(ImageError::Storage)?;
+        let mut hash = Sha256::new();
+        let mut buf = [0_u8; 64 * 1024];
+        let mut actual = 0_u64;
+        loop {
+            let count = file.read(&mut buf).map_err(ImageError::Storage)?;
+            if count == 0 {
+                break;
+            }
+            actual += count as u64;
+            hash.update(&buf[..count]);
+        }
+        if actual != size || format!("{:x}", hash.finalize()) != checksum {
+            return Err(ImageError::ChecksumMismatch);
+        }
+        file.seek(SeekFrom::Start(0)).map_err(ImageError::Storage)?;
+        Ok(ImageDownload {
+            checksum,
+            size,
+            file,
+        })
+    }
+
     async fn resolve_artifact_metadata(
         &self,
         auth: &AuthContext,
@@ -1721,6 +1813,20 @@ impl ImageService {
         if record.status == ImageStatus::Active {
             return Err(ImageError::Conflict);
         }
+        // Unknown-length bodies reserve the configured ceiling up front. This
+        // is intentionally conservative and prevents body consumption from
+        // outrunning the host/storage admission authority.
+        let admission_bytes = declared_size.unwrap_or(self.max_upload_bytes as u64);
+        if admission_bytes > self.max_upload_bytes as u64 {
+            return Err(ImageError::TooLarge);
+        }
+        self.capacity
+            .reserve(admission_bytes)
+            .map_err(|_| ImageError::CapacityRejected)?;
+        let _capacity_hold = CapacityHold {
+            admission: Arc::clone(&self.capacity),
+            bytes: admission_bytes,
+        };
         let content_path = content_path(&self.inner.root, id);
         let temporary_path = content_path.with_extension(format!("upload-{}", Uuid::now_v7()));
         let mut file = tokio::fs::File::create(&temporary_path)
