@@ -317,7 +317,7 @@ fn validate_request(request: &ImageMaterializationRequest) -> Result<(), ImageMa
         || !request.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
         || !matches!(request.format.as_str(), "raw" | "qcow2")
         || request.expires_at_unix_ms <= crate::unix_ms()
-        || request.size_bytes > 64 * 1024 * 1024
+        || request.size_bytes > crate::MAX_ARTIFACT_BYTES
     {
         return Err(ImageMaterializerError::Ownership);
     }
