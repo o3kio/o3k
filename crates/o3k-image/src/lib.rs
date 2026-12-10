@@ -1,8 +1,10 @@
 use std::{
     collections::HashSet,
     fs,
+    future::Future,
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{Arc, Mutex},
 };
 
@@ -2215,7 +2217,18 @@ impl ImageService {
         }
     }
 
-    pub async fn upload_reader<R: AsyncRead + Unpin + Send>(
+    pub fn upload_reader<'a, R: AsyncRead + Unpin + Send + 'a>(
+        &'a self,
+        auth: &'a AuthContext,
+        id: Uuid,
+        reader: R,
+        declared_size: Option<u64>,
+        declared_checksum: Option<&'a str>,
+    ) -> Pin<Box<dyn Future<Output = Result<ImageRecord, ImageError>> + Send + 'a>> {
+        Box::pin(self.upload_reader_inner(auth, id, reader, declared_size, declared_checksum))
+    }
+
+    async fn upload_reader_inner<R: AsyncRead + Unpin + Send>(
         &self,
         auth: &AuthContext,
         id: Uuid,
