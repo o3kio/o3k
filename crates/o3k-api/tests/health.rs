@@ -2130,6 +2130,7 @@ async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request()
         .with_identity(identity)
         .with_image(image);
     let auth_body = serde_json::json!({"auth":{"identity":{"methods":["password"],"password":{"user":{"name":"admin","password":"password"}}},"scope":{"project":{"name":"admin"}}}});
+    eprintln!("corrupt-qcow2 phase=auth-router");
     let auth_response = o3k_api::router_with_state(state.clone())
         .oneshot(
             Request::builder()
@@ -2145,6 +2146,7 @@ async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request()
         .ok_or_else(|| std::io::Error::other("token missing"))?
         .to_str()?
         .to_owned();
+    eprintln!("corrupt-qcow2 phase=auth-response");
     let create_response = o3k_api::router_with_state(state.clone())
         .oneshot(
             Request::builder()
@@ -2160,6 +2162,7 @@ async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request()
     assert_eq!(create_response.status(), StatusCode::CREATED);
     let create_json: Value =
         serde_json::from_slice(&axum::body::to_bytes(create_response.into_body(), 4096).await?)?;
+    eprintln!("corrupt-qcow2 phase=create-response");
     let id = create_json["id"]
         .as_str()
         .ok_or_else(|| std::io::Error::other("image id missing"))?
@@ -2180,12 +2183,17 @@ async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request()
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .body(Body::from_stream(upload_body))?;
     let upload_state = state.clone();
+    eprintln!("corrupt-qcow2 phase=upload-submit");
     let upload_response = tokio::spawn(async move {
         o3k_api::router_with_state(upload_state)
             .oneshot(upload_request)
             .await
     })
     .await??;
+    eprintln!(
+        "corrupt-qcow2 phase=upload-response status={}",
+        upload_response.status()
+    );
     assert_eq!(upload_response.status(), StatusCode::BAD_REQUEST);
     let show_response = o3k_api::router_with_state(state.clone())
         .oneshot(
@@ -2195,6 +2203,7 @@ async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request()
                 .body(Body::empty())?,
         )
         .await?;
+    eprintln!("corrupt-qcow2 phase=show-response");
     let show_json: Value =
         serde_json::from_slice(&axum::body::to_bytes(show_response.into_body(), 4096).await?)?;
     assert_eq!(show_json["status"], "queued");
