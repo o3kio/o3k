@@ -10,6 +10,7 @@ use axum::{
 };
 use futures_util::TryStreamExt;
 use o3k_image::{ImageError, ImageRecord};
+use std::sync::Arc;
 use tokio_util::io::{ReaderStream, StreamReader};
 
 use crate::{AppState, auth::require_auth_context, error::keystone_error};
@@ -321,18 +322,37 @@ pub(crate) async fn upload_image(
         None
     };
     let reader = StreamReader::new(body.into_data_stream().map_err(std::io::Error::other));
-    match service
-        .upload_reader(
-            &auth,
-            id,
-            reader,
-            declared_size,
-            declared_checksum.as_deref(),
-        )
-        .await
-    {
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => image_error(error),
+    // Keep ownership of the body and upload cleanup outside the request
+    // handler future. Axum may drop this handler when the client disconnects;
+    // a spawned task then continues consuming the body and lets
+    // `upload_reader` run its normal cleanup path. Runtime shutdown still
+    // relies on the durable receiving record and startup reconciliation.
+    let task = tokio::spawn({
+        let service = Arc::clone(service);
+        let auth = auth.clone();
+        async move {
+            service
+                .upload_reader(
+                    &auth,
+                    id,
+                    reader,
+                    declared_size,
+                    declared_checksum.as_deref(),
+                )
+                .await
+        }
+    });
+    match task.await {
+        Ok(Ok(_)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(error)) => image_error(error),
+        Err(error) => {
+            tracing::error!(error = %error, "image upload worker failed");
+            keystone_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal Server Error",
+                "image upload worker failed",
+            )
+        }
     }
 }
 
