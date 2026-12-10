@@ -334,15 +334,19 @@ pub(crate) async fn upload_image(
         let service = Arc::clone(service);
         let auth = auth.clone();
         async move {
-            service
-                .upload_reader(
-                    &auth,
-                    id,
-                    reader,
-                    declared_size,
-                    declared_checksum.as_deref(),
-                )
-                .await
+            // Heap-pin the authenticated wrapper as well as the service's
+            // publication state machine.  Keeping the wrapper inline in this
+            // spawned future still makes the worker frame large enough to
+            // overflow the default Tokio thread stack in API integration
+            // tests.
+            Box::pin(service.upload_reader(
+                &auth,
+                id,
+                reader,
+                declared_size,
+                declared_checksum.as_deref(),
+            ))
+            .await
         }
     });
     match task.await {
