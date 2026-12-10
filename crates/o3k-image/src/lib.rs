@@ -6,9 +6,6 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-#[cfg(unix)]
-use std::os::fd::AsFd;
-
 use md5::Md5;
 use o3k_kernel::{
     ActionId, AuditEvent, AuditOutcome, AuthContext, AuthorizationRequest, Authorizer, LimitKey,
@@ -2433,30 +2430,29 @@ impl ImageService {
             }
         }
         let amounts = vec![ResourceAmount::new(LimitKey::image_bytes(), size)];
-        let quota_result = pre_reserved.map(Ok).unwrap_or_else(|| {
-            async {
-                self.inner
-                    .repository
-                    .reserve_quota(&scope, &op_id, &amounts)
-                    .await
-            }
-            .await
-            .map_err(|err| match err {
-                StoreError::QuotaExceeded {
-                    key,
-                    limit,
-                    used,
-                    requested,
-                } => ImageError::QuotaExceeded {
-                    key,
-                    limit,
-                    used,
-                    requested,
-                },
-                StoreError::ReservationConflict(_) => ImageError::Conflict,
-                other => ImageError::Store(other),
-            })
-        });
+        let quota_result = match pre_reserved {
+            Some(reservation) => Ok(reservation),
+            None => self
+                .inner
+                .repository
+                .reserve_quota(&scope, &op_id, &amounts)
+                .await
+                .map_err(|err| match err {
+                    StoreError::QuotaExceeded {
+                        key,
+                        limit,
+                        used,
+                        requested,
+                    } => ImageError::QuotaExceeded {
+                        key,
+                        limit,
+                        used,
+                        requested,
+                    },
+                    StoreError::ReservationConflict(_) => ImageError::Conflict,
+                    other => ImageError::Store(other),
+                }),
+        };
         let quota_res = match quota_result {
             Ok(reservation) => reservation,
             Err(error) => {
