@@ -161,6 +161,13 @@ pub(crate) async fn download_image(
                 header::CONTENT_TYPE,
                 HeaderValue::from_static("application/octet-stream"),
             );
+            // The image service verified this size against the canonical
+            // metadata before opening the stream. Advertise it so clients can
+            // perform bounded, resumable downloads without buffering the body.
+            let content_length = HeaderValue::from(download.size);
+            response
+                .headers_mut()
+                .insert(header::CONTENT_LENGTH, content_length);
             if let Ok(value) = HeaderValue::from_str(&download.checksum) {
                 response
                     .headers_mut()
