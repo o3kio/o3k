@@ -853,9 +853,20 @@ impl NodeRegistry {
         let mut index = 0u32;
         let mut buffer = vec![0u8; chunk_size];
         loop {
-            let count = reader
-                .read(&mut buffer)
-                .map_err(|_| AgentError::Protocol("artifact source read failed".to_owned()))?;
+            // `Read::read` is allowed to return a short read even when the
+            // source has not reached EOF. Fill each non-final protocol chunk
+            // explicitly so a short source read cannot shift chunk indices or
+            // offsets while keeping memory bounded to one chunk.
+            let mut count = 0usize;
+            while count < buffer.len() {
+                let read = reader
+                    .read(&mut buffer[count..])
+                    .map_err(|_| AgentError::Protocol("artifact source read failed".to_owned()))?;
+                if read == 0 {
+                    break;
+                }
+                count += read;
+            }
             if count == 0 {
                 break;
             }
@@ -5428,6 +5439,29 @@ mod tests {
     use std::sync::atomic::Ordering;
     use tokio::sync::RwLock;
 
+    struct ShortReadSource(std::sync::Mutex<std::io::Cursor<Vec<u8>>>);
+    impl o3k_provider::ReopenableArtifactSource for ShortReadSource {
+        fn open(&self) -> Result<Box<dyn std::io::Read + Send>, ProviderError> {
+            let data = self
+                .0
+                .lock()
+                .map_err(|_| ProviderError::Storage)?
+                .get_ref()
+                .clone();
+            Ok(Box::new(ShortReader {
+                cursor: std::io::Cursor::new(data),
+            }))
+        }
+    }
+    struct ShortReader {
+        cursor: std::io::Cursor<Vec<u8>>,
+    }
+    impl std::io::Read for ShortReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.cursor.read(&mut buf[..buf.len().min(1)])
+        }
+    }
+
     fn capabilities() -> proto::Capabilities {
         proto::Capabilities {
             architecture: "x86_64".to_owned(),
@@ -6057,6 +6091,40 @@ mod tests {
                     && received.offset_bytes == 4
                     && received.data == b"efgh"
         ));
+        let end = receiver.recv().await.ok_or("artifact end")??;
+        assert!(matches!(
+            end.body,
+            Some(proto::control_response::Body::ArtifactEnd(_))
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn artifact_source_dispatch_coalesces_short_reads_into_chunks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let registry = NodeRegistry::default();
+        registry.register(&register("node", "epoch")).await?;
+        let (sender, mut receiver) = mpsc::channel(8);
+        registry.attach_connection("node", "epoch", sender).await?;
+        let (mut offer, _) = test_artifact_offer("node");
+        let data = b"abcdefgh".to_vec();
+        offer.size_bytes = data.len() as u64;
+        offer.chunk_size_bytes = 4;
+        offer.chunk_count = 2;
+        offer.sha256 = sha256_hex(&data);
+        let source = std::sync::Arc::new(ShortReadSource(std::sync::Mutex::new(
+            std::io::Cursor::new(data),
+        )));
+        registry
+            .dispatch_artifact_from_source(offer, source, 0)
+            .await?;
+        let _ = receiver.recv().await.ok_or("artifact offer")??;
+        for expected in [b"abcd".as_slice(), b"efgh".as_slice()] {
+            let response = receiver.recv().await.ok_or("artifact chunk")??;
+            assert!(
+                matches!(response.body, Some(proto::control_response::Body::ArtifactChunk(chunk)) if chunk.data == expected)
+            );
+        }
         let end = receiver.recv().await.ok_or("artifact end")??;
         assert!(matches!(
             end.body,
