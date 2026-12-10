@@ -828,15 +828,17 @@ impl NodeRegistry {
                 "agent is unavailable or artifact transfer is unsupported".to_owned(),
             ));
         }
-        let connections = self.connections.read().await;
-        let connection = connections
+        let sender = self
+            .connections
+            .read()
+            .await
             .get(&offer.agent_id)
             .filter(|c| c.epoch == node.agent_epoch)
+            .map(|connection| connection.sender.clone())
             .ok_or_else(|| {
                 AgentError::Protocol("agent control stream is unavailable".to_owned())
             })?;
-        connection
-            .sender
+        sender
             .send(Ok(proto::ControlResponse {
                 body: Some(proto::control_response::Body::ArtifactOffer(offer.clone())),
             }))
@@ -867,8 +869,7 @@ impl NodeRegistry {
             }
             hasher.update(&buffer[..count]);
             if index >= start_chunk_index {
-                connection
-                    .sender
+                sender
                     .send(Ok(proto::ControlResponse {
                         body: Some(proto::control_response::Body::ArtifactChunk(
                             proto::ArtifactChunk {
@@ -897,8 +898,7 @@ impl NodeRegistry {
                 "artifact source digest or size does not match offer".to_owned(),
             ));
         }
-        connection
-            .sender
+        sender
             .send(Ok(proto::ControlResponse {
                 body: Some(proto::control_response::Body::ArtifactEnd(
                     proto::ArtifactEnd {
@@ -6062,6 +6062,59 @@ mod tests {
             end.body,
             Some(proto::control_response::Body::ArtifactEnd(_))
         ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn artifact_source_dispatch_reopens_and_rejects_digest_mismatch()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let registry = NodeRegistry::default();
+        registry.register(&register("node", "epoch")).await?;
+        let (sender, mut receiver) = mpsc::channel(8);
+        registry.attach_connection("node", "epoch", sender).await?;
+        let (mut offer, _) = test_artifact_offer("node");
+        let data = b"abcdefgh".to_vec();
+        offer.size_bytes = data.len() as u64;
+        offer.chunk_size_bytes = 4;
+        offer.chunk_count = 2;
+        offer.sha256 = sha256_hex(&data);
+        let source = std::sync::Arc::new(o3k_provider::MemoryArtifactSource::new(data));
+
+        registry
+            .dispatch_artifact_from_source(offer.clone(), source.clone(), 1)
+            .await?;
+        let _ = receiver.recv().await.ok_or("artifact offer")??;
+        let chunk = receiver.recv().await.ok_or("resumed artifact chunk")??;
+        assert!(matches!(
+            chunk.body,
+            Some(proto::control_response::Body::ArtifactChunk(received))
+                if received.chunk_index == 1 && received.data == b"efgh"
+        ));
+        let end = receiver.recv().await.ok_or("artifact end")??;
+        assert!(matches!(
+            end.body,
+            Some(proto::control_response::Body::ArtifactEnd(_))
+        ));
+
+        let (mut bad_offer, _) = test_artifact_offer("node");
+        bad_offer.size_bytes = 8;
+        bad_offer.chunk_size_bytes = 4;
+        bad_offer.chunk_count = 2;
+        bad_offer.sha256 = "0".repeat(64);
+        registry
+            .dispatch_artifact_from_source(bad_offer, source, 0)
+            .await
+            .expect_err("digest mismatch must fail before ArtifactEnd");
+        let _ = receiver.recv().await.ok_or("mismatched artifact offer")??;
+        while let Ok(Some(response)) =
+            tokio::time::timeout(Duration::from_millis(20), receiver.recv()).await
+        {
+            let response = response?;
+            assert!(!matches!(
+                response.body,
+                Some(proto::control_response::Body::ArtifactEnd(_))
+            ));
+        }
         Ok(())
     }
 
