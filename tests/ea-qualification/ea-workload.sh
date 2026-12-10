@@ -20,6 +20,7 @@ GUEST_USER="${EA_GUEST_USER:-}"
 }
 umask 077
 mkdir -p "$OUT"
+IMAGE_CFG=""
 
 need() { command -v "$1" >/dev/null || { echo "missing command: $1" >&2; exit 2; }; }
 need openstack; need sha256sum; need virsh; need jq; need curl; need ssh
@@ -94,19 +95,22 @@ wait_server_absent() {
 }
 wait_openstack_absent() {
   local resource="$1" id="$2" out="$3" err="$4" i
+  printf '%s\n' pending >"$out.state"
   for i in $(seq 1 "${EA_WORKLOAD_WAIT_ATTEMPTS:-60}"); do
     if [[ "$resource" == security-group ]]; then
-      if openstack security group show "$id" -f json >"$out" 2>"$err"; then sleep 2; elif grep -Eqi '404|not found|no such|no .* found|does not exist' "$err"; then return 0; else sleep 2; fi
+      if openstack security group show "$id" -f json >"$out" 2>"$err"; then sleep 2; elif grep -Eqi '404|not found|no such|no .* found|does not exist' "$err"; then printf '%s\n' verified_absent >"$out.state"; return 0; else sleep 2; fi
     elif [[ "$resource" == security-group-rule ]]; then
-      if openstack security group rule show "$id" -f json >"$out" 2>"$err"; then sleep 2; elif grep -Eqi '404|not found|no such|no .* found|does not exist' "$err"; then return 0; else sleep 2; fi
+      if openstack security group rule show "$id" -f json >"$out" 2>"$err"; then sleep 2; elif grep -Eqi '404|not found|no such|no .* found|does not exist' "$err"; then printf '%s\n' verified_absent >"$out.state"; return 0; else sleep 2; fi
     elif openstack "$resource" show "$id" -f json >"$out" 2>"$err"; then
       sleep 2
     elif grep -Eqi '404|not found|no such|no .* found|does not exist' "$err"; then
+      printf '%s\n' verified_absent >"$out.state"
       return 0
     else
       sleep 2
     fi
   done
+  printf '%s\n' unknown >"$out.state"
   return 1
 }
 wait_compute_agent_lease() {
@@ -289,17 +293,43 @@ run() {
   [[ "$(sha256sum "$image_file" | awk '{print $1}')" == "$image_sha" ]] || {
     echo "workload image SHA-256 does not match the independently pinned digest" >&2; exit 1;
   }
-  if ! openstack image create "${PREFIX}-image" --file "$image_file" --disk-format qcow2 --container-format bare --private -f json >"$OUT/image-create.json"; then
-    echo "image creation failed; refusing to continue with an empty or partial response" >&2
+  # Create metadata separately from the binary upload. The combined CLI
+  # operation can submit an empty body before reporting an upload error, which
+  # leaves the harness without an image ID to clean up. Persist the ID as soon
+  # as metadata creation succeeds so the EXIT trap covers every created image.
+  local image_endpoint="${O3K_IMAGE_ENDPOINT:-${OS_IMAGE_ENDPOINT:-http://127.0.0.1:18080/v2}}"
+  image_endpoint="${image_endpoint%/}"
+  local image_token image_metadata
+  image_token="$(openstack token issue -f value -c id)"
+  IMAGE_CFG="$(mktemp)"
+  chmod 0600 "$IMAGE_CFG"
+  printf 'header = "X-Auth-Token: %s"\nheader = "Content-Type: application/json"\n' \
+    "$image_token" >"$IMAGE_CFG"
+  image_metadata="$(jq -cn --arg name "${PREFIX}-image" \
+    '{name:$name,disk_format:"qcow2",container_format:"bare",visibility:"private"}')"
+  if ! curl --config "$IMAGE_CFG" --fail-with-body --silent --show-error \
+    -X POST "$image_endpoint/images" --data "$image_metadata" >"$OUT/image-create.json"; then
+    rm -f -- "$IMAGE_CFG"
+    IMAGE_CFG=""
+    unset image_token
     exit 1
   fi
-  image_id="$(jq -er '.id | strings | select(length > 0)' "$OUT/image-create.json")" || {
-    echo "image creation returned no usable image id; refusing to upload or create dependent resources" >&2
-    exit 1
-  }
-  openstack image show "$image_id" -f json >"$OUT/image.json"
+  image_id="$(jq -er '.id | strings | select(length > 0)' "$OUT/image-create.json")"
   printf '%s\n' "$image_id" >"$OUT/image.id"
   printf '%s\n' "$image_sha" >"$OUT/image.sha256"
+  if ! curl --config "$IMAGE_CFG" --fail-with-body --silent --show-error \
+    -X PUT "$image_endpoint/images/$image_id/file" \
+    -H 'Content-Type: application/octet-stream' --data-binary "@$image_file" \
+    >"$OUT/image-upload.json"; then
+    rm -f -- "$IMAGE_CFG"
+    IMAGE_CFG=""
+    unset image_token
+    exit 1
+  fi
+  rm -f -- "$IMAGE_CFG"
+  IMAGE_CFG=""
+  unset image_token
+  openstack image show "$image_id" -f json >"$OUT/image.json"
   openstack keypair create --public-key "$EA_GUEST_PUBLIC_KEY" "$keypair" -f json >"$OUT/keypair-create.json"
   printf '%s\n' "$keypair" >"$OUT/keypair.name"
   openstack network create "$network" -f json >"$OUT/network-create.json"
@@ -428,6 +458,10 @@ run() {
 
 cleanup() {
   local id cleanup_failed=0 native_base project_id compute_base
+  if [[ -n "$IMAGE_CFG" ]]; then
+    rm -f -- "$IMAGE_CFG"
+    IMAGE_CFG=""
+  fi
   native_base="${O3K_NATIVE_API_URL:-http://127.0.0.1:18080/o3k/v1}"
   project_id="$(openstack token issue -f value -c project_id 2>/dev/null || true)"
   compute_base="${O3K_COMPUTE_ENDPOINT:-http://127.0.0.1:18080/v2.1/$project_id}"
@@ -482,6 +516,15 @@ cleanup() {
   fi
   openstack server list --name "$PREFIX" -f json >"$OUT/cleanup-servers.json" || true
   openstack network list --name "$PREFIX" -f json >"$OUT/cleanup-networks.json" || true
+  local cleanup_state
+  for cleanup_state in "$OUT"/cleanup-*-final.json.state; do
+    [[ -f "$cleanup_state" ]] || continue
+    if [[ "$(<"$cleanup_state")" == unknown ]]; then
+      record "cleanup_unknown_resource=${cleanup_state##*/}"
+    else
+      record "cleanup_verified_absent=${cleanup_state##*/}"
+    fi
+  done
   if [[ "$cleanup_failed" == 0 ]]; then
     printf '%s\n' 'status=passed' >"$OUT/cleanup-result.txt"
     record cleanup

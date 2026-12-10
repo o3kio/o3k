@@ -36,10 +36,23 @@ grep -Fq 'wait_server_absent' "$script"
 grep -Fq 'wait_openstack_absent subnet' "$script"
 grep -Fq 'wait_openstack_absent network' "$script"
 grep -Fq 'wait_openstack_absent image' "$script"
+grep -Fq 'image_endpoint="${O3K_IMAGE_ENDPOINT:-${OS_IMAGE_ENDPOINT:-http://127.0.0.1:18080/v2}}"' "$script"
+grep -Fq 'image_token="$(openstack token issue -f value -c id)"' "$script"
+grep -Fq 'image_endpoint/images" --data "$image_metadata"' "$script"
+grep -Eq 'printf .*image_id.*>"\$OUT/image\.id"' "$script"
+grep -Fq 'image_endpoint/images/$image_id/file' "$script"
+grep -Fq -- '--data-binary "@$image_file"' "$script"
+if grep -Fq 'openstack image create "${PREFIX}-image" --file' "$script"; then
+  echo 'workload helper must record metadata image IDs before binary upload' >&2
+  exit 1
+fi
 grep -Fq 'wait_openstack_absent keypair' "$script"
 grep -Fq 'delete_during_detach_attachment_not_absent' "$script"
 grep -Fq 'delete_during_detach_volume_not_available' "$script"
 grep -Fq 'cleanup-result.txt' "$script"
+grep -Fq 'verified_absent' "$script"
+grep -Fq 'cleanup_unknown_resource=' "$script"
+grep -Fq 'cleanup_verified_absent=' "$script"
 grep -Fq 'guest-write.txt' "$script"
 grep -Fq 'EA_SSH_SOURCE_CIDR' "$script"
 grep -Fq 'security group rule create --protocol tcp --dst-port 22 --remote-ip' "$script"
