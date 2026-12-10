@@ -286,4 +286,6 @@ if grep -Fq 'O3K_ENROLLMENT_SIGNER=' "$ROOT/packaging/install.sh" && \
   exit 1
 fi
 
+bash "$ROOT/tests/ea-installer-binutils-order.sh"
+
 echo 'Early Access installer contract: PASS'
