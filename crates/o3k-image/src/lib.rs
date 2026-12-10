@@ -243,19 +243,52 @@ pub struct ImageDownload {
     identity: (u64, u64),
 }
 
+#[cfg(unix)]
+fn open_verified_download(path: &Path, identity: (u64, u64)) -> Result<fs::File, ImageError> {
+    let parent = path.parent().ok_or(ImageError::InvalidPath)?;
+    let name = path.file_name().ok_or(ImageError::InvalidPath)?;
+    let directory = rustix::fs::open(
+        parent,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::CLOEXEC
+            | rustix::fs::OFlags::NOFOLLOW,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|_| ImageError::InvalidPath)?;
+    let descriptor = rustix::fs::openat(
+        &directory,
+        name,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|_| ImageError::InvalidPath)?;
+    let file = fs::File::from(descriptor);
+    let metadata = file.metadata().map_err(ImageError::Storage)?;
+    if !metadata.file_type().is_file() || (metadata.dev(), metadata.ino()) != identity {
+        return Err(ImageError::InvalidPath);
+    }
+    Ok(file)
+}
+
 impl ImageDownload {
     /// Reopen the already-authorized managed content from offset zero. The
-    /// path remains private to the image service boundary.
+    /// path remains private to the image service boundary. On Unix, open the
+    /// named entry with `O_NOFOLLOW` and verify the opened descriptor itself;
+    /// checking a pathname before `File::open` would leave a replacement race.
     pub fn reopen(&self) -> Result<fs::File, ImageError> {
-        let metadata = fs::symlink_metadata(&self.path).map_err(ImageError::Storage)?;
-        if !metadata.file_type().is_file() {
-            return Err(ImageError::InvalidPath);
-        }
         #[cfg(unix)]
-        if metadata.dev() != self.identity.0 || metadata.ino() != self.identity.1 {
-            return Err(ImageError::InvalidPath);
+        {
+            return open_verified_download(&self.path, self.identity);
         }
-        fs::File::open(&self.path).map_err(ImageError::Storage)
+        #[cfg(not(unix))]
+        {
+            let metadata = fs::symlink_metadata(&self.path).map_err(ImageError::Storage)?;
+            if !metadata.file_type().is_file() {
+                return Err(ImageError::InvalidPath);
+            }
+            fs::File::open(&self.path).map_err(ImageError::Storage)
+        }
     }
 }
 
@@ -2753,6 +2786,34 @@ mod tests {
 
     fn root(label: &str) -> PathBuf {
         PathBuf::from(format!("/tmp/o3k-image-{label}-{}", std::process::id()))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn image_download_open_rejects_replaced_symlink() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::symlink;
+
+        let directory = root("download-reopen-symlink");
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory)?;
+        let managed = directory.join("managed-image");
+        let foreign = directory.join("foreign-image");
+        fs::write(&managed, b"owned bytes")?;
+        fs::write(&foreign, b"foreign bytes")?;
+        let original = fs::File::open(&managed)?;
+        let metadata = original.metadata()?;
+        let identity = (metadata.dev(), metadata.ino());
+        drop(original);
+        fs::remove_file(&managed)?;
+        symlink(&foreign, &managed)?;
+
+        assert!(matches!(
+            open_verified_download(&managed, identity),
+            Err(ImageError::InvalidPath)
+        ));
+        assert_eq!(fs::read(&foreign)?, b"foreign bytes");
+        fs::remove_dir_all(directory)?;
+        Ok(())
     }
 
     #[tokio::test]
