@@ -11,7 +11,7 @@ use o3k_provider::{
 };
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -563,8 +563,8 @@ impl CreateArtifactResolver for DaemonCreateResolver {
         let mut artifacts = vec![ResolvedCreateArtifact {
             artifact_id: image.id.to_string(),
             kind: ArtifactKind::ImageBase,
-            sha256: image.checksum,
-            format: image.format,
+            sha256: image.checksum.clone(),
+            format: image.format.clone(),
             size_bytes: image.size,
             source: Arc::new(ManagedImageSource(Arc::new(image))),
         }];
