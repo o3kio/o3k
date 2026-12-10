@@ -6,8 +6,8 @@ use o3k_identity;
 use o3k_image;
 use o3k_provider::{
     AgentNodeSnapshot, ArtifactKind, ConfigDriveRequest, CreateArtifactResolver,
-    CreateInstanceRequest, OperationState, ProviderError, ResolvedConfigDrive,
-    ResolvedCreateArtifact, ResolvedCreateInputs, ResolvedCreateResolver,
+    CreateInstanceRequest, MemoryArtifactSource, OperationState, ProviderError,
+    ResolvedConfigDrive, ResolvedCreateArtifact, ResolvedCreateInputs, ResolvedCreateResolver,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -571,7 +571,7 @@ impl CreateArtifactResolver for DaemonCreateResolver {
             kind: ArtifactKind::ImageBase,
             sha256: image.checksum,
             format: image.format,
-            bytes: image.content,
+            source: Arc::new(MemoryArtifactSource::new(image.content)),
         }];
         match (&request.config_drive, &inputs.config_drive) {
             (None, None) => {}
@@ -585,7 +585,7 @@ impl CreateArtifactResolver for DaemonCreateResolver {
                     kind: ArtifactKind::ConfigDriveIso,
                     sha256: iso.fingerprint_sha256,
                     format: "iso".to_owned(),
-                    bytes: iso_bytes,
+                    source: Arc::new(MemoryArtifactSource::new(iso_bytes)),
                 });
             }
             _ => return Err(ProviderError::Conflict),

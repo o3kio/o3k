@@ -717,8 +717,20 @@ async fn recover_artifact_transfers(
             tracing::warn!(transfer_id = %transfer.transfer_id, "artifact transfer resume index is invalid");
             continue;
         };
+        let mut reader = match artifact.source.open() {
+            Ok(reader) => reader,
+            Err(error) => {
+                tracing::warn!(transfer_id = %transfer.transfer_id, %error, "artifact source could not be opened");
+                continue;
+            }
+        };
+        let mut bytes = Vec::new();
+        if let Err(error) = std::io::Read::read_to_end(&mut reader, &mut bytes) {
+            tracing::warn!(transfer_id = %transfer.transfer_id, %error, "artifact source could not be read");
+            continue;
+        }
         match registry
-            .dispatch_artifact_and_wait_from(offer, artifact.bytes, start_chunk_index, timeout)
+            .dispatch_artifact_and_wait_from(offer, bytes, start_chunk_index, timeout)
             .await
         {
             Ok(_) => {
@@ -2086,9 +2098,9 @@ mod tests {
     use super::*;
     use crate::ProviderAgentEvent;
     use o3k_provider::{
-        AgentNodeSnapshot, AgentObservation, AgentOperationState, NetworkAttachmentSpec,
-        ResolvedCreateArtifact, ResolvedCreateInputs, ResolvedCreateResolver,
-        UnconfiguredResolvedCreateResolver,
+        AgentNodeSnapshot, AgentObservation, AgentOperationState, MemoryArtifactSource,
+        NetworkAttachmentSpec, ResolvedCreateArtifact, ResolvedCreateInputs,
+        ResolvedCreateResolver, UnconfiguredResolvedCreateResolver,
     };
     use o3k_store::DurableStore;
     use sha2::Digest;
@@ -3408,14 +3420,16 @@ mod tests {
                     kind: o3k_provider::ArtifactKind::ImageBase,
                     sha256: sha256_hex(IMAGE_PAYLOAD),
                     format: "qcow2".to_owned(),
-                    bytes: IMAGE_PAYLOAD.to_vec(),
+                    source: std::sync::Arc::new(MemoryArtifactSource::new(IMAGE_PAYLOAD.to_vec())),
                 },
                 ResolvedCreateArtifact {
                     artifact_id: "config-drive.test".to_owned(),
                     kind: o3k_provider::ArtifactKind::ConfigDriveIso,
                     sha256: sha256_hex(CONFIG_DRIVE_PAYLOAD),
                     format: "iso".to_owned(),
-                    bytes: CONFIG_DRIVE_PAYLOAD.to_vec(),
+                    source: std::sync::Arc::new(MemoryArtifactSource::new(
+                        CONFIG_DRIVE_PAYLOAD.to_vec(),
+                    )),
                 },
             ])
         }

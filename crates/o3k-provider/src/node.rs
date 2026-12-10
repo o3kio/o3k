@@ -7,6 +7,9 @@
 //! values at its boundary.
 
 use async_trait::async_trait;
+use std::io::Cursor;
+use std::io::Read;
+use std::sync::Arc;
 
 use crate::{AgentEvent, CreateInstanceRequest, ProviderError};
 
@@ -35,7 +38,7 @@ pub enum AgentAdministrativeState {
 }
 
 /// A named, versioned capability flag negotiated by the agent.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct AgentCapabilityFlag {
     pub name: String,
     pub supported: bool,
@@ -166,13 +169,32 @@ pub struct ResolvedCreateInputs {
 /// Verified bytes that must be present on the agent before a create command
 /// is dispatched. Implementations must source these bytes from managed,
 /// digest-checked stores; paths are intentionally not part of this contract.
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedCreateArtifact {
     pub artifact_id: String,
     pub kind: ArtifactKind,
     pub sha256: String,
     pub format: String,
-    pub bytes: Vec<u8>,
+    /// Opaque, reopenable source. The provider never receives a host path or
+    /// an entire image in memory; each retry opens a fresh bounded reader.
+    pub source: Arc<dyn ReopenableArtifactSource>,
+}
+
+pub trait ReopenableArtifactSource: Send + Sync {
+    fn open(&self) -> Result<Box<dyn Read + Send>, ProviderError>;
+}
+
+/// Bounded in-memory source for small artifacts and tests. Production image
+/// resolution should use a file-backed implementation.
+pub struct MemoryArtifactSource(Arc<Vec<u8>>);
+impl MemoryArtifactSource {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(Arc::new(bytes))
+    }
+}
+impl ReopenableArtifactSource for MemoryArtifactSource {
+    fn open(&self) -> Result<Box<dyn Read + Send>, ProviderError> {
+        Ok(Box::new(Cursor::new(Arc::clone(&self.0))))
+    }
 }
 
 /// Resolves control-plane-owned resources into the bounded protocol inputs
