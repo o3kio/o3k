@@ -149,10 +149,7 @@ pub(crate) async fn download_image(
     };
     match service.resolve_download(&auth, id).await {
         Ok(download) => {
-            let file = match tokio::fs::File::open(&download.path).await {
-                Ok(file) => file,
-                Err(_) => return image_error(ImageError::NotFound),
-            };
+            let file = tokio::fs::File::from_std(download.file);
             let stream = ReaderStream::with_capacity(file, 64 * 1024);
             let mut response = (StatusCode::OK, Body::from_stream(stream)).into_response();
             response.headers_mut().insert(

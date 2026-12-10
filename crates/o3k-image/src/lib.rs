@@ -97,7 +97,7 @@ pub struct ImageArtifact {
 pub struct ImageDownload {
     pub checksum: String,
     pub size: u64,
-    pub path: PathBuf,
+    pub file: fs::File,
 }
 
 /// A verified image artifact published into this process's managed cache.
@@ -1311,10 +1311,11 @@ impl ImageService {
         if size != artifact.size || format!("{:x}", hash.finalize()) != artifact.checksum {
             return Err(ImageError::ChecksumMismatch);
         }
+        file.seek(SeekFrom::Start(0)).map_err(ImageError::Storage)?;
         Ok(ImageDownload {
             checksum: artifact.checksum,
             size,
-            path,
+            file,
         })
     }
 
@@ -1371,10 +1372,11 @@ impl ImageService {
         {
             return Err(ImageError::NotFound);
         }
+        let file = fs::File::open(&path).map_err(ImageError::Storage)?;
         Ok(ImageDownload {
             checksum,
             size,
-            path,
+            file,
         })
     }
 
