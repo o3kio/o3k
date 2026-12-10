@@ -26,6 +26,7 @@ Suites: noble
 Components: main
 EOF
 cat > "$root/etc/apt/sources.list.d/runner-mirror.sources" <<'EOF'
+# Documentation at https://ubuntu.com/server/docs is not an active repository.
 Types: deb
 URIs: mirror+file:/etc/apt/apt-mirrors.txt
 Suites: noble

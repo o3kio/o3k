@@ -35,9 +35,32 @@ domain_allowed() {
 
 source_allowed() {
   local file=$1 url host
-  mapfile -t urls < <(
-    grep -Eo 'https?://[^[:space:]">]+|mirror\+file:/etc/apt/apt-mirrors\.txt' "$file" || true
-  )
+  if [[ "$file" == *.sources ]]; then
+    mapfile -t urls < <(
+      awk '
+        /^[[:space:]]*#/ { next }
+        /^[[:space:]]*URIs:[[:space:]]*/ {
+          sub(/^[[:space:]]*URIs:[[:space:]]*/, "")
+          count = split($0, values, /[[:space:]]+/)
+          for (i = 1; i <= count; i++) if (values[i] != "") print values[i]
+        }
+      ' "$file"
+    )
+  else
+    mapfile -t urls < <(
+      awk '
+        /^[[:space:]]*#/ { next }
+        {
+          sub(/[[:space:]]+#.*/, "")
+          if ($0 !~ /^[[:space:]]*deb(-src)?[[:space:]]/) next
+          sub(/^[[:space:]]*deb(-src)?[[:space:]]+/, "")
+          if ($0 ~ /^\[/) sub(/^\[[^]]+\][[:space:]]*/, "")
+          split($0, values, /[[:space:]]+/)
+          if (values[1] != "") print values[1]
+        }
+      ' "$file"
+    )
+  fi
   ((${#urls[@]} > 0)) || return 1
   for url in "${urls[@]}"; do
     case "$url" in
