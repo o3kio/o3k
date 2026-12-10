@@ -2725,6 +2725,7 @@ fn image_from_store(record: ImageMetadataRecord) -> Result<ImageRecord, ImageErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use o3k_store::QuotaRepository;
 
     fn auth(project_id: &str) -> AuthContext {
         AuthContext::new(
