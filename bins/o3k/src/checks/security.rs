@@ -188,11 +188,13 @@ pub async fn check_tls_identity(ctx: &Context) -> Check {
         }
     };
     let mut matching = None;
-    for pair in authorized.split(',') {
+    for pair in authorized.split(',').map(str::trim) {
         let Some((candidate, candidate_fingerprint)) = pair.split_once('=') else {
             matching = None;
             break;
         };
+        let candidate = candidate.trim();
+        let candidate_fingerprint = candidate_fingerprint.trim();
         if candidate.is_empty() || candidate_fingerprint.is_empty() {
             matching = None;
             break;
@@ -309,7 +311,7 @@ mod tests {
         let mut ctx = context(FakeExec::healthy());
         ctx.o3kd_env.insert(
             "O3K_COMPUTE_AUTHORIZED_AGENTS".to_owned(),
-            "other=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,agent-1=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
+            "other=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff, agent-1=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
         );
         assert_eq!(check_tls_identity(&ctx).await.status, CheckStatus::Pass);
     }
