@@ -8,10 +8,11 @@ use std::{
 
 use o3k_kernel::{
     ActionId, AuditEvent, AuditOutcome, AuthContext, AuthorizationRequest, Authorizer, LimitKey,
-    LimitValue, MemoryAuditSink, OwnershipScope, RequiredAuditPublisher, ResourceAmount,
-    ResourceId, ResourceTarget, ResourceType, ScopeId, ServiceNamespace, StaticAuthorizer,
+    LimitValue, MemoryAuditSink, OwnershipScope, RequiredAuditPublisher, ReservationId,
+    ResourceAmount, ResourceId, ResourceTarget, ResourceType, ScopeId, ServiceNamespace,
+    StaticAuthorizer,
 };
-use o3k_store::{ImageMetadataRecord, ImageRepository, StoreError};
+use o3k_store::{ImageMetadataRecord, ImagePublicationRecord, ImageRepository, StoreError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -946,14 +947,68 @@ impl ImageService {
         ensure_managed_directory(&root)?;
         let content = root.join("content");
         ensure_managed_directory(&content)?;
-        remove_temporary_files(&content, TemporaryKind::Upload)?;
-        Ok(Self {
+        let service = Self {
             inner: Arc::new(Inner { root, repository }),
             lock: Arc::new(tokio::sync::Mutex::new(())),
             max_upload_bytes,
             authorizer: Arc::new(StaticAuthorizer::standard()),
             audit_sink,
-        })
+        };
+        service.recover_publications().await?;
+        Ok(service)
+    }
+
+    async fn recover_publications(&self) -> Result<(), ImageError> {
+        for publication in self
+            .inner
+            .repository
+            .list_pending_image_publications()
+            .await
+            .map_err(Self::map_store_error)?
+        {
+            let upload_id = publication.upload_id.to_string();
+            let expected_temp = format!("content/{}.upload-{}", publication.image_id, upload_id);
+            let expected_final = format!("content/{}", publication.image_id);
+            if publication.project_id.is_empty()
+                || publication.temporary_path != expected_temp
+                || publication.final_path != expected_final
+                || !is_checksum(&publication.checksum)
+            {
+                continue;
+            }
+            let relative = match publication.phase.as_str() {
+                "prepared" => &publication.temporary_path,
+                "renamed" => &publication.final_path,
+                _ => continue,
+            };
+            let target = self.inner.root.join(relative);
+            if !target.starts_with(&self.inner.root) {
+                continue;
+            }
+            if target.exists() {
+                let _ = tokio::fs::remove_file(&target).await;
+            }
+            if let Ok(reservation) = ReservationId::parse(publication.quota_reservation_id.clone())
+            {
+                let _ = self
+                    .inner
+                    .repository
+                    .release_reservation(&reservation)
+                    .await;
+            }
+            let _ = self
+                .inner
+                .repository
+                .transition_image_publication(
+                    &publication.project_id,
+                    &publication.upload_id,
+                    &publication.phase,
+                    "recovered",
+                )
+                .await;
+        }
+        remove_temporary_files(&self.inner.root.join("content"), TemporaryKind::Upload)?;
+        Ok(())
     }
 
     #[doc(hidden)]
@@ -1749,6 +1804,33 @@ impl ImageService {
             }
         };
         let checksum = format!("{:x}", hasher.finalize());
+        let upload_id = Uuid::now_v7();
+        let temporary_relative = format!("content/{}.upload-{}", id, upload_id);
+        let final_relative = format!("content/{}", id);
+        if let Err(error) = self
+            .inner
+            .repository
+            .create_image_publication(&ImagePublicationRecord {
+                upload_id,
+                image_id: id,
+                project_id: project_id.to_owned(),
+                temporary_path: temporary_relative,
+                final_path: final_relative,
+                checksum: checksum.clone(),
+                size,
+                quota_reservation_id: quota_res.id.to_string(),
+                phase: "prepared".to_owned(),
+            })
+            .await
+        {
+            let _ = fs::remove_file(&temporary_path);
+            let _ = self
+                .inner
+                .repository
+                .release_reservation(&quota_res.id)
+                .await;
+            return Err(Self::map_store_error(error));
+        }
         if let Err(error) = fs::rename(&temporary_path, &content_path) {
             let _ = fs::remove_file(&temporary_path);
             let _ = self
@@ -1758,6 +1840,11 @@ impl ImageService {
                 .await;
             return Err(ImageError::Storage(error));
         }
+        self.inner
+            .repository
+            .transition_image_publication(project_id, &upload_id, "prepared", "renamed")
+            .await
+            .map_err(Self::map_store_error)?;
         match self
             .inner
             .repository
@@ -1765,6 +1852,11 @@ impl ImageService {
             .await
         {
             Ok(record) => {
+                self.inner
+                    .repository
+                    .transition_image_publication(project_id, &upload_id, "renamed", "activated")
+                    .await
+                    .map_err(Self::map_store_error)?;
                 let _ = self
                     .inner
                     .repository
