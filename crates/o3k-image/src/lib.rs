@@ -1514,7 +1514,7 @@ impl ImageService {
             content.len() as u64,
         )];
         let op_id = format!("o3k:image:upload:{}:{}", project_id, id);
-        let quota_res = self
+        let quota_result = self
             .inner
             .repository
             .reserve_quota(&scope, &op_id, &amounts)
@@ -1533,7 +1533,8 @@ impl ImageService {
                 },
                 StoreError::ReservationConflict(_) => ImageError::Conflict,
                 other => ImageError::Store(other),
-            })?;
+            });
+        let quota_res = quota_result?;
 
         let content_path = content_path(&self.inner.root, id);
         let temporary_path = content_path.with_extension(format!("upload-{}", Uuid::now_v7()));
@@ -1697,8 +1698,15 @@ impl ImageService {
             return Err(ImageError::ChecksumMismatch);
         }
         if record.disk_format == "qcow2" {
-            let mut validation = fs::File::open(&temporary_path).map_err(ImageError::Storage)?;
-            validate_qcow2_structure(&mut validation, size)?;
+            let validation_result = (|| {
+                let mut validation =
+                    fs::File::open(&temporary_path).map_err(ImageError::Storage)?;
+                validate_qcow2_structure(&mut validation, size)
+            })();
+            if let Err(error) = validation_result {
+                let _ = fs::remove_file(&temporary_path);
+                return Err(error);
+            }
         }
         let scope =
             OwnershipScope::project(ScopeId::new_unchecked(project_id.to_owned()), None, None);
