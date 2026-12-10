@@ -804,7 +804,6 @@ async fn registered_agent_console_reads_fall_back_to_durable_cache()
         .ok_or_else(|| std::io::Error::other("token missing"))?
         .to_str()?
         .to_owned();
-    eprintln!("image-lifecycle phase=auth-response");
     let create = o3k_api::router_with_state(state.clone())
         .oneshot(
             Request::builder()
@@ -1997,6 +1996,7 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload()
         .ok_or_else(|| std::io::Error::other("token missing"))?
         .to_str()?
         .to_owned();
+    eprintln!("image-lifecycle phase=auth-response");
     let create_body = serde_json::json!({"name":"test-image","visibility":"private","container_format":"bare","disk_format":"raw"});
     let create_response = o3k_api::router_with_state(state.clone())
         .oneshot(
