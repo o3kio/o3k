@@ -127,10 +127,20 @@ pub struct ImageArtifact {
 }
 
 pub struct ImageDownload {
+    pub id: Uuid,
     pub checksum: String,
     pub size: u64,
     pub format: String,
     pub file: fs::File,
+    path: PathBuf,
+}
+
+impl ImageDownload {
+    /// Reopen the already-authorized managed content from offset zero. The
+    /// path remains private to the image service boundary.
+    pub fn reopen(&self) -> Result<fs::File, ImageError> {
+        fs::File::open(&self.path).map_err(ImageError::Storage)
+    }
 }
 
 /// Injectable host/storage admission authority. Implementations must reserve
@@ -1617,10 +1627,12 @@ impl ImageService {
         }
         file.seek(SeekFrom::Start(0)).map_err(ImageError::Storage)?;
         Ok(ImageDownload {
+            id: artifact.id,
             checksum: artifact.checksum,
             size,
             format: artifact.format,
             file,
+            path,
         })
     }
 
@@ -1671,10 +1683,12 @@ impl ImageService {
         }
         file.seek(SeekFrom::Start(0)).map_err(ImageError::Storage)?;
         Ok(ImageDownload {
+            id,
             checksum,
             size,
             format: record.disk_format,
             file,
+            path,
         })
     }
 
@@ -1733,10 +1747,12 @@ impl ImageService {
         }
         let file = fs::File::open(&path).map_err(ImageError::Storage)?;
         Ok(ImageDownload {
+            id,
             checksum,
             size,
             format: record.disk_format,
             file,
+            path,
         })
     }
 
@@ -1771,6 +1787,12 @@ impl ImageService {
         let mut file = fs::File::open(&path).map_err(ImageError::Storage)?;
         let actual_size = file.metadata().map_err(ImageError::Storage)?.len();
         if actual_size > self.max_upload_bytes as u64 {
+            return Err(ImageError::TooLarge);
+        }
+        // This compatibility API returns an in-memory artifact and is kept for
+        // small callers only. Installed workload dispatch uses the file-backed
+        // resolve_download_for_project path above.
+        if actual_size > 64 * 1024 * 1024 {
             return Err(ImageError::TooLarge);
         }
         let mut content = Vec::with_capacity(actual_size as usize);

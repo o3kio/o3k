@@ -12,18 +12,16 @@ use o3k_provider::{
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use std::{io::Read, path::PathBuf};
 use tracing;
 use uuid::Uuid;
 
-struct ManagedImageSource(File);
+struct ManagedImageSource(Arc<o3k_image::ImageDownload>);
 impl o3k_provider::ReopenableArtifactSource for ManagedImageSource {
     fn open(&self) -> Result<Box<dyn Read + Send>, ProviderError> {
-        let mut file = self.0.try_clone().map_err(|_| ProviderError::Storage)?;
-        file.seek(SeekFrom::Start(0))
-            .map_err(|_| ProviderError::Storage)?;
+        let file = self.0.reopen().map_err(|_| ProviderError::Storage)?;
         Ok(Box::new(file))
     }
 }
@@ -568,7 +566,7 @@ impl CreateArtifactResolver for DaemonCreateResolver {
             sha256: image.checksum,
             format: image.format,
             size_bytes: image.size,
-            source: Arc::new(ManagedImageSource(image.file)),
+            source: Arc::new(ManagedImageSource(Arc::new(image))),
         }];
         match (&request.config_drive, &inputs.config_drive) {
             (None, None) => {}
