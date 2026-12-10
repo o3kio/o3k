@@ -50,6 +50,25 @@ async fn verify_publication_file(path: &Path, size: u64, checksum: &str) -> Resu
     Ok(())
 }
 
+/// Verify and unlink one managed file while holding its descriptor. The
+/// second identity check closes the replacement window for ordinary cleanup;
+/// callers already serialize mutations through the image-service lock.
+async fn verify_and_remove_file(path: &Path, size: u64, checksum: &str) -> Result<(), ImageError> {
+    verify_publication_file(path, size, checksum).await?;
+    let opened = fs::File::open(path).map_err(ImageError::Storage)?;
+    let before = opened.metadata().map_err(ImageError::Storage)?;
+    let current = fs::symlink_metadata(path).map_err(ImageError::Storage)?;
+    if !current.file_type().is_file() {
+        return Err(ImageError::InvalidPath);
+    }
+    #[cfg(unix)]
+    if before.dev() != current.dev() || before.ino() != current.ino() {
+        return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+    }
+    drop(opened);
+    fs::remove_file(path).map_err(ImageError::Storage)
+}
+
 mod execution;
 
 use execution::{
@@ -57,6 +76,8 @@ use execution::{
     verify_qcow2_consistency,
 };
 
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
@@ -133,12 +154,22 @@ pub struct ImageDownload {
     pub format: String,
     pub file: fs::File,
     path: PathBuf,
+    #[cfg(unix)]
+    identity: (u64, u64),
 }
 
 impl ImageDownload {
     /// Reopen the already-authorized managed content from offset zero. The
     /// path remains private to the image service boundary.
     pub fn reopen(&self) -> Result<fs::File, ImageError> {
+        let metadata = fs::symlink_metadata(&self.path).map_err(ImageError::Storage)?;
+        if !metadata.file_type().is_file() {
+            return Err(ImageError::InvalidPath);
+        }
+        #[cfg(unix)]
+        if metadata.dev() != self.identity.0 || metadata.ino() != self.identity.1 {
+            return Err(ImageError::InvalidPath);
+        }
         fs::File::open(&self.path).map_err(ImageError::Storage)
     }
 }
@@ -1140,10 +1171,7 @@ impl ImageService {
                 ) else {
                     return Err(ImageError::CorruptMetadata(corrupt_metadata()));
                 };
-                verify_publication_file(&path, expected_size, expected_checksum).await?;
-                tokio::fs::remove_file(&path)
-                    .await
-                    .map_err(ImageError::Storage)?;
+                verify_and_remove_file(&path, expected_size, expected_checksum).await?;
             }
             self.inner
                 .repository
@@ -1625,6 +1653,11 @@ impl ImageService {
         if size != artifact.size || format!("{:x}", hash.finalize()) != artifact.checksum {
             return Err(ImageError::ChecksumMismatch);
         }
+        #[cfg(unix)]
+        let identity = {
+            let metadata = file.metadata().map_err(ImageError::Storage)?;
+            (metadata.dev(), metadata.ino())
+        };
         file.seek(SeekFrom::Start(0)).map_err(ImageError::Storage)?;
         Ok(ImageDownload {
             id: artifact.id,
@@ -1633,6 +1666,8 @@ impl ImageService {
             format: artifact.format,
             file,
             path,
+            #[cfg(unix)]
+            identity,
         })
     }
 
@@ -1681,6 +1716,11 @@ impl ImageService {
         if actual != size || format!("{:x}", hash.finalize()) != checksum {
             return Err(ImageError::ChecksumMismatch);
         }
+        #[cfg(unix)]
+        let identity = {
+            let metadata = file.metadata().map_err(ImageError::Storage)?;
+            (metadata.dev(), metadata.ino())
+        };
         file.seek(SeekFrom::Start(0)).map_err(ImageError::Storage)?;
         Ok(ImageDownload {
             id,
@@ -1689,6 +1729,8 @@ impl ImageService {
             format: record.disk_format,
             file,
             path,
+            #[cfg(unix)]
+            identity,
         })
     }
 
@@ -1746,6 +1788,8 @@ impl ImageService {
             return Err(ImageError::NotFound);
         }
         let file = fs::File::open(&path).map_err(ImageError::Storage)?;
+        #[cfg(unix)]
+        let identity = (meta.dev(), meta.ino());
         Ok(ImageDownload {
             id,
             checksum,
@@ -1753,6 +1797,8 @@ impl ImageService {
             format: record.disk_format,
             file,
             path,
+            #[cfg(unix)]
+            identity,
         })
     }
 
@@ -2347,8 +2393,7 @@ impl ImageService {
                     if !metadata.file_type().is_file() {
                         return Err(ImageError::InvalidPath);
                     }
-                    verify_publication_file(&path, publication.size, &publication.checksum).await?;
-                    fs::remove_file(path).map_err(ImageError::Storage)?;
+                    verify_and_remove_file(&path, publication.size, &publication.checksum).await?;
                 }
             }
             let reservation = ReservationId::parse(publication.quota_reservation_id.clone())
