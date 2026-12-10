@@ -112,13 +112,46 @@ async fn verify_and_remove_file(path: &Path, size: u64, checksum: &str) -> Resul
 }
 
 fn remove_owned_partial(path: &Path, device: u64, inode: u64) -> Result<(), ImageError> {
-    let file = fs::File::open(path).map_err(ImageError::Storage)?;
-    let metadata = file.metadata().map_err(ImageError::Storage)?;
     #[cfg(unix)]
-    if metadata.dev() != device || metadata.ino() != inode {
-        return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+    {
+        let parent = path.parent().ok_or(ImageError::InvalidPath)?;
+        let name = path.file_name().ok_or(ImageError::InvalidPath)?;
+        let directory = rustix::fs::open(
+            parent,
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::DIRECTORY
+                | rustix::fs::OFlags::CLOEXEC
+                | rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|_| ImageError::InvalidPath)?;
+        let descriptor = rustix::fs::openat(
+            &directory,
+            name,
+            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|_| ImageError::InvalidPath)?;
+        let file = fs::File::from(descriptor);
+        let metadata = file.metadata().map_err(ImageError::Storage)?;
+        let current = rustix::fs::fstat(&file)
+            .map_err(|_| ImageError::Storage(io::Error::other("fstat failed")))?;
+        if !metadata.file_type().is_file() || current.st_dev != device || current.st_ino != inode {
+            return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+        }
+        rustix::fs::unlinkat(&directory, name, rustix::fs::AtFlags::empty())
+            .map_err(|error| ImageError::Storage(io::Error::other(error.to_string())))?;
+        return Ok(());
     }
-    fs::remove_file(path).map_err(ImageError::Storage)
+    #[cfg(not(unix))]
+    {
+        let file = fs::File::open(path).map_err(ImageError::Storage)?;
+        let metadata = file.metadata().map_err(ImageError::Storage)?;
+        if metadata.len() == 0 {
+            return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+        }
+        fs::remove_file(path).map_err(ImageError::Storage)
+    }
 }
 
 mod execution;
@@ -1231,6 +1264,18 @@ impl ImageService {
             self.inner
                 .repository
                 .delete_image_receiving(&receiving.project_id, &receiving.upload_id)
+                .await
+                .map_err(Self::map_store_error)?;
+            // Quota reservation is keyed deterministically by project and
+            // image. Releasing it during receiving recovery also covers a
+            // process crash after reserve_quota returned an uncertain
+            // outcome but before publication metadata was persisted.
+            self.inner
+                .repository
+                .release_reservation_for_operation(&format!(
+                    "o3k:image:upload:{}:{}",
+                    receiving.project_id, receiving.image_id
+                ))
                 .await
                 .map_err(Self::map_store_error)?;
         }
