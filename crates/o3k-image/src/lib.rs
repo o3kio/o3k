@@ -11,9 +11,9 @@ use std::os::fd::AsFd;
 
 use o3k_kernel::{
     ActionId, AuditEvent, AuditOutcome, AuthContext, AuthorizationRequest, Authorizer, LimitKey,
-    LimitValue, MemoryAuditSink, OwnershipScope, RequiredAuditPublisher, ReservationId,
-    ResourceAmount, ResourceId, ResourceTarget, ResourceType, ScopeId, ServiceNamespace,
-    StaticAuthorizer,
+    LimitValue, MemoryAuditSink, OwnershipScope, RequiredAuditPublisher, Reservation,
+    ReservationId, ResourceAmount, ResourceId, ResourceTarget, ResourceType, ScopeId,
+    ServiceNamespace, StaticAuthorizer,
 };
 use o3k_store::{
     ImageMetadataRecord, ImagePublicationRecord, ImageReceivingRecord, ImageRepository, StoreError,
@@ -2165,6 +2165,38 @@ impl ImageService {
             admission: Arc::clone(&self.capacity),
             bytes: admission_bytes,
         };
+        let scope =
+            OwnershipScope::project(ScopeId::new_unchecked(project_id.to_owned()), None, None);
+        let op_id = format!("o3k:image:upload:{}:{}", project_id, id);
+        let pre_reserved = if declared_size.is_some() {
+            let amounts = vec![ResourceAmount::new(
+                LimitKey::image_bytes(),
+                admission_bytes,
+            )];
+            Some(
+                self.inner
+                    .repository
+                    .reserve_quota(&scope, &op_id, &amounts)
+                    .await
+                    .map_err(|err| match err {
+                        StoreError::QuotaExceeded {
+                            key,
+                            limit,
+                            used,
+                            requested,
+                        } => ImageError::QuotaExceeded {
+                            key,
+                            limit,
+                            used,
+                            requested,
+                        },
+                        StoreError::ReservationConflict(_) => ImageError::Conflict,
+                        other => ImageError::Store(other),
+                    })?,
+            )
+        } else {
+            None
+        };
         // Allocate the durable publication identity before touching the
         // filesystem. The same identifier names the temporary file and the
         // repository record, so restart reconciliation can prove ownership.
@@ -2176,15 +2208,30 @@ impl ImageService {
         let mut file = match tokio::fs::File::create(&temporary_path).await {
             Ok(file) => file,
             Err(error) => {
-                let _ = self
-                    .inner
-                    .repository
-                    .delete_image_receiving(project_id, &upload_id)
-                    .await;
+                if let Some(reservation) = pre_reserved.as_ref() {
+                    let _ = self
+                        .inner
+                        .repository
+                        .release_reservation(&reservation.id)
+                        .await;
+                }
                 return Err(ImageError::Storage(error));
             }
         };
-        let file_metadata = file.metadata().await.map_err(ImageError::Storage)?;
+        let file_metadata = match file.metadata().await {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&temporary_path).await;
+                if let Some(reservation) = pre_reserved.as_ref() {
+                    let _ = self
+                        .inner
+                        .repository
+                        .release_reservation(&reservation.id)
+                        .await;
+                }
+                return Err(ImageError::Storage(error));
+            }
+        };
         #[cfg(unix)]
         let (file_device, file_inode) = (file_metadata.dev(), file_metadata.ino());
         #[cfg(not(unix))]
@@ -2206,6 +2253,13 @@ impl ImageService {
             .await
         {
             let _ = tokio::fs::remove_file(&temporary_path).await;
+            if let Some(reservation) = pre_reserved.as_ref() {
+                let _ = self
+                    .inner
+                    .repository
+                    .release_reservation(&reservation.id)
+                    .await;
+            }
             return Err(Self::map_store_error(error));
         }
         let mut hasher = Sha256::new();
@@ -2240,6 +2294,13 @@ impl ImageService {
                 .repository
                 .delete_image_receiving(project_id, &upload_id)
                 .await;
+            if let Some(reservation) = pre_reserved.as_ref() {
+                let _ = self
+                    .inner
+                    .repository
+                    .release_reservation(&reservation.id)
+                    .await;
+            }
             return Err(error);
         }
         drop(file);
@@ -2253,6 +2314,13 @@ impl ImageService {
                 .repository
                 .delete_image_receiving(project_id, &upload_id)
                 .await;
+            if let Some(reservation) = pre_reserved.as_ref() {
+                let _ = self
+                    .inner
+                    .repository
+                    .release_reservation(&reservation.id)
+                    .await;
+            }
             return Err(ImageError::ChecksumMismatch);
         }
         if record.disk_format == "qcow2" {
@@ -2268,17 +2336,24 @@ impl ImageService {
                     .repository
                     .delete_image_receiving(project_id, &upload_id)
                     .await;
+                if let Some(reservation) = pre_reserved.as_ref() {
+                    let _ = self
+                        .inner
+                        .repository
+                        .release_reservation(&reservation.id)
+                        .await;
+                }
                 return Err(error);
             }
         }
-        let scope =
-            OwnershipScope::project(ScopeId::new_unchecked(project_id.to_owned()), None, None);
         let amounts = vec![ResourceAmount::new(LimitKey::image_bytes(), size)];
-        let op_id = format!("o3k:image:upload:{}:{}", project_id, id);
-        let quota_result = self
-            .inner
-            .repository
-            .reserve_quota(&scope, &op_id, &amounts)
+        let quota_result = pre_reserved.map(Ok).unwrap_or_else(|| {
+            async {
+                self.inner
+                    .repository
+                    .reserve_quota(&scope, &op_id, &amounts)
+                    .await
+            }
             .await
             .map_err(|err| match err {
                 StoreError::QuotaExceeded {
@@ -2294,7 +2369,8 @@ impl ImageService {
                 },
                 StoreError::ReservationConflict(_) => ImageError::Conflict,
                 other => ImageError::Store(other),
-            });
+            })
+        });
         let quota_res = match quota_result {
             Ok(reservation) => reservation,
             Err(error) => {
