@@ -447,12 +447,9 @@ impl AppState {
 /// compatibility record update.
 pub fn router_with_state(state: AppState) -> Router {
     let admission_state = state.clone();
-    // Disable Axum's default body limit only for the image upload/download
-    // routes. Applying `route_layer` to the main router would also affect all
-    // routes registered earlier in the chain, including unrelated JSON APIs.
-    let image_routes = Router::new()
-        .route("/v2/images", get(list_images).post(create_image))
-        .route("/v2/images/{id}", get(show_image).delete(delete_image))
+    // Disable Axum's default body limit only for binary image transfer. The
+    // image metadata JSON endpoint retains the normal bounded extractor limit.
+    let image_transfer_routes = Router::new()
         .route(
             "/v2/images/{id}/file",
             get(download_image).put(upload_image),
@@ -482,7 +479,9 @@ pub fn router_with_state(state: AppState) -> Router {
         .route("/v3/auth/projects", get(list_auth_projects))
         .route("/v3/projects", get(list_projects))
         .route("/v3/users/{user_id}/projects", get(list_user_projects))
-        .merge(image_routes)
+        .route("/v2/images", get(list_images).post(create_image))
+        .route("/v2/images/{id}", get(show_image).delete(delete_image))
+        .merge(image_transfer_routes)
         .route("/v2.0/extensions", get(list_extensions))
         .route("/v2.0/networks", get(list_networks).post(create_network))
         .route(
