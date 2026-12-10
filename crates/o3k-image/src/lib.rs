@@ -3129,6 +3129,140 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn receiving_overlap_preserves_matching_published_content()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = root("receiving-publication-overlap");
+        let store = Arc::new(o3k_store::testkit::open_memory().await?);
+        let setup =
+            ImageService::open_for_test(&path, DEFAULT_MAX_UPLOAD_BYTES, store.clone()).await?;
+        let image = setup
+            .create(
+                &auth("project-a"),
+                "overlap".to_owned(),
+                "private".to_owned(),
+                "bare".to_owned(),
+                "raw".to_owned(),
+            )
+            .await?;
+        setup
+            .upload(&auth("project-a"), image.id, b"published")
+            .await?;
+        drop(setup);
+        let upload_id = Uuid::now_v7();
+        let operation = format!("o3k:image:upload:{upload_id}");
+        let scope =
+            OwnershipScope::project(ScopeId::new_unchecked("project-a".to_owned()), None, None);
+        let reservation = store
+            .reserve_quota(
+                &scope,
+                &operation,
+                &[ResourceAmount::new(LimitKey::image_bytes(), 1)],
+            )
+            .await?;
+        let content_path = path.join("content").join(image.id.to_string());
+        let metadata = fs::metadata(&content_path)?;
+        store
+            .create_image_publication(&ImagePublicationRecord {
+                upload_id,
+                image_id: image.id,
+                project_id: "project-a".to_owned(),
+                temporary_path: format!("content/{}.upload-{upload_id}", image.id),
+                final_path: format!("content/{}", image.id),
+                checksum: format!("{:x}", Sha256::digest(b"published")),
+                size: 9,
+                quota_reservation_id: reservation.id.to_string(),
+                phase: "renamed".to_owned(),
+            })
+            .await?;
+        store
+            .create_image_receiving(&ImageReceivingRecord {
+                upload_id,
+                image_id: image.id,
+                project_id: "project-a".to_owned(),
+                temporary_path: format!("content/{}.upload-{upload_id}", image.id),
+                final_path: format!("content/{}", image.id),
+                expected_size: Some(9),
+                expected_checksum: Some(format!("{:x}", Sha256::digest(b"published"))),
+                file_device: Some(metadata.dev()),
+                file_inode: Some(metadata.ino()),
+            })
+            .await?;
+        let reopened =
+            ImageService::open_for_test(&path, DEFAULT_MAX_UPLOAD_BYTES, store.clone()).await?;
+        assert_eq!(fs::read(&content_path)?, b"published");
+        assert!(store.list_image_receiving().await?.is_empty());
+        assert!(store.list_pending_image_publications().await?.is_empty());
+        assert_eq!(
+            reopened.get(&auth("project-a"), image.id).await?.status,
+            ImageStatus::Active
+        );
+        fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn interrupted_receiving_releases_upload_reservation_for_retry()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = root("receiving-reservation-retry");
+        let store = Arc::new(o3k_store::testkit::open_memory().await?);
+        let setup =
+            ImageService::open_for_test(&path, DEFAULT_MAX_UPLOAD_BYTES, store.clone()).await?;
+        let image = setup
+            .create(
+                &auth("project-a"),
+                "retry".to_owned(),
+                "private".to_owned(),
+                "bare".to_owned(),
+                "raw".to_owned(),
+            )
+            .await?;
+        drop(setup);
+        let old_upload = Uuid::now_v7();
+        let old_operation = format!("o3k:image:upload:{old_upload}");
+        let scope =
+            OwnershipScope::project(ScopeId::new_unchecked("project-a".to_owned()), None, None);
+        let old_reservation = store
+            .reserve_quota(
+                &scope,
+                &old_operation,
+                &[ResourceAmount::new(LimitKey::image_bytes(), 8)],
+            )
+            .await?;
+        let partial = path
+            .join("content")
+            .join(format!("{}.upload-{old_upload}", image.id));
+        fs::write(&partial, b"partial")?;
+        let partial_metadata = fs::metadata(&partial)?;
+        store
+            .create_image_receiving(&ImageReceivingRecord {
+                upload_id: old_upload,
+                image_id: image.id,
+                project_id: "project-a".to_owned(),
+                temporary_path: format!("content/{}.upload-{old_upload}", image.id),
+                final_path: format!("content/{}", image.id),
+                expected_size: Some(8),
+                expected_checksum: None,
+                file_device: Some(partial_metadata.dev()),
+                file_inode: Some(partial_metadata.ino()),
+            })
+            .await?;
+        let _ = ImageService::open_for_test(&path, DEFAULT_MAX_UPLOAD_BYTES, store.clone()).await?;
+        assert!(!partial.exists());
+        let retry = Uuid::now_v7();
+        assert_ne!(old_upload, retry);
+        let retry_reservation = store
+            .reserve_quota(
+                &scope,
+                &format!("o3k:image:upload:{retry}"),
+                &[ResourceAmount::new(LimitKey::image_bytes(), 8)],
+            )
+            .await?;
+        assert_ne!(old_reservation.id, retry_reservation.id);
+        fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn metadata_survives_restart_from_durable_store() -> Result<(), Box<dyn std::error::Error>>
     {
         let path = root("durable-restart");
