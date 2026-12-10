@@ -984,7 +984,6 @@ fn ensure_managed_directory(path: &Path) -> Result<(), ImageError> {
 enum TemporaryKind {
     Base,
     Overlay,
-    Upload,
 }
 
 fn remove_temporary_files(directory: &Path, kind: TemporaryKind) -> Result<(), ImageError> {
@@ -994,7 +993,6 @@ fn remove_temporary_files(directory: &Path, kind: TemporaryKind) -> Result<(), I
         let matches = match kind {
             TemporaryKind::Base => is_base_temporary(&name),
             TemporaryKind::Overlay => is_overlay_temporary(&name),
-            TemporaryKind::Upload => is_upload_temporary(&name),
         };
         if !matches {
             continue;
@@ -1025,13 +1023,6 @@ fn is_overlay_temporary(name: &str) -> bool {
         return false;
     };
     !instance.is_empty() && Uuid::parse_str(suffix).is_ok()
-}
-
-fn is_upload_temporary(name: &str) -> bool {
-    let Some((image_id, suffix)) = name.split_once(".upload-") else {
-        return false;
-    };
-    Uuid::parse_str(image_id).is_ok() && Uuid::parse_str(suffix).is_ok()
 }
 
 fn is_checksum(value: &str) -> bool {
