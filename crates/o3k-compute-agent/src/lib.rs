@@ -6170,10 +6170,13 @@ mod tests {
         bad_offer.chunk_size_bytes = 4;
         bad_offer.chunk_count = 2;
         bad_offer.sha256 = "0".repeat(64);
-        registry
+        let bad_result = registry
             .dispatch_artifact_from_source(bad_offer, source, 0)
-            .await
-            .expect_err("digest mismatch must fail before ArtifactEnd");
+            .await;
+        assert!(
+            bad_result.is_err(),
+            "digest mismatch must fail before ArtifactEnd"
+        );
         let _ = receiver.recv().await.ok_or("mismatched artifact offer")??;
         while let Ok(Some(response)) =
             tokio::time::timeout(Duration::from_millis(20), receiver.recv()).await
