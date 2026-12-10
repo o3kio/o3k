@@ -9,6 +9,7 @@ use std::{
 #[cfg(unix)]
 use std::os::fd::AsFd;
 
+use md5::Md5;
 use o3k_kernel::{
     ActionId, AuditEvent, AuditOutcome, AuthContext, AuthorizationRequest, Authorizer, LimitKey,
     LimitValue, MemoryAuditSink, OwnershipScope, RequiredAuditPublisher, Reservation,
@@ -235,6 +236,8 @@ pub struct ImageArtifact {
 pub struct ImageDownload {
     pub id: Uuid,
     pub checksum: String,
+    /// OpenStack-compatible legacy content digest. SHA-256 remains canonical.
+    pub content_md5: String,
     pub size: u64,
     pub format: String,
     pub file: fs::File,
@@ -1760,6 +1763,7 @@ impl ImageService {
         let path = content_path(&self.inner.root, id);
         let mut file = fs::File::open(&path).map_err(ImageError::Storage)?;
         let mut hash = Sha256::new();
+        let mut md5 = Md5::new();
         let mut buf = [0_u8; 64 * 1024];
         let mut size = 0_u64;
         loop {
@@ -1769,6 +1773,7 @@ impl ImageService {
             }
             size += n as u64;
             hash.update(&buf[..n]);
+            md5.update(&buf[..n]);
         }
         if size != artifact.size || format!("{:x}", hash.finalize()) != artifact.checksum {
             return Err(ImageError::ChecksumMismatch);
@@ -1782,6 +1787,7 @@ impl ImageService {
         Ok(ImageDownload {
             id: artifact.id,
             checksum: artifact.checksum,
+            content_md5: format!("{:x}", md5.finalize()),
             size,
             format: artifact.format,
             file,
@@ -1823,6 +1829,7 @@ impl ImageService {
         }
         let mut file = fs::File::open(&path).map_err(ImageError::Storage)?;
         let mut hash = Sha256::new();
+        let mut md5 = Md5::new();
         let mut buf = [0_u8; 64 * 1024];
         let mut actual = 0_u64;
         loop {
@@ -1832,6 +1839,7 @@ impl ImageService {
             }
             actual += count as u64;
             hash.update(&buf[..count]);
+            md5.update(&buf[..count]);
         }
         if actual != size || format!("{:x}", hash.finalize()) != checksum {
             return Err(ImageError::ChecksumMismatch);
@@ -1845,6 +1853,7 @@ impl ImageService {
         Ok(ImageDownload {
             id,
             checksum,
+            content_md5: format!("{:x}", md5.finalize()),
             size,
             format: record.disk_format,
             file,
@@ -1907,12 +1916,23 @@ impl ImageService {
         {
             return Err(ImageError::NotFound);
         }
-        let file = fs::File::open(&path).map_err(ImageError::Storage)?;
+        let mut file = fs::File::open(&path).map_err(ImageError::Storage)?;
+        let mut md5 = Md5::new();
+        let mut buf = [0_u8; 64 * 1024];
+        loop {
+            let n = file.read(&mut buf).map_err(ImageError::Storage)?;
+            if n == 0 {
+                break;
+            }
+            md5.update(&buf[..n]);
+        }
+        file.seek(SeekFrom::Start(0)).map_err(ImageError::Storage)?;
         #[cfg(unix)]
         let identity = (meta.dev(), meta.ino());
         Ok(ImageDownload {
             id,
             checksum,
+            content_md5: format!("{:x}", md5.finalize()),
             size,
             format: record.disk_format,
             file,
@@ -2781,6 +2801,78 @@ mod tests {
         fs::remove_file(&sqlite_path)?;
         let _ = fs::remove_file(format!("{sqlite_path}-wal"));
         let _ = fs::remove_file(format!("{sqlite_path}-shm"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn streaming_upload_accepts_payload_above_legacy_64_mib_limit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Generate the body with Tokio's repeat/take reader so this regression
+        // exercises bounded streaming without materialising a 64 MiB Vec.
+        let path = root("stream-over-64mib");
+        let store = Arc::new(o3k_store::testkit::open_memory().await?);
+        let max = 128 * 1024 * 1024;
+        let service = ImageService::open_for_test(&path, max, store).await?;
+        let image = service
+            .create(
+                &auth("project-a"),
+                "large".to_owned(),
+                "private".to_owned(),
+                "bare".to_owned(),
+                "raw".to_owned(),
+            )
+            .await?;
+        let size = 64 * 1024 * 1024 + 1;
+        let mut expected = Sha256::new();
+        let chunk = [0x5a_u8; 256 * 1024];
+        let mut remaining = size;
+        while remaining != 0 {
+            let count = remaining.min(chunk.len());
+            expected.update(&chunk[..count]);
+            remaining -= count;
+        }
+        let mut reader = tokio::io::repeat(0x5a).take(size as u64);
+        let uploaded = service
+            .upload_reader_for_project("project-a", image.id, &mut reader, Some(size as u64), None)
+            .await?;
+        assert_eq!(uploaded.size, Some(size as u64));
+        let expected_checksum = format!("{:x}", expected.finalize());
+        assert_eq!(
+            uploaded.checksum.as_deref(),
+            Some(expected_checksum.as_str())
+        );
+        fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn streaming_upload_rejects_declared_size_above_configured_limit_before_body_read()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = root("stream-limit");
+        let store = Arc::new(o3k_store::testkit::open_memory().await?);
+        let max = 8 * 1024 * 1024;
+        let service = ImageService::open_for_test(&path, max, store).await?;
+        let image = service
+            .create(
+                &auth("project-a"),
+                "too-large".to_owned(),
+                "private".to_owned(),
+                "bare".to_owned(),
+                "raw".to_owned(),
+            )
+            .await?;
+        let mut reader = tokio::io::repeat(0x5a);
+        let result = service
+            .upload_reader_for_project(
+                "project-a",
+                image.id,
+                &mut reader,
+                Some((max + 1) as u64),
+                None,
+            )
+            .await;
+        assert!(matches!(result, Err(ImageError::TooLarge)));
+        fs::remove_dir_all(path)?;
         Ok(())
     }
 

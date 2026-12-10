@@ -21,3 +21,4 @@ tokio.workspace = true
 tokio-util.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 uuid.workspace = true
+md-5.workspace = true

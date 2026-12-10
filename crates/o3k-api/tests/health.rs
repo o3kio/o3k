@@ -2075,6 +2075,10 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload()
     );
     assert_eq!(download_response.headers()[header::CONTENT_LENGTH], "13");
     assert_eq!(
+        download_response.headers()["content-md5"],
+        "f42e1448f2167f40683e0dd0428a780a"
+    );
+    assert_eq!(
         axum::body::to_bytes(download_response.into_body(), 4096).await?,
         "image-content"
     );

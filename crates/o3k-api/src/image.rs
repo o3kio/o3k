@@ -174,6 +174,9 @@ pub(crate) async fn download_image(
                     .headers_mut()
                     .insert("x-image-meta-checksum", value);
             }
+            if let Ok(value) = HeaderValue::from_str(&download.content_md5) {
+                response.headers_mut().insert("content-md5", value);
+            }
             response
         }
         Err(error) => image_error(error),
