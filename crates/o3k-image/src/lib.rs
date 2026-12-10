@@ -94,6 +94,12 @@ pub struct ImageArtifact {
     pub content: Vec<u8>,
 }
 
+pub struct ImageDownload {
+    pub checksum: String,
+    pub size: u64,
+    pub path: PathBuf,
+}
+
 /// A verified image artifact published into this process's managed cache.
 ///
 /// The path is intentionally local to the image-cache boundary. It must not
@@ -1279,6 +1285,97 @@ impl ImageService {
         }
         self.resolve_artifact_for_project(auth.effective_scope().id().as_str(), id)
             .await
+    }
+
+    /// Authorizes and validates a service-owned artifact without reading its
+    /// bytes into memory. The returned path is never caller supplied.
+    pub async fn resolve_download(
+        &self,
+        auth: &AuthContext,
+        id: Uuid,
+    ) -> Result<ImageDownload, ImageError> {
+        let artifact = self.resolve_artifact_metadata(auth, id).await?;
+        let path = content_path(&self.inner.root, id);
+        let mut file = fs::File::open(&path).map_err(ImageError::Storage)?;
+        let mut hash = Sha256::new();
+        let mut buf = [0_u8; 64 * 1024];
+        let mut size = 0_u64;
+        loop {
+            let n = file.read(&mut buf).map_err(ImageError::Storage)?;
+            if n == 0 {
+                break;
+            }
+            size += n as u64;
+            hash.update(&buf[..n]);
+        }
+        if size != artifact.size || format!("{:x}", hash.finalize()) != artifact.checksum {
+            return Err(ImageError::ChecksumMismatch);
+        }
+        Ok(ImageDownload {
+            checksum: artifact.checksum,
+            size,
+            path,
+        })
+    }
+
+    async fn resolve_artifact_metadata(
+        &self,
+        auth: &AuthContext,
+        id: Uuid,
+    ) -> Result<ImageDownload, ImageError> {
+        let ns = ServiceNamespace::new("image")
+            .unwrap_or_else(|_| ServiceNamespace::new_unchecked("image".to_owned()));
+        let act = ActionId::new("image", "DownloadImage").unwrap_or_else(|_| {
+            ActionId::new_unchecked("image".to_owned(), "DownloadImage".to_owned())
+        });
+        let req = AuthorizationRequest {
+            auth_context: auth,
+            action: act.clone(),
+            resource_target: ResourceTarget::instance(
+                ResourceType::new("image", "image").map_err(|_| ImageError::InvalidMetadata)?,
+                ResourceId::new(id.to_string()).map_err(|_| ImageError::InvalidMetadata)?,
+                Some(auth.effective_scope().id().clone()),
+            ),
+        };
+        let decision = self.authorizer.authorize(&req);
+        if !decision.is_allowed() {
+            self.record_required_audit(
+                &AuditEvent::from_auth(auth, ns, act, AuditOutcome::Denied)
+                    .with_decision(decision)
+                    .with_reason("unauthorized"),
+            )
+            .await?;
+            return Err(ImageError::NotFound);
+        }
+        let record = self
+            .inner
+            .repository
+            .get_image(auth.effective_scope().id().as_str(), &id)
+            .await
+            .map_err(Self::map_store_error)?
+            .ok_or(ImageError::NotFound)?;
+        if record.status != "active" {
+            return Err(ImageError::NotFound);
+        }
+        let checksum = record.checksum.ok_or(ImageError::NotFound)?;
+        let size = u64::try_from(record.size.ok_or(ImageError::NotFound)?)
+            .map_err(|_| ImageError::NotFound)?;
+        if !is_checksum(&checksum) || !matches!(record.disk_format.as_str(), "raw" | "qcow2") {
+            return Err(ImageError::NotFound);
+        }
+        let path = content_path(&self.inner.root, id);
+        let meta = fs::symlink_metadata(&path).map_err(ImageError::Storage)?;
+        if !meta.file_type().is_file()
+            || meta.len() != size
+            || meta.len() > self.max_upload_bytes as u64
+        {
+            return Err(ImageError::NotFound);
+        }
+        Ok(ImageDownload {
+            checksum,
+            size,
+            path,
+        })
     }
 
     pub async fn resolve_artifact_for_project(

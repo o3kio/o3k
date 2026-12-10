@@ -10,7 +10,7 @@ use axum::{
 };
 use futures_util::TryStreamExt;
 use o3k_image::{ImageError, ImageRecord};
-use tokio_util::io::StreamReader;
+use tokio_util::io::{ReaderStream, StreamReader};
 
 use crate::{AppState, auth::require_auth_context, error::keystone_error};
 
@@ -147,14 +147,19 @@ pub(crate) async fn download_image(
             "image service is not configured",
         );
     };
-    match service.resolve_artifact(&auth, id).await {
-        Ok(artifact) => {
-            let mut response = (StatusCode::OK, artifact.content).into_response();
+    match service.resolve_download(&auth, id).await {
+        Ok(download) => {
+            let file = match tokio::fs::File::open(&download.path).await {
+                Ok(file) => file,
+                Err(_) => return image_error(ImageError::NotFound),
+            };
+            let stream = ReaderStream::with_capacity(file, 64 * 1024);
+            let mut response = (StatusCode::OK, Body::from_stream(stream)).into_response();
             response.headers_mut().insert(
                 header::CONTENT_TYPE,
                 HeaderValue::from_static("application/octet-stream"),
             );
-            if let Ok(value) = HeaderValue::from_str(&artifact.checksum) {
+            if let Ok(value) = HeaderValue::from_str(&download.checksum) {
                 response
                     .headers_mut()
                     .insert("x-image-meta-checksum", value);
