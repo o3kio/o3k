@@ -25,13 +25,27 @@ URIs: http://archive.ubuntu.com/ubuntu
 Suites: noble
 Components: main
 EOF
+cat > "$root/etc/apt/sources.list.d/runner-mirror.sources" <<'EOF'
+Types: deb
+URIs: mirror+file:/etc/apt/apt-mirrors.txt
+Suites: noble
+Components: main
+EOF
+cat > "$root/etc/apt/sources.list.d/untrusted-mirror.sources" <<'EOF'
+Types: deb
+URIs: mirror+file:/etc/apt/untrusted-mirrors.txt
+Suites: noble
+Components: main
+EOF
 
 rendered="$root/rendered.list"
 O3K_CI_APT_ROOT="$root" "$helper" render "$rendered"
 grep -q 'archive.ubuntu.com/ubuntu noble main' "$rendered/sources.list"
 grep -q 'URIs: http://archive.ubuntu.com/ubuntu' "$rendered/parts/ubuntu.sources"
+grep -q 'URIs: https://archive.ubuntu.com/ubuntu' "$rendered/parts/runner-mirror.sources"
 ! grep -R -q 'dl.google.com' "$rendered"
 ! grep -R -q 'packages.example.invalid' "$rendered"
+! grep -R -q 'untrusted-mirrors.txt' "$rendered"
 
 required="$root/required.list"
 O3K_CI_APT_ROOT="$root" O3K_CI_APT_REQUIRED_DOMAINS=packages.example.invalid \

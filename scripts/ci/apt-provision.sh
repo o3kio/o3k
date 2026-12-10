@@ -35,10 +35,15 @@ domain_allowed() {
 
 source_allowed() {
   local file=$1 url host
-  mapfile -t urls < <(grep -Eo 'https?://[^[:space:]">]+' "$file" || true)
+  mapfile -t urls < <(
+    grep -Eo 'https?://[^[:space:]">]+|mirror\+file:/etc/apt/apt-mirrors\.txt' "$file" || true
+  )
   ((${#urls[@]} > 0)) || return 1
   for url in "${urls[@]}"; do
-    host=${url#*://}; host=${host%%/*}; host=${host%%:*}
+    case "$url" in
+      mirror+file:/etc/apt/apt-mirrors.txt) host=archive.ubuntu.com ;;
+      *) host=${url#*://}; host=${host%%/*}; host=${host%%:*} ;;
+    esac
     domain_allowed "$host" || return 1
   done
 }
