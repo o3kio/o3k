@@ -1136,7 +1136,7 @@ impl ImageService {
             OwnershipScope::project(ScopeId::new_unchecked(project_id.to_owned()), None, None);
         let amounts = vec![ResourceAmount::new(LimitKey::image_images(), 1)];
         let op_id = format!("o3k:image:create:{}:{}", project_id, record.id);
-        let quota_res = self
+        let quota_result = self
             .inner
             .repository
             .reserve_quota(&scope, &op_id, &amounts)
@@ -1155,7 +1155,14 @@ impl ImageService {
                 },
                 StoreError::ReservationConflict(_) => ImageError::Conflict,
                 other => ImageError::Store(other),
-            })?;
+            });
+        let quota_res = match quota_result {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                let _ = fs::remove_file(&temporary_path);
+                return Err(error);
+            }
+        };
 
         match self.inner.repository.insert_image(&record).await {
             Ok(()) => {
@@ -1714,7 +1721,7 @@ impl ImageService {
             OwnershipScope::project(ScopeId::new_unchecked(project_id.to_owned()), None, None);
         let amounts = vec![ResourceAmount::new(LimitKey::image_bytes(), size)];
         let op_id = format!("o3k:image:upload:{}:{}", project_id, id);
-        let quota_res = self
+        let quota_result = self
             .inner
             .repository
             .reserve_quota(&scope, &op_id, &amounts)
@@ -1733,7 +1740,14 @@ impl ImageService {
                 },
                 StoreError::ReservationConflict(_) => ImageError::Conflict,
                 other => ImageError::Store(other),
-            })?;
+            });
+        let quota_res = match quota_result {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                let _ = fs::remove_file(&temporary_path);
+                return Err(error);
+            }
+        };
         let checksum = format!("{:x}", hasher.finalize());
         if let Err(error) = fs::rename(&temporary_path, &content_path) {
             let _ = fs::remove_file(&temporary_path);
