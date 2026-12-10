@@ -10,11 +10,23 @@ use o3k_provider::{
     ResolvedConfigDrive, ResolvedCreateArtifact, ResolvedCreateInputs, ResolvedCreateResolver,
 };
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::time::Duration;
 use std::{io::Read, path::PathBuf};
 use tracing;
 use uuid::Uuid;
+
+struct ManagedImageSource(File);
+impl o3k_provider::ReopenableArtifactSource for ManagedImageSource {
+    fn open(&self) -> Result<Box<dyn Read + Send>, ProviderError> {
+        let mut file = self.0.try_clone().map_err(|_| ProviderError::Storage)?;
+        file.seek(SeekFrom::Start(0))
+            .map_err(|_| ProviderError::Storage)?;
+        Ok(Box::new(file))
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct DaemonCreateResolver {
@@ -59,7 +71,7 @@ impl DaemonCreateResolver {
     async fn resolve_image(
         &self,
         request: &CreateInstanceRequest,
-    ) -> Result<o3k_image::ImageArtifact, ProviderError> {
+    ) -> Result<o3k_image::ImageDownload, ProviderError> {
         let image_id = request
             .image_id
             .as_deref()
@@ -71,23 +83,7 @@ impl DaemonCreateResolver {
             .resolve_download_for_project(&request.project_id, image_id)
             .await
             .map_err(|_| ProviderError::InvalidRequest)?;
-        let o3k_image::ImageDownload {
-            checksum,
-            size,
-            format,
-            mut file,
-        } = download;
-        let mut bytes = Vec::new();
-        file.take(size)
-            .read_to_end(&mut bytes)
-            .map_err(|_| ProviderError::InvalidRequest)?;
-        Ok(o3k_image::ImageArtifact {
-            id: image_id,
-            checksum,
-            format,
-            size,
-            content: bytes,
-        })
+        Ok(download)
     }
 
     pub(crate) async fn resolve_network(
@@ -567,12 +563,12 @@ impl CreateArtifactResolver for DaemonCreateResolver {
         // replay the same Fabric command identity with a different deadline.
         let network_data = Self::network_data_from_attachments(&inputs.network_attachments);
         let mut artifacts = vec![ResolvedCreateArtifact {
-            artifact_id: inputs.image_artifact_id.clone(),
+            artifact_id: image.id.to_string(),
             kind: ArtifactKind::ImageBase,
             sha256: image.checksum,
             format: image.format,
             size_bytes: image.size,
-            source: Arc::new(MemoryArtifactSource::new(image.content)),
+            source: Arc::new(ManagedImageSource(image.file)),
         }];
         match (&request.config_drive, &inputs.config_drive) {
             (None, None) => {}

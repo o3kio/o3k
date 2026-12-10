@@ -972,11 +972,9 @@ impl NodeRegistry {
                         o3k_provider::ArtifactTransferState::Committed => return Ok(ack),
                         o3k_provider::ArtifactTransferState::Rejected
                         | o3k_provider::ArtifactTransferState::Expired => {
-                            return Err(AgentError::Protocol(
-                                ack.redacted_message.unwrap_or_else(|| {
-                                    "agent rejected artifact transfer".to_owned()
-                                }),
-                            ));
+                            return Err(AgentError::Protocol(ack.redacted_message.unwrap_or_else(
+                                || "agent rejected artifact transfer".to_owned(),
+                            )));
                         }
                         _ => {}
                     }
