@@ -431,10 +431,10 @@ mod tests {
         )
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cancelled_worker_cleans_receiving_upload() -> Result<(), Box<dyn std::error::Error>> {
+    #[tokio::test]
+    async fn disconnected_body_cleans_receiving_upload() -> Result<(), Box<dyn std::error::Error>> {
         let root =
-            std::env::temp_dir().join(format!("o3k-api-image-cancel-{}", uuid::Uuid::now_v7()));
+            std::env::temp_dir().join(format!("o3k-api-image-disconnect-{}", uuid::Uuid::now_v7()));
         let store = Arc::new(o3k_store::testkit::open_memory().await?);
         let service = Arc::new(
             o3k_image::ImageService::open_for_test(
@@ -478,12 +478,12 @@ mod tests {
         })
         .await??;
         let upload_id = receiving[0].upload_id;
-        request_task.abort();
-        drop(request_task);
         sender
             .send(Err(std::io::Error::other("client disconnected")))
             .await?;
         drop(sender);
+        let worker_result = request_task.await??;
+        assert!(worker_result.is_err());
 
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
