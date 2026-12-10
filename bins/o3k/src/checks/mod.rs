@@ -14,7 +14,7 @@ pub mod release;
 pub mod security;
 pub mod services;
 
-use crate::context::{Context, sanitize_error};
+use crate::context::Context;
 use crate::output::{Category, Check, CheckStatus};
 
 /// Converts an internal check error into a FAIL with a sanitized summary.
@@ -26,16 +26,79 @@ pub fn internal_failure(
     error: &str,
     actions: Vec<String>,
 ) -> Check {
-    Check::new(
-        id,
-        category,
-        CheckStatus::Fail,
-        format!(
-            "internal error while checking {what}: {}",
-            sanitize_error(error)
-        ),
-    )
-    .with_actions(actions)
+    let permission_denied = error.to_ascii_lowercase().contains("permission denied")
+        || error.to_ascii_lowercase().contains("access denied")
+        || error.to_ascii_lowercase().contains("eacces");
+    let summary = if permission_denied {
+        format!("required diagnostic unavailable to this service account while checking {what}")
+    } else {
+        format!("internal error while checking {what}")
+    };
+    Check::new(id, category, CheckStatus::Fail, summary)
+        .with_details(if permission_denied {
+            "The installed service account cannot read this protected authority. \
+         Keep credentials and provider state protected; use the documented \
+         authenticated read-only diagnostic projection or run the owning \
+         service's status probe."
+                .to_owned()
+        } else {
+            "The diagnostic probe failed without exposing backend error details. \
+         Review the owning service's status probe and installation logs."
+                .to_owned()
+        })
+        .with_actions(actions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permission_failures_are_safe_and_actionable() {
+        let check = internal_failure(
+            "security.tls_identity",
+            Category::Security,
+            "authorized identity",
+            "Permission denied: /etc/o3k/o3kd.env",
+            vec!["systemctl status o3kd".to_owned()],
+        );
+        assert_eq!(check.status, CheckStatus::Fail);
+        assert!(
+            check
+                .summary
+                .contains("unavailable to this service account")
+        );
+        assert!(check.details.as_deref().is_some_and(|details| {
+            details.contains("authenticated read-only diagnostic projection")
+        }));
+        assert!(!check.summary.contains("/etc/o3k"));
+        assert!(
+            check
+                .details
+                .as_deref()
+                .is_some_and(|details| !details.contains("o3kd.env"))
+        );
+    }
+
+    #[test]
+    fn ordinary_failures_remain_sanitized() {
+        let check = internal_failure(
+            "network.dhcp_state",
+            Category::Network,
+            "the dhcp root",
+            "unexpected secret=token://user:password@example.invalid/db",
+            Vec::new(),
+        );
+        assert_eq!(check.status, CheckStatus::Fail);
+        assert!(check.summary.starts_with("internal error while checking"));
+        assert!(!check.summary.contains("password"));
+        assert!(
+            check
+                .details
+                .as_deref()
+                .is_some_and(|details| !details.contains("token://"))
+        );
+    }
 }
 
 /// Converts a failed read-only store query into a FAIL without copying the
