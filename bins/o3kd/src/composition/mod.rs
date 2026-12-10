@@ -1207,11 +1207,15 @@ pub async fn build_composition_with_guard(
     let audit_sink: Arc<dyn o3k_kernel::RequiredAuditPublisher> =
         Arc::new(o3k_kernel::DurableAuditSink::new(store.clone()));
     let image_repository: Arc<dyn o3k_store::ImageRepository> = store.clone();
-    let image_capacity_bytes = std::env::var("O3K_IMAGE_CAPACITY_BYTES")
+    // This is the image-store free-space reserve, distinct from the host
+    // qualification RAM/disk reserve. The EA guest has about 16 GiB free root
+    // space; a 2 GiB store reserve admits the 597 MiB Ubuntu image while
+    // retaining operational headroom. Operators may raise it explicitly.
+    let image_free_reserve_bytes = std::env::var("O3K_IMAGE_FREE_RESERVE_BYTES")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > 0)
-        .unwrap_or(35 * 1024 * 1024 * 1024);
+        .unwrap_or(2 * 1024 * 1024 * 1024);
     let image_service = o3k_image::ImageService::open(
         config.data_dir.join("images"),
         o3k_image::max_upload_bytes_from_env(),
@@ -1221,7 +1225,7 @@ pub async fn build_composition_with_guard(
     .await?
     .with_capacity_admission(Arc::new(o3k_image::FilesystemImageCapacity::new(
         config.data_dir.join("images"),
-        image_capacity_bytes,
+        image_free_reserve_bytes,
     )))
     .with_required_audit_publisher(audit_sink.clone());
     let network_repository: Arc<dyn o3k_store::NetworkRepository> = store.clone();
