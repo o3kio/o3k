@@ -2131,21 +2131,6 @@ impl ImageService {
         let temporary_path = content_path.with_extension(format!("upload-{upload_id}"));
         let temporary_relative = format!("content/{}.upload-{}", id, upload_id);
         let final_relative = format!("content/{}", id);
-        self.inner
-            .repository
-            .create_image_receiving(&ImageReceivingRecord {
-                upload_id,
-                image_id: id,
-                project_id: project_id.to_owned(),
-                temporary_path: temporary_relative.clone(),
-                final_path: final_relative.clone(),
-                expected_size: declared_size,
-                expected_checksum: declared_checksum.map(str::to_owned),
-                file_device: None,
-                file_inode: None,
-            })
-            .await
-            .map_err(Self::map_store_error)?;
         let mut file = match tokio::fs::File::create(&temporary_path).await {
             Ok(file) => file,
             Err(error) => {
@@ -2157,6 +2142,30 @@ impl ImageService {
                 return Err(ImageError::Storage(error));
             }
         };
+        let file_metadata = file.metadata().await.map_err(ImageError::Storage)?;
+        #[cfg(unix)]
+        let (file_device, file_inode) = (file_metadata.dev(), file_metadata.ino());
+        #[cfg(not(unix))]
+        let (file_device, file_inode) = (0, 0);
+        if let Err(error) = self
+            .inner
+            .repository
+            .create_image_receiving(&ImageReceivingRecord {
+                upload_id,
+                image_id: id,
+                project_id: project_id.to_owned(),
+                temporary_path: temporary_relative.clone(),
+                final_path: final_relative.clone(),
+                expected_size: declared_size,
+                expected_checksum: declared_checksum.map(str::to_owned),
+                file_device: Some(file_device),
+                file_inode: Some(file_inode),
+            })
+            .await
+        {
+            let _ = tokio::fs::remove_file(&temporary_path).await;
+            return Err(Self::map_store_error(error));
+        }
         let mut hasher = Sha256::new();
         let mut size = 0_u64;
         let mut buffer = vec![0_u8; 1024 * 1024];
