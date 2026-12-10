@@ -1092,7 +1092,9 @@ impl ImageService {
                     .unwrap_or(2 * 1024 * 1024 * 1024),
             )),
         };
-        service.recover_publications().await?;
+        // Keep startup's reconciliation future off the default thread stack;
+        // large publication inventories otherwise overflow debug/test stacks.
+        Box::pin(service.recover_publications()).await?;
         Ok(service)
     }
 
