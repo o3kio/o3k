@@ -204,6 +204,14 @@ fn validate_journal_path(path: &Path) -> Result<(), String> {
 }
 
 fn validate_protected_file(path: &Path, expected_uid: u32) -> Result<(), String> {
+    validate_protected_file_with_links(path, expected_uid, false)
+}
+
+fn validate_protected_file_with_links(
+    path: &Path,
+    expected_uid: u32,
+    allow_unlinked: bool,
+) -> Result<(), String> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -215,7 +223,7 @@ fn validate_protected_file(path: &Path, expected_uid: u32) -> Result<(), String>
         if !metadata.file_type().is_file()
             || metadata.uid() != expected_uid
             || metadata.mode() & 0o077 != 0
-            || metadata.nlink() != 1
+            || (metadata.nlink() != 1 && !(allow_unlinked && metadata.nlink() == 0))
         {
             return Err("issuer journal ownership unsafe".into());
         }
@@ -229,7 +237,7 @@ fn validate_existing_journal_files(path: &Path) -> Result<(), String> {
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut sidecar = path.as_os_str().to_os_string();
         sidecar.push(suffix);
-        validate_protected_file(&PathBuf::from(sidecar), expected_owner_uid())?;
+        validate_protected_file_with_links(&PathBuf::from(&sidecar), expected_owner_uid(), true)?;
     }
     Ok(())
 }
@@ -1164,6 +1172,10 @@ mod tests {
         std::fs::write(&shared, b"shm").unwrap();
         std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o640)).unwrap();
         assert!(validate_protected_file(&shared, uid).is_err());
+
+        let hard_link = root.join("journal.sqlite-wal-link");
+        std::fs::hard_link(&file, &hard_link).unwrap();
+        assert!(validate_protected_file_with_links(&file, uid, true).is_err());
 
         let target = root.join("target");
         std::fs::write(&target, b"target").unwrap();

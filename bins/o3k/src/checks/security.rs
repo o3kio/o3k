@@ -174,24 +174,6 @@ pub async fn check_tls_identity(ctx: &Context) -> Check {
         )
         .with_actions(vec!["systemctl status o3kd".to_owned()]);
     };
-    let (expected_agent_id, expected) = match authorized.split_once('=') {
-        Some((agent_id, fingerprint)) if !agent_id.is_empty() => (agent_id, fingerprint),
-        _ => ("", ""),
-    };
-    if expected.is_empty() || !fingerprint.eq_ignore_ascii_case(expected) {
-        return Check::new(
-            "security.tls_identity",
-            Category::Security,
-            CheckStatus::Fail,
-            "agent fingerprint does not match authorized list: broken mTLS",
-        )
-        .with_actions(vec![
-            format!("ls -l {}", ctx.tls_dir.display()),
-            "systemctl status o3k-compute".to_owned(),
-        ]);
-    }
-    // The authorized pair's agent id must match the on-disk identity too;
-    // a fingerprint match against a mismatched id is still a broken pair.
     let agent_id = match ctx.exec.read_file(&ctx.tls_dir.join("agent-id")) {
         Ok(contents) => contents.trim().to_owned(),
         Err(error) => {
@@ -205,12 +187,31 @@ pub async fn check_tls_identity(ctx: &Context) -> Check {
             .with_actions(vec![format!("ls -l {}", ctx.tls_dir.display())]);
         }
     };
-    if agent_id != expected_agent_id {
+    let mut matching = None;
+    for pair in authorized.split(',') {
+        let Some((candidate, candidate_fingerprint)) = pair.split_once('=') else {
+            matching = None;
+            break;
+        };
+        if candidate.is_empty() || candidate_fingerprint.is_empty() {
+            matching = None;
+            break;
+        }
+        if candidate == agent_id {
+            if matching.is_some() {
+                matching = None;
+                break;
+            }
+            matching = Some(candidate_fingerprint);
+        }
+    }
+    let expected = matching.unwrap_or("");
+    if expected.is_empty() || !fingerprint.eq_ignore_ascii_case(expected) {
         return Check::new(
             "security.tls_identity",
             Category::Security,
             CheckStatus::Fail,
-            "agent identity does not match the authorized list: broken mTLS",
+            "agent fingerprint does not match authorized list: broken mTLS",
         )
         .with_actions(vec![
             format!("ls -l {}", ctx.tls_dir.display()),
@@ -301,5 +302,33 @@ mod tests {
         let check = check_tls_identity(&context(exec)).await;
         assert_eq!(check.status, CheckStatus::Fail);
         assert!(check.summary.contains("broken mTLS"));
+    }
+
+    #[tokio::test]
+    async fn tls_identity_selects_matching_agent_from_multiple_authorized_pairs() {
+        let mut ctx = context(FakeExec::healthy());
+        ctx.o3kd_env.insert(
+            "O3K_COMPUTE_AUTHORIZED_AGENTS".to_owned(),
+            "other=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,agent-1=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
+        );
+        assert_eq!(check_tls_identity(&ctx).await.status, CheckStatus::Pass);
+    }
+
+    #[tokio::test]
+    async fn tls_identity_rejects_unknown_duplicate_and_malformed_authorized_pairs() {
+        for value in [
+            "other=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "agent-1=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef,agent-1=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "agent-1",
+        ] {
+            let mut ctx = context(FakeExec::healthy());
+            ctx.o3kd_env
+                .insert("O3K_COMPUTE_AUTHORIZED_AGENTS".to_owned(), value.to_owned());
+            assert_eq!(
+                check_tls_identity(&ctx).await.status,
+                CheckStatus::Fail,
+                "{value}"
+            );
+        }
     }
 }
