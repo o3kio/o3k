@@ -8,7 +8,8 @@ trap 'rm -rf "$root"' EXIT
 mkdir -p "$root/etc/apt/sources.list.d"
 
 cat > "$root/etc/apt/sources.list" <<'EOF'
-deb http://azure.archive.ubuntu.com/ubuntu noble main
+deb http://azure.archive.ubuntu.com/ubuntu noble main # documentation https://packages.example.invalid/not-a-source
+deb-src [arch=amd64] http://azure.archive.ubuntu.com/ubuntu noble main # source documentation https://packages.example.invalid/not-a-source
 EOF
 cat > "$root/etc/apt/sources.list.d/google-chrome.list" <<'EOF'
 deb [arch=amd64] https://dl.google.com/linux/chrome/deb stable main
@@ -49,10 +50,12 @@ EOF
 rendered="$root/rendered.list"
 O3K_CI_APT_ROOT="$root" "$helper" render "$rendered"
 grep -q 'archive.ubuntu.com/ubuntu noble main' "$rendered/sources.list"
+grep -q 'packages.example.invalid/not-a-source' "$rendered/sources.list"
 grep -q 'URIs: http://archive.ubuntu.com/ubuntu' "$rendered/parts/ubuntu.sources"
 grep -q 'URIs: https://archive.ubuntu.com/ubuntu' "$rendered/parts/runner-mirror.sources"
 ! grep -R -q 'dl.google.com' "$rendered"
-! grep -R -q 'packages.example.invalid' "$rendered"
+test ! -e "$rendered/parts/vendor.sources"
+test ! -e "$rendered/parts/untrusted-continuation.sources"
 ! grep -R -q 'untrusted-mirrors.txt' "$rendered"
 
 required="$root/required.list"
