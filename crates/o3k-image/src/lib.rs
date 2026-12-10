@@ -1298,6 +1298,14 @@ impl ImageService {
             .list_pending_image_publications()
             .await
             .map_err(Self::map_store_error)?;
+        Box::pin(self.recover_receiving(&pending_publications)).await?;
+        Box::pin(self.recover_pending_publications()).await
+    }
+
+    async fn recover_receiving(
+        &self,
+        pending_publications: &[ImagePublicationRecord],
+    ) -> Result<(), ImageError> {
         for receiving in self
             .inner
             .repository
@@ -1366,6 +1374,10 @@ impl ImageService {
                 .await
                 .map_err(Self::map_store_error)?;
         }
+        Ok(())
+    }
+
+    async fn recover_pending_publications(&self) -> Result<(), ImageError> {
         for publication in self
             .inner
             .repository
@@ -2090,104 +2102,15 @@ impl ImageService {
         id: Uuid,
         content: &[u8],
     ) -> Result<ImageRecord, ImageError> {
-        if content.len() > self.max_upload_bytes {
-            return Err(ImageError::TooLarge);
-        }
-        let _guard = self.lock.lock().await;
-        let record = self
-            .inner
-            .repository
-            .get_image(project_id, &id)
-            .await
-            .map_err(Self::map_store_error)?
-            .ok_or(ImageError::NotFound)?;
-        let record = image_from_store(record)?;
-        if record.status == ImageStatus::Active {
-            return Err(ImageError::Conflict);
-        }
-        if record.disk_format == "qcow2" {
-            let mut reader = std::io::Cursor::new(content);
-            validate_qcow2_structure(&mut reader, content.len() as u64)?;
-        }
-        let scope =
-            OwnershipScope::project(ScopeId::new_unchecked(project_id.to_owned()), None, None);
-        // Allocate the upload identity before quota reservation so retries use
-        // a fresh, recoverable operation identity.
-        let upload_id = Uuid::now_v7();
-        let op_id = format!("o3k:image:upload:{}", upload_id);
-        let amounts = vec![ResourceAmount::new(
-            LimitKey::image_bytes(),
-            content.len() as u64,
-        )];
-        let quota_result = self
-            .inner
-            .repository
-            .reserve_quota(&scope, &op_id, &amounts)
-            .await
-            .map_err(|err| match err {
-                StoreError::QuotaExceeded {
-                    key,
-                    limit,
-                    used,
-                    requested,
-                } => ImageError::QuotaExceeded {
-                    key,
-                    limit,
-                    used,
-                    requested,
-                },
-                StoreError::ReservationConflict(_) => ImageError::Conflict,
-                other => ImageError::Store(other),
-            });
-        let quota_res = quota_result?;
-
-        let content_path = content_path(&self.inner.root, id);
-        // The upload identity is part of the durable publication intent. Generate it
-        // before opening the file so recovery names exactly the file written here.
-        let temporary_path = content_path.with_extension(format!("upload-{upload_id}"));
-        if let Err(error) = fs::write(&temporary_path, content) {
-            let _ = fs::remove_file(&temporary_path);
-            let _ = self
-                .inner
-                .repository
-                .release_reservation(&quota_res.id)
-                .await;
-            return Err(ImageError::Storage(error));
-        }
-        if let Err(error) = fs::rename(&temporary_path, &content_path) {
-            let _ = fs::remove_file(&temporary_path);
-            let _ = self
-                .inner
-                .repository
-                .release_reservation(&quota_res.id)
-                .await;
-            return Err(ImageError::Storage(error));
-        }
         let checksum = format!("{:x}", Sha256::digest(content));
-        match self
-            .inner
-            .repository
-            .activate_image(project_id, &id, content.len() as u64, &checksum)
-            .await
-        {
-            Ok(record) => {
-                let _ = self
-                    .inner
-                    .repository
-                    .commit_reservation(&quota_res.id)
-                    .await;
-                image_from_store(record)
-            }
-            Err(error) => {
-                let _ = fs::remove_file(&content_path);
-                let _ = self
-                    .inner
-                    .repository
-                    .release_reservation(&quota_res.id)
-                    .await;
-                Err(Self::map_store_error(error))
-            }
-        }
+        Box::pin(self.upload_reader_for_project(
+            project_id,
+            id,
+            content,
+            Some(content.len() as u64),
+            Some(&checksum),
+        ))
+        .await
     }
 
     pub fn upload_reader<'a, R: AsyncRead + Unpin + Send + 'a>(
@@ -3421,7 +3344,10 @@ mod tests {
                 format!("content/{image_id}")
             };
             let absolute = path.join(&relative);
-            fs::create_dir_all(absolute.parent().expect("content parent"))?;
+            let parent = absolute
+                .parent()
+                .ok_or_else(|| std::io::Error::other("content parent missing"))?;
+            fs::create_dir_all(parent)?;
             fs::write(&absolute, b"crash-window")?;
             store
                 .create_image_publication(&ImagePublicationRecord {
