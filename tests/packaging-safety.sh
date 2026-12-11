@@ -45,6 +45,10 @@ fi
 # amendment and orchestration are accepted.
 ! grep -Fq 'O3K_API_TLS_LISTEN_ADDR=0.0.0.0:50051' "$ROOT_DIR/packaging/install.sh"
 grep -Fq 'remote authenticated listener remains disabled' "$ROOT_DIR/packaging/install.sh"
+! grep -Fq 'remote_listener::from_environment' "$ROOT_DIR/bins/o3kd/src/main.rs"
+! grep -Fq '.with_remote_enrollment_workflow(' "$ROOT_DIR/bins/o3kd/src/composition/mod.rs"
+! grep -Fq '.with_remote_credential_authority(' "$ROOT_DIR/bins/o3kd/src/composition/mod.rs"
+! grep -Fq '.with_host_replacement_workflow(' "$ROOT_DIR/bins/o3kd/src/composition/mod.rs"
 
 BINARY="${O3K_PACKAGING_BINARY:-${ROOT_DIR}/target/debug/o3kd}"
 if [[ ! -x "$BINARY" ]]; then
