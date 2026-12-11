@@ -612,7 +612,10 @@ jobs:
   # real o3kd convergence gate against both PostgreSQL and SQLite. It needs
   # docker (disposable containers) and protoc (o3kd build dependency).
   araf-p2-convergence:
-    runs-on: ubuntu-latest
+    # This profile gate is defined against the supported Ubuntu 24.04 target.
+    # Keep it pinned so ubuntu-latest drift cannot silently change its APT
+    # source layout or run the gate on an unsupported platform.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -624,6 +627,13 @@ jobs:
           # Merge-queue refs are short-lived; saving their caches only evicts
           # reusable main/PR caches.
           save-if: ${{ github.event_name != 'merge_group' }}
+      - name: Verify supported Araf gate runner
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          test "${ID}" = ubuntu
+          test "${VERSION_ID}" = 24.04
+          test "$(dpkg --print-architecture)" = amd64
       - name: Install build prerequisites
         timeout-minutes: 10
         run: scripts/ci/apt-provision.sh install protobuf-compiler pkg-config python3-yaml sqlite3

@@ -9,9 +9,10 @@ use prost::Message;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-pub const MAX_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
+/// EA bounded artifact transfer ceiling (configurable at the image API edge).
+pub const MAX_ARTIFACT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const MAX_ARTIFACT_CHUNK_BYTES: usize = 256 * 1024;
-pub const MAX_ARTIFACT_CHUNKS: u32 = 256;
+pub const MAX_ARTIFACT_CHUNKS: u32 = 8192;
 const MAGIC: &[u8] = b"O3KART1";
 
 #[derive(Debug, Error)]

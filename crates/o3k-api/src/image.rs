@@ -3,13 +3,15 @@
 
 use axum::{
     Json,
-    body::Bytes,
+    body::Body,
     extract::{Path, State, rejection::JsonRejection},
     http::{HeaderValue, StatusCode, header},
     response::IntoResponse,
 };
+use futures_util::TryStreamExt;
 use o3k_image::{ImageError, ImageRecord};
-use sha2::{Digest, Sha256};
+use std::sync::Arc;
+use tokio_util::io::{ReaderStream, StreamReader};
 
 use crate::{AppState, auth::require_auth_context, error::keystone_error};
 
@@ -83,6 +85,11 @@ pub(crate) fn image_error(error: ImageError) -> axum::response::Response {
             "Request Entity Too Large",
             "image upload exceeds the configured limit",
         ),
+        ImageError::CapacityRejected => keystone_error(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "Insufficient Storage",
+            "image storage does not have enough admitted capacity",
+        ),
         ImageError::QuotaExceeded {
             ref key,
             limit,
@@ -146,17 +153,29 @@ pub(crate) async fn download_image(
             "image service is not configured",
         );
     };
-    match service.resolve_artifact(&auth, id).await {
-        Ok(artifact) => {
-            let mut response = (StatusCode::OK, artifact.content).into_response();
+    match service.resolve_download(&auth, id).await {
+        Ok(download) => {
+            let file = tokio::fs::File::from_std(download.file);
+            let stream = ReaderStream::with_capacity(file, 64 * 1024);
+            let mut response = (StatusCode::OK, Body::from_stream(stream)).into_response();
             response.headers_mut().insert(
                 header::CONTENT_TYPE,
                 HeaderValue::from_static("application/octet-stream"),
             );
-            if let Ok(value) = HeaderValue::from_str(&artifact.checksum) {
+            // The image service verified this size against the canonical
+            // metadata before opening the stream. Advertise it so clients can
+            // perform bounded, resumable downloads without buffering the body.
+            let content_length = HeaderValue::from(download.size);
+            response
+                .headers_mut()
+                .insert(header::CONTENT_LENGTH, content_length);
+            if let Ok(value) = HeaderValue::from_str(&download.checksum) {
                 response
                     .headers_mut()
                     .insert("x-image-meta-checksum", value);
+            }
+            if let Ok(value) = HeaderValue::from_str(&download.content_md5) {
+                response.headers_mut().insert("content-md5", value);
             }
             response
         }
@@ -252,7 +271,7 @@ pub(crate) async fn upload_image(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
     Path(id): Path<uuid::Uuid>,
-    body: Bytes,
+    body: Body,
 ) -> axum::response::Response {
     let auth = match require_auth_context(&state, &headers) {
         Ok(auth) => auth,
@@ -276,11 +295,11 @@ pub(crate) async fn upload_image(
             "image content must be application/octet-stream",
         );
     }
-    if let Some(declared) = headers.get("x-openstack-image-size") {
+    let declared_size = if let Some(declared) = headers.get("x-openstack-image-size") {
         let Ok(declared) = declared
             .to_str()
             .ok()
-            .and_then(|value| value.parse::<usize>().ok())
+            .and_then(|value| value.parse::<u64>().ok())
             .ok_or(())
         else {
             return keystone_error(
@@ -289,15 +308,11 @@ pub(crate) async fn upload_image(
                 "image size header is invalid",
             );
         };
-        if declared != body.len() {
-            return keystone_error(
-                StatusCode::BAD_REQUEST,
-                "Bad Request",
-                "declared image size does not match content",
-            );
-        }
-    }
-    if let Some(declared) = headers.get("x-openstack-image-sha256") {
+        Some(declared)
+    } else {
+        None
+    };
+    let declared_checksum = if let Some(declared) = headers.get("x-openstack-image-sha256") {
         let Ok(declared) = declared.to_str() else {
             return keystone_error(
                 StatusCode::BAD_REQUEST,
@@ -305,18 +320,46 @@ pub(crate) async fn upload_image(
                 "image checksum header is invalid",
             );
         };
-        let actual = format!("{:x}", Sha256::digest(&body));
-        if declared != actual {
-            return keystone_error(
-                StatusCode::BAD_REQUEST,
-                "Bad Request",
-                "image checksum does not match content",
-            );
+        Some(declared.to_owned())
+    } else {
+        None
+    };
+    let reader = StreamReader::new(body.into_data_stream().map_err(std::io::Error::other));
+    // Keep ownership of the body and upload cleanup outside the request
+    // handler future. Axum may drop this handler when the client disconnects;
+    // a spawned task then continues consuming the body and lets
+    // `upload_reader` run its normal cleanup path. Runtime shutdown still
+    // relies on the durable receiving record and startup reconciliation.
+    let task = tokio::spawn({
+        let service = Arc::clone(service);
+        let auth = auth.clone();
+        async move {
+            // Heap-pin the authenticated wrapper as well as the service's
+            // publication state machine.  Keeping the wrapper inline in this
+            // spawned future still makes the worker frame large enough to
+            // overflow the default Tokio thread stack in API integration
+            // tests.
+            Box::pin(service.upload_reader(
+                &auth,
+                id,
+                reader,
+                declared_size,
+                declared_checksum.as_deref(),
+            ))
+            .await
         }
-    }
-    match service.upload(&auth, id, &body).await {
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => image_error(error),
+    });
+    match task.await {
+        Ok(Ok(_)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(error)) => image_error(error),
+        Err(error) => {
+            tracing::error!(error = %error, "image upload worker failed");
+            keystone_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal Server Error",
+                "image upload worker failed",
+            )
+        }
     }
 }
 

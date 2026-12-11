@@ -6,15 +6,24 @@ use o3k_identity;
 use o3k_image;
 use o3k_provider::{
     AgentNodeSnapshot, ArtifactKind, ConfigDriveRequest, CreateArtifactResolver,
-    CreateInstanceRequest, OperationState, ProviderError, ResolvedConfigDrive,
-    ResolvedCreateArtifact, ResolvedCreateInputs, ResolvedCreateResolver,
+    CreateInstanceRequest, MemoryArtifactSource, OperationState, ProviderError,
+    ResolvedConfigDrive, ResolvedCreateArtifact, ResolvedCreateInputs, ResolvedCreateResolver,
 };
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing;
 use uuid::Uuid;
+
+struct ManagedImageSource(Arc<o3k_image::ImageDownload>);
+impl o3k_provider::ReopenableArtifactSource for ManagedImageSource {
+    fn open(&self) -> Result<Box<dyn Read + Send>, ProviderError> {
+        let file = self.0.reopen().map_err(|_| ProviderError::Storage)?;
+        Ok(Box::new(file))
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct DaemonCreateResolver {
@@ -59,17 +68,19 @@ impl DaemonCreateResolver {
     async fn resolve_image(
         &self,
         request: &CreateInstanceRequest,
-    ) -> Result<o3k_image::ImageArtifact, ProviderError> {
+    ) -> Result<o3k_image::ImageDownload, ProviderError> {
         let image_id = request
             .image_id
             .as_deref()
             .ok_or(ProviderError::InvalidRequest)?
             .parse::<Uuid>()
             .map_err(|_| ProviderError::InvalidRequest)?;
-        self.image
-            .resolve_artifact_for_project(&request.project_id, image_id)
+        let download = self
+            .image
+            .resolve_download_for_project(&request.project_id, image_id)
             .await
-            .map_err(|_| ProviderError::InvalidRequest)
+            .map_err(|_| ProviderError::InvalidRequest)?;
+        Ok(download)
     }
 
     pub(crate) async fn resolve_network(
@@ -549,11 +560,12 @@ impl CreateArtifactResolver for DaemonCreateResolver {
         // replay the same Fabric command identity with a different deadline.
         let network_data = Self::network_data_from_attachments(&inputs.network_attachments);
         let mut artifacts = vec![ResolvedCreateArtifact {
-            artifact_id: inputs.image_artifact_id.clone(),
+            artifact_id: image.id.to_string(),
             kind: ArtifactKind::ImageBase,
-            sha256: image.checksum,
-            format: image.format,
-            bytes: image.content,
+            sha256: image.checksum.clone(),
+            format: image.format.clone(),
+            size_bytes: image.size,
+            source: Arc::new(ManagedImageSource(Arc::new(image))),
         }];
         match (&request.config_drive, &inputs.config_drive) {
             (None, None) => {}
@@ -567,7 +579,8 @@ impl CreateArtifactResolver for DaemonCreateResolver {
                     kind: ArtifactKind::ConfigDriveIso,
                     sha256: iso.fingerprint_sha256,
                     format: "iso".to_owned(),
-                    bytes: iso_bytes,
+                    size_bytes: iso_bytes.len() as u64,
+                    source: Arc::new(MemoryArtifactSource::new(iso_bytes)),
                 });
             }
             _ => return Err(ProviderError::Conflict),

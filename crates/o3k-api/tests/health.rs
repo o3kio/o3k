@@ -1,4 +1,4 @@
-use axum::body::{Body, HttpBody};
+use axum::body::{Body, Bytes, HttpBody};
 use http::{HeaderValue, Method, Request, StatusCode, header};
 use o3k_compute::ComputeService;
 use o3k_domain::Ipv4Prefix;
@@ -1972,6 +1972,12 @@ async fn keystone_horizon_login_sequence_establishes_a_usable_scoped_session()
 #[tokio::test]
 async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload()
 -> Result<(), Box<dyn std::error::Error>> {
+    let future = glance_image_lifecycle_is_project_scoped_and_immutable_after_upload_inner();
+    Box::pin(future).await
+}
+
+async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload_inner()
+-> Result<(), Box<dyn std::error::Error>> {
     let root = std::path::PathBuf::from(format!("/tmp/o3k-api-images-{}", std::process::id()));
     let identity = test_service("http://127.0.0.1:8080").await?;
     let store = std::sync::Arc::new(o3k_store::testkit::open_memory().await?);
@@ -2075,6 +2081,10 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload()
     );
     assert_eq!(download_response.headers()[header::CONTENT_LENGTH], "13");
     assert_eq!(
+        download_response.headers()["content-md5"],
+        "f42e1448f2167f40683e0dd0428a780a"
+    );
+    assert_eq!(
         axum::body::to_bytes(download_response.into_body(), 4096).await?,
         "image-content"
     );
@@ -2105,14 +2115,24 @@ async fn glance_image_lifecycle_is_project_scoped_and_immutable_after_upload()
     Ok(())
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request()
+-> Result<(), Box<dyn std::error::Error>> {
+    Box::pin(async { glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request_inner().await })
+        .await
+}
+
+async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request_inner()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::path::PathBuf::from(format!("/tmp/o3k-api-truncated-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let identity = test_service("http://127.0.0.1:8080").await?;
     let store = std::sync::Arc::new(o3k_store::testkit::open_memory().await?);
-    let image = ImageService::open_for_test(&root, DEFAULT_MAX_UPLOAD_BYTES, store).await?;
+    let image_root = root.clone();
+    let image = tokio::spawn(async move {
+        ImageService::open_for_test(&image_root, DEFAULT_MAX_UPLOAD_BYTES, store).await
+    })
+    .await??;
     let state = o3k_api::AppState::new()
         .with_identity(identity)
         .with_image(image);
@@ -2157,16 +2177,22 @@ async fn glance_upload_rejects_corrupt_qcow2_with_terminal_bad_request()
     let mut truncated = vec![0_u8; 4096];
     truncated[0..4].copy_from_slice(b"QFI\xfb");
     truncated[4..8].copy_from_slice(&3_u32.to_be_bytes());
-    let upload_response = o3k_api::router_with_state(state.clone())
-        .oneshot(
-            Request::builder()
-                .method(Method::PUT)
-                .uri(format!("/v2/images/{id}/file"))
-                .header("x-auth-token", &token)
-                .header(header::CONTENT_TYPE, "application/octet-stream")
-                .body(Body::from(truncated))?,
-        )
-        .await?;
+    let upload_body = futures_util::stream::once(async move {
+        Ok::<_, std::convert::Infallible>(Bytes::from(truncated))
+    });
+    let upload_request = Request::builder()
+        .method(Method::PUT)
+        .uri(format!("/v2/images/{id}/file"))
+        .header("x-auth-token", &token)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(Body::from_stream(upload_body))?;
+    let upload_state = state.clone();
+    let upload_response = tokio::spawn(async move {
+        o3k_api::router_with_state(upload_state)
+            .oneshot(upload_request)
+            .await
+    })
+    .await??;
     assert_eq!(upload_response.status(), StatusCode::BAD_REQUEST);
     let show_response = o3k_api::router_with_state(state.clone())
         .oneshot(

@@ -24,9 +24,9 @@ pub use attachment::{
 pub use node::{
     AgentAdministrativeState, AgentAvailability, AgentCapabilities, AgentCapabilityFlag,
     AgentEpochLease, AgentNodeRegistry, AgentNodeSnapshot, ArtifactKind, CreateArtifactResolver,
-    NetworkAttachmentSpec, ResolvedConfigDrive, ResolvedCreateArtifact, ResolvedCreateInputs,
-    ResolvedCreateResolver, UnconfiguredCreateArtifactResolver, UnconfiguredResolvedCreateResolver,
-    is_valid_host_id,
+    MemoryArtifactSource, NetworkAttachmentSpec, ReopenableArtifactSource, ResolvedConfigDrive,
+    ResolvedCreateArtifact, ResolvedCreateInputs, ResolvedCreateResolver,
+    UnconfiguredCreateArtifactResolver, UnconfiguredResolvedCreateResolver, is_valid_host_id,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

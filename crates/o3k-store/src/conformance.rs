@@ -66,13 +66,13 @@ use crate::{
     ComputeRepository, ControllerEpoch, ControllerId, ControllerSession, ControllerState,
     CoordinationRepository, DurableStore, FabricHostTransportIdentityRecord,
     IdempotencyReservationRequest, IdentityRepository, ImageMetadataRecord, ImageOverlayIdentity,
-    ImageOverlayOwnershipRecord, ImageOverlayState, ImageOverlayUpdate, ImageRepository,
-    KeypairRecord, KeypairRepository, KeystoneDomainRecord, KeystoneEndpointRecord,
-    KeystoneProjectRecord, KeystoneRegionRecord, KeystoneRoleAssignmentRecord, KeystoneRoleRecord,
-    KeystoneServiceRecord, KeystoneUserRecord, LeaseAcquireOutcome, LifecycleTerminalization,
-    NetworkIntentRecord, NetworkPlanWorkRecord, NetworkPlanWorkState, NetworkRecord,
-    NetworkRepository, ObservationUpdate, OperationRecord, OperationState,
-    PlacementAllocationRecord, PlacementIntentRecord, PlacementInventoryRecord,
+    ImageOverlayOwnershipRecord, ImageOverlayState, ImageOverlayUpdate, ImagePublicationRecord,
+    ImageRepository, KeypairRecord, KeypairRepository, KeystoneDomainRecord,
+    KeystoneEndpointRecord, KeystoneProjectRecord, KeystoneRegionRecord,
+    KeystoneRoleAssignmentRecord, KeystoneRoleRecord, KeystoneServiceRecord, KeystoneUserRecord,
+    LeaseAcquireOutcome, LifecycleTerminalization, NetworkIntentRecord, NetworkPlanWorkRecord,
+    NetworkPlanWorkState, NetworkRecord, NetworkRepository, ObservationUpdate, OperationRecord,
+    OperationState, PlacementAllocationRecord, PlacementIntentRecord, PlacementInventoryRecord,
     PlacementRepository, PlacementResourceRecord, PortRecord, ProviderReference, ResourceRecord,
     StorageRepository, StoreError, SubnetRecord, VolumeAttachmentRecord,
     VolumeAttachmentRepository, VolumeRecord, quota::QuotaRepository,
@@ -2454,6 +2454,78 @@ pub async fn test_image_repository<S: StoreUnderTest>(store: Arc<S>) {
         .await
         .expect("get after delete");
     assert!(after_del.is_none());
+
+    // Publication intents are project-bound and use managed relative paths.
+    // The store records ownership and phase only; filesystem cleanup belongs
+    // to the image service after it verifies this exact record.
+    let upload_id = Uuid::now_v7();
+    let publication = ImagePublicationRecord {
+        upload_id,
+        image_id: Uuid::now_v7(),
+        project_id: proj.clone(),
+        temporary_path: format!(".upload-{upload_id}"),
+        final_path: format!("images/{upload_id}"),
+        checksum: "sha256:abc".to_owned(),
+        size: 2_000_000_000,
+        quota_reservation_id: format!("quota-{upload_id}"),
+        phase: "prepared".to_owned(),
+    };
+    store
+        .create_image_publication(&publication)
+        .await
+        .expect("create image publication");
+    assert_eq!(
+        store
+            .get_image_publication(&proj, &upload_id)
+            .await
+            .expect("get image publication")
+            .expect("publication exists"),
+        publication
+    );
+    assert_eq!(
+        store
+            .list_pending_image_publications()
+            .await
+            .expect("list pending publications")
+            .iter()
+            .filter(|item| item.upload_id == upload_id)
+            .count(),
+        1
+    );
+    store
+        .transition_image_publication(&proj, &upload_id, "prepared", "renamed")
+        .await
+        .expect("prepared to renamed");
+    // Replaying the same transition is safe.
+    store
+        .transition_image_publication(&proj, &upload_id, "renamed", "renamed")
+        .await
+        .expect("idempotent renamed transition");
+    store
+        .transition_image_publication(&proj, &upload_id, "renamed", "activated")
+        .await
+        .expect("renamed to activated");
+    assert!(
+        store
+            .list_pending_image_publications()
+            .await
+            .expect("list after activation")
+            .iter()
+            .all(|item| item.upload_id != upload_id)
+    );
+    assert!(matches!(
+        store
+            .transition_image_publication(&proj, &upload_id, "prepared", "renamed")
+            .await,
+        Err(StoreError::ImageNotFound)
+    ));
+    assert!(
+        store
+            .get_image_publication("other-project", &upload_id)
+            .await
+            .expect("cross-project lookup")
+            .is_none()
+    );
 }
 
 pub async fn test_network_repository<S: StoreUnderTest>(store: Arc<S>) {

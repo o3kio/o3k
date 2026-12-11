@@ -35,10 +35,49 @@ domain_allowed() {
 
 source_allowed() {
   local file=$1 url host
-  mapfile -t urls < <(grep -Eo 'https?://[^[:space:]">]+' "$file" || true)
+  if [[ "$file" == *.sources ]]; then
+    mapfile -t urls < <(
+      awk '
+        /^[[:space:]]*#/ { next }
+        /^[[:space:]]*$/ { in_uris = 0; next }
+        /^[[:space:]]/ {
+          if (in_uris) {
+            sub(/^[[:space:]]+/, "")
+            count = split($0, values, /[[:space:]]+/)
+            for (i = 1; i <= count; i++) if (values[i] != "") print values[i]
+          }
+          next
+        }
+        {
+          in_uris = (tolower($0) ~ /^uris:[[:space:]]*/)
+          if (!in_uris) next
+          sub(/^[^:]+:[[:space:]]*/, "")
+          count = split($0, values, /[[:space:]]+/)
+          for (i = 1; i <= count; i++) if (values[i] != "") print values[i]
+        }
+      ' "$file"
+    )
+  else
+    mapfile -t urls < <(
+      awk '
+        /^[[:space:]]*#/ { next }
+        {
+          sub(/[[:space:]]+#.*/, "")
+          if ($0 !~ /^[[:space:]]*deb(-src)?[[:space:]]/) next
+          sub(/^[[:space:]]*deb(-src)?[[:space:]]+/, "")
+          if ($0 ~ /^\[/) sub(/^\[[^]]+\][[:space:]]*/, "")
+          split($0, values, /[[:space:]]+/)
+          if (values[1] != "") print values[1]
+        }
+      ' "$file"
+    )
+  fi
   ((${#urls[@]} > 0)) || return 1
   for url in "${urls[@]}"; do
-    host=${url#*://}; host=${host%%/*}; host=${host%%:*}
+    case "$url" in
+      mirror+file:/etc/apt/apt-mirrors.txt) host=archive.ubuntu.com ;;
+      *) host=${url#*://}; host=${host%%/*}; host=${host%%:*} ;;
+    esac
     domain_allowed "$host" || return 1
   done
 }
@@ -64,6 +103,36 @@ render_sources() {
       printf '\n' >> "$destination"
     fi
   done
+  # GitHub runner images occasionally boot with the Ubuntu source descriptor
+  # temporarily absent while cloud-init is still replacing it.  Recover only
+  # from the host's authenticated Ubuntu identity, using the official archive
+  # for the reported release.  This remains inside the allowlist and apt still
+  # performs its normal signature and hash verification.
+  if [[ ! -s "$output/sources.list" && -z "$(find "$output/parts" -type f -size +0c -print -quit)" ]]; then
+    local os_release="${apt_root%/}/etc/os-release" codename arch archive
+    if [[ -r "$os_release" ]]; then
+      # Parse the two identity fields instead of sourcing the file.
+      local os_id
+      os_id=$(sed -n 's/^ID=\("\|\)\([^"[:space:]]*\)\1$/\2/p' "$os_release" | head -n1)
+      codename=$(sed -n 's/^VERSION_CODENAME=\("\|\)\([^"[:space:]]*\)\1$/\2/p' "$os_release" | head -n1)
+      arch=$(dpkg --print-architecture 2>/dev/null || true)
+      if [[ "$os_id" == ubuntu && -n "$codename" && ( "$arch" == amd64 || "$arch" == i386 ) ]]; then
+        archive=https://archive.ubuntu.com/ubuntu
+        cat > "$output/sources.list" <<EOF
+deb $archive $codename main restricted universe multiverse
+deb $archive ${codename}-updates main restricted universe multiverse
+deb $archive ${codename}-security main restricted universe multiverse
+EOF
+      elif [[ "$os_id" == ubuntu && -n "$codename" && "$arch" == arm64 ]]; then
+        archive=https://ports.ubuntu.com/ubuntu-ports
+        cat > "$output/sources.list" <<EOF
+deb $archive $codename main restricted universe multiverse
+deb $archive ${codename}-updates main restricted universe multiverse
+deb $archive ${codename}-security main restricted universe multiverse
+EOF
+      fi
+    fi
+  fi
   [[ -s "$output/sources.list" || -n "$(find "$output/parts" -type f -size +0c -print -quit)" ]] || {
     echo "no trusted Ubuntu/required APT sources found" >&2
     return 1

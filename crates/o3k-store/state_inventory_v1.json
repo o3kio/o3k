@@ -63,6 +63,10 @@
     "migrations/0058_agent_command_operation_resource.sql": "c975b9a74a4c89f8c5f404aeafe6a01e1e4e5b92aa8ad645b4de3ba76e89a8d1",
     "migrations/0059_governance_admin_workflow.sql": "e68bef26dbfc71ecb61e6eba0095f97690eaf4e2899485dc76caa2561fb70f0a",
     "migrations/0060_remote_enrollment.sql": "74756ab88f965c83b3d03d1b57196abb8bb5b54b559efb5f4afa52dd857d80e1",
+    "migrations/0061_image_publication.sql": "bd8edc2264533e402ab8ecb45919ad986efcf92691cedb6797ebb6268f03e4c1",
+    "migrations/0062_image_receiving.sql": "de726dbf343e1389a47be15147ada96965430c0aac3c52c7b56640eef9ed157b",
+    "migrations/0063_image_receiving_expectations.sql": "3a92051ee1aaf0a66836ef60e7dec2ca939673d52c83dd59e4998e58abc2fe4f",
+    "migrations/0064_image_receiving_file_identity.sql": "6e9f5ad38a51ffd21075acb058f626fa7052e28a6ecf469c0d02a6f337e07b13",
     "migrations_postgres/0001_initial.sql": "f462a76803a706b0fcd7a83050672e00599da654aa8910f467fca63de1b31d56",
     "migrations_postgres/0002_coordination.sql": "74bb6f71c6023e879ae45adaf7c044f657e977d5152a078ca545263ec65932d6",
     "migrations_postgres/0003_network_intents.sql": "b14343337e1e74fba60cfe1c174fea0b7587bcf4b987ae03853f7e0b1edf36ce",
@@ -105,7 +109,11 @@
     "migrations_postgres/0057_canonical_volume_operation_reference.sql": "b6f5e38ac33a3f4b636754bfff62e9ce7999ac6f0f3bd561965385eee1b2edcb",
     "migrations_postgres/0058_agent_command_operation_resource.sql": "cf89d76570a9a15468dc537fe2a174da46a29226ff66aa355201387e4bf3a9d0",
     "migrations_postgres/0059_governance_admin_workflow.sql": "3224a66cf37368e7b4ee73811a8a9e1856743309c56ef502882844ab511438e5",
-    "migrations_postgres/0060_remote_enrollment.sql": "22ae9e07344d8817ae98a6303139232172b48997693a935449cca3cdd4aeddfa"
+    "migrations_postgres/0060_remote_enrollment.sql": "22ae9e07344d8817ae98a6303139232172b48997693a935449cca3cdd4aeddfa",
+    "migrations_postgres/0061_image_publication.sql": "f7fcc2fe72d6e64b51ac1c8505f69c89c56bf383e45b33e54ad446890845117d",
+    "migrations_postgres/0062_image_receiving.sql": "8d85940aac1aa470aa26ae201b806576750815673d4d9451cbf0882899bbcf46",
+    "migrations_postgres/0063_image_receiving_expectations.sql": "59ce1d53f2ada52be8da84067ad889e22df893e2f9afd7e13c897c18c70ca9a3",
+    "migrations_postgres/0064_image_receiving_file_identity.sql": "ad1ae98030af36cb95f5b56e84f787fbfcd3482fc0b6784890a390dd00c267bd"
   },
   "repositories": [
     {
@@ -1406,6 +1414,18 @@
           "definition_sha256": "7877b5f3364b20c14590c23ea522ec9feedc5fb9c8682832cf37d9838ad052bb"
         },
         {
+          "kind": "table",
+          "schema": "main",
+          "name": "image_publication",
+          "definition_sha256": "764e7f713a9520dcae214f7ccd38104fa29ede6a915cd266978b7a85fcd01eff"
+        },
+        {
+          "kind": "table",
+          "schema": "main",
+          "name": "image_receiving",
+          "definition_sha256": "f5be7019a7f132643df68ae83e7404d00057e8ed0f08a4e446ed23f6a7745f2c"
+        },
+        {
           "kind": "index",
           "schema": "main",
           "name": "artifact_transfers_agent_epoch_idx",
@@ -1428,6 +1448,18 @@
           "schema": "main",
           "name": "idx_image_metadata_project",
           "definition_sha256": "909316b562e042350dcdafd1a5eee1a58383d659f553bdb7e7a32ce5d435811a"
+        },
+        {
+          "kind": "index",
+          "schema": "main",
+          "name": "idx_image_publication_phase",
+          "definition_sha256": "f742ded3c011b801056b6606f2e34d41d845325b00bc7927e78610fa49cc678f"
+        },
+        {
+          "kind": "index",
+          "schema": "main",
+          "name": "idx_image_receiving_project",
+          "definition_sha256": "c281d1f92b6502b31016430b92d9eb014efcae2d38935eba9c10e638e5ea7d51"
         },
         {
           "kind": "index",
@@ -1468,6 +1500,18 @@
           "definition_sha256": "7877b5f3364b20c14590c23ea522ec9feedc5fb9c8682832cf37d9838ad052bb"
         },
         {
+          "kind": "table",
+          "schema": "public",
+          "name": "image_publication",
+          "definition_sha256": "db255e6844aa1638e7202007cf3c83d61d9adf821f4ccbd06feb433a674f58c7"
+        },
+        {
+          "kind": "table",
+          "schema": "public",
+          "name": "image_receiving",
+          "definition_sha256": "6da35c5d02ed4f50bee1c6175359ddcdf301178a72c4bfd88fac1025f199ef91"
+        },
+        {
           "kind": "index",
           "schema": "public",
           "name": "artifact_transfers_agent_epoch_idx",
@@ -1494,6 +1538,18 @@
         {
           "kind": "index",
           "schema": "public",
+          "name": "idx_image_publication_phase",
+          "definition_sha256": "f742ded3c011b801056b6606f2e34d41d845325b00bc7927e78610fa49cc678f"
+        },
+        {
+          "kind": "index",
+          "schema": "public",
+          "name": "idx_image_receiving_project",
+          "definition_sha256": "c281d1f92b6502b31016430b92d9eb014efcae2d38935eba9c10e638e5ea7d51"
+        },
+        {
+          "kind": "index",
+          "schema": "public",
           "name": "image_overlay_ownership_base_ref_idx",
           "definition_sha256": "6895604e1b9a8164cc10b8c0157b5b3afdcffe50d9b71de63bf1797d9cd2b7d5"
         },
@@ -1515,7 +1571,11 @@
         "0008_artifact_transfers",
         "0009_image_overlay_ownership",
         "0010_artifact_transfer_expiry",
-        "0015_image_metadata"
+        "0015_image_metadata",
+        "0061_image_publication",
+        "0062_image_receiving",
+        "0063_image_receiving_expectations",
+        "0064_image_receiving_file_identity"
       ]
     },
     {
@@ -2605,7 +2665,11 @@
         "0057_canonical_volume_operation_reference",
         "0058_agent_command_operation_resource",
         "0059_governance_admin_workflow",
-        "0060_remote_enrollment"
+        "0060_remote_enrollment",
+        "0061_image_publication",
+        "0062_image_receiving",
+        "0063_image_receiving_expectations",
+        "0064_image_receiving_file_identity"
       ]
     },
     {

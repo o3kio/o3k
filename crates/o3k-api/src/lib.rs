@@ -447,6 +447,14 @@ impl AppState {
 /// compatibility record update.
 pub fn router_with_state(state: AppState) -> Router {
     let admission_state = state.clone();
+    // Disable Axum's default body limit only for binary image transfer. The
+    // image metadata JSON endpoint retains the normal bounded extractor limit.
+    let image_transfer_routes = Router::new()
+        .route(
+            "/v2/images/{id}/file",
+            get(download_image).put(upload_image),
+        )
+        .route_layer(axum::extract::DefaultBodyLimit::disable());
     let mut router = Router::new()
         .route("/", get(keystone_root))
         .route("/v3", get(keystone_v3))
@@ -473,10 +481,7 @@ pub fn router_with_state(state: AppState) -> Router {
         .route("/v3/users/{user_id}/projects", get(list_user_projects))
         .route("/v2/images", get(list_images).post(create_image))
         .route("/v2/images/{id}", get(show_image).delete(delete_image))
-        .route(
-            "/v2/images/{id}/file",
-            get(download_image).put(upload_image),
-        )
+        .merge(image_transfer_routes)
         .route("/v2.0/extensions", get(list_extensions))
         .route("/v2.0/networks", get(list_networks).post(create_network))
         .route(
@@ -839,9 +844,6 @@ pub fn router_with_state(state: AppState) -> Router {
         ))
         .layer(axum::middleware::from_fn(compatibility_trace_middleware))
         .layer(axum::middleware::from_fn(microversion_middleware))
-        .layer(axum::extract::DefaultBodyLimit::max(
-            o3k_image::DEFAULT_MAX_UPLOAD_BYTES,
-        ))
         .with_state(state)
 }
 

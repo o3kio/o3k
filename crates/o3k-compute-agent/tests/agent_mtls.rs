@@ -11,8 +11,8 @@ use o3k_compute_agent::{
 };
 use o3k_provider::{
     AgentNodeSnapshot, ArtifactKind, ComputeProvider, CreateArtifactResolver,
-    CreateInstanceRequest, NetworkAttachmentSpec, OperationState, ProviderError,
-    ResolvedCreateArtifact, ResolvedCreateInputs, ResolvedCreateResolver,
+    CreateInstanceRequest, MemoryArtifactSource, NetworkAttachmentSpec, OperationState,
+    ProviderError, ResolvedCreateArtifact, ResolvedCreateInputs, ResolvedCreateResolver,
 };
 use o3k_provider_contract::compute_proto as proto;
 use tokio::{sync::oneshot, time};
@@ -73,7 +73,8 @@ impl CreateArtifactResolver for TestArtifactResolver {
             kind: ArtifactKind::ImageBase,
             sha256: inputs.image_sha256.clone(),
             format: inputs.image_format.clone(),
-            bytes: b"image-artifact".to_vec(),
+            size_bytes: b"image-artifact".len() as u64,
+            source: Arc::new(MemoryArtifactSource::new(b"image-artifact".to_vec())),
         }];
         if let Some(config_drive) = inputs.config_drive.as_ref() {
             artifacts.push(ResolvedCreateArtifact {
@@ -81,7 +82,8 @@ impl CreateArtifactResolver for TestArtifactResolver {
                 kind: ArtifactKind::ConfigDriveIso,
                 sha256: config_drive.sha256.clone(),
                 format: "iso".to_owned(),
-                bytes: b"config-drive-artifact".to_vec(),
+                size_bytes: b"config-drive-artifact".len() as u64,
+                source: Arc::new(MemoryArtifactSource::new(b"config-drive-artifact".to_vec())),
             });
         }
         self.0

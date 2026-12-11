@@ -1,21 +1,158 @@
 use std::{
     collections::HashSet,
     fs,
+    future::Future,
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{Arc, Mutex},
 };
 
+use md5::Md5;
 use o3k_kernel::{
     ActionId, AuditEvent, AuditOutcome, AuthContext, AuthorizationRequest, Authorizer, LimitKey,
-    LimitValue, MemoryAuditSink, OwnershipScope, RequiredAuditPublisher, ResourceAmount,
-    ResourceId, ResourceTarget, ResourceType, ScopeId, ServiceNamespace, StaticAuthorizer,
+    LimitValue, MemoryAuditSink, OwnershipScope, RequiredAuditPublisher, Reservation,
+    ReservationId, ReservationState, ResourceAmount, ResourceId, ResourceTarget, ResourceType,
+    ScopeId, ServiceNamespace, StaticAuthorizer,
 };
-use o3k_store::{ImageMetadataRecord, ImageRepository, StoreError};
+use o3k_store::{
+    ImageMetadataRecord, ImagePublicationRecord, ImageReceivingRecord, ImageRepository, StoreError,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use uuid::Uuid;
+
+fn corrupt_metadata() -> serde_json::Error {
+    serde_json::Error::io(io::Error::other("corrupt image metadata"))
+}
+
+async fn verify_publication_file(path: &Path, size: u64, checksum: &str) -> Result<(), ImageError> {
+    let metadata = tokio::fs::symlink_metadata(path)
+        .await
+        .map_err(ImageError::Storage)?;
+    if !metadata.file_type().is_file() || metadata.len() != size {
+        return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+    }
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(ImageError::Storage)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1024 * 1024];
+    loop {
+        let read = file.read(&mut buffer).await.map_err(ImageError::Storage)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    if format!("{:x}", hasher.finalize()) != checksum {
+        return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+    }
+    Ok(())
+}
+
+/// Verify and unlink one managed file while holding its descriptor. The
+/// second identity check closes the replacement window for ordinary cleanup;
+/// callers already serialize mutations through the image-service lock.
+async fn verify_and_remove_file(path: &Path, size: u64, checksum: &str) -> Result<(), ImageError> {
+    #[cfg(unix)]
+    {
+        let parent = path.parent().ok_or(ImageError::InvalidPath)?;
+        let name = path.file_name().ok_or(ImageError::InvalidPath)?;
+        let directory = rustix::fs::open(
+            parent,
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::DIRECTORY
+                | rustix::fs::OFlags::CLOEXEC
+                | rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|_| ImageError::InvalidPath)?;
+        let descriptor = rustix::fs::openat(
+            &directory,
+            name,
+            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|_| ImageError::InvalidPath)?;
+        let file = fs::File::from(descriptor);
+        let metadata = file.metadata().map_err(ImageError::Storage)?;
+        if !metadata.file_type().is_file() || metadata.len() != size {
+            return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+        }
+        let mut reader = &file;
+        let mut hasher = Sha256::new();
+        let mut buffer = [0u8; 1024 * 1024];
+        loop {
+            let count = reader.read(&mut buffer).map_err(ImageError::Storage)?;
+            if count == 0 {
+                break;
+            }
+            hasher.update(&buffer[..count]);
+        }
+        if format!("{:x}", hasher.finalize()) != checksum {
+            return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+        }
+        let current = rustix::fs::fstat(&file)
+            .map_err(|_| ImageError::Storage(io::Error::other("fstat failed")))?;
+        if current.st_ino != metadata.ino() || current.st_dev != metadata.dev() {
+            return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+        }
+        rustix::fs::unlinkat(&directory, name, rustix::fs::AtFlags::empty())
+            .map_err(|error| ImageError::Storage(io::Error::other(error.to_string())))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        verify_publication_file(path, size, checksum).await?;
+        fs::remove_file(path).map_err(ImageError::Storage)
+    }
+}
+
+fn remove_owned_partial(path: &Path, device: u64, inode: u64) -> Result<(), ImageError> {
+    #[cfg(unix)]
+    {
+        let parent = path.parent().ok_or(ImageError::InvalidPath)?;
+        let name = path.file_name().ok_or(ImageError::InvalidPath)?;
+        let directory = rustix::fs::open(
+            parent,
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::DIRECTORY
+                | rustix::fs::OFlags::CLOEXEC
+                | rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|_| ImageError::InvalidPath)?;
+        let descriptor = rustix::fs::openat(
+            &directory,
+            name,
+            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|_| ImageError::InvalidPath)?;
+        let file = fs::File::from(descriptor);
+        let metadata = file.metadata().map_err(ImageError::Storage)?;
+        let current = rustix::fs::fstat(&file)
+            .map_err(|_| ImageError::Storage(io::Error::other("fstat failed")))?;
+        if !metadata.file_type().is_file() || current.st_dev != device || current.st_ino != inode {
+            return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+        }
+        rustix::fs::unlinkat(&directory, name, rustix::fs::AtFlags::empty())
+            .map_err(|error| ImageError::Storage(io::Error::other(error.to_string())))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let file = fs::File::open(path).map_err(ImageError::Storage)?;
+        let metadata = file.metadata().map_err(ImageError::Storage)?;
+        if metadata.len() == 0 {
+            return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+        }
+        fs::remove_file(path).map_err(ImageError::Storage)
+    }
+}
 
 mod execution;
 
@@ -25,9 +162,24 @@ use execution::{
 };
 
 #[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
-pub const DEFAULT_MAX_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
+/// EA image transfer ceiling. The route and service use this same bounded
+/// limit; request bodies are streamed to owned temporary storage.
+pub const DEFAULT_MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024 * 1024;
+
+/// Reads the bounded upload ceiling from the process environment. Invalid,
+/// zero, or over-2-GiB values fail closed to the EA default.
+#[must_use]
+pub fn max_upload_bytes_from_env() -> usize {
+    std::env::var("O3K_IMAGE_MAX_UPLOAD_BYTES")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| *value > 0 && *value <= DEFAULT_MAX_UPLOAD_BYTES)
+        .unwrap_or(DEFAULT_MAX_UPLOAD_BYTES)
+}
 pub const DEFAULT_MAX_CACHE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 #[cfg(test)]
 use execution::O3K_TEST_QEMU_IMG_FAIL;
@@ -80,6 +232,201 @@ pub struct ImageArtifact {
     pub content: Vec<u8>,
 }
 
+pub struct ImageDownload {
+    pub id: Uuid,
+    pub checksum: String,
+    /// OpenStack-compatible legacy content digest. SHA-256 remains canonical.
+    pub content_md5: String,
+    pub size: u64,
+    pub format: String,
+    pub file: fs::File,
+    path: PathBuf,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+
+#[cfg(unix)]
+fn open_verified_download(path: &Path, identity: (u64, u64)) -> Result<fs::File, ImageError> {
+    let parent = path.parent().ok_or(ImageError::InvalidPath)?;
+    let name = path.file_name().ok_or(ImageError::InvalidPath)?;
+    let directory = rustix::fs::open(
+        parent,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::CLOEXEC
+            | rustix::fs::OFlags::NOFOLLOW,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|_| ImageError::InvalidPath)?;
+    let descriptor = rustix::fs::openat(
+        &directory,
+        name,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|_| ImageError::InvalidPath)?;
+    let file = fs::File::from(descriptor);
+    let metadata = file.metadata().map_err(ImageError::Storage)?;
+    if !metadata.file_type().is_file() || (metadata.dev(), metadata.ino()) != identity {
+        return Err(ImageError::InvalidPath);
+    }
+    Ok(file)
+}
+
+/// Open a managed content entry without following a final symlink. Callers
+/// validate the returned descriptor's metadata and digest before publishing it
+/// to a consumer, so the checks and subsequent stream refer to one inode.
+fn open_managed_download(path: &Path) -> Result<fs::File, ImageError> {
+    #[cfg(unix)]
+    {
+        let parent = path.parent().ok_or(ImageError::InvalidPath)?;
+        let name = path.file_name().ok_or(ImageError::InvalidPath)?;
+        let directory = rustix::fs::open(
+            parent,
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::DIRECTORY
+                | rustix::fs::OFlags::CLOEXEC
+                | rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|_| ImageError::InvalidPath)?;
+        let descriptor = rustix::fs::openat(
+            &directory,
+            name,
+            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|_| ImageError::InvalidPath)?;
+        Ok(fs::File::from(descriptor))
+    }
+    #[cfg(not(unix))]
+    {
+        fs::File::open(path).map_err(ImageError::Storage)
+    }
+}
+
+impl ImageDownload {
+    /// Reopen the already-authorized managed content from offset zero. The
+    /// path remains private to the image service boundary. On Unix, open the
+    /// named entry with `O_NOFOLLOW` and verify the opened descriptor itself;
+    /// checking a pathname before `File::open` would leave a replacement race.
+    pub fn reopen(&self) -> Result<fs::File, ImageError> {
+        #[cfg(unix)]
+        {
+            open_verified_download(&self.path, self.identity)
+        }
+        #[cfg(not(unix))]
+        {
+            let metadata = fs::symlink_metadata(&self.path).map_err(ImageError::Storage)?;
+            if !metadata.file_type().is_file() {
+                return Err(ImageError::InvalidPath);
+            }
+            fs::File::open(&self.path).map_err(ImageError::Storage)
+        }
+    }
+}
+
+/// Injectable host/storage admission authority. Implementations must reserve
+/// space before a request body is consumed and release it on every failed
+/// publication. The service deliberately has no filesystem probing fallback.
+pub trait ImageCapacityAdmission: Send + Sync {
+    fn reserve(&self, bytes: u64) -> Result<(), ImageError>;
+    fn release(&self, bytes: u64);
+}
+
+/// Process-local bounded reservation authority. Composition must initialize
+/// this from an operator-approved capacity budget; no implicit host probing is
+/// performed, so concurrent uploads cannot oversubscribe the budget.
+pub struct ReservedImageCapacity {
+    remaining: std::sync::Mutex<u64>,
+}
+
+impl ReservedImageCapacity {
+    #[must_use]
+    pub fn new(bytes: u64) -> Self {
+        Self {
+            remaining: std::sync::Mutex::new(bytes),
+        }
+    }
+}
+
+/// Filesystem-backed admission which preserves a hard free-space reserve and
+/// serializes in-flight reservations. The filesystem is observed at each
+/// reservation; successful publications therefore consume real capacity.
+pub struct FilesystemImageCapacity {
+    root: PathBuf,
+    reserve: u64,
+    in_flight: std::sync::Mutex<u64>,
+}
+
+impl FilesystemImageCapacity {
+    pub fn new(root: impl Into<PathBuf>, reserve: u64) -> Self {
+        Self {
+            root: root.into(),
+            reserve,
+            in_flight: std::sync::Mutex::new(0),
+        }
+    }
+}
+
+impl ImageCapacityAdmission for FilesystemImageCapacity {
+    fn reserve(&self, bytes: u64) -> Result<(), ImageError> {
+        let stats = rustix::fs::statvfs(&self.root).map_err(|_| ImageError::CapacityRejected)?;
+        let available = (stats.f_bavail as u128)
+            .saturating_mul(stats.f_frsize as u128)
+            .min(u64::MAX as u128) as u64;
+        let mut in_flight = self
+            .in_flight
+            .lock()
+            .map_err(|_| ImageError::CapacityRejected)?;
+        let required = self
+            .reserve
+            .saturating_add(*in_flight)
+            .saturating_add(bytes);
+        if available < required {
+            return Err(ImageError::CapacityRejected);
+        }
+        *in_flight = in_flight.saturating_add(bytes);
+        Ok(())
+    }
+
+    fn release(&self, bytes: u64) {
+        if let Ok(mut in_flight) = self.in_flight.lock() {
+            *in_flight = in_flight.saturating_sub(bytes);
+        }
+    }
+}
+
+impl ImageCapacityAdmission for ReservedImageCapacity {
+    fn reserve(&self, bytes: u64) -> Result<(), ImageError> {
+        let mut remaining = self
+            .remaining
+            .lock()
+            .map_err(|_| ImageError::CapacityRejected)?;
+        if *remaining < bytes {
+            return Err(ImageError::CapacityRejected);
+        }
+        *remaining -= bytes;
+        Ok(())
+    }
+    fn release(&self, bytes: u64) {
+        if let Ok(mut remaining) = self.remaining.lock() {
+            *remaining = remaining.saturating_add(bytes);
+        }
+    }
+}
+
+struct CapacityHold {
+    admission: Arc<dyn ImageCapacityAdmission>,
+    bytes: u64,
+}
+
+impl Drop for CapacityHold {
+    fn drop(&mut self) {
+        self.admission.release(self.bytes);
+    }
+}
+
 /// A verified image artifact published into this process's managed cache.
 ///
 /// The path is intentionally local to the image-cache boundary. It must not
@@ -114,6 +461,8 @@ pub enum ImageError {
     },
     #[error("image storage error")]
     Storage(#[source] io::Error),
+    #[error("image storage capacity admission rejected")]
+    CapacityRejected,
     #[error("image metadata is corrupt")]
     CorruptMetadata(#[source] serde_json::Error),
     #[error("image store error")]
@@ -368,7 +717,7 @@ impl ImageCache {
             return Err(ImageError::ChecksumMismatch);
         }
 
-        let mut file = fs::File::open(&path).map_err(ImageError::Storage)?;
+        let mut file = open_managed_download(&path)?;
         let opened_metadata = file.metadata().map_err(ImageError::Storage)?;
         if !opened_metadata.file_type().is_file() || opened_metadata.len() != expected_size {
             return Err(ImageError::ChecksumMismatch);
@@ -847,7 +1196,6 @@ fn ensure_managed_directory(path: &Path) -> Result<(), ImageError> {
 enum TemporaryKind {
     Base,
     Overlay,
-    Upload,
 }
 
 fn remove_temporary_files(directory: &Path, kind: TemporaryKind) -> Result<(), ImageError> {
@@ -857,7 +1205,6 @@ fn remove_temporary_files(directory: &Path, kind: TemporaryKind) -> Result<(), I
         let matches = match kind {
             TemporaryKind::Base => is_base_temporary(&name),
             TemporaryKind::Overlay => is_overlay_temporary(&name),
-            TemporaryKind::Upload => is_upload_temporary(&name),
         };
         if !matches {
             continue;
@@ -890,13 +1237,6 @@ fn is_overlay_temporary(name: &str) -> bool {
     !instance.is_empty() && Uuid::parse_str(suffix).is_ok()
 }
 
-fn is_upload_temporary(name: &str) -> bool {
-    let Some((image_id, suffix)) = name.split_once(".upload-") else {
-        return false;
-    };
-    Uuid::parse_str(image_id).is_ok() && Uuid::parse_str(suffix).is_ok()
-}
-
 fn is_checksum(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -908,6 +1248,7 @@ pub struct ImageService {
     max_upload_bytes: usize,
     authorizer: Arc<dyn Authorizer>,
     audit_sink: Arc<dyn RequiredAuditPublisher>,
+    capacity: Arc<dyn ImageCapacityAdmission>,
 }
 
 struct Inner {
@@ -916,6 +1257,36 @@ struct Inner {
 }
 
 impl ImageService {
+    async fn commit_reservation_durable(
+        &self,
+        reservation: &Reservation,
+    ) -> Result<(), ImageError> {
+        let commit_result = self
+            .inner
+            .repository
+            .commit_reservation(&reservation.id)
+            .await;
+        // A database timeout can occur after the commit reached the store.
+        // Always observe durable state; a pending witness remains for startup
+        // retry and is never released speculatively.
+        let observed = self
+            .inner
+            .repository
+            .get_reservation_for_operation(&reservation.operation_id)
+            .await
+            .map_err(Self::map_store_error)?;
+        match observed {
+            Some(value) if value.id != reservation.id => {
+                Err(ImageError::CorruptMetadata(corrupt_metadata()))
+            }
+            Some(value) if value.state == ReservationState::Committed => Ok(()),
+            Some(_) | None => Err(commit_result
+                .err()
+                .map(Self::map_store_error)
+                .unwrap_or(ImageError::Conflict)),
+        }
+    }
+
     pub async fn open(
         root: impl Into<PathBuf>,
         max_upload_bytes: usize,
@@ -926,14 +1297,336 @@ impl ImageService {
         ensure_managed_directory(&root)?;
         let content = root.join("content");
         ensure_managed_directory(&content)?;
-        remove_temporary_files(&content, TemporaryKind::Upload)?;
-        Ok(Self {
-            inner: Arc::new(Inner { root, repository }),
+        let service = Self {
+            inner: Arc::new(Inner {
+                root: root.clone(),
+                repository,
+            }),
             lock: Arc::new(tokio::sync::Mutex::new(())),
             max_upload_bytes,
             authorizer: Arc::new(StaticAuthorizer::standard()),
             audit_sink,
-        })
+            capacity: Arc::new(FilesystemImageCapacity::new(
+                root.clone(),
+                std::env::var("O3K_IMAGE_FREE_RESERVE_BYTES")
+                    .ok()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .filter(|value| *value > 0)
+                    .unwrap_or(2 * 1024 * 1024 * 1024),
+            )),
+        };
+        // Keep startup's reconciliation future off the default thread stack;
+        // large publication inventories otherwise overflow debug/test stacks.
+        Box::pin(service.recover_publications()).await?;
+        Ok(service)
+    }
+
+    async fn recover_publications(&self) -> Result<(), ImageError> {
+        self.recover_queued_creates().await?;
+        let pending_publications = self
+            .inner
+            .repository
+            .list_pending_image_publications()
+            .await
+            .map_err(Self::map_store_error)?;
+        Box::pin(self.recover_receiving(&pending_publications)).await?;
+        Box::pin(self.recover_pending_publications()).await
+    }
+
+    async fn recover_queued_creates(&self) -> Result<(), ImageError> {
+        let amounts = [ResourceAmount::new(LimitKey::image_images(), 1)];
+        let mut queued_operations = HashSet::new();
+        for image in self
+            .inner
+            .repository
+            .list_queued_images()
+            .await
+            .map_err(Self::map_store_error)?
+        {
+            let operation = format!("o3k:image:create:{}:{}", image.project_id, image.id);
+            queued_operations.insert(operation.clone());
+            let reservation = match self
+                .inner
+                .repository
+                .get_reservation_for_operation(&operation)
+                .await
+                .map_err(Self::map_store_error)?
+            {
+                Some(existing) => existing,
+                None => {
+                    let scope = OwnershipScope::project(
+                        ScopeId::new(image.project_id.clone())
+                            .map_err(|_| ImageError::CorruptMetadata(corrupt_metadata()))?,
+                        None,
+                        None,
+                    );
+                    match self
+                        .inner
+                        .repository
+                        .reserve_quota(&scope, &operation, &amounts)
+                        .await
+                    {
+                        Ok(value) => value,
+                        Err(StoreError::QuotaExceeded {
+                            key,
+                            limit,
+                            used,
+                            requested,
+                        }) => {
+                            return Err(ImageError::QuotaExceeded {
+                                key,
+                                limit,
+                                used,
+                                requested,
+                            });
+                        }
+                        Err(error) => return Err(Self::map_store_error(error)),
+                    }
+                }
+            };
+            if reservation.scope.kind() != o3k_kernel::ScopeKind::Project
+                || reservation.scope.id().as_str() != image.project_id
+                || reservation.amounts != amounts
+            {
+                return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+            }
+            self.commit_reservation_durable(&reservation).await?;
+        }
+        for operation in self
+            .inner
+            .repository
+            .list_pending_image_create_operations()
+            .await
+            .map_err(Self::map_store_error)?
+        {
+            if !queued_operations.contains(&operation) {
+                self.inner
+                    .repository
+                    .release_reservation_for_operation(&operation)
+                    .await
+                    .map_err(Self::map_store_error)?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn recover_receiving(
+        &self,
+        pending_publications: &[ImagePublicationRecord],
+    ) -> Result<(), ImageError> {
+        for receiving in self
+            .inner
+            .repository
+            .list_image_receiving()
+            .await
+            .map_err(Self::map_store_error)?
+        {
+            let expected = format!(
+                "content/{}.upload-{}",
+                receiving.image_id, receiving.upload_id
+            );
+            if receiving.project_id.is_empty()
+                || receiving.temporary_path != expected
+                || receiving.final_path != format!("content/{}", receiving.image_id)
+            {
+                return Err(ImageError::InvalidPath);
+            }
+            let path = self.inner.root.join(&receiving.temporary_path);
+            if !path.starts_with(&self.inner.root) {
+                return Err(ImageError::InvalidPath);
+            }
+            if pending_publications.iter().any(|publication| {
+                publication.project_id == receiving.project_id
+                    && publication.upload_id == receiving.upload_id
+            }) {
+                // Publication metadata is authoritative once it exists. Keep
+                // its temporary content and reservation for publication
+                // recovery; only remove the redundant receiving intent.
+                self.inner
+                    .repository
+                    .delete_image_receiving(&receiving.project_id, &receiving.upload_id)
+                    .await
+                    .map_err(Self::map_store_error)?;
+                continue;
+            }
+            if let Ok(metadata) = tokio::fs::symlink_metadata(&path).await {
+                if !metadata.file_type().is_file() {
+                    return Err(ImageError::InvalidPath);
+                }
+                // A receiving record always denotes an incomplete transfer.
+                // Even when size/checksum headers were supplied, a crash can
+                // leave a valid-looking partial prefix.  Never promote or
+                // validate it as final content; remove only after the durable
+                // inode witness proves that this is our temporary file.
+                let (Some(device), Some(inode)) = (receiving.file_device, receiving.file_inode)
+                else {
+                    return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+                };
+                remove_owned_partial(&path, device, inode)?;
+            }
+            // Quota reservation is keyed deterministically by project and
+            // upload. Releasing it during receiving recovery also covers a
+            // process crash after reserve_quota returned an uncertain
+            // outcome but before publication metadata was persisted.
+            match self
+                .inner
+                .repository
+                .release_reservation_for_operation(&format!(
+                    "o3k:image:upload:{}",
+                    receiving.upload_id
+                ))
+                .await
+            {
+                Ok(()) | Err(StoreError::ReservationNotFound) => {}
+                Err(error) => return Err(Self::map_store_error(error)),
+            }
+            self.inner
+                .repository
+                .delete_image_receiving(&receiving.project_id, &receiving.upload_id)
+                .await
+                .map_err(Self::map_store_error)?;
+        }
+        Ok(())
+    }
+
+    async fn recover_pending_publications(&self) -> Result<(), ImageError> {
+        for publication in self
+            .inner
+            .repository
+            .list_pending_image_publications()
+            .await
+            .map_err(Self::map_store_error)?
+        {
+            let upload_id = publication.upload_id.to_string();
+            let expected_temp = format!("content/{}.upload-{}", publication.image_id, upload_id);
+            let expected_final = format!("content/{}", publication.image_id);
+            if publication.project_id.is_empty()
+                || publication.temporary_path != expected_temp
+                || publication.final_path != expected_final
+                || !is_checksum(&publication.checksum)
+            {
+                return Err(ImageError::InvalidPath);
+            }
+            let relative = match publication.phase.as_str() {
+                "prepared" => {
+                    // The rename may have completed while the following
+                    // prepared->renamed store transition failed. In that
+                    // window the durable phase is still prepared, but the
+                    // only owned cleanup witness is the final path.
+                    match tokio::fs::symlink_metadata(
+                        self.inner.root.join(&publication.temporary_path),
+                    )
+                    .await
+                    {
+                        Ok(_) => &publication.temporary_path,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            &publication.final_path
+                        }
+                        Err(error) => return Err(ImageError::Storage(error)),
+                    }
+                }
+                "renamed" => &publication.final_path,
+                _ => return Err(ImageError::InvalidPath),
+            };
+            let target = self.inner.root.join(relative);
+            if !target.starts_with(&self.inner.root) {
+                return Err(ImageError::InvalidPath);
+            }
+            if publication.phase == "renamed"
+                && let Ok(Some(image)) = self
+                    .inner
+                    .repository
+                    .get_image(&publication.project_id, &publication.image_id)
+                    .await
+                && image.size == i64::try_from(publication.size).ok()
+                && image.checksum.as_deref() == Some(publication.checksum.as_str())
+            {
+                verify_publication_file(&target, publication.size, &publication.checksum).await?;
+                let expected_reservation =
+                    ReservationId::parse(publication.quota_reservation_id.clone())
+                        .map_err(|_| ImageError::CorruptMetadata(corrupt_metadata()))?;
+                let reservation = self
+                    .inner
+                    .repository
+                    .get_reservation_for_operation(&format!(
+                        "o3k:image:upload:{}",
+                        publication.upload_id
+                    ))
+                    .await
+                    .map_err(Self::map_store_error)?
+                    .ok_or(ImageError::Conflict)?;
+                if reservation.id != expected_reservation {
+                    return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+                }
+                let expected_scope = ScopeId::new(publication.project_id.clone())
+                    .map_err(|_| ImageError::CorruptMetadata(corrupt_metadata()))?;
+                if reservation.scope.kind() != o3k_kernel::ScopeKind::Project
+                    || reservation.scope.id() != &expected_scope
+                    || reservation.amounts
+                        != [ResourceAmount::new(
+                            LimitKey::image_bytes(),
+                            publication.size,
+                        )]
+                {
+                    return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+                }
+                self.commit_reservation_durable(&reservation).await?;
+                self.inner
+                    .repository
+                    .transition_image_publication(
+                        &publication.project_id,
+                        &publication.upload_id,
+                        "renamed",
+                        "activated",
+                    )
+                    .await
+                    .map_err(Self::map_store_error)?;
+                continue;
+            }
+            match tokio::fs::symlink_metadata(&target).await {
+                Ok(metadata) => {
+                    if !metadata.file_type().is_file() {
+                        return Err(ImageError::InvalidPath);
+                    }
+                    if metadata.len() != publication.size {
+                        return Err(ImageError::CorruptMetadata(corrupt_metadata()));
+                    }
+                    verify_publication_file(&target, publication.size, &publication.checksum)
+                        .await?;
+                    tokio::fs::remove_file(&target)
+                        .await
+                        .map_err(ImageError::Storage)?;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(ImageError::Storage(error)),
+            }
+            let reservation = ReservationId::parse(publication.quota_reservation_id.clone())
+                .map_err(|_| ImageError::CorruptMetadata(corrupt_metadata()))?;
+            if let Err(error) = self
+                .inner
+                .repository
+                .release_reservation(&reservation)
+                .await
+            {
+                // A crash can leave publication metadata after its quota
+                // reservation was already compensated. Missing is therefore
+                // terminally clean; other store failures remain fail-closed.
+                if !matches!(error, StoreError::ReservationNotFound) {
+                    return Err(Self::map_store_error(error));
+                }
+            }
+            self.inner
+                .repository
+                .transition_image_publication(
+                    &publication.project_id,
+                    &publication.upload_id,
+                    &publication.phase,
+                    "recovered",
+                )
+                .await
+                .map_err(Self::map_store_error)?;
+        }
+        Ok(())
     }
 
     #[doc(hidden)]
@@ -954,6 +1647,12 @@ impl ImageService {
     #[must_use]
     pub fn with_authorizer(mut self, authorizer: Arc<dyn Authorizer>) -> Self {
         self.authorizer = authorizer;
+        self
+    }
+
+    #[must_use]
+    pub fn with_capacity_admission(mut self, capacity: Arc<dyn ImageCapacityAdmission>) -> Self {
+        self.capacity = capacity;
         self
     }
 
@@ -1112,49 +1811,48 @@ impl ImageService {
             size: None,
             checksum: None,
         };
+        let op_id = format!("o3k:image:create:{}:{}", project_id, record.id);
         let scope =
             OwnershipScope::project(ScopeId::new_unchecked(project_id.to_owned()), None, None);
-        let amounts = vec![ResourceAmount::new(LimitKey::image_images(), 1)];
-        let op_id = format!("o3k:image:create:{}:{}", project_id, record.id);
-        let quota_res = self
+        let amounts = [ResourceAmount::new(LimitKey::image_images(), 1)];
+        let quota_res = match self
             .inner
             .repository
             .reserve_quota(&scope, &op_id, &amounts)
             .await
-            .map_err(|err| match err {
-                StoreError::QuotaExceeded {
+        {
+            Ok(reservation) => reservation,
+            Err(StoreError::QuotaExceeded {
+                key,
+                limit,
+                used,
+                requested,
+            }) => {
+                return Err(ImageError::QuotaExceeded {
                     key,
                     limit,
                     used,
                     requested,
-                } => ImageError::QuotaExceeded {
-                    key,
-                    limit,
-                    used,
-                    requested,
-                },
-                StoreError::ReservationConflict(_) => ImageError::Conflict,
-                other => ImageError::Store(other),
-            })?;
-
-        match self.inner.repository.insert_image(&record).await {
-            Ok(()) => {
-                let _ = self
-                    .inner
-                    .repository
-                    .commit_reservation(&quota_res.id)
-                    .await;
-                image_from_store(record)
+                });
             }
-            Err(error) => {
-                let _ = self
-                    .inner
-                    .repository
-                    .release_reservation(&quota_res.id)
-                    .await;
-                Err(Self::map_store_error(error))
+            Err(StoreError::ReservationConflict(_)) => {
+                return Err(ImageError::Conflict);
             }
+            Err(error) => return Err(Self::map_store_error(error)),
+        };
+        if let Err(error) = self.inner.repository.insert_image(&record).await {
+            if let Err(release_error) = self
+                .inner
+                .repository
+                .release_reservation(&quota_res.id)
+                .await
+            {
+                return Err(Self::map_store_error(release_error));
+            }
+            return Err(Self::map_store_error(error));
         }
+        self.commit_reservation_durable(&quota_res).await?;
+        image_from_store(record)
     }
 
     pub async fn list(&self, auth: &AuthContext) -> Result<Vec<ImageRecord>, ImageError> {
@@ -1267,6 +1965,169 @@ impl ImageService {
             .await
     }
 
+    /// Authorizes and validates a service-owned artifact without reading its
+    /// bytes into memory. The returned path is never caller supplied.
+    pub async fn resolve_download(
+        &self,
+        auth: &AuthContext,
+        id: Uuid,
+    ) -> Result<ImageDownload, ImageError> {
+        // The metadata resolver opens and validates one no-follow descriptor;
+        // return that descriptor directly so streaming cannot reopen a path
+        // after validation.
+        self.resolve_artifact_metadata(auth, id).await
+    }
+
+    /// File-backed, bounded-I/O resolution for internal execution consumers.
+    /// Ownership is checked against the supplied canonical project before the
+    /// file is opened; callers never receive a caller-controlled path.
+    pub async fn resolve_download_for_project(
+        &self,
+        project_id: &str,
+        id: Uuid,
+    ) -> Result<ImageDownload, ImageError> {
+        let record = self
+            .inner
+            .repository
+            .get_image(project_id, &id)
+            .await
+            .map_err(Self::map_store_error)?
+            .ok_or(ImageError::NotFound)?;
+        if record.status != "active" {
+            return Err(ImageError::NotFound);
+        }
+        let checksum = record.checksum.ok_or(ImageError::NotFound)?;
+        let size = u64::try_from(record.size.ok_or(ImageError::NotFound)?)
+            .map_err(|_| ImageError::NotFound)?;
+        if !is_checksum(&checksum) || !matches!(record.disk_format.as_str(), "raw" | "qcow2") {
+            return Err(ImageError::NotFound);
+        }
+        let path = content_path(&self.inner.root, id);
+        let mut file = open_managed_download(&path)?;
+        let meta = file.metadata().map_err(ImageError::Storage)?;
+        if !meta.file_type().is_file() || meta.len() != size || size > self.max_upload_bytes as u64
+        {
+            return Err(ImageError::NotFound);
+        }
+        let mut hash = Sha256::new();
+        let mut md5 = Md5::new();
+        let mut buf = [0_u8; 64 * 1024];
+        let mut actual = 0_u64;
+        loop {
+            let count = file.read(&mut buf).map_err(ImageError::Storage)?;
+            if count == 0 {
+                break;
+            }
+            actual += count as u64;
+            hash.update(&buf[..count]);
+            md5.update(&buf[..count]);
+        }
+        if actual != size || format!("{:x}", hash.finalize()) != checksum {
+            return Err(ImageError::ChecksumMismatch);
+        }
+        #[cfg(unix)]
+        let identity = {
+            let metadata = file.metadata().map_err(ImageError::Storage)?;
+            (metadata.dev(), metadata.ino())
+        };
+        file.seek(SeekFrom::Start(0)).map_err(ImageError::Storage)?;
+        Ok(ImageDownload {
+            id,
+            checksum,
+            content_md5: format!("{:x}", md5.finalize()),
+            size,
+            format: record.disk_format,
+            file,
+            path,
+            #[cfg(unix)]
+            identity,
+        })
+    }
+
+    async fn resolve_artifact_metadata(
+        &self,
+        auth: &AuthContext,
+        id: Uuid,
+    ) -> Result<ImageDownload, ImageError> {
+        let ns = ServiceNamespace::new("image")
+            .unwrap_or_else(|_| ServiceNamespace::new_unchecked("image".to_owned()));
+        let act = ActionId::new("image", "DownloadImage").unwrap_or_else(|_| {
+            ActionId::new_unchecked("image".to_owned(), "DownloadImage".to_owned())
+        });
+        let req = AuthorizationRequest {
+            auth_context: auth,
+            action: act.clone(),
+            resource_target: ResourceTarget::instance(
+                ResourceType::new("image", "image").map_err(|_| ImageError::InvalidMetadata)?,
+                ResourceId::new(id.to_string()).map_err(|_| ImageError::InvalidMetadata)?,
+                Some(auth.effective_scope().id().clone()),
+            ),
+        };
+        let decision = self.authorizer.authorize(&req);
+        if !decision.is_allowed() {
+            self.record_required_audit(
+                &AuditEvent::from_auth(auth, ns, act, AuditOutcome::Denied)
+                    .with_decision(decision)
+                    .with_reason("unauthorized"),
+            )
+            .await?;
+            return Err(ImageError::NotFound);
+        }
+        let record = self
+            .inner
+            .repository
+            .get_image(auth.effective_scope().id().as_str(), &id)
+            .await
+            .map_err(Self::map_store_error)?
+            .ok_or(ImageError::NotFound)?;
+        if record.status != "active" {
+            return Err(ImageError::NotFound);
+        }
+        let checksum = record.checksum.ok_or(ImageError::NotFound)?;
+        let size = u64::try_from(record.size.ok_or(ImageError::NotFound)?)
+            .map_err(|_| ImageError::NotFound)?;
+        if !is_checksum(&checksum) || !matches!(record.disk_format.as_str(), "raw" | "qcow2") {
+            return Err(ImageError::NotFound);
+        }
+        let path = content_path(&self.inner.root, id);
+        let mut file = open_managed_download(&path)?;
+        let meta = file.metadata().map_err(ImageError::Storage)?;
+        if !meta.file_type().is_file()
+            || meta.len() != size
+            || meta.len() > self.max_upload_bytes as u64
+        {
+            return Err(ImageError::NotFound);
+        }
+        let mut hash = Sha256::new();
+        let mut md5 = Md5::new();
+        let mut buf = [0_u8; 64 * 1024];
+        loop {
+            let n = file.read(&mut buf).map_err(ImageError::Storage)?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&buf[..n]);
+            md5.update(&buf[..n]);
+        }
+        if format!("{:x}", hash.finalize()) != checksum {
+            return Err(ImageError::ChecksumMismatch);
+        }
+        file.seek(SeekFrom::Start(0)).map_err(ImageError::Storage)?;
+        #[cfg(unix)]
+        let identity = (meta.dev(), meta.ino());
+        Ok(ImageDownload {
+            id,
+            checksum,
+            content_md5: format!("{:x}", md5.finalize()),
+            size,
+            format: record.disk_format,
+            file,
+            path,
+            #[cfg(unix)]
+            identity,
+        })
+    }
+
     pub async fn resolve_artifact_for_project(
         &self,
         project_id: &str,
@@ -1298,6 +2159,12 @@ impl ImageService {
         let mut file = fs::File::open(&path).map_err(ImageError::Storage)?;
         let actual_size = file.metadata().map_err(ImageError::Storage)?.len();
         if actual_size > self.max_upload_bytes as u64 {
+            return Err(ImageError::TooLarge);
+        }
+        // This compatibility API returns an in-memory artifact and is kept for
+        // small callers only. Installed workload dispatch uses the file-backed
+        // resolve_download_for_project path above.
+        if actual_size > 64 * 1024 * 1024 {
             return Err(ImageError::TooLarge);
         }
         let mut content = Vec::with_capacity(actual_size as usize);
@@ -1377,9 +2244,92 @@ impl ImageService {
         id: Uuid,
         content: &[u8],
     ) -> Result<ImageRecord, ImageError> {
-        if content.len() > self.max_upload_bytes {
-            return Err(ImageError::TooLarge);
+        let checksum = format!("{:x}", Sha256::digest(content));
+        Box::pin(self.upload_reader_for_project(
+            project_id,
+            id,
+            content,
+            Some(content.len() as u64),
+            Some(&checksum),
+        ))
+        .await
+    }
+
+    pub fn upload_reader<'a, R: AsyncRead + Unpin + Send + 'a>(
+        &'a self,
+        auth: &'a AuthContext,
+        id: Uuid,
+        reader: R,
+        declared_size: Option<u64>,
+        declared_checksum: Option<&'a str>,
+    ) -> Pin<Box<dyn Future<Output = Result<ImageRecord, ImageError>> + Send + 'a>> {
+        Box::pin(self.upload_reader_inner(auth, id, reader, declared_size, declared_checksum))
+    }
+
+    async fn upload_reader_inner<R: AsyncRead + Unpin + Send>(
+        &self,
+        auth: &AuthContext,
+        id: Uuid,
+        reader: R,
+        declared_size: Option<u64>,
+        declared_checksum: Option<&str>,
+    ) -> Result<ImageRecord, ImageError> {
+        let ns = ServiceNamespace::new("image")
+            .unwrap_or_else(|_| ServiceNamespace::new_unchecked("image".to_owned()));
+        let act = ActionId::new("image", "UploadImage").unwrap_or_else(|_| {
+            ActionId::new_unchecked("image".to_owned(), "UploadImage".to_owned())
+        });
+        let req = AuthorizationRequest {
+            auth_context: auth,
+            action: act.clone(),
+            resource_target: ResourceTarget::instance(
+                ResourceType::new("image", "image").map_err(|_| ImageError::InvalidMetadata)?,
+                ResourceId::new(id.to_string()).map_err(|_| ImageError::InvalidMetadata)?,
+                Some(auth.effective_scope().id().clone()),
+            ),
+        };
+        let decision = self.authorizer.authorize(&req);
+        if !decision.is_allowed() {
+            let event = AuditEvent::from_auth(auth, ns, act, AuditOutcome::Denied)
+                .with_decision(decision)
+                .with_reason("unauthorized");
+            self.record_required_audit(&event).await?;
+            return Err(ImageError::NotFound);
         }
+        // Keep the large streaming/publication state machine off the request
+        // worker stack.  This future includes all of the bounded I/O,
+        // validation, quota and recovery branches; pinning it here preserves
+        // the existing behavior while avoiding an oversized inline future in
+        // the authenticated wrapper.
+        let result = Box::pin(self.upload_reader_for_project(
+            auth.effective_scope().id().as_str(),
+            id,
+            reader,
+            declared_size,
+            declared_checksum,
+        ))
+        .await;
+        let outcome = if result.is_ok() {
+            AuditOutcome::Succeeded
+        } else {
+            AuditOutcome::Failed
+        };
+        let event = AuditEvent::from_auth(auth, ns, act, outcome);
+        self.record_required_audit(&event).await?;
+        result
+    }
+
+    /// Streams an image into the service-owned temporary area before
+    /// validation and publication. The request body is never accumulated in
+    /// memory; `max_upload_bytes` is enforced while reading.
+    pub async fn upload_reader_for_project<R: AsyncRead + Unpin + Send>(
+        &self,
+        project_id: &str,
+        id: Uuid,
+        mut reader: R,
+        declared_size: Option<u64>,
+        declared_checksum: Option<&str>,
+    ) -> Result<ImageRecord, ImageError> {
         let _guard = self.lock.lock().await;
         let record = self
             .inner
@@ -1392,49 +2342,279 @@ impl ImageService {
         if record.status == ImageStatus::Active {
             return Err(ImageError::Conflict);
         }
-        if record.disk_format == "qcow2" {
-            let mut reader = std::io::Cursor::new(content);
-            validate_qcow2_structure(&mut reader, content.len() as u64)?;
+        // Unknown-length bodies reserve the configured ceiling up front. This
+        // is intentionally conservative and prevents body consumption from
+        // outrunning the host/storage admission authority.
+        let admission_bytes = declared_size.unwrap_or(self.max_upload_bytes as u64);
+        if admission_bytes > self.max_upload_bytes as u64 {
+            return Err(ImageError::TooLarge);
         }
+        self.capacity
+            .reserve(admission_bytes)
+            .map_err(|_| ImageError::CapacityRejected)?;
+        let _capacity_hold = CapacityHold {
+            admission: Arc::clone(&self.capacity),
+            bytes: admission_bytes,
+        };
         let scope =
             OwnershipScope::project(ScopeId::new_unchecked(project_id.to_owned()), None, None);
-        let amounts = vec![ResourceAmount::new(
-            LimitKey::image_bytes(),
-            content.len() as u64,
-        )];
-        let op_id = format!("o3k:image:upload:{}:{}", project_id, id);
-        let quota_res = self
+        let mut pre_reserved: Option<Reservation> = None;
+        // Allocate the durable publication identity before touching the
+        // filesystem. The same identifier names the temporary file and the
+        // repository record, so restart reconciliation can prove ownership.
+        let upload_id = Uuid::now_v7();
+        let op_id = format!("o3k:image:upload:{}", upload_id);
+        let content_path = content_path(&self.inner.root, id);
+        let temporary_path = content_path.with_extension(format!("upload-{upload_id}"));
+        let temporary_relative = format!("content/{}.upload-{}", id, upload_id);
+        let final_relative = format!("content/{}", id);
+        let mut file = match tokio::fs::File::create(&temporary_path).await {
+            Ok(file) => file,
+            Err(error) => {
+                if let Some(reservation) = pre_reserved.as_ref() {
+                    let _ = self
+                        .inner
+                        .repository
+                        .release_reservation(&reservation.id)
+                        .await;
+                }
+                return Err(ImageError::Storage(error));
+            }
+        };
+        let file_metadata = match file.metadata().await {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&temporary_path).await;
+                if let Some(reservation) = pre_reserved.as_ref() {
+                    let _ = self
+                        .inner
+                        .repository
+                        .release_reservation(&reservation.id)
+                        .await;
+                }
+                return Err(ImageError::Storage(error));
+            }
+        };
+        #[cfg(unix)]
+        let (file_device, file_inode) = (file_metadata.dev(), file_metadata.ino());
+        #[cfg(not(unix))]
+        let (file_device, file_inode) = (0, 0);
+        if let Err(error) = self
             .inner
             .repository
-            .reserve_quota(&scope, &op_id, &amounts)
+            .create_image_receiving(&ImageReceivingRecord {
+                upload_id,
+                image_id: id,
+                project_id: project_id.to_owned(),
+                temporary_path: temporary_relative.clone(),
+                final_path: final_relative.clone(),
+                expected_size: declared_size,
+                expected_checksum: declared_checksum.map(str::to_owned),
+                file_device: Some(file_device),
+                file_inode: Some(file_inode),
+            })
             .await
-            .map_err(|err| match err {
-                StoreError::QuotaExceeded {
-                    key,
-                    limit,
-                    used,
-                    requested,
-                } => ImageError::QuotaExceeded {
-                    key,
-                    limit,
-                    used,
-                    requested,
-                },
-                StoreError::ReservationConflict(_) => ImageError::Conflict,
-                other => ImageError::Store(other),
-            })?;
-
-        let content_path = content_path(&self.inner.root, id);
-        let temporary_path = content_path.with_extension(format!("upload-{}", Uuid::now_v7()));
-        if let Err(error) = fs::write(&temporary_path, content) {
+        {
+            let _ = tokio::fs::remove_file(&temporary_path).await;
+            return Err(Self::map_store_error(error));
+        }
+        // The receiving row and inode witness precede quota reservation, so a
+        // crash cannot strand an unreferenced tenant reservation.  Recovery
+        // removes this incomplete row/file; quota is reserved before reading
+        // any request bytes.
+        if declared_size.is_some() {
+            let amounts = vec![ResourceAmount::new(
+                LimitKey::image_bytes(),
+                admission_bytes,
+            )];
+            let reservation = self
+                .inner
+                .repository
+                .reserve_quota(&scope, &op_id, &amounts)
+                .await
+                .map_err(|err| match err {
+                    StoreError::QuotaExceeded {
+                        key,
+                        limit,
+                        used,
+                        requested,
+                    } => ImageError::QuotaExceeded {
+                        key,
+                        limit,
+                        used,
+                        requested,
+                    },
+                    StoreError::ReservationConflict(_) => ImageError::Conflict,
+                    other => ImageError::Store(other),
+                });
+            match reservation {
+                Ok(reservation) => pre_reserved = Some(reservation),
+                Err(error) => {
+                    let _ = tokio::fs::remove_file(&temporary_path).await;
+                    let _ = self
+                        .inner
+                        .repository
+                        .delete_image_receiving(project_id, &upload_id)
+                        .await;
+                    return Err(error);
+                }
+            }
+        }
+        let mut hasher = Sha256::new();
+        let mut size = 0_u64;
+        let mut buffer = vec![0_u8; 1024 * 1024];
+        let result = async {
+            loop {
+                let count = reader
+                    .read(&mut buffer)
+                    .await
+                    .map_err(ImageError::Storage)?;
+                if count == 0 {
+                    break;
+                }
+                size = size.saturating_add(count as u64);
+                if size > self.max_upload_bytes as u64 {
+                    return Err(ImageError::TooLarge);
+                }
+                tokio::io::AsyncWriteExt::write_all(&mut file, &buffer[..count])
+                    .await
+                    .map_err(ImageError::Storage)?;
+                hasher.update(&buffer[..count]);
+            }
+            file.sync_all().await.map_err(ImageError::Storage)?;
+            Ok::<_, ImageError>(())
+        }
+        .await;
+        if let Err(error) = result {
+            let _ = tokio::fs::remove_file(&temporary_path).await;
+            let _ = self
+                .inner
+                .repository
+                .delete_image_receiving(project_id, &upload_id)
+                .await;
+            if let Some(reservation) = pre_reserved.as_ref() {
+                let _ = self
+                    .inner
+                    .repository
+                    .release_reservation(&reservation.id)
+                    .await;
+            }
+            return Err(error);
+        }
+        drop(file);
+        if declared_size.is_some_and(|expected| expected != size)
+            || declared_checksum
+                .is_some_and(|expected| expected != format!("{:x}", hasher.clone().finalize()))
+        {
             let _ = fs::remove_file(&temporary_path);
+            let _ = self
+                .inner
+                .repository
+                .delete_image_receiving(project_id, &upload_id)
+                .await;
+            if let Some(reservation) = pre_reserved.as_ref() {
+                let _ = self
+                    .inner
+                    .repository
+                    .release_reservation(&reservation.id)
+                    .await;
+            }
+            return Err(ImageError::ChecksumMismatch);
+        }
+        if record.disk_format == "qcow2" {
+            let validation_result = (|| {
+                let mut validation =
+                    fs::File::open(&temporary_path).map_err(ImageError::Storage)?;
+                validate_qcow2_structure(&mut validation, size)
+            })();
+            if let Err(error) = validation_result {
+                let _ = fs::remove_file(&temporary_path);
+                let _ = self
+                    .inner
+                    .repository
+                    .delete_image_receiving(project_id, &upload_id)
+                    .await;
+                if let Some(reservation) = pre_reserved.as_ref() {
+                    let _ = self
+                        .inner
+                        .repository
+                        .release_reservation(&reservation.id)
+                        .await;
+                }
+                return Err(error);
+            }
+        }
+        let amounts = vec![ResourceAmount::new(LimitKey::image_bytes(), size)];
+        let quota_result = match pre_reserved {
+            Some(reservation) => Ok(reservation),
+            None => self
+                .inner
+                .repository
+                .reserve_quota(&scope, &op_id, &amounts)
+                .await
+                .map_err(|err| match err {
+                    StoreError::QuotaExceeded {
+                        key,
+                        limit,
+                        used,
+                        requested,
+                    } => ImageError::QuotaExceeded {
+                        key,
+                        limit,
+                        used,
+                        requested,
+                    },
+                    StoreError::ReservationConflict(_) => ImageError::Conflict,
+                    other => ImageError::Store(other),
+                }),
+        };
+        let quota_res = match quota_result {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                let _ = fs::remove_file(&temporary_path);
+                let _ = self
+                    .inner
+                    .repository
+                    .delete_image_receiving(project_id, &upload_id)
+                    .await;
+                return Err(error);
+            }
+        };
+        let checksum = format!("{:x}", hasher.finalize());
+        if let Err(error) = self
+            .inner
+            .repository
+            .create_image_publication(&ImagePublicationRecord {
+                upload_id,
+                image_id: id,
+                project_id: project_id.to_owned(),
+                temporary_path: temporary_relative,
+                final_path: final_relative,
+                checksum: checksum.clone(),
+                size,
+                quota_reservation_id: quota_res.id.to_string(),
+                phase: "prepared".to_owned(),
+            })
+            .await
+        {
+            let _ = fs::remove_file(&temporary_path);
+            let _ = self
+                .inner
+                .repository
+                .delete_image_receiving(project_id, &upload_id)
+                .await;
             let _ = self
                 .inner
                 .repository
                 .release_reservation(&quota_res.id)
                 .await;
-            return Err(ImageError::Storage(error));
+            return Err(Self::map_store_error(error));
         }
+        let _ = self
+            .inner
+            .repository
+            .delete_image_receiving(project_id, &upload_id)
+            .await;
         if let Err(error) = fs::rename(&temporary_path, &content_path) {
             let _ = fs::remove_file(&temporary_path);
             let _ = self
@@ -1444,19 +2624,27 @@ impl ImageService {
                 .await;
             return Err(ImageError::Storage(error));
         }
-        let checksum = format!("{:x}", Sha256::digest(content));
+        self.inner
+            .repository
+            .transition_image_publication(project_id, &upload_id, "prepared", "renamed")
+            .await
+            .map_err(Self::map_store_error)?;
         match self
             .inner
             .repository
-            .activate_image(project_id, &id, content.len() as u64, &checksum)
+            .activate_image(project_id, &id, size, &checksum)
             .await
         {
             Ok(record) => {
-                let _ = self
-                    .inner
+                // Keep the renamed publication, active metadata, and content
+                // as the durable witness if this fails. Startup reconciliation
+                // will retry the quota commit before activation finalizes.
+                self.commit_reservation_durable(&quota_res).await?;
+                self.inner
                     .repository
-                    .commit_reservation(&quota_res.id)
-                    .await;
+                    .transition_image_publication(project_id, &upload_id, "renamed", "activated")
+                    .await
+                    .map_err(Self::map_store_error)?;
                 image_from_store(record)
             }
             Err(error) => {
@@ -1521,6 +2709,57 @@ impl ImageService {
 
     pub async fn delete_for_project(&self, project_id: &str, id: Uuid) -> Result<(), ImageError> {
         let _guard = self.lock.lock().await;
+        // A delete may race with a publication crash window. Reconcile only the
+        // exact, owner-bound paths recorded by the canonical publication store;
+        // never sweep by filename or prefix.
+        for publication in self
+            .inner
+            .repository
+            .list_pending_image_publications()
+            .await
+            .map_err(Self::map_store_error)?
+            .into_iter()
+            .filter(|publication| {
+                publication.project_id == project_id && publication.image_id == id
+            })
+        {
+            let expected_temp = format!("content/{}.upload-{}", id, publication.upload_id);
+            let expected_final = format!("content/{}", id);
+            if publication.temporary_path != expected_temp
+                || publication.final_path != expected_final
+            {
+                return Err(ImageError::InvalidPath);
+            }
+            for relative in [&publication.temporary_path, &publication.final_path] {
+                let path = self.inner.root.join(relative);
+                if !path.starts_with(&self.inner.root) {
+                    return Err(ImageError::InvalidPath);
+                }
+                if let Ok(metadata) = fs::symlink_metadata(&path) {
+                    if !metadata.file_type().is_file() {
+                        return Err(ImageError::InvalidPath);
+                    }
+                    verify_and_remove_file(&path, publication.size, &publication.checksum).await?;
+                }
+            }
+            let reservation = ReservationId::parse(publication.quota_reservation_id.clone())
+                .map_err(|_| ImageError::CorruptMetadata(corrupt_metadata()))?;
+            self.inner
+                .repository
+                .release_reservation(&reservation)
+                .await
+                .map_err(Self::map_store_error)?;
+            self.inner
+                .repository
+                .transition_image_publication(
+                    project_id,
+                    &publication.upload_id,
+                    &publication.phase,
+                    "recovered",
+                )
+                .await
+                .map_err(Self::map_store_error)?;
+        }
         self.inner
             .repository
             .delete_image(project_id, &id)
@@ -1600,6 +2839,7 @@ fn image_from_store(record: ImageMetadataRecord) -> Result<ImageRecord, ImageErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use o3k_store::QuotaRepository;
 
     fn auth(project_id: &str) -> AuthContext {
         AuthContext::new(
@@ -1627,6 +2867,70 @@ mod tests {
 
     fn root(label: &str) -> PathBuf {
         PathBuf::from(format!("/tmp/o3k-image-{label}-{}", std::process::id()))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn image_download_open_rejects_replaced_symlink() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::symlink;
+
+        let directory = root("download-reopen-symlink");
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory)?;
+        let managed = directory.join("managed-image");
+        let foreign = directory.join("foreign-image");
+        fs::write(&managed, b"owned bytes")?;
+        fs::write(&foreign, b"foreign bytes")?;
+        let original = fs::File::open(&managed)?;
+        let metadata = original.metadata()?;
+        let identity = (metadata.dev(), metadata.ino());
+        // Keep the original inode allocated so the replacement copy cannot
+        // reuse the same device/inode pair and make this check nondeterministic.
+        let mut verified = open_verified_download(&managed, identity)?;
+        let mut verified_bytes = Vec::new();
+        verified.read_to_end(&mut verified_bytes)?;
+        assert_eq!(verified_bytes, b"owned bytes");
+        drop(verified);
+        fs::remove_file(&managed)?;
+        symlink(&foreign, &managed)?;
+
+        assert!(matches!(
+            open_verified_download(&managed, identity),
+            Err(ImageError::InvalidPath)
+        ));
+        fs::remove_file(&managed)?;
+        fs::copy(&foreign, &managed)?;
+        assert!(matches!(
+            open_verified_download(&managed, identity),
+            Err(ImageError::InvalidPath)
+        ));
+        assert_eq!(fs::read(&foreign)?, b"foreign bytes");
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn initial_download_open_rejects_symlink_before_validation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::symlink;
+
+        let directory = root("download-initial-symlink");
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory)?;
+        let managed = directory.join("managed-image");
+        let foreign = directory.join("foreign-image");
+        fs::write(&foreign, b"foreign bytes")?;
+        symlink(&foreign, &managed)?;
+
+        assert!(matches!(
+            open_managed_download(&managed),
+            Err(ImageError::InvalidPath)
+        ));
+        assert_eq!(fs::read(&foreign)?, b"foreign bytes");
+        fs::remove_file(&managed)?;
+        fs::remove_dir_all(directory)?;
+        Ok(())
     }
 
     #[tokio::test]
@@ -1672,6 +2976,199 @@ mod tests {
         fs::remove_file(&sqlite_path)?;
         let _ = fs::remove_file(format!("{sqlite_path}-wal"));
         let _ = fs::remove_file(format!("{sqlite_path}-shm"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn restart_releases_image_create_reservation_without_row()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = root("create-reservation-only-restart");
+        let store = Arc::new(o3k_store::testkit::open_memory().await?);
+        let operation = "o3k:image:create:project-a:missing-image";
+        let scope = OwnershipScope::project(ScopeId::new("project-a")?, None, None);
+        let reservation = store
+            .reserve_quota(
+                &scope,
+                operation,
+                &[ResourceAmount::new(LimitKey::image_images(), 1)],
+            )
+            .await?;
+        let _service =
+            ImageService::open_for_test(&path, DEFAULT_MAX_UPLOAD_BYTES, store.clone()).await?;
+        let recovered = store
+            .get_reservation_for_operation(operation)
+            .await?
+            .ok_or("reservation disappeared during startup recovery")?;
+        assert_eq!(recovered.id, reservation.id);
+        assert_eq!(recovered.state, ReservationState::Released);
+        fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn restart_commits_queued_image_create_reservation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = root("queued-create-restart");
+        let store = Arc::new(o3k_store::testkit::open_memory().await?);
+        let image_id = Uuid::now_v7();
+        let operation = format!("o3k:image:create:project-a:{image_id}");
+        let scope = OwnershipScope::project(ScopeId::new("project-a")?, None, None);
+        let reservation = store
+            .reserve_quota(
+                &scope,
+                &operation,
+                &[ResourceAmount::new(LimitKey::image_images(), 1)],
+            )
+            .await?;
+        store
+            .insert_image(&ImageMetadataRecord {
+                id: image_id,
+                name: "queued".to_owned(),
+                project_id: "project-a".to_owned(),
+                status: "queued".to_owned(),
+                visibility: "private".to_owned(),
+                container_format: "bare".to_owned(),
+                disk_format: "raw".to_owned(),
+                size: None,
+                checksum: None,
+            })
+            .await?;
+        let _service =
+            ImageService::open_for_test(&path, DEFAULT_MAX_UPLOAD_BYTES, store.clone()).await?;
+        let recovered = store
+            .get_reservation_for_operation(&operation)
+            .await?
+            .ok_or("reservation disappeared during startup recovery")?;
+        assert_eq!(recovered.id, reservation.id);
+        assert_eq!(recovered.state, ReservationState::Committed);
+        fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn streaming_upload_accepts_payload_above_legacy_64_mib_limit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Generate the body with Tokio's repeat/take reader so this regression
+        // exercises bounded streaming without materialising a 64 MiB Vec.
+        let path = root("stream-over-64mib");
+        let store = Arc::new(o3k_store::testkit::open_memory().await?);
+        let max = 128 * 1024 * 1024;
+        let service = ImageService::open_for_test(&path, max, store).await?;
+        let image = service
+            .create(
+                &auth("project-a"),
+                "large".to_owned(),
+                "private".to_owned(),
+                "bare".to_owned(),
+                "raw".to_owned(),
+            )
+            .await?;
+        let size = 64 * 1024 * 1024 + 1;
+        let mut expected = Sha256::new();
+        let chunk = [0x5a_u8; 256 * 1024];
+        let mut remaining = size;
+        while remaining != 0 {
+            let count = remaining.min(chunk.len());
+            expected.update(&chunk[..count]);
+            remaining -= count;
+        }
+        let mut reader = tokio::io::repeat(0x5a).take(size as u64);
+        let uploaded = service
+            .upload_reader_for_project("project-a", image.id, &mut reader, Some(size as u64), None)
+            .await?;
+        assert_eq!(uploaded.size, Some(size as u64));
+        let expected_checksum = format!("{:x}", expected.finalize());
+        assert_eq!(
+            uploaded.checksum.as_deref(),
+            Some(expected_checksum.as_str())
+        );
+        fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn interrupted_stream_releases_reservation_and_temporary_content()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = root("stream-interrupted");
+        let store = Arc::new(o3k_store::testkit::open_memory().await?);
+        let service =
+            ImageService::open_for_test(&path, DEFAULT_MAX_UPLOAD_BYTES, store.clone()).await?;
+        let image = service
+            .create(
+                &auth("project-a"),
+                "interrupted".to_owned(),
+                "private".to_owned(),
+                "bare".to_owned(),
+                "raw".to_owned(),
+            )
+            .await?;
+
+        let (mut writer, reader) = tokio::io::duplex(16);
+        let upload = tokio::spawn(async move {
+            service
+                .upload_reader_for_project("project-a", image.id, reader, Some(7), None)
+                .await
+        });
+        tokio::io::AsyncWriteExt::write_all(&mut writer, b"par").await?;
+
+        let receiving = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let rows = store.list_image_receiving().await?;
+                if !rows.is_empty() {
+                    return Ok::<_, StoreError>(rows);
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await??;
+        let upload_id = receiving[0].upload_id;
+        drop(writer);
+
+        let upload_result = upload.await?;
+        assert!(matches!(upload_result, Err(ImageError::ChecksumMismatch)));
+        assert!(store.list_image_receiving().await?.is_empty());
+        assert!(store.list_pending_image_publications().await?.is_empty());
+        let operation_id = format!("o3k:image:upload:{upload_id}");
+        let reservation = store
+            .get_reservation_for_operation(&operation_id)
+            .await?
+            .ok_or_else(|| std::io::Error::other("upload reservation missing after cleanup"))?;
+        assert_eq!(reservation.state, o3k_kernel::ReservationState::Released);
+        for entry in fs::read_dir(path.join("content"))? {
+            assert!(!entry?.file_name().to_string_lossy().contains("upload-"));
+        }
+        fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn streaming_upload_rejects_declared_size_above_configured_limit_before_body_read()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = root("stream-limit");
+        let store = Arc::new(o3k_store::testkit::open_memory().await?);
+        let max = 8 * 1024 * 1024;
+        let service = ImageService::open_for_test(&path, max, store).await?;
+        let image = service
+            .create(
+                &auth("project-a"),
+                "too-large".to_owned(),
+                "private".to_owned(),
+                "bare".to_owned(),
+                "raw".to_owned(),
+            )
+            .await?;
+        let mut reader = tokio::io::repeat(0x5a);
+        let result = service
+            .upload_reader_for_project(
+                "project-a",
+                image.id,
+                &mut reader,
+                Some((max + 1) as u64),
+                None,
+            )
+            .await;
+        assert!(matches!(result, Err(ImageError::TooLarge)));
+        fs::remove_dir_all(path)?;
         Ok(())
     }
 
@@ -1796,6 +3293,64 @@ mod tests {
             service.resolve_artifact(&auth("project-a"), image.id).await,
             Err(ImageError::TooLarge)
         ));
+        fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn download_resolution_rejects_same_size_tampered_content()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = root("download-tampered-same-size");
+        let store = Arc::new(o3k_store::testkit::open_memory().await?);
+        let service = ImageService::open_for_test(&path, DEFAULT_MAX_UPLOAD_BYTES, store).await?;
+        let image = service
+            .create(
+                &auth("project-a"),
+                "test".to_owned(),
+                "private".to_owned(),
+                "bare".to_owned(),
+                "raw".to_owned(),
+            )
+            .await?;
+        service.upload(&auth("project-a"), image.id, b"abc").await?;
+        fs::write(path.join("content").join(image.id.to_string()), b"xyz")?;
+        assert!(matches!(
+            service.resolve_download(&auth("project-a"), image.id).await,
+            Err(ImageError::ChecksumMismatch)
+        ));
+        fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn public_download_resolution_rejects_symlinked_content()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::symlink;
+
+        let path = root("download-public-symlink");
+        let store = Arc::new(o3k_store::testkit::open_memory().await?);
+        let service = ImageService::open_for_test(&path, DEFAULT_MAX_UPLOAD_BYTES, store).await?;
+        let image = service
+            .create(
+                &auth("project-a"),
+                "test".to_owned(),
+                "private".to_owned(),
+                "bare".to_owned(),
+                "raw".to_owned(),
+            )
+            .await?;
+        service.upload(&auth("project-a"), image.id, b"abc").await?;
+        let managed = path.join("content").join(image.id.to_string());
+        let foreign = path.join("foreign");
+        fs::write(&foreign, b"abc")?;
+        fs::remove_file(&managed)?;
+        symlink(&foreign, &managed)?;
+        assert!(matches!(
+            service.resolve_download(&auth("project-a"), image.id).await,
+            Err(ImageError::InvalidPath)
+        ));
+        fs::remove_file(&managed)?;
         fs::remove_dir_all(path)?;
         Ok(())
     }
@@ -1974,8 +3529,213 @@ mod tests {
         fs::write(&unrelated, b"keep")?;
         let store = Arc::new(o3k_store::testkit::open_memory().await?);
         let _service = ImageService::open_for_test(&path, 1024, store).await?;
-        assert!(!stale.exists());
+        // Without a durable publication intent this file is not provably
+        // campaign-owned, so restart recovery must preserve it.
+        assert!(stale.exists());
         assert_eq!(fs::read(&unrelated)?, b"keep");
+        fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publication_recovery_removes_exact_crash_window_paths()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = root("publication-crash-windows");
+        let _ = fs::remove_dir_all(&path);
+        let store = Arc::new(o3k_store::testkit::open_memory().await?);
+        let mut operations = Vec::new();
+        for (phase, renamed_before_phase_commit) in
+            [("prepared", false), ("renamed", true), ("prepared", true)]
+        {
+            let image_id = Uuid::now_v7();
+            let upload_id = Uuid::now_v7();
+            let relative = if phase == "renamed" || renamed_before_phase_commit {
+                format!("content/{image_id}")
+            } else {
+                format!("content/{image_id}.upload-{upload_id}")
+            };
+            let absolute = path.join(&relative);
+            let parent = absolute
+                .parent()
+                .ok_or_else(|| std::io::Error::other("content parent missing"))?;
+            fs::create_dir_all(parent)?;
+            fs::write(&absolute, b"crash-window")?;
+            let operation = format!("o3k:image:upload:{upload_id}");
+            operations.push(operation.clone());
+            let scope = OwnershipScope::project(ScopeId::new("project-a")?, None, None);
+            let reservation = store
+                .reserve_quota(
+                    &scope,
+                    &operation,
+                    &[ResourceAmount::new(LimitKey::image_bytes(), 12)],
+                )
+                .await?;
+            store
+                .create_image_publication(&ImagePublicationRecord {
+                    upload_id,
+                    image_id,
+                    project_id: "project-a".to_owned(),
+                    temporary_path: format!("content/{image_id}.upload-{upload_id}"),
+                    final_path: format!("content/{image_id}"),
+                    checksum: format!("{:x}", Sha256::digest(b"crash-window")),
+                    size: 12,
+                    quota_reservation_id: reservation.id.to_string(),
+                    phase: phase.to_owned(),
+                })
+                .await?;
+            assert_eq!(
+                store
+                    .get_reservation_for_operation(&operation)
+                    .await?
+                    .map(|value| value.state),
+                Some(ReservationState::Pending)
+            );
+        }
+        let _service = ImageService::open_for_test(&path, 1024, store.clone()).await?;
+        assert!(fs::read_dir(path.join("content"))?.next().is_none());
+        for operation in operations {
+            assert_eq!(
+                store
+                    .get_reservation_for_operation(&operation)
+                    .await?
+                    .map(|value| value.state),
+                Some(ReservationState::Released)
+            );
+        }
+        fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn receiving_overlap_preserves_matching_published_content()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = root("receiving-publication-overlap");
+        let store = Arc::new(o3k_store::testkit::open_memory().await?);
+        let setup =
+            ImageService::open_for_test(&path, DEFAULT_MAX_UPLOAD_BYTES, store.clone()).await?;
+        let image = setup
+            .create(
+                &auth("project-a"),
+                "overlap".to_owned(),
+                "private".to_owned(),
+                "bare".to_owned(),
+                "raw".to_owned(),
+            )
+            .await?;
+        setup
+            .upload(&auth("project-a"), image.id, b"published")
+            .await?;
+        drop(setup);
+        let upload_id = Uuid::now_v7();
+        let operation = format!("o3k:image:upload:{upload_id}");
+        let scope =
+            OwnershipScope::project(ScopeId::new_unchecked("project-a".to_owned()), None, None);
+        let reservation = store
+            .reserve_quota(
+                &scope,
+                &operation,
+                &[ResourceAmount::new(LimitKey::image_bytes(), 9)],
+            )
+            .await?;
+        let content_path = path.join("content").join(image.id.to_string());
+        let metadata = fs::metadata(&content_path)?;
+        store
+            .create_image_publication(&ImagePublicationRecord {
+                upload_id,
+                image_id: image.id,
+                project_id: "project-a".to_owned(),
+                temporary_path: format!("content/{}.upload-{upload_id}", image.id),
+                final_path: format!("content/{}", image.id),
+                checksum: format!("{:x}", Sha256::digest(b"published")),
+                size: 9,
+                quota_reservation_id: reservation.id.to_string(),
+                phase: "renamed".to_owned(),
+            })
+            .await?;
+        store
+            .create_image_receiving(&ImageReceivingRecord {
+                upload_id,
+                image_id: image.id,
+                project_id: "project-a".to_owned(),
+                temporary_path: format!("content/{}.upload-{upload_id}", image.id),
+                final_path: format!("content/{}", image.id),
+                expected_size: Some(9),
+                expected_checksum: Some(format!("{:x}", Sha256::digest(b"published"))),
+                file_device: Some(metadata.dev()),
+                file_inode: Some(metadata.ino()),
+            })
+            .await?;
+        let reopened =
+            ImageService::open_for_test(&path, DEFAULT_MAX_UPLOAD_BYTES, store.clone()).await?;
+        assert_eq!(fs::read(&content_path)?, b"published");
+        assert!(store.list_image_receiving().await?.is_empty());
+        assert!(store.list_pending_image_publications().await?.is_empty());
+        assert_eq!(
+            reopened.get(&auth("project-a"), image.id).await?.status,
+            ImageStatus::Active
+        );
+        fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn interrupted_receiving_releases_upload_reservation_for_retry()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = root("receiving-reservation-retry");
+        let store = Arc::new(o3k_store::testkit::open_memory().await?);
+        let setup =
+            ImageService::open_for_test(&path, DEFAULT_MAX_UPLOAD_BYTES, store.clone()).await?;
+        let image = setup
+            .create(
+                &auth("project-a"),
+                "retry".to_owned(),
+                "private".to_owned(),
+                "bare".to_owned(),
+                "raw".to_owned(),
+            )
+            .await?;
+        drop(setup);
+        let old_upload = Uuid::now_v7();
+        let old_operation = format!("o3k:image:upload:{old_upload}");
+        let scope =
+            OwnershipScope::project(ScopeId::new_unchecked("project-a".to_owned()), None, None);
+        let old_reservation = store
+            .reserve_quota(
+                &scope,
+                &old_operation,
+                &[ResourceAmount::new(LimitKey::image_bytes(), 8)],
+            )
+            .await?;
+        let partial = path
+            .join("content")
+            .join(format!("{}.upload-{old_upload}", image.id));
+        fs::write(&partial, b"partial")?;
+        let partial_metadata = fs::metadata(&partial)?;
+        store
+            .create_image_receiving(&ImageReceivingRecord {
+                upload_id: old_upload,
+                image_id: image.id,
+                project_id: "project-a".to_owned(),
+                temporary_path: format!("content/{}.upload-{old_upload}", image.id),
+                final_path: format!("content/{}", image.id),
+                expected_size: Some(8),
+                expected_checksum: None,
+                file_device: Some(partial_metadata.dev()),
+                file_inode: Some(partial_metadata.ino()),
+            })
+            .await?;
+        let _ = ImageService::open_for_test(&path, DEFAULT_MAX_UPLOAD_BYTES, store.clone()).await?;
+        assert!(!partial.exists());
+        let retry = Uuid::now_v7();
+        assert_ne!(old_upload, retry);
+        let retry_reservation = store
+            .reserve_quota(
+                &scope,
+                &format!("o3k:image:upload:{retry}"),
+                &[ResourceAmount::new(LimitKey::image_bytes(), 8)],
+            )
+            .await?;
+        assert_ne!(old_reservation.id, retry_reservation.id);
         fs::remove_dir_all(path)?;
         Ok(())
     }
@@ -3267,6 +5027,44 @@ esac
         assert_eq!(rec3.size, Some(500));
 
         let _ = fs::remove_dir_all(&path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unknown_length_quota_rejection_cleans_staged_upload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use o3k_store::QuotaRepository;
+
+        let path = root("unknown-length-quota");
+        let store = Arc::new(o3k_store::testkit::open_memory().await?);
+        let service = ImageService::open_for_test(&path, 1024, store.clone()).await?;
+        let scope = OwnershipScope::project(ScopeId::new_unchecked("proj-unknown"), None, None);
+        store
+            .set_limit(&scope, &LimitKey::image_bytes(), LimitValue::Maximum(0))
+            .await?;
+        let auth_context = auth("proj-unknown");
+        let image = service
+            .create(
+                &auth_context,
+                "unknown".to_owned(),
+                "private".to_owned(),
+                "bare".to_owned(),
+                "raw".to_owned(),
+            )
+            .await?;
+        let mut reader = std::io::Cursor::new(b"abc".to_vec());
+        assert!(matches!(
+            service
+                .upload_reader_for_project("proj-unknown", image.id, &mut reader, None, None)
+                .await,
+            Err(ImageError::QuotaExceeded { .. })
+        ));
+        assert!(store.list_image_receiving().await?.is_empty());
+        assert!(store.list_pending_image_publications().await?.is_empty());
+        for entry in fs::read_dir(path.join("content"))? {
+            assert!(!entry?.file_name().to_string_lossy().contains("upload-"));
+        }
+        fs::remove_dir_all(path)?;
         Ok(())
     }
 }

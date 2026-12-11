@@ -47,6 +47,8 @@ grep -Fq 'image_endpoint/images" --data "$image_metadata"' "$script"
 grep -Eq 'printf .*image_id.*>"\$OUT/image\.id"' "$script"
 grep -Fq 'image_endpoint/images/$image_id/file' "$script"
 grep -Fq -- '--data-binary "@$image_file"' "$script"
+grep -Fq -- "-H 'Content-Type:'" "$script"
+grep -Fq -- "-H 'Content-Type: application/octet-stream'" "$script"
 if grep -Fq 'openstack image create "${PREFIX}-image" --file' "$script"; then
   echo 'workload helper must record metadata image IDs before binary upload' >&2
   exit 1
