@@ -74,4 +74,22 @@ O3K_CI_APT_ROOT="$fallback_root" "$helper" render "$fallback"
 grep -q '^deb https://archive.ubuntu.com/ubuntu noble main restricted universe multiverse$' "$fallback/sources.list"
 ! grep -R -q 'packages.example.invalid\|dl.google.com' "$fallback"
 
+# Exercise the runner-image recovery path used by arm64 runners. Keep the
+# architecture probe local to this test instead of depending on the host's
+# architecture.
+arm64_bin="$root/arm64-bin"
+mkdir -p "$arm64_bin"
+cat > "$arm64_bin/dpkg" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == "--print-architecture" ]]
+echo arm64
+EOF
+chmod +x "$arm64_bin/dpkg"
+arm64_fallback="$root/arm64-fallback-rendered"
+PATH="$arm64_bin:$PATH" O3K_CI_APT_ROOT="$fallback_root" \
+  "$helper" render "$arm64_fallback"
+grep -q '^deb https://ports.ubuntu.com/ubuntu-ports noble main restricted universe multiverse$' \
+  "$arm64_fallback/sources.list"
+! grep -R -q 'archive.ubuntu.com/ubuntu noble' "$arm64_fallback"
+
 echo 'APT source hygiene tests: PASS'
