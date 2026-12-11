@@ -1,6 +1,5 @@
 use o3kd::composition;
 mod api_tls;
-mod remote_listener;
 use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -44,16 +43,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // and daemon shutdown.
     let startup_guard = composition::acquire_startup_guard(&data_dir, config.database_backend)?;
     let tls_listener = api_tls::from_environment()?;
-    // ADR-0194 remote enrollment management listener (disabled by default).
-    // Enabling it never relaxes the plaintext listener: remote API routes
-    // must stay unreachable without authenticated TLS.
-    let remote_enrollment_listener =
-        remote_listener::from_environment().map_err(std::io::Error::other)?;
-    api_tls::validate_plaintext_listener(
-        listen_addr,
-        tls_listener.is_some() || remote_enrollment_listener.is_some(),
-    )
-    .map_err(std::io::Error::other)?;
+    // ADR-0194 remains Proposed. Do not expose its remote enrollment listener
+    // until the contract and independent review are accepted.
+    api_tls::validate_plaintext_listener(listen_addr, tls_listener.is_some())
+        .map_err(std::io::Error::other)?;
     // Bind before composition starts workers or opens canonical storage, so a
     // bind failure cannot leave detached background tasks behind the lock.
     let listener = TcpListener::bind(listen_addr).await?;
@@ -94,22 +87,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             listener,
             config,
             o3k_api::router_with_state(composition.state.clone()),
-        ));
-    }
-    if let Some((address, config, allowlist)) = remote_enrollment_listener {
-        let listener = TcpListener::bind(address).await?;
-        info!(
-            %address,
-            "remote enrollment HTTPS management listener enabled (ADR-0194)"
-        );
-        let native_state = <o3k_native_api::NativeApiState as axum::extract::FromRef<
-            o3k_api::AppState,
-        >>::from_ref(&composition.state);
-        tokio::spawn(remote_listener::serve(
-            listener,
-            config,
-            allowlist,
-            o3k_native_api::remote_enrollment::remote_router(native_state),
         ));
     }
     let shutdown_state = composition.state.clone();
