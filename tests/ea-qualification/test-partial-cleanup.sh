@@ -8,6 +8,11 @@ mkdir -p "$tmp/bin" "$tmp/images/test-campaign"
 cat >"$tmp/bin/virsh" <<'EOF'
 #!/usr/bin/env bash
 set -Eeuo pipefail
+[[ "$1" == "-c" && "$2" == "qemu:///system" ]] || {
+  echo "virsh did not use the system connection: $*" >&2
+  exit 2
+}
+shift 2
 case "$1" in
   net-list) printf 'o3k-ea-test-net\n' ;;
   pool-list) : ;;
@@ -90,6 +95,21 @@ rm -f -- "$tmp/images/test-campaign/o3k-ea-test-b.qcow2"
 : >"$tmp/images/test-campaign/o3k-ea-test-b.qcow2"
 printf -v b_id '%s' "$(stat -c '%d:%i' "$tmp/images/test-campaign/o3k-ea-test-b.qcow2")"
 sed -i "s/^host_b_files=.*/host_b_files=$b_id|$(sed -n 's/^host_b_files=//p' "$state" | cut -d'|' -f2-)/" "$state"
+
+mv "$tmp/images/test-campaign" "$tmp/campaign-owned"
+mkdir "$tmp/foreign"
+cp "$tmp/campaign-owned/.ea-owned" "$tmp/foreign/.ea-owned"
+ln -s "$tmp/foreign" "$tmp/images/test-campaign"
+if output="$(PATH="$tmp/bin:$PATH" EA_CONFIG_FILE="$tmp/config" \
+  "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh" cleanup 2>&1)"; then
+  echo "cleanup accepted a campaign path replaced by a symlink" >&2
+  exit 1
+fi
+grep -Fq 'campaign image or pool path is missing or a symlink' <<<"$output"
+[[ -f "$tmp/foreign/.ea-owned" ]] || { echo "symlink-path cleanup touched foreign marker" >&2; exit 1; }
+rm "$tmp/images/test-campaign"
+mv "$tmp/campaign-owned" "$tmp/images/test-campaign"
+state="$tmp/images/test-campaign/.ea-owned"
 
 PATH="$tmp/bin:$PATH" EA_CONFIG_FILE="$tmp/config" "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh" cleanup
 [[ ! -e "$state" ]] || { echo "cleanup retained a valid partial campaign marker" >&2; exit 1; }

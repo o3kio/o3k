@@ -11,9 +11,16 @@ mkdir -p "$tmp/bin" "$tmp/image-root/run" "$tmp/other-target"
 # No libvirt resources are created or mutated by this test.
 function_source="$(sed -n '/^define_network_and_pool()/,/^host_letter()/p' "$lab_script" | sed '$d')"
 [[ -n "$function_source" ]] || { echo 'could not extract pool admission function' >&2; exit 1; }
+system_function_source="$(sed -n '/^virsh_system()/,/^usage()/p' "$lab_script" | sed '$d')"
+[[ -n "$system_function_source" ]] || { echo 'could not extract system-libvirt selector' >&2; exit 1; }
 cat >"$tmp/bin/virsh" <<'MOCK_VIRSH'
 #!/usr/bin/env bash
 set -Eeuo pipefail
+[[ "$1" == "-c" && "$2" == "qemu:///system" ]] || {
+  echo "virsh did not use the system connection: $*" >&2
+  exit 2
+}
+shift 2
 case "$1" in
   net-info) [[ "$2" == "$EA_NETWORK" ]] ;;
   net-uuid) [[ "$2" == "$EA_NETWORK" ]] && printf '%s\n' "$EA_NETWORK_UUID" ;;
@@ -67,6 +74,7 @@ run_case() {
   local runner="$tmp/run-case.sh" rc=0
   {
     printf '%s\n' 'set -Eeuo pipefail'
+    printf '%s\n' "$system_function_source"
     printf '%s\n' "$function_source"
     printf '%s\n' 'verify_ids() { return 0; }' 'campaign_setup() { define_network_and_pool; }' 'campaign_setup'
   } >"$runner"

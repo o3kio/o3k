@@ -15,7 +15,7 @@ grep -Fq 'hosts=(a b c d)' "$lab_script"
 grep -Fq '4) hosts=(a b c d)' "$lab_script"
 config="$(mktemp)"
 root="$(mktemp -d)"
-trap 'rm -f -- "$config"; rm -rf -- "$root"' EXIT
+trap 'rm -f -- "$config" "${root}.link"; rm -rf -- "$root" "${root}.real"' EXIT
 mkdir -p "$root/campaign"
 : >"$root/noble.img"
 cat >"$config" <<EOF
@@ -66,6 +66,35 @@ if output="$(EA_CONFIG_FILE="$config" "$ROOT_DIR/tests/ea-qualification/ea-testl
   exit 1
 fi
 grep -Fq 'qualification network must use the supported /24 prefix' <<<"$output"
+
+sed -i 's#^EA_NETWORK_CIDR=.*#EA_NETWORK_CIDR=10.253.240.0/24#; s#^EA_NETWORK_GATEWAY=.*#EA_NETWORK_GATEWAY=10.253.240.0#' "$config"
+if output="$(EA_CONFIG_FILE="$config" "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh" inventory 2>&1)"; then
+  echo "network address was accepted as the campaign gateway" >&2
+  exit 1
+fi
+grep -Fq 'gateway and DHCP range must use assignable host addresses' <<<"$output"
+
+sed -i 's#^EA_NETWORK_GATEWAY=.*#EA_NETWORK_GATEWAY=10.253.240.1#; s#^EA_DHCP_END=.*#EA_DHCP_END=10.253.240.255#' "$config"
+if output="$(EA_CONFIG_FILE="$config" "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh" inventory 2>&1)"; then
+  echo "broadcast address was accepted as a DHCP endpoint" >&2
+  exit 1
+fi
+grep -Fq 'gateway and DHCP range must use assignable host addresses' <<<"$output"
+
+image_root_real="${root}.real"
+image_root_link="${root}.link"
+mkdir -p "$image_root_real"
+ln -s "$image_root_real" "$image_root_link"
+sed -i "s#^EA_IMAGE_ROOT=.*#EA_IMAGE_ROOT=$image_root_link#; s#^EA_POOL_ROOT=.*#EA_POOL_ROOT=$image_root_link/campaign#; s#^EA_DHCP_END=.*#EA_DHCP_END=10.253.240.199#" "$config"
+if output="$(EA_CONFIG_FILE="$config" "$ROOT_DIR/tests/ea-qualification/ea-testlab.sh" provision 1 2>&1)"; then
+  echo "provision accepted a symlinked campaign image root" >&2
+  exit 1
+fi
+grep -Fq 'refusing provision: configured campaign paths contain symlinked components' <<<"$output"
+[[ ! -e "$image_root_real/campaign" ]] || {
+  echo "provision created a campaign directory through a symlink" >&2
+  exit 1
+}
 
 sed -i 's#10.253.0.0/16#10.253.240.0/24#' "$config"
 for bad_gib in 0 -5 20G abc; do
