@@ -299,6 +299,7 @@ pub(crate) fn normalize_certificate(certificate: &[u8]) -> Vec<u8> {
 
 pub fn parse_authorized_agents(value: &str) -> Result<Vec<AuthorizedAgent>, AgentError> {
     let mut agents = Vec::new();
+    let mut ids = std::collections::HashSet::new();
     for entry in value
         .split(',')
         .map(str::trim)
@@ -313,6 +314,11 @@ pub fn parse_authorized_agents(value: &str) -> Result<Vec<AuthorizedAgent>, Agen
         if agent_id.trim().is_empty() || fingerprint.len() != 64 || !fingerprint.is_ascii() {
             return Err(AgentError::InvalidConfiguration(
                 "authorized agent must be id=sha256hex",
+            ));
+        }
+        if !ids.insert(agent_id.to_owned()) {
+            return Err(AgentError::InvalidConfiguration(
+                "authorized agent IDs must be unique",
             ));
         }
         let mut certificate_sha256 = [0_u8; 32];

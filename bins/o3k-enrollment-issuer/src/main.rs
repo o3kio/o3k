@@ -196,14 +196,26 @@ fn validate_journal_path(path: &Path) -> Result<(), String> {
             sidecar.push(suffix);
             protected_files.push(PathBuf::from(sidecar));
         }
-        for protected_path in protected_files {
-            validate_protected_file(&protected_path, 0)?;
+        for (index, protected_path) in protected_files.drain(..).enumerate() {
+            // SQLite may transiently unlink a sidecar while another connection
+            // is committing.  The journal and lock remain strictly single-link;
+            // only sidecars may be observed with zero links during that window.
+            validate_protected_file_with_links(&protected_path, 0, index >= 2)
+                .map_err(|e| format!("{e}:{}", protected_path.display()))?;
         }
         Ok(())
     }
 }
 
 fn validate_protected_file(path: &Path, expected_uid: u32) -> Result<(), String> {
+    validate_protected_file_with_links(path, expected_uid, false)
+}
+
+fn validate_protected_file_with_links(
+    path: &Path,
+    expected_uid: u32,
+    allow_unlinked: bool,
+) -> Result<(), String> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -215,7 +227,7 @@ fn validate_protected_file(path: &Path, expected_uid: u32) -> Result<(), String>
         if !metadata.file_type().is_file()
             || metadata.uid() != expected_uid
             || metadata.mode() & 0o077 != 0
-            || metadata.nlink() != 1
+            || !valid_journal_link_count(metadata.nlink(), allow_unlinked)
         {
             return Err("issuer journal ownership unsafe".into());
         }
@@ -223,13 +235,19 @@ fn validate_protected_file(path: &Path, expected_uid: u32) -> Result<(), String>
     Ok(())
 }
 
+#[cfg(unix)]
+fn valid_journal_link_count(nlink: u64, allow_unlinked: bool) -> bool {
+    nlink == 1 || (allow_unlinked && nlink == 0)
+}
+
 fn validate_existing_journal_files(path: &Path) -> Result<(), String> {
     validate_protected_file(path, expected_owner_uid())?;
-    validate_protected_file(&path.with_extension("lock"), expected_owner_uid())?;
+    let lock_path = path.with_extension("lock");
+    validate_protected_file(&lock_path, expected_owner_uid())?;
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut sidecar = path.as_os_str().to_os_string();
         sidecar.push(suffix);
-        validate_protected_file(&PathBuf::from(sidecar), expected_owner_uid())?;
+        validate_protected_file_with_links(&PathBuf::from(&sidecar), expected_owner_uid(), true)?;
     }
     Ok(())
 }
@@ -386,9 +404,9 @@ fn harden_opened_journal_file(file: &std::fs::File, allow_unlinked: bool) -> Res
     {
         return Err("issuer journal ownership unsafe".into());
     }
-    // SQLite can unlink its transient WAL shared-memory file while an open
-    // descriptor still refers to it. Keep that non-authoritative inode private
-    // and allow zero links only for the `-shm` descriptor.
+    // SQLite can unlink transient sidecars while an open descriptor still
+    // refers to them. Keep those non-authoritative inodes private; only the
+    // main database requires a stable link.
     file.set_permissions(std::fs::Permissions::from_mode(0o600))
         .map_err(|_| "issuer journal unavailable".into())
 }
@@ -399,7 +417,7 @@ fn harden_journal_database(path: &Path) -> Result<(), String> {
         ["-wal", "-shm", "-journal"].into_iter().map(|suffix| {
             let mut value = path.as_os_str().to_os_string();
             value.push(suffix);
-            (PathBuf::from(value), suffix == "-shm")
+            (PathBuf::from(value), true)
         }),
     );
     for (candidate, allow_unlinked) in candidates {
@@ -1165,6 +1183,10 @@ mod tests {
         std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o640)).unwrap();
         assert!(validate_protected_file(&shared, uid).is_err());
 
+        let hard_link = root.join("journal.sqlite-wal-link");
+        std::fs::hard_link(&file, &hard_link).unwrap();
+        assert!(validate_protected_file_with_links(&file, uid, true).is_err());
+
         let target = root.join("target");
         std::fs::write(&target, b"target").unwrap();
         let link = root.join("journal.sqlite.lock");
@@ -1184,6 +1206,11 @@ mod tests {
     #[test]
     fn journal_hardening_allows_only_unlinked_shm_descriptors() {
         use std::os::unix::fs::MetadataExt;
+
+        assert!(valid_journal_link_count(0, true));
+        assert!(!valid_journal_link_count(0, false));
+        assert!(valid_journal_link_count(1, true));
+        assert!(!valid_journal_link_count(2, true));
 
         let root = test_dir("journal-unlinked-shm");
         let shm_path = root.join("journal.sqlite-shm");

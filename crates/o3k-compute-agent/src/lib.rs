@@ -7004,6 +7004,9 @@ mod tests {
         assert_eq!(agents.len(), 1);
         assert_eq!(agents[0].certificate_sha256, [0xab; 32]);
         assert!(parse_authorized_agents("node=not-hex").is_err());
+        assert!(
+            parse_authorized_agents(&format!("node={fingerprint}, node={fingerprint}")).is_err()
+        );
         Ok(())
     }
 

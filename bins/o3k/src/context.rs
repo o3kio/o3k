@@ -467,6 +467,11 @@ struct DoctorProfile {
     compute_data_dir: Option<String>,
     #[serde(default, deserialize_with = "deserialize_optional_string")]
     compute_health_addr: Option<String>,
+    /// Comma-separated non-secret `agent-id=fingerprint` values.  The
+    /// installer publishes this projection so service-account doctor checks
+    /// can validate TLS identity without reading root-only daemon config.
+    #[serde(default, deserialize_with = "deserialize_optional_string")]
+    authorized_agents: Option<String>,
 }
 
 fn deserialize_optional_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -487,6 +492,7 @@ fn apply_doctor_profile(env: &mut BTreeMap<String, String>, profile: &DoctorProf
         "O3K_PROVIDER",
         "O3K_COMPUTE_DATA_DIR",
         "O3K_COMPUTE_HEALTH_ADDR",
+        "O3K_COMPUTE_AUTHORIZED_AGENTS",
     ] {
         env.remove(key);
     }
@@ -501,6 +507,12 @@ fn apply_doctor_profile(env: &mut BTreeMap<String, String>, profile: &DoctorProf
     env.insert("O3K_LISTEN_ADDR".to_owned(), profile.listen_addr.clone());
     if let Some(provider) = &profile.provider {
         env.insert("O3K_PROVIDER".to_owned(), provider.clone());
+    }
+    if let Some(authorized_agents) = &profile.authorized_agents {
+        env.insert(
+            "O3K_COMPUTE_AUTHORIZED_AGENTS".to_owned(),
+            authorized_agents.clone(),
+        );
     }
 }
 
@@ -581,6 +593,10 @@ fn read_doctor_profile(path: &Path, installed: bool) -> Result<DoctorProfile, ()
             .compute_health_addr
             .as_deref()
             .is_some_and(|value| !is_safe_address(value))
+        || profile
+            .authorized_agents
+            .as_deref()
+            .is_some_and(|value| !is_safe_authorized_agents(value))
     {
         return Err(());
     }
@@ -600,7 +616,26 @@ fn read_doctor_profile(path: &Path, installed: bool) -> Result<DoctorProfile, ()
         (Some("agent"), Some(_), Some(_)) | (None, None, None) => {}
         _ => return Err(()),
     }
+    if profile.provider.as_deref() != Some("agent") && profile.authorized_agents.is_some() {
+        return Err(());
+    }
     Ok(profile)
+}
+
+fn is_safe_authorized_agents(value: &str) -> bool {
+    !value.is_empty()
+        && value.split(',').all(|entry| {
+            let Some((agent_id, fingerprint)) = entry.split_once('=') else {
+                return false;
+            };
+            !agent_id.is_empty()
+                && agent_id.len() <= 63
+                && agent_id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+                && fingerprint.len() == 64
+                && fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
 }
 
 fn validate_profile_parent_chain(path: &Path, installed: bool) -> Result<(), ()> {
@@ -916,6 +951,11 @@ mod tests {
                 "O3K_COMPUTE_HEALTH_ADDR".to_owned(),
                 "127.0.0.1:9".to_owned(),
             ),
+            (
+                "O3K_COMPUTE_AUTHORIZED_AGENTS".to_owned(),
+                "old-agent=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    .to_owned(),
+            ),
         ]);
         let profile = DoctorProfile {
             format: "o3k-doctor-profile-v1".to_owned(),
@@ -926,6 +966,7 @@ mod tests {
             provider: None,
             compute_data_dir: None,
             compute_health_addr: None,
+            authorized_agents: None,
         };
         apply_doctor_profile(&mut env, &profile);
         assert_eq!(
@@ -940,6 +981,27 @@ mod tests {
         assert!(!env.contains_key("O3K_PROVIDER"));
         assert!(!env.contains_key("O3K_COMPUTE_DATA_DIR"));
         assert!(!env.contains_key("O3K_COMPUTE_HEALTH_ADDR"));
+        assert!(!env.contains_key("O3K_COMPUTE_AUTHORIZED_AGENTS"));
+    }
+
+    #[test]
+    fn doctor_projection_accepts_only_public_agent_identity_pairs() {
+        assert!(is_safe_authorized_agents(
+            "compute-agent=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ));
+        assert!(is_safe_authorized_agents(
+            "compute-agent=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,edge_1=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+        ));
+        for invalid in [
+            "",
+            "compute-agent",
+            "compute-agent=short",
+            "compute-agent=gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg",
+            "compute agent=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "compute-agent=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,",
+        ] {
+            assert!(!is_safe_authorized_agents(invalid), "accepted {invalid:?}");
+        }
     }
 
     #[test]
