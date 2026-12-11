@@ -68,6 +68,11 @@ if network.prefixlen != 24:
     raise SystemExit("qualification network must use the supported /24 prefix")
 if any(address not in network for address in addresses):
     raise SystemExit("gateway and DHCP range must be inside the campaign subnet")
+if any(
+    address in (network.network_address, network.broadcast_address)
+    for address in addresses
+):
+    raise SystemExit("gateway and DHCP range must use assignable host addresses")
 if addresses[0] >= addresses[1] or addresses[1] > addresses[2] or len(set(addresses)) != len(addresses):
     raise SystemExit("gateway and DHCP range must be distinct and ordered")
 PY
@@ -76,6 +81,10 @@ PY
   }
 }
 validate_config
+
+virsh_system() {
+  virsh -c qemu:///system "$@"
+}
 
 usage() {
   echo "usage: $0 inventory|provision [HOST_COUNT: 1|3|4]|ssh HOST COMMAND...|cleanup" >&2
@@ -92,26 +101,42 @@ owned() {
     && grep -Fxq "pool_uuid=$EA_POOL_UUID" "$STATE"
 }
 
+verify_cleanup_paths() {
+  local image_root pool_root
+  [[ -d "$EA_IMAGE_ROOT" && ! -L "$EA_IMAGE_ROOT" && -d "$EA_POOL_ROOT" && ! -L "$EA_POOL_ROOT" ]] || {
+    echo "refusing cleanup: campaign image or pool path is missing or a symlink" >&2
+    return 1
+  }
+  image_root="$(realpath -e -- "$EA_IMAGE_ROOT")" || return 1
+  pool_root="$(realpath -e -- "$EA_POOL_ROOT")" || return 1
+  [[ "$image_root" == "$EA_IMAGE_ROOT" \
+    && "$pool_root" == "$EA_POOL_ROOT" \
+    && "$pool_root" == "$image_root/$EA_RUN_ID" ]] || {
+    echo "refusing cleanup: campaign paths no longer resolve to their configured locations" >&2
+    return 1
+  }
+}
+
 verify_ids() {
-  [[ "$(virsh net-uuid "$EA_NETWORK" 2>/dev/null || true)" == "$EA_NETWORK_UUID" ]] \
-    && [[ "$(virsh pool-uuid "$EA_POOL" 2>/dev/null || true)" == "$EA_POOL_UUID" ]]
+  [[ "$(virsh_system net-uuid "$EA_NETWORK" 2>/dev/null || true)" == "$EA_NETWORK_UUID" ]] \
+    && [[ "$(virsh_system pool-uuid "$EA_POOL" 2>/dev/null || true)" == "$EA_POOL_UUID" ]]
 }
 
 verify_cleanup_ids() {
   local names
-  names="$(virsh net-list --all --name)" || {
+  names="$(virsh_system net-list --all --name)" || {
     echo "refusing cleanup: cannot inspect libvirt networks" >&2; return 1;
   }
   if grep -Fxq "$EA_NETWORK" <<<"$names"; then
-    [[ "$(virsh net-uuid "$EA_NETWORK")" == "$EA_NETWORK_UUID" ]] || {
+    [[ "$(virsh_system net-uuid "$EA_NETWORK")" == "$EA_NETWORK_UUID" ]] || {
       echo "refusing cleanup: campaign network name has a different UUID" >&2; return 1;
     }
   fi
-  names="$(virsh pool-list --all --name)" || {
+  names="$(virsh_system pool-list --all --name)" || {
     echo "refusing cleanup: cannot inspect libvirt storage pools" >&2; return 1;
   }
   if grep -Fxq "$EA_POOL" <<<"$names"; then
-    [[ "$(virsh pool-uuid "$EA_POOL")" == "$EA_POOL_UUID" ]] || {
+    [[ "$(virsh_system pool-uuid "$EA_POOL")" == "$EA_POOL_UUID" ]] || {
       echo "refusing cleanup: campaign pool name has a different UUID" >&2; return 1;
     }
   fi
@@ -130,9 +155,9 @@ verify_base_image() {
 
 inventory() {
   echo "EA run=$EA_RUN_ID network=$EA_NETWORK pool=$EA_POOL"
-  virsh net-info "$EA_NETWORK" 2>&1 || true
-  virsh pool-info "$EA_POOL" 2>&1 || true
-  virsh list --all --name | grep -F "$EA_DOMAIN_PREFIX" || true
+  virsh_system net-info "$EA_NETWORK" 2>&1 || true
+  virsh_system pool-info "$EA_POOL" 2>&1 || true
+  virsh_system list --all --name | grep -F "$EA_DOMAIN_PREFIX" || true
   df -h "$EA_IMAGE_ROOT"
   sha256sum "$EA_BASE_IMAGE"
   [[ ! -f "$STATE" ]] || { echo "ownership marker present: $STATE"; sed -n '/^host_[abcd]=/p' "$STATE"; }
@@ -151,13 +176,13 @@ define_network_and_pool() {
     rm -rf -- "$network_xml_dir"
   }
   trap network_probe_cleanup RETURN
-  network_names="$(virsh net-list --all --name)" || { echo "cannot inspect defined libvirt networks" >&2; exit 1; }
+  network_names="$(virsh_system net-list --all --name)" || { echo "cannot inspect defined libvirt networks" >&2; exit 1; }
   local network_index=0
   while IFS= read -r network_name; do
     [[ -n "$network_name" && "$network_name" != "$EA_NETWORK" ]] || continue
     network_index=$((network_index + 1))
     network_xml="$network_xml_dir/network-$network_index.xml"
-    virsh net-dumpxml "$network_name" >"$network_xml" || { echo "cannot inspect network: $network_name" >&2; exit 1; }
+    virsh_system net-dumpxml "$network_name" >"$network_xml" || { echo "cannot inspect network: $network_name" >&2; exit 1; }
   done <<<"$network_names"
   local host_routes
   host_routes="$(ip -o route show table all)" || { echo "cannot inspect host routes" >&2; exit 1; }
@@ -171,8 +196,8 @@ define_network_and_pool() {
   [[ -f "$cidr_checker" && ! -L "$cidr_checker" ]] || { echo "CIDR checker missing" >&2; exit 1; }
   python3 "$cidr_checker" "$EA_NETWORK_CIDR" \
     "${network_xml_args[@]}" "$network_xml_dir/routes" "$network_xml_dir/addresses"
-  if virsh net-info "$EA_NETWORK" >/dev/null 2>&1; then
-    [[ "$(virsh net-uuid "$EA_NETWORK")" == "$EA_NETWORK_UUID" ]] || {
+  if virsh_system net-info "$EA_NETWORK" >/dev/null 2>&1; then
+    [[ "$(virsh_system net-uuid "$EA_NETWORK")" == "$EA_NETWORK_UUID" ]] || {
       echo "refusing existing network with a different UUID: $EA_NETWORK" >&2; exit 1;
     }
   else
@@ -189,24 +214,24 @@ define_network_and_pool() {
   </ip>
 </network>
 XML
-    virsh net-define "$network_xml"
+    virsh_system net-define "$network_xml"
     rm -f -- "$network_xml"
-    virsh net-start "$EA_NETWORK"
-    virsh net-autostart "$EA_NETWORK"
+    virsh_system net-start "$EA_NETWORK"
+    virsh_system net-autostart "$EA_NETWORK"
   fi
-  if virsh pool-info "$EA_POOL" >/dev/null 2>&1; then
-    [[ "$(virsh pool-uuid "$EA_POOL")" == "$EA_POOL_UUID" ]] || {
+  if virsh_system pool-info "$EA_POOL" >/dev/null 2>&1; then
+    [[ "$(virsh_system pool-uuid "$EA_POOL")" == "$EA_POOL_UUID" ]] || {
       echo "refusing existing storage pool with a different UUID: $EA_POOL" >&2; exit 1;
     }
     # virsh pool-list lists active pools unless --all is requested.  The
     # state-running option is not supported by the libvirt virsh shipped on
     # the supported Ubuntu/Debian hosts, so keep the portable active-list
     # query and fail closed when the pool is merely defined but inactive.
-    virsh pool-list --name | grep -Fxq "$EA_POOL" || {
+    virsh_system pool-list --name | grep -Fxq "$EA_POOL" || {
       echo "refusing inactive existing storage pool: $EA_POOL" >&2; exit 1;
     }
     local existing_pool_target
-    existing_pool_target="$(virsh pool-dumpxml "$EA_POOL" | python3 -c 'import sys,xml.etree.ElementTree as ET; r=ET.fromstring(sys.stdin.read()); print((r.findtext("./name") or "") + "\t" + (r.findtext("./uuid") or "") + "\t" + (r.findtext("./target/path") or ""))')" || {
+    existing_pool_target="$(virsh_system pool-dumpxml "$EA_POOL" | python3 -c 'import sys,xml.etree.ElementTree as ET; r=ET.fromstring(sys.stdin.read()); print((r.findtext("./name") or "") + "\t" + (r.findtext("./uuid") or "") + "\t" + (r.findtext("./target/path") or ""))')" || {
       echo "refusing unreadable or malformed storage pool XML: $EA_POOL" >&2; exit 1;
     }
     IFS=$'\t' read -r existing_pool_name existing_pool_uuid existing_pool_target <<<"$existing_pool_target"
@@ -225,10 +250,10 @@ XML
   <target><path>$EA_POOL_ROOT</path></target>
 </pool>
 XML
-    virsh pool-define "$pool_xml"
+    virsh_system pool-define "$pool_xml"
     rm -f -- "$pool_xml"
-    virsh pool-start "$EA_POOL"
-    virsh pool-autostart "$EA_POOL"
+    virsh_system pool-start "$EA_POOL"
+    virsh_system pool-autostart "$EA_POOL"
   fi
   verify_ids || { echo "network or pool UUID mismatch" >&2; exit 1; }
 }
@@ -243,11 +268,11 @@ role_for_letter() {
 
 lookup_ip() {
   local domain="$1" mac=""
-  mac="$(virsh domiflist "$domain" | awk 'NR>2 && $2!="" {print $5; exit}')"
+  mac="$(virsh_system domiflist "$domain" | awk 'NR>2 && $2!="" {print $5; exit}')"
   [[ -n "$mac" ]] || return 1
   for _ in $(seq 1 240); do
     local ip
-    ip="$(virsh net-dhcp-leases "$EA_NETWORK" | awk -v m="$mac" 'tolower($3)==tolower(m) && $4=="ipv4" {sub(/\/24$/, "", $5); print $5; exit}')"
+    ip="$(virsh_system net-dhcp-leases "$EA_NETWORK" | awk -v m="$mac" 'tolower($3)==tolower(m) && $4=="ipv4" {sub(/\/24$/, "", $5); print $5; exit}')"
     [[ -n "$ip" ]] && { printf '%s' "$ip"; return 0; }
     sleep 5
   done
@@ -284,6 +309,11 @@ provision() {
   [[ "$requested_hosts" == 1 || "$requested_hosts" == 3 || "$requested_hosts" == 4 ]] || {
     echo "provision host count must be 1, 3, or 4" >&2; exit 2;
   }
+  [[ "$(realpath -m -- "$EA_IMAGE_ROOT")" == "$EA_IMAGE_ROOT" \
+    && "$(realpath -m -- "$EA_POOL_ROOT")" == "$EA_POOL_ROOT" ]] || {
+    echo "refusing provision: configured campaign paths contain symlinked components" >&2
+    exit 1
+  }
   local hosts=(a)
   [[ "$requested_hosts" == 3 ]] && hosts=(a b c)
   [[ "$requested_hosts" == 4 ]] && hosts=(a b c d)
@@ -304,8 +334,8 @@ provision() {
   local required_ram_mb required_vcpus node_mem_mb node_cpus available_mem_mb
   required_ram_mb=$(( requested_hosts == 1 ? 8192 : 8192 + (requested_hosts - 1) * 6144 ))
   required_vcpus=$(( requested_hosts * 4 ))
-  node_mem_mb="$(virsh -c qemu:///system nodeinfo 2>/dev/null | awk -F: '/^Memory size:/ {gsub(/[[:space:]]/, "", $2); print int($2/1024)}')"
-  node_cpus="$(virsh -c qemu:///system nodeinfo 2>/dev/null | awk -F: '/^CPU\(s\):/ {gsub(/[[:space:]]/, "", $2); print $2}')"
+  node_mem_mb="$(virsh_system nodeinfo 2>/dev/null | awk -F: '/^Memory size:/ {gsub(/[[:space:]]/, "", $2); print int($2/1024)}')"
+  node_cpus="$(virsh_system nodeinfo 2>/dev/null | awk -F: '/^CPU\(s\):/ {gsub(/[[:space:]]/, "", $2); print $2}')"
   available_mem_mb="$(awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || true)"
   [[ "$node_mem_mb" =~ ^[0-9]+$ && "$node_cpus" =~ ^[0-9]+$ && "$available_mem_mb" =~ ^[0-9]+$ \
     && "$node_mem_mb" -ge "$required_ram_mb" && "$available_mem_mb" -ge "$required_ram_mb" \
@@ -323,7 +353,7 @@ provision() {
     [[ ! -e "$disk" && ! -e "$seed" && ! -e "$lvmdisk" && ! -e "$hostkey" ]] || {
       echo "refusing preexisting campaign file for $domain" >&2; exit 1;
     }
-    if virsh dominfo "$domain" >/dev/null 2>&1; then
+    if virsh_system dominfo "$domain" >/dev/null 2>&1; then
       echo "refusing preexisting domain $domain" >&2; exit 1;
     fi
   done
@@ -472,6 +502,7 @@ EOF
 }
 
 cleanup() {
+  verify_cleanup_paths || exit 1
   local hosts=(a)
   owned || { echo "refusing cleanup: campaign ownership marker is missing or mismatched" >&2; exit 1; }
   case "$(sed -n 's/^host_count=//p' "$STATE")" in
@@ -500,12 +531,12 @@ cleanup() {
       && "$lvmdisk" == "$EA_POOL_ROOT/$domain-lvm.qcow2" ]] || {
       echo "ownership record path/name mismatch for host $letter" >&2; exit 1;
     }
-    if virsh dominfo "$domain" >/dev/null 2>&1; then
-      current_uuid="$(virsh domuuid "$domain")"
-      [[ "$current_uuid" == "$expected_uuid" && "$(virsh domname "$expected_uuid")" == "$domain" ]] || {
+    if virsh_system dominfo "$domain" >/dev/null 2>&1; then
+      current_uuid="$(virsh_system domuuid "$domain")"
+      [[ "$current_uuid" == "$expected_uuid" && "$(virsh_system domname "$expected_uuid")" == "$domain" ]] || {
         echo "refusing domain UUID mismatch for $domain" >&2; exit 1;
       }
-      sources="$(virsh domblklist "$domain" --details | awk 'NR>2 && $4!="" {print $4}')"
+      sources="$(virsh_system domblklist "$domain" --details | awk 'NR>2 && $4!="" {print $4}')"
       if ! grep -Fxq "$disk" <<<"$sources" || ! grep -Fxq "$seed" <<<"$sources" \
         || ! grep -Fxq "$lvmdisk" <<<"$sources"; then
         echo "refusing cleanup: $domain storage mapping differs from ownership record" >&2; exit 1;
@@ -516,9 +547,9 @@ cleanup() {
     local record domain role expected_uuid disk seed lvmdisk
     record="$(sed -n "s/^host_${letter}=//p" "$STATE")"
     IFS='|' read -r domain role expected_uuid disk seed lvmdisk <<<"$record"
-    if virsh dominfo "$domain" >/dev/null 2>&1; then
-      virsh destroy "$domain" >/dev/null 2>&1 || true
-      virsh undefine "$domain" >/dev/null
+    if virsh_system dominfo "$domain" >/dev/null 2>&1; then
+      virsh_system destroy "$domain" >/dev/null 2>&1 || true
+      virsh_system undefine "$domain" >/dev/null
     fi
     [[ ! -e "$disk" ]] || rm -- "$disk"
     [[ ! -e "$lvmdisk" ]] || rm -- "$lvmdisk"
