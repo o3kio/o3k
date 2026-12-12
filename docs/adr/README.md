@@ -204,6 +204,7 @@ governance decisions require human approval before `Accepted`.
 - [ADR-0192](ADR-0192-proposed-spec-0052-online-health-amendment.md) (proposed SPEC-0052 online health amendment; non-normative pending governance approval)
 - [ADR-0193](ADR-0193-proposed-ea-installer-managed-native-storage.md) (owner-accepted EA installer-managed native-storage transaction; independent architecture/security review pending)
 - [ADR-0194](ADR-0194-authenticated-remote-ea-host-enrollment.md) (owner-accepted authenticated remote EA host-enrollment contract; protected acceptance and independent architecture/security review required)
+- [ADR-0195](ADR-0195-ea-testlab-owner-security-disposition.md) (proposed #1241 development lab review sequence and owner security disposition)
 
 ## Required audit
 
