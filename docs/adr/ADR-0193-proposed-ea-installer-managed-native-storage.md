@@ -2,7 +2,8 @@
 
 Affected-services: installer, storage, operations, governance
 
-Status: Proposed — owner-approved direction; independent architecture/security review pending
+Status: Accepted — owner decision, activation requires protected integration and independent architecture/security review
+Owner acceptance: 2026-12-12, direct project-owner instruction for #1241 against main `360c133b87a8432449bf3e5161ff2970fc65d51d`
 Date: 2026-12-03
 Human decision: O3K project owner, explicit decision supplied 2026-12-03
 Amends: ADR-0191, ADR-0169, SPEC-0052, SPEC-0027
@@ -18,9 +19,8 @@ transaction across storage publication and installation identity.
 
 The project owner has approved installer-managed initialization of one
 explicitly selected dedicated blank whole disk for fresh EA installations.
-That approval selects the intended direction; this proposal records the
-security contract for focused independent review before it becomes accepted
-normative behavior. Arbitrary pre-existing VG adoption remains unsupported.
+The owner accepted this design on 2026-12-12. Its operational authority
+requires protected integration and focused independent review. Arbitrary pre-existing VG adoption remains unsupported.
 
 ## Decision
 
@@ -104,7 +104,7 @@ documented clean disposable rebuild boundary after preserving external data.
 ## Threat analysis and qualification traceability
 
 This section makes the proposed contract's security review surface explicit.
-It does not change the proposal's authority or make it normative.
+It does not change the decision's authority or make it normative.
 
 | Threat / asset at risk | Contract boundary and required disposition | Required negative evidence | Current campaign evidence |
 |---|---|---|---|
@@ -119,11 +119,11 @@ selected dedicated blank disk by the authenticated EA installer. Arbitrary VG
 adoption, disk discovery, C1/non-EA storage mutation, forced overwrite and
 automatic cleanup remain unsupported.
 
-Before this proposal can become normative, independent reviewers must resolve
+Before activation, independent reviewers must resolve
 whether the stated recheck and transaction-locking boundaries close device
 replacement/concurrent-installer races, and whether the evidence is sufficient
 for every PV/VG/thin-pool identity and unknown-outcome case. No such resolution
-or acceptance is asserted here. Traceability is to #1267, #1268, SPEC-0052
+or independent acceptance is asserted here. Traceability is to #1267, #1268, SPEC-0052
 checks 3, 14 and 16, and the source-bound campaign evidence identified above.
 
 Each transaction has an unpredictable transaction ID. PV, VG, and thin-pool
@@ -219,7 +219,7 @@ size changes during bounded reads, and confirms that credentials and ownership
 keys remain inaccessible. The test must prove that startup, admission,
 inspection, and mutation require no privilege expansion.
 
-### 3.2 Normative implementation and evidence proposal
+### 3.2 Implementation and evidence requirements
 
 The installer uses one stable root-owned lock file at
 `<config>/storage/.transaction/o3k-storage-transaction.lock` and acquires a

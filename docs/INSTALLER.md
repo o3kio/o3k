@@ -543,11 +543,11 @@ publication are release-gated evidence steps, tracked in
 [`docs/plan/alpha-2-release.md`](plan/alpha-2-release.md) (the release-model
 changes) and [`docs/plan/one-line-installer.md`](plan/one-line-installer.md)
 (the original one-line installer milestone record).
-### Owner-approved proposed installer-managed fresh native storage
+### Installer-managed fresh native storage
 
-ADR-0193 records the project owner's approved direction; independent
-architecture/security review and protected merge remain pending. This proposed
-contract is not yet accepted release behavior. The installer receives one
+The owner accepted ADR-0193 on 2026-12-12. Activation requires protected
+integration and independent architecture/security review. Release qualification
+requires installed evidence. The installer receives one
 explicit dedicated blank whole disk through `O3K_STORAGE_DEVICE`, verifies it
 is the exact campaign-owned guest disk, and is the only component that creates
 the PV, VG, and thin pool. Arbitrary pre-existing VG adoption remains

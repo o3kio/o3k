@@ -2,7 +2,8 @@
 
 Affected-services: installer, compute, IAM, storage, governance
 
-Status: Proposed — protected acceptance and independent architecture/security review required
+Status: Accepted — owner decision, activation requires protected integration and independent architecture/security review
+Owner acceptance: 2026-12-12, direct project-owner instruction for #1241 against main `360c133b87a8432449bf3e5161ff2970fc65d51d`
 Date: 2026-12-05
 Amends: ADR-0191, ADR-0188, SPEC-0052, contracts/openapi/remote-enrollment.yaml
 Related: ADR-0160, ADR-0165, ADR-0167, ADR-0188, ADR-0191, ADR-0193, SPEC-0020, SPEC-0052, #1241
@@ -11,16 +12,16 @@ Related: ADR-0160, ADR-0165, ADR-0167, ADR-0188, ADR-0191, ADR-0193, SPEC-0020, 
 
 SPEC-0052 requires enrollment and lifecycle qualification across up to three
 hypervisors. The current installer supports only local enrollment and fails
-closed for a remote compute role. This ADR records the proposed bounded
-authority and transport contract; it does not authorize implementation until
+closed for a remote compute role. This ADR records the owner-accepted bounded
+authority and transport contract. Further implementation and activation require
 protected acceptance and focused independent architecture/security review.
 
-The proposed decision is limited to one active controller and one to three
-enrolled EA hypervisors. Until the ADR is accepted, it does not expose the
-enrollment issuer Unix socket, enable a remote listener, or change the current
-fail-closed installer/agent roles.
+The decision is limited to one active controller and one to three
+enrolled EA hypervisors. Until both activation gates pass, keep the
+enrollment issuer Unix socket unexposed, the remote listener disabled and
+the installer and agent roles fail-closed.
 
-## Proposed transport and bootstrap authority
+## Transport and bootstrap authority
 
 For a remote host, the controller exposes an explicitly enabled HTTPS
 management listener on the configured controller address and enrollment port.
@@ -97,7 +98,7 @@ operator-controlled provisioning boundary, not an O3K API or a proxy for the
 local secret. No implementation may treat one credential as interchangeable
 with the other.
 
-## Proposed protocol
+## Protocol
 
 `POST /o3k/v1/bootstrap/init` remains controller-mediated. For the existing
 local workflow it is authenticated with the existing installation bootstrap
@@ -434,7 +435,7 @@ private keys, CSRs, and issuer socket paths are never logged or returned.
 ## Threat analysis and qualification traceability
 
 This section identifies the proposed security review surface. It adds no
-implementation authority and does not change this ADR's Proposed status.
+implementation authority or independent acceptance.
 
 | Threat / asset at risk | Contract boundary and required disposition | Required negative evidence / reviewer question | Current campaign evidence |
 |---|---|---|---|
@@ -451,13 +452,14 @@ The only currently supported enrollment path remains the existing local workflow
 Remote HTTPS init/issue/join, remote listener exposure, remote host lifecycle,
 host attestation, arbitrary enrollment, plaintext fallback and cross-cloud
 delegation remain unsupported until this contract is independently reviewed,
-accepted through protected governance, implemented and qualified.
+integrated through protected governance, implemented and qualified.
 
 Traceability is to SPEC-0052 checks 6 and 11, ADR-0188, ADR-0191, SPEC-0020,
-and the proposed API schema. On protected source 8a4605e7, PR #1300 merged
+and the proposed API schema. Historically, PR #1300 at 8a4605e7 merged
 ADR-0194 as Proposed; the only recorded approval on that PR was by its author.
-No independent review or implementation evidence is claimed. The host campaign
-therefore records checks 6 and 11 as BLOCKED, not PASS.
+That historical decision predates owner acceptance. PR #1327 disabled the
+remote entry points. Owner acceptance supplies no independent review or
+installed evidence. Checks 6 and 11 remain BLOCKED.
 
 ## Bounded remote host lifecycle contract
 
@@ -551,7 +553,7 @@ Acceptance requires the companion public contract at
 `contracts/openapi/remote-enrollment.yaml`, installer/agent identity changes
 under ADR-0188, implementation tests, protected review, and focused independent
 architecture/security review. The companion API contract is proposed with this
-ADR; neither document is accepted until protected integration. Tests must cover:
+ADR. Owner acceptance alone does not activate either contract. Tests must cover:
 
 - single-use grant and expiry;
 - every binding mismatch and conflicting identity;
