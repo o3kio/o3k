@@ -22,7 +22,11 @@ set -Eeuo pipefail
 }
 shift 2
 case "$1" in
-  net-info) [[ "$2" == "$EA_NETWORK" ]] ;;
+  net-define|net-start|net-autostart)
+    echo "$1" >>"$TMPDIR/mutations"
+    exit 93
+    ;;
+  net-info) [[ "$2" == "$EA_NETWORK" && "$MOCK_CASE" != overlapping-network ]] ;;
   net-uuid) [[ "$2" == "$EA_NETWORK" ]] && printf '%s\n' "$EA_NETWORK_UUID" ;;
   pool-info) [[ "$2" == "$EA_POOL" ]] ;;
   pool-uuid) [[ "$2" == "$EA_POOL" ]] && printf '%s\n' "${MOCK_POOL_UUID:-$EA_POOL_UUID}" ;;
@@ -88,14 +92,24 @@ run_case() {
     EA_NETWORK_UUID=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee \
     EA_POOL=ea-test-pool \
     EA_POOL_UUID=11111111-2222-4333-8444-555555555555 \
+    MOCK_CASE="$name" \
+    EA_NETWORK_BRIDGE=ea-test \
+    EA_NETWORK_GATEWAY=192.0.2.1 \
+    EA_DHCP_START=192.0.2.100 \
+    EA_DHCP_END=192.0.2.199 \
     MOCK_POOL_ACTIVE="$active" \
     MOCK_POOL_UUID="$uuid" \
     MOCK_POOL_XML="$xml" \
     MOCK_POOL_XML_FAILURE="$xml_failure" \
-    EA_NETWORK_CIDR=10.253.240.0/24 \
+    EA_NETWORK_CIDR="${7:-10.253.240.0/24}" \
     EA_NETWORK_CIDR_CHECKER="$root/tests/ea-qualification/check-network-cidr.py" \
     bash "$runner" >"$tmp/$name.out" 2>&1 || rc=$?
-  if [[ "$expected" == pass && "$rc" -ne 0 ]]; then
+  if [[ "$name" == overlapping-network ]]; then
+    if [[ -s "$tmp/mutations" ]] || ! grep -Fq 'campaign CIDR overlaps defined libvirt network' "$tmp/$name.out"; then
+      echo 'expected CIDR refusal before any network mutation' >&2
+      return 1
+    fi
+  elif [[ "$expected" == pass && "$rc" -ne 0 ]]; then
     cat "$tmp/$name.out" >&2
     echo "pool reuse case $name unexpectedly failed (rc=$rc)" >&2
     return 1
@@ -108,7 +122,7 @@ run_case() {
     echo "pool reuse case $name unexpectedly passed" >&2
     return 1
   fi
-  if [[ "$expected" == refuse ]] && ! grep -Eiq 'refusing|malformed|unexpected target' "$tmp/$name.out"; then
+  if [[ "$expected" == refuse && "$name" != overlapping-network ]] && ! grep -Eiq 'refusing|malformed|unexpected target' "$tmp/$name.out"; then
     cat "$tmp/$name.out" >&2
     echo "pool reuse case $name failed without a fail-closed diagnostic" >&2
     return 1
@@ -117,6 +131,7 @@ run_case() {
 }
 
 run_case multiline-valid pass yes 11111111-2222-4333-8444-555555555555 "$valid_xml"
+run_case overlapping-network refuse yes 11111111-2222-4333-8444-555555555555 "$valid_xml" 0 192.0.2.0/24
 run_case inactive refuse no 11111111-2222-4333-8444-555555555555 "$valid_xml"
 run_case uuid-mismatch refuse yes 99999999-2222-4333-8444-555555555555 "$valid_xml"
 

@@ -2,11 +2,14 @@
 set -Eeuo pipefail
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 helper="$root_dir/tests/ea-qualification/check-network-cidr.py"
-probe_line="$(grep -n 'check-network-cidr.py' "$root_dir/tests/ea-qualification/ea-testlab.sh" | head -1 | cut -d: -f1)"
-define_line="$(grep -n 'virsh net-define' "$root_dir/tests/ea-qualification/ea-testlab.sh" | head -1 | cut -d: -f1)"
-start_line="$(grep -n 'virsh net-start' "$root_dir/tests/ea-qualification/ea-testlab.sh" | head -1 | cut -d: -f1)"
-(( probe_line < define_line && probe_line < start_line )) || {
-  echo 'CIDR probe is not before libvirt network mutation' >&2
+# Check the invocation, not the earlier default path assignment.
+awk '
+  /^[[:space:]]*python3 "\$cidr_checker" "\$EA_NETWORK_CIDR"/ { probe = NR }
+  /^[[:space:]]*virsh_system net-define / { define = NR; if (!probe) bad = 1 }
+  /^[[:space:]]*virsh_system net-start / { start = NR; if (!probe) bad = 1 }
+  END { if (!probe || !define || !start || bad) exit 1 }
+' "$root_dir/tests/ea-qualification/ea-testlab.sh" || {
+  echo 'Missing CIDR probe or network commands, or mutation precedes probe' >&2
   exit 1
 }
 work="$(mktemp -d)"
