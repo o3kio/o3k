@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::{StoreError, VolumeAttachmentRecord, VolumeAttachmentRepository};
@@ -18,6 +19,29 @@ impl VolumeAttachmentRepository for PostgresStore {
         let srv_id_str = record.server_id.to_string();
         let vol_id_str = record.volume_id.to_string();
         let op_id_str = record.operation_id.map(|id| id.to_string());
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let resource = sqlx::query("SELECT observed_state FROM resources WHERE id=$1 FOR UPDATE")
+            .bind(&srv_id_str)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?
+            .ok_or(StoreError::ResourceNotFound)?;
+        let observed_state: String = resource
+            .try_get("observed_state")
+            .map_err(StoreError::Database)?;
+        if observed_state == "deleted" {
+            return Err(StoreError::VolumeAttachmentConflict);
+        }
+        let deleting: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM operations WHERE resource_id=$1 AND kind='lifecycle:delete' AND state NOT IN ('succeeded','failed') LIMIT 1",
+        )
+        .bind(&srv_id_str)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(StoreError::Database)?;
+        if deleting.is_some() {
+            return Err(StoreError::VolumeAttachmentConflict);
+        }
 
         sqlx::query(
             "INSERT INTO volume_attachments (id, server_id, volume_id, device, tag, delete_on_termination, created_at, status, operation_id, idempotency_key, cinder_attachment_id, connector_host, connector_ip, connector_initiator, driver_volume_type, target_iqn, target_portal, target_lun, connection_info_digest, error)
@@ -43,9 +67,10 @@ impl VolumeAttachmentRepository for PostgresStore {
         .bind(record.target_lun.map(|l| l as i32))
         .bind(&record.connection_info_digest)
         .bind(&record.error)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(map_pg_error)?;
+        tx.commit().await.map_err(StoreError::Database)?;
         Ok(())
     }
 

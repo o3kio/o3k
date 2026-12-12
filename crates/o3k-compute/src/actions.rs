@@ -304,6 +304,12 @@ impl ComputeService {
         if resource.project_id != auth.effective_scope().id().as_str() {
             return Err(ComputeError::NotFound);
         }
+        self.reject_delete_with_live_native_attachments(
+            auth.effective_scope().id().as_str(),
+            id,
+            &resource.observed_state,
+        )
+        .await?;
         let operation_id = Uuid::new_v5(
             &Uuid::NAMESPACE_URL,
             format!(
@@ -320,7 +326,13 @@ impl ComputeService {
                 LifecycleAction::Delete,
                 &context,
             )
-            .await?;
+            .await
+            .map_err(|error| match error {
+                ReconcileError::Store(StoreError::VolumeAttachmentConflict) => {
+                    ComputeError::Conflict
+                }
+                other => ComputeError::Reconcile(other),
+            })?;
         let replayed = match acceptance {
             o3k_store::CanonicalAcceptanceOutcome::Conflict => return Err(ComputeError::Conflict),
             o3k_store::CanonicalAcceptanceOutcome::ExistingEquivalent {
@@ -371,10 +383,54 @@ impl ComputeService {
     }
 
     pub async fn delete_server(&self, project_id: &str, id: ServerId) -> Result<(), ComputeError> {
+        let resource =
+            self.store
+                .get_resource(id.as_uuid())
+                .await
+                .map_err(|error| match error {
+                    StoreError::ResourceNotFound => ComputeError::NotFound,
+                    other => ComputeError::Store(other),
+                })?;
+        if resource.project_id != project_id {
+            return Err(ComputeError::NotFound);
+        }
+        self.reject_delete_with_live_native_attachments(project_id, id, &resource.observed_state)
+            .await?;
         let state = self
             .delete_server_with_accepted_operation(project_id, id, None)
             .await?;
         if state != o3k_store::OperationState::Succeeded {
+            return Err(ComputeError::Conflict);
+        }
+        Ok(())
+    }
+
+    /// EA rejects deletion while any native attachment is not durably
+    /// detached. This check is deliberately before lifecycle-operation
+    /// acceptance so the conflict leaves server, attachment, and volume state
+    /// unchanged. Already-deleted resources retain the replay cleanup seat for
+    /// recovery of a previously committed terminal delete.
+    async fn reject_delete_with_live_native_attachments(
+        &self,
+        project_id: &str,
+        id: ServerId,
+        observed_state: &str,
+    ) -> Result<(), ComputeError> {
+        if server_state_from_storage(observed_state).map_err(ComputeError::Store)?
+            == ServerState::Deleted
+        {
+            return Ok(());
+        }
+        let attachments = self.store.list_volume_attachments(id.as_uuid()).await?;
+        if attachments
+            .iter()
+            .any(|attachment| attachment.status != "detached")
+        {
+            tracing::debug!(
+                server_id = %id,
+                project_id,
+                "server deletion rejected while native volume attachments remain live"
+            );
             return Err(ComputeError::Conflict);
         }
         Ok(())
@@ -503,6 +559,9 @@ impl ComputeService {
                     .await
                 {
                     Ok(_) | Err(ReconcileError::Store(StoreError::ResourceAlreadyExists)) => {}
+                    Err(ReconcileError::Store(StoreError::VolumeAttachmentConflict)) => {
+                        return Err(ComputeError::Conflict);
+                    }
                     Err(error) => return Err(ComputeError::Reconcile(error)),
                 }
             }
@@ -607,6 +666,9 @@ impl ComputeService {
                 .await
             {
                 Ok(_) | Err(ReconcileError::Store(StoreError::ResourceAlreadyExists)) => {}
+                Err(ReconcileError::Store(StoreError::VolumeAttachmentConflict)) => {
+                    return Err(ComputeError::Conflict);
+                }
                 Err(error) => return Err(ComputeError::Reconcile(error)),
             }
         }

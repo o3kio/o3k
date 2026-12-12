@@ -192,6 +192,9 @@ impl AttachmentOrchestrator {
             error: None,
         };
         if let Err(error) = self.store.insert_volume_attachment(&record).await {
+            if matches!(&error, o3k_store::StoreError::VolumeAttachmentConflict) {
+                return Err(ComputeError::Conflict);
+            }
             // The durable schema enforces one attachment per volume across
             // servers and projects. Resolve the existing attachment's owner
             // before answering: a same-project conflict is surfaced as 409

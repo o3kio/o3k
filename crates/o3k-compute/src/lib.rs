@@ -783,17 +783,16 @@ pub struct ComputeService {
 #[derive(Clone)]
 pub struct ProviderBackend(Arc<dyn ComputeProvider>);
 
-/// Releases the native volume attachments of a server reaching terminal
-/// deletion. Implemented by the composition root against the durable
-/// storage attachment workflow, so a server delete drives each live
-/// attachment through the same fenced detach/terminate path as an explicit
-/// detach (observe-before-destructive, deterministic command identity so a
-/// replayed delete never double-detaches). A server delete releases
-/// attachments only — the volumes themselves are never deleted.
+/// Reconciles native volume attachments after a server is already durably
+/// deleted. New server deletes reject live attachments before lifecycle
+/// acceptance; this callback is retained for retries of terminal outcomes
+/// committed before that guard existed. The composition root uses the same
+/// fenced storage detach workflow as an explicit detach. Volumes are never
+/// deleted here.
 #[async_trait]
 pub trait NativeVolumeAttachmentReleaser: Send + Sync {
-    /// Drive every live native volume attachment of `server_id` through the
-    /// storage release workflow and return once each has terminated.
+    /// Drive any remaining native attachment of `server_id` through storage
+    /// reconciliation and return once the persisted cleanup has terminated.
     async fn release_server_volume_attachments(
         &self,
         project_id: &str,
@@ -2233,6 +2232,188 @@ mod tests {
                 .push((project_id.to_owned(), server_id));
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn delete_server_with_live_native_attachment_conflicts_without_mutation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use o3k_store::VolumeAttachmentRecord;
+
+        let releaser = Arc::new(RecordingVolumeReleaser::default());
+        let service = service("delete-attached-volume")
+            .await?
+            .with_volume_attachment_releaser(releaser.clone());
+        let flavor = service.flavors()[0].id;
+        let server = service
+            .create_server(
+                "project-a",
+                "server-with-attached-volume".to_owned(),
+                "image-1".to_owned(),
+                flavor,
+                vec!["network-1".to_owned()],
+                "delete-attached-volume".to_owned(),
+            )
+            .await?;
+        let attachment = VolumeAttachmentRecord {
+            id: Uuid::now_v7(),
+            server_id: server.id.as_uuid(),
+            volume_id: Uuid::now_v7(),
+            device: "/dev/vdb".to_owned(),
+            tag: None,
+            delete_on_termination: false,
+            created_at: "2026-12-12T00:00:00Z".to_owned(),
+            status: "attached".to_owned(),
+            operation_id: None,
+            idempotency_key: Some("attached-delete-regression".to_owned()),
+            cinder_attachment_id: None,
+            connector_host: None,
+            connector_ip: None,
+            connector_initiator: None,
+            driver_volume_type: None,
+            target_iqn: None,
+            target_portal: None,
+            target_lun: None,
+            connection_info_digest: None,
+            error: None,
+        };
+        service.store.insert_volume_attachment(&attachment).await?;
+        let before = service.store.get_resource(server.id.as_uuid()).await?;
+
+        let result = service.delete_server("project-a", server.id).await;
+
+        assert!(matches!(result, Err(ComputeError::Conflict)));
+        let after = service.store.get_resource(server.id.as_uuid()).await?;
+        assert_eq!(
+            after, before,
+            "rejected deletion must not mutate the server"
+        );
+        assert_eq!(
+            service
+                .store
+                .get_volume_attachment_by_id(attachment.id)
+                .await?,
+            Some(attachment.clone()),
+            "rejected deletion must preserve the attached volume record"
+        );
+
+        let auth = test_compute_auth("project-a", "user-a", "member");
+        let context = o3k_reconciler::CanonicalMutationContext::new(
+            ActionId::new("compute", "DeleteServer")?,
+            "user-a".to_owned(),
+            auth.effective_scope().clone(),
+            None,
+            "canonical-delete-attached-volume".to_owned(),
+            serde_json::json!({"resource_id": server.id.to_string()}),
+        )?;
+        let canonical = service
+            .delete_server_for_auth_canonical(&auth, server.id, context)
+            .await;
+        assert!(matches!(canonical, Err(ComputeError::Conflict)));
+        assert_eq!(
+            service.store.get_resource(server.id.as_uuid()).await?,
+            before,
+            "canonical rejection must precede lifecycle-operation acceptance"
+        );
+        assert_eq!(
+            service
+                .store
+                .get_volume_attachment_by_id(attachment.id)
+                .await?,
+            Some(attachment),
+        );
+        assert!(
+            releaser
+                .calls
+                .lock()
+                .map_err(|_| ComputeError::Conflict)?
+                .is_empty(),
+            "rejected deletion must not dispatch attachment release"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn concurrent_server_delete_and_volume_attach_admission_are_serialized()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use o3k_store::VolumeAttachmentRecord;
+
+        let service = service("delete-attach-admission-race").await?;
+        let server = service
+            .create_server(
+                "project-a",
+                "server-delete-attach-race".to_owned(),
+                "image-1".to_owned(),
+                service.flavors()[0].id,
+                vec!["network-1".to_owned()],
+                "delete-attach-race-create".to_owned(),
+            )
+            .await?;
+        let attachment = VolumeAttachmentRecord {
+            id: Uuid::now_v7(),
+            server_id: server.id.as_uuid(),
+            volume_id: Uuid::now_v7(),
+            device: "/dev/vdb".to_owned(),
+            tag: None,
+            delete_on_termination: false,
+            created_at: "2026-12-12T00:00:00Z".to_owned(),
+            status: "validated".to_owned(),
+            operation_id: Some(Uuid::now_v7()),
+            idempotency_key: Some("concurrent-delete-attach-race".to_owned()),
+            cinder_attachment_id: None,
+            connector_host: None,
+            connector_ip: None,
+            connector_initiator: None,
+            driver_volume_type: None,
+            target_iqn: None,
+            target_portal: None,
+            target_lun: None,
+            connection_info_digest: None,
+            error: None,
+        };
+        let auth = test_compute_auth("project-a", "user-a", "member");
+        let context = o3k_reconciler::CanonicalMutationContext::new(
+            ActionId::new("compute", "DeleteServer")?,
+            "user-a".to_owned(),
+            auth.effective_scope().clone(),
+            None,
+            "concurrent-delete-attach-race".to_owned(),
+            serde_json::json!({"resource_id": server.id.to_string()}),
+        )?;
+        let operation_id = Uuid::now_v7();
+
+        let (delete, attach) = tokio::join!(
+            service.journal.begin_canonical_lifecycle(
+                server.id.as_uuid(),
+                operation_id,
+                LifecycleAction::Delete,
+                &context,
+            ),
+            service.store.insert_volume_attachment(&attachment),
+        );
+        let delete_accepted = matches!(
+            delete,
+            Ok(o3k_store::CanonicalAcceptanceOutcome::Created { .. })
+        );
+        let attach_accepted = attach.is_ok();
+        assert!(
+            !(delete_accepted && attach_accepted),
+            "delete and attachment admission must not both commit"
+        );
+        if delete_accepted {
+            assert!(matches!(
+                attach,
+                Err(o3k_store::StoreError::VolumeAttachmentConflict)
+            ));
+        } else {
+            assert!(matches!(
+                delete,
+                Err(o3k_reconciler::ReconcileError::Store(
+                    o3k_store::StoreError::VolumeAttachmentConflict
+                ))
+            ));
+            assert!(attach_accepted);
+        }
+        Ok(())
     }
 
     #[tokio::test]
