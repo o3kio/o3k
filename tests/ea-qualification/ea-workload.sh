@@ -322,12 +322,16 @@ run() {
   image_token="$(openstack token issue -f value -c id)"
   IMAGE_CFG="$(mktemp)"
   chmod 0600 "$IMAGE_CFG"
-  printf 'header = "X-Auth-Token: %s"\nheader = "Content-Type: application/json"\n' \
+  # Keep the auth config free of Content-Type so each request sends exactly
+  # the media type required by its endpoint. Curl retains config-file headers
+  # when additional -H options are supplied; the upload must not inherit JSON.
+  printf 'header = "X-Auth-Token: %s"\n' \
     "$image_token" >"$IMAGE_CFG"
   image_metadata="$(jq -cn --arg name "${PREFIX}-image" \
     '{name:$name,disk_format:"qcow2",container_format:"bare",visibility:"private"}')"
   if ! curl --config "$IMAGE_CFG" --fail-with-body --silent --show-error \
-    -X POST "$image_endpoint/images" --data "$image_metadata" >"$OUT/image-create.json"; then
+    -X POST "$image_endpoint/images" -H 'Content-Type: application/json' \
+    --data "$image_metadata" >"$OUT/image-create.json"; then
     rm -f -- "$IMAGE_CFG"
     IMAGE_CFG=""
     unset image_token
@@ -338,7 +342,6 @@ run() {
   printf '%s\n' "$image_sha" >"$OUT/image.sha256"
   if ! curl --config "$IMAGE_CFG" --fail-with-body --silent --show-error \
     -X PUT "$image_endpoint/images/$image_id/file" \
-    -H 'Content-Type:' \
     -H 'Content-Type: application/octet-stream' --data-binary "@$image_file" \
     >"$OUT/image-upload.json"; then
     rm -f -- "$IMAGE_CFG"

@@ -43,12 +43,71 @@ grep -Fq 'wait_openstack_absent network' "$script"
 grep -Fq 'wait_openstack_absent image' "$script"
 grep -Fq 'image_endpoint="${O3K_IMAGE_ENDPOINT:-${OS_IMAGE_ENDPOINT:-http://127.0.0.1:18080/v2}}"' "$script"
 grep -Fq 'image_token="$(openstack token issue -f value -c id)"' "$script"
-grep -Fq 'image_endpoint/images" --data "$image_metadata"' "$script"
+grep -Fq 'image_endpoint/images" -H '\''Content-Type: application/json'\''' "$script"
 grep -Eq 'printf .*image_id.*>"\$OUT/image\.id"' "$script"
 grep -Fq 'image_endpoint/images/$image_id/file' "$script"
 grep -Fq -- '--data-binary "@$image_file"' "$script"
-grep -Fq -- "-H 'Content-Type:'" "$script"
 grep -Fq -- "-H 'Content-Type: application/octet-stream'" "$script"
+python3 - "$script" <<'PY'
+import http.server
+import pathlib
+import subprocess
+import sys
+import tempfile
+import threading
+
+source = open(sys.argv[1], encoding="utf-8").read()
+start = source.index("local image_token image_metadata")
+end = source.index('rm -f -- "$IMAGE_CFG"\n  IMAGE_CFG=""\n  unset image_token', start)
+upload = source[start:end]
+assert 'printf \'header = "X-Auth-Token: %s"\\n\'' in upload
+assert 'header = "Content-Type: application/json"' not in upload
+assert '-H \'Content-Type: application/json\' \\\n    --data "$image_metadata"' in upload
+assert '-H \'Content-Type: application/octet-stream\' --data-binary "@$image_file"' in upload
+assert "-H 'Content-Type:'" not in upload
+
+received = []
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def _capture(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        self.rfile.read(length)
+        received.append(tuple(self.headers.get_all("Content-Type") or ()))
+        self.send_response(204)
+        self.end_headers()
+
+    do_POST = _capture
+    do_PUT = _capture
+
+    def log_message(self, *_args):
+        pass
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+thread = threading.Thread(target=lambda: [server.handle_request() for _ in range(2)], daemon=True)
+thread.start()
+with tempfile.TemporaryDirectory() as temp_dir:
+    directory = pathlib.Path(temp_dir)
+    config = directory / "curl.conf"
+    body = directory / "image.bin"
+    config.write_text('header = "X-Auth-Token: redacted-test-token"\n', encoding="utf-8")
+    body.write_bytes(b"bounded image payload")
+    base = f"http://127.0.0.1:{server.server_port}"
+    subprocess.run(
+        ["curl", "--silent", "--show-error", "--config", str(config), "-X", "POST",
+         f"{base}/images", "-H", "Content-Type: application/json", "--data", "{}"],
+        check=True,
+    )
+    subprocess.run(
+        ["curl", "--silent", "--show-error", "--config", str(config), "-X", "PUT",
+         f"{base}/images/id/file", "-H", "Content-Type: application/octet-stream",
+         "--data-binary", f"@{body}"],
+        check=True,
+    )
+thread.join(timeout=5)
+server.server_close()
+assert not thread.is_alive(), "curl header probe server did not stop"
+assert received == [("application/json",), ("application/octet-stream",)], received
+PY
 if grep -Fq 'openstack image create "${PREFIX}-image" --file' "$script"; then
   echo 'workload helper must record metadata image IDs before binary upload' >&2
   exit 1
