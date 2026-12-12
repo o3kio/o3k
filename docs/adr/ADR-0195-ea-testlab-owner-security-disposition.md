@@ -1,39 +1,37 @@
 # ADR-0195 — Owner security disposition for the #1241 development lab
 
 Affected-services: governance, installer, storage, compute
-Status: Proposed
+Status: Accepted — owner-approved review sequence, activation remains gated
 Date: 2026-12-12
 Related: ADR-0191, ADR-0193, ADR-0194, SPEC-0052, #1241
 
 ## Decision record
 
-On 2026-12-12 the project owner gave explicit owner-level security approval
-for the current #1241 campaign and requested a three-domain run. The owner
-also requested an override of the pending security gate. This records the
-owner's risk decision. Independent security acceptance under ADR-0191 §6
-remains outstanding.
+On 2026-12-12 the project owner approved the security disposition and
+the review sequence below for the three-domain #1241 development lab.
+PR #1328 recorded owner acceptance of ADR-0193 and ADR-0194.
+Independent security review under ADR-0191 §6 remains outstanding.
 
-The reviewed scope requested here is protected source
+This decision covers the development artifact built from protected source
 `385cd060783e774a41f72e285ed954be28f1af07`, tree
-`94a8e995f2ab08002e333aff4d849e2d11dee7fa`. PR #1328 recorded owner
-acceptance of the designs. ADR-0191 §6 requires independent security review.
-ADR-0193 and ADR-0194 require it before activation. The owner request conflicts
-with those terms. This proposal has no activation authority.
+`94a8e995f2ab08002e333aff4d849e2d11dee7fa`.
 
-## Proposed limited change
+## Owner-approved decision
 
-Allow the team to collect disposable installation evidence before final
-independent disposition of the complete EA design. To change the review
-sequence, the protected decision must explicitly amend ADR-0191 §6,
-ADR-0193 activation terms (§§3–4) and the SPEC-0052 activation paragraph. Apply the current
-independent review rule to the change itself. Require a qualified reviewer
-to resolve the ADR-0193 device identity, locking, durability and recovery
-questions before any disk mutation. Keep the existing rules in force until
-the amendment is accepted through protected review and integrated. The
-disposable installation may begin only after both that integration and the
-focused independent storage disposition.
+The owner approves collecting evidence from one disposable installation
+before independent review of the entire EA design concludes. For this run
+only, the following sequence applies to ADR-0191 §6, ADR-0193 §§3–4 and
+the SPEC-0052 activation requirements.
 
-Limit any such authorization to one fresh installation on the controller
+1. Complete focused independent review of this change and integrate it
+   through the protected branch process.
+2. Obtain a qualified independent storage review resolving the ADR-0193
+   device identity, locking, durability and recovery questions.
+3. After both gates pass, repeat the admission checks below before any
+   disk mutation. Keep the existing activation restrictions in force
+   until then.
+
+The owner authorizes one fresh installation on the controller
 of run `ea12411212b` with two compute guests reserved for subsequent tests.
 The controller UUID is `dfd64592-a92c-48bc-835a-58b0ecdb34aa`.
 Pin the development archive to SHA-256
@@ -46,8 +44,8 @@ both 35 GiB reserves immediately before installation. Only the authenticated
 installer may initialize storage. Stop on mismatch or unknown outcome.
 Preserve the transaction journal and observe durable state before retry.
 
-The authorization expires on completion, campaign retirement, source or
-artifact change, or a failed admission check. Preserve all prior evidence.
+The authorization expires on completion, campaign retirement, a change to
+the pinned build source or artifact, or a failed admission check. Preserve all prior evidence.
 
 ## Unchanged boundaries
 
@@ -66,4 +64,4 @@ Record the independent reviewer's qualifications, source, findings, evidence,
 scope and disposition in #1241 or the protected PR. Check the ADR index and
 governance tests. Require the existing admission and disk-ownership checks,
 installer negative matrix and live canary comparison. Retain all failures
-and document any unrun checks. No runtime change accompanies this proposal.
+and document any unrun checks. No runtime change accompanies this decision.
