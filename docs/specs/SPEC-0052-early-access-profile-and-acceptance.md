@@ -273,12 +273,12 @@ automatic evacuation, live migration, enterprise SLA, or general DR.
 These are not unconditional dependencies of a supported EA release. The owner
 may prioritize them without changing the existing profile unless a new
 accepted ADR or profile amendment makes them mandatory.
-### Owner-approved proposed amendment: installer-managed fresh native storage
+### Installer-managed fresh native storage
 
-ADR-0193 records the project owner's approved direction for transaction v2;
-its independent architecture/security review and protected governance merge
-are still pending. Until that review is complete, this section is a proposal,
-not an accepted release contract.
+The owner accepted ADR-0193 and ADR-0194 on 2026-12-12 for #1241.
+Both decisions require protected integration and focused independent
+architecture/security review before activation. Owner acceptance grants
+no installed evidence credit or release approval.
 
 For fresh EA installation, the operator explicitly selects one dedicated
 blank whole disk. The authenticated installer, and only the installer,
@@ -303,15 +303,14 @@ external data is preserved.
 The qualification helper proves the domain UUID and guest disk mapping against
 the campaign ownership record, verifies artifact admission and blank-disk
 state, then passes the selected device to the installer. It performs no LVM
-mutation. This proposed contract does not alter C1, non-EA profiles, storage
+mutation. This decision does not alter C1, non-EA profiles, storage
 executor authority, or the EA topology. Independent review, protected CI, and
 real-host install/continuation/foreign-state evidence remain release gates.
 
-### Proposed ADR-0193 acceptance detail: storage transaction and negative tests
+### ADR-0193 acceptance detail: storage transaction and negative tests
 
 The owner has directed installer-managed native storage to be an EA
-requirement. ADR-0193 remains Proposed pending protected acceptance and
-independent architecture/security review. Its accepted form must bind the
+requirement. ADR-0193 requires the installer to bind the
 explicitly selected whole disk by canonical path, opened device identity,
 `dev_t`, sysfs identity, and a unique stable serial/WWN; serialize O3K
 installer transactions; recheck identity immediately before every mutation;
@@ -377,7 +376,7 @@ consistency checks. Independent architecture and security reviewers must
 approve the authority boundary and failure-category mapping before
 implementation.
 
-The normative acceptance proposal is: use a root-owned mode-`0700` dedicated
+The installer must use a root-owned mode-`0700` dedicated
 transaction directory at `<config>/storage/.transaction` and one stable
 regular root-owned mode-`0600` lock file at
 `<config>/storage/.transaction/o3k-storage-transaction.lock`, opened without
@@ -416,14 +415,14 @@ boundaries, every rejected output/UUID form, duplicate or extra LVM rows,
 unknown outcomes before/after each mutation, and typed rebuild rejection of
 foreign/ambiguous/wildcard/force targets. Evidence maps to SPEC-0052 checks 3,
 14, and 16 and records the exact candidate/artifact identity. These are
-proposed minimums pending independent architecture and security decisions.
+owner-accepted minimums subject to independent architecture/security review.
 
-### Proposed ADR-0194 EA dependency decision
+### ADR-0194 EA dependency decision
 
 The existing supported installer enrollment is local to the installed host.
 It does not satisfy mandatory three-host placement or remote-host replacement.
 Therefore remote enrollment remains required for this SPEC-0052 scope. ADR-0194
-must be accepted before implementation and must define credential issuance
+defines credential issuance
 and delivery, listener enablement and TLS/mTLS, server-derived installation
 authority, durable attempt/grant/provider transactions, replay behavior,
 unknown outcomes, crash recovery, credential/certificate expiry and rotation,
@@ -473,7 +472,7 @@ The controller's local bootstrap secret and root-only issuer socket must never
 be exposed to remote hosts or over a network listener. If the owner later
 chooses to defer remote enrollment, that requires a protected profile change
 that also replaces the three-host and remote replacement acceptance criteria;
-this proposal does not silently reduce them.
+these requirements remain in force.
 
 ### Check 12 IAM qualification contract
 
