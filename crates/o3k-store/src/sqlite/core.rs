@@ -1292,8 +1292,24 @@ impl SqliteStore {
                 validate_canonical_resource_acceptance(&existing_resource, &durable, &existing_canonical, &replay)?;
                 return Ok(CanonicalAcceptanceOutcome::ExistingEquivalent { operation_id, resource_id: durable.resource_id });
             }
+            // SQLite's BEGIN IMMEDIATE above serializes new delete admission
+            // with native attachment admission. Keep the conflict check and
+            // canonical-operation insert in one write transaction. Existing
+            // idempotent delete replays keep their cleanup seat above.
             let persisted = resource_from_row(&sqlx::query("SELECT * FROM resources WHERE id=?").bind(operation.resource_id.to_string()).fetch_one(&mut *connection).await.map_err(StoreError::Database)?)?;
             validate_canonical_resource_acceptance(&persisted, operation, canonical, request)?;
+            if operation.kind == "lifecycle:delete" && persisted.observed_state != "deleted" {
+                let live_attachment: Option<i64> = sqlx::query_scalar(
+                    "SELECT 1 FROM volume_attachments WHERE server_id=? AND status <> 'detached' LIMIT 1",
+                )
+                .bind(operation.resource_id.to_string())
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(StoreError::Database)?;
+                if live_attachment.is_some() {
+                    return Err(StoreError::VolumeAttachmentConflict);
+                }
+            }
             insert_sqlite_canonical_acceptance(&mut connection, operation, canonical, request).await?;
             Ok(CanonicalAcceptanceOutcome::Created { operation_id: operation.id, resource_id: operation.resource_id })
         }.await;
@@ -1973,6 +1989,53 @@ impl DurableStore for SqliteStore {
     }
 
     async fn insert_operation(&self, operation: &OperationRecord) -> Result<(), StoreError> {
+        if operation.kind == "lifecycle:delete" {
+            let mut connection = self.pool.acquire().await.map_err(StoreError::Database)?;
+            sqlx::query("BEGIN IMMEDIATE")
+                .execute(&mut *connection)
+                .await
+                .map_err(StoreError::Database)?;
+            let outcome = async {
+                let resource_state: String = sqlx::query_scalar(
+                    "SELECT observed_state FROM resources WHERE id=?",
+                )
+                .bind(operation.resource_id.to_string())
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(StoreError::Database)?
+                .ok_or(StoreError::ResourceNotFound)?;
+                if resource_state == "deleted" {
+                    return Err(StoreError::VolumeAttachmentConflict);
+                }
+                let live_attachment: Option<i64> = sqlx::query_scalar(
+                    "SELECT 1 FROM volume_attachments WHERE server_id=? AND status <> 'detached' LIMIT 1",
+                )
+                .bind(operation.resource_id.to_string())
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(StoreError::Database)?;
+                if live_attachment.is_some() {
+                    return Err(StoreError::VolumeAttachmentConflict);
+                }
+                sqlx::query("INSERT INTO operations (id, resource_id, kind, state, provider_operation_id, error_category, error_message) VALUES (?, ?, ?, ?, ?, ?, ?)")
+                    .bind(operation.id.to_string())
+                    .bind(operation.resource_id.to_string())
+                    .bind(&operation.kind)
+                    .bind(operation.state.as_str())
+                    .bind(&operation.provider_operation_id)
+                    .bind(&operation.error_category)
+                    .bind(&operation.error_message)
+                    .execute(&mut *connection)
+                    .await
+                    .map_err(|error| match error {
+                        sqlx::Error::Database(ref database) if database.is_unique_violation() => StoreError::ResourceAlreadyExists,
+                        other => StoreError::Database(other),
+                    })?;
+                Ok(())
+            }
+            .await;
+            return Self::commit_or_rollback(&mut connection, outcome).await;
+        }
         let result = sqlx::query("INSERT INTO operations (id, resource_id, kind, state, provider_operation_id, error_category, error_message) VALUES (?, ?, ?, ?, ?, ?, ?)")
             .bind(operation.id.to_string())
             .bind(operation.resource_id.to_string())

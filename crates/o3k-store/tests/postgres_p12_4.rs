@@ -4,7 +4,8 @@ use o3k_store::ResourceRelationshipRecord;
 use o3k_store::{
     CanonicalAcceptanceOutcome, CanonicalOperationLifecycleUpdate, CanonicalOperationRecord,
     DurableStore, IdempotencyReservation, IdempotencyReservationRequest, OperationRecord,
-    OperationState, PostgresStore, ResourceRecord, StoreError,
+    OperationState, PostgresStore, ResourceRecord, StoreError, VolumeAttachmentRecord,
+    VolumeAttachmentRepository,
 };
 use serde_json::json;
 use sqlx::Row;
@@ -187,6 +188,113 @@ async fn postgres_p12_3_canonical_resource_and_lifecycle_acceptance() {
         )
         .is_ok()
     );
+}
+
+#[tokio::test]
+#[ignore = "requires the mandatory PostgreSQL P12.3/P12.4 CI job"]
+async fn postgres_delete_and_native_attachment_admission_conflict_atomically() {
+    let _database_guard = TEST_DATABASE_LOCK.lock().await;
+    let _advisory_guard = acquire_database_guard(&url()).await;
+    let store = PostgresStore::connect(&url()).await.expect("connect");
+    store.clean_tables_for_testing().await.expect("clean");
+
+    let resource_id = Uuid::now_v7();
+    let mut server = resource(resource_id, "project-delete-attach");
+    server.observed_state = "active".to_owned();
+    store.insert_resource(&server).await.expect("insert server");
+    let attachment_id = Uuid::now_v7();
+    let attachment = VolumeAttachmentRecord {
+        id: attachment_id,
+        server_id: resource_id,
+        volume_id: Uuid::now_v7(),
+        device: "/dev/vdb".to_owned(),
+        tag: None,
+        delete_on_termination: false,
+        created_at: "2026-12-12T00:00:00Z".to_owned(),
+        status: "attached".to_owned(),
+        operation_id: None,
+        idempotency_key: Some("pg-delete-attach-admission".to_owned()),
+        cinder_attachment_id: None,
+        connector_host: None,
+        connector_ip: None,
+        connector_initiator: None,
+        driver_volume_type: None,
+        target_iqn: None,
+        target_portal: None,
+        target_lun: None,
+        connection_info_digest: None,
+        error: None,
+    };
+    store
+        .insert_volume_attachment(&attachment)
+        .await
+        .expect("insert live attachment");
+
+    let operation_id = Uuid::now_v7();
+    let operation = OperationRecord {
+        id: operation_id,
+        resource_id,
+        kind: "lifecycle:delete".to_owned(),
+        state: OperationState::Pending,
+        provider_operation_id: None,
+        error_category: None,
+        error_message: None,
+    };
+    let canonical = CanonicalOperationRecord {
+        id: operation_id,
+        service: "compute".to_owned(),
+        action: "compute:DeleteServer".to_owned(),
+        actor: "user-delete-attach".to_owned(),
+        owner_scope: "project-delete-attach".to_owned(),
+        resource_type: "compute:server".to_owned(),
+        resource_id: Some(resource_id.to_string()),
+        state: OperationState::Pending,
+        attempt: 0,
+        created_at: "2026-12-12T00:00:00Z".to_owned(),
+        started_at: None,
+        finished_at: None,
+        error: None,
+        request_id: None,
+    };
+    let request = IdempotencyReservationRequest::from_semantics(
+        "project-delete-attach",
+        "compute:DeleteServer",
+        "delete-live-attachment",
+        "compute:server",
+        Some(&resource_id.to_string()),
+        &json!({"resource_id": resource_id}),
+        operation_id,
+    )
+    .expect("valid delete reservation");
+    assert!(matches!(
+        store
+            .create_or_replay_canonical_lifecycle_operation(&operation, &canonical, &request)
+            .await,
+        Err(StoreError::VolumeAttachmentConflict)
+    ));
+
+    store
+        .update_volume_attachment_phase(attachment_id, "detached", None)
+        .await
+        .expect("detach attachment");
+    assert!(matches!(
+        store
+            .create_or_replay_canonical_lifecycle_operation(&operation, &canonical, &request)
+            .await
+            .expect("accept delete after detach"),
+        CanonicalAcceptanceOutcome::Created { .. }
+    ));
+
+    let racing_attachment = VolumeAttachmentRecord {
+        id: Uuid::now_v7(),
+        volume_id: Uuid::now_v7(),
+        status: "validated".to_owned(),
+        ..attachment
+    };
+    assert!(matches!(
+        store.insert_volume_attachment(&racing_attachment).await,
+        Err(StoreError::VolumeAttachmentConflict)
+    ));
 }
 fn resource(id: Uuid, project: &str) -> ResourceRecord {
     ResourceRecord {

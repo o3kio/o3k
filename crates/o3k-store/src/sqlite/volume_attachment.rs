@@ -9,39 +9,68 @@ impl SqliteStore {
         &self,
         record: &VolumeAttachmentRecord,
     ) -> Result<(), StoreError> {
-        let result = sqlx::query(
-            "INSERT INTO volume_attachments (id, server_id, volume_id, device, tag, delete_on_termination, created_at, status, operation_id, idempotency_key, cinder_attachment_id, connector_host, connector_ip, connector_initiator, driver_volume_type, target_iqn, target_portal, target_lun, connection_info_digest, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(record.id.to_string())
-        .bind(record.server_id.to_string())
-        .bind(record.volume_id.to_string())
-        .bind(&record.device)
-        .bind(&record.tag)
-        .bind(if record.delete_on_termination { 1 } else { 0 })
-        .bind(&record.created_at)
-        .bind(&record.status)
-        .bind(record.operation_id.map(|id| id.to_string()))
-        .bind(&record.idempotency_key)
-        .bind(&record.cinder_attachment_id)
-        .bind(&record.connector_host)
-        .bind(&record.connector_ip)
-        .bind(&record.connector_initiator)
-        .bind(&record.driver_volume_type)
-        .bind(&record.target_iqn)
-        .bind(&record.target_portal)
-        .bind(record.target_lun.map(i64::from))
-        .bind(&record.connection_info_digest)
-        .bind(&record.error)
-        .execute(&self.pool)
-        .await;
-
-        match result {
-            Ok(_) => Ok(()),
-            Err(sqlx::Error::Database(err)) if err.is_unique_violation() => {
-                Err(StoreError::ResourceAlreadyExists)
+        let mut connection = self.pool.acquire().await.map_err(StoreError::Database)?;
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut *connection)
+            .await
+            .map_err(StoreError::Database)?;
+        let outcome = async {
+            let resource_state: String = sqlx::query_scalar(
+                "SELECT observed_state FROM resources WHERE id=?",
+            )
+            .bind(record.server_id.to_string())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(StoreError::Database)?
+            .ok_or(StoreError::ResourceNotFound)?;
+            if resource_state == "deleted" {
+                return Err(StoreError::VolumeAttachmentConflict);
             }
-            Err(err) => Err(StoreError::Database(err)),
+            let deleting: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM operations WHERE resource_id=? AND kind='lifecycle:delete' AND state NOT IN ('succeeded','failed') LIMIT 1",
+            )
+            .bind(record.server_id.to_string())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(StoreError::Database)?;
+            if deleting.is_some() {
+                return Err(StoreError::VolumeAttachmentConflict);
+            }
+            let result = sqlx::query(
+            "INSERT INTO volume_attachments (id, server_id, volume_id, device, tag, delete_on_termination, created_at, status, operation_id, idempotency_key, cinder_attachment_id, connector_host, connector_ip, connector_initiator, driver_volume_type, target_iqn, target_portal, target_lun, connection_info_digest, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(record.id.to_string())
+            .bind(record.server_id.to_string())
+            .bind(record.volume_id.to_string())
+            .bind(&record.device)
+            .bind(&record.tag)
+            .bind(if record.delete_on_termination { 1 } else { 0 })
+            .bind(&record.created_at)
+            .bind(&record.status)
+            .bind(record.operation_id.map(|id| id.to_string()))
+            .bind(&record.idempotency_key)
+            .bind(&record.cinder_attachment_id)
+            .bind(&record.connector_host)
+            .bind(&record.connector_ip)
+            .bind(&record.connector_initiator)
+            .bind(&record.driver_volume_type)
+            .bind(&record.target_iqn)
+            .bind(&record.target_portal)
+            .bind(record.target_lun.map(i64::from))
+            .bind(&record.connection_info_digest)
+            .bind(&record.error)
+            .execute(&mut *connection)
+            .await;
+            match result {
+                Ok(_) => Ok(()),
+                Err(sqlx::Error::Database(err)) if err.is_unique_violation() => {
+                    Err(StoreError::ResourceAlreadyExists)
+                }
+                Err(err) => Err(StoreError::Database(err)),
+            }
         }
+        .await;
+        SqliteStore::commit_or_rollback(&mut connection, outcome).await
     }
 
     /// Advances (or regresses) an attachment's durable phase. Phase is

@@ -19,6 +19,8 @@ pub enum StoreError {
     StaleGeneration,
     #[error("resource already exists")]
     ResourceAlreadyExists,
+    #[error("server deletion and native volume attachment admission conflict")]
+    VolumeAttachmentConflict,
     #[error("idempotency key conflicts with an existing request")]
     IdempotencyConflict,
     #[error("provider reference already exists")]

@@ -658,6 +658,45 @@ impl DurableStore for PostgresStore {
     async fn insert_operation(&self, operation: &OperationRecord) -> Result<(), StoreError> {
         let id_str = operation.id.to_string();
         let resource_id_str = operation.resource_id.to_string();
+        if operation.kind == "lifecycle:delete" {
+            let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+            let row = sqlx::query("SELECT observed_state FROM resources WHERE id=$1 FOR UPDATE")
+                .bind(&resource_id_str)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(StoreError::Database)?
+                .ok_or(StoreError::ResourceNotFound)?;
+            let observed_state: String = row
+                .try_get("observed_state")
+                .map_err(StoreError::Database)?;
+            if observed_state != "deleted" {
+                let live_attachment: Option<i32> = sqlx::query_scalar(
+                    "SELECT 1 FROM volume_attachments WHERE server_id=$1 AND status <> 'detached' LIMIT 1",
+                )
+                .bind(&resource_id_str)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(StoreError::Database)?;
+                if live_attachment.is_some() {
+                    return Err(StoreError::VolumeAttachmentConflict);
+                }
+            }
+            sqlx::query(
+                "INSERT INTO operations (id, resource_id, kind, state, provider_operation_id, error_category, error_message) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            )
+            .bind(&id_str)
+            .bind(&resource_id_str)
+            .bind(&operation.kind)
+            .bind(operation.state.as_str())
+            .bind(&operation.provider_operation_id)
+            .bind(&operation.error_category)
+            .bind(&operation.error_message)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_pg_error)?;
+            tx.commit().await.map_err(StoreError::Database)?;
+            return Ok(());
+        }
         sqlx::query(
             "INSERT INTO operations (id, resource_id, kind, state, provider_operation_id, error_category, error_message)
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
@@ -1132,7 +1171,7 @@ impl DurableStore for PostgresStore {
             tx.commit().await.map_err(StoreError::Database)?;
             return Ok(outcome);
         }
-        let row = sqlx::query("SELECT * FROM resources WHERE id=$1 FOR SHARE")
+        let row = sqlx::query("SELECT * FROM resources WHERE id=$1 FOR UPDATE")
             .bind(operation.resource_id.to_string())
             .fetch_optional(&mut *tx)
             .await
@@ -1140,6 +1179,18 @@ impl DurableStore for PostgresStore {
             .ok_or(StoreError::ResourceNotFound)?;
         let resource = row_to_resource(&row)?;
         crate::validate_canonical_resource_acceptance(&resource, operation, canonical, request)?;
+        if operation.kind == "lifecycle:delete" && resource.observed_state != "deleted" {
+            let live_attachment: Option<i32> = sqlx::query_scalar(
+                "SELECT 1 FROM volume_attachments WHERE server_id=$1 AND status <> 'detached' LIMIT 1",
+            )
+            .bind(operation.resource_id.to_string())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+            if live_attachment.is_some() {
+                return Err(StoreError::VolumeAttachmentConflict);
+            }
+        }
         insert_postgres_canonical_acceptance(&mut tx, operation, canonical).await?;
         let inserted = sqlx::query("INSERT INTO idempotency_reservations (owner_scope,action,idempotency_key,fingerprint,operation_id) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (owner_scope,action,idempotency_key) DO NOTHING RETURNING operation_id")
             .bind(&request.owner_scope).bind(&request.action).bind(&request.key).bind(&request.fingerprint)
