@@ -23,7 +23,12 @@ git -C "$repo_root" cat-file -e "$EA_SOURCE_SHA^{commit}" 2>/dev/null || { echo 
 [[ "$(git -C "$repo_root" rev-parse "$EA_SOURCE_SHA^{tree}")" == "$EA_TREE_ID" ]] || { echo 'source tree does not match source revision' >&2; exit 2; }
 : "${EA_EVIDENCE_DIR:?EA_EVIDENCE_DIR must be an unused absolute directory}"
 : "${EA_EXPECTED_PROVIDERS:?EA_EXPECTED_PROVIDERS must list exactly two canonical provider IDs}"
+: "${EA_EXPECTED_HOSTS:?EA_EXPECTED_HOSTS must bind the two expected compute providers to canonical compute host names}"
 [[ "$EA_EVIDENCE_DIR" = /* && ! -e "$EA_EVIDENCE_DIR" && ! -L "$EA_EVIDENCE_DIR" ]] || { echo 'evidence directory must be unused' >&2; exit 2; }
+IFS=',' read -r -a expected_hosts <<<"$EA_EXPECTED_HOSTS"
+[[ "${#expected_hosts[@]}" -eq 2 ]] || { echo 'EA_EXPECTED_HOSTS must list exactly two compute hosts' >&2; exit 2; }
+for host in "${expected_hosts[@]}"; do [[ "$host" =~ ^[A-Za-z0-9_.:-]+$ ]] || { echo 'invalid expected compute host' >&2; exit 2; }; done
+[[ "${expected_hosts[0]}" != "${expected_hosts[1]}" ]] || { echo 'expected compute hosts must be distinct' >&2; exit 2; }
 mkdir -m 700 -- "$EA_EVIDENCE_DIR"
 jq -n --arg source "$EA_SOURCE_SHA" --arg tree "$EA_TREE_ID" --arg digest "$EA_ARTIFACT_SHA256" --arg file "$EA_ARTIFACT_FILE" '{source_sha:$source,tree_id:$tree,artifact_sha256:$digest,artifact_file:$file,artifact_digest_verified:true,signed_manifest_source_binding_verified:true,admission_verification_mode:"external_signed_manifest",release_acceptance:false}' >"$EA_EVIDENCE_DIR/campaign-binding.json"
 printf '%s\n' '{"status":"NOT_RUN","reason":"contract-backed authenticated agent readiness collector is not implemented"}' >"$EA_EVIDENCE_DIR/compute-agent-epochs.json"
@@ -38,13 +43,6 @@ for p in "${providers[@]}"; do [[ "$p" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo 'inval
 placement_root_id="${EA_PLACEMENT_ROOT_PROVIDER_ID:-}"
 if [[ -n "$placement_root_id" && ! "$placement_root_id" =~ ^[A-Za-z0-9._:-]+$ ]]; then
   echo 'invalid Placement root provider ID' >&2; exit 2
-fi
-expected_hosts=()
-if [[ -n "${EA_EXPECTED_HOSTS:-}" ]]; then
-  IFS=',' read -r -a expected_hosts <<<"$EA_EXPECTED_HOSTS"
-  [[ "${#expected_hosts[@]}" -eq 2 ]] || { echo 'EA_EXPECTED_HOSTS must list exactly two compute hosts' >&2; exit 2; }
-  for host in "${expected_hosts[@]}"; do [[ "$host" =~ ^[A-Za-z0-9_.:-]+$ ]] || { echo 'invalid expected compute host' >&2; exit 2; }; done
-  [[ "${expected_hosts[0]}" != "${expected_hosts[1]}" ]] || { echo 'expected compute hosts must be distinct' >&2; exit 2; }
 fi
 required_classes="${EA_REQUIRED_RESOURCE_CLASSES:-VCPU,MEMORY_MB,DISK_GB}"
 IFS=',' read -r -a required <<<"$required_classes"
@@ -86,7 +84,8 @@ preflight() {
   json_array endpoint-list.json; json_array compute-services.json; json_array providers.json
   jq -e 'type == "object" and ((.vcpus // .VCPUs // .total_vcpus) | tonumber >= 0)' "$EA_EVIDENCE_DIR/placement-stats.json" >/dev/null || { echo 'canonical aggregate Placement stats are missing or malformed' >&2; return 1; }
   jq -e '((.memory_mb // .MEMORY_MB // .total_memory_mb) | tonumber >= 0) and ((.disk_gb // .DISK_GB // .total_disk_gb) | tonumber >= 0)' "$EA_EVIDENCE_DIR/placement-stats.json" >/dev/null || { echo 'canonical aggregate memory/disk stats are missing or malformed' >&2; return 1; }
-  jq -e 'map(select((.State // .state // "" | ascii_downcase) == "up" and ((.Status // .status // "") | ascii_downcase) == "enabled")) | length >= 2' "$EA_EVIDENCE_DIR/compute-services.json" >/dev/null || { echo 'fewer than two enabled/up compute services' >&2; return 1; }
+  jq -e 'map(select((.Binary // .binary // "") == "nova-compute" and ((.State // .state // "" | ascii_downcase) == "up") and ((.Status // .status // "") | ascii_downcase) == "enabled")) | length == 2' "$EA_EVIDENCE_DIR/compute-services.json" >/dev/null || { echo 'RC2 requires exactly two enabled/up nova-compute services' >&2; return 1; }
+  jq -e 'map(select((.Binary // .binary // "") == "nova-compute" and ((.State // .state // "" | ascii_downcase) == "up") and ((.Status // .status // "") | ascii_downcase) == "enabled") | (.Host // .host // .hostname // .Hostname)) as $hosts | ($hosts | length == 2) and ($hosts | all(.[]; . != null and (. | tostring | length > 0))) and ($hosts | unique | length == 2)' "$EA_EVIDENCE_DIR/compute-services.json" >/dev/null || { echo 'RC2 requires exactly two distinct enabled/up nova-compute hosts' >&2; return 1; }
   local expected_json
   expected_json=$(printf '%s\n' "${providers[@]}" | jq -R . | jq -s .)
   jq -e --argjson expected "$expected_json" --arg root "$placement_root_id" '
@@ -109,7 +108,7 @@ preflight() {
       (all($hosts[]; . as $host | ([ $rows[] | select(.host == $host) ] | length == 1)))
     ' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || { echo 'expected provider-to-host mapping is not one-to-one' >&2; return 1; }
   fi
-  jq -e --slurpfile services "$EA_EVIDENCE_DIR/compute-services.json" 'all(.[]; (.name // .Name) as $n | any($services[0][]; ((.Host // .host // "") == $n) and ((.State // .state // "" | ascii_downcase) == "up") and (((.Status // .status // "") | ascii_downcase) == "enabled")))' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || { echo 'canonical providers are not all enabled/up' >&2; return 1; }
+  jq -e --slurpfile services "$EA_EVIDENCE_DIR/compute-services.json" 'all(.[]; (.name // .Name) as $n | any($services[0][]; ((.Binary // .binary // "") == "nova-compute") and ((.Host // .host // "") == $n) and ((.State // .state // "" | ascii_downcase) == "up") and (((.Status // .status // "") | ascii_downcase) == "enabled")))' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || { echo 'canonical providers are not all enabled/up nova-compute hosts' >&2; return 1; }
   jq -e 'all(.[]; ((.generation // .Generation) != null) and (((.generation // .Generation) | tonumber) >= 0))' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || { echo 'provider generation is missing or invalid' >&2; return 1; }
   sudo -n systemctl is-active --quiet postgresql.service || { echo 'PostgreSQL service is not active' >&2; return 1; }
   sudo -n -u postgres psql -Atqc 'show server_version_num' >"$EA_EVIDENCE_DIR/postgresql-version.txt" || { echo 'PostgreSQL version probe failed' >&2; return 1; }

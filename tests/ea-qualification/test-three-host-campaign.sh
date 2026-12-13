@@ -12,7 +12,12 @@ set -Eeuo pipefail
 case "$*" in
   "token issue -f value -c id") echo 'sensitive-test-token' ;;
   "endpoint list -f json") echo '[{"Service":"compute"}]' ;;
-  "compute service list -f json") echo '[{"Host":"host-1","State":"up","Status":"enabled"},{"Host":"host-2","State":"up","Status":"enabled"}]' ;;
+  "compute service list -f json")
+    case "${EA_FAKE_MODE:-}" in
+      missing-compute) echo '[{"Binary":"nova-compute","Host":"host-1","State":"up","Status":"enabled"},{"Binary":"nova-scheduler","Host":"controller","State":"up","Status":"enabled"},{"Binary":"nova-conductor","Host":"controller","State":"up","Status":"enabled"}]' ;;
+      extra-compute) echo '[{"Binary":"nova-compute","Host":"host-1","State":"up","Status":"enabled"},{"Binary":"nova-compute","Host":"host-2","State":"up","Status":"enabled"},{"Binary":"nova-compute","Host":"host-3","State":"up","Status":"enabled"},{"Binary":"nova-scheduler","Host":"controller","State":"up","Status":"enabled"}]' ;;
+      *) echo '[{"Binary":"nova-compute","Host":"host-1","State":"up","Status":"enabled"},{"Binary":"nova-compute","Host":"host-2","State":"up","Status":"enabled"},{"Binary":"nova-scheduler","Host":"controller","State":"up","Status":"enabled"},{"Binary":"nova-conductor","Host":"controller","State":"up","Status":"enabled"}]' ;;
+    esac ;;
   "resource provider list --sort-column name -f json")
     if [[ "${EA_FAKE_MODE:-}" == extra-provider ]]; then
       echo '[{"uuid":"11111111-1111-1111-1111-111111111111","name":"host-1","generation":1},{"uuid":"22222222-2222-2222-2222-222222222222","name":"host-2","generation":2},{"uuid":"33333333-3333-3333-3333-333333333333","name":"host-3","generation":3}]'
@@ -93,7 +98,20 @@ artifact_sha=$(sha256sum "$tmp/artifact" | awk '{print $1}')
 tree_id=$(git -C "$root" rev-parse "$source_sha^{tree}")
 printf 'test CA\n' >"$tmp/ca.pem"
 ca_sha=$(sha256sum "$tmp/ca.pem" | awk '{print $1}')
-common=(PATH="$tmp/bin:$PATH" FAKE_POOL_ROOT="$tmp/campaign" EA_ADMISSION_VERIFIED=1 EA_RUNNER_ROLE=controller EA_API_CA_FILE="$tmp/ca.pem" EA_API_CA_SHA256="$ca_sha" EA_SOURCE_SHA="$source_sha" EA_TREE_ID="$tree_id" EA_ARTIFACT_SHA256="$artifact_sha" EA_ARTIFACT_FILE="$tmp/artifact" EA_EXPECTED_PROVIDERS=11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222 EA_COMPUTE_EPOCHS_DIR="$tmp/epochs" EA_EPOCH_PUBLIC_KEY="$tmp/epoch-pub" EA_API_HEALTH_URL=https://controller.example/health EA_NETWORK=campaign-net EA_NETWORK_UUID=11111111-1111-1111-1111-111111111111 EA_POOL=campaign-pool EA_POOL_UUID=22222222-2222-2222-2222-222222222222 EA_POOL_ROOT="$tmp/campaign" EA_STORAGE_LOCALITY_PROBE="$storage_probe" EA_GUEST_NETWORK_PROBE="$network_probe" EA_STORAGE_LOCALITY_PROBE_SHA256="$storage_probe_sha" EA_GUEST_NETWORK_PROBE_SHA256="$network_probe_sha")
+common=(PATH="$tmp/bin:$PATH" FAKE_POOL_ROOT="$tmp/campaign" EA_ADMISSION_VERIFIED=1 EA_RUNNER_ROLE=controller EA_API_CA_FILE="$tmp/ca.pem" EA_API_CA_SHA256="$ca_sha" EA_SOURCE_SHA="$source_sha" EA_TREE_ID="$tree_id" EA_ARTIFACT_SHA256="$artifact_sha" EA_ARTIFACT_FILE="$tmp/artifact" EA_EXPECTED_PROVIDERS=11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222 EA_EXPECTED_HOSTS=host-1,host-2 EA_COMPUTE_EPOCHS_DIR="$tmp/epochs" EA_EPOCH_PUBLIC_KEY="$tmp/epoch-pub" EA_API_HEALTH_URL=https://controller.example/health EA_NETWORK=campaign-net EA_NETWORK_UUID=11111111-1111-1111-1111-111111111111 EA_POOL=campaign-pool EA_POOL_UUID=22222222-2222-2222-2222-222222222222 EA_POOL_ROOT="$tmp/campaign" EA_STORAGE_LOCALITY_PROBE="$storage_probe" EA_GUEST_NETWORK_PROBE="$network_probe" EA_STORAGE_LOCALITY_PROBE_SHA256="$storage_probe_sha" EA_GUEST_NETWORK_PROBE_SHA256="$network_probe_sha")
+common_without_hosts=()
+for setting in "${common[@]}"; do [[ "$setting" == EA_EXPECTED_HOSTS=* ]] || common_without_hosts+=("$setting"); done
+if env "${common_without_hosts[@]}" EA_EVIDENCE_DIR="$tmp/missing-host-binding" "$script" evidence 2>"$tmp/missing-host-binding.stderr"; then
+  echo 'evidence without the expected compute host binding was accepted' >&2; exit 1
+fi
+grep -Fq 'EA_EXPECTED_HOSTS must bind the two expected compute providers' "$tmp/missing-host-binding.stderr" || {
+  echo 'missing compute host binding was not rejected explicitly' >&2; exit 1;
+}
+[[ ! -e "$tmp/missing-host-binding" ]] || { echo 'missing host binding created an evidence directory' >&2; exit 1; }
+if env "${common[@]}" EA_EXPECTED_HOSTS=host-1,host-1 EA_EVIDENCE_DIR="$tmp/duplicate-host-binding" "$script" evidence 2>"$tmp/duplicate-host-binding.stderr"; then
+  echo 'duplicate expected compute host binding was accepted' >&2; exit 1
+fi
+grep -Fq 'expected compute hosts must be distinct' "$tmp/duplicate-host-binding.stderr" || exit 1
 if env "${common[@]}" EA_EVIDENCE_DIR="$tmp/evidence" "$script" evidence; then
   echo 'epoch-gated evidence unexpectedly passed' >&2
   exit 1
@@ -151,6 +169,12 @@ for mode in missing-usage legacy-used malformed-usage over-usage; do
   if env "${common[@]}" EA_FAKE_MODE="$mode" EA_EVIDENCE_DIR="$tmp/evidence-$mode" "$script" evidence; then
     echo "usage mode unexpectedly passed: $mode" >&2; exit 1
   fi
+done
+for mode in missing-compute extra-compute; do
+  if env "${common[@]}" EA_FAKE_MODE="$mode" EA_EVIDENCE_DIR="$tmp/compute-service-$mode" "$script" evidence 2>"$tmp/compute-service-$mode.stderr"; then
+    echo "unexpected nova-compute service inventory passed: $mode" >&2; exit 1
+  fi
+  grep -Fq 'exactly two enabled/up nova-compute services' "$tmp/compute-service-$mode.stderr" || exit 1
 done
 if env "${common[@]}" EA_EVIDENCE_DIR="$tmp/blocked" EA_CAMPAIGN_PREFIX=o3k-ea-3h-test "$script" lifecycle; then echo 'lifecycle unexpectedly allowed' >&2; exit 1; fi
 if env "${common[@]}" EA_FAKE_COLLISION=1 EA_ALLOW_MUTATION=1 EA_EVIDENCE_DIR="$tmp/collision" EA_CAMPAIGN_PREFIX=o3k-ea-3h-test EA_IMAGE=image EA_FLAVOR=flavor EA_NETWORK=campaign-net "$script" lifecycle; then echo 'prefix collision unexpectedly allowed' >&2; exit 1; fi

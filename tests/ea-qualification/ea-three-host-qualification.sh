@@ -14,13 +14,13 @@ command -v jq >/dev/null || { echo "jq is required" >&2; exit 1; }
 
 : "${EA_EVIDENCE_DIR:?EA_EVIDENCE_DIR must point to a new evidence directory}"
 : "${EA_EXPECTED_PROVIDERS:?EA_EXPECTED_PROVIDERS must be a comma-separated list of canonical provider IDs}"
+: "${EA_EXPECTED_HOSTS:?EA_EXPECTED_HOSTS must bind exactly two canonical compute hosts}"
 [[ "$EA_EVIDENCE_DIR" = /* && ! -L "$EA_EVIDENCE_DIR" && ! -e "$EA_EVIDENCE_DIR" ]] || {
   echo "evidence directory must be an unused absolute path" >&2; exit 2;
 }
-mkdir -m 700 -- "$EA_EVIDENCE_DIR"
 
 IFS=',' read -r -a expected <<<"$EA_EXPECTED_PROVIDERS"
-[[ "${#expected[@]}" -eq 3 ]] || { echo "exactly three expected providers are required" >&2; exit 2; }
+[[ "${#expected[@]}" -eq 2 ]] || { echo "exactly two expected compute providers are required for the RC2 topology" >&2; exit 2; }
 for provider in "${expected[@]}"; do
   [[ "$provider" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo "invalid provider identity" >&2; exit 2; }
 done
@@ -28,6 +28,23 @@ expected_json="$(printf '%s\n' "${expected[@]}" | jq -R . | jq -s .)"
 [[ "$(jq 'length' <<<"$expected_json")" -eq "$(jq 'unique | length' <<<"$expected_json")" ]] || {
   echo "expected provider identities must be distinct" >&2; exit 2;
 }
+IFS=',' read -r -a expected_hosts <<<"$EA_EXPECTED_HOSTS"
+[[ "${#expected_hosts[@]}" -eq 2 ]] || { echo "exactly two expected compute hosts are required for the RC2 topology" >&2; exit 2; }
+for host in "${expected_hosts[@]}"; do
+  [[ "$host" =~ ^[A-Za-z0-9_.:-]+$ ]] || { echo "invalid expected compute host" >&2; exit 2; }
+done
+expected_hosts_json="$(printf '%s\n' "${expected_hosts[@]}" | jq -R . | jq -s .)"
+[[ "$(jq 'length' <<<"$expected_hosts_json")" -eq "$(jq 'unique | length' <<<"$expected_hosts_json")" ]] || {
+  echo "expected compute hosts must be distinct" >&2; exit 2;
+}
+placement_root_id="${EA_PLACEMENT_ROOT_PROVIDER_ID:-}"
+if [[ -n "$placement_root_id" && ! "$placement_root_id" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+  echo "invalid Placement root provider ID" >&2; exit 2
+fi
+for provider in "${expected[@]}"; do
+  [[ "$provider" != "$placement_root_id" ]] || { echo "Placement root provider ID must differ from compute provider IDs" >&2; exit 2; }
+done
+mkdir -m 700 -- "$EA_EVIDENCE_DIR"
 required_classes="${EA_REQUIRED_RESOURCE_CLASSES:-VCPU,MEMORY_MB,DISK_GB}"
 IFS=',' read -r -a required <<<"$required_classes"
 for resource_class in "${required[@]}"; do
@@ -42,23 +59,56 @@ run_openstack() {
   openstack "$@" >"$EA_EVIDENCE_DIR/$output"
 }
 
+verify_compute_topology() {
+  jq -e --argjson hosts "$expected_hosts_json" '
+    map(select((.Binary // .binary // "") == "nova-compute" and
+               ((.State // .state // "" | ascii_downcase) == "up") and
+               ((.Status // .status // "" | ascii_downcase) == "enabled")) |
+        (.Host // .host // .hostname // .Hostname)) as $observed |
+    ($observed | length == 2) and
+    ($observed | all(.[]; . != null and (. | tostring | length > 0))) and
+    ($observed | unique | length == 2) and
+    (all($hosts[]; . as $host | ([$observed[] | select(. == $host)] | length) == 1))
+  ' "$EA_EVIDENCE_DIR/compute-services.json" >/dev/null || {
+    echo "RC2 requires exactly two distinct enabled/up nova-compute hosts matching EA_EXPECTED_HOSTS" >&2; return 1;
+  }
+  jq -e --argjson ids "$expected_json" --argjson hosts "$expected_hosts_json" '
+    [ .[] |
+      select((.uuid // .UUID // .id // .ID | tostring) as $id | ($ids | index($id)) != null) |
+      {id: ((.uuid // .UUID // .id // .ID) | tostring),
+       host: (.name // .Name // .host // .Host // "")} ] as $rows |
+    ($rows | length == 2) and
+    ($rows | map(.id) | unique | length == 2) and
+    ($rows | map(.host) | all(.[]; . != "")) and
+    ($rows | map(.host) | unique | length == 2) and
+    (all($ids[]; . as $id | ([$rows[] | select(.id == $id)] | length) == 1)) and
+    (all($hosts[]; . as $host | ([$rows[] | select(.host == $host)] | length) == 1))
+  ' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || {
+    echo "expected provider-to-host mapping is not one-to-one" >&2; return 1;
+  }
+}
+
 preflight() {
   run_openstack endpoint-list.json endpoint list -f json
   run_openstack compute-services.json compute service list -f json
   run_openstack providers.json resource provider list --sort-column name -f json
+  verify_compute_topology || return 1
   jq -e 'length > 0' "$EA_EVIDENCE_DIR/endpoint-list.json" >/dev/null
-  jq -e 'map(select((.State // .state // "" | ascii_downcase) == "up" and ((.Status // .status // "") | ascii_downcase) == "enabled")) | length >= 3' \
-    "$EA_EVIDENCE_DIR/compute-services.json" >/dev/null || {
-    echo "fewer than three enabled/up compute services" >&2; return 1;
-  }
-  jq -e 'map(select((.State // .state // "" | ascii_downcase) == "up" and ((.Status // .status // "") | ascii_downcase) == "enabled") | (.Host // .host // .hostname // .Hostname)) as $hosts | ($hosts | all(.[]; . != null and (. | tostring | length > 0))) and ($hosts | unique | length >= 3)' \
-    "$EA_EVIDENCE_DIR/compute-services.json" >/dev/null || {
-    echo "fewer than three distinct enabled/up compute hosts" >&2; return 1;
-  }
 }
 
 placement() {
   [[ -s "$EA_EVIDENCE_DIR/providers.json" ]] || run_openstack providers.json resource provider list --sort-column name -f json
+  [[ -s "$EA_EVIDENCE_DIR/compute-services.json" ]] || run_openstack compute-services.json compute service list -f json
+  verify_compute_topology || return 1
+  jq -e --argjson ids "$expected_json" --arg root "$placement_root_id" '
+    (map(.uuid // .UUID // .id // .ID | tostring)) as $observed |
+    ($observed | unique | length == length) and
+    (all($ids[]; . as $wanted | ([$observed[] | select(. == $wanted)] | length) == 1)) and
+    (if $root == "" then ($observed | length == 2)
+     else (($observed | length == 3) and ([$observed[] | select(. == $root)] | length == 1)) end)
+  ' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || {
+    echo "Placement inventory must contain exactly the expected two compute providers and any explicitly configured root" >&2; return 1;
+  }
   jq -e --argjson ids "$expected_json" '
     (map(.uuid // .UUID // .id // .ID)) as $observed |
     ($ids | all(.[]; . as $wanted | ([$observed[] | select(. == $wanted)] | length) == 1))
