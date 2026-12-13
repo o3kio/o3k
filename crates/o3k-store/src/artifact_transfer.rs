@@ -10,6 +10,7 @@ use crate::{StoreError, parse_uuid, sqlite_sequence};
 // at 2 GiB while allowing ordinary cloud images larger than 64 MiB.
 pub const MAX_ARTIFACT_TRANSFER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const MAX_ARTIFACT_TRANSFER_CHUNK_BYTES: u64 = 256 * 1024;
+pub const MAX_ARTIFACT_TRANSFER_CHUNKS: u64 = 8192;
 pub const MAX_ARTIFACT_TRANSFER_RETRIES: u8 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +108,11 @@ impl ArtifactTransferRecord {
         if self.chunk_count != minimum_chunks {
             return Err(StoreError::InvalidArtifactTransfer(
                 "chunk count is inconsistent with artifact size".to_owned(),
+            ));
+        }
+        if self.chunk_count > MAX_ARTIFACT_TRANSFER_CHUNKS {
+            return Err(StoreError::InvalidArtifactTransfer(
+                "artifact chunk count exceeds the transfer bound".to_owned(),
             ));
         }
         if self.contiguous_bytes > self.size_bytes || self.next_chunk_index > self.chunk_count {
@@ -620,6 +626,22 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn database_accepts_cloud_images_above_64_mib() -> Result<(), StoreError> {
+        let (store, mut record) = setup().await?;
+        // Match the size class of the Ubuntu 24.04 qualification image. The
+        // transfer store persists bounded metadata and streams payload chunks.
+        record.size_bytes = 621_284_352;
+        record.chunk_count = record.size_bytes.div_ceil(record.chunk_size_bytes);
+
+        let inserted = store.insert_artifact_transfer(&record).await?;
+        assert_eq!(inserted.size_bytes, record.size_bytes);
+        assert_eq!(inserted.chunk_count, record.chunk_count);
+        let recovered = store.get_artifact_transfer(&record.transfer_id).await?;
+        assert_eq!(recovered, inserted);
+        Ok(())
+    }
+
     #[test]
     fn transfer_offer_accepts_images_above_64_mib_but_keeps_agent_ceiling() {
         let operation_id = Uuid::now_v7();
@@ -647,6 +669,15 @@ mod tests {
             over_agent_ceiling.validate(),
             Err(StoreError::InvalidArtifactTransfer(message))
                 if message == "artifact size exceeds the transfer bound"
+        ));
+
+        let mut too_many_chunks = transfer(operation_id, resource_id);
+        too_many_chunks.chunk_size_bytes = 1;
+        too_many_chunks.chunk_count = too_many_chunks.size_bytes;
+        assert!(matches!(
+            too_many_chunks.validate(),
+            Err(StoreError::InvalidArtifactTransfer(message))
+                if message == "artifact chunk count exceeds the transfer bound"
         ));
     }
 
