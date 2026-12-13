@@ -54,8 +54,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => None,
     };
-    api_tls::validate_plaintext_listener(listen_addr, tls_listener.is_some())
-        .map_err(std::io::Error::other)?;
+    api_tls::validate_plaintext_listener(
+        listen_addr,
+        tls_listener.is_some() || remote_listener.is_some(),
+    )
+    .map_err(std::io::Error::other)?;
     // Bind before composition starts workers or opens canonical storage, so a
     // bind failure cannot leave detached background tasks behind the lock.
     let listener = TcpListener::bind(listen_addr).await?;
@@ -304,7 +307,22 @@ fn drain_result_for_normal_exit(
 
 #[cfg(test)]
 mod tests {
-    use super::drain_result_for_normal_exit;
+    use super::{api_tls, drain_result_for_normal_exit};
+
+    #[test]
+    fn remote_enrollment_requires_loopback_plaintext_api_without_api_tls()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let api_tls_listener = None::<()>;
+        let remote_listener_enabled = true;
+        assert!(
+            api_tls::validate_plaintext_listener(
+                "0.0.0.0:8080".parse()?,
+                api_tls_listener.is_some() || remote_listener_enabled,
+            )
+            .is_err()
+        );
+        Ok(())
+    }
 
     #[test]
     fn unsupported_adapter_allows_normal_exit_without_a_drain_proof() {

@@ -100,16 +100,20 @@ pub fn from_environment()
     if std::env::var("O3K_EA_REMOTE_ENROLLMENT").as_deref() != Ok("1") {
         return Ok(None);
     }
-    let Some(address) = std::env::var_os("O3K_REMOTE_ENROLLMENT_LISTEN_ADDR") else {
-        return Ok(None);
-    };
-    let address = address.to_string_lossy().parse()?;
+    let address = parse_required_address(std::env::var_os("O3K_REMOTE_ENROLLMENT_LISTEN_ADDR"))?;
     let cert = required("O3K_REMOTE_ENROLLMENT_TLS_SERVER_CERTIFICATE")?;
     let key = required("O3K_REMOTE_ENROLLMENT_TLS_SERVER_PRIVATE_KEY")?;
     let ca = required("O3K_REMOTE_ENROLLMENT_TLS_CLIENT_CA")?;
     let config = Arc::new(load(&cert, &key, &ca)?);
     let allowlist = management_allowlist()?;
     Ok(Some((address, config, allowlist)))
+}
+
+fn parse_required_address(value: Option<std::ffi::OsString>) -> Result<SocketAddr, Error> {
+    value
+        .map(|value| value.to_string_lossy().parse())
+        .transpose()?
+        .ok_or(Error::Missing("O3K_REMOTE_ENROLLMENT_LISTEN_ADDR"))
 }
 
 /// Management-network policy for the remote listener. When no CIDR list is
@@ -256,6 +260,14 @@ mod tests {
         assert!(ManagementNet::parse("").is_err());
         assert!(ManagementNet::parse("10.0.0.0/33").is_err());
         assert!(ManagementNet::parse("not-an-ip").is_err());
+    }
+
+    #[test]
+    fn explicit_opt_in_requires_listener_address() {
+        assert!(matches!(
+            parse_required_address(None),
+            Err(Error::Missing("O3K_REMOTE_ENROLLMENT_LISTEN_ADDR"))
+        ));
     }
 
     #[tokio::test]
