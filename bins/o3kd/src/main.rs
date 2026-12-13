@@ -303,6 +303,13 @@ fn test_handoff_barrier() {
     }
 }
 
+fn plaintext_listener_requires_loopback(
+    api_tls_enabled: bool,
+    remote_enrollment_enabled: bool,
+) -> bool {
+    api_tls_enabled || remote_enrollment_enabled
+}
+
 /// Ordinary daemon exit must remain available for adapters that cannot prove
 /// backup quiescence. The drain API itself still returns an error and never
 /// supplies a proof for them; its failed-drain guard retains exclusion until
@@ -359,11 +366,4 @@ mod tests {
             .is_err()
         );
     }
-}
-
-fn plaintext_listener_requires_loopback(
-    api_tls_enabled: bool,
-    remote_enrollment_enabled: bool,
-) -> bool {
-    api_tls_enabled || remote_enrollment_enabled
 }
