@@ -61,7 +61,7 @@ grep -Fq 'image_token="$(openstack token issue -f value -c id)"' "$script"
 grep -Fq 'image_endpoint/images" -H '\''Content-Type: application/json'\''' "$script"
 grep -Eq 'printf .*image_id.*>"\$OUT/image\.id"' "$script"
 grep -Fq 'image_endpoint/images/$image_id/file' "$script"
-grep -Fq -- '--data-binary "@$image_file"' "$script"
+grep -Fq -- '--upload-file "$image_file"' "$script"
 grep -Fq -- "-H 'Content-Type: application/octet-stream'" "$script"
 python3 - "$script" <<'PY'
 import http.server
@@ -78,7 +78,7 @@ upload = source[start:end]
 assert 'printf \'header = "X-Auth-Token: %s"\\n\'' in upload
 assert 'header = "Content-Type: application/json"' not in upload
 assert '-H \'Content-Type: application/json\' \\\n    --data "$image_metadata"' in upload
-assert '-H \'Content-Type: application/octet-stream\' --data-binary "@$image_file"' in upload
+assert '-H \'Content-Type: application/octet-stream\' \\\n    --upload-file "$image_file" "$image_endpoint/images/$image_id/file"' in upload
 assert "-H 'Content-Type:'" not in upload
 
 received = []
@@ -113,9 +113,9 @@ with tempfile.TemporaryDirectory() as temp_dir:
         check=True,
     )
     subprocess.run(
-        ["curl", "--silent", "--show-error", "--config", str(config), "-X", "PUT",
-         f"{base}/images/id/file", "-H", "Content-Type: application/octet-stream",
-         "--data-binary", f"@{body}"],
+        ["curl", "--silent", "--show-error", "--config", str(config),
+         "-H", "Content-Type: application/octet-stream", "--upload-file", str(body),
+         f"{base}/images/id/file"],
         check=True,
     )
 thread.join(timeout=5)
