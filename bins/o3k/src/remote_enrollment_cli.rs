@@ -375,7 +375,7 @@ pub fn enroll_remote(
     agent_id: &str,
     agent_epoch: &str,
     out_dir: &Path,
-    server_ca_file: Option<&Path>,
+    server_ca_file: &Path,
     vcpus: u64,
     memory_mb: u64,
     disk_gb: u64,
@@ -465,14 +465,10 @@ pub fn enroll_remote(
             .map_err(|e| format!("cannot build mTLS identity: {e}"))?;
         identity_bytes.zeroize();
         let mut builder = reqwest::Client::builder().identity(client_identity);
-        if let Some(ca) = server_ca_file {
-            let ca_bytes = std::fs::read(ca)
-                .map_err(|e| format!("cannot read server CA {}: {e}", ca.display()))?;
-            builder = builder.add_root_certificate(
-                reqwest::Certificate::from_pem(&ca_bytes)
-                    .map_err(|e| format!("invalid server CA: {e}"))?,
-            );
-        }
+        let ca_bytes = std::fs::read(server_ca_file)
+            .map_err(|e| format!("cannot read server CA {}: {e}", server_ca_file.display()))?;
+        builder = builder.tls_certs_only([reqwest::Certificate::from_pem(&ca_bytes)
+            .map_err(|e| format!("invalid server CA: {e}"))?]);
         let client = builder
             .build()
             .map_err(|e| format!("cannot build mTLS client: {e}"))?;
@@ -532,17 +528,12 @@ pub fn enroll_remote(
     }
 }
 
-fn enroll_client(server_ca_file: Option<&Path>) -> Result<reqwest::Client, String> {
-    let mut builder = reqwest::Client::builder();
-    if let Some(ca) = server_ca_file {
-        let ca_bytes = std::fs::read(ca)
-            .map_err(|e| format!("cannot read server CA {}: {e}", ca.display()))?;
-        builder = builder.add_root_certificate(
-            reqwest::Certificate::from_pem(&ca_bytes)
-                .map_err(|e| format!("invalid server CA: {e}"))?,
-        );
-    }
-    builder
+fn enroll_client(server_ca_file: &Path) -> Result<reqwest::Client, String> {
+    let ca_bytes = std::fs::read(server_ca_file)
+        .map_err(|e| format!("cannot read server CA {}: {e}", server_ca_file.display()))?;
+    reqwest::Client::builder()
+        .tls_certs_only([reqwest::Certificate::from_pem(&ca_bytes)
+            .map_err(|e| format!("invalid server CA: {e}"))?])
         .build()
         .map_err(|e| format!("cannot build enrollment client: {e}"))
 }

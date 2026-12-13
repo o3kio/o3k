@@ -235,9 +235,9 @@ enum Commands {
         /// Directory receiving the atomic enrollment key/certificate install.
         #[arg(long)]
         out_dir: std::path::PathBuf,
-        /// PEM CA pinning the controller's TLS server certificate.
+        /// PEM CA pinning the controller's TLS server certificate (required).
         #[arg(long)]
-        server_ca_file: Option<std::path::PathBuf>,
+        server_ca_file: std::path::PathBuf,
         #[arg(long, default_value_t = 1)]
         vcpus: u64,
         #[arg(long, default_value_t = 1024)]
@@ -814,7 +814,7 @@ fn main() -> ExitCode {
             &agent_id,
             &agent_epoch,
             &out_dir,
-            server_ca_file.as_deref(),
+            &server_ca_file,
             vcpus,
             memory_mb,
             disk_gb,
@@ -1192,5 +1192,48 @@ fn render_upgrade_human(command: &str, outcome: &UpgradeOutcome) {
                 eprintln!("o3k {command}: failed");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod cli_contract_tests {
+    use super::Cli;
+    use clap::Parser;
+
+    #[test]
+    fn remote_enrollment_requires_an_explicit_controller_ca_pin() {
+        let args = [
+            "o3k",
+            "enroll-remote",
+            "--controller",
+            "https://controller.example:9443",
+            "--credential-file",
+            "credential",
+            "--agent-id",
+            "compute-a",
+            "--agent-epoch",
+            "epoch-1",
+            "--out-dir",
+            "identity",
+        ];
+        assert!(Cli::try_parse_from(args).is_err());
+
+        let args = [
+            "o3k",
+            "enroll-remote",
+            "--controller",
+            "https://controller.example:9443",
+            "--credential-file",
+            "credential",
+            "--agent-id",
+            "compute-a",
+            "--agent-epoch",
+            "epoch-1",
+            "--out-dir",
+            "identity",
+            "--server-ca-file",
+            "controller-ca.pem",
+        ];
+        assert!(Cli::try_parse_from(args).is_ok());
     }
 }
