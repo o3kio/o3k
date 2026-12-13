@@ -451,30 +451,70 @@ run() {
     record native_volume_create_failed
     exit 1
   fi
-  if [[ "${EA_ATTACHMENT_RACE:-0}" == 1 && -n "${volume_id:-}" ]]; then
-    # Race the supported Nova-compatible attachment detach operation against
-    # server deletion. Native volume state remains owned by O3K storage.
-    compute_api -X DELETE "$compute_base/servers/$server_id/os-volume_attachments/$attachment_id" \
-      >"$OUT/delete-attached-detach.out" 2>"$OUT/delete-attached-detach.err" &
-    local detach_pid=$!
+  if [[ "${EA_DELETE_ATTACHED_VOLUME_CHECK:-${EA_ATTACHMENT_RACE:-0}}" == 1 && -n "${volume_id:-}" ]]; then
+    # SPEC-0052 requires a deterministic conflict while the native volume is
+    # still attached. Do not race a detach against delete: that can make the
+    # request observe an already-detached server and fail to prove the guard.
+    # Compare every state field exposed by these authenticated public APIs;
+    # they do not expose internal attachment/server generations.
+    openstack server show "$server_id" -f json >"$OUT/delete-attached-server-before.json"
+    compute_api "$compute_base/servers/$server_id/os-volume_attachments/$attachment_id" \
+      >"$OUT/delete-attached-attachment-before.json"
+    native_api "$native_base/volume/volumes/$volume_id" >"$OUT/delete-attached-volume-before.json"
+    if ! jq -e --arg id "$server_id" '.id == $id and .status == "ACTIVE"' \
+      "$OUT/delete-attached-server-before.json" >/dev/null; then
+      echo 'server must be ACTIVE before attached-volume deletion rejection check' >&2
+      exit 1
+    fi
+    if ! jq -e --arg attachment "$attachment_id" --arg volume "$volume_id" --arg server "$server_id" \
+      '.volumeAttachment.attachment_id == $attachment and .volumeAttachment.volumeId == $volume and .volumeAttachment.serverId == $server' \
+      "$OUT/delete-attached-attachment-before.json" >/dev/null; then
+      echo 'attachment identity does not match the live server and volume' >&2
+      exit 1
+    fi
+    if ! jq -e --arg volume "$volume_id" '.metadata.id == $volume and .status.state == "in_use"' \
+      "$OUT/delete-attached-volume-before.json" >/dev/null; then
+      echo 'volume must be in-use before attached-volume deletion rejection check' >&2
+      exit 1
+    fi
     if openstack server delete "$server_id" >"$OUT/delete-attached.out" 2>"$OUT/delete-attached.err"; then
-      record delete_during_detach_accepted
-    else
-      record delete_during_detach_rejected
-    fi
-    if wait "$detach_pid"; then record detach_during_delete_accepted; else record detach_during_delete_failed; fi
-    if ! wait_server_absent "$server_id" "$OUT/delete-attached-server.json" "$OUT/delete-attached-server.stderr"; then
-      record delete_during_detach_server_not_absent
+      record server_delete_with_live_attachment_accepted
+      echo 'server deletion unexpectedly succeeded while a native volume was attached' >&2
       exit 1
     fi
-    if ! wait_native_absent volume_attachment "$attachment_id" "$OUT/delete-attached-final.json"; then
-      record delete_during_detach_attachment_not_absent
+    if ! grep -Eqi '409|conflict' "$OUT/delete-attached.out" "$OUT/delete-attached.err"; then
+      record server_delete_with_live_attachment_non_conflict_failure
+      echo 'server deletion failed without an explicit attachment conflict' >&2
       exit 1
     fi
-    if ! wait_native_state volumes "$volume_id" available "$OUT/delete-attached-volume.json"; then
-      record delete_during_detach_volume_not_available
+    openstack server show "$server_id" -f json >"$OUT/delete-attached-server-after.json"
+    compute_api "$compute_base/servers/$server_id/os-volume_attachments/$attachment_id" \
+      >"$OUT/delete-attached-attachment-after.json"
+    native_api "$native_base/volume/volumes/$volume_id" >"$OUT/delete-attached-volume-after.json"
+    for phase in before after; do
+      jq -S '{id,status,task_state:."OS-EXT-STS:task_state",power_state:."OS-EXT-STS:power_state"}' \
+        "$OUT/delete-attached-server-$phase.json" >"$OUT/delete-attached-server-$phase.state.json"
+      jq -S '.volumeAttachment' "$OUT/delete-attached-attachment-$phase.json" \
+        >"$OUT/delete-attached-attachment-$phase.state.json"
+      jq -S '{id:.metadata.id,status:.status.state,generation:.metadata.generation}' \
+        "$OUT/delete-attached-volume-$phase.json" >"$OUT/delete-attached-volume-$phase.state.json"
+    done
+    cmp -s "$OUT/delete-attached-server-before.state.json" "$OUT/delete-attached-server-after.state.json" || {
+      record server_changed_after_attached_delete_rejection
+      echo 'server state changed after attached-volume deletion rejection' >&2
       exit 1
-    fi
+    }
+    cmp -s "$OUT/delete-attached-attachment-before.state.json" "$OUT/delete-attached-attachment-after.state.json" || {
+      record attachment_changed_after_server_delete_rejection
+      echo 'attachment state changed after server deletion rejection' >&2
+      exit 1
+    }
+    cmp -s "$OUT/delete-attached-volume-before.state.json" "$OUT/delete-attached-volume-after.state.json" || {
+      record volume_changed_after_server_delete_rejection
+      echo 'volume state changed after server deletion rejection' >&2
+      exit 1
+    }
+    record server_delete_with_live_attachment_rejected_with_visible_state_unchanged
   fi
   record "server=$server_id network=$network_id volume=${volume_id:-unsupported}"
 }
