@@ -4,7 +4,9 @@
 > test-use installer. The Early Access runtime and installer are implemented;
 > `v0.4.1-rc.N` is qualification-only and must only be installed in an
 > isolated qualification environment. Customer deployment remains prohibited
-> until exact-artifact acceptance, independent security review, and owner GO.
+> until exact-artifact acceptance and owner GO. ADR-0196 removes the separate
+> EA independent-security-review prerequisite while retaining protected
+> review, technical security checks, and exact-artifact evidence.
 > See the [Early Access operator guide](operator/EARLY_ACCESS.md) and
 > [SPEC-0052](specs/SPEC-0052-early-access-profile-and-acceptance.md).
 >
@@ -545,9 +547,10 @@ changes) and [`docs/plan/one-line-installer.md`](plan/one-line-installer.md)
 (the original one-line installer milestone record).
 ### Installer-managed fresh native storage
 
-The owner accepted ADR-0193 on 2026-12-12. Activation requires protected
-integration and independent architecture/security review. Release qualification
-requires installed evidence. The installer receives one
+The owner accepted ADR-0193 on 2026-12-12. As amended by ADR-0196, activation
+requires protected integration, required CI, and SPEC-0052 acceptance evidence;
+a separate independent architecture/security review is not an EA prerequisite.
+Release qualification requires installed evidence. The installer receives one
 explicit dedicated blank whole disk through `O3K_STORAGE_DEVICE`, verifies it
 is the exact campaign-owned guest disk, and is the only component that creates
 the PV, VG, and thin pool. Arbitrary pre-existing VG adoption remains

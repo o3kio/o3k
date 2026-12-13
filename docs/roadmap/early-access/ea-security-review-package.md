@@ -1,5 +1,9 @@
 # EA contract security review package
 
+Historical review input: ADR-0196 removes the separate independent-review
+prerequisite for EA. This analysis remains preserved as non-acceptance input;
+it is not a qualified independent security acceptance or a current gate.
+
 Status: **Review input only — NOT an acceptance decision and NOT an independent
 human security review.**
 Reviewed baseline: protected `main` `d6a2d7b6256dd0efe758639cbb988f9f86ecd67e`
@@ -212,4 +216,6 @@ acceptance; Low = should be recorded; Info = editorial/hygiene.
 This package is automated analysis input only. It asserts no acceptance, no
 security approval, no PASS, and no residual-risk sign-off. The focused
 independent human technical/security review required by ADR-0191 §6 remains
-outstanding for every package in the companion amendment.
+outstanding for every package in the companion amendment at the reviewed
+historical baseline. ADR-0196 supersedes that separate review prerequisite for
+the EA campaign; no qualified independent security acceptance is claimed.

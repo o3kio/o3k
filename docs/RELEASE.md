@@ -8,9 +8,10 @@ and [SPEC-0052](specs/SPEC-0052-early-access-profile-and-acceptance.md). The
 merged runtime and installer implement installation-local EA trust.
 `v0.4.1-rc.N` artifacts are qualification-only prereleases, not advertised
 customer releases. The final artifact is not publishable until all SPEC-0052
-§8 checks pass against that exact artifact, focused independent human security
-review is complete, and the owner records GO through the protected release
-process.
+§8 checks pass against that exact artifact and the owner records GO through
+the protected release process. ADR-0196 removes the separate independent
+security-review prerequisite for this EA profile; it does not waive protected
+review, technical security checks, exact-artifact evidence, or owner GO.
 
 The protected workflow selects the authenticated
 `early-access-v1` / `installation-local` tuple for EA candidate and final tags

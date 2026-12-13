@@ -83,11 +83,14 @@ Before editing code, read:
 8. the assigned issue.
 
 For work governed by the owner-directed Early Access roadmap, also read
-`docs/adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md`
-and `docs/specs/SPEC-0052-early-access-profile-and-acceptance.md`. ADR-0191 is
+`docs/adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md`,
+`docs/adr/ADR-0196-owner-directed-ea-security-review-gate-removal.md`, and
+`docs/specs/SPEC-0052-early-access-profile-and-acceptance.md`. ADR-0191 is
 the accepted owner decision that PP.5/PP.6/PP.7 are not EA release prerequisites;
-it does not waive evidence, protected review, focused independent security
-review, or owner release GO.
+it does not waive evidence, protected review, or owner release GO. ADR-0196
+removes the separate independent security-review prerequisite for the EA scope;
+its protected review, executable acceptance evidence, artifact authentication,
+and owner release GO requirements remain.
 
 For product scope, IAM, topology, provider boundaries, cross-service workflows,
 hosted services, or runner changes, also read:

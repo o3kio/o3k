@@ -1,8 +1,9 @@
 # EA contract-acceptance amendment (consolidated)
 
-Status: **Proposed — pending the protected owner decision and focused independent
-human technical/security review required by ADR-0191 §5–§6. This document asserts
-no acceptance.**
+Status: **Historical proposal — its contract dispositions were superseded by
+accepted ADR-0193, ADR-0194 and SPEC-0052; ADR-0196 removes its separate EA
+independent-review prerequisite. This document asserts no acceptance and is
+not an active gate.**
 Baseline: protected `main` `d6a2d7b6256dd0efe758639cbb988f9f86ecd67e`
 Campaign: Early Access adoption epic, issue [#1241](https://github.com/o3kio/o3k/issues/1241)
 Prepared by: Kimi Code coding agent (automated analysis) — explicitly NOT an
@@ -132,13 +133,13 @@ protected decision record can answer them one by one:
    `contracts/installer-v1.yaml` when it publishes the accepted inputs
    (per the PR #1304 required-files list).
 
-### A.4 Pending statement
+### A.4 Historical pending statement
 
-ADR-0193 remains **Status: Proposed**. No storage acceptance, no RC2 or
-release claim, and no SPEC-0052 check 3/14/16 credit is asserted by this
-package. Acceptance requires the A1–A6 decisions by the owner plus focused
-independent human architecture and security review, and the negative/evidence
-gates in ADR-0193 §4 and the PR #1304 handoff.
+At this proposal's baseline ADR-0193 remained **Status: Proposed**. No storage
+acceptance, RC2 or release claim, or SPEC-0052 check 3/14/16 credit was asserted
+by this package. The owner has since accepted ADR-0193; ADR-0196 removes the
+separate EA independent-review prerequisite. The negative and evidence gates
+in ADR-0193 §4 and SPEC-0052 remain authoritative.
 
 ---
 

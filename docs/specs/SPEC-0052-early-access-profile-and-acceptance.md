@@ -1,7 +1,7 @@
 # SPEC-0052 — O3K Early Access profile and acceptance
 
-Status: Accepted owner-directed profile contract; implementation, independent security review, and release evidence remain gated
-Authority: [ADR-0191](../adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md)
+Status: Accepted owner-directed profile contract; implementation and release evidence remain gated (independent-review prerequisite removed by ADR-0196)
+Authority: [ADR-0191](../adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md), as amended by [ADR-0196](../adr/ADR-0196-owner-directed-ea-security-review-gate-removal.md)
 Date: 2026-11-25
 Release target: `v0.4.1` (subject to versioning conventions and protected release workflow)
 Parent: new Early Access adoption epic replacing the PP release dependency
@@ -243,8 +243,6 @@ docs must distinguish Early Access from GA and full production certification.
 Publication requires:
 
 - all §8 evidence passing on the exact signed artifact;
-- focused independent technical/security review of the EA/C1 boundary and
-  remediation of findings;
 - protected PR review and required CI;
 - explicit owner GO and protected release workflow;
 - immutable v0.4.0 artifact and test-only declaration unchanged.
@@ -276,9 +274,10 @@ accepted ADR or profile amendment makes them mandatory.
 ### Installer-managed fresh native storage
 
 The owner accepted ADR-0193 and ADR-0194 on 2026-12-12 for #1241.
-Both decisions require protected integration and focused independent
-architecture/security review before activation. Owner acceptance grants
-no installed evidence credit or release approval.
+ADR-0196 removes their separate independent architecture/security-review
+prerequisite. Protected integration, required CI, and installed acceptance
+evidence remain activation gates. Owner acceptance grants no installed
+evidence credit or release approval.
 
 For fresh EA installation, the operator explicitly selects one dedicated
 blank whole disk. The authenticated installer, and only the installer,
@@ -304,8 +303,8 @@ The qualification helper proves the domain UUID and guest disk mapping against
 the campaign ownership record, verifies artifact admission and blank-disk
 state, then passes the selected device to the installer. It performs no LVM
 mutation. This decision does not alter C1, non-EA profiles, storage
-executor authority, or the EA topology. Independent review, protected CI, and
-real-host install/continuation/foreign-state evidence remain release gates.
+executor authority, or the EA topology. Protected CI and real-host
+install/continuation/foreign-state evidence remain release gates.
 
 ### ADR-0193 acceptance detail: storage transaction and negative tests
 
@@ -372,9 +371,8 @@ reject root-only or malformed projections, reject symlink replacement and
 group/world-writable parent directories, and prove no privilege expansion is
 needed. Provider reads must use a regular non-symlink open (`O_NOFOLLOW` or
 equivalent), bounded schema input, and pre/post device/inode/owner/mode/size
-consistency checks. Independent architecture and security reviewers must
-approve the authority boundary and failure-category mapping before
-implementation.
+consistency checks. The authority boundary and failure-category mapping must
+be reviewed in the protected PR and validated by tests before activation.
 
 The installer must use a root-owned mode-`0700` dedicated
 transaction directory at `<config>/storage/.transaction` and one stable
@@ -415,7 +413,8 @@ boundaries, every rejected output/UUID form, duplicate or extra LVM rows,
 unknown outcomes before/after each mutation, and typed rebuild rejection of
 foreign/ambiguous/wildcard/force targets. Evidence maps to SPEC-0052 checks 3,
 14, and 16 and records the exact candidate/artifact identity. These are
-owner-accepted minimums subject to independent architecture/security review.
+owner-accepted minimums subject to protected integration and executable
+acceptance evidence.
 
 ### ADR-0194 EA dependency decision
 
@@ -574,7 +573,8 @@ separate authenticated operation and request identity.
 
 The existing `O3K_EXTRA_TENANT_*` bootstrap variables are testbed fixtures, not
 an installed operator workflow. Until this native workflow is implemented,
-protected, and independently reviewed, check 12 remains `NOT_RUN`/blocked.
+integrated through protected review, and qualified by its acceptance tests,
+check 12 remains `NOT_RUN`/blocked.
 
 The executable check must use two independently provisioned projects and
 principals and must prove: legitimate principal-credential creation followed
@@ -618,9 +618,8 @@ disabled-principal/project rejection, scope checks, and the absence of a
 general immediate-revocation guarantee. A future change to those canonical
 identity semantics would require a separate SPEC-0020 amendment.
 
-This contract requires protected acceptance and separate independent
-architecture and security review. It does not claim that either provisioning
-path or check 12 has passed.
+This contract requires protected acceptance and exact-artifact evidence. It
+does not claim that either provisioning path or check 12 has passed.
 
 ### Proposed installed-doctor database-profile handoff
 

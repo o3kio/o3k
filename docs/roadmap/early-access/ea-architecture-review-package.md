@@ -1,5 +1,9 @@
 # EA contract architecture review package
 
+Historical review input: ADR-0196 removes the separate independent-review
+prerequisite for EA. This analysis remains preserved as non-acceptance input;
+it is not a qualified independent security acceptance or a current gate.
+
 Status: **Review input only — NOT an acceptance decision.**
 Reviewed baseline: protected `main` `d6a2d7b6256dd0efe758639cbb988f9f86ecd67e`
 Campaign: Early Access adoption epic, issue [#1241](https://github.com/o3kio/o3k/issues/1241)
@@ -178,4 +182,6 @@ acceptance; Low = should be recorded; Info = editorial.
 
 This package asserts no acceptance, no PASS, and no implementation
 authorization. Its findings are automated analysis input to the owner and the
-focused independent human reviewers named by ADR-0191 §6.
+focused independent human reviewers named by ADR-0191 §6 at the reviewed
+historical baseline. ADR-0196 supersedes that separate review prerequisite for
+the EA campaign; no qualified independent security acceptance is claimed.
