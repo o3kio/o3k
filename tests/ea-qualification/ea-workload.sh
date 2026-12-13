@@ -367,8 +367,11 @@ run() {
   openstack subnet create --network "$network_id" --subnet-range "${EA_WORKLOAD_CIDR:-192.0.2.0/24}" "${PREFIX}-subnet" -f json >"$OUT/subnet-create.json"
   jq -e '.id | type == "string" and length > 0' "$OUT/subnet-create.json" >/dev/null
   jq -r '.id' "$OUT/subnet-create.json" >"$OUT/subnet.id"
-  openstack server create --wait --image "$image_id" --flavor "$flavor" --network "$network_id" --security-group "$security_group_id" --key-name "$keypair" "${user_data_args[@]}" "$server" -f json >"$OUT/server-create.json"
-  server_id="$(jq -r '.id' "$OUT/server-create.json")"
+  # Capture the server ID from the create response before waiting for ACTIVE.
+  # With --wait, the CLI can exit nonzero after the API created an ERROR
+  # server, leaving the EXIT trap without an ID to clean up.
+  openstack server create --image "$image_id" --flavor "$flavor" --network "$network_id" --security-group "$security_group_id" --key-name "$keypair" "${user_data_args[@]}" "$server" -f json >"$OUT/server-create.json"
+  server_id="$(jq -er '.id | strings | select(length > 0)' "$OUT/server-create.json")"
   printf '%s\n' "$server_id" >"$OUT/server.id"
   wait_server "$server_id" ACTIVE || { openstack server show "$server_id" -f json >"$OUT/server-error.json"; exit 1; }
   openstack server show "$server_id" -f json >"$OUT/server-active.json"

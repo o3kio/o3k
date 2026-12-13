@@ -140,6 +140,16 @@ grep -Fq 'wait_openstack_absent security-group' "$script"
 grep -Fq 'security-group-rule.id' "$script"
 grep -Fq 'openstack security group rule delete "$rule_id"' "$script"
 grep -Fq 'wait_openstack_absent security-group-rule' "$script"
+python3 - "$script" <<'PY'
+import sys
+
+source = open(sys.argv[1], encoding="utf-8").read()
+create = source.index('openstack server create --image')
+server_id = source.index('printf \'%s\\n\' "$server_id" >"$OUT/server.id"', create)
+wait = source.index('wait_server "$server_id" ACTIVE', server_id)
+assert "--wait" not in source[create:server_id], "server create must return before readiness wait"
+assert create < server_id < wait, "server ID must be durably recorded before readiness wait"
+PY
 grep -Fq 'guest-write.sha256' "$script"
 guest_write_script="$(mktemp)"
 EA_GUEST_USER=tenant bash "$script" print-guest-write /dev/vdb >"$guest_write_script"

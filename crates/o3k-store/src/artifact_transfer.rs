@@ -5,7 +5,10 @@ use uuid::Uuid;
 
 use crate::{StoreError, parse_uuid, sqlite_sequence};
 
-pub const MAX_ARTIFACT_TRANSFER_BYTES: u64 = 64 * 1024 * 1024;
+// Keep durable transfer offers aligned with the compute agent's artifact
+// ceiling. The 256 KiB chunk bound and the agent's 8192 chunk limit cap this
+// at 2 GiB while allowing ordinary cloud images larger than 64 MiB.
+pub const MAX_ARTIFACT_TRANSFER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const MAX_ARTIFACT_TRANSFER_CHUNK_BYTES: u64 = 256 * 1024;
 pub const MAX_ARTIFACT_TRANSFER_RETRIES: u8 = 16;
 
@@ -615,6 +618,36 @@ mod tests {
             Err(StoreError::ArtifactTransferEpochConflict)
         ));
         Ok(())
+    }
+
+    #[test]
+    fn transfer_offer_accepts_images_above_64_mib_but_keeps_agent_ceiling() {
+        let operation_id = Uuid::now_v7();
+        let resource_id = Uuid::now_v7();
+        let mut above_legacy_limit = transfer(operation_id, resource_id);
+        above_legacy_limit.size_bytes = 64 * 1024 * 1024 + 1;
+        above_legacy_limit.chunk_count = above_legacy_limit
+            .size_bytes
+            .div_ceil(above_legacy_limit.chunk_size_bytes);
+        assert!(above_legacy_limit.validate().is_ok());
+
+        let mut at_agent_ceiling = above_legacy_limit.clone();
+        at_agent_ceiling.size_bytes = MAX_ARTIFACT_TRANSFER_BYTES;
+        at_agent_ceiling.chunk_count = at_agent_ceiling
+            .size_bytes
+            .div_ceil(at_agent_ceiling.chunk_size_bytes);
+        assert!(at_agent_ceiling.validate().is_ok());
+
+        let mut over_agent_ceiling = at_agent_ceiling;
+        over_agent_ceiling.size_bytes += 1;
+        over_agent_ceiling.chunk_count = over_agent_ceiling
+            .size_bytes
+            .div_ceil(over_agent_ceiling.chunk_size_bytes);
+        assert!(matches!(
+            over_agent_ceiling.validate(),
+            Err(StoreError::InvalidArtifactTransfer(message))
+                if message == "artifact size exceeds the transfer bound"
+        ));
     }
 
     #[tokio::test]
