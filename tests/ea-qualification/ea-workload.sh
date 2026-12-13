@@ -24,6 +24,12 @@ IMAGE_CFG=""
 
 need() { command -v "$1" >/dev/null || { echo "missing command: $1" >&2; exit 2; }; }
 need openstack; need sha256sum; need virsh; need jq; need curl; need ssh
+[[ -x /usr/bin/time ]] || { echo 'missing command: /usr/bin/time' >&2; exit 2; }
+curl_measured() {
+  local measurement="$1"
+  shift
+  /usr/bin/time -f 'max_rss_kib=%M' -o "$OUT/$measurement.time" curl "$@"
+}
 record() { printf '%s\n' "$*" >>"$OUT/events.log"; }
 oid() { openstack "$1" show "$2" -f value -c id; }
 native_api() {
@@ -322,7 +328,7 @@ run() {
   # as metadata creation succeeds so the EXIT trap covers every created image.
   local image_endpoint="${O3K_IMAGE_ENDPOINT:-${OS_IMAGE_ENDPOINT:-http://127.0.0.1:18080/v2}}"
   image_endpoint="${image_endpoint%/}"
-  local image_token image_metadata
+  local image_token image_metadata download_sha
   image_token="$(openstack token issue -f value -c id)"
   IMAGE_CFG="$(mktemp)"
   chmod 0600 "$IMAGE_CFG"
@@ -344,7 +350,7 @@ run() {
   image_id="$(jq -er '.id | strings | select(length > 0)' "$OUT/image-create.json")"
   printf '%s\n' "$image_id" >"$OUT/image.id"
   printf '%s\n' "$image_sha" >"$OUT/image.sha256"
-  if ! curl --config "$IMAGE_CFG" --fail-with-body --silent --show-error \
+  if ! curl_measured image-upload --config "$IMAGE_CFG" --fail-with-body --silent --show-error \
     -H 'Content-Type: application/octet-stream' \
     --upload-file "$image_file" "$image_endpoint/images/$image_id/file" \
     >"$OUT/image-upload.json"; then
@@ -353,6 +359,24 @@ run() {
     unset image_token
     exit 1
   fi
+  if ! curl_measured image-download --config "$IMAGE_CFG" --fail-with-body --silent --show-error \
+    -H 'Accept: application/octet-stream' \
+    --output "$OUT/image-download.img" "$image_endpoint/images/$image_id/file" \
+    >"$OUT/image-download.stdout"; then
+    rm -f -- "$IMAGE_CFG"
+    IMAGE_CFG=""
+    unset image_token
+    exit 1
+  fi
+  download_sha="$(sha256sum "$OUT/image-download.img" | awk '{print $1}')"
+  printf '%s\n' "$download_sha" >"$OUT/image-download.sha256"
+  [[ "$download_sha" == "$image_sha" ]] || {
+    rm -f -- "$IMAGE_CFG"
+    IMAGE_CFG=""
+    unset image_token
+    echo 'downloaded image checksum differs from uploaded source' >&2
+    exit 1
+  }
   rm -f -- "$IMAGE_CFG"
   IMAGE_CFG=""
   unset image_token

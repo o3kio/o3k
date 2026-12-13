@@ -63,6 +63,12 @@ grep -Eq 'printf .*image_id.*>"\$OUT/image\.id"' "$script"
 grep -Fq 'image_endpoint/images/$image_id/file' "$script"
 grep -Fq -- '--upload-file "$image_file"' "$script"
 grep -Fq -- "-H 'Content-Type: application/octet-stream'" "$script"
+grep -Fq 'curl_measured image-upload' "$script"
+grep -Fq 'curl_measured image-download' "$script"
+grep -Fq "max_rss_kib=%M" "$script"
+grep -Fq -- "-H 'Accept: application/octet-stream'" "$script"
+grep -Fq 'download_sha="$(sha256sum "$OUT/image-download.img"' "$script"
+grep -Fq 'downloaded image checksum differs from uploaded source' "$script"
 python3 - "$script" <<'PY'
 import http.server
 import pathlib
@@ -82,6 +88,8 @@ assert '-H \'Content-Type: application/octet-stream\' \\\n    --upload-file "$im
 assert "-H 'Content-Type:'" not in upload
 
 received = []
+download_payload = b"bounded image payload"
+received_accept = []
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def _capture(self):
@@ -94,11 +102,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_POST = _capture
     do_PUT = _capture
 
+    def do_GET(self):
+        received_accept.append(tuple(self.headers.get_all("Accept") or ()))
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(download_payload)))
+        self.end_headers()
+        self.wfile.write(download_payload)
+
     def log_message(self, *_args):
         pass
 
 server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-thread = threading.Thread(target=lambda: [server.handle_request() for _ in range(2)], daemon=True)
+thread = threading.Thread(target=lambda: [server.handle_request() for _ in range(3)], daemon=True)
 thread.start()
 with tempfile.TemporaryDirectory() as temp_dir:
     directory = pathlib.Path(temp_dir)
@@ -118,10 +134,19 @@ with tempfile.TemporaryDirectory() as temp_dir:
          f"{base}/images/id/file"],
         check=True,
     )
+    downloaded = directory / "download.bin"
+    subprocess.run(
+        ["curl", "--silent", "--show-error", "--config", str(config),
+         "-H", "Accept: application/octet-stream", "--output", str(downloaded),
+         f"{base}/images/id/file"],
+        check=True,
+    )
+    assert downloaded.read_bytes() == download_payload
 thread.join(timeout=5)
 server.server_close()
 assert not thread.is_alive(), "curl header probe server did not stop"
 assert received == [("application/json",), ("application/octet-stream",)], received
+assert received_accept == [("application/octet-stream",)], received_accept
 PY
 if grep -Fq 'openstack image create "${PREFIX}-image" --file' "$script"; then
   echo 'workload helper must record metadata image IDs before binary upload' >&2
