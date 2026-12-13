@@ -977,11 +977,12 @@ fn reject_qcow2_dependencies(path: &Path) -> Result<(), ImageError> {
 
 /// Structurally validates a qcow2 payload so a truncated or corrupt image is
 /// rejected before its record can be activated. This is the import-time
-/// gate: every on-disk structure reachable from the header -- the L1 table,
-/// L2 tables, data clusters, the refcount table, and refcount blocks -- must
-/// lie completely inside the `len` payload bytes, or the image could never
-/// be materialized and booted. Unallocated entries (offset zero) reference
-/// nothing and are allowed.
+/// structural gate: every table and uncompressed data cluster reachable from
+/// the header must lie completely inside the `len` payload bytes. Compressed
+/// extents may include up to 511 bytes of sector padding after EOF, as QEMU
+/// accepts for a trimmed final cluster; full qcow2 consistency is checked by
+/// qemu-img before the image is used to create a guest. Unallocated entries
+/// (offset zero) reference nothing and are allowed.
 ///
 /// Field layout, table entry formats, and compressed cluster sizing follow
 /// the QEMU qcow2 format documentation (docs/interop/qcow2.rst). The walk is
@@ -1109,10 +1110,14 @@ fn validate_qcow2_structure(reader: &mut (impl Read + Seek), len: u64) -> Result
                 let offset = entry & ((1_u64 << offset_bits) - 1);
                 let additional_sectors =
                     (entry >> offset_bits) & ((1_u64 << (62 - offset_bits)) - 1);
-                if offset
-                    .checked_add((additional_sectors + 1) * 512)
-                    .is_none_or(|end| end > len)
-                {
+                let extent_end = offset.checked_add((additional_sectors + 1) * 512);
+                // QEMU accepts a compressed final cluster whose sector-rounded
+                // extent reaches at most 511 bytes past EOF. Those bytes are
+                // sector padding; the compressed stream itself ends within
+                // the file. Do not accept a missing full sector, and keep the
+                // offset inside the payload. Full qcow2 consistency is checked
+                // with qemu-img before a base is used to create a guest.
+                if offset >= len || extent_end.is_none_or(|end| end > len && end - len >= 512) {
                     return Err(ImageError::FormatVerificationFailed);
                 }
             } else {
@@ -4607,6 +4612,17 @@ esac
         let entry = (1_u64 << 62) | (len - 2048) | (4_u64 << offset_bits);
         bad[8200..8208].copy_from_slice(&entry.to_be_bytes());
         assert!(validate_bytes(&bad).is_err());
+        // QEMU permits a final compressed extent to be short by up to 511
+        // bytes because the stored sector length includes tail padding.
+        // The compressed data must still begin inside the payload.
+        let mut good = original.clone();
+        let entry = (1_u64 << 62) | (len - 513) | (1_u64 << offset_bits);
+        good[8200..8208].copy_from_slice(&entry.to_be_bytes());
+        validate_bytes(&good)?;
+        let mut bad = original.clone();
+        let entry = (1_u64 << 62) | (len - 512) | (1_u64 << offset_bits);
+        bad[8200..8208].copy_from_slice(&entry.to_be_bytes());
+        assert!(validate_bytes(&bad).is_err());
         // A compressed cluster fully inside the payload is accepted
         // (L2 entry 2).
         let mut good = original.clone();
@@ -4678,7 +4694,13 @@ esac
                 "qcow2".to_owned(),
             )
             .await?;
-        let fixture = valid_qcow2_fixture();
+        let mut fixture = valid_qcow2_fixture();
+        let len = fixture.len() as u64;
+        let offset_bits = 62 - (12 - 8);
+        // The last compressed extent includes sector padding that ends 511
+        // bytes beyond EOF, matching QEMU's accepted trimmed-tail layout.
+        fixture[8200..8208]
+            .copy_from_slice(&((1_u64 << 62) | (len - 513) | (1_u64 << offset_bits)).to_be_bytes());
         let uploaded = service
             .upload(&auth("project-a"), image.id, &fixture)
             .await?;
