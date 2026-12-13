@@ -24,6 +24,12 @@ IMAGE_CFG=""
 
 need() { command -v "$1" >/dev/null || { echo "missing command: $1" >&2; exit 2; }; }
 need openstack; need sha256sum; need virsh; need jq; need curl; need ssh
+[[ -x /usr/bin/time ]] || { echo 'missing command: /usr/bin/time' >&2; exit 2; }
+curl_measured() {
+  local measurement="$1"
+  shift
+  /usr/bin/time -f 'max_rss_kib=%M' -o "$OUT/$measurement.time" curl "$@"
+}
 record() { printf '%s\n' "$*" >>"$OUT/events.log"; }
 oid() { openstack "$1" show "$2" -f value -c id; }
 native_api() {
@@ -290,12 +296,9 @@ run() {
   readiness
   local image_file="${EA_IMAGE_FILE:-}" image_sha="${EA_IMAGE_SHA256:-}"
   local flavor="${EA_FLAVOR:-test.medium}"
-  local network="${PREFIX}-network" server="${PREFIX}-server" security_group="${PREFIX}-ssh" image_id network_id server_id security_group_id volume_id attachment_id
+  local network="${PREFIX}-network" server="${PREFIX}-server" security_group="${PREFIX}-ssh" image_id network_id server_id security_group_id volume_id attachment_id project_id
   local keypair="${PREFIX}-keypair"
-  local campaign_marker
-  campaign_marker="$(python3 -c 'import uuid; print(uuid.uuid4())')"
   printf '%s\n' "$server" >"$OUT/server.name"
-  printf '%s\n' "$campaign_marker" >"$OUT/server-campaign-marker.txt"
   EA_WORKLOAD_NETWORK_ID=""
   [[ -n "$image_file" && "$image_sha" =~ ^[0-9a-f]{64}$ && -f "$image_file" && ! -L "$image_file" ]] || {
     echo "set EA_IMAGE_FILE and its independently sourced EA_IMAGE_SHA256" >&2; exit 2;
@@ -322,7 +325,7 @@ run() {
   # as metadata creation succeeds so the EXIT trap covers every created image.
   local image_endpoint="${O3K_IMAGE_ENDPOINT:-${OS_IMAGE_ENDPOINT:-http://127.0.0.1:18080/v2}}"
   image_endpoint="${image_endpoint%/}"
-  local image_token image_metadata
+  local image_token image_metadata download_sha
   image_token="$(openstack token issue -f value -c id)"
   IMAGE_CFG="$(mktemp)"
   chmod 0600 "$IMAGE_CFG"
@@ -344,7 +347,7 @@ run() {
   image_id="$(jq -er '.id | strings | select(length > 0)' "$OUT/image-create.json")"
   printf '%s\n' "$image_id" >"$OUT/image.id"
   printf '%s\n' "$image_sha" >"$OUT/image.sha256"
-  if ! curl --config "$IMAGE_CFG" --fail-with-body --silent --show-error \
+  if ! curl_measured image-upload --config "$IMAGE_CFG" --fail-with-body --silent --show-error \
     -H 'Content-Type: application/octet-stream' \
     --upload-file "$image_file" "$image_endpoint/images/$image_id/file" \
     >"$OUT/image-upload.json"; then
@@ -353,6 +356,24 @@ run() {
     unset image_token
     exit 1
   fi
+  if ! curl_measured image-download --config "$IMAGE_CFG" --fail-with-body --silent --show-error \
+    -H 'Accept: application/octet-stream' \
+    --output "$OUT/image-download.img" "$image_endpoint/images/$image_id/file" \
+    >"$OUT/image-download.stdout"; then
+    rm -f -- "$IMAGE_CFG"
+    IMAGE_CFG=""
+    unset image_token
+    exit 1
+  fi
+  download_sha="$(sha256sum "$OUT/image-download.img" | awk '{print $1}')"
+  printf '%s\n' "$download_sha" >"$OUT/image-download.sha256"
+  [[ "$download_sha" == "$image_sha" ]] || {
+    rm -f -- "$IMAGE_CFG"
+    IMAGE_CFG=""
+    unset image_token
+    echo 'downloaded image checksum differs from uploaded source' >&2
+    exit 1
+  }
   rm -f -- "$IMAGE_CFG"
   IMAGE_CFG=""
   unset image_token
@@ -371,10 +392,22 @@ run() {
   openstack subnet create --network "$network_id" --subnet-range "${EA_WORKLOAD_CIDR:-192.0.2.0/24}" "${PREFIX}-subnet" -f json >"$OUT/subnet-create.json"
   jq -e '.id | type == "string" and length > 0' "$OUT/subnet-create.json" >/dev/null
   jq -r '.id' "$OUT/subnet-create.json" >"$OUT/subnet.id"
+  # Names are campaign-unique, but fail closed on a pre-existing exact match.
+  # O3K does not model Nova metadata, so cleanup ownership for an unknown
+  # create outcome is bound to this run's private image and project instead.
+  project_id="$(openstack token issue -f value -c project_id)"
+  openstack server list --name "$server" -f json >"$OUT/server-preflight.json"
+  jq -e --arg name "$server" 'type == "array" and all(.[]; .Name != $name)' \
+    "$OUT/server-preflight.json" >/dev/null || {
+    echo "server name already exists in the workload project: $server" >&2
+    exit 1
+  }
+  printf '%s\n' "$project_id" >"$OUT/project.id"
+  printf '%s\n' "$image_id" >"$OUT/workload-image.id"
   # Capture the server ID from the create response before waiting for ACTIVE.
   # With --wait, the CLI can exit nonzero after the API created an ERROR
   # server, leaving the EXIT trap without an ID to clean up.
-  openstack server create --image "$image_id" --flavor "$flavor" --network "$network_id" --security-group "$security_group_id" --key-name "$keypair" --property "o3k_ea_campaign=$campaign_marker" "${user_data_args[@]}" "$server" -f json >"$OUT/server-create.json"
+  openstack server create --image "$image_id" --flavor "$flavor" --network "$network_id" --security-group "$security_group_id" --key-name "$keypair" "${user_data_args[@]}" "$server" -f json >"$OUT/server-create.json"
   server_id="$(jq -er '.id | strings | select(length > 0)' "$OUT/server-create.json")"
   printf '%s\n' "$server_id" >"$OUT/server.id"
   wait_server "$server_id" ACTIVE || { openstack server show "$server_id" -f json >"$OUT/server-error.json"; exit 1; }
@@ -527,7 +560,8 @@ run() {
 }
 
 cleanup() {
-  local id cleanup_failed=0 native_base project_id compute_base server_name campaign_marker server_list candidate candidate_file owned_candidate cleanup_attempt
+  local id cleanup_failed=0 native_base project_id compute_base server_name server_list candidate candidate_file owned_candidate candidate_error candidate_seen reconcile_error
+  local -a server_candidates=() owned_candidates=()
   if [[ -n "$IMAGE_CFG" ]]; then
     rm -f -- "$IMAGE_CFG"
     IMAGE_CFG=""
@@ -548,46 +582,69 @@ cleanup() {
     openstack console log show --lines 100 "$id" >"$OUT/console-log-before-cleanup.txt" 2>/dev/null || true
     openstack server delete "$id" >/dev/null 2>&1 || true
     wait_server_absent "$id" "$OUT/cleanup-server-final.json" "$OUT/cleanup-server-final.stderr" || cleanup_failed=1
-  elif [[ -s "$OUT/server.name" && -s "$OUT/server-campaign-marker.txt" ]]; then
+  elif [[ -s "$OUT/server.name" && -s "$OUT/project.id" && -s "$OUT/workload-image.id" ]]; then
     # A transport failure can leave create's outcome unknown before the CLI
-    # returns its ID. Reconcile only an exactly named server in this project's
-    # token scope that carries this invocation's unguessable owner marker.
-    # A same-name foreign/colliding server is recorded and never mutated.
+    # returns its ID. O3K's Nova metadata projection is intentionally empty,
+    # so prove ownership through the exact preflighted name, scoped project,
+    # and this invocation's private image. Multiple or mismatched candidates
+    # are evidence only and are never mutated.
     server_name="$(<"$OUT/server.name")"
-    campaign_marker="$(<"$OUT/server-campaign-marker.txt")"
+    project_id="$(<"$OUT/project.id")"
+    image_id="$(<"$OUT/workload-image.id")"
     server_list="$OUT/cleanup-ambiguous-server-list.json"
     candidate_file="$OUT/cleanup-ambiguous-server-show.json"
     owned_candidate=""
-    for cleanup_attempt in $(seq 1 "${EA_WORKLOAD_WAIT_ATTEMPTS:-60}"); do
+    candidate_seen=0
+    reconcile_error=0
+    for _ in $(seq 1 "${EA_WORKLOAD_WAIT_ATTEMPTS:-60}"); do
+      candidate_error=0
       if ! openstack server list --name "$server_name" -f json >"$server_list" 2>"$OUT/cleanup-ambiguous-server-list.stderr" \
         || ! jq -e 'type == "array"' "$server_list" >/dev/null; then
         cleanup_failed=1
+        reconcile_error=1
         break
       fi
-      while IFS= read -r candidate; do
+      mapfile -t server_candidates < <(jq -r --arg name "$server_name" '.[] | select(.Name == $name) | .ID' "$server_list")
+      [[ "${#server_candidates[@]}" -eq 0 ]] || candidate_seen=1
+      owned_candidates=()
+      for candidate in "${server_candidates[@]}"; do
         [[ -n "$candidate" ]] || continue
         if ! openstack server show "$candidate" -f json >"$candidate_file" 2>"$OUT/cleanup-ambiguous-server-show.stderr"; then
           cleanup_failed=1
+          candidate_error=1
           continue
         fi
-        if jq -e --arg name "$server_name" --arg marker "$campaign_marker" \
-          '.name == $name and .metadata.o3k_ea_campaign == $marker' "$candidate_file" >/dev/null; then
-          owned_candidate="$candidate"
-          break
+        if jq -e --arg name "$server_name" --arg project "$project_id" --arg image "$image_id" \
+          '.name == $name and .project_id == $project and .image.id == $image' "$candidate_file" >/dev/null; then
+          owned_candidates+=("$candidate")
+          continue
         fi
         if ! grep -Fxq "$candidate" "$OUT/cleanup-ambiguous-server-unowned.txt" 2>/dev/null; then
           printf '%s\n' "$candidate" >>"$OUT/cleanup-ambiguous-server-unowned.txt"
         fi
-      done < <(jq -r --arg name "$server_name" '.[] | select(.Name == $name) | .ID' "$server_list")
-      if [[ -n "$owned_candidate" ]]; then
+      done
+      if [[ "$candidate_error" == 1 ]]; then
+        reconcile_error=1
+        record cleanup_server_create_outcome_candidate_uninspectable
+        break
+      elif [[ "${#owned_candidates[@]}" -eq 1 ]]; then
+        owned_candidate="${owned_candidates[0]}"
         printf '%s\n' "$owned_candidate" >"$OUT/server.id"
         openstack server delete "$owned_candidate" >/dev/null 2>"$OUT/cleanup-ambiguous-server-delete.stderr" || true
         wait_server_absent "$owned_candidate" "$OUT/cleanup-server-final.json" "$OUT/cleanup-server-final.stderr" || cleanup_failed=1
         break
+      elif [[ "${#owned_candidates[@]}" -gt 1 ]]; then
+        printf '%s\n' "${owned_candidates[@]}" >"$OUT/cleanup-ambiguous-server-owned-candidates.txt"
+        cleanup_failed=1
+        reconcile_error=1
+        record cleanup_server_create_outcome_multiple_owned_candidates
+        break
       fi
       sleep 2
     done
-    if [[ -z "$owned_candidate" ]]; then
+    if [[ -z "$owned_candidate" && "$candidate_seen" == 0 && "$reconcile_error" == 0 ]]; then
+      record cleanup_server_create_outcome_verified_absent
+    elif [[ -z "$owned_candidate" ]]; then
       cleanup_failed=1
       record cleanup_server_create_outcome_unresolved
     fi

@@ -63,6 +63,12 @@ grep -Eq 'printf .*image_id.*>"\$OUT/image\.id"' "$script"
 grep -Fq 'image_endpoint/images/$image_id/file' "$script"
 grep -Fq -- '--upload-file "$image_file"' "$script"
 grep -Fq -- "-H 'Content-Type: application/octet-stream'" "$script"
+grep -Fq 'curl_measured image-upload' "$script"
+grep -Fq 'curl_measured image-download' "$script"
+grep -Fq "max_rss_kib=%M" "$script"
+grep -Fq -- "-H 'Accept: application/octet-stream'" "$script"
+grep -Fq 'download_sha="$(sha256sum "$OUT/image-download.img"' "$script"
+grep -Fq 'downloaded image checksum differs from uploaded source' "$script"
 python3 - "$script" <<'PY'
 import http.server
 import pathlib
@@ -82,6 +88,8 @@ assert '-H \'Content-Type: application/octet-stream\' \\\n    --upload-file "$im
 assert "-H 'Content-Type:'" not in upload
 
 received = []
+download_payload = b"bounded image payload"
+received_accept = []
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def _capture(self):
@@ -94,11 +102,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_POST = _capture
     do_PUT = _capture
 
+    def do_GET(self):
+        received_accept.append(tuple(self.headers.get_all("Accept") or ()))
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(download_payload)))
+        self.end_headers()
+        self.wfile.write(download_payload)
+
     def log_message(self, *_args):
         pass
 
 server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-thread = threading.Thread(target=lambda: [server.handle_request() for _ in range(2)], daemon=True)
+thread = threading.Thread(target=lambda: [server.handle_request() for _ in range(3)], daemon=True)
 thread.start()
 with tempfile.TemporaryDirectory() as temp_dir:
     directory = pathlib.Path(temp_dir)
@@ -118,10 +134,19 @@ with tempfile.TemporaryDirectory() as temp_dir:
          f"{base}/images/id/file"],
         check=True,
     )
+    downloaded = directory / "download.bin"
+    subprocess.run(
+        ["curl", "--silent", "--show-error", "--config", str(config),
+         "-H", "Accept: application/octet-stream", "--output", str(downloaded),
+         f"{base}/images/id/file"],
+        check=True,
+    )
+    assert downloaded.read_bytes() == download_payload
 thread.join(timeout=5)
 server.server_close()
 assert not thread.is_alive(), "curl header probe server did not stop"
 assert received == [("application/json",), ("application/octet-stream",)], received
+assert received_accept == [("application/octet-stream",)], received_accept
 PY
 if grep -Fq 'openstack image create "${PREFIX}-image" --file' "$script"; then
   echo 'workload helper must record metadata image IDs before binary upload' >&2
@@ -147,14 +172,19 @@ source = open(sys.argv[1], encoding="utf-8").read()
 create = source.index('openstack server create --image')
 server_id = source.index('printf \'%s\\n\' "$server_id" >"$OUT/server.id"', create)
 wait = source.index('wait_server "$server_id" ACTIVE', server_id)
+preflight = source.index('openstack server list --name "$server" -f json', create - 1200)
 assert "--wait" not in source[create:server_id], "server create must return before readiness wait"
 assert create < server_id < wait, "server ID must be durably recorded before readiness wait"
-assert '"o3k_ea_campaign=$campaign_marker"' in source[create:server_id], "server needs an invocation-specific cleanup marker"
+assert preflight < create, "server name collision preflight must precede create"
+assert '"o3k_ea_campaign=' not in source[create:server_id], "O3K does not expose server metadata"
 cleanup = source[source.index('cleanup() {'):source.index('\ncase "${1:-}"')]
-assert 'jq -e --arg name "$server_name" --arg marker "$campaign_marker"' in cleanup
-assert '.name == $name and .metadata.o3k_ea_campaign == $marker' in cleanup
+assert 'jq -e --arg name "$server_name" --arg project "$project_id" --arg image "$image_id"' in cleanup
+assert '.name == $name and .project_id == $project and .image.id == $image' in cleanup
+assert '[[ "${#owned_candidates[@]}" -eq 1 ]]' in cleanup, "unknown create cleanup requires one unambiguous owner match"
+assert 'cleanup_server_create_outcome_multiple_owned_candidates' in cleanup
+assert 'cleanup_server_create_outcome_verified_absent' in cleanup, "authoritative absence after retries is clean"
 assert 'openstack server delete "$owned_candidate"' in cleanup, "unknown create outcomes need owned-resource reconciliation"
-assert 'for cleanup_attempt in $(seq 1 "${EA_WORKLOAD_WAIT_ATTEMPTS:-60}")' in cleanup
+assert 'for _ in $(seq 1 "${EA_WORKLOAD_WAIT_ATTEMPTS:-60}")' in cleanup
 assert 'record cleanup_server_create_outcome_unresolved' in cleanup, "unresolved create outcomes must fail cleanup"
 PY
 grep -Fq 'guest-write.sha256' "$script"

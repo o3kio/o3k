@@ -156,7 +156,7 @@ bash "$bundle/packaging/ea-preflight.sh"
 # this point on can only be this transaction's own package side effect.
 ea_pg_side_effect=1
 apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl openssl openssh-client binutils coreutils libvirt-daemon-system libvirt-clients qemu-utils qemu-kvm iproute2 dnsmasq-base polkitd genisoimage python3 python3-openstackclient postgresql-16 lvm2
+DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl openssl openssh-client binutils coreutils time libvirt-daemon-system libvirt-clients qemu-utils qemu-kvm iproute2 dnsmasq-base polkitd genisoimage python3 python3-openstackclient postgresql-16 lvm2
 systemctl enable --now libvirtd postgresql
 bash "$bundle/packaging/preflight.sh" --profile libvirt --data-dir /var/lib/o3k
 # Complete artifact admission before the installer is allowed to initialize
