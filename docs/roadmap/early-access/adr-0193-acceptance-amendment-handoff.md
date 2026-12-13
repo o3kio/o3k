@@ -4,9 +4,14 @@ Status: Proposed
 Baseline: protected `main` `940c12d7`
 Scope: EA installer-managed native storage only
 
+Historical handoff: its review-gate proposal is superseded by accepted ADR-0193
+as amended by ADR-0196. Preserve this document as historical evidence; it does
+not add an active independent-review prerequisite or replace SPEC-0052 checks.
+
 This handoff converts the owner direction into a bounded normative amendment
-for independent architecture and security review. It does not authorize
-implementation, disk mutation, destructive rebuild, or RC2 qualification.
+for the then-required independent architecture and security review. It did not
+authorize implementation, disk mutation, destructive rebuild, or RC2
+qualification.
 
 ## Proposed normative wording
 

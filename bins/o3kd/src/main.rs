@@ -43,8 +43,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // and daemon shutdown.
     let startup_guard = composition::acquire_startup_guard(&data_dir, config.database_backend)?;
     let tls_listener = api_tls::from_environment()?;
-    // ADR-0194 remains Proposed. Do not expose its remote enrollment listener
-    // until the contract and independent review are accepted.
+    // Keep remote enrollment disabled until the ADR-0194 contract is
+    // implemented and its applicable SPEC-0052 acceptance evidence passes.
     api_tls::validate_plaintext_listener(listen_addr, tls_listener.is_some())
         .map_err(std::io::Error::other)?;
     // Bind before composition starts workers or opens canonical storage, so a

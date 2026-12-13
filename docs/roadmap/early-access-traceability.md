@@ -1,7 +1,7 @@
 # Early Access roadmap traceability
 
 Date: 2026-11-25
-Authority: [ADR-0191](../adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md)
+Authority: [ADR-0191](../adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md), as amended by [ADR-0196](../adr/ADR-0196-owner-directed-ea-security-review-gate-removal.md)
 Acceptance contract: [SPEC-0052](../specs/SPEC-0052-early-access-profile-and-acceptance.md)
 Adoption epic: [#1241](https://github.com/o3kio/o3k/issues/1241)
 Status: issue transfer plan; no acceptance result is implied
@@ -100,15 +100,16 @@ v0.4.1 release artifact has completed §8.
 | 10. PostgreSQL outage/restart | NOT_RUN | NO | No EA-bound PostgreSQL outage campaign. |
 | 11. Host lifecycle | NOT_RUN | NO | No qualified join/drain/remove/replace campaign. |
 | 12. Negative security | NOT_RUN | NO | No complete IAM scope, TLS, agent identity/fencing, stale/revoked identity and secret-redaction campaign. |
-| 13. Cross-profile security | NOT_RUN | NO | No complete EA recovery-denial and C1 non-admission/preservation campaign or independent focused security review. |
+| 13. Cross-profile security | NOT_RUN | NO | No complete EA recovery-denial and C1 non-admission/preservation campaign. |
 | 14. Authority and leaks | NOT_RUN | NO | No complete success/failure/restart campaign proving zero O3K-owned leaks and zero foreign mutations. |
 | 15. Diagnostics and docs | FAIL | NO | Retry10 `doctor` ran as `o3k` without installed endpoint configuration, defaulted to port 8080 instead of configured 18080, and could not read root-only admin credentials or access privileged libvirt/DHCP probes. `o3kd.env` also lacked the authorized-agent list. The accepted D8 contract requires offline exclusive-store doctor execution, which conflicts with the requested supported-install aggregate result; resolve the contract boundary before changing runtime behavior. Positive/negative aggregate coverage is absent. |
 | 16. Rebuild and data protection | NOT_RUN | NO | No tested clean rebuild and workload-data protection guidance bound to the candidate. |
 
 ## Adoption and follow-up milestones
 
-1. **EA blockers:** implementation, focused independent security review,
-   authenticated artifact, bounded SPEC-0052 acceptance, owner GO.
+1. **EA blockers:** implementation, authenticated artifact, bounded SPEC-0052
+   acceptance, protected review/CI, owner GO. ADR-0196 removes the separate
+   independent-security-review prerequisite without waiving technical checks.
 2. **Known EA limitations:** single active controller, no HA/evacuation/live
    migration/enterprise SLA/general DR, initial 1–3 hosts, operator-managed
    infrastructure, replaceable non-critical workloads.

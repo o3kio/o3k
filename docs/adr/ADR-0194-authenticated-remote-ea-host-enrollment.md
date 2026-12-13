@@ -2,7 +2,7 @@
 
 Affected-services: installer, compute, IAM, storage, governance
 
-Status: Accepted — owner decision, activation requires protected integration and independent architecture/security review
+Status: Accepted — owner decision, activation requires protected integration, required CI and SPEC-0052 evidence (independent-review prerequisite removed by ADR-0196)
 Owner acceptance: 2026-12-12, direct project-owner instruction for #1241 against main `360c133b87a8432449bf3e5161ff2970fc65d51d`
 Date: 2026-12-05
 Amends: ADR-0191, ADR-0188, SPEC-0052, contracts/openapi/remote-enrollment.yaml
@@ -14,12 +14,15 @@ SPEC-0052 requires enrollment and lifecycle qualification across up to three
 hypervisors. The current installer supports only local enrollment and fails
 closed for a remote compute role. This ADR records the owner-accepted bounded
 authority and transport contract. Further implementation and activation require
-protected acceptance and focused independent architecture/security review.
+protected acceptance, required CI, and the installed acceptance evidence in
+SPEC-0052. A separate independent architecture/security review is not required
+under ADR-0196.
 
 The decision is limited to one active controller and one to three
-enrolled EA hypervisors. Until both activation gates pass, keep the
-enrollment issuer Unix socket unexposed, the remote listener disabled and
-the installer and agent roles fail-closed.
+enrolled EA hypervisors. Until protected integration, required CI,
+implementation, and the applicable SPEC-0052 acceptance checks pass, keep the
+enrollment issuer Unix socket unexposed, the remote listener disabled, and the
+installer and agent roles fail-closed.
 
 ## Transport and bootstrap authority
 
@@ -434,10 +437,10 @@ private keys, CSRs, and issuer socket paths are never logged or returned.
 
 ## Threat analysis and qualification traceability
 
-This section identifies the proposed security review surface. It adds no
-implementation authority or independent acceptance.
+This section identifies the security boundary and required evidence. It adds
+no implementation authority or release acceptance.
 
-| Threat / asset at risk | Contract boundary and required disposition | Required negative evidence / reviewer question | Current campaign evidence |
+| Threat / asset at risk | Contract boundary and required disposition | Required negative evidence / design question | Current campaign evidence |
 |---|---|---|---|
 | An attacker reaches or floods the remote listener | Listener remains disabled until explicit accepted-profile enablement; HTTPS and the management-network boundary are mandatory. | Prove disabled-by-default and unauthorized network reachability rejection. Review whether exposure limits and abuse controls are sufficient; this proposal does not claim rate limiting or denial-of-service resistance. | No remote enrollment listener is implemented or qualified. |
 | Bootstrap credential theft, reuse, or cross-install use | Per-attempt credential is distinct from the local installation secret, stored as a verifier, bound to installation/site/attempt and then one agent/epoch/CSR tuple, short-lived, delivered out of band, and never logged. Equivalent retries can only retrieve that exact durable result; `grant_id` is non-secret and cannot authorize an operation. | Test expiry, equivalent replay, changed-tuple replay, post-join use, revocation, credential substitution, cross-install/site use, concurrent use, and secret absence from logs/errors. Review the trust and compromise assumptions of the out-of-band delivery channel. | No remote credential path or implementation evidence exists. |
@@ -451,15 +454,16 @@ implementation authority or independent acceptance.
 The only currently supported enrollment path remains the existing local workflow.
 Remote HTTPS init/issue/join, remote listener exposure, remote host lifecycle,
 host attestation, arbitrary enrollment, plaintext fallback and cross-cloud
-delegation remain unsupported until this contract is independently reviewed,
-integrated through protected governance, implemented and qualified.
+delegation remain unsupported until this contract is integrated through
+protected governance, implemented, and qualified.
 
 Traceability is to SPEC-0052 checks 6 and 11, ADR-0188, ADR-0191, SPEC-0020,
 and the proposed API schema. Historically, PR #1300 at 8a4605e7 merged
 ADR-0194 as Proposed; the only recorded approval on that PR was by its author.
 That historical decision predates owner acceptance. PR #1327 disabled the
-remote entry points. Owner acceptance supplies no independent review or
-installed evidence. Checks 6 and 11 remain BLOCKED.
+remote entry points. Owner acceptance supplies no installed evidence or
+release approval. Checks 6 and 11 remain BLOCKED until their exact-artifact
+acceptance evidence passes.
 
 ## Bounded remote host lifecycle contract
 
@@ -551,9 +555,9 @@ results cannot satisfy checks 6 or 11.
 
 Acceptance requires the companion public contract at
 `contracts/openapi/remote-enrollment.yaml`, installer/agent identity changes
-under ADR-0188, implementation tests, protected review, and focused independent
-architecture/security review. The companion API contract is proposed with this
-ADR. Owner acceptance alone does not activate either contract. Tests must cover:
+under ADR-0188, implementation tests, protected review, and required CI. The
+companion API contract is proposed with this ADR. Owner acceptance alone does
+not activate either contract. Tests must cover:
 
 - single-use grant and expiry;
 - every binding mismatch and conflicting identity;
@@ -648,8 +652,9 @@ The minimum implementation sequence after acceptance is:
    controller data root. Installed qualification verifies matching derived
    identities for the selected data root and rejects a mismatched or absent
    configuration before signing.
-8. Complete focused independent architecture/security review and negative,
-   process, store-conformance, and restart tests before enabling the listener.
+8. Integrate the contract through protected review and required CI, and pass
+   the negative, process, store-conformance, and restart tests before enabling
+   the listener.
 9. Qualify fresh joins and replay, drain/remove/replace, controller/agent
    restarts, TLS and credential failures, and foreign-provider preservation on
    independently identified remote hosts.

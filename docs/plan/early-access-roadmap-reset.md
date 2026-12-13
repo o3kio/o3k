@@ -47,9 +47,9 @@ Owner direction: this task's explicit O3K project-owner decision, 2026-11-25
 - Signed release artifact verification (Sigstore, SBOM and provenance) remains the root for executing release content. Installation-local trust is bound to the authenticated EA artifact and canonical fresh installation identity; it does not replace release authenticity.
 - Existing C1 release trust, policy, journal, recovery designation, activation and qualified recovery behavior must remain separately selected and fail closed.
 
-## Known uncertainties / independent review
+## Historical uncertainties and current review gate
 
-- The current source does not implement the requested EA trust profile or PostgreSQL install path. Security-sensitive format and lifecycle changes require focused independent technical/security review before release promotion; agent review is advisory and is not independent human approval.
+- This section records uncertainties from the roadmap reset. ADR-0196 removes the separate independent-security-review prerequisite for the bounded EA campaign. Protected PR review, CI, implemented controls, and exact-artifact SPEC-0052 evidence remain required.
 - No provisioned dedicated real-host campaign runner or exact authenticated v0.4.1 artifact has been established in this working session. These are hard blockers for the real-host acceptance gate and publication.
 - GitHub issue mutations are authorized by the owner decision, but PP parents close only after this replacement contract and the parent/child traceability mapping are recorded. Child defects are not closed merely by transfer.
 

@@ -2,7 +2,7 @@
 
 Affected-services: cloud-kernel, iam, compute, network, storage, installer, operations, governance
 
-Status: Accepted — owner-directed decision; implementation, independent security review and release evidence remain gated
+Status: Accepted — owner-directed decision; implementation, protected review and release evidence remain gated (independent-review prerequisite removed by ADR-0196)
 Date: 2026-11-25
 Human decision: O3K project owner, explicit decision supplied 2026-11-25
 Supersedes: PP.5/PP.6/PP.7 as mandatory release prerequisites for the Early Access objective; supersedes only the C1 fresh-install requirement where this ADR explicitly defines the EA profile
@@ -81,8 +81,8 @@ root-owned and mode-restricted; it is bound to the authenticated EA release
 manifest and local profile record. It is not a project-maintainer key and is
 not a replacement for Sigstore, SBOM, provenance, TLS, IAM, or agent identity.
 The exact key format, directory binding, permission model, and recovery-denial
-checks are specified by SPEC-0052 and must pass focused independent security
-review before release promotion.
+checks are specified by SPEC-0052 and must pass protected review, required CI,
+and exact-artifact acceptance checks before release promotion.
 
 The ordinary EA install must not require a project-maintainer private key,
 offline signing workstation, or two-of-three project custodians. The installer
@@ -143,13 +143,13 @@ disaster-recovery certification are future milestones, not hidden PASS results.
 - Routine code changes use protected PR review and required CI; this ADR does
   not alter branch protection or required checks.
 - Architecture changes require an explicit accepted ADR.
-- Security architecture changes require focused independent technical/security
-  review. Agent and automated findings are useful input but do not count as an
-  independent human review.
+- Security architecture changes require an explicit accepted ADR, protected PR
+  review, required CI, and executable evidence at the applicable SPEC-0052
+  boundary. A separate independent human security review is not an EA
+  prerequisite under ADR-0196.
 - Release publication requires a passing SPEC-0052 evidence gate and explicit
   owner GO through the protected release workflow.
-- ADR-0190's interim PP.6 single-maintainer substitution does not apply to the
-  EA security review and cannot be used to claim independent review.
+- ADR-0190's interim PP.6 review substitution does not alter this EA process.
 
 ### 7. Release and ecosystem direction
 
@@ -170,8 +170,9 @@ not become an unconditional dependency of an already supported EA release.
   comprehensive certification is decomposed into later profiles and
   milestones.
 - An explicit profile and trust mode become part of authenticated release and
-  installation identity. This is security-sensitive and requires independent
-  review before a public EA artifact.
+  installation identity. This is security-sensitive and requires protected
+  review, required CI, and exact-artifact acceptance evidence before a public
+  EA artifact.
 - Existing C1 installations retain their recovery authority and cannot be
   silently reclassified.
 - An EA install is not a recovery-qualified installation. Operators must
@@ -184,6 +185,7 @@ not become an unconditional dependency of an already supported EA release.
 
 The project owner supplied this explicit roadmap, profile, C1 separation,
 approval model, acceptance-gate, and release-direction decision on
-2026-11-25. Acceptance is not independent security review or release approval.
-Implementation conformance, independent review findings, protected CI, exact
-artifact evidence, and release GO remain separate gates.
+2026-11-25. Owner acceptance is not implementation evidence or release
+approval. Implementation conformance, protected CI, exact-artifact evidence,
+and release GO remain separate gates. ADR-0196 removes the separate
+independent-security-review prerequisite for this EA scope.

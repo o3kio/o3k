@@ -200,11 +200,12 @@ governance decisions require human approval before `Accepted`.
 - [ADR-0188](ADR-0188-stable-host-compute-and-network-agent-identity-separation.md) (accepted; separates canonical host identity from compute/network execution identities)
 - [ADR-0189](ADR-0189-pp6-control-plane-backup-and-restore.md) (technical contract accepted at `9ce23ff81218e8e35d917ef6ee4478ae69e8f28e`; implementation and release evidence remain gated)
 - [ADR-0190](ADR-0190-pp6-interim-single-maintainer-review-gate.md) (human decision accepted; durable decision URL and protected integration pending; governance only)
-- [ADR-0191](ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md) (owner-directed EA profile accepted; implementation, security review and release evidence remain gated)
+- [ADR-0191](ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md) (owner-directed EA profile accepted; implementation and release evidence remain gated; separate independent-review prerequisite removed by ADR-0196)
 - [ADR-0192](ADR-0192-proposed-spec-0052-online-health-amendment.md) (proposed SPEC-0052 online health amendment; non-normative pending governance approval)
-- [ADR-0193](ADR-0193-proposed-ea-installer-managed-native-storage.md) (owner-accepted EA installer-managed native-storage transaction; independent architecture/security review pending)
-- [ADR-0194](ADR-0194-authenticated-remote-ea-host-enrollment.md) (owner-accepted authenticated remote EA host-enrollment contract; protected acceptance and independent architecture/security review required)
-- [ADR-0195](ADR-0195-ea-testlab-owner-security-disposition.md) (owner-approved #1241 development lab review sequence and security disposition, independent review required before activation)
+- [ADR-0193](ADR-0193-proposed-ea-installer-managed-native-storage.md) (owner-accepted EA installer-managed native-storage transaction; activation requires protected integration, required CI, and SPEC-0052 evidence)
+- [ADR-0194](ADR-0194-authenticated-remote-ea-host-enrollment.md) (owner-accepted authenticated remote EA host-enrollment contract; activation requires protected acceptance, required CI, and SPEC-0052 evidence)
+- [ADR-0195](ADR-0195-ea-testlab-owner-security-disposition.md) (owner-approved #1241 development-lab disposition; source/artifact-bound install authorization and fresh admission remain required)
+- [ADR-0196](ADR-0196-owner-directed-ea-security-review-gate-removal.md) (owner-directed removal of the separate EA independent security-review prerequisite; protected review, evidence, and owner release GO remain)
 
 ## Required audit
 

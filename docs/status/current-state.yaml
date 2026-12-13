@@ -832,14 +832,15 @@ profiles:
         note: All required profile-specific evidence remains a release blocker.
     release_relevance: >-
       Targeted for O3K v0.4.1 Early Access only after SPEC-0052 evidence,
-      independent security review, and explicit owner release GO.
+      protected review and CI, and explicit owner release GO. ADR-0196 removes
+      the separate EA independent-security-review prerequisite.
     blockers:
       - exact-artifact fresh-install and PostgreSQL 16 host evidence
       - complete SPEC-0052 section 8 lifecycle, failure, security, and rebuild evidence
-      - focused independent security review
+      - protected review and required CI
       - explicit owner release GO
     next_evidence_action: >-
-      Complete the runtime and installer implementation reviews, then execute
+      Complete protected review and CI for implementation changes, then execute
       every SPEC-0052 section 8 check against the exact authenticated artifact.
     explicitly_unproven_claims:
       - customer deployment readiness
