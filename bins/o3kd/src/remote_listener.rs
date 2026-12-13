@@ -8,7 +8,7 @@
 //! listener is enabled the legacy plaintext API listener must remain
 //! loopback-only (enforced in `main.rs` via `api_tls::validate_plaintext_listener`).
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::Router;
 use hyper::server::conn::http1;
@@ -18,8 +18,15 @@ use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, pem::PemObject},
 };
 use sha2::{Digest, Sha256};
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, task::JoinSet, time::timeout};
 use tokio_rustls::TlsAcceptor;
+
+const MAX_ACTIVE_CONNECTIONS: usize = 64;
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn listener_has_capacity(active_connections: usize) -> bool {
+    active_connections < MAX_ACTIVE_CONNECTIONS
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -189,55 +196,90 @@ pub async fn serve(
     router: Router,
 ) -> Result<(), std::io::Error> {
     let acceptor = TlsAcceptor::from(config);
+    // JoinSet owns every connection task: cancelling the listener during
+    // daemon shutdown also cancels in-flight TLS and HTTP work. Bound accepted
+    // peers so a management-network client cannot accumulate unbounded tasks.
+    let mut connections = JoinSet::new();
     loop {
-        let (stream, peer_addr) = listener.accept().await?;
-        if !allowlist.iter().any(|net| net.allows(peer_addr.ip())) {
-            tracing::warn!(
-                target: "o3kd::remote_listener",
-                peer = %peer_addr,
-                "remote enrollment connection rejected by management network policy"
-            );
-            drop(stream);
-            continue;
-        }
-        let acceptor = acceptor.clone();
-        let router = router.clone();
-        tokio::spawn(async move {
-            let Ok(stream) = acceptor.accept(stream).await else {
-                return;
-            };
-            let Some(certificate) = stream
-                .get_ref()
-                .1
-                .peer_certificates()
-                .and_then(|certificates| certificates.first())
-            else {
-                return;
-            };
-            let fingerprint = hex::encode(Sha256::digest(certificate.as_ref()));
-            let service = router.layer(axum::middleware::from_fn(
-                move |mut request: axum::extract::Request, next: axum::middleware::Next| {
-                    let fingerprint = fingerprint.clone();
-                    async move {
-                        request
-                            .extensions_mut()
-                            .insert(o3k_native_api::VerifiedPeerIdentity {
-                                certificate_fingerprint: fingerprint,
-                            });
-                        request
-                            .extensions_mut()
-                            .insert(axum::extract::ConnectInfo::<std::net::SocketAddr>(
-                                peer_addr,
-                            ));
-                        next.run(request).await
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (stream, peer_addr) = accepted?;
+                if !allowlist.iter().any(|net| net.allows(peer_addr.ip())) {
+                    tracing::warn!(
+                        target: "o3kd::remote_listener",
+                        peer = %peer_addr,
+                        "remote enrollment connection rejected by management network policy"
+                    );
+                    drop(stream);
+                    continue;
+                }
+                if !listener_has_capacity(connections.len()) {
+                    tracing::warn!(
+                        target: "o3kd::remote_listener",
+                        peer = %peer_addr,
+                        "remote enrollment connection rejected because the listener is at capacity"
+                    );
+                    drop(stream);
+                    continue;
+                }
+                let acceptor = acceptor.clone();
+                let router = router.clone();
+                connections.spawn(async move {
+                    let Ok(Ok(stream)) = timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await else {
+                        tracing::warn!(
+                            target: "o3kd::remote_listener",
+                            peer = %peer_addr,
+                            "remote enrollment TLS handshake failed or timed out"
+                        );
+                        return;
+                    };
+                    let Some(certificate) = stream
+                        .get_ref()
+                        .1
+                        .peer_certificates()
+                        .and_then(|certificates| certificates.first())
+                    else {
+                        return;
+                    };
+                    let fingerprint = hex::encode(Sha256::digest(certificate.as_ref()));
+                    let service = router.layer(axum::middleware::from_fn(
+                        move |mut request: axum::extract::Request, next: axum::middleware::Next| {
+                            let fingerprint = fingerprint.clone();
+                            async move {
+                                request
+                                    .extensions_mut()
+                                    .insert(o3k_native_api::VerifiedPeerIdentity {
+                                        certificate_fingerprint: fingerprint,
+                                    });
+                                request
+                                    .extensions_mut()
+                                    .insert(axum::extract::ConnectInfo::<std::net::SocketAddr>(
+                                        peer_addr,
+                                    ));
+                                next.run(request).await
+                            }
+                        },
+                    ));
+                    let service = TowerToHyperService::new(service);
+                    if let Err(error) = http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await
+                    {
+                        tracing::debug!(
+                            target: "o3kd::remote_listener",
+                            peer = %peer_addr,
+                            error = %error,
+                            "remote enrollment connection ended"
+                        );
                     }
-                },
-            ));
-            let service = TowerToHyperService::new(service);
-            let _ = http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), service)
-                .await;
-        });
+                });
+            }
+            Some(result) = connections.join_next(), if !connections.is_empty() => {
+                if let Err(error) = result {
+                    tracing::error!(target: "o3kd::remote_listener", %error, "remote enrollment connection task failed");
+                }
+            }
+        }
     }
 }
 
@@ -245,6 +287,14 @@ pub async fn serve(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_listener_connection_capacity_is_bounded() {
+        assert!(listener_has_capacity(0));
+        assert!(listener_has_capacity(MAX_ACTIVE_CONNECTIONS - 1));
+        assert!(!listener_has_capacity(MAX_ACTIVE_CONNECTIONS));
+        assert!(!listener_has_capacity(MAX_ACTIVE_CONNECTIONS + 1));
+    }
 
     #[test]
     fn management_net_parses_ipv4_cidr_and_ipv6_exact() {
@@ -366,8 +416,19 @@ mod tests {
                 .is_err()
         );
 
-        // A peer outside the management network policy is dropped before TLS.
+        // A stalled TLS peer is closed with the listener task on shutdown;
+        // connection tasks must not outlive daemon composition shutdown.
+        let mut stalled = tokio::net::TcpStream::connect(address).await?;
+        tokio::time::sleep(Duration::from_millis(50)).await;
         task.abort();
+        let _ = task.await;
+        let mut byte = [0_u8; 1];
+        let closed = timeout(
+            Duration::from_secs(1),
+            tokio::io::AsyncReadExt::read(&mut stalled, &mut byte),
+        )
+        .await??;
+        assert_eq!(closed, 0);
         Ok(())
     }
 
