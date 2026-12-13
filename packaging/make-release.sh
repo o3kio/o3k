@@ -4,7 +4,7 @@
 #
 # Usage: packaging/make-release.sh [VERSION] [PROFILE=fake]
 # Early Access: O3K_INSTALLATION_SECURITY_PROFILE=early-access-v1 \
-#   O3K_PRODUCT_PROFILE_ID=o3k-early-access-v1 packaging/make-release.sh 0.4.1-rc.1 libvirt
+#   O3K_PRODUCT_PROFILE_ID=o3k-early-access-v1 packaging/make-release.sh 0.4.1-rc.2 libvirt
 #
 # Release asset contract for the GitHub Release (see docs/RELEASE.md):
 #   dist/install.sh                            byte-identical export of
