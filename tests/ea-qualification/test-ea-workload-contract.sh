@@ -61,7 +61,7 @@ grep -Fq 'image_token="$(openstack token issue -f value -c id)"' "$script"
 grep -Fq 'image_endpoint/images" -H '\''Content-Type: application/json'\''' "$script"
 grep -Eq 'printf .*image_id.*>"\$OUT/image\.id"' "$script"
 grep -Fq 'image_endpoint/images/$image_id/file' "$script"
-grep -Fq -- '--data-binary "@$image_file"' "$script"
+grep -Fq -- '--upload-file "$image_file"' "$script"
 grep -Fq -- "-H 'Content-Type: application/octet-stream'" "$script"
 python3 - "$script" <<'PY'
 import http.server
@@ -78,7 +78,7 @@ upload = source[start:end]
 assert 'printf \'header = "X-Auth-Token: %s"\\n\'' in upload
 assert 'header = "Content-Type: application/json"' not in upload
 assert '-H \'Content-Type: application/json\' \\\n    --data "$image_metadata"' in upload
-assert '-H \'Content-Type: application/octet-stream\' --data-binary "@$image_file"' in upload
+assert '-H \'Content-Type: application/octet-stream\' \\\n    --upload-file "$image_file" "$image_endpoint/images/$image_id/file"' in upload
 assert "-H 'Content-Type:'" not in upload
 
 received = []
@@ -113,9 +113,9 @@ with tempfile.TemporaryDirectory() as temp_dir:
         check=True,
     )
     subprocess.run(
-        ["curl", "--silent", "--show-error", "--config", str(config), "-X", "PUT",
-         f"{base}/images/id/file", "-H", "Content-Type: application/octet-stream",
-         "--data-binary", f"@{body}"],
+        ["curl", "--silent", "--show-error", "--config", str(config),
+         "-H", "Content-Type: application/octet-stream", "--upload-file", str(body),
+         f"{base}/images/id/file"],
         check=True,
     )
 thread.join(timeout=5)
@@ -140,6 +140,23 @@ grep -Fq 'wait_openstack_absent security-group' "$script"
 grep -Fq 'security-group-rule.id' "$script"
 grep -Fq 'openstack security group rule delete "$rule_id"' "$script"
 grep -Fq 'wait_openstack_absent security-group-rule' "$script"
+python3 - "$script" <<'PY'
+import sys
+
+source = open(sys.argv[1], encoding="utf-8").read()
+create = source.index('openstack server create --image')
+server_id = source.index('printf \'%s\\n\' "$server_id" >"$OUT/server.id"', create)
+wait = source.index('wait_server "$server_id" ACTIVE', server_id)
+assert "--wait" not in source[create:server_id], "server create must return before readiness wait"
+assert create < server_id < wait, "server ID must be durably recorded before readiness wait"
+assert '"o3k_ea_campaign=$campaign_marker"' in source[create:server_id], "server needs an invocation-specific cleanup marker"
+cleanup = source[source.index('cleanup() {'):source.index('\ncase "${1:-}"')]
+assert 'jq -e --arg name "$server_name" --arg marker "$campaign_marker"' in cleanup
+assert '.name == $name and .metadata.o3k_ea_campaign == $marker' in cleanup
+assert 'openstack server delete "$owned_candidate"' in cleanup, "unknown create outcomes need owned-resource reconciliation"
+assert 'for cleanup_attempt in $(seq 1 "${EA_WORKLOAD_WAIT_ATTEMPTS:-60}")' in cleanup
+assert 'record cleanup_server_create_outcome_unresolved' in cleanup, "unresolved create outcomes must fail cleanup"
+PY
 grep -Fq 'guest-write.sha256' "$script"
 guest_write_script="$(mktemp)"
 EA_GUEST_USER=tenant bash "$script" print-guest-write /dev/vdb >"$guest_write_script"
