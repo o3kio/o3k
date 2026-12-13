@@ -65,6 +65,10 @@ export EA_ARTIFACT_FILE=/absolute/path/to/admitted-development-package.tar.gz
 export EA_ARTIFACT_SHA256=REPLACE_WITH_64_HEX_PACKAGE_DIGEST
 export EA_API_HEALTH_URL=https://REPLACE_WITH_CONFIGURED_API_ENDPOINT/health
 export EA_EXPECTED_PROVIDERS=REPLACE_WITH_PROVIDER_UUID_B,REPLACE_WITH_PROVIDER_UUID_C
+# Use the exact provider names from the authenticated Placement inventory.
+export EA_EXPECTED_HOSTS=REPLACE_WITH_PROVIDER_HOST_B,REPLACE_WITH_PROVIDER_HOST_C
+# Set only if Placement reports an additional root provider.
+# export EA_PLACEMENT_ROOT_PROVIDER_ID=REPLACE_WITH_ROOT_PROVIDER_UUID
 export EA_NETWORK=REPLACE_WITH_CAMPAIGN_NETWORK_NAME
 export EA_NETWORK_UUID=REPLACE_WITH_CAMPAIGN_NETWORK_UUID
 export EA_POOL=REPLACE_WITH_CAMPAIGN_POOL_NAME
@@ -78,7 +82,16 @@ EA_EVIDENCE_DIR=/absolute/new/evidence/path \
 bash tests/ea-qualification/ea-three-host-campaign.sh evidence
 ```
 
-The runner records raw canonical Placement inventories and API observations.
+The read-only qualification collector requires the two RC2 compute provider
+IDs and two distinct enabled/up `nova-compute` services, matching the accepted
+one-controller/two-compute topology. It records raw canonical Placement
+inventories and API observations for both expected providers; an extra root
+provider is allowed only when its canonical ID is explicitly supplied through
+`EA_PLACEMENT_ROOT_PROVIDER_ID`; other provider identities fail closed.
+Both the read-only collector and campaign evidence runner require
+`EA_EXPECTED_HOSTS`, containing the two distinct canonical provider names.
+They cross-check each expected name against Placement and an enabled/up
+`nova-compute` service before recording evidence.
 The lifecycle mode also requires `EA_ALLOW_MUTATION=1`, a unique
 `EA_CAMPAIGN_PREFIX=o3k-ea-3h-*`, explicit image/flavor/network inputs, and a
 source-bound `EA_WORKLOAD_SCRIPT` plus `EA_WORKLOAD_SCRIPT_SHA256`. It invokes
