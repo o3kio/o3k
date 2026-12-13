@@ -67,6 +67,7 @@
     "migrations/0062_image_receiving.sql": "de726dbf343e1389a47be15147ada96965430c0aac3c52c7b56640eef9ed157b",
     "migrations/0063_image_receiving_expectations.sql": "3a92051ee1aaf0a66836ef60e7dec2ca939673d52c83dd59e4998e58abc2fe4f",
     "migrations/0064_image_receiving_file_identity.sql": "6e9f5ad38a51ffd21075acb058f626fa7052e28a6ecf469c0d02a6f337e07b13",
+    "migrations/0065_artifact_transfer_2gib.sql": "d884f13a7aeba656b7d8deb09fe305f9e1c18454f3ec1bda490dcc347e8f9c31",
     "migrations_postgres/0001_initial.sql": "f462a76803a706b0fcd7a83050672e00599da654aa8910f467fca63de1b31d56",
     "migrations_postgres/0002_coordination.sql": "74bb6f71c6023e879ae45adaf7c044f657e977d5152a078ca545263ec65932d6",
     "migrations_postgres/0003_network_intents.sql": "b14343337e1e74fba60cfe1c174fea0b7587bcf4b987ae03853f7e0b1edf36ce",
@@ -113,7 +114,8 @@
     "migrations_postgres/0061_image_publication.sql": "f7fcc2fe72d6e64b51ac1c8505f69c89c56bf383e45b33e54ad446890845117d",
     "migrations_postgres/0062_image_receiving.sql": "8d85940aac1aa470aa26ae201b806576750815673d4d9451cbf0882899bbcf46",
     "migrations_postgres/0063_image_receiving_expectations.sql": "59ce1d53f2ada52be8da84067ad889e22df893e2f9afd7e13c897c18c70ca9a3",
-    "migrations_postgres/0064_image_receiving_file_identity.sql": "ad1ae98030af36cb95f5b56e84f787fbfcd3482fc0b6784890a390dd00c267bd"
+    "migrations_postgres/0064_image_receiving_file_identity.sql": "ad1ae98030af36cb95f5b56e84f787fbfcd3482fc0b6784890a390dd00c267bd",
+    "migrations_postgres/0065_artifact_transfer_2gib.sql": "1e77ad36d6dc28524cf6de911c4512a80ba30dee549492170cde1de03e2a9661"
   },
   "repositories": [
     {
@@ -1399,7 +1401,7 @@
           "kind": "table",
           "schema": "main",
           "name": "artifact_transfers",
-          "definition_sha256": "bd57f1cb1517020cbd90267d7f4f4ed2a90e36e991fe54097713e05371c9f1f6"
+          "definition_sha256": "a5197b03691bd303e451074ad147fb51bcc952fbcc2d18f0bf59051a5592e88a"
         },
         {
           "kind": "table",
@@ -1564,6 +1566,30 @@
           "schema": "public",
           "name": "image_overlay_ownership_resource_idx",
           "definition_sha256": "30a9831ac05ae947804f1b75c365cae596796af717878e6ed59e8d2eee0d767c"
+        },
+        {
+          "kind": "constraint",
+          "schema": "public",
+          "name": "artifact_transfers_chunk_count_check",
+          "definition_sha256": "ee7608a2d3c15555a54c6b69cd1bf547cff47f293d9e9cbc98ae857a231e259d"
+        },
+        {
+          "kind": "constraint",
+          "schema": "public",
+          "name": "artifact_transfers_contiguous_bytes_check",
+          "definition_sha256": "57513ceffb8d15e296433275f13ed11d931872511b346ef8ca358779604be1f7"
+        },
+        {
+          "kind": "constraint",
+          "schema": "public",
+          "name": "artifact_transfers_next_chunk_index_check",
+          "definition_sha256": "5572577c112b79f1713ae2a3c4710964db0fb45e76b41fdbdab6810bd271e3d3"
+        },
+        {
+          "kind": "constraint",
+          "schema": "public",
+          "name": "artifact_transfers_size_bytes_check",
+          "definition_sha256": "9aec55216bf4f2ddc54855892e22df069b6c205913989f1f98bb5ec90cbe8719"
         }
       ],
       "migration_ids": [
@@ -1575,7 +1601,8 @@
         "0061_image_publication",
         "0062_image_receiving",
         "0063_image_receiving_expectations",
-        "0064_image_receiving_file_identity"
+        "0064_image_receiving_file_identity",
+        "0065_artifact_transfer_2gib"
       ]
     },
     {
@@ -2669,7 +2696,8 @@
         "0061_image_publication",
         "0062_image_receiving",
         "0063_image_receiving_expectations",
-        "0064_image_receiving_file_identity"
+        "0064_image_receiving_file_identity",
+        "0065_artifact_transfer_2gib"
       ]
     },
     {
