@@ -56,7 +56,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     api_tls::validate_plaintext_listener(
         listen_addr,
-        tls_listener.is_some() || remote_listener.is_some(),
+        plaintext_listener_requires_loopback(tls_listener.is_some(), remote_listener.is_some()),
     )
     .map_err(std::io::Error::other)?;
     // Bind before composition starts workers or opens canonical storage, so a
@@ -312,12 +312,10 @@ mod tests {
     #[test]
     fn remote_enrollment_requires_loopback_plaintext_api_without_api_tls()
     -> Result<(), Box<dyn std::error::Error>> {
-        let api_tls_listener = None::<()>;
-        let remote_listener_enabled = true;
         assert!(
             api_tls::validate_plaintext_listener(
                 "0.0.0.0:8080".parse()?,
-                api_tls_listener.is_some() || remote_listener_enabled,
+                super::plaintext_listener_requires_loopback(false, true),
             )
             .is_err()
         );
@@ -341,4 +339,11 @@ mod tests {
             .is_err()
         );
     }
+}
+
+fn plaintext_listener_requires_loopback(
+    api_tls_enabled: bool,
+    remote_enrollment_enabled: bool,
+) -> bool {
+    api_tls_enabled || remote_enrollment_enabled
 }

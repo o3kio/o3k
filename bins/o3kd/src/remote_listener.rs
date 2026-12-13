@@ -61,7 +61,7 @@ impl ManagementNet {
             let prefix: u32 = prefix
                 .parse()
                 .map_err(|_| Error::Allowlist(entry.to_owned()))?;
-            if prefix > 32 {
+            if prefix == 0 || prefix > 32 {
                 return Err(Error::Allowlist(entry.to_owned()));
             }
             return Ok(Self::V4 { base, prefix });
@@ -97,7 +97,7 @@ pub fn from_environment()
     // controllers, but the network listener is an explicit operator opt-in.
     // This guard preserves disabled-by-default behavior even when those
     // local-only settings are present.
-    if std::env::var("O3K_EA_REMOTE_ENROLLMENT").as_deref() != Ok("1") {
+    if !remote_enrollment_opted_in(std::env::var_os("O3K_EA_REMOTE_ENROLLMENT").as_deref()) {
         return Ok(None);
     }
     let address = parse_required_address(std::env::var_os("O3K_REMOTE_ENROLLMENT_LISTEN_ADDR"))?;
@@ -107,6 +107,10 @@ pub fn from_environment()
     let config = Arc::new(load(&cert, &key, &ca)?);
     let allowlist = management_allowlist()?;
     Ok(Some((address, config, allowlist)))
+}
+
+fn remote_enrollment_opted_in(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| value == "1")
 }
 
 fn parse_required_address(value: Option<std::ffi::OsString>) -> Result<SocketAddr, Error> {
@@ -259,7 +263,18 @@ mod tests {
 
         assert!(ManagementNet::parse("").is_err());
         assert!(ManagementNet::parse("10.0.0.0/33").is_err());
+        assert!(ManagementNet::parse("10.0.0.0/0").is_err());
         assert!(ManagementNet::parse("not-an-ip").is_err());
+    }
+
+    #[test]
+    fn remote_enrollment_is_disabled_unless_explicitly_opted_in() {
+        assert!(!remote_enrollment_opted_in(None));
+        assert!(!remote_enrollment_opted_in(Some(std::ffi::OsStr::new("0"))));
+        assert!(!remote_enrollment_opted_in(Some(std::ffi::OsStr::new(
+            "true"
+        ))));
+        assert!(remote_enrollment_opted_in(Some(std::ffi::OsStr::new("1"))));
     }
 
     #[test]
