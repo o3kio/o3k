@@ -634,7 +634,12 @@ identity semantics would require a separate SPEC-0020 amendment.
 This contract requires protected acceptance and exact-artifact evidence. It
 does not claim that either provisioning path or check 12 has passed.
 
-### Proposed installed-doctor database-profile handoff
+### Installed-doctor database-profile handoff
+
+**Status: Accepted contract amendment (2026-12-13).** This bounded handoff is
+accepted for SPEC-0052 §8 check 15. The implementation is integrated in PRs
+#1302, #1303, and #1323. Contract acceptance does not make the diagnostics
+check pass; exact-artifact installed evidence remains mandatory.
 
 Installed `o3k doctor` must fail closed when it cannot read a valid database
 profile. The current root-only `o3kd.env` may contain database credentials and
@@ -664,6 +669,6 @@ inconsistent, and secret-bearing projections fail closed without printing
 their contents or attempting a different backend. A valid PostgreSQL
 projection must reach PostgreSQL peer authentication as `o3k`; a protected
 `o3kd.env` that the service account cannot read must not cause SQLite fallback.
-The existing credential-bearing environment file remains root-only. This is a
-proposed minimum handoff contract, not implementation authorization or
-accepted normative behavior.
+The existing credential-bearing environment file remains root-only. This is
+the minimum accepted handoff contract; profile and failure-path requirements
+remain subject to the exact-artifact acceptance checks above.
