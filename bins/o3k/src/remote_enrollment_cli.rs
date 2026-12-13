@@ -18,6 +18,74 @@ use std::path::Path;
 /// Upper bound on response bodies accepted from the enrollment endpoints.
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
+fn issue_request_body(grant_id: &str, csr_pem: &str) -> serde_json::Value {
+    serde_json::json!({ "grant_id": grant_id, "csr_pem": csr_pem })
+}
+
+fn validate_remote_controller(controller: &str) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(controller)
+        .map_err(|_| "controller endpoint must be a valid HTTPS URL".to_owned())?;
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(
+            "controller endpoint must be an HTTPS URL without userinfo, query, or fragment"
+                .to_owned(),
+        );
+    }
+    Ok(url)
+}
+
+#[cfg(unix)]
+fn read_owner_only_credential(path: &Path) -> Result<String, String> {
+    use std::io::Read as _;
+    use std::os::unix::fs::MetadataExt as _;
+
+    let fd = rustix::fs::open(
+        path,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::CLOEXEC
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::NONBLOCK,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|_| "cannot open enrollment credential file without following links".to_owned())?;
+    let file = std::fs::File::from(fd);
+    let metadata = file
+        .metadata()
+        .map_err(|_| "cannot inspect enrollment credential file".to_owned())?;
+    if !metadata.file_type().is_file()
+        || metadata.mode() & 0o077 != 0
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.len() > 4096
+    {
+        return Err(
+            "enrollment credential file must be a bounded regular owner-only file".to_owned(),
+        );
+    }
+    let mut credential = String::new();
+    file.take(4097)
+        .read_to_string(&mut credential)
+        .map_err(|_| "cannot read enrollment credential file".to_owned())?;
+    if credential.len() > 4096 {
+        return Err("enrollment credential file exceeds the supported size".to_owned());
+    }
+    let credential = credential.trim().to_owned();
+    if credential.is_empty() {
+        return Err("enrollment credential file is empty".to_owned());
+    }
+    Ok(credential)
+}
+
+#[cfg(not(unix))]
+fn read_owner_only_credential(_path: &Path) -> Result<String, String> {
+    Err("remote enrollment requires owner-only credential file support".to_owned())
+}
+
 #[derive(Debug, Clone, serde::Deserialize)]
 #[allow(dead_code)]
 struct GrantResponse {
@@ -312,20 +380,9 @@ pub fn enroll_remote(
     memory_mb: u64,
     disk_gb: u64,
 ) -> Result<(), String> {
-    let credential = std::fs::read_to_string(credential_file).map_err(|e| {
-        format!(
-            "cannot read credential file {}: {e}",
-            credential_file.display()
-        )
-    })?;
-    let credential = credential.trim().to_owned();
-    if credential.is_empty() {
-        return Err("credential file is empty".to_owned());
-    }
-    let base = controller.trim_end_matches('/');
-    if !(base.starts_with("https://") || base.starts_with("http://")) {
-        return Err("controller endpoint must be an http or https URL".to_owned());
-    }
+    let credential = read_owner_only_credential(credential_file)?;
+    let controller_url = validate_remote_controller(controller)?;
+    let base = controller_url.as_str().trim_end_matches('/').to_owned();
     let identity = o3k_compute_agent::types::EnrollmentIdentity::generate(agent_id, agent_epoch)
         .map_err(|e| format!("cannot generate enrollment identity: {e}"))?;
     let csr_pem = String::from_utf8(identity.csr_pem().to_vec())
@@ -365,7 +422,7 @@ pub fn enroll_remote(
             &format!("{base}/o3k/v1/bootstrap/issue"),
             Some(&credential),
             None,
-            &serde_json::json!({ "grant_id": grant.grant_id }),
+            &issue_request_body(&grant.grant_id, &csr_pem),
         )
         .await?;
         if !status.is_success() {
@@ -506,4 +563,52 @@ fn write_public(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .ok_or_else(|| "output path has no parent directory".to_owned())?;
     std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {parent:?}: {e}"))?;
     std::fs::write(path, bytes).map_err(|e| format!("cannot install {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn issue_request_replays_the_original_csr() {
+        let body = issue_request_body("grant-1", "exact csr bytes");
+        assert_eq!(body["grant_id"], "grant-1");
+        assert_eq!(body["csr_pem"], "exact csr bytes");
+    }
+
+    #[test]
+    fn remote_enrollment_requires_https() {
+        assert!(validate_remote_controller("https://controller.example:9443").is_ok());
+        assert!(validate_remote_controller("http://controller.example:9443").is_err());
+        assert!(validate_remote_controller("https://").is_err());
+        assert!(validate_remote_controller("https://user@controller.example:9443").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn enrollment_credential_must_be_owner_only_and_not_a_symlink()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let directory = tempfile::tempdir()?;
+        let credential = directory.path().join("credential");
+        std::fs::write(&credential, "secret\n")?;
+        std::fs::set_permissions(&credential, std::fs::Permissions::from_mode(0o600))?;
+        assert!(matches!(
+            read_owner_only_credential(&credential),
+            Ok(ref value) if value == "secret"
+        ));
+
+        std::fs::set_permissions(&credential, std::fs::Permissions::from_mode(0o640))?;
+        assert!(read_owner_only_credential(&credential).is_err());
+
+        std::fs::write(&credential, "s".repeat(4097))?;
+        std::fs::set_permissions(&credential, std::fs::Permissions::from_mode(0o600))?;
+        assert!(read_owner_only_credential(&credential).is_err());
+
+        let link = directory.path().join("credential-link");
+        symlink(&credential, &link)?;
+        assert!(read_owner_only_credential(&link).is_err());
+        Ok(())
+    }
 }
