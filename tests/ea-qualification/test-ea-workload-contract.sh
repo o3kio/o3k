@@ -153,7 +153,9 @@ assert '"o3k_ea_campaign=$campaign_marker"' in source[create:server_id], "server
 cleanup = source[source.index('cleanup() {'):source.index('\ncase "${1:-}"')]
 assert 'jq -e --arg name "$server_name" --arg marker "$campaign_marker"' in cleanup
 assert '.name == $name and .metadata.o3k_ea_campaign == $marker' in cleanup
-assert 'openstack server delete "$candidate"' in cleanup, "unknown create outcomes need owned-resource reconciliation"
+assert 'openstack server delete "$owned_candidate"' in cleanup, "unknown create outcomes need owned-resource reconciliation"
+assert 'for cleanup_attempt in $(seq 1 "${EA_WORKLOAD_WAIT_ATTEMPTS:-60}")' in cleanup
+assert 'record cleanup_server_create_outcome_unresolved' in cleanup, "unresolved create outcomes must fail cleanup"
 PY
 grep -Fq 'guest-write.sha256' "$script"
 guest_write_script="$(mktemp)"

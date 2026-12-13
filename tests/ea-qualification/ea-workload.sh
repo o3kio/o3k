@@ -527,7 +527,7 @@ run() {
 }
 
 cleanup() {
-  local id cleanup_failed=0 native_base project_id compute_base server_name campaign_marker server_list candidate candidate_file
+  local id cleanup_failed=0 native_base project_id compute_base server_name campaign_marker server_list candidate candidate_file owned_candidate cleanup_attempt
   if [[ -n "$IMAGE_CFG" ]]; then
     rm -f -- "$IMAGE_CFG"
     IMAGE_CFG=""
@@ -557,8 +557,13 @@ cleanup() {
     campaign_marker="$(<"$OUT/server-campaign-marker.txt")"
     server_list="$OUT/cleanup-ambiguous-server-list.json"
     candidate_file="$OUT/cleanup-ambiguous-server-show.json"
-    if openstack server list --name "$server_name" -f json >"$server_list" 2>"$OUT/cleanup-ambiguous-server-list.stderr" \
-      && jq -e 'type == "array"' "$server_list" >/dev/null; then
+    owned_candidate=""
+    for cleanup_attempt in $(seq 1 "${EA_WORKLOAD_WAIT_ATTEMPTS:-60}"); do
+      if ! openstack server list --name "$server_name" -f json >"$server_list" 2>"$OUT/cleanup-ambiguous-server-list.stderr" \
+        || ! jq -e 'type == "array"' "$server_list" >/dev/null; then
+        cleanup_failed=1
+        break
+      fi
       while IFS= read -r candidate; do
         [[ -n "$candidate" ]] || continue
         if ! openstack server show "$candidate" -f json >"$candidate_file" 2>"$OUT/cleanup-ambiguous-server-show.stderr"; then
@@ -567,15 +572,24 @@ cleanup() {
         fi
         if jq -e --arg name "$server_name" --arg marker "$campaign_marker" \
           '.name == $name and .metadata.o3k_ea_campaign == $marker' "$candidate_file" >/dev/null; then
-          printf '%s\n' "$candidate" >"$OUT/server.id"
-          openstack server delete "$candidate" >/dev/null 2>"$OUT/cleanup-ambiguous-server-delete.stderr" || true
-          wait_server_absent "$candidate" "$OUT/cleanup-server-final.json" "$OUT/cleanup-server-final.stderr" || cleanup_failed=1
-        else
+          owned_candidate="$candidate"
+          break
+        fi
+        if ! grep -Fxq "$candidate" "$OUT/cleanup-ambiguous-server-unowned.txt" 2>/dev/null; then
           printf '%s\n' "$candidate" >>"$OUT/cleanup-ambiguous-server-unowned.txt"
         fi
       done < <(jq -r --arg name "$server_name" '.[] | select(.Name == $name) | .ID' "$server_list")
-    else
+      if [[ -n "$owned_candidate" ]]; then
+        printf '%s\n' "$owned_candidate" >"$OUT/server.id"
+        openstack server delete "$owned_candidate" >/dev/null 2>"$OUT/cleanup-ambiguous-server-delete.stderr" || true
+        wait_server_absent "$owned_candidate" "$OUT/cleanup-server-final.json" "$OUT/cleanup-server-final.stderr" || cleanup_failed=1
+        break
+      fi
+      sleep 2
+    done
+    if [[ -z "$owned_candidate" ]]; then
       cleanup_failed=1
+      record cleanup_server_create_outcome_unresolved
     fi
   fi
   if [[ -s "$OUT/volume.id" ]]; then
