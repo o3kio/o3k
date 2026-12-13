@@ -179,6 +179,16 @@ grep -Fq 'compute-client-ca.pem' "$ROOT/packaging/install.sh"
 grep -Fq 'install -d -m 0750 -o root -g o3k "$CONFIG_DIR/ea"' "$ROOT/packaging/install.sh"
 grep -Fq 'Some("--export-ca")' "$ROOT/bins/o3k-enrollment-issuer/src/main.rs"
 grep -Fq 'o3k_upsert_env_setting' "$ROOT/packaging/install.sh"
+grep -Fq '"O3K_EA_REMOTE_ENROLLMENT=1"' "$ROOT/packaging/install.sh"
+python3 - "$ROOT/packaging/install.sh" <<'PY'
+from pathlib import Path
+import sys
+installer = Path(sys.argv[1]).read_text()
+opt_in = installer.index('"O3K_EA_REMOTE_ENROLLMENT=1"')
+remote_branch = installer.index('if [[ "$EA_INSTALL" == 1 && "${O3K_EA_REMOTE_ENROLLMENT:-0}" == 1 ]]')
+assert remote_branch < opt_in
+assert 'O3K_EA_REMOTE_ENROLLMENT=1' in installer[remote_branch:]
+PY
 grep -Fq '"$ROOT_DIR/packaging/config-env.sh"' "$ROOT/packaging/make-release.sh"
 python3 - "$ROOT/packaging/install.sh" <<'PY'
 from pathlib import Path
