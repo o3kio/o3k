@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bounded three-host EA campaign runner.
+# Bounded three-domain EA campaign runner: one controller and two computes.
 #
 # The default mode is read-only and records source-bound API observations.  The
 # lifecycle scenarios require an explicit EA_ALLOW_MUTATION=1 and a unique
@@ -22,18 +22,18 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 git -C "$repo_root" cat-file -e "$EA_SOURCE_SHA^{commit}" 2>/dev/null || { echo 'source revision is not present locally' >&2; exit 2; }
 [[ "$(git -C "$repo_root" rev-parse "$EA_SOURCE_SHA^{tree}")" == "$EA_TREE_ID" ]] || { echo 'source tree does not match source revision' >&2; exit 2; }
 : "${EA_EVIDENCE_DIR:?EA_EVIDENCE_DIR must be an unused absolute directory}"
-: "${EA_EXPECTED_PROVIDERS:?EA_EXPECTED_PROVIDERS must list exactly three canonical provider IDs}"
+: "${EA_EXPECTED_PROVIDERS:?EA_EXPECTED_PROVIDERS must list exactly two canonical provider IDs}"
 [[ "$EA_EVIDENCE_DIR" = /* && ! -e "$EA_EVIDENCE_DIR" && ! -L "$EA_EVIDENCE_DIR" ]] || { echo 'evidence directory must be unused' >&2; exit 2; }
 mkdir -m 700 -- "$EA_EVIDENCE_DIR"
 jq -n --arg source "$EA_SOURCE_SHA" --arg tree "$EA_TREE_ID" --arg digest "$EA_ARTIFACT_SHA256" --arg file "$EA_ARTIFACT_FILE" '{source_sha:$source,tree_id:$tree,artifact_sha256:$digest,artifact_file:$file,artifact_digest_verified:true,signed_manifest_source_binding_verified:true,admission_verification_mode:"external_signed_manifest",release_acceptance:false}' >"$EA_EVIDENCE_DIR/campaign-binding.json"
 printf '%s\n' '{"status":"NOT_RUN","reason":"contract-backed authenticated agent readiness collector is not implemented"}' >"$EA_EVIDENCE_DIR/compute-agent-epochs.json"
 IFS=',' read -r -a providers <<<"$EA_EXPECTED_PROVIDERS"
-[[ ${#providers[@]} -eq 3 ]] || { echo 'exactly three providers are required' >&2; exit 2; }
+[[ ${#providers[@]} -eq 2 ]] || { echo 'exactly two compute providers are required for the three-domain EA profile' >&2; exit 2; }
 for p in "${providers[@]}"; do [[ "$p" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo 'invalid provider ID' >&2; exit 2; }; done
-[[ "${providers[0]}" != "${providers[1]}" && "${providers[0]}" != "${providers[2]}" && "${providers[1]}" != "${providers[2]}" ]] || { echo 'provider IDs must be distinct' >&2; exit 2; }
+[[ "${providers[0]}" != "${providers[1]}" ]] || { echo 'provider IDs must be distinct' >&2; exit 2; }
 # A Placement root provider is optional and may be present in the API result.
 # If present, its identity must be explicitly supplied; arbitrary additional
-# providers are rejected so a three-host campaign cannot silently qualify a
+# providers are rejected so a three-domain campaign cannot silently qualify a
 # larger or different topology.
 placement_root_id="${EA_PLACEMENT_ROOT_PROVIDER_ID:-}"
 if [[ -n "$placement_root_id" && ! "$placement_root_id" =~ ^[A-Za-z0-9._:-]+$ ]]; then
@@ -42,9 +42,9 @@ fi
 expected_hosts=()
 if [[ -n "${EA_EXPECTED_HOSTS:-}" ]]; then
   IFS=',' read -r -a expected_hosts <<<"$EA_EXPECTED_HOSTS"
-  [[ "${#expected_hosts[@]}" -eq 3 ]] || { echo 'EA_EXPECTED_HOSTS must list exactly three hosts' >&2; exit 2; }
+  [[ "${#expected_hosts[@]}" -eq 2 ]] || { echo 'EA_EXPECTED_HOSTS must list exactly two compute hosts' >&2; exit 2; }
   for host in "${expected_hosts[@]}"; do [[ "$host" =~ ^[A-Za-z0-9_.:-]+$ ]] || { echo 'invalid expected compute host' >&2; exit 2; }; done
-  [[ "${expected_hosts[0]}" != "${expected_hosts[1]}" && "${expected_hosts[0]}" != "${expected_hosts[2]}" && "${expected_hosts[1]}" != "${expected_hosts[2]}" ]] || { echo 'expected compute hosts must be distinct' >&2; exit 2; }
+  [[ "${expected_hosts[0]}" != "${expected_hosts[1]}" ]] || { echo 'expected compute hosts must be distinct' >&2; exit 2; }
 fi
 required_classes="${EA_REQUIRED_RESOURCE_CLASSES:-VCPU,MEMORY_MB,DISK_GB}"
 IFS=',' read -r -a required <<<"$required_classes"
@@ -86,25 +86,25 @@ preflight() {
   json_array endpoint-list.json; json_array compute-services.json; json_array providers.json
   jq -e 'type == "object" and ((.vcpus // .VCPUs // .total_vcpus) | tonumber >= 0)' "$EA_EVIDENCE_DIR/placement-stats.json" >/dev/null || { echo 'canonical aggregate Placement stats are missing or malformed' >&2; return 1; }
   jq -e '((.memory_mb // .MEMORY_MB // .total_memory_mb) | tonumber >= 0) and ((.disk_gb // .DISK_GB // .total_disk_gb) | tonumber >= 0)' "$EA_EVIDENCE_DIR/placement-stats.json" >/dev/null || { echo 'canonical aggregate memory/disk stats are missing or malformed' >&2; return 1; }
-  jq -e 'map(select((.State // .state // "" | ascii_downcase) == "up" and ((.Status // .status // "") | ascii_downcase) == "enabled")) | length >= 3' "$EA_EVIDENCE_DIR/compute-services.json" >/dev/null || { echo 'fewer than three enabled/up compute services' >&2; return 1; }
+  jq -e 'map(select((.State // .state // "" | ascii_downcase) == "up" and ((.Status // .status // "") | ascii_downcase) == "enabled")) | length >= 2' "$EA_EVIDENCE_DIR/compute-services.json" >/dev/null || { echo 'fewer than two enabled/up compute services' >&2; return 1; }
   local expected_json
   expected_json=$(printf '%s\n' "${providers[@]}" | jq -R . | jq -s .)
   jq -e --argjson expected "$expected_json" --arg root "$placement_root_id" '
     (map(.uuid // .UUID // .id // .ID) | map(tostring)) as $ids |
     all($ids[]; test("^[0-9a-fA-F-]{36}$")) and (($ids | unique | length) == ($ids | length)) and
     all($expected[]; . as $wanted | ([ $ids[] | select(. == $wanted) ] | length == 1)) and
-    (if $root == "" then ($ids | length == 3) else (($ids | length == 4) and ([ $ids[] | select(. == $root) ] | length == 1)) end)
-  ' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || { echo 'provider inventory does not contain exactly the expected compute providers plus the explicitly configured Placement root' >&2; return 1; }
-  if ((${#expected_hosts[@]} == 3)); then
+    (if $root == "" then ($ids | length == 2) else (($ids | length == 3) and ([ $ids[] | select(. == $root) ] | length == 1)) end)
+  ' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || { echo 'provider inventory does not contain exactly two expected compute providers plus the explicitly configured Placement root' >&2; return 1; }
+  if ((${#expected_hosts[@]} == 2)); then
     local host_json
     host_json=$(printf '%s\n' "${expected_hosts[@]}" | jq -R . | jq -s .)
     jq -e --argjson expected "$expected_json" --argjson hosts "$host_json" --arg root "$placement_root_id" '
       [ .[] | select((.uuid // .UUID // .id // .ID | tostring) as $id | ($expected | index($id)) != null) |
         {id: ((.uuid // .UUID // .id // .ID) | tostring), host: (.name // .Name // .host // .Host // "")} ] as $rows |
-      ($rows | length == 3) and
-      ($rows | map(.id) | unique | length == 3) and
+      ($rows | length == 2) and
+      ($rows | map(.id) | unique | length == 2) and
       ($rows | map(.host)) as $names |
-      ($names | all(. != "")) and (($names | unique | length) == 3) and
+      ($names | all(. != "")) and (($names | unique | length) == 2) and
       (all($expected[]; . as $id | ([ $rows[] | select(.id == $id) ] | length == 1))) and
       (all($hosts[]; . as $host | ([ $rows[] | select(.host == $host) ] | length == 1)))
     ' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || { echo 'expected provider-to-host mapping is not one-to-one' >&2; return 1; }
@@ -113,7 +113,7 @@ preflight() {
   jq -e 'all(.[]; ((.generation // .Generation) != null) and (((.generation // .Generation) | tonumber) >= 0))' "$EA_EVIDENCE_DIR/providers.json" >/dev/null || { echo 'provider generation is missing or invalid' >&2; return 1; }
   sudo -n systemctl is-active --quiet postgresql.service || { echo 'PostgreSQL service is not active' >&2; return 1; }
   sudo -n -u postgres psql -Atqc 'show server_version_num' >"$EA_EVIDENCE_DIR/postgresql-version.txt" || { echo 'PostgreSQL version probe failed' >&2; return 1; }
-  grep -Eq '^160[0-9]{3}$' "$EA_EVIDENCE_DIR/postgresql-version.txt" || { echo 'three-host campaign requires PostgreSQL 16' >&2; return 1; }
+  grep -Eq '^160[0-9]{3}$' "$EA_EVIDENCE_DIR/postgresql-version.txt" || { echo 'three-domain campaign requires PostgreSQL 16' >&2; return 1; }
   : "${EA_STORAGE_LOCALITY_PROBE:?EA_STORAGE_LOCALITY_PROBE must be executable}"
   : "${EA_GUEST_NETWORK_PROBE:?EA_GUEST_NETWORK_PROBE must be executable}"
   : "${EA_STORAGE_LOCALITY_PROBE_SHA256:?EA_STORAGE_LOCALITY_PROBE_SHA256 must bind the locality probe}"
@@ -154,7 +154,7 @@ placement_evidence() {
     ' "$EA_EVIDENCE_DIR/inventory-$p.json" >/dev/null || { echo "invalid inventory/usage comparison for $p" >&2; return 1; }
   done
   for class in "${required[@]}"; do
-    jq -s --arg class "$class" 'map(.[] | select((.resource_class // .resource_class_name // .ResourceClass) == $class) | (.total // .Total | tonumber)) | length == 3 and (add > 0)' "$EA_EVIDENCE_DIR"/inventory-*.json >/dev/null || { echo "aggregate Placement capacity is missing for $class" >&2; return 1; }
+    jq -s --arg class "$class" --argjson count "${#providers[@]}" 'map(.[] | select((.resource_class // .resource_class_name // .ResourceClass) == $class) | (.total // .Total | tonumber)) | length == $count and (add > 0)' "$EA_EVIDENCE_DIR"/inventory-*.json >/dev/null || { echo "aggregate Placement capacity is missing for $class" >&2; return 1; }
   done
   for pair in 'VCPU:vcpus:VCPUs:total_vcpus' 'MEMORY_MB:memory_mb:MEMORY_MB:total_memory_mb' 'DISK_GB:disk_gb:DISK_GB:total_disk_gb'; do
     IFS=: read -r class field upper total_field <<<"$pair"
@@ -240,7 +240,7 @@ lifecycle() {
     ([ $per_server[] | .[] ] | unique) as $seen |
     all($expected[]; . as $wanted | ([ $seen[] | select(. == $wanted) ] | length > 0))
   ' "$EA_EVIDENCE_DIR/$prefix-server-1-allocation.json" "$EA_EVIDENCE_DIR/$prefix-server-2-allocation.json" "$EA_EVIDENCE_DIR/$prefix-server-3-allocation.json" >/dev/null || {
-    echo 'three-host lifecycle did not produce allocation evidence for every expected provider' >&2
+    echo 'three-domain lifecycle did not produce allocation evidence for both expected compute providers' >&2
     return 1
   }
   jq -n --arg reason 'cross-host guest east-west probe is not implemented by the bounded workload harness; the workload VM is intentionally separate from the three allocation-probed servers' \
@@ -279,4 +279,4 @@ case "$1" in
   lifecycle) preflight || exit $?; lifecycle || exit $? ;;
   *) usage ;;
 esac
-printf '%s\n' "three-host campaign $1 evidence: $EA_EVIDENCE_DIR"
+printf '%s\n' "three-domain campaign $1 evidence: $EA_EVIDENCE_DIR"

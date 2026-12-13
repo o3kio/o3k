@@ -17,13 +17,14 @@ bash tests/ea-qualification/ea-testlab.sh ssh a 'hostnamectl --static'
 bash tests/ea-qualification/ea-testlab.sh cleanup
 ```
 
-Use `provision 1` for the single-host campaign, `provision 3` for a three-domain
-exploratory substrate, or `provision 4` for one controller and three distinct
-compute domains. The four-domain mode only provisions disposable Ubuntu guests;
-it does not assert that the pending deployment-topology proposal is accepted or
-that O3K compute enrollment is qualified. Cleanup uses the host count and role
-map persisted in the ownership record, so it remains exact even if the shell
-configuration changes after provisioning. The NoCloud seed contains root-level `user-data` and
+Use `provision 1` for the single-host campaign, `provision 3` for the owner-
+directed RC2 topology (one controller and two distinct compute domains), or
+`provision 4` for an optional one-controller, three-compute expansion. The
+four-domain mode only provisions disposable Ubuntu guests; it does not assert
+that the expanded topology is accepted or that O3K compute enrollment is
+qualified. Cleanup uses the host count and role map persisted in the ownership
+record, so it remains exact even if the shell configuration changes after
+provisioning. The NoCloud seed contains root-level `user-data` and
 `meta-data` files, preserves the injected per-guest SSH host key, and must pass
 strict host-key authentication plus an in-guest nested-KVM check before it
 records a host as ready.
@@ -52,7 +53,7 @@ After provisioning, qualify the authenticated release artifact through its
 public installer and Sigstore checks. The `ssh` action pins every connection;
 never disable host-key checking or put credentials on the remote command line.
 
-For three-host evidence collection, first load the supported operator
+For three-domain/two-compute evidence collection, first load the supported operator
 credentials in the current shell. Set the exact source, tree, package digest,
 API endpoint, network and pool identities for the admitted development
 artifact; the runner refuses missing or mismatched bindings. Then run:
@@ -63,7 +64,7 @@ export EA_TREE_ID=REPLACE_WITH_40_HEX_SOURCE_TREE
 export EA_ARTIFACT_FILE=/absolute/path/to/admitted-development-package.tar.gz
 export EA_ARTIFACT_SHA256=REPLACE_WITH_64_HEX_PACKAGE_DIGEST
 export EA_API_HEALTH_URL=https://REPLACE_WITH_CONFIGURED_API_ENDPOINT/health
-export EA_EXPECTED_PROVIDERS=REPLACE_WITH_PROVIDER_UUID_A,REPLACE_WITH_PROVIDER_UUID_B,REPLACE_WITH_PROVIDER_UUID_C
+export EA_EXPECTED_PROVIDERS=REPLACE_WITH_PROVIDER_UUID_B,REPLACE_WITH_PROVIDER_UUID_C
 export EA_NETWORK=REPLACE_WITH_CAMPAIGN_NETWORK_NAME
 export EA_NETWORK_UUID=REPLACE_WITH_CAMPAIGN_NETWORK_UUID
 export EA_POOL=REPLACE_WITH_CAMPAIGN_POOL_NAME
