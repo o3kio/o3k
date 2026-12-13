@@ -149,6 +149,11 @@ server_id = source.index('printf \'%s\\n\' "$server_id" >"$OUT/server.id"', crea
 wait = source.index('wait_server "$server_id" ACTIVE', server_id)
 assert "--wait" not in source[create:server_id], "server create must return before readiness wait"
 assert create < server_id < wait, "server ID must be durably recorded before readiness wait"
+assert '"o3k_ea_campaign=$campaign_marker"' in source[create:server_id], "server needs an invocation-specific cleanup marker"
+cleanup = source[source.index('cleanup() {'):source.index('\ncase "${1:-}"')]
+assert 'jq -e --arg name "$server_name" --arg marker "$campaign_marker"' in cleanup
+assert '.name == $name and .metadata.o3k_ea_campaign == $marker' in cleanup
+assert 'openstack server delete "$candidate"' in cleanup, "unknown create outcomes need owned-resource reconciliation"
 PY
 grep -Fq 'guest-write.sha256' "$script"
 guest_write_script="$(mktemp)"

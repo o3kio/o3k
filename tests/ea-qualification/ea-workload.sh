@@ -292,6 +292,10 @@ run() {
   local flavor="${EA_FLAVOR:-test.medium}"
   local network="${PREFIX}-network" server="${PREFIX}-server" security_group="${PREFIX}-ssh" image_id network_id server_id security_group_id volume_id attachment_id
   local keypair="${PREFIX}-keypair"
+  local campaign_marker
+  campaign_marker="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+  printf '%s\n' "$server" >"$OUT/server.name"
+  printf '%s\n' "$campaign_marker" >"$OUT/server-campaign-marker.txt"
   EA_WORKLOAD_NETWORK_ID=""
   [[ -n "$image_file" && "$image_sha" =~ ^[0-9a-f]{64}$ && -f "$image_file" && ! -L "$image_file" ]] || {
     echo "set EA_IMAGE_FILE and its independently sourced EA_IMAGE_SHA256" >&2; exit 2;
@@ -370,7 +374,7 @@ run() {
   # Capture the server ID from the create response before waiting for ACTIVE.
   # With --wait, the CLI can exit nonzero after the API created an ERROR
   # server, leaving the EXIT trap without an ID to clean up.
-  openstack server create --image "$image_id" --flavor "$flavor" --network "$network_id" --security-group "$security_group_id" --key-name "$keypair" "${user_data_args[@]}" "$server" -f json >"$OUT/server-create.json"
+  openstack server create --image "$image_id" --flavor "$flavor" --network "$network_id" --security-group "$security_group_id" --key-name "$keypair" --property "o3k_ea_campaign=$campaign_marker" "${user_data_args[@]}" "$server" -f json >"$OUT/server-create.json"
   server_id="$(jq -er '.id | strings | select(length > 0)' "$OUT/server-create.json")"
   printf '%s\n' "$server_id" >"$OUT/server.id"
   wait_server "$server_id" ACTIVE || { openstack server show "$server_id" -f json >"$OUT/server-error.json"; exit 1; }
@@ -523,7 +527,7 @@ run() {
 }
 
 cleanup() {
-  local id cleanup_failed=0 native_base project_id compute_base
+  local id cleanup_failed=0 native_base project_id compute_base server_name campaign_marker server_list candidate candidate_file
   if [[ -n "$IMAGE_CFG" ]]; then
     rm -f -- "$IMAGE_CFG"
     IMAGE_CFG=""
@@ -544,6 +548,35 @@ cleanup() {
     openstack console log show --lines 100 "$id" >"$OUT/console-log-before-cleanup.txt" 2>/dev/null || true
     openstack server delete "$id" >/dev/null 2>&1 || true
     wait_server_absent "$id" "$OUT/cleanup-server-final.json" "$OUT/cleanup-server-final.stderr" || cleanup_failed=1
+  elif [[ -s "$OUT/server.name" && -s "$OUT/server-campaign-marker.txt" ]]; then
+    # A transport failure can leave create's outcome unknown before the CLI
+    # returns its ID. Reconcile only an exactly named server in this project's
+    # token scope that carries this invocation's unguessable owner marker.
+    # A same-name foreign/colliding server is recorded and never mutated.
+    server_name="$(<"$OUT/server.name")"
+    campaign_marker="$(<"$OUT/server-campaign-marker.txt")"
+    server_list="$OUT/cleanup-ambiguous-server-list.json"
+    candidate_file="$OUT/cleanup-ambiguous-server-show.json"
+    if openstack server list --name "$server_name" -f json >"$server_list" 2>"$OUT/cleanup-ambiguous-server-list.stderr" \
+      && jq -e 'type == "array"' "$server_list" >/dev/null; then
+      while IFS= read -r candidate; do
+        [[ -n "$candidate" ]] || continue
+        if ! openstack server show "$candidate" -f json >"$candidate_file" 2>"$OUT/cleanup-ambiguous-server-show.stderr"; then
+          cleanup_failed=1
+          continue
+        fi
+        if jq -e --arg name "$server_name" --arg marker "$campaign_marker" \
+          '.name == $name and .metadata.o3k_ea_campaign == $marker' "$candidate_file" >/dev/null; then
+          printf '%s\n' "$candidate" >"$OUT/server.id"
+          openstack server delete "$candidate" >/dev/null 2>"$OUT/cleanup-ambiguous-server-delete.stderr" || true
+          wait_server_absent "$candidate" "$OUT/cleanup-server-final.json" "$OUT/cleanup-server-final.stderr" || cleanup_failed=1
+        else
+          printf '%s\n' "$candidate" >>"$OUT/cleanup-ambiguous-server-unowned.txt"
+        fi
+      done < <(jq -r --arg name "$server_name" '.[] | select(.Name == $name) | .ID' "$server_list")
+    else
+      cleanup_failed=1
+    fi
   fi
   if [[ -s "$OUT/volume.id" ]]; then
     id="$(<"$OUT/volume.id")"
