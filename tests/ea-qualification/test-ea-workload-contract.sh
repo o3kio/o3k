@@ -172,14 +172,19 @@ source = open(sys.argv[1], encoding="utf-8").read()
 create = source.index('openstack server create --image')
 server_id = source.index('printf \'%s\\n\' "$server_id" >"$OUT/server.id"', create)
 wait = source.index('wait_server "$server_id" ACTIVE', server_id)
+preflight = source.index('openstack server list --name "$server" -f json', create - 1200)
 assert "--wait" not in source[create:server_id], "server create must return before readiness wait"
 assert create < server_id < wait, "server ID must be durably recorded before readiness wait"
-assert '"o3k_ea_campaign=$campaign_marker"' in source[create:server_id], "server needs an invocation-specific cleanup marker"
+assert preflight < create, "server name collision preflight must precede create"
+assert '"o3k_ea_campaign=' not in source[create:server_id], "O3K does not expose server metadata"
 cleanup = source[source.index('cleanup() {'):source.index('\ncase "${1:-}"')]
-assert 'jq -e --arg name "$server_name" --arg marker "$campaign_marker"' in cleanup
-assert '.name == $name and .metadata.o3k_ea_campaign == $marker' in cleanup
+assert 'jq -e --arg name "$server_name" --arg project "$project_id" --arg image "$image_id"' in cleanup
+assert '.name == $name and .project_id == $project and .image.id == $image' in cleanup
+assert '[[ "${#owned_candidates[@]}" -eq 1 ]]' in cleanup, "unknown create cleanup requires one unambiguous owner match"
+assert 'cleanup_server_create_outcome_multiple_owned_candidates' in cleanup
+assert 'cleanup_server_create_outcome_verified_absent' in cleanup, "authoritative absence after retries is clean"
 assert 'openstack server delete "$owned_candidate"' in cleanup, "unknown create outcomes need owned-resource reconciliation"
-assert 'for cleanup_attempt in $(seq 1 "${EA_WORKLOAD_WAIT_ATTEMPTS:-60}")' in cleanup
+assert 'for _ in $(seq 1 "${EA_WORKLOAD_WAIT_ATTEMPTS:-60}")' in cleanup
 assert 'record cleanup_server_create_outcome_unresolved' in cleanup, "unresolved create outcomes must fail cleanup"
 PY
 grep -Fq 'guest-write.sha256' "$script"
