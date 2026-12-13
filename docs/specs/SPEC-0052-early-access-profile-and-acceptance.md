@@ -40,12 +40,24 @@ boundaries remain normative.
 
 The installed workflow currently enrolls the local compute agent. It does not
 provide the authenticated remote enrollment path required to qualify placement
-across three hypervisors and drain/remove/replace a remote host. The remote join
-example in the operator guide is not evidence that the controller exposes an
-accepted secure issuance/listener flow. ADR-0194 and its API schema therefore
-remain an EA implementation dependency while checks 6 and 11 retain their
-current three-host scope. Remote enrollment must remain disabled and
+across remote hypervisors and host identity lifecycle. The remote join example
+in the operator guide is not evidence that the controller exposes an accepted
+secure issuance/listener flow. ADR-0194 and its API schema therefore remain an
+EA implementation dependency. Remote enrollment must remain disabled and
 unadvertised until its contract is accepted, implemented, and qualified.
+
+### Owner-directed RC2 topology amendment (2026-12-13)
+
+The project owner directs RC2 qualification to use three domains total: one
+active controller and two distinct compute hypervisors. This narrows only §8
+checks 6 and 11. Check 6 proves authenticated placement across both eligible
+compute hypervisors; it makes no three-hypervisor placement claim. Check 11
+proves drain, removal, fencing, and re-enrollment of a compute identity on one
+of those two domains using a new agent ID, epoch, certificate, and provider
+identity. It does not claim replacement of a third VM or physical host. The
+profile's broader one-to-three-hypervisor deployment limit remains unchanged.
+Expanding either acceptance check beyond this RC2 topology requires a later
+protected SPEC-0052 amendment and its own installed evidence.
 
 Explicitly unsupported claims and behaviors include HA, multiple active
 controllers, automatic evacuation, live migration, enterprise SLA, general
@@ -218,12 +230,12 @@ profile, database and test harness. Evidence must be redacted and replayable.
 3. **PostgreSQL:** prove PostgreSQL 16 readiness, least-privilege role, migrations, restart persistence and no unintended cluster/role mutation.
 4. **Services:** prove controller, compute service, agent identity and canonical readiness. For remote enrollment, verify the controller and root issuer receive the same canonical installation data root from protected installation-managed configuration, derive the same installation/site identity, and fail closed on missing or divergent configuration. Verify the issuer journal remains in its separate root-only state directory.
 5. **Single-host VM lifecycle:** tenant create, boot, connectivity, stop/start/reboot, reject server deletion while a native volume is attached without mutating server/attachment/volume state, then detach, delete and canonical cleanup.
-6. **Three-host placement:** repeat lifecycle and prove placement across three enrolled hypervisors. Enrollment uses only the accepted authenticated remote-host contract; prove exact installation/site, agent ID, epoch, CSR, certificate, and fresh inventory bindings on each host. A host is excluded from scheduling until its durable join result and Placement provider are committed; pending, draining, revoked, stale, or unknown identities must never be candidates, including after controller restart. Five-host claim remains deferred until separately qualified.
+6. **Two-hypervisor placement (three-domain RC2 topology):** repeat lifecycle and prove placement across both enrolled compute hypervisors. Enrollment uses only the accepted authenticated remote-host contract; prove exact installation/site, agent ID, epoch, CSR, certificate, and fresh inventory bindings on each host. A host is excluded from scheduling until its durable join result and Placement provider are committed; pending, draining, revoked, stale, or unknown identities must never be candidates, including after controller restart. This check does not claim placement across three hypervisors. The five-host claim remains deferred until separately qualified.
 7. **Networking:** tenant isolation and required east-west/external connectivity; prove teardown and no foreign network mutation.
 8. **Storage:** on a fresh EA install, prove the installer initialized the explicitly selected dedicated blank disk under the accepted transaction contract. Exercise storage creation, attachment, in-guest filesystem/data-path checks, reject server deletion while the native volume is attached and prove unchanged attached state, then detach, verify data, delete and prove zero owned-resource leaks. Preserve all foreign or ambiguous disk/LVM state across rejection and recovery tests.
 9. **Restart/reconciliation:** controller and compute restarts converge without duplicates or manual signing.
 10. **Database outage:** PostgreSQL outage/restart produces bounded failure, resumes safely, and reconciles without state corruption or duplication.
-11. **Host lifecycle:** use the accepted authenticated enrollment contract to join, drain, remove and replace a remote host. Drain must durably disable scheduling and report resident workload, volume, and attachment blockers; removal is permitted only after blockers are terminal and must revoke the old identity, project the provider to `Deleted`, and retain an audit tombstone. Replacement must use a new agent ID, epoch, certificate, and provider identity, and cannot become `Ready` while the old identity is unfenced. Replays and crash/unknown outcomes must converge by durable operation identity. Prove stale identity/epoch/certificate rejection, no unsafe evacuation or live migration assumption, no duplicate provider, and no foreign-state deletion.
+11. **Host identity lifecycle:** use the accepted authenticated enrollment contract to join, drain, and remove one compute identity, then re-enroll that domain with a replacement identity. Drain must durably disable scheduling and report resident workload, volume, and attachment blockers; removal is permitted only after blockers are terminal and must revoke the old identity, project its provider to `Deleted`, and retain an audit tombstone. Re-enrollment must use a new agent ID, epoch, certificate, and provider identity, and cannot become `Ready` while the old identity is unfenced. Replays and crash/unknown outcomes must converge by durable operation identity. Prove stale identity/epoch/certificate rejection, no unsafe evacuation or live migration assumption, no duplicate provider, and no foreign-state deletion. This RC2 check proves identity replacement on the existing domain; it does not claim replacement of a third VM or physical host.
 12. **Negative security:** use two independently provisioned projects and principals through a supported IAM operator workflow to prove cross-project isolation, project-scope denial, TLS validation, agent identity/fencing, supported credential-disable/membership-removal behavior, stale agent fencing, and secret redaction. Do not create test identities directly in the database or use authentication bypasses. Immediate revocation of an already-issued token is not claimed unless an accepted IAM contract explicitly adds it.
 13. **Cross-profile security:** EA restore/activation rejection; missing/altered/corrupt/copied C1 inputs never admit EA; copied recovery state and unsupported profile transitions reject before mutation; C1 recovery tests still pass.
 14. **Authority/leaks:** zero O3K-owned resource leaks and zero foreign-state mutations across success, failure, restart and cleanup scenarios.
@@ -419,8 +431,9 @@ acceptance evidence.
 ### ADR-0194 EA dependency decision
 
 The existing supported installer enrollment is local to the installed host.
-It does not satisfy mandatory three-host placement or remote-host replacement.
-Therefore remote enrollment remains required for this SPEC-0052 scope. ADR-0194
+It does not satisfy mandatory two-hypervisor placement or remote host-identity
+lifecycle. Therefore remote enrollment remains required for this SPEC-0052
+scope. ADR-0194
 defines credential issuance
 and delivery, listener enablement and TLS/mTLS, server-derived installation
 authority, durable attempt/grant/provider transactions, replay behavior,
@@ -468,10 +481,10 @@ never an empty healthy journal; do not recreate it, reset history, reuse a
 serial, or sign after ambiguous loss. Root-only diagnostics identify the exact
 attempt and bounded lifecycle metadata without exposing PEM or credentials.
 The controller's local bootstrap secret and root-only issuer socket must never
-be exposed to remote hosts or over a network listener. If the owner later
-chooses to defer remote enrollment, that requires a protected profile change
-that also replaces the three-host and remote replacement acceptance criteria;
-these requirements remain in force.
+be exposed to remote hosts or over a network listener. The owner-directed RC2
+topology amendment above narrows placement and identity lifecycle evidence
+while retaining authenticated remote enrollment. Deferring remote enrollment
+later requires a protected profile change and replacement acceptance criteria.
 
 ### Check 12 IAM qualification contract
 

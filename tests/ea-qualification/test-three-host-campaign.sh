@@ -12,14 +12,14 @@ set -Eeuo pipefail
 case "$*" in
   "token issue -f value -c id") echo 'sensitive-test-token' ;;
   "endpoint list -f json") echo '[{"Service":"compute"}]' ;;
-  "compute service list -f json") echo '[{"Host":"host-1","State":"up","Status":"enabled"},{"Host":"host-2","State":"up","Status":"enabled"},{"Host":"host-3","State":"up","Status":"enabled"}]' ;;
+  "compute service list -f json") echo '[{"Host":"host-1","State":"up","Status":"enabled"},{"Host":"host-2","State":"up","Status":"enabled"}]' ;;
   "resource provider list --sort-column name -f json")
     if [[ "${EA_FAKE_MODE:-}" == extra-provider ]]; then
-      echo '[{"uuid":"11111111-1111-1111-1111-111111111111","name":"host-1","generation":1},{"uuid":"22222222-2222-2222-2222-222222222222","name":"host-2","generation":2},{"uuid":"33333333-3333-3333-3333-333333333333","name":"host-3","generation":3},{"uuid":"44444444-4444-4444-4444-444444444444","name":"host-4","generation":1}]'
-    else
       echo '[{"uuid":"11111111-1111-1111-1111-111111111111","name":"host-1","generation":1},{"uuid":"22222222-2222-2222-2222-222222222222","name":"host-2","generation":2},{"uuid":"33333333-3333-3333-3333-333333333333","name":"host-3","generation":3}]'
+    else
+      echo '[{"uuid":"11111111-1111-1111-1111-111111111111","name":"host-1","generation":1},{"uuid":"22222222-2222-2222-2222-222222222222","name":"host-2","generation":2}]'
     fi ;;
-  "resource provider stats show -f json") echo '{"vcpus":12,"memory_mb":3072,"disk_gb":60}' ;;
+  "resource provider stats show -f json") echo '{"vcpus":8,"memory_mb":2048,"disk_gb":40}' ;;
   resource\ provider\ inventory\ list\ *\ -f\ json) echo '[{"resource_class":"VCPU","total":4},{"resource_class":"MEMORY_MB","total":1024},{"resource_class":"DISK_GB","total":20}]' ;;
   resource\ provider\ usage\ show\ *\ -f\ json)
     case "${EA_FAKE_MODE:-success}" in
@@ -87,13 +87,13 @@ mkdir "$tmp/epochs"
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$tmp/epoch-key" >/dev/null 2>&1
 openssl pkey -in "$tmp/epoch-key" -pubout -out "$tmp/epoch-pub" >/dev/null 2>&1
 source_sha=$(git -C "$root" rev-parse HEAD)
-for provider in 11111111-1111-1111-1111-111111111111 22222222-2222-2222-2222-222222222222 33333333-3333-3333-3333-333333333333; do printf '{"provider_id":"%s","agent_id":"compute-agent","agent_epoch":"epoch-1","source_sha":"%s","observed_at":"2026-12-01T00:00:00Z"}\n' "$provider" "$source_sha" >"$tmp/epochs/$provider"; chmod 600 "$tmp/epochs/$provider"; openssl dgst -sha256 -sign "$tmp/epoch-key" -out "$tmp/epochs/$provider.sig" "$tmp/epochs/$provider"; done
+for provider in 11111111-1111-1111-1111-111111111111 22222222-2222-2222-2222-222222222222; do printf '{"provider_id":"%s","agent_id":"compute-agent","agent_epoch":"epoch-1","source_sha":"%s","observed_at":"2026-12-01T00:00:00Z"}\n' "$provider" "$source_sha" >"$tmp/epochs/$provider"; chmod 600 "$tmp/epochs/$provider"; openssl dgst -sha256 -sign "$tmp/epoch-key" -out "$tmp/epochs/$provider.sig" "$tmp/epochs/$provider"; done
 printf 'development artifact\n' >"$tmp/artifact"
 artifact_sha=$(sha256sum "$tmp/artifact" | awk '{print $1}')
 tree_id=$(git -C "$root" rev-parse "$source_sha^{tree}")
 printf 'test CA\n' >"$tmp/ca.pem"
 ca_sha=$(sha256sum "$tmp/ca.pem" | awk '{print $1}')
-common=(PATH="$tmp/bin:$PATH" FAKE_POOL_ROOT="$tmp/campaign" EA_ADMISSION_VERIFIED=1 EA_RUNNER_ROLE=controller EA_API_CA_FILE="$tmp/ca.pem" EA_API_CA_SHA256="$ca_sha" EA_SOURCE_SHA="$source_sha" EA_TREE_ID="$tree_id" EA_ARTIFACT_SHA256="$artifact_sha" EA_ARTIFACT_FILE="$tmp/artifact" EA_EXPECTED_PROVIDERS=11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222,33333333-3333-3333-3333-333333333333 EA_COMPUTE_EPOCHS_DIR="$tmp/epochs" EA_EPOCH_PUBLIC_KEY="$tmp/epoch-pub" EA_API_HEALTH_URL=https://controller.example/health EA_NETWORK=campaign-net EA_NETWORK_UUID=11111111-1111-1111-1111-111111111111 EA_POOL=campaign-pool EA_POOL_UUID=22222222-2222-2222-2222-222222222222 EA_POOL_ROOT="$tmp/campaign" EA_STORAGE_LOCALITY_PROBE="$storage_probe" EA_GUEST_NETWORK_PROBE="$network_probe" EA_STORAGE_LOCALITY_PROBE_SHA256="$storage_probe_sha" EA_GUEST_NETWORK_PROBE_SHA256="$network_probe_sha")
+common=(PATH="$tmp/bin:$PATH" FAKE_POOL_ROOT="$tmp/campaign" EA_ADMISSION_VERIFIED=1 EA_RUNNER_ROLE=controller EA_API_CA_FILE="$tmp/ca.pem" EA_API_CA_SHA256="$ca_sha" EA_SOURCE_SHA="$source_sha" EA_TREE_ID="$tree_id" EA_ARTIFACT_SHA256="$artifact_sha" EA_ARTIFACT_FILE="$tmp/artifact" EA_EXPECTED_PROVIDERS=11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222 EA_COMPUTE_EPOCHS_DIR="$tmp/epochs" EA_EPOCH_PUBLIC_KEY="$tmp/epoch-pub" EA_API_HEALTH_URL=https://controller.example/health EA_NETWORK=campaign-net EA_NETWORK_UUID=11111111-1111-1111-1111-111111111111 EA_POOL=campaign-pool EA_POOL_UUID=22222222-2222-2222-2222-222222222222 EA_POOL_ROOT="$tmp/campaign" EA_STORAGE_LOCALITY_PROBE="$storage_probe" EA_GUEST_NETWORK_PROBE="$network_probe" EA_STORAGE_LOCALITY_PROBE_SHA256="$storage_probe_sha" EA_GUEST_NETWORK_PROBE_SHA256="$network_probe_sha")
 if env "${common[@]}" EA_EVIDENCE_DIR="$tmp/evidence" "$script" evidence; then
   echo 'epoch-gated evidence unexpectedly passed' >&2
   exit 1
@@ -114,8 +114,29 @@ if env "${common[@]}" EA_FAKE_MODE=extra-provider EA_EVIDENCE_DIR="$tmp/extra-pr
   echo 'unexpected extra provider was accepted' >&2
   exit 1
 fi
-if env "${common[@]}" EA_EXPECTED_HOSTS=host-1,host-2,wrong-host EA_EVIDENCE_DIR="$tmp/mapping-mismatch" "$script" evidence; then
+if env "${common[@]}" EA_EXPECTED_PROVIDERS=11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222,33333333-3333-3333-3333-333333333333 EA_EVIDENCE_DIR="$tmp/three-provider-topology" "$script" evidence; then
+  echo 'three-compute topology was accepted for the owner-directed three-domain profile' >&2
+  exit 1
+fi
+if env "${common[@]}" EA_EXPECTED_HOSTS=host-1,wrong-host EA_EVIDENCE_DIR="$tmp/mapping-mismatch" "$script" evidence >"$tmp/mapping-mismatch.stdout" 2>"$tmp/mapping-mismatch.stderr"; then
   echo 'provider-to-host mapping mismatch was accepted' >&2
+  exit 1
+fi
+grep -Fq 'expected provider-to-host mapping is not one-to-one' "$tmp/mapping-mismatch.stderr" || {
+  echo 'two-host provider mapping was not checked' >&2; exit 1;
+}
+if env "${common[@]}" EA_EXPECTED_HOSTS=host-1,host-2 EA_EVIDENCE_DIR="$tmp/mapping-valid" "$script" evidence >"$tmp/mapping-valid.stdout" 2>"$tmp/mapping-valid.stderr"; then
+  echo 'epoch-gated evidence unexpectedly passed with a valid host mapping' >&2
+  exit 1
+fi
+! grep -Fq 'expected provider-to-host mapping is not one-to-one' "$tmp/mapping-valid.stderr" || {
+  echo 'valid two-host provider mapping was rejected' >&2; exit 1;
+}
+grep -Fq 'authenticated agent epoch qualification is NOT_RUN' "$tmp/mapping-valid.stderr" || {
+  echo 'valid two-host mapping did not advance to the signed epoch gate' >&2; exit 1;
+}
+if env "${common[@]}" EA_EXPECTED_HOSTS=host-1,host-2,host-3 EA_EVIDENCE_DIR="$tmp/three-host-mapping" "$script" evidence; then
+  echo 'three-compute mapping was accepted for the owner-directed three-domain profile' >&2
   exit 1
 fi
 chmod g+w "$storage_probe"
@@ -148,4 +169,4 @@ grep -Fq 'tenant-workload' "$script"
 grep -Fq 'EA_ALLOW_MUTATION=1' "$script"
 grep -Fq 'cross-host-guest-connectivity.json' "$script"
 grep -Fq 'native-volume-locality.json' "$script"
-echo 'three-host campaign tests: PASS'
+echo 'three-domain campaign tests: PASS'
