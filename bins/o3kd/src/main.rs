@@ -1,5 +1,6 @@
 use o3kd::composition;
 mod api_tls;
+mod remote_listener;
 use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -43,14 +44,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // and daemon shutdown.
     let startup_guard = composition::acquire_startup_guard(&data_dir, config.database_backend)?;
     let tls_listener = api_tls::from_environment()?;
-    // Keep remote enrollment disabled until the ADR-0194 contract is
-    // implemented and its applicable SPEC-0052 acceptance evidence passes.
+    // Remote enrollment is separately configured, mTLS protected, and
+    // disabled unless all ADR-0194 environment inputs are present. Bind its
+    // socket before composition starts so an explicitly enabled listener
+    // cannot leave a partially started daemon after a bind failure.
+    let remote_listener = match remote_listener::from_environment()? {
+        Some((address, tls, allowlist)) => {
+            Some((TcpListener::bind(address).await?, tls, allowlist))
+        }
+        None => None,
+    };
     api_tls::validate_plaintext_listener(listen_addr, tls_listener.is_some())
         .map_err(std::io::Error::other)?;
     // Bind before composition starts workers or opens canonical storage, so a
     // bind failure cannot leave detached background tasks behind the lock.
     let listener = TcpListener::bind(listen_addr).await?;
     let composition = composition::build_composition_with_guard(config, startup_guard).await?;
+
+    let remote_task = remote_listener.map(|(listener, tls, allowlist)| {
+        let native_state = <o3k_native_api::NativeApiState as axum::extract::FromRef<
+            o3k_api::AppState,
+        >>::from_ref(&composition.state);
+        tokio::spawn(remote_listener::serve(
+            listener,
+            tls,
+            allowlist,
+            o3k_native_api::remote_enrollment::remote_router(native_state),
+        ))
+    });
 
     // Optional authenticated backup handoff control channel (PP.6). A missing
     // sibling `o3k` executable or a bind failure disables backups with a
@@ -135,6 +156,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
     };
+
+    if let Some(task) = remote_task {
+        task.abort();
+        let _ = task.await;
+    }
 
     let drain = composition.shutdown().await;
 

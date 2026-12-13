@@ -93,6 +93,13 @@ impl ManagementNet {
 #[allow(clippy::type_complexity)]
 pub fn from_environment()
 -> Result<Option<(SocketAddr, Arc<ServerConfig>, Vec<ManagementNet>)>, Error> {
+    // The installer keeps the loopback signer configuration present on EA
+    // controllers, but the network listener is an explicit operator opt-in.
+    // This guard preserves disabled-by-default behavior even when those
+    // local-only settings are present.
+    if std::env::var("O3K_EA_REMOTE_ENROLLMENT").as_deref() != Ok("1") {
+        return Ok(None);
+    }
     let Some(address) = std::env::var_os("O3K_REMOTE_ENROLLMENT_LISTEN_ADDR") else {
         return Ok(None);
     };
