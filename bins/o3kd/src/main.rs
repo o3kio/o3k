@@ -1,5 +1,6 @@
 use o3kd::composition;
 mod api_tls;
+mod remote_listener;
 use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -43,14 +44,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // and daemon shutdown.
     let startup_guard = composition::acquire_startup_guard(&data_dir, config.database_backend)?;
     let tls_listener = api_tls::from_environment()?;
-    // Keep remote enrollment disabled until the ADR-0194 contract is
-    // implemented and its applicable SPEC-0052 acceptance evidence passes.
-    api_tls::validate_plaintext_listener(listen_addr, tls_listener.is_some())
-        .map_err(std::io::Error::other)?;
+    // Remote enrollment is separately configured, mTLS protected, and
+    // disabled unless all ADR-0194 environment inputs are present. Bind its
+    // socket before composition starts so an explicitly enabled listener
+    // cannot leave a partially started daemon after a bind failure.
+    let remote_listener = match remote_listener::from_environment()? {
+        Some((address, tls, allowlist)) => {
+            Some((TcpListener::bind(address).await?, tls, allowlist))
+        }
+        None => None,
+    };
+    api_tls::validate_plaintext_listener(
+        listen_addr,
+        plaintext_listener_requires_loopback(tls_listener.is_some(), remote_listener.is_some()),
+    )
+    .map_err(std::io::Error::other)?;
     // Bind before composition starts workers or opens canonical storage, so a
     // bind failure cannot leave detached background tasks behind the lock.
     let listener = TcpListener::bind(listen_addr).await?;
     let composition = composition::build_composition_with_guard(config, startup_guard).await?;
+
+    let mut remote_task = remote_listener.map(|(listener, tls, allowlist)| {
+        let native_state = <o3k_native_api::NativeApiState as axum::extract::FromRef<
+            o3k_api::AppState,
+        >>::from_ref(&composition.state);
+        tokio::spawn(remote_listener::serve(
+            listener,
+            tls,
+            allowlist,
+            o3k_native_api::remote_enrollment::remote_router(native_state),
+        ))
+    });
 
     // Optional authenticated backup handoff control channel (PP.6). A missing
     // sibling `o3k` executable or a bind failure disables backups with a
@@ -122,6 +146,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .with_graceful_shutdown(serve_graceful_shutdown);
     let serve_result = tokio::select! {
         result = serve => result,
+        remote_result = async {
+            let task = match remote_task.as_mut() {
+                Some(task) => task,
+                None => return std::future::pending::<Result<(), std::io::Error>>().await,
+            };
+            match task.await {
+                Ok(Ok(())) => Err(std::io::Error::other(
+                    "remote enrollment listener stopped unexpectedly",
+                )),
+                Ok(Err(error)) => Err(error),
+                Err(error) => Err(std::io::Error::other(format!(
+                    "remote enrollment listener task failed: {error}"
+                ))),
+            }
+        } => {
+            if let Err(error) = &remote_result {
+                tracing::error!(error = %error, "remote enrollment listener stopped; shutting down o3kd");
+            }
+            remote_result
+        },
         _ = async {
             serve_shutdown_began.notified().await;
             tokio::time::sleep(SERVE_DRAIN_BOUND).await;
@@ -135,6 +179,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
     };
+
+    if let Some(task) = remote_task {
+        task.abort();
+        let _ = task.await;
+    }
 
     let drain = composition.shutdown().await;
 
@@ -254,6 +303,13 @@ fn test_handoff_barrier() {
     }
 }
 
+fn plaintext_listener_requires_loopback(
+    api_tls_enabled: bool,
+    remote_enrollment_enabled: bool,
+) -> bool {
+    api_tls_enabled || remote_enrollment_enabled
+}
+
 /// Ordinary daemon exit must remain available for adapters that cannot prove
 /// backup quiescence. The drain API itself still returns an error and never
 /// supplies a proof for them; its failed-drain guard retains exclusion until
@@ -278,7 +334,20 @@ fn drain_result_for_normal_exit(
 
 #[cfg(test)]
 mod tests {
-    use super::drain_result_for_normal_exit;
+    use super::{api_tls, drain_result_for_normal_exit};
+
+    #[test]
+    fn remote_enrollment_requires_loopback_plaintext_api_without_api_tls()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert!(
+            api_tls::validate_plaintext_listener(
+                "0.0.0.0:8080".parse()?,
+                super::plaintext_listener_requires_loopback(false, true),
+            )
+            .is_err()
+        );
+        Ok(())
+    }
 
     #[test]
     fn unsupported_adapter_allows_normal_exit_without_a_drain_proof() {
