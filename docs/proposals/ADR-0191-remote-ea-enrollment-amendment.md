@@ -1,6 +1,11 @@
 # Proposal — authenticated remote Early Access compute enrollment
 
-Status: **Proposal only; not an accepted contract**
+Status: **Historical proposal only; superseded by accepted ADR-0194 and as
+amended by ADR-0196. This document is not an active contract or gate.**
+
+ADR-0194 is the controlling remote-enrollment contract. ADR-0196 removes the
+separate EA independent-review prerequisite; ADR-0194's implementation and
+SPEC-0052 evidence gates remain in force.
 
 This proposal records the maintainer direction for a future three-host EA
 enrollment path. It does not expose the enrollment issuer Unix socket, enable
@@ -233,8 +238,10 @@ private keys, CSRs, and issuer socket paths are never logged or returned.
 
 ## Required governance and tests
 
-Acceptance requires amendments to the bootstrap API contract and installer/
-agent identity contract, plus independent security review. Tests must cover:
+At this proposal's baseline, acceptance required amendments to the bootstrap
+API and installer/agent identity contracts plus independent security review.
+ADR-0196 supersedes that separate EA review prerequisite; ADR-0194's
+implementation and SPEC-0052 evidence gates remain. Tests must cover:
 
 - single-use grant and expiry;
 - every binding mismatch and conflicting identity;

@@ -4,7 +4,7 @@ Status: Active execution plan; not qualification evidence. Updated after protect
 
 ## Intent and bounded profile
 
-- **Issue:** [#1241](https://github.com/o3kio/o3k/issues/1241), which remains open through exact-artifact SPEC-0052 acceptance, focused independent human security review, and owner GO.
+- **Issue:** [#1241](https://github.com/o3kio/o3k/issues/1241), which remains open through exact-artifact SPEC-0052 acceptance and owner GO. ADR-0196 removes the separate independent-security-review prerequisite for this EA campaign.
 - **Deployment/evidence profile:** `o3k-early-access-v1`; Ubuntu 24.04 LTS x86_64, one active controller, PostgreSQL 16, KVM/libvirt, one to three hypervisors.
 - **Canonical domains:** Cloud Kernel/IAM, compute, network, storage, placement, operations/reconciliation, installer and release governance.
 - **Compatibility adapter:** existing advertised OpenStack compatibility operations only; no profile expansion.
@@ -26,7 +26,7 @@ Status: Active execution plan; not qualification evidence. Updated after protect
 - **Cross-service dependencies/compensation:** canonical enrollment and Placement before scheduling; persist operations before provider effects; observe after uncertain outcomes; cleanup only O3K-owned resources and preserve foreign state.
 - **Evidence tier:** exact authenticated release candidate; real nested-host installation and workload paths; campaigns A–E; machine-readable, redacted, replayable evidence bound to release version/source/artifact/SBOM/provenance/signature and environment. Candidate evidence does not transfer to changed artifact bytes.
 - **Required tests/checks:** installer contract and negative tests, package-level regression tests for any changed Rust code, worker snapshot checks, bundle/signature verification, package checks before the workspace gate, protected CI and release workflow, then all SPEC-0052 campaigns against the exact artifact.
-- **Known uncertainties:** focused independent human review has been requested against protected main `166ff450f8c721f6ac6396eee77ee324e17c8441`; post-merge CI is still running; no authenticated RC artifact or §8 campaign evidence exists yet. A separate integrated review found that packaged `o3kd` cannot execute the native LVM path under its installed service identity; this is an open storage acceptance blocker and requires implementation of the already-accepted ADR-0169 executor boundary.
+- **Known uncertainties:** no authenticated RC artifact or exact-artifact §8 campaign evidence is recorded in this historical plan. A separate integrated engineering review found that packaged `o3kd` could not execute the native LVM path under its installed service identity; this was recorded as an open storage acceptance blocker requiring the already-accepted ADR-0169 executor boundary. This plan's historical source identity is not current campaign evidence.
 - **Non-goals:** PP.5/PP.6/PP.7 certification, S5/S10/S20/K-min/K-full, five-host support, HA, automatic evacuation, live migration, advanced DR, broad OpenStack parity, and unrelated feature work.
 
 ## Residual risks

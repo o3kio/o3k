@@ -409,7 +409,6 @@ profiles:
       - no-arbitrary-host-count
     required_evidence:
       - SPEC-0052-section-8-bounded-early-access-acceptance-gate
-      - independent-security-review
       - owner-release-go
     evidence_state: not-run
     release_blocking_for_profile: true

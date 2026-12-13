@@ -1,9 +1,17 @@
 # ADR-0195 — Owner security disposition for the #1241 development lab
 
 Affected-services: governance, installer, storage, compute
-Status: Accepted — owner-approved review sequence, activation remains gated
+Status: Accepted — owner-approved development-lab disposition, amended by ADR-0196
 Date: 2026-12-12
 Related: ADR-0191, ADR-0193, ADR-0194, SPEC-0052, #1241
+
+Amendment note: ADR-0196 supersedes every independent-review requirement and
+reviewer-assignment step in this record for EA activation. The review sequence
+below is retained as a historical record of the 2026-12-12 decision and is no
+longer operative after ADR-0196 is integrated. Fresh source/artifact-bound
+installation authorization and host-admission requirements remain in force;
+the run-specific authorization below does not transfer to a changed source or
+artifact.
 
 ## Decision record
 

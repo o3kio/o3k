@@ -2,7 +2,7 @@
 
 Affected-services: installer, storage, operations, governance
 
-Status: Accepted — owner decision, activation requires protected integration and independent architecture/security review
+Status: Accepted — owner decision, activation requires protected integration, required CI and SPEC-0052 evidence (independent-review prerequisite removed by ADR-0196)
 Owner acceptance: 2026-12-12, direct project-owner instruction for #1241 against main `360c133b87a8432449bf3e5161ff2970fc65d51d`
 Date: 2026-12-03
 Human decision: O3K project owner, explicit decision supplied 2026-12-03
@@ -20,7 +20,8 @@ transaction across storage publication and installation identity.
 The project owner has approved installer-managed initialization of one
 explicitly selected dedicated blank whole disk for fresh EA installations.
 The owner accepted this design on 2026-12-12. Its operational authority
-requires protected integration and focused independent review. Arbitrary pre-existing VG adoption remains unsupported.
+requires protected integration, required CI, and the installed acceptance
+evidence in SPEC-0052. Arbitrary pre-existing VG adoption remains unsupported.
 
 ## Decision
 
@@ -119,12 +120,14 @@ selected dedicated blank disk by the authenticated EA installer. Arbitrary VG
 adoption, disk discovery, C1/non-EA storage mutation, forced overwrite and
 automatic cleanup remain unsupported.
 
-Before activation, independent reviewers must resolve
-whether the stated recheck and transaction-locking boundaries close device
-replacement/concurrent-installer races, and whether the evidence is sufficient
-for every PV/VG/thin-pool identity and unknown-outcome case. No such resolution
-or independent acceptance is asserted here. Traceability is to #1267, #1268, SPEC-0052
-checks 3, 14 and 16, and the source-bound campaign evidence identified above.
+Before activation, implementation and installed acceptance evidence must
+resolve whether the stated recheck and transaction-locking boundaries close
+device replacement/concurrent-installer races, and cover every PV/VG/thin-pool
+identity and unknown-outcome case. Any unresolved critical data-integrity or
+ownership issue remains NO-GO. This change removes a separate independent
+security-review prerequisite; it does not waive protected review, tests, or
+source-bound evidence. Traceability is to #1267, #1268, SPEC-0052 checks 3, 14
+and 16, and the source-bound campaign evidence identified above.
 
 Each transaction has an unpredictable transaction ID. PV, VG, and thin-pool
 creation attach that ID and the canonical installation identity as LVM tags
@@ -301,10 +304,11 @@ installer. It does not invoke `pvcreate`, `vgcreate`, or `lvcreate`.
 
 The implementation requires focused storage-admission and transaction
 regression tests, real-host fresh installation and interruption evidence,
-foreign-state preservation checks, protected review, required CI, and focused
-independent technical/security review. This ADR alone does not establish a
-release claim, accept SPEC-0052 checks, authorize RC2 publication, or permit
-arbitrary existing-storage adoption.
+foreign-state preservation checks, protected review, and required CI. A
+separate independent technical/security review is not an activation
+prerequisite under ADR-0196. This ADR alone does not establish a release claim,
+accept SPEC-0052 checks, authorize RC2 publication, or permit arbitrary
+existing-storage adoption.
 
 The minimum executable negative-test matrix is:
 
@@ -343,8 +347,9 @@ foreign-storage preservation on the selected disposable test device.
 - Failed inspection and unknown outcomes become explicit fail-closed states.
 - Existing operator-prepared VG installs are not silently adopted; a clean
   disposable target is required for fresh initialization.
-- Independent security review and executable real-host evidence remain
-  mandatory before the profile contract or RC2 claim is treated as accepted.
+- Executable real-host evidence remains mandatory before the profile contract
+  or RC2 claim is treated as accepted. ADR-0196 removes the separate
+  independent-security-review prerequisite.
 
 ## Non-goals
 
