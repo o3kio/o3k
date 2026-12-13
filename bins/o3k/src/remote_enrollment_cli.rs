@@ -212,8 +212,19 @@ fn prepare_enrollment_request(
             if request.len() > 128 * 1024 {
                 return Err("pending enrollment request exceeds the size limit".to_owned());
             }
-            String::from_utf8(request)
-                .map_err(|_| "pending enrollment request is not valid UTF-8".to_owned())
+            let request = String::from_utf8(request)
+                .map_err(|_| "pending enrollment request is not valid UTF-8".to_owned())?;
+            let expected_agent_uri = format!("urn:o3k:compute:agent:{agent_id}");
+            let expected_epoch_uri = format!("urn:o3k:compute:epoch:{agent_epoch}");
+            o3k_compute_agent::validate_csr_uri_sans(
+                request.as_bytes(),
+                &expected_agent_uri,
+                &expected_epoch_uri,
+            )
+            .map_err(|_| {
+                "pending enrollment request does not match the requested identity".to_owned()
+            })?;
+            Ok(request)
         }
         (false, false) => {
             let identity =
@@ -955,6 +966,8 @@ mod tests {
         let key_after = std::fs::read(directory.path().join("enrollment-key.pem"))?;
         assert_eq!(first, second);
         assert_eq!(key_before, key_after);
+        assert!(prepare_enrollment_request("compute-b", "epoch-1", directory.path()).is_err());
+        assert!(prepare_enrollment_request("compute-a", "epoch-2", directory.path()).is_err());
         Ok(())
     }
 
