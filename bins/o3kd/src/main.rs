@@ -64,7 +64,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind(listen_addr).await?;
     let composition = composition::build_composition_with_guard(config, startup_guard).await?;
 
-    let remote_task = remote_listener.map(|(listener, tls, allowlist)| {
+    let mut remote_task = remote_listener.map(|(listener, tls, allowlist)| {
         let native_state = <o3k_native_api::NativeApiState as axum::extract::FromRef<
             o3k_api::AppState,
         >>::from_ref(&composition.state);
@@ -146,6 +146,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .with_graceful_shutdown(serve_graceful_shutdown);
     let serve_result = tokio::select! {
         result = serve => result,
+        remote_result = async {
+            let task = match remote_task.as_mut() {
+                Some(task) => task,
+                None => return std::future::pending::<Result<(), std::io::Error>>().await,
+            };
+            match task.await {
+                Ok(Ok(())) => Err(std::io::Error::other(
+                    "remote enrollment listener stopped unexpectedly",
+                )),
+                Ok(Err(error)) => Err(error),
+                Err(error) => Err(std::io::Error::other(format!(
+                    "remote enrollment listener task failed: {error}"
+                ))),
+            }
+        } => {
+            if let Err(error) = &remote_result {
+                tracing::error!(error = %error, "remote enrollment listener stopped; shutting down o3kd");
+            }
+            remote_result
+        },
         _ = async {
             serve_shutdown_began.notified().await;
             tokio::time::sleep(SERVE_DRAIN_BOUND).await;
