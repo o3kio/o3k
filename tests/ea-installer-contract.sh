@@ -48,7 +48,7 @@ executable_check = wrapper.index('release bundle executable verification failed'
 service_start = wrapper.index('systemctl enable --now libvirtd')
 assert integrity < ea_preflight < install_tools < executable_check < service_start
 PY
-grep -Fq 'qualification candidate' "$ROOT/docs/releases/v0.4.1-rc.1.md"
+grep -Fq 'qualification candidate' "$ROOT/docs/releases/v0.4.1-rc.2.md"
 grep -Fq -- '--draft --title "O3K v0.4.1' "$WORKFLOW"
 grep -Fq 'workflow_dispatch:' "$PROMOTE_WORKFLOW"
 grep -Fq 'packaging/promote-ea-release.sh "$TAG"' "$PROMOTE_WORKFLOW"
@@ -78,7 +78,7 @@ docker_version = re.search(r'^ARG VERSION="([^"]+)"$', docker, re.M).group(1)
 docker_local = (root / "deployments/docker/Dockerfile.o3kd-local").read_text()
 docker_local_version = re.search(r'^ARG VERSION="([^"]+)"$', docker_local, re.M).group(1)
 wrapper = (root / "packaging/get-o3k.sh").read_text()
-assert version == "0.4.1-rc.1", version
+assert version == "0.4.1-rc.2", version
 assert pin == version, pin
 assert app_version == version, app_version
 assert chart_version == version, chart_version

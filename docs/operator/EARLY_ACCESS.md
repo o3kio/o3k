@@ -18,18 +18,18 @@ the existing v0.4.0/C1 qualification environment separate.
 After an authenticated candidate is published, the exact-artifact command is:
 
 ```sh
-curl -fsSL https://github.com/o3kio/o3k/releases/download/v0.4.1-rc.1/install.sh | sudo sh -
+curl -fsSL https://github.com/o3kio/o3k/releases/download/v0.4.1-rc.2/install.sh | sudo sh -
 ```
 
 Before installing, operators who want to verify the release separately can
 download the signed digest manifest, Sigstore bundle, provenance, installer,
 and archive, then verify the manifest's GitHub Actions identity and the
 downloaded payload hashes. For a release tag, set `TAG` to its exact tag (for
-example, `v0.4.1-rc.1`). Run this block with Bash:
+example, `v0.4.1-rc.2`). Run this block with Bash:
 
 ```bash
 set -euo pipefail
-TAG=v0.4.1-rc.1
+TAG=v0.4.1-rc.2
 BASE="https://github.com/o3kio/o3k/releases/download/$TAG"
 mkdir -m 700 "o3k-$TAG-verify"
 cd "o3k-$TAG-verify"

@@ -3,9 +3,9 @@ name: o3k
 description: O3K Cloud Operating System Control Plane (Single-Controller)
 type: application
 # Chart version represents the packaging release version, independent of appVersion.
-version: 0.4.1-rc.1
+version: 0.4.1-rc.2
 # appVersion represents the exact O3K Cloud Kernel application version and must match Cargo workspace version.
-appVersion: "0.4.1-rc.1"
+appVersion: "0.4.1-rc.2"
 keywords:
   - openstack
   - cloud-os
