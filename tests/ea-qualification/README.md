@@ -33,7 +33,9 @@ The default plan is controller-capable host A (4 vCPU/8 GiB) and compute hosts
 B/C (4 vCPU/6 GiB), each with a 20 GiB sparse overlay under the campaign pool
 plus a dedicated standalone `*-lvm.qcow2` data disk (default `EA_LVM_DISK_GIB`
 = 20 GiB, no backing file) attached as a second virtio disk. In the guest the
-cloud image stays on `/dev/vda` and the data disk appears as `/dev/vdb`.
+cloud image stays on `/dev/vda` and the data disk appears as `/dev/vdb`. Each
+data disk receives a deterministic 20-character hexadecimal serial derived
+from the campaign run ID and host letter, within virtio's 20-byte limit.
 The network and pool UUIDs, disk image checksum, private SSH client key, and
 guest host-key pins are campaign-specific. `cleanup` first verifies the marker,
 network/pool UUIDs, each domain UUID, and the exact disk/LVM-data-disk/seed
