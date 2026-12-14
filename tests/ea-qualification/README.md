@@ -29,6 +29,25 @@ provisioning. The NoCloud seed contains root-level `user-data` and
 strict host-key authentication plus an in-guest nested-KVM check before it
 records a host as ready.
 
+When campaign authorization must bind domain identities before provisioning,
+set `EA_DOMAIN_UUID_A`, `EA_DOMAIN_UUID_B`, and `EA_DOMAIN_UUID_C` in the
+private campaign config to the approved canonical UUIDs. The configured host
+set must be complete, syntactically valid, distinct, and unclaimed by libvirt;
+an incomplete, duplicate, or already-defined UUID is rejected before campaign
+resource mutation. The exact configured UUIDs are then persisted in the
+ownership record and passed to `virt-install`. If no domain UUID is configured,
+legacy disposable test runs continue to generate UUIDs with `uuidgen`.
+
+Provisioning preserves the TestLab's 35 GiB RAM and disk reserves. Admission
+also budgets 1 GiB of host/controller overhead per domain and verifies Linux
+commit headroom before mutation. For a 24 GiB data disk, the one-domain plan
+requires 44 GiB `MemAvailable`, 9 GiB commit headroom, and 80 GiB disk free;
+the simultaneous RC2 three-domain plan requires 58 GiB `MemAvailable`, 23 GiB
+commit headroom, and 168 GiB disk free. Disk totals include each 20 GiB root
+overlay, each standalone data disk, a 1 GiB growth cushion, and the 35 GiB
+reserve. The host measurements are rechecked after artifact building and before
+installation; passing the disk budget does not replace live growth monitoring.
+
 The default plan is controller-capable host A (4 vCPU/8 GiB) and compute hosts
 B/C (4 vCPU/6 GiB), each with a 20 GiB sparse overlay under the campaign pool
 plus a dedicated standalone `*-lvm.qcow2` data disk (default `EA_LVM_DISK_GIB`
