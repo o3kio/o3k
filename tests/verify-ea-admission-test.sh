@@ -3,7 +3,7 @@ set -Eeuo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
-archive="$tmp/a.tar.gz"; mkdir "$tmp/o"; printf x >"$tmp/o/manifest.json"; mkdir "$tmp/o/packaging"; printf y >"$tmp/o/packaging/install.sh"
+archive="$tmp/a.tar.gz"; mkdir "$tmp/o"; printf '{"source_commit":"%s","source_tree":"%s"}\n' "$(printf a%.0s {1..40})" "$(printf b%.0s {1..40})" >"$tmp/o/manifest.json"; mkdir "$tmp/o/packaging"; printf y >"$tmp/o/packaging/install.sh"
 tar -czf "$archive" -C "$tmp" ./o
 openssl genpkey -algorithm Ed25519 -out "$tmp/key" >/dev/null 2>&1
 openssl pkey -in "$tmp/key" -pubout -out "$tmp/pub" >/dev/null 2>&1

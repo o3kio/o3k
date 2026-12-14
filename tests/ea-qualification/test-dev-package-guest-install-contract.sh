@@ -28,8 +28,13 @@ grep -Fq 'o3k_storage_' "$script"
 grep -Fq 'o3k_pool_' "$script"
 grep -Fq 'doctor.json' "$script"
 grep -Fq -- '--user USER' "$script"
+grep -Fq -- '--source-sha SHA --tree-id SHA' "$script"
 grep -Fq '"$remote_user@$target"' "$script"
 grep -Fq 'bundle manifest digest mismatch' "$script"
+grep -Fq 'bundle manifest source binding mismatch' "$script"
+grep -Fq "m.get('source_commit') != sys.argv[3]" "$script"
+grep -Fq "m.get('source_tree') != sys.argv[4]" "$script"
+grep -Fq "s['source_sha'] != sys.argv[3] or s['tree_id'] != sys.argv[4]" "$script"
 grep -Fq "re.fullmatch(r'[0-9a-f]{64}'" "$script"
 if grep -Fq "overall_status" "$script"; then echo 'doctor aggregate status must not gate EA install' >&2; exit 1; fi
 # A failed attempt must clean up only the PostgreSQL cluster its own apt step

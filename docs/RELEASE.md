@@ -81,7 +81,10 @@ artifact signing.
 
 - `version` — the release version (no `v` prefix);
 - `profile` — `fake` or `libvirt`;
-- `source_commit`, `workflow` — build provenance;
+- `source_commit`, `source_tree`, `workflow` — build provenance. `source_tree`
+  binds the exact Git tree to source-bound development admission statements;
+  consumers that authorize installation must compare both source identities
+  against the signed statement before making host changes;
 - `installer_sha256`, `installer_asset` — the `install.sh` release asset
   record (see below);
 - `schema_version` — the maximum numeric migration prefix under

@@ -5,11 +5,12 @@ set -Eeuo pipefail
 umask 077
 
 die() { echo "dev-package-guest-install: $*" >&2; exit 1; }
-usage() { echo "usage: $0 --archive FILE --statement FILE --signature FILE --public-key FILE --key-sha256 HEX --archive-sha256 HEX --installer-sha256 HEX --target HOST --user USER --key FILE --known-hosts FILE --domain NAME --storage-device DEV --storage-vg NAME --storage-pool NAME --evidence-dir DIR" >&2; exit 2; }
-archive=statement=signature=public_key=key_sha=archive_sha=installer_sha=target=remote_user=ssh_key=known_hosts=domain=storage_device=storage_vg=storage_pool=evidence_dir=''
+usage() { echo "usage: $0 --archive FILE --source-sha SHA --tree-id SHA --statement FILE --signature FILE --public-key FILE --key-sha256 HEX --archive-sha256 HEX --installer-sha256 HEX --target HOST --user USER --key FILE --known-hosts FILE --domain NAME --storage-device DEV --storage-vg NAME --storage-pool NAME --evidence-dir DIR" >&2; exit 2; }
+archive=source_sha=tree_id=statement=signature=public_key=key_sha=archive_sha=installer_sha=target=remote_user=ssh_key=known_hosts=domain=storage_device=storage_vg=storage_pool=evidence_dir=''
 remote_user=${EA_GUEST_USER:-eaoperator}
 while (($#)); do case "$1" in
   --archive) archive=${2:?}; shift 2;; --archive-sha256) archive_sha=${2:?}; shift 2;;
+  --source-sha) source_sha=${2:?}; shift 2;; --tree-id) tree_id=${2:?}; shift 2;;
   --installer-sha256) installer_sha=${2:?}; shift 2;;
   --statement) statement=${2:?}; shift 2;; --signature) signature=${2:?}; shift 2;;
   --public-key) public_key=${2:?}; shift 2;; --key-sha256) key_sha=${2:?}; shift 2;;
@@ -23,6 +24,7 @@ esac; done
 [[ -f "$statement" && -f "$signature" && -f "$public_key" ]] || die 'signed admission inputs required'
 [[ "$archive_sha" =~ ^[0-9a-f]{64}$ ]] || die 'invalid archive digest'
 [[ "$installer_sha" =~ ^[0-9a-f]{64}$ ]] || die 'invalid installer digest'
+[[ "$source_sha" =~ ^[0-9a-f]{40}$ && "$tree_id" =~ ^[0-9a-f]{40}$ ]] || die 'invalid source identity'
 [[ "$key_sha" =~ ^[0-9a-f]{64}$ && "$(sha256sum "$public_key"|awk '{print $1}')" == "$key_sha" ]] || die 'public-key pin mismatch'
 [[ "$storage_device" =~ ^/dev/[A-Za-z0-9._/-]+$ && "$storage_vg" =~ ^[A-Za-z0-9_.+~-]+$ && "$storage_pool" =~ ^[A-Za-z0-9_.+~-]+$ ]] || die 'invalid storage selector'
 [[ "$storage_device" != */..* ]] || die 'unsafe storage selector'
@@ -49,9 +51,9 @@ done
 ssh "${ssh_opts[@]}" "$remote_user@$target" "sudo install -o root -g root -m 0600 /dev/stdin '$remote_path'" <"$archive"
 
 set +e
-ssh "${ssh_opts[@]}" "$remote_user@$target" "sudo bash -s -- '$remote_path' '$archive_sha' '$installer_sha' '$storage_device' '$storage_vg' '$storage_pool' '$key_sha'" <<'REMOTE'
+ssh "${ssh_opts[@]}" "$remote_user@$target" "sudo bash -s -- '$remote_path' '$archive_sha' '$installer_sha' '$storage_device' '$storage_vg' '$storage_pool' '$key_sha' '$source_sha' '$tree_id'" <<'REMOTE'
 set -Eeuo pipefail
-archive=$1; expected=$2; expected_installer=$3; storage_device=$4; storage_vg=$5; storage_pool=$6; expected_key=$7
+archive=$1; expected=$2; expected_installer=$3; storage_device=$4; storage_vg=$5; storage_pool=$6; expected_key=$7; expected_source=$8; expected_tree=$9
 die(){ echo "guest admission: $*" >&2; exit 1; }
 # Provisioning cloud-init installs the guest libvirt/QEMU prerequisites and
 # can hold the dpkg lock. Wait for its terminal result before package work;
@@ -70,7 +72,7 @@ esac
 test "$(sha256sum "$archive" | awk '{print $1}')" = "$expected" || die 'archive digest mismatch'
 test "$(sha256sum /var/tmp/o3k-ea-public-key | awk '{print $1}')" = "$expected_key" || die 'guest key fingerprint mismatch'
 openssl pkeyutl -verify -pubin -inkey /var/tmp/o3k-ea-public-key -rawin -in /var/tmp/o3k-ea-statement -sigfile /var/tmp/o3k-ea-signature >/dev/null 2>&1 || die 'admission signature invalid'
-python3 - /var/tmp/o3k-ea-statement "$expected" "$expected_installer" <<'PY'
+python3 - /var/tmp/o3k-ea-statement "$expected" "$expected_installer" "$expected_source" "$expected_tree" <<'PY'
 import json,re,sys
 def u(p):
  d={}
@@ -80,7 +82,7 @@ def u(p):
  return d
 s=json.load(open(sys.argv[1]),object_pairs_hook=u)
 fields=('source_sha','tree_id','archive_sha256','bundle_manifest_sha256','installer_sha256','release_acceptance')
-if set(s) != set(fields) or s['archive_sha256'] != sys.argv[2] or s['installer_sha256'] != sys.argv[3] or s['release_acceptance'] is not False: raise SystemExit('statement binding mismatch')
+if set(s) != set(fields) or s['archive_sha256'] != sys.argv[2] or s['installer_sha256'] != sys.argv[3] or s['source_sha'] != sys.argv[4] or s['tree_id'] != sys.argv[5] or s['release_acceptance'] is not False: raise SystemExit('statement binding mismatch')
 if not all(isinstance(s[k],str) and re.fullmatch(r'[0-9a-f]{40}',s[k]) for k in ('source_sha','tree_id')): raise SystemExit('statement source identity invalid')
 if not all(isinstance(s[k],str) and re.fullmatch(r'[0-9a-f]{64}',s[k]) for k in ('archive_sha256','bundle_manifest_sha256','installer_sha256')): raise SystemExit('statement digest invalid')
 PY
@@ -123,17 +125,24 @@ PY
 tar -xzf "$archive" -C "$stage" --no-same-owner --no-same-permissions
 bundle=$(find "$stage" -mindepth 1 -maxdepth 1 -type d -name 'o3k-*' -print -quit)
 test -n "$bundle" && test -x "$bundle/packaging/install.sh" || die 'verified installer missing'
-python3 - /var/tmp/o3k-ea-statement "$bundle/manifest.json" <<'PY'
-import hashlib,json,sys
+python3 - /var/tmp/o3k-ea-statement "$bundle/manifest.json" "$expected_source" "$expected_tree" <<'PY'
+import hashlib,json,re,sys
 def unique(pairs):
  d={}
  for k,v in pairs:
-  if k in d: raise SystemExit('duplicate statement key')
+  if k in d: raise SystemExit('duplicate JSON key')
   d[k]=v
  return d
 s=json.load(open(sys.argv[1]),object_pairs_hook=unique)
-digest=hashlib.sha256(open(sys.argv[2],'rb').read()).hexdigest()
+manifest_bytes=open(sys.argv[2],'rb').read()
+digest=hashlib.sha256(manifest_bytes).hexdigest()
 if digest != s['bundle_manifest_sha256']: raise SystemExit('bundle manifest digest mismatch')
+m=json.loads(manifest_bytes,object_pairs_hook=unique)
+if (not isinstance(m,dict) or s['source_sha'] != sys.argv[3] or s['tree_id'] != sys.argv[4]
+    or m.get('source_commit') != sys.argv[3] or m.get('source_tree') != sys.argv[4]):
+ raise SystemExit('bundle manifest source binding mismatch')
+if not all(isinstance(m.get(k),str) and re.fullmatch(r'[0-9a-f]{40}',m[k]) for k in ('source_commit','source_tree')):
+ raise SystemExit('bundle manifest source identity invalid')
 PY
 bash "$bundle/packaging/verify-release-bundle.sh" "$bundle" --integrity-only >/dev/null || die 'bundle integrity failed'
 test "$(sha256sum "$bundle/packaging/install.sh" | awk '{print $1}')" = "$expected_installer" || die 'installer digest mismatch'

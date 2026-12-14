@@ -64,5 +64,13 @@ except (OSError, tarfile.TarError, StopIteration, AttributeError):
     fail("invalid release archive")
 if hashlib.sha256(manifest_data).hexdigest() != statement["bundle_manifest_sha256"]:
     fail("bundle manifest digest mismatch")
+try:
+    manifest = json.loads(manifest_data.decode("utf-8"), object_pairs_hook=unique)
+except (UnicodeDecodeError, json.JSONDecodeError):
+    fail("invalid bundle manifest")
+if (not isinstance(manifest, dict)
+        or manifest.get("source_commit") != str(source)
+        or manifest.get("source_tree") != str(tree)):
+    fail("bundle manifest source binding mismatch")
 if hashlib.sha256(installer_data).hexdigest() != statement["installer_sha256"]:
     fail("installer digest mismatch")
