@@ -3,10 +3,12 @@ set -Eeuo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 lab_script="$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"
+bash "$ROOT_DIR/tests/ea-qualification/test-data-disk-serial.sh"
 grep -Fq 'HostKeyAlias="$domain"' "$lab_script"
 # The EA installer binds its storage transaction to the device identity, so
 # the campaign data disk must carry a stable per-host serial.
-grep -Fq 'serial=${EA_RUN_ID}-lvm${letter}' "$lab_script"
+grep -Fq 'data_serial="$(o3k_ea_data_disk_serial "$EA_RUN_ID" "$letter")"' "$lab_script"
+grep -Fq 'serial=$data_serial' "$lab_script"
 grep -Fq 'printf '\''%s,%s %s\n'\'' "$domain" "$ip" "$pinned"' "$lab_script"
 # The SPEC-0052 topology is one controller plus three computes. Keep the
 # four-domain path covered without provisioning guests in this contract test.

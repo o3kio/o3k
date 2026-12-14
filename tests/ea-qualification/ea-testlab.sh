@@ -9,6 +9,7 @@ EA_CONFIG_FILE="${EA_CONFIG_FILE:-$ROOT_DIR/tests/ea-qualification/ea-config.env
 }
 # shellcheck source=tests/ea-qualification/ea-config.env
 source "$EA_CONFIG_FILE"
+source "$ROOT_DIR/tests/ea-qualification/data-disk-serial.sh"
 STATE="$EA_POOL_ROOT/.ea-owned"
 KNOWN_HOSTS="$EA_POOL_ROOT/known_hosts"
 SSH_KEY="$EA_POOL_ROOT/compute_id_ed25519"
@@ -414,11 +415,12 @@ EOF
   chmod 0600 "$KNOWN_HOSTS"
   chown "$campaign_uid:$campaign_gid" "$KNOWN_HOSTS"
   for letter in "${hosts[@]}"; do
-    local domain disk seed lvmdisk hostkey hostpub hostcfg userdata metadata uuid ram_mb
+    local domain disk seed lvmdisk hostkey hostpub hostcfg userdata metadata uuid ram_mb data_serial
     domain="${EA_DOMAIN_PREFIX}${letter}"
     disk="$EA_POOL_ROOT/${domain}.qcow2"
     seed="$EA_POOL_ROOT/${domain}-seed.iso"
     lvmdisk="$EA_POOL_ROOT/${domain}-lvm.qcow2"
+    data_serial="$(o3k_ea_data_disk_serial "$EA_RUN_ID" "$letter")"
     hostkey="$EA_POOL_ROOT/.${domain}-hostkey"
     hostpub="$hostkey.pub"
     hostcfg="$EA_POOL_ROOT/.${domain}-cloud.cfg"
@@ -440,7 +442,8 @@ EOF
     # Standalone data disk (no backing file) reserved for the in-guest LVM
     # thin pool; it appears as /dev/vdb so /dev/vda stays the cloud image.
     # The EA installer binds its storage transaction to the device identity
-    # (ID_SERIAL), so the disk carries a campaign-stable serial.
+    # (ID_SERIAL). Virtio exposes at most 20 serial bytes, so use a deterministic
+    # 20-hex-character value derived from the run and host identities.
     qemu-img create -q -f qcow2 "$lvmdisk" "${EA_LVM_DISK_GIB}G"
     printf '%s %s\n' "$domain" "$(awk '{print $1, $2}' "$hostpub")" >>"$KNOWN_HOSTS"
     rm -f -- "$hostkey" "$hostpub" "$hostcfg"
@@ -479,7 +482,7 @@ EOF
     rm -f -- "$userdata" "$metadata"
     virt-install --connect qemu:///system --name "$domain" --uuid "$uuid" --import \
       --ram "$ram_mb" --vcpus 4 --disk "path=$disk,format=qcow2,bus=virtio" \
-      --disk "path=$lvmdisk,format=qcow2,bus=virtio,serial=${EA_RUN_ID}-lvm${letter}" \
+      --disk "path=$lvmdisk,format=qcow2,bus=virtio,serial=$data_serial" \
       --disk "path=$seed,device=cdrom" --network "network=$EA_NETWORK,model=virtio" \
       --os-variant ubuntu24.04 --cpu host-passthrough --graphics none --noautoconsole --quiet
     printf 'host_%s_files=%s|%s|%s\n' "$letter" \
