@@ -52,6 +52,7 @@ validate_config() {
   [[ "${EA_LVM_DISK_GIB:-}" =~ ^[1-9][0-9]*$ ]] || {
     echo "EA_LVM_DISK_GIB must be a positive integer number of GiB" >&2; exit 2;
   }
+  validate_domain_uuid_plan "$EA_HOSTS"
   python3 - "$EA_NETWORK_CIDR" "$EA_NETWORK_GATEWAY" "$EA_DHCP_START" "$EA_DHCP_END" <<'PY'
 import ipaddress
 import sys
@@ -80,6 +81,111 @@ PY
   [[ "$EA_POOL_ROOT" == "$EA_IMAGE_ROOT"/* ]] || {
     echo "qualification pool must be inside its campaign image root" >&2; exit 2;
   }
+}
+
+ea_capacity_budget() {
+  local requested_hosts="$1" guest_memory_mb host_overhead_mb commit_needed_mb disk_needed_gib
+  case "$requested_hosts" in
+    1) guest_memory_mb=8192 ;;
+    3) guest_memory_mb=20480 ;;
+    4) guest_memory_mb=26624 ;;
+    *) echo "capacity budget host count must be 1, 3, or 4" >&2; return 2 ;;
+  esac
+  host_overhead_mb=$((requested_hosts * 1024))
+  commit_needed_mb=$((guest_memory_mb + host_overhead_mb))
+  disk_needed_gib=$((requested_hosts * (20 + EA_LVM_DISK_GIB) + 1 + 35))
+  (( disk_needed_gib < EA_MIN_FREE_GIB )) && disk_needed_gib="$EA_MIN_FREE_GIB"
+  printf '%s %s %s\n' "$((guest_memory_mb + host_overhead_mb + 35 * 1024))" \
+    "$commit_needed_mb" "$disk_needed_gib"
+}
+
+storage_capacity_path() {
+  if [[ -d "$EA_POOL_ROOT" && ! -L "$EA_POOL_ROOT" ]]; then
+    printf '%s\n' "$EA_POOL_ROOT"
+  else
+    printf '%s\n' "$EA_IMAGE_ROOT"
+  fi
+}
+
+admit_capacity() {
+  local requested_hosts="$1" available_memory_mb="$2" commit_headroom_mb="$3" available_disk_kib="$4"
+  local required_memory_mb required_commit_mb required_disk_gib
+  read -r required_memory_mb required_commit_mb required_disk_gib < <(ea_capacity_budget "$requested_hosts")
+  if (( available_memory_mb < required_memory_mb )); then
+    echo "capacity admission FAIL: MemAvailable ${available_memory_mb} MiB; need ${required_memory_mb} MiB including the 35 GiB reserve and per-domain overhead" >&2
+    return 1
+  fi
+  if (( commit_headroom_mb < required_commit_mb )); then
+    echo "capacity admission FAIL: commit headroom ${commit_headroom_mb} MiB; need ${required_commit_mb} MiB for guest memory and per-domain overhead" >&2
+    return 1
+  fi
+  if (( available_disk_kib < required_disk_gib * 1024 * 1024 )); then
+    local required_disk_kib=$((required_disk_gib * 1024 * 1024))
+    local disk_deficit_kib=$((required_disk_kib - available_disk_kib))
+    echo "capacity admission FAIL: disk shortfall ${disk_deficit_kib} KiB; need ${required_disk_gib} GiB including the 35 GiB reserve and campaign growth bound" >&2
+    return 1
+  fi
+  echo "capacity admission PASS: hosts=${requested_hosts} memory_need_mib=${required_memory_mb} commit_need_mib=${required_commit_mb} disk_need_gib=${required_disk_gib}"
+}
+
+validate_domain_uuid_plan() {
+  local requested_hosts="$1" letter variable value any_configured=false
+  local -A seen=()
+  case "$requested_hosts" in
+    1) local letters=(a) ;;
+    3) local letters=(a b c) ;;
+    4) local letters=(a b c d) ;;
+    *) echo "domain UUID plan host count must be 1, 3, or 4" >&2; return 2 ;;
+  esac
+  for letter in a b c d; do
+    variable="EA_DOMAIN_UUID_${letter^^}"
+    value="${!variable:-}"
+    [[ -n "$value" ]] || continue
+    any_configured=true
+    [[ "$value" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || {
+      echo "invalid domain UUID plan value: $variable" >&2
+      return 2
+    }
+    [[ -z "${seen[$value]:-}" ]] || {
+      echo "domain UUID plan values must be distinct" >&2
+      return 2
+    }
+    seen[$value]=1
+  done
+  [[ "$any_configured" == true ]] || return 0
+  for letter in "${letters[@]}"; do
+    variable="EA_DOMAIN_UUID_${letter^^}"
+    [[ -n "${!variable:-}" ]] || {
+      echo "domain UUID plan requires $variable for every requested host" >&2
+      return 2
+    }
+  done
+}
+
+domain_uuid_for() {
+  local letter="$1" variable value
+  [[ "$letter" =~ ^[a-d]$ ]] || { echo "invalid domain UUID host letter" >&2; return 2; }
+  variable="EA_DOMAIN_UUID_${letter^^}"
+  value="${!variable:-}"
+  if [[ -z "$value" ]]; then
+    value="$(uuidgen)"
+  fi
+  [[ "$value" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || {
+    echo "invalid domain UUID for host $letter" >&2
+    return 2
+  }
+  printf '%s\n' "$value"
+}
+
+verify_domain_uuids_unclaimed() {
+  local defined_uuids="$1" uuid
+  shift
+  for uuid in "$@"; do
+    if grep -Fxq "$uuid" <<<"$defined_uuids"; then
+      echo "refusing domain UUID already owned by a defined libvirt domain: $uuid" >&2
+      return 1
+    fi
+  done
 }
 validate_config
 
@@ -310,6 +416,7 @@ provision() {
   [[ "$requested_hosts" == 1 || "$requested_hosts" == 3 || "$requested_hosts" == 4 ]] || {
     echo "provision host count must be 1, 3, or 4" >&2; exit 2;
   }
+  validate_domain_uuid_plan "$requested_hosts"
   [[ "$(realpath -m -- "$EA_IMAGE_ROOT")" == "$EA_IMAGE_ROOT" \
     && "$(realpath -m -- "$EA_POOL_ROOT")" == "$EA_POOL_ROOT" ]] || {
     echo "refusing provision: configured campaign paths contain symlinked components" >&2
@@ -321,28 +428,31 @@ provision() {
   verify_base_image
   local required_free_gib="${EA_MIN_FREE_GIB:-20}" available_kib
   [[ "$required_free_gib" =~ ^[1-9][0-9]*$ ]] || { echo 'EA_MIN_FREE_GIB must be a positive integer' >&2; exit 2; }
-  available_kib="$(df --output=avail -k "$EA_IMAGE_ROOT" | awk 'NR==2 {print $1}')"
-  local required_disk_gib=$(( requested_hosts * (20 + EA_LVM_DISK_GIB) + 1 ))
-  local required_storage_gib="$required_disk_gib"
-  (( required_storage_gib < required_free_gib )) && required_storage_gib="$required_free_gib"
-  [[ "$available_kib" =~ ^[0-9]+$ ]] && (( available_kib >= required_storage_gib * 1024 * 1024 )) || {
-    echo "insufficient free campaign storage under $EA_IMAGE_ROOT (need ${required_storage_gib} GiB)" >&2; exit 1;
-  }
+  EA_MIN_FREE_GIB="$required_free_gib"
+  available_kib="$(df --output=avail -k "$(storage_capacity_path)" | awk 'NR==2 {print $1}')"
+  [[ "$available_kib" =~ ^[0-9]+$ ]] || { echo "cannot determine available campaign storage under $EA_IMAGE_ROOT" >&2; exit 1; }
   for tool in virsh virt-install qemu-img virt-customize genisoimage ssh ssh-keygen uuidgen; do
     command -v "$tool" >/dev/null || { echo "required host tool is missing: $tool" >&2; exit 1; }
   done
   [[ -c /dev/kvm ]] || { echo "/dev/kvm is unavailable" >&2; exit 1; }
-  local required_ram_mb required_vcpus node_mem_mb node_cpus available_mem_mb
+  local required_ram_mb required_vcpus node_mem_mb node_cpus available_mem_mb commit_limit_mb committed_mb commit_headroom_mb
   required_ram_mb=$(( requested_hosts == 1 ? 8192 : 8192 + (requested_hosts - 1) * 6144 ))
   required_vcpus=$(( requested_hosts * 4 ))
   node_mem_mb="$(virsh_system nodeinfo 2>/dev/null | awk -F: '/^Memory size:/ {gsub(/[[:space:]]/, "", $2); print int($2/1024)}')"
   node_cpus="$(virsh_system nodeinfo 2>/dev/null | awk -F: '/^CPU\(s\):/ {gsub(/[[:space:]]/, "", $2); print $2}')"
   available_mem_mb="$(awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || true)"
-  [[ "$node_mem_mb" =~ ^[0-9]+$ && "$node_cpus" =~ ^[0-9]+$ && "$available_mem_mb" =~ ^[0-9]+$ \
-    && "$node_mem_mb" -ge "$required_ram_mb" && "$available_mem_mb" -ge "$required_ram_mb" \
-    && "$node_cpus" -ge "$required_vcpus" ]] || {
-    echo "insufficient available libvirt host capacity (need ${required_vcpus} vCPU/${required_ram_mb} MiB; available ${available_mem_mb:-unknown} MiB)" >&2; exit 1;
+  commit_limit_mb="$(awk '/^CommitLimit:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || true)"
+  committed_mb="$(awk '/^Committed_AS:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || true)"
+  [[ "$commit_limit_mb" =~ ^[0-9]+$ && "$committed_mb" =~ ^[0-9]+$ ]] || {
+    echo "cannot determine host commit headroom" >&2; exit 1;
   }
+  commit_headroom_mb=$(( commit_limit_mb > committed_mb ? commit_limit_mb - committed_mb : 0 ))
+  [[ "$node_mem_mb" =~ ^[0-9]+$ && "$node_cpus" =~ ^[0-9]+$ && "$available_mem_mb" =~ ^[0-9]+$ \
+    && "$node_mem_mb" -ge "$required_ram_mb" \
+    && "$node_cpus" -ge "$required_vcpus" ]] || {
+    echo "insufficient libvirt host topology (need ${required_vcpus} vCPU/${required_ram_mb} MiB; memory ${node_mem_mb:-unknown} MiB, CPUs ${node_cpus:-unknown})" >&2; exit 1;
+  }
+  admit_capacity "$requested_hosts" "$available_mem_mb" "$commit_headroom_mb" "$available_kib" || exit 1
   [[ ! -e "$STATE" ]] || { echo "campaign marker already exists; use inventory or cleanup first" >&2; exit 1; }
   for letter in "${hosts[@]}"; do
     local domain disk seed lvmdisk hostkey ip user_pub
@@ -362,14 +472,28 @@ provision() {
     echo "refusing nonempty campaign directory without its ownership marker" >&2; exit 1;
   }
   local -A host_uuids=()
+  local -A used_uuids=()
   for letter in "${hosts[@]}"; do
     local uuid
-    uuid="$(uuidgen)"
+    uuid="$(domain_uuid_for "$letter")"
     [[ "$uuid" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || {
       echo "uuidgen returned an invalid domain UUID" >&2; exit 1;
     }
+    [[ -z "${used_uuids[$uuid]:-}" ]] || {
+      echo "domain UUIDs must be unique within the campaign" >&2; exit 1;
+    }
+    used_uuids[$uuid]=1
     host_uuids[$letter]="$uuid"
   done
+  local defined_uuids
+  defined_uuids="$(virsh_system list --all --uuid)" || {
+    echo "cannot inspect existing libvirt domain UUIDs" >&2; exit 1;
+  }
+  local planned_uuids=()
+  for letter in "${hosts[@]}"; do
+    planned_uuids+=("${host_uuids[$letter]}")
+  done
+  verify_domain_uuids_unclaimed "$defined_uuids" "${planned_uuids[@]}" || exit 1
   # qemu's confined worker account must be able to traverse the pool path;
   # private credentials and evidence stay in separate 0700/0600 files.
   install -d -m 0755 "$EA_POOL_ROOT"

@@ -4,6 +4,8 @@ set -Eeuo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 lab_script="$ROOT_DIR/tests/ea-qualification/ea-testlab.sh"
 bash "$ROOT_DIR/tests/ea-qualification/test-data-disk-serial.sh"
+bash "$ROOT_DIR/tests/ea-qualification/test-domain-uuid-plan.sh"
+bash "$ROOT_DIR/tests/ea-qualification/test-capacity-admission.sh"
 grep -Fq 'HostKeyAlias="$domain"' "$lab_script"
 # The EA installer binds its storage transaction to the device identity, so
 # the campaign data disk must carry a stable per-host serial.
