@@ -232,7 +232,7 @@ enum Commands {
         agent_id: String,
         #[arg(long)]
         agent_epoch: String,
-        /// Directory receiving the atomic enrollment key/certificate install.
+        /// Existing caller-owned directory receiving the enrollment identity.
         #[arg(long)]
         out_dir: std::path::PathBuf,
         /// PEM CA pinning the controller's TLS server certificate (required).
