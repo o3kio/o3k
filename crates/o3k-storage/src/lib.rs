@@ -1494,13 +1494,20 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
             )
             .await?;
         let storage_scope = self.scope_marker("storage")?;
-        let volume_group = parse_vgs(&output.stdout)?
+        let matching_volume_groups = parse_vgs(&output.stdout)?
             .into_iter()
-            .find(|entry| {
-                entry.vg_name == self.config.volume_group
-                    && entry.tags.iter().any(|tag| tag == &storage_scope)
-            })
+            .filter(|entry| entry.vg_name == self.config.volume_group)
+            .collect::<Vec<_>>();
+        if matching_volume_groups.len() != 1 {
+            return Err(StorageProviderError::ForeignResource);
+        }
+        let volume_group = matching_volume_groups
+            .into_iter()
+            .next()
             .ok_or(StorageProviderError::ForeignResource)?;
+        if !volume_group.tags.iter().any(|tag| tag == &storage_scope) {
+            return Err(StorageProviderError::ForeignResource);
+        }
 
         let output = self
             .checked_command(
@@ -1517,13 +1524,22 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
             )
             .await?;
         let pool_scope = self.scope_marker("pool")?;
-        let thin_pool = parse_lvs(&output.stdout)?.into_iter().any(|entry| {
-            entry.lv_name == self.config.thin_pool
-                && entry.vg_name == self.config.volume_group
-                && entry.lv_attr.starts_with('t')
-                && entry.tags.iter().any(|tag| tag == &pool_scope)
-        });
-        if !thin_pool {
+        let matching_thin_pools = parse_lvs(&output.stdout)?
+            .into_iter()
+            .filter(|entry| {
+                entry.lv_name == self.config.thin_pool && entry.vg_name == self.config.volume_group
+            })
+            .collect::<Vec<_>>();
+        if matching_thin_pools.len() != 1 {
+            return Err(StorageProviderError::ForeignResource);
+        }
+        let thin_pool = matching_thin_pools
+            .into_iter()
+            .next()
+            .ok_or(StorageProviderError::ForeignResource)?;
+        if !thin_pool.lv_attr.starts_with('t')
+            || !thin_pool.tags.iter().any(|tag| tag == &pool_scope)
+        {
             return Err(StorageProviderError::ForeignResource);
         }
         Ok(volume_group)
@@ -2275,6 +2291,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn duplicate_configured_volume_groups_are_foreign() {
+        let markers = scripted_provider(Vec::new());
+        let storage_scope = must_marker(markers.scope_marker("storage"));
+        let duplicate_vgs = format!(
+            r#"{{"report":[{{"vg":[{{"vg_name":"o3k-test-vg","vg_size":"10000","vg_free":"4000","vg_tags":"{storage_scope}"}},{{"vg_name":"o3k-test-vg","vg_size":"10000","vg_free":"4000","vg_tags":"{storage_scope}"}}]}}]}}"#
+        );
+        let provider = scripted_provider(vec![ScriptedResponse {
+            program: "vgs",
+            args: scripted_args(VGS_ARGS),
+            response: ok_json(duplicate_vgs),
+        }]);
+
+        let error = provider
+            .inspect_volume(&volume())
+            .await
+            .expect_err("duplicate configured VGs must fail closed");
+
+        assert_eq!(error, StorageProviderError::ForeignResource);
+        provider.runner.assert_consumed();
+    }
+
+    #[tokio::test]
     async fn thin_pool_without_pool_tag_is_foreign() {
         // Markers are pure functions of the provider config; a throwaway
         // provider computes them without touching the scripted runner.
@@ -2288,6 +2326,28 @@ mod tests {
             .inspect_volume(&volume())
             .await
             .expect_err("a thin pool without the pool scope tag must be foreign");
+
+        assert_eq!(error, StorageProviderError::ForeignResource);
+        provider.runner.assert_consumed();
+    }
+
+    #[tokio::test]
+    async fn duplicate_configured_thin_pools_are_foreign() {
+        let markers = scripted_provider(Vec::new());
+        let pool = lv_entry(
+            "o3k-thin",
+            &must_marker(markers.scope_marker("pool")),
+            "twi-aotz--",
+        );
+        let provider = scripted_provider(vec![
+            vgs_with_storage_tag(&markers),
+            thin_pool_check(vec![pool.clone(), pool]),
+        ]);
+
+        let error = provider
+            .inspect_volume(&volume())
+            .await
+            .expect_err("duplicate configured thin pools must fail closed");
 
         assert_eq!(error, StorageProviderError::ForeignResource);
         provider.runner.assert_consumed();
