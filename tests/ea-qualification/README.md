@@ -32,11 +32,11 @@ records a host as ready.
 When campaign authorization must bind domain identities before provisioning,
 set `EA_DOMAIN_UUID_A`, `EA_DOMAIN_UUID_B`, and `EA_DOMAIN_UUID_C` in the
 private campaign config to the approved canonical UUIDs. The configured host
-set must be complete, syntactically valid, and distinct; an incomplete or
-duplicate plan is rejected before campaign resource mutation. The exact
-configured UUIDs are then persisted in the ownership record and passed to
-`virt-install`. If no domain UUID is configured, legacy disposable test runs
-continue to generate UUIDs with `uuidgen`.
+set must be complete, syntactically valid, distinct, and unclaimed by libvirt;
+an incomplete, duplicate, or already-defined UUID is rejected before campaign
+resource mutation. The exact configured UUIDs are then persisted in the
+ownership record and passed to `virt-install`. If no domain UUID is configured,
+legacy disposable test runs continue to generate UUIDs with `uuidgen`.
 
 Provisioning preserves the TestLab's 35 GiB RAM and disk reserves. Admission
 also budgets 1 GiB of host/controller overhead per domain and verifies Linux
