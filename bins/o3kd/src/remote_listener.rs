@@ -182,6 +182,9 @@ fn load(cert_path: &str, key_path: &str, ca_path: &str) -> Result<ServerConfig, 
         return Err(Error::Material(ca_path.into()));
     }
     let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots))
+        // ADR-0194 uses server-only TLS with a bearer credential for init/issue;
+        // the join handler still requires the verified client identity.
+        .allow_unauthenticated()
         .build()
         .map_err(|_| Error::Material(ca_path.into()))?;
     Ok(ServerConfig::builder()
@@ -233,24 +236,23 @@ pub async fn serve(
                         );
                         return;
                     };
-                    let Some(certificate) = stream
+                    let fingerprint = stream
                         .get_ref()
                         .1
                         .peer_certificates()
                         .and_then(|certificates| certificates.first())
-                    else {
-                        return;
-                    };
-                    let fingerprint = hex::encode(Sha256::digest(certificate.as_ref()));
+                        .map(|certificate| hex::encode(Sha256::digest(certificate.as_ref())));
                     let service = router.layer(axum::middleware::from_fn(
                         move |mut request: axum::extract::Request, next: axum::middleware::Next| {
                             let fingerprint = fingerprint.clone();
                             async move {
-                                request
-                                    .extensions_mut()
-                                    .insert(o3k_native_api::VerifiedPeerIdentity {
-                                        certificate_fingerprint: fingerprint,
-                                    });
+                                if let Some(fingerprint) = fingerprint {
+                                    request
+                                        .extensions_mut()
+                                        .insert(o3k_native_api::VerifiedPeerIdentity {
+                                            certificate_fingerprint: fingerprint,
+                                        });
+                                }
                                 request
                                     .extensions_mut()
                                     .insert(axum::extract::ConnectInfo::<std::net::SocketAddr>(
@@ -335,89 +337,219 @@ mod tests {
         ));
     }
 
+    #[derive(Default)]
+    struct RecordingWorkflow {
+        joins: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl o3k_native_api::remote_enrollment::RemoteEnrollmentWorkflow for RecordingWorkflow {
+        async fn init(
+            &self,
+            credential: &str,
+            request: o3k_native_api::remote_enrollment::RemoteInitRequest,
+            _now_unix_ms: u64,
+        ) -> Result<
+            (bool, o3k_native_api::remote_enrollment::RemoteGrantView),
+            o3k_native_api::remote_enrollment::RemoteEnrollmentFailure,
+        > {
+            if credential != "bootstrap" {
+                return Err(
+                    o3k_native_api::remote_enrollment::RemoteEnrollmentFailure::Unauthorized,
+                );
+            }
+            Ok((
+                true,
+                o3k_native_api::remote_enrollment::RemoteGrantView {
+                    grant_id: "grant-1".to_owned(),
+                    agent_id: request.agent_id,
+                    agent_epoch: request.agent_epoch,
+                    csr_sha256: "0".repeat(64),
+                    grant_expires_at: "2026-12-15T12:00:00Z".to_owned(),
+                    state: "issued".to_owned(),
+                },
+            ))
+        }
+
+        async fn issue(
+            &self,
+            credential: &str,
+            request: o3k_native_api::remote_enrollment::RemoteIssueRequest,
+            _now_unix_ms: u64,
+        ) -> Result<
+            (
+                bool,
+                o3k_native_api::remote_enrollment::RemoteCertificateView,
+            ),
+            o3k_native_api::remote_enrollment::RemoteEnrollmentFailure,
+        > {
+            if credential != "bootstrap" {
+                return Err(
+                    o3k_native_api::remote_enrollment::RemoteEnrollmentFailure::Unauthorized,
+                );
+            }
+            Ok((
+                true,
+                o3k_native_api::remote_enrollment::RemoteCertificateView {
+                    grant_id: request.grant_id,
+                    state: "certificate_bound".to_owned(),
+                    client_certificate_pem: "certificate".to_owned(),
+                    client_certificate_sha256: "1".repeat(64),
+                },
+            ))
+        }
+
+        async fn join(
+            &self,
+            peer: &o3k_native_api::VerifiedPeerIdentity,
+            request: o3k_native_api::remote_enrollment::RemoteJoinRequest,
+            _now_unix_ms: u64,
+        ) -> Result<
+            (
+                o3k_native_api::remote_enrollment::RemoteJoinHttpState,
+                o3k_native_api::remote_enrollment::RemoteJoinResultView,
+            ),
+            o3k_native_api::remote_enrollment::RemoteEnrollmentFailure,
+        > {
+            assert_eq!(peer.certificate_fingerprint.len(), 64);
+            self.joins.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok((
+                o3k_native_api::remote_enrollment::RemoteJoinHttpState::Completed,
+                o3k_native_api::remote_enrollment::RemoteJoinResultView {
+                    grant_id: request.grant_id,
+                    state: "consumed".to_owned(),
+                    provider_id: Some("provider-1".to_owned()),
+                    operation_id: None,
+                },
+            ))
+        }
+    }
+
+    fn join_body() -> serde_json::Value {
+        serde_json::json!({
+            "grant_id": "grant-1",
+            "agent_id": "agent-1",
+            "agent_epoch": "epoch-1",
+            "csr_pem": "csr",
+            "client_certificate_pem": "certificate",
+            "capabilities": { "vcpus": 1 }
+        })
+    }
+
     #[tokio::test]
-    async fn serve_requires_client_certificate_and_never_serves_plaintext()
+    async fn serve_uses_server_tls_for_bootstrap_and_mtls_only_for_join()
     -> Result<(), Box<dyn std::error::Error>> {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../crates/o3k-compute-agent/tests/fixtures");
-        let config = load(
-            fixtures
-                .join("server-chain.pem")
-                .to_str()
-                .ok_or("server cert path is not UTF-8")?,
-            fixtures
-                .join("server-key.pem")
-                .to_str()
-                .ok_or("server key path is not UTF-8")?,
-            fixtures
-                .join("ca.pem")
-                .to_str()
-                .ok_or("CA path is not UTF-8")?,
-        )?;
+        let load_config = |ca_name: &str| -> Result<ServerConfig, Box<dyn std::error::Error>> {
+            Ok(load(
+                fixtures
+                    .join("server-chain.pem")
+                    .to_str()
+                    .ok_or("server cert path is not UTF-8")?,
+                fixtures
+                    .join("server-key.pem")
+                    .to_str()
+                    .ok_or("server key path is not UTF-8")?,
+                fixtures
+                    .join(ca_name)
+                    .to_str()
+                    .ok_or("CA path is not UTF-8")?,
+            )?)
+        };
+        let workflow = Arc::new(RecordingWorkflow::default());
+        let mut state = o3k_native_api::NativeApiState::default();
+        state.remote_enrollment_workflow = Some(workflow.clone());
+        let router = o3k_native_api::remote_enrollment::remote_router(state);
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
-        let router = axum::Router::new().route(
-            "/",
-            axum::routing::get(
-                |identity: axum::Extension<o3k_native_api::VerifiedPeerIdentity>| async move {
-                    identity.0.certificate_fingerprint
-                },
-            ),
-        );
         let task = tokio::spawn(serve(
             listener,
-            std::sync::Arc::new(config),
+            Arc::new(load_config("ca.pem")?),
             vec![ManagementNet::V4 {
                 base: std::net::Ipv4Addr::LOCALHOST.to_bits(),
                 prefix: 8,
             }],
-            router,
+            router.clone(),
         ));
 
-        // An mTLS client is authenticated and sees its peer fingerprint.
         let ca = reqwest::Certificate::from_pem(&std::fs::read(fixtures.join("ca.pem"))?)?;
-        let mut identity_bytes = std::fs::read(fixtures.join("agent-chain.pem"))?;
-        identity_bytes.extend_from_slice(&std::fs::read(fixtures.join("agent-key-pkcs8.pem"))?);
-        let client = reqwest::Client::builder()
+        let bootstrap = reqwest::Client::builder()
             .add_root_certificate(ca.clone())
-            .identity(reqwest::Identity::from_pem(&identity_bytes)?)
             .resolve("o3k-control-plane", address)
             .build()?;
-        let response = client
-            .get(format!("https://o3k-control-plane:{}/", address.port()))
+        let init = bootstrap
+            .post(format!(
+                "https://o3k-control-plane:{}/o3k/v1/bootstrap/init",
+                address.port()
+            ))
+            .bearer_auth("bootstrap")
+            .json(&serde_json::json!({
+                "agent_id": "agent-1",
+                "agent_epoch": "epoch-1",
+                "csr_pem": "csr"
+            }))
             .send()
             .await?;
-        assert!(response.status().is_success());
-        let fingerprint = response.text().await?;
-        assert_eq!(fingerprint.len(), 64);
+        assert_eq!(init.status(), reqwest::StatusCode::CREATED);
+        let issue = bootstrap
+            .post(format!(
+                "https://o3k-control-plane:{}/o3k/v1/bootstrap/issue",
+                address.port()
+            ))
+            .bearer_auth("bootstrap")
+            .json(&serde_json::json!({ "grant_id": "grant-1", "csr_pem": "csr" }))
+            .send()
+            .await?;
+        assert_eq!(issue.status(), reqwest::StatusCode::CREATED);
 
-        // A client without a certificate is rejected at the TLS layer.
-        let unauthenticated = reqwest::Client::builder()
-            .add_root_certificate(ca)
+        let unauthenticated_join = bootstrap
+            .post(format!(
+                "https://o3k-control-plane:{}/o3k/v1/bootstrap/join",
+                address.port()
+            ))
+            .json(&join_body())
+            .send()
+            .await?;
+        assert_eq!(
+            unauthenticated_join.status(),
+            reqwest::StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(workflow.joins.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let mut identity_bytes = std::fs::read(fixtures.join("agent-chain.pem"))?;
+        identity_bytes.extend_from_slice(&std::fs::read(fixtures.join("agent-key-pkcs8.pem"))?);
+        let identity = reqwest::Identity::from_pem(&identity_bytes)?;
+        let enrolled = reqwest::Client::builder()
+            .add_root_certificate(ca.clone())
+            .identity(identity.clone())
             .resolve("o3k-control-plane", address)
             .build()?;
-        assert!(
-            unauthenticated
-                .get(format!("https://o3k-control-plane:{}/", address.port()))
-                .send()
-                .await
-                .is_err()
-        );
+        let join = enrolled
+            .post(format!(
+                "https://o3k-control-plane:{}/o3k/v1/bootstrap/join",
+                address.port()
+            ))
+            .json(&join_body())
+            .send()
+            .await?;
+        assert_eq!(join.status(), reqwest::StatusCode::OK);
+        assert_eq!(workflow.joins.load(std::sync::atomic::Ordering::SeqCst), 1);
 
-        // Plaintext HTTP is never answered: the port speaks TLS only, so an
-        // HTTP request cannot complete (no plaintext fallback exists).
         let plaintext = reqwest::Client::builder().build()?;
         assert!(
             plaintext
-                .get(format!("http://127.0.0.1:{}/", address.port()))
+                .post(format!(
+                    "http://127.0.0.1:{}/o3k/v1/bootstrap/init",
+                    address.port()
+                ))
+                .json(&serde_json::json!({}))
                 .send()
                 .await
                 .is_err()
         );
 
-        // A stalled TLS peer is closed with the listener task on shutdown;
-        // connection tasks must not outlive daemon composition shutdown.
         let mut stalled = tokio::net::TcpStream::connect(address).await?;
         tokio::time::sleep(Duration::from_millis(50)).await;
         task.abort();
@@ -429,6 +561,37 @@ mod tests {
         )
         .await??;
         assert_eq!(closed, 0);
+
+        let wrong_ca_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let wrong_ca_address = wrong_ca_listener.local_addr()?;
+        let wrong_ca_task = tokio::spawn(serve(
+            wrong_ca_listener,
+            Arc::new(load_config("untrusted-ca.pem")?),
+            vec![ManagementNet::V4 {
+                base: std::net::Ipv4Addr::LOCALHOST.to_bits(),
+                prefix: 8,
+            }],
+            router,
+        ));
+        let wrong_ca_client = reqwest::Client::builder()
+            .add_root_certificate(ca)
+            .identity(identity)
+            .resolve("o3k-control-plane", wrong_ca_address)
+            .build()?;
+        assert!(
+            wrong_ca_client
+                .post(format!(
+                    "https://o3k-control-plane:{}/o3k/v1/bootstrap/join",
+                    wrong_ca_address.port()
+                ))
+                .json(&join_body())
+                .send()
+                .await
+                .is_err()
+        );
+        assert_eq!(workflow.joins.load(std::sync::atomic::Ordering::SeqCst), 1);
+        wrong_ca_task.abort();
+        let _ = wrong_ca_task.await;
         Ok(())
     }
 

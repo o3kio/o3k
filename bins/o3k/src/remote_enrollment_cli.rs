@@ -555,15 +555,39 @@ pub fn enroll_remote(
 ) -> Result<(), String> {
     let controller_url = validate_remote_controller(controller)?;
     let ca_bytes = validate_ca(server_ca_file)?;
+    enroll_remote_with_ca(
+        controller_url,
+        credential_file,
+        agent_id,
+        agent_epoch,
+        out_dir,
+        &ca_bytes,
+        vcpus,
+        memory_mb,
+        disk_gb,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enroll_remote_with_ca(
+    controller_url: reqwest::Url,
+    credential_file: &Path,
+    agent_id: &str,
+    agent_epoch: &str,
+    out_dir: &Path,
+    ca_bytes: &[u8],
+    vcpus: u64,
+    memory_mb: u64,
+    disk_gb: u64,
+) -> Result<(), String> {
     let credential = read_owner_only_credential(credential_file)?;
     let out_dir = validate_output_directory(out_dir)?;
     let base = controller_url.as_str().trim_end_matches('/').to_owned();
     let csr_pem = prepare_enrollment_request(agent_id, agent_epoch, &out_dir)?;
 
     let runtime = runtime()?;
-    let (grant, certificate) = runtime.block_on(async {
-        let client = enroll_client(&ca_bytes)?;
-        // Authenticated init: create or replay the tuple-bound grant.
+    let grant = runtime.block_on(async {
+        let client = enroll_client(ca_bytes)?;
         let (status, body) = post_json(
             &client,
             &format!("{base}/o3k/v1/bootstrap/init"),
@@ -587,48 +611,62 @@ pub fn enroll_remote(
         if grant.agent_id != agent_id || grant.agent_epoch != agent_epoch {
             return Err("init response identity does not match the request".to_owned());
         }
-        // The issue request remains bound to the exact CSR accepted by init;
-        // the private key never leaves this host.
-        let (status, body) = post_json(
-            &client,
-            &format!("{base}/o3k/v1/bootstrap/issue"),
-            Some(&credential),
-            None,
-            &issue_request_body(&grant.grant_id, &csr_pem),
-        )
-        .await?;
-        if !status.is_success() {
-            return Err(format!(
-                "issue rejected (status {status}): {}",
-                body["code"].as_str().unwrap_or("unknown")
-            ));
-        }
-        let certificate: CertificateResponse =
-            serde_json::from_value(body).map_err(|_| "malformed issue response".to_owned())?;
-        Ok::<(GrantResponse, CertificateResponse), String>((grant, certificate))
+        Ok::<GrantResponse, String>(grant)
     })?;
-
-    // Validate the issued chain before installing it: the response
-    // fingerprint must equal the presented certificate's fingerprint; the
-    // server additionally verifies the chain to the installation-local CA at
-    // join before any provider mutation.
-    let presented_fingerprint = o3k_compute_agent::certificate_fingerprint_sha256(
-        certificate.client_certificate_pem.as_bytes(),
-    )
-    .map_err(|e| format!("issued certificate is malformed: {e:?}"))?;
-    if presented_fingerprint != certificate.client_certificate_sha256 {
-        return Err("issued certificate fingerprint does not match the response".to_owned());
+    let csr_sha256 = {
+        use sha2::{Digest as _, Sha256};
+        hex::encode(Sha256::digest(csr_pem.as_bytes()))
+    };
+    if grant.csr_sha256 != csr_sha256 {
+        return Err("init response CSR does not match the request".to_owned());
     }
 
-    // The pending private key and CSR were durably persisted before init.
-    // Certificate publication is no-replace and idempotent for exact replay.
-    if let Err(error) = write_public(
-        &out_dir.join("enrollment-cert.pem"),
-        certificate.client_certificate_pem.as_bytes(),
-    ) {
-        let _ = std::fs::remove_file(out_dir.join("enrollment-key.pem"));
-        return Err(error);
-    }
+    let certificate = match grant.state.as_str() {
+        "issued" | "issuing" => {
+            let certificate = runtime.block_on(async {
+                let client = enroll_client(ca_bytes)?;
+                let (status, body) = post_json(
+                    &client,
+                    &format!("{base}/o3k/v1/bootstrap/issue"),
+                    Some(&credential),
+                    None,
+                    &issue_request_body(&grant.grant_id, &csr_pem),
+                )
+                .await?;
+                if !status.is_success() {
+                    return Err(format!(
+                        "issue rejected (status {status}): {}",
+                        body["code"].as_str().unwrap_or("unknown")
+                    ));
+                }
+                let certificate: CertificateResponse = serde_json::from_value(body)
+                    .map_err(|_| "malformed issue response".to_owned())?;
+                Ok::<CertificateResponse, String>(certificate)
+            })?;
+            if certificate.grant_id != grant.grant_id || certificate.state != "certificate_bound" {
+                return Err("issue response does not match the enrollment grant".to_owned());
+            }
+            let presented_fingerprint = o3k_compute_agent::certificate_fingerprint_sha256(
+                certificate.client_certificate_pem.as_bytes(),
+            )
+            .map_err(|e| format!("issued certificate is malformed: {e:?}"))?;
+            if presented_fingerprint != certificate.client_certificate_sha256 {
+                return Err("issued certificate fingerprint does not match the response".to_owned());
+            }
+            if let Err(error) = write_public(
+                &out_dir.join("enrollment-cert.pem"),
+                certificate.client_certificate_pem.as_bytes(),
+            ) {
+                let _ = std::fs::remove_file(out_dir.join("enrollment-key.pem"));
+                return Err(error);
+            }
+            certificate
+        }
+        "certificate_bound" | "provider_pending" | "provider_applied" | "consumed" => {
+            local_certificate_for_replay(&out_dir, &grant, agent_id, agent_epoch, &csr_pem)?
+        }
+        state => return Err(format!("enrollment grant state {state} cannot resume")),
+    };
 
     // mTLS join with the issued identity.
     let join = runtime.block_on(async {
@@ -637,8 +675,8 @@ pub fn enroll_remote(
         let client_identity = reqwest::Identity::from_pem(&identity_bytes)
             .map_err(|e| format!("cannot build mTLS identity: {e}"))?;
         identity_bytes.zeroize();
-        let server_certificate = reqwest::Certificate::from_pem(&ca_bytes)
-            .map_err(|_| "invalid server CA".to_owned())?;
+        let server_certificate =
+            reqwest::Certificate::from_pem(ca_bytes).map_err(|_| "invalid server CA".to_owned())?;
         let builder = reqwest::Client::builder()
             .identity(client_identity)
             .tls_certs_only([server_certificate])
@@ -668,6 +706,21 @@ pub fn enroll_remote(
     })?;
 
     match join.0 {
+        status if status == reqwest::StatusCode::ACCEPTED => {
+            serde_json::to_writer_pretty(
+                std::io::stdout(),
+                &serde_json::json!({
+                    "state": join.1.state,
+                    "grant_id": join.1.grant_id,
+                    "operation_id": join.1.operation_id,
+                }),
+            )
+            .map_err(|e| format!("cannot print result: {e}"))?;
+            Err(
+                "join is pending or unknown; observe the operation by its durable identity"
+                    .to_owned(),
+            )
+        }
         status if status.is_success() => {
             erase_credential_file(credential_file)?;
             serde_json::to_writer_pretty(
@@ -684,21 +737,6 @@ pub fn enroll_remote(
             .map_err(|e| format!("cannot print result: {e}"))?;
             Ok(())
         }
-        status if status == reqwest::StatusCode::ACCEPTED => {
-            serde_json::to_writer_pretty(
-                std::io::stdout(),
-                &serde_json::json!({
-                    "state": join.1.state,
-                    "grant_id": join.1.grant_id,
-                    "operation_id": join.1.operation_id,
-                }),
-            )
-            .map_err(|e| format!("cannot print result: {e}"))?;
-            Err(
-                "join is pending or unknown; observe the operation by its durable identity"
-                    .to_owned(),
-            )
-        }
         status => Err(format!("join rejected (status {status})")),
     }
 }
@@ -714,14 +752,115 @@ fn enroll_client(server_ca: &[u8]) -> Result<reqwest::Client, String> {
         .map_err(|e| format!("cannot build enrollment client: {e}"))
 }
 
+fn read_local_enrollment_file(
+    path: &Path,
+    max_bytes: u64,
+    private: bool,
+) -> Result<Vec<u8>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Read as _;
+        use std::os::unix::fs::MetadataExt as _;
+        let file = open_trusted_regular_file(path, max_bytes)?;
+        let metadata = file
+            .metadata()
+            .map_err(|_| "cannot inspect installed enrollment identity".to_owned())?;
+        let unsafe_mode = if private {
+            metadata.mode() & 0o7077 != 0
+        } else {
+            metadata.mode() & 0o022 != 0
+        };
+        if metadata.uid() != rustix::process::geteuid().as_raw() || unsafe_mode {
+            return Err("installed enrollment identity has unsafe ownership or mode".to_owned());
+        }
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
+        file.take(max_bytes + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "cannot read installed enrollment identity".to_owned())?;
+        if bytes.len() as u64 > max_bytes {
+            return Err("installed enrollment identity exceeds the size limit".to_owned());
+        }
+        Ok(bytes)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (path, max_bytes, private);
+        Err("remote enrollment requires protected identity file support".to_owned())
+    }
+}
+
+fn local_identity_material(out_dir: &Path) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let key = read_local_enrollment_file(&out_dir.join("enrollment-key.pem"), 64 * 1024, true)?;
+    let certificate =
+        read_local_enrollment_file(&out_dir.join("enrollment-cert.pem"), 128 * 1024, false)?;
+    Ok((key, certificate))
+}
+
 fn identity_bytes(out_dir: &Path) -> Result<Vec<u8>, String> {
-    let mut bytes = std::fs::read(out_dir.join("enrollment-key.pem"))
-        .map_err(|e| format!("cannot read installed key: {e}"))?;
-    bytes.extend_from_slice(
-        &std::fs::read(out_dir.join("enrollment-cert.pem"))
-            .map_err(|e| format!("cannot read installed certificate: {e}"))?,
-    );
-    Ok(bytes)
+    let (mut key, certificate) = local_identity_material(out_dir)?;
+    key.extend_from_slice(&certificate);
+    Ok(key)
+}
+
+fn local_certificate_for_replay(
+    out_dir: &Path,
+    grant: &GrantResponse,
+    agent_id: &str,
+    agent_epoch: &str,
+    csr_pem: &str,
+) -> Result<CertificateResponse, String> {
+    let (key, certificate) = local_identity_material(out_dir)?;
+    let key = openssl::pkey::PKey::private_key_from_pem(&key)
+        .map_err(|_| "installed enrollment key is malformed".to_owned())?;
+    let certificate_x509 = openssl::x509::X509::from_pem(&certificate)
+        .map_err(|_| "installed enrollment certificate is malformed".to_owned())?;
+    let request = openssl::x509::X509Req::from_pem(csr_pem.as_bytes())
+        .map_err(|_| "pending enrollment request is malformed".to_owned())?;
+    let certificate_key = certificate_x509
+        .public_key()
+        .and_then(|key| key.public_key_to_der())
+        .map_err(|_| "installed enrollment certificate has no usable public key".to_owned())?;
+    let request_key = request
+        .public_key()
+        .and_then(|key| key.public_key_to_der())
+        .map_err(|_| "pending enrollment request has no usable public key".to_owned())?;
+    let private_key = key
+        .public_key_to_der()
+        .map_err(|_| "installed enrollment key has no usable public key".to_owned())?;
+    if certificate_key != request_key || certificate_key != private_key {
+        return Err(
+            "installed enrollment certificate, request, and private key do not match".to_owned(),
+        );
+    }
+
+    let expected_agent = format!("urn:o3k:compute:agent:{agent_id}");
+    let expected_epoch = format!("urn:o3k:compute:epoch:{agent_epoch}");
+    let names = certificate_x509
+        .subject_alt_names()
+        .ok_or("installed enrollment certificate has no identity SANs".to_owned())?;
+    let uris = names
+        .iter()
+        .map(|name| {
+            name.uri()
+                .ok_or("installed enrollment certificate has a non-URI SAN")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if uris.len() != 2
+        || uris.iter().filter(|uri| **uri == expected_agent).count() != 1
+        || uris.iter().filter(|uri| **uri == expected_epoch).count() != 1
+    {
+        return Err("installed enrollment certificate identity does not match".to_owned());
+    }
+    let certificate_pem = String::from_utf8(certificate)
+        .map_err(|_| "installed enrollment certificate is not valid UTF-8".to_owned())?;
+    let fingerprint = o3k_compute_agent::certificate_fingerprint_sha256(certificate_pem.as_bytes())
+        .map_err(|_| "installed enrollment certificate fingerprint is unavailable".to_owned())?;
+    Ok(CertificateResponse {
+        grant_id: grant.grant_id.clone(),
+        state: "certificate_bound".to_owned(),
+        client_certificate_pem: certificate_pem,
+        client_certificate_sha256: fingerprint,
+    })
 }
 
 fn write_public(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -887,6 +1026,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn enrollment_client_builds_in_a_fresh_process() -> Result<(), Box<dyn std::error::Error>> {
+        const CHILD: &str = "O3K_TEST_ENROLLMENT_CLIENT_PROVIDER_CHILD";
+        const RESULT: &str = "O3K_TEST_ENROLLMENT_CLIENT_PROVIDER_RESULT";
+
+        if std::env::var_os(CHILD).is_some() {
+            let client = enroll_client(include_bytes!(
+                "../../../crates/o3k-compute-agent/tests/fixtures/ca.pem"
+            ))?;
+            drop(client);
+            std::fs::write(
+                std::env::var_os(RESULT).ok_or("missing result path")?,
+                b"ok",
+            )?;
+            return Ok(());
+        }
+
+        let directory = tempfile::tempdir()?;
+        let result = directory.path().join("provider-selected");
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "remote_enrollment_cli::tests::enrollment_client_builds_in_a_fresh_process",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env(RESULT, &result)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "fresh-process enrollment client construction failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(std::fs::read(result)?, b"ok");
+        Ok(())
+    }
+
+    #[test]
     fn issue_request_replays_the_original_csr() {
         let body = issue_request_body("grant-1", "exact csr bytes");
         assert_eq!(body["grant_id"], "grant-1");
@@ -1027,5 +1203,551 @@ mod tests {
         symlink(&ca, &link)?;
         assert!(validate_ca(&link).is_err());
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[allow(clippy::unwrap_used, deprecated)]
+    mod resume {
+        use super::*;
+        use openssl::{
+            asn1::Asn1Time,
+            bn::BigNum,
+            ec::{EcGroup, EcKey},
+            hash::MessageDigest,
+            nid::Nid,
+            pkey::{PKey, Private},
+            ssl::{Ssl, SslAcceptor, SslMethod, SslStream, SslVerifyMode},
+            x509::{X509, X509Extension, X509NameBuilder, X509Req},
+        };
+        use std::{
+            io::Read as _,
+            net::TcpListener,
+            os::unix::fs::PermissionsExt as _,
+            sync::{
+                Arc, Mutex,
+                atomic::{AtomicBool, Ordering},
+            },
+            thread,
+            time::Duration,
+        };
+
+        const GRANT_ID: &str = "00000000-0000-4000-8000-000000000001";
+        const OPERATION_ID: &str = "00000000-0000-4000-8000-000000000002";
+
+        #[derive(Clone, Copy)]
+        enum Scenario {
+            LostSuccess,
+            Pending,
+        }
+
+        struct ServerState {
+            scenario: Scenario,
+            initialized: bool,
+            grant_state: String,
+            credential_consumed: bool,
+            csr_sha256: String,
+            certificate_pem: Option<String>,
+            certificate_sha256: Option<String>,
+            issue_requests: usize,
+            join_requests: usize,
+        }
+
+        #[derive(Clone)]
+        struct ServerSnapshot {
+            grant_state: String,
+            issue_requests: usize,
+            join_requests: usize,
+        }
+
+        struct TestServer {
+            address: std::net::SocketAddr,
+            ca_pem: Vec<u8>,
+            state: Arc<Mutex<ServerState>>,
+            stop: Arc<AtomicBool>,
+            thread: Option<thread::JoinHandle<Result<(), String>>>,
+        }
+
+        impl TestServer {
+            fn start(scenario: Scenario) -> Self {
+                let (ca_key, ca_cert) = test_ca();
+                let ca_pem = ca_cert.to_pem().unwrap();
+                let acceptor = server_acceptor(&ca_key, &ca_cert);
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                listener.set_nonblocking(true).unwrap();
+                let address = listener.local_addr().unwrap();
+                let state = Arc::new(Mutex::new(ServerState {
+                    scenario,
+                    initialized: false,
+                    grant_state: "issued".to_owned(),
+                    credential_consumed: false,
+                    csr_sha256: String::new(),
+                    certificate_pem: None,
+                    certificate_sha256: None,
+                    issue_requests: 0,
+                    join_requests: 0,
+                }));
+                let stop = Arc::new(AtomicBool::new(false));
+                let thread_state = state.clone();
+                let thread_stop = stop.clone();
+                let thread = thread::spawn(move || {
+                    while !thread_stop.load(Ordering::SeqCst) {
+                        match listener.accept() {
+                            Ok((stream, _)) => {
+                                let mut stream = Ssl::new(acceptor.context())
+                                    .and_then(|ssl| SslStream::new(ssl, stream))
+                                    .map_err(|error| error.to_string())?;
+                                stream.accept().map_err(|error| error.to_string())?;
+                                handle_connection(&mut stream, &thread_state, &ca_key, &ca_cert)?;
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                                thread::sleep(Duration::from_millis(5));
+                            }
+                            Err(error) => return Err(error.to_string()),
+                        }
+                    }
+                    Ok(())
+                });
+                Self {
+                    address,
+                    ca_pem,
+                    state,
+                    stop,
+                    thread: Some(thread),
+                }
+            }
+
+            fn snapshot(&self) -> ServerSnapshot {
+                let state = self.state.lock().unwrap();
+                ServerSnapshot {
+                    grant_state: state.grant_state.clone(),
+                    issue_requests: state.issue_requests,
+                    join_requests: state.join_requests,
+                }
+            }
+
+            fn stop(mut self) -> ServerSnapshot {
+                self.stop.store(true, Ordering::SeqCst);
+                if let Some(thread) = self.thread.take() {
+                    thread.join().unwrap().unwrap();
+                }
+                self.snapshot()
+            }
+        }
+
+        impl Drop for TestServer {
+            fn drop(&mut self) {
+                self.stop.store(true, Ordering::SeqCst);
+                if let Some(thread) = self.thread.take() {
+                    let _ = thread.join();
+                }
+            }
+        }
+
+        fn private_key() -> PKey<Private> {
+            let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+            PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap()
+        }
+
+        fn set_validity(builder: &mut openssl::x509::X509Builder, days: u32) {
+            builder
+                .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+                .unwrap();
+            builder
+                .set_not_after(&Asn1Time::days_from_now(days).unwrap())
+                .unwrap();
+        }
+
+        fn set_serial(builder: &mut openssl::x509::X509Builder, serial: u32) {
+            let serial = BigNum::from_u32(serial)
+                .and_then(|serial| serial.to_asn1_integer())
+                .unwrap();
+            builder.set_serial_number(&serial).unwrap();
+        }
+
+        fn test_ca() -> (PKey<Private>, X509) {
+            let key = private_key();
+            let mut name = X509NameBuilder::new().unwrap();
+            name.append_entry_by_text("CN", "O3K CLI Resume Test CA")
+                .unwrap();
+            let name = name.build();
+            let mut builder = X509::builder().unwrap();
+            builder.set_version(2).unwrap();
+            set_serial(&mut builder, 1);
+            builder.set_subject_name(&name).unwrap();
+            builder.set_issuer_name(&name).unwrap();
+            builder.set_pubkey(&key).unwrap();
+            builder
+                .append_extension(
+                    X509Extension::new_nid(None, None, Nid::BASIC_CONSTRAINTS, "critical,CA:TRUE")
+                        .unwrap(),
+                )
+                .unwrap();
+            builder
+                .append_extension(
+                    X509Extension::new_nid(
+                        None,
+                        None,
+                        Nid::KEY_USAGE,
+                        "critical,keyCertSign,cRLSign",
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            set_validity(&mut builder, 30);
+            builder.sign(&key, MessageDigest::sha256()).unwrap();
+            (key, builder.build())
+        }
+
+        fn server_acceptor(ca_key: &PKey<Private>, ca_cert: &X509) -> SslAcceptor {
+            let key = private_key();
+            let mut name = X509NameBuilder::new().unwrap();
+            name.append_entry_by_text("CN", "127.0.0.1").unwrap();
+            let name = name.build();
+            let mut builder = X509::builder().unwrap();
+            builder.set_version(2).unwrap();
+            set_serial(&mut builder, 2);
+            builder.set_subject_name(&name).unwrap();
+            builder.set_issuer_name(ca_cert.subject_name()).unwrap();
+            builder.set_pubkey(&key).unwrap();
+            builder
+                .append_extension(
+                    X509Extension::new_nid(None, None, Nid::SUBJECT_ALT_NAME, "IP:127.0.0.1")
+                        .unwrap(),
+                )
+                .unwrap();
+            builder
+                .append_extension(
+                    X509Extension::new_nid(None, None, Nid::EXT_KEY_USAGE, "serverAuth").unwrap(),
+                )
+                .unwrap();
+            set_validity(&mut builder, 7);
+            builder.sign(ca_key, MessageDigest::sha256()).unwrap();
+            let certificate = builder.build();
+            let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+            acceptor.set_certificate(&certificate).unwrap();
+            acceptor.set_private_key(&key).unwrap();
+            acceptor.check_private_key().unwrap();
+            acceptor.cert_store_mut().add_cert(ca_cert.clone()).unwrap();
+            acceptor.set_verify(SslVerifyMode::PEER);
+            acceptor.set_session_id_context(b"o3k-resume").unwrap();
+            acceptor.build()
+        }
+
+        fn issue_client_certificate(
+            ca_key: &PKey<Private>,
+            ca_cert: &X509,
+            csr_pem: &str,
+        ) -> String {
+            let csr = X509Req::from_pem(csr_pem.as_bytes()).unwrap();
+            let public_key = csr.public_key().unwrap();
+            assert!(csr.verify(&public_key).unwrap());
+            let mut builder = X509::builder().unwrap();
+            builder.set_version(2).unwrap();
+            set_serial(&mut builder, 3);
+            builder.set_subject_name(csr.subject_name()).unwrap();
+            builder.set_issuer_name(ca_cert.subject_name()).unwrap();
+            builder.set_pubkey(&public_key).unwrap();
+            builder
+                .append_extension(
+                    X509Extension::new_nid(
+                        None,
+                        None,
+                        Nid::SUBJECT_ALT_NAME,
+                        "URI:urn:o3k:compute:agent:agent-a,URI:urn:o3k:compute:epoch:epoch-a",
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            builder
+                .append_extension(
+                    X509Extension::new_nid(None, None, Nid::EXT_KEY_USAGE, "clientAuth").unwrap(),
+                )
+                .unwrap();
+            set_validity(&mut builder, 7);
+            builder.sign(ca_key, MessageDigest::sha256()).unwrap();
+            String::from_utf8(builder.build().to_pem().unwrap()).unwrap()
+        }
+
+        fn read_request(stream: &mut SslStream<std::net::TcpStream>) -> (String, String, Vec<u8>) {
+            let mut bytes = Vec::new();
+            let mut buffer = [0_u8; 8192];
+            let (header_end, content_length) = loop {
+                let count = stream.read(&mut buffer).unwrap();
+                assert!(count > 0, "connection closed before HTTP headers");
+                bytes.extend_from_slice(&buffer[..count]);
+                assert!(bytes.len() <= 256 * 1024);
+                if let Some(header_end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
+                    let headers = String::from_utf8(bytes[..header_end].to_vec()).unwrap();
+                    let content_length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    break (header_end + 4, content_length);
+                }
+            };
+            while bytes.len() < header_end + content_length {
+                let count = stream.read(&mut buffer).unwrap();
+                assert!(count > 0, "connection closed before HTTP body");
+                bytes.extend_from_slice(&buffer[..count]);
+            }
+            let headers = String::from_utf8(bytes[..header_end - 4].to_vec()).unwrap();
+            let mut lines = headers.lines();
+            let request_line = lines.next().unwrap().to_owned();
+            let authorization = lines
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("authorization")
+                        .then(|| value.trim().to_owned())
+                })
+                .unwrap_or_default();
+            let body = bytes[header_end..header_end + content_length].to_vec();
+            (request_line, authorization, body)
+        }
+
+        fn write_response(
+            stream: &mut SslStream<std::net::TcpStream>,
+            status: u16,
+            body: serde_json::Value,
+        ) {
+            let reason = match status {
+                200 => "OK",
+                201 => "Created",
+                202 => "Accepted",
+                400 => "Bad Request",
+                401 => "Unauthorized",
+                409 => "Conflict",
+                410 => "Gone",
+                422 => "Unprocessable Entity",
+                _ => "Internal Server Error",
+            };
+            let body = serde_json::to_vec(&body).unwrap();
+            let headers = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(headers.as_bytes()).unwrap();
+            stream.write_all(&body).unwrap();
+            stream.shutdown().unwrap();
+        }
+
+        fn grant_json(state: &ServerState) -> serde_json::Value {
+            serde_json::json!({
+                "grant_id": GRANT_ID,
+                "agent_id": "agent-a",
+                "agent_epoch": "epoch-a",
+                "csr_sha256": state.csr_sha256,
+                "grant_expires_at": "2026-12-16T12:00:00Z",
+                "state": state.grant_state,
+            })
+        }
+
+        fn handle_connection(
+            stream: &mut SslStream<std::net::TcpStream>,
+            shared: &Mutex<ServerState>,
+            ca_key: &PKey<Private>,
+            ca_cert: &X509,
+        ) -> Result<(), String> {
+            let (request_line, authorization, body) = read_request(stream);
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let peer_fingerprint = stream.ssl().peer_certificate().map(|certificate| {
+                o3k_compute_agent::certificate_fingerprint_sha256(&certificate.to_pem().unwrap())
+                    .unwrap()
+            });
+            let mut state = shared.lock().unwrap();
+            if request_line.starts_with("POST /o3k/v1/bootstrap/init ") {
+                if authorization != "Bearer credential"
+                    || (state.credential_consumed && state.grant_state != "consumed")
+                {
+                    write_response(stream, 401, serde_json::json!({"code":"unauthorized"}));
+                    return Ok(());
+                }
+                let csr = body["csr_pem"].as_str().unwrap_or_default();
+                if state.initialized && sha256_hex_for_test(csr) != state.csr_sha256 {
+                    write_response(stream, 409, serde_json::json!({"code":"conflict"}));
+                    return Ok(());
+                }
+                if !state.initialized {
+                    state.initialized = true;
+                    state.csr_sha256 = sha256_hex_for_test(csr);
+                }
+                let response = grant_json(&state);
+                write_response(stream, 200, response);
+                return Ok(());
+            }
+            if request_line.starts_with("POST /o3k/v1/bootstrap/issue ") {
+                state.issue_requests += 1;
+                if state.credential_consumed || state.grant_state == "consumed" {
+                    write_response(stream, 410, serde_json::json!({"code":"gone"}));
+                    return Ok(());
+                }
+                if state.grant_state != "issued" && state.grant_state != "certificate_bound" {
+                    write_response(stream, 409, serde_json::json!({"code":"conflict"}));
+                    return Ok(());
+                }
+                if state.certificate_pem.is_none() {
+                    let certificate = issue_client_certificate(
+                        ca_key,
+                        ca_cert,
+                        body["csr_pem"].as_str().unwrap_or_default(),
+                    );
+                    state.certificate_sha256 = Some(
+                        o3k_compute_agent::certificate_fingerprint_sha256(certificate.as_bytes())
+                            .unwrap(),
+                    );
+                    state.certificate_pem = Some(certificate);
+                    state.grant_state = "certificate_bound".to_owned();
+                }
+                let response = serde_json::json!({
+                    "grant_id": GRANT_ID,
+                    "state": "certificate_bound",
+                    "client_certificate_pem": state.certificate_pem.as_deref().unwrap(),
+                    "client_certificate_sha256": state.certificate_sha256.as_deref().unwrap(),
+                });
+                write_response(stream, 201, response);
+                return Ok(());
+            }
+            if request_line.starts_with("POST /o3k/v1/bootstrap/join ") {
+                state.join_requests += 1;
+                let exact = peer_fingerprint.as_deref() == state.certificate_sha256.as_deref()
+                    && body["client_certificate_pem"].as_str() == state.certificate_pem.as_deref()
+                    && body["grant_id"].as_str() == Some(GRANT_ID)
+                    && body["agent_id"].as_str() == Some("agent-a")
+                    && body["agent_epoch"].as_str() == Some("epoch-a")
+                    && body["csr_pem"]
+                        .as_str()
+                        .is_some_and(|csr| sha256_hex_for_test(csr) == state.csr_sha256);
+                if !exact {
+                    write_response(stream, 422, serde_json::json!({"code":"binding_mismatch"}));
+                    return Ok(());
+                }
+                match state.scenario {
+                    Scenario::LostSuccess if state.grant_state == "certificate_bound" => {
+                        state.grant_state = "consumed".to_owned();
+                        state.credential_consumed = true;
+                        stream.shutdown().map_err(|error| error.to_string())?;
+                    }
+                    Scenario::LostSuccess => {
+                        write_response(
+                            stream,
+                            200,
+                            serde_json::json!({
+                                "grant_id": GRANT_ID,
+                                "state": "consumed",
+                                "provider_id": "provider-a",
+                                "operation_id": OPERATION_ID,
+                            }),
+                        );
+                    }
+                    Scenario::Pending => {
+                        state.grant_state = "provider_pending".to_owned();
+                        write_response(
+                            stream,
+                            202,
+                            serde_json::json!({
+                                "grant_id": GRANT_ID,
+                                "state": "provider_pending",
+                                "operation_id": OPERATION_ID,
+                            }),
+                        );
+                    }
+                }
+                return Ok(());
+            }
+            write_response(stream, 400, serde_json::json!({"code":"bad_request"}));
+            Ok(())
+        }
+
+        fn sha256_hex_for_test(bytes: &str) -> String {
+            use sha2::{Digest as _, Sha256};
+            hex::encode(Sha256::digest(bytes.as_bytes()))
+        }
+
+        fn inputs() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+            let directory = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+            let credential = directory.path().join("credential");
+            std::fs::write(&credential, "credential").unwrap();
+            std::fs::set_permissions(&credential, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let output = directory.path().join("identity");
+            std::fs::create_dir(&output).unwrap();
+            std::fs::set_permissions(&output, std::fs::Permissions::from_mode(0o700)).unwrap();
+            (directory, credential, output)
+        }
+
+        fn run_client(server: &TestServer, credential: &Path, output: &Path) -> Result<(), String> {
+            let controller = validate_remote_controller(&format!("https://{}", server.address))?;
+            enroll_remote_with_ca(
+                controller,
+                credential,
+                "agent-a",
+                "epoch-a",
+                output,
+                &server.ca_pem,
+                2,
+                2048,
+                20,
+            )
+        }
+
+        #[test]
+        fn lost_successful_join_reruns_init_then_join_without_reissuance() {
+            let server = TestServer::start(Scenario::LostSuccess);
+            let (_directory, credential, output) = inputs();
+            assert!(run_client(&server, &credential, &output).is_err());
+            assert!(output.join("enrollment-cert.pem").is_file());
+            assert!(credential.is_file());
+
+            run_client(&server, &credential, &output).unwrap();
+            assert!(!credential.exists());
+            let snapshot = server.stop();
+            assert_eq!(snapshot.grant_state, "consumed");
+            assert_eq!(snapshot.issue_requests, 1);
+            assert_eq!(snapshot.join_requests, 2);
+        }
+
+        #[test]
+        fn pending_join_reruns_init_then_join_without_reissuance() {
+            let server = TestServer::start(Scenario::Pending);
+            let (_directory, credential, output) = inputs();
+            assert!(run_client(&server, &credential, &output).is_err());
+            assert!(run_client(&server, &credential, &output).is_err());
+
+            let snapshot = server.stop();
+            assert_eq!(snapshot.grant_state, "provider_pending");
+            assert_eq!(snapshot.issue_requests, 1);
+            assert_eq!(snapshot.join_requests, 2);
+            assert!(credential.is_file());
+        }
+
+        #[test]
+        fn resume_rejects_missing_or_inconsistent_local_identity_before_network_replay() {
+            for damage in ["missing", "malformed", "wrong-key"] {
+                let server = TestServer::start(Scenario::Pending);
+                let (_directory, credential, output) = inputs();
+                assert!(run_client(&server, &credential, &output).is_err());
+                match damage {
+                    "missing" => std::fs::remove_file(output.join("enrollment-cert.pem")).unwrap(),
+                    "malformed" => {
+                        std::fs::write(output.join("enrollment-cert.pem"), "not a certificate")
+                            .unwrap()
+                    }
+                    "wrong-key" => std::fs::write(
+                        output.join("enrollment-key.pem"),
+                        private_key().private_key_to_pem_pkcs8().unwrap(),
+                    )
+                    .unwrap(),
+                    _ => unreachable!(),
+                }
+                assert!(run_client(&server, &credential, &output).is_err());
+                let snapshot = server.stop();
+                assert_eq!(snapshot.issue_requests, 1, "damage case: {damage}");
+                assert_eq!(snapshot.join_requests, 1, "damage case: {damage}");
+            }
+        }
     }
 }

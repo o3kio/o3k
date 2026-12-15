@@ -13,6 +13,22 @@ use tracing_subscriber::EnvFilter;
 /// writer drain begins either way.
 const SERVE_DRAIN_BOUND: std::time::Duration = std::time::Duration::from_secs(15);
 
+struct TlsConfigurations {
+    api: Option<(std::net::SocketAddr, std::sync::Arc<rustls::ServerConfig>)>,
+    remote: Option<(
+        std::net::SocketAddr,
+        std::sync::Arc<rustls::ServerConfig>,
+        Vec<remote_listener::ManagementNet>,
+    )>,
+}
+
+fn tls_configurations_from_environment() -> Result<TlsConfigurations, Box<dyn std::error::Error>> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let api = api_tls::from_environment()?;
+    let remote = remote_listener::from_environment()?;
+    Ok(TlsConfigurations { api, remote })
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = o3k_config::Config::from_sources(std::env::args(), std::env::vars())?;
@@ -43,12 +59,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // opening even an API listener. Keep the exact guard through composition
     // and daemon shutdown.
     let startup_guard = composition::acquire_startup_guard(&data_dir, config.database_backend)?;
-    let tls_listener = api_tls::from_environment()?;
+    let tls_configurations = tls_configurations_from_environment()?;
+    let tls_listener = tls_configurations.api;
     // Remote enrollment is separately configured, mTLS protected, and
     // disabled unless all ADR-0194 environment inputs are present. Bind its
     // socket before composition starts so an explicitly enabled listener
     // cannot leave a partially started daemon after a bind failure.
-    let remote_listener = match remote_listener::from_environment()? {
+    let remote_listener = match tls_configurations.remote {
         Some((address, tls, allowlist)) => {
             Some((TcpListener::bind(address).await?, tls, allowlist))
         }
@@ -346,6 +363,58 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn both_tls_listeners_select_provider_before_configuration()
+    -> Result<(), Box<dyn std::error::Error>> {
+        const CHILD: &str = "O3K_TEST_BOTH_TLS_LISTENERS_PROVIDER_CHILD";
+        const RESULT: &str = "O3K_TEST_BOTH_TLS_LISTENERS_PROVIDER_RESULT";
+
+        if std::env::var_os(CHILD).is_some() {
+            let configurations = super::tls_configurations_from_environment()?;
+            assert!(configurations.api.is_some());
+            assert!(configurations.remote.is_some());
+            std::fs::write(
+                std::env::var_os(RESULT).ok_or("missing result path")?,
+                b"ok",
+            )?;
+            return Ok(());
+        }
+
+        let directory = tempfile::tempdir()?;
+        let result = directory.path().join("provider-selected");
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/o3k-compute-agent/tests/fixtures");
+        let certificate = fixtures.join("server-chain.pem");
+        let key = fixtures.join("server-key.pem");
+        let ca = fixtures.join("ca.pem");
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "tests::both_tls_listeners_select_provider_before_configuration",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env(RESULT, &result)
+            .env("O3K_API_TLS_LISTEN_ADDR", "127.0.0.1:0")
+            .env("O3K_API_TLS_SERVER_CERTIFICATE", &certificate)
+            .env("O3K_API_TLS_SERVER_PRIVATE_KEY", &key)
+            .env("O3K_API_TLS_CLIENT_CA", &ca)
+            .env("O3K_EA_REMOTE_ENROLLMENT", "1")
+            .env("O3K_REMOTE_ENROLLMENT_LISTEN_ADDR", "127.0.0.1:0")
+            .env("O3K_REMOTE_ENROLLMENT_TLS_SERVER_CERTIFICATE", certificate)
+            .env("O3K_REMOTE_ENROLLMENT_TLS_SERVER_PRIVATE_KEY", key)
+            .env("O3K_REMOTE_ENROLLMENT_TLS_CLIENT_CA", ca)
+            .env("O3K_REMOTE_ENROLLMENT_MANAGEMENT_CIDRS", "127.0.0.1")
+            .output()?;
+        assert!(
+            output.status.success(),
+            "production-order TLS configuration failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(std::fs::read(result)?, b"ok");
         Ok(())
     }
 

@@ -326,6 +326,7 @@ impl RemoteEnrollmentAdapter {
         &self,
         credential: &str,
         now: u64,
+        allow_consumed_replay: bool,
     ) -> Result<RemoteEnrollmentCredentialRecord, RemoteEnrollmentFailure> {
         let (credential_id, _) =
             split_credential(credential).ok_or(RemoteEnrollmentFailure::Unauthorized)?;
@@ -346,6 +347,7 @@ impl RemoteEnrollmentAdapter {
                 Err(RemoteEnrollmentFailure::Gone)
             }
             o3k_kernel::RemoteCredentialState::Active => Ok(record),
+            o3k_kernel::RemoteCredentialState::Consumed if allow_consumed_replay => Ok(record),
             _ => Err(RemoteEnrollmentFailure::Gone),
         }
     }
@@ -614,10 +616,24 @@ impl RemoteEnrollmentAdapter {
                 .map_err(|_| RemoteEnrollmentFailure::Internal)?;
         let mut revoked: BTreeMap<String, bool> = serde_json::from_str(&record.revoked_agents)
             .map_err(|_| RemoteEnrollmentFailure::Internal)?;
+        if revoked.get(agent_id).copied().unwrap_or(false) {
+            return Err(RemoteEnrollmentFailure::Conflict);
+        }
         if let Some(previous) = enrolled.get(agent_id)
             && previous != fingerprint
         {
             return Err(RemoteEnrollmentFailure::Conflict);
+        }
+        if let Some(previous) = epochs.get(agent_id)
+            && previous != agent_epoch
+        {
+            return Err(RemoteEnrollmentFailure::Conflict);
+        }
+        if enrolled.get(agent_id).map(String::as_str) == Some(fingerprint)
+            && epochs.get(agent_id).map(String::as_str) == Some(agent_epoch)
+            && record.phase == "ready"
+        {
+            return Ok(());
         }
         enrolled.insert(agent_id.to_owned(), fingerprint.to_owned());
         epochs.insert(agent_id.to_owned(), agent_epoch.to_owned());
@@ -654,21 +670,17 @@ impl RemoteEnrollmentAdapter {
         }
     }
 
-    async fn run_join_saga(
-        &self,
-        grant: RemoteEnrollmentGrantRecord,
+    fn validate_join_binding(
+        grant: &RemoteEnrollmentGrantRecord,
         request: &RemoteJoinRequest,
         peer_fingerprint: &str,
         now: u64,
-    ) -> Result<(RemoteJoinHttpState, RemoteJoinResultView), RemoteEnrollmentFailure> {
-        // Every binding is verified before grant consumption or provider
-        // mutation; mismatches fail closed.
+    ) -> Result<String, RemoteEnrollmentFailure> {
         let bound_fingerprint = grant
             .certificate_fingerprint_sha256
             .as_deref()
             .ok_or(RemoteEnrollmentFailure::BindingMismatch)?;
         if bound_fingerprint != peer_fingerprint {
-            // The authenticated TLS peer must be the bound certificate.
             return Err(RemoteEnrollmentFailure::BindingMismatch);
         }
         let presented = o3k_compute_agent::certificate_fingerprint_sha256(
@@ -676,18 +688,14 @@ impl RemoteEnrollmentAdapter {
         )
         .map_err(|_| RemoteEnrollmentFailure::BindingMismatch)?;
         if presented != bound_fingerprint {
-            // A substituted certificate chain is rejected before mutation.
             return Err(RemoteEnrollmentFailure::BindingMismatch);
         }
-        let csr_sha256 = sha256_hex(request.csr_pem.as_bytes());
-        if csr_sha256 != grant.csr_sha256 {
+        if sha256_hex(request.csr_pem.as_bytes()) != grant.csr_sha256
+            || request.agent_id != grant.agent_id
+            || request.agent_epoch != grant.agent_epoch
+        {
             return Err(RemoteEnrollmentFailure::BindingMismatch);
         }
-        if request.agent_id != grant.agent_id || request.agent_epoch != grant.agent_epoch {
-            return Err(RemoteEnrollmentFailure::BindingMismatch);
-        }
-        // The certificate chain must verify to the installation-local CA and
-        // carry the canonical agent/epoch SAN identity.
         let issued = o3k_compute_agent::IssuedEnrollment {
             agent_id: grant.agent_id.clone(),
             agent_epoch: grant.agent_epoch.clone(),
@@ -719,7 +727,132 @@ impl RemoteEnrollmentAdapter {
         if verified != bound_fingerprint {
             return Err(RemoteEnrollmentFailure::BindingMismatch);
         }
+        Ok(bound_fingerprint.to_owned())
+    }
 
+    async fn authorize_enrolled_agent(
+        &self,
+        agent_id: &str,
+        agent_epoch: &str,
+        bound_fingerprint: &str,
+    ) -> Result<(), RemoteEnrollmentFailure> {
+        let mut fingerprint_bytes = [0u8; 32];
+        for (index, pair) in bound_fingerprint.as_bytes().chunks_exact(2).enumerate() {
+            let high = (pair[0] as char)
+                .to_digit(16)
+                .ok_or(RemoteEnrollmentFailure::Internal)? as u8;
+            let low = (pair[1] as char)
+                .to_digit(16)
+                .ok_or(RemoteEnrollmentFailure::Internal)? as u8;
+            fingerprint_bytes[index] = (high << 4) | low;
+        }
+        self.agents
+            .authorize_agent_fingerprint_with_epoch(agent_id, fingerprint_bytes, agent_epoch)
+            .await
+            .map_err(|_| RemoteEnrollmentFailure::Internal)
+    }
+
+    async fn consume_join_credential(
+        &self,
+        grant: &RemoteEnrollmentGrantRecord,
+        now: u64,
+    ) -> Result<(), RemoteEnrollmentFailure> {
+        let credential = match self
+            .store
+            .consume_remote_credential(&grant.credential_id, &grant.grant_id, now)
+            .await
+        {
+            Ok(credential) => credential,
+            Err(StoreError::OwnershipConflict) => self
+                .store
+                .get_remote_credential(&grant.credential_id)
+                .await
+                .map_err(|_| RemoteEnrollmentFailure::Internal)?
+                .ok_or(RemoteEnrollmentFailure::Internal)?,
+            Err(_) => return Err(RemoteEnrollmentFailure::Internal),
+        };
+        match credential
+            .credential_state()
+            .map_err(|_| RemoteEnrollmentFailure::Internal)?
+        {
+            o3k_kernel::RemoteCredentialState::Consumed
+                if credential.bound_grant_id.as_deref() == Some(&grant.grant_id) =>
+            {
+                Ok(())
+            }
+            o3k_kernel::RemoteCredentialState::Revoked
+            | o3k_kernel::RemoteCredentialState::Expired => Ok(()),
+            _ => Err(RemoteEnrollmentFailure::Internal),
+        }
+    }
+
+    async fn finalize_join(
+        &self,
+        grant: &RemoteEnrollmentGrantRecord,
+        bound_fingerprint: &str,
+        now: u64,
+    ) -> Result<RemoteEnrollmentGrantRecord, RemoteEnrollmentFailure> {
+        self.project_enrolled_agent(&grant.agent_id, &grant.agent_epoch, bound_fingerprint)
+            .await?;
+        self.authorize_enrolled_agent(&grant.agent_id, &grant.agent_epoch, bound_fingerprint)
+            .await?;
+        let operation_id = grant
+            .provider_operation_id
+            .as_deref()
+            .ok_or(RemoteEnrollmentFailure::Internal)?;
+        let consumed = match grant
+            .grant_state()
+            .map_err(|_| RemoteEnrollmentFailure::Internal)?
+        {
+            RemoteGrantState::ProviderApplied => self
+                .store
+                .complete_remote_join_consumption(&grant.grant_id, operation_id, now)
+                .await
+                .map_err(map_transition_error)?,
+            RemoteGrantState::Consumed => {
+                if grant.consumed_at_unix_ms.is_none() || grant.provider_id.is_none() {
+                    return Err(RemoteEnrollmentFailure::Internal);
+                }
+                grant.clone()
+            }
+            _ => return Err(RemoteEnrollmentFailure::Internal),
+        };
+        if consumed.provider_operation_id.as_deref() != Some(operation_id)
+            || consumed.provider_id.is_none()
+        {
+            return Err(RemoteEnrollmentFailure::Internal);
+        }
+        self.consume_join_credential(grant, now).await?;
+        audit(
+            &self.store,
+            format!("remote-join-{}", grant.agent_id),
+            "remote-enrollment:Join",
+            Some(grant.agent_id.clone()),
+            &grant.agent_id,
+            "agent_enrolled",
+        )
+        .await?;
+        let bootstrap = self
+            .store
+            .get_bootstrap_state("default")
+            .await
+            .map_err(|_| RemoteEnrollmentFailure::Internal)?
+            .ok_or(RemoteEnrollmentFailure::Internal)?;
+        let ready = bootstrap.phase == "ready";
+        self.readiness.set_bootstrap_ready(ready);
+        if !ready {
+            return Err(RemoteEnrollmentFailure::Internal);
+        }
+        Ok(consumed)
+    }
+
+    async fn run_join_saga(
+        &self,
+        grant: RemoteEnrollmentGrantRecord,
+        request: &RemoteJoinRequest,
+        bound_fingerprint: &str,
+        now: u64,
+    ) -> Result<(RemoteJoinHttpState, RemoteJoinResultView), RemoteEnrollmentFailure> {
         let capabilities = parse_capabilities(&request.capabilities)?;
         let certificate_der =
             o3k_compute_agent::certificate_der(request.client_certificate_pem.as_bytes())
@@ -766,67 +899,20 @@ impl RemoteEnrollmentAdapter {
             .record_remote_provider_applied(&grant.grant_id, &operation_id, &provider, now)
             .await
             .map_err(map_transition_error)?;
-        self.project_enrolled_agent(&grant.agent_id, &grant.agent_epoch, bound_fingerprint)
-            .await?;
-        let mut fingerprint_bytes = [0u8; 32];
-        for (index, pair) in bound_fingerprint.as_bytes().chunks_exact(2).enumerate() {
-            let high = (pair[0] as char)
-                .to_digit(16)
-                .ok_or(RemoteEnrollmentFailure::Internal)? as u8;
-            let low = (pair[1] as char)
-                .to_digit(16)
-                .ok_or(RemoteEnrollmentFailure::Internal)? as u8;
-            fingerprint_bytes[index] = (high << 4) | low;
-        }
-        self.agents
-            .authorize_agent_fingerprint_with_epoch(
-                &grant.agent_id,
-                fingerprint_bytes,
-                &grant.agent_epoch,
-            )
-            .await
-            .map_err(|_| RemoteEnrollmentFailure::Internal)?;
-        let consumed = self
+        let applied = self
             .store
-            .complete_remote_join_consumption(&grant.grant_id, &operation_id, now)
+            .get_remote_grant(&grant.grant_id)
             .await
-            .map_err(map_transition_error)?;
-        // Erasure of the bootstrap credential is best-effort after the join:
-        // a concurrent operator revocation already reaches the same state.
-        match self
-            .store
-            .consume_remote_credential(&grant.credential_id, &grant.grant_id, now)
-            .await
-        {
-            Ok(_) | Err(StoreError::OwnershipConflict) => {}
-            Err(_) => return Err(RemoteEnrollmentFailure::Internal),
-        }
-        audit(
-            &self.store,
-            format!("remote-join-{}", grant.agent_id),
-            "remote-enrollment:Join",
-            Some(grant.agent_id.clone()),
-            &grant.agent_id,
-            "agent_enrolled",
-        )
-        .await?;
-        let state = self
-            .store
-            .get_bootstrap_state("default")
-            .await
-            .ok()
-            .flatten()
-            .map(|record| record.phase == "ready")
-            .unwrap_or(false);
-        self.readiness.set_bootstrap_ready(state);
-        let _ = consumed;
+            .map_err(|_| RemoteEnrollmentFailure::Internal)?
+            .ok_or(RemoteEnrollmentFailure::Internal)?;
+        let consumed = self.finalize_join(&applied, bound_fingerprint, now).await?;
         Ok((
             RemoteJoinHttpState::Completed,
             RemoteJoinResultView {
                 grant_id: grant.grant_id.clone(),
                 state: "consumed".to_owned(),
-                provider_id: Some(provider),
-                operation_id: Some(operation_id),
+                provider_id: consumed.provider_id,
+                operation_id: consumed.provider_operation_id,
             },
         ))
     }
@@ -1025,7 +1111,11 @@ impl RemoteEnrollmentWorkflow for RemoteEnrollmentAdapter {
         now: u64,
     ) -> Result<(bool, RemoteGrantView), RemoteEnrollmentFailure> {
         self.sweep_expiry(now).await;
-        let credential_record = self.authenticate_credential(credential, now).await?;
+        let credential_record = self.authenticate_credential(credential, now, true).await?;
+        let consumed_replay = credential_record
+            .credential_state()
+            .map_err(|_| RemoteEnrollmentFailure::Internal)?
+            == o3k_kernel::RemoteCredentialState::Consumed;
         validate_agent_id(&request.agent_id)?;
         validate_epoch(&request.agent_epoch)?;
         validate_csr_identity(&request.csr_pem, &request.agent_id, &request.agent_epoch)?;
@@ -1083,8 +1173,16 @@ impl RemoteEnrollmentWorkflow for RemoteEnrollmentAdapter {
             let state = existing
                 .grant_state()
                 .map_err(|_| RemoteEnrollmentFailure::Internal)?;
+            if consumed_replay && state != RemoteGrantState::Consumed {
+                return Err(RemoteEnrollmentFailure::Gone);
+            }
             return match state {
-                RemoteGrantState::Consumed => Ok((false, grant_view(&existing))),
+                RemoteGrantState::Consumed
+                    if existing.credential_id == credential_record.credential_id =>
+                {
+                    Ok((false, grant_view(&existing)))
+                }
+                RemoteGrantState::Consumed => Err(RemoteEnrollmentFailure::Conflict),
                 RemoteGrantState::Expired
                 | RemoteGrantState::Rejected
                 | RemoteGrantState::Revoked
@@ -1112,6 +1210,9 @@ impl RemoteEnrollmentWorkflow for RemoteEnrollmentAdapter {
                 _ => Err(RemoteEnrollmentFailure::Conflict),
             };
         }
+        if consumed_replay {
+            return Err(RemoteEnrollmentFailure::Gone);
+        }
         self.create_grant(
             &credential_record,
             &request.agent_id,
@@ -1129,7 +1230,7 @@ impl RemoteEnrollmentWorkflow for RemoteEnrollmentAdapter {
         now: u64,
     ) -> Result<(bool, RemoteCertificateView), RemoteEnrollmentFailure> {
         self.sweep_expiry(now).await;
-        let credential_record = self.authenticate_credential(credential, now).await?;
+        let credential_record = self.authenticate_credential(credential, now, false).await?;
         if Uuid::parse_str(&request.grant_id).is_err() {
             return Err(RemoteEnrollmentFailure::BadRequest);
         }
@@ -1201,36 +1302,34 @@ impl RemoteEnrollmentWorkflow for RemoteEnrollmentAdapter {
         let state = grant
             .grant_state()
             .map_err(|_| RemoteEnrollmentFailure::Internal)?;
+        let bound_fingerprint = if matches!(
+            state,
+            RemoteGrantState::CertificateBound
+                | RemoteGrantState::ProviderPending
+                | RemoteGrantState::ProviderApplied
+                | RemoteGrantState::Consumed
+        ) {
+            Some(Self::validate_join_binding(
+                &grant,
+                &request,
+                &peer.certificate_fingerprint,
+                now,
+            )?)
+        } else {
+            None
+        };
         match state {
             RemoteGrantState::Consumed => {
-                // Equivalent replay: return the recorded completion only when
-                // every binding still matches.
-                if request.agent_id != grant.agent_id
-                    || request.agent_epoch != grant.agent_epoch
-                    || sha256_hex(request.csr_pem.as_bytes()) != grant.csr_sha256
-                {
-                    return Err(RemoteEnrollmentFailure::BindingMismatch);
-                }
-                let presented = o3k_compute_agent::certificate_fingerprint_sha256(
-                    request.client_certificate_pem.as_bytes(),
-                )
-                .map_err(|_| RemoteEnrollmentFailure::BindingMismatch)?;
-                if presented
-                    != grant
-                        .certificate_fingerprint_sha256
-                        .as_deref()
-                        .unwrap_or("")
-                    || presented != peer.certificate_fingerprint
-                {
-                    return Err(RemoteEnrollmentFailure::BindingMismatch);
-                }
+                let bound_fingerprint =
+                    bound_fingerprint.ok_or(RemoteEnrollmentFailure::Internal)?;
+                let consumed = self.finalize_join(&grant, &bound_fingerprint, now).await?;
                 Ok((
                     RemoteJoinHttpState::Completed,
                     RemoteJoinResultView {
-                        grant_id: grant.grant_id.clone(),
+                        grant_id: consumed.grant_id.clone(),
                         state: "consumed".to_owned(),
-                        provider_id: grant.provider_id.clone(),
-                        operation_id: grant.provider_operation_id.clone(),
+                        provider_id: consumed.provider_id,
+                        operation_id: consumed.provider_operation_id,
                     },
                 ))
             }
@@ -1239,12 +1338,6 @@ impl RemoteEnrollmentWorkflow for RemoteEnrollmentAdapter {
                     .provider_operation_id
                     .clone()
                     .ok_or(RemoteEnrollmentFailure::Internal)?;
-                if request.agent_id != grant.agent_id
-                    || request.agent_epoch != grant.agent_epoch
-                    || sha256_hex(request.csr_pem.as_bytes()) != grant.csr_sha256
-                {
-                    return Err(RemoteEnrollmentFailure::BindingMismatch);
-                }
                 let unknown = grant.provider_result.as_deref() == Some("unknown");
                 Ok((
                     RemoteJoinHttpState::Pending,
@@ -1265,28 +1358,23 @@ impl RemoteEnrollmentWorkflow for RemoteEnrollmentAdapter {
                 // The applied mutation was recorded but completion was not
                 // (crash window): finish the durable consumption and replay
                 // the completed result.
-                let operation_id = grant
-                    .provider_operation_id
-                    .clone()
-                    .ok_or(RemoteEnrollmentFailure::Internal)?;
-                self.store
-                    .complete_remote_join_consumption(&grant.grant_id, &operation_id, now)
-                    .await
-                    .map_err(map_transition_error)?;
+                let bound_fingerprint =
+                    bound_fingerprint.ok_or(RemoteEnrollmentFailure::Internal)?;
+                let consumed = self.finalize_join(&grant, &bound_fingerprint, now).await?;
                 Ok((
                     RemoteJoinHttpState::Completed,
                     RemoteJoinResultView {
-                        grant_id: grant.grant_id.clone(),
+                        grant_id: consumed.grant_id.clone(),
                         state: "consumed".to_owned(),
-                        provider_id: grant.provider_id.clone(),
-                        operation_id: Some(operation_id),
+                        provider_id: consumed.provider_id,
+                        operation_id: consumed.provider_operation_id,
                     },
                 ))
             }
             RemoteGrantState::CertificateBound => {
-                // mTLS is the join authentication; the durable grant/cert
-                // binding is the authorization. Run the join saga.
-                self.run_join_saga(grant, &request, &peer.certificate_fingerprint, now)
+                let bound_fingerprint =
+                    bound_fingerprint.ok_or(RemoteEnrollmentFailure::Internal)?;
+                self.run_join_saga(grant, &request, &bound_fingerprint, now)
                     .await
             }
             RemoteGrantState::Issued | RemoteGrantState::Issuing => {
@@ -2537,6 +2625,215 @@ mod tests {
         }
     }
 
+    async fn assert_retry_binding_mismatches(
+        store: &O3kStore,
+        adapter: &RemoteEnrollmentAdapter,
+        grant_id: &str,
+        identity: &EnrollmentIdentity,
+        certificate: &RemoteCertificateView,
+        other_certificate: &str,
+        expected_state: &str,
+    ) {
+        let request = join_request(grant_id, identity, &certificate.client_certificate_pem);
+        let peer_ok = peer(&certificate.client_certificate_sha256);
+        let changed = EnrollmentIdentity::generate("agent-changed", "epoch-changed").unwrap();
+        let cases = vec![
+            (peer(&"f".repeat(64)), request.clone()),
+            (
+                peer_ok.clone(),
+                RemoteJoinRequest {
+                    client_certificate_pem: other_certificate.to_owned(),
+                    ..request.clone()
+                },
+            ),
+            (
+                peer_ok.clone(),
+                RemoteJoinRequest {
+                    csr_pem: changed.csr_pem().to_vec().pipe_utf8(),
+                    ..request.clone()
+                },
+            ),
+            (
+                peer_ok.clone(),
+                RemoteJoinRequest {
+                    agent_id: "agent-changed".to_owned(),
+                    ..request.clone()
+                },
+            ),
+            (
+                peer_ok,
+                RemoteJoinRequest {
+                    agent_epoch: "epoch-changed".to_owned(),
+                    ..request
+                },
+            ),
+        ];
+        for (peer, request) in cases {
+            let result = adapter.join(&peer, request, 900).await;
+            assert!(
+                matches!(result, Err(RemoteEnrollmentFailure::BindingMismatch)),
+                "{expected_state} retry accepted changed bindings"
+            );
+            let grant = store.get_remote_grant(grant_id).await.unwrap().unwrap();
+            assert_eq!(grant.state, expected_state);
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_pending_retry_rejects_every_binding_mismatch() {
+        let (store, adapter, _signer) = context().await;
+        let (_credential, grant_id, identity, certificate) =
+            certificate_bound_host(&adapter, "agent-a", "epoch-1", 100).await;
+        let other = certificate_bound_host(&adapter, "agent-b", "epoch-1", 200).await;
+        let operation = provider_operation_id(&grant_id);
+        store
+            .begin_remote_provider_operation(&grant_id, &operation, 300)
+            .await
+            .unwrap();
+        assert_retry_binding_mismatches(
+            &store,
+            &adapter,
+            &grant_id,
+            &identity,
+            &certificate,
+            &other.3.client_certificate_pem,
+            "provider_pending",
+        )
+        .await;
+        let (http, _) = adapter
+            .join(
+                &peer(&certificate.client_certificate_sha256),
+                join_request(&grant_id, &identity, &certificate.client_certificate_pem),
+                1000,
+            )
+            .await
+            .unwrap();
+        assert_eq!(http, RemoteJoinHttpState::Pending);
+    }
+
+    #[tokio::test]
+    async fn provider_applied_retry_rejects_every_binding_mismatch_before_completion() {
+        let (store, adapter, _signer) = context().await;
+        let (_credential, grant_id, identity, certificate) =
+            certificate_bound_host(&adapter, "agent-a", "epoch-1", 100).await;
+        let other = certificate_bound_host(&adapter, "agent-b", "epoch-1", 200).await;
+        let operation = provider_operation_id(&grant_id);
+        store
+            .begin_remote_provider_operation(&grant_id, &operation, 300)
+            .await
+            .unwrap();
+        store
+            .record_remote_provider_applied(&grant_id, &operation, "provider-a", 400)
+            .await
+            .unwrap();
+        assert_retry_binding_mismatches(
+            &store,
+            &adapter,
+            &grant_id,
+            &identity,
+            &certificate,
+            &other.3.client_certificate_pem,
+            "provider_applied",
+        )
+        .await;
+        let (http, _) = adapter
+            .join(
+                &peer(&certificate.client_certificate_sha256),
+                join_request(&grant_id, &identity, &certificate.client_certificate_pem),
+                1000,
+            )
+            .await
+            .unwrap();
+        assert_eq!(http, RemoteJoinHttpState::Completed);
+    }
+
+    #[tokio::test]
+    async fn consumed_retry_rejects_every_binding_mismatch() {
+        let (store, adapter, _signer) = context().await;
+        let (_credential, grant_id, identity, certificate) =
+            certificate_bound_host(&adapter, "agent-a", "epoch-1", 100).await;
+        let other = certificate_bound_host(&adapter, "agent-b", "epoch-1", 200).await;
+        adapter
+            .join(
+                &peer(&certificate.client_certificate_sha256),
+                join_request(&grant_id, &identity, &certificate.client_certificate_pem),
+                300,
+            )
+            .await
+            .unwrap();
+        assert_retry_binding_mismatches(
+            &store,
+            &adapter,
+            &grant_id,
+            &identity,
+            &certificate,
+            &other.3.client_certificate_pem,
+            "consumed",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn consumed_grant_init_replays_exact_tuple_but_issue_stays_denied() {
+        let (_store, adapter, _signer) = context().await;
+        let (credential, grant_id, identity, certificate) =
+            certificate_bound_host(&adapter, "agent-a", "epoch-1", 100).await;
+        let other_credential =
+            mint(&adapter, Some("agent-a"), Some("epoch-1"), Some(3600), 150).await;
+        adapter
+            .join(
+                &peer(&certificate.client_certificate_sha256),
+                join_request(&grant_id, &identity, &certificate.client_certificate_pem),
+                300,
+            )
+            .await
+            .unwrap();
+
+        let replay = init_grant(&adapter, &credential, &identity, 400).await;
+        assert!(!replay.0);
+        assert_eq!(replay.1.state, "consumed");
+        assert_eq!(replay.1.grant_id, grant_id);
+
+        let changed = EnrollmentIdentity::generate("agent-a", "epoch-changed").unwrap();
+        let conflict = adapter
+            .init(
+                &credential,
+                RemoteInitRequest {
+                    agent_id: changed.agent_id().to_owned(),
+                    agent_epoch: changed.agent_epoch().to_owned(),
+                    csr_pem: changed.csr_pem().to_vec().pipe_utf8(),
+                },
+                500,
+            )
+            .await;
+        assert!(matches!(conflict, Err(RemoteEnrollmentFailure::Conflict)));
+
+        let other = adapter
+            .init(
+                &other_credential,
+                RemoteInitRequest {
+                    agent_id: identity.agent_id().to_owned(),
+                    agent_epoch: identity.agent_epoch().to_owned(),
+                    csr_pem: identity.csr_pem().to_vec().pipe_utf8(),
+                },
+                550,
+            )
+            .await;
+        assert!(matches!(other, Err(RemoteEnrollmentFailure::Conflict)));
+
+        let issue = adapter
+            .issue(
+                &credential,
+                RemoteIssueRequest {
+                    grant_id,
+                    csr_pem: identity.csr_pem().to_vec().pipe_utf8(),
+                },
+                600,
+            )
+            .await;
+        assert!(matches!(issue, Err(RemoteEnrollmentFailure::Gone)));
+    }
+
     #[tokio::test]
     async fn join_saga_converges_to_one_durable_result_under_concurrency() {
         let (store, adapter, _signer) = context().await;
@@ -2690,6 +2987,394 @@ mod tests {
         assert_eq!(view.provider_id, Some("provider-a".to_owned()));
         let grant = store.get_remote_grant(&grant_id).await.unwrap().unwrap();
         assert_eq!(grant.state, "consumed");
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    enum FinalizationStage {
+        ProviderApplied,
+        Projected,
+        Authorized,
+        GrantConsumed,
+        CredentialConsumed,
+        Audited,
+        ReadinessPublished,
+    }
+
+    impl FinalizationStage {
+        fn name(self) -> &'static str {
+            match self {
+                Self::ProviderApplied => "provider_applied",
+                Self::Projected => "projected",
+                Self::Authorized => "authorized",
+                Self::GrantConsumed => "grant_consumed",
+                Self::CredentialConsumed => "credential_consumed",
+                Self::Audited => "audited",
+                Self::ReadinessPublished => "readiness_published",
+            }
+        }
+    }
+
+    fn test_fingerprint(fingerprint: &str) -> [u8; 32] {
+        let mut bytes = [0_u8; 32];
+        for (index, pair) in fingerprint.as_bytes().chunks_exact(2).enumerate() {
+            bytes[index] = (pair[0] as char).to_digit(16).unwrap() as u8 * 16
+                + (pair[1] as char).to_digit(16).unwrap() as u8;
+        }
+        bytes
+    }
+
+    async fn rehydrate_agents(store: &O3kStore, agents: &o3k_compute_agent::NodeRegistry) {
+        let bootstrap = store.get_bootstrap_state("default").await.unwrap().unwrap();
+        let enrolled: BTreeMap<String, String> =
+            serde_json::from_str(&bootstrap.enrolled_agents).unwrap();
+        let epochs: BTreeMap<String, String> =
+            serde_json::from_str(&bootstrap.enrolled_agent_epochs).unwrap();
+        let revoked: BTreeMap<String, bool> =
+            serde_json::from_str(&bootstrap.revoked_agents).unwrap();
+        for (agent_id, fingerprint) in enrolled {
+            if revoked.get(&agent_id).copied().unwrap_or(false) {
+                continue;
+            }
+            agents
+                .authorize_agent_fingerprint_with_epoch(
+                    &agent_id,
+                    test_fingerprint(&fingerprint),
+                    epochs.get(&agent_id).unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+    }
+
+    async fn join_audit(store: &O3kStore, agent_id: &str) -> o3k_kernel::AuditEvent {
+        let event_id = format!("remote-join-{agent_id}");
+        let mut page = store
+            .page(&o3k_kernel::AuditQuery {
+                scope: o3k_kernel::OwnershipScope::project(
+                    o3k_kernel::ScopeId::new_unchecked("admin"),
+                    Some("admin".into()),
+                    Some("default".into()),
+                ),
+                after_event_id: None,
+                event_id: Some(event_id),
+                limit: 1,
+                service: None,
+                action: None,
+                outcome: None,
+                resource_type: None,
+                resource_id: None,
+                operation_id: None,
+                principal_id: None,
+                request_id: None,
+                audit_id: None,
+                from_timestamp: None,
+                until_timestamp: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.events.len(), 1);
+        page.events.remove(0)
+    }
+
+    async fn assert_fully_finalized(
+        stage: FinalizationStage,
+        store: &O3kStore,
+        adapter: &RemoteEnrollmentAdapter,
+        grant_id: &str,
+        identity: &EnrollmentIdentity,
+        certificate: &RemoteCertificateView,
+        providers_before: usize,
+    ) {
+        let stage = stage.name();
+        let bootstrap = store.get_bootstrap_state("default").await.unwrap().unwrap();
+        let enrolled: BTreeMap<String, String> =
+            serde_json::from_str(&bootstrap.enrolled_agents).unwrap();
+        let epochs: BTreeMap<String, String> =
+            serde_json::from_str(&bootstrap.enrolled_agent_epochs).unwrap();
+        assert_eq!(
+            enrolled.get(identity.agent_id()),
+            Some(&certificate.client_certificate_sha256),
+            "{stage}"
+        );
+        assert_eq!(
+            epochs.get(identity.agent_id()).map(String::as_str),
+            Some(identity.agent_epoch()),
+            "{stage}"
+        );
+        assert_eq!(bootstrap.phase, "ready", "{stage}");
+        let grant = store.get_remote_grant(grant_id).await.unwrap().unwrap();
+        assert_eq!(grant.state, "consumed", "{stage}");
+        assert!(grant.consumed_at_unix_ms.is_some(), "{stage}");
+        assert!(grant.provider_id.is_some(), "{stage}");
+        assert!(grant.provider_operation_id.is_some(), "{stage}");
+        let credential = store
+            .get_remote_credential(&grant.credential_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(credential.state, "consumed", "{stage}");
+        assert_eq!(
+            credential.bound_grant_id.as_deref(),
+            Some(grant_id),
+            "{stage}"
+        );
+        let event = join_audit(store, identity.agent_id()).await;
+        assert_eq!(event.action.as_str(), "cloud-kernel:Join", "{stage}");
+        assert_eq!(
+            event.resource_id.as_ref().map(|id| id.as_str()),
+            Some(identity.agent_id())
+        );
+        assert!(adapter.readiness.is_ready(), "{stage}");
+        assert_eq!(
+            adapter.placement.providers().await.unwrap().len(),
+            providers_before,
+            "{stage}: replay repeated provider mutation"
+        );
+
+        let request = join_request(grant_id, identity, &certificate.client_certificate_pem);
+        let (sender, _receiver) = tokio::sync::mpsc::channel(1);
+        adapter
+            .agents
+            .register_authenticated_connection(
+                &o3k_compute_agent::proto::RegisterRequest {
+                    agent_id: identity.agent_id().to_owned(),
+                    agent_epoch: identity.agent_epoch().to_owned(),
+                    software_version: "rehydration-test".to_owned(),
+                    host_label: identity.agent_id().to_owned(),
+                    supported_versions: vec![o3k_compute_agent::PROTOCOL_VERSION],
+                    capabilities: Some(parse_capabilities(&request.capabilities).unwrap()),
+                },
+                &o3k_compute_agent::certificate_der(certificate.client_certificate_pem.as_bytes())
+                    .unwrap(),
+                sender,
+            )
+            .await
+            .expect("rehydrated agent should be admitted after join replay");
+        assert_eq!(
+            adapter
+                .agents
+                .snapshot(identity.agent_id())
+                .await
+                .map(|node| node.agent_epoch),
+            Some(identity.agent_epoch().to_owned()),
+            "{stage}"
+        );
+    }
+
+    #[tokio::test]
+    async fn join_replay_completes_every_finalization_crash_window_after_rehydration() {
+        for stage in [
+            FinalizationStage::ProviderApplied,
+            FinalizationStage::Projected,
+            FinalizationStage::Authorized,
+            FinalizationStage::GrantConsumed,
+            FinalizationStage::CredentialConsumed,
+            FinalizationStage::Audited,
+            FinalizationStage::ReadinessPublished,
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let database = directory.path().join("o3k.sqlite");
+            let store = Arc::new(O3kStore::connect_sqlite_file(&database).await.unwrap());
+            store
+                .upsert_bootstrap_state(&BootstrapStateRecord {
+                    state_id: "default".to_owned(),
+                    generation: 1,
+                    phase: "initialized".to_owned(),
+                    cloud_identity_id: "cloud-default".to_owned(),
+                    cloud_profile_id: "default".to_owned(),
+                    enrolled_agents: "{}".to_owned(),
+                    enrolled_agent_epochs: "{}".to_owned(),
+                    revoked_agents: "{}".to_owned(),
+                    updated_at: Utc::now().to_rfc3339(),
+                })
+                .await
+                .unwrap();
+            let placement =
+                PlacementLedger::open(directory.path().join("placement"), store.clone())
+                    .await
+                    .unwrap();
+            let (ca_key, ca_cert) = test_ca();
+            let signer = Arc::new(FakeSigner {
+                ca_key,
+                ca_cert,
+                fail: Mutex::new(None),
+                durable_results: Mutex::new(std::collections::HashMap::new()),
+            });
+            let adapter = Arc::new(RemoteEnrollmentAdapter {
+                store: store.clone(),
+                placement,
+                agents: Arc::new(o3k_compute_agent::NodeRegistry::default()),
+                locations: o3k_kernel::LocationRegistry::default(),
+                signer: Some(signer.clone()),
+                identity: Some(InstallationIdentity::fixed("install-test", "site-test")),
+                bootstrap_secret: Some("secret".to_owned()),
+                lock: Arc::new(tokio::sync::Mutex::new(())),
+                readiness: o3k_api::AppState::new(),
+            });
+            let (_credential, grant_id, identity, certificate) =
+                certificate_bound_host(&adapter, "agent-a", "epoch-1", 100).await;
+            let request = join_request(&grant_id, &identity, &certificate.client_certificate_pem);
+            let operation = provider_operation_id(&grant_id);
+            store
+                .begin_remote_provider_operation(&grant_id, &operation, 300)
+                .await
+                .unwrap();
+            let grant = store.get_remote_grant(&grant_id).await.unwrap().unwrap();
+            let provider = adapter
+                .join_provider_mutation(
+                    &grant,
+                    &o3k_compute_agent::certificate_der(
+                        certificate.client_certificate_pem.as_bytes(),
+                    )
+                    .unwrap(),
+                    parse_capabilities(&request.capabilities).unwrap(),
+                    &operation,
+                )
+                .await
+                .ok()
+                .expect("provider mutation should succeed in crash-window setup");
+            let _applied = store
+                .record_remote_provider_applied(&grant_id, &operation, &provider, 400)
+                .await
+                .unwrap();
+
+            if stage >= FinalizationStage::Projected {
+                adapter
+                    .project_enrolled_agent(
+                        &grant.agent_id,
+                        &grant.agent_epoch,
+                        &certificate.client_certificate_sha256,
+                    )
+                    .await
+                    .unwrap();
+            }
+            if stage >= FinalizationStage::Authorized {
+                adapter
+                    .agents
+                    .authorize_agent_fingerprint_with_epoch(
+                        &grant.agent_id,
+                        test_fingerprint(&certificate.client_certificate_sha256),
+                        &grant.agent_epoch,
+                    )
+                    .await
+                    .unwrap();
+            }
+            if stage >= FinalizationStage::GrantConsumed {
+                store
+                    .complete_remote_join_consumption(&grant_id, &operation, 500)
+                    .await
+                    .unwrap();
+            }
+            if stage >= FinalizationStage::CredentialConsumed {
+                store
+                    .consume_remote_credential(&grant.credential_id, &grant_id, 600)
+                    .await
+                    .unwrap();
+            }
+            if stage >= FinalizationStage::Audited {
+                audit(
+                    &store,
+                    format!("remote-join-{}", grant.agent_id),
+                    "remote-enrollment:Join",
+                    Some(grant.agent_id.clone()),
+                    &grant.agent_id,
+                    "agent_enrolled",
+                )
+                .await
+                .unwrap();
+            }
+            if stage >= FinalizationStage::ReadinessPublished {
+                adapter.readiness.set_runtime_ready(true);
+                adapter.readiness.set_bootstrap_ready(true);
+            }
+            let providers_before = adapter.placement.providers().await.unwrap().len();
+            drop(adapter);
+            drop(store);
+
+            let store = Arc::new(O3kStore::connect_sqlite_file(&database).await.unwrap());
+            let placement =
+                PlacementLedger::open(directory.path().join("placement"), store.clone())
+                    .await
+                    .unwrap();
+            let adapter = Arc::new(RemoteEnrollmentAdapter {
+                store: store.clone(),
+                placement,
+                agents: Arc::new(o3k_compute_agent::NodeRegistry::default()),
+                locations: o3k_kernel::LocationRegistry::default(),
+                signer: Some(signer),
+                identity: Some(InstallationIdentity::fixed("install-test", "site-test")),
+                bootstrap_secret: Some("secret".to_owned()),
+                lock: Arc::new(tokio::sync::Mutex::new(())),
+                readiness: o3k_api::AppState::new(),
+            });
+            rehydrate_agents(&store, &adapter.agents).await;
+            adapter.readiness.set_runtime_ready(true);
+            adapter.readiness.set_bootstrap_ready(false);
+
+            let (http, result) = adapter
+                .join(
+                    &peer(&certificate.client_certificate_sha256),
+                    request.clone(),
+                    700,
+                )
+                .await
+                .expect("join replay should finish the interrupted finalization");
+            assert_eq!(http, RemoteJoinHttpState::Completed, "{}", stage.name());
+            assert_eq!(result.state, "consumed", "{}", stage.name());
+            assert_fully_finalized(
+                stage,
+                &store,
+                &adapter,
+                &grant_id,
+                &identity,
+                &certificate,
+                providers_before,
+            )
+            .await;
+            let generation = store
+                .get_bootstrap_state("default")
+                .await
+                .unwrap()
+                .unwrap()
+                .generation;
+            let event = join_audit(&store, identity.agent_id()).await;
+            let (http, _) = adapter
+                .join(
+                    &peer(&certificate.client_certificate_sha256),
+                    request.clone(),
+                    800,
+                )
+                .await
+                .unwrap();
+            assert_eq!(http, RemoteJoinHttpState::Completed, "{}", stage.name());
+            assert_fully_finalized(
+                stage,
+                &store,
+                &adapter,
+                &grant_id,
+                &identity,
+                &certificate,
+                providers_before,
+            )
+            .await;
+            assert_eq!(
+                store
+                    .get_bootstrap_state("default")
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .generation,
+                generation,
+                "{}: consumed replay changed bootstrap generation",
+                stage.name()
+            );
+            assert_eq!(
+                join_audit(&store, identity.agent_id()).await,
+                event,
+                "{}: consumed replay changed deterministic audit",
+                stage.name()
+            );
+        }
     }
 
     #[tokio::test]
