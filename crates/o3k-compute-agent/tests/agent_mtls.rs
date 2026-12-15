@@ -15,6 +15,7 @@ use o3k_provider::{
     ProviderError, ResolvedCreateArtifact, ResolvedCreateInputs, ResolvedCreateResolver,
 };
 use o3k_provider_contract::compute_proto as proto;
+use sha2::{Digest, Sha256};
 use tokio::{sync::oneshot, time};
 use uuid::Uuid;
 
@@ -22,6 +23,16 @@ fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../o3k-compute-agent/tests/fixtures")
         .join(name)
+}
+
+const STREAMING_PROCESS_CHUNK_COUNT: usize = 300;
+
+fn image_artifact(with_config_drive: bool) -> Vec<u8> {
+    if with_config_drive {
+        b"image-artifact".to_vec()
+    } else {
+        vec![0x5a; STREAMING_PROCESS_CHUNK_COUNT * o3k_compute_agent::MAX_ARTIFACT_CHUNK_BYTES]
+    }
 }
 
 #[derive(Debug)]
@@ -34,11 +45,11 @@ impl ResolvedCreateResolver for TestResolver {
         _request: &CreateInstanceRequest,
         _agent: &AgentNodeSnapshot,
     ) -> Result<ResolvedCreateInputs, ProviderError> {
+        let image = image_artifact(self.0);
         Ok(ResolvedCreateInputs {
             flavor_id: "flavor.test".to_owned(),
             image_artifact_id: "artifact.test".to_owned(),
-            image_sha256: "af6909578b3b4fc1d8a75a4c975636adc669b7d6ccbabdcc841a3520dafe6b05"
-                .to_owned(),
+            image_sha256: format!("{:x}", Sha256::digest(&image)),
             image_format: "qcow2".to_owned(),
             disk_gib: 10,
             config_drive: self.0.then(|| o3k_provider::ResolvedConfigDrive {
@@ -68,13 +79,14 @@ impl CreateArtifactResolver for TestArtifactResolver {
         _agent: &AgentNodeSnapshot,
         inputs: &ResolvedCreateInputs,
     ) -> Result<Vec<ResolvedCreateArtifact>, ProviderError> {
+        let image = image_artifact(inputs.config_drive.is_some());
         let mut artifacts = vec![ResolvedCreateArtifact {
             artifact_id: inputs.image_artifact_id.clone(),
             kind: ArtifactKind::ImageBase,
             sha256: inputs.image_sha256.clone(),
             format: inputs.image_format.clone(),
-            size_bytes: b"image-artifact".len() as u64,
-            source: Arc::new(MemoryArtifactSource::new(b"image-artifact".to_vec())),
+            size_bytes: image.len() as u64,
+            source: Arc::new(MemoryArtifactSource::new(image)),
         }];
         if let Some(config_drive) = inputs.config_drive.as_ref() {
             artifacts.push(ResolvedCreateArtifact {
@@ -224,7 +236,8 @@ async fn agent_provider_command_crosses_mutual_tls_and_observes_completion()
     assert_eq!(executor.resource_count(), 1);
 
     // Exercise the real artifact-transfer protocol with an explicit no-media
-    // resolved create. Only the image artifact is offered for this command.
+    // resolved create. The image overflows the previous 256-event
+    // acknowledgement buffer, and only the image artifact is offered.
     let no_drive_provider = AgentComputeProvider::new(registry, Arc::new(TestResolver(false)))
         .with_artifact_resolver(Arc::new(artifact_observations.clone()));
     let no_drive_operation_id = Uuid::now_v7();
@@ -319,6 +332,7 @@ async fn agent_provider_command_crosses_mutual_tls_and_observes_completion()
             "command_state": "accepted",
             "observation_state": "succeeded",
             "provider_resource_id": provider_resource_id,
+            "streaming_chunk_count": STREAMING_PROCESS_CHUNK_COUNT,
             "redacted": true,
         })
     );

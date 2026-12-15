@@ -944,56 +944,9 @@ impl NodeRegistry {
         start_chunk_index: u32,
         timeout: Duration,
     ) -> Result<o3k_provider::AgentArtifactAck, AgentError> {
-        let mut events = self.subscribe_events();
-        let transfer_id = offer.transfer_id.clone();
-        let command_id = offer.command_id.clone();
-        let operation_id = offer.operation_id.clone();
-        let resource_id = offer.resource_id.clone();
-        let agent_id = offer.agent_id.clone();
-        let agent_epoch = self
-            .snapshot(&agent_id)
+        let dispatch = self.dispatch_artifact_from_source(offer.clone(), source, start_chunk_index);
+        self.dispatch_artifact_and_wait_inner(&offer, timeout, dispatch)
             .await
-            .ok_or_else(|| AgentError::Protocol("agent is not registered".to_owned()))?
-            .agent_epoch;
-        let _transfer_slot = self.acquire_artifact_transfer_slot(&agent_id).await?;
-        time::timeout(
-            timeout,
-            self.dispatch_artifact_from_source(offer, source, start_chunk_index),
-        )
-        .await
-        .map_err(|_| {
-            AgentError::Protocol(
-                "artifact transfer send timeout; the control stream is stalled".to_owned(),
-            )
-        })??;
-        time::timeout(timeout, async move {
-            loop {
-                let event = events.recv().await.map_err(|error| {
-                    AgentError::Protocol(format!("artifact acknowledgement stream error: {error}"))
-                })?;
-                if let ProviderAgentEvent::ArtifactAck(ack) = event
-                    && ack.transfer_id == transfer_id
-                    && ack.command_id == command_id
-                    && ack.operation_id.to_string() == operation_id
-                    && ack.resource_id.to_string() == resource_id
-                    && ack.agent_id == agent_id
-                    && ack.agent_epoch == agent_epoch
-                {
-                    match ack.state {
-                        o3k_provider::ArtifactTransferState::Committed => return Ok(ack),
-                        o3k_provider::ArtifactTransferState::Rejected
-                        | o3k_provider::ArtifactTransferState::Expired => {
-                            return Err(AgentError::Protocol(ack.redacted_message.unwrap_or_else(
-                                || "agent rejected artifact transfer".to_owned(),
-                            )));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        })
-        .await
-        .map_err(|_| AgentError::Protocol("artifact transfer outcome is unknown".to_owned()))?
     }
 
     /// Resumes an artifact transfer and waits for its authenticated commit
@@ -1005,6 +958,20 @@ impl NodeRegistry {
         start_chunk_index: u32,
         timeout: Duration,
     ) -> Result<o3k_provider::AgentArtifactAck, AgentError> {
+        let dispatch = self.dispatch_artifact_from(offer.clone(), bytes, start_chunk_index);
+        self.dispatch_artifact_and_wait_inner(&offer, timeout, dispatch)
+            .await
+    }
+
+    async fn dispatch_artifact_and_wait_inner<F>(
+        &self,
+        offer: &proto::ArtifactOffer,
+        timeout: Duration,
+        dispatch: F,
+    ) -> Result<o3k_provider::AgentArtifactAck, AgentError>
+    where
+        F: std::future::Future<Output = Result<(), AgentError>>,
+    {
         let mut events = self.subscribe_events();
         let transfer_id = offer.transfer_id.clone();
         let command_id = offer.command_id.clone();
@@ -1020,64 +987,63 @@ impl NodeRegistry {
         // transfer remains in flight after ArtifactEnd until its outcome is
         // known, including when the outcome later becomes unknown on timeout.
         let _transfer_slot = self.acquire_artifact_transfer_slot(&agent_id).await?;
-        // Issue #611 (ASR-021 agent-control-plane-network-interruption): the
-        // send phase is bounded exactly like the acknowledgement wait. The
-        // chunk sends drain through the agent's response stream; when a
-        // control-channel interruption leaves that stream's receiver stalled
-        // without being dropped, an unbounded send blocks the caller forever.
-        // The create-convergence sweep drives transfers from its single
-        // sequential task, so one stalled send froze the entire sweep for
-        // minutes in the gate runs (the create stayed Running with no re-drive
-        // for ~5 min, and the late re-drive then failed on the never-reoffered
-        // artifact). The send timeout fails the drive as a retryable outcome;
-        // the durable transfer row stays offered/receiving and the next
-        // re-drive re-offers it.
-        time::timeout(
-            timeout,
-            self.dispatch_artifact_from(offer, bytes, start_chunk_index),
-        )
-        .await
-        .map_err(|_| {
+        let terminal_outcome = |event| {
+            let ProviderAgentEvent::ArtifactAck(ack) = event else {
+                return None;
+            };
+            if ack.transfer_id != transfer_id
+                || ack.command_id != command_id
+                || ack.operation_id.to_string() != operation_id
+                || ack.resource_id.to_string() != resource_id
+                || ack.agent_id != agent_id
+                || ack.agent_epoch != agent_epoch
+            {
+                return None;
+            }
+            match ack.state {
+                o3k_provider::ArtifactTransferState::Committed => Some(Ok(ack)),
+                o3k_provider::ArtifactTransferState::Rejected
+                | o3k_provider::ArtifactTransferState::Expired => Some(Err(AgentError::Protocol(
+                    ack.redacted_message
+                        .unwrap_or_else(|| "agent rejected artifact transfer".to_owned()),
+                ))),
+                _ => None,
+            }
+        };
+        let recv_error =
+            |error| AgentError::Protocol(format!("artifact acknowledgement stream error: {error}"));
+
+        // Progress acknowledgements share the bounded registry broadcast with
+        // the terminal acknowledgement. Drain them while the send future is
+        // running so a large transfer cannot overwrite its own commit ack.
+        let dispatch = time::timeout(timeout, dispatch);
+        tokio::pin!(dispatch);
+        let mut terminal = None;
+        let send_result = loop {
+            tokio::select! {
+                result = &mut dispatch => break result,
+                event = events.recv() => {
+                    let event = event.map_err(&recv_error)?;
+                    if let Some(outcome) = terminal_outcome(event) {
+                        terminal = Some(outcome);
+                    }
+                }
+            }
+        };
+        send_result.map_err(|_| {
             AgentError::Protocol(
                 "artifact transfer send timeout; the control stream is stalled".to_owned(),
             )
         })??;
+        if let Some(outcome) = terminal {
+            return outcome;
+        }
+
         time::timeout(timeout, async move {
             loop {
-                let event = events.recv().await.map_err(|error| match error {
-                    broadcast::error::RecvError::Lagged(count) => AgentError::Protocol(format!(
-                        "artifact acknowledgement stream lagged by {count} events"
-                    )),
-                    broadcast::error::RecvError::Closed => {
-                        AgentError::Protocol("artifact acknowledgement stream closed".to_owned())
-                    }
-                })?;
-                let ack = match event {
-                    ProviderAgentEvent::ArtifactAck(ack)
-                        if ack.transfer_id == transfer_id
-                            && ack.command_id == command_id
-                            && ack.operation_id.to_string() == operation_id
-                            && ack.resource_id.to_string() == resource_id
-                            && ack.agent_id == agent_id
-                            && ack.agent_epoch == agent_epoch =>
-                    {
-                        ack
-                    }
-                    _ => continue,
-                };
-                match ack.state {
-                    o3k_provider::ArtifactTransferState::Committed => return Ok(ack),
-                    o3k_provider::ArtifactTransferState::Rejected
-                    | o3k_provider::ArtifactTransferState::Expired => {
-                        return Err(AgentError::Protocol(
-                            if let Some(message) = ack.redacted_message {
-                                message
-                            } else {
-                                "agent rejected artifact transfer".to_owned()
-                            },
-                        ));
-                    }
-                    _ => {}
+                let event = events.recv().await.map_err(&recv_error)?;
+                if let Some(outcome) = terminal_outcome(event) {
+                    return outcome;
                 }
             }
         })
@@ -6230,6 +6196,99 @@ mod tests {
             .dispatch_artifact_and_wait(offer, data, Duration::from_secs(1))
             .await?;
         assert_eq!(ack.state, o3k_provider::ArtifactTransferState::Committed);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn artifact_source_dispatch_drains_progress_acks_while_sending()
+    -> Result<(), Box<dyn std::error::Error>> {
+        const CHUNK_COUNT: u32 = 600;
+
+        let registry = NodeRegistry::default();
+        registry.register(&register("node", "epoch")).await?;
+        let (sender, mut receiver) = mpsc::channel(8);
+        registry.attach_connection("node", "epoch", sender).await?;
+        let (mut offer, _) = test_artifact_offer("node");
+        let data = vec![0x5a; CHUNK_COUNT as usize];
+        offer.size_bytes = u64::from(CHUNK_COUNT);
+        offer.chunk_size_bytes = 1;
+        offer.chunk_count = CHUNK_COUNT;
+        offer.sha256 = sha256_hex(&data);
+        let source = std::sync::Arc::new(o3k_provider::MemoryArtifactSource::new(data));
+        let operation_id = Uuid::parse_str(&offer.operation_id)?;
+        let resource_id = Uuid::parse_str(&offer.resource_id)?;
+        let publisher = registry.clone();
+        let expected = offer.clone();
+        let agent = tokio::spawn(async move {
+            let mut next_chunk_index = 0u32;
+            loop {
+                let response = receiver.recv().await.ok_or_else(|| {
+                    AgentError::Protocol("artifact stream ended before commit".to_owned())
+                })?;
+                let response = response.map_err(|error| AgentError::Protocol(error.to_string()))?;
+                let (state, contiguous_bytes) = match response.body {
+                    Some(proto::control_response::Body::ArtifactOffer(received)) => {
+                        assert_eq!(received, expected);
+                        (o3k_provider::ArtifactTransferState::Offered, 0)
+                    }
+                    Some(proto::control_response::Body::ArtifactChunk(chunk)) => {
+                        assert_eq!(chunk.chunk_index, next_chunk_index);
+                        assert_eq!(chunk.offset_bytes, u64::from(next_chunk_index));
+                        assert_eq!(chunk.data, [0x5a]);
+                        next_chunk_index += 1;
+                        (
+                            o3k_provider::ArtifactTransferState::Receiving,
+                            u64::from(next_chunk_index),
+                        )
+                    }
+                    Some(proto::control_response::Body::ArtifactEnd(end)) => {
+                        assert_eq!(next_chunk_index, CHUNK_COUNT);
+                        assert_eq!(end.sha256, expected.sha256);
+                        publisher.publish_event(ProviderAgentEvent::ArtifactAck(
+                            o3k_provider::AgentArtifactAck {
+                                transfer_id: expected.transfer_id,
+                                command_id: expected.command_id,
+                                operation_id,
+                                resource_id,
+                                agent_id: expected.agent_id,
+                                agent_epoch: "epoch".to_owned(),
+                                contiguous_bytes: expected.size_bytes,
+                                next_chunk_index,
+                                state: o3k_provider::ArtifactTransferState::Committed,
+                                redacted_message: None,
+                            },
+                        ));
+                        return Ok(next_chunk_index);
+                    }
+                    _ => {
+                        return Err(AgentError::Protocol(
+                            "unexpected artifact response in streaming test".to_owned(),
+                        ));
+                    }
+                };
+                publisher.publish_event(ProviderAgentEvent::ArtifactAck(
+                    o3k_provider::AgentArtifactAck {
+                        transfer_id: expected.transfer_id.clone(),
+                        command_id: expected.command_id.clone(),
+                        operation_id,
+                        resource_id,
+                        agent_id: expected.agent_id.clone(),
+                        agent_epoch: "epoch".to_owned(),
+                        contiguous_bytes,
+                        next_chunk_index,
+                        state,
+                        redacted_message: None,
+                    },
+                ));
+            }
+        });
+
+        let ack = registry
+            .dispatch_artifact_and_wait_source(offer, source, 0, Duration::from_secs(5))
+            .await?;
+        assert_eq!(ack.state, o3k_provider::ArtifactTransferState::Committed);
+        assert_eq!(ack.next_chunk_index, CHUNK_COUNT);
+        assert_eq!(agent.await??, CHUNK_COUNT);
         Ok(())
     }
 
