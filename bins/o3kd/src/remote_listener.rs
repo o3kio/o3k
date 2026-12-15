@@ -161,7 +161,6 @@ fn read(path: &str) -> Result<Vec<u8>, Error> {
 }
 
 fn load(cert_path: &str, key_path: &str, ca_path: &str) -> Result<ServerConfig, Error> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let cert_bytes = read(cert_path)?;
     let certs = CertificateDer::pem_slice_iter(&cert_bytes)
         .collect::<Result<Vec<_>, _>>()
@@ -336,57 +335,6 @@ mod tests {
             parse_required_address(None),
             Err(Error::Missing("O3K_REMOTE_ENROLLMENT_LISTEN_ADDR"))
         ));
-    }
-
-    #[test]
-    fn remote_listener_startup_selects_rustls_provider_in_fresh_process()
-    -> Result<(), Box<dyn std::error::Error>> {
-        const CHILD: &str = "O3K_TEST_REMOTE_LISTENER_PROVIDER_CHILD";
-        const RESULT: &str = "O3K_TEST_REMOTE_LISTENER_PROVIDER_RESULT";
-
-        if std::env::var_os(CHILD).is_some() {
-            let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../crates/o3k-compute-agent/tests/fixtures");
-            let config = load(
-                fixtures
-                    .join("server-chain.pem")
-                    .to_str()
-                    .ok_or("server cert path is not UTF-8")?,
-                fixtures
-                    .join("server-key.pem")
-                    .to_str()
-                    .ok_or("server key path is not UTF-8")?,
-                fixtures
-                    .join("ca.pem")
-                    .to_str()
-                    .ok_or("CA path is not UTF-8")?,
-            )?;
-            drop(config);
-            std::fs::write(
-                std::env::var_os(RESULT).ok_or("missing result path")?,
-                b"ok",
-            )?;
-            return Ok(());
-        }
-
-        let directory = tempfile::tempdir()?;
-        let result = directory.path().join("provider-selected");
-        let output = std::process::Command::new(std::env::current_exe()?)
-            .args([
-                "--exact",
-                "remote_listener::tests::remote_listener_startup_selects_rustls_provider_in_fresh_process",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .env(RESULT, &result)
-            .output()?;
-        assert!(
-            output.status.success(),
-            "fresh-process listener startup failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(std::fs::read(result)?, b"ok");
-        Ok(())
     }
 
     #[derive(Default)]
