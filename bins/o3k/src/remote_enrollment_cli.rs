@@ -887,6 +887,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn enrollment_client_builds_in_a_fresh_process() -> Result<(), Box<dyn std::error::Error>> {
+        const CHILD: &str = "O3K_TEST_ENROLLMENT_CLIENT_PROVIDER_CHILD";
+        const RESULT: &str = "O3K_TEST_ENROLLMENT_CLIENT_PROVIDER_RESULT";
+
+        if std::env::var_os(CHILD).is_some() {
+            let client = enroll_client(include_bytes!(
+                "../../../crates/o3k-compute-agent/tests/fixtures/ca.pem"
+            ))?;
+            drop(client);
+            std::fs::write(
+                std::env::var_os(RESULT).ok_or("missing result path")?,
+                b"ok",
+            )?;
+            return Ok(());
+        }
+
+        let directory = tempfile::tempdir()?;
+        let result = directory.path().join("provider-selected");
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "remote_enrollment_cli::tests::enrollment_client_builds_in_a_fresh_process",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env(RESULT, &result)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "fresh-process enrollment client construction failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(std::fs::read(result)?, b"ok");
+        Ok(())
+    }
+
+    #[test]
     fn issue_request_replays_the_original_csr() {
         let body = issue_request_body("grant-1", "exact csr bytes");
         assert_eq!(body["grant_id"], "grant-1");
