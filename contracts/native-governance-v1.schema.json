@@ -22,7 +22,8 @@
     { "$ref": "#/$defs/tokenIssued" },
     { "$ref": "#/$defs/identityDisabled" },
     { "$ref": "#/$defs/membershipAssigned" },
-    { "$ref": "#/$defs/membershipRemoved" }
+    { "$ref": "#/$defs/membershipRemoved" },
+    { "$ref": "#/$defs/initialOperatorBootstrap" }
   ],
   "$defs": {
     "project": {
@@ -252,6 +253,19 @@
         "role_id": { "type": "string", "minLength": 1 },
         "removed": { "type": "boolean", "const": true }
       }
+    },
+    "initialOperatorBootstrap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "principal", "credential", "operator_assignment"],
+      "properties": {
+        "operation_id": { "type": "string", "minLength": 1 },
+        "principal": { "$ref": "#/$defs/principal" },
+        "credential": { "$ref": "#/$defs/credential" },
+        "operator_assignment": { "$ref": "#/$defs/operatorAssignment" },
+        "secret": { "type": "string", "minLength": 32 }
+      },
+      "description": "SPEC-0052 one-time EA installation operator bootstrap result. Binds a fresh dedicated principal (never bootstrap-user), its initial password credential, and its enabled operator-console assignment. The secret appears only on the single disclosure-committed response; replays omit it and never re-enable disabled records."
     }
   }
 }

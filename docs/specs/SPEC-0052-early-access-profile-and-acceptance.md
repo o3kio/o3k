@@ -634,6 +634,207 @@ identity semantics would require a separate SPEC-0020 amendment.
 This contract requires protected acceptance and exact-artifact evidence. It
 does not claim that either provisioning path or check 12 has passed.
 
+#### Initial operator bootstrap and production governance mounting amendment
+
+**Status: Proposed for owner acceptance (2026-12-16).** This subsection is a
+bounded amendment request for #1241 check 12. It confers no implementation,
+installed-evidence, or release credit until the owner accepts it, the
+implementation lands through protected review, and exact-artifact evidence
+passes.
+
+Real-process reproduction against `8d5a678fd4558afa334ff82381569fd728aa9880`
+confirmed three gaps:
+
+1. a fresh EA identity seed has zero `operator_assignments` rows and no
+   supported password exchange for a `System` token, so no caller can reach
+   `System`-scoped governance without direct database seeding or an external
+   OIDC deployment;
+2. the check-12 mutation handlers registered on `o3k_native_api::router` are
+   not mounted by `o3k_api::router_with_state`, which production `o3kd` serves,
+   so `POST /o3k/v1/operator/governance/projects`, `/principals`,
+   `/credentials`, `/tokens`, and `/memberships` answer `405` and the
+   `/actions/disable` and `/actions/remove` paths fall through to the generic
+   resource-action handler and answer `422`; and
+3. startup identity seeding can re-enable and reset the legacy
+   `bootstrap-user` password, so qualification disable/restart checks against
+   `bootstrap-user` do not prove durable governance disable semantics.
+
+This amendment closes only (1) and (2) and bounds (3) for qualification. The
+wire contract is [native-iam.yaml](../../contracts/openapi/native-iam.yaml)
+and [native-governance-v1.schema.json](../../contracts/native-governance-v1.schema.json).
+
+##### 1. Installation-bound one-time initial operator bootstrap
+
+`POST /o3k/v1/bootstrap/operator` is the single supported first-operator path
+for an installed EA controller:
+
+- **Profile gate:** the controller must have verified the authenticated
+  `early-access-v1` / `installation-local` release manifest, root-owned
+  installation identity (`o3k-installation-identity-v1`), installation-local
+  trust key, and data/config root bindings at startup. Non-EA, C1,
+  recovery-qualified, unselected, or mismatched profiles return `403
+  FORBIDDEN` before any IAM write. Missing, unreadable, or ambiguous
+  installation identity or unavailable durable storage returns `503
+  NOT_AVAILABLE` and fails closed.
+- **Authentication and installation binding:** the request presents the
+  existing installer bootstrap secret in `X-O3K-Bootstrap-Secret` (never in
+  the JSON body, query, or `Authorization` header) and a bounded JSON body
+  (maximum 1 MiB) containing exactly `request_id` (1..=128 opaque idempotency
+  characters), `installation_id` (UUID), `site_id` (UUID), and `operator_name`
+  (1..=256 display characters). The controller resolves `installation_id` and
+  `site_id` from its own verified installation state and requires an exact
+  match; a mismatch returns `403 FORBIDDEN` without disclosing the expected
+  values. `O3K_BOOTSTRAP_SECRET` is used only for this header comparison; it
+  never becomes a bearer token, password credential, or stored IAM record, and
+  is never logged, audited, or returned.
+- **Dedicated installation operator principal:** the server allocates fresh
+  canonical UUIDs for the principal, credential, operator assignment, and
+  operation. The principal is an enabled canonical human `User` in the
+  `default` domain with `operator_name` as its display name and an unusable
+  random placeholder row verifier; it is never `bootstrap-user` or any other
+  pre-existing/seeded principal. The request cannot select a `principal_id`,
+  role, domain, or operator profile. Existing `bootstrap-user` records and
+  project memberships are not modified by this operation.
+- **Single canonical transaction:** through `GovernanceRepository` (with
+  identical SQLite and PostgreSQL semantics), one transaction verifies the
+  admission gate and commits: (a) the dedicated enabled principal, (b) an
+  active `password` credential in `governance_credentials` holding only a
+  PBKDF2 verifier of a CSPRNG-generated secret of at least 32 characters,
+  (c) an enabled `operator_assignments` row with profile `operator-console`,
+  (d) the durable audit event(s) recording actor (the existing
+  `o3k-bootstrap` installation-bootstrap service principal, never
+  `bootstrap-user`), effective installation/system scope, action
+  `governance:BootstrapInitialOperator`, target principal/credential/
+  operator-assignment IDs, `installation_id`, `site_id`, `request_id`, and
+  outcome, and (e) the secret-free `GovernanceRequestRecord` idempotency pin
+  together with a permanent per-installation initial-operator latch.
+- **Admission gate and permanent one-time latch:** first commitment requires
+  both zero enabled `operator_assignments` rows and an unconsumed
+  initial-operator latch for `installation_id`, checked inside the same
+  transaction (never by a process-local lock). Once committed, the latch is
+  permanent for the installation: disabling the principal, credential, or
+  operator assignment never clears it, never re-enables any record, and never
+  permits a second bootstrap with a new `request_id` (`409 CONFLICT`).
+- **Disclosure and replay:** the winning response returns `200 OK` with
+  `Cache-Control: no-store` and `operation_id`, `principal`, `credential`
+  (`disclosure_state = "disclosure-committed"`), `operator_assignment`, and the
+  one-time `secret`. This follows SPEC-0044 at-most-once application-level
+  disclosure: client receipt or durable storage is not guaranteed, and no
+  client acknowledgement is required. An equivalent retry (same valid
+  bootstrap secret, same `installation_id`/`site_id`, same `request_id`, and
+  identical canonical request fingerprint) returns `200 OK` with the original
+  secret-free durable result (`secret` omitted), even after the operator is
+  later disabled. Reusing `request_id` with a different body or installation
+  binding returns `409 CONFLICT` without cross-principal or cross-installation
+  existence disclosure. If commit outcome cannot yet be observed, the route
+  returns `503 NOT_AVAILABLE` until durable request identity resolves; it never
+  rediscloses, reconstructs, or replaces the secret. Recovery after a lost
+  response or lockout requires authenticated credential rotation by an
+  authorized operator or the documented host-root clean-rebuild boundary,
+  never re-bootstrap. The bootstrap response never contains an access token.
+- **Subsequent token exchange:** the operator exchanges `principal_id` and
+  the disclosed password at `POST /o3k/v1/identity/tokens` with
+  `scope: {kind: "system"}` as defined below.
+
+##### 2. Native password `System`-scope exchange
+
+`PasswordAuth` in `POST /o3k/v1/identity/tokens` gains an optional
+`scope: {kind: "system"}` member alongside the existing optional `project_id`:
+
+- **Mutual exclusion and strict validation:** `project_id` and `scope` are
+  mutually exclusive. Supplying both, supplying an unknown field (including
+  caller-selected roles), or supplying an unsupported `scope.kind` returns
+  `400 BAD_REQUEST`. Supplying neither returns `401 UNAUTHORIZED`; the native
+  surface issues no unscoped password tokens. `project_id: "system"` is
+  treated only as a project identifier and fails closed with `401` because no
+  such project exists.
+- **Issuance checks:** `scope: {kind: "system"}` succeeds only when `user_id`
+  and `password` authenticate an enabled canonical human principal against an
+  active password credential (governance-registered credential or canonical
+  user-row verifier) AND that principal holds an enabled durable
+  `operator_assignments` row for `operator-console`. Unknown principal,
+  disabled principal, missing/inactive/mismatched credential, or missing/
+  disabled/unknown-profile operator assignment all return the same
+  non-enumerating `401 UNAUTHORIZED`.
+- **Token model and EA lifetime:** issuance uses the existing native O3K token
+  and `AuthContext` model (`effective_scope_kind = "system"`,
+  `effective_scope_id = "system"`, authentication method `password`), with
+  roles projected solely from the server-side `operator-console` profile
+  (`operator`). As in the existing federated System exchange, the token
+  response projects `token.project` as `{id: "system", name: "System",
+  domain: {id: "system", name: "System"}}` with an empty catalog, and
+  `GET /o3k/v1/identity/me` reports `effective_scope_kind = "system"` and
+  `effective_scope_id = "system"`. Under `o3k-early-access-v1`, immutable
+  integer timestamps satisfy `0 < exp - iat <= 900` seconds. Token-bearing
+  responses set `Cache-Control: no-store`.
+- **Verification re-check:** every bearer verification re-checks the refreshed
+  durable identity snapshot and rejects the token with `401 UNAUTHORIZED` if
+  the principal is disabled or no enabled `operator-console` assignment
+  remains. Disabling only the password credential blocks new exchanges but
+  does not by itself revoke already-issued tokens before `exp`, preserving
+  SPEC-0020/SPEC-0044 TTL-bounded semantics. No immediate distributed token
+  revocation is introduced.
+
+##### 3. Production governance router mounting and route tests
+
+`o3kd` serves `o3k_api::router_with_state`. The production router must mount
+every `/o3k/v1/operator/governance/*` read and check-12 mutation route from a
+single shared route-mounting definition with `o3k_native_api::router` so the
+two routers cannot drift. No path, prefix, or process topology changes.
+
+The implementation PR must add real-process `o3kd` route tests (not only
+in-process `o3k_native_api::router` unit tests) proving for every check-12
+mutation route (`POST .../projects`, `.../principals`, `.../credentials`,
+`.../credentials/{id}/actions/rotate`, `.../credentials/{id}/actions/disable`,
+`.../tokens`, `.../identities/actions/disable`, `.../memberships`, and
+`.../memberships/actions/remove`):
+
+- missing or invalid bearer token -> `401 UNAUTHORIZED`;
+- valid project-scoped token, or `System`-scoped token without an enabled
+  `operator-console` assignment -> `403 FORBIDDEN` with no state mutation;
+- valid `System` operator token with a valid body -> the governance handler's
+  documented success/validation response (never `405 METHOD_NOT_ALLOWED` or
+  generic-resource `422 UNPROCESSABLE_ENTITY` fallthrough); and
+- equivalent `request_id` retry after `o3kd` restart -> the original durable
+  result without duplicate authority or audit events.
+
+##### 4. Qualification identity scope and non-goals
+
+SPEC-0052 check-12 credential-disable, membership-removal, principal/project
+disable, and restart-persistence acceptance must use identities created
+through the authenticated governance workflow (and may verify the dedicated
+installation operator's `System` token re-check). Qualification must not rely
+on disabling legacy seeded `bootstrap-user`. Legacy startup seed behavior,
+including re-enabling or resetting `bootstrap-user` from
+`O3K_BOOTSTRAP_PASSWORD`, is unchanged and outside this amendment.
+
+Owner decision points for acceptance:
+
+1. Accept `POST /o3k/v1/bootstrap/operator` gated by `X-O3K-Bootstrap-Secret`
+   plus verified `early-access-v1` / `installation-local` `installation_id`
+   and `site_id`.
+2. Accept binding first operator authority to a fresh dedicated installation
+   operator principal (never `bootstrap-user`) with a permanent per-installation
+   one-time latch that never re-opens after disable.
+3. Accept server-generated initial password disclosure under SPEC-0044
+   `disclosure-committed` semantics (`Cache-Control: no-store`, secret-free
+   replay), with token acquisition via a separate password `System` exchange.
+4. Accept optional `PasswordAuth.scope = {kind: "system"}` mutually exclusive
+   with `project_id`, capped at `<= 900` seconds in EA, re-checking disabled
+   principal/operator assignment on verification without adding general
+   credential-revocation token invalidation.
+5. Accept mandatory shared mounting of the check-12 governance routes in
+   `o3k_api::router_with_state` with real-process 401/403/restart tests, and
+   restrict check-12 disable/restart acceptance to governance-created
+   identities.
+
+Explicit non-goals: no production Rust change in this contract amendment; no
+Keystone `/v3` administration routes or OpenStack compatibility expansion; no
+new daemon, crate, process, route-prefix topology, or parallel IAM store; no
+change to legacy `bootstrap-user` seeding or `O3K_EXTRA_TENANT_*`; no
+immediate distributed token revocation; no federation/IdP changes; and no HA,
+multi-controller, or production-readiness claim.
+
 ### Installed-doctor database-profile handoff
 
 **Status: Accepted contract amendment (2026-12-13).** This bounded handoff is

@@ -112,6 +112,19 @@ resource and scope authorization; route discovery never grants access. A
 service principal remains a service principal and cannot become a system human
 principal through federation.
 
+**Native password ingress note (proposed EA amendment, 2026-12-16):** for a
+verified `early-access-v1` / `installation-local` installation, an enabled
+canonical human principal holding an enabled durable `operator-console`
+assignment may also request this same System scope through native password
+authentication (`PasswordAuth` with `scope: {kind: "system"}`, mutually
+exclusive with `project_id`) as specified in SPEC-0052 and
+`contracts/openapi/native-iam.yaml`. Issuance validates the enabled principal,
+active password credential, and enabled `operator-console` assignment; every
+token verification re-checks the enabled principal and assignment against the
+refreshed snapshot. This local credential ingress adds no federation trust,
+IdP claim mapping, principal class, or scope kind, and leaves the federated
+exchange contract above unchanged.
+
 ## 6. Failure and audit contract
 
 Federation failures use the native RFC 9457 Problem Details family and stable

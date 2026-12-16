@@ -8,25 +8,104 @@ x-o3k-baseline:
   coverage: native-iam
 info:
   title: O3K Native IAM API
-  version: 0.1.0
+  version: 0.2.0
   description: >-
     The versioned native O3K IAM ingress. This contract covers the bounded
-    password/token/federated exchange, canonical AuthContext projection, and
-    operator-console probe. It does not advertise OpenStack parity.
+    password/token/federated exchange, canonical AuthContext projection,
+    operator-console probe, check-12 governance administration, and the
+    proposed EA one-time initial operator bootstrap. It does not advertise
+    OpenStack parity.
 servers:
   - url: http://127.0.0.1:8080/o3k/v1
 security: []
 paths:
+  /bootstrap/operator:
+    post:
+      operationId: bootstrapInitialOperator
+      summary: Bootstrap the one-time EA installation operator
+      description: >-
+        Proposed EA amendment (SPEC-0052 check 12, SPEC-0044): creates a
+        dedicated installation operator principal, its initial password
+        credential, and its enabled operator-console assignment in one
+        canonical GovernanceRepository transaction with same-transaction
+        audit and idempotency pin. Admitted only on a verified
+        early-access-v1 / installation-local controller when
+        X-O3K-Bootstrap-Secret, installation_id, and site_id match the
+        authenticated installation identity, zero enabled operator
+        assignments exist, and the installation's one-time bootstrap latch
+        is unconsumed. The server allocates fresh canonical IDs (never
+        bootstrap-user) and generates the initial password secret. The
+        secret is disclosed at most once under SPEC-0044
+        disclosure-committed semantics with Cache-Control: no-store;
+        equivalent retries return the secret-free durable result and never
+        re-enable a disabled principal, credential, or assignment. Once
+        committed, the per-installation latch permanently rejects any new
+        request_id with 409 even if all operators are later disabled.
+        X-O3K-Bootstrap-Secret is never a bearer token or stored credential.
+        The native API limits request bodies to 1 MiB.
+      security:
+        - bootstrapSecretAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InitialOperatorBootstrapRequest'
+            examples:
+              initialOperator:
+                $ref: '#/components/examples/InitialOperatorBootstrapRequest'
+      responses:
+        '200':
+          description: >-
+            Initial operator committed (secret present once) or equivalent
+            request replayed (secret omitted).
+          headers:
+            Cache-Control:
+              description: Responses from this operation are never cacheable.
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InitialOperatorBootstrapResponse'
+              examples:
+                committed:
+                  $ref: '#/components/examples/InitialOperatorCommittedResponse'
+                replay:
+                  $ref: '#/components/examples/InitialOperatorReplayResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/NotAvailable'
   /identity/tokens:
     post:
       operationId: issueNativeToken
       summary: Issue a native O3K token
       description: >-
         Issues a native token from exactly one supported credential form.
-        Federated project exchange is bounded by the validated external
-        identity expiry. System exchange requires an explicit durable
-        operator-console assignment and never accepts a caller-selected role.
-        The native API limits request bodies to 1 MiB.
+        PasswordAuth requires exactly one of project_id (project scope) or
+        scope {kind: system} (system scope); supplying both is 400 and
+        supplying neither is 401. Password system exchange requires an
+        enabled principal, a valid active password credential, and an
+        enabled durable operator-console assignment. Federated project
+        exchange is bounded by the validated external identity expiry.
+        Every system exchange requires an explicit durable operator-console
+        assignment and never accepts a caller-selected role. A system token
+        projects token.project as {id: system, name: System, domain: {id:
+        system, name: System}} with an empty catalog. Under the EA
+        profile, issued tokens satisfy 0 < exp - iat <= 900 seconds, and
+        verification re-checks that the principal and its operator-console
+        assignment remain enabled (disabling only a credential blocks new
+        exchanges without immediately revoking already-issued tokens).
+        Token-bearing responses set Cache-Control: no-store. The native
+        API limits request bodies to 1 MiB.
       requestBody:
         required: true
         content:
@@ -34,6 +113,10 @@ paths:
             schema:
               $ref: '#/components/schemas/NativeTokenRequest'
             examples:
+              passwordProject:
+                $ref: '#/components/examples/PasswordProjectRequest'
+              passwordSystemOperator:
+                $ref: '#/components/examples/PasswordSystemOperatorRequest'
               projectFederated:
                 $ref: '#/components/examples/ProjectFederatedRequest'
               systemOperator:
@@ -43,6 +126,10 @@ paths:
       responses:
         '201':
           description: Native token issued.
+          headers:
+            Cache-Control:
+              description: Token-bearing responses are never cacheable.
+              schema: {type: string, const: no-store}
           content:
             application/json:
               schema:
@@ -165,6 +252,44 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '503':
           $ref: '#/components/responses/NotAvailable'
+    post:
+      operationId: createGovernanceProject
+      summary: Create an enabled canonical O3K project
+      description: >-
+        SPEC-0052 check 12 / SPEC-0044 EA extension. Creates an enabled
+        canonical project with a server-allocated durable ID and commits the
+        domain change, audit event, and request pin in one transaction.
+        Requires the system-scoped governance:ManageProject action and an
+        enabled durable operator-console assignment. Equivalent request_id
+        retries return the original durable result; key reuse with a
+        different body is 409.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateGovernanceProjectRequest'
+      responses:
+        '200':
+          description: The created or equivalently replayed canonical project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectCreatedView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/NotAvailable'
   /operator/governance/projects/{id}:
     get:
       operationId: getGovernanceProject
@@ -222,6 +347,43 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/NotAvailable'
+    post:
+      operationId: createGovernancePrincipal
+      summary: Create an enabled canonical O3K principal
+      description: >-
+        SPEC-0052 check 12 / SPEC-0044 EA extension. Creates an enabled
+        canonical human principal with a server-allocated durable ID and an
+        unusable placeholder row verifier; password authentication requires a
+        separate governance-registered credential. Commits the principal,
+        audit event, and request pin in one transaction. Requires the
+        system-scoped governance:ManagePrincipal action.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateGovernancePrincipalRequest'
+      responses:
+        '200':
+          description: The created or equivalently replayed canonical principal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrincipalCreatedView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '503':
           $ref: '#/components/responses/NotAvailable'
   /operator/governance/principals/{id}:
@@ -494,6 +656,326 @@ paths:
           $ref: '#/components/responses/NotFound'
         '503':
           $ref: '#/components/responses/NotAvailable'
+  /operator/governance/credentials:
+    post:
+      operationId: createGovernanceCredential
+      summary: Register a principal password credential
+      description: >-
+        SPEC-0052 check 12 / SPEC-0044 EA extension. Generates a password
+        secret in-process, persists only its verifier, and commits disclosure
+        authorization (disclosure-committed) in the same transaction as the
+        credential, audit event, and request pin. The secret appears at most
+        once on the winning response; equivalent retries return the
+        secret-free durable result. Requires the system-scoped
+        governance:ManageCredential action.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateGovernanceCredentialRequest'
+      responses:
+        '200':
+          description: Credential committed (secret present once) or replayed (secret omitted).
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CredentialCreatedView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/NotAvailable'
+  /operator/governance/credentials/{id}:
+    get:
+      operationId: getGovernanceCredential
+      summary: Read canonical credential metadata
+      description: >-
+        Returns secret-free credential metadata only; verifier and secret
+        material are structurally absent. Requires governance:ReadGovernance.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: id
+          in: path
+          required: true
+          description: Canonical credential identifier.
+          schema: {type: string, minLength: 1, maxLength: 256}
+      responses:
+        '200':
+          description: Secret-free canonical credential metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GovernanceCredentialView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/NotAvailable'
+  /operator/governance/credentials/{id}/actions/rotate:
+    post:
+      operationId: rotateGovernanceCredential
+      summary: Rotate a principal password credential
+      description: >-
+        Disables the referenced active credential and commits a replacement
+        credential, audit event, and request pin in one transaction, with
+        at-most-once disclosure of the replacement secret. Requires the
+        system-scoped governance:ManageCredential action.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: id
+          in: path
+          required: true
+          description: Canonical credential identifier to rotate.
+          schema: {type: string, minLength: 1, maxLength: 256}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GovernanceCredentialActionRequest'
+      responses:
+        '200':
+          description: Replacement committed (secret present once) or replayed (secret omitted).
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CredentialCreatedView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/NotAvailable'
+  /operator/governance/credentials/{id}/actions/disable:
+    post:
+      operationId: disableGovernanceCredential
+      summary: Disable a principal password credential
+      description: >-
+        Disables the credential so new password exchanges with it fail.
+        Already-issued access tokens are not immediately revoked by
+        credential disable alone and remain bounded by their accepted TTL
+        and identity-enabled checks. Requires governance:ManageCredential.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: id
+          in: path
+          required: true
+          description: Canonical credential identifier to disable.
+          schema: {type: string, minLength: 1, maxLength: 256}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GovernanceCredentialActionRequest'
+      responses:
+        '200':
+          description: Credential disabled (or equivalently replayed), secret-free.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CredentialCreatedView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/NotAvailable'
+  /operator/governance/tokens:
+    post:
+      operationId: issueGovernanceProjectToken
+      summary: Issue an EA-bounded project-scoped token
+      description: >-
+        Issues a project-scoped access token for an enabled principal with
+        membership in an enabled project, with immutable integer timestamps
+        satisfying 0 < exp - iat <= 900 seconds. Persists immutable claims
+        and an identity-service integrity proof (never the raw JWT) so
+        equivalent retries reconstruct the exact original token and expiry.
+        Requires the system-scoped governance:IssueProjectToken action.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IssueGovernanceProjectTokenRequest'
+      responses:
+        '200':
+          description: Project-scoped token issued or exactly replayed.
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenIssuedView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/NotAvailable'
+  /operator/governance/identities/actions/disable:
+    post:
+      operationId: disableGovernanceIdentity
+      summary: Disable a canonical principal or project
+      description: >-
+        Disables a canonical principal or project and reloads the identity
+        snapshot so new exchanges and validation/authorization of
+        already-issued tokens for the disabled identity are rejected.
+        Qualification acceptance targets governance-created identities only;
+        legacy bootstrap seed reset behavior is outside this contract.
+        Requires the system-scoped governance:DisableIdentity action.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DisableGovernanceIdentityRequest'
+      responses:
+        '200':
+          description: Identity disabled (or equivalently replayed).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IdentityDisabledView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/NotAvailable'
+  /operator/governance/memberships:
+    post:
+      operationId: assignGovernanceMembership
+      summary: Assign project membership with durable request identity
+      description: >-
+        Idempotently assigns the canonical (principal, project, role)
+        membership after validating enabled references, pinning the opaque
+        request_id in the same transaction. Requires the system-scoped
+        governance:ManageAssignment action.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GovernanceMembershipRequest'
+      responses:
+        '200':
+          description: The existing or newly created canonical assignment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MembershipAssignedView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/NotAvailable'
+  /operator/governance/memberships/actions/remove:
+    post:
+      operationId: removeGovernanceMembership
+      summary: Remove project membership with durable request identity
+      description: >-
+        Removes the canonical (principal, project, role) membership and pins
+        the request_id in the same transaction. Prevents new tokens from
+        acquiring that scope and updates role-based decisions after snapshot
+        reload; already-issued owner-scoped project tokens remain bounded by
+        their accepted TTL. Requires governance:ManageAssignment.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GovernanceMembershipRequest'
+      responses:
+        '200':
+          description: Membership removed (or equivalently replayed).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MembershipRemovedView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/NotAvailable'
 components:
   parameters:
     RequestId:
@@ -543,7 +1025,61 @@ components:
       type: http
       scheme: bearer
       bearerFormat: O3K-native-token
+    bootstrapSecretAuth:
+      type: apiKey
+      in: header
+      name: X-O3K-Bootstrap-Secret
+      description: >-
+        Existing installation-local installer bootstrap secret
+        (O3K_BOOTSTRAP_SECRET). Accepted only on installation-local bootstrap
+        routes; never a bearer token, password credential, or reusable API
+        credential.
   schemas:
+    SystemScope:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind: {const: system}
+    InitialOperatorBootstrapRequest:
+      type: object
+      additionalProperties: false
+      required: [request_id, installation_id, site_id, operator_name]
+      properties:
+        request_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Opaque idempotency key; never carries secret material.
+        installation_id:
+          type: string
+          format: uuid
+          description: Must equal the verified EA installation identity installation_id.
+        site_id:
+          type: string
+          format: uuid
+          description: Must equal the verified EA installation identity site_id.
+        operator_name:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Display name for the new dedicated operator principal (never bootstrap-user).
+    InitialOperatorBootstrapResponse:
+      type: object
+      additionalProperties: false
+      required: [operation_id, principal, credential, operator_assignment]
+      properties:
+        operation_id: {type: string, minLength: 1, readOnly: true}
+        principal: {$ref: '#/components/schemas/PrincipalView'}
+        credential: {$ref: '#/components/schemas/GovernanceCredentialView'}
+        operator_assignment: {$ref: '#/components/schemas/OperatorAssignmentView'}
+        secret:
+          type: string
+          minLength: 32
+          readOnly: true
+          description: >-
+            Present only on the single authenticated response that wins
+            disclosure commitment; omitted on every replay and read.
     NativeTokenRequest:
       type: object
       additionalProperties: false
@@ -559,9 +1095,16 @@ components:
       type: object
       additionalProperties: false
       required: [method, password]
+      anyOf:
+        - required: [project_id]
+        - required: [scope]
+      not:
+        required: [project_id, scope]
       properties:
         method: {const: password}
         password: {$ref: '#/components/schemas/PasswordCredentials'}
+        project_id: {type: string, minLength: 1, maxLength: 255}
+        scope: {$ref: '#/components/schemas/SystemScope'}
     TokenAuth:
       type: object
       additionalProperties: false
@@ -589,12 +1132,7 @@ components:
           required: [access_token, scope]
           properties:
             access_token: {type: string, minLength: 1, maxLength: 8192, writeOnly: true}
-            scope:
-              type: object
-              additionalProperties: false
-              required: [kind]
-              properties:
-                kind: {const: system}
+            scope: {$ref: '#/components/schemas/SystemScope'}
     PasswordCredentials:
       type: object
       additionalProperties: false
@@ -831,6 +1369,137 @@ components:
       properties:
         principal_id: {type: string, minLength: 1, maxLength: 256}
         profile: {type: string, enum: [operator-console]}
+    GovernanceRequestIdentity:
+      type: string
+      minLength: 1
+      maxLength: 128
+    CreateGovernanceProjectRequest:
+      type: object
+      additionalProperties: false
+      required: [request_id, name]
+      properties:
+        request_id: {$ref: '#/components/schemas/GovernanceRequestIdentity'}
+        name: {type: string, minLength: 1, maxLength: 256}
+        domain_id: {type: string, minLength: 1, maxLength: 256}
+        description: {type: string, maxLength: 1024}
+    CreateGovernancePrincipalRequest:
+      type: object
+      additionalProperties: false
+      required: [request_id, name]
+      properties:
+        request_id: {$ref: '#/components/schemas/GovernanceRequestIdentity'}
+        name: {type: string, minLength: 1, maxLength: 256}
+        domain_id: {type: string, minLength: 1, maxLength: 256}
+        email: {type: string, format: email, minLength: 3, maxLength: 320}
+    CreateGovernanceCredentialRequest:
+      type: object
+      additionalProperties: false
+      required: [request_id, principal_id]
+      properties:
+        request_id: {$ref: '#/components/schemas/GovernanceRequestIdentity'}
+        principal_id: {type: string, minLength: 1, maxLength: 256}
+        kind: {type: string, enum: [password]}
+    GovernanceCredentialActionRequest:
+      type: object
+      additionalProperties: false
+      required: [request_id]
+      properties:
+        request_id: {$ref: '#/components/schemas/GovernanceRequestIdentity'}
+    IssueGovernanceProjectTokenRequest:
+      type: object
+      additionalProperties: false
+      required: [request_id, principal_id, project_id]
+      properties:
+        request_id: {$ref: '#/components/schemas/GovernanceRequestIdentity'}
+        principal_id: {type: string, minLength: 1, maxLength: 256}
+        project_id: {type: string, minLength: 1, maxLength: 256}
+    DisableGovernanceIdentityRequest:
+      type: object
+      additionalProperties: false
+      required: [request_id, kind, id]
+      properties:
+        request_id: {$ref: '#/components/schemas/GovernanceRequestIdentity'}
+        kind: {type: string, enum: [principal, project]}
+        id: {type: string, minLength: 1, maxLength: 256}
+    GovernanceMembershipRequest:
+      type: object
+      additionalProperties: false
+      required: [request_id, principal_id, project_id, role_id]
+      properties:
+        request_id: {$ref: '#/components/schemas/GovernanceRequestIdentity'}
+        principal_id: {type: string, minLength: 1, maxLength: 256}
+        project_id: {type: string, minLength: 1, maxLength: 256}
+        role_id: {type: string, minLength: 1, maxLength: 256}
+    GovernanceCredentialView:
+      type: object
+      additionalProperties: false
+      required: [id, principal_id, kind, status, disclosure_state, created_at, updated_at]
+      properties:
+        id: {type: string, minLength: 1}
+        principal_id: {type: string, minLength: 1}
+        kind: {type: string, enum: [password]}
+        status: {type: string, enum: [active, disabled]}
+        disclosure_state: {type: string, const: disclosure-committed}
+        created_at: {type: string, minLength: 1}
+        updated_at: {type: string, minLength: 1}
+    ProjectCreatedView:
+      type: object
+      additionalProperties: false
+      required: [operation_id, project]
+      properties:
+        operation_id: {type: string, minLength: 1}
+        project: {$ref: '#/components/schemas/ProjectView'}
+    PrincipalCreatedView:
+      type: object
+      additionalProperties: false
+      required: [operation_id, principal]
+      properties:
+        operation_id: {type: string, minLength: 1}
+        principal: {$ref: '#/components/schemas/PrincipalView'}
+    CredentialCreatedView:
+      type: object
+      additionalProperties: false
+      required: [operation_id, credential]
+      properties:
+        operation_id: {type: string, minLength: 1}
+        credential: {$ref: '#/components/schemas/GovernanceCredentialView'}
+        secret: {type: string, minLength: 32, readOnly: true}
+    TokenIssuedView:
+      type: object
+      additionalProperties: false
+      required: [operation_id, token_type, token, issued_at, expires_at]
+      properties:
+        operation_id: {type: string, minLength: 1}
+        token_type: {type: string, const: Bearer}
+        token: {type: string, minLength: 1, readOnly: true}
+        issued_at: {type: integer, minimum: 1}
+        expires_at: {type: integer, minimum: 2}
+    IdentityDisabledView:
+      type: object
+      additionalProperties: false
+      required: [operation_id, kind, id, enabled]
+      properties:
+        operation_id: {type: string, minLength: 1}
+        kind: {type: string, enum: [principal, project]}
+        id: {type: string, minLength: 1}
+        enabled: {type: boolean, const: false}
+    MembershipAssignedView:
+      type: object
+      additionalProperties: false
+      required: [operation_id, assignment]
+      properties:
+        operation_id: {type: string, minLength: 1}
+        assignment: {$ref: '#/components/schemas/AssignmentView'}
+    MembershipRemovedView:
+      type: object
+      additionalProperties: false
+      required: [operation_id, principal_id, project_id, role_id, removed]
+      properties:
+        operation_id: {type: string, minLength: 1}
+        principal_id: {type: string, minLength: 1}
+        project_id: {type: string, minLength: 1}
+        role_id: {type: string, minLength: 1}
+        removed: {type: boolean, const: true}
   responses:
     BadRequest:
       description: Invalid or unsupported request.
@@ -843,12 +1512,17 @@ components:
         application/problem+json:
           schema: {$ref: '#/components/schemas/ProblemDetails'}
     Forbidden:
-      description: Authenticated caller lacks the required authorization.
+      description: Authenticated caller lacks the required authorization or profile is not verified EA installation-local.
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/ProblemDetails'}
     NotFound:
       description: The requested record does not exist or is not visible.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/ProblemDetails'}
+    Conflict:
+      description: Request conflicts with durable state, a consumed one-time latch, or a reused request identity.
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/ProblemDetails'}
@@ -858,6 +1532,75 @@ components:
         application/problem+json:
           schema: {$ref: '#/components/schemas/ProblemDetails'}
   examples:
+    InitialOperatorBootstrapRequest:
+      value:
+        request_id: ea-initial-operator-0001
+        installation_id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89a43
+        site_id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89a44
+        operator_name: ea-installation-operator
+    InitialOperatorCommittedResponse:
+      value:
+        operation_id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b01
+        principal:
+          id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b02
+          domain_id: default
+          name: ea-installation-operator
+          kind: user
+          enabled: true
+          created_at: '2026-12-16T00:00:00Z'
+        credential:
+          id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b03
+          principal_id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b02
+          kind: password
+          status: active
+          disclosure_state: disclosure-committed
+          created_at: '2026-12-16T00:00:00Z'
+          updated_at: '2026-12-16T00:00:00Z'
+        operator_assignment:
+          id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b04
+          principal_id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b02
+          profile: operator-console
+          enabled: true
+          created_at: '2026-12-16T00:00:00Z'
+          updated_at: '2026-12-16T00:00:00Z'
+        secret: REDACTED_INITIAL_OPERATOR_PASSWORD
+    InitialOperatorReplayResponse:
+      value:
+        operation_id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b01
+        principal:
+          id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b02
+          domain_id: default
+          name: ea-installation-operator
+          kind: user
+          enabled: true
+          created_at: '2026-12-16T00:00:00Z'
+        credential:
+          id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b03
+          principal_id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b02
+          kind: password
+          status: active
+          disclosure_state: disclosure-committed
+          created_at: '2026-12-16T00:00:00Z'
+          updated_at: '2026-12-16T00:00:00Z'
+        operator_assignment:
+          id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b04
+          principal_id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b02
+          profile: operator-console
+          enabled: true
+          created_at: '2026-12-16T00:00:00Z'
+          updated_at: '2026-12-16T00:00:00Z'
+    PasswordProjectRequest:
+      value:
+        auth:
+          method: password
+          password: {user_id: REDACTED_PRINCIPAL_ID, password: REDACTED_PASSWORD}
+          project_id: project-a
+    PasswordSystemOperatorRequest:
+      value:
+        auth:
+          method: password
+          password: {user_id: REDACTED_PRINCIPAL_ID, password: REDACTED_PASSWORD}
+          scope: {kind: system}
     ProjectFederatedRequest:
       value:
         auth:

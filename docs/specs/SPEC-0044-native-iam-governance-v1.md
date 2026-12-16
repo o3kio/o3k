@@ -221,10 +221,14 @@ never returned in ordinary responses or written to audit, logs, or evidence.
 This is an O3K-native system operator capability only. It does not add Keystone
 project/user/credential administration routes, change the selected Keystone
 compatibility profile, create a second IAM store, or make Keystone vocabulary
-authoritative. The extension requires a protected implementation PR and
-separate architecture and security review before it is normative or usable for
-EA acceptance. Until then, the v1 governance API remains read-and-assignment
-only and SPEC-0052 check 12 is `NOT_RUN`/blocked.
+authoritative. The extension requires a protected implementation PR and owner
+acceptance before it is usable for EA acceptance (the separate independent
+security-review prerequisite for the EA scope is removed by ADR-0196; protected
+review, required CI, and executable evidence remain). The bounded check-12
+handlers and routes are registered in `o3k_native_api::router`; as of
+`8d5a678f`, production `o3kd` (`o3k_api::router_with_state`) does not yet mount
+them, and no first-operator path exists. Until the amendment below is accepted,
+implemented, and qualified, SPEC-0052 check 12 remains `NOT_RUN`/blocked.
 
 The extension's actions are explicit and use the same system-scoped policy
 registration as the v1 actions: `governance:ManageProject`,
@@ -249,6 +253,57 @@ request identity can be read. Once committed, retries return only the durable
 reconstruct, or redisclose the credential secret. Credential rotation or
 revocation is a new explicitly authorized operation with its own request
 identity.
+
+### Initial operator bootstrap and production route mounting (proposed amendment)
+
+**Status: Proposed for owner acceptance (2026-12-16), bounded to SPEC-0052
+`early-access-v1` / `installation-local`.** This subsection governs only the
+one-time first-operator path and production serving of the governance routes;
+it adds no general unauthenticated administration capability.
+
+- **Canonical repository boundary:** initial operator bootstrap executes
+  through `GovernanceRepository` on the existing canonical IAM tables
+  (`keystone_users`, `governance_credentials`, `operator_assignments`, audit,
+  and `governance_requests`). No second store, seed fixture, or Keystone
+  admin API is introduced.
+- **Atomicity and audit:** one store transaction verifies zero enabled
+  `operator_assignments` rows and an unconsumed per-installation bootstrap
+  latch, then inserts the fresh dedicated human principal (server-allocated
+  UUID, `default` domain, unusable placeholder row verifier; never
+  `bootstrap-user`), its active `password` credential (PBKDF2 verifier only),
+  its enabled `operator-console` assignment, the durable `AuditEvent`, the
+  secret-free `GovernanceRequestRecord` pin, and the permanent latch. An audit
+  or pin failure rolls back the entire bootstrap. If audit or storage is
+  unavailable or the commit outcome cannot be observed, the request fails
+  closed (`503 NOT_AVAILABLE`).
+- **Replay and disable safety:** the audit record identifies the existing
+  `o3k-bootstrap` service principal as the installation bootstrap actor (never
+  `bootstrap-user`), `governance:BootstrapInitialOperator` action, target
+  principal/credential/operator-assignment IDs, `installation_id`, `site_id`,
+  and request/operation correlation, and never contains the bootstrap secret,
+  password, verifier, or token. Equivalent retries return the pinned
+  secret-free response without writes or a new audit event, and never
+  re-enable a disabled principal, credential, or assignment. Once committed,
+  the latch permanently rejects any new `request_id` with `409 CONFLICT`,
+  including after all operators are disabled. The bootstrap route returns no
+  access token; `PasswordAuth` with `scope: {kind: "system"}` exchanges the
+  disclosed credential for a `System` token only while the principal and its
+  `operator-console` assignment remain enabled, and verification re-checks
+  both on every request.
+- **Production route parity:** `o3kd` serves `o3k_api::router_with_state`, so
+  the production router must mount all v1 governance reads, assignment
+  mutations, and check-12 mutations from the same shared route-mounting
+  definition as `o3k_native_api::router`. Every mounted route performs bearer
+  authentication (`401` on missing/invalid/disabled identity) before
+  system-scope and `operator` policy authorization (`403` on project scope or
+  missing/disabled `operator-console` assignment) and only then enters request
+  validation and the workflow. Real-process `o3kd` tests must prove `401`,
+  `403`, and authorized handler dispatch (no `405` or generic-action `422`
+  fallthrough) for every mutation route.
+
+Wire schemas are in
+[native-iam.yaml](../../contracts/openapi/native-iam.yaml) and
+[native-governance-v1.schema.json](../../contracts/native-governance-v1.schema.json).
 
 ## Non-goals
 
