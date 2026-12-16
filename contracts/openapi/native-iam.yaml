@@ -24,25 +24,39 @@ paths:
       operationId: bootstrapInitialOperator
       summary: Bootstrap the one-time EA installation operator
       description: >-
-        Proposed EA amendment (SPEC-0052 check 12, SPEC-0044): creates a
-        dedicated installation operator principal, its initial password
-        credential, and its enabled operator-console assignment in one
-        canonical GovernanceRepository transaction with same-transaction
-        audit and idempotency pin. Admitted only on a verified
-        early-access-v1 / installation-local controller when
-        X-O3K-Bootstrap-Secret, installation_id, and site_id match the
-        authenticated installation identity, zero enabled operator
-        assignments exist, and the installation's one-time bootstrap latch
-        is unconsumed. The server allocates fresh canonical IDs (never
-        bootstrap-user) and generates the initial password secret. The
-        secret is disclosed at most once under SPEC-0044
-        disclosure-committed semantics with Cache-Control: no-store;
-        equivalent retries return the secret-free durable result and never
-        re-enable a disabled principal, credential, or assignment. Once
-        committed, the per-installation latch permanently rejects any new
-        request_id with 409 even if all operators are later disabled.
-        X-O3K-Bootstrap-Secret is never a bearer token or stored credential.
-        The native API limits request bodies to 1 MiB.
+        Proposed EA amendment (SPEC-0052 check 12, SPEC-0044). Sole identity
+        authority is the startup-verified /etc/o3k/installation-identity.json
+        (o3k-installation-identity-v1, lowercase UUIDv4 installation_id and
+        site_id, distinct from ADR-0194 remote-enrollment UUIDv5 IDs),
+        retained in NativeApiState; the root-only operator CLI reads that file
+        locally. Deterministic check order: (1) verified EA profile/identity
+        (403 on non-EA, 503 if selected EA identity is unobservable), (2)
+        constant-time X-O3K-Bootstrap-Secret authentication (401), (3)
+        structural body/member validation (400 problem+json, 1 MiB limit),
+        (4) normalized installation_id/site_id binding (403), (5) durable
+        request_id replay lookup (200 creation-time snapshot or 409 on
+        fingerprint/action mismatch), (6) duplicate operator_name pre-check
+        (409 without consuming the latch, writing a pin/audit, or upserting
+        any existing user including bootstrap-user/admin), (7) one atomic
+        GovernanceRepository transaction. The transaction claims the
+        per-installation singleton latch by database compare-and-swap (INSERT
+        ... ON CONFLICT DO NOTHING or conditional UPDATE ... WHERE consumed_at
+        IS NULL requiring rows_affected() == 1 under PostgreSQL READ COMMITTED
+        and SQLite immediate write serialization; never a process-local lock),
+        verifies zero enabled operator_assignments under that lock, and
+        insert-only creates the dedicated principal, active password
+        credential (43-char base64url CSPRNG secret, PBKDF2 verifier only),
+        enabled operator-console assignment, exactly one AuditEventRecord
+        (effective_scope=system, owner_scope=system, resource_id=new
+        principal_id, request_id=HTTP correlation ID, never the body
+        idempotency key), and the secret-free creation-time snapshot pin. Any
+        latch/name/audit/pin failure rolls back everything. The secret is
+        disclosed at most once under disclosure-committed semantics with
+        Cache-Control: no-store; equivalent retries return the immutable
+        creation-time snapshot verbatim even after later disable and never
+        re-enable any record. Once committed, the latch permanently rejects
+        any new request_id with 409. X-O3K-Bootstrap-Secret is never a bearer
+        token or stored credential.
       security:
         - bootstrapSecretAuth: []
       parameters:
@@ -60,7 +74,8 @@ paths:
         '200':
           description: >-
             Initial operator committed (secret present once) or equivalent
-            request replayed (secret omitted).
+            request replayed (immutable creation-time snapshot, secret omitted,
+            never reflecting later disable/rotation).
           headers:
             Cache-Control:
               description: Responses from this operation are never cacheable.
@@ -89,23 +104,37 @@ paths:
       operationId: issueNativeToken
       summary: Issue a native O3K token
       description: >-
-        Issues a native token from exactly one supported credential form.
-        PasswordAuth requires exactly one of project_id (project scope) or
-        scope {kind: system} (system scope); supplying both is 400 and
-        supplying neither is 401. Password system exchange requires an
-        enabled principal, a valid active password credential, and an
-        enabled durable operator-console assignment. Federated project
-        exchange is bounded by the validated external identity expiry.
-        Every system exchange requires an explicit durable operator-console
-        assignment and never accepts a caller-selected role. A system token
-        projects token.project as {id: system, name: System, domain: {id:
-        system, name: System}} with an empty catalog. Under the EA
-        profile, issued tokens satisfy 0 < exp - iat <= 900 seconds, and
-        verification re-checks that the principal and its operator-console
-        assignment remain enabled (disabling only a credential blocks new
-        exchanges without immediately revoking already-issued tokens).
-        Token-bearing responses set Cache-Control: no-store. The native
-        API limits request bodies to 1 MiB.
+        Issues a native token from a strict tagged union on auth.method with
+        deny-unknown-fields on every variant and nested object (duplicate JSON
+        keys and cross-method members return 400 problem+json): password
+        allows only {method, password, project_id?, scope?} with password
+        {user_id, password} and exactly one of project_id or scope {kind:
+        system} (both -> 400, neither -> 400); token allows only {method,
+        token}; federated project allows only {method, project_id, federated
+        {access_token}}; federated system allows only {method, federated
+        {access_token, scope {kind: system}}}. PasswordAuth carrying scope is
+        gated strictly to controllers retaining a verified
+        /etc/o3k/installation-identity.json (o3k-installation-identity-v1
+        UUIDv4, distinct from remote-enrollment UUIDv5) for early-access-v1 /
+        installation-local; on any non-EA, C1, TestLab, or unverified
+        installation, PasswordAuth with scope returns 403 FORBIDDEN before
+        credential verification. On verified EA, password system exchange
+        requires an enabled human principal, a valid active password
+        credential, and an enabled durable operator-console assignment
+        (non-enumerating 401 on failure). Every system exchange requires an
+        enabled operator-console assignment and never accepts caller-selected
+        roles. A system token projects token.project as {id: system, name:
+        System, domain: {id: system, name: System}} with an empty catalog and
+        token.user.password_expires_at = null. On verified EA only, exactly
+        three variants enforce 0 < exp - iat <= min(configured_ttl, 900)
+        seconds: (1) password + scope system, (2) password + project_id, and
+        (3) POST /operator/governance/tokens (governance:IssueProjectToken).
+        Keystone /v3 tokens, federated OIDC exchanges, native token reauth,
+        credential lifetimes, and non-EA TTLs are unchanged. Verification
+        re-checks that the principal and its operator-console assignment
+        remain enabled (disabling only a credential blocks new exchanges
+        without immediately revoking already-issued tokens). Token-bearing
+        responses set Cache-Control: no-store. Body limit is 1 MiB.
       requestBody:
         required: true
         content:
@@ -117,6 +146,8 @@ paths:
                 $ref: '#/components/examples/PasswordProjectRequest'
               passwordSystemOperator:
                 $ref: '#/components/examples/PasswordSystemOperatorRequest'
+              tokenReauth:
+                $ref: '#/components/examples/TokenReauthRequest'
               projectFederated:
                 $ref: '#/components/examples/ProjectFederatedRequest'
               systemOperator:
@@ -134,10 +165,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/NativeTokenResponse'
+              examples:
+                passwordProject:
+                  $ref: '#/components/examples/NativePasswordProjectTokenResponse'
+                passwordSystemOperator:
+                  $ref: '#/components/examples/NativePasswordSystemTokenResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '503':
           $ref: '#/components/responses/NotAvailable'
   /identity/me:
@@ -1050,36 +1088,74 @@ components:
           type: string
           minLength: 1
           maxLength: 128
-          description: Opaque idempotency key; never carries secret material.
+          pattern: '^[^\x00-\x1F\x7F]+$'
+          description: >-
+            Opaque idempotency key bounded to 1..=128 UTF-8 bytes with no
+            C0/DEL control characters; never trimmed, case-folded, or carrying
+            secret material. Distinct from the X-Request-Id correlation header.
         installation_id:
           type: string
           format: uuid
-          description: Must equal the verified EA installation identity installation_id.
+          pattern: '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$'
+          description: >-
+            Must match the verified /etc/o3k/installation-identity.json
+            (o3k-installation-identity-v1) UUIDv4 installation_id (never the
+            remote-enrollment UUIDv5). Normalized to canonical lowercase
+            hyphenated form before binding comparison and request fingerprinting.
         site_id:
           type: string
           format: uuid
-          description: Must equal the verified EA installation identity site_id.
+          pattern: '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$'
+          description: >-
+            Must match the verified o3k-installation-identity-v1 UUIDv4 site_id
+            (never the remote-enrollment UUIDv5). Normalized to canonical
+            lowercase hyphenated form before binding comparison and fingerprinting.
         operator_name:
           type: string
           minLength: 1
           maxLength: 256
-          description: Display name for the new dedicated operator principal (never bootstrap-user).
+          pattern: '^[^\x00-\x1F\x7F\s]([^\x00-\x1F\x7F]*[^\x00-\x1F\x7F\s])?$'
+          description: >-
+            Display name for the new dedicated operator principal, bounded to
+            1..=256 UTF-8 bytes, with no C0/DEL controls and no leading or
+            trailing whitespace. Must not collide with any existing principal
+            name (409, never upserted).
     InitialOperatorBootstrapResponse:
       type: object
       additionalProperties: false
       required: [operation_id, principal, credential, operator_assignment]
       properties:
-        operation_id: {type: string, minLength: 1, readOnly: true}
-        principal: {$ref: '#/components/schemas/PrincipalView'}
-        credential: {$ref: '#/components/schemas/GovernanceCredentialView'}
-        operator_assignment: {$ref: '#/components/schemas/OperatorAssignmentView'}
+        operation_id:
+          type: string
+          format: uuid
+          readOnly: true
+        principal:
+          description: Creation-time snapshot of the dedicated enabled human principal.
+          allOf:
+            - $ref: '#/components/schemas/PrincipalView'
+            - properties:
+                kind: {const: user}
+        credential:
+          description: Creation-time snapshot (status active, disclosure-committed).
+          $ref: '#/components/schemas/GovernanceCredentialView'
+        operator_assignment:
+          description: Creation-time snapshot (enabled, profile operator-console).
+          $ref: '#/components/schemas/OperatorAssignmentView'
         secret:
           type: string
-          minLength: 32
+          minLength: 43
+          maxLength: 43
+          pattern: '^[A-Za-z0-9_-]{43}$'
           readOnly: true
           description: >-
-            Present only on the single authenticated response that wins
-            disclosure commitment; omitted on every replay and read.
+            32-byte CSPRNG secret as 43-character unpadded base64url. Present
+            only on the single authenticated response that wins disclosure
+            commitment; omitted on every replay and read.
+      description: >-
+        Replays return the pinned creation-time snapshot verbatim (principal
+        and assignment enabled=true, credential status=active, secret omitted)
+        even after later disable or rotation; replay never reads live authority
+        or re-enables any record.
     NativeTokenRequest:
       type: object
       additionalProperties: false
@@ -1195,11 +1271,15 @@ components:
     PrincipalProjection:
       type: object
       additionalProperties: false
-      required: [id, name, domain]
+      required: [id, name, domain, password_expires_at]
       properties:
         id: {type: string, minLength: 1}
         name: {type: string, minLength: 1}
         domain: {$ref: '#/components/schemas/DomainProjection'}
+        password_expires_at:
+          type: [string, 'null']
+          format: date-time
+          description: Always serialized by the IAM token serializer (null for EA password tokens).
     ScopeProjection:
       type: object
       additionalProperties: false
@@ -1278,7 +1358,7 @@ components:
       properties:
         id: {type: string, minLength: 1}
         principal_id: {type: string, minLength: 1}
-        profile: {type: string, minLength: 1}
+        profile: {type: string, const: operator-console}
         enabled: {type: boolean}
         created_at: {type: string, minLength: 1}
         updated_at: {type: string, minLength: 1}
@@ -1368,11 +1448,13 @@ components:
       required: [principal_id]
       properties:
         principal_id: {type: string, minLength: 1, maxLength: 256}
-        profile: {type: string, enum: [operator-console]}
+        profile: {type: string, const: operator-console}
     GovernanceRequestIdentity:
       type: string
       minLength: 1
       maxLength: 128
+      pattern: '^[^\x00]+$'
+      description: Opaque idempotency key of 1..=128 UTF-8 bytes with no NUL character.
     CreateGovernanceProjectRequest:
       type: object
       additionalProperties: false
@@ -1463,7 +1545,12 @@ components:
       properties:
         operation_id: {type: string, minLength: 1}
         credential: {$ref: '#/components/schemas/GovernanceCredentialView'}
-        secret: {type: string, minLength: 32, readOnly: true}
+        secret:
+          type: string
+          minLength: 43
+          maxLength: 43
+          pattern: '^[A-Za-z0-9_-]{43}$'
+          readOnly: true
     TokenIssuedView:
       type: object
       additionalProperties: false
@@ -1535,56 +1622,56 @@ components:
     InitialOperatorBootstrapRequest:
       value:
         request_id: ea-initial-operator-0001
-        installation_id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89a43
-        site_id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89a44
+        installation_id: 9f4c2a10-3b7d-4e8a-9c1f-2d5b8a0e6c43
+        site_id: 2a7e5c91-8d4b-4f6c-8b3d-1e9a4c7d5c44
         operator_name: ea-installation-operator
     InitialOperatorCommittedResponse:
       value:
-        operation_id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b01
+        operation_id: 6b1e0d3a-5c7f-4a2b-9d8e-3f4a5b6c7d01
         principal:
-          id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b02
+          id: 8c2d4f6a-1b3e-4c5d-8a9b-0c1d2e3f4b02
           domain_id: default
           name: ea-installation-operator
           kind: user
           enabled: true
           created_at: '2026-12-16T00:00:00Z'
         credential:
-          id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b03
-          principal_id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b02
+          id: 4d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6b03
+          principal_id: 8c2d4f6a-1b3e-4c5d-8a9b-0c1d2e3f4b02
           kind: password
           status: active
           disclosure_state: disclosure-committed
           created_at: '2026-12-16T00:00:00Z'
           updated_at: '2026-12-16T00:00:00Z'
         operator_assignment:
-          id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b04
-          principal_id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b02
+          id: 1a2b3c4d-5e6f-47a8-9b0c-1d2e3f4a5b04
+          principal_id: 8c2d4f6a-1b3e-4c5d-8a9b-0c1d2e3f4b02
           profile: operator-console
           enabled: true
           created_at: '2026-12-16T00:00:00Z'
           updated_at: '2026-12-16T00:00:00Z'
-        secret: REDACTED_INITIAL_OPERATOR_PASSWORD
+        secret: REDACTED_INITIAL_OPERATOR_PASSWORD_00000000
     InitialOperatorReplayResponse:
       value:
-        operation_id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b01
+        operation_id: 6b1e0d3a-5c7f-4a2b-9d8e-3f4a5b6c7d01
         principal:
-          id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b02
+          id: 8c2d4f6a-1b3e-4c5d-8a9b-0c1d2e3f4b02
           domain_id: default
           name: ea-installation-operator
           kind: user
           enabled: true
           created_at: '2026-12-16T00:00:00Z'
         credential:
-          id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b03
-          principal_id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b02
+          id: 4d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6b03
+          principal_id: 8c2d4f6a-1b3e-4c5d-8a9b-0c1d2e3f4b02
           kind: password
           status: active
           disclosure_state: disclosure-committed
           created_at: '2026-12-16T00:00:00Z'
           updated_at: '2026-12-16T00:00:00Z'
         operator_assignment:
-          id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b04
-          principal_id: 018f1f6d-7b7a-7cc2-9c1a-529c02c89b02
+          id: 1a2b3c4d-5e6f-47a8-9b0c-1d2e3f4a5b04
+          principal_id: 8c2d4f6a-1b3e-4c5d-8a9b-0c1d2e3f4b02
           profile: operator-console
           enabled: true
           created_at: '2026-12-16T00:00:00Z'
@@ -1601,6 +1688,11 @@ components:
           method: password
           password: {user_id: REDACTED_PRINCIPAL_ID, password: REDACTED_PASSWORD}
           scope: {kind: system}
+    TokenReauthRequest:
+      value:
+        auth:
+          method: token
+          token: REDACTED_NATIVE_TOKEN
     ProjectFederatedRequest:
       value:
         auth:
@@ -1615,3 +1707,33 @@ components:
           federated:
             access_token: REDACTED_EXTERNAL_TOKEN
             scope: {kind: system}
+    NativePasswordProjectTokenResponse:
+      value:
+        token:
+          id: REDACTED_NATIVE_TOKEN
+          issued_at: '2026-12-16T00:00:00Z'
+          expires_at: '2026-12-16T00:15:00Z'
+          project:
+            id: project-a
+            name: project-a
+            domain: {id: default, name: Default}
+          user:
+            id: 8c2d4f6a-1b3e-4c5d-8a9b-0c1d2e3f4b02
+            name: ea-qa-user
+            domain: {id: default, name: Default}
+            password_expires_at: null
+    NativePasswordSystemTokenResponse:
+      value:
+        token:
+          id: REDACTED_NATIVE_TOKEN
+          issued_at: '2026-12-16T00:00:00Z'
+          expires_at: '2026-12-16T00:15:00Z'
+          project:
+            id: system
+            name: System
+            domain: {id: system, name: System}
+          user:
+            id: 8c2d4f6a-1b3e-4c5d-8a9b-0c1d2e3f4b02
+            name: ea-installation-operator
+            domain: {id: default, name: System}
+            password_expires_at: null
