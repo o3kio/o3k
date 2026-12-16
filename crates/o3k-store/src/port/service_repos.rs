@@ -172,6 +172,18 @@ pub trait RemoteEnrollmentRepository: Send + Sync {
         agent_epoch: &str,
         csr_sha256: &str,
     ) -> Result<Option<RemoteEnrollmentGrantRecord>, StoreError>;
+    /// Most recent grant for one installation-scoped agent, used to fence
+    /// conflicting re-enrollment before creating a new durable attempt.
+    async fn find_latest_remote_grant_for_agent(
+        &self,
+        installation_id: &str,
+        site_id: &str,
+        agent_id: &str,
+    ) -> Result<Option<RemoteEnrollmentGrantRecord>, StoreError>;
+    /// Pending provider operations requiring observation before retry or expiry.
+    async fn list_remote_provider_pending_grants(
+        &self,
+    ) -> Result<Vec<RemoteEnrollmentGrantRecord>, StoreError>;
 
     // Conditional issuance saga transitions.
     async fn begin_remote_issuance(

@@ -276,13 +276,13 @@ impl BuildingBlockAdapter {
     /// `lifecycle_lock`. Bootstrap join shares that lock across enrollment and
     /// readiness publication, so it must not call the lock-taking trait entry
     /// point recursively.
-    pub(super) async fn transition_locked(
+    pub(super) async fn transition_durable_locked(
         &self,
         id: &str,
         target: BuildingBlockState,
         expected_generation: u64,
         auth: &AuthContext,
-    ) -> Result<BuildingBlockView, String> {
+    ) -> Result<BuildingBlock, String> {
         let current = self
             .store
             .get_building_block(id)
@@ -339,6 +339,19 @@ impl BuildingBlockAdapter {
             self.project_provider_state(&next, ProviderState::Enabled)
                 .await?;
         }
+        Ok(next)
+    }
+
+    pub(super) async fn transition_locked(
+        &self,
+        id: &str,
+        target: BuildingBlockState,
+        expected_generation: u64,
+        auth: &AuthContext,
+    ) -> Result<BuildingBlockView, String> {
+        let next = self
+            .transition_durable_locked(id, target, expected_generation, auth)
+            .await?;
         self.view(next).await
     }
 }

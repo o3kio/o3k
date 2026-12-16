@@ -212,6 +212,39 @@ impl SqliteStore {
         .transpose()
     }
 
+    pub async fn find_latest_remote_grant_for_agent(
+        &self,
+        installation_id: &str,
+        site_id: &str,
+        agent_id: &str,
+    ) -> Result<Option<RemoteEnrollmentGrantRecord>, StoreError> {
+        sqlx::query(&format!(
+            "SELECT {GRANT_COLUMNS} FROM remote_enrollment_grants WHERE installation_id=? AND site_id=? AND agent_id=? ORDER BY created_at_unix_ms DESC, grant_id DESC LIMIT 1"
+        ))
+        .bind(installation_id)
+        .bind(site_id)
+        .bind(agent_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(StoreError::Database)?
+        .map(grant)
+        .transpose()
+    }
+
+    pub async fn list_remote_provider_pending_grants(
+        &self,
+    ) -> Result<Vec<RemoteEnrollmentGrantRecord>, StoreError> {
+        sqlx::query(&format!(
+            "SELECT {GRANT_COLUMNS} FROM remote_enrollment_grants WHERE state='provider_pending' ORDER BY created_at_unix_ms, grant_id"
+        ))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(StoreError::Database)?
+        .into_iter()
+        .map(grant)
+        .collect()
+    }
+
     pub async fn find_remote_grant_by_credential(
         &self,
         credential_id: &str,
@@ -498,6 +531,22 @@ impl RemoteEnrollmentRepository for SqliteStore {
         self.find_remote_grant_by_credential(credential_id).await
     }
 
+    async fn find_latest_remote_grant_for_agent(
+        &self,
+        installation_id: &str,
+        site_id: &str,
+        agent_id: &str,
+    ) -> Result<Option<RemoteEnrollmentGrantRecord>, StoreError> {
+        self.find_latest_remote_grant_for_agent(installation_id, site_id, agent_id)
+            .await
+    }
+
+    async fn list_remote_provider_pending_grants(
+        &self,
+    ) -> Result<Vec<RemoteEnrollmentGrantRecord>, StoreError> {
+        self.list_remote_provider_pending_grants().await
+    }
+
     async fn begin_remote_issuance(
         &self,
         grant_id: &str,
@@ -748,7 +797,7 @@ impl RemoteEnrollmentRepository for SqliteStore {
 
     async fn expire_remote_grants(&self, now_unix_ms: u64) -> Result<u64, StoreError> {
         let updated = sqlx::query(
-            "UPDATE remote_enrollment_grants SET state='expired', updated_at_unix_ms=? WHERE state IN ('issued','issuing','certificate_bound','provider_pending') AND expires_at_unix_ms<=?",
+            "UPDATE remote_enrollment_grants SET state='expired', updated_at_unix_ms=? WHERE state IN ('issued','issuing','certificate_bound') AND expires_at_unix_ms<=?",
         )
         .bind(i64_ms(now_unix_ms, "remote grant timestamp")?)
         .bind(i64_ms(now_unix_ms, "remote grant timestamp")?)
@@ -962,6 +1011,19 @@ mod tests {
             ))
             .await
             .unwrap();
+        let latest = store
+            .find_latest_remote_grant_for_agent("install-1", "site-1", "agent-1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest.grant_id, "grant-2");
+        assert!(
+            store
+                .find_latest_remote_grant_for_agent("install-1", "site-2", "agent-1")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -1153,6 +1215,24 @@ mod tests {
             .unwrap();
         assert_eq!(unknown.state, "provider_pending");
         assert_eq!(unknown.provider_result.as_deref(), Some("unknown"));
+        let pending = store.list_remote_provider_pending_grants().await.unwrap();
+        assert_eq!(
+            pending
+                .iter()
+                .map(|grant| grant.grant_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["grant-1"]
+        );
+        assert_eq!(store.expire_remote_grants(20_000).await.unwrap(), 0);
+        assert_eq!(
+            store
+                .get_remote_grant("grant-1")
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            "provider_pending"
+        );
 
         // Observed success by operation identity.
         let applied = store

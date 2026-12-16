@@ -110,6 +110,26 @@ async fn postgres_remote_enrollment_matches_sqlite_conflict_semantics() {
         ))
         .await;
     assert!(conflict.is_err(), "duplicate active tuple must conflict");
+    let mut replacement = grant_record("grant-2", "cred-2", "agent-1", "epoch-2", &"c".repeat(64));
+    replacement.created_at_unix_ms = 21;
+    replacement.updated_at_unix_ms = 21;
+    store
+        .insert_remote_grant(&replacement)
+        .await
+        .expect("insert newer agent grant");
+    let latest = store
+        .find_latest_remote_grant_for_agent("install-1", "site-1", "agent-1")
+        .await
+        .expect("query latest grant")
+        .expect("latest grant exists");
+    assert_eq!(latest.grant_id, "grant-2");
+    assert!(
+        store
+            .find_latest_remote_grant_for_agent("install-1", "site-2", "agent-1")
+            .await
+            .expect("query scoped latest grant")
+            .is_none()
+    );
 
     // Conditional transitions are fenced by state and attempt identity.
     let wrong_state = store
@@ -166,6 +186,42 @@ async fn postgres_remote_enrollment_matches_sqlite_conflict_semantics() {
         )
         .await
         .expect("complete issuance");
+    let operation = uuid::Uuid::new_v4().to_string();
+    store
+        .begin_remote_provider_operation("grant-1", &operation, 600)
+        .await
+        .expect("begin provider operation");
+    store
+        .mark_remote_provider_unknown("grant-1", &operation, 700)
+        .await
+        .expect("record unknown provider result");
+    let pending = store
+        .list_remote_provider_pending_grants()
+        .await
+        .expect("list pending grants");
+    assert_eq!(
+        pending
+            .iter()
+            .map(|grant| grant.grant_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["grant-1"]
+    );
+    assert_eq!(
+        store
+            .expire_remote_grants(10_000_000)
+            .await
+            .expect("expire terminal grants"),
+        1
+    );
+    assert_eq!(
+        store
+            .get_remote_grant("grant-1")
+            .await
+            .expect("get pending grant")
+            .expect("pending grant exists")
+            .state,
+        "provider_pending"
+    );
 
     // Concurrent equivalent inserts race on the partial unique index: at most
     // one row survives per tuple.

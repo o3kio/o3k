@@ -17,11 +17,7 @@
 //! - revocation/expiry semantics that never roll back an applied provider
 //!   mutation, and secret-free audit.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -670,6 +666,100 @@ impl RemoteEnrollmentAdapter {
         }
     }
 
+    async fn validate_enrolled_tuple(
+        &self,
+        agent_id: &str,
+        agent_epoch: &str,
+        fingerprint: &str,
+    ) -> Result<(), RemoteEnrollmentFailure> {
+        let Some(record) = self
+            .store
+            .get_bootstrap_state("default")
+            .await
+            .map_err(|_| RemoteEnrollmentFailure::Internal)?
+        else {
+            return Ok(());
+        };
+        let enrolled: BTreeMap<String, String> = serde_json::from_str(&record.enrolled_agents)
+            .map_err(|_| RemoteEnrollmentFailure::Internal)?;
+        let epochs: BTreeMap<String, String> = serde_json::from_str(&record.enrolled_agent_epochs)
+            .map_err(|_| RemoteEnrollmentFailure::Internal)?;
+        if enrolled
+            .get(agent_id)
+            .is_some_and(|current| current != fingerprint)
+            || epochs
+                .get(agent_id)
+                .is_some_and(|current| current != agent_epoch)
+            || (enrolled.contains_key(agent_id)
+                && epochs.get(agent_id) != Some(&agent_epoch.to_owned()))
+        {
+            return Err(RemoteEnrollmentFailure::Conflict);
+        }
+        Ok(())
+    }
+
+    async fn validate_init_admission(
+        &self,
+        identity: &InstallationIdentity,
+        agent_id: &str,
+        agent_epoch: &str,
+        csr_sha256: &str,
+    ) -> Result<(), RemoteEnrollmentFailure> {
+        let latest = self
+            .store
+            .find_latest_remote_grant_for_agent(
+                &identity.installation_id,
+                &identity.site_id,
+                agent_id,
+            )
+            .await
+            .map_err(|_| RemoteEnrollmentFailure::Internal)?;
+        if let Some(latest) = latest {
+            let live = !matches!(
+                latest
+                    .grant_state()
+                    .map_err(|_| RemoteEnrollmentFailure::Internal)?,
+                RemoteGrantState::Expired | RemoteGrantState::Revoked | RemoteGrantState::Rejected
+            );
+            if live && (latest.agent_epoch != agent_epoch || latest.csr_sha256 != csr_sha256) {
+                return Err(RemoteEnrollmentFailure::Conflict);
+            }
+        }
+        let Some(record) = self
+            .store
+            .get_bootstrap_state("default")
+            .await
+            .map_err(|_| RemoteEnrollmentFailure::Internal)?
+        else {
+            return Ok(());
+        };
+        let enrolled: BTreeMap<String, String> = serde_json::from_str(&record.enrolled_agents)
+            .map_err(|_| RemoteEnrollmentFailure::Internal)?;
+        let epochs: BTreeMap<String, String> = serde_json::from_str(&record.enrolled_agent_epochs)
+            .map_err(|_| RemoteEnrollmentFailure::Internal)?;
+        if enrolled.contains_key(agent_id) {
+            let Some(latest) = self
+                .store
+                .find_latest_remote_grant_for_agent(
+                    &identity.installation_id,
+                    &identity.site_id,
+                    agent_id,
+                )
+                .await
+                .map_err(|_| RemoteEnrollmentFailure::Internal)?
+            else {
+                return Err(RemoteEnrollmentFailure::Conflict);
+            };
+            if latest.agent_epoch != agent_epoch || latest.csr_sha256 != csr_sha256 {
+                return Err(RemoteEnrollmentFailure::Conflict);
+            }
+            if epochs.get(agent_id) != Some(&agent_epoch.to_owned()) {
+                return Err(RemoteEnrollmentFailure::Conflict);
+            }
+        }
+        Ok(())
+    }
+
     fn validate_join_binding(
         grant: &RemoteEnrollmentGrantRecord,
         request: &RemoteJoinRequest,
@@ -832,6 +922,7 @@ impl RemoteEnrollmentAdapter {
             "agent_enrolled",
         )
         .await?;
+        self.publish_enrolled_provider(grant).await?;
         let bootstrap = self
             .store
             .get_bootstrap_state("default")
@@ -894,27 +985,8 @@ impl RemoteEnrollmentAdapter {
             }
         };
 
-        // Observe and record the exact provider result before completing.
-        self.store
-            .record_remote_provider_applied(&grant.grant_id, &operation_id, &provider, now)
+        self.complete_provider_application(&grant, provider, bound_fingerprint, now)
             .await
-            .map_err(map_transition_error)?;
-        let applied = self
-            .store
-            .get_remote_grant(&grant.grant_id)
-            .await
-            .map_err(|_| RemoteEnrollmentFailure::Internal)?
-            .ok_or(RemoteEnrollmentFailure::Internal)?;
-        let consumed = self.finalize_join(&applied, bound_fingerprint, now).await?;
-        Ok((
-            RemoteJoinHttpState::Completed,
-            RemoteJoinResultView {
-                grant_id: grant.grant_id.clone(),
-                state: "consumed".to_owned(),
-                provider_id: consumed.provider_id,
-                operation_id: consumed.provider_operation_id,
-            },
-        ))
     }
 
     /// The provider mutation: live agent registration, Placement provider
@@ -941,30 +1013,25 @@ impl RemoteEnrollmentAdapter {
             })?;
         let provider = self
             .placement
-            .register_provider_hierarchical_with_context(
+            .sync_provider_with_context(
                 &grant.agent_id,
                 inventories,
-                o3k_placement::ProviderRegistrationMetadata {
-                    parent_provider_id: None,
-                    traits: &BTreeSet::new(),
-                    failure_domains: &BTreeSet::new(),
-                    location: None,
-                    mutation_context: &o3k_store::ProviderMutationContext {
-                        origin: "remote-enrollment-join".to_owned(),
-                        site_identity: self
-                            .identity
-                            .as_ref()
-                            .map(|identity| identity.site_id.clone()),
-                        installation_identity: self
-                            .identity
-                            .as_ref()
-                            .map(|identity| identity.installation_id.clone()),
-                        request_id: Some(operation_id.to_owned()),
-                        agent_id: Some(grant.agent_id.clone()),
-                        agent_epoch: Some(grant.agent_epoch.clone()),
-                        bootstrap_phase: Some("remote-join".to_owned()),
-                        ..Default::default()
-                    },
+                ProviderState::Unavailable,
+                &o3k_store::ProviderMutationContext {
+                    origin: "remote-enrollment-join".to_owned(),
+                    site_identity: self
+                        .identity
+                        .as_ref()
+                        .map(|identity| identity.site_id.clone()),
+                    installation_identity: self
+                        .identity
+                        .as_ref()
+                        .map(|identity| identity.installation_id.clone()),
+                    request_id: Some(operation_id.to_owned()),
+                    agent_id: Some(grant.agent_id.clone()),
+                    agent_epoch: Some(grant.agent_epoch.clone()),
+                    bootstrap_phase: Some("remote-join".to_owned()),
+                    ..Default::default()
                 },
             )
             .await
@@ -988,7 +1055,7 @@ impl RemoteEnrollmentAdapter {
             reason: "building_block_invalid".to_owned(),
         })?;
         let adapter = self.building_blocks();
-        let current_generation = match adapter.get(&block_id).await {
+        match adapter.get(&block_id).await {
             Ok(Some(view)) => {
                 if view.block.execution_identity != block.execution_identity
                     || view.block.resource_provider_ids != block.resource_provider_ids
@@ -1001,7 +1068,6 @@ impl RemoteEnrollmentAdapter {
                         reason: "building_block_conflict".to_owned(),
                     });
                 }
-                view.block.generation
             }
             Ok(None) => {
                 adapter
@@ -1010,29 +1076,325 @@ impl RemoteEnrollmentAdapter {
                     .map_err(|_| JoinMutationError::Rejected {
                         reason: "building_block_enroll_rejected".to_owned(),
                     })?;
-                1
             }
             Err(_) => return Err(JoinMutationError::Unknown),
+        }
+        Ok(provider.id)
+    }
+}
+
+enum ProviderObservation {
+    Applied(String),
+    Absent,
+}
+
+impl RemoteEnrollmentAdapter {
+    async fn quarantine_pending_provider(
+        &self,
+        grant: &RemoteEnrollmentGrantRecord,
+    ) -> Result<(), JoinMutationError> {
+        let provider = match self.placement.provider(&grant.agent_id).await {
+            Ok(provider) => Some(provider),
+            Err(o3k_placement::PlacementError::NotFound) => None,
+            Err(_) => return Err(JoinMutationError::Unknown),
         };
-        // The caller already holds the shared lifecycle lock.
+        if provider.is_some_and(|provider| provider.state == ProviderState::Enabled) {
+            self.placement
+                .set_state(&grant.agent_id, ProviderState::Unavailable)
+                .await
+                .map_err(|_| JoinMutationError::Unknown)?;
+        }
+        Ok(())
+    }
+
+    async fn observe_provider_operation(
+        &self,
+        grant: &RemoteEnrollmentGrantRecord,
+        _operation_id: &str,
+    ) -> Result<ProviderObservation, JoinMutationError> {
+        let provider = match self.placement.provider(&grant.agent_id).await {
+            Ok(provider) => Some(provider),
+            Err(o3k_placement::PlacementError::NotFound) => None,
+            Err(_) => return Err(JoinMutationError::Unknown),
+        };
+        let adapter = self.building_blocks();
+        let block_id = block_id_for_agent(&grant.agent_id);
+        let block = self
+            .store
+            .get_building_block(&block_id)
+            .await
+            .map_err(|_| JoinMutationError::Unknown)?
+            .map(|record| record.block().map_err(|_| JoinMutationError::Unknown))
+            .transpose()?;
+        match (provider, block) {
+            (None, None) => Ok(ProviderObservation::Absent),
+            (Some(provider), block) => {
+                if provider.id != grant.agent_id
+                    || provider.node_id != grant.agent_id
+                    || matches!(
+                        provider.state,
+                        ProviderState::Draining | ProviderState::Deleted
+                    )
+                {
+                    return Err(JoinMutationError::Rejected {
+                        reason: "provider_identity_conflict".to_owned(),
+                    });
+                }
+                let expected = BuildingBlock::enrolling(
+                    block_id.clone(),
+                    grant.agent_id.clone(),
+                    vec![provider.id.clone()],
+                    None,
+                    None,
+                )
+                .map_err(|_| JoinMutationError::Rejected {
+                    reason: "building_block_invalid".to_owned(),
+                })?;
+                match block {
+                    Some(block) => {
+                        if block.execution_identity != expected.execution_identity
+                            || block.resource_provider_ids != expected.resource_provider_ids
+                            || !matches!(
+                                block.state,
+                                BuildingBlockState::Enrolling | BuildingBlockState::Ready
+                            )
+                        {
+                            return Err(JoinMutationError::Rejected {
+                                reason: "building_block_conflict".to_owned(),
+                            });
+                        }
+                    }
+                    None => {
+                        adapter
+                            .enroll(expected, &service_principal())
+                            .await
+                            .map_err(|_| JoinMutationError::Rejected {
+                                reason: "building_block_enroll_rejected".to_owned(),
+                            })?;
+                    }
+                }
+                Ok(ProviderObservation::Applied(provider.id))
+            }
+            (None, Some(_)) => Err(JoinMutationError::Rejected {
+                reason: "provider_missing_for_building_block".to_owned(),
+            }),
+        }
+    }
+
+    async fn publish_enrolled_provider(
+        &self,
+        grant: &RemoteEnrollmentGrantRecord,
+    ) -> Result<(), RemoteEnrollmentFailure> {
+        let adapter = self.building_blocks();
+        let block_id = block_id_for_agent(&grant.agent_id);
+        let block = self
+            .store
+            .get_building_block(&block_id)
+            .await
+            .map_err(|_| RemoteEnrollmentFailure::Internal)?
+            .ok_or(RemoteEnrollmentFailure::Internal)?
+            .block()
+            .map_err(|_| RemoteEnrollmentFailure::Internal)?;
+        if block.execution_identity != grant.agent_id
+            || block.resource_provider_ids != vec![grant.agent_id.clone()]
+        {
+            return Err(RemoteEnrollmentFailure::Conflict);
+        }
+        if block.state != BuildingBlockState::Enrolling {
+            if block.state == BuildingBlockState::Ready
+                || grant
+                    .grant_state()
+                    .map_err(|_| RemoteEnrollmentFailure::Internal)?
+                    == RemoteGrantState::Consumed
+            {
+                return Ok(());
+            }
+            return Err(RemoteEnrollmentFailure::Conflict);
+        }
+        let provider = self
+            .placement
+            .provider(&grant.agent_id)
+            .await
+            .map_err(|_| RemoteEnrollmentFailure::Internal)?;
+        if provider.state != ProviderState::Enabled {
+            self.placement
+                .set_state(&grant.agent_id, ProviderState::Enabled)
+                .await
+                .map_err(|_| RemoteEnrollmentFailure::Internal)?;
+        }
         adapter
-            .transition_locked(
+            .transition_durable_locked(
                 &block_id,
                 BuildingBlockState::Ready,
-                current_generation,
+                block.generation,
                 &service_principal(),
             )
             .await
-            .map_err(|error| {
-                if error.contains("stale generation") || error.contains("invalid") {
-                    JoinMutationError::Rejected {
-                        reason: "building_block_transition_rejected".to_owned(),
+            .map_err(|_| RemoteEnrollmentFailure::Internal)?;
+        Ok(())
+    }
+
+    async fn complete_provider_application(
+        &self,
+        grant: &RemoteEnrollmentGrantRecord,
+        provider: String,
+        bound_fingerprint: &str,
+        now: u64,
+    ) -> Result<(RemoteJoinHttpState, RemoteJoinResultView), RemoteEnrollmentFailure> {
+        let operation_id = grant
+            .provider_operation_id
+            .clone()
+            .unwrap_or_else(|| provider_operation_id(&grant.grant_id));
+        self.store
+            .record_remote_provider_applied(&grant.grant_id, &operation_id, &provider, now)
+            .await
+            .map_err(map_transition_error)?;
+        let applied = self
+            .store
+            .get_remote_grant(&grant.grant_id)
+            .await
+            .map_err(|_| RemoteEnrollmentFailure::Internal)?
+            .ok_or(RemoteEnrollmentFailure::Internal)?;
+        let consumed = self.finalize_join(&applied, bound_fingerprint, now).await?;
+        Ok((
+            RemoteJoinHttpState::Completed,
+            RemoteJoinResultView {
+                grant_id: grant.grant_id.clone(),
+                state: "consumed".to_owned(),
+                provider_id: consumed.provider_id,
+                operation_id: consumed.provider_operation_id,
+            },
+        ))
+    }
+
+    async fn reconcile_pending_join(
+        &self,
+        grant: &RemoteEnrollmentGrantRecord,
+        request: &RemoteJoinRequest,
+        bound_fingerprint: &str,
+        now: u64,
+    ) -> Result<(RemoteJoinHttpState, RemoteJoinResultView), RemoteEnrollmentFailure> {
+        self.quarantine_pending_provider(grant)
+            .await
+            .map_err(|_| RemoteEnrollmentFailure::Internal)?;
+        let operation_id = grant
+            .provider_operation_id
+            .as_deref()
+            .ok_or(RemoteEnrollmentFailure::Internal)?;
+        match self.observe_provider_operation(grant, operation_id).await {
+            Ok(ProviderObservation::Applied(provider)) => {
+                self.complete_provider_application(grant, provider, bound_fingerprint, now)
+                    .await
+            }
+            Ok(ProviderObservation::Absent) if now >= grant.expires_at_unix_ms => {
+                self.store
+                    .reject_remote_provider_operation(
+                        &grant.grant_id,
+                        operation_id,
+                        "expired_before_provider_mutation",
+                        now,
+                    )
+                    .await
+                    .map_err(map_transition_error)?;
+                Err(RemoteEnrollmentFailure::Gone)
+            }
+            Ok(ProviderObservation::Absent) => {
+                let capabilities = parse_capabilities(&request.capabilities)?;
+                let certificate_der =
+                    o3k_compute_agent::certificate_der(request.client_certificate_pem.as_bytes())
+                        .map_err(|_| RemoteEnrollmentFailure::BindingMismatch)?;
+                match self
+                    .join_provider_mutation(grant, &certificate_der, capabilities, operation_id)
+                    .await
+                {
+                    Ok(provider) => {
+                        self.complete_provider_application(grant, provider, bound_fingerprint, now)
+                            .await
                     }
-                } else {
-                    JoinMutationError::Unknown
+                    Err(JoinMutationError::Rejected { reason }) => {
+                        self.store
+                            .reject_remote_provider_operation(
+                                &grant.grant_id,
+                                operation_id,
+                                &reason,
+                                now,
+                            )
+                            .await
+                            .map_err(map_transition_error)?;
+                        Err(RemoteEnrollmentFailure::Conflict)
+                    }
+                    Err(JoinMutationError::Unknown) => {
+                        self.store
+                            .mark_remote_provider_unknown(&grant.grant_id, operation_id, now)
+                            .await
+                            .map_err(map_transition_error)?;
+                        Ok((
+                            RemoteJoinHttpState::Pending,
+                            RemoteJoinResultView {
+                                grant_id: grant.grant_id.clone(),
+                                state: "unknown".to_owned(),
+                                provider_id: None,
+                                operation_id: Some(operation_id.to_owned()),
+                            },
+                        ))
+                    }
                 }
-            })?;
-        Ok(provider.id)
+            }
+            Err(JoinMutationError::Rejected { .. }) => Err(RemoteEnrollmentFailure::Conflict),
+            Err(JoinMutationError::Unknown) => Err(RemoteEnrollmentFailure::Internal),
+        }
+    }
+
+    pub async fn reconcile_pending_grants(&self, now: u64) -> Result<(), RemoteEnrollmentFailure> {
+        let grants = self
+            .store
+            .list_remote_provider_pending_grants()
+            .await
+            .map_err(|_| RemoteEnrollmentFailure::Internal)?;
+        for grant in grants {
+            self.quarantine_pending_provider(&grant)
+                .await
+                .map_err(|_| RemoteEnrollmentFailure::Internal)?;
+            let Some(fingerprint) = grant.certificate_fingerprint_sha256.as_deref() else {
+                return Err(RemoteEnrollmentFailure::Internal);
+            };
+            self.validate_enrolled_tuple(&grant.agent_id, &grant.agent_epoch, fingerprint)
+                .await?;
+            let operation_id = grant
+                .provider_operation_id
+                .as_deref()
+                .ok_or(RemoteEnrollmentFailure::Internal)?;
+            match self.observe_provider_operation(&grant, operation_id).await {
+                Ok(ProviderObservation::Applied(provider)) => {
+                    self.complete_provider_application(&grant, provider, fingerprint, now)
+                        .await?;
+                }
+                Ok(ProviderObservation::Absent) if now >= grant.expires_at_unix_ms => {
+                    self.store
+                        .reject_remote_provider_operation(
+                            &grant.grant_id,
+                            operation_id,
+                            "expired_before_provider_mutation",
+                            now,
+                        )
+                        .await
+                        .map_err(map_transition_error)?;
+                }
+                Ok(ProviderObservation::Absent) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        target: "o3kd::remote_enrollment",
+                        grant_id = %grant.grant_id,
+                        "pending provider observation remains unresolved"
+                    );
+                    return Err(match error {
+                        JoinMutationError::Rejected { .. } => RemoteEnrollmentFailure::Conflict,
+                        JoinMutationError::Unknown => RemoteEnrollmentFailure::Internal,
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1144,6 +1506,13 @@ impl RemoteEnrollmentWorkflow for RemoteEnrollmentAdapter {
         let identity = self.identity()?;
         let _guard = self.lock.lock().await;
         let csr_sha256 = sha256_hex(request.csr_pem.as_bytes());
+        self.validate_init_admission(
+            identity,
+            &request.agent_id,
+            &request.agent_epoch,
+            &csr_sha256,
+        )
+        .await?;
         // The per-attempt credential authorizes exactly one attempt: any
         // changed tuple against an already-bound credential is rejected
         // before mutation.
@@ -1318,6 +1687,10 @@ impl RemoteEnrollmentWorkflow for RemoteEnrollmentAdapter {
         } else {
             None
         };
+        if let Some(fingerprint) = bound_fingerprint.as_deref() {
+            self.validate_enrolled_tuple(&grant.agent_id, &grant.agent_epoch, fingerprint)
+                .await?;
+        }
         match state {
             RemoteGrantState::Consumed => {
                 let bound_fingerprint =
@@ -1334,25 +1707,10 @@ impl RemoteEnrollmentWorkflow for RemoteEnrollmentAdapter {
                 ))
             }
             RemoteGrantState::ProviderPending => {
-                let operation_id = grant
-                    .provider_operation_id
-                    .clone()
-                    .ok_or(RemoteEnrollmentFailure::Internal)?;
-                let unknown = grant.provider_result.as_deref() == Some("unknown");
-                Ok((
-                    RemoteJoinHttpState::Pending,
-                    RemoteJoinResultView {
-                        grant_id: grant.grant_id.clone(),
-                        state: if unknown {
-                            "unknown"
-                        } else {
-                            "provider_pending"
-                        }
-                        .to_owned(),
-                        provider_id: None,
-                        operation_id: Some(operation_id),
-                    },
-                ))
+                let bound_fingerprint =
+                    bound_fingerprint.ok_or(RemoteEnrollmentFailure::Internal)?;
+                self.reconcile_pending_join(&grant, &request, &bound_fingerprint, now)
+                    .await
             }
             RemoteGrantState::ProviderApplied => {
                 // The applied mutation was recorded but completion was not
@@ -1893,7 +2251,7 @@ mod tests {
         pkey::{PKey, Private},
         x509::{X509, X509Extension, X509NameBuilder, X509Req},
     };
-    use std::sync::Mutex;
+    use std::{collections::BTreeSet, sync::Mutex};
     use uuid::Uuid;
 
     #[test]
@@ -2211,6 +2569,33 @@ mod tests {
         o3k_native_api::VerifiedPeerIdentity {
             certificate_fingerprint: fingerprint.to_owned(),
         }
+    }
+
+    async fn mutate_provider(
+        adapter: &RemoteEnrollmentAdapter,
+        grant_id: &str,
+        identity: &EnrollmentIdentity,
+        certificate: &RemoteCertificateView,
+        operation: &str,
+    ) -> String {
+        let grant = adapter
+            .store
+            .get_remote_grant(grant_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let request = join_request(grant_id, identity, &certificate.client_certificate_pem);
+        adapter
+            .join_provider_mutation(
+                &grant,
+                &o3k_compute_agent::certificate_der(certificate.client_certificate_pem.as_bytes())
+                    .unwrap(),
+                parse_capabilities(&request.capabilities).unwrap(),
+                operation,
+            )
+            .await
+            .ok()
+            .expect("provider mutation should succeed in crash-window setup")
     }
 
     #[tokio::test]
@@ -2538,6 +2923,197 @@ mod tests {
             .await
     }
 
+    async fn assert_existing_agent_heartbeat_and_dispatch(
+        adapter: &RemoteEnrollmentAdapter,
+        identity: &EnrollmentIdentity,
+        certificate: &RemoteCertificateView,
+        sequence: u64,
+    ) {
+        let request = join_request(
+            "00000000-0000-4000-8000-000000000001",
+            identity,
+            &certificate.client_certificate_pem,
+        );
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(2);
+        adapter
+            .agents
+            .register_authenticated_connection(
+                &o3k_compute_agent::proto::RegisterRequest {
+                    agent_id: identity.agent_id().to_owned(),
+                    agent_epoch: identity.agent_epoch().to_owned(),
+                    software_version: "fencing-test".to_owned(),
+                    host_label: identity.agent_id().to_owned(),
+                    supported_versions: vec![o3k_compute_agent::PROTOCOL_VERSION],
+                    capabilities: Some(parse_capabilities(&request.capabilities).unwrap()),
+                },
+                &o3k_compute_agent::certificate_der(certificate.client_certificate_pem.as_bytes())
+                    .unwrap(),
+                sender,
+            )
+            .await
+            .unwrap();
+        adapter
+            .agents
+            .heartbeat(&o3k_compute_agent::proto::Heartbeat {
+                agent_id: identity.agent_id().to_owned(),
+                agent_epoch: identity.agent_epoch().to_owned(),
+                sequence,
+                state: o3k_compute_agent::proto::AdministrativeState::Enabled as i32,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let operation_id = Uuid::new_v4().to_string();
+        let mut command = o3k_compute_agent::build_lifecycle_command(
+            o3k_compute_agent::LifecycleCommand::Inspect,
+            identity.agent_id(),
+            identity.agent_epoch(),
+            &operation_id,
+            "00000000-0000-4000-8000-000000000002",
+        )
+        .unwrap();
+        command.command_id = Uuid::new_v4().to_string();
+        command.idempotency_key = Uuid::new_v4().to_string();
+        adapter
+            .agents
+            .dispatch_command(command.clone())
+            .await
+            .unwrap();
+        let response = receiver.recv().await.unwrap().unwrap();
+        assert!(matches!(
+            response.body,
+            Some(o3k_compute_agent::proto::control_response::Body::Command(received))
+                if received.command_id == command.command_id
+        ));
+    }
+
+    #[tokio::test]
+    async fn conflicting_init_rejects_before_grant_or_provider_mutation() {
+        for changed_epoch in [false, true] {
+            let (store, adapter, _signer) = context().await;
+            let (_credential, grant_id, identity, certificate) =
+                certificate_bound_host(&adapter, "agent-a", "epoch-1", 100).await;
+            adapter
+                .join(
+                    &peer(&certificate.client_certificate_sha256),
+                    join_request(&grant_id, &identity, &certificate.client_certificate_pem),
+                    200,
+                )
+                .await
+                .unwrap();
+            assert_existing_agent_heartbeat_and_dispatch(&adapter, &identity, &certificate, 1)
+                .await;
+            let bootstrap = store.get_bootstrap_state("default").await.unwrap().unwrap();
+            let providers = adapter.placement.providers().await.unwrap();
+            let changed = EnrollmentIdentity::generate(
+                "agent-a",
+                if changed_epoch { "epoch-2" } else { "epoch-1" },
+            )
+            .unwrap();
+            let credential = mint(&adapter, None, None, Some(3600), 300).await;
+            let result = adapter
+                .init(
+                    &credential,
+                    RemoteInitRequest {
+                        agent_id: changed.agent_id().to_owned(),
+                        agent_epoch: changed.agent_epoch().to_owned(),
+                        csr_pem: changed.csr_pem().to_vec().pipe_utf8(),
+                    },
+                    400,
+                )
+                .await;
+            assert!(matches!(result, Err(RemoteEnrollmentFailure::Conflict)));
+            let after = store.get_bootstrap_state("default").await.unwrap().unwrap();
+            assert_eq!(after, bootstrap);
+            assert_eq!(adapter.placement.providers().await.unwrap(), providers);
+            assert_existing_agent_heartbeat_and_dispatch(&adapter, &identity, &certificate, 2)
+                .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn conflicting_join_rejects_before_provider_or_placement_mutation() {
+        for changed_epoch in [false, true] {
+            let (store, adapter, _signer) = context().await;
+            let (_credential, grant_id, identity, certificate) =
+                certificate_bound_host(&adapter, "agent-a", "epoch-1", 100).await;
+            adapter
+                .join(
+                    &peer(&certificate.client_certificate_sha256),
+                    join_request(&grant_id, &identity, &certificate.client_certificate_pem),
+                    200,
+                )
+                .await
+                .unwrap();
+            assert_existing_agent_heartbeat_and_dispatch(&adapter, &identity, &certificate, 1)
+                .await;
+            let bootstrap = store.get_bootstrap_state("default").await.unwrap().unwrap();
+            let providers = adapter.placement.providers().await.unwrap();
+            let block = adapter
+                .building_blocks()
+                .get(&block_id_for_agent("agent-a"))
+                .await
+                .unwrap()
+                .map(|view| view.block);
+            let changed = EnrollmentIdentity::generate(
+                "agent-a",
+                if changed_epoch { "epoch-2" } else { "epoch-1" },
+            )
+            .unwrap();
+            let credential = mint(&adapter, None, None, Some(3600), 300).await;
+            let credential_record = adapter
+                .store
+                .get_remote_credential(credential.split('.').next().unwrap())
+                .await
+                .unwrap()
+                .unwrap();
+            let (_, grant) = adapter
+                .create_grant(
+                    &credential_record,
+                    "agent-a",
+                    changed.agent_epoch(),
+                    &sha256_hex(changed.csr_pem()),
+                    400,
+                )
+                .await
+                .unwrap();
+            let changed_certificate =
+                issue_certificate(&adapter, &credential, &grant.grant_id, &changed, 500).await;
+            let result = adapter
+                .join(
+                    &peer(&changed_certificate.client_certificate_sha256),
+                    join_request(
+                        &grant.grant_id,
+                        &changed,
+                        &changed_certificate.client_certificate_pem,
+                    ),
+                    600,
+                )
+                .await;
+            assert!(matches!(result, Err(RemoteEnrollmentFailure::Conflict)));
+            let after = store.get_bootstrap_state("default").await.unwrap().unwrap();
+            assert_eq!(after, bootstrap);
+            assert_eq!(adapter.placement.providers().await.unwrap(), providers);
+            assert_eq!(
+                adapter
+                    .building_blocks()
+                    .get(&block_id_for_agent("agent-a"))
+                    .await
+                    .unwrap()
+                    .map(|view| view.block),
+                block
+            );
+            let changed_grant = store
+                .get_remote_grant(&grant.grant_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(changed_grant.state, "certificate_bound");
+            assert_existing_agent_heartbeat_and_dispatch(&adapter, &identity, &certificate, 2)
+                .await;
+        }
+    }
+
     #[tokio::test]
     async fn join_rejects_every_binding_mismatch_before_mutation() {
         let (store, adapter, _signer) = context().await;
@@ -2708,7 +3284,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(http, RemoteJoinHttpState::Pending);
+        assert_eq!(http, RemoteJoinHttpState::Completed);
     }
 
     #[tokio::test]
@@ -2722,8 +3298,10 @@ mod tests {
             .begin_remote_provider_operation(&grant_id, &operation, 300)
             .await
             .unwrap();
+        let provider =
+            mutate_provider(&adapter, &grant_id, &identity, &certificate, &operation).await;
         store
-            .record_remote_provider_applied(&grant_id, &operation, "provider-a", 400)
+            .record_remote_provider_applied(&grant_id, &operation, &provider, 400)
             .await
             .unwrap();
         assert_retry_binding_mismatches(
@@ -2904,7 +3482,170 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pending_and_unknown_join_results_are_explicit_and_never_duplicated() {
+    async fn pending_retry_observes_applied_provider_after_rehydration_without_duplicating() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("o3k.sqlite");
+        let store = Arc::new(O3kStore::connect_sqlite_file(&database).await.unwrap());
+        store
+            .upsert_bootstrap_state(&BootstrapStateRecord {
+                state_id: "default".to_owned(),
+                generation: 1,
+                phase: "initialized".to_owned(),
+                cloud_identity_id: "cloud-default".to_owned(),
+                cloud_profile_id: "default".to_owned(),
+                enrolled_agents: "{}".to_owned(),
+                enrolled_agent_epochs: "{}".to_owned(),
+                revoked_agents: "{}".to_owned(),
+                updated_at: Utc::now().to_rfc3339(),
+            })
+            .await
+            .unwrap();
+        let placement = PlacementLedger::open(directory.path().join("placement"), store.clone())
+            .await
+            .unwrap();
+        let (ca_key, ca_cert) = test_ca();
+        let signer = Arc::new(FakeSigner {
+            ca_key,
+            ca_cert,
+            fail: Mutex::new(None),
+            durable_results: Mutex::new(std::collections::HashMap::new()),
+        });
+        let adapter = Arc::new(RemoteEnrollmentAdapter {
+            store: store.clone(),
+            placement,
+            agents: Arc::new(o3k_compute_agent::NodeRegistry::default()),
+            locations: o3k_kernel::LocationRegistry::default(),
+            signer: Some(signer.clone()),
+            identity: Some(InstallationIdentity::fixed("install-test", "site-test")),
+            bootstrap_secret: Some("secret".to_owned()),
+            lock: Arc::new(tokio::sync::Mutex::new(())),
+            readiness: o3k_api::AppState::new(),
+        });
+        let (_credential, grant_id, identity, certificate) =
+            certificate_bound_host(&adapter, "agent-a", "epoch-1", 100).await;
+        let request = join_request(&grant_id, &identity, &certificate.client_certificate_pem);
+        let operation = provider_operation_id(&grant_id);
+        store
+            .begin_remote_provider_operation(&grant_id, &operation, 200)
+            .await
+            .unwrap();
+        let grant = store.get_remote_grant(&grant_id).await.unwrap().unwrap();
+        let provider = adapter
+            .join_provider_mutation(
+                &grant,
+                &o3k_compute_agent::certificate_der(certificate.client_certificate_pem.as_bytes())
+                    .unwrap(),
+                parse_capabilities(&request.capabilities).unwrap(),
+                &operation,
+            )
+            .await
+            .ok()
+            .expect("provider mutation failed");
+        drop(adapter);
+        drop(store);
+
+        let store = Arc::new(O3kStore::connect_sqlite_file(&database).await.unwrap());
+        let placement = PlacementLedger::open(directory.path().join("placement"), store.clone())
+            .await
+            .unwrap();
+        let adapter = Arc::new(RemoteEnrollmentAdapter {
+            store: store.clone(),
+            placement,
+            agents: Arc::new(o3k_compute_agent::NodeRegistry::default()),
+            locations: o3k_kernel::LocationRegistry::default(),
+            signer: Some(signer),
+            identity: Some(InstallationIdentity::fixed("install-test", "site-test")),
+            bootstrap_secret: Some("secret".to_owned()),
+            lock: Arc::new(tokio::sync::Mutex::new(())),
+            readiness: o3k_api::AppState::new(),
+        });
+        rehydrate_agents(&store, &adapter.agents).await;
+        let candidates = adapter
+            .placement
+            .candidates(&o3k_placement::CandidateRequest {
+                resources: BTreeMap::from([("VCPU".to_owned(), 1)]),
+                limit: 10,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(candidates.is_empty(), "pending provider became schedulable");
+        adapter.reconcile_pending_grants(300).await.unwrap();
+        assert_eq!(
+            store
+                .get_remote_grant(&grant_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            "consumed"
+        );
+        let (http, result) = adapter
+            .join(
+                &peer(&certificate.client_certificate_sha256),
+                request.clone(),
+                300,
+            )
+            .await
+            .unwrap();
+        assert_eq!(http, RemoteJoinHttpState::Completed);
+        assert_eq!(result.state, "consumed");
+        assert_eq!(result.provider_id, Some(provider));
+        assert_eq!(adapter.placement.providers().await.unwrap().len(), 1);
+        let grant = store.get_remote_grant(&grant_id).await.unwrap().unwrap();
+        assert_eq!(grant.state, "consumed");
+        let candidates = adapter
+            .placement
+            .candidates(&o3k_placement::CandidateRequest {
+                resources: BTreeMap::from([("VCPU".to_owned(), 1)]),
+                limit: 10,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(candidates.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn pending_retry_proves_absent_before_original_mutation() {
+        let (store, adapter, _signer) = context().await;
+        let (_credential, grant_id, identity, certificate) =
+            certificate_bound_host(&adapter, "agent-a", "epoch-1", 100).await;
+        let operation = provider_operation_id(&grant_id);
+        store
+            .begin_remote_provider_operation(&grant_id, &operation, 200)
+            .await
+            .unwrap();
+        let (http, result) = adapter
+            .join(
+                &peer(&certificate.client_certificate_sha256),
+                join_request(&grant_id, &identity, &certificate.client_certificate_pem),
+                300,
+            )
+            .await
+            .unwrap();
+        assert_eq!(http, RemoteJoinHttpState::Completed);
+        assert_eq!(result.state, "consumed");
+        assert_eq!(adapter.placement.providers().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn pending_grant_is_not_expired_before_outcome_observation() {
+        let (store, adapter, _signer) = context().await;
+        let (_credential, grant_id, _identity, _certificate) =
+            certificate_bound_host(&adapter, "agent-a", "epoch-1", 100).await;
+        let operation = provider_operation_id(&grant_id);
+        store
+            .begin_remote_provider_operation(&grant_id, &operation, 200)
+            .await
+            .unwrap();
+        store.expire_remote_grants(i64::MAX as u64).await.unwrap();
+        let grant = store.get_remote_grant(&grant_id).await.unwrap().unwrap();
+        assert_eq!(grant.state, "provider_pending");
+    }
+
+    #[tokio::test]
+    async fn pending_and_unknown_join_retries_observe_before_provider_mutation() {
         let (store, adapter, _signer) = context().await;
         let (credential, grant_id, identity, certificate) =
             certificate_bound_host(&adapter, "agent-a", "epoch-1", 100).await;
@@ -2923,17 +3664,12 @@ mod tests {
             .await
             .unwrap();
         let (http, view) = adapter.join(&peer_ok, request.clone(), 500).await.unwrap();
-        assert_eq!(http, RemoteJoinHttpState::Pending);
-        assert_eq!(view.state, "unknown");
+        assert_eq!(http, RemoteJoinHttpState::Completed);
+        assert_eq!(view.state, "consumed");
         assert_eq!(view.operation_id, Some(operation.clone()));
 
-        // A pending intent is never started twice: retrying a pending (not
-        // unknown) operation returns its durable state and starts nothing.
-        store
-            .reject_remote_provider_operation(&grant_id, &operation, "test_reset", 550)
-            .await
-            .unwrap();
-        // Rejected is terminal; use a fresh grant for the pending arm.
+        // A pending intent with no durable provider or block is safe to run
+        // once after observation; its provider identity remains deterministic.
         let (_credential2, grant_id2, identity2, certificate2) =
             certificate_bound_host(&adapter, "agent-b", "epoch-1", 600).await;
         let operation2 = provider_operation_id(&grant_id2);
@@ -2949,12 +3685,15 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(http, RemoteJoinHttpState::Pending);
-        assert_eq!(view.state, "provider_pending");
+        assert_eq!(http, RemoteJoinHttpState::Completed);
+        assert_eq!(view.state, "consumed");
         let providers = adapter.placement.providers().await.unwrap();
-        assert!(
-            providers.iter().all(|provider| provider.id != "agent-b"),
-            "a pending replay must not start a second provider operation"
+        assert_eq!(
+            providers
+                .iter()
+                .filter(|provider| provider.id == "agent-b")
+                .count(),
+            1
         );
         let _ = credential;
     }
@@ -2970,8 +3709,10 @@ mod tests {
             .begin_remote_provider_operation(&grant_id, &operation, 300)
             .await
             .unwrap();
+        let provider =
+            mutate_provider(&adapter, &grant_id, &identity, &certificate, &operation).await;
         store
-            .record_remote_provider_applied(&grant_id, &operation, "provider-a", 400)
+            .record_remote_provider_applied(&grant_id, &operation, &provider, 400)
             .await
             .unwrap();
         let (http, view) = adapter
@@ -2984,7 +3725,7 @@ mod tests {
             .unwrap();
         assert_eq!(http, RemoteJoinHttpState::Completed);
         assert_eq!(view.state, "consumed");
-        assert_eq!(view.provider_id, Some("provider-a".to_owned()));
+        assert_eq!(view.provider_id, Some("agent-a".to_owned()));
         let grant = store.get_remote_grant(&grant_id).await.unwrap().unwrap();
         assert_eq!(grant.state, "consumed");
     }
@@ -3614,6 +4355,32 @@ mod tests {
         let still_draining = store.get_building_block(&block_id).await.unwrap().unwrap();
         assert_eq!(
             still_draining.block().unwrap().state,
+            BuildingBlockState::Draining
+        );
+        let provider_before = adapter.placement.provider("agent-a").await.unwrap();
+        let (http, _) = adapter
+            .join(
+                &peer(&certificate.client_certificate_sha256),
+                join_request(&grant_id, &identity, &certificate.client_certificate_pem),
+                700,
+            )
+            .await
+            .unwrap();
+        assert_eq!(http, RemoteJoinHttpState::Completed);
+        assert_eq!(
+            adapter.placement.provider("agent-a").await.unwrap(),
+            provider_before,
+            "consumed replay must not re-enable a draining provider"
+        );
+        assert_eq!(
+            store
+                .get_building_block(&block_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .block()
+                .unwrap()
+                .state,
             BuildingBlockState::Draining
         );
 

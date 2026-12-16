@@ -2100,7 +2100,35 @@ pub async fn build_composition_with_guard(
         network_reader,
     )?;
     let lifecycle_lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+    let enrollment_signer = std::env::var_os("O3K_ENROLLMENT_SIGNER").map(|path| {
+        Arc::new(o3k_compute_agent::UnixSocketEnrollmentSigner::new(path))
+            as Arc<dyn o3k_compute_agent::EnrollmentSigner>
+    });
+    let remote_enrollment = Arc::new(crate::native_adapters::RemoteEnrollmentAdapter {
+        store: store.clone(),
+        placement: placement.clone(),
+        agents: std::sync::Arc::new(registry.clone()),
+        locations: native_locations.clone(),
+        signer: enrollment_signer,
+        identity: Some(
+            crate::native_adapters::InstallationIdentity::from_data_dir(&config.data_dir).map_err(
+                |error| format!("remote enrollment installation identity failed: {error:?}"),
+            )?,
+        ),
+        bootstrap_secret: config
+            .bootstrap_secret()
+            .map(|secret| secret.expose().to_owned()),
+        lock: lifecycle_lock.clone(),
+        readiness: state.clone(),
+    });
+    remote_enrollment
+        .reconcile_pending_grants(unix_time_millis())
+        .await
+        .map_err(|error| format!("remote enrollment reconciliation failed: {error:?}"))?;
     let native_state = native_state
+        .with_remote_enrollment_workflow(remote_enrollment.clone())
+        .with_remote_credential_authority(remote_enrollment.clone())
+        .with_host_replacement_workflow(remote_enrollment.clone())
         .with_bootstrap_workflow(std::sync::Arc::new(
             crate::native_adapters::BootstrapAdapter {
                 store: store.clone(),

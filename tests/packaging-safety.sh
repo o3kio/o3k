@@ -41,14 +41,19 @@ if bash "$ROOT_DIR/packaging/install.sh" --role compute --profile libvirt \
 fi
 [[ ! -e "$WORK_DIR/compute-prefix" && ! -e "$WORK_DIR/compute-data" && ! -e "$WORK_DIR/compute-config" ]]
 
-# The remote mTLS listener is proposed but not enabled until its enrollment
-# amendment and orchestration are accepted.
+# Reviewed remote-enrollment wiring is explicit and opt-in. Keep the guard
+# anchored to the production TLS/config entry points and all three canonical
+# authorities so an unintended listener cannot pass through a stale negative
+# grep, while the accepted composition wiring remains valid.
 ! grep -Fq 'O3K_API_TLS_LISTEN_ADDR=0.0.0.0:50051' "$ROOT_DIR/packaging/install.sh"
 grep -Fq 'remote authenticated listener remains disabled' "$ROOT_DIR/packaging/install.sh"
-! grep -Fq 'remote_listener::from_environment' "$ROOT_DIR/bins/o3kd/src/main.rs"
-! grep -Fq '.with_remote_enrollment_workflow(' "$ROOT_DIR/bins/o3kd/src/composition/mod.rs"
-! grep -Fq '.with_remote_credential_authority(' "$ROOT_DIR/bins/o3kd/src/composition/mod.rs"
-! grep -Fq '.with_host_replacement_workflow(' "$ROOT_DIR/bins/o3kd/src/composition/mod.rs"
+! grep -Fq 'O3K_EA_REMOTE_ENROLLMENT=1' "$ROOT_DIR/packaging/install.sh"
+grep -Fq 'tls_configurations_from_environment' "$ROOT_DIR/bins/o3kd/src/main.rs"
+grep -Fq 'remote_listener::serve' "$ROOT_DIR/bins/o3kd/src/main.rs"
+grep -Fq 'remote_enrollment_opted_in' "$ROOT_DIR/bins/o3kd/src/remote_listener.rs"
+grep -Fq '.with_remote_enrollment_workflow(' "$ROOT_DIR/bins/o3kd/src/composition/mod.rs"
+grep -Fq '.with_remote_credential_authority(' "$ROOT_DIR/bins/o3kd/src/composition/mod.rs"
+grep -Fq '.with_host_replacement_workflow(' "$ROOT_DIR/bins/o3kd/src/composition/mod.rs"
 
 BINARY="${O3K_PACKAGING_BINARY:-${ROOT_DIR}/target/debug/o3kd}"
 if [[ ! -x "$BINARY" ]]; then
