@@ -1086,6 +1086,24 @@ impl NodeRegistry {
                 }
             }
         };
+        if !matches!(&send_result, Ok(Ok(()))) {
+            // A terminal ack and dispatch failure may become ready together.
+            // Drain only the events already queued at this point, without
+            // starving either branch under a continuous event stream.
+            let queued = events.len();
+            for _ in 0..=queued {
+                match events.try_recv() {
+                    Ok(event) => {
+                        if let Some(outcome) = terminal_outcome(event) {
+                            return outcome;
+                        }
+                    }
+                    Err(broadcast::error::TryRecvError::Empty)
+                    | Err(broadcast::error::TryRecvError::Closed) => break,
+                    Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+                }
+            }
+        }
         send_result.map_err(|_| {
             AgentError::Protocol(
                 "artifact transfer send timeout; the control stream is stalled".to_owned(),
@@ -6621,9 +6639,6 @@ mod tests {
                     Some(proto::control_response::Body::ArtifactChunk(_))
                 ) {
                     continued_chunks += 1;
-                    if continued_chunks == 16 {
-                        break;
-                    }
                 }
             }
             Ok::<usize, AgentError>(continued_chunks)
@@ -6648,6 +6663,75 @@ mod tests {
             continued_chunks < 32,
             "dispatch continued for {continued_chunks} chunks after terminal rejection"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn artifact_simultaneous_commit_outranks_send_error()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for index in 0..32 {
+            let registry = NodeRegistry::default();
+            registry.register(&register("node", "epoch")).await?;
+            let (mut offer, _) = test_artifact_offer("node");
+            offer.transfer_id = format!("simultaneous-commit-{index}");
+            let dispatch_registry = registry.clone();
+            let expected = offer.clone();
+            let dispatch = async move {
+                publish_test_artifact_ack(
+                    &dispatch_registry,
+                    &expected,
+                    o3k_provider::ArtifactTransferState::Committed,
+                    expected.chunk_count,
+                );
+                Err(AgentError::Protocol(
+                    "agent control stream is closed".to_owned(),
+                ))
+            };
+            let ack = registry
+                .dispatch_artifact_and_wait_inner(&offer, Duration::from_secs(1), |_| dispatch)
+                .await?;
+            assert_eq!(ack.transfer_id, offer.transfer_id);
+            assert_eq!(ack.state, o3k_provider::ArtifactTransferState::Committed);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn artifact_simultaneous_rejection_outranks_send_error()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for index in 0..32 {
+            let registry = NodeRegistry::default();
+            registry.register(&register("node", "epoch")).await?;
+            let (mut offer, _) = test_artifact_offer("node");
+            offer.transfer_id = format!("simultaneous-rejection-{index}");
+            let dispatch_registry = registry.clone();
+            let expected = offer.clone();
+            let dispatch = async move {
+                publish_test_artifact_ack(
+                    &dispatch_registry,
+                    &expected,
+                    o3k_provider::ArtifactTransferState::Rejected,
+                    0,
+                );
+                Err(AgentError::Protocol(
+                    "agent control stream is closed".to_owned(),
+                ))
+            };
+            let result = registry
+                .dispatch_artifact_and_wait_inner(&offer, Duration::from_secs(1), |_| dispatch)
+                .await;
+            let error = match result {
+                Ok(_) => return Err("simultaneous rejection unexpectedly committed".into()),
+                Err(error) => error,
+            };
+            assert!(
+                matches!(
+                    error,
+                    AgentError::Protocol(ref message) if message == "agent rejected artifact transfer"
+                ),
+                "iteration {index} returned the wrong outcome: {error:?}"
+            );
+        }
         Ok(())
     }
 
