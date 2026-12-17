@@ -33,10 +33,11 @@ The owner-directed current release objective is:
 Early Access work is in progress under
 [ADR-0191](adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md),
 [ADR-0196](adr/ADR-0196-owner-directed-ea-security-review-gate-removal.md), and
-[SPEC-0052](specs/SPEC-0052-early-access-profile-and-acceptance.md). No public
-Early Access release exists and customer deployment remains prohibited until
-the exact authenticated release passes the SPEC-0052 acceptance gate and the
-owner approves publication.
+[SPEC-0052](specs/SPEC-0052-early-access-profile-and-acceptance.md). No Early
+Access release exists; the legacy `v0.2.0-alpha.2` public GitHub prerelease is
+superseded, test-use-only, and not a current support claim. Customer
+deployment remains prohibited until the exact authenticated release passes the
+SPEC-0052 acceptance gate and the owner approves publication.
 
 This document must not be read as a claim that the full Cloud Kernel,
 production HA, PostgreSQL, native Cinder, federation, managed databases,
@@ -114,8 +115,8 @@ The internal service registry is designed to describe:
 The Keystone catalog is the OpenStack-compatible projection of selected
 verified endpoint data.
 
-A public dynamic O3K-native service-registry API is not required by the first
-alpha.
+A public dynamic O3K-native service-registry API was not required by the
+historical first alpha.
 
 ### Quotas and limits
 
@@ -265,7 +266,7 @@ Native volumes are later and do not block the first guest.
 
 ### Networking
 
-First alpha:
+Historical first-alpha baseline:
 
 - flat provider network;
 - IPv4 subnet/allocation/gateway/DNS validation;
@@ -274,7 +275,7 @@ First alpha:
 - stateful fake provider;
 - real TAP/bridge/DHCP/binding/connectivity evidence.
 
-Not in first alpha:
+Not in the historical first alpha:
 
 - routers;
 - floating IP;
@@ -299,7 +300,7 @@ Not in first alpha:
 - immutable dependency snapshots;
 - libvirt/KVM through `o3k-compute` and local `qemu:///system`;
 - image/base/overlay/config-drive realization;
-- config-drive/cloud-init as first-alpha metadata mechanism;
+- config-drive/cloud-init as the historical first-alpha metadata mechanism;
 - bounded console;
 - persisted desired/observed state;
 - idempotent lifecycle/no duplicate provider resource;
@@ -497,9 +498,10 @@ Privileged evidence is staged:
 - restart/failure matrix;
 - release gate.
 
-## First-alpha exit criteria
+## Historical first-alpha exit criteria
 
-The first native alpha is ready only when evidence proves the already-declared:
+The historical first native alpha was ready only when evidence proved the
+already-declared:
 
 - identity/image/network/capacity/compute compatibility profile;
 - portable success/failure/restart/compensation/duplicate/unknown-outcome paths;

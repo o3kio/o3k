@@ -1,7 +1,9 @@
 schema_version: 2
 status_kind: authoritative-current-state
+# source_commit records the resolvable protected base commit this reconciled
+# record is anchored to; a file cannot cite its own post-commit SHA.
 source_commit: 8d5a678fd4558afa334ff82381569fd728aa9880
-updated_at: 2026-12-17
+updated_at: "2026-12-17T00:00:00Z"
 milestones:
   p15:
     status: completed
@@ -64,11 +66,14 @@ release_context: >-
   under ADR-0191 (as amended by ADR-0196) and SPEC-0052 for Ubuntu 24.04 LTS,
   one active controller, PostgreSQL 16, KVM/libvirt, and one to three
   hypervisors. Early Access implementation and qualification-candidate
-  (`v0.4.1-rc.N`) work is in progress. No public alpha or Early Access
-  (v0.4.1) release has been published, and customer deployment remains
-  prohibited. Publication requires every SPEC-0052 section 8 acceptance check
-  on the exact authenticated release artifact, protected review and required
-  CI, and explicit owner release GO; ADR-0196 removes the separate independent
+  (`v0.4.1-rc.N`) work is in progress. There is no current supported public
+  release and no Early Access (v0.4.1) release. The legacy v0.2.0-alpha.2
+  public GitHub prerelease (published 2026-08-15) is superseded,
+  test-use-only, and not a current support claim; the v0.2.0-alpha.* track is
+  not current maturity. Customer deployment remains prohibited. Publication
+  requires every SPEC-0052 section 8 acceptance check on the exact
+  authenticated release artifact, protected review and required CI, and
+  explicit owner release GO; ADR-0196 removes the separate independent
   security-review prerequisite. The historical v0.2.0-alpha.1 libvirt TestLab
   candidate at 952dcf9c4a1ae958996e4ae9444763e5524eddc5 remains rejected and
   ineligible for release. docs/release-tracker.md remains the historical
@@ -248,10 +253,12 @@ profiles:
       commit on the trusted KVM/libvirt host, and issue #88 is closed with
       the aggregate `resource-leak-result.json` reporting `status: passed`
       (zero owned leaks, zero inconsistencies, zero foreign-state changes).
-      The first native ephemeral-root alpha (SPEC-0025 step 8) remains
-      open: clean Ubuntu/Debian installs, a measured real-libvirt
-      benchmark, independent human review, and release-gate execution are
-      still outstanding.
+      The historical first native ephemeral-root alpha gate (SPEC-0025 step
+      8) remains open as historical profile context: clean Ubuntu/Debian
+      installs, a measured real-libvirt benchmark, independent human review,
+      and release-gate execution were outstanding for that alpha. The current
+      release objective is the separate ADR-0191/SPEC-0052 Early Access
+      profile.
     source_commit: 519517e5bd217b08ba1b5e6957f996040fd8fbac
     portable_evidence:
       - name: cargo-workspace-all-features-tests
@@ -418,9 +425,11 @@ profiles:
           In-guest serial-console marker is unreliable on the test host;
           diagnostic-only and never promoted; belongs to issue #435.
     release_relevance: >-
-      Non-blocking for the native first alpha (SPEC-0023/SPEC-0024:
-      release_blocking_for_first_alpha: false). Evidence and release claims
-      are profile-scoped and must never be read as native alpha readiness.
+      Non-blocking for the historical native first alpha gate
+      (SPEC-0023/SPEC-0024: release_blocking_for_first_alpha: false);
+      historical context only. Evidence and release claims are profile-scoped
+      and must never be read as native alpha readiness or Early Access
+      readiness.
     blockers:
       - guest-level consumption proof (issue #435)
       - live-run inspection of foreign systemd Cinder scheduler/volume interactions (external-cinder-goal-reconciliation.md)
@@ -431,7 +440,7 @@ profiles:
       independent.
     explicitly_unproven_claims:
       - O3K-implemented Cinder (external-hosted only in this profile)
-      - native alpha readiness (see native-rust-testlab)
+      - native alpha readiness (historical; see native-rust-testlab)
       - boot from volume
       - production SLA or HA
       - broad OpenStack compatibility
@@ -470,9 +479,9 @@ profiles:
       - name: edge-full-profile
         state: not-proven
     release_relevance: >-
-      No release claim. Not release-blocking for the first native alpha;
-      any future edge release requires its own profile gate with the
-      evidence listed below.
+      No release claim. Not release-blocking for the historical first native
+      alpha objective; any future edge release requires its own profile gate
+      with the evidence listed below.
     blockers:
       - multi-host inventory, scheduling, and Placement allocations across 10-20 hypervisors
       - host enrollment, epoch fencing, heartbeat, reconnect, and resync

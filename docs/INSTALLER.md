@@ -1,41 +1,36 @@
-# One-line O3K TestLab installer (historical)
+# O3K installer and packaging guide
 
-> **Release status:** This page documents the existing TestLab/v0.4.0
-> test-use installer. The Early Access runtime and installer are implemented;
-> `v0.4.1-rc.N` is qualification-only and must only be installed in an
-> isolated qualification environment. Customer deployment remains prohibited
-> until exact-artifact acceptance and owner GO. ADR-0196 removes the separate
-> EA independent-security-review prerequisite while retaining protected
-> review, technical security checks, and exact-artifact evidence.
-> See the [Early Access operator guide](operator/EARLY_ACCESS.md) and
-> [SPEC-0052](specs/SPEC-0052-early-access-profile-and-acceptance.md).
+> **Release status:** The current gated installation path is the owner-directed
+> Early Access profile under ADR-0191 (as amended by ADR-0196) and SPEC-0052.
+> There is no current supported public release and no Early Access (`v0.4.1`)
+> release. `v0.4.1-rc.N` candidates are qualification-only and must only be
+> installed in an isolated qualification environment; customer deployment
+> remains prohibited until exact-artifact acceptance and owner GO. The legacy
+> `v0.2.0-alpha.2` public GitHub prerelease is superseded, test-use-only, and
+> not a current support claim; `v0.4.0` remains immutable and test-use-only.
+> For the current Early Access installation flow, exact-artifact command
+> (usable only after an authenticated candidate is published), and operator
+> procedures, see the [Early Access operator guide](operator/EARLY_ACCESS.md)
+> and [SPEC-0052](specs/SPEC-0052-early-access-profile-and-acceptance.md).
+> Do not use the TestLab/C1 installer or the historical alpha installer below
+> as a substitute for the Early Access profile.
 >
-> ```sh
-> curl -fsSL https://github.com/o3kio/o3k/releases/download/v0.4.1/install.sh | sudo sh -
-> ```
->
-> That command is a release target only. No customer deployment is authorized
-> until the exact artifact passes the SPEC-0052 acceptance gate and the owner
-> records GO. Do not use the TestLab/C1 installer as a substitute for the EA
-> profile. v0.4.0 remains immutable and test-use-only.
+> Sections below retained from the TestLab/v0.4.0 one-line installer are
+> historical/test-use context unless they explicitly describe an Early Access
+> contract. When this document and the Early Access operator guide differ for
+> installation, the Early Access guide and SPEC-0052 govern.
 
-On a clean supported Linux VM, this is the entire install:
+## Historical TestLab alpha installer (superseded; not current)
 
-```sh
-curl -sfL https://get.o3k.io | sudo sh -
-```
-
-`get.o3k.io` is only a convenience 302 redirect to the official GitHub
-Release asset. The canonical direct alpha URL is:
-
-```sh
-curl -sfL https://github.com/o3kio/o3k/releases/download/v0.2.0-alpha.2/install.sh | sudo sh -
-```
-
-The future stable URL will be
-`https://github.com/o3kio/o3k/releases/latest/download/install.sh` —
-it is **not** the alpha source and must not be used before a stable release
-exists.
+> **Historical only — superseded.** The `get.o3k.io` /
+> `v0.2.0-alpha.2` libvirt TestLab alpha instructions formerly in this section
+> are not a current installer or support path. They are retained as historical
+> context and must not be used as current installation instructions. The
+> historical alpha convenience redirect `get.o3k.io` resolved to
+> `https://github.com/o3kio/o3k/releases/download/v0.2.0-alpha.2/install.sh`;
+> no runnable alpha install command is promoted here. The future stable URL
+> `https://github.com/o3kio/o3k/releases/latest/download/install.sh` is not an
+> alpha source and must not be used before a stable release exists.
 
 The `install.sh` asset is the byte-identical export of
 [`packaging/get-o3k.sh`](../packaging/get-o3k.sh), the single auditable
@@ -45,23 +40,33 @@ it, and drives the same packaging scripts a manual install uses — it is a
 thin orchestrator, not a second implementation of installation, TLS,
 accounts, or state ownership.
 
-## Supported platforms
+### Historical alpha supported platforms (superseded)
+
+The historical `v0.2.0-alpha.2` libvirt TestLab alpha supported:
 
 - Ubuntu 24.04 (noble) x86_64
 - Debian 12 (bookworm) x86_64
 - libvirt TestLab alpha profile (KVM execution)
 
-Anything else fails with a clear message before any change is made. ARM,
-RHEL/Fedora, other releases, and other profiles are not supported.
+Those historical alpha claims are not a current support statement. The
+current Early Access objective selects Ubuntu 24.04 LTS x86_64, PostgreSQL
+16, KVM/libvirt, one active controller, and one to three hypervisors under
+SPEC-0052; see the [Early Access operator guide](operator/EARLY_ACCESS.md).
+ARM, RHEL/Fedora, other releases, and other profiles are not supported.
 
-## What the wrapper does
+## Historical alpha wrapper behavior (superseded)
+
+The following describes the historical TestLab alpha wrapper behavior and is
+not the current Early Access installation authority. The current Early Access
+artifact verification, installation, and operator flow is in
+[`operator/EARLY_ACCESS.md`](operator/EARLY_ACCESS.md) and SPEC-0052.
 
 1. refuses non-Linux, non-x86_64, non-Ubuntu-24.04/Debian-12 hosts, and
    non-root runs;
 2. creates a private `mktemp -d` temp dir with trap cleanup — nothing is
    executed from unverified content;
 3. resolves the version from the pin baked into the installer
-   (`O3K_INSTALLER_VERSION=v0.4.0` in the current source); precedence is the `O3K_VERSION`
+   (`O3K_INSTALLER_VERSION=v0.4.0` in the packaging source); precedence is the `O3K_VERSION`
    env override (dev/test only) > an optional endpoint-injected
    `O3K_PINNED_VERSION` first line > the baked pin. The installer never
    consults a channel service and never falls back to `main`/`latest`;
@@ -118,20 +123,20 @@ public-API resources.
 ## Pinned versions and overrides
 
 Every published installer is pinned to its own release version (the baked
-`O3K_INSTALLER_VERSION` constant in `packaging/get-o3k.sh`). The current source
-is pinned to `v0.4.0`, a test-use-only release for the owner-authorized
-disposable test case. It carries the lab-origin C1 authority and is not a
-production release, PP.5/PP.6/PP.7 certification, or authority for persistent
-workloads. The installer never asks any endpoint which version to install.
+`O3K_INSTALLER_VERSION` constant in `packaging/get-o3k.sh`). The packaging
+source is pinned to `v0.4.0`, a historical test-use-only release for the
+owner-authorized disposable test case. It carries the lab-origin C1 authority
+and is not a current support claim, production release, PP.5/PP.6/PP.7
+certification, or authority for persistent workloads. Early Access publication
+uses an exact authenticated `v0.4.1` release artifact. The installer never
+asks any endpoint which version to install.
 
 Version resolution precedence:
 
 1. `O3K_VERSION` environment variable (explicit dev/test override, highest
-   precedence):
-
-   ```sh
-   curl -sfL https://get.o3k.io | sudo env O3K_VERSION=v0.4.0 sh -
-   ```
+   precedence). Historical test-use examples passed it to the superseded
+   `get.o3k.io` wrapper; that path is not the current Early Access
+   installation procedure (see [`operator/EARLY_ACCESS.md`](operator/EARLY_ACCESS.md)).
 
 2. an optional `O3K_PINNED_VERSION="<version>"` first line, kept for the
    optional Worker's `/v<version>` endpoint paths
@@ -141,9 +146,12 @@ Version resolution precedence:
 There is no channel fetch and no fallback to `main`/`latest`: a version can
 only resolve to an exact published release version.
 
-## What is verified
+## Historical alpha verification chain (superseded for current Early Access)
 
-Exactly this chain is verified before anything from the archive runs:
+For the historical alpha/TestLab installer, exactly this chain was verified
+before anything from the archive ran. The current Early Access artifact
+verification flow is specified by SPEC-0052 and
+[`operator/EARLY_ACCESS.md`](operator/EARLY_ACCESS.md).
 
 - the tagged GitHub Release asset over HTTPS (production URLs are pinned to
   HTTPS; HTTP is permitted only through the documented `O3K_RELEASE_BASE`
@@ -151,8 +159,8 @@ Exactly this chain is verified before anything from the archive runs:
 - the published SHA-256 of the tarball, checked **before** extraction;
 - the bundle's own `SHA256SUMS` (exactly the regular bundle files) and the
   glibc baseline via the bundled `verify-release-bundle.sh`;
-- the SSH-signed release tag is the authenticity anchor of the published
-  release itself (v0.2.0-alpha.1 model: ssh-ed25519 signature on the tag).
+- the SSH-signed release tag was the authenticity anchor of the historical
+  published release (v0.2.0-alpha.1 model: ssh-ed25519 signature on the tag).
 
 The checksums are integrity checks, not an authenticity signature; see
 [`docs/RELEASE.md`](RELEASE.md) for the signing position.
@@ -218,12 +226,12 @@ This is a client-workaround for the shared-port catalog shape, not a second
 endpoint authority: the advertised service roots remain the canonical
 catalog URLs.
 
-## Running it again (idempotency)
+## Running it again (historical TestLab alpha idempotency)
 
-A second run converges instead of creating duplicates. The current installer
-prints this marker sequence on both a fresh install and a re-run (modulo
-apt/curl progress noise, and `created` instead of `already present` on the
-per-resource lines of a first install):
+A second run converges instead of creating duplicates. The historical TestLab
+alpha installer printed this marker sequence on both a fresh install and a
+re-run (modulo apt/curl progress noise, and `created` instead of `already
+present` on the per-resource lines of a first install):
 
 ```text
 O3K v<version> already installed              # re-runs only
@@ -262,7 +270,8 @@ in
 predates the canonical bootstrap and shows that older marker set; a
 fresh-host campaign recording of the canonical output is pending under
 PP.2 (#971), so treat the block above as the expected marker sequence of
-the current installer, not verbatim campaign evidence.
+the historical TestLab alpha installer, not verbatim current Early Access
+evidence.
 
 After the TestLab bootstrap the installer prints a final summary:
 
@@ -288,7 +297,8 @@ Try:
 
 The transcript's `sudo o3k doctor` suggestion predates the accepted D8 exclusive
 store guard. Use the offline service-account diagnostics procedure in the
-upgrade troubleshooting section below for current source.
+upgrade troubleshooting section below for the current packaging source and
+Early Access guide.
 
 On Debian 12 the flavor line reads `✓ flavor testlab-flavor already present
 (in use; spec verified when it was created)` instead, because its
@@ -309,8 +319,9 @@ validation, not a certified production upgrade or rollback procedure. Do not
 use them as evidence for PostgreSQL recovery, fresh-host restore, HA, arbitrary
 downgrade, or tenant VM/storage disaster recovery. Until the applicable
 release-gate evidence is accepted, use a clean supported installation of the
-published TestLab profile on a separate, fresh supported host, and preserve the
-existing installation for review.
+current gated Early Access profile only after its release gate is accepted, on
+a separate fresh supported host, and preserve the existing installation for
+review. See [`operator/EARLY_ACCESS.md`](operator/EARLY_ACCESS.md).
 
 The `o3k` operator CLI owns upgrades; the one-line installer never upgrades an
 existing installation (see the fence below). After the first install, every
@@ -454,16 +465,17 @@ recovery evidence.
 
 `o3k restore preflight` is a non-mutating validation surface. `o3k restore
 resume`, target restoration, and controller activation are not implemented or
-supported by this release. Do not improvise a restore by copying live database
+supported by this installer profile. Do not improvise a restore by copying live database
 files, editing recovery markers, deleting `restore.json`, starting restored
 binaries directly, or reusing an artifact on a non-empty target. PostgreSQL
 restore, fresh-host recovery, HA, and workload disaster recovery remain outside
 the supported installer profile until their exact contract and real-process
 evidence gates pass.
 
-Installer fence: `curl -sfL https://get.o3k.io | sudo sh -` never
-auto-upgrades an existing install. On a host with an installed release, the
-installer compares the resolved target version against
+Historical one-line installer fence (`get.o3k.io` alpha path, not a current
+Early Access command) never auto-upgrades an existing install. On a host with
+an installed release, the installer compares the resolved target version
+against
 `/usr/local/share/o3k/release-manifest.json` **before any mutation**:
 
 - same version → the normal idempotent convergence run;
@@ -506,11 +518,15 @@ manifests, no O3K-owned live libvirt domain, no O3K-owned network link, no
 O3K DHCP process, no unclassified foreign state, and digest-verified
 configuration files. Foreign files and foreign state are always preserved.
 
-## Troubleshooting
+## Troubleshooting (historical TestLab alpha installer)
+
+This table documents the historical TestLab alpha installer; for the current
+gated Early Access installation and diagnostics, use
+[`operator/EARLY_ACCESS.md`](operator/EARLY_ACCESS.md).
 
 | Symptom | Cause and fix |
 |---|---|
-| `unsupported kernel/architecture/distribution` | Run on Ubuntu 24.04 or Debian 12 x86_64 only; other systems are refused by design. |
+| `unsupported kernel/architecture/distribution` | Historical alpha: Ubuntu 24.04 or Debian 12 x86_64 only. The current Early Access profile selects Ubuntu 24.04 LTS x86_64 only under SPEC-0052; other systems are refused by design. |
 | `preflight failed (--profile libvirt ...)` | The host does not meet the certified TestLab requirements — usually missing `/dev/kvm` (enable nested KVM or run on a KVM-capable VM), missing libvirt, or insufficient disk. The wrapper aborts; nothing is installed. |
 | `download failed: ...` | GitHub Releases was unreachable, or the release asset is missing (404). Check network/proxy access to `get.o3k.io` and `github.com`; retry converges. |
 | `published SHA-256 verification failed` | The downloaded archive does not match the published checksum. The installer refuses to extract or execute anything — verify your proxy/network is not tampering, then retry. |
@@ -524,9 +540,9 @@ Test coverage for these paths lives in
 [`tests/installer-negative.sh`](../tests/installer-negative.sh) and
 [`tests/packaging-safety.sh`](../tests/packaging-safety.sh).
 
-## Not claimed
+## Historical alpha not claimed
 
-This is an **alpha TestLab installer**. It does not claim:
+The historical **alpha TestLab installer** did not claim:
 
 - production readiness or a supported production topology;
 - HA of any kind (including Kubernetes HA);
@@ -535,16 +551,19 @@ This is an **alpha TestLab installer**. It does not claim:
   compatibility profiles;
 - native Cinder/volume service;
 - advanced networking, VM internet egress, or host-wide NAT;
-- ARM, RHEL/Fedora, Ubuntu 26.04, or any platform beyond the two listed;
+- ARM, RHEL/Fedora, Ubuntu 26.04, or any platform beyond the two historical
+  alpha platforms;
 - anything on hosts that fail the certified preflight.
 
-Alpha framing applies to the installer itself as much as to `v0.2.0-alpha.2`:
-the real-VM campaigns (fresh Ubuntu 24.04 and Debian 12 installs, reboot
-recovery, re-run, uninstall/reinstall/purge) and the live `get.o3k.io`
-publication are release-gated evidence steps, tracked in
+Historical alpha framing applied to the installer itself as much as to
+`v0.2.0-alpha.2`: the real-VM campaigns (fresh Ubuntu 24.04 and Debian 12
+installs, reboot recovery, re-run, uninstall/reinstall/purge) and the live
+`get.o3k.io` publication were release-gated evidence steps recorded in
 [`docs/plan/alpha-2-release.md`](plan/alpha-2-release.md) (the release-model
 changes) and [`docs/plan/one-line-installer.md`](plan/one-line-installer.md)
-(the original one-line installer milestone record).
+(the original one-line installer milestone record). Current release status
+is the gated Early Access objective in
+[`operator/EARLY_ACCESS.md`](operator/EARLY_ACCESS.md).
 ### Installer-managed fresh native storage
 
 The owner accepted ADR-0193 on 2026-12-12. As amended by ADR-0196, activation

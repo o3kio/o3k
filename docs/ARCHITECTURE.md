@@ -103,8 +103,9 @@ Runtime behavior and release claims require executable evidence.
      libvirt/CellHV      Linux/OVN/etc.     LVM/Ceph/etc.
 ```
 
-The first alpha physically implements only the subset needed by its selected
-profile.
+The historical first alpha physically implemented only the subset needed by
+its selected profile; current release scope is the bounded Early Access
+profile under ADR-0191/SPEC-0052.
 
 ## The Cloud Kernel
 
@@ -564,8 +565,9 @@ Target host-local process boundaries remain:
     console              network observation  storage observation
 ```
 
-`o3k-compute` is the only mandatory separate execution process for the first
-libvirt alpha.
+`o3k-compute` is the only mandatory separate execution process for the
+historical first libvirt alpha and remains the compute execution boundary in
+the bounded Early Access profile.
 
 Minimum network execution may remain hosted inside it behind a logical network
 provider boundary.
@@ -741,7 +743,8 @@ Backward reference: 2025.2 Flamingo where declared.
 
 Only implemented/verified contiguous compatibility windows are advertised.
 
-The first native alpha uses config-drive/cloud-init for guest metadata.
+The historical first native alpha used config-drive/cloud-init for guest
+metadata.
 
 HTTP metadata requires a separate accepted security/network profile and
 executable guest-isolation evidence.

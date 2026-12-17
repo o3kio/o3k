@@ -3,7 +3,8 @@
 
 The workspace version is the single machine-readable release identity. An
 architecture document may mention a superseded release for historical context,
-but any older version must be explicitly marked historical in its paragraph.
+but an older release token must be directly qualified as historical within its
+own sentence/clause. Fenced code blocks are ignored.
 """
 
 import argparse
@@ -12,12 +13,39 @@ import re
 import sys
 
 
-VERSION_TOKEN = re.compile(
-    r"(?<![0-9A-Za-z._-])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?![0-9A-Za-z._-])"
+RELEASE_TOKEN = re.compile(
+    r"(?<![0-9A-Za-z._-])(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?![0-9A-Za-z._-])"
 )
 SEMVER = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$")
-HISTORICAL_MARKER = re.compile(
-    r"(?i)\b(historical|superseded|prior|previous|former|rejected|ineligible)\b"
+RELEASE_CONTEXT = re.compile(
+    r"(?i)\b(?:release|maturity|version|o3k|alpha|beta|rc|release[- ]candidate)\b"
+)
+HISTORICAL_PHRASE = (
+    r"(?:historical(?:ly)?|superseded|rejected|ineligible|legacy|"
+    r"former(?:ly)?|previously|previous|prior|earlier|"
+    r"no\s+longer\s+current|not\s+(?:the\s+)?current|"
+    r"(?:formerly|previously|once)\s+current)"
+)
+# A historical marker only suppresses an old token when it directly qualifies
+# that token in the same short clause (before or after it).
+DIRECT_HISTORICAL_BEFORE = re.compile(
+    r"(?i)\b" + HISTORICAL_PHRASE + r"\b[^.;!?\n]{0,80}$"
+)
+DIRECT_HISTORICAL_AFTER = re.compile(
+    r"(?i)^[^.;!?\n]{0,80}\b" + HISTORICAL_PHRASE + r"\b"
+)
+HISTORICAL_QUALIFIER = re.compile(r"(?i)\b" + HISTORICAL_PHRASE + r"\b")
+CURRENT_CLAIM = re.compile(r"(?i)\b(?:current(?:ly)?|now|today)\b")
+# Clauses end at sentence punctuation, semicolons, contrast words, and
+# conjunctions so a historical marker cannot cover a later current claim in
+# the same paragraph or sentence.
+CLAUSE_BOUNDARY = re.compile(
+    r"(?<=[.!?;])\s+"
+    r"|\s*[—–]\s*"
+    r"|\b(?:but|however|whereas|while)\b"
+    r"|\band\b"
+    r"|,\s+(?=(?:current(?:ly)?|now|today|the current|the target)\b)",
+    re.IGNORECASE,
 )
 
 
@@ -69,19 +97,53 @@ def workspace_version(root):
     return version
 
 
-def paragraphs(text):
-    current = []
-    start_line = 1
+def visible_paragraphs(text):
+    """Yield paragraphs as lists of (line_number, line), excluding fenced code."""
+    paragraph = []
+    in_fence = False
     for number, line in enumerate(text.splitlines(), 1):
-        if line.strip():
-            if not current:
-                start_line = number
-            current.append((number, line))
-        elif current:
-            yield start_line, current
-            current = []
-    if current:
-        yield start_line, current
+        stripped = line.lstrip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            if paragraph:
+                yield paragraph
+                paragraph = []
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if not line.strip():
+            if paragraph:
+                yield paragraph
+                paragraph = []
+            continue
+        paragraph.append((number, line))
+    if paragraph:
+        yield paragraph
+
+
+def flatten_paragraph(lines):
+    chars = []
+    line_map = []
+    for number, line in lines:
+        if chars:
+            chars.append(" ")
+            line_map.append(line_map[-1])
+        for char in line:
+            chars.append(char)
+            line_map.append(number)
+    return "".join(chars), line_map
+
+
+def clause_for(text, position):
+    start = 0
+    end = len(text)
+    for boundary in CLAUSE_BOUNDARY.finditer(text):
+        if boundary.start() <= position and boundary.end() <= position:
+            start = boundary.end()
+        elif boundary.start() >= position:
+            end = boundary.start()
+            break
+    return start, end
 
 
 def validate(root):
@@ -89,22 +151,41 @@ def validate(root):
     architecture_path = root / "docs" / "ARCHITECTURE.md"
     text = architecture_path.read_text(encoding="utf-8")
     errors = []
-    for _, lines in paragraphs(text):
-        paragraph_text = "\n".join(line for _, line in lines)
-        historical = bool(HISTORICAL_MARKER.search(paragraph_text))
-        for number, line in lines:
-            for match in VERSION_TOKEN.finditer(line):
-                version = match.group(1)
-                if compare_versions(version, cargo_version) >= 0:
-                    continue
-                if historical:
-                    continue
-                errors.append(
-                    f"docs/ARCHITECTURE.md:{number}: release v{version} is older "
-                    f"than workspace version {cargo_version} and is not marked "
-                    "historical; update the current maturity statement or mark "
-                    "the older release explicitly historical"
-                )
+    for lines in visible_paragraphs(text):
+        paragraph_text, line_map = flatten_paragraph(lines)
+        for match in RELEASE_TOKEN.finditer(paragraph_text):
+            token = match.group(1)
+            version = token[1:] if token.startswith("v") else token
+            if compare_versions(version, cargo_version) >= 0:
+                continue
+            clause_start, clause_end = clause_for(paragraph_text, match.start())
+            clause = paragraph_text[clause_start:clause_end]
+            _, prerelease = parse_version(version)
+            release_looking = (
+                token.startswith("v")
+                or prerelease is not None
+                or bool(RELEASE_CONTEXT.search(clause))
+            )
+            if not release_looking:
+                continue
+            token_start = match.start() - clause_start
+            token_end = token_start + len(match.group(0))
+            clause_without_qualifiers = HISTORICAL_QUALIFIER.sub(" ", clause)
+            current_claim = bool(CURRENT_CLAIM.search(clause_without_qualifiers))
+            directly_qualified = bool(
+                DIRECT_HISTORICAL_BEFORE.search(clause[:token_start])
+                or DIRECT_HISTORICAL_AFTER.search(clause[token_end:])
+            )
+            if directly_qualified and not current_claim:
+                continue
+            number = line_map[match.start()]
+            errors.append(
+                f"docs/ARCHITECTURE.md:{number}: release {token} is older "
+                f"than workspace version {cargo_version} and is not directly "
+                "qualified as historical in its sentence/clause; update the "
+                "current maturity statement or mark the older release "
+                "explicitly historical"
+            )
     return errors
 
 

@@ -23,33 +23,98 @@ EOF
   printf '%s' "${root}"
 }
 
-stale_current="$(make_fixture stale-current-maturity '# Architecture
+expect_rejected() {
+  local name="$1"
+  local architecture="$2"
+  local message="$3"
+  local fixture
+  fixture="$(make_fixture "${name}" "${architecture}")"
+  if python3 "${validator}" --root "${fixture}" >/dev/null 2>&1; then
+    echo "ERROR: validator accepted ${message}" >&2
+    exit 1
+  fi
+}
+
+expect_accepted() {
+  local name="$1"
+  local architecture="$2"
+  local fixture
+  fixture="$(make_fixture "${name}" "${architecture}")"
+  python3 "${validator}" --root "${fixture}" >/dev/null
+}
+
+expect_rejected stale-current-maturity '# Architecture
 
 Current maturity is narrower:
 
 > O3K v0.2.0-alpha.1 is a Rust-native OpenStack-compatible libvirt TestLab
 > alpha.
-')"
-if python3 "${validator}" --root "${stale_current}" >/dev/null 2>&1; then
-  echo "ERROR: validator accepted stale current maturity claim" >&2
-  exit 1
-fi
+' "stale current maturity claim"
 
-stale_growth="$(make_fixture stale-growth-path '# Architecture
+expect_rejected stale-growth-path '# Architecture
 
 ## Growth path
 
 1. complete and release `v0.2.0-alpha.1` libvirt TestLab;
-')"
-if python3 "${validator}" --root "${stale_growth}" >/dev/null 2>&1; then
-  echo "ERROR: validator accepted stale growth-path release claim" >&2
-  exit 1
-fi
+' "stale growth-path release claim"
 
-historical="$(make_fixture historical-marked '# Architecture
+expect_rejected mixed-historical-current-paragraph '# Architecture
+
+The prior release was v0.4.0. Current maturity is v0.2.0-alpha.2.
+' "mixed historical/current paragraph"
+
+expect_rejected mixed-clause-current-claim '# Architecture
+
+The historical v0.2.0-alpha.1 gate was superseded; current maturity is v0.2.0-alpha.2.
+' "historical clause followed by current clause"
+
+expect_rejected contrast-clause-current-claim '# Architecture
+
+Although the v0.2.0-alpha.1 gate was historical, current maturity is v0.2.0-alpha.2.
+' "historical contrast clause followed by current claim"
+
+expect_rejected conjunction-current-claim '# Architecture
+
+The prior release was v0.4.0 and v0.2.0-alpha.2 is current maturity.
+' "historical conjunction mixed with current claim"
+
+expect_rejected historical-token-with-current-claim '# Architecture
+
+The historical v0.2.0-alpha.1 gate is current maturity.
+' "historical qualifier on a current claim"
+
+expect_rejected historical-marker-leak-across-conjunction '# Architecture
+
+The prior release was v0.4.0 and v0.4.0 remains the supported release.
+' "historical marker leaking across conjunction"
+
+expect_rejected bare-current-version '# Architecture
+
+Current maturity is O3K 0.2.0-alpha.1.
+' "bare old version in current release context"
+
+expect_accepted prior-release-historical '# Architecture
+
+The prior release was v0.4.0.
+'
+
+expect_accepted historical-marked '# Architecture
 
 The historical `v0.2.0-alpha.1` libvirt TestLab gate is superseded.
-')"
-python3 "${validator}" --root "${historical}" >/dev/null
+'
+
+expect_accepted historical-and-current-version '# Architecture
+
+The historical `v0.2.0-alpha.1` libvirt TestLab gate is superseded.
+
+Current objective is O3K v0.4.1 Early Access.
+'
+
+expect_accepted fenced-historical-code '# Architecture
+
+```
+Current maturity is O3K v0.2.0-alpha.1.
+```
+'
 
 echo "Current release claim regression checks passed"

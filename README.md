@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-f59e0b" />
+  <img alt="Status: Early Access qualification" src="https://img.shields.io/badge/status-Early%20Access%20qualification-f59e0b" />
   <img alt="Implementation: Rust" src="https://img.shields.io/badge/implementation-Rust-111827" />
   <img alt="Kubernetes target" src="https://img.shields.io/badge/Kubernetes-first--class%20target-326ce5" />
   <img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache--2.0-3b82f6" />
@@ -234,13 +234,16 @@ cloud's correctness boundary.
 The earlier `v0.2.0-alpha.2` libvirt TestLab alpha installer is superseded
 and recorded here as historical only:
 
-> **Not the current release or Early Access installer.** No public alpha or
-> Early Access (`v0.4.1`) release has been published. The `v0.2.0-alpha.*`
-> track is not current maturity and must not be installed or advertised as a
-> supported release. `v0.4.1-rc.N` candidates are qualification-only, and
-> customer deployment is prohibited until the exact authenticated release
-> passes the SPEC-0052 acceptance gate and the owner approves release
-> publication ([ADR-0191](docs/adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md),
+> **Not the current release or Early Access installer.** There is no current
+> supported public release and no Early Access (`v0.4.1`) release. The legacy
+> `v0.2.0-alpha.2` public GitHub prerelease (published 2026-08-15) is
+> superseded, test-use-only, and not a current support claim. The
+> `v0.2.0-alpha.*` track is not current maturity and must not be installed or
+> advertised as a supported release. `v0.4.1-rc.N` candidates are
+> qualification-only, and customer deployment is prohibited until the exact
+> authenticated release passes the SPEC-0052 acceptance gate and the owner
+> approves release publication
+> ([ADR-0191](docs/adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md),
 > [ADR-0196](docs/adr/ADR-0196-owner-directed-ea-security-review-gate-removal.md),
 > [SPEC-0052](docs/specs/SPEC-0052-early-access-profile-and-acceptance.md)).
 
