@@ -371,6 +371,40 @@ def _resolve_symbol_paths(
     return resolved
 
 
+def _resolve_symbol_path_bindings(
+    paths: dict[str, set[tuple[str, ...]]], max_length: int = 16
+) -> dict[str, set[tuple[str, ...]]]:
+    """Expand every same-named path binding through aliases to a fixpoint.
+
+    A name may be bound in multiple modules or blocks, so all candidate paths
+    are retained rather than letting a later unrelated binding hide an earlier
+    process alias.
+    """
+    resolved = {name: set(bindings) for name, bindings in paths.items()}
+    max_passes = len(resolved) * max_length + 2
+    for _ in range(max_passes):
+        updates: dict[str, set[tuple[str, ...]]] = {}
+        for name, bindings in resolved.items():
+            additions: set[tuple[str, ...]] = set()
+            for segments in bindings:
+                if not segments:
+                    continue
+                first = segments[0]
+                if first == name or first not in resolved:
+                    continue
+                for replacement in resolved[first]:
+                    candidate = replacement + segments[1:]
+                    if candidate != segments and len(candidate) <= max_length:
+                        additions.add(candidate)
+            expanded = bindings | additions
+            if expanded != bindings:
+                updates[name] = expanded
+        if not updates:
+            break
+        resolved.update(updates)
+    return resolved
+
+
 def _process_alias_sets(source: str) -> dict[str, set[str]]:
     """Resolve use/type aliases to Command, Child, and CommandExt names."""
     aliases: dict[str, set[str]] = {
@@ -378,10 +412,9 @@ def _process_alias_sets(source: str) -> dict[str, set[str]]:
         "Child": set(),
         "CommandExt": set(),
     }
-    use_bindings = _rust_use_bindings(source)
-    symbol_paths: dict[str, list[str]] = {
-        alias: list(segments) for segments, alias in use_bindings
-    }
+    symbol_paths: dict[str, set[tuple[str, ...]]] = defaultdict(set)
+    for segments, alias in _rust_use_bindings(source):
+        symbol_paths[alias].add(tuple(segments))
     type_pattern = re.compile(
         r"\btype\s+(?P<alias>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
         r"(?P<path>(?:::)?[A-Za-z_][A-Za-z0-9_]*"
@@ -393,31 +426,28 @@ def _process_alias_sets(source: str) -> dict[str, set[str]]:
             for part in match.group("path").split("::")
             if part.strip()
         ]
-        symbol_paths[match.group("alias")] = segments
-    resolved = _resolve_symbol_paths(symbol_paths)
+        symbol_paths[match.group("alias")].add(tuple(segments))
+    resolved = _resolve_symbol_path_bindings(symbol_paths)
 
-    def classify(segments: list[str]) -> str | None:
+    def classify(segments: tuple[str, ...]) -> str | None:
         if not segments or segments[0] not in ("std", "tokio"):
             return None
         path = segments[1:]
-        if path in (["process", "Command"], ["process", "Child"]):
+        if path in (("process", "Command"), ("process", "Child")):
             return path[-1]
-        if path == ["process", "CommandExt"] or (
+        if path == ("process", "CommandExt") or (
             len(path) >= 3
             and path[0] == "os"
-            and path[-2:] == ["process", "CommandExt"]
+            and path[-2:] == ("process", "CommandExt")
         ):
             return "CommandExt"
         return None
 
-    for _segments, alias in use_bindings:
-        leaf = classify(resolved.get(alias, []))
-        if leaf is not None:
-            aliases[leaf].add(alias)
-    for alias, segments in resolved.items():
-        leaf = classify(segments)
-        if leaf is not None:
-            aliases[leaf].add(alias)
+    for alias, paths in resolved.items():
+        for segments in paths:
+            leaf = classify(segments)
+            if leaf is not None:
+                aliases[leaf].add(alias)
     return aliases
 
 
@@ -794,11 +824,12 @@ def _closure_expression_end(body: str, start: int) -> int:
 
 
 INVOKED_CLOSURE_CALLEE = re.compile(
-    r"(?:^|[^A-Za-z0-9_])(?:"
-    r"tokio\s*::\s*(?:task\s*::\s*)?spawn_blocking"
-    r"|spawn_blocking"
-    r"|(?:std\s*::\s*)?thread\s*::\s*spawn"
+    r"(?:^|[^A-Za-z0-9_:.])(?:"
+    r"tokio\s*::\s*task\s*::\s*spawn_blocking"
     r"|tokio\s*::\s*spawn"
+    r"|spawn_blocking"
+    r"|std\s*::\s*thread\s*::\s*spawn"
+    r"|thread\s*::\s*spawn"
     r")\s*\(\s*$"
 )
 

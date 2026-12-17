@@ -530,6 +530,31 @@ echo "Test 33al: invoked spawn and immediate closures remain bounded -> ACCEPT"
 check_fixture "invoked spawn and immediate closures remain bounded" 0 "" \
     $'use o3k_host_command::run;\npub fn z_spawn_blocking() { let _ = tokio::task::spawn_blocking(move || run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default())); }\npub fn z_thread_spawn() { let _ = std::thread::spawn(move || run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default())); }\npub fn z_immediate() { let _ = (move || run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default()))(); }' "crates/o3k-network/src/linux_fabric"
 
+echo "Test 33am: duplicate alias names across modules for Child -> FAIL"
+check_fixture "duplicate alias names across modules for Child" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'mod a { use std::process::Child as C; pub fn f(c: &mut C) { let _ = C::wait(c); } }\nmod b { use std::fs::File as C; }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33an: duplicate alias names across modules for Command -> FAIL"
+check_fixture "duplicate alias names across modules for Command" 1 "Command constructed without bounded host-command helper" \
+    $'mod a { use std::process::Command as C; pub fn f() { let _ = C::new("ip"); } }\nmod b { use std::fs::File as C; }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33ao: duplicate alias names across modules for CommandExt -> FAIL"
+check_fixture "duplicate alias names across modules for CommandExt" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'mod a { use std::os::unix::process::CommandExt as C; pub fn f(c: &mut std::process::Command) { let _ = C::exec(c, &["ip"]); } }\nmod b { use std::fs::File as C; }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33ap: later type alias does not overwrite earlier Child alias -> FAIL"
+check_fixture "later type alias does not overwrite earlier Child alias" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'mod a { use std::process::Child as C; pub fn f(c: &mut C) { let _ = C::wait(c); } }\nmod b { pub type C = std::fs::File; }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33aq: fake spawn_blocking path does not invoke closure -> FAIL"
+check_fixture "fake spawn_blocking path does not invoke closure" 1 "Command constructed without bounded host-command helper" \
+    $'use o3k_host_command::run;\nmod fake { pub fn spawn_blocking<F: FnOnce()>(_f: F) {} }\npub fn z_run() { fake::spawn_blocking(move || run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default())); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33ar: fake thread::spawn path does not invoke closure -> FAIL"
+check_fixture "fake thread::spawn path does not invoke closure" 1 "Command constructed without bounded host-command helper" \
+    $'use o3k_host_command::run;\nmod fake { pub mod thread { pub fn spawn<F: FnOnce()>(_f: F) {} } }\npub fn z_run() { fake::thread::spawn(move || run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default())); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33as: fake tokio task spawn_blocking path does not invoke closure -> FAIL"
+check_fixture "fake tokio task spawn_blocking path does not invoke closure" 1 "Command constructed without bounded host-command helper" \
+    $'use o3k_host_command::run;\nmod fake { pub mod tokio { pub mod task { pub fn spawn_blocking<F: FnOnce()>(_f: F) {} } } }\npub fn z_run() { fake::tokio::task::spawn_blocking(move || run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default())); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33at: documented spawn forms remain bounded -> ACCEPT"
+check_fixture "documented spawn forms remain bounded" 0 "" \
+    $'use o3k_host_command::run;\npub fn z_bare_spawn_blocking() { spawn_blocking(move || run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default())); }\npub fn z_thread_spawn() { thread::spawn(move || run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default())); }\npub fn z_tokio_spawn() { tokio::spawn(move || run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default())); }' "crates/o3k-network/src/linux_fabric"
+
 echo "Test 34: test-only file -> ACCEPT"
 TEST_FIXTURE_DIR="$REPO_ROOT/tests/z_guard_fixtures"
 mkdir -p "$TEST_FIXTURE_DIR"
