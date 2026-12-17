@@ -165,7 +165,7 @@ indexes, generated/identity/hidden columns, unsupported SQLite table options
 unsupported constraint types fail the check instead of being ignored. Material
 attributes that are not part of the compared structural signature also fail
 closed rather than being silently dropped: non-default index sort direction or
-explicit NULLS ordering, index operator-class or collation differences,
+non-default NULLS ordering, index operator-class or collation differences,
 non-default column collations, PostgreSQL foreign-key `MATCH FULL`/`PARTIAL`,
 `ON DELETE`/`ON UPDATE SET NULL`/`SET DEFAULT` column lists, and deferrability,
 SQLite foreign-key `MATCH` clauses other than `NONE`/`SIMPLE`, CHECK

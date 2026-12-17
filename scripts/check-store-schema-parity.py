@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+from decimal import Decimal, InvalidOperation
 import os
 import re
 import shutil
@@ -288,10 +289,12 @@ def _sql_lex(sql: str, dialect: str) -> list[_SqlToken]:
             continue
         if ch == "/" and i + 1 < length and sql[i + 1] == "*":
             if dialect == SQL_DIALECT_SQLITE:
-                # SQLite block comments do not nest and an unterminated
-                # comment simply runs to end of input.
+                # SQLite block comments do not nest; an unterminated comment
+                # is rejected fail-closed rather than silently running to EOF.
                 close = sql.find("*/", i + 2)
-                j = length if close == -1 else close + 2
+                if close == -1:
+                    raise SchemaParityError("unterminated SQL block comment")
+                j = close + 2
             else:
                 depth = 1
                 j = i + 2
@@ -504,115 +507,57 @@ def _matching_paren_index(sql: str, open_index: int, dialect: str) -> int:
     raise SchemaParityError(f"unterminated parenthesis in SQL expression: {sql!r}")
 
 
-def _split_top_level(value: str) -> list[str]:
-    depth = 0
-    quote: str | None = None
-    start = 0
-    out: list[str] = []
-    i = 0
-    while i < len(value):
-        ch = value[i]
-        if quote is not None:
-            if ch == quote:
-                if i + 1 < len(value) and value[i + 1] == quote:
-                    i += 2
-                    continue
-                quote = None
-            i += 1
-            continue
-        if ch in ("'", '"', "`"):
-            quote = ch
-            i += 1
-            continue
-        if ch == "[":
-            quote = "]"
-            i += 1
-            continue
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-        elif ch == "," and depth == 0:
-            out.append(value[start:i])
-            start = i + 1
-        i += 1
-    out.append(value[start:])
-    return out
-
-
 def _extract_sqlite_checks(create_sql: str) -> list[str]:
-    create_sql = _strip_sql_comments(create_sql, SQL_DIALECT_SQLITE)
-    match = re.search(
-        r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[^\s(]+\s*\(", create_sql, re.I
-    )
-    if not match:
+    stripped = _strip_sql_comments(create_sql, SQL_DIALECT_SQLITE)
+    if not re.match(r"\s*CREATE\s+TABLE\b", stripped, re.I):
         return []
-    open_idx = match.end() - 1
-    depth = 0
-    quote: str | None = None
-    i = open_idx
-    while i < len(create_sql):
-        ch = create_sql[i]
-        if quote is not None:
-            if ch == quote:
-                if i + 1 < len(create_sql) and create_sql[i + 1] == quote:
-                    i += 2
-                    continue
-                quote = None
-            i += 1
-            continue
-        if ch in ("'", '"', "`"):
-            quote = ch
-            i += 1
-            continue
-        if ch == "[":
-            quote = "]"
-            i += 1
-            continue
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                break
-        i += 1
-    body = create_sql[open_idx + 1 : i]
+    tokens = _significant_sql_tokens(stripped, SQL_DIALECT_SQLITE)
+    items, _ = _sqlite_table_body_items(tokens, "<sqlite>")
     checks: list[str] = []
-    for part in _split_top_level(body):
+    for item in items:
+        depth = 0
         pos = 0
-        while True:
-            check_match = re.search(r"\bCHECK\s*\(", part[pos:], re.I)
-            if not check_match:
-                break
-            paren_start = pos + check_match.end() - 1
-            depth = 0
-            quote = None
-            k = paren_start
-            while k < len(part):
-                ch = part[k]
-                if quote is not None:
-                    if ch == quote:
-                        if k + 1 < len(part) and part[k + 1] == quote:
-                            k += 2
-                            continue
-                        quote = None
-                    k += 1
-                    continue
-                if ch in ("'", '"', "`"):
-                    quote = ch
-                    k += 1
-                    continue
-                if ch == "(":
-                    depth += 1
-                elif ch == ")":
-                    depth -= 1
-                    if depth == 0:
-                        break
-                k += 1
-            if k >= len(part):
-                raise SchemaParityError(f"unterminated CHECK in SQLite table SQL: {create_sql}")
-            checks.append(" ".join(part[paren_start + 1 : k].split()))
-            pos = k + 1
+        while pos < len(item):
+            token = item[pos]
+            if token.text == "(":
+                depth += 1
+            elif token.text == ")":
+                if depth == 0:
+                    raise SchemaParityError(
+                        f"unbalanced SQLite CHECK parentheses in table SQL: {create_sql}"
+                    )
+                depth -= 1
+            elif (
+                depth == 0
+                and token.kind == "word"
+                and token.text.lower() == "check"
+                and pos + 1 < len(item)
+                and item[pos + 1].text == "("
+            ):
+                inner_depth = 0
+                close_pos: int | None = None
+                for cursor in range(pos + 1, len(item)):
+                    if item[cursor].text == "(":
+                        inner_depth += 1
+                    elif item[cursor].text == ")":
+                        inner_depth -= 1
+                        if inner_depth == 0:
+                            close_pos = cursor
+                            break
+                if close_pos is None:
+                    raise SchemaParityError(
+                        f"unterminated CHECK in SQLite table SQL: {create_sql}"
+                    )
+                open_token = item[pos + 1]
+                close_token = item[close_pos]
+                inner = stripped[open_token.end : close_token.start]
+                checks.append(" ".join(inner.split()))
+                pos = close_pos
+            pos += 1
+        if depth != 0:
+            raise SchemaParityError(
+                f"unbalanced SQLite CHECK parentheses in table SQL: {create_sql}"
+            )
     return checks
 
 
@@ -720,42 +665,6 @@ def canonical_postgres_type(raw: str) -> str:
     raise SchemaParityError(f"unrecognized PostgreSQL column type: {raw!r}")
 
 
-CAST_TYPE_NAMES = (
-    "timestamp with time zone",
-    "timestamp without time zone",
-    "character varying",
-    "double precision",
-    "timestamptz",
-    "timestamp",
-    "varchar",
-    "bpchar",
-    "char",
-    "text",
-    "integer",
-    "bigint",
-    "smallint",
-    "int8",
-    "int4",
-    "int2",
-    "int",
-    "boolean",
-    "bool",
-    "numeric",
-    "real",
-    "bytea",
-    "uuid",
-    "inet",
-    "cidr",
-    "blob",
-)
-_CAST_TYPE_WORD_SEQUENCES = tuple(
-    (tuple(name.lower().split()), " ".join(name.lower().split()))
-    for name in sorted(
-        CAST_TYPE_NAMES,
-        key=lambda item: (len(item.split()), len(item)),
-        reverse=True,
-    )
-)
 NUMERIC_CAST_TYPES = {
     "bigint",
     "integer",
@@ -768,6 +677,63 @@ NUMERIC_CAST_TYPES = {
     "real",
     "double precision",
 }
+CAST_FOLLOW_WORD_KEYWORDS = {
+    "and",
+    "or",
+    "not",
+    "is",
+    "in",
+    "between",
+    "like",
+    "ilike",
+    "similar",
+    "escape",
+    "at",
+    "collate",
+    "when",
+    "then",
+    "else",
+    "end",
+}
+INTERVAL_FIELD_SEQUENCES = {
+    ("year",): "year",
+    ("month",): "month",
+    ("day",): "day",
+    ("hour",): "hour",
+    ("minute",): "minute",
+    ("second",): "second",
+    ("year", "month"): "year to month",
+    ("day", "hour"): "day to hour",
+    ("day", "minute"): "day to minute",
+    ("day", "second"): "day to second",
+    ("hour", "minute"): "hour to minute",
+    ("hour", "second"): "hour to second",
+    ("minute", "second"): "minute to second",
+}
+NUMBER_LITERAL_RE = re.compile(
+    r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+)
+
+
+def _normalize_numeric_literal(value: str) -> str:
+    if not NUMBER_LITERAL_RE.fullmatch(value):
+        raise SchemaParityError(f"malformed numeric literal: {value!r}")
+    try:
+        number = Decimal(value)
+    except InvalidOperation as error:
+        raise SchemaParityError(f"malformed numeric literal: {value!r}") from error
+    if not number.is_finite():
+        raise SchemaParityError(f"non-finite numeric literal: {value!r}")
+    if number != 0 and abs(number.adjusted()) > 1000:
+        raise SchemaParityError(f"numeric literal out of supported range: {value!r}")
+    if number == number.to_integral_value():
+        return str(int(number))
+    rendered = format(number.normalize(), "f")
+    if "." in rendered:
+        rendered = rendered.rstrip("0").rstrip(".")
+    if rendered in ("", "-0"):
+        return "0"
+    return rendered
 
 
 def _strip_outer_parens(value: str, dialect: str) -> str:
@@ -805,98 +771,273 @@ def _next_significant_token_index(tokens: list[_SqlToken], start: int) -> int:
     return index
 
 
+def _validate_pg_cast_typmod(
+    cast_type: str, modifiers: list[int] | None, value: str
+) -> None:
+    if modifiers is None:
+        return
+    if cast_type in (
+        "timestamp",
+        "timestamp with time zone",
+        "timestamp without time zone",
+        "time",
+        "time with time zone",
+        "time without time zone",
+        "interval",
+    ):
+        if (
+            len(modifiers) != 1
+            or modifiers[0] < 0
+            or modifiers[0] > 6
+        ):
+            raise SchemaParityError(
+                f"unsupported PostgreSQL cast precision for {cast_type!r} in {value!r}"
+            )
+        return
+    if cast_type in (
+        "character varying",
+        "character",
+        "bit",
+        "bit varying",
+    ):
+        if len(modifiers) != 1 or modifiers[0] < 1:
+            raise SchemaParityError(
+                f"unsupported PostgreSQL cast length for {cast_type!r} in {value!r}"
+            )
+        return
+    if cast_type == "numeric":
+        if len(modifiers) not in (1, 2):
+            raise SchemaParityError(
+                f"invalid PostgreSQL numeric cast type modifier in {value!r}"
+            )
+        precision = modifiers[0]
+        if precision < 1 or precision > 1000:
+            raise SchemaParityError(
+                f"invalid PostgreSQL numeric cast precision in {value!r}"
+            )
+        if len(modifiers) == 2 and (modifiers[1] < -1000 or modifiers[1] > 1000):
+            raise SchemaParityError(
+                f"invalid PostgreSQL numeric cast scale in {value!r}"
+            )
+        return
+    raise SchemaParityError(
+        f"PostgreSQL cast type modifier is not allowed for {cast_type!r} in {value!r}"
+    )
+
+
 def _parse_one_pg_cast(
     tokens: list[_SqlToken], cast_op_index: int, value: str
 ) -> tuple[str, bool, int]:
-    """Parse one PostgreSQL ``::type[(typmod)][[]]`` starting at ``::``.
+    """Parse one PostgreSQL ``::type[(typmod)][fields][[]]`` at ``::``.
 
     Returns ``(canonical_type, is_array, last_token_index)`` or raises
     SchemaParityError for unsupported/malformed cast syntax.
     """
-    type_start = _next_significant_token_index(tokens, cast_op_index + 1)
-    if type_start >= len(tokens) or tokens[type_start].kind != "word":
-        raise SchemaParityError(f"unsupported PostgreSQL cast syntax in {value!r}")
-    word_indices: list[int] = []
-    cursor = type_start
-    while cursor < len(tokens) and tokens[cursor].kind == "word":
-        word_indices.append(cursor)
-        cursor = _next_significant_token_index(tokens, cursor + 1)
-    matched: tuple[int, str] | None = None
-    for words, canonical in _CAST_TYPE_WORD_SEQUENCES:
-        if len(words) > len(word_indices):
-            continue
-        if all(
-            tokens[word_indices[offset]].text.lower() == word
-            for offset, word in enumerate(words)
-        ):
-            matched = (len(words), canonical)
-            break
-    if matched is None:
-        unknown = tokens[type_start].text
-        raise SchemaParityError(
-            f"unsupported PostgreSQL cast type {unknown!r} in {value!r}"
-        )
-    word_count, cast_type = matched
-    last_index = word_indices[word_count - 1]
-    next_index = _next_significant_token_index(tokens, last_index + 1)
-    if next_index < len(tokens) and tokens[next_index].text == "(":
-        open_index = next_index
-        depth = 0
-        close_index: int | None = None
-        inner: list[_SqlToken] = []
-        cursor = open_index
-        while cursor < len(tokens):
-            token = tokens[cursor]
-            if token.kind in SQL_TRIVIA_TOKEN_KINDS:
-                cursor += 1
-                continue
-            if token.text == "(":
-                depth += 1
-                if depth > 1:
-                    raise SchemaParityError(
-                        f"nested PostgreSQL cast type modifier is not supported in {value!r}"
-                    )
-            elif token.text == ")":
-                depth -= 1
-                if depth == 0:
-                    close_index = cursor
-                    break
-            elif depth == 1:
-                inner.append(token)
-            cursor += 1
-        if close_index is None:
-            raise SchemaParityError(
-                f"unterminated PostgreSQL cast type modifier in {value!r}"
-            )
+    sig_positions = [
+        index
+        for index in range(cast_op_index + 1, len(tokens))
+        if tokens[index].kind not in SQL_TRIVIA_TOKEN_KINDS
+    ]
+    pos = 0
+
+    def fail(detail: str) -> None:
+        raise SchemaParityError(f"{detail} in {value!r}")
+
+    def peek(offset: int = 0) -> _SqlToken | None:
+        index = pos + offset
+        return tokens[sig_positions[index]] if index < len(sig_positions) else None
+
+    def take_word(expected: str | None = None) -> str:
+        nonlocal pos
+        token = peek()
+        if token is None or token.kind != "word":
+            fail("unsupported PostgreSQL cast syntax")
+            raise AssertionError("unreachable")
+        lower = token.text.lower()
+        if expected is not None and lower != expected:
+            fail(f"unsupported PostgreSQL cast type {token.text!r}")
+        pos += 1
+        return lower
+
+    def take_typmod() -> list[int] | None:
+        nonlocal pos
+        token = peek()
+        if token is None or token.text != "(":
+            return None
+        pos += 1
+        modifiers: list[int] = []
         expect_number = True
-        for token in inner:
-            if expect_number:
-                if token.kind != "number":
-                    raise SchemaParityError(
-                        f"unsupported PostgreSQL cast type modifier in {value!r}"
-                    )
-            elif token.text != ",":
-                raise SchemaParityError(
-                    f"unsupported PostgreSQL cast type modifier in {value!r}"
-                )
-            expect_number = not expect_number
-        if expect_number or not inner:
-            raise SchemaParityError(
-                f"unsupported PostgreSQL cast type modifier in {value!r}"
+        while True:
+            token = peek()
+            if token is None:
+                fail("unterminated PostgreSQL cast type modifier")
+                raise AssertionError("unreachable")
+            if token.text == ")":
+                if expect_number or not modifiers:
+                    fail("malformed PostgreSQL cast type modifier")
+                pos += 1
+                return modifiers
+            if not expect_number:
+                if token.text != ",":
+                    fail("malformed PostgreSQL cast type modifier")
+                pos += 1
+                expect_number = True
+                continue
+            sign = ""
+            if token.text == "-":
+                sign = "-"
+                pos += 1
+                token = peek()
+                if token is None:
+                    fail("unterminated PostgreSQL cast type modifier")
+                    raise AssertionError("unreachable")
+            if token.kind != "number" or not re.fullmatch(r"\d+", token.text):
+                fail("unsupported PostgreSQL cast type modifier")
+            modifiers.append(int(sign + token.text))
+            pos += 1
+            expect_number = False
+
+    type_token = peek()
+    if type_token is None or type_token.kind != "word":
+        fail("unsupported PostgreSQL cast syntax")
+        raise AssertionError("unreachable")
+    first = type_token.text.lower()
+    pos += 1
+    modifiers: list[int] | None = None
+
+    if first in ("timestamp", "timestamptz", "time", "timetz"):
+        modifiers = take_typmod()
+        if first in ("timestamp", "time"):
+            following = peek()
+            if (
+                following is not None
+                and following.kind == "word"
+                and following.text.lower() in ("with", "without")
+            ):
+                qualifier = take_word()
+                take_word("time")
+                take_word("zone")
+                cast_type = f"{first} {qualifier} time zone"
+            else:
+                cast_type = first
+        else:
+            cast_type = (
+                "timestamp with time zone"
+                if first == "timestamptz"
+                else "time with time zone"
             )
-        last_index = close_index
-        next_index = _next_significant_token_index(tokens, last_index + 1)
+    elif first == "character":
+        following = peek()
+        if (
+            following is not None
+            and following.kind == "word"
+            and following.text.lower() == "varying"
+        ):
+            take_word("varying")
+            cast_type = "character varying"
+        else:
+            cast_type = "character"
+        modifiers = take_typmod()
+    elif first == "varchar":
+        cast_type = "character varying"
+        modifiers = take_typmod()
+    elif first in ("char", "bpchar"):
+        cast_type = "character"
+        modifiers = take_typmod()
+    elif first == "bit":
+        following = peek()
+        if (
+            following is not None
+            and following.kind == "word"
+            and following.text.lower() == "varying"
+        ):
+            take_word("varying")
+            cast_type = "bit varying"
+        else:
+            cast_type = "bit"
+        modifiers = take_typmod()
+    elif first == "double":
+        take_word("precision")
+        cast_type = "double precision"
+    elif first == "interval":
+        modifiers = take_typmod()
+        leading_precision = modifiers is not None
+        following = peek()
+        if following is not None and following.kind == "word":
+            field_word = following.text.lower()
+            if field_word in {
+                field for fields in INTERVAL_FIELD_SEQUENCES for field in fields
+            }:
+                if leading_precision:
+                    fail("PostgreSQL interval cast cannot combine leading precision and fields")
+                start_field = take_word()
+                maybe_to = peek()
+                fields: tuple[str, ...]
+                if (
+                    maybe_to is not None
+                    and maybe_to.kind == "word"
+                    and maybe_to.text.lower() == "to"
+                ):
+                    take_word("to")
+                    end_field = take_word()
+                    fields = (start_field, end_field)
+                else:
+                    fields = (start_field,)
+                if fields not in INTERVAL_FIELD_SEQUENCES:
+                    fail("unsupported PostgreSQL interval cast field range")
+                modifiers = take_typmod()
+        cast_type = "interval"
+    elif first in ("numeric", "decimal"):
+        cast_type = "numeric"
+        modifiers = take_typmod()
+    elif first in (
+        "text",
+        "integer",
+        "bigint",
+        "smallint",
+        "int8",
+        "int4",
+        "int2",
+        "int",
+        "boolean",
+        "bool",
+        "real",
+        "bytea",
+        "uuid",
+        "inet",
+        "cidr",
+        "blob",
+    ):
+        cast_type = "boolean" if first == "bool" else first
+        modifiers = take_typmod()
+    else:
+        fail(f"unsupported PostgreSQL cast type {type_token.text!r}")
+        raise AssertionError("unreachable")
+
+    _validate_pg_cast_typmod(cast_type, modifiers, value)
+
     is_array = False
-    while next_index < len(tokens) and tokens[next_index].text == "[":
-        close_bracket = _next_significant_token_index(tokens, next_index + 1)
-        if close_bracket >= len(tokens) or tokens[close_bracket].text != "]":
-            raise SchemaParityError(
-                f"unsupported PostgreSQL array cast syntax in {value!r}"
-            )
+    while True:
+        token = peek()
+        if token is None or token.text != "[":
+            break
+        pos += 1
+        close = peek()
+        if close is None or close.text != "]":
+            fail("unsupported PostgreSQL array cast syntax")
+        pos += 1
         is_array = True
-        last_index = close_bracket
-        next_index = _next_significant_token_index(tokens, last_index + 1)
-    return cast_type, is_array, last_index
+
+    token = peek()
+    if token is not None:
+        if token.text == "(":
+            fail("unexpected PostgreSQL cast type modifier")
+        if token.kind == "word" and token.text.lower() not in CAST_FOLLOW_WORD_KEYWORDS:
+            fail(f"unsupported PostgreSQL cast type suffix {token.text!r}")
+
+    if not sig_positions or pos == 0:
+        fail("unsupported PostgreSQL cast syntax")
+    return cast_type, is_array, sig_positions[pos - 1]
 
 
 def _parse_pg_cast_chain(
@@ -906,7 +1047,6 @@ def _parse_pg_cast_chain(
     if cast_op >= len(tokens) or tokens[cast_op].text != "::":
         return None
     casts: list[tuple[str, bool]] = []
-    last_index: int
     while True:
         cast_type, is_array, last_index = _parse_one_pg_cast(tokens, cast_op, value)
         casts.append((cast_type, is_array))
@@ -929,10 +1069,28 @@ def _string_literal_prefix(text: str) -> str:
     raise SchemaParityError(f"unrecognized SQL string literal token: {text!r}")
 
 
+def _matching_open_paren_token_index(
+    tokens: list[_SqlToken], close_index: int
+) -> int | None:
+    depth = 0
+    for index in range(close_index, -1, -1):
+        token = tokens[index]
+        if token.kind not in ("punct", "op"):
+            continue
+        if token.text == ")":
+            depth += 1
+        elif token.text == "(":
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
 def _remove_pg_casts(value: str) -> str:
     tokens = _sql_lex(value, SQL_DIALECT_POSTGRES)
     out: list[str] = []
     index = 0
+    bracket_depth = 0
     while index < len(tokens):
         token = tokens[index]
         cast = None
@@ -943,29 +1101,72 @@ def _remove_pg_casts(value: str) -> str:
         ):
             cast = _parse_pg_cast_chain(tokens, index, value)
         if cast is None:
-            out.append(token.text)
-            index += 1
-            continue
-        casts, next_index = cast
-        if token.kind == "str":
-            if any(is_array for _, is_array in casts):
+            if token.kind == "op" and token.text == "::":
                 raise SchemaParityError(
-                    f"unsupported PostgreSQL array cast on string literal: {value!r}"
+                    f"orphan PostgreSQL cast operator in expression: {value!r}"
                 )
-            prefix = _string_literal_prefix(token.text)
-            if prefix == "":
-                inner = token.text[1:-1].replace("''", "'")
-                if re.fullmatch(r"-?\d+", inner) and any(
-                    cast_type in NUMERIC_CAST_TYPES for cast_type, _ in casts
-                ):
-                    out.append(inner)
-                else:
-                    out.append(token.text)
-            else:
-                out.append(token.text)
+            emitted = token.text
+            next_index = index + 1
         else:
-            out.append(token.text)
+            casts, next_index = cast
+            final_type, final_is_array = casts[-1]
+            if token.kind == "str":
+                if any(is_array for _, is_array in casts):
+                    raise SchemaParityError(
+                        f"unsupported PostgreSQL array cast on string literal: {value!r}"
+                    )
+                prefix = _string_literal_prefix(token.text)
+                if prefix == "":
+                    inner = token.text[1:-1].replace("''", "'")
+                    if (
+                        NUMBER_LITERAL_RE.fullmatch(inner)
+                        and not final_is_array
+                        and final_type in NUMERIC_CAST_TYPES
+                    ):
+                        emitted = _normalize_numeric_literal(inner)
+                    else:
+                        emitted = token.text
+                else:
+                    emitted = token.text
+            elif token.kind == "number":
+                if final_is_array or final_type not in NUMERIC_CAST_TYPES:
+                    raise SchemaParityError(
+                        "lossy PostgreSQL numeric-to-"
+                        f"{final_type} cast is not supported: {value!r}"
+                    )
+                emitted = _normalize_numeric_literal(token.text)
+            elif token.text == ")" and final_is_array is False:
+                open_index = _matching_open_paren_token_index(tokens, index)
+                if open_index is not None:
+                    inner_tokens = [
+                        tokens[inner]
+                        for inner in range(open_index + 1, index)
+                        if tokens[inner].kind not in SQL_TRIVIA_TOKEN_KINDS
+                    ]
+                    if (
+                        len(inner_tokens) == 1
+                        and inner_tokens[0].kind == "number"
+                        and final_type not in NUMERIC_CAST_TYPES
+                    ):
+                        raise SchemaParityError(
+                            "lossy PostgreSQL parenthesized numeric-to-"
+                            f"{final_type} cast is not supported: {value!r}"
+                        )
+                emitted = token.text
+            else:
+                emitted = token.text
+        if token.kind == "punct" and token.text == "[":
+            bracket_depth += 1
+        elif token.kind == "punct" and token.text == "]":
+            if bracket_depth == 0:
+                raise SchemaParityError(
+                    f"unmatched closing bracket in expression: {value!r}"
+                )
+            bracket_depth -= 1
+        out.append(emitted)
         index = next_index
+    if bracket_depth != 0:
+        raise SchemaParityError(f"unmatched opening bracket in expression: {value!r}")
     return "".join(out)
 
 
@@ -986,8 +1187,8 @@ def normalize_default(raw: str | None, dialect: str) -> str | None:
         return "1"
     if low == "false":
         return "0"
-    if re.fullmatch(r"-?\d+", value):
-        return str(int(value))
+    if NUMBER_LITERAL_RE.fullmatch(value):
+        return _normalize_numeric_literal(value)
     return _collapse_sql_whitespace(value, dialect)
 
 
@@ -1003,7 +1204,7 @@ TOKEN_RE = re.compile(
     r"|[uU]&'(?:[^']|'')*'"
     r"|'(?:[^']|'')*'"
     r")"
-    r"|(?P<num>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)"
+    r"|(?P<num>(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
     r"|(?P<ident>[A-Za-z_][A-Za-z0-9_.]*)"
     r"|(?P<op><=|>=|<>|!=|[=<>()+\-*/,]))",
     re.X,
@@ -1229,7 +1430,7 @@ class _ExpressionParser:
             return ("LIT", value)
         if kind == "num":
             self.eat()
-            return ("NUM", str(int(value)))  # type: ignore[arg-type]
+            return ("NUM", _normalize_numeric_literal(value))  # type: ignore[arg-type]
         if kind == "ident":
             self.eat()
             if self.peek()[1] == "(":
@@ -1458,34 +1659,23 @@ def _validate_sqlite_table_attributes(table: str, create_sql: str) -> None:
 
     for item in items:
         skip_indices: set[int] = set()
-        keyword_index = 0
-        if item[0].kind == "word" and item[0].text.lower() == "constraint":
-            if len(item) < 3:
-                raise SchemaParityError(
-                    f"malformed SQLite table constraint in table {table}"
-                )
-            skip_indices.update((0, 1))
-            keyword_index = 2
-        elif item[0].kind == "word" and item[0].text.lower() in (
-            "primary",
-            "unique",
-            "check",
-            "foreign",
-        ):
-            keyword_index = 0
+        first = item[0].text.lower() if item[0].kind == "word" else ""
+        if first == "constraint":
+            if (
+                len(item) >= 3
+                and item[2].kind == "word"
+                and item[2].text.lower() in ("primary", "unique", "check", "foreign")
+                and item[1].kind in ("word", "qident", "bqident", "str")
+            ):
+                skip_indices.update((0, 1))
+            else:
+                # A column may itself be named ``constraint``.
+                skip_indices.add(0)
+        elif first in ("primary", "unique", "check", "foreign"):
+            pass
         else:
             # Column definition: the leading token is the column name.
             skip_indices.add(0)
-        if (
-            item[keyword_index].kind == "word"
-            and item[keyword_index].text.lower()
-            in ("primary", "unique", "check", "foreign")
-        ):
-            pass
-        elif keyword_index == 2:
-            raise SchemaParityError(
-                f"unsupported SQLite table constraint in table {table}"
-            )
 
         depth = 0
         saw_references = False
@@ -2649,6 +2839,12 @@ def _test_normalization() -> None:
         normalize_default("false", SQL_DIALECT_POSTGRES), "0", "PostgreSQL false default"
     )
     _assert_equal(
+        normalize_default("0.5", SQL_DIALECT_SQLITE), "0.5", "SQLite decimal default normalized"
+    )
+    _assert_equal(
+        normalize_default("1e3", SQL_DIALECT_SQLITE), "1000", "SQLite exponent default normalized"
+    )
+    _assert_equal(
         normalize_default("'Active'::character varying", SQL_DIALECT_POSTGRES),
         "'Active'",
         "varchar cast default",
@@ -2668,6 +2864,38 @@ def _test_normalization() -> None:
         ),
         canonical_check_expression("state NOT IN ('b', 'a')", pg_side=False),
         "CHECK NOT IN equivalence",
+    )
+    _assert_equal(
+        canonical_check_expression("CHECK (amount >= 0.5)", pg_side=True),
+        canonical_check_expression("amount >= 0.5", pg_side=False),
+        "CHECK decimal literal is consistent across SQLite/PostgreSQL",
+    )
+    _assert_equal(
+        canonical_check_expression("amount >= 0.5", pg_side=False),
+        "GTE(ID:amount,NUM:0.5)",
+        "CHECK decimal literal keeps fractional precision",
+    )
+    _assert_equal(
+        canonical_check_expression("amount >= 1e3", pg_side=False),
+        "GTE(ID:amount,NUM:1000)",
+        "CHECK exponent integer literal normalized",
+    )
+    _assert_equal(
+        canonical_check_expression(
+            "CHECK (amount >= '1000'::numeric)", pg_side=True
+        ),
+        canonical_check_expression("amount >= 1e3", pg_side=False),
+        "PostgreSQL numeric string cast matches SQLite exponent literal",
+    )
+    _assert_equal(
+        canonical_check_expression("amount >= 1.5e2", pg_side=False),
+        "GTE(ID:amount,NUM:150)",
+        "CHECK fractional exponent literal normalized",
+    )
+    _assert_equal(
+        canonical_check_expression("amount >= 1.50", pg_side=False),
+        "GTE(ID:amount,NUM:1.5)",
+        "CHECK decimal trailing zeros normalized",
     )
     _assert_equal(
         canonical_check_expression(
@@ -2764,6 +2992,128 @@ def _test_normalization() -> None:
         "array bounds cast syntax fails closed",
     )
     _assert_equal(
+        normalize_default(
+            "'2020-01-01 00:00:00+00'::timestamp(3) with time zone",
+            SQL_DIALECT_POSTGRES,
+        ),
+        "'2020-01-01 00:00:00+00'",
+        "timestamp precision with time zone default normalized",
+    )
+    _assert_equal(
+        _remove_pg_casts("'2020-01-01'::timestamp(3) without time zone"),
+        "'2020-01-01'",
+        "timestamp precision without time zone cast removed",
+    )
+    _assert_equal(
+        canonical_check_expression(
+            "CHECK (created_at >= '2020-01-01'::timestamp(3) with time zone)",
+            pg_side=True,
+        ),
+        "GTE(ID:created_at,LIT:'2020-01-01')",
+        "timestamp precision cast in CHECK normalized",
+    )
+    _assert_equal(
+        _remove_pg_casts("'12:00:00+00'::time(3) with time zone"),
+        "'12:00:00+00'",
+        "time precision with time zone cast removed",
+    )
+    _assert_equal(
+        _remove_pg_casts("'12:00:00'::time(3) without time zone"),
+        "'12:00:00'",
+        "time precision without time zone cast removed",
+    )
+    _assert_equal(
+        _remove_pg_casts("B'101'::bit varying(8)"),
+        "B'101'",
+        "bit varying typmod cast removed",
+    )
+    _assert_equal(
+        _remove_pg_casts("'1 day'::interval(3)"),
+        "'1 day'",
+        "interval precision cast removed",
+    )
+    _assert_equal(
+        _remove_pg_casts("'1 day'::interval day to second(6)"),
+        "'1 day'",
+        "interval fields and precision cast removed",
+    )
+    _assert_equal(
+        normalize_default("1::double precision", SQL_DIALECT_POSTGRES),
+        "1",
+        "double precision cast default normalized",
+    )
+    _assert_equal(
+        _remove_pg_casts("1::numeric(10,-2)"),
+        "1",
+        "numeric cast negative scale accepted",
+    )
+    for expression, label in (
+        ("::integer", "leading orphan cast operator fails closed"),
+        ("x::text]", "unmatched closing bracket after cast fails closed"),
+        ("x::int foo", "leftover cast type suffix word fails closed"),
+        ("'x'::timestamp with time zone trailing", "leftover suffix after timestamp zone fails closed"),
+        ("x::numeric(10,2,3)", "numeric typmod arity fails closed"),
+        ("x::numeric(10.5)", "non-integer numeric typmod fails closed"),
+        ("x::timestamp(7) with time zone", "timestamp precision range fails closed"),
+        ("x::timestamp(-1)", "negative timestamp precision fails closed"),
+        ("x::text(3)", "typmod on unsupported cast type fails closed"),
+        ("x::character varying foo", "leftover suffix after varchar fails closed"),
+        ("x::interval(3) day to second", "interval leading precision plus fields fails closed"),
+    ):
+        _assert_raises_schema_error(
+            lambda expression=expression: _remove_pg_casts(expression),
+            label,
+        )
+    _assert_raises_schema_error(
+        lambda: normalize_default("::integer", SQL_DIALECT_POSTGRES),
+        "orphan cast in default fails closed",
+    )
+
+    # Cast-chain order: only a final numeric cast changes string-literal
+    # semantics; numeric-to-text chains and catalog parenthesized numeric-to-text
+    # constructs preserve text semantics or fail closed.
+    _assert_equal(
+        _remove_pg_casts("'123'::integer::text"),
+        "'123'",
+        "numeric-to-text chain preserves string literal",
+    )
+    _assert_equal(
+        normalize_default("'123'::integer::text", SQL_DIALECT_POSTGRES),
+        "'123'",
+        "numeric-to-text chain default preserves string literal",
+    )
+    _assert_equal(
+        canonical_check_expression("state = '123'::integer::text", pg_side=True),
+        canonical_check_expression("state = '123'", pg_side=False),
+        "numeric-to-text chain CHECK preserves text comparison",
+    )
+    _assert_equal(
+        _remove_pg_casts("'123'::text::integer"),
+        "123",
+        "text-to-numeric chain with final numeric cast normalizes number",
+    )
+    for expression, label in (
+        ("1::text", "numeric operand cast to text fails closed"),
+        ("1::numeric::text", "numeric chain ending in text fails closed"),
+        ("(123)::text", "catalog parenthesized numeric-to-text cast fails closed"),
+    ):
+        _assert_raises_schema_error(
+            lambda expression=expression: _remove_pg_casts(expression),
+            label,
+        )
+    _assert_raises_schema_error(
+        lambda: normalize_default("(123)::text", SQL_DIALECT_POSTGRES),
+        "catalog parenthesized numeric-to-text default fails closed",
+    )
+    _assert_equal(
+        normalize_default(
+            "('2020-01-01 00:00:00+00'::timestamp(3) with time zone)::text",
+            SQL_DIALECT_POSTGRES,
+        ),
+        "'2020-01-01 00:00:00+00'",
+        "catalog timestamp-to-text default preserves string literal",
+    )
+    _assert_equal(
         normalize_default("E'123'::integer", SQL_DIALECT_POSTGRES),
         "E'123'",
         "E-prefixed numeric default preserves prefix and literal",
@@ -2839,6 +3189,14 @@ def _test_normalization() -> None:
         ),
         "SELECT tail */ 1",
         "SQLite block comments stop at the first closing delimiter",
+    )
+    _assert_raises_schema_error(
+        lambda: _collapse_sql_whitespace("SELECT 1 /*", SQL_DIALECT_SQLITE),
+        "unterminated SQLite block comment fails closed",
+    )
+    _assert_raises_schema_error(
+        lambda: _collapse_sql_whitespace("SELECT 1 /* outer", SQL_DIALECT_POSTGRES),
+        "unterminated PostgreSQL block comment fails closed",
     )
     _assert_equal(
         _collapse_sql_whitespace(
@@ -3118,6 +3476,51 @@ def _test_sqlite_fixture_extraction() -> None:
     finally:
         conn.close()
 
+    _assert_equal(
+        _extract_sqlite_checks(
+            "CREATE TABLE t (x TEXT DEFAULT 'CHECK (x = 1)')"
+        ),
+        [],
+        "CHECK text inside default string literal is not extracted",
+    )
+    _assert_equal(
+        _extract_sqlite_checks('CREATE TABLE t ("CHECK (" TEXT)'),
+        [],
+        "CHECK text inside quoted identifier is not extracted",
+    )
+    _assert_equal(
+        _extract_sqlite_checks(
+            "CREATE TABLE t (x TEXT DEFAULT 'CHECK (x = 1)', CHECK (x <> ''))"
+        ),
+        ["x <> ''"],
+        "real CHECK alongside string decoy is extracted",
+    )
+    decoy_conn = sqlite3.connect(":memory:")
+    try:
+        decoy_conn.executescript(
+            """
+            CREATE TABLE decoys (
+                x TEXT DEFAULT 'CHECK (x = 1)',
+                "CHECK (" TEXT
+            );
+            CREATE TABLE real_checks (
+                x TEXT CHECK (x <> '')
+            );
+            """
+        )
+        decoy_schema = extract_sqlite_schema_from_connection(decoy_conn)
+        _assert_equal(
+            decoy_schema["tables"]["decoys"]["checks"],
+            set(),
+            "SQLite schema extraction ignores literal/quoted CHECK decoys",
+        )
+        _assert_true(
+            "NE(ID:x,LIT:'')" in decoy_schema["tables"]["real_checks"]["checks"],
+            "SQLite schema extraction still finds real CHECK",
+        )
+    finally:
+        decoy_conn.close()
+
 
 def _test_unsupported_attributes_fail_closed() -> None:
     sqlite_rejections = [
@@ -3229,6 +3632,10 @@ def _test_unsupported_attributes_fail_closed() -> None:
             );
             CREATE INDEX strict_idx ON strict_identifiers(strict)
                 WHERE strict <> '';
+            CREATE TABLE constraint_identifiers (
+                id INTEGER PRIMARY KEY,
+                "constraint" TEXT
+            );
             """
         )
         strict_schema = extract_sqlite_schema_from_connection(strict_conn)
@@ -3236,8 +3643,19 @@ def _test_unsupported_attributes_fail_closed() -> None:
             "strict_identifiers" in strict_schema["tables"],
             "SQLite column/expression named strict is accepted",
         )
+        _assert_true(
+            "constraint" in strict_schema["tables"]["constraint_identifiers"]["columns"],
+            "SQLite quoted column named constraint is accepted",
+        )
     finally:
         strict_conn.close()
+    _validate_sqlite_table_attributes(
+        "t", "CREATE TABLE t (id INTEGER PRIMARY KEY, constraint TEXT)"
+    )
+    _assert_true(
+        True,
+        "SQLite leading CONSTRAINT token without constraint keyword is treated as column name",
+    )
     _assert_raises_schema_error(
         lambda: _validate_sqlite_index_attributes(
             "t",
