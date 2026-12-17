@@ -1586,6 +1586,151 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sqlite_canonical_idempotency_cross_tenant_key_isolation_and_project_payload_conflict()
+    -> Result<(), StoreError> {
+        let store = SqliteStore::connect(":memory:").await?;
+        let project_a_resource = ResourceRecord {
+            id: Uuid::now_v7(),
+            kind: "compute_instance".into(),
+            project_id: "project-a".into(),
+            generation: 1,
+            observed_generation: 0,
+            desired_state: "{}".into(),
+            observed_state: "requested".into(),
+            provider_id: None,
+        };
+        let operation_a = idempotent_operation(project_a_resource.id, Uuid::now_v7());
+        let canonical_a =
+            canonical_idempotent_operation(&operation_a, "project-a", "compute:CreateServer");
+        let request_a = IdempotencyReservationRequest::from_semantics(
+            "project-a",
+            "compute:CreateServer",
+            "cross-tenant-key",
+            "compute:server",
+            None,
+            &serde_json::json!({"project_id": "project-a", "name": "demo"}),
+            operation_a.id,
+        )?;
+        assert_eq!(
+            store
+                .create_or_replay_canonical_resource_operation(
+                    &project_a_resource,
+                    &operation_a,
+                    &canonical_a,
+                    &request_a,
+                    None,
+                )
+                .await?,
+            CanonicalAcceptanceOutcome::Created {
+                operation_id: operation_a.id,
+                resource_id: project_a_resource.id,
+            }
+        );
+
+        // Reusing the same owner-scoped key with a project payload naming a
+        // different tenant is a conflicting request, never a cross-tenant
+        // adoption or a silent replay.
+        let conflicting_resource = ResourceRecord {
+            id: Uuid::now_v7(),
+            ..project_a_resource.clone()
+        };
+        let conflicting_operation = idempotent_operation(conflicting_resource.id, Uuid::now_v7());
+        let conflicting_canonical = CanonicalOperationRecord {
+            id: conflicting_operation.id,
+            resource_id: Some(conflicting_resource.id.to_string()),
+            ..canonical_a.clone()
+        };
+        let conflicting_request = IdempotencyReservationRequest::from_semantics(
+            "project-a",
+            "compute:CreateServer",
+            "cross-tenant-key",
+            "compute:server",
+            None,
+            &serde_json::json!({"project_id": "project-b", "name": "demo"}),
+            conflicting_operation.id,
+        )?;
+        assert_eq!(
+            store
+                .create_or_replay_canonical_resource_operation(
+                    &conflicting_resource,
+                    &conflicting_operation,
+                    &conflicting_canonical,
+                    &conflicting_request,
+                    None,
+                )
+                .await?,
+            CanonicalAcceptanceOutcome::Conflict
+        );
+        assert!(matches!(
+            store.get_resource(conflicting_resource.id).await,
+            Err(StoreError::ResourceNotFound)
+        ));
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM operations), \
+                    (SELECT COUNT(*) FROM canonical_operation_metadata), \
+                    (SELECT COUNT(*) FROM idempotency_reservations)",
+        )
+        .fetch_one(&store.pool)
+        .await
+        .map_err(StoreError::Database)?;
+        assert_eq!(counts, (1, 1, 1));
+
+        // Keys remain isolated by authenticated owner scope: tenant B can use
+        // the same key without colliding with or observing tenant A's request.
+        let project_b_resource = ResourceRecord {
+            id: Uuid::now_v7(),
+            project_id: "project-b".into(),
+            ..project_a_resource.clone()
+        };
+        let operation_b = idempotent_operation(project_b_resource.id, Uuid::now_v7());
+        let canonical_b =
+            canonical_idempotent_operation(&operation_b, "project-b", "compute:CreateServer");
+        let request_b = IdempotencyReservationRequest::from_semantics(
+            "project-b",
+            "compute:CreateServer",
+            "cross-tenant-key",
+            "compute:server",
+            None,
+            &serde_json::json!({"project_id": "project-b", "name": "demo"}),
+            operation_b.id,
+        )?;
+        assert_eq!(
+            store
+                .create_or_replay_canonical_resource_operation(
+                    &project_b_resource,
+                    &operation_b,
+                    &canonical_b,
+                    &request_b,
+                    None,
+                )
+                .await?,
+            CanonicalAcceptanceOutcome::Created {
+                operation_id: operation_b.id,
+                resource_id: project_b_resource.id,
+            }
+        );
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM operations), \
+                    (SELECT COUNT(*) FROM canonical_operation_metadata), \
+                    (SELECT COUNT(*) FROM idempotency_reservations)",
+        )
+        .fetch_one(&store.pool)
+        .await
+        .map_err(StoreError::Database)?;
+        assert_eq!(counts, (2, 2, 2));
+        let scopes: Vec<String> = sqlx::query_scalar(
+            "SELECT owner_scope FROM idempotency_reservations \
+             WHERE action = 'compute:CreateServer' AND idempotency_key = 'cross-tenant-key' \
+             ORDER BY owner_scope",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .map_err(StoreError::Database)?;
+        assert_eq!(scopes, vec!["project-a".to_owned(), "project-b".to_owned()]);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn sqlite_canonical_lifecycle_acceptance_replays_and_conflicts() -> Result<(), StoreError>
     {
         let (store, resource_id) = concurrent_store_fixture().await?;

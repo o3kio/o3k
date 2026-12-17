@@ -173,6 +173,18 @@ impl SqliteStore {
             if stored_node_id.as_deref() != Some(node_id) {
                 return Err(StoreError::ProviderReferenceAlreadyExists);
             }
+            sqlx::query(
+                "UPDATE placement_providers
+                 SET state = CASE
+                     WHEN state IN ('Draining', 'Deleted') THEN state
+                     ELSE 'Enabled'
+                 END
+                 WHERE id = ?",
+            )
+            .bind(node_id)
+            .execute(&mut *connection)
+            .await
+            .map_err(StoreError::Database)?;
             let used = SqliteStore::recompute_placement_used(&mut connection, node_id, inventories)
                 .await?;
             SqliteStore::replace_placement_inventories(
@@ -910,6 +922,18 @@ impl SqliteStore {
             if stored_node_id.as_deref() != Some(node_id) {
                 return Err(StoreError::ProviderReferenceAlreadyExists);
             }
+            sqlx::query(
+                "UPDATE placement_providers
+                 SET state = CASE
+                     WHEN state IN ('Draining', 'Deleted') THEN state
+                     ELSE 'Enabled'
+                 END
+                 WHERE id = ?",
+            )
+            .bind(node_id)
+            .execute(&mut *connection)
+            .await
+            .map_err(StoreError::Database)?;
             let used = SqliteStore::recompute_placement_used(&mut connection, node_id, inventories)
                 .await?;
             SqliteStore::replace_placement_inventories(
