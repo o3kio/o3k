@@ -102,11 +102,15 @@ definitions.
   `0x02`) both remain attachable. Disk hotplug derives all supported
   downstream buses from the inspected domain XML controller model/index,
   rejects index/bus zero, selects the first bridge in XML order with a free
-  non-zero slot, scans slots per bus, and fails closed with a typed error when
-  no supported bridge has capacity. The XML inspection helpers tokenize
-  attributes outside quoted values, handle both single- and double-quoted
-  canonical output, decode named and numeric character references, and fail
-  closed on malformed tags or attributes.
+  non-zero slot, scans slots per bus, rejects duplicate supported bridge
+  indexes and malformed PCI address bus/slot values, and fails closed with a
+  typed error when no supported bridge has capacity. The XML inspection helpers
+  tokenize attributes outside quoted values, require whitespace between
+  attributes, handle both single- and double-quoted canonical output, decode
+  named and numeric character references, skip comments/CDATA/processing
+  instructions without interpreting their content as tags, and fail closed on
+  malformed or unterminated tags, attributes, comments, CDATA, or processing
+  instructions.
 - **Cold migration:** Not implemented or claimed by this change. A future
   implementation must compare the source domain ABI with destination
   capabilities and reject unsupported machine types or CPU models.
@@ -146,8 +150,9 @@ modes), domain-capability fetch failure and scoped query arguments,
 start/executor fail-closed behavior, filtered capability advertisement, legacy
 and current PCI bridge bus derivation, multi-bridge capacity selection,
 single-quoted canonical XML slot scanning, quote-aware attribute tokenization
-and entity decoding with spoof/malformed-XML rejection, and negative
-unsupported CPU-mode/model/machine-type cases. This ADR
+and entity decoding with comment/CDATA/processing-instruction and
+spoof/malformed-XML rejection, malformed PCI address and duplicate bridge
+rejection, and negative unsupported CPU-mode/model/machine-type cases. This ADR
 does **not** claim real-host guest-boot evidence. The issue remains open for
 the protected real-host gate: boot existing images (for example CirrOS and
 Ubuntu) on versioned q35, verify guest `/proc/cpuinfo` exposes host-model

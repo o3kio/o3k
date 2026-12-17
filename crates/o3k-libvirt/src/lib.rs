@@ -371,9 +371,13 @@ fn supported_pci_bridge_buses(xml: &str) -> Result<Vec<u8>, LibvirtError> {
                 "domain downstream PCI bridge controller index 0 is invalid",
             ));
         }
-        if !buses.contains(&index) {
-            buses.push(index);
+        if buses.contains(&index) {
+            return Err(LibvirtError::new(
+                ErrorCategory::OperationFailed,
+                "domain has duplicate downstream PCI bridge controller index",
+            ));
         }
+        buses.push(index);
     }
     if buses.is_empty() {
         return Err(LibvirtError::new(
@@ -416,14 +420,29 @@ fn used_pci_slots_on_bus(xml: &str, bus: u8) -> Result<Vec<u8>, LibvirtError> {
         if xml_attribute_value(element.attributes, "type").as_deref() != Some("pci") {
             continue;
         }
-        if xml_attribute_value(element.attributes, "bus").and_then(|value| parse_pci_hex(&value))
-            != Some(bus)
-        {
-            continue;
+        let address_bus = xml_attribute_value(element.attributes, "bus")
+            .and_then(|value| parse_pci_hex(&value))
+            .ok_or_else(|| {
+                LibvirtError::new(
+                    ErrorCategory::OperationFailed,
+                    "domain PCI address bus is missing or invalid",
+                )
+            })?;
+        let slot = xml_attribute_value(element.attributes, "slot")
+            .and_then(|value| parse_pci_hex(&value))
+            .ok_or_else(|| {
+                LibvirtError::new(
+                    ErrorCategory::OperationFailed,
+                    "domain PCI address slot is missing or invalid",
+                )
+            })?;
+        if slot > 31 {
+            return Err(LibvirtError::new(
+                ErrorCategory::OperationFailed,
+                "domain PCI address slot is out of range",
+            ));
         }
-        if let Some(slot) =
-            xml_attribute_value(element.attributes, "slot").and_then(|value| parse_pci_hex(&value))
-        {
+        if address_bus == bus {
             slots.push(slot);
         }
     }
@@ -499,6 +518,7 @@ pub fn discover_domain_xmls(domains: &[(String, String)]) -> Vec<DiscoveryResult
     results
 }
 
+#[cfg(any(test, feature = "libvirt"))]
 fn managed_domain_names(domains: &[(String, String)], prefix: &str) -> Vec<String> {
     discover_domain_xmls(domains)
         .into_iter()
@@ -602,16 +622,21 @@ fn validate_mac_address(value: &str) -> Result<(), ()> {
 }
 
 fn parse_metadata(xml: &str) -> Option<Result<DomainMetadata, String>> {
-    let marker = "<o3k:domain";
-    let start = xml.find(marker)?;
-    let after_name = xml[start + marker.len()..].bytes().next();
-    if !matches!(after_name, Some(b' ' | b'\t' | b'\n' | b'\r' | b'>' | b'/')) {
-        return None;
+    let mut metadata_tag = None;
+    let mut search_from = 0;
+    while let Some(markup) = next_xml_markup(xml, search_from) {
+        match markup {
+            Err(()) => return Some(Err("XML markup is malformed".to_owned())),
+            Ok(XmlMarkup::Opening { name, raw, end, .. }) => {
+                if metadata_tag.is_none() && name == "o3k:domain" {
+                    metadata_tag = Some(raw);
+                }
+                search_from = end;
+            }
+            Ok(XmlMarkup::Closing { end, .. }) => search_from = end,
+        }
     }
-    let Some(end) = find_tag_end(xml, start) else {
-        return Some(Err("metadata opening tag is malformed".to_owned()));
-    };
-    let tag = &xml[start..=end];
+    let tag = metadata_tag?;
     let Some(parsed) = parse_opening_tag(tag) else {
         return Some(Err("metadata opening tag is malformed".to_owned()));
     };
@@ -777,6 +802,11 @@ fn parse_xml_attributes(attributes: &str) -> Option<Vec<(&str, String)>> {
         }
         parsed.push((name, value));
         index += 1;
+        if let Some(&next) = bytes.get(index)
+            && !is_xml_whitespace(next)
+        {
+            return None;
+        }
     }
 }
 
@@ -823,6 +853,7 @@ fn parse_opening_tag(tag: &str) -> Option<ParsedXmlTag<'_>> {
 /// attributes. Libvirt's canonical `virDomainGetXMLDesc` output uses single
 /// quotes while O3K emits double quotes, so all XML inspection helpers handle
 /// both forms.
+#[cfg(any(test, feature = "libvirt"))]
 fn xml_attribute_value(fragment: &str, attribute: &str) -> Option<String> {
     let trimmed = fragment.trim();
     if trimmed.is_empty() {
@@ -1409,6 +1440,7 @@ fn backend_undefine_owned(
     })
 }
 
+#[cfg(any(test, feature = "libvirt"))]
 fn rollback_domain_is_owned_xml(name: &str, xml: &str, expected_server_id: &str) -> bool {
     matches!(
         discover_domain_xml(name, xml),
@@ -1719,32 +1751,28 @@ fn xml_section<'a>(xml: &'a str, element: &str, device_type: &str) -> Option<&'a
 
 #[cfg(any(test, feature = "libvirt"))]
 fn xml_fragment_attribute(fragment: &str, attribute: &str) -> Option<String> {
+    let mut found = None;
     let mut search_from = 0;
-    loop {
-        let relative = fragment[search_from..].find('<')?;
-        let start = search_from + relative;
-        if fragment[start..].starts_with("</") {
-            let end = find_tag_end(fragment, start)?;
-            search_from = end + 1;
-            continue;
+    while let Some(markup) = next_xml_markup(fragment, search_from) {
+        match markup {
+            Err(()) => return None,
+            Ok(XmlMarkup::Opening { raw, end, .. }) => {
+                if found.is_none() {
+                    let parsed = parse_opening_tag(raw)?;
+                    if let Some((_, value)) = parsed
+                        .attributes
+                        .iter()
+                        .find(|(name, _)| *name == attribute)
+                    {
+                        found = Some(value.clone());
+                    }
+                }
+                search_from = end;
+            }
+            Ok(XmlMarkup::Closing { end, .. }) => search_from = end,
         }
-        if fragment[start..].starts_with("<!") || fragment[start..].starts_with("<?") {
-            let end = find_tag_end(fragment, start)?;
-            search_from = end + 1;
-            continue;
-        }
-        let end = find_tag_end(fragment, start)?;
-        let opening = &fragment[start..=end];
-        let parsed = parse_opening_tag(opening)?;
-        if let Some((_, value)) = parsed
-            .attributes
-            .iter()
-            .find(|(name, _)| *name == attribute)
-        {
-            return Some(value.clone());
-        }
-        search_from = end + 1;
     }
+    found
 }
 
 fn xml_unescape(value: &str) -> Option<String> {
@@ -1909,6 +1937,7 @@ fn validate_console_path_components(path: &Path) -> Result<(), LibvirtError> {
     Ok(())
 }
 
+#[cfg(any(test, feature = "libvirt"))]
 fn validate_console_ownership(
     name: &str,
     xml: &str,
@@ -2013,78 +2042,175 @@ fn parse_domain_capabilities_cpu(xml: &str) -> DomainCpuCapabilities {
     capabilities
 }
 
-#[cfg(any(test, feature = "libvirt"))]
 struct XmlElement<'a> {
+    #[cfg_attr(not(any(test, feature = "libvirt")), allow(dead_code))]
     attributes: &'a str,
     text: &'a str,
+    #[cfg_attr(not(feature = "libvirt"), allow(dead_code))]
     fragment: &'a str,
 }
 
-#[cfg(any(test, feature = "libvirt"))]
-fn find_closing_tag(xml: &str, from: usize, tag: &str) -> Option<(usize, usize)> {
-    let marker = format!("</{tag}");
-    let mut search_from = from;
-    while let Some(relative) = xml[search_from..].find(&marker) {
+enum XmlMarkup<'a> {
+    Opening {
+        name: &'a str,
+        raw: &'a str,
+        self_closing: bool,
+        start: usize,
+        end: usize,
+    },
+    Closing {
+        name: &'a str,
+        start: usize,
+        end: usize,
+    },
+}
+
+/// Finds the next opening or closing XML tag while skipping comments, CDATA
+/// sections, processing instructions, and declarations. Malformed or
+/// unterminated skipped sections fail closed with `Some(Err(()))`.
+fn next_xml_markup<'a>(xml: &'a str, mut search_from: usize) -> Option<Result<XmlMarkup<'a>, ()>> {
+    loop {
+        let relative = xml[search_from..].find('<')?;
         let start = search_from + relative;
-        let after = xml[start + marker.len()..].bytes().next();
-        if matches!(after, Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')) {
-            let after_marker = &xml[start + marker.len()..];
-            if let Some(end_relative) = after_marker.find('>') {
-                let end = start + marker.len() + end_relative;
-                if after_marker[..end_relative].trim().is_empty() {
-                    return Some((start, end + 1));
+        let rest = &xml[start..];
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            let Some(relative_end) = comment.find("-->") else {
+                return Some(Err(()));
+            };
+            search_from = start + "<!--".len() + relative_end + "-->".len();
+            continue;
+        }
+        if let Some(cdata) = rest.strip_prefix("<![CDATA[") {
+            let Some(relative_end) = cdata.find("]]>") else {
+                return Some(Err(()));
+            };
+            search_from = start + "<![CDATA[".len() + relative_end + "]]>".len();
+            continue;
+        }
+        if rest.starts_with("<![CDATA") {
+            return Some(Err(()));
+        }
+        if let Some(pi) = rest.strip_prefix("<?") {
+            let Some(relative_end) = pi.find("?>") else {
+                return Some(Err(()));
+            };
+            search_from = start + "<?".len() + relative_end + "?>".len();
+            continue;
+        }
+        if rest.starts_with("<!") {
+            let Some(end) = find_tag_end(xml, start) else {
+                return Some(Err(()));
+            };
+            search_from = end + 1;
+            continue;
+        }
+        if rest.starts_with("</") {
+            let Some(end) = find_tag_end(xml, start) else {
+                return Some(Err(()));
+            };
+            let name = xml[start + 2..end].trim();
+            if !valid_xml_name(name) {
+                return Some(Err(()));
+            }
+            return Some(Ok(XmlMarkup::Closing {
+                name,
+                start,
+                end: end + 1,
+            }));
+        }
+        let Some(end) = find_tag_end(xml, start) else {
+            return Some(Err(()));
+        };
+        let raw = &xml[start..=end];
+        let Some(parsed) = parse_opening_tag(raw) else {
+            return Some(Err(()));
+        };
+        return Some(Ok(XmlMarkup::Opening {
+            name: parsed.name,
+            raw,
+            self_closing: parsed.self_closing,
+            start,
+            end: end + 1,
+        }));
+    }
+}
+
+fn find_closing_tag(xml: &str, from: usize, tag: &str) -> Option<(usize, usize)> {
+    let mut depth = 0_usize;
+    let mut search_from = from;
+    while let Some(markup) = next_xml_markup(xml, search_from) {
+        match markup {
+            Err(()) => return None,
+            Ok(XmlMarkup::Opening {
+                name,
+                self_closing,
+                end,
+                ..
+            }) => {
+                if name == tag && !self_closing {
+                    depth += 1;
                 }
+                search_from = end;
+            }
+            Ok(XmlMarkup::Closing { name, start, end }) => {
+                if name == tag {
+                    if depth == 0 {
+                        return Some((start, end));
+                    }
+                    depth -= 1;
+                }
+                search_from = end;
             }
         }
-        search_from = start + marker.len();
     }
     None
 }
 
-/// Strictly scans matching XML elements with quote-aware opening tags. Returns
-/// `None` if a matching opening tag is malformed or a non-self-closing element
-/// has no closing tag, so callers fail closed instead of using partial XML.
-#[cfg(any(test, feature = "libvirt"))]
+/// Strictly scans matching XML elements with quote-aware opening tags and
+/// markup-aware tag matching. Returns `None` if markup is malformed or a
+/// non-self-closing element has no closing tag, so callers fail closed instead
+/// of using partial XML.
 fn scan_xml_elements<'a>(xml: &'a str, tag: &str) -> Option<Vec<XmlElement<'a>>> {
-    let open = format!("<{tag}");
     let mut elements = Vec::new();
     let mut search_from = 0;
-    while let Some(relative) = xml[search_from..].find(&open) {
-        let start = search_from + relative;
-        let after_name = xml[start + open.len()..].bytes().next();
-        if !matches!(after_name, Some(b' ' | b'\t' | b'\n' | b'\r' | b'>' | b'/')) {
-            search_from = start + open.len();
-            continue;
-        }
-        let open_end = find_tag_end(xml, start)?;
-        let attributes = &xml[start..=open_end];
-        let parsed = parse_opening_tag(attributes)?;
-        if parsed.name != tag {
-            search_from = open_end + 1;
-            continue;
-        }
-        if parsed.self_closing {
-            elements.push(XmlElement {
-                attributes,
-                text: "",
-                fragment: attributes,
-            });
-            search_from = open_end + 1;
-        } else {
-            let (body_end, after_close) = find_closing_tag(xml, open_end + 1, tag)?;
-            let text = xml[open_end + 1..body_end].trim();
-            elements.push(XmlElement {
-                attributes,
-                text,
-                fragment: &xml[start..after_close],
-            });
-            search_from = after_close;
+    while let Some(markup) = next_xml_markup(xml, search_from) {
+        match markup {
+            Err(()) => return None,
+            Ok(XmlMarkup::Opening {
+                name,
+                raw,
+                self_closing,
+                start,
+                end,
+            }) => {
+                if name != tag {
+                    search_from = end;
+                    continue;
+                }
+                if self_closing {
+                    elements.push(XmlElement {
+                        attributes: raw,
+                        text: "",
+                        fragment: &xml[start..end],
+                    });
+                    search_from = end;
+                } else {
+                    let (body_end, after_close) = find_closing_tag(xml, end, tag)?;
+                    let text = xml[end..body_end].trim();
+                    elements.push(XmlElement {
+                        attributes: raw,
+                        text,
+                        fragment: &xml[start..after_close],
+                    });
+                    search_from = after_close;
+                }
+            }
+            Ok(XmlMarkup::Closing { end, .. }) => search_from = end,
         }
     }
     Some(elements)
 }
 
-#[cfg(any(test, feature = "libvirt"))]
 fn xml_elements<'a>(xml: &'a str, tag: &str) -> Vec<XmlElement<'a>> {
     scan_xml_elements(xml, tag).unwrap_or_default()
 }
@@ -3888,6 +4014,46 @@ mod block_device_tests {
     }
 
     #[test]
+    fn pci_slot_scanning_and_bridge_index_validation_fail_closed() {
+        for xml in [
+            "<domain><address type='pci' bus='0x02' function='0x0'/></domain>",
+            "<domain><address type='pci' bus='0x02' slot='not-hex' function='0x0'/></domain>",
+            "<domain><address type='pci' slot='0x01' function='0x0'/></domain>",
+            "<domain><address type='pci' bus='nope' slot='0x01' function='0x0'/></domain>",
+            "<domain><address type='pci' bus='0x01' slot='0x40' function='0x0'/></domain>",
+            "<domain><address type='pci' bus='0x01' slot='zz' function='0x0'/></domain>",
+        ] {
+            assert!(matches!(
+                used_pci_slots_on_bus(xml, 2),
+                Err(LibvirtError {
+                    category: ErrorCategory::OperationFailed,
+                    ..
+                })
+            ));
+        }
+
+        let duplicate_controllers = r#"<domain><devices>
+  <controller type='pci' index='1' model='pci-bridge'/>
+  <controller type='pci' index='2' model='pcie-to-pci-bridge'/>
+  <controller type='pci' index='1' model='pcie-to-pci-bridge'/>
+</devices></domain>"#;
+        assert!(matches!(
+            supported_pci_bridge_buses(duplicate_controllers),
+            Err(LibvirtError {
+                category: ErrorCategory::OperationFailed,
+                ..
+            })
+        ));
+        assert!(matches!(
+            hotplug_pci_bridge_target(duplicate_controllers),
+            Err(LibvirtError {
+                category: ErrorCategory::OperationFailed,
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn hotplug_rejects_domain_without_supported_downstream_pci_bridge() {
         let root_port_only = r#"<domain><devices>
   <controller type='pci' index='0' model='pcie-root'/>
@@ -4017,6 +4183,8 @@ mod xml_parser_tests {
             xml_attribute_value(r#"<x name="first" name="second"/>"#, "name"),
             None
         );
+        assert_eq!(xml_attribute_value(r#"<x a='1'b='2'/>"#, "a"), None);
+        assert_eq!(xml_attribute_value(r#"<x a="1"b="2"/>"#, "b"), None);
         assert_eq!(xml_attribute_value(r#"<x name="&bogus;"/>"#, "name"), None);
         assert_eq!(
             xml_attribute_value(r#"<x name="&#x110000;"/>"#, "name"),
@@ -4088,5 +4256,137 @@ mod xml_parser_tests {
             parse_host_capabilities_machine_types(spoofed_capabilities),
             vec!["pc-q35-8.2", "pc-q35-7.2"]
         );
+    }
+
+    #[test]
+    fn xml_scanners_skip_comments_cdata_and_processing_instructions() {
+        let fake_metadata = "<o3k:domain xmlns:o3k='urn:o3k:compute:domain' server_id='fake' project_id='project' generation='1' operation_id='op' managed_by='o3k-compute'/>";
+        assert!(matches!(
+            discover_domain_xml(
+                "o3k-comment",
+                &format!("<domain><!-- {fake_metadata} --><name>foreign</name></domain>")
+            ),
+            DiscoveryResult::Foreign { .. }
+        ));
+        assert!(matches!(
+            discover_domain_xml(
+                "o3k-cdata",
+                &format!("<domain><![CDATA[{fake_metadata}]]></domain>")
+            ),
+            DiscoveryResult::Foreign { .. }
+        ));
+        assert!(matches!(
+            discover_domain_xml(
+                "o3k-pi",
+                &format!("<domain><?fake {fake_metadata}?></domain>")
+            ),
+            DiscoveryResult::Foreign { .. }
+        ));
+        let real_metadata = format!(
+            "<domain><!-- {fake_metadata} --><metadata><o3k:domain xmlns:o3k='urn:o3k:compute:domain' server_id='real-server' project_id='project' generation='1' operation_id='op' managed_by='o3k-compute'/></metadata></domain>"
+        );
+        assert_eq!(
+            discover_domain_xml("o3k-real", &real_metadata),
+            DiscoveryResult::Owned {
+                name: "o3k-real".to_owned(),
+                metadata: DomainMetadata {
+                    server_id: "real-server".to_owned(),
+                    project_id: "project".to_owned(),
+                    generation: 1,
+                    operation_id: "op".to_owned(),
+                    managed_by: "o3k-compute".to_owned(),
+                },
+            }
+        );
+
+        let commented_hotplug = r#"<domain><devices>
+  <!-- <controller type='pci' index='1' model='pci-bridge'/> -->
+  <![CDATA[<controller type='pci' index='3' model='pci-bridge'/><address type='pci' bus='0x02' slot='0x01' function='0x0'/>]]>
+  <?pi <address type='pci' bus='0x02' slot='0x02' function='0x0'/>?>
+  <controller type='pci' index='2' model='pcie-to-pci-bridge'>
+    <!-- </controller> -->
+    <![CDATA[</controller><address type='pci' bus='0x02' slot='0x03' function='0x0'/>]]>
+  </controller>
+</devices></domain>"#;
+        assert_eq!(supported_pci_bridge_buses(commented_hotplug), Ok(vec![2]));
+        assert_eq!(hotplug_pci_bridge_target(commented_hotplug), Ok((2, 1)));
+
+        let commented_capabilities = r#"<capabilities><guest><arch name='x86_64'>
+  <!-- <machine canonical='pc-q35-9.0'/> -->
+  <![CDATA[<machine name='pc-q35-7.2'/>]]>
+  <?pi <machine canonical='pc-q35-10.0'/>?>
+  <machine canonical='pc-q35-8.2'/>
+</arch></guest></capabilities>"#;
+        assert_eq!(
+            parse_host_capabilities_machine_types(commented_capabilities),
+            vec!["pc-q35-8.2"]
+        );
+    }
+
+    #[test]
+    fn xml_fragment_attribute_skips_comments_cdata_and_processing_instructions() {
+        let fragment = r#"
+  <!-- <source path='/fake-comment'/> -->
+  <![CDATA[<source path='/fake-cdata'/>]]>
+  <?pi <source path='/fake-pi'/>?>
+  <source path='/real'/>
+"#;
+        assert_eq!(
+            xml_fragment_attribute(fragment, "path"),
+            Some("/real".to_owned())
+        );
+        for malformed in [
+            "<source path='/real'/><!-- unterminated",
+            "<source path='/real'/><![CDATA[unterminated",
+            "<source path='/real'/><?unterminated",
+        ] {
+            assert_eq!(xml_fragment_attribute(malformed, "path"), None);
+        }
+    }
+
+    #[test]
+    fn xml_scanner_rejects_unterminated_comment_cdata_and_processing_instructions() {
+        for xml in [
+            "<domain><!-- <o3k:domain xmlns:o3k='urn:o3k:compute:domain'/>",
+            "<domain><![CDATA[<o3k:domain xmlns:o3k='urn:o3k:compute:domain'/>",
+            "<domain><?fake <o3k:domain xmlns:o3k='urn:o3k:compute:domain'/>",
+        ] {
+            assert!(matches!(
+                discover_domain_xml("o3k-broken", xml),
+                DiscoveryResult::Quarantined { .. }
+            ));
+        }
+
+        for xml in [
+            "<domain><machine name='pc-q35-8.2'/><!-- unterminated",
+            "<domain><machine name='pc-q35-8.2'/><![CDATA[unterminated",
+            "<domain><machine name='pc-q35-8.2'/><?unterminated",
+        ] {
+            assert!(scan_xml_elements(xml, "machine").is_none());
+            assert!(xml_elements(xml, "machine").is_empty());
+            assert!(matches!(
+                hotplug_pci_bridge_target(xml),
+                Err(LibvirtError {
+                    category: ErrorCategory::OperationFailed,
+                    ..
+                })
+            ));
+        }
+
+        let unterminated_in_controller = r#"<domain><devices>
+  <controller type='pci' index='2' model='pcie-to-pci-bridge'>
+    <!-- unterminated
+  </controller>
+</devices></domain>"#;
+        assert!(matches!(
+            hotplug_pci_bridge_target(unterminated_in_controller),
+            Err(LibvirtError {
+                category: ErrorCategory::OperationFailed,
+                ..
+            })
+        ));
+
+        let malformed_console = "<domain><devices><console type='file'><source path='/var/lib/o3k/console/o3k-broken.log'/><!-- unterminated</console><disk type='file' device='disk'><source file='/var/lib/o3k/images/server/disk.qcow2'/></disk></devices></domain>";
+        assert!(console_file_path_from_xml(malformed_console, "o3k-broken").is_err());
     }
 }
