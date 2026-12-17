@@ -198,6 +198,16 @@ pub async fn serve(
     allowlist: Vec<ManagementNet>,
     router: Router,
 ) -> Result<(), std::io::Error> {
+    serve_with_http_timeout(listener, config, allowlist, router, Duration::from_secs(15)).await
+}
+
+async fn serve_with_http_timeout(
+    listener: TcpListener,
+    config: Arc<ServerConfig>,
+    allowlist: Vec<ManagementNet>,
+    router: Router,
+    http_request_timeout: Duration,
+) -> Result<(), std::io::Error> {
     let acceptor = TlsAcceptor::from(config);
     // JoinSet owns every connection task: cancelling the listener during
     // daemon shutdown also cancels in-flight TLS and HTTP work. Bound accepted
@@ -263,16 +273,25 @@ pub async fn serve(
                         },
                     ));
                     let service = TowerToHyperService::new(service);
-                    if let Err(error) = http1::Builder::new()
-                        .serve_connection(TokioIo::new(stream), service)
-                        .await
-                    {
-                        tracing::debug!(
-                            target: "o3kd::remote_listener",
-                            peer = %peer_addr,
-                            error = %error,
-                            "remote enrollment connection ended"
-                        );
+                    let connection = http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service);
+                    match timeout(http_request_timeout, connection).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            tracing::debug!(
+                                target: "o3kd::remote_listener",
+                                peer = %peer_addr,
+                                error = %error,
+                                "remote enrollment connection ended"
+                            );
+                        }
+                        Err(_) => {
+                            tracing::debug!(
+                                target: "o3kd::remote_listener",
+                                peer = %peer_addr,
+                                "remote enrollment HTTP request timed out"
+                            );
+                        }
                     }
                 });
             }
@@ -592,6 +611,68 @@ mod tests {
         assert_eq!(workflow.joins.load(std::sync::atomic::Ordering::SeqCst), 1);
         wrong_ca_task.abort();
         let _ = wrong_ca_task.await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn idle_post_handshake_connection_is_closed_by_http_timeout()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/o3k-compute-agent/tests/fixtures");
+        let config = load(
+            fixtures
+                .join("server-chain.pem")
+                .to_str()
+                .ok_or("server cert path is not UTF-8")?,
+            fixtures
+                .join("server-key.pem")
+                .to_str()
+                .ok_or("server key path is not UTF-8")?,
+            fixtures
+                .join("ca.pem")
+                .to_str()
+                .ok_or("CA path is not UTF-8")?,
+        )?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let task = tokio::spawn(serve_with_http_timeout(
+            listener,
+            Arc::new(config),
+            vec![ManagementNet::V4 {
+                base: std::net::Ipv4Addr::LOCALHOST.to_bits(),
+                prefix: 8,
+            }],
+            axum::Router::new(),
+            Duration::from_millis(50),
+        ));
+        let ca = CertificateDer::pem_slice_iter(&std::fs::read(fixtures.join("ca.pem"))?)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut roots = RootCertStore::empty();
+        for certificate in ca {
+            roots.add(certificate)?;
+        }
+        let client = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
+        let stream = tokio::net::TcpStream::connect(address).await?;
+        let server_name = rustls::pki_types::ServerName::try_from("o3k-control-plane")?;
+        let mut stream = connector.connect(server_name, stream).await?;
+        let mut byte = [0_u8; 1];
+        let closed = timeout(
+            Duration::from_millis(250),
+            tokio::io::AsyncReadExt::read(&mut stream, &mut byte),
+        )
+        .await?;
+        match closed {
+            Ok(0) => {}
+            Ok(_) => return Err("idle TLS client sent unexpected data".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {}
+            Err(error) => return Err(error.into()),
+        }
+        task.abort();
+        let _ = task.await;
         Ok(())
     }
 

@@ -219,6 +219,39 @@ impl PostgresStore {
         .transpose()
     }
 
+    pub async fn find_latest_remote_grant_for_agent(
+        &self,
+        installation_id: &str,
+        site_id: &str,
+        agent_id: &str,
+    ) -> Result<Option<RemoteEnrollmentGrantRecord>, StoreError> {
+        sqlx::query(&format!(
+            "SELECT {GRANT_COLUMNS} FROM remote_enrollment_grants WHERE installation_id=$1 AND site_id=$2 AND agent_id=$3 ORDER BY created_at_unix_ms DESC, grant_id DESC LIMIT 1"
+        ))
+        .bind(installation_id)
+        .bind(site_id)
+        .bind(agent_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(StoreError::Database)?
+        .map(grant)
+        .transpose()
+    }
+
+    pub async fn list_remote_provider_pending_grants(
+        &self,
+    ) -> Result<Vec<RemoteEnrollmentGrantRecord>, StoreError> {
+        sqlx::query(&format!(
+            "SELECT {GRANT_COLUMNS} FROM remote_enrollment_grants WHERE state='provider_pending' ORDER BY created_at_unix_ms, grant_id"
+        ))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(StoreError::Database)?
+        .into_iter()
+        .map(grant)
+        .collect()
+    }
+
     pub async fn find_remote_grant_by_credential(
         &self,
         credential_id: &str,
@@ -536,6 +569,22 @@ impl RemoteEnrollmentRepository for PostgresStore {
         self.find_remote_grant_by_credential(credential_id).await
     }
 
+    async fn find_latest_remote_grant_for_agent(
+        &self,
+        installation_id: &str,
+        site_id: &str,
+        agent_id: &str,
+    ) -> Result<Option<RemoteEnrollmentGrantRecord>, StoreError> {
+        self.find_latest_remote_grant_for_agent(installation_id, site_id, agent_id)
+            .await
+    }
+
+    async fn list_remote_provider_pending_grants(
+        &self,
+    ) -> Result<Vec<RemoteEnrollmentGrantRecord>, StoreError> {
+        self.list_remote_provider_pending_grants().await
+    }
+
     async fn begin_remote_issuance(
         &self,
         grant_id: &str,
@@ -786,7 +835,7 @@ impl RemoteEnrollmentRepository for PostgresStore {
 
     async fn expire_remote_grants(&self, now_unix_ms: u64) -> Result<u64, StoreError> {
         let updated = sqlx::query(
-            "UPDATE remote_enrollment_grants SET state='expired', updated_at_unix_ms=$1 WHERE state IN ('issued','issuing','certificate_bound','provider_pending') AND expires_at_unix_ms<=$2",
+            "UPDATE remote_enrollment_grants SET state='expired', updated_at_unix_ms=$1 WHERE state IN ('issued','issuing','certificate_bound') AND expires_at_unix_ms<=$2",
         )
         .bind(i64_ms(now_unix_ms, "remote grant timestamp")?)
         .bind(i64_ms(now_unix_ms, "remote grant timestamp")?)

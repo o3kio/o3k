@@ -401,12 +401,23 @@ async fn post_json(
         .await
         .map_err(|e| format!("enrollment request failed: {e}"))?;
     let status = response.status();
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| format!("cannot read enrollment response: {e}"))?;
-    if bytes.len() > MAX_RESPONSE_BYTES {
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+    {
         return Err("enrollment response exceeds the bounded size".to_owned());
+    }
+    let mut response = response;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("cannot read enrollment response: {e}"))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+            return Err("enrollment response exceeds the bounded size".to_owned());
+        }
+        bytes.extend_from_slice(&chunk);
     }
     let value: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|_| format!("enrollment endpoint returned a non-JSON body (status {status})"))?;
@@ -670,11 +681,9 @@ fn enroll_remote_with_ca(
 
     // mTLS join with the issued identity.
     let join = runtime.block_on(async {
-        use zeroize::Zeroize as _;
-        let mut identity_bytes = identity_bytes(&out_dir)?;
+        let identity_bytes = identity_bytes(&out_dir)?;
         let client_identity = reqwest::Identity::from_pem(&identity_bytes)
             .map_err(|e| format!("cannot build mTLS identity: {e}"))?;
-        identity_bytes.zeroize();
         let server_certificate =
             reqwest::Certificate::from_pem(ca_bytes).map_err(|_| "invalid server CA".to_owned())?;
         let builder = reqwest::Client::builder()
@@ -789,14 +798,16 @@ fn read_local_enrollment_file(
     }
 }
 
-fn local_identity_material(out_dir: &Path) -> Result<(Vec<u8>, Vec<u8>), String> {
+fn local_identity_material(
+    out_dir: &Path,
+) -> Result<(zeroize::Zeroizing<Vec<u8>>, Vec<u8>), String> {
     let key = read_local_enrollment_file(&out_dir.join("enrollment-key.pem"), 64 * 1024, true)?;
     let certificate =
         read_local_enrollment_file(&out_dir.join("enrollment-cert.pem"), 128 * 1024, false)?;
-    Ok((key, certificate))
+    Ok((zeroize::Zeroizing::new(key), certificate))
 }
 
-fn identity_bytes(out_dir: &Path) -> Result<Vec<u8>, String> {
+fn identity_bytes(out_dir: &Path) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
     let (mut key, certificate) = local_identity_material(out_dir)?;
     key.extend_from_slice(&certificate);
     Ok(key)
@@ -1059,6 +1070,55 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(std::fs::read(result)?, b"ok");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn response_limit_rejects_declared_oversize_without_reading_body()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            let (mut stream, _) = listener.accept().await?;
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            loop {
+                let count = stream.read(&mut buffer).await?;
+                if count == 0 {
+                    return Ok(());
+                }
+                request.extend_from_slice(&buffer[..count]);
+                if request.windows(4).any(|part| part == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                MAX_RESPONSE_BYTES + 1
+            );
+            stream.write_all(headers.as_bytes()).await?;
+            let mut byte = [0_u8; 1];
+            let closed =
+                tokio::time::timeout(std::time::Duration::from_secs(1), stream.read(&mut byte))
+                    .await??;
+            assert_eq!(closed, 0);
+            Ok::<(), std::io::Error>(())
+        });
+        let client = reqwest::Client::new();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            post_json(
+                &client,
+                &format!("http://{address}/"),
+                None,
+                None,
+                &serde_json::json!({}),
+            ),
+        )
+        .await;
+        assert!(matches!(result, Ok(Err(ref error)) if error.contains("bounded size")));
+        server.await??;
         Ok(())
     }
 

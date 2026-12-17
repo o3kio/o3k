@@ -154,6 +154,33 @@ impl RemoteEnrollmentRepository for O3kStore {
         }
     }
 
+    async fn find_latest_remote_grant_for_agent(
+        &self,
+        installation_id: &str,
+        site_id: &str,
+        agent_id: &str,
+    ) -> Result<Option<RemoteEnrollmentGrantRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.find_latest_remote_grant_for_agent(installation_id, site_id, agent_id)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.find_latest_remote_grant_for_agent(installation_id, site_id, agent_id)
+                    .await
+            }
+        }
+    }
+
+    async fn list_remote_provider_pending_grants(
+        &self,
+    ) -> Result<Vec<RemoteEnrollmentGrantRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.list_remote_provider_pending_grants().await,
+            Self::Postgres(s) => s.list_remote_provider_pending_grants().await,
+        }
+    }
+
     async fn begin_remote_issuance(
         &self,
         grant_id: &str,
