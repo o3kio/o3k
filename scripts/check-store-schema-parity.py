@@ -1352,6 +1352,61 @@ def _normalize_parenthesized_numeric_operand(rendered: str) -> str | None:
     return None
 
 
+def _sql_boundary_needs_separator(left: str, right: str, dialect: str) -> bool:
+    """Return whether adjacent emitted SQL pieces must be space-separated.
+
+    Cast removal and numeric normalization can place tokens next to each other
+    that were previously separated by parentheses, casts, or whitespace.
+    Without an explicit separator, ``-`` plus ``-123`` would become a ``--``
+    comment, ``1`` plus ``x`` would become a PostgreSQL trailing-junk numeric
+    literal, and other adjacent characters could merge into new tokens.
+    """
+    if not left or not right:
+        return False
+    left_char = left[-1]
+    right_char = right[0]
+    if left_char.isspace() or right_char.isspace():
+        return False
+    if (left_char.isalnum() or left_char in "_$") and (
+        right_char.isalnum() or right_char in "_$"
+    ):
+        return True
+    if left_char.isdigit() and right_char == ".":
+        return True
+    if left_char == "." and right_char.isdigit():
+        return True
+    if left_char in "+-" and right_char in "+-":
+        return True
+    if left_char == right_char and left_char in "'\"`":
+        return True
+    if (left_char.isalpha() or left_char in "_$") and right_char in "'\"`[":
+        return True
+    try:
+        left_tokens = [
+            (token.kind, token.text)
+            for token in _sql_lex(left, dialect)
+        ]
+        right_tokens = [
+            (token.kind, token.text)
+            for token in _sql_lex(right, dialect)
+        ]
+        combined_tokens = [
+            (token.kind, token.text)
+            for token in _sql_lex(left + right, dialect)
+        ]
+    except SchemaParityError:
+        return True
+    return combined_tokens != left_tokens + right_tokens
+
+
+def _append_sql_piece(out: list[str], piece: str, dialect: str) -> None:
+    if not piece:
+        return
+    if out and _sql_boundary_needs_separator(out[-1], piece, dialect):
+        out.append(" ")
+    out.append(piece)
+
+
 def _remove_pg_casts(value: str) -> str:
     tokens = _sql_lex(value, SQL_DIALECT_POSTGRES)
     out: list[str] = []
@@ -1369,8 +1424,6 @@ def _remove_pg_casts(value: str) -> str:
             or token.text in (")", "]")
         ):
             cast = _parse_pg_cast_chain(tokens, index, value)
-        if token.kind == "punct" and token.text == "(" and cast is None:
-            paren_out_positions[index] = len(out)
         emitted = token.text
         emit_token = True
         next_index = index + 1
@@ -1458,7 +1511,9 @@ def _remove_pg_casts(value: str) -> str:
                             )
                             if normalized is not None:
                                 del out[open_out:]
-                                out.append(normalized)
+                                _append_sql_piece(
+                                    out, normalized, SQL_DIALECT_POSTGRES
+                                )
                                 for key in [
                                     key
                                     for key in paren_out_positions
@@ -1477,7 +1532,9 @@ def _remove_pg_casts(value: str) -> str:
                 )
             bracket_depth -= 1
         if emit_token:
-            out.append(emitted)
+            _append_sql_piece(out, emitted, SQL_DIALECT_POSTGRES)
+            if token.kind == "punct" and token.text == "(" and cast is None:
+                paren_out_positions[index] = len(out) - 1
         index = next_index
     if bracket_depth != 0:
         raise SchemaParityError(f"unmatched opening bracket in expression: {value!r}")
@@ -3722,6 +3779,70 @@ def _test_normalization() -> None:
             normalize_default(expression, SQL_DIALECT_POSTGRES),
             expected,
             f"non-numeric unary-looking default remains accepted: {expression}",
+        )
+
+    # Compact unary-signed PostgreSQL expressions must not collapse adjacent
+    # signs into a SQL comment or merge tokens after cast/parenthesis removal.
+    for expression, expected in (
+        ("-(- 123)::numeric", "123"),
+        ("-(-0.5)::numeric", "0.5"),
+        ("-(-19)::numeric", "19"),
+        ("-'-123'::numeric", "123"),
+        ("(-'-123'::numeric)", "123"),
+        ("-((- 123)::numeric)::numeric", "123"),
+        ("+(- 123)::numeric", "-123"),
+        ("+(+ 123)::numeric", "123"),
+    ):
+        _assert_equal(
+            normalize_default(expression, SQL_DIALECT_POSTGRES),
+            expected,
+            f"compact unary-signed PostgreSQL expression normalized: {expression}",
+        )
+    _assert_equal(
+        _remove_pg_casts("-(- 123)::numeric"),
+        "- -123",
+        "compact nested unary signs retain a token separator",
+    )
+    _assert_equal(
+        _remove_pg_casts("(-'-123'::numeric)"),
+        "(- -123)",
+        "parenthesized compact negative string cast retains token separator",
+    )
+    _assert_equal(
+        _remove_pg_casts("x('00123'::text)::numeric"),
+        "x 123",
+        "identifier and normalized numeric token retain a separator",
+    )
+    _assert_equal(
+        _remove_pg_casts("('00123'::text)::numeric.foo"),
+        "123 .foo",
+        "normalized numeric token and dot retain a separator",
+    )
+    for left, right, label in (
+        ("-", "-123", "minus before negative numeric literal"),
+        ("+", "-123", "plus before negative numeric literal"),
+        ("+", "+123", "plus before positive numeric literal"),
+        ("123", ".foo", "numeric before dot"),
+        ("123", "x", "numeric before identifier"),
+        ("foo", "123", "identifier before numeric"),
+        (".", "5", "dot before numeric"),
+        ("/", "*", "slash before star comment opener"),
+        ("<", "=", "less-than before equals operator merge"),
+        ("1", "e2", "numeric before exponent-like identifier"),
+    ):
+        _assert_true(
+            _sql_boundary_needs_separator(left, right, SQL_DIALECT_POSTGRES),
+            f"SQL token boundary separator required: {label}",
+        )
+    for left, right, label in (
+        ("foo", ".bar", "qualified identifier dot"),
+        ("=", ">", "named-argument arrow operator"),
+        (":", "=", "assignment operator"),
+        ("&", "&", "custom multi-character operator"),
+    ):
+        _assert_true(
+            not _sql_boundary_needs_separator(left, right, SQL_DIALECT_POSTGRES),
+            f"SQL token boundary remains unseparated: {label}",
         )
 
     # Any parenthesized array cast on a string expression fails closed,
