@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "key": "check:sqlite_only:canonical_address_realms:IN(ID:overlapping_prefixes,[NUM:0,NUM:1])",
+      "classification": "intended_dialect_difference",
+      "rationale": "SQLite has no native boolean type, so canonical_address_realms.overlapping_prefixes is INTEGER NOT NULL CHECK (... IN (0, 1)); PostgreSQL uses BOOLEAN NOT NULL, which enforces the same two states natively."
+    },
+    {
+      "key": "check:sqlite_only:canonical_l3_gateways:IN(ID:enable_snat,[NUM:0,NUM:1])",
+      "classification": "intended_dialect_difference",
+      "rationale": "SQLite has no native boolean type, so canonical_l3_gateways.enable_snat is INTEGER NOT NULL CHECK (... IN (0, 1)); PostgreSQL uses BOOLEAN NOT NULL, which enforces the same two states natively."
+    },
+    {
+      "key": "check:sqlite_only:native_storage_backends:IN(ID:available,[NUM:0,NUM:1])",
+      "classification": "intended_dialect_difference",
+      "rationale": "SQLite has no native boolean type, so native_storage_backends.available is INTEGER NOT NULL CHECK (... IN (0, 1)); PostgreSQL uses BOOLEAN NOT NULL, which enforces the same two states natively."
+    },
+    {
+      "key": "check:postgres_only:agent_commands:AND(GTE(CALL(length;ID:agent_epoch),NUM:1),LTE(CALL(length;ID:agent_epoch),NUM:256))",
+      "classification": "known_schema_gap",
+      "rationale": "PostgreSQL constrains agent_commands.agent_epoch to 1..256 bytes; the SQLite agent_commands schema (migration 0006 and the 0058 rebuild) does not carry this CHECK.",
+      "follow_up": "Add the matching SQLite CHECK in a reviewed migration/rebuild or remove the PostgreSQL CHECK, with boundary tests on both adapters."
+    },
+    {
+      "key": "check:postgres_only:agent_commands:AND(GTE(CALL(length;ID:agent_id),NUM:1),LTE(CALL(length;ID:agent_id),NUM:128))",
+      "classification": "known_schema_gap",
+      "rationale": "PostgreSQL constrains agent_commands.agent_id to 1..128 bytes; the SQLite agent_commands schema does not carry this CHECK.",
+      "follow_up": "Add the matching SQLite CHECK in a reviewed migration/rebuild or remove the PostgreSQL CHECK, with boundary tests on both adapters."
+    },
+    {
+      "key": "check:postgres_only:agent_commands:AND(GTE(CALL(length;ID:command_id),NUM:1),LTE(CALL(length;ID:command_id),NUM:128))",
+      "classification": "known_schema_gap",
+      "rationale": "PostgreSQL constrains agent_commands.command_id to 1..128 bytes; the SQLite agent_commands schema does not carry this CHECK.",
+      "follow_up": "Add the matching SQLite CHECK in a reviewed migration/rebuild or remove the PostgreSQL CHECK, with boundary tests on both adapters."
+    },
+    {
+      "key": "check:postgres_only:agent_commands:AND(GTE(CALL(length;ID:idempotency_key),NUM:1),LTE(CALL(length;ID:idempotency_key),NUM:128))",
+      "classification": "known_schema_gap",
+      "rationale": "PostgreSQL constrains agent_commands.idempotency_key to 1..128 bytes; the SQLite agent_commands schema does not carry this CHECK.",
+      "follow_up": "Add the matching SQLite CHECK in a reviewed migration/rebuild or remove the PostgreSQL CHECK, with boundary tests on both adapters."
+    },
+    {
+      "key": "check:postgres_only:agent_commands:EQ(CALL(length;ID:payload_fingerprint_sha256),NUM:64)",
+      "classification": "known_schema_gap",
+      "rationale": "PostgreSQL requires agent_commands.payload_fingerprint_sha256 to be 64 bytes; the SQLite agent_commands schema does not carry this CHECK.",
+      "follow_up": "Add the matching SQLite CHECK in a reviewed migration/rebuild or remove the PostgreSQL CHECK, with boundary tests on both adapters."
+    },
+    {
+      "key": "check:sqlite_only:agent_commands:GTE(ID:accepted_sequence,NUM:0)",
+      "classification": "known_schema_gap",
+      "rationale": "SQLite constrains agent_commands.accepted_sequence >= 0; PostgreSQL declares accepted_sequence BIGINT NOT NULL DEFAULT 0 without a CHECK.",
+      "follow_up": "Add the PostgreSQL CHECK accepted_sequence >= 0 or remove the SQLite CHECK, with negative-sequence tests on both adapters."
+    },
+    {
+      "key": "check:sqlite_only:agent_commands:GTE(ID:last_sequence,NUM:0)",
+      "classification": "known_schema_gap",
+      "rationale": "SQLite constrains agent_commands.last_sequence >= 0; PostgreSQL declares last_sequence BIGINT NOT NULL DEFAULT 0 without a CHECK.",
+      "follow_up": "Add the PostgreSQL CHECK last_sequence >= 0 or remove the SQLite CHECK, with negative-sequence tests on both adapters."
+    },
+    {
+      "key": "check:sqlite_only:operation_retry_state:GTE(ID:attempts,NUM:0)",
+      "classification": "known_schema_gap",
+      "rationale": "SQLite constrains operation_retry_state.attempts >= 0; PostgreSQL declares attempts BIGINT NOT NULL without a CHECK.",
+      "follow_up": "Add the PostgreSQL CHECK attempts >= 0 or remove the SQLite CHECK, with negative-attempt tests on both adapters."
+    },
+    {
+      "key": "column:only_in_postgresql:operations.retry_count",
+      "classification": "known_schema_gap",
+      "rationale": "PostgreSQL operations has retry_count INT NOT NULL DEFAULT 0; SQLite operations has no retry_count column and current adapter SQL does not read or write operations.retry_count.",
+      "follow_up": "Remove the unused PostgreSQL operations.retry_count or add it consistently to SQLite in a reviewed migration with adapter coverage."
+    },
+    {
+      "key": "column:only_in_postgresql:server_keypairs.created_at",
+      "classification": "known_schema_gap",
+      "rationale": "PostgreSQL server_keypairs has created_at TEXT NOT NULL and its attach path writes CURRENT_TIMESTAMP; SQLite server_keypairs stores only (server_id, keypair_id) and inserts those two columns.",
+      "follow_up": "Add server_keypairs.created_at to SQLite with migration/adapter coverage or remove it from PostgreSQL if unused; include conformance coverage."
+    },
+    {
+      "key": "column_default:keypairs.created_at",
+      "classification": "known_schema_gap",
+      "rationale": "SQLite keypairs.created_at has DEFAULT CURRENT_TIMESTAMP; PostgreSQL keypairs.created_at is NOT NULL without a database default. Both current adapters bind created_at explicitly on insert, but direct/default behavior differs.",
+      "follow_up": "Align the keypairs.created_at default in a reviewed migration and add direct-insert/default coverage."
+    },
+    {
+      "key": "column_default:operations.kind",
+      "classification": "known_schema_gap",
+      "rationale": "SQLite operations.kind is NOT NULL DEFAULT 'create' in migration 0003 and the runtime rebuild; PostgreSQL operations.kind has no default. Current operation inserts bind kind explicitly, but default semantics differ.",
+      "follow_up": "Align operations.kind nullability and default in both migration trees with a reviewed migration and legacy-row/insert tests."
+    },
+    {
+      "key": "column_nullable:operations.kind",
+      "classification": "known_schema_gap",
+      "rationale": "SQLite operations.kind is NOT NULL (migration 0003 and runtime rebuild); PostgreSQL operations.kind is nullable. Current operation inserts bind kind explicitly, but nullability differs.",
+      "follow_up": "Align operations.kind nullability and default in both migration trees with a reviewed migration and legacy-row/insert tests."
+    },
+    {
+      "key": "foreign_key:actions:server_keypairs:keypair_id->keypairs.id",
+      "classification": "known_schema_gap",
+      "rationale": "SQLite server_keypairs.keypair_id references keypairs(id) with default NO ACTION and the SQLite adapter pre-checks attachments before delete; PostgreSQL uses ON DELETE CASCADE and its keypair delete cascades attachment rows.",
+      "follow_up": "Converge keypair deletion semantics and the foreign-key action in both adapters/migrations with conformance tests for attached and pending-reference keypairs."
+    },
+    {
+      "key": "index:only_in_sqlite:keypairs:user_id,project_id:pred=-",
+      "classification": "known_schema_gap",
+      "rationale": "SQLite defines the explicit keypairs_scope_idx on keypairs(user_id, project_id); PostgreSQL relies on the unique (user_id, project_id, name) index whose leading columns cover the same lookup. The explicit index is absent in PostgreSQL.",
+      "follow_up": "Remove the redundant SQLite keypairs_scope_idx in a reviewed migration after query-plan review, or add the matching PostgreSQL index if evidence requires it."
+    }
+  ]
+}

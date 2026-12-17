@@ -23,6 +23,14 @@ assert "023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757" in tex
 assert "sha256sum --check --status" in text
 assert "run: bash scripts/validate-workflows.sh actionlint" in text
 assert "run: bash tests/workflow-validation.sh actionlint" in text
+parity_step = re.search(
+    r"^      - name: Check SQLite/PostgreSQL store schema parity\n((?:        .*\n)+)",
+    text,
+    re.MULTILINE,
+)
+assert parity_step, "store schema parity CI step missing"
+assert "python3 scripts/check-store-schema-parity.py --self-test" in parity_step.group(1)
+assert "python3 scripts/check-store-schema-parity.py\n" in parity_step.group(1)
 assert "run: bash tests/real-libvirt-harness.sh" in text
 assert "run: bash tests/p13_1_provider_harness.sh" in text
 assert "run: bash tests/openapi-governance.sh" in text

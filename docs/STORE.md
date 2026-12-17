@@ -57,3 +57,171 @@ adapter-agnostic conformance routine
 adapter, so a future adapter passes the same behavioral suite. The
 `testkit` module exists so application test code can construct the SQLite
 adapter without naming the concrete type in application sources.
+
+## SQLite/PostgreSQL schema parity gate
+
+`scripts/check-store-schema-parity.py` is the mechanical parity gate between
+the two committed store migration trees:
+
+- `crates/o3k-store/migrations` (SQLite);
+- `crates/o3k-store/migrations_postgres` (PostgreSQL).
+
+The gate is a maintenance check over schema structure. It is not a runtime,
+HA, production, or EA evidence claim.
+
+### Modes and CI wiring
+
+Live comparison:
+
+```bash
+python3 scripts/check-store-schema-parity.py
+```
+
+The live mode applies every migration in numeric filename order to fresh
+databases. For SQLite it also mirrors the runtime schema step performed by
+`migrate_operation_resource_scope` in
+`crates/o3k-store/src/sqlite/core.rs`: `operations` is rebuilt without the
+historical generic-resource foreign key and the runtime operation/agent-command
+triggers are installed. For PostgreSQL it creates a uniquely named disposable
+database, applies the migration tree, reads the catalog, and drops the
+disposable database in a `finally` path.
+
+The PostgreSQL admin URL is selected from, in order:
+`--postgres-admin-url`, `O3K_SCHEMA_PARITY_ADMIN_URL`, `O3K_DATABASE_URL`, or
+`postgresql:///postgres`. The script only creates and drops a random
+`o3k_schema_parity_*` database from that admin connection; it never resets or
+mutates the admin database. It needs only the Python standard-library
+`sqlite3` module and the `psql` CLI.
+
+Fail-closed self-test (no PostgreSQL required):
+
+```bash
+python3 scripts/check-store-schema-parity.py --self-test
+```
+
+The self-test exercises type/default/expression normalization, fail-closed
+comparator mutations (missing/extra column, type, nullability, default, primary
+key, unique constraint, index, foreign-key presence/action, CHECK, table),
+allow-list validation, stale allow-list entries, SQLite catalog extraction, and
+synthetic migration fixtures with a deliberately injected column mismatch and a
+deliberately changed CHECK constraint. It also applies the real SQLite
+migration tree to verify that extraction and the runtime `operations` rebuild
+still succeed.
+
+CI runs both commands in the `rust` job of `.github/workflows/ci.yml` against
+the configured PostgreSQL 16.4 service before the main test suite. The workflow
+contract is pinned by `tests/ci-workflow.sh`.
+
+### Compared scope and normalization
+
+The gate compares:
+
+- tables;
+- columns: normalized type family, nullability, and default;
+- primary keys;
+- unique constraints and unique indexes (structurally equivalent);
+- non-unique indexes, including normalized partial-index predicates;
+- foreign keys, including update/delete actions;
+- CHECK constraints, normalized to a canonical expression tree.
+
+The following dialect representation differences are normalized mechanically,
+rather than being listed as allow-list debt:
+
+| SQLite declaration family | PostgreSQL types normalized to the same family |
+| --- | --- |
+| `TEXT`, `TIMESTAMP`, `DATETIME` | `text`, `character varying(n)`, `uuid`, `inet`, `cidr`, `timestamp with time zone`, `timestamp without time zone` |
+| `INTEGER`, `INT`, `BOOLEAN` | `integer`, `bigint`, `smallint`, `boolean` |
+| `REAL`, `DOUBLE`, `NUMERIC` | `real`, `double precision`, `numeric` |
+| `BLOB` | `bytea` |
+
+Column order, index/constraint names, PostgreSQL cast decoration (`::type`),
+boolean defaults (`true`/`false` versus `1`/`0`), timestamp default spellings
+(`CURRENT_TIMESTAMP`, `now()`, `datetime('now')`), redundant identifier
+parentheses, `= ANY`/`<> ALL` array forms versus `IN`/`NOT IN`, and byte-length
+spelling (`length(CAST(x AS BLOB))` versus `octet_length(x)`) are normalized.
+SQLite primary-key columns are treated as non-null even when `PRAGMA table_info`
+reports `notnull=0`. Unique constraints and unique indexes are compared by
+column/predicate signature rather than by origin.
+
+Unknown column types, unsupported CHECK/predicate syntax, PostgreSQL
+expression or included-column indexes, non-btree indexes, `NULLS NOT DISTINCT`
+indexes, generated/identity columns, and unsupported constraint types fail the
+check instead of being ignored. Trigger bodies and procedural functions are
+dialect-specific enforcement and are outside this mechanical structural gate;
+if `migrate_operation_resource_scope` changes the SQLite runtime schema, update
+`_apply_sqlite_runtime_schema` in the checker in the same change.
+
+### Allow-list and update procedure
+
+The explicit allow-list is
+`scripts/store-schema-parity-allowlist.json`. It has `schema_version: 1` and an
+`entries` list. Each entry has an exact comparison key, a `classification`
+(`intended_dialect_difference` or `known_schema_gap`), and a non-empty
+`rationale`; `known_schema_gap` entries also require a non-empty `follow_up`.
+Unknown fields, duplicate allow-list keys, invalid classifications, missing
+rationale or follow-up, unexpected top-level fields, and malformed JSON fail
+closed.
+
+An unlisted schema difference fails the gate. A stale allow-list entry also
+fails the gate, so fixing a divergence or adding an unintended one cannot leave
+silent debt behind. Successful live runs still print every remaining
+`known_schema_gap` key so accepted debt stays visible.
+
+To update schema parity:
+
+1. Change the migration tree(s) normally. Do not hand-edit the allow-list to
+   paper over an unintended migration divergence.
+2. If the SQLite runtime schema step in `sqlite/core.rs` changes, update the
+   mirrored runtime schema in `scripts/check-store-schema-parity.py` and the
+   self-test fixtures together.
+3. Run `python3 scripts/check-store-schema-parity.py --self-test`.
+4. Run the live check with PostgreSQL available, for example:
+   ```bash
+   O3K_DATABASE_URL=postgres://o3k:password@127.0.0.1:5432/o3k_workspace_test_ci \
+     python3 scripts/check-store-schema-parity.py
+   ```
+   or use `--postgres-admin-url postgresql:///postgres` for local peer auth.
+5. Fix unintended differences in the migrations/adapters. Add an allow-list
+   entry only for an intended dialect representation difference or an explicitly
+   deferred known gap with a concrete follow-up. If a gap is fixed, delete its
+   allow-list entry in the same change.
+
+### Current allow-list
+
+`intended_dialect_difference` entries (3): SQLite uses
+`INTEGER NOT NULL CHECK (... IN (0, 1))` for boolean columns where PostgreSQL
+uses native `BOOLEAN NOT NULL`:
+
+- `check:sqlite_only:canonical_address_realms:IN(ID:overlapping_prefixes,[NUM:0,NUM:1])`
+- `check:sqlite_only:canonical_l3_gateways:IN(ID:enable_snat,[NUM:0,NUM:1])`
+- `check:sqlite_only:native_storage_backends:IN(ID:available,[NUM:0,NUM:1])`
+
+`known_schema_gap` entries (15): these are real current differences, not
+intended dialect equivalence. They remain visible in every successful run:
+
+- `operations`: PostgreSQL-only `retry_count`; SQLite `kind` is `NOT NULL`
+  with default `'create'` while PostgreSQL `kind` is nullable without a
+  default.
+  - `column:only_in_postgresql:operations.retry_count`
+  - `column_nullable:operations.kind`
+  - `column_default:operations.kind`
+- `keypairs` and `server_keypairs`: SQLite has a `created_at` default while
+  PostgreSQL does not; PostgreSQL has `server_keypairs.created_at` while SQLite
+  does not; SQLite `keypair_id` foreign key is `NO ACTION` while PostgreSQL is
+  `ON DELETE CASCADE`; SQLite has an explicit `keypairs_scope_idx`.
+  - `column_default:keypairs.created_at`
+  - `column:only_in_postgresql:server_keypairs.created_at`
+  - `foreign_key:actions:server_keypairs:keypair_id->keypairs.id`
+  - `index:only_in_sqlite:keypairs:user_id,project_id:pred=-`
+- `agent_commands`: PostgreSQL has five length/fingerprint CHECK constraints
+  absent from SQLite; SQLite has two non-negative sequence CHECK constraints
+  absent from PostgreSQL.
+  - `check:postgres_only:agent_commands:AND(GTE(CALL(length;ID:agent_epoch),NUM:1),LTE(CALL(length;ID:agent_epoch),NUM:256))`
+  - `check:postgres_only:agent_commands:AND(GTE(CALL(length;ID:agent_id),NUM:1),LTE(CALL(length;ID:agent_id),NUM:128))`
+  - `check:postgres_only:agent_commands:AND(GTE(CALL(length;ID:command_id),NUM:1),LTE(CALL(length;ID:command_id),NUM:128))`
+  - `check:postgres_only:agent_commands:AND(GTE(CALL(length;ID:idempotency_key),NUM:1),LTE(CALL(length;ID:idempotency_key),NUM:128))`
+  - `check:postgres_only:agent_commands:EQ(CALL(length;ID:payload_fingerprint_sha256),NUM:64)`
+  - `check:sqlite_only:agent_commands:GTE(ID:accepted_sequence,NUM:0)`
+  - `check:sqlite_only:agent_commands:GTE(ID:last_sequence,NUM:0)`
+- `operation_retry_state`: SQLite has `attempts >= 0`; PostgreSQL has no CHECK.
+  - `check:sqlite_only:operation_retry_state:GTE(ID:attempts,NUM:0)`
