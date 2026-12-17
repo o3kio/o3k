@@ -183,7 +183,26 @@ through `ring::pbkdf2` with a CSPRNG salt. A successful password login through
 the authenticating durable boundary upgrades a weaker user-row or
 governance-credential verifier with a compare-and-swap store update; stale
 updates and store failures leave the existing verifier unchanged and never
-weaken an explicitly stronger verifier.
+weaken an explicitly stronger verifier. A replica that loses a cross-process
+compare-and-swap refreshes its identity snapshot from durable storage so later
+logins verify the winning verifier instead of repeating derivation and CAS.
+
+Bootstrap reseeding reuses an existing verifier only when it has full salt and
+digest lengths, meets the configured iteration floor, and is current at
+production strength when the configured count is production. Malformed legacy
+parameters are re-derived even when their digest happens to verify.
+
+Governance-created user rows carry a non-authenticating placeholder rather than
+a user password verifier. Rows created by the pre-sentinel workflow hold a
+random PBKDF2-shaped placeholder; when the principal has governance credential
+records and the user-row value matches that legacy placeholder shape, password
+authentication skips the user-row verifier and authenticates only through
+governance credentials. Disabled governance credentials do not fall back to the
+placeholder. Real user-row password verifiers remain accepted alongside
+governance credentials. The shape check is a non-destructive compatibility
+heuristic, not a durable migration: a legacy placeholder row whose governance
+credential records were all removed is still treated as an ordinary verifier
+and fails closed after verifying no password.
 
 ## Store parity
 

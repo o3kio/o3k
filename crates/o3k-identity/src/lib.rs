@@ -578,6 +578,33 @@ impl PasswordHash {
         !self.is_placeholder() && self.parsed().is_some()
     }
 
+    /// Whether this is a random placeholder verifier written by the
+    /// pre-sentinel governance principal path. That path encoded three UUID v4
+    /// byte arrays (one salt, two concatenated into the digest) at production
+    /// iteration count. Real PBKDF2 verifiers are indistinguishable from a
+    /// random 32-byte digest without the password, so callers only use this
+    /// structural match to avoid a pointless extra verification when the
+    /// principal has governance-registered credentials; it never authorizes
+    /// authentication and never substitutes for credential verification.
+    fn is_legacy_governance_placeholder(&self) -> bool {
+        let Some((iterations, salt, expected)) = self.parsed() else {
+            return false;
+        };
+        if iterations != Self::ITERATIONS
+            || salt.len() != Self::SALT_LEN
+            || expected.len() != Self::DK_LEN
+        {
+            return false;
+        }
+        Self::uuid_v4_like(&salt)
+            && Self::uuid_v4_like(&expected[..16])
+            && Self::uuid_v4_like(&expected[16..])
+    }
+
+    fn uuid_v4_like(bytes: &[u8]) -> bool {
+        bytes.len() == 16 && bytes[6] >> 4 == 4 && bytes[8] & 0xc0 == 0x80
+    }
+
     pub fn verify(&self, password: &str) -> bool {
         if self.is_placeholder() {
             return false;
@@ -1026,10 +1053,17 @@ async fn seeded_password_hash(
 ) -> Result<PasswordHash, AuthError> {
     if let Some(existing) = existing {
         let current = PasswordHash::from_encoded(existing.password_hash.clone());
-        let already_at_target_parameters = current
-            .parsed()
-            .is_some_and(|(existing_iterations, _, _)| existing_iterations >= iterations);
-        if already_at_target_parameters {
+        let full_parameters =
+            current
+                .parsed()
+                .is_some_and(|(existing_iterations, salt, expected)| {
+                    existing_iterations >= iterations
+                        && salt.len() == PasswordHash::SALT_LEN
+                        && expected.len() == PasswordHash::DK_LEN
+                });
+        let production_parameters_current =
+            iterations < PasswordHash::ITERATIONS || !current.needs_upgrade();
+        if full_parameters && production_parameters_current {
             let password = password.to_owned();
             let verifier = current.clone();
             let matches = run_pbkdf2_task_once(move || verifier.verify(&password)).await?;
@@ -1543,6 +1577,12 @@ impl TokenService {
         user: &SnapshotUser,
     ) -> PasswordVerificationCandidates {
         let snapshot = self.snapshot_guard();
+        let has_governance_credential = snapshot
+            .credentials
+            .iter()
+            .any(|credential| credential.principal_id == user.id);
+        let legacy_governance_placeholder =
+            has_governance_credential && user.password_hash.is_legacy_governance_placeholder();
         let credentials = snapshot
             .enabled_credentials_for(&user.id)
             .into_iter()
@@ -1550,9 +1590,7 @@ impl TokenService {
             .map(|credential| (credential.id.clone(), credential.verifier.clone()))
             .collect();
         PasswordVerificationCandidates {
-            user_hash: user
-                .password_hash
-                .is_verifiable()
+            user_hash: (user.password_hash.is_verifiable() && !legacy_governance_placeholder)
                 .then(|| user.password_hash.clone()),
             credentials,
         }
@@ -1660,8 +1698,29 @@ impl TokenService {
         pending: PendingPasswordUpgrade,
         password: &str,
     ) -> PasswordUpgradeOutcome {
-        let _upgrade_guard = self.password_upgrade_lock.lock().await;
+        let outcome = {
+            let _upgrade_guard = self.password_upgrade_lock.lock().await;
+            self.persist_password_upgrade_locked(store.as_ref(), pending, password)
+                .await
+        };
+        if outcome == PasswordUpgradeOutcome::Stale {
+            // Another replica may already have won the durable CAS while this
+            // snapshot still holds the legacy verifier. Refresh so later
+            // logins verify the winner instead of repeating PBKDF2 and a doomed
+            // CAS. All upgrade/reload locks are released before reloading.
+            if self.reload(store).await.is_err() {
+                tracing::warn!("stale password verifier snapshot refresh failed");
+            }
+        }
+        outcome
+    }
 
+    async fn persist_password_upgrade_locked(
+        &self,
+        store: &dyn IdentityRepository,
+        pending: PendingPasswordUpgrade,
+        password: &str,
+    ) -> PasswordUpgradeOutcome {
         // After waiting for another upgrade, re-check the current snapshot
         // under the reload lock before deriving anything. A stale login whose
         // verifier was already replaced must not spend PBKDF2 work or issue a
@@ -4559,6 +4618,232 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_replica_reloads_after_losing_verifier_cas() -> Result<(), AuthError> {
+        let store = Arc::new(
+            o3k_store::testkit::open_memory()
+                .await
+                .map_err(|_| AuthError::IdentityUnavailable)?,
+        );
+        seed_identity_defaults(
+            store.as_ref(),
+            &BootstrapConfig {
+                catalog_endpoint: "http://127.0.0.1:8080".to_owned(),
+                bootstrap_password: Secret::new("password".to_owned()),
+                cinder_password: None,
+                cinder_endpoint: None,
+                pbkdf2_iterations: 1_000,
+                extra_projects: Vec::new(),
+            },
+        )
+        .await
+        .map_err(|_| AuthError::IdentityUnavailable)?;
+        let service = TokenService::load(
+            store.clone(),
+            Secret::new("a-secure-signing-key-with-at-least-32-bytes".to_owned()),
+            Duration::from_secs(3600),
+        )
+        .await?;
+        let initial = store
+            .list_keystone_users()
+            .await
+            .map_err(|_| AuthError::IdentityUnavailable)?
+            .into_iter()
+            .find(|user| user.id == "bootstrap-user")
+            .ok_or(AuthError::IdentityUnavailable)?
+            .password_hash;
+        let winner = PasswordHash::derive("password")?;
+        assert!(
+            store
+                .upgrade_keystone_user_password_hash("bootstrap-user", &initial, winner.encoded(),)
+                .await
+                .map_err(|_| AuthError::IdentityUnavailable)?
+        );
+        // This replica has not observed the other writer yet.
+        assert_eq!(
+            service
+                .snapshot()
+                .users
+                .iter()
+                .find(|user| user.id == "bootstrap-user")
+                .ok_or(AuthError::IdentityUnavailable)?
+                .password_hash
+                .encoded(),
+            initial
+        );
+
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        let (token, _) = service
+            .issue_with_password_upgrade(&admin_request(), now)
+            .await?;
+        assert_eq!(service.verify(&token, now)?.user_id, "bootstrap-user");
+
+        let durable = store
+            .list_keystone_users()
+            .await
+            .map_err(|_| AuthError::IdentityUnavailable)?
+            .into_iter()
+            .find(|user| user.id == "bootstrap-user")
+            .ok_or(AuthError::IdentityUnavailable)?
+            .password_hash;
+        assert_eq!(durable, winner.encoded());
+        // Losing the CAS must refresh the stale snapshot from durable state.
+        assert_eq!(
+            service
+                .snapshot()
+                .users
+                .iter()
+                .find(|user| user.id == "bootstrap-user")
+                .ok_or(AuthError::IdentityUnavailable)?
+                .password_hash
+                .encoded(),
+            winner.encoded()
+        );
+
+        // Subsequent login verifies the refreshed production verifier with no
+        // pending legacy upgrade and leaves both durable state and snapshot
+        // unchanged.
+        let (second, _) = service
+            .issue_with_password_upgrade(&admin_request(), now)
+            .await?;
+        assert_eq!(service.verify(&second, now)?.user_id, "bootstrap-user");
+        assert_eq!(
+            store
+                .list_keystone_users()
+                .await
+                .map_err(|_| AuthError::IdentityUnavailable)?
+                .into_iter()
+                .find(|user| user.id == "bootstrap-user")
+                .ok_or(AuthError::IdentityUnavailable)?
+                .password_hash,
+            winner.encoded()
+        );
+        assert_eq!(
+            service
+                .snapshot()
+                .users
+                .iter()
+                .find(|user| user.id == "bootstrap-user")
+                .ok_or(AuthError::IdentityUnavailable)?
+                .password_hash
+                .encoded(),
+            winner.encoded()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn seeding_rederives_verifier_with_malformed_production_parameters()
+    -> Result<(), AuthError> {
+        let store = Arc::new(
+            o3k_store::testkit::open_memory()
+                .await
+                .map_err(|_| AuthError::IdentityUnavailable)?,
+        );
+        let initial_config = BootstrapConfig {
+            catalog_endpoint: "http://127.0.0.1:8080".to_owned(),
+            bootstrap_password: Secret::new("password".to_owned()),
+            cinder_password: None,
+            cinder_endpoint: None,
+            pbkdf2_iterations: 1_000,
+            extra_projects: Vec::new(),
+        };
+        seed_identity_defaults(store.as_ref(), &initial_config)
+            .await
+            .map_err(|_| AuthError::IdentityUnavailable)?;
+        let production_config = BootstrapConfig {
+            pbkdf2_iterations: 0,
+            ..initial_config
+        };
+
+        let mut existing = store
+            .list_keystone_users()
+            .await
+            .map_err(|_| AuthError::IdentityUnavailable)?
+            .into_iter()
+            .find(|user| user.id == "bootstrap-user")
+            .ok_or(AuthError::IdentityUnavailable)?;
+
+        // A verifier with a valid digest over a too-short salt would verify
+        // the configured password but must still be re-derived to full
+        // production salt/digest parameters.
+        let short_salt =
+            PasswordHash::encode(b"password", &[0x11, 0x22], PasswordHash::ITERATIONS)?;
+        assert!(PasswordHash::from_encoded(short_salt.clone()).verify("password"));
+        existing.password_hash = short_salt.clone();
+        store
+            .insert_keystone_user(&existing)
+            .await
+            .map_err(|_| AuthError::IdentityUnavailable)?;
+        seed_identity_defaults(store.as_ref(), &production_config)
+            .await
+            .map_err(|_| AuthError::IdentityUnavailable)?;
+        let reseeded = store
+            .list_keystone_users()
+            .await
+            .map_err(|_| AuthError::IdentityUnavailable)?
+            .into_iter()
+            .find(|user| user.id == "bootstrap-user")
+            .ok_or(AuthError::IdentityUnavailable)?
+            .password_hash;
+        assert_ne!(reseeded, short_salt);
+        let parsed = PasswordHash::from_encoded(reseeded.clone());
+        assert!(parsed.parsed().is_some_and(|(iterations, salt, expected)| {
+            iterations == PasswordHash::ITERATIONS
+                && salt.len() == PasswordHash::SALT_LEN
+                && expected.len() == PasswordHash::DK_LEN
+        }));
+        assert!(parsed.verify("password"));
+        // A well-formed production verifier is reused on the next seed.
+        seed_identity_defaults(store.as_ref(), &production_config)
+            .await
+            .map_err(|_| AuthError::IdentityUnavailable)?;
+        assert_eq!(
+            store
+                .list_keystone_users()
+                .await
+                .map_err(|_| AuthError::IdentityUnavailable)?
+                .into_iter()
+                .find(|user| user.id == "bootstrap-user")
+                .ok_or(AuthError::IdentityUnavailable)?
+                .password_hash,
+            reseeded
+        );
+
+        // A malformed short digest at production iterations is also replaced.
+        let short_digest = format!(
+            "pbkdf2-sha256${}${}${}",
+            PasswordHash::ITERATIONS,
+            BASE64.encode([0x22u8; PasswordHash::SALT_LEN]),
+            BASE64.encode([0x33u8; 8])
+        );
+        existing.password_hash = short_digest.clone();
+        store
+            .insert_keystone_user(&existing)
+            .await
+            .map_err(|_| AuthError::IdentityUnavailable)?;
+        seed_identity_defaults(store.as_ref(), &production_config)
+            .await
+            .map_err(|_| AuthError::IdentityUnavailable)?;
+        let reseeded = store
+            .list_keystone_users()
+            .await
+            .map_err(|_| AuthError::IdentityUnavailable)?
+            .into_iter()
+            .find(|user| user.id == "bootstrap-user")
+            .ok_or(AuthError::IdentityUnavailable)?
+            .password_hash;
+        assert_ne!(reseeded, short_digest);
+        let parsed = PasswordHash::from_encoded(reseeded);
+        assert!(parsed.parsed().is_some_and(|(iterations, salt, expected)| {
+            iterations == PasswordHash::ITERATIONS
+                && salt.len() == PasswordHash::SALT_LEN
+                && expected.len() == PasswordHash::DK_LEN
+        }));
+        assert!(parsed.verify("password"));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn endpoint_records_survive_reload_from_store() -> Result<(), AuthError> {
         let store = Arc::new(
             o3k_store::testkit::open_memory()
@@ -4837,15 +5122,22 @@ mod tests {
     fn service_with_governance_credential(
         credential_enabled: bool,
     ) -> Result<TokenService, AuthError> {
+        service_with_governance_credential_and_user_hash(
+            credential_enabled,
+            PasswordHash::from_encoded(placeholder_password_hash()),
+        )
+    }
+
+    fn service_with_governance_credential_and_user_hash(
+        credential_enabled: bool,
+        user_password_hash: PasswordHash,
+    ) -> Result<TokenService, AuthError> {
         let mut snapshot = service_with_snapshot()?.snapshot().clone();
         snapshot.users.push(SnapshotUser {
             id: "qualification-user".to_owned(),
             domain_id: "default".to_owned(),
             name: "qualification".to_owned(),
-            // The workflow-created user row carries the explicit
-            // non-authenticating placeholder sentinel; authentication runs
-            // through the registered credential only.
-            password_hash: PasswordHash::from_encoded(placeholder_password_hash()),
+            password_hash: user_password_hash,
             enabled: true,
         });
         snapshot.projects.push(SnapshotProject {
@@ -4931,6 +5223,114 @@ mod tests {
         let disabled = service_with_governance_credential(false)?;
         assert!(matches!(
             disabled.issue(&qualification_password_request("credential-secret"), now),
+            Err(AuthError::Unauthorized)
+        ));
+        Ok(())
+    }
+
+    fn legacy_governance_placeholder_hash() -> String {
+        let mut salt = Vec::with_capacity(16);
+        salt.extend_from_slice(Uuid::new_v4().as_bytes());
+        let mut digest = Vec::with_capacity(32);
+        digest.extend_from_slice(Uuid::new_v4().as_bytes());
+        digest.extend_from_slice(Uuid::new_v4().as_bytes());
+        format!(
+            "pbkdf2-sha256${}${}${}",
+            PasswordHash::ITERATIONS,
+            BASE64.encode(salt),
+            BASE64.encode(digest)
+        )
+    }
+
+    #[tokio::test]
+    async fn legacy_governance_placeholder_row_is_skipped_safely() -> Result<(), AuthError> {
+        let legacy_placeholder = legacy_governance_placeholder_hash();
+        let legacy_hash = PasswordHash::from_encoded(legacy_placeholder.clone());
+        assert!(legacy_hash.is_legacy_governance_placeholder());
+        assert!(
+            !PasswordHash::from_encoded(placeholder_password_hash())
+                .is_legacy_governance_placeholder()
+        );
+        let service = service_with_governance_credential_and_user_hash(true, legacy_hash)?;
+        let user = service.resolve_user(&UserReference {
+            id: Some("qualification-user".to_owned()),
+            name: None,
+            domain: None,
+            password: String::new(),
+        })?;
+        let candidates = service.password_verification_candidates(&user);
+        assert!(
+            candidates.user_hash.is_none(),
+            "legacy random placeholder user row must not be scheduled for PBKDF2"
+        );
+        assert_eq!(candidates.credentials.len(), 1);
+
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        let (token, _) =
+            service.issue(&qualification_password_request("credential-secret"), now)?;
+        assert_eq!(service.verify(&token, now)?.user_id, "qualification-user");
+        let (async_token, _) = service
+            .issue_with_password_upgrade(&qualification_password_request("credential-secret"), now)
+            .await?;
+        assert_eq!(
+            service.verify(&async_token, now)?.user_id,
+            "qualification-user"
+        );
+        assert!(matches!(
+            service.issue(&qualification_password_request("wrong"), now),
+            Err(AuthError::Unauthorized)
+        ));
+        assert!(matches!(
+            service.issue(&qualification_password_request(&legacy_placeholder), now),
+            Err(AuthError::Unauthorized)
+        ));
+
+        // A disabled governance credential must not fall back to the legacy
+        // placeholder user row or treat the placeholder as a password.
+        let disabled = service_with_governance_credential_and_user_hash(
+            false,
+            PasswordHash::from_encoded(legacy_placeholder),
+        )?;
+        assert!(matches!(
+            disabled.issue(&qualification_password_request("credential-secret"), now),
+            Err(AuthError::Unauthorized)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn real_user_password_still_authenticates_with_governance_credential() -> Result<(), AuthError>
+    {
+        let real_hash =
+            PasswordHash::derive_with_iterations_for_testing("real-user-password", 1_000)?;
+        let service = service_with_governance_credential_and_user_hash(true, real_hash)?;
+        let user = service.resolve_user(&UserReference {
+            id: Some("qualification-user".to_owned()),
+            name: None,
+            domain: None,
+            password: String::new(),
+        })?;
+        assert!(
+            service
+                .password_verification_candidates(&user)
+                .user_hash
+                .is_some()
+        );
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        let (user_token, _) =
+            service.issue(&qualification_password_request("real-user-password"), now)?;
+        assert_eq!(
+            service.verify(&user_token, now)?.user_id,
+            "qualification-user"
+        );
+        let (credential_token, _) =
+            service.issue(&qualification_password_request("credential-secret"), now)?;
+        assert_eq!(
+            service.verify(&credential_token, now)?.user_id,
+            "qualification-user"
+        );
+        assert!(matches!(
+            service.issue(&qualification_password_request("wrong"), now),
             Err(AuthError::Unauthorized)
         ));
         Ok(())
