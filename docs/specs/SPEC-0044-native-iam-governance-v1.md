@@ -184,8 +184,12 @@ the authenticating durable boundary upgrades a weaker user-row or
 governance-credential verifier with a compare-and-swap store update; stale
 updates and store failures leave the existing verifier unchanged and never
 weaken an explicitly stronger verifier. A replica that loses a cross-process
-compare-and-swap refreshes its identity snapshot from durable storage so later
-logins verify the winning verifier instead of repeating derivation and CAS.
+compare-and-swap attempts a best-effort identity snapshot refresh from durable
+storage so later logins can verify the winning verifier instead of repeating
+derivation and CAS. If that refresh fails, the replica logs only a generic
+failure, leaves the existing snapshot untouched, and still completes the
+already-verified authentication; later logins may repeat derivation and CAS
+until a reload succeeds.
 
 Bootstrap reseeding reuses an existing verifier only when it has full salt and
 digest lengths, meets the configured iteration floor, and is current at
@@ -202,7 +206,15 @@ placeholder. Real user-row password verifiers remain accepted alongside
 governance credentials. The shape check is a non-destructive compatibility
 heuristic, not a durable migration: a legacy placeholder row whose governance
 credential records were all removed is still treated as an ordinary verifier
-and fails closed after verifying no password.
+and fails closed after verifying no password. The probability that an
+independently generated random production verifier matches the legacy UUID-v4
+shape (six fixed bits in each of the salt and two digest halves) is
+approximately 1 in 262,144. If a genuine user password verifier matches that
+shape while the principal has governance credential records, the user-row
+verifier is suppressed and its password login fails closed; this is never an
+authentication bypass, disabled governance credentials also fail closed, and
+without governance credential records the genuine user-row verifier remains
+accepted.
 
 ## Store parity
 

@@ -586,6 +586,9 @@ impl PasswordHash {
     /// structural match to avoid a pointless extra verification when the
     /// principal has governance-registered credentials; it never authorizes
     /// authentication and never substitutes for credential verification.
+    /// A genuine production verifier that coincidentally matches this shape
+    /// while the principal has governance credentials is suppressed and its
+    /// password login fails closed rather than bypassing credential checks.
     fn is_legacy_governance_placeholder(&self) -> bool {
         let Some((iterations, salt, expected)) = self.parsed() else {
             return false;
@@ -4617,6 +4620,255 @@ mod tests {
         Ok(())
     }
 
+    #[derive(Clone, Default)]
+    struct LogCapture(Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl<S> tracing_subscriber::Layer<S> for LogCapture
+    where
+        S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            struct Visitor(Arc<std::sync::Mutex<Vec<String>>>);
+            impl tracing::field::Visit for Visitor {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    self.0
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push(format!("{}={value:?}", field.name()));
+                }
+
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    self.0
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push(format!("{}={value}", field.name()));
+                }
+            }
+            event.record(&mut Visitor(self.0.clone()));
+        }
+    }
+
+    struct FailingReloadStore {
+        inner: Arc<dyn IdentityRepository>,
+        fail_user_loads: std::sync::atomic::AtomicBool,
+    }
+
+    impl FailingReloadStore {
+        fn set_fail_user_loads(&self, fail: bool) {
+            self.fail_user_loads
+                .store(fail, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl IdentityRepository for FailingReloadStore {
+        async fn insert_keystone_domain(
+            &self,
+            domain: &o3k_store::KeystoneDomainRecord,
+        ) -> Result<(), StoreError> {
+            self.inner.insert_keystone_domain(domain).await
+        }
+
+        async fn list_keystone_domains(
+            &self,
+        ) -> Result<Vec<o3k_store::KeystoneDomainRecord>, StoreError> {
+            self.inner.list_keystone_domains().await
+        }
+
+        async fn insert_keystone_project(
+            &self,
+            project: &o3k_store::KeystoneProjectRecord,
+        ) -> Result<(), StoreError> {
+            self.inner.insert_keystone_project(project).await
+        }
+
+        async fn list_keystone_projects(
+            &self,
+        ) -> Result<Vec<o3k_store::KeystoneProjectRecord>, StoreError> {
+            self.inner.list_keystone_projects().await
+        }
+
+        async fn insert_keystone_user(
+            &self,
+            user: &o3k_store::KeystoneUserRecord,
+        ) -> Result<(), StoreError> {
+            self.inner.insert_keystone_user(user).await
+        }
+
+        async fn list_keystone_users(
+            &self,
+        ) -> Result<Vec<o3k_store::KeystoneUserRecord>, StoreError> {
+            if self
+                .fail_user_loads
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(StoreError::Corrupt(
+                    "injected identity snapshot load failure".to_owned(),
+                ));
+            }
+            self.inner.list_keystone_users().await
+        }
+
+        async fn upgrade_keystone_user_password_hash(
+            &self,
+            user_id: &str,
+            expected_hash: &str,
+            replacement_hash: &str,
+        ) -> Result<bool, StoreError> {
+            self.inner
+                .upgrade_keystone_user_password_hash(user_id, expected_hash, replacement_hash)
+                .await
+        }
+
+        async fn upgrade_governance_credential_verifier(
+            &self,
+            credential_id: &str,
+            expected_verifier: &str,
+            replacement_verifier: &str,
+            updated_at: &str,
+        ) -> Result<bool, StoreError> {
+            self.inner
+                .upgrade_governance_credential_verifier(
+                    credential_id,
+                    expected_verifier,
+                    replacement_verifier,
+                    updated_at,
+                )
+                .await
+        }
+
+        async fn insert_federated_binding(
+            &self,
+            binding: &FederatedBindingRecord,
+        ) -> Result<(), StoreError> {
+            self.inner.insert_federated_binding(binding).await
+        }
+
+        async fn find_federated_binding(
+            &self,
+            trusted_issuer_id: &str,
+            subject: &str,
+        ) -> Result<Option<FederatedBindingRecord>, StoreError> {
+            self.inner
+                .find_federated_binding(trusted_issuer_id, subject)
+                .await
+        }
+
+        async fn list_federated_bindings(&self) -> Result<Vec<FederatedBindingRecord>, StoreError> {
+            self.inner.list_federated_bindings().await
+        }
+
+        async fn set_federated_binding_enabled(
+            &self,
+            id: &str,
+            enabled: bool,
+        ) -> Result<(), StoreError> {
+            self.inner.set_federated_binding_enabled(id, enabled).await
+        }
+
+        async fn insert_operator_assignment(
+            &self,
+            assignment: &OperatorAssignmentRecord,
+        ) -> Result<(), StoreError> {
+            self.inner.insert_operator_assignment(assignment).await
+        }
+
+        async fn list_operator_assignments(
+            &self,
+        ) -> Result<Vec<OperatorAssignmentRecord>, StoreError> {
+            self.inner.list_operator_assignments().await
+        }
+
+        async fn set_operator_assignment_enabled(
+            &self,
+            id: &str,
+            enabled: bool,
+        ) -> Result<(), StoreError> {
+            self.inner
+                .set_operator_assignment_enabled(id, enabled)
+                .await
+        }
+
+        async fn list_governance_credentials(
+            &self,
+        ) -> Result<Vec<o3k_store::GovernanceCredentialRecord>, StoreError> {
+            self.inner.list_governance_credentials().await
+        }
+
+        async fn insert_keystone_role(
+            &self,
+            role: &o3k_store::KeystoneRoleRecord,
+        ) -> Result<(), StoreError> {
+            self.inner.insert_keystone_role(role).await
+        }
+
+        async fn list_keystone_roles(
+            &self,
+        ) -> Result<Vec<o3k_store::KeystoneRoleRecord>, StoreError> {
+            self.inner.list_keystone_roles().await
+        }
+
+        async fn insert_keystone_role_assignment(
+            &self,
+            assignment: &o3k_store::KeystoneRoleAssignmentRecord,
+        ) -> Result<(), StoreError> {
+            self.inner.insert_keystone_role_assignment(assignment).await
+        }
+
+        async fn list_keystone_role_assignments(
+            &self,
+        ) -> Result<Vec<o3k_store::KeystoneRoleAssignmentRecord>, StoreError> {
+            self.inner.list_keystone_role_assignments().await
+        }
+
+        async fn insert_keystone_service(
+            &self,
+            service: &o3k_store::KeystoneServiceRecord,
+        ) -> Result<(), StoreError> {
+            self.inner.insert_keystone_service(service).await
+        }
+
+        async fn list_keystone_services(
+            &self,
+        ) -> Result<Vec<o3k_store::KeystoneServiceRecord>, StoreError> {
+            self.inner.list_keystone_services().await
+        }
+
+        async fn insert_keystone_endpoint(
+            &self,
+            endpoint: &o3k_store::KeystoneEndpointRecord,
+        ) -> Result<(), StoreError> {
+            self.inner.insert_keystone_endpoint(endpoint).await
+        }
+
+        async fn list_keystone_endpoints(
+            &self,
+        ) -> Result<Vec<o3k_store::KeystoneEndpointRecord>, StoreError> {
+            self.inner.list_keystone_endpoints().await
+        }
+
+        async fn insert_keystone_region(
+            &self,
+            region: &o3k_store::KeystoneRegionRecord,
+        ) -> Result<(), StoreError> {
+            self.inner.insert_keystone_region(region).await
+        }
+
+        async fn list_keystone_regions(
+            &self,
+        ) -> Result<Vec<o3k_store::KeystoneRegionRecord>, StoreError> {
+            self.inner.list_keystone_regions().await
+        }
+    }
+
     #[tokio::test]
     async fn stale_replica_reloads_after_losing_verifier_cas() -> Result<(), AuthError> {
         let store = Arc::new(
@@ -4728,6 +4980,143 @@ mod tests {
                 .encoded(),
             winner.encoded()
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_stale_reload_leaves_authentication_fail_safe() -> Result<(), AuthError> {
+        use tracing::instrument::WithSubscriber;
+        use tracing_subscriber::prelude::*;
+
+        const PASSWORD: &str = "fail-safe-secret-password";
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::registry().with(capture.clone());
+        let outcome: Result<(), AuthError> = async {
+            let inner: Arc<dyn IdentityRepository> = Arc::new(
+                o3k_store::testkit::open_memory()
+                    .await
+                    .map_err(|_| AuthError::IdentityUnavailable)?,
+            );
+            seed_identity_defaults(
+                inner.as_ref(),
+                &BootstrapConfig {
+                    catalog_endpoint: "http://127.0.0.1:8080".to_owned(),
+                    bootstrap_password: Secret::new(PASSWORD.to_owned()),
+                    cinder_password: None,
+                    cinder_endpoint: None,
+                    pbkdf2_iterations: 1_000,
+                    extra_projects: Vec::new(),
+                },
+            )
+            .await
+            .map_err(|_| AuthError::IdentityUnavailable)?;
+            let failing = Arc::new(FailingReloadStore {
+                inner: inner.clone(),
+                fail_user_loads: std::sync::atomic::AtomicBool::new(false),
+            });
+            let service_store: Arc<dyn IdentityRepository> = failing.clone();
+            let service = TokenService::load(
+                service_store.clone(),
+                Secret::new("a-secure-signing-key-with-at-least-32-bytes".to_owned()),
+                Duration::from_secs(3600),
+            )
+            .await?;
+            let initial = inner
+                .list_keystone_users()
+                .await
+                .map_err(|_| AuthError::IdentityUnavailable)?
+                .into_iter()
+                .find(|user| user.id == "bootstrap-user")
+                .ok_or(AuthError::IdentityUnavailable)?
+                .password_hash;
+            let winner = PasswordHash::derive(PASSWORD)?;
+            assert!(
+                inner
+                    .upgrade_keystone_user_password_hash(
+                        "bootstrap-user",
+                        &initial,
+                        winner.encoded()
+                    )
+                    .await
+                    .map_err(|_| AuthError::IdentityUnavailable)?
+            );
+            let pending = PendingPasswordUpgrade {
+                user_id: "bootstrap-user".to_owned(),
+                source: PasswordUpgradeSource::UserRow,
+                current_verifier: initial.clone(),
+            };
+            let snapshot_hash = |service: &TokenService| -> Result<String, AuthError> {
+                service
+                    .snapshot()
+                    .users
+                    .iter()
+                    .find(|user| user.id == "bootstrap-user")
+                    .map(|user| user.password_hash.encoded().to_owned())
+                    .ok_or(AuthError::IdentityUnavailable)
+            };
+            assert_eq!(snapshot_hash(&service)?, initial);
+
+            failing.set_fail_user_loads(true);
+            assert_eq!(
+                service
+                    .persist_password_upgrade(service_store.clone(), pending, PASSWORD)
+                    .await,
+                PasswordUpgradeOutcome::Stale
+            );
+            assert_eq!(
+                snapshot_hash(&service)?,
+                initial,
+                "failed reload must leave the existing snapshot untouched"
+            );
+
+            let now = UNIX_EPOCH + Duration::from_secs(1_000);
+            let request = testkit::admin_request(PASSWORD);
+            let (token, _) = service.issue_with_password_upgrade(&request, now).await?;
+            assert_eq!(service.verify(&token, now)?.user_id, "bootstrap-user");
+            assert_eq!(snapshot_hash(&service)?, initial);
+            let durable = inner
+                .list_keystone_users()
+                .await
+                .map_err(|_| AuthError::IdentityUnavailable)?
+                .into_iter()
+                .find(|user| user.id == "bootstrap-user")
+                .ok_or(AuthError::IdentityUnavailable)?
+                .password_hash;
+            assert_eq!(durable, winner.encoded());
+
+            // Once reload succeeds, a later login refreshes the stale snapshot
+            // so subsequent logins verify the winning production verifier
+            // without repeating the doomed upgrade.
+            failing.set_fail_user_loads(false);
+            let (second, _) = service.issue_with_password_upgrade(&request, now).await?;
+            assert_eq!(service.verify(&second, now)?.user_id, "bootstrap-user");
+            assert_eq!(snapshot_hash(&service)?, winner.encoded());
+            let (third, _) = service.issue_with_password_upgrade(&request, now).await?;
+            assert_eq!(service.verify(&third, now)?.user_id, "bootstrap-user");
+            assert_eq!(snapshot_hash(&service)?, winner.encoded());
+            let durable_after = inner
+                .list_keystone_users()
+                .await
+                .map_err(|_| AuthError::IdentityUnavailable)?
+                .into_iter()
+                .find(|user| user.id == "bootstrap-user")
+                .ok_or(AuthError::IdentityUnavailable)?
+                .password_hash;
+            assert_eq!(durable_after, winner.encoded());
+            Ok(())
+        }
+        .with_subscriber(subscriber)
+        .await;
+        outcome?;
+
+        let logs = capture
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .join("\n");
+        assert!(logs.contains("stale password verifier snapshot refresh failed"));
+        assert!(!logs.contains(PASSWORD));
+        assert!(!logs.contains("pbkdf2-sha256$"));
         Ok(())
     }
 
@@ -5291,6 +5680,126 @@ mod tests {
             false,
             PasswordHash::from_encoded(legacy_placeholder),
         )?;
+        assert!(matches!(
+            disabled.issue(&qualification_password_request("credential-secret"), now),
+            Err(AuthError::Unauthorized)
+        ));
+        Ok(())
+    }
+
+    const SHAPE_COLLISION_PASSWORD: &str = "shape-collision-password";
+    // Production-strength PBKDF2-HMAC-SHA256 verifier whose UUID-v4-shaped salt
+    // and digest make it match the legacy governance placeholder heuristic.
+    const SHAPE_COLLISION_VERIFIER: &str = "pbkdf2-sha256$600000$AAAWFxEiRneImaq7zN3u/w==$WtJIKXmxT5WCSXZL4oVpyb/4X8HBwUk1hlZj4GRhFTo=";
+
+    #[tokio::test]
+    async fn uuid_shaped_production_verifier_fails_closed_with_governance_records()
+    -> Result<(), AuthError> {
+        let shape_hash = PasswordHash::from_encoded(SHAPE_COLLISION_VERIFIER.to_owned());
+        let (iterations, salt, digest) = shape_hash.parsed().ok_or(AuthError::InvalidRequest)?;
+        assert_eq!(iterations, PasswordHash::ITERATIONS);
+        assert_eq!(salt.len(), PasswordHash::SALT_LEN);
+        assert_eq!(digest.len(), PasswordHash::DK_LEN);
+        assert!(PasswordHash::uuid_v4_like(&salt));
+        assert!(PasswordHash::uuid_v4_like(&digest[..16]));
+        assert!(PasswordHash::uuid_v4_like(&digest[16..]));
+        assert!(shape_hash.is_verifiable());
+        assert!(!shape_hash.is_placeholder());
+        assert!(!shape_hash.needs_upgrade());
+        assert!(shape_hash.is_legacy_governance_placeholder());
+        assert!(shape_hash.verify(SHAPE_COLLISION_PASSWORD));
+        assert!(!shape_hash.verify("wrong-password"));
+
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        let with_credential =
+            service_with_governance_credential_and_user_hash(true, shape_hash.clone())?;
+        let mut user_only_snapshot = with_credential.snapshot().clone();
+        user_only_snapshot.credentials.clear();
+        let user_only = TokenService::from_snapshot(
+            user_only_snapshot,
+            Secret::new("a-secure-signing-key-with-at-least-32-bytes".to_owned()),
+            Duration::from_secs(3600),
+        )?;
+        let user = user_only.resolve_user(&UserReference {
+            id: Some("qualification-user".to_owned()),
+            name: None,
+            domain: None,
+            password: String::new(),
+        })?;
+        assert!(
+            user_only
+                .password_verification_candidates(&user)
+                .user_hash
+                .is_some()
+        );
+        let (user_token, _) = user_only.issue(
+            &qualification_password_request(SHAPE_COLLISION_PASSWORD),
+            now,
+        )?;
+        assert_eq!(
+            user_only.verify(&user_token, now)?.user_id,
+            "qualification-user"
+        );
+
+        let user = with_credential.resolve_user(&UserReference {
+            id: Some("qualification-user".to_owned()),
+            name: None,
+            domain: None,
+            password: String::new(),
+        })?;
+        let candidates = with_credential.password_verification_candidates(&user);
+        assert!(
+            candidates.user_hash.is_none(),
+            "shape-colliding genuine verifier is suppressed when governance records exist"
+        );
+        assert_eq!(candidates.credentials.len(), 1);
+        assert!(matches!(
+            with_credential.issue(
+                &qualification_password_request(SHAPE_COLLISION_PASSWORD),
+                now
+            ),
+            Err(AuthError::Unauthorized)
+        ));
+        assert!(matches!(
+            with_credential
+                .issue_with_password_upgrade(
+                    &qualification_password_request(SHAPE_COLLISION_PASSWORD),
+                    now
+                )
+                .await,
+            Err(AuthError::Unauthorized)
+        ));
+        assert!(matches!(
+            with_credential.issue(&qualification_password_request("wrong-password"), now),
+            Err(AuthError::Unauthorized)
+        ));
+        let (credential_token, _) =
+            with_credential.issue(&qualification_password_request("credential-secret"), now)?;
+        assert_eq!(
+            with_credential.verify(&credential_token, now)?.user_id,
+            "qualification-user"
+        );
+
+        let disabled = service_with_governance_credential_and_user_hash(false, shape_hash)?;
+        let user = disabled.resolve_user(&UserReference {
+            id: Some("qualification-user".to_owned()),
+            name: None,
+            domain: None,
+            password: String::new(),
+        })?;
+        assert!(
+            disabled
+                .password_verification_candidates(&user)
+                .user_hash
+                .is_none()
+        );
+        assert!(matches!(
+            disabled.issue(
+                &qualification_password_request(SHAPE_COLLISION_PASSWORD),
+                now
+            ),
+            Err(AuthError::Unauthorized)
+        ));
         assert!(matches!(
             disabled.issue(&qualification_password_request("credential-secret"), now),
             Err(AuthError::Unauthorized)
