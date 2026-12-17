@@ -144,9 +144,14 @@ future delegated/federated authority model.
 
 ## 7. Release honesty
 
-The Cloud OS architecture does **not** change the current release gate.
-`v0.2.0-alpha.1` remains a Rust-native OpenStack-compatible libvirt TestLab
-alpha.
+The Cloud OS architecture does **not** change the accepted current release
+objective: O3K v0.4.1 — Early Access under
+[ADR-0191](../adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md),
+[ADR-0196](../adr/ADR-0196-owner-directed-ea-security-review-gate-removal.md),
+and [SPEC-0052](../specs/SPEC-0052-early-access-profile-and-acceptance.md).
+Early Access work is in progress; no public Early Access release exists and
+customer deployment remains prohibited until the exact authenticated release
+passes the SPEC-0052 acceptance gate and the owner approves publication.
 
 The architecture must not be presented as evidence for features that have not
 been implemented and proved. In particular, it does not imply current support

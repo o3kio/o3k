@@ -1,7 +1,7 @@
 schema_version: 2
 status_kind: authoritative-current-state
-source_commit: 096e46792aad3af1e425fb844f449c4dcbfa5da2
-updated_at: 2026-09-21T00:00:00Z
+source_commit: 8d5a678fd4558afa334ff82381569fd728aa9880
+updated_at: 2026-12-17
 milestones:
   p15:
     status: completed
@@ -60,19 +60,26 @@ milestones:
       no generic OpenStack parity, HA/SLA, multi-region, or broader product
       support claim.
 release_context: >-
-  The first native alpha candidate v0.2.0-alpha.1 at
-  952dcf9c4a1ae958996e4ae9444763e5524eddc5 is rejected and permanently
-  ineligible for release. Remediation is in progress and no public alpha has
-  been released. docs/release-tracker.md
-  remains the authoritative release gate: issue #93 owns release-gate
-  execution and publication, issue #94 owns the closure chain, and the
-  tracker contract stays blocked until the required evidence and human
-  decisions exist.
+  The owner-directed current release objective is O3K v0.4.1 — Early Access
+  under ADR-0191 (as amended by ADR-0196) and SPEC-0052 for Ubuntu 24.04 LTS,
+  one active controller, PostgreSQL 16, KVM/libvirt, and one to three
+  hypervisors. Early Access implementation and qualification-candidate
+  (`v0.4.1-rc.N`) work is in progress. No public alpha or Early Access
+  (v0.4.1) release has been published, and customer deployment remains
+  prohibited. Publication requires every SPEC-0052 section 8 acceptance check
+  on the exact authenticated release artifact, protected review and required
+  CI, and explicit owner release GO; ADR-0196 removes the separate independent
+  security-review prerequisite. The historical v0.2.0-alpha.1 libvirt TestLab
+  candidate at 952dcf9c4a1ae958996e4ae9444763e5524eddc5 remains rejected and
+  ineligible for release. docs/release-tracker.md remains the historical
+  alpha.1 tracker contract, blocked and pending; it is not a current Early
+  Access publication record.
 
 # Mechanical #433 cross-check.  The protected P15.7 real-host evidence now
 # exists (run 35365369016 at 096e4679, see milestones.p15); this record binds
 # the public claim projections to the E2D gap register and is updated only by
-# an executed reconciliation pass, not by this evidence re-baseline.
+# an executed reconciliation pass, not by this evidence re-baseline or the
+# concrete drift reconciliation in issue #1350.
 claim_reconciliation:
   status: not-executed
   sources:
@@ -102,9 +109,9 @@ claim_reconciliation:
     E2D-17: OPEN
     E2D-18: PARTIAL
 
-# v0.2.0-alpha.1 vertical lifecycle status. This additive record preserves
-# the schema-v2 product-profile contract above while binding the release
-# journey to exact protected workflow evidence.
+# Historical v0.2.0-alpha.1 vertical lifecycle status. This additive record
+# preserves the schema-v2 product-profile contract above while binding the
+# prior release journey to exact protected workflow evidence.
 vertical_lifecycle:
   schema_version: 1
   release: v0.2.0-alpha.1
@@ -215,8 +222,8 @@ profiles:
           foreign_state_changes=0 and a NO-OP final OpenTofu plan on the
           bounded p14-openstack-cold-migration-v1 profile.
     release_relevance: >-
-      Not release-blocking for the current alpha and not a production
-      readiness claim.
+      Not release-blocking for the current Early Access objective and not a
+      production readiness claim.
     blockers:
       - None for the bounded p14-openstack-cold-migration-v1 real two-cloud acceptance.
     next_evidence_action: Preserve the passing protected evidence and profile closure PR (reconciles #865/#855).
@@ -340,10 +347,11 @@ profiles:
           (tracker issues #89-#93). The tracker stays blocked, so this entry
           is not promoted to passed.
     release_relevance: >-
-      Release-blocking for the first native alpha (v0.2.0-alpha.1). The
-      release gate is blocked until the full-profile evidence above exists;
-      docs/release-tracker.md stays the authoritative gate and remains
-      blocked and pending.
+      Historical native TestLab alpha gate (v0.2.0-alpha.1); superseded as
+      current maturity and release objective by the ADR-0191/SPEC-0052
+      v0.4.1 Early Access profile. The historical release gate stays blocked
+      until the full-profile evidence above exists; docs/release-tracker.md
+      remains the blocked and pending historical tracker.
     blockers:
       - full native vertical-slice evidence at the current commit (protected workflow or accepted run-bound equivalent)
       - clean Ubuntu and Debian installation evidence
@@ -581,8 +589,9 @@ profiles:
           independent zero-leak verification. Evidence:
           docs/compatibility/p13-7/p13-7-real-host-iac-evidence.json.
     release_relevance: >-
-      Non-blocking for the first native alpha (v0.2.0-alpha.1). This profile
-      extends native-rust-testlab but does not alter its release gate.
+      Non-blocking for the current Early Access objective (v0.4.1); historical
+      native alpha gate context only. This profile extends native-rust-testlab
+      but does not alter its release gate.
     blockers: []
     next_evidence_action: >-
       None for the completed bounded P13 profile. Treat this profile as a

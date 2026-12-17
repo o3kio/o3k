@@ -9,6 +9,9 @@ bash "${repo_root}/tests/architecture-boundaries.sh"
 echo "Running primary ADR governance and normative drift validator..."
 python3 "${repo_root}/scripts/validate-adr-index.py" --root "${repo_root}"
 
+echo "Running current release maturity claim regression check..."
+bash "${repo_root}/tests/release-claims.sh"
+
 echo "Testing negative scenarios for ADR governance validator..."
 
 temp_dir="$(mktemp -d "${TMPDIR:-/tmp}/o3k-adr-test.XXXXXX")"

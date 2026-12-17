@@ -23,11 +23,20 @@ extension, profile, and evidence state.
 
 ## Current maturity boundary
 
-The architecture is broader than the currently released functionality.
+The architecture is broader than the currently verified functionality.
 
-The current release direction is still:
+The owner-directed current release objective is:
 
-> O3K v0.2.0-alpha.1 — Rust-native OpenStack-compatible libvirt TestLab alpha.
+> O3K v0.4.1 — Early Access for Ubuntu 24.04 LTS, one active controller,
+> PostgreSQL 16, KVM/libvirt, and one to three hypervisors.
+
+Early Access work is in progress under
+[ADR-0191](adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md),
+[ADR-0196](adr/ADR-0196-owner-directed-ea-security-review-gate-removal.md), and
+[SPEC-0052](specs/SPEC-0052-early-access-profile-and-acceptance.md). No public
+Early Access release exists and customer deployment remains prohibited until
+the exact authenticated release passes the SPEC-0052 acceptance gate and the
+owner approves publication.
 
 This document must not be read as a claim that the full Cloud Kernel,
 production HA, PostgreSQL, native Cinder, federation, managed databases,
@@ -50,8 +59,8 @@ Required architectural behavior:
 - original actor plus service identity for delegated work;
 - no raw token/password/key material in logs, traces, metrics, or evidence.
 
-The current alpha may expose only the selected Keystone-compatible password/
-project subset.
+The current Early Access profile exposes only the selected Keystone-compatible
+password/project subset.
 
 ### Authorization
 

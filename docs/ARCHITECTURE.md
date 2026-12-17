@@ -20,10 +20,19 @@ Instead:
 The normative decision is
 [ADR-0165](adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel.md).
 
-Current maturity is narrower:
+Current maturity is bounded by the owner-directed Early Access objective:
 
-> O3K v0.2.0-alpha.1 is a Rust-native OpenStack-compatible libvirt TestLab
-> alpha.
+> The target is O3K v0.4.1 — Early Access for Ubuntu 24.04 LTS, one active
+> controller, PostgreSQL 16, KVM/libvirt, and one to three hypervisors. Early
+> Access implementation and qualification work is in progress; no customer
+> deployment is authorized before the exact authenticated release passes the
+> SPEC-0052 acceptance gate. See
+> [ADR-0191](adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md),
+> [ADR-0196](adr/ADR-0196-owner-directed-ea-security-review-gate-removal.md),
+> and [SPEC-0052](specs/SPEC-0052-early-access-profile-and-acceptance.md).
+
+The historical `v0.2.0-alpha.1` libvirt TestLab gate is not the current
+release objective.
 
 Architecture is direction. Release support remains evidence-gated.
 
@@ -792,11 +801,12 @@ discovery loop.
 
 ## Growth path
 
-The release-critical first step does not change:
+The release-critical first step is the accepted owner-directed objective:
 
-1. complete and release `v0.2.0-alpha.1` libvirt TestLab;
+1. complete and release the `v0.4.1` Early Access profile under ADR-0191 and
+   SPEC-0052;
 2. converge the working IAM path on the accepted O3K IAM/Keystone boundary
-   without breaking the released compatibility workflow;
+   without breaking the verified compatibility workflow;
 3. extract/reuse shared authorization action/resource/ownership primitives;
 4. make service registry/catalog projection explicit;
 5. converge current Image/Compute/Network/Capacity services on Cloud Kernel
@@ -829,5 +839,5 @@ Every significant change should answer:
 5. Does an execution adapter have more authority than it needs?
 6. Is process separation justified by privilege/failure/locality/scale?
 7. Is a release claim backed by the correct profile evidence?
-8. Does this change preserve the current alpha critical path unless explicitly
-   replanned?
+8. Does this change preserve the current Early Access critical path unless
+   explicitly replanned?
