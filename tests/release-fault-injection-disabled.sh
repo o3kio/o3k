@@ -2,22 +2,14 @@
 set -Eeuo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-for tool in cargo strip cc strings; do
+for tool in cargo strip cc strings grep; do
   command -v "$tool" >/dev/null 2>&1 || {
-    echo "missing required tool '$tool' for release fault-injection guard tests; install binutils and a C compiler (for example build-essential)" >&2
+    echo "missing required tool '$tool' for release fault-injection guard tests; install binutils, grep, and a C compiler (for example build-essential)" >&2
     exit 2
   }
 done
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/o3k-fault-injection-release-guard.XXXXXX")"
-DEFAULT_COMPUTE="$WORK_DIR/o3k-compute-bin.default"
-RESTORE_COMPUTE=0
-cleanup() {
-  if [[ "$RESTORE_COMPUTE" == "1" && -f "$DEFAULT_COMPUTE" ]]; then
-    cp "$DEFAULT_COMPUTE" "$ROOT_DIR/target/release/o3k-compute-bin"
-  fi
-  rm -rf -- "$WORK_DIR"
-}
-trap cleanup EXIT
+trap 'rm -rf -- "$WORK_DIR"' EXIT
 CHECKER="$ROOT_DIR/packaging/check-fault-injection-disabled.sh"
 
 cargo build --manifest-path "$ROOT_DIR/Cargo.toml" --release --locked -p o3k --bin o3k
@@ -60,6 +52,27 @@ for marker in \
   fi
   grep -Fq "$marker" "$WORK_DIR/marked-$marker.log"
 done
+
+# A PATH-spoofed strings(1) returning benign non-empty output must not bypass
+# the guard: the raw ELF byte scan independently rejects known hook prefixes.
+SPOOFED_STRINGS_PATH="$WORK_DIR/path-with-benign-strings"
+mkdir -p "$SPOOFED_STRINGS_PATH"
+cat >"$SPOOFED_STRINGS_PATH/strings" <<'EOF'
+#!/usr/bin/env bash
+printf 'benign string output\n'
+exit 0
+EOF
+chmod 0755 "$SPOOFED_STRINGS_PATH/strings"
+SPOOFED_MARKED="$WORK_DIR/o3k-marked-spoofed-strings"
+cp "${RELEASE_BINS[0]}" "$SPOOFED_MARKED"
+strip --strip-unneeded "$SPOOFED_MARKED"
+printf '\nO3K_TEST_X\n' >>"$SPOOFED_MARKED"
+if PATH="$SPOOFED_STRINGS_PATH:$PATH" bash "$CHECKER" "$SPOOFED_MARKED" \
+    >"$WORK_DIR/spoofed-strings.log" 2>&1; then
+  echo "release fault-hook guard accepted a binary hidden by a spoofed strings(1)" >&2
+  exit 1
+fi
+grep -Fq 'O3K_TEST_' "$WORK_DIR/spoofed-strings.log"
 
 # Intentional TestLab provisioning variables must not trip the test-hook scan.
 TESTLAB_COPY="$WORK_DIR/o3k-testlab-namespace"
@@ -202,19 +215,18 @@ fi
 grep -Fq 'O3K_TEST_' "$WORK_DIR/bundle-marker.log"
 
 # Evidence builds may explicitly enable the feature, but that artifact must be
-# rejected by the release guard. Save the default artifact so the shared target
-# directory is left with the feature-free production binary afterward.
-cp "$ROOT_DIR/target/release/o3k-compute-bin" "$DEFAULT_COMPUTE"
-RESTORE_COMPUTE=1
-cargo build --manifest-path "$ROOT_DIR/Cargo.toml" --release --locked \
+# rejected by the release guard. Build it into an isolated target directory so
+# the shared release target's fingerprints and artifacts remain untouched and
+# this test is safely rerunnable.
+FEATURE_TARGET="$WORK_DIR/feature-target"
+CARGO_TARGET_DIR="$FEATURE_TARGET" cargo build \
+  --manifest-path "$ROOT_DIR/Cargo.toml" --release --locked \
   -p o3k-compute-bin --bin o3k-compute-bin --features fault-injection
-if bash "$CHECKER" "$ROOT_DIR/target/release/o3k-compute-bin" \
-    >"$WORK_DIR/feature-release.log" 2>&1; then
+FEATURE_BIN="$FEATURE_TARGET/release/o3k-compute-bin"
+if bash "$CHECKER" "$FEATURE_BIN" >"$WORK_DIR/feature-release.log" 2>&1; then
   echo "release fault-hook guard accepted a fault-injection release build" >&2
   exit 1
 fi
 grep -Fq 'O3K_TEST_' "$WORK_DIR/feature-release.log"
-cp "$DEFAULT_COMPUTE" "$ROOT_DIR/target/release/o3k-compute-bin"
-RESTORE_COMPUTE=0
 
 echo "release fault-hook guards passed"

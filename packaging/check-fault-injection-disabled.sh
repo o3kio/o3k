@@ -5,6 +5,11 @@ binary="${1:?usage: check-fault-injection-disabled.sh RELEASE_EXECUTABLE [OTHER_
 shift
 artifacts=("$binary" "$@")
 
+command -v grep >/dev/null 2>&1 || {
+  echo "grep is required to inspect release executables" >&2
+  exit 2
+}
+
 command -v strings >/dev/null 2>&1 || {
   echo "strings (binutils) is required to inspect release executables" >&2
   exit 2
@@ -49,6 +54,22 @@ reject_if_present() {
   esac
 }
 
+reject_if_present_raw() {
+  local marker="$1" artifact="$2" status=0
+  LC_ALL=C grep -aFq -- "$marker" "$artifact" || status=$?
+  case "$status" in
+    0)
+      echo "release executable contains test-only fault-injection marker $marker: $artifact" >&2
+      exit 1
+      ;;
+    1) ;;
+    *)
+      echo "could not search release executable binary: $artifact" >&2
+      exit 2
+      ;;
+  esac
+}
+
 for artifact in "${artifacts[@]}"; do
   [[ -f "$artifact" && -x "$artifact" ]] || {
     echo "release executable artifact is missing or not executable: $artifact" >&2
@@ -65,6 +86,9 @@ for artifact in "${artifacts[@]}"; do
   }
   for marker in "${markers[@]}"; do
     reject_if_present "$marker" "$artifact"
+    # Inspect the ELF bytes directly as well so a missing or PATH-spoofed
+    # strings(1) cannot hide a marker that it fails to emit.
+    reject_if_present_raw "$marker" "$artifact"
   done
 done
 
