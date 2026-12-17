@@ -1112,6 +1112,23 @@ def _matching_open_paren_token_index(
     return None
 
 
+def _matching_close_paren_token_index(
+    tokens: list[_SqlToken], open_index: int
+) -> int | None:
+    depth = 0
+    for index in range(open_index, len(tokens)):
+        token = tokens[index]
+        if token.kind not in ("punct", "op"):
+            continue
+        if token.text == "(":
+            depth += 1
+        elif token.text == ")":
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
 def _parenthesized_cast_subtree_has_numeric(
     tokens: list[_SqlToken],
     open_index: int,
@@ -1119,6 +1136,7 @@ def _parenthesized_cast_subtree_has_numeric(
     value: str,
     *,
     numeric_context: bool = False,
+    _cache: dict[tuple[int, int, bool], bool] | None = None,
 ) -> bool:
     """Return whether a parenthesized expression contains numeric content.
 
@@ -1126,78 +1144,163 @@ def _parenthesized_cast_subtree_has_numeric(
     includes a numeric cast, so a numeric-looking string literal becomes a
     numeric value even when it has an intermediate text cast or no cast.
     """
-    index = open_index + 1
-    while index < close_index:
-        token = tokens[index]
-        if token.kind in SQL_TRIVIA_TOKEN_KINDS:
-            index += 1
-            continue
-        cast = None
-        if (
-            token.kind in SQL_LITERAL_TOKEN_KINDS
-            or token.kind in ("word", "number")
-            or token.text in (")", "]")
-        ):
-            cast = _parse_pg_cast_chain(tokens, index, value)
-        if token.kind == "number":
-            return True
-        if token.kind == "str":
+    if _cache is None:
+        _cache = {}
+
+    def scan(
+        scan_open: int, scan_close: int, in_numeric_context: bool
+    ) -> bool:
+        key = (scan_open, scan_close, in_numeric_context)
+        if key in _cache:
+            return _cache[key]
+        index = scan_open + 1
+        result = False
+        while index < scan_close:
+            token = tokens[index]
+            if token.kind in SQL_TRIVIA_TOKEN_KINDS:
+                index += 1
+                continue
+            cast = None
             if (
-                _string_literal_prefix(token.text) == ""
-                and NUMBER_LITERAL_RE.fullmatch(
-                    token.text[1:-1].replace("''", "'")
-                )
+                token.kind in SQL_LITERAL_TOKEN_KINDS
+                or token.kind in ("word", "number")
+                or token.text in (")", "]")
             ):
-                if numeric_context:
-                    return True
+                cast = _parse_pg_cast_chain(tokens, index, value)
+            if token.kind == "number":
+                result = True
+                break
+            if token.kind == "str":
+                if (
+                    _string_literal_prefix(token.text) == ""
+                    and NUMBER_LITERAL_RE.fullmatch(
+                        token.text[1:-1].replace("''", "'")
+                    )
+                ):
+                    if in_numeric_context:
+                        result = True
+                        break
+                    if cast is not None:
+                        casts, _ = cast
+                        final_type, final_is_array = casts[-1]
+                        if (
+                            not final_is_array
+                            and final_type in NUMERIC_CAST_TYPES
+                        ):
+                            result = True
+                            break
                 if cast is not None:
-                    casts, _ = cast
-                    final_type, final_is_array = casts[-1]
-                    if not final_is_array and final_type in NUMERIC_CAST_TYPES:
-                        return True
+                    _, next_index = cast
+                    index = next_index
+                    continue
+                index += 1
+                continue
+            if cast is not None and token.text == ")":
+                casts, next_index = cast
+                inner_open = _matching_open_paren_token_index(tokens, index)
+                if inner_open is not None and inner_open >= scan_open:
+                    chain_has_numeric = any(
+                        cast_type in NUMERIC_CAST_TYPES
+                        for cast_type, _ in casts
+                    )
+                    if scan(
+                        inner_open,
+                        index,
+                        True if chain_has_numeric else in_numeric_context,
+                    ):
+                        result = True
+                        break
+                index = next_index
+                continue
             if cast is not None:
                 _, next_index = cast
                 index = next_index
                 continue
             index += 1
-            continue
-        if cast is not None and token.text == ")":
-            casts, next_index = cast
-            inner_open = _matching_open_paren_token_index(tokens, index)
-            if inner_open is not None and inner_open >= open_index:
-                chain_has_numeric = any(
-                    cast_type in NUMERIC_CAST_TYPES
-                    for cast_type, _ in casts
+        _cache[key] = result
+        return result
+
+    return scan(open_index, close_index, numeric_context)
+
+
+def _parenthesized_expression_is_string_literal(
+    tokens: list[_SqlToken],
+    open_index: int,
+    close_index: int,
+    value: str,
+    *,
+    _cache: dict[tuple[int, int], bool] | None = None,
+) -> bool:
+    """Return whether a parenthesized expression is a string literal expression.
+
+    Parentheses and cast chains around a string literal keep this predicate
+    true, mirroring the direct string-literal array-cast rejection.
+    """
+    if _cache is None:
+        _cache = {}
+
+    def is_string_expression(start: int, end: int) -> bool:
+        while start < end and tokens[start].kind in SQL_TRIVIA_TOKEN_KINDS:
+            start += 1
+        while end > start and tokens[end - 1].kind in SQL_TRIVIA_TOKEN_KINDS:
+            end -= 1
+        key = (start, end)
+        if key in _cache:
+            return _cache[key]
+        result = False
+        if start < end:
+            first = tokens[start]
+            if first.kind == "str":
+                cast = _parse_pg_cast_chain(tokens, start, value)
+                end_after = cast[1] if cast is not None else start + 1
+                result = all(
+                    tokens[i].kind in SQL_TRIVIA_TOKEN_KINDS
+                    for i in range(end_after, end)
                 )
-                if chain_has_numeric and _parenthesized_cast_subtree_has_numeric(
-                    tokens,
-                    inner_open,
-                    index,
-                    value,
-                    numeric_context=True,
-                ):
-                    return True
-                if not chain_has_numeric and _parenthesized_cast_subtree_has_numeric(
-                    tokens,
-                    inner_open,
-                    index,
-                    value,
-                    numeric_context=numeric_context,
-                ):
-                    return True
-            index = next_index
-            continue
-        if cast is not None:
-            _, next_index = cast
-            index = next_index
-            continue
-        index += 1
-    return False
+            elif first.text == "(":
+                matching = _matching_close_paren_token_index(tokens, start)
+                if matching is not None and matching < end:
+                    cast = _parse_pg_cast_chain(tokens, matching, value)
+                    end_after = cast[1] if cast is not None else matching + 1
+                    if all(
+                        tokens[i].kind in SQL_TRIVIA_TOKEN_KINDS
+                        for i in range(end_after, end)
+                    ):
+                        result = is_string_expression(start + 1, matching)
+        _cache[key] = result
+        return result
+
+    return is_string_expression(open_index + 1, close_index)
+
+
+def _normalize_parenthesized_numeric_operand(rendered: str) -> str | None:
+    candidate = rendered.strip()
+    if not candidate:
+        return None
+    candidate = _strip_outer_parens(candidate, SQL_DIALECT_POSTGRES)
+    if NUMBER_LITERAL_RE.fullmatch(candidate):
+        return _normalize_numeric_literal(candidate)
+    tokens = _sql_lex(candidate, SQL_DIALECT_POSTGRES)
+    significant = [
+        token
+        for token in tokens
+        if token.kind not in SQL_TRIVIA_TOKEN_KINDS
+    ]
+    if len(significant) == 1 and significant[0].kind == "str":
+        token = significant[0]
+        if _string_literal_prefix(token.text) == "":
+            inner = token.text[1:-1].replace("''", "'")
+            if NUMBER_LITERAL_RE.fullmatch(inner):
+                return _normalize_numeric_literal(inner)
+    return None
 
 
 def _remove_pg_casts(value: str) -> str:
     tokens = _sql_lex(value, SQL_DIALECT_POSTGRES)
     out: list[str] = []
+    paren_out_positions: dict[int, int] = {}
+    numeric_cache: dict[tuple[int, int, bool], bool] = {}
+    string_cache: dict[tuple[int, int], bool] = {}
     index = 0
     bracket_depth = 0
     while index < len(tokens):
@@ -1209,18 +1312,26 @@ def _remove_pg_casts(value: str) -> str:
             or token.text in (")", "]")
         ):
             cast = _parse_pg_cast_chain(tokens, index, value)
+        if token.kind == "punct" and token.text == "(" and cast is None:
+            paren_out_positions[index] = len(out)
+        emitted = token.text
+        emit_token = True
+        next_index = index + 1
         if cast is None:
             if token.kind == "op" and token.text == "::":
                 raise SchemaParityError(
                     f"orphan PostgreSQL cast operator in expression: {value!r}"
                 )
-            emitted = token.text
-            next_index = index + 1
         else:
             casts, next_index = cast
             final_type, final_is_array = casts[-1]
+            chain_has_numeric = any(
+                cast_type in NUMERIC_CAST_TYPES
+                for cast_type, _ in casts
+            )
+            chain_has_array = any(is_array for _, is_array in casts)
             if token.kind == "str":
-                if any(is_array for _, is_array in casts):
+                if chain_has_array:
                     raise SchemaParityError(
                         f"unsupported PostgreSQL array cast on string literal: {value!r}"
                     )
@@ -1244,28 +1355,60 @@ def _remove_pg_casts(value: str) -> str:
                         f"{final_type} cast is not supported: {value!r}"
                     )
                 emitted = _normalize_numeric_literal(token.text)
-            elif token.text == ")" and final_is_array is False:
+            elif token.text == ")":
                 open_index = _matching_open_paren_token_index(tokens, index)
-                chain_has_numeric = any(
-                    cast_type in NUMERIC_CAST_TYPES
-                    for cast_type, _ in casts
-                )
-                if (
-                    open_index is not None
-                    and final_type not in NUMERIC_CAST_TYPES
-                    and _parenthesized_cast_subtree_has_numeric(
-                        tokens,
-                        open_index,
-                        index,
-                        value,
-                        numeric_context=chain_has_numeric,
-                    )
-                ):
-                    raise SchemaParityError(
-                        "lossy PostgreSQL parenthesized numeric-to-"
-                        f"{final_type} cast is not supported: {value!r}"
-                    )
-                emitted = token.text
+                if open_index is not None:
+                    if chain_has_array:
+                        if (
+                            _parenthesized_expression_is_string_literal(
+                                tokens,
+                                open_index,
+                                index,
+                                value,
+                                _cache=string_cache,
+                            )
+                            or _parenthesized_cast_subtree_has_numeric(
+                                tokens,
+                                open_index,
+                                index,
+                                value,
+                                numeric_context=chain_has_numeric,
+                                _cache=numeric_cache,
+                            )
+                        ):
+                            raise SchemaParityError(
+                                "unsupported PostgreSQL array cast on "
+                                f"parenthesized expression: {value!r}"
+                            )
+                    elif final_type not in NUMERIC_CAST_TYPES:
+                        if _parenthesized_cast_subtree_has_numeric(
+                            tokens,
+                            open_index,
+                            index,
+                            value,
+                            numeric_context=chain_has_numeric,
+                            _cache=numeric_cache,
+                        ):
+                            raise SchemaParityError(
+                                "lossy PostgreSQL parenthesized numeric-to-"
+                                f"{final_type} cast is not supported: {value!r}"
+                            )
+                    else:
+                        open_out = paren_out_positions.get(open_index)
+                        if open_out is not None:
+                            normalized = _normalize_parenthesized_numeric_operand(
+                                "".join(out[open_out + 1 :])
+                            )
+                            if normalized is not None:
+                                del out[open_out:]
+                                out.append(normalized)
+                                for key in [
+                                    key
+                                    for key in paren_out_positions
+                                    if key >= open_index
+                                ]:
+                                    del paren_out_positions[key]
+                                emit_token = False
             else:
                 emitted = token.text
         if token.kind == "punct" and token.text == "[":
@@ -1276,7 +1419,8 @@ def _remove_pg_casts(value: str) -> str:
                     f"unmatched closing bracket in expression: {value!r}"
                 )
             bracket_depth -= 1
-        out.append(emitted)
+        if emit_token:
+            out.append(emitted)
         index = next_index
     if bracket_depth != 0:
         raise SchemaParityError(f"unmatched opening bracket in expression: {value!r}")
@@ -3420,6 +3564,111 @@ def _test_normalization() -> None:
         ),
         canonical_check_expression("state = 'x'", pg_side=False),
         "nested parenthesized text-only cast CHECK remains accepted",
+    )
+
+    # Parenthesized final numeric casts normalize numeric string values and
+    # numeric literals just like direct string-literal chains.
+    _assert_equal(
+        _remove_pg_casts("('00123'::text)::numeric"),
+        "123",
+        "parenthesized text-to-numeric cast normalizes string value",
+    )
+    _assert_equal(
+        _remove_pg_casts("(('00123')::int)::bigint"),
+        "123",
+        "nested parenthesized integer-to-bigint cast normalizes string value",
+    )
+    _assert_equal(
+        _remove_pg_casts("(123)::numeric"),
+        "123",
+        "parenthesized numeric literal cast normalized",
+    )
+    for expression in (
+        "(('00123'::text)::numeric)",
+        "('00123'::text)::numeric",
+        "((('00123'::text)::numeric))::numeric",
+        "(('00123')::int)::bigint",
+        "(123)::numeric",
+        "('-00123'::text)::numeric",
+    ):
+        _assert_equal(
+            normalize_default(expression, SQL_DIALECT_POSTGRES),
+            "-123" if "-00123" in expression else "123",
+            f"parenthesized final numeric cast default normalized: {expression}",
+        )
+    _assert_equal(
+        canonical_check_expression(
+            "CHECK ((v >= ('00123'::text)::numeric))", pg_side=True
+        ),
+        canonical_check_expression("v >= 123", pg_side=False),
+        "live catalog deparsed parenthesized final numeric CHECK normalizes",
+    )
+    _assert_equal(
+        canonical_check_expression(
+            "(v >= ('00123'::text)::numeric)", pg_side=True
+        ),
+        "GTE(ID:v,NUM:123)",
+        "parenthesized final numeric CHECK matches numeric literal",
+    )
+
+    # Any parenthesized array cast on a string expression fails closed,
+    # mirroring direct string-literal array cast rejection.
+    for expression, label in (
+        (
+            "('00123'::text)::numeric[]",
+            "parenthesized array cast on string expression fails closed",
+        ),
+        (
+            "('{00123}'::text::numeric[])::text",
+            "direct string numeric array cast chain fails closed",
+        ),
+        (
+            "(('{00123}'::text)::numeric[])::text",
+            "live catalog parenthesized numeric array default fails closed",
+        ),
+    ):
+        _assert_raises_schema_error(
+            lambda expression=expression: _remove_pg_casts(expression),
+            label,
+        )
+    _assert_raises_schema_error(
+        lambda: normalize_default(
+            "(('{00123}'::text)::numeric[])::text", SQL_DIALECT_POSTGRES
+        ),
+        "live catalog numeric array default fails closed",
+    )
+    _assert_raises_schema_error(
+        lambda: canonical_check_expression(
+            "CHECK ((v <> (('{00123}'::text)::numeric[])::text))",
+            pg_side=True,
+        ),
+        "live catalog numeric array CHECK fails closed",
+    )
+
+    # Deeply nested chains must remain polynomial after memoizing recursive
+    # numeric-subtree scans.
+    deep_text_cast = "'x'::text"
+    for _ in range(50):
+        deep_text_cast = f"({deep_text_cast})::text"
+    _assert_equal(
+        normalize_default(deep_text_cast, SQL_DIALECT_POSTGRES),
+        "'x'",
+        "deep nested text-only cast chain completes without exponential scan",
+    )
+    deep_numeric_cast = "'00123'::text"
+    for _ in range(50):
+        deep_numeric_cast = f"({deep_numeric_cast})::numeric"
+    _assert_equal(
+        normalize_default(deep_numeric_cast, SQL_DIALECT_POSTGRES),
+        "123",
+        "deep nested final numeric cast chain normalizes string value",
+    )
+    deep_numeric_to_text = "'00123'::numeric"
+    for _ in range(50):
+        deep_numeric_to_text = f"({deep_numeric_to_text})::text"
+    _assert_raises_schema_error(
+        lambda: normalize_default(deep_numeric_to_text, SQL_DIALECT_POSTGRES),
+        "deep nested numeric-to-text cast chain fails closed without hang",
     )
 
     # Decimal normalization must not rely on the default Decimal precision.
