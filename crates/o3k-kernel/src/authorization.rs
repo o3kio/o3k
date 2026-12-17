@@ -61,8 +61,11 @@ impl AuthorizationDecision {
 /// Service-neutral authorization port.
 pub trait Authorizer: Send + Sync {
     /// Evaluates an authorization request against the current system clock.
+    ///
+    /// A clock before the UNIX epoch fails closed with `ExpiredContext` rather
+    /// than being treated as timestamp zero.
     fn authorize(&self, request: &AuthorizationRequest<'_>) -> AuthorizationDecision {
-        self.authorize_at(request, current_unix_seconds())
+        authorize_with_unix_seconds(self, request, current_unix_seconds())
     }
 
     /// Evaluates an authorization request at a caller-supplied UNIX timestamp in seconds.
@@ -85,10 +88,27 @@ pub trait Authorizer: Send + Sync {
     }
 }
 
-fn current_unix_seconds() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
+fn unix_seconds_from_system_time(now: std::time::SystemTime) -> Option<u64> {
+    now.duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|elapsed| elapsed.as_secs())
+}
+
+fn current_unix_seconds() -> Option<u64> {
+    unix_seconds_from_system_time(std::time::SystemTime::now())
+}
+
+fn authorize_with_unix_seconds<A: Authorizer + ?Sized>(
+    authorizer: &A,
+    request: &AuthorizationRequest<'_>,
+    now_unix_seconds: Option<u64>,
+) -> AuthorizationDecision {
+    match now_unix_seconds {
+        Some(now_unix_seconds) => authorizer.authorize_at(request, now_unix_seconds),
+        None => AuthorizationDecision::Deny {
+            reason: DecisionReason::ExpiredContext,
+        },
+    }
 }
 
 /// Declarative requirement on the caller's effective ownership/security scope.
@@ -381,6 +401,12 @@ impl Default for StaticAuthorizer {
 
 impl StaticAuthorizer {
     /// Creates an authorizer with the standard built-in TestLab action inventory.
+    ///
+    /// This construction is intentionally infallible and inserts the
+    /// compile-time [`STANDARD_ACTION_SPECS`] table without validation. It is
+    /// test-enforced by `standard_inventory_is_valid_and_complete`, which
+    /// validates the same table through [`Self::try_standard`] and asserts
+    /// that its capability inventory equals this constructor's output.
     #[must_use]
     pub fn standard() -> Self {
         let mut authorizer = Self::empty();
@@ -810,6 +836,54 @@ mod tests {
             resource_target: target,
         };
         assert_eq!(authorizer.authorize(&request), AuthorizationDecision::Allow);
+        Ok(())
+    }
+
+    #[test]
+    fn pre_epoch_clock_fails_closed_with_expired_context() -> Result<(), KernelError> {
+        let authorizer = StaticAuthorizer::standard();
+        let ctx = AuthContext::new(
+            Principal::User(UserPrincipal::new(
+                PrincipalId::new_unchecked("usr-1"),
+                "test-user",
+                None,
+            )),
+            OwnershipScope::project(ScopeId::new_unchecked("proj-1"), None, None),
+            vec![],
+            0,
+            u64::MAX,
+            "audit-pre-epoch",
+            "req-pre-epoch",
+            None,
+        );
+        let request = AuthorizationRequest {
+            auth_context: &ctx,
+            action: ActionId::new("identity", "IssueToken")?,
+            resource_target: ResourceTarget::collection(
+                ResourceType::new("identity", "token")?,
+                None,
+            ),
+        };
+        let pre_epoch = std::time::UNIX_EPOCH - std::time::Duration::from_secs(1);
+        assert_eq!(unix_seconds_from_system_time(pre_epoch), None);
+        assert_eq!(
+            unix_seconds_from_system_time(std::time::UNIX_EPOCH),
+            Some(0)
+        );
+        assert_eq!(
+            authorize_with_unix_seconds(
+                &authorizer,
+                &request,
+                unix_seconds_from_system_time(pre_epoch),
+            ),
+            AuthorizationDecision::Deny {
+                reason: DecisionReason::ExpiredContext,
+            }
+        );
+        assert_eq!(
+            authorize_with_unix_seconds(&authorizer, &request, Some(0)),
+            AuthorizationDecision::Allow
+        );
         Ok(())
     }
 
