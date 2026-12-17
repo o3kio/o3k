@@ -23,9 +23,13 @@ o3k-store = { path = "../o3k-store" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
 uuid.workspace = true
+
+[features]
+# Test/evidence-only fault-injection hooks. Off by default.
+fault-injection = ["o3k-reconciler/fault-injection", "o3k-store/fault-injection"]
 
 [dev-dependencies]
 o3k-cinder = { path = "../o3k-cinder" }

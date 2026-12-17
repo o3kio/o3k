@@ -25,6 +25,10 @@ thiserror.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 
+[features]
+# Test/evidence-only fault-injection hooks. Off by default.
+fault-injection = ["o3k-store/fault-injection"]
+
 [dev-dependencies]
 fabric-conformance.workspace = true
 o3k-network-protocol = { path = "../o3k-network-protocol" }

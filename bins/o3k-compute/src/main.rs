@@ -35,7 +35,7 @@ use cleanup::reap_orphaned_transfer_parts;
 use dhcp::DhcpRuntime;
 use runtime::{
     CommandJournalStartupRefresh, LibvirtCommandExecutor, NetworkStartupTapRestore,
-    reap_startup_residue, reconcile_dhcp_on_startup, restore_expected_running_domains,
+    reap_startup_residue, reconcile_dhcp_on_startup_async, restore_expected_running_domains,
 };
 
 use std::{
@@ -69,17 +69,20 @@ fn normalized_hostname(value: &str) -> Option<String> {
 
 /// Test-only fault pause (issue #87): sleeps the configured duration when the
 /// named env var is set. Absent, empty, non-numeric, or zero values are no-ops;
-/// production configuration never sets these variables.
-fn test_fault_pause_ms(name: &str, env_var: &str) {
+/// production configuration never sets these variables. The pause is async so
+/// a configured test pause never blocks a Tokio worker thread.
+#[cfg(any(test, feature = "fault-injection"))]
+async fn test_fault_pause_ms(name: &str, env_var: &str) {
     let Some(ms) = test_fault_pause_ms_value(std::env::var(env_var).ok()) else {
         return;
     };
     tracing::info!(pause_ms = ms, "test-only fault pause {} enabled", name);
-    std::thread::sleep(std::time::Duration::from_millis(ms));
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
 }
 
 /// Parse/guard half of `test_fault_pause_ms`; split out so the no-op
 /// conditions can be unit-tested without sleeping.
+#[cfg(any(test, feature = "fault-injection"))]
 fn test_fault_pause_ms_value(raw: Option<String>) -> Option<u64> {
     let raw = raw?;
     let Ok(ms) = raw.parse::<u64>() else {
@@ -90,6 +93,27 @@ fn test_fault_pause_ms_value(raw: Option<String>) -> Option<u64> {
     }
     Some(ms)
 }
+
+/// Named, compile-time-gated post-define pause. Release builds without the
+/// `fault-injection` feature compile to an empty async function and contain no
+/// test fault environment variable names.
+#[cfg(any(test, feature = "fault-injection"))]
+async fn test_fault_pause_after_define() {
+    test_fault_pause_ms("after-define", "O3K_TEST_FAULT_PAUSE_AFTER_DEFINE_MS").await;
+}
+
+#[cfg(not(any(test, feature = "fault-injection")))]
+async fn test_fault_pause_after_define() {}
+
+/// Named, compile-time-gated post-start pause. See
+/// [`test_fault_pause_after_define`].
+#[cfg(any(test, feature = "fault-injection"))]
+async fn test_fault_pause_after_start() {
+    test_fault_pause_ms("after-start", "O3K_TEST_FAULT_PAUSE_AFTER_START_MS").await;
+}
+
+#[cfg(not(any(test, feature = "fault-injection")))]
+async fn test_fault_pause_after_start() {}
 
 #[derive(Clone)]
 struct HealthState {
@@ -223,7 +247,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         reap_orphaned_transfer_parts(&startup_artifact_root, &startup_agent_id, None);
         if !network_owned_by_external_agent
-            && let Err(error) = reconcile_dhcp_on_startup(&startup_dhcp, &startup_network)
+            && let Err(error) =
+                reconcile_dhcp_on_startup_async(&startup_dhcp, &startup_network).await
         {
             tracing::warn!(error = %error, "DHCP reconciliation failed at startup; the agent stays up and retries later");
         }

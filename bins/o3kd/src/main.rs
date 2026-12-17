@@ -88,7 +88,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Acquire the lifetime store guard and reject restore quarantine before
     // opening even an API listener. Keep the exact guard through composition
     // and daemon shutdown.
-    let startup_guard = composition::acquire_startup_guard(&data_dir, config.database_backend)?;
+    let startup_dir = data_dir.clone();
+    let database_backend = config.database_backend;
+    let startup_guard = tokio::task::spawn_blocking(move || {
+        composition::acquire_startup_guard(&startup_dir, database_backend)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| std::io::Error::other(format!("startup guard task failed: {error}")))?
+    .map_err(std::io::Error::other)?;
     let tls_configurations = tls_configurations_from_environment()?;
     let tls_listener = tls_configurations.api;
     // Remote enrollment is separately configured, mTLS protected, and
@@ -252,8 +260,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             std::process::exit(1);
         };
-        let handoff_result = match drain {
-            Ok(proof) => finish_backup_handoff(proof, request),
+        let handoff_result: Result<(), Box<dyn std::error::Error>> = match drain {
+            Ok(proof) => {
+                match tokio::task::spawn_blocking(move || finish_backup_handoff(proof, request))
+                    .await
+                {
+                    Ok(result) => result.map_err(|error| error.to_string().into()),
+                    Err(error) => Err(std::io::Error::other(format!(
+                        "backup handoff task failed: {error}"
+                    ))
+                    .into()),
+                }
+            }
             Err(error) => {
                 request.reject(o3k_store::HandoffRejectReason::DrainFailed);
                 Err(error)
@@ -269,7 +287,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let error: Box<dyn std::error::Error> = Box::new(error);
             return Err(error);
         }
-        return handoff_result;
+        handoff_result?;
+        return Ok(());
     }
 
     let _drain_proof = drain_result_for_normal_exit(drain)?;
@@ -285,7 +304,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn finish_backup_handoff(
     proof: composition::ControllerDrainProof,
     mut request: o3k_store::AcceptedBackupRequest,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // The drain took bounded wall-clock time; revalidate against PID reuse
     // before transferring lock ownership.
     if let Err(error) = request.revalidate_peer() {

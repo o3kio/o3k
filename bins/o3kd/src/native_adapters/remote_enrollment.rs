@@ -482,13 +482,26 @@ impl RemoteEnrollmentAdapter {
                 };
                 // The agent-resubmitted CSR was validated against the durable
                 // fingerprint and tuple before this method was entered.
-                let issued = signer.sign_csr(
-                    &grant.grant_id,
-                    credential.as_bytes(),
-                    &grant.agent_id,
-                    &grant.agent_epoch,
-                    csr_pem.as_bytes(),
-                );
+                let signer = Arc::clone(signer);
+                let grant_id = grant.grant_id.clone();
+                let credential = credential.to_owned();
+                let agent_id = grant.agent_id.clone();
+                let agent_epoch = grant.agent_epoch.clone();
+                let csr_pem = csr_pem.to_owned();
+                let issued = match tokio::task::spawn_blocking(move || {
+                    signer.sign_csr(
+                        &grant_id,
+                        credential.as_bytes(),
+                        &agent_id,
+                        &agent_epoch,
+                        csr_pem.as_bytes(),
+                    )
+                })
+                .await
+                {
+                    Ok(result) => result,
+                    Err(error) => Err(format!("enrollment signer task failed: {error}")),
+                };
                 match issued {
                     Ok(issued) => {
                         let fingerprint =

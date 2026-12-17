@@ -2823,7 +2823,8 @@ fn public_error(error: PublicAddressError) -> axum::response::Response {
         PublicAddressError::CorruptState
         | PublicAddressError::Storage(_)
         | PublicAddressError::ForeignProviderState
-        | PublicAddressError::ProviderCommandFailed => {
+        | PublicAddressError::ProviderCommandFailed
+        | PublicAddressError::TaskFailed => {
             (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
         }
     };
@@ -2972,7 +2973,10 @@ pub(crate) async fn list_floating_ips(
         Ok(value) => value,
         Err(response) => return response,
     };
-    match allocator.list(auth.effective_scope().id().as_str()) {
+    match allocator
+        .list_async(auth.effective_scope().id().as_str())
+        .await
+    {
         Ok(values) => Json(FloatingIpList {
             floatingips: values
                 .into_iter()
@@ -3038,13 +3042,16 @@ pub(crate) async fn create_floating_ip(
     } else {
         None
     };
-    let mut binding = match allocator.allocate(project_id, &operation_id) {
+    let mut binding = match allocator.allocate_async(project_id, &operation_id).await {
         Ok(value) => value,
         Err(error) => return public_error(error),
     };
     if let Some(port) = endpoint {
         let port_id = port.id;
-        binding = match allocator.associate(project_id, binding.allocation_id, port_id) {
+        binding = match allocator
+            .associate_async(project_id, binding.allocation_id, port_id)
+            .await
+        {
             Ok(value) => value,
             Err(error) => return public_error(error),
         };
@@ -3076,7 +3083,10 @@ pub(crate) async fn show_floating_ip(
         Ok(value) => value,
         Err(response) => return response,
     };
-    match allocator.get(auth.effective_scope().id().as_str(), id) {
+    match allocator
+        .get_async(auth.effective_scope().id().as_str(), id)
+        .await
+    {
         Ok(value) => Json(FloatingIpEnvelope {
             floatingip: floating_ip_response(value, state.network_external_realm_id),
         })
@@ -3123,7 +3133,7 @@ pub(crate) async fn update_floating_ip(
             {
                 return public_error(PublicAddressError::MissingEndpoint);
             }
-            let binding = match allocator.associate(project_id, id, port_id) {
+            let binding = match allocator.associate_async(project_id, id, port_id).await {
                 Ok(value) => value,
                 Err(error) => return public_error(error),
             };
@@ -3136,7 +3146,7 @@ pub(crate) async fn update_floating_ip(
             Ok(binding)
         }
         None => {
-            let binding = match allocator.get(project_id, id) {
+            let binding = match allocator.get_async(project_id, id).await {
                 Ok(value) => value,
                 Err(error) => return public_error(error),
             };
@@ -3146,7 +3156,7 @@ pub(crate) async fn update_floating_ip(
             {
                 return response;
             }
-            allocator.disassociate(project_id, id)
+            allocator.disassociate_async(project_id, id).await
         }
     };
     match result {
@@ -3176,7 +3186,7 @@ pub(crate) async fn delete_floating_ip(
         Err(response) => return response,
     };
     let project_id = auth.effective_scope().id().as_str();
-    let binding = match allocator.get(project_id, id) {
+    let binding = match allocator.get_async(project_id, id).await {
         Ok(value) => value,
         Err(error) => return public_error(error),
     };
@@ -3188,10 +3198,10 @@ pub(crate) async fn delete_floating_ip(
     // Neutron-compatible clients delete an associated floating IP directly.
     // Remove host realization first, then clear canonical association before
     // releasing the allocation.
-    if let Err(error) = allocator.disassociate(project_id, id) {
+    if let Err(error) = allocator.disassociate_async(project_id, id).await {
         return public_error(error);
     }
-    match allocator.release(project_id, id) {
+    match allocator.release_async(project_id, id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => public_error(error),
     }
@@ -3831,7 +3841,7 @@ pub(crate) async fn delete_port(
     // removal plan after the port has disappeared.
     if let Some(allocator) = state.public_allocator.as_ref() {
         let project = auth.effective_scope().id().as_str();
-        let bindings = match allocator.list(project) {
+        let bindings = match allocator.list_async(project).await {
             Ok(values) => values
                 .into_iter()
                 .filter(|binding| binding.endpoint_id == Some(id))
@@ -3845,7 +3855,10 @@ pub(crate) async fn delete_port(
             {
                 return response;
             }
-            if let Err(error) = allocator.disassociate(project, binding.allocation_id) {
+            if let Err(error) = allocator
+                .disassociate_async(project, binding.allocation_id)
+                .await
+            {
                 return public_error(error);
             }
         }

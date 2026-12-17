@@ -312,7 +312,7 @@ pub trait AsyncDurableEnrollmentGrants: Send + Sync {
 
 pub struct EnrollmentIssuer<S> {
     grants: Arc<Mutex<Vec<EnrollmentGrantBinding>>>,
-    signer: S,
+    signer: Arc<S>,
 }
 
 /// gRPC adapter for the versioned ComputeEnrollment contract.  The adapter
@@ -411,27 +411,25 @@ impl<S: EnrollmentSigner + 'static> crate::proto::compute_enrollment_server::Com
         // The bootstrap token is an opaque durable grant identifier in the
         // current wire contract.  The controller maps it to its grant record
         // before constructing this service; it is never logged or echoed.
-        let token = request.bootstrap_token.as_bytes();
-        let issued = self
-            .issuer
-            .issue(
-                &request.requested_host_label,
-                token,
-                &request.certificate_signing_request_pem,
-                unix_ms(),
-            )
-            .map_err(|error| match error {
-                EnrollmentIssueError::UnauthorizedGrant => {
-                    Status::unauthenticated("enrollment grant rejected")
-                }
-                EnrollmentIssueError::InvalidCsr => {
-                    Status::invalid_argument("CSR identity rejected")
-                }
-                EnrollmentIssueError::Signer => {
-                    Status::failed_precondition("enrollment signer unavailable")
-                }
-                EnrollmentIssueError::State => Status::internal("enrollment state unavailable"),
-            })?;
+        let issuer = Arc::clone(&self.issuer);
+        let host_label = request.requested_host_label.clone();
+        let token = request.bootstrap_token.clone().into_bytes();
+        let csr_pem = request.certificate_signing_request_pem.clone();
+        let issued = tokio::task::spawn_blocking(move || {
+            issuer.issue(&host_label, &token, &csr_pem, unix_ms())
+        })
+        .await
+        .map_err(|_| Status::internal("enrollment signer task failed"))?
+        .map_err(|error| match error {
+            EnrollmentIssueError::UnauthorizedGrant => {
+                Status::unauthenticated("enrollment grant rejected")
+            }
+            EnrollmentIssueError::InvalidCsr => Status::invalid_argument("CSR identity rejected"),
+            EnrollmentIssueError::Signer => {
+                Status::failed_precondition("enrollment signer unavailable")
+            }
+            EnrollmentIssueError::State => Status::internal("enrollment state unavailable"),
+        })?;
         Ok(Response::new(crate::proto::EnrollResponse {
             agent_id: issued.agent_id,
             client_certificate_chain_pem: issued.client_certificate_chain_pem,
@@ -463,7 +461,7 @@ impl<S: EnrollmentSigner> EnrollmentIssuer<S> {
     pub fn new(grants: Vec<EnrollmentGrantBinding>, signer: S) -> Self {
         Self {
             grants: Arc::new(Mutex::new(grants)),
-            signer,
+            signer: Arc::new(signer),
         }
     }
 
@@ -527,7 +525,10 @@ impl<S: EnrollmentSigner> EnrollmentIssuer<S> {
         token: &[u8],
         csr_pem: &[u8],
         now_unix_ms: u64,
-    ) -> Result<IssuedEnrollment, EnrollmentIssueError> {
+    ) -> Result<IssuedEnrollment, EnrollmentIssueError>
+    where
+        S: 'static,
+    {
         if token.len() > 4096 || csr_pem.len() > 128 * 1024 {
             return Err(EnrollmentIssueError::UnauthorizedGrant);
         }
@@ -551,10 +552,24 @@ impl<S: EnrollmentSigner> EnrollmentIssuer<S> {
             }
             return Err(EnrollmentIssueError::UnauthorizedGrant);
         }
-        let issued = self
-            .signer
-            .sign_csr(grant_id, token, &agent_id, &agent_epoch, csr_pem)
-            .map_err(|_| EnrollmentIssueError::Signer)?;
+        let signer = Arc::clone(&self.signer);
+        let signer_grant_id = grant_id.to_owned();
+        let signer_token = token.to_vec();
+        let signer_agent_id = agent_id.clone();
+        let signer_agent_epoch = agent_epoch.clone();
+        let signer_csr_pem = csr_pem.to_vec();
+        let issued = tokio::task::spawn_blocking(move || {
+            signer.sign_csr(
+                &signer_grant_id,
+                &signer_token,
+                &signer_agent_id,
+                &signer_agent_epoch,
+                &signer_csr_pem,
+            )
+        })
+        .await
+        .map_err(|_| EnrollmentIssueError::Signer)?
+        .map_err(|_| EnrollmentIssueError::Signer)?;
         let certificate_fingerprint_sha256 =
             validate_issued_binding(&issued, csr_pem, now_unix_ms)?;
         if issued.agent_id != agent_id || issued.agent_epoch != agent_epoch {

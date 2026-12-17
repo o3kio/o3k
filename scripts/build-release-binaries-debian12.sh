@@ -123,6 +123,9 @@ install -m 0755 "$ROOTFS/build/target/release/o3k-compute-bin" "$OUTPUT_DIR/o3k-
 install -m 0755 "$ROOTFS/build/target/release/o3k-network-bin" "$OUTPUT_DIR/o3k-network"
 install -m 0755 "$ROOTFS/build/target/release/o3k-enrollment-issuer" "$OUTPUT_DIR/o3k-enrollment-issuer"
 install -m 0755 "$ROOTFS/build/target/release/o3k-storage-bin" "$OUTPUT_DIR/o3k-storage"
+bash "$ROOT_DIR/packaging/check-fault-injection-disabled.sh" \
+  "$OUTPUT_DIR/o3kd" "$OUTPUT_DIR/o3k" "$OUTPUT_DIR/o3k-compute" \
+  "$OUTPUT_DIR/o3k-network" "$OUTPUT_DIR/o3k-enrollment-issuer" "$OUTPUT_DIR/o3k-storage"
 (cd "$OUTPUT_DIR" && sha256sum o3kd o3k o3k-compute o3k-network o3k-enrollment-issuer o3k-storage > SHA256SUMS)
 
 echo "==> recording the glibc floor proof (checked with the host readelf)"

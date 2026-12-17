@@ -572,6 +572,7 @@ assert "endpoint_db=o3k_endpoint_test_ci" in text
 assert "O3K_TEST_DATABASE_PURPOSE: endpoint" in text
 assert "o3k_endpoint_test_ci" in text
 assert "run: bash tests/packaging-safety.sh" in text
+assert "run: bash tests/release-fault-injection-disabled.sh" in text
 assert "run: bash tests/packaging-bundle.sh" in text
 assert "run: bash tests/doctor-process.sh" in text
 assert "run: bash tests/upgrade-process.sh" in text

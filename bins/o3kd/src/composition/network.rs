@@ -2196,23 +2196,20 @@ impl FabricRealmReconciler {
                         .ok_or_else(|| {
                             "local Fabric endpoint policy defaults disappeared".to_owned()
                         })?;
-                    let public_address = self
-                        .public_allocator
-                        .as_ref()
-                        .map(|allocator| {
-                            allocator
-                                .list(project_id)
-                                .map_err(|error| error.to_string())
-                        })
-                        .transpose()?
-                        .and_then(|bindings| {
-                            bindings
-                                .into_iter()
-                                .find(|allocation| {
-                                    allocation.endpoint_id == Some(endpoint.endpoint_id)
-                                })
-                                .map(|allocation| allocation.public_address)
-                        });
+                    let public_address = if let Some(allocator) = self.public_allocator.as_ref()
+                    {
+                        allocator
+                            .list_async(project_id)
+                            .await
+                            .map_err(|error| error.to_string())?
+                            .into_iter()
+                            .find(|allocation| {
+                                allocation.endpoint_id == Some(endpoint.endpoint_id)
+                            })
+                            .map(|allocation| allocation.public_address)
+                    } else {
+                        None
+                    };
                     let attachment = o3k_network::compile_attachment_plan_with_defaults(
                         o3k_network::AttachmentPlanInput {
                             endpoint_id: endpoint.endpoint_id,
@@ -3565,7 +3562,8 @@ impl NetworkBindingProjector {
             .public_allocator
             .as_ref()
             .ok_or_else(|| "public allocator is not configured".to_owned())?
-            .get(project_id, allocation_id)
+            .get_async(project_id, allocation_id)
+            .await
             .map_err(|error| error.to_string())?
             .endpoint_id
             .map(|endpoint_id| (endpoint_id, allocation_id))
@@ -3578,7 +3576,8 @@ impl NetworkBindingProjector {
             .as_ref()
             .ok_or_else(|| "public allocator is not configured".to_owned())?;
         let allocation = allocator
-            .get(project_id, binding.1)
+            .get_async(project_id, binding.1)
+            .await
             .map_err(|error| error.to_string())?;
         let port = self
             .network
@@ -9134,21 +9133,17 @@ impl NetworkBindingProjector {
             .policy_defaults_for_endpoint(project_id, port.id)
             .await
             .map_err(|error| std::io::Error::other(error.to_string()))?;
-        let public_address = self
-            .public_allocator
-            .as_ref()
-            .map(|allocator| {
-                allocator
-                    .list(project_id)
-                    .map_err(|error| std::io::Error::other(error.to_string()))
-            })
-            .transpose()?
-            .and_then(|bindings| {
-                bindings
-                    .into_iter()
-                    .find(|binding| binding.endpoint_id == Some(port.id))
-                    .map(|binding| binding.public_address)
-            });
+        let public_address = if let Some(allocator) = self.public_allocator.as_ref() {
+            allocator
+                .list_async(project_id)
+                .await
+                .map_err(|error| std::io::Error::other(error.to_string()))?
+                .into_iter()
+                .find(|binding| binding.endpoint_id == Some(port.id))
+                .map(|binding| binding.public_address)
+        } else {
+            None
+        };
         let operation_id = Uuid::new_v5(
             &Uuid::NAMESPACE_URL,
             format!("o3k:network:terminal-binding:{project_id}:{port_id}").as_bytes(),

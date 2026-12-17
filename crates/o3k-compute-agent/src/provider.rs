@@ -403,7 +403,7 @@ impl AgentComputeProvider {
             }
             let pause_ms = DISPATCH_RECORDED_INSERT_PAUSE_MS.load(Ordering::Relaxed);
             if pause_ms > 0 {
-                std::thread::sleep(Duration::from_millis(pause_ms));
+                tokio::time::sleep(Duration::from_millis(pause_ms)).await;
             }
             let record = AgentCommandRecord {
                 command_id: command.command_id.clone(),

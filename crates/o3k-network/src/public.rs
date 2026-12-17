@@ -70,8 +70,11 @@ pub enum PublicAddressError {
     ForeignProviderState,
     #[error("public provider command failed")]
     ProviderCommandFailed,
+    #[error("public allocation background task failed")]
+    TaskFailed,
 }
 
+#[derive(Clone)]
 pub struct PublicAddressAllocator {
     root: PathBuf,
     pool: PublicAddressPool,
@@ -140,6 +143,97 @@ impl PublicAddressAllocator {
         state.allocations.push(binding.clone());
         self.store(&state)?;
         Ok(binding)
+    }
+
+    pub async fn allocate_async(
+        &self,
+        project_id: &str,
+        operation_id: &str,
+    ) -> Result<PublicAddressBinding, PublicAddressError> {
+        let allocator = self.clone();
+        let project_id = project_id.to_owned();
+        let operation_id = operation_id.to_owned();
+        tokio::task::spawn_blocking(move || allocator.allocate(&project_id, &operation_id))
+            .await
+            .map_err(|_| PublicAddressError::TaskFailed)?
+    }
+
+    pub async fn allocate_with_id_async(
+        &self,
+        project_id: &str,
+        operation_id: &str,
+        allocation_id: Uuid,
+    ) -> Result<PublicAddressBinding, PublicAddressError> {
+        let allocator = self.clone();
+        let project_id = project_id.to_owned();
+        let operation_id = operation_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            allocator.allocate_with_id(&project_id, &operation_id, allocation_id)
+        })
+        .await
+        .map_err(|_| PublicAddressError::TaskFailed)?
+    }
+
+    pub async fn associate_async(
+        &self,
+        project_id: &str,
+        allocation_id: Uuid,
+        endpoint_id: Uuid,
+    ) -> Result<PublicAddressBinding, PublicAddressError> {
+        let allocator = self.clone();
+        let project_id = project_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            allocator.associate(&project_id, allocation_id, endpoint_id)
+        })
+        .await
+        .map_err(|_| PublicAddressError::TaskFailed)?
+    }
+
+    pub async fn disassociate_async(
+        &self,
+        project_id: &str,
+        allocation_id: Uuid,
+    ) -> Result<PublicAddressBinding, PublicAddressError> {
+        let allocator = self.clone();
+        let project_id = project_id.to_owned();
+        tokio::task::spawn_blocking(move || allocator.disassociate(&project_id, allocation_id))
+            .await
+            .map_err(|_| PublicAddressError::TaskFailed)?
+    }
+
+    pub async fn release_async(
+        &self,
+        project_id: &str,
+        allocation_id: Uuid,
+    ) -> Result<(), PublicAddressError> {
+        let allocator = self.clone();
+        let project_id = project_id.to_owned();
+        tokio::task::spawn_blocking(move || allocator.release(&project_id, allocation_id))
+            .await
+            .map_err(|_| PublicAddressError::TaskFailed)?
+    }
+
+    pub async fn get_async(
+        &self,
+        project_id: &str,
+        allocation_id: Uuid,
+    ) -> Result<PublicAddressBinding, PublicAddressError> {
+        let allocator = self.clone();
+        let project_id = project_id.to_owned();
+        tokio::task::spawn_blocking(move || allocator.get(&project_id, allocation_id))
+            .await
+            .map_err(|_| PublicAddressError::TaskFailed)?
+    }
+
+    pub async fn list_async(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<PublicAddressBinding>, PublicAddressError> {
+        let allocator = self.clone();
+        let project_id = project_id.to_owned();
+        tokio::task::spawn_blocking(move || allocator.list(&project_id))
+            .await
+            .map_err(|_| PublicAddressError::TaskFailed)?
     }
 
     pub fn associate(

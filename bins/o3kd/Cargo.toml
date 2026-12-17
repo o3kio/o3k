@@ -85,3 +85,14 @@ tempfile.workspace = true
 # seam used by the PP.6 process tests; it is compile_error-forbidden in
 # optimized (non-debug) builds by the o3k crate itself.
 backup-test-hooks = ["o3k-store/backup-test-hooks", "o3k/backup-test-hooks"]
+# Test/evidence-only fault-injection hooks. Off by default; release builds
+# must never enable it.
+fault-injection = [
+  "o3k-api/fault-injection",
+  "o3k-compute/fault-injection",
+  "o3k-compute-agent/fault-injection",
+  "o3k-image/fault-injection",
+  "o3k-network/fault-injection",
+  "o3k-reconciler/fault-injection",
+  "o3k-store/fault-injection",
+]

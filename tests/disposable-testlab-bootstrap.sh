@@ -23,7 +23,10 @@ assert 'OS_PROJECT_NAME=admin' in bootstrap
 assert '--no-create-home' in bootstrap
 assert 'o3k-disposable-account-v1' in bootstrap
 assert 'protobuf-compiler' in bootstrap
-assert 'cargo build --locked --release --bin o3kd --bin o3k' in bootstrap
+assert 'cargo build --locked --release' in bootstrap
+assert '--features o3kd/fault-injection,o3k/fault-injection' in bootstrap
+assert '--bin o3kd --bin o3k' in bootstrap
+assert '--features libvirt,fault-injection --bin o3k-compute-bin' in bootstrap
 assert 'bootstrap_testlab() {' in bootstrap
 assert '"$STATE_ROOT/bin/o3k" init' in bootstrap
 assert '"$STATE_ROOT/bin/o3k" join' in bootstrap

@@ -12,7 +12,10 @@ use crate::context::{
     DEFAULT_COMPUTE_HEALTH_ADDR, DEFAULT_LISTEN_ADDR, Exec, HttpClient, current_euid,
     parse_env_file,
 };
-use crate::sys::{SystemExec, SystemHttpClient, run_bounded_with_timeout, stderr_message};
+use crate::sys::{
+    SystemExec, SystemHttpClient, run_bounded_with_timeout, run_bounded_with_timeout_async,
+    stderr_message,
+};
 use crate::upgrade::backup::{BackupManifest, RecordKind, RollbackChain, RollbackRecord};
 use crate::upgrade::engine::{
     DoctorOutcome, InstalledRelease, LockGuard, UpgradeIo, VerifiedBundle,
@@ -284,7 +287,7 @@ impl SystemUpgradeIo {
     async fn curl_stdout(&self, url: &str, timeout: Duration) -> Result<String, String> {
         let mut command = Command::new("curl");
         command.args(["-sfL", "--max-time", &format!("{}", timeout.as_secs()), url]);
-        self.run_curl(&mut command, url, timeout)
+        self.run_curl(command, url, timeout)
             .await
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
     }
@@ -300,17 +303,17 @@ impl SystemUpgradeIo {
             &dest.display().to_string(),
             url,
         ]);
-        self.run_curl(&mut command, url, timeout).await.map(|_| ())
+        self.run_curl(command, url, timeout).await.map(|_| ())
     }
 
     /// Shared bounded curl runner.
     async fn run_curl(
         &self,
-        command: &mut Command,
+        command: Command,
         url: &str,
         timeout: Duration,
     ) -> Result<Vec<u8>, String> {
-        match run_bounded_with_timeout(command, timeout + Duration::from_secs(30)) {
+        match run_bounded_with_timeout_async(command, timeout + Duration::from_secs(30)).await {
             Ok(outcome) if outcome.completed && outcome.output.status.success() => {
                 Ok(outcome.output.stdout)
             }
@@ -609,7 +612,7 @@ impl SystemUpgradeIo {
     async fn stop_unit(&self, unit: &str) -> Result<(), String> {
         let mut command = Command::new("systemctl");
         command.args(["stop", unit]);
-        match run_bounded_with_timeout(&mut command, SERVICE_TIMEOUT) {
+        match run_bounded_with_timeout_async(command, SERVICE_TIMEOUT).await {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Err("systemctl is not installed".to_owned());
             }
@@ -640,7 +643,7 @@ impl SystemUpgradeIo {
     async fn start_unit(&self, unit: &str) -> Result<(), String> {
         let mut command = Command::new("systemctl");
         command.args(["start", unit]);
-        let outcome = match run_bounded_with_timeout(&mut command, SERVICE_TIMEOUT) {
+        let outcome = match run_bounded_with_timeout_async(command, SERVICE_TIMEOUT).await {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Err("systemctl is not installed".to_owned());
             }
@@ -696,7 +699,7 @@ impl SystemUpgradeIo {
     async fn doctor_report(&self) -> Result<serde_json::Value, String> {
         let mut command = Command::new("o3k");
         command.args(["doctor", "--json"]);
-        match run_bounded_with_timeout(&mut command, DOCTOR_TIMEOUT) {
+        match run_bounded_with_timeout_async(command, DOCTOR_TIMEOUT).await {
             Ok(outcome) if outcome.completed && outcome.output.status.success() => {
                 let stdout = String::from_utf8_lossy(&outcome.output.stdout);
                 serde_json::from_str(&stdout)
@@ -1089,11 +1092,20 @@ impl SystemUpgradeIo {
         target: &ReleaseVersion,
         work: &Path,
     ) -> Result<PathBuf, String> {
-        validate_tar_entries(tarball)?;
+        let validation_tarball = tarball.to_path_buf();
+        tokio::task::spawn_blocking(move || validate_tar_entries(&validation_tarball))
+            .await
+            .map_err(|error| format!("release archive validation task failed: {error}"))??;
         let extract = work.join("extract");
         std::fs::create_dir_all(&extract)
             .map_err(|error| format!("cannot create {}: {error}", extract.display()))?;
-        Self::tar_extract(tarball, &extract)?;
+        let extraction_tarball = tarball.to_path_buf();
+        let extraction_destination = extract.clone();
+        tokio::task::spawn_blocking(move || {
+            Self::tar_extract(&extraction_tarball, &extraction_destination)
+        })
+        .await
+        .map_err(|error| format!("release archive extraction task failed: {error}"))??;
         let bundle_dir = extract.join(format!("o3k-{target}"));
         if !bundle_dir.is_dir() {
             return Err(format!(
@@ -1300,8 +1312,12 @@ impl UpgradeIo for SystemUpgradeIo {
     async fn acquire_store_phase_lock(
         &self,
     ) -> Result<crate::upgrade::engine::StorePhaseGuard, String> {
-        let lock = o3k_store::StoreAccessLock::acquire(&self.data_dir)
-            .map_err(|error| format!("upgrade cannot acquire store lock: {error}"))?;
+        let data_dir = self.data_dir.clone();
+        let lock =
+            tokio::task::spawn_blocking(move || o3k_store::StoreAccessLock::acquire(&data_dir))
+                .await
+                .map_err(|error| format!("upgrade store lock task failed: {error}"))?
+                .map_err(|error| format!("upgrade cannot acquire store lock: {error}"))?;
         // Observe quarantine under the retained D4 lock so designation cannot
         // race between authorization and binary publication.
         deny_restore_quarantine(&self.data_dir)
@@ -1907,8 +1923,12 @@ impl UpgradeIo for SystemUpgradeIo {
         }
         // Stop, restore, restart (plan §10).
         self.stop_services().await?;
-        let store_lock = o3k_store::StoreAccessLock::acquire(&self.data_dir)
-            .map_err(|error| format!("rollback cannot acquire store lock: {error}"))?;
+        let data_dir = self.data_dir.clone();
+        let store_lock =
+            tokio::task::spawn_blocking(move || o3k_store::StoreAccessLock::acquire(&data_dir))
+                .await
+                .map_err(|error| format!("rollback store lock task failed: {error}"))?
+                .map_err(|error| format!("rollback cannot acquire store lock: {error}"))?;
         deny_restore_quarantine(&self.data_dir).map_err(|reason| {
             format!("upgrade or rollback denied by restore quarantine: {reason}")
         })?;

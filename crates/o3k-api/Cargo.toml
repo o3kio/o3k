@@ -8,6 +8,15 @@ repository.workspace = true
 
 [features]
 test-diagnostics = []
+# Test/evidence-only fault-injection hooks. Off by default.
+fault-injection = [
+  "o3k-compute/fault-injection",
+  "o3k-compute-agent/fault-injection",
+  "o3k-image/fault-injection",
+  "o3k-network/fault-injection",
+  "o3k-reconciler/fault-injection",
+  "o3k-store/fault-injection",
+]
 
 [lints]
 workspace = true
