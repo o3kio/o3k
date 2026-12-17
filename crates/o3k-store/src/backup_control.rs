@@ -1257,6 +1257,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::access_lock::serialize_fork_sensitive_lock_test;
 
     static NEXT_DIR_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -1803,6 +1804,7 @@ mod tests {
 
     #[test]
     fn revalidate_detects_dead_peer() -> io::Result<()> {
+        let _fork_sensitive = serialize_fork_sensitive_lock_test();
         let sleep_path = ["/bin/sleep", "/usr/bin/sleep"]
             .iter()
             .map(PathBuf::from)
@@ -1893,6 +1895,7 @@ mod tests {
 
     #[test]
     fn revalidate_detects_changed_executable_inode_and_uid() -> io::Result<()> {
+        let _fork_sensitive = serialize_fork_sensitive_lock_test();
         let (mut child, identity) = spawn_settled_sleep()?;
         let base = PeerIdentity {
             pid: child.id(),
@@ -1941,6 +1944,7 @@ mod tests {
 
     #[test]
     fn deleted_executable_identity_fails_closed() -> io::Result<()> {
+        let _fork_sensitive = serialize_fork_sensitive_lock_test();
         let sleep_path = ["/bin/sleep", "/usr/bin/sleep"]
             .iter()
             .map(PathBuf::from)

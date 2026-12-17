@@ -48,6 +48,23 @@ const HANDOFF_ACK: &[u8; 8] = b"LOCKACK1";
 #[cfg(target_os = "linux")]
 const HANDOFF_CONTROL_BUFFER_BYTES: usize = 4096;
 
+// Linux flock ownership follows the open-file description across fork and
+// remains inherited until exec closes an O_CLOEXEC descriptor. Keep tests
+// that spawn children from racing tests that assert immediate release of
+// the last lock owner; otherwise the child is a legitimate transient lock
+// owner during the fork/exec window. Shared across the crate's unit tests
+// because every module's tests run in the same process. The
+// independent-directory concurrency test remains unsynchronized.
+#[cfg(test)]
+pub(crate) static FORK_SENSITIVE_LOCK_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn serialize_fork_sensitive_lock_test() -> std::sync::MutexGuard<'static, ()> {
+    FORK_SENSITIVE_LOCK_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Holds the local data-directory lock until dropped.
 ///
 /// Acquire this before opening any store or starting any task that can access
@@ -658,11 +675,10 @@ mod tests {
         path::{Path, PathBuf},
         process::Command,
         sync::atomic::{AtomicU64, Ordering},
-        sync::{Mutex, MutexGuard},
         time::{Duration, Instant},
     };
 
-    use super::{LOCK_FILE, StoreAccessLock};
+    use super::{LOCK_FILE, StoreAccessLock, serialize_fork_sensitive_lock_test};
     #[cfg(target_os = "linux")]
     use rustix::net::{
         RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
@@ -672,19 +688,6 @@ mod tests {
     struct TestDir(PathBuf);
 
     static NEXT_TEST_DIR_ID: AtomicU64 = AtomicU64::new(1);
-    // Linux flock ownership follows the open-file description across fork and
-    // remains inherited until exec closes an O_CLOEXEC descriptor. Keep tests
-    // that spawn children from racing tests that assert immediate release of
-    // the last lock owner; otherwise the child is a legitimate transient lock
-    // owner during the fork/exec window. The independent-directory concurrency
-    // test remains unsynchronized.
-    static FORK_SENSITIVE_LOCK_TEST: Mutex<()> = Mutex::new(());
-
-    fn serialize_fork_sensitive_lock_test() -> MutexGuard<'static, ()> {
-        FORK_SENSITIVE_LOCK_TEST
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
 
     impl TestDir {
         fn new() -> io::Result<Self> {
