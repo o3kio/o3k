@@ -14,7 +14,9 @@ import sys
 
 
 RELEASE_TOKEN = re.compile(
-    r"(?<![0-9A-Za-z._-])(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?![0-9A-Za-z._-])"
+    r"(?<![0-9A-Za-z._-])"
+    r"(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)"
+    r"(?![0-9A-Za-z_-]|\.[0-9A-Za-z])"
 )
 SEMVER = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$")
 RELEASE_CONTEXT = re.compile(

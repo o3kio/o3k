@@ -58,6 +58,26 @@ expect_rejected stale-growth-path '# Architecture
 1. complete and release `v0.2.0-alpha.1` libvirt TestLab;
 ' "stale growth-path release claim"
 
+expect_rejected stable-version-sentence-period '# Architecture
+
+Current maturity is v0.4.0.
+' "stable release claim ending in sentence period"
+
+expect_rejected release-stable-version-sentence-period '# Architecture
+
+Current maturity is release v0.2.0.
+' "release stable claim ending in sentence period"
+
+expect_rejected bare-stable-version-sentence-period '# Architecture
+
+Current maturity is 0.4.0.
+' "bare stable claim ending in sentence period"
+
+expect_rejected prior-sentence-period-then-current '# Architecture
+
+The prior release was v0.4.0. Current maturity is v0.4.0.
+' "historical sentence period followed by current stable claim"
+
 expect_rejected mixed-historical-current-paragraph '# Architecture
 
 The prior release was v0.4.0. Current maturity is v0.2.0-alpha.2.
