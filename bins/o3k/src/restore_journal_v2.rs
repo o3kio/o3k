@@ -26,6 +26,97 @@ pub const MAX_JOURNAL_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_RECORDS: usize = 1024;
 pub const MAX_CONFIRMATION_BYTES: usize = 4096;
 
+/// Observer-visible publication signal for the accepted A10 journal-v2 chain.
+///
+/// The D8 journal directory is `o3k:o3k` mode `0700` and is not readable or
+/// traversable by the compute service identity. To let that independent
+/// startup verifier observe journal-v2 publication without weakening the D8
+/// directory posture, the first journal-v2 publication must atomically and
+/// durably publish this root-owned `root:o3k` mode `0640` marker in the
+/// policy-bound root-owned recovery-state directory (`root:o3k` mode `0750`)
+/// **before** the journal file is written. The marker is monotonic: the
+/// service identity can read but cannot create, replace, or clear it. Startup
+/// permits journal-v2 eligibility only when the marker is provably absent
+/// (verified `NotFound`); any present, unsafe, or otherwise unreadable marker
+/// denies conservatively, including a marker-only state left by a crash after
+/// marker publication and before the first journal write.
+pub const JOURNAL_V2_PUBLICATION_MARKER: &str = "restore-journal-v2.marker";
+pub const JOURNAL_V2_PUBLICATION_MARKER_BYTES: &[u8] =
+    b"o3k-restore-journal-v2-publication-marker-v1\n";
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JournalV2PublicationMarker {
+    Absent,
+    Present,
+}
+
+#[cfg(target_os = "linux")]
+fn classify_journal_v2_marker_lookup(
+    lookup: std::result::Result<Vec<u8>, crate::recovery_files::RecoveryFileError>,
+) -> std::result::Result<JournalV2PublicationMarker, JournalError> {
+    match lookup {
+        Err(crate::recovery_files::RecoveryFileError::Io(error))
+            if error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Ok(JournalV2PublicationMarker::Absent)
+        }
+        Ok(bytes) if bytes == JOURNAL_V2_PUBLICATION_MARKER_BYTES => {
+            Ok(JournalV2PublicationMarker::Present)
+        }
+        _ => Err(JournalError::UnsafeStorage),
+    }
+}
+
+/// Root-only, idempotent publication of the observer-visible marker. Existing
+/// exact marker bytes are accepted for exact-forward append retries; any other
+/// existing or unsafe state denies publication.
+#[cfg(target_os = "linux")]
+pub(crate) fn ensure_journal_v2_publication_marker(
+    state_directory: &crate::recovery_files::ProtectedDirectory,
+    gid: u32,
+) -> Result<(), JournalError> {
+    let lookup = state_directory.read_bounded(
+        JOURNAL_V2_PUBLICATION_MARKER,
+        0,
+        gid,
+        0o640,
+        JOURNAL_V2_PUBLICATION_MARKER_BYTES.len() + 1,
+    );
+    match classify_journal_v2_marker_lookup(lookup)? {
+        JournalV2PublicationMarker::Present => Ok(()),
+        JournalV2PublicationMarker::Absent => state_directory
+            .atomic_write(
+                JOURNAL_V2_PUBLICATION_MARKER,
+                None,
+                JOURNAL_V2_PUBLICATION_MARKER_BYTES,
+                gid,
+            )
+            .map_err(|_| JournalError::UnsafeStorage),
+    }
+}
+
+/// Startup/observer gate: only a verified absence of the marker permits
+/// ordinary journal-v2 eligibility. Present, unsafe, or unreadable marker
+/// state denies conservatively.
+#[cfg(target_os = "linux")]
+pub(crate) fn require_no_journal_v2_publication_marker(
+    state_directory: &crate::recovery_files::ProtectedDirectory,
+    gid: u32,
+) -> Result<(), JournalError> {
+    let lookup = state_directory.read_bounded(
+        JOURNAL_V2_PUBLICATION_MARKER,
+        0,
+        gid,
+        0o640,
+        JOURNAL_V2_PUBLICATION_MARKER_BYTES.len() + 1,
+    );
+    match classify_journal_v2_marker_lookup(lookup)? {
+        JournalV2PublicationMarker::Absent => Ok(()),
+        JournalV2PublicationMarker::Present => Err(JournalError::UnsafeStorage),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum InactivePhase {
@@ -796,6 +887,7 @@ fn validate_exact_extension(
 #[cfg(target_os = "linux")]
 #[allow(clippy::too_many_arguments)]
 pub fn publish_chain(
+    state_directory: &crate::recovery_files::ProtectedDirectory,
     protected: &crate::recovery_files::ProtectedDirectory,
     name: &str,
     prior: Option<&[u8]>,
@@ -830,6 +922,10 @@ pub fn publish_chain(
     if readback.as_deref() != current {
         return Err(JournalError::ReplayOrFork);
     }
+    // The observer-visible marker must be durable before the first journal-v2
+    // byte is published. A crash at any later point leaves either marker-only
+    // (conservative denial) or marker plus an old/new authenticated journal.
+    ensure_journal_v2_publication_marker(state_directory, gid)?;
     protected
         .atomic_write_installer(name, current, candidate, uid, gid, 0o600)
         .map_err(|_| JournalError::UnsafeStorage)?;
@@ -846,6 +942,7 @@ pub fn publish_chain(
 #[cfg(target_os = "linux")]
 #[allow(clippy::too_many_arguments)]
 pub fn publish_selected_chain(
+    state_directory: &crate::recovery_files::ProtectedDirectory,
     protected: &crate::recovery_files::ProtectedDirectory,
     name: &str,
     prior: Option<&[u8]>,
@@ -857,7 +954,15 @@ pub fn publish_selected_chain(
 ) -> Result<Vec<u8>, JournalError> {
     let authority = context.authority(now_unix)?;
     publish_chain(
-        protected, name, prior, candidate, &authority, now_unix, uid, gid,
+        state_directory,
+        protected,
+        name,
+        prior,
+        candidate,
+        &authority,
+        now_unix,
+        uid,
+        gid,
     )
 }
 
@@ -1381,6 +1486,41 @@ mod tests {
             validate_phase_b_target(Path::new("/tmp/never-open")),
             Err(JournalError::UnsafeStorage)
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn journal_v2_marker_lookup_requires_verified_absence_or_exact_marker() {
+        use crate::recovery_files::RecoveryFileError;
+        assert_eq!(
+            classify_journal_v2_marker_lookup(Err(RecoveryFileError::Io(std::io::Error::from(
+                std::io::ErrorKind::NotFound
+            )))),
+            Ok(JournalV2PublicationMarker::Absent)
+        );
+        assert_eq!(
+            classify_journal_v2_marker_lookup(Ok(JOURNAL_V2_PUBLICATION_MARKER_BYTES.to_vec())),
+            Ok(JournalV2PublicationMarker::Present)
+        );
+        for lookup in [
+            Ok(b"malformed".to_vec()),
+            Ok([JOURNAL_V2_PUBLICATION_MARKER_BYTES, b"x"].concat()),
+            Err(RecoveryFileError::Io(std::io::Error::from(
+                std::io::ErrorKind::PermissionDenied,
+            ))),
+            Err(RecoveryFileError::Io(std::io::Error::from(
+                std::io::ErrorKind::Other,
+            ))),
+            Err(RecoveryFileError::Unsafe("file metadata")),
+            Err(RecoveryFileError::TooLarge),
+            Err(RecoveryFileError::CompareFailed),
+        ] {
+            assert_eq!(
+                classify_journal_v2_marker_lookup(lookup),
+                Err(JournalError::UnsafeStorage),
+                "only verified NotFound or exact marker bytes are interpretable"
+            );
+        }
     }
 }
 

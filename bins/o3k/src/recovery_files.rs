@@ -456,7 +456,7 @@ impl ProtectedDirectory {
         }
         self.lock()?;
         if let Some(expected) = expected {
-            let current = self.read_bounded(name, 0, gid, 0o640, expected.len())?;
+            let current = self.read_bounded(name, uid, gid, mode, expected.len())?;
             if current != expected {
                 return Err(RecoveryFileError::CompareFailed);
             }

@@ -1042,6 +1042,32 @@ quarantine transition; the signatures and actor restrictions below remain
 mandatory. The root-authorized installer provisions both directories before
 systemd can start `o3kd`.
 
+For the accepted A10 journal-v2 publication path, the policy-bound protected
+recovery-state root also carries the recognized observer-visible marker
+`restore-journal-v2.marker` at
+`<recovery-state-root>/restore-journal-v2.marker`, owned by `root:o3k` with
+mode `0640` and subject to the same no-follow, atomic-publication,
+fsync/rename/readback, and owner/mode/device/inode revalidation controls as
+other recovery-state files. This implementation-contract clarification for
+#1230 does not alter this specification's acceptance status or authority and
+does not change the D8 journal directory posture: the journal directory
+remains `o3k:o3k` mode `0700`, and its journal, pending-request, marker, and
+lock files remain mode `0600`. Every supported production journal-v2 publisher
+is root-only and must durably publish this marker—atomic same-directory write,
+file fsync, rename, directory fsync, and readback—before writing the first
+journal-v2 byte; exact existing marker bytes are accepted idempotently, while
+any other existing or unsafe marker state denies publication before any
+journal mutation. The `o3k` service identity may read the marker but cannot
+create, replace, or clear it. The marker is monotonic, and journal-v2
+eligibility paths, including startup and migration paths, must deny
+conservatively whenever the marker is present or its state cannot be verified:
+marker-only state (including a crash after marker publication and before the
+first journal write), malformed content, symlink, owner or mode drift,
+recovery-state directory drift, unreadable or other lookup errors, and any
+non-`NotFound` result. Only a verified `NotFound` marker lookup with a safe
+recovery-state root and journal identity permits continuation; the marker
+never grants startup, migration, or release authority.
+
 The installed journal trust bundle lives at `/etc/o3k/recovery-trust.json` and
 is root-owned, service-readable, and not service-writable. Its path and digest
 are bound by the signed installation policy; an alternate path must satisfy
@@ -1877,6 +1903,26 @@ migration, a release update or rollback that would change the exact bound
 release identity is denied until a separate policy-reanchor contract is
 accepted. This restriction preserves the exact-release binding and is a
 known availability/maintenance limitation.
+
+The §7.2.1 `restore-journal-v2.marker` gate is applied by v2-selected
+startup, migration, maintenance, and observer paths before accepting
+journal-v2 eligibility or migration admission: only a verified `NotFound`
+proceeds, and any present, unsafe, unreadable, or non-`NotFound` marker state
+denies. It is a recognized recovery-state publication marker, not a
+policy-format selector, and never selects v2 or grants recovery authority by
+itself. When the marker is absent, an observer identity (for example
+`o3k-compute`) that cannot traverse or open the `o3k:o3k` `0700` journal
+directory may verify only the policy-bound journal-directory metadata (owner,
+group, mode, device, and inode) and treats journal contents as unobservable;
+any privileged path that can open the directory must still observe and
+authenticate journal contents. Because every supported production journal-v2
+publisher writes the marker durably before the first journal-v2 byte, a
+supported release-enabled path cannot contain a pre-existing journal-v2 file
+with the marker absent. An unmarked pre-existing journal-v2 file is outside
+the supported production publisher path and is the privileged target-root
+tampering condition excluded by §7.2.2. This clarification records
+implementation contract behavior for #1230 and makes no new owner acceptance
+or runtime/installed evidence claim.
 
 #### 7.4.3 A10 journal binding and rotation
 
