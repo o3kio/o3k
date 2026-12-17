@@ -1273,6 +1273,58 @@ def _parenthesized_expression_is_string_literal(
     return is_string_expression(open_index + 1, close_index)
 
 
+def _normalize_unary_numeric_expression(value: str, dialect: str) -> str | None:
+    tokens = [
+        token
+        for token in _sql_lex(value, dialect)
+        if token.kind not in SQL_TRIVIA_TOKEN_KINDS
+    ]
+    if not tokens:
+        return None
+
+    def parse_range(start: int, end: int) -> str | None:
+        if start >= end:
+            return None
+        index = start
+        negative = False
+        while (
+            index < end
+            and tokens[index].kind in ("punct", "op")
+            and tokens[index].text in ("+", "-")
+        ):
+            if tokens[index].text == "-":
+                negative = not negative
+            index += 1
+        if index >= end:
+            return None
+        token = tokens[index]
+        operand: str | None = None
+        if token.kind == "number":
+            if index + 1 != end:
+                return None
+            operand = _normalize_numeric_literal(token.text)
+        elif token.kind == "punct" and token.text == "(":
+            close = _matching_close_paren_token_index(tokens, index)
+            if close is None or close != end - 1:
+                return None
+            operand = parse_range(index + 1, close)
+            if operand is None:
+                return None
+        else:
+            return None
+        if operand is None:
+            return None
+        if negative:
+            if operand == "0":
+                return "0"
+            if operand.startswith("-"):
+                return operand[1:]
+            return "-" + operand
+        return operand
+
+    return parse_range(0, len(tokens))
+
+
 def _normalize_parenthesized_numeric_operand(rendered: str) -> str | None:
     candidate = rendered.strip()
     if not candidate:
@@ -1280,6 +1332,11 @@ def _normalize_parenthesized_numeric_operand(rendered: str) -> str | None:
     candidate = _strip_outer_parens(candidate, SQL_DIALECT_POSTGRES)
     if NUMBER_LITERAL_RE.fullmatch(candidate):
         return _normalize_numeric_literal(candidate)
+    unary_numeric = _normalize_unary_numeric_expression(
+        candidate, SQL_DIALECT_POSTGRES
+    )
+    if unary_numeric is not None:
+        return unary_numeric
     tokens = _sql_lex(candidate, SQL_DIALECT_POSTGRES)
     significant = [
         token
@@ -1446,6 +1503,10 @@ def normalize_default(raw: str | None, dialect: str) -> str | None:
         return "0"
     if NUMBER_LITERAL_RE.fullmatch(value):
         return _normalize_numeric_literal(value)
+    if value.startswith(("+", "-")):
+        unary_numeric = _normalize_unary_numeric_expression(value, dialect)
+        if unary_numeric is not None:
+            return unary_numeric
     return _collapse_sql_whitespace(value, dialect)
 
 
@@ -3610,6 +3671,58 @@ def _test_normalization() -> None:
         "GTE(ID:v,NUM:123)",
         "parenthesized final numeric CHECK matches numeric literal",
     )
+
+    # PostgreSQL 16 deparses unary-signed numeric defaults with whitespace
+    # after the sign and optional parentheses; normalize them to the same
+    # numeric literal as SQLite defaults.
+    for pg_expression, sqlite_expression, expected in (
+        ("(- 0.5)", "-0.5", "-0.5"),
+        ("(- '123'::numeric)", "-123", "-123"),
+        ("(+ '123'::numeric)", "123", "123"),
+        ("(- ('00123'::text)::numeric)", "-123", "-123"),
+        ("(-0.5::numeric)", "-0.5", "-0.5"),
+        ("-('0.5'::numeric)", "-0.5", "-0.5"),
+        ("+('00123'::numeric)", "123", "123"),
+        ("-('00123'::text)::numeric", "-123", "-123"),
+        ("(+ 1.5e2)", "150", "150"),
+        ("-(0.5)", "-0.5", "-0.5"),
+        ("-((0.5))", "-0.5", "-0.5"),
+        ("- 0", "0", "0"),
+    ):
+        normalized_pg = normalize_default(pg_expression, SQL_DIALECT_POSTGRES)
+        normalized_sqlite = normalize_default(sqlite_expression, SQL_DIALECT_SQLITE)
+        _assert_equal(
+            normalized_pg,
+            expected,
+            f"unary-signed PostgreSQL numeric default normalized: {pg_expression}",
+        )
+        _assert_equal(
+            normalized_sqlite,
+            expected,
+            f"SQLite numeric default normalized: {sqlite_expression}",
+        )
+        _assert_equal(
+            normalized_pg,
+            normalized_sqlite,
+            f"unary-signed PostgreSQL default matches SQLite numeric default: "
+            f"{pg_expression}",
+        )
+    _assert_equal(
+        _remove_pg_casts("((- ('00123'::text)::numeric)::numeric)"),
+        "(-123)",
+        "parenthesized unary-signed nested final numeric cast normalizes string value",
+    )
+    for expression, expected in (
+        ("- foo", "- foo"),
+        ("(- foo)", "- foo"),
+        ("'- foo'", "'- foo'"),
+        ("- (foo)", "- (foo)"),
+    ):
+        _assert_equal(
+            normalize_default(expression, SQL_DIALECT_POSTGRES),
+            expected,
+            f"non-numeric unary-looking default remains accepted: {expression}",
+        )
 
     # Any parenthesized array cast on a string expression fails closed,
     # mirroring direct string-literal array cast rejection.
