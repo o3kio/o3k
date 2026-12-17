@@ -596,6 +596,7 @@ jobs:
           cargo test -p o3k-compute-agent --lib non_linux --locked
           cargo test -p o3k --lib non_linux --locked
           cargo test -p o3k --bin o3k non_linux --locked
+          cargo test -p o3k --test non_linux_cli non_linux --locked
           cargo test -p o3kd --lib non_linux --locked
           cargo test -p o3kd --bin o3kd non_linux --locked
           cargo test -p o3k-enrollment-issuer --bin o3k-enrollment-issuer non_linux --locked
