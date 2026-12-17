@@ -247,7 +247,7 @@ compute_execution:
   flow: >
     collect_connector -> iscsi node create (show then new) -> CHAP node update
     -> login (exit 15 = already logged in is success) -> device observation
-    -> libvirt hotplug (virtio-blk on pci-bridge) -> complete -> observe
+    -> libvirt hotplug (virtio-blk on pcie-to-pci-bridge) -> complete -> observe
     -> detach -> libvirt unplug -> iscsi logout -> session cleanup
   secrets: CHAP applied at login only; never persisted or logged
 

@@ -206,6 +206,7 @@ governance decisions require human approval before `Accepted`.
 - [ADR-0194](ADR-0194-authenticated-remote-ea-host-enrollment.md) (owner-accepted authenticated remote EA host-enrollment contract; activation requires protected acceptance, required CI, and SPEC-0052 evidence)
 - [ADR-0195](ADR-0195-ea-testlab-owner-security-disposition.md) (owner-approved #1241 development-lab disposition; source/artifact-bound install authorization and fresh admission remain required)
 - [ADR-0196](ADR-0196-owner-directed-ea-security-review-gate-removal.md) (owner-directed removal of the separate EA independent security-review prerequisite; protected review, evidence, and owner release GO remain)
+- [ADR-0197](ADR-0197-libvirt-guest-cpu-and-machine-abi.md) (proposed and non-normative pending acceptance; explicit libvirt guest CPU and versioned q35 machine ABI; real-host boot evidence remains gated)
 
 ## Required audit
 
