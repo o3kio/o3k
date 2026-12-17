@@ -1352,6 +1352,9 @@ def _normalize_parenthesized_numeric_operand(rendered: str) -> str | None:
     return None
 
 
+POSTGRES_OPERATOR_CHARS = frozenset("+-*/<>=~!@#%^&|`?")
+
+
 def _sql_boundary_needs_separator(left: str, right: str, dialect: str) -> bool:
     """Return whether adjacent emitted SQL pieces must be space-separated.
 
@@ -1359,7 +1362,8 @@ def _sql_boundary_needs_separator(left: str, right: str, dialect: str) -> bool:
     that were previously separated by parentheses, casts, or whitespace.
     Without an explicit separator, ``-`` plus ``-123`` would become a ``--``
     comment, ``1`` plus ``x`` would become a PostgreSQL trailing-junk numeric
-    literal, and other adjacent characters could merge into new tokens.
+    literal, and PostgreSQL operator characters can merge into a different
+    (or missing) operator name.
     """
     if not left or not right:
         return False
@@ -1375,7 +1379,13 @@ def _sql_boundary_needs_separator(left: str, right: str, dialect: str) -> bool:
         return True
     if left_char == "." and right_char.isdigit():
         return True
-    if left_char in "+-" and right_char in "+-":
+    if dialect == SQL_DIALECT_POSTGRES:
+        if (
+            left_char in POSTGRES_OPERATOR_CHARS
+            and right_char in POSTGRES_OPERATOR_CHARS
+        ):
+            return True
+    elif left_char in "+-" and right_char in "+-":
         return True
     if left_char == right_char and left_char in "'\"`":
         return True
@@ -1399,17 +1409,40 @@ def _sql_boundary_needs_separator(left: str, right: str, dialect: str) -> bool:
     return combined_tokens != left_tokens + right_tokens
 
 
-def _append_sql_piece(out: list[str], piece: str, dialect: str) -> None:
+class _EmittedSqlPiece(NamedTuple):
+    text: str
+    source_start: int | None
+    source_end: int | None
+
+
+def _append_sql_piece(
+    out: list[_EmittedSqlPiece],
+    piece: str,
+    dialect: str,
+    source_start: int | None = None,
+    source_end: int | None = None,
+) -> None:
     if not piece:
         return
-    if out and _sql_boundary_needs_separator(out[-1], piece, dialect):
-        out.append(" ")
-    out.append(piece)
+    if out:
+        previous = out[-1]
+        original_contiguous = (
+            previous.source_start is not None
+            and previous.source_end is not None
+            and source_start is not None
+            and source_end is not None
+            and previous.source_end == source_start
+        )
+        if not original_contiguous and _sql_boundary_needs_separator(
+            previous.text, piece, dialect
+        ):
+            out.append(_EmittedSqlPiece(" ", None, None))
+    out.append(_EmittedSqlPiece(piece, source_start, source_end))
 
 
 def _remove_pg_casts(value: str) -> str:
     tokens = _sql_lex(value, SQL_DIALECT_POSTGRES)
-    out: list[str] = []
+    out: list[_EmittedSqlPiece] = []
     paren_out_positions: dict[int, int] = {}
     numeric_cache: dict[tuple[int, int, bool], bool] = {}
     string_cache: dict[tuple[int, int], bool] = {}
@@ -1425,6 +1458,8 @@ def _remove_pg_casts(value: str) -> str:
         ):
             cast = _parse_pg_cast_chain(tokens, index, value)
         emitted = token.text
+        emitted_source_start: int | None = token.start
+        emitted_source_end: int | None = token.end
         emit_token = True
         next_index = index + 1
         if cast is None:
@@ -1454,6 +1489,8 @@ def _remove_pg_casts(value: str) -> str:
                         and final_type in NUMERIC_CAST_TYPES
                     ):
                         emitted = _normalize_numeric_literal(inner)
+                        emitted_source_start = None
+                        emitted_source_end = None
                     else:
                         emitted = token.text
                 else:
@@ -1465,6 +1502,8 @@ def _remove_pg_casts(value: str) -> str:
                         f"{final_type} cast is not supported: {value!r}"
                     )
                 emitted = _normalize_numeric_literal(token.text)
+                emitted_source_start = None
+                emitted_source_end = None
             elif token.text == ")":
                 open_index = _matching_open_paren_token_index(tokens, index)
                 if open_index is not None:
@@ -1507,7 +1546,9 @@ def _remove_pg_casts(value: str) -> str:
                         open_out = paren_out_positions.get(open_index)
                         if open_out is not None:
                             normalized = _normalize_parenthesized_numeric_operand(
-                                "".join(out[open_out + 1 :])
+                                "".join(
+                                    piece.text for piece in out[open_out + 1 :]
+                                )
                             )
                             if normalized is not None:
                                 del out[open_out:]
@@ -1532,13 +1573,19 @@ def _remove_pg_casts(value: str) -> str:
                 )
             bracket_depth -= 1
         if emit_token:
-            _append_sql_piece(out, emitted, SQL_DIALECT_POSTGRES)
+            _append_sql_piece(
+                out,
+                emitted,
+                SQL_DIALECT_POSTGRES,
+                emitted_source_start,
+                emitted_source_end,
+            )
             if token.kind == "punct" and token.text == "(" and cast is None:
                 paren_out_positions[index] = len(out) - 1
         index = next_index
     if bracket_depth != 0:
         raise SchemaParityError(f"unmatched opening bracket in expression: {value!r}")
-    return "".join(out)
+    return "".join(piece.text for piece in out)
 
 
 def normalize_default(raw: str | None, dialect: str) -> str | None:
@@ -3834,15 +3881,63 @@ def _test_normalization() -> None:
             _sql_boundary_needs_separator(left, right, SQL_DIALECT_POSTGRES),
             f"SQL token boundary separator required: {label}",
         )
+    for operator in ("!=", "||", "%", "^", "@", "~", "!", "#", "&", "|", "?"):
+        _assert_true(
+            _sql_boundary_needs_separator(
+                operator, "-123", SQL_DIALECT_POSTGRES
+            ),
+            f"PostgreSQL operator-character merge separated: {operator}",
+        )
     for left, right, label in (
         ("foo", ".bar", "qualified identifier dot"),
-        ("=", ">", "named-argument arrow operator"),
-        (":", "=", "assignment operator"),
-        ("&", "&", "custom multi-character operator"),
+        (":", "=", "assignment operator remains separate"),
+        ("x", "-123", "identifier before sign-led numeric expression"),
     ):
         _assert_true(
             not _sql_boundary_needs_separator(left, right, SQL_DIALECT_POSTGRES),
             f"SQL token boundary remains unseparated: {label}",
+        )
+
+    # Normalized negative operands must be separated from every preceding
+    # PostgreSQL operator-character token, even when the simplified checker
+    # lexer splits the original multi-character operator.
+    for expression, expected in (
+        ("x!=(-123)::numeric", "x!= -123"),
+        ("x||(-123)::numeric", "x|| -123"),
+        ("5%(-2)::numeric", "5% -2"),
+        ("5^(-2)::numeric", "5^ -2"),
+        ("x@(-123)::numeric", "x@ -123"),
+        ("x~(-123)::numeric", "x~ -123"),
+        ("x!(-123)::numeric", "x! -123"),
+        ("x#(-123)::numeric", "x# -123"),
+        ("x&(-123)::numeric", "x& -123"),
+        ("x|(-123)::numeric", "x| -123"),
+        ("x?(-123)::numeric", "x? -123"),
+    ):
+        _assert_equal(
+            _remove_pg_casts(expression),
+            expected,
+            f"PostgreSQL operator and normalized negative literal separated: "
+            f"{expression}",
+        )
+
+    # Original contiguous custom operators remain one token; only newly
+    # adjacent content after cast/parenthesis normalization is separated.
+    for expression, expected, label in (
+        ("x@+-y", "x@+-y", "original custom operator @+- preserved"),
+        (
+            "x@+-(-123)::numeric",
+            "x@+- -123",
+            "original custom operator preserved while normalized operand separated",
+        ),
+        ("x=>y", "x=>y", "original named-argument arrow operator preserved"),
+        ("x->y", "x->y", "original arrow operator preserved"),
+        ("foo.bar", "foo.bar", "qualified identifier preserved"),
+    ):
+        _assert_equal(
+            _remove_pg_casts(expression),
+            expected,
+            label,
         )
 
     # Any parenthesized array cast on a string expression fails closed,
