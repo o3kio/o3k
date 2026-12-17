@@ -6,7 +6,9 @@ use ed25519_dalek::VerifyingKey;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    recovery_files::{DirectoryPosture, ProtectedDirectory, observe_directory_identity},
+    recovery_files::{
+        DirectoryPosture, ProtectedDirectory, RecoveryFileError, observe_directory_identity,
+    },
     recovery_identity::{self as identity, InstallationPolicy, InstallationState, RecoveryState},
     recovery_reanchor as reanchor,
     recovery_reanchor::{GenerationView, ReanchorError, RotationArea, RotationStore},
@@ -293,29 +295,69 @@ fn verify_startup_policy_selector(data_dir: &Path) -> Result<(String, RecoverySt
     }
 }
 
-/// Reject operational startup whenever a journal-v2 publication exists. The
-/// journal is authenticated against the same complete selected v2 generation
-/// and current C1 trust/revocation state used by A10.1. A missing file is the
-/// only state that leaves ordinary startup eligible.
-fn verify_selected_v2_journal_startup(data_dir: &Path) -> Result<()> {
-    let context = selected_v2_journal_context(data_dir)?;
-    let policy = &context.policy;
-    let (uid, gid) = service_identity()?;
-    let directory = ProtectedDirectory::open(
+/// Opens the protected v2 journal directory, falling back to fail-closed
+/// metadata-only identity verification for observer identities that may only
+/// traverse the `o3k:o3k 0700` directory (for example the compute service
+/// identity). Only permission denials fall back: every other error,
+/// including an identity/protection mismatch, stays fatal.
+fn open_v2_journal_directory(
+    policy: &crate::recovery_migration_selector::InstallationPolicyV2,
+    uid: u32,
+    gid: u32,
+) -> Result<Option<ProtectedDirectory>> {
+    match ProtectedDirectory::open(
         Path::new(&policy.journal_directory),
         uid,
         gid,
         0o700,
         policy.journal_device,
         policy.journal_inode,
-    )
-    .map_err(|_| "recovery journal identity or protection changed")?;
+    ) {
+        Ok(directory) => Ok(Some(directory)),
+        Err(RecoveryFileError::Io(error))
+            if error.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            observe_directory_identity(
+                Path::new(&policy.journal_directory),
+                &[DirectoryPosture {
+                    uid,
+                    gid,
+                    mode: 0o700,
+                }],
+                policy.journal_device,
+                policy.journal_inode,
+            )
+            .map_err(|_| "recovery journal identity or protection changed")?;
+            Ok(None)
+        }
+        Err(_) => Err("recovery journal identity or protection changed"),
+    }
+}
+
+/// Reject operational startup whenever a journal-v2 publication exists. The
+/// journal is authenticated against the same complete selected v2 generation
+/// and current C1 trust/revocation state used by A10.1. A missing file is the
+/// only state that leaves ordinary startup eligible. Observer identities that
+/// cannot traverse the protected journal directory verify its policy-bound
+/// identity metadata-only and treat the publication as unobservable; any
+/// publication observed by a caller with directory access still denies.
+fn verify_selected_v2_journal_startup(data_dir: &Path) -> Result<()> {
+    let context = selected_v2_journal_context(data_dir)?;
+    let policy = &context.policy;
+    let (uid, gid) = service_identity()?;
+    let directory = open_v2_journal_directory(policy, uid, gid)?;
     let journal_path = Path::new(&policy.journal_directory).join("restore-journal-v2.json");
     match fs::symlink_metadata(&journal_path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::PermissionDenied && directory.is_none() =>
+        {
+            Ok(())
+        }
         Err(_) => Err("recovery journal state is unavailable"),
         Ok(metadata) if metadata.file_type().is_symlink() => Err("recovery journal path is unsafe"),
         Ok(_) => {
+            let directory = directory.ok_or("recovery journal is unsafe or unavailable")?;
             let bytes = directory
                 .read_bounded(
                     "restore-journal-v2.json",
@@ -463,15 +505,7 @@ fn verify_v2_generation(
         policy.recovery_state_inode,
     )
     .map_err(|_| "protected recovery state directory is unsafe")?;
-    let journal_directory = ProtectedDirectory::open(
-        Path::new(&policy.journal_directory),
-        uid,
-        service_gid,
-        0o700,
-        policy.journal_device,
-        policy.journal_inode,
-    )
-    .map_err(|_| "recovery journal identity or protection changed")?;
+    let journal_directory = open_v2_journal_directory(&policy, uid, service_gid)?;
     let policy_digest = hex::encode(Sha256::digest(policy_bytes));
     if require_complete_generation {
         let high_water = state_directory
@@ -565,7 +599,7 @@ fn verify_v2_generation(
     }
     let predecessor = MigrationPredecessorContext {
         state_directory: &state_directory,
-        journal_directory: &journal_directory,
+        journal_directory: journal_directory.as_ref(),
         uid,
         gid: service_gid,
         prior_policy: &prior_policy,
@@ -687,7 +721,7 @@ fn verify_v2_generation(
 /// for migration and remains denied.
 struct MigrationPredecessorContext<'a> {
     state_directory: &'a ProtectedDirectory,
-    journal_directory: &'a ProtectedDirectory,
+    journal_directory: Option<&'a ProtectedDirectory>,
     uid: u32,
     gid: u32,
     prior_policy: &'a InstallationPolicy,
@@ -745,8 +779,10 @@ fn verify_migration_predecessor(
             if record.checkpoint_digest != migration.checkpoint_digest {
                 return Err("migration checkpoint does not match the C1.1 re-anchor");
             }
-            let _signing_request_lock = context
+            let journal_directory = context
                 .journal_directory
+                .ok_or("recovery journal identity or protection changed")?;
+            let _signing_request_lock = journal_directory
                 .try_lock_existing_file(
                     "restore-signing-request.lock",
                     context.uid,
@@ -754,8 +790,7 @@ fn verify_migration_predecessor(
                     0o600,
                 )
                 .map_err(|_| "recovery journal signing lock is unsafe or busy")?;
-            let names = context
-                .journal_directory
+            let names = journal_directory
                 .list_names()
                 .map_err(|_| "recovery journal directory cannot be inspected")?;
             let pending_signing_request_present = names.iter().any(|name| {
@@ -775,8 +810,7 @@ fn verify_migration_predecessor(
                 .state_directory
                 .read_bounded("trust.json", 0, context.gid, 0o640, MAX_DOCUMENT)
                 .map_err(|_| "durable recovery trust high-water state is unavailable")?;
-            let journal_bytes = context
-                .journal_directory
+            let journal_bytes = journal_directory
                 .read_bounded(
                     "restore-journal.json",
                     context.uid,
@@ -785,8 +819,7 @@ fn verify_migration_predecessor(
                     64 * 1024 * 1024,
                 )
                 .map_err(|_| "recovery journal is unsafe or unavailable")?;
-            let checkpoint_bytes = context
-                .journal_directory
+            let checkpoint_bytes = journal_directory
                 .read_bounded(
                     reanchor::CHECKPOINT_NAME,
                     context.uid,
@@ -831,7 +864,7 @@ fn verify_migration_predecessor(
             };
             let archives = ProtectedArchives {
                 state_directory: context.state_directory,
-                journal_directory: Some(context.journal_directory),
+                journal_directory: Some(journal_directory),
                 uid: context.uid,
                 gid: context.gid,
             };

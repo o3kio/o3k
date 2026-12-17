@@ -3034,3 +3034,313 @@ fn genesis_startup_observation_supports_the_compute_identity() {
     );
     fs::remove_dir_all(&fixture).unwrap();
 }
+
+/// The compute service identity (uid/gid 901, o3k group 900 only) cannot open
+/// the o3k:o3k 0700 journal directory or read the o3k:o3k-compute 0711 data
+/// root. A selected v2 `NEVER_RECOVERED` generation has no recovery-journal
+/// dependency either (SPEC-0050 §7.2.1/§7.4), so the v2 startup selector must
+/// apply the same metadata-only observer fallback as v1 while still denying a
+/// tampered trust bundle or a substituted journal directory identity (#1230).
+#[test]
+#[ignore = "requires root, private mount namespace, ext4 fixture, and test-only provenance signer"]
+#[cfg(feature = "a10-process-test-hooks")]
+fn v2_genesis_startup_observation_supports_the_compute_identity() {
+    let fixture = root_fixture().expect("root fixture available");
+    let mut ctx = fresh_ctx();
+    let source_version = "v0.4.0-rc.5";
+    let source_commit = SOURCE_COMMIT;
+    let source_raw_manifest = source_release_manifest(
+        source_version,
+        source_commit,
+        "o3k-small-edge-v1",
+        &ctx.keys.policy.verifying_key(),
+    );
+    let source_artifact_digest = sha256_hex(b"source v2 observation fixture artifact");
+    let source_manifest = o3k::upgrade::release_identity::manifest_with_verified_artifact(
+        &source_raw_manifest,
+        &source_artifact_digest,
+    )
+    .unwrap();
+    let installation = setup_fixture_for_release(
+        &mut ctx,
+        &fixture,
+        false,
+        "o3k-small-edge-v1",
+        "postgresql",
+        &source_artifact_digest,
+        Some(source_manifest.clone()),
+    );
+    let var = fixture.join("var");
+    let share = var.join("share-fixture");
+    let bin = var.join("bin-fixture");
+    let etc_o3k = var.join("etc-fixture/o3k");
+    let source_manifest_digest = sha256_hex(&source_manifest);
+
+    let target_version = "v0.4.1-a10";
+    let target_commit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let raw_target_manifest = signed_release_manifest(
+        target_version,
+        target_commit,
+        "o3k-small-edge-v1",
+        &ctx.keys.policy.verifying_key(),
+    );
+    let target_artifact_digest = sha256_hex(b"target v2 observation fixture artifact");
+    let target_manifest = o3k::upgrade::release_identity::manifest_with_verified_artifact(
+        &raw_target_manifest,
+        &target_artifact_digest,
+    )
+    .unwrap();
+    let target_manifest_digest = sha256_hex(&target_manifest);
+
+    let source = &installation.era1_policy;
+    let policy_payload = serde_json::json!({
+        "format": "o3k-installation-policy-v2",
+        "installation_id": ctx.target.installation_id,
+        "site_id": ctx.target.site_id,
+        "profile": source.policy.profile,
+        "backend": source.policy.backend,
+        "backend_version": "16",
+        "deployment": "virtualized",
+        "restore_branch_authorization": "inactive-materialization-only",
+        "release_identity": target_artifact_digest,
+        "release_version": target_version,
+        "source_commit": target_commit,
+        "release_manifest_sha256": target_manifest_digest,
+        "data_root": source.policy.data_root,
+        "target_device": source.policy.target_device,
+        "target_inode": source.policy.target_inode,
+        "policy_revision": source.policy.policy_revision + 1,
+        "prior_policy_digest": source.digest,
+        "policy_path": source.policy.policy_path,
+        "trust_bundle_path": source.policy.trust_bundle_path,
+        "trust_bundle_digest": source.policy.trust_bundle_digest,
+        "recovery_state_root": source.policy.recovery_state_root,
+        "recovery_state_device": source.policy.recovery_state_device,
+        "recovery_state_inode": source.policy.recovery_state_inode,
+        "journal_directory": source.policy.journal_directory,
+        "journal_device": source.policy.journal_device,
+        "journal_inode": source.policy.journal_inode,
+        "journal_trust_root_id": source.policy.journal_trust_root_id,
+        "journal_trust_root_public_key": source.policy.journal_trust_root_public_key,
+        "evidence_trust_root_id": source.policy.evidence_trust_root_id,
+        "evidence_trust_root_public_key": source.policy.evidence_trust_root_public_key,
+        "signer_key_id": POLICY_SIGNER_ID,
+    });
+    let policy_bytes = sign(&policy_payload, &ctx.keys.policy, POLICY_SIGNER_ID);
+    let policy_digest = sha256_hex(&policy_bytes);
+    let initial_state = fs::read(installation.state_root.join("state.json")).unwrap();
+    let initial_state_digest = sha256_hex(&initial_state);
+    let event_payload = serde_json::json!({
+        "format": "o3k-installation-policy-migration-v1",
+        "installation_id": ctx.target.installation_id,
+        "site_id": ctx.target.site_id,
+        "sequence": 1,
+        "prior_record_digest": initial_state_digest,
+        "preserved_state": "NEVER_RECOVERED",
+        "prior_policy_format": "o3k-installation-policy-v1",
+        "prior_policy_revision": source.policy.policy_revision,
+        "prior_policy_digest": source.digest,
+        "new_policy_format": "o3k-installation-policy-v2",
+        "new_policy_revision": source.policy.policy_revision + 1,
+        "new_policy_digest": policy_digest,
+        "prior_release_manifest_sha256": source_manifest_digest,
+        "new_release_manifest_sha256": target_manifest_digest,
+        "prior_release_identity": {
+            "version": source_version,
+            "source_commit": source_commit,
+            "release_artifact_sha256": source_artifact_digest,
+            "profile_id": "o3k-small-edge-v1",
+            "schema_version": 1,
+        },
+        "new_release_identity": {
+            "version": target_version,
+            "source_commit": target_commit,
+            "release_artifact_sha256": target_artifact_digest,
+            "profile_id": "o3k-small-edge-v1",
+            "schema_version": 1,
+        },
+        "target_device": ctx.target.data_root_device,
+        "target_inode": ctx.target.data_root_inode,
+        "trust_bundle_digest": source.policy.trust_bundle_digest,
+        "checkpoint_digest": null,
+        "signer_manifest_digest": target_manifest_digest,
+    });
+    let event_bytes = sign(&event_payload, &ctx.keys.policy, POLICY_SIGNER_ID);
+
+    let mut sums = String::new();
+    for name in ["o3kd", "o3k", "o3k-compute", "o3k-network"] {
+        let bytes = format!("#!/bin/sh\nexit 0\n# v2 observer fixture {name}\n").into_bytes();
+        write_root_owned(&bin.join(name), &bytes, 0, 0, 0o755);
+        sums.push_str(&format!("{}  ./bin/{name}\n", sha256_hex(&bytes)));
+    }
+    write_root_owned(&share.join("SHA256SUMS"), sums.as_bytes(), 0, 0, 0o644);
+    let release_digests = a10_release_digests(
+        target_version,
+        &target_artifact_digest,
+        &raw_target_manifest,
+        sums.as_bytes(),
+        b"test-only sbom",
+    );
+    let release_signature = a10_release_signature(&release_digests);
+    let high_water =
+        o3k::recovery_identity::canonical(&o3k::recovery_migration_selector::PolicyHighWaterV2 {
+            format_epoch: 2,
+            revision: source.policy.policy_revision + 1,
+            digest: policy_digest,
+        })
+        .unwrap();
+    write_root_owned(
+        &etc_o3k.join("installation-policy.json"),
+        &policy_bytes,
+        0,
+        900,
+        0o640,
+    );
+    write_root_owned(
+        &share.join("release-manifest.json"),
+        &target_manifest,
+        0,
+        0,
+        0o644,
+    );
+    write_root_owned(
+        &installation.state_root.join("policy.json"),
+        &high_water,
+        0,
+        900,
+        0o640,
+    );
+    write_root_owned(
+        &installation.state_root.join("state.json"),
+        &event_bytes,
+        0,
+        900,
+        0o640,
+    );
+    write_root_owned(
+        &installation
+            .state_root
+            .join(format!("policy-{}.json", source.digest)),
+        &source.bytes,
+        0,
+        900,
+        0o640,
+    );
+    write_root_owned(
+        &installation
+            .state_root
+            .join(format!("state-{initial_state_digest}.json")),
+        &initial_state,
+        0,
+        900,
+        0o640,
+    );
+    write_root_owned(
+        &installation
+            .state_root
+            .join(format!("release-{source_manifest_digest}.json")),
+        &source_manifest,
+        0,
+        900,
+        0o640,
+    );
+    write_root_owned(
+        &installation.state_root.join(format!(
+            "migration-v2-release-digests-{target_artifact_digest}.txt"
+        )),
+        &release_digests,
+        0,
+        900,
+        0o640,
+    );
+    write_root_owned(
+        &installation.state_root.join(format!(
+            "migration-v2-release-signature-{target_artifact_digest}.sig"
+        )),
+        &release_signature,
+        0,
+        900,
+        0o640,
+    );
+    let doctor_profile = serde_json::to_vec(&serde_json::json!({
+        "format": "o3k-doctor-profile-v1",
+        "database_backend": "postgres",
+        "database_url": "postgresql://o3k@%2Fvar%2Frun%2Fpostgresql/o3k",
+        "data_dir": "/var/lib/o3k",
+        "listen_addr": "127.0.0.1:18080"
+    }))
+    .unwrap();
+    write_root_owned(
+        &etc_o3k.join("doctor-profile.json"),
+        &doctor_profile,
+        0,
+        900,
+        0o640,
+    );
+
+    // Privileged identities (root and the o3k service user) retain full
+    // journal-directory access and must be admitted unchanged.
+    for (identity, script) in [
+        ("root", "{binary} doctor --json"),
+        (
+            "o3k service",
+            "setpriv --reuid=900 --regid=900 --clear-groups {binary} doctor --json",
+        ),
+    ] {
+        let (stdout, stderr, _) = run_in_namespace(&fixture, script, &[]);
+        assert!(
+            stdout.contains("\"checks\"")
+                && !stdout.contains("installation authority:")
+                && !stdout.contains("database profile configuration unavailable")
+                && !stdout.contains(DENIED_PREFIX),
+            "privileged identity {identity} must pass v2 genesis startup observation: {stdout} {stderr}"
+        );
+    }
+
+    let as_compute = "setpriv --reuid=901 --regid=901 --groups=900 {binary} doctor --json";
+    let (stdout, stderr, _) = run_in_namespace(&fixture, as_compute, &[]);
+    assert!(
+        stdout.contains("\"checks\"")
+            && !stdout.contains("installation authority:")
+            && !stdout.contains("database profile configuration unavailable")
+            && !stdout.contains(DENIED_PREFIX),
+        "compute identity must pass v2 genesis startup observation: {stdout} {stderr}"
+    );
+
+    let trust_path = installation.var.join("etc-fixture/o3k/recovery-trust.json");
+    let authentic = fs::read(&trust_path).unwrap();
+    let mut tampered = authentic.clone();
+    let mid = tampered.len() / 2;
+    tampered[mid] ^= 0x01;
+    fs::write(&trust_path, &tampered).unwrap();
+    let (stdout, _, _) = run_in_namespace(&fixture, as_compute, &[]);
+    assert!(
+        stdout.contains("installation authority:"),
+        "tampered trust must deny the compute identity at the v2 guard: {stdout}"
+    );
+    assert!(
+        doctor_denial(&stdout).contains("trust"),
+        "the v2 denial must name the trust material: {stdout}"
+    );
+    fs::write(&trust_path, &authentic).unwrap();
+
+    let journal = installation
+        .var
+        .join("o3k-recovery")
+        .join(&ctx.target.installation_id);
+    let moved = installation.var.join("o3k-recovery-moved");
+    fs::rename(&journal, &moved).unwrap();
+    fs::create_dir(&journal).unwrap();
+    std::os::unix::fs::chown(&journal, Some(900), Some(900)).unwrap();
+    fs::set_permissions(&journal, fs::Permissions::from_mode(0o700)).unwrap();
+    let (stdout, _, _) = run_in_namespace(&fixture, as_compute, &[]);
+    assert!(
+        stdout.contains("installation authority:"),
+        "substituted journal directory must deny the compute identity at the v2 guard: {stdout}"
+    );
+    assert!(
+        doctor_denial(&stdout).contains("journal"),
+        "the v2 denial must name the journal identity: {stdout}"
+    );
+    fs::remove_dir_all(&fixture).unwrap();
+}
