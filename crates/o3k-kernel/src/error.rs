@@ -27,6 +27,9 @@ pub enum KernelError {
     #[error("invalid identifier: {0}")]
     InvalidIdentifier(String),
 
+    #[error("invalid authorization policy: {0}")]
+    InvalidAuthorizationPolicy(String),
+
     #[error("unauthorized: {0}")]
     Unauthorized(String),
 

@@ -66,7 +66,7 @@ fn auth_context(scope_id: &str, scope_kind: ScopeKind, roles: &[&str]) -> AuthCo
         OwnershipScope::new(ScopeId::new_unchecked(scope_id), scope_kind, None, None),
         roles.iter().map(|role| (*role).to_owned()).collect(),
         1,
-        2,
+        u64::MAX,
         "audit-test",
         ISSUER_REQUEST_ID,
         None,

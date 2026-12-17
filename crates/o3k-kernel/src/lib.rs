@@ -42,7 +42,7 @@ pub use audit::{
 pub use auth_context::AuthContext;
 pub use authorization::{
     ActionPolicy, AuthorizationDecision, AuthorizationRequest, Authorizer, DecisionReason,
-    StaticAuthorizer,
+    OwnershipExemption, ScopeRequirement, StaticAuthorizer,
 };
 pub use bootstrap::{BootstrapError, BootstrapPhase, BootstrapState, EnrollmentGrant};
 pub use building_block::{
@@ -107,6 +107,9 @@ pub use scope::{OwnershipScope, ScopeId, ScopeKind};
 mod tests {
     use super::*;
 
+    const TEST_ISSUED_AT: u64 = 1_700_000_000;
+    const TEST_EXPIRES_AT: u64 = 4_102_444_800;
+
     fn test_user_context(user_id: &str, project_id: &str) -> AuthContext {
         let principal_id = PrincipalId::new_unchecked(user_id);
         let user = UserPrincipal::new(principal_id, "test-user", Some("default".to_string()));
@@ -120,8 +123,8 @@ mod tests {
             Principal::User(user),
             scope,
             vec!["member".to_string(), "reader".to_string()],
-            1700000000,
-            1700003600,
+            TEST_ISSUED_AT,
+            TEST_EXPIRES_AT,
             "audit-12345",
             "req-67890",
             None,
@@ -141,8 +144,8 @@ mod tests {
             Principal::Service(service.clone()),
             scope,
             vec!["service".to_string(), "admin".to_string()],
-            1700000000,
-            1700003600,
+            TEST_ISSUED_AT,
+            TEST_EXPIRES_AT,
             "audit-67890",
             "req-12345",
             Some(service),
@@ -160,8 +163,8 @@ mod tests {
                 None,
             ),
             vec!["operator".to_owned()],
-            1700000000,
-            1700003600,
+            TEST_ISSUED_AT,
+            TEST_EXPIRES_AT,
             "audit-system",
             "req-system",
             None,
@@ -238,8 +241,8 @@ mod tests {
                 None,
             ),
             vec![],
-            1700000000,
-            1700003600,
+            TEST_ISSUED_AT,
+            TEST_EXPIRES_AT,
             "audit-plain",
             "req-plain",
             None,
@@ -277,8 +280,8 @@ mod tests {
                 project.principal().clone(),
                 project.effective_scope().clone(),
                 vec!["operator".to_owned()],
-                1700000000,
-                1700003600,
+                TEST_ISSUED_AT,
+                TEST_EXPIRES_AT,
                 "audit-project",
                 "req-project",
                 None,
@@ -357,8 +360,11 @@ mod tests {
             expected_resource_type: ResourceType::new("governance", "governance")?,
             accepted_principals: vec![PrincipalKind::User],
             require_ownership: false,
+            ownership_exemption: None,
+            required_scope: ScopeRequirement::Any,
+            scope_gated_roles: vec![],
             required_roles: vec!["operator".to_owned()],
-        });
+        })?;
         let target = ResourceTarget::collection(
             ResourceType::new("governance", "governance")?,
             Some(ScopeId::new("system")?),
@@ -369,8 +375,8 @@ mod tests {
             project.principal().clone(),
             project.effective_scope().clone(),
             vec!["operator".to_owned()],
-            1700000000,
-            1700003600,
+            TEST_ISSUED_AT,
+            TEST_EXPIRES_AT,
             "audit-future",
             "req-future",
             None,
@@ -439,8 +445,8 @@ mod tests {
             project.principal().clone(),
             project.effective_scope().clone(),
             vec!["operator".to_owned()],
-            1700000000,
-            1700003600,
+            TEST_ISSUED_AT,
+            TEST_EXPIRES_AT,
             "audit-topology-project",
             "req-topology-project",
             None,
@@ -480,8 +486,11 @@ mod tests {
             expected_resource_type: ResourceType::new("topology", "failure_domain")?,
             accepted_principals: vec![PrincipalKind::User],
             require_ownership: false,
+            ownership_exemption: None,
+            required_scope: ScopeRequirement::Any,
+            scope_gated_roles: vec![],
             required_roles: vec!["operator".to_owned()],
-        });
+        })?;
         let target =
             ResourceTarget::collection(ResourceType::new("topology", "failure_domain")?, None);
         // A project-scoped caller with an `operator` role string is denied.
@@ -490,8 +499,8 @@ mod tests {
             project.principal().clone(),
             project.effective_scope().clone(),
             vec!["operator".to_owned()],
-            1700000000,
-            1700003600,
+            TEST_ISSUED_AT,
+            TEST_EXPIRES_AT,
             "audit-topology-future",
             "req-topology-future",
             None,
@@ -582,8 +591,11 @@ mod tests {
             expected_resource_type: ResourceType::new("compute", "server")?,
             accepted_principals: vec![PrincipalKind::Service],
             require_ownership: false,
+            ownership_exemption: None,
+            required_scope: ScopeRequirement::Any,
+            scope_gated_roles: vec![],
             required_roles: vec![],
-        });
+        })?;
 
         let user_ctx = test_user_context("usr-1", "proj-1");
         let target = ResourceTarget::collection(ResourceType::new("compute", "server")?, None);

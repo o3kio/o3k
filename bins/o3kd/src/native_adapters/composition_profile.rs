@@ -151,7 +151,7 @@ mod tests {
             ),
             vec!["operator".to_owned()],
             1,
-            2,
+            u64::MAX,
             "cloud-profile-test-audit",
             "cloud-profile-test-request",
             None,
