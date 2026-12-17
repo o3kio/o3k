@@ -23,14 +23,105 @@ assert "023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757" in tex
 assert "sha256sum --check --status" in text
 assert "run: bash scripts/validate-workflows.sh actionlint" in text
 assert "run: bash tests/workflow-validation.sh actionlint" in text
-parity_step = re.search(
-    r"^      - name: Check SQLite/PostgreSQL store schema parity\n((?:        .*\n)+)",
-    text,
-    re.MULTILINE,
+def indent_of(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def job_block(job_name: str) -> str:
+    lines = text.splitlines(keepends=True)
+    job_pattern = re.compile(rf"^  {re.escape(job_name)}:\s*(?:#.*)?$")
+    start = next((i for i, line in enumerate(lines) if job_pattern.match(line.rstrip("\n"))), None)
+    assert start is not None, f"{job_name} job missing"
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        stripped = lines[i].rstrip("\n")
+        if stripped and indent_of(stripped) <= 2 and re.match(r"^  [A-Za-z0-9_.-]+:", stripped):
+            end = i
+            break
+    return "".join(lines[start:end])
+
+
+def step_block(job_text: str, step_name: str) -> str:
+    lines = job_text.splitlines(keepends=True)
+    start = next(
+        (
+            i
+            for i, line in enumerate(lines)
+            if re.match(rf"^      - name: {re.escape(step_name)}\s*$", line.rstrip("\n"))
+        ),
+        None,
+    )
+    assert start is not None, f"{step_name} step missing from rust job"
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        stripped = lines[i].rstrip("\n")
+        if stripped and indent_of(stripped) <= 6:
+            end = i
+            break
+    return "".join(lines[start:end])
+
+
+rust_job = job_block("rust")
+parity_step = step_block(rust_job, "Check SQLite/PostgreSQL store schema parity")
+step_lines = parity_step.splitlines()
+run_start = next(
+    (i for i, line in enumerate(step_lines) if line == "        run: |"),
+    None,
 )
-assert parity_step, "store schema parity CI step missing"
-assert "python3 scripts/check-store-schema-parity.py --self-test" in parity_step.group(1)
-assert "python3 scripts/check-store-schema-parity.py\n" in parity_step.group(1)
+assert run_start is not None, "store schema parity step must use a shell run block"
+run_lines = []
+for line in step_lines[run_start + 1 :]:
+    if not line.strip():
+        run_lines.append("")
+        continue
+    if indent_of(line) < 10:
+        break
+    run_lines.append(line[10:].strip())
+assert "set -euo pipefail" in run_lines, "store schema parity step must use set -euo pipefail"
+self_test_lines = [
+    i
+    for i, line in enumerate(run_lines)
+    if re.match(r"^python3 scripts/check-store-schema-parity\.py --self-test(?:\s|$)", line)
+]
+live_lines = [
+    i
+    for i, line in enumerate(run_lines)
+    if re.match(r"^python3 scripts/check-store-schema-parity\.py(?:\s|$)", line)
+    and "--self-test" not in line.split()
+]
+assert len(self_test_lines) == 1, "store schema parity self-test must run exactly once"
+assert len(live_lines) == 1, "store schema parity live check must run exactly once"
+assert self_test_lines[0] < live_lines[0], "store schema parity self-test must precede live check"
+
+
+def env_has_key(block_text: str, header_indent: int, key: str) -> bool:
+    lines = block_text.splitlines()
+    start = next(
+        (
+            i
+            for i, line in enumerate(lines)
+            if indent_of(line) == header_indent and line.strip() == "env:"
+        ),
+        None,
+    )
+    if start is None:
+        return False
+    key_pattern = re.compile(rf"^\s+{re.escape(key)}:")
+    for line in lines[start + 1 :]:
+        if line.strip() and indent_of(line) <= header_indent:
+            break
+        if key_pattern.match(line):
+            return True
+    return False
+
+
+assert any(
+    (
+        env_has_key(text, 0, "O3K_DATABASE_URL"),
+        env_has_key(rust_job, 4, "O3K_DATABASE_URL"),
+        env_has_key(parity_step, 8, "O3K_DATABASE_URL"),
+    )
+), "O3K_DATABASE_URL must be available to the store schema parity step"
 assert "run: bash tests/real-libvirt-harness.sh" in text
 assert "run: bash tests/p13_1_provider_harness.sh" in text
 assert "run: bash tests/openapi-governance.sh" in text

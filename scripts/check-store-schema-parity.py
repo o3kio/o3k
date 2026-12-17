@@ -27,12 +27,13 @@ import sys
 import tempfile
 import uuid
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SQLITE_MIGRATIONS = REPO_ROOT / "crates/o3k-store/migrations"
 DEFAULT_POSTGRES_MIGRATIONS = REPO_ROOT / "crates/o3k-store/migrations_postgres"
 DEFAULT_ALLOWLIST = REPO_ROOT / "scripts/store-schema-parity-allowlist.json"
+RUNTIME_SCHEMA_SOURCE = REPO_ROOT / "crates/o3k-store/src/sqlite/core.rs"
 
 CLASS_DIALECT = "intended_dialect_difference"
 CLASS_GAP = "known_schema_gap"
@@ -69,6 +70,80 @@ def _ordered_sql_files(directory: Path) -> list[Path]:
 # SQLite application and catalog extraction
 
 
+SQLITE_OPERATIONS_REBUILD_TABLE_SQL = """CREATE TABLE operations_without_resource_fk (
+    id TEXT PRIMARY KEY NOT NULL,
+    resource_id TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'create',
+    state TEXT NOT NULL,
+    provider_operation_id TEXT,
+    error_category TEXT,
+    error_message TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+)"""
+
+SQLITE_OPERATIONS_RESOURCE_INDEX_SQL = (
+    "CREATE INDEX operations_resource_idx ON operations(resource_id)"
+)
+
+SQLITE_TRIGGER_RESOURCES_DELETE_SQL = """CREATE TRIGGER resources_delete_generic_operations
+AFTER DELETE ON resources
+BEGIN
+    DELETE FROM operations
+    WHERE resource_id = OLD.id
+      AND NOT EXISTS (
+          SELECT 1 FROM canonical_operation_metadata metadata
+          WHERE metadata.operation_id = operations.id
+            AND metadata.resource_type IN ('network:network', 'network:address_realm')
+      );
+END"""
+
+SQLITE_TRIGGER_OPERATIONS_VALIDATE_SQL = """CREATE TRIGGER operations_validate_resource_reference
+BEFORE INSERT ON operations
+BEGIN
+    SELECT RAISE(ABORT, 'operation resource not found')
+    WHERE NOT EXISTS (SELECT 1 FROM resources WHERE id = NEW.resource_id)
+      AND NOT EXISTS (SELECT 1 FROM canonical_networks WHERE id = NEW.resource_id)
+      AND NOT EXISTS (SELECT 1 FROM canonical_address_realms WHERE id = NEW.resource_id)
+      AND NOT EXISTS (SELECT 1 FROM native_volumes WHERE id = NEW.resource_id);
+END"""
+
+SQLITE_TRIGGER_AGENT_COMMANDS_INSERT_SQL = """CREATE TRIGGER agent_commands_validate_operation_resource
+BEFORE INSERT ON agent_commands
+BEGIN
+    SELECT RAISE(ABORT, 'agent command operation resource mismatch')
+    WHERE NOT EXISTS (
+        SELECT 1 FROM operations
+        WHERE id = NEW.operation_id AND resource_id = NEW.resource_id
+    );
+END"""
+
+SQLITE_TRIGGER_AGENT_COMMANDS_UPDATE_SQL = """CREATE TRIGGER agent_commands_update_validate_operation_resource
+BEFORE UPDATE OF operation_id, resource_id ON agent_commands
+BEGIN
+    SELECT RAISE(ABORT, 'agent command operation resource mismatch')
+    WHERE NOT EXISTS (
+        SELECT 1 FROM operations
+        WHERE id = NEW.operation_id AND resource_id = NEW.resource_id
+    );
+END"""
+
+SQLITE_RUNTIME_SCHEMA_STATEMENTS = (
+    SQLITE_OPERATIONS_REBUILD_TABLE_SQL,
+    SQLITE_OPERATIONS_RESOURCE_INDEX_SQL,
+    SQLITE_TRIGGER_RESOURCES_DELETE_SQL,
+    SQLITE_TRIGGER_OPERATIONS_VALIDATE_SQL,
+    SQLITE_TRIGGER_AGENT_COMMANDS_INSERT_SQL,
+    SQLITE_TRIGGER_AGENT_COMMANDS_UPDATE_SQL,
+)
+
+
+def _sqlite_trigger_if_not_exists(statement: str) -> str:
+    prefix = "CREATE TRIGGER "
+    if not statement.startswith(prefix):
+        raise SchemaParityError(f"expected CREATE TRIGGER statement: {statement!r}")
+    return "CREATE TRIGGER IF NOT EXISTS " + statement[len(prefix) :]
+
+
 def _apply_sqlite_runtime_schema(conn: sqlite3.Connection) -> None:
     """Mirror crates/o3k-store/src/sqlite/core.rs migrate_operation_resource_scope.
 
@@ -88,28 +163,10 @@ def _apply_sqlite_runtime_schema(conn: sqlite3.Connection) -> None:
     ).fetchone()[0]
     if fk == 0:
         conn.executescript(
-            """
-            CREATE TRIGGER IF NOT EXISTS resources_delete_generic_operations
-            AFTER DELETE ON resources
-            BEGIN
-                DELETE FROM operations
-                WHERE resource_id = OLD.id
-                  AND NOT EXISTS (
-                      SELECT 1 FROM canonical_operation_metadata metadata
-                      WHERE metadata.operation_id = operations.id
-                        AND metadata.resource_type IN ('network:network', 'network:address_realm')
-                  );
-            END;
-            CREATE TRIGGER IF NOT EXISTS operations_validate_resource_reference
-            BEFORE INSERT ON operations
-            BEGIN
-                SELECT RAISE(ABORT, 'operation resource not found')
-                WHERE NOT EXISTS (SELECT 1 FROM resources WHERE id = NEW.resource_id)
-                  AND NOT EXISTS (SELECT 1 FROM canonical_networks WHERE id = NEW.resource_id)
-                  AND NOT EXISTS (SELECT 1 FROM canonical_address_realms WHERE id = NEW.resource_id)
-                  AND NOT EXISTS (SELECT 1 FROM native_volumes WHERE id = NEW.resource_id);
-            END;
-            """
+            _sqlite_trigger_if_not_exists(SQLITE_TRIGGER_RESOURCES_DELETE_SQL)
+            + ";\n"
+            + _sqlite_trigger_if_not_exists(SQLITE_TRIGGER_OPERATIONS_VALIDATE_SQL)
+            + ";\n"
         )
         return
 
@@ -120,63 +177,26 @@ def _apply_sqlite_runtime_schema(conn: sqlite3.Connection) -> None:
         raise SchemaParityError("could not disable SQLite foreign keys for operations rebuild")
     try:
         conn.executescript(
-            """
-            CREATE TABLE operations_without_resource_fk (
-                id TEXT PRIMARY KEY NOT NULL,
-                resource_id TEXT NOT NULL,
-                kind TEXT NOT NULL DEFAULT 'create',
-                state TEXT NOT NULL,
-                provider_operation_id TEXT,
-                error_category TEXT,
-                error_message TEXT,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            );
+            SQLITE_OPERATIONS_REBUILD_TABLE_SQL
+            + ";\n"
+            + """
             INSERT INTO operations_without_resource_fk
                 (id, resource_id, kind, state, provider_operation_id, error_category, error_message, created_at)
                 SELECT id, resource_id, kind, state, provider_operation_id, error_category, error_message, created_at
                 FROM operations;
             DROP TABLE operations;
             ALTER TABLE operations_without_resource_fk RENAME TO operations;
-            CREATE INDEX operations_resource_idx ON operations(resource_id);
-            CREATE TRIGGER resources_delete_generic_operations
-            AFTER DELETE ON resources
-            BEGIN
-                DELETE FROM operations
-                WHERE resource_id = OLD.id
-                  AND NOT EXISTS (
-                      SELECT 1 FROM canonical_operation_metadata metadata
-                      WHERE metadata.operation_id = operations.id
-                        AND metadata.resource_type IN ('network:network', 'network:address_realm')
-                  );
-            END;
-            CREATE TRIGGER operations_validate_resource_reference
-            BEFORE INSERT ON operations
-            BEGIN
-                SELECT RAISE(ABORT, 'operation resource not found')
-                WHERE NOT EXISTS (SELECT 1 FROM resources WHERE id = NEW.resource_id)
-                  AND NOT EXISTS (SELECT 1 FROM canonical_networks WHERE id = NEW.resource_id)
-                  AND NOT EXISTS (SELECT 1 FROM canonical_address_realms WHERE id = NEW.resource_id)
-                  AND NOT EXISTS (SELECT 1 FROM native_volumes WHERE id = NEW.resource_id);
-            END;
-            CREATE TRIGGER agent_commands_validate_operation_resource
-            BEFORE INSERT ON agent_commands
-            BEGIN
-                SELECT RAISE(ABORT, 'agent command operation resource mismatch')
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM operations
-                    WHERE id = NEW.operation_id AND resource_id = NEW.resource_id
-                );
-            END;
-            CREATE TRIGGER agent_commands_update_validate_operation_resource
-            BEFORE UPDATE OF operation_id, resource_id ON agent_commands
-            BEGIN
-                SELECT RAISE(ABORT, 'agent command operation resource mismatch')
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM operations
-                    WHERE id = NEW.operation_id AND resource_id = NEW.resource_id
-                );
-            END;
             """
+            + SQLITE_OPERATIONS_RESOURCE_INDEX_SQL
+            + ";\n"
+            + SQLITE_TRIGGER_RESOURCES_DELETE_SQL
+            + ";\n"
+            + SQLITE_TRIGGER_OPERATIONS_VALIDATE_SQL
+            + ";\n"
+            + SQLITE_TRIGGER_AGENT_COMMANDS_INSERT_SQL
+            + ";\n"
+            + SQLITE_TRIGGER_AGENT_COMMANDS_UPDATE_SQL
+            + ";\n"
         )
     finally:
         conn.execute("PRAGMA foreign_keys = ON")
@@ -199,8 +219,250 @@ def apply_sqlite_migrations(db_path: Path, migrations_dir: Path) -> None:
         conn.close()
 
 
+class _SqlToken(NamedTuple):
+    kind: str
+    text: str
+    start: int
+    end: int
+
+
+SQL_LITERAL_TOKEN_KINDS = {"str", "qident", "bqident"}
+SQL_TRIVIA_TOKEN_KINDS = {"ws", "comment"}
+
+
+def _sql_lex(sql: str) -> list[_SqlToken]:
+    """Lex SQL while preserving quoted literals/identifiers and comments."""
+    tokens: list[_SqlToken] = []
+    length = len(sql)
+    i = 0
+
+    def add(kind: str, start: int, end: int) -> None:
+        tokens.append(_SqlToken(kind, sql[start:end], start, end))
+
+    while i < length:
+        ch = sql[i]
+        if ch.isspace():
+            j = i + 1
+            while j < length and sql[j].isspace():
+                j += 1
+            add("ws", i, j)
+            i = j
+            continue
+        if ch == "-" and i + 1 < length and sql[i + 1] == "-":
+            j = i + 2
+            while j < length and sql[j] not in "\r\n":
+                j += 1
+            add("comment", i, j)
+            i = j
+            continue
+        if ch == "/" and i + 1 < length and sql[i + 1] == "*":
+            depth = 1
+            j = i + 2
+            while j < length and depth:
+                if sql[j] == "/" and j + 1 < length and sql[j + 1] == "*":
+                    depth += 1
+                    j += 2
+                elif sql[j] == "*" and j + 1 < length and sql[j + 1] == "/":
+                    depth -= 1
+                    j += 2
+                else:
+                    j += 1
+            if depth:
+                raise SchemaParityError("unterminated SQL block comment")
+            add("comment", i, j)
+            i = j
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            previous = next(
+                (
+                    token
+                    for token in reversed(tokens)
+                    if token.kind not in SQL_TRIVIA_TOKEN_KINDS
+                ),
+                None,
+            )
+            escape_backslash = (
+                quote == "'"
+                and previous is not None
+                and previous.kind == "word"
+                and previous.text.lower() == "e"
+                and previous.end == i
+            )
+            j = i + 1
+            closed = False
+            while j < length:
+                if escape_backslash and sql[j] == "\\":
+                    j += 2
+                    continue
+                if sql[j] == quote:
+                    if j + 1 < length and sql[j + 1] == quote:
+                        j += 2
+                        continue
+                    j += 1
+                    closed = True
+                    break
+                j += 1
+            if not closed:
+                raise SchemaParityError(f"unterminated SQL {quote} quote")
+            kind = "str" if quote == "'" else ("qident" if quote == '"' else "bqident")
+            add(kind, i, j)
+            i = j
+            continue
+        if ch == "[":
+            close = sql.find("]", i + 1)
+            previous = next(
+                (
+                    token
+                    for token in reversed(tokens)
+                    if token.kind not in SQL_TRIVIA_TOKEN_KINDS
+                ),
+                None,
+            )
+            array_context = (
+                previous is not None
+                and previous.kind == "word"
+                and previous.text.lower() == "array"
+            )
+            subscript_context = False
+            if close != -1:
+                content = sql[i + 1 : close]
+                subscript_context = (
+                    content == ""
+                    or content.strip().isdigit()
+                    or any(marker in content for marker in (",", "'", '"'))
+                )
+            if not (array_context or subscript_context):
+                if close == -1:
+                    raise SchemaParityError("unterminated SQL bracket identifier")
+                j = close + 1
+                add("qident", i, j)
+                i = j
+                continue
+            add("punct", i, i + 1)
+            i += 1
+            continue
+        if ch == "$":
+            delimiter_match = re.match(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$", sql[i:])
+            if delimiter_match:
+                delimiter = delimiter_match.group(0)
+                close = sql.find(delimiter, i + len(delimiter))
+                if close == -1:
+                    raise SchemaParityError("unterminated SQL dollar-quoted string")
+                j = close + len(delimiter)
+                add("str", i, j)
+                i = j
+                continue
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < length and (sql[j].isalnum() or sql[j] in "_$"):
+                j += 1
+            add("word", i, j)
+            i = j
+            continue
+        if ch.isdigit():
+            j = i + 1
+            while j < length and sql[j].isdigit():
+                j += 1
+            add("number", i, j)
+            i = j
+            continue
+        if sql.startswith("::", i):
+            add("op", i, i + 2)
+            i += 2
+            continue
+        if sql.startswith(("<=", ">=", "<>", "!=", "==", "||"), i):
+            add("op", i, i + 2)
+            i += 2
+            continue
+        add("punct", i, i + 1)
+        i += 1
+    return tokens
+
+
 def _strip_sql_comments(sql: str) -> str:
-    return re.sub(r"--[^\n]*", " ", sql)
+    return "".join(
+        " " if token.kind == "comment" else token.text for token in _sql_lex(sql)
+    )
+
+
+def _collapse_sql_whitespace(sql: str) -> str:
+    out: list[str] = []
+    pending_space = False
+    for token in _sql_lex(sql):
+        if token.kind in SQL_TRIVIA_TOKEN_KINDS:
+            pending_space = True
+            continue
+        if pending_space and out:
+            out.append(" ")
+        pending_space = False
+        out.append(token.text)
+    return "".join(out)
+
+
+def _rewrite_sql_outside_literals(
+    sql: str, pattern: re.Pattern[str], replacement: Any
+) -> str:
+    pieces: list[str] = []
+    chunk: list[str] = []
+
+    def flush() -> None:
+        if chunk:
+            pieces.append(pattern.sub(replacement, "".join(chunk)))
+            chunk.clear()
+
+    for token in _sql_lex(sql):
+        if token.kind in SQL_LITERAL_TOKEN_KINDS:
+            flush()
+            pieces.append(token.text)
+        else:
+            chunk.append(token.text)
+    flush()
+    return "".join(pieces)
+
+
+def _find_regex_outside_literals(
+    sql: str, pattern: re.Pattern[str]
+) -> re.Match[str] | None:
+    literal_spans = [
+        (token.start, token.end)
+        for token in _sql_lex(sql)
+        if token.kind in SQL_LITERAL_TOKEN_KINDS
+    ]
+    for match in pattern.finditer(sql):
+        if any(
+            not (match.end() <= start or match.start() >= end)
+            for start, end in literal_spans
+        ):
+            continue
+        return match
+    return None
+
+
+def _significant_sql_tokens(sql: str) -> list[_SqlToken]:
+    return [
+        token
+        for token in _sql_lex(sql)
+        if token.kind not in SQL_TRIVIA_TOKEN_KINDS
+    ]
+
+
+def _matching_paren_index(sql: str, open_index: int) -> int:
+    depth = 0
+    seen_open = False
+    for token in _sql_lex(sql):
+        if token.end <= open_index:
+            continue
+        if token.kind in SQL_TRIVIA_TOKEN_KINDS:
+            continue
+        if token.text == "(":
+            depth += 1
+            seen_open = True
+        elif token.text == ")":
+            depth -= 1
+            if seen_open and depth == 0:
+                return token.start
+    raise SchemaParityError(f"unterminated parenthesis in SQL expression: {sql!r}")
 
 
 def _split_top_level(value: str) -> list[str]:
@@ -419,15 +681,47 @@ def canonical_postgres_type(raw: str) -> str:
     raise SchemaParityError(f"unrecognized PostgreSQL column type: {raw!r}")
 
 
-CAST_TYPES = (
-    r"(?:timestamp with time zone|timestamp without time zone|character varying|"
-    r"double precision|text|varchar|bpchar|char|integer|bigint|smallint|int8|int4|"
-    r"int2|boolean|bool|numeric|real|bytea|uuid|inet|cidr|timestamptz|timestamp|blob)"
+CAST_TYPE_NAMES = (
+    "timestamp with time zone",
+    "timestamp without time zone",
+    "character varying",
+    "double precision",
+    "timestamptz",
+    "timestamp",
+    "varchar",
+    "bpchar",
+    "char",
+    "text",
+    "integer",
+    "bigint",
+    "smallint",
+    "int8",
+    "int4",
+    "int2",
+    "int",
+    "boolean",
+    "bool",
+    "numeric",
+    "real",
+    "bytea",
+    "uuid",
+    "inet",
+    "cidr",
+    "blob",
+)
+_CAST_TYPE_PATTERN = "|".join(
+    r"\s+".join(re.escape(part) for part in name.split())
+    for name in sorted(CAST_TYPE_NAMES, key=len, reverse=True)
+)
+_CAST_TYPE_RE = re.compile(
+    r"\s*(?P<type>" + _CAST_TYPE_PATTERN + r")(?P<array>\[\])?(?![A-Za-z0-9_])",
+    re.I,
 )
 NUMERIC_CAST_TYPES = {
     "bigint",
     "integer",
     "int",
+    "int2",
     "int4",
     "int8",
     "smallint",
@@ -440,55 +734,78 @@ NUMERIC_CAST_TYPES = {
 def _strip_outer_parens(value: str) -> str:
     value = value.strip()
     while value.startswith("(") and value.endswith(")"):
+        significant = _significant_sql_tokens(value)
+        if (
+            len(significant) < 2
+            or significant[0].text != "("
+            or significant[-1].text != ")"
+        ):
+            break
         depth = 0
-        quote: str | None = None
-        balanced_whole = True
-        for i, ch in enumerate(value):
-            if quote is not None:
-                if ch == quote:
-                    if i + 1 < len(value) and value[i + 1] == quote:
-                        continue
-                    quote = None
+        balanced_whole = False
+        for position, token in enumerate(significant):
+            if token.kind in SQL_LITERAL_TOKEN_KINDS:
                 continue
-            if ch in ("'", '"'):
-                quote = ch
-                continue
-            if ch == "(":
+            if token.text == "(":
                 depth += 1
-            elif ch == ")":
+            elif token.text == ")":
                 depth -= 1
-                if depth == 0 and i != len(value) - 1:
-                    balanced_whole = False
+                if depth == 0:
+                    balanced_whole = position == len(significant) - 1
                     break
-        if not balanced_whole:
+        if not balanced_whole or depth != 0:
             break
         value = value[1:-1].strip()
     return value
 
 
-def _remove_pg_casts(value: str) -> str:
-    def replace_numeric_cast(match: re.Match[str]) -> str:
-        literal, cast_type = match.group(1), match.group(2).lower()
-        inner = literal[1:-1].replace("''", "'")
-        if re.fullmatch(r"-?\d+", inner) and cast_type in NUMERIC_CAST_TYPES:
-            return inner
-        return literal
+def _match_pg_cast_after(
+    tokens: list[_SqlToken], token_index: int, text: str
+) -> tuple[str, bool, int] | None:
+    next_index = token_index + 1
+    while next_index < len(tokens) and tokens[next_index].kind in SQL_TRIVIA_TOKEN_KINDS:
+        next_index += 1
+    if next_index >= len(tokens) or tokens[next_index].text != "::":
+        return None
+    match = _CAST_TYPE_RE.match(text, tokens[next_index].end)
+    if not match:
+        return None
+    cast_end = match.end()
+    skip_index = next_index + 1
+    while skip_index < len(tokens) and tokens[skip_index].start < cast_end:
+        skip_index += 1
+    cast_type = " ".join(match.group("type").lower().split())
+    return cast_type, match.group("array") is not None, skip_index
 
-    for _ in range(12):
-        previous = value
-        value = re.sub(
-            r"('(?:[^']|'')*')\s*::\s*(" + CAST_TYPES + r")(?:\[\])?",
-            replace_numeric_cast,
-            value,
-            flags=re.I,
-        )
-        value = re.sub(r"\)\s*::\s*" + CAST_TYPES + r"(?:\[\])?", ")", value, flags=re.I)
-        value = re.sub(
-            r"\b([A-Za-z_][\w.]*)\s*::\s*" + CAST_TYPES + r"(?:\[\])?", r"\1", value, flags=re.I
-        )
-        if value == previous:
-            break
-    return value
+
+def _remove_pg_casts(value: str) -> str:
+    tokens = _sql_lex(value)
+    out: list[str] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        cast = None
+        if token.kind in SQL_LITERAL_TOKEN_KINDS or token.kind == "word" or token.text == ")":
+            cast = _match_pg_cast_after(tokens, index, value)
+        if cast is None:
+            out.append(token.text)
+            index += 1
+            continue
+        cast_type, is_array, next_index = cast
+        if token.kind == "str":
+            if is_array:
+                raise SchemaParityError(
+                    f"unsupported PostgreSQL array cast on string literal: {value!r}"
+                )
+            inner = token.text[1:-1].replace("''", "'")
+            if re.fullmatch(r"-?\d+", inner) and cast_type in NUMERIC_CAST_TYPES:
+                out.append(inner)
+            else:
+                out.append(token.text)
+        else:
+            out.append(token.text)
+        index = next_index
+    return "".join(out)
 
 
 def normalize_default(raw: str | None) -> str | None:
@@ -508,7 +825,7 @@ def normalize_default(raw: str | None) -> str | None:
         return "0"
     if re.fullmatch(r"-?\d+", value):
         return str(int(value))
-    return " ".join(value.split())
+    return _collapse_sql_whitespace(value)
 
 
 # ---------------------------------------------------------------------------
@@ -522,62 +839,44 @@ TOKEN_RE = re.compile(
 )
 
 
+_LENGTH_CAST_BLOB_RE = re.compile(
+    r"\blength\s*\(\s*CAST\s*\(\s*([A-Za-z_][\w.]*)\s+AS\s+BLOB\s*\)\s*\)",
+    re.I,
+)
+_REDUNDANT_IDENT_PARENS_RE = re.compile(
+    r"(?<![A-Za-z0-9_])\(\s*([A-Za-z_][\w.]*)\s*\)"
+)
+_ANY_ALL_RE = re.compile(r"([A-Za-z_][\w.]*)\s*(=|<>|!=)\s*(ANY|ALL)\s*\(", re.I)
+
+
 def _preprocess_expression(expr: str, pg_side: bool) -> str:
     if pg_side:
         match = re.fullmatch(r"CHECK\s*\((.*)\)", expr.strip(), re.S | re.I)
         if match:
             expr = match.group(1)
-    expr = " ".join(expr.split())
-    expr = re.sub(
-        r"\blength\s*\(\s*CAST\s*\(\s*([A-Za-z_][\w.]*)\s+AS\s+BLOB\s*\)\s*\)",
-        r"octet_length(\1)",
-        expr,
-        flags=re.I,
+    expr = _collapse_sql_whitespace(expr)
+    expr = _rewrite_sql_outside_literals(
+        expr, _LENGTH_CAST_BLOB_RE, r"octet_length(\1)"
     )
     expr = _remove_pg_casts(expr)
     while True:
-        updated = re.sub(
-            r"(?<![A-Za-z0-9_])\(\s*([A-Za-z_][\w.]*)\s*\)", r"\1", expr
+        updated = _rewrite_sql_outside_literals(
+            expr, _REDUNDANT_IDENT_PARENS_RE, r"\1"
         )
         if updated == expr:
             break
         expr = updated
 
     while True:
-        match = re.search(
-            r"([A-Za-z_][\w.]*)\s*(=|<>|!=)\s*(ANY|ALL)\s*\(", expr, re.I
-        )
+        match = _find_regex_outside_literals(expr, _ANY_ALL_RE)
         if not match:
             break
         start = match.start()
         op = match.group(2)
         quantifier = match.group(3).upper()
         paren_start = match.end() - 1
-        depth = 0
-        quote: str | None = None
-        i = paren_start
-        while i < len(expr):
-            ch = expr[i]
-            if quote is not None:
-                if ch == quote:
-                    if i + 1 < len(expr) and expr[i + 1] == quote:
-                        i += 2
-                        continue
-                    quote = None
-                i += 1
-                continue
-            if ch in ("'", '"'):
-                quote = ch
-                i += 1
-                continue
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0:
-                    break
-            i += 1
-        inner = _strip_outer_parens(expr[paren_start + 1 : i])
+        close_index = _matching_paren_index(expr, paren_start)
+        inner = _strip_outer_parens(expr[paren_start + 1 : close_index])
         array_match = re.fullmatch(r"ARRAY\s*\[(.*)\]", inner, re.I | re.S)
         if not array_match:
             raise SchemaParityError(
@@ -591,7 +890,7 @@ def _preprocess_expression(expr: str, pg_side: bool) -> str:
             replacement = f"{match.group(1)} NOT IN ({array_match.group(1)})"
         else:
             raise SchemaParityError(f"unsupported quantified comparison in: {expr!r}")
-        expr = expr[:start] + replacement + expr[i + 1 :]
+        expr = expr[:start] + replacement + expr[close_index + 1 :]
     return expr
 
 
@@ -616,7 +915,8 @@ class _ExpressionParser:
             if kind == "ident":
                 value = value.lower()
             if kind == "str":
-                value = "'" + value[1:-1].replace("''", "'") + "'"
+                # Preserve SQL doubled-quote spelling for lossless rendering.
+                value = "'" + value[1:-1] + "'"
             self.tokens.append((kind, value))
         self.index = 0
 
@@ -858,12 +1158,18 @@ def _empty_table() -> dict[str, Any]:
 def _sqlite_table_columns(
     conn: sqlite3.Connection, table: str
 ) -> tuple[dict[str, dict[str, Any]], tuple[str, ...]]:
-    rows = list(conn.execute(f"PRAGMA table_info('{table}')"))
+    rows = list(conn.execute(f"PRAGMA table_xinfo('{table}')"))
+    for row in rows:
+        if len(row) > 6 and row[6] != 0:
+            raise SchemaParityError(
+                "generated/hidden SQLite columns are not supported by parity check: "
+                f"{table}.{row[1]} (hidden={row[6]})"
+            )
     pk_columns = [
         row[1] for row in sorted((row for row in rows if row[5] > 0), key=lambda row: row[5])
     ]
     columns: dict[str, dict[str, Any]] = {}
-    for _, name, raw_type, notnull, default, pk in rows:
+    for _, name, raw_type, notnull, default, pk, *_ in rows:
         columns[name] = {
             "type": canonical_sqlite_type(raw_type),
             "raw_type": raw_type,
@@ -872,6 +1178,92 @@ def _sqlite_table_columns(
             "raw_default": default,
         }
     return columns, tuple(pk_columns)
+
+
+def _validate_sqlite_table_attributes(table: str, create_sql: str) -> None:
+    tokens = _significant_sql_tokens(create_sql)
+    for index, token in enumerate(tokens):
+        if token.kind != "word":
+            continue
+        word = token.text.lower()
+        next_word = ""
+        if index + 1 < len(tokens) and tokens[index + 1].kind == "word":
+            next_word = tokens[index + 1].text.lower()
+        if word == "autoincrement":
+            raise SchemaParityError(
+                f"unsupported SQLite AUTOINCREMENT attribute in table {table}"
+            )
+        if word == "strict":
+            raise SchemaParityError(
+                f"unsupported SQLite STRICT table option in table {table}"
+            )
+        if word == "without" and next_word == "rowid":
+            raise SchemaParityError(
+                f"unsupported SQLite WITHOUT ROWID table option in table {table}"
+            )
+        if word == "on" and next_word == "conflict":
+            raise SchemaParityError(
+                f"unsupported SQLite ON CONFLICT clause in table {table}"
+            )
+        if word in ("collate", "deferrable", "initially"):
+            raise SchemaParityError(
+                f"unsupported SQLite table attribute {word!r} in table {table}"
+            )
+        if word == "match" and next_word in ("full", "partial"):
+            raise SchemaParityError(
+                f"unsupported SQLite foreign-key MATCH {next_word.upper()} in table {table}"
+            )
+        if word == "not" and next_word == "valid":
+            raise SchemaParityError(
+                f"unsupported SQLite CHECK NOT VALID in table {table}"
+            )
+        if word == "no" and next_word == "inherit":
+            raise SchemaParityError(
+                f"unsupported SQLite CHECK NO INHERIT in table {table}"
+            )
+
+
+def _validate_sqlite_index_attributes(
+    table: str,
+    index_name: str,
+    index_sql: str | None,
+    xinfo_rows: list[tuple[Any, ...]],
+) -> tuple[str, ...]:
+    if index_sql:
+        tokens = _significant_sql_tokens(index_sql)
+        for index, token in enumerate(tokens):
+            if token.kind != "word" or token.text.lower() != "nulls":
+                continue
+            if index + 1 < len(tokens) and tokens[index + 1].kind == "word":
+                following = tokens[index + 1].text.lower()
+                if following in ("first", "last"):
+                    raise SchemaParityError(
+                        "SQLite explicit NULLS ordering is not supported by parity check: "
+                        f"{table}.{index_name} ({following.upper()})"
+                    )
+    key_rows = [row for row in xinfo_rows if row[5] == 1]
+    if not key_rows:
+        raise SchemaParityError(
+            f"SQLite index has no key columns for parity check: {table}.{index_name}"
+        )
+    columns: list[str] = []
+    for _, cid, name, desc, coll, _ in key_rows:
+        if name is None or cid is None or cid < 0:
+            raise SchemaParityError(
+                f"SQLite expression index is not supported by parity check: {table}.{index_name}"
+            )
+        if int(desc) != 0:
+            raise SchemaParityError(
+                "SQLite DESC index ordering is not supported by parity check: "
+                f"{table}.{index_name}.{name}"
+            )
+        if str(coll).upper() != "BINARY":
+            raise SchemaParityError(
+                "SQLite non-default index collation is not supported by parity check: "
+                f"{table}.{index_name}.{name} COLLATE {coll}"
+            )
+        columns.append(name)
+    return tuple(columns)
 
 
 def _sqlite_schema(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -888,25 +1280,34 @@ def _sqlite_schema(conn: sqlite3.Connection) -> dict[str, Any]:
         columns, primary_key = _sqlite_table_columns(conn, table)
         entry["columns"] = columns
         entry["primary_key"] = primary_key
+        table_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+        ).fetchone()
+        if not table_row or not table_row[0]:
+            raise SchemaParityError(f"missing SQLite CREATE TABLE SQL for {table}")
+        _validate_sqlite_table_attributes(table, table_row[0])
         for _, index_name, unique, origin, partial in conn.execute(
             f"PRAGMA index_list('{table}')"
         ):
-            if origin == "pk":
-                continue
-            index_columns = tuple(
-                row[2] for row in conn.execute(f"PRAGMA index_info('{index_name}')")
-            )
-            if any(column is None for column in index_columns):
-                raise SchemaParityError(
-                    f"SQLite expression index is not supported by parity check: {table}.{index_name}"
-                )
             index_row = conn.execute(
                 "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
                 (index_name,),
             ).fetchone()
+            index_sql = index_row[0] if index_row and index_row[0] else None
+            xinfo_rows = list(conn.execute(f"PRAGMA index_xinfo('{index_name}')"))
+            index_columns = _validate_sqlite_index_attributes(
+                table, index_name, index_sql, xinfo_rows
+            )
+            if origin == "pk":
+                if index_columns != primary_key:
+                    raise SchemaParityError(
+                        "SQLite primary-key index columns do not match table primary key: "
+                        f"{table}.{index_name}"
+                    )
+                continue
             predicate = None
-            if partial and index_row and index_row[0]:
-                raw_predicate = _sqlite_index_predicate(index_row[0])
+            if partial and index_sql:
+                raw_predicate = _sqlite_index_predicate(index_sql)
                 predicate = canonical_predicate(raw_predicate, pg_side=False)
             signature = (index_columns, predicate)
             if unique:
@@ -916,7 +1317,13 @@ def _sqlite_schema(conn: sqlite3.Connection) -> dict[str, Any]:
 
         grouped_fks: dict[int, list[tuple[Any, ...]]] = {}
         for fk_row in conn.execute(f"PRAGMA foreign_key_list('{table}')"):
-            fk_id, seq, ref_table, from_col, to_col, on_update, on_delete, _ = fk_row
+            fk_id, seq, ref_table, from_col, to_col, on_update, on_delete, match = fk_row
+            match_type = str(match).upper()
+            if match_type not in ("NONE", "SIMPLE"):
+                raise SchemaParityError(
+                    "unsupported SQLite foreign-key MATCH type "
+                    f"{match_type} in table {table}"
+                )
             grouped_fks.setdefault(fk_id, []).append(
                 (seq, ref_table, from_col, to_col, on_update, on_delete)
             )
@@ -929,7 +1336,7 @@ def _sqlite_schema(conn: sqlite3.Connection) -> dict[str, Any]:
                 ref_pk = tuple(
                     row[1]
                     for row in sorted(
-                        (row for row in conn.execute(f"PRAGMA table_info('{ref_table}')") if row[5] > 0),
+                        (row for row in conn.execute(f"PRAGMA table_xinfo('{ref_table}')") if row[5] > 0),
                         key=lambda row: row[5],
                     )
                 )
@@ -944,11 +1351,6 @@ def _sqlite_schema(conn: sqlite3.Connection) -> dict[str, Any]:
                 )
             )
 
-        table_row = conn.execute(
-            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
-        ).fetchone()
-        if not table_row or not table_row[0]:
-            raise SchemaParityError(f"missing SQLite CREATE TABLE SQL for {table}")
         for check in _extract_sqlite_checks(table_row[0]):
             entry["checks"].add(canonical_check_expression(check, pg_side=False))
         schema["tables"][table] = entry
@@ -1044,6 +1446,100 @@ def _pg_json_query(body: str) -> str:
     return f"SELECT row_to_json(t) FROM ({body}) t"
 
 
+PG_ACTION_CODES = {
+    "a": "NO ACTION",
+    "r": "RESTRICT",
+    "c": "CASCADE",
+    "n": "SET NULL",
+    "d": "SET DEFAULT",
+}
+PG_FK_MATCH_CODES = {"s": "SIMPLE", "f": "FULL", "p": "PARTIAL"}
+
+
+def _validate_postgres_index_attributes(row: dict[str, Any]) -> None:
+    index_label = f"{row['table_name']}.{row['index_name']}"
+    if not row["is_valid"]:
+        raise SchemaParityError(
+            f"invalid PostgreSQL index is not supported by parity check: {index_label}"
+        )
+    if row["has_expressions"] or row["has_included_columns"]:
+        raise SchemaParityError(
+            "expression/included-column PostgreSQL index is not supported by parity check: "
+            f"{index_label}"
+        )
+    if row["nulls_not_distinct"]:
+        raise SchemaParityError(
+            "NULLS NOT DISTINCT PostgreSQL index is not supported by parity check: "
+            f"{index_label}"
+        )
+    if row["access_method"] != "btree":
+        raise SchemaParityError(
+            "non-btree PostgreSQL index is not supported by parity check: "
+            f"{index_label} ({row['access_method']})"
+        )
+    if row["has_nondefault_sort_or_nulls"]:
+        raise SchemaParityError(
+            "non-default PostgreSQL index sort direction or NULLS ordering is not "
+            f"supported by parity check: {index_label}"
+        )
+    if row["has_nondefault_opclass"]:
+        raise SchemaParityError(
+            "non-default PostgreSQL index operator class is not supported by parity check: "
+            f"{index_label}"
+        )
+    if row["has_nondefault_collation"]:
+        raise SchemaParityError(
+            "non-default PostgreSQL index collation is not supported by parity check: "
+            f"{index_label}"
+        )
+    if not row["is_immediate"]:
+        raise SchemaParityError(
+            "non-immediate/deferrable PostgreSQL index is not supported by parity check: "
+            f"{index_label}"
+        )
+    if not row["columns"]:
+        raise SchemaParityError(
+            f"PostgreSQL index columns could not be read for parity check: {index_label}"
+        )
+
+
+def _validate_postgres_foreign_key_attributes(row: dict[str, Any]) -> None:
+    label = f"{row['table_name']}.{row['constraint_name']}"
+    match = PG_FK_MATCH_CODES.get(row["match_type"])
+    if match is None:
+        raise SchemaParityError(
+            f"unknown PostgreSQL foreign-key match type {row['match_type']!r} on {label}"
+        )
+    if match != "SIMPLE":
+        raise SchemaParityError(
+            f"PostgreSQL foreign-key MATCH {match} is not supported by parity check: {label}"
+        )
+    if row["deferrable"] or row["deferred"]:
+        raise SchemaParityError(
+            "deferrable PostgreSQL foreign key is not supported by parity check: "
+            f"{label}"
+        )
+
+
+def _validate_postgres_constraint_attributes(row: dict[str, Any]) -> None:
+    label = f"{row['table_name']}.{row['constraint_name']}"
+    if not row["validated"]:
+        raise SchemaParityError(
+            f"NOT VALID PostgreSQL constraint is not supported by parity check: {label}"
+        )
+    if row["constraint_type"] == "c" and row["no_inherit"]:
+        raise SchemaParityError(
+            f"NO INHERIT PostgreSQL CHECK constraint is not supported by parity check: {label}"
+        )
+    if row["constraint_type"] in ("p", "u") and (
+        row["deferrable"] or row["deferred"]
+    ):
+        raise SchemaParityError(
+            "deferrable PostgreSQL unique/primary constraint is not supported by parity check: "
+            f"{label}"
+        )
+
+
 def _postgres_schema(url: str) -> dict[str, Any]:
     table_filter = (
         "c.relkind IN ('r','p') AND n.nspname = 'public' "
@@ -1072,6 +1568,12 @@ def _postgres_schema(url: str) -> dict[str, Any]:
                    NOT a.attnotnull AS nullable,
                    a.attgenerated AS generated,
                    a.attidentity AS identity,
+                   (a.attcollation <> 0 AND a.attcollation <> (
+                       SELECT c.oid FROM pg_collation c
+                       WHERE c.collname = 'default'
+                         AND c.collnamespace = 'pg_catalog'::regnamespace
+                       LIMIT 1
+                   )) AS has_nondefault_collation,
                    pg_get_expr(d.adbin, d.adrelid) AS default_expr
             FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -1084,6 +1586,11 @@ def _postgres_schema(url: str) -> dict[str, Any]:
         if row["generated"] or row["identity"]:
             raise SchemaParityError(
                 "generated/identity columns are not supported by parity check: "
+                f"{row['table_name']}.{row['name']}"
+            )
+        if row["has_nondefault_collation"]:
+            raise SchemaParityError(
+                "non-default PostgreSQL column collation is not supported by parity check: "
                 f"{row['table_name']}.{row['name']}"
             )
         raw_type = row["typ"]
@@ -1124,7 +1631,34 @@ def _postgres_schema(url: str) -> dict[str, Any]:
                    x.indnatts <> x.indnkeyatts AS has_included_columns,
                    x.indnullsnotdistinct AS nulls_not_distinct,
                    x.indexprs IS NOT NULL AS has_expressions,
+                   x.indimmediate AS is_immediate,
                    am.amname AS access_method,
+                   EXISTS (
+                       SELECT 1
+                       FROM unnest(string_to_array(x.indoption::text, ' ')) AS o(opt)
+                       WHERE o.opt::int <> 0
+                   ) AS has_nondefault_sort_or_nulls,
+                   EXISTS (
+                       SELECT 1
+                       FROM unnest(x.indkey) WITH ORDINALITY AS u(attnum, ord)
+                       JOIN pg_attribute a
+                         ON a.attrelid = x.indrelid AND a.attnum = u.attnum
+                       JOIN pg_opclass opc
+                         ON opc.oid = ((string_to_array(x.indclass::text, ' '))[u.ord])::oid
+                       WHERE NOT (
+                           opc.opcdefault
+                           AND opc.opcmethod = i.relam
+                           AND opc.opcnamespace = 'pg_catalog'::regnamespace
+                       )
+                   ) AS has_nondefault_opclass,
+                   EXISTS (
+                       SELECT 1
+                       FROM unnest(x.indkey) WITH ORDINALITY AS u(attnum, ord)
+                       JOIN pg_attribute a
+                         ON a.attrelid = x.indrelid AND a.attnum = u.attnum
+                       WHERE ((string_to_array(x.indcollation::text, ' '))[u.ord])::oid
+                             <> COALESCE(a.attcollation, 0)
+                   ) AS has_nondefault_collation,
                    pg_get_expr(x.indpred, x.indrelid) AS predicate,
                    (SELECT string_agg(a.attname, ',' ORDER BY u.ord)
                     FROM unnest(x.indkey) WITH ORDINALITY AS u(attnum, ord)
@@ -1139,33 +1673,15 @@ def _postgres_schema(url: str) -> dict[str, Any]:
             """
         ),
     ):
-        if row["is_primary"]:
-            continue
-        index_label = f"{row['table_name']}.{row['index_name']}"
-        if not row["is_valid"]:
-            raise SchemaParityError(
-                f"invalid PostgreSQL index is not supported by parity check: {index_label}"
-            )
-        if row["has_expressions"] or row["has_included_columns"]:
-            raise SchemaParityError(
-                f"expression/included-column PostgreSQL index is not supported by parity check: "
-                f"{index_label}"
-            )
-        if row["nulls_not_distinct"]:
-            raise SchemaParityError(
-                f"NULLS NOT DISTINCT PostgreSQL index is not supported by parity check: "
-                f"{index_label}"
-            )
-        if row["access_method"] != "btree":
-            raise SchemaParityError(
-                f"non-btree PostgreSQL index is not supported by parity check: "
-                f"{index_label} ({row['access_method']})"
-            )
-        if not row["columns"]:
-            raise SchemaParityError(
-                f"PostgreSQL index columns could not be read for parity check: {index_label}"
-            )
+        _validate_postgres_index_attributes(row)
         columns = tuple(row["columns"].split(","))
+        if row["is_primary"]:
+            if columns != schema["tables"][row["table_name"]]["primary_key"]:
+                raise SchemaParityError(
+                    "PostgreSQL primary-key index columns do not match table primary key: "
+                    f"{row['table_name']}.{row['index_name']}"
+                )
+            continue
         predicate = canonical_predicate(row["predicate"], pg_side=True)
         signature = (columns, predicate)
         if row["is_unique"]:
@@ -1173,18 +1689,12 @@ def _postgres_schema(url: str) -> dict[str, Any]:
         else:
             schema["tables"][row["table_name"]]["indexes"].add(signature)
 
-    action_codes = {
-        "a": "NO ACTION",
-        "r": "RESTRICT",
-        "c": "CASCADE",
-        "n": "SET NULL",
-        "d": "SET DEFAULT",
-    }
     for row in _psql_json(
         url,
         _pg_json_query(
             f"""
-            SELECT c.relname AS table_name, rc.relname AS reference_table,
+            SELECT c.relname AS table_name, con.conname AS constraint_name,
+                   rc.relname AS reference_table,
                    (SELECT string_agg(a.attname, ',' ORDER BY u.ord)
                     FROM unnest(con.conkey) WITH ORDINALITY AS u(attnum, ord)
                     JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = u.attnum)
@@ -1194,7 +1704,10 @@ def _postgres_schema(url: str) -> dict[str, Any]:
                     JOIN pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = u.attnum)
                    AS reference_columns,
                    con.confupdtype AS update_action,
-                   con.confdeltype AS delete_action
+                   con.confdeltype AS delete_action,
+                   con.confmatchtype AS match_type,
+                   con.condeferrable AS deferrable,
+                   con.condeferred AS deferred
             FROM pg_constraint con
             JOIN pg_class c ON c.oid = con.conrelid
             JOIN pg_class rc ON rc.oid = con.confrelid
@@ -1203,13 +1716,22 @@ def _postgres_schema(url: str) -> dict[str, Any]:
             """
         ),
     ):
+        _validate_postgres_foreign_key_attributes(row)
+        update_action = PG_ACTION_CODES.get(row["update_action"])
+        delete_action = PG_ACTION_CODES.get(row["delete_action"])
+        if update_action is None or delete_action is None:
+            raise SchemaParityError(
+                "unknown PostgreSQL foreign-key action on "
+                f"{row['table_name']}.{row['constraint_name']}: "
+                f"update={row['update_action']!r} delete={row['delete_action']!r}"
+            )
         schema["tables"][row["table_name"]]["foreign_keys"].add(
             (
                 tuple(row["columns"].split(",")),
                 row["reference_table"],
                 tuple(row["reference_columns"].split(",")),
-                action_codes[row["update_action"]],
-                action_codes[row["delete_action"]],
+                update_action,
+                delete_action,
             )
         )
 
@@ -1230,6 +1752,32 @@ def _postgres_schema(url: str) -> dict[str, Any]:
             "unsupported PostgreSQL constraint type "
             f"{row['constraint_type']!r} on {row['table_name']}.{row['constraint_name']}"
         )
+
+    for row in _psql_json(
+        url,
+        _pg_json_query(
+            f"""
+            SELECT c.relname AS table_name, con.conname AS constraint_name,
+                   con.contype AS constraint_type,
+                   con.convalidated AS validated,
+                   con.connoinherit AS no_inherit,
+                   con.condeferrable AS deferrable,
+                   con.condeferred AS deferred
+            FROM pg_constraint con
+            JOIN pg_class c ON c.oid = con.conrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE {table_filter} AND (
+                NOT con.convalidated
+                OR (con.contype = 'c' AND con.connoinherit)
+                OR (
+                    con.contype IN ('p', 'u')
+                    AND (con.condeferrable OR con.condeferred)
+                )
+            )
+            """
+        ),
+    ):
+        _validate_postgres_constraint_attributes(row)
 
     for row in _psql_json(
         url,
@@ -1444,8 +1992,15 @@ def load_allowlist(path: Path) -> dict[str, dict[str, str]]:
         raise SchemaParityError(f"allow-list file not found: {path}") from error
     except json.JSONDecodeError as error:
         raise SchemaParityError(f"invalid allow-list JSON {path}: {error}") from error
-    if not isinstance(payload, dict) or payload.get("schema_version") != 1:
+    if not isinstance(payload, dict):
         raise SchemaParityError("allow-list must be an object with schema_version 1")
+    schema_version = payload.get("schema_version")
+    if (
+        isinstance(schema_version, bool)
+        or not isinstance(schema_version, int)
+        or schema_version != 1
+    ):
+        raise SchemaParityError("allow-list must be an object with integer schema_version 1")
     if set(payload) != {"schema_version", "entries"}:
         raise SchemaParityError("allow-list top-level keys must be schema_version and entries")
     entries = payload.get("entries")
@@ -1757,6 +2312,94 @@ def _test_normalization() -> None:
         canonical_predicate("((state)::text = 'active'::text)", pg_side=True),
         "partial index predicate equivalence",
     )
+    _assert_equal(
+        _remove_pg_casts("'foo::text'"),
+        "'foo::text'",
+        "cast removal preserves :: inside string literal",
+    )
+    _assert_equal(
+        _remove_pg_casts("'foo::text'::text"),
+        "'foo::text'",
+        "cast removal strips only the outer cast of a literal",
+    )
+    _assert_equal(
+        normalize_default("'foo::text'"),
+        "'foo::text'",
+        "default normalization preserves :: inside literal",
+    )
+    _assert_equal(
+        normalize_default("'it''s'::text"),
+        "'it''s'",
+        "cast removal preserves doubled quotes",
+    )
+    _assert_equal(_remove_pg_casts("value::text"), "value", "identifier cast removed")
+    _assert_equal(_remove_pg_casts("'1'::integer"), "1", "numeric string cast normalized")
+    _assert_raises_schema_error(
+        lambda: _remove_pg_casts("'1'::integer[]"),
+        "array cast on string literal fails closed",
+    )
+    _assert_equal(
+        _strip_sql_comments("SELECT 'a--b', 'c/*d*/e' -- real comment\n"),
+        "SELECT 'a--b', 'c/*d*/e'  \n",
+        "comment stripping preserves literal comment markers",
+    )
+    _assert_equal(
+        _strip_sql_comments("SELECT E'it\\'s -- not comment', 'a--b' -- gone\n"),
+        "SELECT E'it\\'s -- not comment', 'a--b'  \n",
+        "comment stripping preserves backslash-escaped quote in E-string",
+    )
+    _assert_equal(
+        _remove_pg_casts("E'foo::text'::text"),
+        "E'foo::text'",
+        "cast removal preserves E-string literal contents",
+    )
+    _assert_equal(
+        _collapse_sql_whitespace("a /* block */ b 'c  --  /* d */'"),
+        "a b 'c  --  /* d */'",
+        "whitespace collapsing preserves literal spacing and comments markers",
+    )
+    _assert_equal(
+        _strip_outer_parens("(('a''))b'))"),
+        "'a''))b'",
+        "outer paren stripping skips doubled quotes",
+    )
+    _assert_equal(
+        _strip_outer_parens("('foo)')"),
+        "'foo)'",
+        "outer paren stripping ignores parens inside literal",
+    )
+    _assert_equal(
+        _strip_outer_parens("'foo(bar)'"),
+        "'foo(bar)'",
+        "outer paren stripping does not alter literal-only value",
+    )
+    literal_canonical = canonical_check_expression("state = 'foo::text'", pg_side=False)
+    _assert_equal(
+        literal_canonical,
+        canonical_check_expression("((state)::text = 'foo::text'::text)", pg_side=True),
+        "CHECK literal with :: matches after PG casts are stripped",
+    )
+    _assert_equal(
+        literal_canonical,
+        "EQ(ID:state,LIT:'foo::text')",
+        "CHECK literal with :: is preserved exactly",
+    )
+    doubled_literal_canonical = canonical_check_expression(
+        "state = 'it''s -- not /* comment */'", pg_side=False
+    )
+    _assert_equal(
+        doubled_literal_canonical,
+        canonical_check_expression(
+            "CHECK (((state)::text = 'it''s -- not /* comment */'::text))",
+            pg_side=True,
+        ),
+        "CHECK literal with doubled quotes and comment markers matches",
+    )
+    _assert_equal(
+        doubled_literal_canonical,
+        "EQ(ID:state,LIT:'it''s -- not /* comment */')",
+        "CHECK doubled-quoted literal rendered intact",
+    )
     _assert_raises_schema_error(
         lambda: canonical_sqlite_type("UNKNOWN_TYPE"),
         "unknown SQLite type fails closed",
@@ -1956,6 +2599,171 @@ def _test_sqlite_fixture_extraction() -> None:
         conn.close()
 
 
+def _test_unsupported_attributes_fail_closed() -> None:
+    sqlite_rejections = [
+        (
+            "SQLite column COLLATE",
+            "CREATE TABLE t (id TEXT PRIMARY KEY, value TEXT COLLATE NOCASE);",
+        ),
+        (
+            "SQLite foreign-key MATCH FULL",
+            "CREATE TABLE p (id TEXT PRIMARY KEY); "
+            "CREATE TABLE c (id TEXT, pid TEXT REFERENCES p(id) MATCH FULL);",
+        ),
+        (
+            "SQLite deferrable foreign key",
+            "CREATE TABLE p (id TEXT PRIMARY KEY); "
+            "CREATE TABLE c (id TEXT, pid TEXT REFERENCES p(id) "
+            "DEFERRABLE INITIALLY DEFERRED);",
+        ),
+        (
+            "SQLite DESC index",
+            "CREATE TABLE t (id TEXT PRIMARY KEY, value TEXT); "
+            "CREATE INDEX t_desc_idx ON t(value DESC);",
+        ),
+        (
+            "SQLite collated index",
+            "CREATE TABLE t (id TEXT PRIMARY KEY, value TEXT); "
+            "CREATE INDEX t_nocase_idx ON t(value COLLATE NOCASE);",
+        ),
+        (
+            "SQLite DESC primary key",
+            "CREATE TABLE t (id TEXT, value TEXT, PRIMARY KEY(id DESC));",
+        ),
+        (
+            "SQLite collated primary key",
+            "CREATE TABLE t (id TEXT, value TEXT, PRIMARY KEY(value COLLATE NOCASE));",
+        ),
+        (
+            "SQLite generated column",
+            "CREATE TABLE t (id TEXT PRIMARY KEY, value TEXT, "
+            "derived TEXT GENERATED ALWAYS AS (value || 'x') STORED);",
+        ),
+        (
+            "SQLite AUTOINCREMENT",
+            "CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT);",
+        ),
+        (
+            "SQLite WITHOUT ROWID",
+            "CREATE TABLE t (id TEXT PRIMARY KEY) WITHOUT ROWID;",
+        ),
+    ]
+    for label, script in sqlite_rejections:
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.executescript(script)
+            _assert_raises_schema_error(
+                lambda conn=conn: extract_sqlite_schema_from_connection(conn),
+                label,
+            )
+        finally:
+            conn.close()
+
+    _assert_raises_schema_error(
+        lambda: _validate_sqlite_table_attributes(
+            "t", "CREATE TABLE t (id TEXT UNIQUE DEFERRABLE)"
+        ),
+        "SQLite unique DEFERRABLE rejected",
+    )
+    _assert_raises_schema_error(
+        lambda: _validate_sqlite_table_attributes(
+            "t", "CREATE TABLE t (id TEXT CHECK (id <> '') NOT VALID)"
+        ),
+        "SQLite CHECK NOT VALID rejected",
+    )
+    _assert_raises_schema_error(
+        lambda: _validate_sqlite_table_attributes(
+            "t", "CREATE TABLE t (id TEXT, CHECK (id <> '') NO INHERIT)"
+        ),
+        "SQLite CHECK NO INHERIT rejected",
+    )
+    _assert_raises_schema_error(
+        lambda: _validate_sqlite_index_attributes(
+            "t",
+            "i",
+            "CREATE INDEX i ON t(value NULLS FIRST)",
+            [(0, 0, "value", 0, "BINARY", 1)],
+        ),
+        "SQLite explicit NULLS ordering rejected",
+    )
+
+    valid_index = {
+        "table_name": "t",
+        "index_name": "idx",
+        "is_valid": True,
+        "has_expressions": False,
+        "has_included_columns": False,
+        "nulls_not_distinct": False,
+        "access_method": "btree",
+        "has_nondefault_sort_or_nulls": False,
+        "has_nondefault_opclass": False,
+        "has_nondefault_collation": False,
+        "is_immediate": True,
+        "columns": "a",
+    }
+    _validate_postgres_index_attributes(valid_index)
+    for field, value, label in (
+        ("has_nondefault_sort_or_nulls", True, "PostgreSQL index sort/NULLS ordering"),
+        ("has_nondefault_opclass", True, "PostgreSQL index opclass"),
+        ("has_nondefault_collation", True, "PostgreSQL index collation"),
+        ("is_immediate", False, "PostgreSQL non-immediate index"),
+        ("nulls_not_distinct", True, "PostgreSQL NULLS NOT DISTINCT index"),
+        ("access_method", "hash", "PostgreSQL non-btree index"),
+    ):
+        row = {**valid_index, field: value}
+        _assert_raises_schema_error(
+            lambda row=row: _validate_postgres_index_attributes(row),
+            label,
+        )
+
+    valid_fk = {
+        "table_name": "t",
+        "constraint_name": "fk",
+        "match_type": "s",
+        "deferrable": False,
+        "deferred": False,
+    }
+    _validate_postgres_foreign_key_attributes(valid_fk)
+    for field, value, label in (
+        ("match_type", "f", "PostgreSQL FK MATCH FULL"),
+        ("match_type", "p", "PostgreSQL FK MATCH PARTIAL"),
+        ("deferrable", True, "PostgreSQL deferrable FK"),
+        ("deferred", True, "PostgreSQL initially deferred FK"),
+    ):
+        row = {**valid_fk, field: value}
+        _assert_raises_schema_error(
+            lambda row=row: _validate_postgres_foreign_key_attributes(row),
+            label,
+        )
+
+    valid_constraint = {
+        "table_name": "t",
+        "constraint_name": "c",
+        "constraint_type": "u",
+        "validated": True,
+        "no_inherit": False,
+        "deferrable": False,
+        "deferred": False,
+    }
+    _validate_postgres_constraint_attributes(valid_constraint)
+    for field, value, label in (
+        ("validated", False, "PostgreSQL NOT VALID constraint"),
+        ("deferrable", True, "PostgreSQL deferrable unique constraint"),
+        ("deferred", True, "PostgreSQL initially deferred unique constraint"),
+    ):
+        row = {**valid_constraint, field: value}
+        _assert_raises_schema_error(
+            lambda row=row: _validate_postgres_constraint_attributes(row),
+            label,
+        )
+    _assert_raises_schema_error(
+        lambda: _validate_postgres_constraint_attributes(
+            {**valid_constraint, "constraint_type": "c", "no_inherit": True}
+        ),
+        "PostgreSQL NO INHERIT CHECK",
+    )
+
+
 def _test_allowlist_validation() -> None:
     valid_entries = {
         "schema_version": 1,
@@ -2032,6 +2840,14 @@ def _test_allowlist_validation() -> None:
             (
                 "unsupported schema_version",
                 {"schema_version": 2, "entries": []},
+            ),
+            (
+                "boolean schema_version",
+                {"schema_version": True, "entries": []},
+            ),
+            (
+                "floating-point schema_version",
+                {"schema_version": 1.0, "entries": []},
             ),
             (
                 "unknown top-level field",
@@ -2190,17 +3006,67 @@ def _test_real_sqlite_migration_extraction() -> None:
     )
 
 
+def _normalize_runtime_schema_sql(sql: str) -> str:
+    collapsed = _collapse_sql_whitespace(sql)
+    collapsed = re.sub(
+        r"^(CREATE\s+(?:TABLE|INDEX|TRIGGER))\s+IF\s+NOT\s+EXISTS\s+",
+        r"\1 ",
+        collapsed,
+        flags=re.I,
+    )
+    return collapsed.rstrip(";").strip()
+
+
+def _test_runtime_schema_mirror() -> None:
+    if not RUNTIME_SCHEMA_SOURCE.is_file():
+        raise AssertionError(
+            f"self-test failed: runtime schema source missing: {RUNTIME_SCHEMA_SOURCE}"
+        )
+    source = RUNTIME_SCHEMA_SOURCE.read_text(encoding="utf-8")
+    match = re.search(
+        r"pub\(super\) async fn migrate_operation_resource_scope\b.*?"
+        r"(?=\n///|\n#\[|\npub\()",
+        source,
+        re.S,
+    )
+    if not match:
+        raise AssertionError(
+            "self-test failed: migrate_operation_resource_scope not found in core.rs"
+        )
+    fragment = match.group(0)
+    candidates = re.findall(r'r#"(.*?)"#', fragment, re.S)
+    candidates.extend(re.findall(r'"((?:\\.|[^"\\])*)"', fragment))
+    rust_create_statements = {
+        _normalize_runtime_schema_sql(candidate)
+        for candidate in candidates
+        if candidate.lstrip().lower().startswith("create ")
+    }
+    expected_statements = {
+        _normalize_runtime_schema_sql(statement)
+        for statement in SQLITE_RUNTIME_SCHEMA_STATEMENTS
+    }
+    _assert_equal(
+        rust_create_statements,
+        expected_statements,
+        "runtime operations rebuild/triggers mirror matches core.rs CREATE statements",
+    )
+
+
 def run_self_test() -> int:
     _test_normalization()
     _test_comparator_fail_closed()
     _test_allowlist_validation()
     _test_sqlite_fixture_extraction()
+    _test_unsupported_attributes_fail_closed()
     _test_injected_migration_mismatch()
     _test_real_sqlite_migration_extraction()
+    _test_runtime_schema_mirror()
     print(
-        "Store schema parity self-test PASS: normalization, fail-closed column/constraint/"
-        "index/check/table mutations, allow-list validation, deliberately mismatched migration "
-        "fixtures, stale allow-list detection, and SQLite extraction verified without PostgreSQL."
+        "Store schema parity self-test PASS: normalization, quote-aware SQL literals, "
+        "fail-closed column/constraint/index/check/table mutations, unsupported attribute "
+        "rejection, allow-list validation, deliberately mismatched migration fixtures, stale "
+        "allow-list detection, SQLite extraction, and runtime schema mirror drift verified "
+        "without PostgreSQL."
     )
     return 0
 

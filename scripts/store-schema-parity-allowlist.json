@@ -19,31 +19,31 @@
     {
       "key": "check:postgres_only:agent_commands:AND(GTE(CALL(length;ID:agent_epoch),NUM:1),LTE(CALL(length;ID:agent_epoch),NUM:256))",
       "classification": "known_schema_gap",
-      "rationale": "PostgreSQL constrains agent_commands.agent_epoch to 1..256 bytes; the SQLite agent_commands schema (migration 0006 and the 0058 rebuild) does not carry this CHECK.",
+      "rationale": "PostgreSQL constrains agent_commands.agent_epoch to 1..256 characters; the SQLite agent_commands schema (migration 0006 and the 0058 rebuild) does not carry this CHECK.",
       "follow_up": "Add the matching SQLite CHECK in a reviewed migration/rebuild or remove the PostgreSQL CHECK, with boundary tests on both adapters."
     },
     {
       "key": "check:postgres_only:agent_commands:AND(GTE(CALL(length;ID:agent_id),NUM:1),LTE(CALL(length;ID:agent_id),NUM:128))",
       "classification": "known_schema_gap",
-      "rationale": "PostgreSQL constrains agent_commands.agent_id to 1..128 bytes; the SQLite agent_commands schema does not carry this CHECK.",
+      "rationale": "PostgreSQL constrains agent_commands.agent_id to 1..128 characters; the SQLite agent_commands schema does not carry this CHECK.",
       "follow_up": "Add the matching SQLite CHECK in a reviewed migration/rebuild or remove the PostgreSQL CHECK, with boundary tests on both adapters."
     },
     {
       "key": "check:postgres_only:agent_commands:AND(GTE(CALL(length;ID:command_id),NUM:1),LTE(CALL(length;ID:command_id),NUM:128))",
       "classification": "known_schema_gap",
-      "rationale": "PostgreSQL constrains agent_commands.command_id to 1..128 bytes; the SQLite agent_commands schema does not carry this CHECK.",
+      "rationale": "PostgreSQL constrains agent_commands.command_id to 1..128 characters; the SQLite agent_commands schema does not carry this CHECK.",
       "follow_up": "Add the matching SQLite CHECK in a reviewed migration/rebuild or remove the PostgreSQL CHECK, with boundary tests on both adapters."
     },
     {
       "key": "check:postgres_only:agent_commands:AND(GTE(CALL(length;ID:idempotency_key),NUM:1),LTE(CALL(length;ID:idempotency_key),NUM:128))",
       "classification": "known_schema_gap",
-      "rationale": "PostgreSQL constrains agent_commands.idempotency_key to 1..128 bytes; the SQLite agent_commands schema does not carry this CHECK.",
+      "rationale": "PostgreSQL constrains agent_commands.idempotency_key to 1..128 characters; the SQLite agent_commands schema does not carry this CHECK.",
       "follow_up": "Add the matching SQLite CHECK in a reviewed migration/rebuild or remove the PostgreSQL CHECK, with boundary tests on both adapters."
     },
     {
       "key": "check:postgres_only:agent_commands:EQ(CALL(length;ID:payload_fingerprint_sha256),NUM:64)",
       "classification": "known_schema_gap",
-      "rationale": "PostgreSQL requires agent_commands.payload_fingerprint_sha256 to be 64 bytes; the SQLite agent_commands schema does not carry this CHECK.",
+      "rationale": "PostgreSQL requires agent_commands.payload_fingerprint_sha256 to be 64 characters; the SQLite agent_commands schema does not carry this CHECK.",
       "follow_up": "Add the matching SQLite CHECK in a reviewed migration/rebuild or remove the PostgreSQL CHECK, with boundary tests on both adapters."
     },
     {

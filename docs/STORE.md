@@ -86,6 +86,16 @@ triggers are installed. For PostgreSQL it creates a uniquely named disposable
 database, applies the migration tree, reads the catalog, and drops the
 disposable database in a `finally` path.
 
+This is direct SQL application, not an execution of the SQLx migrators. The
+SQLite path opens a Python `sqlite3` connection in autocommit mode, enables
+foreign keys, and feeds each migration file to `executescript`; the PostgreSQL
+path runs `psql -f` for each file with its normal autocommit behavior. Neither
+path creates or validates `_sqlx_migrations`, computes migration checksums, or
+reproduces SQLx transaction boundaries, SQLx handling of migration directives,
+or SQLite's legacy checksum normalization. Runtime migration behavior remains
+owned and tested by the SQLx adapters; this gate checks the resulting schema
+structure only.
+
 The PostgreSQL admin URL is selected from, in order:
 `--postgres-admin-url`, `O3K_SCHEMA_PARITY_ADMIN_URL`, `O3K_DATABASE_URL`, or
 `postgresql:///postgres`. The script only creates and drops a random
@@ -99,14 +109,17 @@ Fail-closed self-test (no PostgreSQL required):
 python3 scripts/check-store-schema-parity.py --self-test
 ```
 
-The self-test exercises type/default/expression normalization, fail-closed
-comparator mutations (missing/extra column, type, nullability, default, primary
-key, unique constraint, index, foreign-key presence/action, CHECK, table),
+The self-test exercises type/default/expression normalization (including
+quote-aware handling of `::`, comment markers, and doubled quotes inside string
+literals), fail-closed comparator mutations (missing/extra column, type,
+nullability, default, primary key, unique constraint, index, foreign-key
+presence/action, CHECK, table), unsupported-attribute rejection, strict
 allow-list validation, stale allow-list entries, SQLite catalog extraction, and
 synthetic migration fixtures with a deliberately injected column mismatch and a
 deliberately changed CHECK constraint. It also applies the real SQLite
 migration tree to verify that extraction and the runtime `operations` rebuild
-still succeed.
+still succeed, and checks that the mirrored runtime CREATE statements still
+match the raw SQL in `sqlite/core.rs`.
 
 CI runs both commands in the `rust` job of `.github/workflows/ci.yml` against
 the configured PostgreSQL 16.4 service before the main test suite. The workflow
@@ -145,17 +158,56 @@ column/predicate signature rather than by origin.
 
 Unknown column types, unsupported CHECK/predicate syntax, PostgreSQL
 expression or included-column indexes, non-btree indexes, `NULLS NOT DISTINCT`
-indexes, generated/identity columns, and unsupported constraint types fail the
-check instead of being ignored. Trigger bodies and procedural functions are
-dialect-specific enforcement and are outside this mechanical structural gate;
-if `migrate_operation_resource_scope` changes the SQLite runtime schema, update
-`_apply_sqlite_runtime_schema` in the checker in the same change.
+indexes, generated/identity/hidden columns, unsupported SQLite table options
+(`AUTOINCREMENT`, `WITHOUT ROWID`, `STRICT`, per-constraint `ON CONFLICT`), and
+unsupported constraint types fail the check instead of being ignored. Material
+attributes that are not part of the compared structural signature also fail
+closed rather than being silently dropped: non-default index sort direction or
+explicit NULLS ordering, index operator-class or collation differences,
+non-default column collations, foreign-key MATCH type or deferrability, CHECK
+`NOT VALID`/`NO INHERIT`, and deferrable unique/primary constraints. Current
+migrations use only the supported defaults, so a migration introducing one of
+these constructs must extend the extractor/comparison or receive an explicit
+reviewed decision rather than passing unnoticed.
+
+Trigger bodies and procedural functions are dialect-specific enforcement and
+are outside this mechanical structural gate. The runtime
+`operations`/`agent_commands` triggers installed by
+`migrate_operation_resource_scope` are mirrored in the checker's SQLite runtime
+schema and drift-checked by the self-test, but their trigger bodies are not
+structurally compared across adapters.
+
+### Runtime schema mirror and limitations
+
+The SQLite runtime schema mirror in the checker is maintained manually as the
+named SQL constants plus `_apply_sqlite_runtime_schema` and
+`_sqlite_trigger_if_not_exists`. The self-test performs a practical drift check:
+it reads `migrate_operation_resource_scope` from `sqlite/core.rs`, extracts the
+quoted SQL strings that begin with `CREATE`, normalizes whitespace and
+`IF NOT EXISTS`, and compares that set with the checker's mirrored CREATE
+statements. This catches added, removed, or changed runtime table/index/trigger
+definitions in that function during `--self-test`.
+
+The drift check is textual and deliberately narrow. It does not execute the
+Rust runtime, validate the Rust rebuild's non-CREATE statements (`INSERT`,
+`DROP`, `ALTER`, transaction/integrity handling), or prove that the Python
+mirror's conditional branches are behaviorally identical. If
+`migrate_operation_resource_scope` changes non-CREATE rebuild logic or the
+mirror's branches, update `_apply_sqlite_runtime_schema` in the same change and
+keep the self-test passing. Likewise, trigger/function bodies outside the
+mirrored runtime operations rebuild remain outside the structural parity gate.
+
+The live check is also not a migration-upgrade or runtime-behavior test: it
+starts from fresh databases and does not exercise upgrades from older store
+files, SQLx migration metadata/checksums, transaction rollback semantics, or
+runtime data backfills.
 
 ### Allow-list and update procedure
 
 The explicit allow-list is
-`scripts/store-schema-parity-allowlist.json`. It has `schema_version: 1` and an
-`entries` list. Each entry has an exact comparison key, a `classification`
+`scripts/store-schema-parity-allowlist.json`. It has an integer
+`schema_version: 1` (JSON booleans and floats are rejected) and an `entries`
+list. Each entry has an exact comparison key, a `classification`
 (`intended_dialect_difference` or `known_schema_gap`), and a non-empty
 `rationale`; `known_schema_gap` entries also require a non-empty `follow_up`.
 Unknown fields, duplicate allow-list keys, invalid classifications, missing
@@ -172,8 +224,10 @@ To update schema parity:
 1. Change the migration tree(s) normally. Do not hand-edit the allow-list to
    paper over an unintended migration divergence.
 2. If the SQLite runtime schema step in `sqlite/core.rs` changes, update the
-   mirrored runtime schema in `scripts/check-store-schema-parity.py` and the
-   self-test fixtures together.
+   mirrored runtime schema constants/branches in
+   `scripts/check-store-schema-parity.py` and the self-test fixtures together.
+   `--self-test` fails if the mirrored CREATE statements drift from the raw
+   SQL in `migrate_operation_resource_scope`.
 3. Run `python3 scripts/check-store-schema-parity.py --self-test`.
 4. Run the live check with PostgreSQL available, for example:
    ```bash
