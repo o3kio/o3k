@@ -80,11 +80,26 @@ if bash "$CHECKER" "$WORK_DIR/does-not-exist" >/dev/null 2>&1; then
   exit 1
 fi
 
+# Full bundle verification also requires an executable bin/o3k that rejects
+# the A10 dispatch probe. Build a minimal fixture dispatching like production.
+printf '%s\n' \
+  '#include <stdio.h>' \
+  '#include <string.h>' \
+  'int main(int argc, char **argv) {' \
+  '  if (argc > 1 && strcmp(argv[1], "recovery-migrate-v2") == 0) {' \
+  '    fputs("error: unrecognized subcommand '\''recovery-migrate-v2'\''\n", stderr);' \
+  '    return 2;' \
+  '  }' \
+  '  return 0;' \
+  '}' >"$WORK_DIR/dispatch.c"
+gcc -o "$WORK_DIR/dispatch" "$WORK_DIR/dispatch.c"
+
 # verify-release-bundle.sh wiring: a bundle whose bin/ holds a binary above
 # the glibc floor must be rejected; a compliant bundle must pass.
 BUNDLE_DIR="$WORK_DIR/bundle"
 mkdir -p "$BUNDLE_DIR/bin" "$BUNDLE_DIR/docs"
 printf 'documentation\n' >"$BUNDLE_DIR/docs/README"
+cp "$WORK_DIR/dispatch" "$BUNDLE_DIR/bin/o3k"
 regenerate_checksums() {
   (cd "$BUNDLE_DIR" && find . -type f ! -name SHA256SUMS -print0 | sort -z \
     | xargs -0 sha256sum >SHA256SUMS)

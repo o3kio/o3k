@@ -74,6 +74,17 @@ if [[ "$VERIFY_MODE" == --integrity-only ]]; then
   exit 0
 fi
 
+# Full verification must inspect the baseline release binaries even when a
+# bundle is partial or `bin/` contains only non-executable files. Partial
+# checksum-only validation belongs to --integrity-only.
+for required_binary in o3k o3kd; do
+  required_path="$BUNDLE_DIR/bin/$required_binary"
+  if [[ ! -f "$required_path" || ! -x "$required_path" ]]; then
+    echo "release bundle is missing required executable bin/$required_binary: $required_path" >&2
+    exit 2
+  fi
+done
+
 # Release binaries must execute on every advertised target. Debian 12
 # (bookworm) ships glibc 2.36, so a binary requiring newer glibc symbols
 # (e.g. GLIBC_2.38/2.39 from an Ubuntu 24.04 host build) fails at exec on the
@@ -81,24 +92,16 @@ fi
 # baseline instead (scripts/build-release-binaries-debian12.sh). The baseline
 # check skips non-ELF files, so scripts and documentation in the bundle are
 # unaffected.
-if [[ -d "$BUNDLE_DIR/bin" ]]; then
-  release_binaries=()
-  while IFS= read -r -d '' binary; do
-    release_binaries+=("$binary")
-  done < <(find "$BUNDLE_DIR/bin" -maxdepth 1 -type f -perm /111 -print0 | sort -z)
-  if [[ -f "$BUNDLE_DIR/bin/o3k" ]]; then
-    bash "$SCRIPT_DIR/check-a10-publisher-disabled.sh" "$BUNDLE_DIR/bin/o3k" "${release_binaries[@]}"
-  fi
-  if (( ${#release_binaries[@]} > 0 )); then
-    bash "$SCRIPT_DIR/check-fault-injection-disabled.sh" "${release_binaries[@]}"
-  fi
-  BINARIES=()
-  while IFS= read -r -d '' binary; do
-    BINARIES+=("$binary")
-  done < <(find "$BUNDLE_DIR/bin" -maxdepth 1 -type f -print0)
-  if (( ${#BINARIES[@]} > 0 )); then
-    bash "$SCRIPT_DIR/check-glibc-baseline.sh" "${BINARIES[@]}"
-  fi
-fi
+release_binaries=()
+while IFS= read -r -d '' binary; do
+  release_binaries+=("$binary")
+done < <(find "$BUNDLE_DIR/bin" -maxdepth 1 -type f -perm /111 -print0 | sort -z)
+bash "$SCRIPT_DIR/check-a10-publisher-disabled.sh" "$BUNDLE_DIR/bin/o3k" "${release_binaries[@]}"
+bash "$SCRIPT_DIR/check-fault-injection-disabled.sh" "${release_binaries[@]}"
+BINARIES=()
+while IFS= read -r -d '' binary; do
+  BINARIES+=("$binary")
+done < <(find "$BUNDLE_DIR/bin" -maxdepth 1 -type f -print0)
+bash "$SCRIPT_DIR/check-glibc-baseline.sh" "${BINARIES[@]}"
 
 echo "verified release bundle integrity: $BUNDLE_DIR"

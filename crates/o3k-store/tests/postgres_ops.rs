@@ -1,5 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+//! Destructive PostgreSQL integration tests.
+//!
+//! Run with `--all-features` (or `--features fault-injection`), a dedicated
+//! test database in `O3K_DATABASE_URL`, and `O3K_TEST_DATABASE_PURPOSE`
+//! (`workspace`, `endpoint`, or `p13`). Default builds compile fail-closed
+//! destructive-helper stubs; setting `O3K_DATABASE_URL` without the feature
+//! fails explicitly below instead of resetting a database.
+
 use sqlx::{Connection, postgres::PgConnection};
 use std::env;
 use std::net::Ipv4Addr;
@@ -15,9 +23,18 @@ use o3k_store::{
     PostgresStore, QuotaRepository, ResourceRecord, StoreError, SubnetRecord,
 };
 
+const SKIP_DETAIL: &str = "O3K_DATABASE_URL is not set (destructive PostgreSQL tests also require --all-features or --features fault-injection)";
+
 async fn prepare_test_database(database_url: &str) -> Option<PgConnection> {
-    o3k_store::conformance::assert_destructive_postgres_test_database(database_url)
-        .expect("destructive PostgreSQL test database must have the expected purpose");
+    o3k_store::conformance::assert_destructive_postgres_test_database(database_url).unwrap_or_else(
+        |error| {
+            panic!(
+                "destructive PostgreSQL test database guard rejected the configured database: \
+                 {error}; run with --all-features or --features fault-injection and set \
+                 O3K_TEST_DATABASE_PURPOSE for a dedicated test database"
+            )
+        },
+    );
     let mut database_guard = PgConnection::connect(database_url).await.ok()?;
     sqlx::query("SELECT pg_advisory_lock(hashtextextended('o3k-shared-test-database', 0))")
         .execute(&mut database_guard)
@@ -46,7 +63,7 @@ async fn test_postgres_agent_command_resource_is_operation_fenced() {
     let (database_url, store, _database_guard) = match get_test_store().await {
         Some(test_store) => test_store,
         None => {
-            eprintln!("Skipping PostgreSQL agent-command scope test: O3K_DATABASE_URL unavailable");
+            eprintln!("Skipping PostgreSQL agent-command scope test: {SKIP_DETAIL}");
             return;
         }
     };
@@ -118,7 +135,7 @@ async fn test_postgres_backup_and_restore() {
     let (db_url, store, _database_guard) = match get_test_store().await {
         Some(pair) => pair,
         None => {
-            eprintln!("Skipping test_postgres_backup_and_restore: no Postgres instance available");
+            eprintln!("Skipping test_postgres_backup_and_restore: {SKIP_DETAIL}");
             return;
         }
     };
@@ -388,9 +405,7 @@ async fn test_postgres_error_mapping_and_no_leakage() {
     let (_db_url, store, _database_guard) = match get_test_store().await {
         Some(pair) => pair,
         None => {
-            eprintln!(
-                "Skipping test_postgres_error_mapping_and_no_leakage: no Postgres instance available"
-            );
+            eprintln!("Skipping test_postgres_error_mapping_and_no_leakage: {SKIP_DETAIL}");
             return;
         }
     };
@@ -423,9 +438,7 @@ async fn test_postgres_error_mapping_and_no_leakage() {
 #[tokio::test]
 async fn test_postgres_placement_hierarchy_conformance() {
     let Some((_db_url, store, _database_guard)) = get_test_store().await else {
-        eprintln!(
-            "Skipping test_postgres_placement_hierarchy_conformance: no Postgres instance available"
-        );
+        eprintln!("Skipping test_postgres_placement_hierarchy_conformance: {SKIP_DETAIL}");
         return;
     };
     let inventory = [PlacementInventoryRecord {
@@ -495,7 +508,7 @@ async fn test_postgres_placement_hierarchy_conformance() {
 async fn test_postgres_provider_metadata_is_atomic_with_inventory_publication() {
     let Some((_db_url, store, _database_guard)) = get_test_store().await else {
         eprintln!(
-            "Skipping test_postgres_provider_metadata_is_atomic_with_inventory_publication: no Postgres instance available"
+            "Skipping test_postgres_provider_metadata_is_atomic_with_inventory_publication: {SKIP_DETAIL}"
         );
         return;
     };

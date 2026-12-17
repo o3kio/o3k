@@ -99,7 +99,9 @@ impl PostgresStore {
     #[cfg(not(any(test, feature = "fault-injection")))]
     pub async fn clean_tables_for_testing(&self) -> Result<(), StoreError> {
         Err(StoreError::Corrupt(
-            "destructive PostgreSQL test helpers are disabled in this build".into(),
+            "destructive PostgreSQL test helpers are disabled in this build; enable the \
+             fault-injection feature for test or evidence builds"
+                .into(),
         ))
     }
 

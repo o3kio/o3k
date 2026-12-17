@@ -44,7 +44,11 @@ pub fn assert_destructive_postgres_test_database(database_url: &str) -> Result<(
 
 #[cfg(not(any(test, feature = "fault-injection")))]
 pub fn assert_destructive_postgres_test_database(_database_url: &str) -> Result<(), String> {
-    Err("destructive PostgreSQL test helpers are disabled in this build".to_owned())
+    Err(
+        "destructive PostgreSQL test helpers are disabled in this build; enable the \
+         fault-injection feature for test or evidence builds"
+            .to_owned(),
+    )
 }
 
 pub fn assert_destructive_postgres_test_database_name(

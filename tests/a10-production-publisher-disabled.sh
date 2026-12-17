@@ -60,7 +60,7 @@ int main(int argc, char **argv) {
 }
 EOF
 cc -O2 -o "$PACKAGE/bin/o3k" "$WORK_DIR/o3k-dispatch-fixture.c"
-printf 'placeholder\n' >"$PACKAGE/bin/o3kd"
+cp "$PACKAGE/bin/o3k" "$PACKAGE/bin/o3kd"
 (cd "$PACKAGE" && find . -type f ! -name SHA256SUMS -print0 | sort -z \
   | xargs -0 sha256sum >"$WORK_DIR/SHA256SUMS.generated")
 mv "$WORK_DIR/SHA256SUMS.generated" "$PACKAGE/SHA256SUMS"
