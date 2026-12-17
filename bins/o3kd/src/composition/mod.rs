@@ -1898,6 +1898,7 @@ pub async fn build_composition_with_guard(
         std::sync::Arc::new(crate::native_adapters::GovernanceAdminAdapter {
             store: native_api_store.clone(),
             identity: governance_identity.clone(),
+            password_hash_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
         });
     let storage_intent_epoch = storage_intent_epoch(&controller_epoch);
     let mut storage_fence_for_drain = None;

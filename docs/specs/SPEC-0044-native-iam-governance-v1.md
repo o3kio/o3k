@@ -159,8 +159,11 @@ keys for verification only. Removing a previous key retires its tokens.
 Governance project-token replay remains bound to the active key identity: a
 token accepted through a previous verification key still validates for ordinary
 requests, but replay extraction/reconstruction fails closed rather than
-minting or replaying under a changed active key. No RS256/ES256, public-key, or
-JWKS distribution behavior is claimed.
+minting or replaying under a changed active key. Tokens issued before the
+`kid` requirement lack a `kid` header and are rejected fail-closed after
+upgrade; rolling upgrades may therefore produce intermittent 401 responses for
+pre-change tokens until clients drain or re-authenticate within the configured
+TTL. No RS256/ES256, public-key, or JWKS distribution behavior is claimed.
 
 The selected Keystone compatibility profile continues to list
 `token-revocation` under `unsupported_operations`; this is an explicit EA

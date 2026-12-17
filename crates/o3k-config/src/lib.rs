@@ -669,11 +669,15 @@ fn value_from_env(environment: &[(String, String)], name: &str) -> Option<String
 
 fn list_from_env(environment: &[(String, String)], name: &str) -> Option<Vec<String>> {
     let raw = value_from_env(environment, name)?;
-    if raw.trim().is_empty() {
-        return Some(Vec::new());
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        // An empty or whitespace-only environment value is treated as unset so
+        // it neither clears a file/CLI value nor bypasses list validation.
+        return None;
     }
     Some(
-        raw.split(',')
+        trimmed
+            .split(',')
             .map(|value| value.trim().to_owned())
             .collect(),
     )
@@ -927,6 +931,61 @@ mod tests {
         )?;
         assert_eq!(
             cli_overrides_env_and_file
+                .token_verification_keys()
+                .iter()
+                .map(|key| key.expose())
+                .collect::<Vec<_>>(),
+            [third]
+        );
+        fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn empty_or_whitespace_token_verification_keys_env_preserves_file_values()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let first = "first-previous-signing-key-with-at-least-32-bytes";
+        let second = "second-previous-signing-key-with-at-least-32-bytes";
+        let third = "third-previous-signing-key-with-at-least-32-bytes";
+        let path = PathBuf::from(format!(
+            "/tmp/o3k-config-verification-keys-empty-env-{}-{}.toml",
+            std::process::id(),
+            1
+        ));
+        fs::write(
+            &path,
+            format!("token_verification_keys = ['{first}', '{second}']\n"),
+        )?;
+        for empty_value in ["", "   ", "\t \n "] {
+            let config = Config::from_sources(
+                [
+                    "o3kd".to_owned(),
+                    "--config".to_owned(),
+                    path.display().to_string(),
+                ],
+                env(&[("O3K_TOKEN_VERIFICATION_KEYS", empty_value)]),
+            )?;
+            assert_eq!(
+                config
+                    .token_verification_keys()
+                    .iter()
+                    .map(|key| key.expose())
+                    .collect::<Vec<_>>(),
+                [first, second],
+                "empty/whitespace env value {empty_value:?} must behave as unset"
+            );
+        }
+
+        let env_overrides_file = Config::from_sources(
+            [
+                "o3kd".to_owned(),
+                "--config".to_owned(),
+                path.display().to_string(),
+            ],
+            env(&[("O3K_TOKEN_VERIFICATION_KEYS", third)]),
+        )?;
+        assert_eq!(
+            env_overrides_file
                 .token_verification_keys()
                 .iter()
                 .map(|key| key.expose())

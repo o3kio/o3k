@@ -81,11 +81,21 @@ in a protected environment or secret manager.
 accepted only for verifying unexpired tokens during rotation. In TOML it is an
 array; in the environment it is comma-separated; on the command line repeat
 `--token-verification-key`. Each key must be at least 32 bytes and must not
-contain a newline. To rotate, move the old active key into the verification-key
-list, configure the new key as `token_signing_key`, restart, and remove the old
-verification key after the maximum token TTL (one hour in the bootstrap
-profile). O3K issues symmetric HS256 JWTs carrying a `kid` SHA-256 fingerprint
-of the active key; asymmetric signing and JWKS publication are not supported.
+contain a newline. An empty or whitespace-only `O3K_TOKEN_VERIFICATION_KEYS`
+environment value is treated as unset and does not clear keys configured in the
+TOML file; non-empty environment values override file values as usual. To
+rotate, move the old active key into the verification-key list, configure the
+new key as `token_signing_key`, restart, and remove the old verification key
+after the maximum token TTL (one hour in the bootstrap profile). O3K issues
+symmetric HS256 JWTs carrying a `kid` SHA-256 fingerprint of the active key;
+asymmetric signing and JWKS publication are not supported.
+
+Tokens issued by releases that predate the `kid` requirement have no `kid`
+header and are rejected fail-closed after upgrade; verification never accepts
+kid-less tokens. During a rolling upgrade, requests can reach either an older
+or an upgraded replica, so pre-change tokens may yield intermittent 401
+responses until clients re-authenticate. Drain in-flight sessions or wait out
+the maximum token TTL (one hour in the bootstrap profile) around the rollout.
 Immediate token revocation (`DELETE /v3/auth/tokens`) remains unsupported in the
 compatibility profile; tokens are TTL-bounded (see SPEC-0044).
 

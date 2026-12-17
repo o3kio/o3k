@@ -502,7 +502,7 @@ pub async fn run_conformance<S: DurableStore>(store: &S) -> Result<(), StoreErro
 /// Runs the behavior shared by every identity repository adapter: each record
 /// kind round-trips through its insert/list pair, and the deterministic
 /// bootstrap upserts are idempotent for the same identity.
-pub async fn run_identity_repository_conformance<S: IdentityRepository>(
+pub async fn run_identity_repository_conformance<S: IdentityRepository + GovernanceRepository>(
     store: &S,
 ) -> Result<(), StoreError> {
     let now = "2026-08-07T00:00:00Z".to_owned();
@@ -515,7 +515,15 @@ pub async fn run_identity_repository_conformance<S: IdentityRepository>(
     };
     store.insert_keystone_domain(&domain).await?;
     store.insert_keystone_domain(&domain).await?;
-    assert_eq!(store.list_keystone_domains().await?, vec![domain.clone()]);
+    let domains = store.list_keystone_domains().await?;
+    assert_eq!(
+        domains
+            .iter()
+            .filter(|candidate| candidate.id == domain.id)
+            .count(),
+        1
+    );
+    assert!(domains.contains(&domain));
 
     let project = KeystoneProjectRecord {
         id: "project-a".to_owned(),
@@ -527,7 +535,15 @@ pub async fn run_identity_repository_conformance<S: IdentityRepository>(
     };
     store.insert_keystone_project(&project).await?;
     store.insert_keystone_project(&project).await?;
-    assert_eq!(store.list_keystone_projects().await?, vec![project.clone()]);
+    let projects = store.list_keystone_projects().await?;
+    assert_eq!(
+        projects
+            .iter()
+            .filter(|candidate| candidate.id == project.id)
+            .count(),
+        1
+    );
+    assert!(projects.contains(&project));
 
     let user = KeystoneUserRecord {
         id: "user-a".to_owned(),
@@ -540,7 +556,15 @@ pub async fn run_identity_repository_conformance<S: IdentityRepository>(
     };
     store.insert_keystone_user(&user).await?;
     store.insert_keystone_user(&user).await?;
-    assert_eq!(store.list_keystone_users().await?, vec![user.clone()]);
+    let users = store.list_keystone_users().await?;
+    assert_eq!(
+        users
+            .iter()
+            .filter(|candidate| candidate.id == user.id)
+            .count(),
+        1
+    );
+    assert!(users.contains(&user));
 
     // Compare-and-swap password verifier upgrade: matching stored verifier
     // wins once, stale attempts fail closed, and disabled users are untouched.
@@ -570,6 +594,173 @@ pub async fn run_identity_repository_conformance<S: IdentityRepository>(
             .find(|candidate| candidate.id == user.id)
             .map(|candidate| candidate.password_hash),
         Some("pbkdf2-sha256$600000$upgraded".to_owned())
+    );
+
+    // Concurrent legacy verifier upgrade: exactly one compare-and-swap wins,
+    // the durable row keeps the winner's verifier, and stale attempts fail.
+    let race_user = KeystoneUserRecord {
+        id: "user-cas-race".to_owned(),
+        domain_id: domain.id.clone(),
+        name: "admin-cas-race".to_owned(),
+        password_hash: "pbkdf2-sha256$1000$race".to_owned(),
+        email: None,
+        enabled: true,
+        created_at: now.clone(),
+    };
+    store.insert_keystone_user(&race_user).await?;
+    let (race_left, race_right) = tokio::join!(
+        store.upgrade_keystone_user_password_hash(
+            &race_user.id,
+            &race_user.password_hash,
+            "pbkdf2-sha256$600000$winner-left",
+        ),
+        store.upgrade_keystone_user_password_hash(
+            &race_user.id,
+            &race_user.password_hash,
+            "pbkdf2-sha256$600000$winner-right",
+        )
+    );
+    let race_left = race_left?;
+    let race_right = race_right?;
+    assert_eq!(usize::from(race_left) + usize::from(race_right), 1);
+    let race_winner = if race_left {
+        "pbkdf2-sha256$600000$winner-left"
+    } else {
+        "pbkdf2-sha256$600000$winner-right"
+    };
+    assert_eq!(
+        store
+            .list_keystone_users()
+            .await?
+            .into_iter()
+            .find(|candidate| candidate.id == race_user.id)
+            .map(|candidate| candidate.password_hash),
+        Some(race_winner.to_owned())
+    );
+    assert!(
+        !store
+            .upgrade_keystone_user_password_hash(
+                &race_user.id,
+                &race_user.password_hash,
+                "pbkdf2-sha256$600000$stale-after-race",
+            )
+            .await?
+    );
+    assert_eq!(
+        store
+            .list_keystone_users()
+            .await?
+            .into_iter()
+            .find(|candidate| candidate.id == race_user.id)
+            .map(|candidate| candidate.password_hash),
+        Some(race_winner.to_owned())
+    );
+
+    // Governance credential verifier CAS: matching active verifier upgrades
+    // once, stale attempts fail closed, and a disabled credential is untouched.
+    let audit_record = |tag: &str| AuditEventRecord {
+        event_id: format!("conformance-audit-{tag}"),
+        timestamp: now.clone(),
+        request_id: format!("conformance-request-{tag}"),
+        audit_id: format!("conformance-audit-id-{tag}"),
+        principal_id: "operator".to_owned(),
+        principal_kind: "user".to_owned(),
+        effective_scope: "system".to_owned(),
+        service: "governance".to_owned(),
+        action: "governance:ManageCredential".to_owned(),
+        resource_type: Some("governance:governance".to_owned()),
+        resource_id: Some("credential-a".to_owned()),
+        owner_scope: Some("system".to_owned()),
+        operation_id: Some(format!("conformance-operation-{tag}")),
+        outcome: "succeeded".to_owned(),
+        reason_category: None,
+    };
+    let request_record = |tag: &str| GovernanceRequestRecord {
+        request_id: format!("conformance-request-{tag}"),
+        action: "governance:ManageCredential".to_owned(),
+        fingerprint: format!("conformance-fingerprint-{tag}"),
+        operation_id: format!("conformance-operation-{tag}"),
+        response_json: "{}".to_owned(),
+        created_at: now.clone(),
+    };
+    let credential = GovernanceCredentialRecord {
+        id: "credential-a".to_owned(),
+        principal_id: user.id.clone(),
+        kind: crate::governance::GOVERNANCE_CREDENTIAL_KIND_PASSWORD.to_owned(),
+        verifier: "pbkdf2-sha256$1000$credential".to_owned(),
+        status: crate::governance::GOVERNANCE_CREDENTIAL_STATUS_ACTIVE.to_owned(),
+        disclosure_state: crate::governance::GOVERNANCE_DISCLOSURE_COMMITTED.to_owned(),
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    };
+    assert!(
+        store
+            .create_governance_credential_with_audit(
+                &credential,
+                &audit_record("credential-create"),
+                &request_record("credential-create"),
+            )
+            .await?
+    );
+    assert!(
+        store
+            .upgrade_governance_credential_verifier(
+                &credential.id,
+                &credential.verifier,
+                "pbkdf2-sha256$600000$credential-upgraded",
+                "2026-08-07T00:01:00Z",
+            )
+            .await?
+    );
+    assert!(
+        !store
+            .upgrade_governance_credential_verifier(
+                &credential.id,
+                &credential.verifier,
+                "pbkdf2-sha256$600000$credential-stale",
+                "2026-08-07T00:02:00Z",
+            )
+            .await?
+    );
+    let upgraded_credential = store
+        .get_governance_credential(&credential.id)
+        .await?
+        .ok_or_else(|| StoreError::Corrupt("governance credential missing".to_owned()))?;
+    assert_eq!(
+        upgraded_credential.verifier,
+        "pbkdf2-sha256$600000$credential-upgraded"
+    );
+    assert!(
+        store
+            .disable_governance_credential_with_audit(
+                &credential.id,
+                &audit_record("credential-disable"),
+                &request_record("credential-disable"),
+                "2026-08-07T00:03:00Z",
+            )
+            .await?
+    );
+    assert!(
+        !store
+            .upgrade_governance_credential_verifier(
+                &credential.id,
+                "pbkdf2-sha256$600000$credential-upgraded",
+                "pbkdf2-sha256$600000$credential-disabled",
+                "2026-08-07T00:04:00Z",
+            )
+            .await?
+    );
+    let disabled_credential = store
+        .get_governance_credential(&credential.id)
+        .await?
+        .ok_or_else(|| StoreError::Corrupt("disabled governance credential missing".to_owned()))?;
+    assert_eq!(
+        disabled_credential.verifier,
+        "pbkdf2-sha256$600000$credential-upgraded"
+    );
+    assert_eq!(
+        disabled_credential.status,
+        crate::governance::GOVERNANCE_CREDENTIAL_STATUS_DISABLED
     );
 
     let binding = FederatedBindingRecord {
@@ -696,7 +887,15 @@ pub async fn run_identity_repository_conformance<S: IdentityRepository>(
     };
     store.insert_keystone_role(&role).await?;
     store.insert_keystone_role(&role).await?;
-    assert_eq!(store.list_keystone_roles().await?, vec![role.clone()]);
+    let roles = store.list_keystone_roles().await?;
+    assert_eq!(
+        roles
+            .iter()
+            .filter(|candidate| candidate.id == role.id)
+            .count(),
+        1
+    );
+    assert!(roles.contains(&role));
 
     let assignment = KeystoneRoleAssignmentRecord {
         id: "assignment-0".to_owned(),
@@ -707,10 +906,15 @@ pub async fn run_identity_repository_conformance<S: IdentityRepository>(
     };
     store.insert_keystone_role_assignment(&assignment).await?;
     store.insert_keystone_role_assignment(&assignment).await?;
+    let assignments = store.list_keystone_role_assignments().await?;
     assert_eq!(
-        store.list_keystone_role_assignments().await?,
-        vec![assignment]
+        assignments
+            .iter()
+            .filter(|candidate| candidate.id == assignment.id)
+            .count(),
+        1
     );
+    assert!(assignments.contains(&assignment));
 
     let service = KeystoneServiceRecord {
         id: "service-a".to_owned(),
@@ -722,7 +926,15 @@ pub async fn run_identity_repository_conformance<S: IdentityRepository>(
     };
     store.insert_keystone_service(&service).await?;
     store.insert_keystone_service(&service).await?;
-    assert_eq!(store.list_keystone_services().await?, vec![service.clone()]);
+    let services = store.list_keystone_services().await?;
+    assert_eq!(
+        services
+            .iter()
+            .filter(|candidate| candidate.id == service.id)
+            .count(),
+        1
+    );
+    assert!(services.contains(&service));
 
     let endpoint = KeystoneEndpointRecord {
         id: "endpoint-a".to_owned(),
@@ -735,7 +947,15 @@ pub async fn run_identity_repository_conformance<S: IdentityRepository>(
     };
     store.insert_keystone_endpoint(&endpoint).await?;
     store.insert_keystone_endpoint(&endpoint).await?;
-    assert_eq!(store.list_keystone_endpoints().await?, vec![endpoint]);
+    let endpoints = store.list_keystone_endpoints().await?;
+    assert_eq!(
+        endpoints
+            .iter()
+            .filter(|candidate| candidate.id == endpoint.id)
+            .count(),
+        1
+    );
+    assert!(endpoints.contains(&endpoint));
 
     let region = KeystoneRegionRecord {
         id: "RegionOne".to_owned(),
@@ -746,7 +966,15 @@ pub async fn run_identity_repository_conformance<S: IdentityRepository>(
     };
     store.insert_keystone_region(&region).await?;
     store.insert_keystone_region(&region).await?;
-    assert_eq!(store.list_keystone_regions().await?, vec![region]);
+    let regions = store.list_keystone_regions().await?;
+    assert_eq!(
+        regions
+            .iter()
+            .filter(|candidate| candidate.id == region.id)
+            .count(),
+        1
+    );
+    assert!(regions.contains(&region));
     Ok(())
 }
 

@@ -58,6 +58,14 @@ Removing an old key from the verification list retires its tokens. O3K does not
 implement or claim RS256/ES256, public-key/JWKS distribution, or asymmetric
 token verification; the shared symmetric key remains the sole signing authority.
 
+Tokens issued by releases that predate the `kid` requirement lack a `kid`
+header and are rejected fail-closed after upgrade; verification is not weakened
+to accept kid-less tokens. During a rolling upgrade, requests may be served by
+either an older or an upgraded replica, so pre-change tokens can produce
+intermittent 401 responses until clients re-authenticate. Operators should
+drain in-flight sessions or wait out the maximum token TTL (one hour in this
+bootstrap profile) around the rollout.
+
 Tokens expire after one hour in this bootstrap profile and remain verifiable
 across restart when the same key is retained (or retained as a verification
 key after rotation). Immediate token revocation (`DELETE /v3/auth/tokens`) is
