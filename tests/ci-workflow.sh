@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import yaml
 
 text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 assert "git fetch origin main:refs/remotes/origin/main" in text
@@ -23,77 +24,40 @@ assert "023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757" in tex
 assert "sha256sum --check --status" in text
 assert "run: bash scripts/validate-workflows.sh actionlint" in text
 assert "run: bash tests/workflow-validation.sh actionlint" in text
-def indent_of(line: str) -> int:
-    return len(line) - len(line.lstrip(" "))
-
-
 def validate_parity_guards(workflow_text: str) -> None:
-    def job_block(job_name: str) -> str:
-        lines = workflow_text.splitlines(keepends=True)
-        job_pattern = re.compile(rf"^  {re.escape(job_name)}:\s*(?:#.*)?$")
-        start = next(
-            (i for i, line in enumerate(lines) if job_pattern.match(line.rstrip("\n"))),
-            None,
+    document = yaml.safe_load(workflow_text)
+    assert isinstance(document, dict), "CI workflow must parse as a YAML mapping"
+    jobs = document.get("jobs")
+    assert isinstance(jobs, dict), "CI workflow jobs mapping missing"
+    rust_job = jobs.get("rust")
+    assert isinstance(rust_job, dict), "rust job missing"
+    for key in ("if", "continue-on-error"):
+        assert key not in rust_job, (
+            "rust job must not be conditionally skipped or allowed to fail: "
+            f"{key}"
         )
-        assert start is not None, f"{job_name} job missing"
-        end = len(lines)
-        for i in range(start + 1, len(lines)):
-            stripped = lines[i].rstrip("\n")
-            if stripped and indent_of(stripped) <= 2 and re.match(
-                r"^  [A-Za-z0-9_.-]+:", stripped
-            ):
-                end = i
-                break
-        return "".join(lines[start:end])
-
-    def step_block(job_text: str, step_name: str) -> str:
-        lines = job_text.splitlines(keepends=True)
-        start = next(
-            (
-                i
-                for i, line in enumerate(lines)
-                if re.match(
-                    rf"^      - name: {re.escape(step_name)}\s*$",
-                    line.rstrip("\n"),
-                )
-            ),
-            None,
-        )
-        assert start is not None, f"{step_name} step missing from rust job"
-        end = len(lines)
-        for i in range(start + 1, len(lines)):
-            stripped = lines[i].rstrip("\n")
-            if stripped and indent_of(stripped) <= 6:
-                end = i
-                break
-        return "".join(lines[start:end])
-
-    rust_job = job_block("rust")
-    for line in rust_job.splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        if indent_of(line) == 4 and re.match(
-            r"^(?:if|continue-on-error)\s*:", line.strip()
-        ):
-            raise AssertionError(
-                "rust job must not be conditionally skipped or allowed to fail: "
-                f"{line.strip()}"
-            )
-    parity_step = step_block(rust_job, "Check SQLite/PostgreSQL store schema parity")
-    step_lines = parity_step.splitlines()
-    run_start = next(
-        (i for i, line in enumerate(step_lines) if line == "        run: |"),
-        None,
+    steps = rust_job.get("steps")
+    assert isinstance(steps, list), "rust job steps must be a list"
+    parity_steps = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and step.get("name") == "Check SQLite/PostgreSQL store schema parity"
+    ]
+    assert len(parity_steps) == 1, (
+        "store schema parity step must appear exactly once in rust job"
     )
-    assert run_start is not None, "store schema parity step must use a shell run block"
-    run_lines = []
-    for line in step_lines[run_start + 1 :]:
-        if not line.strip():
-            run_lines.append("")
-            continue
-        if indent_of(line) < 10:
-            break
-        run_lines.append(line[10:].strip())
+    parity_step = parity_steps[0]
+    for key in ("if", "continue-on-error"):
+        assert key not in parity_step, (
+            "store schema parity step must not be conditionally skipped or allowed to fail: "
+            f"{key}"
+        )
+    run_text = parity_step.get("run")
+    assert isinstance(run_text, str), (
+        "store schema parity step must use a shell run block"
+    )
+    run_lines = [line.strip() for line in run_text.splitlines()]
     assert "set -euo pipefail" in run_lines, (
         "store schema parity step must use set -euo pipefail"
     )
@@ -116,87 +80,26 @@ def validate_parity_guards(workflow_text: str) -> None:
         "store schema parity self-test must precede live check"
     )
 
-    for line in parity_step.splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        if indent_of(line) == 8 and re.match(
-            r"^(?:if|continue-on-error)\s*:", line.strip()
-        ):
-            raise AssertionError(
-                "store schema parity step must not be conditionally skipped or allowed to fail: "
-                f"{line.strip()}"
-            )
-
-    def env_defined_value(
-        block_text: str, header_indent: int, key: str
-    ) -> tuple[bool, str]:
-        lines = block_text.splitlines()
-        start = next(
-            (
-                i
-                for i, line in enumerate(lines)
-                if indent_of(line) == header_indent and line.strip() == "env:"
-            ),
-            None,
-        )
-        if start is None:
-            return False, ""
-        key_pattern = re.compile(rf"^(\s+){re.escape(key)}\s*:\s*(.*)$")
-        found = False
-        value = ""
-        for i in range(start + 1, len(lines)):
-            line = lines[i]
-            if not line.strip():
-                continue
-            if indent_of(line) <= header_indent:
-                break
-            if line.lstrip().startswith("#"):
-                continue
-            match = key_pattern.match(line)
-            if not match:
-                continue
-            found = True
-            raw_value = match.group(2).strip()
-            if raw_value.startswith(("|", ">")):
-                key_indent = indent_of(line)
-                block_parts = []
-                for nested in lines[i + 1 :]:
-                    if not nested.strip():
-                        continue
-                    if indent_of(nested) <= key_indent:
-                        break
-                    block_parts.append(nested.strip())
-                value = "\n".join(block_parts)
-            elif raw_value.startswith("#"):
-                value = ""
-            elif (
-                len(raw_value) >= 2
-                and raw_value[0] == raw_value[-1]
-                and raw_value[0] in ("'", '"')
-            ):
-                value = raw_value[1:-1]
-            else:
-                value = raw_value
-        return found, value
-
+    # Resolve GitHub Actions env precedence: workflow < job < step. A later
+    # definition overrides an earlier one, so an empty step value must fail.
     effective_present = False
-    effective_value = ""
-    for env_block, env_header_indent in (
-        (workflow_text, 0),
-        (rust_job, 4),
-        (parity_step, 8),
+    effective_value = None
+    for env_owner, label in (
+        (document.get("env"), "workflow"),
+        (rust_job.get("env"), "rust job"),
+        (parity_step.get("env"), "store schema parity step"),
     ):
-        present, value = env_defined_value(
-            env_block, env_header_indent, "O3K_DATABASE_URL"
-        )
-        if present:
+        if env_owner is None:
+            continue
+        assert isinstance(env_owner, dict), f"{label} env must be a mapping"
+        if "O3K_DATABASE_URL" in env_owner:
             effective_present = True
-            effective_value = value
+            effective_value = env_owner["O3K_DATABASE_URL"]
     assert effective_present, (
         "O3K_DATABASE_URL must be available to the store schema parity step"
     )
-    assert effective_value.strip(), (
-        "O3K_DATABASE_URL available to the store schema parity step must have a non-empty value"
+    assert isinstance(effective_value, str) and effective_value.strip(), (
+        "O3K_DATABASE_URL available to the store schema parity step must have a non-empty string value"
     )
 
 
@@ -216,9 +119,37 @@ parity_guard_mutations = (
         text.replace(rust_job_header, rust_job_header + "    if: false\n", 1),
     ),
     (
+        "rust job quoted if override",
+        text.replace(rust_job_header, rust_job_header + '    "if": false\n', 1),
+    ),
+    (
+        "rust job single-quoted if override",
+        text.replace(rust_job_header, rust_job_header + "    'if': false\n", 1),
+    ),
+    (
         "rust job continue-on-error override",
         text.replace(
             rust_job_header, rust_job_header + "    continue-on-error: true\n", 1
+        ),
+    ),
+    (
+        "rust job quoted continue-on-error override",
+        text.replace(
+            rust_job_header,
+            rust_job_header + '    "continue-on-error": true\n',
+            1,
+        ),
+    ),
+    (
+        "rust job merge-key if override",
+        text.replace(
+            rust_job_header,
+            rust_job_header + "    <<: *parity_guard_base\n",
+            1,
+        ).replace(
+            "jobs:\n",
+            "jobs:\n  x-parity-guard-base: &parity_guard_base\n    if: false\n",
+            1,
         ),
     ),
     (
@@ -228,10 +159,44 @@ parity_guard_mutations = (
         ),
     ),
     (
+        "store schema parity step quoted if override",
+        text.replace(
+            parity_step_header,
+            parity_step_header + '        "if": ${{ false }}\n',
+            1,
+        ),
+    ),
+    (
+        "store schema parity step single-quoted if override",
+        text.replace(
+            parity_step_header,
+            parity_step_header + "        'if': ${{ false }}\n",
+            1,
+        ),
+    ),
+    (
         "store schema parity step continue-on-error override",
         text.replace(
             parity_step_header,
             parity_step_header + "        continue-on-error: true\n",
+            1,
+        ),
+    ),
+    (
+        "store schema parity step quoted continue-on-error override",
+        text.replace(
+            parity_step_header,
+            parity_step_header + '        "continue-on-error": true\n',
+            1,
+        ),
+    ),
+    (
+        "store schema parity step merge-key continue-on-error override",
+        text.replace(
+            parity_step_header,
+            parity_step_header
+            + "        <<: &parity_step_guard_base\n"
+            + "          continue-on-error: true\n",
             1,
         ),
     ),

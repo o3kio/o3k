@@ -386,14 +386,19 @@ def _sql_lex(sql: str, dialect: str) -> list[_SqlToken]:
             add("word", i, j)
             i = j
             continue
-        if ch.isdigit():
-            j = i + 1
-            while j < length and sql[j].isdigit():
-                j += 1
-            if j + 1 < length and sql[j] == "." and sql[j + 1].isdigit():
-                j += 1
+        if ch.isdigit() or (ch == "." and i + 1 < length and sql[i + 1].isdigit()):
+            if ch == ".":
+                j = i + 1
                 while j < length and sql[j].isdigit():
                     j += 1
+            else:
+                j = i + 1
+                while j < length and sql[j].isdigit():
+                    j += 1
+                if j < length and sql[j] == ".":
+                    j += 1
+                    while j < length and sql[j].isdigit():
+                        j += 1
             if j < length and sql[j] in "eE":
                 exponent_end = j + 1
                 if exponent_end < length and sql[exponent_end] in "+-":
@@ -726,13 +731,27 @@ def _normalize_numeric_literal(value: str) -> str:
         raise SchemaParityError(f"non-finite numeric literal: {value!r}")
     if number != 0 and abs(number.adjusted()) > 1000:
         raise SchemaParityError(f"numeric literal out of supported range: {value!r}")
-    if number == number.to_integral_value():
-        return str(int(number))
-    rendered = format(number.normalize(), "f")
-    if "." in rendered:
-        rendered = rendered.rstrip("0").rstrip(".")
-    if rendered in ("", "-0"):
+    sign, digits, exponent = number.as_tuple()
+    if not any(digits):
         return "0"
+    digits_text = "".join(str(digit) for digit in digits)
+    if exponent >= 0:
+        rendered = digits_text + "0" * exponent
+    else:
+        point = len(digits_text) + exponent
+        if point > 0:
+            rendered = digits_text[:point] + "." + digits_text[point:]
+        else:
+            rendered = "0." + "0" * (-point) + digits_text
+    if "." in rendered:
+        whole, fractional = rendered.split(".", 1)
+        whole = whole.lstrip("0") or "0"
+        fractional = fractional.rstrip("0")
+        rendered = f"{whole}.{fractional}" if fractional else whole
+    else:
+        rendered = rendered.lstrip("0") or "0"
+    if sign and rendered != "0":
+        rendered = "-" + rendered
     return rendered
 
 
@@ -985,7 +1004,14 @@ def _parse_one_pg_cast(
                     fields = (start_field,)
                 if fields not in INTERVAL_FIELD_SEQUENCES:
                     fail("unsupported PostgreSQL interval cast field range")
-                modifiers = take_typmod()
+                if fields[-1] == "second":
+                    modifiers = take_typmod()
+                else:
+                    following_token = peek()
+                    if following_token is not None and following_token.text == "(":
+                        fail(
+                            "PostgreSQL interval precision requires a SECOND field range"
+                        )
         cast_type = "interval"
     elif first in ("numeric", "decimal"):
         cast_type = "numeric"
@@ -1086,6 +1112,47 @@ def _matching_open_paren_token_index(
     return None
 
 
+def _parenthesized_cast_subtree_has_numeric(
+    tokens: list[_SqlToken],
+    open_index: int,
+    close_index: int,
+    value: str,
+) -> bool:
+    index = open_index + 1
+    while index < close_index:
+        token = tokens[index]
+        if token.kind in SQL_TRIVIA_TOKEN_KINDS:
+            index += 1
+            continue
+        cast = None
+        if (
+            token.kind in SQL_LITERAL_TOKEN_KINDS
+            or token.kind in ("word", "number")
+            or token.text in (")", "]")
+        ):
+            cast = _parse_pg_cast_chain(tokens, index, value)
+        if token.kind == "number":
+            return True
+        if token.kind == "str" and cast is not None:
+            casts, _ = cast
+            final_type, final_is_array = casts[-1]
+            if (
+                _string_literal_prefix(token.text) == ""
+                and NUMBER_LITERAL_RE.fullmatch(
+                    token.text[1:-1].replace("''", "'")
+                )
+                and not final_is_array
+                and final_type in NUMERIC_CAST_TYPES
+            ):
+                return True
+        if cast is not None:
+            _, next_index = cast
+            index = next_index
+            continue
+        index += 1
+    return False
+
+
 def _remove_pg_casts(value: str) -> str:
     tokens = _sql_lex(value, SQL_DIALECT_POSTGRES)
     out: list[str] = []
@@ -1137,21 +1204,17 @@ def _remove_pg_casts(value: str) -> str:
                 emitted = _normalize_numeric_literal(token.text)
             elif token.text == ")" and final_is_array is False:
                 open_index = _matching_open_paren_token_index(tokens, index)
-                if open_index is not None:
-                    inner_tokens = [
-                        tokens[inner]
-                        for inner in range(open_index + 1, index)
-                        if tokens[inner].kind not in SQL_TRIVIA_TOKEN_KINDS
-                    ]
-                    if (
-                        len(inner_tokens) == 1
-                        and inner_tokens[0].kind == "number"
-                        and final_type not in NUMERIC_CAST_TYPES
-                    ):
-                        raise SchemaParityError(
-                            "lossy PostgreSQL parenthesized numeric-to-"
-                            f"{final_type} cast is not supported: {value!r}"
-                        )
+                if (
+                    open_index is not None
+                    and final_type not in NUMERIC_CAST_TYPES
+                    and _parenthesized_cast_subtree_has_numeric(
+                        tokens, open_index, index, value
+                    )
+                ):
+                    raise SchemaParityError(
+                        "lossy PostgreSQL parenthesized numeric-to-"
+                        f"{final_type} cast is not supported: {value!r}"
+                    )
                 emitted = token.text
             else:
                 emitted = token.text
@@ -3038,6 +3101,58 @@ def _test_normalization() -> None:
         "interval fields and precision cast removed",
     )
     _assert_equal(
+        _remove_pg_casts("'1 day'::interval second(3)"),
+        "'1 day'",
+        "interval second precision cast removed",
+    )
+    _assert_equal(
+        _remove_pg_casts("'1 day'::interval day to second(3)"),
+        "'1 day'",
+        "interval day-to-second precision cast removed",
+    )
+    _assert_equal(
+        _remove_pg_casts("'1 day'::interval hour to second(3)"),
+        "'1 day'",
+        "interval hour-to-second precision cast removed",
+    )
+    _assert_equal(
+        _remove_pg_casts("1.::numeric"),
+        "1",
+        "trailing-dot numeric cast removed",
+    )
+    _assert_equal(
+        _remove_pg_casts("0.5::numeric"),
+        "0.5",
+        "decimal numeric cast removed",
+    )
+    _assert_equal(
+        _remove_pg_casts(".5::numeric"),
+        "0.5",
+        "leading-dot decimal numeric cast removed",
+    )
+    _assert_equal(
+        normalize_default("1.::numeric", SQL_DIALECT_POSTGRES),
+        "1",
+        "trailing-dot numeric default normalized",
+    )
+    _assert_equal(
+        normalize_default(".5::numeric", SQL_DIALECT_POSTGRES),
+        "0.5",
+        "leading-dot decimal default normalized",
+    )
+    decimal_token_texts = [
+        token.text
+        for token in _significant_sql_tokens(
+            "1. .5 0.5", SQL_DIALECT_POSTGRES
+        )
+        if token.kind == "number"
+    ]
+    _assert_equal(
+        decimal_token_texts,
+        ["1.", ".5", "0.5"],
+        "SQL lexer keeps trailing-dot and leading-dot numeric literals intact",
+    )
+    _assert_equal(
         normalize_default("1::double precision", SQL_DIALECT_POSTGRES),
         "1",
         "double precision cast default normalized",
@@ -3059,6 +3174,10 @@ def _test_normalization() -> None:
         ("x::text(3)", "typmod on unsupported cast type fails closed"),
         ("x::character varying foo", "leftover suffix after varchar fails closed"),
         ("x::interval(3) day to second", "interval leading precision plus fields fails closed"),
+        ("'1 day'::interval day(3)", "interval day precision fails closed"),
+        ("'1 day'::interval year to month(3)", "interval year-to-month precision fails closed"),
+        ("'1 day'::interval day to minute(3)", "interval day-to-minute precision fails closed"),
+        ("1.::text", "trailing-dot numeric cast to text fails closed"),
     ):
         _assert_raises_schema_error(
             lambda expression=expression: _remove_pg_casts(expression),
@@ -3112,6 +3231,94 @@ def _test_normalization() -> None:
         ),
         "'2020-01-01 00:00:00+00'",
         "catalog timestamp-to-text default preserves string literal",
+    )
+    for expression, label in (
+        ("('123'::int)::text", "parenthesized string-to-int-to-text cast fails closed"),
+        (
+            "('123'::numeric)::text",
+            "parenthesized string-to-numeric-to-text cast fails closed",
+        ),
+        ("((123))::text", "nested parenthesized numeric-to-text cast fails closed"),
+        ("(-123)::text", "negated numeric-to-text cast fails closed"),
+        (
+            "('-123'::integer)::text",
+            "catalog deparsed negative string-to-integer-to-text cast fails closed",
+        ),
+    ):
+        _assert_raises_schema_error(
+            lambda expression=expression: _remove_pg_casts(expression),
+            label,
+        )
+    _assert_raises_schema_error(
+        lambda: normalize_default("('123'::int)::text", SQL_DIALECT_POSTGRES),
+        "parenthesized numeric-to-text default fails closed",
+    )
+    _assert_raises_schema_error(
+        lambda: normalize_default(
+            "('-123'::integer)::text", SQL_DIALECT_POSTGRES
+        ),
+        "catalog negative numeric-to-text default fails closed",
+    )
+    _assert_raises_schema_error(
+        lambda: canonical_check_expression(
+            "CHECK ((state <> ('-123'::integer)::text))", pg_side=True
+        ),
+        "catalog negative numeric-to-text CHECK cast fails closed",
+    )
+    _assert_equal(
+        canonical_check_expression("state <> '-123'", pg_side=False),
+        "NE(ID:state,LIT:'-123')",
+        "SQLite text comparison with negative-looking literal stays text",
+    )
+    _assert_equal(
+        normalize_default("('123'::text)::text", SQL_DIALECT_POSTGRES),
+        "'123'",
+        "parenthesized text-to-text cast default accepted",
+    )
+    _assert_equal(
+        canonical_check_expression(
+            "CHECK (state = ('123'::text)::text)", pg_side=True
+        ),
+        canonical_check_expression("state = '123'", pg_side=False),
+        "parenthesized text-to-text cast CHECK matches SQLite text literal",
+    )
+    _assert_equal(
+        canonical_check_expression(
+            "CHECK (((state))::text = 'x')", pg_side=True
+        ),
+        canonical_check_expression("state = 'x'", pg_side=False),
+        "parenthesized identifier cast CHECK still works",
+    )
+    _assert_equal(
+        canonical_check_expression(
+            "CHECK ((state::character varying(64))::text = 'x')", pg_side=True
+        ),
+        canonical_check_expression("state = 'x'", pg_side=False),
+        "parenthesized identifier with typmod cast CHECK still works",
+    )
+
+    # Decimal normalization must not rely on the default Decimal precision.
+    long_decimal_a = "0.123456789012345678901234567890123"
+    long_decimal_b = "0.123456789012345678901234567890124"
+    _assert_equal(
+        _normalize_numeric_literal(long_decimal_a),
+        long_decimal_a,
+        "long decimal literal keeps all digits",
+    )
+    _assert_equal(
+        _normalize_numeric_literal(long_decimal_b),
+        long_decimal_b,
+        "distinct long decimal literal keeps all digits",
+    )
+    _assert_true(
+        _normalize_numeric_literal(long_decimal_a)
+        != _normalize_numeric_literal(long_decimal_b),
+        "distinct long decimal literals do not round to the same canonical value",
+    )
+    _assert_true(
+        canonical_check_expression(f"CHECK (x >= {long_decimal_a})", pg_side=True)
+        != canonical_check_expression(f"CHECK (x >= {long_decimal_b})", pg_side=True),
+        "distinct long decimal CHECK literals remain distinct",
     )
     _assert_equal(
         normalize_default("E'123'::integer", SQL_DIALECT_POSTGRES),
