@@ -519,6 +519,7 @@ fn apply_doctor_profile(env: &mut BTreeMap<String, String>, profile: &DoctorProf
 /// Reads the installer's non-secret profile handoff. Installed files must be
 /// root-owned, non-symlink regular files with the exact service-readable mode; test
 /// sandboxes retain the same type/mode/schema checks without requiring root.
+#[allow(clippy::useless_conversion)]
 fn read_doctor_profile(path: &Path, installed: bool) -> Result<DoctorProfile, ()> {
     use std::io::Read;
     use std::os::unix::fs::MetadataExt;
@@ -549,11 +550,11 @@ fn read_doctor_profile(path: &Path, installed: bool) -> Result<DoctorProfile, ()
     let descriptor_stat = rustix::fs::fstat(&descriptor).map_err(|_| ())?;
     if rustix::fs::FileType::from_raw_mode(descriptor_stat.st_mode)
         != rustix::fs::FileType::RegularFile
-        || descriptor_stat.st_dev != before.dev()
-        || descriptor_stat.st_ino != before.ino()
+        || i128::from(descriptor_stat.st_dev) != i128::from(before.dev())
+        || i128::from(descriptor_stat.st_ino) != i128::from(before.ino())
         || descriptor_stat.st_uid != before.uid()
         || descriptor_stat.st_gid != before.gid()
-        || descriptor_stat.st_mode != before.mode()
+        || u32::from(descriptor_stat.st_mode) != before.mode()
         || descriptor_stat.st_size as u64 != before.len()
     {
         return Err(());

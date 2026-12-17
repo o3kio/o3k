@@ -79,12 +79,20 @@ pub struct InstallationIdentity {
 
 impl InstallationIdentity {
     pub fn from_data_dir(data_dir: &Path) -> Result<Self, RemoteEnrollmentFailure> {
-        let (installation_id, site_id) = o3k_store::remote_enrollment_identity(data_dir)
-            .map_err(|_| RemoteEnrollmentFailure::Internal)?;
-        Ok(Self {
-            installation_id,
-            site_id,
-        })
+        #[cfg(target_os = "linux")]
+        {
+            let (installation_id, site_id) = o3k_store::remote_enrollment_identity(data_dir)
+                .map_err(|_| RemoteEnrollmentFailure::Internal)?;
+            Ok(Self {
+                installation_id,
+                site_id,
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = data_dir;
+            Err(RemoteEnrollmentFailure::Internal)
+        }
     }
 
     /// Test hook: explicit identity without a data directory.
@@ -2254,6 +2262,7 @@ mod tests {
     use std::{collections::BTreeSet, sync::Mutex};
     use uuid::Uuid;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn remote_enrollment_identity_uses_shared_installation_and_site_tokens() {
         let data_dir = std::env::temp_dir().join(format!("o3k-identity-parity-{}", Uuid::now_v7()));

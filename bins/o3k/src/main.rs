@@ -1,4 +1,5 @@
 use clap::{Parser, Subcommand};
+#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -34,6 +35,7 @@ enum Commands {
     /// Print the binary and installed release versions
     Version,
     /// Initialize authenticated C1 recovery metadata during installation
+    #[cfg(target_os = "linux")]
     #[command(hide = true)]
     InstallationProvision {
         #[arg(long)]
@@ -49,12 +51,14 @@ enum Commands {
     },
     /// Create installation-local trust for a fresh authenticated EA install
     /// (root-only; never creates C1 recovery authority)
+    #[cfg(target_os = "linux")]
     #[command(hide = true)]
     InstallationLocalProvision {
         #[arg(long)]
         data_root: Option<std::path::PathBuf>,
     },
     /// Verify the existing installation-local identity (root-only installer check)
+    #[cfg(target_os = "linux")]
     #[command(hide = true)]
     InstallationLocalVerify {
         #[arg(long)]
@@ -62,6 +66,7 @@ enum Commands {
     },
     /// Create per-installation recovery directories and emit the unsigned,
     /// non-secret provisioning descriptor for the offline signer (root-only)
+    #[cfg(target_os = "linux")]
     #[command(hide = true)]
     RecoveryProvisionPrepare {
         #[arg(long)]
@@ -70,6 +75,7 @@ enum Commands {
         backend: String,
     },
     /// Install a root-signed, monotonic recovery revocation update
+    #[cfg(target_os = "linux")]
     #[command(hide = true)]
     RecoveryTrustUpdate {
         #[arg(long)]
@@ -79,6 +85,7 @@ enum Commands {
     },
     /// Persist an offline journal-authority-signed recovery designation
     /// before any target mutation (root-only; never opens the store)
+    #[cfg(target_os = "linux")]
     #[command(hide = true)]
     RecoveryDesignate {
         #[arg(long)]
@@ -86,6 +93,7 @@ enum Commands {
     },
     /// Persist an offline journal-authority-signed RELEASED disposition
     /// (root-only; fails closed until accepted terminal evidence exists)
+    #[cfg(target_os = "linux")]
     #[command(hide = true)]
     RecoveryRelease {
         #[arg(long)]
@@ -94,6 +102,7 @@ enum Commands {
     /// Persist a C1.1 authenticated installation-policy/trust re-anchor and
     /// journal checkpoint (root-only installer operation; grants no
     /// activation, never clears quarantine, and accepts no new CLI authority)
+    #[cfg(target_os = "linux")]
     #[command(hide = true)]
     RecoveryReanchor {
         #[arg(long)]
@@ -260,7 +269,6 @@ enum Commands {
     },
 }
 
-#[cfg(target_os = "linux")]
 #[derive(Subcommand)]
 enum EnrollmentCredentialAction {
     /// Create a per-attempt installation-scoped bootstrap credential and
@@ -385,6 +393,7 @@ fn main() -> ExitCode {
         Commands::Doctor { json } => run_doctor(json),
         Commands::Health { json } => health::run(json),
         Commands::Version => run_version(),
+        #[cfg(target_os = "linux")]
         Commands::InstallationProvision {
             policy,
             state,
@@ -409,6 +418,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
         Commands::InstallationLocalProvision { data_root } => {
             let data_root = data_root.unwrap_or_else(|| Path::new("/var/lib/o3k").to_path_buf());
             match o3k::ea_installation::provision(&data_root) {
@@ -419,6 +429,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
         Commands::InstallationLocalVerify { data_root } => {
             let data_root = data_root.unwrap_or_else(|| Path::new("/var/lib/o3k").to_path_buf());
             match o3k::ea_installation::verify_startup(&data_root, Some("postgresql")) {
@@ -433,6 +444,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
         Commands::RecoveryProvisionPrepare { data_root, backend } => {
             if !require_non_ea_recovery_profile("recovery provisioning") {
                 return ExitCode::from(1);
@@ -463,6 +475,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
         Commands::RecoveryTrustUpdate { policy, trust } => {
             if !require_non_ea_recovery_profile("recovery trust update") {
                 return ExitCode::from(1);
@@ -480,6 +493,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
         Commands::RecoveryDesignate { state } => {
             if !require_maintenance_selector() {
                 return ExitCode::from(1);
@@ -508,6 +522,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
         Commands::RecoveryRelease { state } => {
             if !require_maintenance_selector() {
                 return ExitCode::from(1);
@@ -536,6 +551,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
         Commands::RecoveryReanchor {
             reanchor,
             checkpoint,
@@ -858,6 +874,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn require_maintenance_selector() -> bool {
     match o3k::recovery_installation::verify_operator_installation_selector(Path::new(
         "/var/lib/o3k",
@@ -870,6 +887,7 @@ fn require_maintenance_selector() -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn require_non_ea_recovery_profile(operation: &str) -> bool {
     match o3k::ea_installation::verify_startup(Path::new("/var/lib/o3k"), None) {
         Ok(true) => {
@@ -884,6 +902,7 @@ fn require_non_ea_recovery_profile(operation: &str) -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn require_selector_if_installed() -> bool {
     let installed_executable =
         std::env::current_exe().is_ok_and(|path| path == Path::new("/usr/local/bin/o3k"));
@@ -954,7 +973,7 @@ fn run_version() -> ExitCode {
 fn installed_version() -> String {
     // Root ignores O3K_UPGRADE_PREFIX: release metadata must resolve from the
     // canonical install location (SPEC-0050 §8 posture).
-    let prefix = if o3k::backup_trust::environment_overrides_allowed() {
+    let prefix = if rustix::process::geteuid().as_raw() != 0 {
         std::env::var("O3K_UPGRADE_PREFIX")
             .ok()
             .filter(|value| !value.trim().is_empty())
@@ -996,10 +1015,12 @@ fn run_doctor(json: bool) -> ExitCode {
     if context.doctor_profile_read_error {
         return doctor_access_denied(json, "database profile configuration unavailable");
     }
+    #[cfg(target_os = "linux")]
     if let Err(reason) = o3k::recovery_installation::deny_operator_startup_access(&context.data_dir)
     {
         return doctor_access_denied(json, &format!("installation authority: {reason}"));
     }
+    #[cfg(target_os = "linux")]
     if let Err(reason) = o3k::restore_preflight::deny_startup_if_restore_state(&context.data_dir) {
         return doctor_access_denied(json, &format!("recovery quarantine: {reason}"));
     }
@@ -1017,6 +1038,7 @@ fn run_doctor(json: bool) -> ExitCode {
             Err(_) => return doctor_access_denied(json, "store-access lock unavailable"),
         }
     };
+    #[cfg(target_os = "linux")]
     if let Err(reason) = o3k::restore_preflight::deny_startup_if_restore_state(&context.data_dir) {
         return doctor_access_denied(json, &format!("recovery quarantine: {reason}"));
     }
@@ -1071,17 +1093,20 @@ fn run_upgrade_cli(
     assume_yes: bool,
     json: bool,
 ) -> ExitCode {
-    if o3k::ea_installation::verify_startup(&o3k::upgrade::state::default_data_dir(), None)
-        .is_ok_and(|ea_selected| ea_selected)
+    #[cfg(target_os = "linux")]
     {
-        eprintln!("o3k upgrade: unsupported in Early Access");
-        return ExitCode::from(1);
-    }
-    if let Err(reason) = o3k::recovery_installation::deny_operator_startup_access(
-        &o3k::upgrade::state::default_data_dir(),
-    ) {
-        eprintln!("o3k upgrade: installation authority denied: {reason}");
-        return ExitCode::from(1);
+        if o3k::ea_installation::verify_startup(&o3k::upgrade::state::default_data_dir(), None)
+            .is_ok_and(|ea_selected| ea_selected)
+        {
+            eprintln!("o3k upgrade: unsupported in Early Access");
+            return ExitCode::from(1);
+        }
+        if let Err(reason) = o3k::recovery_installation::deny_operator_startup_access(
+            &o3k::upgrade::state::default_data_dir(),
+        ) {
+            eprintln!("o3k upgrade: installation authority denied: {reason}");
+            return ExitCode::from(1);
+        }
     }
     let runtime = match build_runtime() {
         Ok(runtime) => runtime,
@@ -1107,17 +1132,20 @@ fn run_upgrade_cli(
 }
 
 fn run_rollback_cli(json: bool) -> ExitCode {
-    if o3k::ea_installation::verify_startup(&o3k::upgrade::state::default_data_dir(), None)
-        .is_ok_and(|ea_selected| ea_selected)
+    #[cfg(target_os = "linux")]
     {
-        eprintln!("o3k rollback: unsupported in Early Access");
-        return ExitCode::from(1);
-    }
-    if let Err(reason) = o3k::recovery_installation::deny_operator_startup_access(
-        &o3k::upgrade::state::default_data_dir(),
-    ) {
-        eprintln!("o3k rollback: installation authority denied: {reason}");
-        return ExitCode::from(1);
+        if o3k::ea_installation::verify_startup(&o3k::upgrade::state::default_data_dir(), None)
+            .is_ok_and(|ea_selected| ea_selected)
+        {
+            eprintln!("o3k rollback: unsupported in Early Access");
+            return ExitCode::from(1);
+        }
+        if let Err(reason) = o3k::recovery_installation::deny_operator_startup_access(
+            &o3k::upgrade::state::default_data_dir(),
+        ) {
+            eprintln!("o3k rollback: installation authority denied: {reason}");
+            return ExitCode::from(1);
+        }
     }
     let runtime = match build_runtime() {
         Ok(runtime) => runtime,

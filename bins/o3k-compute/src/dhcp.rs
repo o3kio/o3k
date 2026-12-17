@@ -1,5 +1,4 @@
 use super::{AgentError, process, proto};
-use rustix::process::{Signal, pidfd_send_signal};
 use std::{net::Ipv4Addr, path::PathBuf};
 
 pub(crate) struct DhcpRuntime {
@@ -322,7 +321,7 @@ impl DhcpRuntime {
                 return;
             }
         };
-        let _ = pidfd_send_signal(&pidfd, Signal::Term);
+        process::terminate_owned_pid(&pidfd);
         // Bounded wait for SIGTERM to take effect; SIGKILL only if the
         // process is still alive after the window.
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2000);
@@ -330,7 +329,7 @@ impl DhcpRuntime {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         if process::pid_is_alive(pid) {
-            let _ = pidfd_send_signal(&pidfd, Signal::Kill);
+            process::kill_owned_pid(&pidfd);
             let kill_deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
             while process::pid_is_alive(pid) && std::time::Instant::now() < kill_deadline {
                 std::thread::sleep(std::time::Duration::from_millis(50));

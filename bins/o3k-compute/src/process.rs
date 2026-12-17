@@ -1,7 +1,6 @@
-use rustix::{
-    fd::OwnedFd,
-    process::{Pid, PidfdFlags, pidfd_open},
-};
+use rustix::fd::OwnedFd;
+#[cfg(target_os = "linux")]
+use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
 pub(super) fn pid_is_alive(pid: i32) -> bool {
     let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
         return false;
@@ -18,6 +17,7 @@ pub(super) fn pid_is_alive(pid: i32) -> bool {
 /// argv). The canonicalized variant is accepted too, for hosts where the
 /// agent and the spawned process disagree on symlinks. A read failure
 /// (permissions, pid reuse race) is an unverifiable pid, never ownership.
+#[cfg(target_os = "linux")]
 pub(super) fn cmdline_contains_dhcp_root(
     pid: i32,
     root: &std::path::Path,
@@ -35,6 +35,7 @@ pub(super) fn cmdline_contains_dhcp_root(
 
 /// Opens a race-resistant Linux process handle after ownership verification.
 /// Signals are sent through the pidfd, never through the reusable numeric PID.
+#[cfg(target_os = "linux")]
 pub(super) fn open_owned_pidfd(
     pid: i32,
     root: &std::path::Path,
@@ -69,3 +70,33 @@ pub(super) fn open_owned_pidfd(
     }
     Ok(pidfd)
 }
+
+/// Non-Linux hosts have no Linux pidfd ownership handle; never fall back to
+/// signaling a reusable numeric PID.
+#[cfg(not(target_os = "linux"))]
+pub(super) fn open_owned_pidfd(
+    _pid: i32,
+    _root: &std::path::Path,
+    _expected_starttime: u64,
+) -> Result<OwnedFd, std::io::Error> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "owned process pidfd requires Linux support",
+    ))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn terminate_owned_pid(pidfd: &OwnedFd) {
+    let _ = pidfd_send_signal(pidfd, Signal::Term);
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn terminate_owned_pid(_pidfd: &OwnedFd) {}
+
+#[cfg(target_os = "linux")]
+pub(super) fn kill_owned_pid(pidfd: &OwnedFd) {
+    let _ = pidfd_send_signal(pidfd, Signal::Kill);
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn kill_owned_pid(_pidfd: &OwnedFd) {}

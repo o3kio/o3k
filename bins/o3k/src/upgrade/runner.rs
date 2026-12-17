@@ -1230,12 +1230,22 @@ fn validate_tar_entries(tarball: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn deny_restore_quarantine(data_dir: &Path) -> Result<(), &'static str> {
+    crate::restore_preflight::deny_startup_if_restore_state(data_dir)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn deny_restore_quarantine(_data_dir: &Path) -> Result<(), &'static str> {
+    Ok(())
+}
+
 #[async_trait]
 impl UpgradeIo for SystemUpgradeIo {
     async fn acquire_lock(&self) -> Result<LockGuard, String> {
-        crate::restore_preflight::deny_startup_if_restore_state(&self.data_dir).map_err(
-            |reason| format!("upgrade or rollback denied by restore quarantine: {reason}"),
-        )?;
+        deny_restore_quarantine(&self.data_dir).map_err(|reason| {
+            format!("upgrade or rollback denied by restore quarantine: {reason}")
+        })?;
         let lock_path = self.lock_path();
         if let Some(parent) = lock_path.parent()
             && !parent.exists()
@@ -1294,7 +1304,7 @@ impl UpgradeIo for SystemUpgradeIo {
             .map_err(|error| format!("upgrade cannot acquire store lock: {error}"))?;
         // Observe quarantine under the retained D4 lock so designation cannot
         // race between authorization and binary publication.
-        crate::restore_preflight::deny_startup_if_restore_state(&self.data_dir)
+        deny_restore_quarantine(&self.data_dir)
             .map_err(|reason| format!("upgrade denied by recovery quarantine: {reason}"))?;
         Ok(crate::upgrade::engine::StorePhaseGuard::from_lock(lock))
     }
@@ -1861,9 +1871,9 @@ impl UpgradeIo for SystemUpgradeIo {
         // only in the lock path.  The check is read-only and runs before the
         // retained store-access lock below. Quarantine is checked again
         // under that lock before the first binary or database mutation.
-        crate::restore_preflight::deny_startup_if_restore_state(&self.data_dir).map_err(
-            |reason| format!("upgrade or rollback denied by restore quarantine: {reason}"),
-        )?;
+        deny_restore_quarantine(&self.data_dir).map_err(|reason| {
+            format!("upgrade or rollback denied by restore quarantine: {reason}")
+        })?;
         let dir = self.backup_dir.join(backup_id);
         let bytes = std::fs::read(dir.join("backup.json"))
             .map_err(|error| format!("cannot read the backup manifest: {error}"))?;
@@ -1899,9 +1909,9 @@ impl UpgradeIo for SystemUpgradeIo {
         self.stop_services().await?;
         let store_lock = o3k_store::StoreAccessLock::acquire(&self.data_dir)
             .map_err(|error| format!("rollback cannot acquire store lock: {error}"))?;
-        crate::restore_preflight::deny_startup_if_restore_state(&self.data_dir).map_err(
-            |reason| format!("upgrade or rollback denied by restore quarantine: {reason}"),
-        )?;
+        deny_restore_quarantine(&self.data_dir).map_err(|reason| {
+            format!("upgrade or rollback denied by restore quarantine: {reason}")
+        })?;
         for name in BINARIES {
             let saved = dir.join("bin").join(name);
             Self::install_file(&saved, &self.bin_dir.join(name), 0o755)?;

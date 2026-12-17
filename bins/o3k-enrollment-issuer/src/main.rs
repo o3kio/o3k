@@ -156,7 +156,7 @@ fn configured_identity(installation: bool, _fallback: &str) -> Result<String, St
         let _ = installation;
         Ok(_fallback.to_owned())
     }
-    #[cfg(not(test))]
+    #[cfg(all(not(test), target_os = "linux"))]
     {
         let data_dir = std::env::var_os("O3K_DATA_DIR")
             .map(PathBuf::from)
@@ -168,6 +168,11 @@ fn configured_identity(installation: bool, _fallback: &str) -> Result<String, St
         } else {
             identities.1
         })
+    }
+    #[cfg(all(not(test), not(target_os = "linux")))]
+    {
+        let _ = installation;
+        Err("issuer installation identity requires Linux support".to_owned())
     }
 }
 
@@ -609,6 +614,7 @@ fn bounded<R: Read>(stream: &mut R) -> Result<Vec<u8>, String> {
     }
     Ok(b)
 }
+#[cfg(target_os = "linux")]
 fn peer_ok<S: std::os::fd::AsFd>(stream: &S) -> Result<(), String> {
     let uid: u32 = std::env::var("O3K_ENROLLMENT_SOCKET_UID")
         .ok()
@@ -628,6 +634,11 @@ fn peer_ok<S: std::os::fd::AsFd>(stream: &S) -> Result<(), String> {
         return Err("unauthorized peer".to_owned());
     }
     Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn peer_ok<S: std::os::fd::AsFd>(_stream: &S) -> Result<(), String> {
+    Err("enrollment issuer peer credential validation requires Linux support".to_owned())
 }
 fn load_ca(dir: &Path) -> Result<Option<(PKey<Private>, X509)>, String> {
     let dir_meta = match std::fs::symlink_metadata(dir) {

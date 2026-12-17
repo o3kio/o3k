@@ -1041,6 +1041,28 @@ pub async fn build_composition(
     build_composition_with_guard(config, startup_guard).await
 }
 
+#[cfg(target_os = "linux")]
+fn deny_restore_state_for_backend(
+    data_dir: &Path,
+    backend: o3k_config::DatabaseBackend,
+) -> Result<(), &'static str> {
+    o3k::restore_preflight::deny_startup_if_restore_state_for_backend(
+        data_dir,
+        match backend {
+            o3k_config::DatabaseBackend::Sqlite => "sqlite",
+            o3k_config::DatabaseBackend::Postgres => "postgresql",
+        },
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+fn deny_restore_state_for_backend(
+    _data_dir: &Path,
+    _backend: o3k_config::DatabaseBackend,
+) -> Result<(), &'static str> {
+    Ok(())
+}
+
 /// Acquires the process-lifetime store guard and rejects configured restore
 /// recovery state before callers bind an API listener or open canonical state.
 pub fn acquire_startup_guard(
@@ -1050,14 +1072,7 @@ pub fn acquire_startup_guard(
     // Authenticate the installed recovery selector before acquiring even the
     // canonical store-access guard. A selected but incomplete v2 generation
     // must not create a lock file or progress to listener/provider startup.
-    o3k::restore_preflight::deny_startup_if_restore_state_for_backend(
-        data_dir,
-        match backend {
-            o3k_config::DatabaseBackend::Sqlite => "sqlite",
-            o3k_config::DatabaseBackend::Postgres => "postgresql",
-        },
-    )
-    .map_err(std::io::Error::other)?;
+    deny_restore_state_for_backend(data_dir, backend).map_err(std::io::Error::other)?;
     deny_interrupted_backup_markers(data_dir)?;
     let guard = o3k_store::StoreAccessLock::acquire(data_dir)?;
     Ok(guard)
@@ -1079,14 +1094,8 @@ pub async fn build_composition_with_guard(
     // Repeat the denial check under the retained lock at the store-opening
     // boundary. This also protects direct composition callers that do not use
     // the process entry point's pre-bind gate.
-    o3k::restore_preflight::deny_startup_if_restore_state_for_backend(
-        &config.data_dir,
-        match config.database_backend {
-            o3k_config::DatabaseBackend::Sqlite => "sqlite",
-            o3k_config::DatabaseBackend::Postgres => "postgresql",
-        },
-    )
-    .map_err(std::io::Error::other)?;
+    deny_restore_state_for_backend(&config.data_dir, config.database_backend)
+        .map_err(std::io::Error::other)?;
     // An interrupted backup is denial-only forensic metadata (SPEC-0050 §7):
     // its presence blocks replacement-controller startup before any canonical
     // state is opened; its absence proves nothing and is never treated as
@@ -3545,8 +3554,10 @@ mod tests {
 mod backup_startup_tests {
     use super::{
         INTERRUPTED_BACKUP_MARKER_PREFIX, acquire_startup_guard, deny_interrupted_backup_markers,
-        expected_backup_executor_from, shutdown_signal_with_backup,
     };
+    #[cfg(target_os = "linux")]
+    use super::{expected_backup_executor_from, shutdown_signal_with_backup};
+    #[cfg(target_os = "linux")]
     use std::sync::Arc;
 
     struct TestDir(std::path::PathBuf);

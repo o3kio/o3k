@@ -1384,6 +1384,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[path = "restore_journal_v2_realfs_tests.rs"]
 mod realfs_tests;

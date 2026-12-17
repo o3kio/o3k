@@ -56,6 +56,16 @@ pub fn validate_issuer_peer_uid<S: std::os::fd::AsFd>(
     Ok(())
 }
 
+/// Non-Linux fail-closed peer identity check: kernel-provided peer credentials
+/// for this local issuer socket are unavailable, so validation never succeeds.
+#[cfg(not(target_os = "linux"))]
+pub fn validate_issuer_peer_uid<S: std::os::fd::AsFd>(
+    _stream: &S,
+    _expected_uid: u32,
+) -> Result<(), String> {
+    Err("enrollment issuer peer credential validation requires Linux support".to_owned())
+}
+
 impl UnixSocketEnrollmentSigner {
     pub fn new(socket: impl Into<PathBuf>) -> Self {
         Self {

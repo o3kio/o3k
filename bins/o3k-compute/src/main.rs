@@ -107,7 +107,11 @@ struct HealthState {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // This must precede configuration parsing: the active selector and its
     // fixed installation root are never chosen by compute environment.
+    #[cfg(target_os = "linux")]
     o3k::recovery_installation::deny_compute_startup_access().map_err(std::io::Error::other)?;
+    #[cfg(not(target_os = "linux"))]
+    return Err("o3k-compute requires Linux host execution support".into());
+    #[allow(unreachable_code)]
     let mut config = config_from_env()?;
     tracing_subscriber::fmt()
         .json()

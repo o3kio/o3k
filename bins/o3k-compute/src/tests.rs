@@ -17,7 +17,6 @@ mod tests {
     use crate::*;
     use async_trait::async_trait;
     use o3k_compute_agent::ArtifactStore;
-    use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
     use std::path::PathBuf;
 
     #[test]
@@ -867,6 +866,7 @@ mod tests {
     #[test]
     fn stale_pidfd_never_retargets_a_reused_numeric_pid() -> Result<(), Box<dyn std::error::Error>>
     {
+        use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
         let mut victim = std::process::Command::new("sleep").arg("60").spawn()?;
         let numeric_pid = Pid::from_raw(victim.id() as i32)
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid pid"))?;
