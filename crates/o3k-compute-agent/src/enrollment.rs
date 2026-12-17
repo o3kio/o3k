@@ -234,8 +234,10 @@ impl EnrollmentSigner for RootHelperEnrollmentSigner {
             o3k_host_command::BoundedCommandErrorKind::Timeout => "signer timed out",
             o3k_host_command::BoundedCommandErrorKind::OutputLimit => "signer response too large",
             o3k_host_command::BoundedCommandErrorKind::Spawn => "cannot start enrollment signer",
+            o3k_host_command::BoundedCommandErrorKind::InputLimit => "signer request too large",
             o3k_host_command::BoundedCommandErrorKind::Input
-            | o3k_host_command::BoundedCommandErrorKind::Io => "signer failed",
+            | o3k_host_command::BoundedCommandErrorKind::Io
+            | o3k_host_command::BoundedCommandErrorKind::Cancelled => "signer failed",
         })?;
         if !output.status.success() {
             return Err("signer rejected request".to_owned());

@@ -62,11 +62,17 @@ show` stabilization observations; its command-only count without the fixed wait
 window is 9. Spawn count and latency scale linearly with port count on this
 fake tool. Latency includes the fake shell script startup/logging overhead and
 is not a real-host kernel `ip` or production-latency measurement. The raw
-artifact digest for that run was
+artifact digest for that local run was
 `a127e274148ce52c54efe689235f00808d8f971bc1ff5c2dda9b2a3184f5ccb9`.
+That digest is a local-run artifact record only: the raw artifact is written
+under the ignored local directory `target/measurements/host-commands/` and is
+not committed, so the digest is not repository-verifiable. The table records
+one local run, not committed release evidence; rerun the harness command above
+to reproduce local artifacts.
 
 This baseline supports the decision record
-[ADR-0197](adr/ADR-0197-bounded-host-command-baseline-and-network-tool-batching.md):
+[ADR-0198](adr/ADR-0198-bounded-host-command-baseline-and-network-tool-batching.md):
 retain bounded argv host tools for the current scope, prefer staged batching
 if measured real-host evidence crosses the documented thresholds, and do not
-claim a netlink implementation or datacenter-scale network behavior.
+claim a netlink implementation or datacenter-scale network behavior. The ADR
+remains Proposed and non-binding until accepted by a human.

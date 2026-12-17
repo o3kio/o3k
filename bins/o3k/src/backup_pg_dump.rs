@@ -810,12 +810,8 @@ exit 1
                     "copy",
                     destination,
                 ]);
-            let output = o3k_host_command::run_with_stdin(
-                &mut command,
-                input,
-                o3k_host_command::CommandLimits::new(TOOL_TIMEOUT, 64 * 1024),
-            )
-            .map_err(|_| ValidationError::new("validation-copy-failed"))?;
+            let output = o3k_host_command::run_with_stdin(&mut command, input, copy_limits())
+                .map_err(|_| ValidationError::new("validation-copy-failed"))?;
             if output.status.success() {
                 Ok(())
             } else {
@@ -954,6 +950,13 @@ exit 1
             }
         }
     }
+    fn copy_limits() -> o3k_host_command::CommandLimits {
+        // Archive members are already bounded by MAX_MEMBER_BYTES during
+        // extraction; allow copying one full member without buffering it in
+        // memory while still enforcing an explicit streaming input bound.
+        o3k_host_command::CommandLimits::new(TOOL_TIMEOUT, 64 * 1024)
+            .with_max_input(usize::try_from(crate::backup::MAX_MEMBER_BYTES).unwrap_or(usize::MAX))
+    }
     fn run_output(command: &mut Command, limit: usize) -> Result<Vec<u8>> {
         run_bounded_command(command, None, limit)
     }
@@ -982,14 +985,20 @@ exit 1
                 o3k_host_command::BoundedCommandErrorKind::Spawn => {
                     Err(ValidationError::new("validation-tool-unavailable"))
                 }
-                o3k_host_command::BoundedCommandErrorKind::OutputLimit
-                | o3k_host_command::BoundedCommandErrorKind::Input => {
+                o3k_host_command::BoundedCommandErrorKind::OutputLimit => {
                     Err(ValidationError::new("validation-output-limit"))
+                }
+                o3k_host_command::BoundedCommandErrorKind::InputLimit => {
+                    Err(ValidationError::new("validation-input-limit"))
+                }
+                o3k_host_command::BoundedCommandErrorKind::Input => {
+                    Err(ValidationError::new("validation-input-failed"))
                 }
                 o3k_host_command::BoundedCommandErrorKind::Timeout => {
                     Err(ValidationError::new("validation-execution-rejected"))
                 }
-                o3k_host_command::BoundedCommandErrorKind::Io => {
+                o3k_host_command::BoundedCommandErrorKind::Io
+                | o3k_host_command::BoundedCommandErrorKind::Cancelled => {
                     Err(ValidationError::new("validation-tool-failed"))
                 }
             },
@@ -1022,6 +1031,25 @@ exit 1
                     .unwrap()
                     .contains("INSERT INTO public._sqlx_migrations")
             );
+        }
+        #[test]
+        fn copy_allows_one_full_archive_member_and_no_more() {
+            assert_eq!(
+                copy_limits().max_input_bytes as u64,
+                crate::backup::MAX_MEMBER_BYTES
+            );
+        }
+        #[test]
+        fn input_delivery_failure_is_distinct_from_output_limit() {
+            let input = vec![b'a'; 1024 * 1024];
+            let input_error = run_bounded(Command::new("/bin/true"), Some(&input), 4096)
+                .expect_err("child that stops reading stdin must fail input delivery");
+            assert_eq!(input_error.reason(), "validation-input-failed");
+
+            let output_error =
+                run_output(Command::new("head").args(["-c", "8192", "/dev/zero"]), 1024)
+                    .expect_err("oversized captured output must fail output limit");
+            assert_eq!(output_error.reason(), "validation-output-limit");
         }
 
         /// Exercise security attributes independently of the current migration shapes.

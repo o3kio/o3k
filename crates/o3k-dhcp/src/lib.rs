@@ -124,6 +124,8 @@ impl DnsmasqSupervisor {
 
     /// Returns whether the owned process is still running.
     pub fn is_running(&mut self) -> Result<bool, DhcpError> {
+        // o3k-host-command: long-lived process exception. The dnsmasq
+        // supervisor owns the serving child and only observes its liveness.
         if let Some(child) = self.child.as_mut() {
             return Ok(child
                 .try_wait()

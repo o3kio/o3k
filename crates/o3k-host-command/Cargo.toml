@@ -10,4 +10,4 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["event", "fs", "process"] }

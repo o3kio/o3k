@@ -27,4 +27,5 @@ uuid.workspace = true
 
 [dev-dependencies]
 o3k-host-command = { path = "../../crates/o3k-host-command" }
+o3k-network = { path = "../../crates/o3k-network", features = ["test-support"] }
 o3k-store = { path = "../../crates/o3k-store" }

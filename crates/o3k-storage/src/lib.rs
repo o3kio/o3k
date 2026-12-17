@@ -1276,6 +1276,7 @@ impl LvmCommandRunner for SystemLvmCommandRunner {
         use std::sync::atomic::Ordering;
         let program = trusted_program.to_owned();
         let args = args.to_vec();
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (sender, receiver) = tokio::sync::oneshot::channel();
         {
             let mut tasks = self
@@ -1308,14 +1309,28 @@ impl LvmCommandRunner for SystemLvmCommandRunner {
                     std::task::Poll::Pending => true,
                 }
             });
+            let task_cancelled = Arc::clone(&cancelled);
             let task = tokio::spawn(async move {
+                // Dropping this task future (abort or runtime shutdown) signals
+                // the blocking host-command supervisor to kill and reap the
+                // child process group. An aborted outer caller does not abort
+                // this owned task, so drain still observes the subprocess.
+                struct CancelOnDrop(Arc<std::sync::atomic::AtomicBool>);
+                impl Drop for CancelOnDrop {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::Release);
+                    }
+                }
+                let _cancel_on_drop = CancelOnDrop(task_cancelled);
+                let blocking_cancelled = Arc::clone(&cancelled);
                 let result = tokio::task::spawn_blocking(move || {
-                    o3k_host_command::run(
+                    o3k_host_command::run_cancellable(
                         Command::new(program).args(args),
                         o3k_host_command::CommandLimits::new(
                             std::time::Duration::from_secs(30),
                             1024 * 1024,
                         ),
+                        &blocking_cancelled,
                     )
                 })
                 .await

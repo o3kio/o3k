@@ -361,21 +361,187 @@ BOUNDED_HOST_COMMAND_PATH = "crates/o3k-host-command/src"
 
 # Long-lived daemons are not request/response commands and cannot be bounded by
 # an output-capturing deadline. The dnsmasq supervisor owns the child lifecycle
-# explicitly and documents that fact with the marker below.
-LONG_LIVED_PROCESS_EXCEPTION_PATHS = {
-    "crates/o3k-dhcp/src",
+# explicitly; the exception is narrowed to its exact file and lifecycle-owning
+# functions and each direct lifecycle call must carry the marker nearby.
+LONG_LIVED_PROCESS_EXCEPTIONS = {
+    "crates/o3k-dhcp/src/lib.rs": frozenset({"is_running", "stop", "launch"}),
 }
 LONG_LIVED_PROCESS_MARKER = "// o3k-host-command: long-lived process exception"
+LONG_LIVED_PROCESS_MARKER_WINDOW_LINES = 20
 
-DIRECT_PROCESS_TERMINAL_PATTERN = re.compile(
-    r"\.\s*(?:output|status|spawn|wait|wait_with_output)\s*\(\s*\)"
+DIRECT_PROCESS_TERMINAL_METHOD_PATTERN = re.compile(
+    r"\.\s*(?:output|status|spawn|wait|wait_with_output|try_wait|kill|exec)\s*\(\s*\)"
 )
-BOUNDED_HOST_COMMAND_REFERENCE = re.compile(
-    r"\bo3k_host_command\b|\brun_bounded(?:_with_timeout)?\s*\("
+FUNCTION_HEADER_PATTERN = re.compile(
+    r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>{}]*>)?\s*\("
 )
-PROCESS_COMMAND_CONSTRUCTION = re.compile(
-    r"(?<![A-Za-z0-9_])Command::new\s*\(|\b(?:std|tokio)::process::Command\b"
-)
+
+
+def _host_command_construction_pattern(code: str) -> re.Pattern[str]:
+    aliases = _host_command_aliases(code) | {"Command"}
+    alias_alt = "|".join(
+        re.escape(alias) for alias in sorted(aliases, key=len, reverse=True)
+    )
+    return re.compile(
+        rf"(?<![A-Za-z0-9_])(?:(?:::)?(?:std|tokio)\s*::\s*process\s*::\s*)?"
+        rf"(?:{alias_alt})\s*::\s*new\s*\("
+    )
+
+
+def _direct_process_lifecycle_matches(code: str) -> list[re.Match[str]]:
+    aliases = _host_command_aliases(code) | {"Command"}
+    alias_alt = "|".join(
+        re.escape(alias) for alias in sorted(aliases, key=len, reverse=True)
+    )
+    ufcs = re.compile(
+        rf"\b(?:Child\s*::\s*(?:wait|wait_with_output|try_wait|kill)"
+        rf"|(?:{alias_alt})\s*::\s*(?:spawn|output|status|exec)"
+        rf"|CommandExt\s*::\s*exec)\s*\("
+    )
+    matches = list(DIRECT_PROCESS_TERMINAL_METHOD_PATTERN.finditer(code))
+    matches.extend(ufcs.finditer(code))
+    matches.sort(key=lambda match: match.start())
+    return matches
+
+
+def _rust_function_spans(code: str) -> list[dict]:
+    """Parse production Rust function spans from comment/string-free code."""
+    functions: list[dict] = []
+    for match in FUNCTION_HEADER_PATTERN.finditer(code):
+        name = match.group(1)
+        index = match.end()
+        depth = 1
+        while index < len(code) and depth:
+            if code[index] == "(":
+                depth += 1
+            elif code[index] == ")":
+                depth -= 1
+            index += 1
+        if depth:
+            continue
+        after_params = index
+        body_start = None
+        while index < len(code):
+            character = code[index]
+            if character == "{":
+                body_start = index
+                break
+            if character == ";":
+                break
+            index += 1
+        if body_start is None:
+            continue
+        brace_depth = 0
+        end = body_start
+        while end < len(code):
+            if code[end] == "{":
+                brace_depth += 1
+            elif code[end] == "}":
+                brace_depth -= 1
+                if brace_depth == 0:
+                    break
+            end += 1
+        if brace_depth:
+            continue
+        functions.append(
+            {
+                "name": name,
+                "start": match.start(),
+                "body_start": body_start,
+                "end": end,
+                "start_line": code.count("\n", 0, match.start()) + 1,
+                "return_text": code[after_params:body_start],
+            }
+        )
+    return functions
+
+
+def _enclosing_function(functions: list[dict], offset: int) -> dict | None:
+    containing = [
+        function
+        for function in functions
+        if function["start"] <= offset <= function["end"]
+    ]
+    if not containing:
+        return None
+    return min(containing, key=lambda function: function["end"] - function["start"])
+
+
+def _bounded_helper_names(code: str) -> set[str]:
+    names = {"run_bounded", "run_bounded_with_timeout"}
+    for match in re.finditer(
+        r"use\s+(?:::)?o3k_host_command::\{([^}]*)\}\s*;", code, re.DOTALL
+    ):
+        for item in match.group(1).split(","):
+            item = item.strip()
+            item_match = re.match(
+                r"(run\w*)\s*(?:as\s+([A-Za-z_][A-Za-z0-9_]*))?$", item
+            )
+            if item_match:
+                names.add(item_match.group(2) or item_match.group(1))
+    for match in re.finditer(
+        r"use\s+(?:::)?o3k_host_command::(run\w*)"
+        r"\s*(?:as\s+([A-Za-z_][A-Za-z0-9_]*))?\s*;",
+        code,
+    ):
+        names.add(match.group(2) or match.group(1))
+    return names
+
+
+def _bounded_function_names(code: str, functions: list[dict]) -> set[str]:
+    helper_names = _bounded_helper_names(code)
+    direct_calls = [r"o3k_host_command\s*::\s*run\w*\s*\("]
+    for name in helper_names:
+        direct_calls.append(
+            rf"(?<![A-Za-z0-9_.]){re.escape(name)}\s*\("
+        )
+    direct_pattern = re.compile("|".join(direct_calls))
+    bounded: set[str] = set()
+    bodies = {
+        id(function): code[function["body_start"] : function["end"] + 1]
+        for function in functions
+    }
+    for function in functions:
+        if direct_pattern.search(bodies[id(function)]):
+            bounded.add(function["name"])
+    changed = True
+    while changed:
+        changed = False
+        for function in functions:
+            if function["name"] in bounded:
+                continue
+            body = bodies[id(function)]
+            for candidate in bounded:
+                if candidate == function["name"]:
+                    continue
+                call_pattern = re.compile(
+                    rf"(?:\bself\s*\.\s*|\bSelf\s*::\s*|(?<![A-Za-z0-9_.]))"
+                    rf"{re.escape(candidate)}\s*\("
+                )
+                if call_pattern.search(body):
+                    bounded.add(function["name"])
+                    changed = True
+                    break
+    return bounded
+
+
+def _long_lived_exception_allowed(
+    rel: str,
+    function: dict | None,
+    line_number: int,
+    production_lines: tuple[str, ...],
+) -> bool:
+    if function is None:
+        return False
+    allowed_functions = LONG_LIVED_PROCESS_EXCEPTIONS.get(rel)
+    if not allowed_functions or function["name"] not in allowed_functions:
+        return False
+    window_start = max(
+        function["start_line"],
+        line_number - LONG_LIVED_PROCESS_MARKER_WINDOW_LINES,
+    )
+    window = "\n".join(production_lines[window_start - 1 : line_number])
+    return LONG_LIVED_PROCESS_MARKER in window
 
 
 def check_host_command_boundary(files: list[Path]) -> list[str]:
@@ -448,23 +614,24 @@ def check_host_command_boundary(files: list[Path]) -> list[str]:
         if _path_is_or_below(rel, BOUNDED_HOST_COMMAND_PATH):
             continue
 
+        functions = _rust_function_spans(code)
+        bounded_functions = _bounded_function_names(code, functions)
+        aliases = _host_command_aliases(code) | {"Command"}
+        alias_alt = "|".join(
+            re.escape(alias) for alias in sorted(aliases, key=len, reverse=True)
+        )
+
         # Approved adapters may construct argv-only Commands, but must not
         # invoke raw process terminal APIs directly. A long-lived process may
-        # opt out only inside a documented exception path with the explicit
-        # marker near the lifecycle call.
-        for match in DIRECT_PROCESS_TERMINAL_PATTERN.finditer(code):
-            match_lines = _match_lines(code, match)
-            line_number = match_lines.start
-            if any(
-                _path_is_or_below(rel, exception_path)
-                for exception_path in LONG_LIVED_PROCESS_EXCEPTION_PATHS
+        # opt out only inside a documented exception file/function with the
+        # explicit marker attached near the lifecycle call.
+        for match in _direct_process_lifecycle_matches(code):
+            line_number = _match_lines(code, match).start
+            function = _enclosing_function(functions, match.start())
+            if _long_lived_exception_allowed(
+                rel, function, line_number, production_lines
             ):
-                window_start = max(1, line_number - 14)
-                window = "\n".join(
-                    production_lines[window_start - 1 : line_number]
-                )
-                if LONG_LIVED_PROCESS_MARKER in window:
-                    continue
+                continue
             errors.append(
                 f"HOST EXECUTION ARCHITECTURE VIOLATION: {rel}:{line_number}\n"
                 "  command: direct process lifecycle call outside bounded host-command helper\n"
@@ -473,26 +640,33 @@ def check_host_command_boundary(files: list[Path]) -> list[str]:
                 "redacted errors), or document a long-lived process exception."
             )
 
-        if not BOUNDED_HOST_COMMAND_REFERENCE.search(code):
-            for match in PROCESS_COMMAND_CONSTRUCTION.finditer(code):
-                line_number = _match_lines(code, match).start
-                if any(
-                    _path_is_or_below(rel, exception_path)
-                    for exception_path in LONG_LIVED_PROCESS_EXCEPTION_PATHS
+        # Each production Command construction must be in a function that
+        # routes to a bounded host-command helper (directly or through an
+        # approved wrapper), a builder returning Command, or a documented
+        # long-lived exception. A single helper reference elsewhere in the file
+        # must not exempt unrelated constructions.
+        construction_pattern = _host_command_construction_pattern(code)
+        for match in construction_pattern.finditer(code):
+            line_number = _match_lines(code, match).start
+            function = _enclosing_function(functions, match.start())
+            if function is not None:
+                if function["name"] in bounded_functions:
+                    continue
+                if re.search(
+                    rf"->\s*[^;{{]*\b(?:{alias_alt})\b",
+                    function["return_text"],
                 ):
-                    window_start = max(1, line_number - 14)
-                    window = "\n".join(
-                        production_lines[window_start - 1 : line_number]
-                    )
-                    if LONG_LIVED_PROCESS_MARKER in window:
-                        continue
-                errors.append(
-                    f"HOST EXECUTION ARCHITECTURE VIOLATION: {rel}:{line_number}\n"
-                    "  command: process Command constructed without bounded host-command helper\n"
-                    "  Route every production command through crates/o3k-host-command "
-                    "so a timeout and bounded output capture are enforced."
-                )
-                break
+                    continue
+            if _long_lived_exception_allowed(
+                rel, function, line_number, production_lines
+            ):
+                continue
+            errors.append(
+                f"HOST EXECUTION ARCHITECTURE VIOLATION: {rel}:{line_number}\n"
+                "  command: process Command constructed without bounded host-command helper\n"
+                "  Route every production command through crates/o3k-host-command "
+                "so a timeout and bounded output capture are enforced."
+            )
     return errors
 
 

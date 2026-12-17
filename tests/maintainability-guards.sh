@@ -306,8 +306,8 @@ check_fixture "direct process spawn in approved adapter" 1 "HOST EXECUTION ARCHI
 echo "Test 33d: approved adapter Command without bounded helper -> FAIL"
 check_fixture "approved adapter Command without bounded helper" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
     'pub fn z_run() { let _ = std::process::Command::new("ip"); }' "crates/o3k-network/src/linux_fabric"
-echo "Test 33e: documented long-lived dnsmasq exception -> ACCEPT"
-check_fixture "documented long-lived dnsmasq exception" 0 "" \
+echo "Test 33e: long-lived marker in a different dnsmasq file -> FAIL"
+check_fixture "long-lived marker in different dnsmasq file" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
     $'pub fn z_launch() {\n    // o3k-host-command: long-lived process exception. Supervisor owns child lifecycle.\n    let mut child = std::process::Command::new("dnsmasq");\n    let _ = child.spawn();\n    let _ = child.wait();\n}' "crates/o3k-dhcp/src"
 echo "Test 33f: long-lived marker outside exception path -> FAIL"
 check_fixture "long-lived marker outside exception path" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
@@ -315,6 +315,89 @@ check_fixture "long-lived marker outside exception path" 1 "HOST EXECUTION ARCHI
 echo "Test 33g: long-lived marker missing in exception path -> FAIL"
 check_fixture "long-lived marker missing in exception path" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
     $'pub fn z_launch() { let mut child = std::process::Command::new("dnsmasq"); let _ = child.spawn(); }' "crates/o3k-dhcp/src"
+echo "Test 33h: long-lived exception file/function/marker semantics -> PASS"
+python3 - "$GUARD" <<'PY'
+import runpy
+import sys
+
+policy = runpy.run_path(sys.argv[1])
+allowed = policy["_long_lived_exception_allowed"]
+spans = policy["_rust_function_spans"]
+lifecycle = policy["_direct_process_lifecycle_matches"]
+enclosing = policy["_enclosing_function"]
+
+
+def exception_applies(code, rel="crates/o3k-dhcp/src/lib.rs"):
+    lines = tuple(code.splitlines())
+    functions = spans(code)
+    matches = lifecycle(code)
+    assert matches, code
+    match = matches[0]
+    function = enclosing(functions, match.start())
+    line_number = code.count("\n", 0, match.start()) + 1
+    return allowed(rel, function, line_number, lines)
+
+
+marker = "// o3k-host-command: long-lived process exception"
+allowed_code = (
+    "fn stop(&mut self) {\n"
+    f"    {marker}\n"
+    "    let _ = child.try_wait();\n"
+    "}\n"
+)
+assert exception_applies(allowed_code)
+
+missing_marker = "fn stop(&mut self) {\n    let _ = child.try_wait();\n}\n"
+assert not exception_applies(missing_marker)
+
+wrong_function = (
+    "fn other(&mut self) {\n"
+    f"    {marker}\n"
+    "    let _ = child.try_wait();\n"
+    "}\n"
+)
+assert not exception_applies(wrong_function)
+
+wrong_file = allowed_code
+assert not exception_applies(wrong_file, "crates/o3k-dhcp/src/other.rs")
+
+too_far = (
+    "fn stop(&mut self) {\n"
+    f"    {marker}\n"
+    + "".join("    \n" for _ in range(25))
+    + "    let _ = child.try_wait();\n"
+    "}\n"
+)
+assert not exception_applies(too_far)
+print("  PASS: long-lived exception requires exact file, function, and attached marker")
+PY
+echo "Test 33i: direct process try_wait in approved adapter -> FAIL"
+check_fixture "direct process try_wait in approved adapter" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use o3k_host_command::run;\npub fn z_run(c: &mut std::process::Command) { let _ = run(c, o3k_host_command::CommandLimits::default()); let _ = c.try_wait(); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33j: direct process kill in approved adapter -> FAIL"
+check_fixture "direct process kill in approved adapter" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use o3k_host_command::run;\npub fn z_run(c: &mut std::process::Child) { let _ = run(&mut std::process::Command::new("ip"), o3k_host_command::CommandLimits::default()); let _ = c.kill(); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33k: direct process exec in approved adapter -> FAIL"
+check_fixture "direct process exec in approved adapter" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use o3k_host_command::run;\npub fn z_run() { let _ = run(&mut std::process::Command::new("ip"), o3k_host_command::CommandLimits::default()); let _ = std::process::Command::new("ip").exec(); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33l: UFCS Child::wait in approved adapter -> FAIL"
+check_fixture "UFCS Child::wait in approved adapter" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use o3k_host_command::run;\npub fn z_run(child: &mut std::process::Child) { let _ = std::process::Child::wait(child); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33m: UFCS Command::spawn in approved adapter -> FAIL"
+check_fixture "UFCS Command::spawn in approved adapter" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use o3k_host_command::run;\npub fn z_run(c: &mut std::process::Command) { let _ = std::process::Command::spawn(c); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33n: UFCS CommandExt::exec in approved adapter -> FAIL"
+check_fixture "UFCS CommandExt::exec in approved adapter" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use std::os::unix::process::CommandExt;\npub fn z_run(c: &mut std::process::Command) { let _ = CommandExt::exec(c, &["ip"]); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33o: helper reference in one function does not exempt another construction -> FAIL"
+check_fixture "helper reference does not exempt another construction" 1 "Command constructed without bounded host-command helper" \
+    $'use o3k_host_command::run;\npub fn z_bounded(c: &mut std::process::Command) { let _ = run(c, o3k_host_command::CommandLimits::default()); }\npub fn z_unbounded() { let _ = std::process::Command::new("ip"); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33p: Command-returning builder function -> ACCEPT"
+check_fixture "Command-returning builder function" 0 "" \
+    'pub fn z_build() -> std::process::Command { std::process::Command::new("ip") }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33q: bounded wrapper chain -> ACCEPT"
+check_fixture "bounded wrapper chain" 0 "" \
+    $'use o3k_host_command::run;\nfn z_inner(c: &mut std::process::Command) { let _ = run(c, o3k_host_command::CommandLimits::default()); }\npub fn z_outer() { let mut c = std::process::Command::new("ip"); z_inner(&mut c); }' "crates/o3k-network/src/linux_fabric"
 
 echo "Test 34: test-only file -> ACCEPT"
 TEST_FIXTURE_DIR="$REPO_ROOT/tests/z_guard_fixtures"

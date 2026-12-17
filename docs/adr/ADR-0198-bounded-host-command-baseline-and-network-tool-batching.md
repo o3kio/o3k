@@ -1,4 +1,4 @@
-# ADR-0197 — Bounded host-command execution and network-tool batching decision
+# ADR-0198 — Bounded host-command execution and network-tool batching decision
 
 Affected-services: network, compute, storage, dhcp, image, migration, operations, governance
 
@@ -27,14 +27,19 @@ real-host, edge-fleet, datacenter, or product-profile evidence.
 
 1. **Shared bounded helper is the production boundary.** Request/response host
    commands run through `crates/o3k-host-command` (`run`, `run_with_input`,
-   `run_with_stdin`): argv-only execution, a hard deadline, process-group
-   SIGKILL plus wait/reap on timeout, bounded concurrent stdout/stderr capture,
-   and typed redacted errors. The maintainability guard rejects direct process
-   lifecycle calls in approved production adapters unless they route through
-   the helper or carry an explicit, path-scoped long-lived-process marker.
-   The only current production exception is the `DnsmasqSupervisor` serving
-   process in `crates/o3k-dhcp/src/lib.rs`, which owns a long-lived daemon
-   lifecycle rather than a bounded request/response command.
+   `run_with_stdin`, `run_cancellable`): argv-only execution, a hard deadline
+   governing spawn through bounded kill/reap, process-group SIGKILL plus
+   wait/reap on timeout or cancellation, bounded concurrent stdout/stderr
+   capture, bounded stdin delivery, and typed redacted errors. The
+   maintainability guard rejects direct process lifecycle calls (including
+   `try_wait`, `kill`, `exec`, and UFCS forms) in approved production adapters
+   unless they route through the helper. Each `Command` construction must be
+   in a function that reaches the helper, a `Command`-returning builder, or a
+   documented exception. The only current production exception is the
+   `DnsmasqSupervisor` serving process in
+   `crates/o3k-dhcp/src/lib.rs` (`is_running`, `stop`, `launch`), which owns a
+   long-lived daemon lifecycle rather than a bounded request/response command
+   and carries the exception marker attached to each allowed lifecycle call.
 2. **Keep bounded argv tools for the current flat and fabric network scope.**
    Do not add a netlink implementation now, and do not rewrite the external
    `o3kio/fabric` crate. The measured baseline does not demonstrate a
@@ -72,8 +77,12 @@ were taken on the #1361 worktree based on commit `ffa853a5` on Linux x86_64
 (kernel `6.8.0-155-generic`, 32 logical CPUs) with 10 samples per operation.
 The fake `ip` script's process startup and logging overhead is included in
 latency, and the 200 ms TAP address-stabilization window is included once per
-created port. Raw artifact digest for that run:
+created port. Raw artifact digest for that local run:
 `a127e274148ce52c54efe689235f00808d8f971bc1ff5c2dda9b2a3184f5ccb9`.
+That artifact lives only under the ignored local directory
+`target/measurements/host-commands/` and is not committed; the digest is a
+local-run record, not repository-verifiable evidence. The table records one
+local run and is reproducible with the command above.
 
 | Ports | Operation | Production command spawns | Median latency | p95 latency |
 | ---: | --- | ---: | ---: | ---: |

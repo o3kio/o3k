@@ -26,7 +26,7 @@ impl SystemNetworkCommand {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn for_test(ip_binary: impl Into<PathBuf>, limits: CommandLimits) -> Self {
         Self {
             ip_binary: ip_binary.into(),
