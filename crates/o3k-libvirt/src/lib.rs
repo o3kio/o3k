@@ -284,8 +284,9 @@ pub fn discover_domain_xml(name: &str, xml: &str) -> DiscoveryResult {
 ///
 /// The caller supplies the downstream PCI bus derived from the domain's
 /// supported `pci-bridge`/`pcie-to-pci-bridge` controller. PCI bridges reserve
-/// slot 0 for the bridge itself, so the caller must supply a slot in `1..=31`
-/// (see `free_pci_bridge_slot`); a fixed slot would collide on multi-attach.
+/// slot 0 for the bridge itself, so the caller must supply a non-zero bus and
+/// slot in `1..=31` (see `hotplug_pci_bridge_target`); a fixed slot would
+/// collide on multi-attach.
 pub fn build_attach_disk_xml(
     volume_id: &str,
     attachment_id: &str,
@@ -299,6 +300,7 @@ pub fn build_attach_disk_xml(
         || host_path.trim().is_empty()
         || device.trim().is_empty()
         || device.starts_with('/')
+        || pci_bus == 0
         || slot == 0
         || slot > 31
     {
@@ -329,17 +331,22 @@ pub fn o3k_disk_serial(volume_id: &str) -> String {
     format!("o3k-{volume_id}")
 }
 
-/// Derives the downstream PCI bus for a domain that has a supported bridge
-/// controller. Libvirt assigns a controller's `index` as its downstream bus
-/// number: current q35 domains use `pcie-to-pci-bridge` index 2 (bus `0x02`)
-/// and pre-#1358 legacy domains use `pci-bridge` index 1 (bus `0x01`).
-///
-/// `pcie-root-port` is deliberately not accepted here: it is not a
-/// conventional downstream PCI bridge for virtio disk hotplug, so a domain
-/// that only has a root port fails closed instead of targeting its bus.
+/// Derives all supported downstream PCI bridge buses from the domain XML.
+/// Libvirt assigns a controller's `index` as its downstream bus number: current
+/// q35 domains use `pcie-to-pci-bridge` (index 2, bus `0x02`) and pre-#1358
+/// legacy domains use `pci-bridge` (index 1, bus `0x01`). `pcie-root-port` is
+/// deliberately not accepted as a conventional disk hotplug bridge. Index/bus
+/// zero and malformed controller tags fail closed with a typed error.
 #[cfg(any(test, feature = "libvirt"))]
-fn hotplug_pci_bridge_bus(xml: &str) -> Result<u8, LibvirtError> {
-    for controller in xml_elements(xml, "controller") {
+fn supported_pci_bridge_buses(xml: &str) -> Result<Vec<u8>, LibvirtError> {
+    let controllers = scan_xml_elements(xml, "controller").ok_or_else(|| {
+        LibvirtError::new(
+            ErrorCategory::OperationFailed,
+            "domain XML is malformed for PCI bridge discovery",
+        )
+    })?;
+    let mut buses = Vec::new();
+    for controller in controllers {
         if xml_attribute_value(controller.attributes, "type").as_deref() != Some("pci") {
             continue;
         }
@@ -358,12 +365,23 @@ fn hotplug_pci_bridge_bus(xml: &str) -> Result<u8, LibvirtError> {
                     "domain downstream PCI bridge controller index is invalid",
                 )
             })?;
-        return Ok(index);
+        if index == 0 {
+            return Err(LibvirtError::new(
+                ErrorCategory::OperationFailed,
+                "domain downstream PCI bridge controller index 0 is invalid",
+            ));
+        }
+        if !buses.contains(&index) {
+            buses.push(index);
+        }
     }
-    Err(LibvirtError::new(
-        ErrorCategory::OperationFailed,
-        "domain has no supported downstream PCI bridge for block-device attach",
-    ))
+    if buses.is_empty() {
+        return Err(LibvirtError::new(
+            ErrorCategory::OperationFailed,
+            "domain has no supported downstream PCI bridge for block-device attach",
+        ));
+    }
+    Ok(buses)
 }
 
 #[cfg(any(test, feature = "libvirt"))]
@@ -378,11 +396,23 @@ fn parse_pci_hex(value: &str) -> Option<u8> {
 
 /// Parses the PCI slots already in use on a given bus from a domain XML
 /// document, returning them as a sorted set. Used to place a hotplugged disk
-/// on a free slot of the domain's derived downstream bridge bus.
+/// on a free slot of a supported downstream bridge bus.
 #[cfg(any(test, feature = "libvirt"))]
-fn used_pci_slots_on_bus(xml: &str, bus: u8) -> Vec<u8> {
+fn used_pci_slots_on_bus(xml: &str, bus: u8) -> Result<Vec<u8>, LibvirtError> {
+    if bus == 0 {
+        return Err(LibvirtError::new(
+            ErrorCategory::OperationFailed,
+            "PCI bus 0 is not a valid downstream bridge bus",
+        ));
+    }
+    let addresses = scan_xml_elements(xml, "address").ok_or_else(|| {
+        LibvirtError::new(
+            ErrorCategory::OperationFailed,
+            "domain XML is malformed for PCI slot scanning",
+        )
+    })?;
     let mut slots = Vec::new();
-    for element in xml_elements(xml, "address") {
+    for element in addresses {
         if xml_attribute_value(element.attributes, "type").as_deref() != Some("pci") {
             continue;
         }
@@ -399,36 +429,44 @@ fn used_pci_slots_on_bus(xml: &str, bus: u8) -> Vec<u8> {
     }
     slots.sort_unstable();
     slots.dedup();
-    slots
+    Ok(slots)
 }
 
 /// Selects the lowest free slot in `1..=31` on the supplied downstream bridge
 /// bus.
 #[cfg(any(test, feature = "libvirt"))]
-fn free_pci_bridge_slot(xml: &str, bus: u8) -> Option<u8> {
-    let used = used_pci_slots_on_bus(xml, bus);
-    (1..=31).find(|slot| !used.contains(slot))
+fn free_pci_bridge_slot(xml: &str, bus: u8) -> Result<Option<u8>, LibvirtError> {
+    let used = used_pci_slots_on_bus(xml, bus)?;
+    Ok((1..=31).find(|slot| !used.contains(slot)))
+}
+
+/// Selects the first supported downstream bridge, in XML order, that still has
+/// a free non-zero slot.
+#[cfg(any(test, feature = "libvirt"))]
+fn hotplug_pci_bridge_target(xml: &str) -> Result<(u8, u8), LibvirtError> {
+    let buses = supported_pci_bridge_buses(xml)?;
+    for bus in buses {
+        if let Some(slot) = free_pci_bridge_slot(xml, bus)? {
+            return Ok((bus, slot));
+        }
+    }
+    Err(LibvirtError::new(
+        ErrorCategory::OperationFailed,
+        "no free slot on a supported downstream PCI bridge for block-device attach",
+    ))
 }
 
 /// Extracts the O3K-owned disk volume identities from a domain XML document.
 /// The durable identity is carried in the disk `<serial>` element (libvirt
 /// preserves serials across attach; custom device metadata is not).
 pub fn owned_disk_volume_ids(xml: &str) -> Vec<String> {
-    let mut volumes = Vec::new();
-    let mut search_from = 0;
-    while let Some(marker_start) = xml[search_from..].find("<serial>o3k-") {
-        let start = search_from + marker_start;
-        let Some(end) = xml[start..].find("</serial>") else {
-            break;
-        };
-        let serial = &xml[start + "<serial>o3k-".len()..start + end];
-        // Serial format is `o3k-<uuid>`; accept the 36-character UUID.
-        if serial.len() == 36 {
-            volumes.push(serial.to_owned());
-        }
-        search_from = start + end;
-    }
-    volumes
+    xml_elements(xml, "serial")
+        .into_iter()
+        .filter_map(|element| {
+            let serial = element.text.strip_prefix("o3k-")?;
+            (serial.len() == 36).then(|| serial.to_owned())
+        })
+        .collect()
 }
 
 pub fn discover_domain_xmls(domains: &[(String, String)]) -> Vec<DiscoveryResult> {
@@ -566,21 +604,36 @@ fn validate_mac_address(value: &str) -> Result<(), ()> {
 fn parse_metadata(xml: &str) -> Option<Result<DomainMetadata, String>> {
     let marker = "<o3k:domain";
     let start = xml.find(marker)?;
-    let end = xml[start..].find('>')? + start;
-    let tag = &xml[start..end];
-    let namespace = attr(tag, "xmlns:o3k")?;
+    let after_name = xml[start + marker.len()..].bytes().next();
+    if !matches!(after_name, Some(b' ' | b'\t' | b'\n' | b'\r' | b'>' | b'/')) {
+        return None;
+    }
+    let Some(end) = find_tag_end(xml, start) else {
+        return Some(Err("metadata opening tag is malformed".to_owned()));
+    };
+    let tag = &xml[start..=end];
+    let Some(parsed) = parse_opening_tag(tag) else {
+        return Some(Err("metadata opening tag is malformed".to_owned()));
+    };
+    let attribute = |key: &str| {
+        parsed
+            .attributes
+            .iter()
+            .find_map(|(name, value)| (*name == key).then_some(value.clone()))
+    };
+    let namespace = attribute("xmlns:o3k")?;
     if namespace != O3K_METADATA_NAMESPACE {
         return Some(Err("metadata namespace is invalid".to_owned()));
     }
-    let generation = match attr(tag, "generation").and_then(|value| value.parse().ok()) {
+    let generation = match attribute("generation").and_then(|value| value.parse().ok()) {
         Some(value) => value,
         None => return Some(Err("generation is invalid".to_owned())),
     };
     let (Some(server_id), Some(project_id), Some(operation_id), Some(managed_by)) = (
-        attr(tag, "server_id"),
-        attr(tag, "project_id"),
-        attr(tag, "operation_id"),
-        attr(tag, "managed_by"),
+        attribute("server_id"),
+        attribute("project_id"),
+        attribute("operation_id"),
+        attribute("managed_by"),
     ) else {
         return Some(Err("metadata fields are incomplete".to_owned()));
     };
@@ -598,46 +651,191 @@ fn parse_metadata(xml: &str) -> Option<Result<DomainMetadata, String>> {
     }
 }
 
-fn attr(tag: &str, key: &str) -> Option<String> {
-    xml_attribute_value(tag, key)
+fn is_xml_whitespace(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
 }
 
-/// Extracts an XML attribute value from a tag or opening-tag fragment,
-/// accepting both single- and double-quoted attributes. Libvirt's canonical
-/// `virDomainGetXMLDesc` output uses single quotes while O3K emits double
-/// quotes, so all XML inspection helpers must handle both forms.
-fn xml_attribute_value(fragment: &str, attribute: &str) -> Option<String> {
-    let key = attribute.as_bytes();
-    if key.is_empty() {
+fn is_valid_xml_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
+    )
+}
+
+fn valid_xml_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_' || first == b':')
+        && bytes
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
+}
+
+/// Finds the closing `>` of an opening tag while skipping quoted attribute
+/// values. Returns `None` for unterminated tags, unterminated quotes, or a raw
+/// `<` inside a quoted value (invalid XML).
+fn find_tag_end(xml: &str, start: usize) -> Option<usize> {
+    let bytes = xml.as_bytes();
+    if bytes.get(start) != Some(&b'<') {
         return None;
     }
-    let bytes = fragment.as_bytes();
-    let mut index = 0;
-    while index + key.len() < bytes.len() {
-        if &bytes[index..index + key.len()] == key {
-            let boundary_before = index == 0 || bytes[index - 1].is_ascii_whitespace();
-            let mut cursor = index + key.len();
-            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-                cursor += 1;
-            }
-            if boundary_before && cursor < bytes.len() && bytes[cursor] == b'=' {
-                cursor += 1;
-                while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-                    cursor += 1;
-                }
-                if cursor < bytes.len() && matches!(bytes[cursor], b'"' | b'\'') {
-                    let quote = bytes[cursor];
-                    let value_start = cursor + 1;
-                    let rest = &fragment[value_start..];
-                    let end = rest.find(quote as char)?;
-                    return Some(xml_unescape(&rest[..end]));
-                }
+    let mut quote = None;
+    let mut index = start + 1;
+    while let Some(&byte) = bytes.get(index) {
+        if let Some(active) = quote {
+            if byte == active {
+                quote = None;
+            } else if byte == b'<' {
                 return None;
+            }
+        } else {
+            match byte {
+                b'"' | b'\'' => quote = Some(byte),
+                b'>' => return Some(index),
+                b'<' => return None,
+                _ => {}
             }
         }
         index += 1;
     }
     None
+}
+
+#[derive(Debug)]
+struct ParsedXmlTag<'a> {
+    name: &'a str,
+    attributes: Vec<(&'a str, String)>,
+    self_closing: bool,
+}
+
+/// Tokenizes an XML attribute list outside quoted values. Malformed syntax,
+/// duplicate attributes, invalid names/entities, and unterminated values all
+/// fail closed by returning `None`.
+fn parse_xml_attributes(attributes: &str) -> Option<Vec<(&str, String)>> {
+    let bytes = attributes.as_bytes();
+    let mut parsed = Vec::new();
+    let mut index = 0;
+    loop {
+        while index < bytes.len() && is_xml_whitespace(bytes[index]) {
+            index += 1;
+        }
+        if index == bytes.len() {
+            return Some(parsed);
+        }
+        let name_start = index;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            if is_xml_whitespace(byte) || byte == b'=' {
+                break;
+            }
+            if matches!(byte, b'<' | b'>' | b'"' | b'\'' | b'/') {
+                return None;
+            }
+            index += 1;
+        }
+        if index == name_start {
+            return None;
+        }
+        let name = &attributes[name_start..index];
+        if !valid_xml_name(name) {
+            return None;
+        }
+        while index < bytes.len() && is_xml_whitespace(bytes[index]) {
+            index += 1;
+        }
+        if bytes.get(index) != Some(&b'=') {
+            return None;
+        }
+        index += 1;
+        while index < bytes.len() && is_xml_whitespace(bytes[index]) {
+            index += 1;
+        }
+        let quote = match bytes.get(index).copied() {
+            Some(b'"') => b'"',
+            Some(b'\'') => b'\'',
+            _ => return None,
+        };
+        index += 1;
+        let value_start = index;
+        while index < bytes.len() && bytes[index] != quote {
+            if bytes[index] == b'<' {
+                return None;
+            }
+            index += 1;
+        }
+        if index >= bytes.len() {
+            return None;
+        }
+        let raw = &attributes[value_start..index];
+        if raw.chars().any(|ch| !is_valid_xml_char(ch)) {
+            return None;
+        }
+        let value = xml_unescape(raw)?;
+        if parsed.iter().any(|(existing, _)| *existing == name) {
+            return None;
+        }
+        parsed.push((name, value));
+        index += 1;
+    }
+}
+
+fn parse_opening_tag(tag: &str) -> Option<ParsedXmlTag<'_>> {
+    let tag = tag.trim();
+    let bytes = tag.as_bytes();
+    if bytes.first() != Some(&b'<') || matches!(bytes.get(1), Some(b'/' | b'!' | b'?')) {
+        return None;
+    }
+    let end = find_tag_end(tag, 0)?;
+    if end != tag.len() - 1 {
+        return None;
+    }
+    let mut index = 1;
+    while index < end
+        && !is_xml_whitespace(bytes[index])
+        && bytes[index] != b'>'
+        && bytes[index] != b'/'
+    {
+        index += 1;
+    }
+    if index == 1 {
+        return None;
+    }
+    let name = &tag[1..index];
+    if !valid_xml_name(name) {
+        return None;
+    }
+    let inner = tag[index..end].trim_end();
+    let (attribute_text, self_closing) = match inner.strip_suffix('/') {
+        Some(stripped) => (stripped, true),
+        None => (inner, false),
+    };
+    let attributes = parse_xml_attributes(attribute_text)?;
+    Some(ParsedXmlTag {
+        name,
+        attributes,
+        self_closing,
+    })
+}
+
+/// Extracts an XML attribute value from a complete opening tag or an
+/// attribute-list fragment, accepting both single- and double-quoted
+/// attributes. Libvirt's canonical `virDomainGetXMLDesc` output uses single
+/// quotes while O3K emits double quotes, so all XML inspection helpers handle
+/// both forms.
+fn xml_attribute_value(fragment: &str, attribute: &str) -> Option<String> {
+    let trimmed = fragment.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let attributes = if trimmed.starts_with('<') {
+        parse_opening_tag(trimmed)?.attributes
+    } else {
+        parse_xml_attributes(trimmed)?
+    };
+    attributes
+        .into_iter()
+        .find_map(|(name, value)| (name == attribute).then_some(value))
 }
 
 fn xml_escape(value: &str) -> String {
@@ -1030,7 +1228,7 @@ fn backend_capabilities(
         uri: uri.to_owned(),
         libvirt_version: connection.get_lib_version().ok().map(version),
         hypervisor_version: connection.get_hyp_version().ok().map(version),
-        architecture: xml_attribute(&capabilities_xml, "<arch", "name"),
+        architecture: xml_attribute(&capabilities_xml, "arch", "name"),
         total_memory_kib: Some(node.memory),
         total_vcpus: Some(node.cpus),
         machine_types,
@@ -1270,15 +1468,7 @@ fn backend_attach_disk(
             "domain XML inspection failed",
         )
     })?;
-    let pci_bus = hotplug_pci_bridge_bus(&xml)?;
-    let slot = free_pci_bridge_slot(&xml, pci_bus).ok_or_else(|| {
-        LibvirtError::new(
-            ErrorCategory::OperationFailed,
-            format!(
-                "no free downstream PCI bridge slot on bus 0x{pci_bus:02x} for block-device attach"
-            ),
-        )
-    })?;
+    let (pci_bus, slot) = hotplug_pci_bridge_target(&xml)?;
     let disk_xml =
         build_attach_disk_xml(volume_id, attachment_id, host_path, device, pci_bus, slot)?;
     domain
@@ -1421,20 +1611,12 @@ fn backend_observe_disk(_uri: &str, _name: &str, _volume_id: &str) -> Result<boo
 #[cfg(feature = "libvirt")]
 fn owned_disk_xml_for_volume(xml: &str, volume_id: &str) -> Option<String> {
     let serial = format!("o3k-{volume_id}");
-    let mut search_from = 0;
-    while let Some(marker_start) = xml[search_from..].find("<disk") {
-        let start = search_from + marker_start;
-        let Some(close) = xml[start..].find("</disk>") else {
-            break;
-        };
-        let end = start + close + "</disk>".len();
-        let element = &xml[start..end];
-        if element.contains(&serial) {
-            return Some(element.to_owned());
-        }
-        search_from = end;
-    }
-    None
+    xml_elements(xml, "disk").into_iter().find_map(|element| {
+        xml_elements(element.text, "serial")
+            .iter()
+            .any(|candidate| candidate.text == serial)
+            .then(|| element.fragment.to_owned())
+    })
 }
 
 #[cfg(feature = "libvirt")]
@@ -1521,34 +1703,95 @@ fn console_file_path_from_xml(
 
 #[cfg(any(test, feature = "libvirt"))]
 fn xml_section<'a>(xml: &'a str, element: &str, device_type: &str) -> Option<&'a str> {
-    for quote in ['"', '\''] {
-        let marker = if element == "disk" {
-            format!("<{element} type={quote}{device_type}{quote} device={quote}disk{quote}>")
-        } else {
-            format!("<{element} type={quote}{device_type}{quote}>")
-        };
-        if let Some(start) = xml.find(&marker) {
-            let body = &xml[start + marker.len()..];
-            return body
-                .split_once(&format!("</{element}>"))
-                .map(|(value, _)| value);
+    for candidate in xml_elements(xml, element) {
+        if xml_attribute_value(candidate.attributes, "type").as_deref() != Some(device_type) {
+            continue;
         }
+        if element == "disk"
+            && xml_attribute_value(candidate.attributes, "device").as_deref() != Some("disk")
+        {
+            continue;
+        }
+        return Some(candidate.text);
     }
     None
 }
 
 #[cfg(any(test, feature = "libvirt"))]
 fn xml_fragment_attribute(fragment: &str, attribute: &str) -> Option<String> {
-    xml_attribute_value(fragment, attribute)
+    let mut search_from = 0;
+    loop {
+        let relative = fragment[search_from..].find('<')?;
+        let start = search_from + relative;
+        if fragment[start..].starts_with("</") {
+            let end = find_tag_end(fragment, start)?;
+            search_from = end + 1;
+            continue;
+        }
+        if fragment[start..].starts_with("<!") || fragment[start..].starts_with("<?") {
+            let end = find_tag_end(fragment, start)?;
+            search_from = end + 1;
+            continue;
+        }
+        let end = find_tag_end(fragment, start)?;
+        let opening = &fragment[start..=end];
+        let parsed = parse_opening_tag(opening)?;
+        if let Some((_, value)) = parsed
+            .attributes
+            .iter()
+            .find(|(name, _)| *name == attribute)
+        {
+            return Some(value.clone());
+        }
+        search_from = end + 1;
+    }
 }
 
-fn xml_unescape(value: &str) -> String {
-    value
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
+fn xml_unescape(value: &str) -> Option<String> {
+    if !value.contains('&') {
+        return Some(value.to_owned());
+    }
+    let mut decoded = String::with_capacity(value.len());
+    let mut remaining = value;
+    while let Some(ampersand) = remaining.find('&') {
+        decoded.push_str(&remaining[..ampersand]);
+        let after_ampersand = &remaining[ampersand + 1..];
+        let semicolon = after_ampersand.find(';')?;
+        let entity = &after_ampersand[..semicolon];
+        if entity.is_empty() {
+            return None;
+        }
+        let decoded_char = match entity {
+            "quot" => '"',
+            "apos" => '\'',
+            "lt" => '<',
+            "gt" => '>',
+            "amp" => '&',
+            _ => {
+                let (digits, radix) = if let Some(hex) = entity
+                    .strip_prefix("#x")
+                    .or_else(|| entity.strip_prefix("#X"))
+                {
+                    (hex, 16)
+                } else {
+                    let decimal = entity.strip_prefix('#')?;
+                    (decimal, 10)
+                };
+                if digits.is_empty() || digits.len() > 8 {
+                    return None;
+                }
+                let code = u32::from_str_radix(digits, radix).ok()?;
+                char::from_u32(code)?
+            }
+        };
+        if !is_valid_xml_char(decoded_char) {
+            return None;
+        }
+        decoded.push(decoded_char);
+        remaining = &after_ampersand[semicolon + 1..];
+    }
+    decoded.push_str(remaining);
+    Some(decoded)
 }
 
 /// Reads at most `max_bytes` from the end of the durable console file.
@@ -1683,15 +1926,6 @@ fn validate_console_ownership(
 }
 
 #[cfg(any(test, feature = "libvirt"))]
-#[cfg(feature = "libvirt")]
-fn xml_attribute_values(xml: &str, tag: &str, attribute: &str) -> Vec<String> {
-    xml.split(tag)
-        .skip(1)
-        .filter_map(|part| xml_attribute_value(part.split('>').next().unwrap_or(part), attribute))
-        .collect()
-}
-
-#[cfg(any(test, feature = "libvirt"))]
 fn parse_host_capabilities_machine_types(xml: &str) -> Vec<String> {
     let mut machine_types = Vec::new();
     for element in xml_elements(xml, "machine") {
@@ -1783,43 +2017,76 @@ fn parse_domain_capabilities_cpu(xml: &str) -> DomainCpuCapabilities {
 struct XmlElement<'a> {
     attributes: &'a str,
     text: &'a str,
+    fragment: &'a str,
 }
 
 #[cfg(any(test, feature = "libvirt"))]
-fn xml_elements<'a>(xml: &'a str, tag: &str) -> Vec<XmlElement<'a>> {
+fn find_closing_tag(xml: &str, from: usize, tag: &str) -> Option<(usize, usize)> {
+    let marker = format!("</{tag}");
+    let mut search_from = from;
+    while let Some(relative) = xml[search_from..].find(&marker) {
+        let start = search_from + relative;
+        let after = xml[start + marker.len()..].bytes().next();
+        if matches!(after, Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')) {
+            let after_marker = &xml[start + marker.len()..];
+            if let Some(end_relative) = after_marker.find('>') {
+                let end = start + marker.len() + end_relative;
+                if after_marker[..end_relative].trim().is_empty() {
+                    return Some((start, end + 1));
+                }
+            }
+        }
+        search_from = start + marker.len();
+    }
+    None
+}
+
+/// Strictly scans matching XML elements with quote-aware opening tags. Returns
+/// `None` if a matching opening tag is malformed or a non-self-closing element
+/// has no closing tag, so callers fail closed instead of using partial XML.
+#[cfg(any(test, feature = "libvirt"))]
+fn scan_xml_elements<'a>(xml: &'a str, tag: &str) -> Option<Vec<XmlElement<'a>>> {
     let open = format!("<{tag}");
-    let close = format!("</{tag}>");
     let mut elements = Vec::new();
     let mut search_from = 0;
     while let Some(relative) = xml[search_from..].find(&open) {
         let start = search_from + relative;
-        let after_name = xml[start + open.len()..].chars().next();
-        if !matches!(after_name, Some(' ' | '\t' | '\n' | '\r' | '>')) {
+        let after_name = xml[start + open.len()..].bytes().next();
+        if !matches!(after_name, Some(b' ' | b'\t' | b'\n' | b'\r' | b'>' | b'/')) {
             search_from = start + open.len();
             continue;
         }
-        let Some(open_end_relative) = xml[start..].find('>') else {
-            break;
-        };
-        let open_end = start + open_end_relative;
+        let open_end = find_tag_end(xml, start)?;
         let attributes = &xml[start..=open_end];
-        let body_start = open_end + 1;
-        if xml[start..open_end].trim_end().ends_with('/') {
+        let parsed = parse_opening_tag(attributes)?;
+        if parsed.name != tag {
+            search_from = open_end + 1;
+            continue;
+        }
+        if parsed.self_closing {
             elements.push(XmlElement {
                 attributes,
                 text: "",
+                fragment: attributes,
             });
-            search_from = body_start;
-        } else if let Some(close_relative) = xml[body_start..].find(&close) {
-            let body_end = body_start + close_relative;
-            let text = xml[body_start..body_end].trim();
-            elements.push(XmlElement { attributes, text });
-            search_from = body_end + close.len();
+            search_from = open_end + 1;
         } else {
-            break;
+            let (body_end, after_close) = find_closing_tag(xml, open_end + 1, tag)?;
+            let text = xml[open_end + 1..body_end].trim();
+            elements.push(XmlElement {
+                attributes,
+                text,
+                fragment: &xml[start..after_close],
+            });
+            search_from = after_close;
         }
     }
-    elements
+    Some(elements)
+}
+
+#[cfg(any(test, feature = "libvirt"))]
+fn xml_elements<'a>(xml: &'a str, tag: &str) -> Vec<XmlElement<'a>> {
+    scan_xml_elements(xml, tag).unwrap_or_default()
 }
 
 #[cfg(any(test, feature = "libvirt"))]
@@ -1831,7 +2098,9 @@ fn push_unique(values: &mut Vec<String>, value: String) {
 
 #[cfg(feature = "libvirt")]
 fn xml_attribute(xml: &str, tag: &str, attribute: &str) -> Option<String> {
-    xml_attribute_values(xml, tag, attribute).into_iter().next()
+    xml_elements(xml, tag)
+        .into_iter()
+        .find_map(|element| xml_attribute_value(element.attributes, attribute))
 }
 
 /// Compute-provider implementation backed by the local-system libvirt adapter.
@@ -3451,13 +3720,14 @@ mod block_device_tests {
         assert!(build_attach_disk_xml("v", "", "/dev/sdb", "vdb", 2, 2).is_err());
         assert!(build_attach_disk_xml("", "a", "/dev/sdb", "vdb", 2, 2).is_err());
         assert!(build_attach_disk_xml("v", "a", "/dev/sdb", "/dev/vdb", 2, 2).is_err());
-        // Slot 0 is reserved on downstream PCI bridges; slots above 31 are invalid.
+        // Bus 0 is a root bus; slot 0 is reserved on bridges; slots >31 are invalid.
+        assert!(build_attach_disk_xml("v", "a", "/dev/sdb", "vdb", 0, 2).is_err());
         assert!(build_attach_disk_xml("v", "a", "/dev/sdb", "vdb", 2, 0).is_err());
         assert!(build_attach_disk_xml("v", "a", "/dev/sdb", "vdb", 2, 32).is_err());
     }
 
     #[test]
-    fn free_pci_bridge_slot_skips_used_slots_and_slot_zero() {
+    fn free_pci_bridge_slot_skips_used_slots_and_slot_zero() -> Result<(), LibvirtError> {
         let xml = r#"<domain><devices>
   <controller type="pci" index="0" model="pcie-root"/>
   <controller type="pci" index="1" model="pcie-root-port">
@@ -3471,12 +3741,13 @@ mod block_device_tests {
   <address type="pci" domain="0x0000" bus="0x01" slot="0x03" function="0x0"/>
   <address type="pci" domain="0x0000" bus="0x00" slot="0x01" function="0x0"/>
 </devices></domain>"#;
-        let bus = hotplug_pci_bridge_bus(xml);
-        assert_eq!(bus, Ok(2));
-        assert_eq!(free_pci_bridge_slot(xml, 2), Some(3));
-        assert_eq!(used_pci_slots_on_bus(xml, 2), vec![1, 2]);
-        assert_eq!(used_pci_slots_on_bus(xml, 1), vec![0, 3]);
-        assert_eq!(used_pci_slots_on_bus(xml, 0), vec![1]);
+        assert_eq!(supported_pci_bridge_buses(xml)?, vec![2]);
+        assert_eq!(hotplug_pci_bridge_target(xml)?, (2, 3));
+        assert_eq!(free_pci_bridge_slot(xml, 2)?, Some(3));
+        assert_eq!(used_pci_slots_on_bus(xml, 2)?, vec![1, 2]);
+        assert_eq!(used_pci_slots_on_bus(xml, 1)?, vec![0, 3]);
+        assert!(used_pci_slots_on_bus(xml, 0).is_err());
+        Ok(())
     }
 
     #[test]
@@ -3495,16 +3766,10 @@ mod block_device_tests {
     </disk>
   </devices>
 </domain>"#;
-        let bus = hotplug_pci_bridge_bus(xml)?;
-        assert_eq!(bus, 1);
-        assert_eq!(used_pci_slots_on_bus(xml, bus), vec![1]);
-        assert_eq!(free_pci_bridge_slot(xml, bus), Some(2));
-        let Some(slot) = free_pci_bridge_slot(xml, bus) else {
-            return Err(LibvirtError::new(
-                ErrorCategory::OperationFailed,
-                "legacy bridge had no free slot",
-            ));
-        };
+        let (bus, slot) = hotplug_pci_bridge_target(xml)?;
+        assert_eq!((bus, slot), (1, 2));
+        assert_eq!(used_pci_slots_on_bus(xml, bus)?, vec![1]);
+        assert_eq!(free_pci_bridge_slot(xml, bus)?, Some(2));
         let disk = build_attach_disk_xml(
             "volume-legacy",
             "attachment-legacy",
@@ -3543,10 +3808,10 @@ mod block_device_tests {
     </interface>
   </devices>
 </domain>"#;
-        let bus = hotplug_pci_bridge_bus(xml)?;
-        assert_eq!(bus, 2);
-        assert_eq!(used_pci_slots_on_bus(xml, bus), vec![1, 2]);
-        assert_eq!(free_pci_bridge_slot(xml, bus), Some(3));
+        let (bus, slot) = hotplug_pci_bridge_target(xml)?;
+        assert_eq!((bus, slot), (2, 3));
+        assert_eq!(used_pci_slots_on_bus(xml, bus)?, vec![1, 2]);
+        assert_eq!(free_pci_bridge_slot(xml, bus)?, Some(3));
 
         let first = build_attach_disk_xml(
             "volume-first",
@@ -3554,13 +3819,14 @@ mod block_device_tests {
             "/dev/sdb",
             "vdb",
             bus,
-            3,
+            slot,
         )?;
         assert!(first.contains("bus=\"0x02\" slot=\"0x03\""));
         let first_canonical = first.replace('"', "'");
         let after_first = xml.replacen("</devices>", &format!("{first_canonical}</devices>"), 1);
-        assert_eq!(used_pci_slots_on_bus(&after_first, bus), vec![1, 2, 3]);
-        assert_eq!(free_pci_bridge_slot(&after_first, bus), Some(4));
+        assert_eq!(used_pci_slots_on_bus(&after_first, bus)?, vec![1, 2, 3]);
+        assert_eq!(free_pci_bridge_slot(&after_first, bus)?, Some(4));
+        assert_eq!(hotplug_pci_bridge_target(&after_first)?, (2, 4));
 
         let second = build_attach_disk_xml(
             "volume-second",
@@ -3575,6 +3841,53 @@ mod block_device_tests {
     }
 
     #[test]
+    fn multiple_bridges_select_first_with_a_free_slot_and_reject_bus_zero()
+    -> Result<(), LibvirtError> {
+        let mut full_first = String::from(
+            r#"<domain><devices>
+  <controller type='pci' index='1' model='pci-bridge'>
+    <address type='pci' domain='0x0000' bus='0x00' slot='0x01' function='0x0'/>
+  </controller>
+  <controller type='pci' index='2' model='pcie-to-pci-bridge'>
+    <address type='pci' domain='0x0000' bus='0x00' slot='0x02' function='0x0'/>
+  </controller>
+"#,
+        );
+        for slot in 1..=31 {
+            full_first.push_str(&format!(
+                "<address type='pci' domain='0x0000' bus='0x01' slot='0x{slot:02x}' function='0x0'/>\n"
+            ));
+        }
+        full_first.push_str(
+            "<address type='pci' domain='0x0000' bus='0x02' slot='0x01' function='0x0'/>\n</devices></domain>",
+        );
+        assert_eq!(supported_pci_bridge_buses(&full_first)?, vec![1, 2]);
+        assert_eq!(free_pci_bridge_slot(&full_first, 1)?, None);
+        assert_eq!(used_pci_slots_on_bus(&full_first, 2)?, vec![1]);
+        assert_eq!(hotplug_pci_bridge_target(&full_first)?, (2, 2));
+
+        let index_zero = r#"<domain><devices>
+  <controller type='pci' index='0' model='pci-bridge'/>
+  <controller type='pci' index='1' model='pci-bridge'/>
+</devices></domain>"#;
+        assert!(matches!(
+            supported_pci_bridge_buses(index_zero),
+            Err(LibvirtError {
+                category: ErrorCategory::OperationFailed,
+                ..
+            })
+        ));
+        assert!(matches!(
+            hotplug_pci_bridge_target(index_zero),
+            Err(LibvirtError {
+                category: ErrorCategory::OperationFailed,
+                ..
+            })
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn hotplug_rejects_domain_without_supported_downstream_pci_bridge() {
         let root_port_only = r#"<domain><devices>
   <controller type='pci' index='0' model='pcie-root'/>
@@ -3583,14 +3896,14 @@ mod block_device_tests {
   </controller>
 </devices></domain>"#;
         assert!(matches!(
-            hotplug_pci_bridge_bus(root_port_only),
+            hotplug_pci_bridge_target(root_port_only),
             Err(LibvirtError {
                 category: ErrorCategory::OperationFailed,
                 ..
             })
         ));
         assert!(matches!(
-            hotplug_pci_bridge_bus("<domain><devices/></domain>"),
+            hotplug_pci_bridge_target("<domain><devices/></domain>"),
             Err(LibvirtError {
                 category: ErrorCategory::OperationFailed,
                 ..
@@ -3641,5 +3954,139 @@ mod block_device_tests {
         assert!(element.ends_with("</disk>"));
         assert!(owned_disk_xml_for_volume(&xml, "00000000-0000-0000-0000-00000000ffff").is_none());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod xml_parser_tests {
+    use super::*;
+
+    #[test]
+    fn xml_attribute_parser_is_quote_aware_and_decodes_entities() {
+        let tag = r#"<x attr='x name="spoof"' name='real' mixed="a > b" numeric='&#x3e;&#39;&#65;' named='&quot;&apos;&lt;&gt;&amp;'/>"#;
+        assert_eq!(
+            xml_attribute_value(tag, "attr"),
+            Some("x name=\"spoof\"".to_owned())
+        );
+        assert_eq!(xml_attribute_value(tag, "name"), Some("real".to_owned()));
+        assert_eq!(xml_attribute_value(tag, "mixed"), Some("a > b".to_owned()));
+        assert_eq!(xml_attribute_value(tag, "numeric"), Some(">'A".to_owned()));
+        assert_eq!(xml_attribute_value(tag, "named"), Some("\"'<>&".to_owned()));
+        let spoof_only = r#"<x project_id='x managed_by="o3k-compute"'/>"#;
+        assert_eq!(xml_attribute_value(spoof_only, "managed_by"), None);
+        let attr_fragment = r#" foo='1' bar="2""#;
+        assert_eq!(
+            xml_attribute_value(attr_fragment, "foo"),
+            Some("1".to_owned())
+        );
+        assert_eq!(
+            xml_attribute_value(attr_fragment, "bar"),
+            Some("2".to_owned())
+        );
+
+        let elements = xml_elements(
+            r#"<domain><machine canonical='pc-q35-8.2' note='canonical="pc-q35-9.0"'/><machine name="pc-q35-7.2" note='x > y'/></domain>"#,
+            "machine",
+        );
+        assert_eq!(elements.len(), 2);
+        assert_eq!(
+            xml_attribute_value(elements[0].attributes, "canonical"),
+            Some("pc-q35-8.2".to_owned())
+        );
+        assert_eq!(
+            xml_attribute_value(elements[1].attributes, "name"),
+            Some("pc-q35-7.2".to_owned())
+        );
+    }
+
+    #[test]
+    fn xml_parser_fails_closed_on_malformed_tags_attributes_and_entities() {
+        assert_eq!(
+            xml_attribute_value(r#"<x name="unterminated/>"#, "name"),
+            None
+        );
+        assert_eq!(
+            xml_attribute_value(r#"<x name='unterminated"#, "name"),
+            None
+        );
+        assert_eq!(
+            xml_attribute_value(r#"<x name="ok" broken/>"#, "name"),
+            None
+        );
+        assert_eq!(
+            xml_attribute_value(r#"<x name="first" name="second"/>"#, "name"),
+            None
+        );
+        assert_eq!(xml_attribute_value(r#"<x name="&bogus;"/>"#, "name"), None);
+        assert_eq!(
+            xml_attribute_value(r#"<x name="&#x110000;"/>"#, "name"),
+            None
+        );
+        assert_eq!(xml_attribute_value(r#"<x name="&#0;"/>"#, "name"), None);
+        assert_eq!(xml_attribute_value(r#"<x name="unclosed"#, "name"), None);
+        assert_eq!(
+            xml_attribute_value(r#"<x name="raw < tag"/>"#, "name"),
+            None
+        );
+        assert!(
+            scan_xml_elements("<domain><controller type='pci' index='1'", "controller").is_none()
+        );
+        assert!(xml_elements("<domain><controller type='pci' index='1'", "controller").is_empty());
+        assert!(xml_elements("<domain><machine name='x'", "machine").is_empty());
+
+        let malformed_metadata = "<domain><metadata><o3k:domain xmlns:o3k='urn:o3k:compute:domain' server_id='x' project_id='unterminated /></metadata></domain>";
+        assert!(matches!(
+            discover_domain_xml("o3k-malformed", malformed_metadata),
+            DiscoveryResult::Quarantined { .. }
+        ));
+        let malformed_console = "<domain><devices><console type='file'><source path='unterminated /></console></devices></domain>";
+        assert!(console_file_path_from_xml(malformed_console, "o3k-malformed").is_err());
+        let malformed_hotplug = "<domain><devices><controller type='pci' index='1' model='pci-bridge' broken='unterminated /></devices></domain>";
+        assert!(matches!(
+            hotplug_pci_bridge_target(malformed_hotplug),
+            Err(LibvirtError {
+                category: ErrorCategory::OperationFailed,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn xml_parsers_ignore_attribute_spoofing_across_metadata_hotplug_and_capabilities() {
+        let spoofed_metadata = "<domain><metadata><o3k:domain xmlns:o3k='urn:o3k:compute:domain' server_id='spoof-server' project_id='x managed_by=\"o3k-compute\"' generation='1' operation_id='op-1' managed_by='evil' /></metadata></domain>";
+        assert!(matches!(
+            discover_domain_xml("o3k-spoof", spoofed_metadata),
+            DiscoveryResult::Quarantined { .. }
+        ));
+        let quoted_gt_metadata = "<domain><metadata><o3k:domain xmlns:o3k='urn:o3k:compute:domain' server_id='a > b' project_id='p&#45;1' generation='1' operation_id='op-1' managed_by='o3k-compute' /></metadata></domain>";
+        assert_eq!(
+            discover_domain_xml("o3k-quoted", quoted_gt_metadata),
+            DiscoveryResult::Owned {
+                name: "o3k-quoted".to_owned(),
+                metadata: DomainMetadata {
+                    server_id: "a > b".to_owned(),
+                    project_id: "p-1".to_owned(),
+                    generation: 1,
+                    operation_id: "op-1".to_owned(),
+                    managed_by: "o3k-compute".to_owned(),
+                },
+            }
+        );
+
+        let spoofed_hotplug = r#"<domain><devices>
+  <controller type='pci' index='0' model='pcie-root' note='model="pci-bridge" index="1"'/>
+  <controller type='pci' index='2' model='pcie-to-pci-bridge' note="index='1'"/>
+  <address type='pci' domain='0x0000' bus='0x02' slot='0x01' function='0x0' note="bus='0x01' slot='0x01'"/>
+</devices></domain>"#;
+        assert_eq!(hotplug_pci_bridge_target(spoofed_hotplug), Ok((2, 2)));
+
+        let spoofed_capabilities = r#"<capabilities><guest><arch name='x86_64'>
+  <machine canonical='pc-q35-8.2' note='canonical="pc-q35-9.0" name="pc-q35-10.0"'/>
+  <machine name="pc-q35-7.2" note='name="pc-q35-9.0"'/>
+</arch></guest></capabilities>"#;
+        assert_eq!(
+            parse_host_capabilities_machine_types(spoofed_capabilities),
+            vec!["pc-q35-8.2", "pc-q35-7.2"]
+        );
     }
 }
