@@ -514,7 +514,13 @@ impl PlacementRepository for PostgresStore {
             "INSERT INTO placement_providers (id, node_id, state, generation)
              VALUES ($1, $1, 'Enabled', 1)
              ON CONFLICT (id) DO UPDATE
-             SET state = 'Enabled', generation = placement_providers.generation + 1
+             SET state = CASE
+                     WHEN placement_providers.state IN ('Draining', 'Deleted')
+                          AND EXCLUDED.state = 'Enabled'
+                     THEN placement_providers.state
+                     ELSE EXCLUDED.state
+                 END,
+                 generation = placement_providers.generation + 1
              WHERE placement_providers.id = EXCLUDED.id
                AND placement_providers.node_id = EXCLUDED.node_id
              RETURNING id, node_id, state, generation",
@@ -653,7 +659,13 @@ impl PlacementRepository for PostgresStore {
             "INSERT INTO placement_providers (id, node_id, state, generation)
              VALUES ($1, $1, 'Enabled', 1)
              ON CONFLICT (id) DO UPDATE
-             SET state = 'Enabled', generation = placement_providers.generation + 1
+             SET state = CASE
+                     WHEN placement_providers.state IN ('Draining', 'Deleted')
+                          AND EXCLUDED.state = 'Enabled'
+                     THEN placement_providers.state
+                     ELSE EXCLUDED.state
+                 END,
+                 generation = placement_providers.generation + 1
              WHERE placement_providers.id = EXCLUDED.id
                AND placement_providers.node_id = EXCLUDED.node_id
              RETURNING id, generation",

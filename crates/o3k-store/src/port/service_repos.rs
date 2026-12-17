@@ -1057,6 +1057,19 @@ pub trait PlacementRepository: Send + Sync {
     /// The implementation must aggregate in the database and fail closed
     /// (never silently truncate) when the stored class set exceeds `limit`.
     async fn capacity_summary(&self, limit: usize) -> Result<PlacementCapacitySummary, StoreError>;
+    /// Registers or re-enrolls a placement provider keyed by `node_id`.
+    ///
+    /// Admission authority remains with the caller (for example the
+    /// authenticated join/bootstrap path): this trait does not consult the
+    /// agent registry or revocation state, so callers MUST verify that the
+    /// presented node identity is currently admitted before registering.
+    /// The store enforces identity ownership and fails closed with
+    /// [`StoreError::ProviderReferenceAlreadyExists`] when the canonical
+    /// provider id or node id belongs to a conflicting durable row. As
+    /// defense in depth against stale re-registration, an existing
+    /// `Draining` or `Deleted` lifecycle hold is preserved rather than
+    /// reopened to `Enabled`; any other existing state (`Enabled` or
+    /// `Unavailable`) is reactivated to `Enabled`.
     async fn register_provider(
         &self,
         node_id: &str,
@@ -1070,6 +1083,15 @@ pub trait PlacementRepository: Send + Sync {
     ) -> Result<PlacementProviderRecord, StoreError> {
         self.register_provider(node_id, inventories).await
     }
+    /// Registers or re-enrolls a placement provider with hierarchy and
+    /// capability metadata.
+    ///
+    /// Like [`Self::register_provider`], callers MUST establish node
+    /// admission authority before invoking this method. Conflicting durable
+    /// provider/node identity mappings fail closed. An existing `Draining` or
+    /// `Deleted` lifecycle hold is preserved instead of being reopened to
+    /// `Enabled`; any other existing state (`Enabled` or `Unavailable`) is
+    /// reactivated to `Enabled`.
     async fn register_provider_metadata(
         &self,
         node_id: &str,

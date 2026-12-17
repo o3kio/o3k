@@ -282,6 +282,105 @@ async fn sqlite_provider_collision_preserves_draining_and_deleted_holders() -> R
 }
 
 #[tokio::test]
+async fn sqlite_re_registration_preserves_draining_and_deleted_holds() -> Result<(), StoreError> {
+    let (store, _cleanup, url) = connect_store().await?;
+    let raw = raw_pool(&url).await?;
+    let inventories = vec![o3k_store::PlacementInventoryRecord {
+        resource_class: "VCPU".to_owned(),
+        total: 8,
+        reserved: 0,
+        allocation_ratio: 1.0,
+        used: 0,
+    }];
+
+    for (node_id, seeded_state, expected_state, generation) in [
+        ("draining-agent", "Draining", "Draining", 5_u64),
+        ("deleted-agent", "Deleted", "Deleted", 9_u64),
+        ("unavailable-agent", "Unavailable", "Enabled", 7_u64),
+    ] {
+        sqlx::query(
+            "INSERT INTO placement_providers (id, node_id, state, generation) VALUES (?, ?, ?, ?)",
+        )
+        .bind(node_id)
+        .bind(node_id)
+        .bind(seeded_state)
+        .bind(generation as i64)
+        .execute(&raw)
+        .await
+        .map_err(StoreError::Database)?;
+
+        let re_registered = store.register_provider(node_id, &inventories).await?;
+        assert_eq!(re_registered.id, node_id);
+        assert_eq!(re_registered.node_id, node_id);
+        assert_eq!(
+            re_registered.state, expected_state,
+            "register_provider must preserve holds and reactivate {seeded_state} to {expected_state}"
+        );
+        assert_eq!(re_registered.generation, generation + 1);
+        assert_eq!(re_registered.inventories, inventories);
+
+        let metadata_registered = store
+            .register_provider_metadata(node_id, &inventories, None, &[], &[], None)
+            .await?;
+        assert_eq!(metadata_registered.id, node_id);
+        assert_eq!(
+            metadata_registered.state, expected_state,
+            "register_provider_metadata must preserve holds and reactivate {seeded_state} to {expected_state}"
+        );
+        assert_eq!(metadata_registered.generation, generation + 3);
+        assert_eq!(metadata_registered.inventories, inventories);
+
+        let holder = store
+            .get_provider(node_id)
+            .await?
+            .ok_or_else(|| StoreError::Corrupt(format!("{node_id} row vanished")))?;
+        assert_eq!(holder.state, expected_state);
+        assert_eq!(holder.generation, generation + 3);
+        assert_eq!(holder.inventories, inventories);
+    }
+
+    // Fresh Unavailable rows prove the metadata and sync paths independently
+    // reactivate non-held providers rather than relying on the prior update.
+    sqlx::query(
+        "INSERT INTO placement_providers (id, node_id, state, generation) VALUES (?, ?, 'Unavailable', 4)",
+    )
+    .bind("unavailable-metadata-agent")
+    .bind("unavailable-metadata-agent")
+    .execute(&raw)
+    .await
+    .map_err(StoreError::Database)?;
+    let metadata_registered = store
+        .register_provider_metadata(
+            "unavailable-metadata-agent",
+            &inventories,
+            None,
+            &[],
+            &[],
+            None,
+        )
+        .await?;
+    assert_eq!(metadata_registered.state, "Enabled");
+    assert_eq!(metadata_registered.generation, 6);
+
+    sqlx::query(
+        "INSERT INTO placement_providers (id, node_id, state, generation) VALUES (?, ?, 'Unavailable', 3)",
+    )
+    .bind("unavailable-sync-agent")
+    .bind("unavailable-sync-agent")
+    .execute(&raw)
+    .await
+    .map_err(StoreError::Database)?;
+    let synced = store
+        .sync_provider("unavailable-sync-agent", "Enabled", &inventories)
+        .await?;
+    assert_eq!(synced.state, "Enabled");
+    assert_eq!(synced.generation, 4);
+
+    raw.close().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn sqlite_import_rejects_provider_id_rebinding() -> Result<(), StoreError> {
     let (store, _cleanup, url) = connect_store().await?;
     let raw = raw_pool(&url).await?;

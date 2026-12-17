@@ -609,6 +609,10 @@ async fn postgres_provider_registration_retry_after_interrupted_transaction() {
     assert_eq!(count, 1);
 }
 
+/// Concurrent same-node registrations converge on one durable provider row.
+/// One call creates the canonical row (generation 1) and the other refreshes
+/// the same idempotent identity (generation 2); both return success because
+/// join re-registration is retry-safe, while exactly one durable row exists.
 #[tokio::test]
 #[ignore = "requires the configured PostgreSQL conformance database"]
 async fn postgres_p13_f1_concurrent_equivalent_registration_converges() {
@@ -637,13 +641,18 @@ async fn postgres_p13_f1_concurrent_equivalent_registration_converges() {
         right.is_ok(),
         "second equivalent registration failed: {right:?}"
     );
-    let rows: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM placement_providers WHERE node_id = 'equivalent-node'",
+    let (rows, generation): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), COALESCE(MAX(generation), 0) \
+         FROM placement_providers WHERE node_id = 'equivalent-node'",
     )
     .fetch_one(&pool)
     .await
     .expect("count equivalent canonical providers");
     assert_eq!(rows, 1);
+    assert_eq!(
+        generation, 2,
+        "exactly one initial create and one idempotent re-registration must occur"
+    );
     let provider = store
         .get_provider("equivalent-node")
         .await
@@ -790,6 +799,113 @@ async fn postgres_p13_f1_registration_collision_preserves_draining_and_deleted_h
         assert_eq!(holder.get::<String, _>("state"), state);
         assert_eq!(holder.get::<i64, _>("generation"), generation);
     }
+}
+
+/// Re-registration of the same canonical identity must refresh capacity
+/// without reopening a Draining/Deleted lifecycle hold as Enabled. A non-held
+/// Unavailable provider is reactivated to Enabled.
+#[tokio::test]
+#[ignore = "requires the configured PostgreSQL conformance database"]
+async fn postgres_p13_f1_re_registration_preserves_draining_and_deleted_holds() {
+    let url = database_url();
+    let _database_guard = acquire_database_guard(&url).await;
+    let pool = fresh_pool(&url).await;
+    let store = PostgresStore::connect_pool(pool.clone())
+        .await
+        .expect("run canonical migrations");
+    let inventories = vec![o3k_store::PlacementInventoryRecord {
+        resource_class: "VCPU".to_owned(),
+        total: 8,
+        reserved: 0,
+        allocation_ratio: 1.0,
+        used: 0,
+    }];
+
+    for (node_id, seeded_state, expected_state, generation) in [
+        ("draining-agent", "Draining", "Draining", 5_i64),
+        ("deleted-agent", "Deleted", "Deleted", 9_i64),
+        ("unavailable-agent", "Unavailable", "Enabled", 7_i64),
+    ] {
+        sqlx::query(
+            "INSERT INTO placement_providers (id, node_id, state, generation) VALUES ($1, $1, $2, $3)",
+        )
+        .bind(node_id)
+        .bind(seeded_state)
+        .bind(generation)
+        .execute(&pool)
+        .await
+        .expect("seed lifecycle-held provider row");
+
+        let re_registered = store
+            .register_provider(node_id, &inventories)
+            .await
+            .expect("same canonical identity may refresh capacity");
+        assert_eq!(re_registered.id, node_id);
+        assert_eq!(re_registered.node_id, node_id);
+        assert_eq!(
+            re_registered.state, expected_state,
+            "register_provider must preserve holds and reactivate {seeded_state} to {expected_state}"
+        );
+        assert_eq!(re_registered.generation, (generation + 1) as u64);
+        assert_eq!(re_registered.inventories, inventories);
+
+        let metadata_registered = store
+            .register_provider_metadata(node_id, &inventories, None, &[], &[], None)
+            .await
+            .expect("same canonical identity may refresh metadata");
+        assert_eq!(metadata_registered.id, node_id);
+        assert_eq!(
+            metadata_registered.state, expected_state,
+            "register_provider_metadata must preserve holds and reactivate {seeded_state} to {expected_state}"
+        );
+        assert_eq!(metadata_registered.generation, (generation + 3) as u64);
+        assert_eq!(metadata_registered.inventories, inventories);
+
+        let holder = sqlx::query("SELECT state, generation FROM placement_providers WHERE id = $1")
+            .bind(node_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read lifecycle-held row after re-registration");
+        assert_eq!(holder.get::<String, _>("state"), expected_state);
+        assert_eq!(holder.get::<i64, _>("generation"), generation + 3);
+    }
+
+    // Fresh Unavailable rows prove the metadata and sync paths independently
+    // reactivate non-held providers rather than relying on the prior update.
+    sqlx::query(
+        "INSERT INTO placement_providers (id, node_id, state, generation) VALUES ($1, $1, 'Unavailable', 4)",
+    )
+    .bind("unavailable-metadata-agent")
+    .execute(&pool)
+    .await
+    .expect("seed Unavailable provider for metadata registration");
+    let metadata_registered = store
+        .register_provider_metadata(
+            "unavailable-metadata-agent",
+            &inventories,
+            None,
+            &[],
+            &[],
+            None,
+        )
+        .await
+        .expect("metadata registration reactivates Unavailable provider");
+    assert_eq!(metadata_registered.state, "Enabled");
+    assert_eq!(metadata_registered.generation, 6);
+
+    sqlx::query(
+        "INSERT INTO placement_providers (id, node_id, state, generation) VALUES ($1, $1, 'Unavailable', 3)",
+    )
+    .bind("unavailable-sync-agent")
+    .execute(&pool)
+    .await
+    .expect("seed Unavailable provider for sync");
+    let synced = store
+        .sync_provider("unavailable-sync-agent", "Enabled", &inventories)
+        .await
+        .expect("sync reactivates Unavailable provider");
+    assert_eq!(synced.state, "Enabled");
+    assert_eq!(synced.generation, 4);
 }
 
 /// Acquires a session-level advisory lock on the shared PostgreSQL test

@@ -5,6 +5,7 @@ ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 WORKFLOW="${ROOT_DIR}/.github/workflows/ci.yml"
 
 python3 - "${WORKFLOW}" <<'PY'
+import copy
 import pathlib
 import json
 import os
@@ -13,7 +14,16 @@ import subprocess
 import sys
 import tempfile
 
+try:
+    import yaml
+except ModuleNotFoundError as error:
+    raise SystemExit(
+        "tests/ci-workflow.sh requires Python PyYAML (python3-yaml in CI)"
+    ) from error
+
 text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+workflow = yaml.safe_load(text)
+assert isinstance(workflow, dict), "workflow must be a YAML mapping"
 assert "git fetch origin main:refs/remotes/origin/main" in text
 assert "buf breaking --against '.git#branch=origin/main,subdir=proto'" in text
 assert "packaging/*.sh tests/*.sh scripts/*.sh scripts/ci/*.sh" in text
@@ -28,6 +38,186 @@ assert "run: bash tests/p13_1_provider_harness.sh" in text
 assert "run: bash tests/openapi-governance.sh" in text
 assert "run: bash tests/toolchain-evidence.sh" in text
 assert "run: cargo test --workspace --all-features\n" in text
+# P13.5F1 PostgreSQL conformance must remain a mandatory step in the rust job,
+# which owns the PostgreSQL service and workspace database environment. Parse
+# the YAML structurally so spacing variants, job/step guards, comment-only
+# command text, shell-level masking, and step-level environment overrides
+# cannot bypass this check.
+P13_F1_COMMAND = "cargo test -p o3k-store --test postgres_p13_f1 --all-features -- --ignored --nocapture"
+P13_5F_VALIDATOR_COMMANDS = (
+    "python3 -I scripts/validate_p13_5f_evidence.py --self-test",
+    "python3 -I scripts/validate_p13_5f_evidence.py docs/compatibility/p13-5/p13-5f-backend-parity-aggregate-evidence.json",
+)
+P13_5F_VALIDATOR_RUN = "\n".join(P13_5F_VALIDATOR_COMMANDS)
+EXPECTED_DATABASE_URL = "postgres://o3k:password@127.0.0.1:5432/o3k_workspace_test_ci"
+
+def normalize_run_scalar(run: str) -> str:
+    return run.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+def active_run_lines(run: str) -> list[str]:
+    return [
+        line.strip()
+        for line in run.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+
+def validate_rust_workflow(document: dict) -> None:
+    jobs = document.get("jobs")
+    assert isinstance(jobs, dict), "workflow jobs missing"
+    rust_job = jobs.get("rust")
+    assert isinstance(rust_job, dict), "rust job missing"
+    assert "if" not in rust_job, "rust job must not be conditional"
+    assert "continue-on-error" not in rust_job, "rust job must not be allowed to fail"
+    services = rust_job.get("services")
+    assert isinstance(services, dict), "rust job services missing"
+    postgres = services.get("postgres")
+    assert isinstance(postgres, dict), "rust job postgres service missing"
+    assert postgres.get("image") == "postgres:16.4", "rust job postgres must use postgres:16.4"
+    job_env = rust_job.get("env")
+    assert isinstance(job_env, dict), "rust job env missing"
+    assert job_env.get("O3K_DATABASE_URL") == EXPECTED_DATABASE_URL, "rust job O3K_DATABASE_URL missing or changed"
+    assert job_env.get("O3K_TEST_DATABASE_PURPOSE") == "workspace", "rust job O3K_TEST_DATABASE_PURPOSE must be workspace"
+    steps = rust_job.get("steps")
+    assert isinstance(steps, list) and steps, "rust job steps missing"
+
+    matching_steps = []
+    command_occurrences = 0
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        run = step.get("run")
+        if not isinstance(run, str):
+            continue
+        matches = active_run_lines(run).count(P13_F1_COMMAND)
+        command_occurrences += matches
+        if matches:
+            matching_steps.append(step)
+    assert command_occurrences == 1, "rust job must contain exactly one non-commented postgres_p13_f1 command line"
+    assert len(matching_steps) == 1, "rust job must contain exactly one postgres_p13_f1 command step"
+    step = matching_steps[0]
+    assert step.get("name") == "P13.5F1 PostgreSQL provider registration conformance (mandatory)"
+    assert normalize_run_scalar(step["run"]) == P13_F1_COMMAND, (
+        "postgres_p13_f1 step run must be exactly the standalone command without shell wrapping"
+    )
+    assert "if" not in step, "postgres_p13_f1 step must not be conditional"
+    assert "continue-on-error" not in step, "postgres_p13_f1 step must not be allowed to fail"
+    step_env = step.get("env")
+    if step_env is not None:
+        assert isinstance(step_env, dict), "postgres_p13_f1 step env must be a mapping"
+    effective_url = (step_env or {}).get("O3K_DATABASE_URL", EXPECTED_DATABASE_URL)
+    assert isinstance(effective_url, str) and effective_url.strip(), "postgres_p13_f1 effective O3K_DATABASE_URL must be non-empty"
+    assert effective_url == EXPECTED_DATABASE_URL, "postgres_p13_f1 step must not override O3K_DATABASE_URL"
+    effective_purpose = (step_env or {}).get("O3K_TEST_DATABASE_PURPOSE", "workspace")
+    assert effective_purpose == "workspace", "postgres_p13_f1 step must not override O3K_TEST_DATABASE_PURPOSE"
+
+    validator_steps = []
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        run = step.get("run")
+        if not isinstance(run, str):
+            continue
+        lines = active_run_lines(run)
+        if any(command in lines for command in P13_5F_VALIDATOR_COMMANDS):
+            validator_steps.append(step)
+    assert len(validator_steps) == 1, "rust job must contain exactly one P13.5F aggregate evidence validator step"
+    validator_step = validator_steps[0]
+    assert validator_step.get("name") == "Validate committed P13.5F backend-parity aggregate evidence"
+    assert normalize_run_scalar(validator_step["run"]) == P13_5F_VALIDATOR_RUN, (
+        "P13.5F aggregate evidence validator step run must be exactly the self-test and artifact commands"
+    )
+    assert "if" not in validator_step, "P13.5F aggregate evidence validator step must not be conditional"
+    assert "continue-on-error" not in validator_step, "P13.5F aggregate evidence validator step must not be allowed to fail"
+
+validate_rust_workflow(workflow)
+rust_steps = workflow["jobs"]["rust"]["steps"]
+yaml_install_steps = [
+    index
+    for index, step in enumerate(rust_steps)
+    if isinstance(step, dict)
+    and isinstance(step.get("run"), str)
+    and "python3-yaml" in step["run"]
+    and "apt-provision.sh install" in step["run"]
+]
+ci_workflow_steps = [
+    index
+    for index, step in enumerate(rust_steps)
+    if isinstance(step, dict)
+    and isinstance(step.get("run"), str)
+    and "tests/ci-workflow.sh" in step["run"]
+]
+assert yaml_install_steps and ci_workflow_steps and min(yaml_install_steps) < min(ci_workflow_steps), (
+    "rust job must install python3-yaml before running tests/ci-workflow.sh"
+)
+
+def find_p13_step(rust_job: dict) -> dict:
+    return next(
+        step
+        for step in rust_job["steps"]
+        if isinstance(step, dict)
+        and step.get("name") == "P13.5F1 PostgreSQL provider registration conformance (mandatory)"
+    )
+
+def find_p13_evidence_step(rust_job: dict) -> dict:
+    return next(
+        step
+        for step in rust_job["steps"]
+        if isinstance(step, dict)
+        and step.get("name") == "Validate committed P13.5F backend-parity aggregate evidence"
+    )
+
+def assert_workflow_mutation_rejected(label: str, mutate) -> None:
+    candidate = copy.deepcopy(workflow)
+    mutate(candidate["jobs"]["rust"])
+    try:
+        validate_rust_workflow(candidate)
+    except AssertionError:
+        return
+    raise AssertionError(f"CI workflow mutation was not rejected: {label}")
+
+assert_workflow_mutation_rejected("job-level if", lambda rust: rust.__setitem__("if", False))
+assert_workflow_mutation_rejected("job-level continue-on-error", lambda rust: rust.__setitem__("continue-on-error", True))
+assert_workflow_mutation_rejected("step-level if", lambda rust: find_p13_step(rust).__setitem__("if", False))
+assert_workflow_mutation_rejected("step-level continue-on-error", lambda rust: find_p13_step(rust).__setitem__("continue-on-error", True))
+assert_workflow_mutation_rejected("validator step-level if", lambda rust: find_p13_evidence_step(rust).__setitem__("if", False))
+assert_workflow_mutation_rejected("validator step-level continue-on-error", lambda rust: find_p13_evidence_step(rust).__setitem__("continue-on-error", True))
+
+def _comment_only_command(rust_job: dict) -> None:
+    find_p13_step(rust_job)["run"] = f"# {P13_F1_COMMAND}\necho skipped\n"
+
+assert_workflow_mutation_rejected("postgres_p13_f1 command only in a comment", _comment_only_command)
+
+def _heredoc_wrapped_command(rust_job: dict) -> None:
+    find_p13_step(rust_job)["run"] = f"cat <<'EOF'\n{P13_F1_COMMAND}\nEOF\n"
+
+assert_workflow_mutation_rejected("postgres_p13_f1 command hidden in a heredoc", _heredoc_wrapped_command)
+
+def _if_false_wrapped_command(rust_job: dict) -> None:
+    find_p13_step(rust_job)["run"] = f"if false; then\n  {P13_F1_COMMAND}\nfi\n"
+
+assert_workflow_mutation_rejected("postgres_p13_f1 command gated by if false", _if_false_wrapped_command)
+
+def _empty_step_database_url(rust_job: dict) -> None:
+    find_p13_step(rust_job)["env"] = {"O3K_DATABASE_URL": ""}
+
+assert_workflow_mutation_rejected("step env empty O3K_DATABASE_URL", _empty_step_database_url)
+
+def _different_step_database_url(rust_job: dict) -> None:
+    find_p13_step(rust_job)["env"] = {
+        "O3K_DATABASE_URL": "postgres://o3k:password@127.0.0.1:5432/other"
+    }
+
+assert_workflow_mutation_rejected("step env different O3K_DATABASE_URL", _different_step_database_url)
+
+def _missing_validator_artifact_command(rust_job: dict) -> None:
+    find_p13_evidence_step(rust_job)["run"] = f"{P13_5F_VALIDATOR_COMMANDS[0]}\n"
+
+assert_workflow_mutation_rejected("P13.5F aggregate evidence artifact validation command missing", _missing_validator_artifact_command)
+
+normalized_workflow = copy.deepcopy(workflow)
+find_p13_step(normalized_workflow["jobs"]["rust"])["run"] = f"{P13_F1_COMMAND}\n"
+find_p13_evidence_step(normalized_workflow["jobs"]["rust"])["run"] = f"{P13_5F_VALIDATOR_RUN}\n"
+validate_rust_workflow(normalized_workflow)
 # ADR-0133: the all-features cargo test runs in its own job with the native
 # libvirt link prerequisites and the shared PostgreSQL workspace database.
 cargo_test_job = re.search(r"^  cargo-test:\n((?:    .*\n|\n)*)", text, re.MULTILINE)

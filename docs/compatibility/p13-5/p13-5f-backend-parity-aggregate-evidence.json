@@ -79,11 +79,11 @@
   ],
   "postgresql_store_tests": {
     "artifact": "docs/compatibility/p13-5/p13-5f-postgres-store-conformance-evidence.json",
-    "tested_o3k_head_sha": "cb1fec579ab50070848b307501f8fa5354d471f6",
-    "aggregate_passed": 10,
-    "postgres_p13_f1": {"command": "cargo test -p o3k-store --test postgres_p13_f1 -- --ignored", "passed": 5},
-    "postgres_p13_b1": {"command": "cargo test -p o3k-store --test postgres_p13_b1 -- --ignored", "passed": 4},
-    "postgres_p13_4_storage": {"command": "cargo test -p o3k-store --test postgres_p13_4_storage -- --ignored", "passed": 1}
+    "tested_o3k_head_sha": "c9a4dfdbc8d9c85b438a43850447611f5ec4945e",
+    "aggregate_passed": 23,
+    "postgres_p13_f1": {"command": "cargo test -p o3k-store --test postgres_p13_f1 --all-features -- --ignored --nocapture", "passed": 18},
+    "postgres_p13_b1": {"command": "cargo test -p o3k-store --test postgres_p13_b1 --all-features -- --ignored --nocapture", "passed": 4},
+    "postgres_p13_4_storage": {"command": "cargo test -p o3k-store --test postgres_p13_4_storage --all-features -- --ignored --nocapture", "passed": 1}
   },
   "postgresql_provider_tests": {
     "p13_5e_real_provider_fault_proxy": {

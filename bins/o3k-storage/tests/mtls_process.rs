@@ -4,8 +4,8 @@ use o3k_controller_protocol::storage::{
     StorageCommand, storage_executor_client::StorageExecutorClient,
 };
 use o3k_domain::{
-    StorageAction, StorageCommandEnvelope, StorageCommandPayload, StorageVolumeCommandPayload,
-    VolumeId,
+    StorageAction, StorageCommandEnvelope, StorageCommandPayload, StorageObservation,
+    StorageOperationState, StorageVolumeCommandPayload, VolumeId,
 };
 use o3k_storage::{StorageJournal, storage_payload_fingerprint};
 use std::{
@@ -501,6 +501,93 @@ async fn process_executor_enforces_ca_signed_client_certificates() {
     assert!(
         result.is_err(),
         "malformed command must be rejected after TLS authentication"
+    );
+    stop_executor(&mut child);
+}
+
+#[tokio::test]
+async fn process_executor_replays_succeeded_command_without_remutation() {
+    let (root, _) = certs();
+    let (ownership_key, installation_id) = storage_identity(root.path());
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let journal_path = root.path().join("journal.json");
+    let (envelope, payload, _) = valid_command("succeeded-replay-key", 4096, 1);
+    let journal = StorageJournal::open(&journal_path).unwrap();
+    let mut recorded = journal
+        .accept(envelope.clone(), "agent-a", "epoch-a")
+        .unwrap();
+    recorded.observation_sequence = 2;
+    recorded.operation_state = StorageOperationState::Succeeded;
+    recorded.resource_state = "available".into();
+    recorded.provider_resource_id = Some("sentinel-succeeded-provider-resource".into());
+    recorded.device_path = Some("/dev/sentinel-volume".into());
+    journal
+        .record_observation(&envelope.idempotency_key, recorded.clone())
+        .unwrap();
+    drop(journal);
+    let journal_before = fs::read(&journal_path).unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_o3k-storage-bin");
+    let mut child = storage_executor_command(
+        binary,
+        root.path(),
+        port,
+        &journal_path,
+        &ownership_key,
+        &installation_id,
+    )
+    .spawn()
+    .unwrap();
+    let readiness = wait_for_executor(&mut child, root.path(), port).await;
+    assert!(
+        readiness.is_ok(),
+        "executor readiness failed: {readiness:?}"
+    );
+    let mut client = connect(port, tls(root.path(), true, false)).await.unwrap();
+    let request = StorageCommand {
+        envelope_json: serde_json::to_vec(&envelope).unwrap(),
+        payload_json: serde_json::to_vec(&payload).unwrap(),
+    };
+    for replay in 1..=2 {
+        let response = client.execute(request.clone()).await;
+        assert!(
+            response.is_ok(),
+            "replay {replay} failed: {:?}",
+            response.as_ref().err()
+        );
+        let response = response.expect("replay execute succeeded").into_inner();
+        assert!(
+            response.error.is_empty(),
+            "replay {replay} returned an error: {}",
+            response.error
+        );
+        let returned: StorageObservation = serde_json::from_slice(
+            &response
+                .observation
+                .expect("replay response has an observation")
+                .observation_json,
+        )
+        .unwrap();
+        assert_eq!(
+            returned, recorded,
+            "replay {replay} must return the recorded terminal observation verbatim"
+        );
+        assert_eq!(returned.operation_state, StorageOperationState::Succeeded);
+        assert_eq!(returned.observation_sequence, 2);
+        assert_eq!(
+            returned.provider_resource_id.as_deref(),
+            Some("sentinel-succeeded-provider-resource"),
+            "the responder must not execute the provider action against test-vg"
+        );
+    }
+    assert_eq!(
+        fs::read(&journal_path).unwrap(),
+        journal_before,
+        "replaying a terminal command must not rewrite the durable journal"
     );
     stop_executor(&mut child);
 }

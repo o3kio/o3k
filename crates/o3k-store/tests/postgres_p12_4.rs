@@ -192,6 +192,122 @@ async fn postgres_p12_3_canonical_resource_and_lifecycle_acceptance() {
 
 #[tokio::test]
 #[ignore = "requires the mandatory PostgreSQL P12.3/P12.4 CI job"]
+async fn postgres_p12_4_cross_tenant_key_isolation_and_project_payload_conflict() {
+    let _database_guard = TEST_DATABASE_LOCK.lock().await;
+    let _advisory_guard = acquire_database_guard(&url()).await;
+    let store = PostgresStore::connect(&url()).await.expect("connect");
+    store.clean_tables_for_testing().await.expect("clean");
+
+    let project_a_resource = resource(Uuid::now_v7(), "project-a");
+    let operation_a = operation(Uuid::now_v7(), project_a_resource.id);
+    let canonical_a = canonical(operation_a.id, project_a_resource.id, "project-a", "user-a");
+    let request_a = IdempotencyReservationRequest::from_semantics(
+        "project-a",
+        "compute:CreateServer",
+        "cross-tenant-key",
+        "compute:server",
+        None,
+        &json!({"project_id": "project-a", "name": "demo"}),
+        operation_a.id,
+    )
+    .expect("request a");
+    assert!(matches!(
+        store
+            .create_or_replay_canonical_resource_operation(
+                &project_a_resource,
+                &operation_a,
+                &canonical_a,
+                &request_a,
+                None,
+            )
+            .await
+            .expect("create a"),
+        CanonicalAcceptanceOutcome::Created { operation_id, resource_id }
+            if operation_id == operation_a.id && resource_id == project_a_resource.id
+    ));
+
+    // Same owner scope and key with a changed project payload must conflict
+    // and leave no losing resource or reservation behind.
+    let conflicting_resource = resource(Uuid::now_v7(), "project-a");
+    let conflicting_operation = operation(Uuid::now_v7(), conflicting_resource.id);
+    let conflicting_canonical = canonical(
+        conflicting_operation.id,
+        conflicting_resource.id,
+        "project-a",
+        "user-a",
+    );
+    let conflicting_request = IdempotencyReservationRequest::from_semantics(
+        "project-a",
+        "compute:CreateServer",
+        "cross-tenant-key",
+        "compute:server",
+        None,
+        &json!({"project_id": "project-b", "name": "demo"}),
+        conflicting_operation.id,
+    )
+    .expect("conflicting request");
+    assert_eq!(
+        store
+            .create_or_replay_canonical_resource_operation(
+                &conflicting_resource,
+                &conflicting_operation,
+                &conflicting_canonical,
+                &conflicting_request,
+                None,
+            )
+            .await
+            .expect("conflict"),
+        CanonicalAcceptanceOutcome::Conflict
+    );
+    assert!(matches!(
+        store.get_resource(conflicting_resource.id).await,
+        Err(StoreError::ResourceNotFound)
+    ));
+    assert_eq!(counts(&store).await, (1, 1, 1));
+
+    // The same key remains isolated per authenticated owner scope, so tenant
+    // B can create its own resource without colliding with tenant A.
+    let project_b_resource = resource(Uuid::now_v7(), "project-b");
+    let operation_b = operation(Uuid::now_v7(), project_b_resource.id);
+    let canonical_b = canonical(operation_b.id, project_b_resource.id, "project-b", "user-b");
+    let request_b = IdempotencyReservationRequest::from_semantics(
+        "project-b",
+        "compute:CreateServer",
+        "cross-tenant-key",
+        "compute:server",
+        None,
+        &json!({"project_id": "project-b", "name": "demo"}),
+        operation_b.id,
+    )
+    .expect("request b");
+    assert!(matches!(
+        store
+            .create_or_replay_canonical_resource_operation(
+                &project_b_resource,
+                &operation_b,
+                &canonical_b,
+                &request_b,
+                None,
+            )
+            .await
+            .expect("create b"),
+        CanonicalAcceptanceOutcome::Created { operation_id, resource_id }
+            if operation_id == operation_b.id && resource_id == project_b_resource.id
+    ));
+    assert_eq!(counts(&store).await, (2, 2, 2));
+    let scopes: Vec<String> = sqlx::query_scalar(
+        "SELECT owner_scope FROM idempotency_reservations \
+         WHERE action = 'compute:CreateServer' AND idempotency_key = 'cross-tenant-key' \
+         ORDER BY owner_scope",
+    )
+    .fetch_all(store.pool())
+    .await
+    .expect("reservation scopes");
+    assert_eq!(scopes, vec!["project-a".to_owned(), "project-b".to_owned()]);
+}
+
+#[tokio::test]
+#[ignore = "requires the mandatory PostgreSQL P12.3/P12.4 CI job"]
 async fn postgres_delete_and_native_attachment_admission_conflict_atomically() {
     let _database_guard = TEST_DATABASE_LOCK.lock().await;
     let _advisory_guard = acquire_database_guard(&url()).await;

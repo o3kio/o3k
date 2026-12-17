@@ -402,6 +402,8 @@ jobs:
         run: cargo test -p o3k-store --test postgres_p12_4 --all-features -- --ignored --nocapture
       - name: PostgreSQL agent-command idempotency recompare (mandatory)
         run: cargo test -p o3k-store --test postgres_agent_command_idempotency --all-features -- --ignored --nocapture
+      - name: P13.5F1 PostgreSQL provider registration conformance (mandatory)
+        run: cargo test -p o3k-store --test postgres_p13_f1 --all-features -- --ignored --nocapture
       - name: PP.6 PostgreSQL resource-pressure evidence (mandatory)
         env:
           O3K_PP6_PG_EVIDENCE_PATH: ${{ runner.temp }}/pp6-postgres-resource-pressure.json
@@ -492,6 +494,10 @@ jobs:
         run: >-
           python3 scripts/validate_p13_5f_postgres_provider_parity.py
           docs/compatibility/p13-5/postgres-provider-parity/p13-5f-postgres-provider-parity.json
+      - name: Validate committed P13.5F backend-parity aggregate evidence
+        run: |
+          python3 -I scripts/validate_p13_5f_evidence.py --self-test
+          python3 -I scripts/validate_p13_5f_evidence.py docs/compatibility/p13-5/p13-5f-backend-parity-aggregate-evidence.json
       - name: Validate P13.6A security/failure contract and harness skeleton
         # Requires the built o3kd binary (self-test boots a two-project o3kd).
         env:

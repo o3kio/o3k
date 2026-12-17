@@ -2,7 +2,7 @@
   "artifact_type": "o3k-p13-5f-postgres-store-conformance-evidence",
   "schema_version": 1,
   "phase": "P13.5",
-  "tested_o3k_head_sha": "cb1fec579ab50070848b307501f8fa5354d471f6",
+  "tested_o3k_head_sha": "c9a4dfdbc8d9c85b438a43850447611f5ec4945e",
   "profile": "p13-iac-compatibility-v1",
   "backend": "postgresql",
   "database_isolation": "dedicated disposable database; removed after execution",
@@ -10,23 +10,23 @@
   "scope": "store and persistence conformance only; not provider-level PG1-PG7 parity",
   "suites": {
     "postgres_p13_f1": {
-      "command": "cargo test -p o3k-store --test postgres_p13_f1 -- --ignored",
-      "passed": 5,
+      "command": "cargo test -p o3k-store --test postgres_p13_f1 --all-features -- --ignored --nocapture",
+      "passed": 18,
       "failed": 0
     },
     "postgres_p13_b1": {
-      "command": "cargo test -p o3k-store --test postgres_p13_b1 -- --ignored",
+      "command": "cargo test -p o3k-store --test postgres_p13_b1 --all-features -- --ignored --nocapture",
       "passed": 4,
       "failed": 0
     },
     "postgres_p13_4_storage": {
-      "command": "cargo test -p o3k-store --test postgres_p13_4_storage -- --ignored",
+      "command": "cargo test -p o3k-store --test postgres_p13_4_storage --all-features -- --ignored --nocapture",
       "passed": 1,
       "failed": 0
     }
   },
   "aggregate": {
-    "passed": 10,
+    "passed": 23,
     "failed": 0,
     "result": "passed"
   },
