@@ -149,6 +149,73 @@ TTL; shortening TTL is the accepted control. Making removal of the final
 membership immediately invalidate in-flight owner-scoped authorization would be
 a P12-IAM authorization-model change and is deliberately not part of #901.
 
+### Signing-key rotation, revocation deviation, and verifier upgrade (EA)
+
+Token-signing key rotation is a bounded verification overlap, not asymmetric
+signing. The active signing key (`token_signing_key`) signs every new JWT and
+its SHA-256 fingerprint is the token header `kid`; configured
+`token_verification_keys` accept unexpired tokens signed by previously active
+keys for verification only. Removing a previous key retires its tokens.
+Governance project-token replay remains bound to the active key identity: a
+token accepted through a previous verification key still validates for ordinary
+requests, but replay extraction/reconstruction fails closed rather than
+minting or replaying under a changed active key. Tokens issued before the
+`kid` requirement lack a `kid` header and are rejected fail-closed after
+upgrade; rolling upgrades may therefore produce intermittent 401 responses for
+pre-change tokens until clients drain or re-authenticate within the configured
+TTL. No RS256/ES256, public-key, or JWKS distribution behavior is claimed.
+
+The selected Keystone compatibility profile continues to list
+`token-revocation` under `unsupported_operations`; this is an explicit EA
+deviation. `DELETE /v3/auth/tokens` is not exposed, no durable revocation list
+or distributed revocation state is introduced, and the registered canonical
+action `identity:RevokeToken` has no public route. Disabling a principal or
+project rejects subsequent authentication and token validation; disabling a
+credential rejects subsequent exchanges using that credential. Membership
+removal limits new scopes and role-based decisions, but an already-issued token
+retains its original lifetime up to the configured TTL (and the 900-second EA
+governance bound). Operators shorten TTL or remove an old signing key from the
+verification list to bound outstanding token authority.
+
+Legacy `pbkdf2-sha256$<iterations>$<salt>$<dk>` password verifiers remain
+accepted and production verifiers use 600,000 PBKDF2-HMAC-SHA256 iterations
+through `ring::pbkdf2` with a CSPRNG salt. A successful password login through
+the authenticating durable boundary upgrades a weaker user-row or
+governance-credential verifier with a compare-and-swap store update; stale
+updates and store failures leave the existing verifier unchanged and never
+weaken an explicitly stronger verifier. A replica that loses a cross-process
+compare-and-swap attempts a best-effort identity snapshot refresh from durable
+storage so later logins can verify the winning verifier instead of repeating
+derivation and CAS. If that refresh fails, the replica logs only a generic
+failure, leaves the existing snapshot untouched, and still completes the
+already-verified authentication; later logins may repeat derivation and CAS
+until a reload succeeds.
+
+Bootstrap reseeding reuses an existing verifier only when it has full salt and
+digest lengths, meets the configured iteration floor, and is current at
+production strength when the configured count is production. Malformed legacy
+parameters are re-derived even when their digest happens to verify.
+
+Governance-created user rows carry a non-authenticating placeholder rather than
+a user password verifier. Rows created by the pre-sentinel workflow hold a
+random PBKDF2-shaped placeholder; when the principal has governance credential
+records and the user-row value matches that legacy placeholder shape, password
+authentication skips the user-row verifier and authenticates only through
+governance credentials. Disabled governance credentials do not fall back to the
+placeholder. Real user-row password verifiers remain accepted alongside
+governance credentials. The shape check is a non-destructive compatibility
+heuristic, not a durable migration: a legacy placeholder row whose governance
+credential records were all removed is still treated as an ordinary verifier
+and fails closed after verifying no password. The probability that an
+independently generated random production verifier matches the legacy UUID-v4
+shape (six fixed bits in each of the salt and two digest halves) is
+approximately 1 in 262,144. If a genuine user password verifier matches that
+shape while the principal has governance credential records, the user-row
+verifier is suppressed and its password login fails closed; this is never an
+authentication bypass, disabled governance credentials also fail closed, and
+without governance credential records the genuine user-row verifier remains
+accepted.
+
 ## Store parity
 
 SQLite and PostgreSQL implement the same behavior through a shared

@@ -140,6 +140,44 @@ impl IdentityRepository for PostgresStore {
             .collect())
     }
 
+    async fn upgrade_keystone_user_password_hash(
+        &self,
+        user_id: &str,
+        expected_hash: &str,
+        replacement_hash: &str,
+    ) -> Result<bool, StoreError> {
+        let result = sqlx::query(
+            "UPDATE keystone_users SET password_hash = $1 WHERE id = $2 AND password_hash = $3 AND enabled = 1",
+        )
+        .bind(replacement_hash)
+        .bind(user_id)
+        .bind(expected_hash)
+        .execute(&self.pool)
+        .await
+        .map_err(StoreError::Database)?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    async fn upgrade_governance_credential_verifier(
+        &self,
+        credential_id: &str,
+        expected_verifier: &str,
+        replacement_verifier: &str,
+        updated_at: &str,
+    ) -> Result<bool, StoreError> {
+        let result = sqlx::query(
+            "UPDATE governance_credentials SET verifier = $1, updated_at = $2 WHERE id = $3 AND verifier = $4 AND status = 'active'",
+        )
+        .bind(replacement_verifier)
+        .bind(updated_at)
+        .bind(credential_id)
+        .bind(expected_verifier)
+        .execute(&self.pool)
+        .await
+        .map_err(StoreError::Database)?;
+        Ok(result.rows_affected() == 1)
+    }
+
     async fn insert_federated_binding(
         &self,
         binding: &FederatedBindingRecord,

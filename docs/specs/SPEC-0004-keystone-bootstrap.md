@@ -38,10 +38,49 @@ not Keystone project administration: project create/update/delete, an
 administrator list-all, pagination, and links remain unsupported. No
 general Keystone project-administration parity is claimed.
 
-The token is an opaque URL-safe HMAC-SHA256 authenticated value containing the
-user, optional project scope, issue time, expiry, and random token ID. It is not
-a general JWT compatibility promise. Tokens expire after one hour in this alpha
-profile and remain verifiable across restart when the same key is retained.
+The token is a compact JWS JWT signed with HS256 (HMAC-SHA256) using the
+workspace-managed `jsonwebtoken` (aws-lc-rs) library. Its header carries
+`typ: "JWT"`, `alg: "HS256"`, and a `kid` that is the SHA-256 fingerprint of the
+active signing key (`sha256:<base64url>`); its claims carry `sub`, optional
+`project`, `issued`, `expires`, `token_id`, and `method`. Verification rejects
+`alg: none`, any non-HS256 algorithm, a missing or wrong `kid`, the wrong key, a
+tampered payload or signature, an expired token, a malformed token, and tokens
+longer than 4096 bytes. A valid signature is never sufficient by itself: the
+subject user and any scoped project must still exist and be enabled in the
+durable identity snapshot.
+
+Signing-key rotation is verification-compatible but not asymmetric. The active
+`token_signing_key` (`O3K_TOKEN_SIGNING_KEY`) signs all new tokens, while
+optional `token_verification_keys` (`O3K_TOKEN_VERIFICATION_KEYS` or repeated
+`--token-verification-key`) are accepted for verification only so previously
+valid, unexpired tokens remain verifiable during a bounded rotation window.
+Removing an old key from the verification list retires its tokens. O3K does not
+implement or claim RS256/ES256, public-key/JWKS distribution, or asymmetric
+token verification; the shared symmetric key remains the sole signing authority.
+
+Tokens issued by releases that predate the `kid` requirement lack a `kid`
+header and are rejected fail-closed after upgrade; verification is not weakened
+to accept kid-less tokens. During a rolling upgrade, requests may be served by
+either an older or an upgraded replica, so pre-change tokens can produce
+intermittent 401 responses until clients re-authenticate. Operators should
+drain in-flight sessions or wait out the maximum token TTL (one hour in this
+bootstrap profile) around the rollout.
+
+Tokens expire after one hour in this bootstrap profile and remain verifiable
+across restart when the same key is retained (or retained as a verification
+key after rotation). Immediate token revocation (`DELETE /v3/auth/tokens`) is
+not implemented: the compatibility profile continues to list
+`token-revocation` as unsupported, and an issued token remains valid until
+expiry unless its principal or scoped project is disabled in the durable
+identity snapshot (see SPEC-0044 for the EA TTL-bounded deviation).
+
+Password verifiers use PBKDF2-HMAC-SHA256 through `ring::pbkdf2` with a
+CSPRNG-generated salt and a production default of 600,000 iterations. The
+legacy `pbkdf2-sha256$<iterations>$<salt>$<dk>` encoding remains verifiable; a
+successful password login through a durable store boundary transparently
+re-hashes weaker legacy verifiers (such as low iteration counts) with current
+parameters using a compare-and-swap update and never weakens a stronger
+configured verifier.
 
 This spec defines only the implemented bootstrap subset. Durable identity
 resources, service identity, authorization context, catalog policy, and future

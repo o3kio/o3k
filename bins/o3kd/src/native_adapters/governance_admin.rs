@@ -49,6 +49,9 @@ pub struct GovernanceAdminAdapter {
     /// Canonical identity service. Token issuance and the post-mutation
     /// snapshot reload both run through this shared snapshot.
     pub identity: Option<Arc<o3k_identity::TokenService>>,
+    /// Bounds CPU-heavy credential verifier derivation admitted for this
+    /// adapter; PBKDF2 always runs off Tokio worker threads.
+    pub password_hash_slots: Arc<tokio::sync::Semaphore>,
 }
 
 fn now_rfc3339() -> String {
@@ -84,6 +87,26 @@ struct TokenReplayRecord {
 }
 
 impl GovernanceAdminAdapter {
+    async fn derive_credential_verifier(
+        &self,
+        secret: &o3k_identity::Secret,
+    ) -> Result<o3k_identity::PasswordHash, GovernanceAdminError> {
+        let password = secret.expose().to_owned();
+        let permit = self
+            .password_hash_slots
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| GovernanceAdminError::Unavailable)?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            o3k_identity::PasswordHash::derive(&password)
+        })
+        .await
+        .map_err(|_| GovernanceAdminError::Internal)?
+        .map_err(|_| GovernanceAdminError::Internal)
+    }
+
     fn token_request_binding(
         request_id: &str,
         body: &serde_json::Value,
@@ -296,8 +319,7 @@ impl GovernanceAdminAdapter {
             return Err(GovernanceAdminError::InvalidReference);
         }
         let secret = o3k_identity::generate_credential_secret();
-        let verifier = o3k_identity::PasswordHash::derive(secret.expose())
-            .map_err(|_| GovernanceAdminError::Internal)?;
+        let verifier = self.derive_credential_verifier(&secret).await?;
         let timestamp = now_rfc3339();
         let credential = GovernanceCredentialRecord {
             id: uuid::Uuid::new_v4().to_string(),
@@ -554,8 +576,7 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
             return Err(GovernanceAdminError::Conflict);
         }
         let secret = o3k_identity::generate_credential_secret();
-        let verifier = o3k_identity::PasswordHash::derive(secret.expose())
-            .map_err(|_| GovernanceAdminError::Internal)?;
+        let verifier = self.derive_credential_verifier(&secret).await?;
         let timestamp = now_rfc3339();
         let replacement = GovernanceCredentialRecord {
             id: uuid::Uuid::new_v4().to_string(),

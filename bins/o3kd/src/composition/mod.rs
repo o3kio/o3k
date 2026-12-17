@@ -1584,10 +1584,16 @@ pub async fn build_composition_with_guard(
             )
             .await?;
             provision_testlab_federated_operator(identity_store.as_ref()).await?;
+            let verification_keys = config
+                .token_verification_keys()
+                .iter()
+                .map(|key| o3k_identity::Secret::new(key.expose().to_owned()))
+                .collect();
             Some(
-                o3k_identity::TokenService::load(
+                o3k_identity::TokenService::load_with_verification_keys(
                     identity_store.clone(),
                     o3k_identity::Secret::new(signing_key.expose().to_owned()),
+                    verification_keys,
                     Duration::from_secs(3600),
                 )
                 .await?
@@ -1902,6 +1908,7 @@ pub async fn build_composition_with_guard(
         std::sync::Arc::new(crate::native_adapters::GovernanceAdminAdapter {
             store: native_api_store.clone(),
             identity: governance_identity.clone(),
+            password_hash_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
         });
     let storage_intent_epoch = storage_intent_epoch(&controller_epoch);
     let mut storage_fence_for_drain = None;

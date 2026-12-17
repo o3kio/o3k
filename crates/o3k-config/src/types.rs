@@ -85,6 +85,7 @@ pub struct Config {
     pub(crate) bootstrap_password: Option<Secret>,
     pub(crate) cinder_password: Option<Secret>,
     pub(crate) token_signing_key: Option<Secret>,
+    pub(crate) token_verification_keys: Vec<Secret>,
 }
 
 impl fmt::Debug for Config {
@@ -127,6 +128,7 @@ impl fmt::Debug for Config {
             .field("bootstrap_password", &self.bootstrap_password)
             .field("cinder_password", &self.cinder_password)
             .field("token_signing_key", &self.token_signing_key)
+            .field("token_verification_keys", &self.token_verification_keys)
             .finish()
     }
 }

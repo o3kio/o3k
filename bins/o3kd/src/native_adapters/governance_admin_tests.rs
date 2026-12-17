@@ -109,6 +109,7 @@ mod governance_admin_workflow_tests {
         let adapter = GovernanceAdminAdapter {
             store: store.clone(),
             identity: Some(identity.clone()),
+            password_hash_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
         };
         (store, adapter, identity)
     }

@@ -60,6 +60,11 @@ impl Config {
     }
 
     #[must_use]
+    pub fn token_verification_keys(&self) -> &[Secret] {
+        &self.token_verification_keys
+    }
+
+    #[must_use]
     pub fn database_url(&self) -> Option<&Secret> {
         self.database_url.as_ref()
     }
@@ -112,6 +117,10 @@ pub enum ConfigError {
     InvalidBootstrapPassword,
     #[error("token signing key must be at least 32 bytes")]
     WeakTokenSigningKey,
+    #[error("token verification key must be at least 32 bytes")]
+    WeakTokenVerificationKey,
+    #[error("token verification key must not contain a newline")]
+    InvalidTokenVerificationKey,
     #[error("database backend must be `sqlite` or `postgres`")]
     InvalidDatabaseBackend,
     #[error("PostgreSQL database backend requires O3K_DATABASE_URL / database_url")]
@@ -147,6 +156,7 @@ struct PartialConfig {
     bootstrap_password: Option<String>,
     cinder_password: Option<String>,
     token_signing_key: Option<String>,
+    token_verification_keys: Option<Vec<String>>,
     compute_control_addr: Option<String>,
     compute_server_certificate: Option<String>,
     compute_server_private_key: Option<String>,
@@ -174,6 +184,7 @@ struct FileConfig {
     bootstrap_password: Option<String>,
     cinder_password: Option<String>,
     token_signing_key: Option<String>,
+    token_verification_keys: Option<Vec<String>>,
     compute_control_addr: Option<String>,
     compute_server_certificate: Option<String>,
     compute_server_private_key: Option<String>,
@@ -201,6 +212,7 @@ impl From<FileConfig> for PartialConfig {
             bootstrap_password: file.bootstrap_password,
             cinder_password: file.cinder_password,
             token_signing_key: file.token_signing_key,
+            token_verification_keys: file.token_verification_keys,
             compute_control_addr: file.compute_control_addr,
             compute_server_certificate: file.compute_server_certificate,
             compute_server_private_key: file.compute_server_private_key,
@@ -270,6 +282,9 @@ impl PartialConfig {
         if other.token_signing_key.is_some() {
             self.token_signing_key = other.token_signing_key;
         }
+        if other.token_verification_keys.is_some() {
+            self.token_verification_keys = other.token_verification_keys;
+        }
         if other.compute_control_addr.is_some() {
             self.compute_control_addr = other.compute_control_addr;
         }
@@ -311,6 +326,7 @@ impl PartialConfig {
             bootstrap_password: value_from_env(environment, "O3K_BOOTSTRAP_PASSWORD"),
             cinder_password: value_from_env(environment, "O3K_CINDER_PASSWORD"),
             token_signing_key: value_from_env(environment, "O3K_TOKEN_SIGNING_KEY"),
+            token_verification_keys: list_from_env(environment, "O3K_TOKEN_VERIFICATION_KEYS"),
             compute_control_addr: value_from_env(environment, "O3K_COMPUTE_CONTROL_ADDR"),
             compute_server_certificate: value_from_env(
                 environment,
@@ -386,6 +402,12 @@ impl PartialConfig {
                 "--cinder-password" => result.cinder_password = Some(value("--cinder-password")?),
                 "--token-signing-key" => {
                     result.token_signing_key = Some(value("--token-signing-key")?)
+                }
+                "--token-verification-key" => {
+                    result
+                        .token_verification_keys
+                        .get_or_insert_with(Vec::new)
+                        .push(value("--token-verification-key")?);
                 }
                 "--compute-control-addr" => {
                     result.compute_control_addr = Some(value("--compute-control-addr")?)
@@ -517,6 +539,16 @@ impl PartialConfig {
         {
             return Err(ConfigError::WeakTokenSigningKey);
         }
+        if let Some(keys) = &self.token_verification_keys {
+            for key in keys {
+                if key.contains(['\n', '\r']) {
+                    return Err(ConfigError::InvalidTokenVerificationKey);
+                }
+                if key.len() < 32 {
+                    return Err(ConfigError::WeakTokenVerificationKey);
+                }
+            }
+        }
         let compute_tls_paths = [
             self.compute_server_certificate.as_ref(),
             self.compute_server_private_key.as_ref(),
@@ -619,6 +651,12 @@ impl PartialConfig {
             bootstrap_password: self.bootstrap_password.map(Secret),
             cinder_password: self.cinder_password.map(Secret),
             token_signing_key: self.token_signing_key.map(Secret),
+            token_verification_keys: self
+                .token_verification_keys
+                .unwrap_or_default()
+                .into_iter()
+                .map(Secret)
+                .collect(),
         })
     }
 }
@@ -627,6 +665,22 @@ fn value_from_env(environment: &[(String, String)], name: &str) -> Option<String
     environment
         .iter()
         .find_map(|(key, value)| (key == name).then(|| value.clone()))
+}
+
+fn list_from_env(environment: &[(String, String)], name: &str) -> Option<Vec<String>> {
+    let raw = value_from_env(environment, name)?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        // An empty or whitespace-only environment value is treated as unset so
+        // it neither clears a file/CLI value nor bypasses list validation.
+        return None;
+    }
+    Some(
+        trimmed
+            .split(',')
+            .map(|value| value.trim().to_owned())
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -792,6 +846,179 @@ mod tests {
             ]),
         );
         assert!(matches!(result, Err(ConfigError::WeakTokenSigningKey)));
+    }
+
+    #[test]
+    fn token_verification_keys_support_env_cli_file_and_redaction()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let first = "first-previous-signing-key-with-at-least-32-bytes";
+        let second = "second-previous-signing-key-with-at-least-32-bytes";
+        let third = "third-previous-signing-key-with-at-least-32-bytes";
+
+        let from_env = Config::from_sources(
+            ["o3kd".to_owned()],
+            env(&[(
+                "O3K_TOKEN_VERIFICATION_KEYS",
+                &format!(" {first} , {second} "),
+            )]),
+        )?;
+        assert_eq!(
+            from_env
+                .token_verification_keys()
+                .iter()
+                .map(|key| key.expose())
+                .collect::<Vec<_>>(),
+            [first, second]
+        );
+        let debug = format!("{from_env:?}");
+        assert!(!debug.contains(first));
+        assert!(!debug.contains(second));
+        assert!(debug.contains("<redacted>"));
+
+        let from_cli = Config::from_sources(
+            [
+                "o3kd".to_owned(),
+                format!("--token-verification-key={first}"),
+                "--token-verification-key".to_owned(),
+                second.to_owned(),
+            ],
+            Vec::new(),
+        )?;
+        assert_eq!(
+            from_cli
+                .token_verification_keys()
+                .iter()
+                .map(|key| key.expose())
+                .collect::<Vec<_>>(),
+            [first, second]
+        );
+
+        let path = PathBuf::from(format!(
+            "/tmp/o3k-config-verification-keys-{}-{}.toml",
+            std::process::id(),
+            1
+        ));
+        fs::write(
+            &path,
+            format!("token_verification_keys = ['{first}', '{second}']\n"),
+        )?;
+        let from_file = Config::from_sources(
+            [
+                "o3kd".to_owned(),
+                "--config".to_owned(),
+                path.display().to_string(),
+            ],
+            Vec::new(),
+        )?;
+        assert_eq!(
+            from_file
+                .token_verification_keys()
+                .iter()
+                .map(|key| key.expose())
+                .collect::<Vec<_>>(),
+            [first, second]
+        );
+
+        let cli_overrides_env_and_file = Config::from_sources(
+            [
+                "o3kd".to_owned(),
+                "--config".to_owned(),
+                path.display().to_string(),
+                "--token-verification-key".to_owned(),
+                third.to_owned(),
+            ],
+            env(&[("O3K_TOKEN_VERIFICATION_KEYS", first)]),
+        )?;
+        assert_eq!(
+            cli_overrides_env_and_file
+                .token_verification_keys()
+                .iter()
+                .map(|key| key.expose())
+                .collect::<Vec<_>>(),
+            [third]
+        );
+        fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn empty_or_whitespace_token_verification_keys_env_preserves_file_values()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let first = "first-previous-signing-key-with-at-least-32-bytes";
+        let second = "second-previous-signing-key-with-at-least-32-bytes";
+        let third = "third-previous-signing-key-with-at-least-32-bytes";
+        let path = PathBuf::from(format!(
+            "/tmp/o3k-config-verification-keys-empty-env-{}-{}.toml",
+            std::process::id(),
+            1
+        ));
+        fs::write(
+            &path,
+            format!("token_verification_keys = ['{first}', '{second}']\n"),
+        )?;
+        for empty_value in ["", "   ", "\t \n "] {
+            let config = Config::from_sources(
+                [
+                    "o3kd".to_owned(),
+                    "--config".to_owned(),
+                    path.display().to_string(),
+                ],
+                env(&[("O3K_TOKEN_VERIFICATION_KEYS", empty_value)]),
+            )?;
+            assert_eq!(
+                config
+                    .token_verification_keys()
+                    .iter()
+                    .map(|key| key.expose())
+                    .collect::<Vec<_>>(),
+                [first, second],
+                "empty/whitespace env value {empty_value:?} must behave as unset"
+            );
+        }
+
+        let env_overrides_file = Config::from_sources(
+            [
+                "o3kd".to_owned(),
+                "--config".to_owned(),
+                path.display().to_string(),
+            ],
+            env(&[("O3K_TOKEN_VERIFICATION_KEYS", third)]),
+        )?;
+        assert_eq!(
+            env_overrides_file
+                .token_verification_keys()
+                .iter()
+                .map(|key| key.expose())
+                .collect::<Vec<_>>(),
+            [third]
+        );
+        fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn token_verification_keys_reject_weak_or_multiline_values_without_echo() {
+        let short = "short-secret-key";
+        let weak = Config::from_sources(
+            ["o3kd".to_owned()],
+            env(&[("O3K_TOKEN_VERIFICATION_KEYS", short)]),
+        );
+        assert!(matches!(weak, Err(ConfigError::WeakTokenVerificationKey)));
+        let rendered = format!("{weak:?} {}", ConfigError::WeakTokenVerificationKey);
+        assert!(!rendered.contains(short));
+
+        let multiline = "previous-signing-key-with-at-least-32-bytes\ninjected";
+        let invalid = Config::from_sources(
+            ["o3kd".to_owned()],
+            env(&[("O3K_TOKEN_VERIFICATION_KEYS", multiline)]),
+        );
+        assert!(matches!(
+            invalid,
+            Err(ConfigError::InvalidTokenVerificationKey)
+        ));
+        let rendered = format!("{invalid:?} {}", ConfigError::InvalidTokenVerificationKey);
+        assert!(!rendered.contains("previous-signing-key"));
+        assert!(!rendered.contains("injected"));
     }
 
     #[test]

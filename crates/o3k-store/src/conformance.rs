@@ -64,7 +64,7 @@ use crate::{
     ArtifactTransferUpdate, CanonicalAddressPoolRecord, CanonicalAddressRealmRecord,
     CanonicalNetworkRecord, CanonicalOperationLifecycleUpdate, CanonicalOperationRecord,
     ComputeRepository, ControllerEpoch, ControllerId, ControllerSession, ControllerState,
-    CoordinationRepository, DurableStore, FabricHostTransportIdentityRecord,
+    CoordinationRepository, DurableStore, FabricHostTransportIdentityRecord, GovernanceRepository,
     IdempotencyReservationRequest, IdentityRepository, ImageMetadataRecord, ImageOverlayIdentity,
     ImageOverlayOwnershipRecord, ImageOverlayState, ImageOverlayUpdate, ImagePublicationRecord,
     ImageRepository, KeypairRecord, KeypairRepository, KeystoneDomainRecord,
@@ -84,6 +84,7 @@ use o3k_kernel::{
 pub trait StoreUnderTest:
     DurableStore
     + IdentityRepository
+    + GovernanceRepository
     + KeypairRepository
     + VolumeAttachmentRepository
     + StorageRepository
@@ -102,6 +103,7 @@ pub trait StoreUnderTest:
 impl<T> StoreUnderTest for T where
     T: DurableStore
         + IdentityRepository
+        + GovernanceRepository
         + KeypairRepository
         + VolumeAttachmentRepository
         + StorageRepository
@@ -130,6 +132,9 @@ pub async fn run_all_conformance_tests<S: StoreUnderTest>(store: Arc<S>) {
     test_durable_store_artifact_transfers(store.clone()).await;
     test_durable_store_image_overlays(store.clone()).await;
     test_identity_repository(store.clone()).await;
+    crate::run_identity_repository_conformance(store.as_ref())
+        .await
+        .expect("identity repository conformance");
     test_keypair_repository(store.clone()).await;
     test_volume_attachment_repository(store.clone()).await;
     test_image_repository(store.clone()).await;

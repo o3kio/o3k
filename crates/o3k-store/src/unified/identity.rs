@@ -60,6 +60,53 @@ impl IdentityRepository for O3kStore {
         }
     }
 
+    async fn upgrade_keystone_user_password_hash(
+        &self,
+        user_id: &str,
+        expected_hash: &str,
+        replacement_hash: &str,
+    ) -> Result<bool, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.upgrade_keystone_user_password_hash(user_id, expected_hash, replacement_hash)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.upgrade_keystone_user_password_hash(user_id, expected_hash, replacement_hash)
+                    .await
+            }
+        }
+    }
+
+    async fn upgrade_governance_credential_verifier(
+        &self,
+        credential_id: &str,
+        expected_verifier: &str,
+        replacement_verifier: &str,
+        updated_at: &str,
+    ) -> Result<bool, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.upgrade_governance_credential_verifier(
+                    credential_id,
+                    expected_verifier,
+                    replacement_verifier,
+                    updated_at,
+                )
+                .await
+            }
+            Self::Postgres(s) => {
+                s.upgrade_governance_credential_verifier(
+                    credential_id,
+                    expected_verifier,
+                    replacement_verifier,
+                    updated_at,
+                )
+                .await
+            }
+        }
+    }
+
     async fn insert_federated_binding(
         &self,
         binding: &FederatedBindingRecord,

@@ -32,7 +32,10 @@ pub(crate) async fn issue_token(
             "identity is not configured",
         );
     };
-    match service.issue(&request, SystemTime::now()) {
+    match service
+        .issue_with_password_upgrade(&request, SystemTime::now())
+        .await
+    {
         Ok((value, response)) => {
             let Ok(subject_token) = HeaderValue::from_str(&value) else {
                 return keystone_error(
