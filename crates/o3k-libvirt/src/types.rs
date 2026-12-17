@@ -398,6 +398,9 @@ pub struct LibvirtCapabilities {
     pub architecture: Option<String>,
     pub total_memory_kib: Option<u64>,
     pub total_vcpus: Option<u32>,
+    /// Raw host-reported machine inventory used for policy resolution.
+    /// Protocol capability projection advertises only the adapter-supported
+    /// versioned `pc-q35-*` subset from this list.
     pub machine_types: Vec<String>,
     pub domain_cpu: Option<DomainCpuCapabilities>,
     pub kvm_available: bool,
@@ -420,8 +423,20 @@ impl LibvirtCapabilities {
             .unwrap_or(&[])
     }
 
+    /// Returns only the machine types the adapter can actually select: exact
+    /// versioned `pc-q35-*` names from the raw host inventory. Unversioned
+    /// aliases and other machine families are not advertised as supported.
+    pub fn supported_machine_types(&self) -> Vec<String> {
+        self.machine_types
+            .iter()
+            .filter(|value| is_versioned_q35_machine_type(value))
+            .cloned()
+            .collect()
+    }
+
     pub fn to_protocol_capabilities(&self) -> proto::Capabilities {
         let custom_models = self.usable_custom_cpu_models();
+        let machine_types = self.supported_machine_types();
         proto::Capabilities {
             architecture: self.architecture.clone().unwrap_or_default(),
             agent_provider_name: "o3k-libvirt".to_owned(),
@@ -454,8 +469,8 @@ impl LibvirtCapabilities {
                 },
                 proto::CapabilityFlag {
                     name: "machine_types".to_owned(),
-                    supported: !self.machine_types.is_empty(),
-                    bounded_value: bounded_capability_list(&self.machine_types, 512),
+                    supported: !machine_types.is_empty(),
+                    bounded_value: bounded_capability_list(&machine_types, 512),
                 },
             ],
             ..Default::default()

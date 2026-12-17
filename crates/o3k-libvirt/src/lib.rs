@@ -26,11 +26,10 @@ use virt::{connect::Connect, domain::Domain};
 pub const LOCAL_SYSTEM_URI: &str = "qemu:///system";
 pub const O3K_METADATA_NAMESPACE: &str = "urn:o3k:compute:domain";
 
-/// Downstream PCI bus provided by the explicit `pcie-root-port` (index 1) and
-/// `pcie-to-pci-bridge` (index 2) topology below. Hotplugged virtio disks are
-/// placed on this bus. The bridge reserves slot 0; slots 1..=31 are usable.
-const HOTPLUG_PCI_BRIDGE_BUS: &str = "0x02";
-
+// Explicit q35 PCIe controller chain: pcie-root (bus 0) -> pcie-root-port
+// (bus 1) -> pcie-to-pci-bridge (downstream bus 2). Disk hotplug derives the
+// downstream bridge bus from the inspected domain XML so legacy domains with
+// `pci-bridge` (index 1, bus 0x01) remain attachable.
 const GUEST_PCI_CONTROLLERS: &str = "<controller type=\"pci\" index=\"0\" model=\"pcie-root\" /><controller type=\"pci\" index=\"1\" model=\"pcie-root-port\"><address type=\"pci\" domain=\"0x0000\" bus=\"0x00\" slot=\"0x01\" function=\"0x0\" /></controller><controller type=\"pci\" index=\"2\" model=\"pcie-to-pci-bridge\"><address type=\"pci\" domain=\"0x0000\" bus=\"0x01\" slot=\"0x00\" function=\"0x0\" /></controller>";
 
 // These values are the stable public libvirt virDomainState values. Keep the
@@ -283,15 +282,16 @@ pub fn discover_domain_xml(name: &str, xml: &str) -> DiscoveryResult {
 /// volume identity so detach and observe can find it (libvirt preserves disk
 /// serials across attach; it strips custom device `<metadata>`).
 ///
-/// The disk is placed on the downstream bus (`0x02`) of the explicit
-/// `pcie-to-pci-bridge` controller. PCI bridges reserve slot 0 for the bridge
-/// itself, so the caller must supply a slot in `1..=31` (see
-/// `free_pci_bridge_slot`); a fixed slot would collide on multi-attach.
+/// The caller supplies the downstream PCI bus derived from the domain's
+/// supported `pci-bridge`/`pcie-to-pci-bridge` controller. PCI bridges reserve
+/// slot 0 for the bridge itself, so the caller must supply a slot in `1..=31`
+/// (see `free_pci_bridge_slot`); a fixed slot would collide on multi-attach.
 pub fn build_attach_disk_xml(
     volume_id: &str,
     attachment_id: &str,
     host_path: &str,
     device: &str,
+    pci_bus: u8,
     slot: u8,
 ) -> Result<String, LibvirtError> {
     if volume_id.trim().is_empty()
@@ -307,15 +307,15 @@ pub fn build_attach_disk_xml(
             "attach disk identity or target is invalid",
         ));
     }
+    let pci_bus = format!("0x{pci_bus:02x}");
     Ok(format!(
         r#"<disk type="block" device="disk">
   <driver name="qemu" type="raw" cache="none"/>
   <source dev="{host_path}"/>
   <target dev="{device}" bus="virtio"/>
   <serial>{serial}</serial>
-  <address type="pci" domain="0x0000" bus="{bus}" slot="0x{slot:02x}" function="0x0"/>
+  <address type="pci" domain="0x0000" bus="{pci_bus}" slot="0x{slot:02x}" function="0x0"/>
 </disk>"#,
-        bus = HOTPLUG_PCI_BRIDGE_BUS,
         serial = o3k_disk_serial(volume_id)
     ))
 }
@@ -329,37 +329,84 @@ pub fn o3k_disk_serial(volume_id: &str) -> String {
     format!("o3k-{volume_id}")
 }
 
+/// Derives the downstream PCI bus for a domain that has a supported bridge
+/// controller. Libvirt assigns a controller's `index` as its downstream bus
+/// number: current q35 domains use `pcie-to-pci-bridge` index 2 (bus `0x02`)
+/// and pre-#1358 legacy domains use `pci-bridge` index 1 (bus `0x01`).
+///
+/// `pcie-root-port` is deliberately not accepted here: it is not a
+/// conventional downstream PCI bridge for virtio disk hotplug, so a domain
+/// that only has a root port fails closed instead of targeting its bus.
+#[cfg(any(test, feature = "libvirt"))]
+fn hotplug_pci_bridge_bus(xml: &str) -> Result<u8, LibvirtError> {
+    for controller in xml_elements(xml, "controller") {
+        if xml_attribute_value(controller.attributes, "type").as_deref() != Some("pci") {
+            continue;
+        }
+        let model = xml_attribute_value(controller.attributes, "model");
+        if !matches!(
+            model.as_deref(),
+            Some("pci-bridge") | Some("pcie-to-pci-bridge")
+        ) {
+            continue;
+        }
+        let index = xml_attribute_value(controller.attributes, "index")
+            .and_then(|value| value.parse::<u8>().ok())
+            .ok_or_else(|| {
+                LibvirtError::new(
+                    ErrorCategory::OperationFailed,
+                    "domain downstream PCI bridge controller index is invalid",
+                )
+            })?;
+        return Ok(index);
+    }
+    Err(LibvirtError::new(
+        ErrorCategory::OperationFailed,
+        "domain has no supported downstream PCI bridge for block-device attach",
+    ))
+}
+
+#[cfg(any(test, feature = "libvirt"))]
+fn parse_pci_hex(value: &str) -> Option<u8> {
+    let value = value.trim();
+    let hex = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+        .unwrap_or(value);
+    u8::from_str_radix(hex, 16).ok()
+}
+
 /// Parses the PCI slots already in use on a given bus from a domain XML
 /// document, returning them as a sorted set. Used to place a hotplugged disk
-/// on a free slot of the `pcie-to-pci-bridge` downstream bus.
+/// on a free slot of the domain's derived downstream bridge bus.
 #[cfg(any(test, feature = "libvirt"))]
-fn used_pci_slots_on_bus(xml: &str, bus_hex: &str) -> Vec<u8> {
+fn used_pci_slots_on_bus(xml: &str, bus: u8) -> Vec<u8> {
     let mut slots = Vec::new();
-    let mut search_from = 0;
-    while let Some(rel) = xml[search_from..].find("<address type=\"pci\"") {
-        let start = search_from + rel;
-        let Some(end) = xml[start..].find("/>") else {
-            break;
-        };
-        let tag = &xml[start..start + end];
-        if tag.contains(&format!("bus=\"{bus_hex}\""))
-            && let Some(slot) = attr(tag, "slot")
-            && let Ok(slot) = u8::from_str_radix(slot.trim_start_matches("0x"), 16)
+    for element in xml_elements(xml, "address") {
+        if xml_attribute_value(element.attributes, "type").as_deref() != Some("pci") {
+            continue;
+        }
+        if xml_attribute_value(element.attributes, "bus").and_then(|value| parse_pci_hex(&value))
+            != Some(bus)
+        {
+            continue;
+        }
+        if let Some(slot) =
+            xml_attribute_value(element.attributes, "slot").and_then(|value| parse_pci_hex(&value))
         {
             slots.push(slot);
         }
-        search_from = start + end;
     }
     slots.sort_unstable();
     slots.dedup();
     slots
 }
 
-/// Selects the lowest free slot in `1..=31` on the hotplug
-/// `pcie-to-pci-bridge` downstream bus (`0x02`).
+/// Selects the lowest free slot in `1..=31` on the supplied downstream bridge
+/// bus.
 #[cfg(any(test, feature = "libvirt"))]
-fn free_pci_bridge_slot(xml: &str) -> Option<u8> {
-    let used = used_pci_slots_on_bus(xml, HOTPLUG_PCI_BRIDGE_BUS);
+fn free_pci_bridge_slot(xml: &str, bus: u8) -> Option<u8> {
+    let used = used_pci_slots_on_bus(xml, bus);
     (1..=31).find(|slot| !used.contains(slot))
 }
 
@@ -552,17 +599,45 @@ fn parse_metadata(xml: &str) -> Option<Result<DomainMetadata, String>> {
 }
 
 fn attr(tag: &str, key: &str) -> Option<String> {
-    let marker = format!("{key}=\"");
-    let start = tag.find(&marker)? + marker.len();
-    Some(
-        tag[start..]
-            .split_once('"')?
-            .0
-            .replace("&quot;", "\"")
-            .replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">"),
-    )
+    xml_attribute_value(tag, key)
+}
+
+/// Extracts an XML attribute value from a tag or opening-tag fragment,
+/// accepting both single- and double-quoted attributes. Libvirt's canonical
+/// `virDomainGetXMLDesc` output uses single quotes while O3K emits double
+/// quotes, so all XML inspection helpers must handle both forms.
+fn xml_attribute_value(fragment: &str, attribute: &str) -> Option<String> {
+    let key = attribute.as_bytes();
+    if key.is_empty() {
+        return None;
+    }
+    let bytes = fragment.as_bytes();
+    let mut index = 0;
+    while index + key.len() < bytes.len() {
+        if &bytes[index..index + key.len()] == key {
+            let boundary_before = index == 0 || bytes[index - 1].is_ascii_whitespace();
+            let mut cursor = index + key.len();
+            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                cursor += 1;
+            }
+            if boundary_before && cursor < bytes.len() && bytes[cursor] == b'=' {
+                cursor += 1;
+                while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                    cursor += 1;
+                }
+                if cursor < bytes.len() && matches!(bytes[cursor], b'"' | b'\'') {
+                    let quote = bytes[cursor];
+                    let value_start = cursor + 1;
+                    let rest = &fragment[value_start..];
+                    let end = rest.find(quote as char)?;
+                    return Some(xml_unescape(&rest[..end]));
+                }
+                return None;
+            }
+        }
+        index += 1;
+    }
+    None
 }
 
 fn xml_escape(value: &str) -> String {
@@ -762,8 +837,9 @@ impl LibvirtAdapter {
     }
 
     /// Hotplugs a block device into the domain and records durable volume
-    /// identity in the disk metadata. The device is placed on a free
-    /// pcie-to-pci-bridge downstream slot so repeated attaches never collide.
+    /// identity in the disk metadata. The device is placed on a free slot of
+    /// the domain's derived downstream PCI bridge bus so repeated attaches
+    /// never collide and legacy pci-bridge domains remain attachable.
     pub async fn attach_disk(
         &self,
         name: String,
@@ -931,21 +1007,25 @@ fn backend_capabilities(
         )
     })?;
     let machine_types = parse_host_capabilities_machine_types(&capabilities_xml);
-    let selected_machine = resolve_machine_type(&config.machine_type, &machine_types)?;
-    let domain_capabilities_xml = connection
-        .get_domain_capabilities(None, None, Some(&selected_machine), Some("kvm"), 0)
-        .map_err(|error| {
-            tracing::warn!(
-                libvirt_error_code = %error.code(),
-                machine_type = %selected_machine,
-                "libvirt domain capability discovery failed for selected machine type"
-            );
-            LibvirtError::new(
-                ErrorCategory::OperationFailed,
-                "domain capability discovery failed",
-            )
-        });
-    let domain_cpu = domain_capabilities_for_machine(&selected_machine, domain_capabilities_xml)?;
+    let (_, domain_cpu) = query_domain_capabilities(
+        config,
+        &machine_types,
+        |emulatorbin, arch, machine, virttype, flags| {
+            connection
+                .get_domain_capabilities(emulatorbin, arch, machine, virttype, flags)
+                .map_err(|error| {
+                    tracing::warn!(
+                        libvirt_error_code = %error.code(),
+                        machine_type = machine.unwrap_or_default(),
+                        "libvirt domain capability discovery failed for selected machine type"
+                    );
+                    LibvirtError::new(
+                        ErrorCategory::OperationFailed,
+                        "domain capability discovery failed",
+                    )
+                })
+        },
+    )?;
     Ok(LibvirtCapabilities {
         uri: uri.to_owned(),
         libvirt_version: connection.get_lib_version().ok().map(version),
@@ -1190,13 +1270,17 @@ fn backend_attach_disk(
             "domain XML inspection failed",
         )
     })?;
-    let slot = free_pci_bridge_slot(&xml).ok_or_else(|| {
+    let pci_bus = hotplug_pci_bridge_bus(&xml)?;
+    let slot = free_pci_bridge_slot(&xml, pci_bus).ok_or_else(|| {
         LibvirtError::new(
             ErrorCategory::OperationFailed,
-            "no free pcie-to-pci-bridge downstream slot for block-device attach",
+            format!(
+                "no free downstream PCI bridge slot on bus 0x{pci_bus:02x} for block-device attach"
+            ),
         )
     })?;
-    let disk_xml = build_attach_disk_xml(volume_id, attachment_id, host_path, device, slot)?;
+    let disk_xml =
+        build_attach_disk_xml(volume_id, attachment_id, host_path, device, pci_bus, slot)?;
     domain
         .attach_device_flags(
             &disk_xml,
@@ -1455,15 +1539,7 @@ fn xml_section<'a>(xml: &'a str, element: &str, device_type: &str) -> Option<&'a
 
 #[cfg(any(test, feature = "libvirt"))]
 fn xml_fragment_attribute(fragment: &str, attribute: &str) -> Option<String> {
-    for quote in ['"', '\''] {
-        let marker = format!("{attribute}={quote}");
-        if let Some((_, value)) = fragment.split_once(&marker)
-            && let Some((value, _)) = value.split_once(quote)
-        {
-            return Some(xml_unescape(value));
-        }
-    }
-    None
+    xml_attribute_value(fragment, attribute)
 }
 
 fn xml_unescape(value: &str) -> String {
@@ -1611,23 +1687,8 @@ fn validate_console_ownership(
 fn xml_attribute_values(xml: &str, tag: &str, attribute: &str) -> Vec<String> {
     xml.split(tag)
         .skip(1)
-        .filter_map(|part| {
-            attribute_from_fragment(part.split('>').next().unwrap_or(part), attribute)
-        })
+        .filter_map(|part| xml_attribute_value(part.split('>').next().unwrap_or(part), attribute))
         .collect()
-}
-
-#[cfg(any(test, feature = "libvirt"))]
-fn attribute_from_fragment(fragment: &str, attribute: &str) -> Option<String> {
-    for quote in ['"', '\''] {
-        let marker = format!("{attribute}={quote}");
-        if let Some((_, value)) = fragment.split_once(&marker)
-            && let Some((value, _)) = value.split_once(quote)
-        {
-            return Some(xml_unescape(value));
-        }
-    }
-    None
 }
 
 #[cfg(any(test, feature = "libvirt"))]
@@ -1635,7 +1696,7 @@ fn parse_host_capabilities_machine_types(xml: &str) -> Vec<String> {
     let mut machine_types = Vec::new();
     for element in xml_elements(xml, "machine") {
         for attribute in ["canonical", "name"] {
-            if let Some(value) = attribute_from_fragment(element.attributes, attribute) {
+            if let Some(value) = xml_attribute_value(element.attributes, attribute) {
                 push_unique(&mut machine_types, value);
             }
         }
@@ -1663,6 +1724,24 @@ fn domain_capabilities_for_machine(
     Ok(parse_domain_capabilities_cpu(&xml))
 }
 
+#[cfg(any(test, feature = "libvirt"))]
+fn query_domain_capabilities(
+    config: &LibvirtConfig,
+    machine_types: &[String],
+    mut fetch: impl FnMut(
+        Option<&str>,
+        Option<&str>,
+        Option<&str>,
+        Option<&str>,
+        u32,
+    ) -> Result<String, LibvirtError>,
+) -> Result<(String, DomainCpuCapabilities), LibvirtError> {
+    let selected_machine = resolve_machine_type(&config.machine_type, machine_types)?;
+    let domain_capabilities_xml = fetch(None, None, Some(&selected_machine), Some("kvm"), 0);
+    let domain_cpu = domain_capabilities_for_machine(&selected_machine, domain_capabilities_xml)?;
+    Ok((selected_machine, domain_cpu))
+}
+
 /// Parses mode-scoped CPU support from a libvirt domain-capabilities document.
 ///
 /// Only `<mode name="custom" supported="yes">` contributes custom CPU models,
@@ -1674,8 +1753,8 @@ fn parse_domain_capabilities_cpu(xml: &str) -> DomainCpuCapabilities {
     let mut capabilities = DomainCpuCapabilities::default();
     for cpu_section in xml_elements(xml, "cpu") {
         for mode in xml_elements(cpu_section.text, "mode") {
-            let name = attribute_from_fragment(mode.attributes, "name");
-            let supported = attribute_from_fragment(mode.attributes, "supported")
+            let name = xml_attribute_value(mode.attributes, "name");
+            let supported = xml_attribute_value(mode.attributes, "supported")
                 .is_some_and(|value| value == "yes");
             if !supported {
                 continue;
@@ -1686,7 +1765,7 @@ fn parse_domain_capabilities_cpu(xml: &str) -> DomainCpuCapabilities {
                 Some("custom") => {
                     capabilities.custom_supported = true;
                     for model in xml_elements(mode.text, "model") {
-                        let usable = attribute_from_fragment(model.attributes, "usable");
+                        let usable = xml_attribute_value(model.attributes, "usable");
                         if usable.as_deref() != Some("yes") || model.text.is_empty() {
                             continue;
                         }
@@ -2121,6 +2200,46 @@ mod tests {
     }
 
     #[test]
+    fn capability_projection_advertises_only_supported_versioned_q35_machine_types() {
+        let capabilities = LibvirtCapabilities {
+            machine_types: vec![
+                "pc".to_owned(),
+                "q35".to_owned(),
+                "pc-i440fx-9.0".to_owned(),
+                "pc-q35-8.2".to_owned(),
+                "pc-q35-9.0".to_owned(),
+            ],
+            ..Default::default()
+        };
+        let projected = capabilities.to_protocol_capabilities();
+        let machine_flag = projected
+            .flags
+            .iter()
+            .find(|flag| flag.name == "machine_types");
+        assert!(machine_flag.is_some_and(|flag| {
+            flag.supported && flag.bounded_value == "pc-q35-8.2,pc-q35-9.0"
+        }));
+        assert_eq!(
+            capabilities.supported_machine_types(),
+            vec!["pc-q35-8.2".to_owned(), "pc-q35-9.0".to_owned()]
+        );
+
+        let unsupported_only = LibvirtCapabilities {
+            machine_types: vec![
+                "pc".to_owned(),
+                "q35".to_owned(),
+                "pc-i440fx-9.0".to_owned(),
+            ],
+            ..Default::default()
+        };
+        assert!(unsupported_only.supported_machine_types().is_empty());
+        let projected = unsupported_only.to_protocol_capabilities();
+        assert!(projected.flags.iter().any(|flag| {
+            flag.name == "machine_types" && !flag.supported && flag.bounded_value.is_empty()
+        }));
+    }
+
+    #[test]
     fn domain_xml_is_deterministic_escaped_and_recoverable() -> Result<(), LibvirtError> {
         let spec = DomainSpec {
             metadata: DomainMetadata {
@@ -2482,6 +2601,83 @@ mod tests {
     }
 
     #[test]
+    fn domain_capability_query_passes_selected_machine_and_kvm_virttype() {
+        let machine_types = vec![
+            "pc".to_owned(),
+            "q35".to_owned(),
+            "pc-i440fx-9.0".to_owned(),
+            "pc-q35-8.2".to_owned(),
+            "pc-q35-9.0".to_owned(),
+        ];
+        let domain_capabilities = "<domainCapabilities><cpu><mode name='host-model' supported='yes'/></cpu></domainCapabilities>";
+
+        let mut calls = Vec::new();
+        let result = query_domain_capabilities(
+            &LibvirtConfig::default(),
+            &machine_types,
+            |emulatorbin, arch, machine, virttype, flags| {
+                calls.push((
+                    emulatorbin.map(str::to_owned),
+                    arch.map(str::to_owned),
+                    machine.map(str::to_owned),
+                    virttype.map(str::to_owned),
+                    flags,
+                ));
+                Ok(domain_capabilities.to_owned())
+            },
+        );
+        assert!(result.is_ok());
+        if let Ok((machine, cpu)) = result {
+            assert_eq!(machine, "pc-q35-9.0");
+            assert!(cpu.host_model_supported);
+        }
+        assert_eq!(
+            calls,
+            vec![(
+                None,
+                None,
+                Some("pc-q35-9.0".to_owned()),
+                Some("kvm".to_owned()),
+                0
+            )]
+        );
+
+        let mut pinned_calls = Vec::new();
+        let pinned_config = LibvirtConfig {
+            machine_type: MachineTypePolicy::Pinned("pc-q35-8.2".to_owned()),
+            ..Default::default()
+        };
+        let result = query_domain_capabilities(
+            &pinned_config,
+            &machine_types,
+            |emulatorbin, arch, machine, virttype, flags| {
+                pinned_calls.push((
+                    emulatorbin.map(str::to_owned),
+                    arch.map(str::to_owned),
+                    machine.map(str::to_owned),
+                    virttype.map(str::to_owned),
+                    flags,
+                ));
+                Ok(domain_capabilities.to_owned())
+            },
+        );
+        assert!(result.is_ok());
+        if let Ok((machine, _)) = result {
+            assert_eq!(machine, "pc-q35-8.2");
+        }
+        assert_eq!(
+            pinned_calls,
+            vec![(
+                None,
+                None,
+                Some("pc-q35-8.2".to_owned()),
+                Some("kvm".to_owned()),
+                0
+            )]
+        );
+    }
+
+    #[test]
     fn guest_cpu_config_parsing_and_capability_reporting() {
         assert_eq!(
             GuestCpuMode::from_config(None, None),
@@ -2539,9 +2735,18 @@ mod tests {
     #[test]
     fn capability_xml_parsers_handle_libvirt_attribute_forms() {
         let host_capabilities = "<capabilities><guest><arch name='x86_64'><machine canonical='pc-q35-9.0'>q35</machine><machine name='pc-q35-8.2'/><machine>pc-q35-8.2</machine><machine>pc-i440fx-9.0</machine></arch></guest></capabilities>";
+        let parsed = parse_host_capabilities_machine_types(host_capabilities);
         assert_eq!(
-            parse_host_capabilities_machine_types(host_capabilities),
+            parsed,
             vec!["pc-q35-9.0", "q35", "pc-q35-8.2", "pc-i440fx-9.0"]
+        );
+        let capabilities = LibvirtCapabilities {
+            machine_types: parsed,
+            ..Default::default()
+        };
+        assert_eq!(
+            capabilities.supported_machine_types(),
+            vec!["pc-q35-9.0".to_owned(), "pc-q35-8.2".to_owned()]
         );
     }
 
@@ -2727,6 +2932,29 @@ mod tests {
             InstanceState::Error,
             "an inconsistent active bit must not report a stopped instance"
         );
+    }
+
+    #[test]
+    fn single_quoted_canonical_metadata_and_console_path_parse() -> Result<(), LibvirtError> {
+        let xml = "<domain type='kvm'><name>o3k-single</name><metadata><o3k:domain xmlns:o3k='urn:o3k:compute:domain' server_id='single-server' project_id='project-1' generation='1' operation_id='operation-1' managed_by='o3k-compute' /></metadata><devices><disk type='file' device='disk'><source file='/var/lib/o3k/images/server/disk.qcow2' /></disk><console type='file'><source path='/var/lib/o3k/console/o3k-single.log' /></console></devices></domain>";
+        assert_eq!(
+            discover_domain_xml("o3k-single", xml),
+            DiscoveryResult::Owned {
+                name: "o3k-single".to_owned(),
+                metadata: DomainMetadata {
+                    server_id: "single-server".to_owned(),
+                    project_id: "project-1".to_owned(),
+                    generation: 1,
+                    operation_id: "operation-1".to_owned(),
+                    managed_by: "o3k-compute".to_owned(),
+                },
+            }
+        );
+        assert_eq!(
+            console_file_path_from_xml(xml, "o3k-single")?.as_path(),
+            Path::new("/var/lib/o3k/console/o3k-single.log")
+        );
+        Ok(())
     }
 
     #[test]
@@ -3206,7 +3434,7 @@ mod block_device_tests {
 
     #[test]
     fn attach_disk_xml_binds_durable_volume_identity() -> Result<(), LibvirtError> {
-        let xml = build_attach_disk_xml("volume-1", "attachment-1", "/dev/sdb", "vdb", 2)?;
+        let xml = build_attach_disk_xml("volume-1", "attachment-1", "/dev/sdb", "vdb", 2, 2)?;
         assert!(xml.contains("<disk type=\"block\" device=\"disk\">"));
         assert!(xml.contains("<source dev=\"/dev/sdb\"/>"));
         assert!(xml.contains("<target dev=\"vdb\" bus=\"virtio\"/>"));
@@ -3218,28 +3446,156 @@ mod block_device_tests {
 
     #[test]
     fn attach_disk_xml_rejects_invalid_targets() {
-        assert!(build_attach_disk_xml("v", "a", "/dev/sdb", "", 2).is_err());
-        assert!(build_attach_disk_xml("v", "a", "", "vdb", 2).is_err());
-        assert!(build_attach_disk_xml("v", "", "/dev/sdb", "vdb", 2).is_err());
-        assert!(build_attach_disk_xml("", "a", "/dev/sdb", "vdb", 2).is_err());
-        assert!(build_attach_disk_xml("v", "a", "/dev/sdb", "/dev/vdb", 2).is_err());
-        // Slot 0 is reserved on the pcie-to-pci-bridge; slots above 31 are invalid.
-        assert!(build_attach_disk_xml("v", "a", "/dev/sdb", "vdb", 0).is_err());
-        assert!(build_attach_disk_xml("v", "a", "/dev/sdb", "vdb", 32).is_err());
+        assert!(build_attach_disk_xml("v", "a", "/dev/sdb", "", 2, 2).is_err());
+        assert!(build_attach_disk_xml("v", "a", "", "vdb", 2, 2).is_err());
+        assert!(build_attach_disk_xml("v", "", "/dev/sdb", "vdb", 2, 2).is_err());
+        assert!(build_attach_disk_xml("", "a", "/dev/sdb", "vdb", 2, 2).is_err());
+        assert!(build_attach_disk_xml("v", "a", "/dev/sdb", "/dev/vdb", 2, 2).is_err());
+        // Slot 0 is reserved on downstream PCI bridges; slots above 31 are invalid.
+        assert!(build_attach_disk_xml("v", "a", "/dev/sdb", "vdb", 2, 0).is_err());
+        assert!(build_attach_disk_xml("v", "a", "/dev/sdb", "vdb", 2, 32).is_err());
     }
 
     #[test]
     fn free_pci_bridge_slot_skips_used_slots_and_slot_zero() {
         let xml = r#"<domain><devices>
+  <controller type="pci" index="0" model="pcie-root"/>
+  <controller type="pci" index="1" model="pcie-root-port">
+    <address type="pci" domain="0x0000" bus="0x00" slot="0x01" function="0x0"/>
+  </controller>
+  <controller type="pci" index="2" model="pcie-to-pci-bridge">
+    <address type="pci" domain="0x0000" bus="0x01" slot="0x00" function="0x0"/>
+  </controller>
   <address type="pci" domain="0x0000" bus="0x02" slot="0x01" function="0x0"/>
   <address type="pci" domain="0x0000" bus="0x02" slot="0x02" function="0x0"/>
   <address type="pci" domain="0x0000" bus="0x01" slot="0x03" function="0x0"/>
   <address type="pci" domain="0x0000" bus="0x00" slot="0x01" function="0x0"/>
 </devices></domain>"#;
-        assert_eq!(free_pci_bridge_slot(xml), Some(3));
-        assert_eq!(used_pci_slots_on_bus(xml, "0x02"), vec![1, 2]);
-        assert_eq!(used_pci_slots_on_bus(xml, "0x01"), vec![3]);
-        assert_eq!(used_pci_slots_on_bus(xml, "0x00"), vec![1]);
+        let bus = hotplug_pci_bridge_bus(xml);
+        assert_eq!(bus, Ok(2));
+        assert_eq!(free_pci_bridge_slot(xml, 2), Some(3));
+        assert_eq!(used_pci_slots_on_bus(xml, 2), vec![1, 2]);
+        assert_eq!(used_pci_slots_on_bus(xml, 1), vec![0, 3]);
+        assert_eq!(used_pci_slots_on_bus(xml, 0), vec![1]);
+    }
+
+    #[test]
+    fn legacy_pci_bridge_domain_derives_bus_0x01_and_attaches_there() -> Result<(), LibvirtError> {
+        // Pre-#1358 domains use the legacy i440fx pci-root + pci-bridge
+        // topology (index 1, downstream bus 0x01).
+        let xml = r#"<domain type='kvm'>
+  <devices>
+    <controller type='pci' index='0' model='pci-root'/>
+    <controller type='pci' index='1' model='pci-bridge'>
+      <address type='pci' domain='0x0000' bus='0x00' slot='0x01' function='0x0'/>
+    </controller>
+    <disk type='block' device='disk'>
+      <target dev='vdb' bus='virtio'/>
+      <address type='pci' domain='0x0000' bus='0x01' slot='0x01' function='0x0'/>
+    </disk>
+  </devices>
+</domain>"#;
+        let bus = hotplug_pci_bridge_bus(xml)?;
+        assert_eq!(bus, 1);
+        assert_eq!(used_pci_slots_on_bus(xml, bus), vec![1]);
+        assert_eq!(free_pci_bridge_slot(xml, bus), Some(2));
+        let Some(slot) = free_pci_bridge_slot(xml, bus) else {
+            return Err(LibvirtError::new(
+                ErrorCategory::OperationFailed,
+                "legacy bridge had no free slot",
+            ));
+        };
+        let disk = build_attach_disk_xml(
+            "volume-legacy",
+            "attachment-legacy",
+            "/dev/sdb",
+            "vdb",
+            bus,
+            slot,
+        )?;
+        assert!(disk.contains("bus=\"0x01\" slot=\"0x02\""));
+        Ok(())
+    }
+
+    #[test]
+    fn single_quoted_libvirt_dumpxml_scans_derived_bus_without_multi_attach_collisions()
+    -> Result<(), LibvirtError> {
+        // Matches libvirt's canonical virDomainGetXMLDesc output, which uses
+        // single-quoted attributes and includes addresses on multiple buses.
+        let xml = r#"<domain type='kvm'>
+  <devices>
+    <controller type='scsi' index='0' model='virtio-scsi'>
+      <address type='pci' domain='0x0000' bus='0x02' slot='0x01' function='0x0'/>
+    </controller>
+    <controller type='pci' index='0' model='pcie-root'/>
+    <controller type='pci' index='1' model='pcie-root-port'>
+      <address type='pci' domain='0x0000' bus='0x00' slot='0x01' function='0x0'/>
+    </controller>
+    <controller type='pci' index='2' model='pcie-to-pci-bridge'>
+      <address type='pci' domain='0x0000' bus='0x01' slot='0x00' function='0x0'/>
+    </controller>
+    <disk type='block' device='disk'>
+      <target dev='vdb' bus='virtio'/>
+      <address type='pci' domain='0x0000' bus='0x02' slot='0x02' function='0x0'/>
+    </disk>
+    <interface type='ethernet'>
+      <address type='pci' domain='0x0000' bus='0x01' slot='0x02' function='0x0'/>
+    </interface>
+  </devices>
+</domain>"#;
+        let bus = hotplug_pci_bridge_bus(xml)?;
+        assert_eq!(bus, 2);
+        assert_eq!(used_pci_slots_on_bus(xml, bus), vec![1, 2]);
+        assert_eq!(free_pci_bridge_slot(xml, bus), Some(3));
+
+        let first = build_attach_disk_xml(
+            "volume-first",
+            "attachment-first",
+            "/dev/sdb",
+            "vdb",
+            bus,
+            3,
+        )?;
+        assert!(first.contains("bus=\"0x02\" slot=\"0x03\""));
+        let first_canonical = first.replace('"', "'");
+        let after_first = xml.replacen("</devices>", &format!("{first_canonical}</devices>"), 1);
+        assert_eq!(used_pci_slots_on_bus(&after_first, bus), vec![1, 2, 3]);
+        assert_eq!(free_pci_bridge_slot(&after_first, bus), Some(4));
+
+        let second = build_attach_disk_xml(
+            "volume-second",
+            "attachment-second",
+            "/dev/sdc",
+            "vdc",
+            bus,
+            4,
+        )?;
+        assert!(second.contains("bus=\"0x02\" slot=\"0x04\""));
+        Ok(())
+    }
+
+    #[test]
+    fn hotplug_rejects_domain_without_supported_downstream_pci_bridge() {
+        let root_port_only = r#"<domain><devices>
+  <controller type='pci' index='0' model='pcie-root'/>
+  <controller type='pci' index='1' model='pcie-root-port'>
+    <address type='pci' domain='0x0000' bus='0x00' slot='0x01' function='0x0'/>
+  </controller>
+</devices></domain>"#;
+        assert!(matches!(
+            hotplug_pci_bridge_bus(root_port_only),
+            Err(LibvirtError {
+                category: ErrorCategory::OperationFailed,
+                ..
+            })
+        ));
+        assert!(matches!(
+            hotplug_pci_bridge_bus("<domain><devices/></domain>"),
+            Err(LibvirtError {
+                category: ErrorCategory::OperationFailed,
+                ..
+            })
+        ));
     }
 
     #[test]

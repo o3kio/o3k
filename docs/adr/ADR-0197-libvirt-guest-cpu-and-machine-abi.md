@@ -70,10 +70,12 @@ belongs to the host execution adapter and its validated configuration.
    unsupported host CPU mode/model, or an unsupported machine type) leave the
    agent process running but libvirt readiness false; create fails closed
    before network/TAP preparation or any libvirt definition.
-6. Host capability discovery reports supported machine types and only the
-   usable custom CPU models from the supported custom domain-capability mode;
-   the protocol capability projection exposes bounded `cpu_models` and
-   `machine_types` flags.
+6. Host capability discovery retains the raw host machine inventory for policy
+   resolution, while the protocol capability projection advertises only
+   adapter-supported versioned `pc-q35-*` machine types (excluding `pc`, `q35`,
+   and non-q35 families) and only usable custom CPU models from the supported
+   custom domain-capability mode. The bounded `cpu_models` and `machine_types`
+   flags report `supported=true` only when those filtered lists are non-empty.
 
 ### Guest ABI and migration impact
 
@@ -94,6 +96,13 @@ definitions.
     portable across heterogeneous hosts.
   - A named custom model is the most explicit portable ABI, but still requires
     the destination host to support that model.
+- **Disk hotplug on existing domains:** Existing domains are not redefined;
+  pre-#1358 legacy domains with `pci-bridge` (index 1, downstream bus `0x01`)
+  and new q35 domains with `pcie-to-pci-bridge` (index 2, downstream bus
+  `0x02`) both remain attachable. Disk hotplug derives the downstream bus from
+  the inspected domain XML controller model/index, scans slots with both
+  single- and double-quoted XML attributes, and fails closed with a typed error
+  when the domain has no supported downstream bridge.
 - **Cold migration:** Not implemented or claimed by this change. A future
   implementation must compare the source domain ABI with destination
   capabilities and reject unsupported machine types or CPU models.
@@ -129,8 +138,10 @@ definitions.
 
 Unit tests cover golden XML for default and explicit configuration, mode-scoped
 domain-capability parsing (including unusable/unknown models and unsupported
-modes), domain-capability fetch failure, start/executor fail-closed behavior,
-and negative unsupported CPU-mode/model/machine-type cases. This ADR
+modes), domain-capability fetch failure and scoped query arguments,
+start/executor fail-closed behavior, filtered capability advertisement, legacy
+and current PCI bridge bus derivation, single-quoted canonical XML slot
+scanning, and negative unsupported CPU-mode/model/machine-type cases. This ADR
 does **not** claim real-host guest-boot evidence. The issue remains open for
 the protected real-host gate: boot existing images (for example CirrOS and
 Ubuntu) on versioned q35, verify guest `/proc/cpuinfo` exposes host-model
