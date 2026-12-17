@@ -1117,7 +1117,15 @@ def _parenthesized_cast_subtree_has_numeric(
     open_index: int,
     close_index: int,
     value: str,
+    *,
+    numeric_context: bool = False,
 ) -> bool:
+    """Return whether a parenthesized expression contains numeric content.
+
+    ``numeric_context`` is set while scanning the operand of a cast chain that
+    includes a numeric cast, so a numeric-looking string literal becomes a
+    numeric value even when it has an intermediate text cast or no cast.
+    """
     index = open_index + 1
     while index < close_index:
         token = tokens[index]
@@ -1133,18 +1141,52 @@ def _parenthesized_cast_subtree_has_numeric(
             cast = _parse_pg_cast_chain(tokens, index, value)
         if token.kind == "number":
             return True
-        if token.kind == "str" and cast is not None:
-            casts, _ = cast
-            final_type, final_is_array = casts[-1]
+        if token.kind == "str":
             if (
                 _string_literal_prefix(token.text) == ""
                 and NUMBER_LITERAL_RE.fullmatch(
                     token.text[1:-1].replace("''", "'")
                 )
-                and not final_is_array
-                and final_type in NUMERIC_CAST_TYPES
             ):
-                return True
+                if numeric_context:
+                    return True
+                if cast is not None:
+                    casts, _ = cast
+                    final_type, final_is_array = casts[-1]
+                    if not final_is_array and final_type in NUMERIC_CAST_TYPES:
+                        return True
+            if cast is not None:
+                _, next_index = cast
+                index = next_index
+                continue
+            index += 1
+            continue
+        if cast is not None and token.text == ")":
+            casts, next_index = cast
+            inner_open = _matching_open_paren_token_index(tokens, index)
+            if inner_open is not None and inner_open >= open_index:
+                chain_has_numeric = any(
+                    cast_type in NUMERIC_CAST_TYPES
+                    for cast_type, _ in casts
+                )
+                if chain_has_numeric and _parenthesized_cast_subtree_has_numeric(
+                    tokens,
+                    inner_open,
+                    index,
+                    value,
+                    numeric_context=True,
+                ):
+                    return True
+                if not chain_has_numeric and _parenthesized_cast_subtree_has_numeric(
+                    tokens,
+                    inner_open,
+                    index,
+                    value,
+                    numeric_context=numeric_context,
+                ):
+                    return True
+            index = next_index
+            continue
         if cast is not None:
             _, next_index = cast
             index = next_index
@@ -1204,11 +1246,19 @@ def _remove_pg_casts(value: str) -> str:
                 emitted = _normalize_numeric_literal(token.text)
             elif token.text == ")" and final_is_array is False:
                 open_index = _matching_open_paren_token_index(tokens, index)
+                chain_has_numeric = any(
+                    cast_type in NUMERIC_CAST_TYPES
+                    for cast_type, _ in casts
+                )
                 if (
                     open_index is not None
                     and final_type not in NUMERIC_CAST_TYPES
                     and _parenthesized_cast_subtree_has_numeric(
-                        tokens, open_index, index, value
+                        tokens,
+                        open_index,
+                        index,
+                        value,
+                        numeric_context=chain_has_numeric,
                     )
                 ):
                     raise SchemaParityError(
@@ -3295,6 +3345,81 @@ def _test_normalization() -> None:
         ),
         canonical_check_expression("state = 'x'", pg_side=False),
         "parenthesized identifier with typmod cast CHECK still works",
+    )
+    for expression, label in (
+        (
+            "(('00123')::numeric)::text",
+            "parenthesized numeric cast of string to text fails closed",
+        ),
+        (
+            "(('00123'::text)::numeric)::text",
+            "nested text-then-numeric parenthesized cast to text fails closed",
+        ),
+        (
+            "((('00123'::text)::numeric)::text)::text",
+            "deep parenthesized numeric-to-text chain fails closed",
+        ),
+        (
+            "(((('00123')::numeric))::text)::text",
+            "deep nested parentheses around numeric cast fail closed",
+        ),
+        (
+            "(('00123'::text)::numeric::text)",
+            "intermediate numeric-to-text cast chain fails closed",
+        ),
+        (
+            "((('00123'::text)::numeric::text)::text)",
+            "nested intermediate numeric-to-text cast chain fails closed",
+        ),
+        (
+            "(-(('00123'::text)::numeric))::text",
+            "negated nested parenthesized numeric-to-text cast fails closed",
+        ),
+        (
+            "((-('00123'::text)::numeric)::text)",
+            "nested unary sign with parenthesized numeric-to-text cast fails closed",
+        ),
+        (
+            "(('00123'::text)::numeric)::character varying(64)",
+            "parenthesized numeric cast to varchar fails closed",
+        ),
+    ):
+        _assert_raises_schema_error(
+            lambda expression=expression: _remove_pg_casts(expression),
+            label,
+        )
+    for expression in (
+        "(('00123')::numeric)::text",
+        "(('00123'::text)::numeric)::text",
+    ):
+        _assert_raises_schema_error(
+            lambda expression=expression: normalize_default(
+                expression, SQL_DIALECT_POSTGRES
+            ),
+            f"parenthesized numeric-to-text default fails closed: {expression}",
+        )
+    _assert_raises_schema_error(
+        lambda: canonical_check_expression(
+            "CHECK ((v <> (('00123'::text)::numeric)::text))", pg_side=True
+        ),
+        "live catalog deparsed parenthesized numeric-to-text CHECK fails closed",
+    )
+    _assert_equal(
+        canonical_check_expression("v <> '123'", pg_side=False),
+        "NE(ID:v,LIT:'123')",
+        "SQLite text comparison for catalog numeric-to-text value stays text",
+    )
+    _assert_equal(
+        normalize_default("(('123'::text)::text)::text", SQL_DIALECT_POSTGRES),
+        "'123'",
+        "nested parenthesized text-only cast default remains accepted",
+    )
+    _assert_equal(
+        canonical_check_expression(
+            "CHECK (((((state)::text)::text))::text = 'x')", pg_side=True
+        ),
+        canonical_check_expression("state = 'x'", pg_side=False),
+        "nested parenthesized text-only cast CHECK remains accepted",
     )
 
     # Decimal normalization must not rely on the default Decimal precision.
