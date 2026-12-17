@@ -1060,7 +1060,7 @@ fn deny_restore_state_for_backend(
     _data_dir: &Path,
     _backend: o3k_config::DatabaseBackend,
 ) -> Result<(), &'static str> {
-    Ok(())
+    Err("restore quarantine preflight requires Linux host support")
 }
 
 /// Acquires the process-lifetime store guard and rejects configured restore
@@ -3677,6 +3677,40 @@ mod backup_startup_tests {
         std::fs::write(&file_path, b"not a directory")?;
         assert!(deny_interrupted_backup_markers(&file_path).is_err());
         std::fs::remove_file(&file_path)?;
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn non_linux_startup_guard_refuses_without_creating_store_lock()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = TestDir::new("o3kd-nonlinux-startup-refusal")?;
+        let preflight_error = match super::deny_restore_state_for_backend(
+            &root.0,
+            o3k_config::DatabaseBackend::Sqlite,
+        ) {
+            Ok(()) => return Err("non-Linux restore preflight unexpectedly succeeded".into()),
+            Err(error) => error,
+        };
+        assert!(
+            preflight_error.contains("requires Linux host support"),
+            "restore preflight must explain the Linux-only refusal: {preflight_error}"
+        );
+        let guard_error = match acquire_startup_guard(&root.0, o3k_config::DatabaseBackend::Sqlite)
+        {
+            Ok(_) => return Err("non-Linux startup guard unexpectedly succeeded".into()),
+            Err(error) => error,
+        };
+        assert!(
+            guard_error
+                .to_string()
+                .contains("requires Linux host support"),
+            "startup guard must fail closed on non-Linux: {guard_error}"
+        );
+        assert!(
+            !root.0.join(".o3k-store.lock").exists(),
+            "refused startup must not create the canonical store lock"
+        );
         Ok(())
     }
 

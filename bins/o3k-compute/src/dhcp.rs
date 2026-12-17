@@ -274,7 +274,19 @@ impl DhcpRuntime {
             );
             return;
         };
-        if !process::pid_is_alive(pid) {
+        let alive = match process::pid_is_alive(pid) {
+            Ok(alive) => alive,
+            Err(error) => {
+                tracing::warn!(
+                    pid,
+                    pidfile = %pidfile.display(),
+                    error = %error,
+                    "dnsmasq process liveness cannot be verified; left for the inventory"
+                );
+                return;
+            }
+        };
+        if !alive {
             // The process is already gone; only the stale pidfile (and its
             // recorded identity) remain.
             let identity_file = std::path::PathBuf::from(format!("{}.owner", pidfile.display()));
@@ -321,18 +333,48 @@ impl DhcpRuntime {
                 return;
             }
         };
-        process::terminate_owned_pid(&pidfd);
+        if let Err(error) = process::terminate_owned_pid(&pidfd) {
+            tracing::warn!(
+                pid,
+                pidfile = %pidfile.display(),
+                error = %error,
+                "owned dnsmasq SIGTERM failed; left for the inventory"
+            );
+        }
         // Bounded wait for SIGTERM to take effect; SIGKILL only if the
         // process is still alive after the window.
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2000);
-        while process::pid_is_alive(pid) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        if process::pid_is_alive(pid) {
-            process::kill_owned_pid(&pidfd);
-            let kill_deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
-            while process::pid_is_alive(pid) && std::time::Instant::now() < kill_deadline {
-                std::thread::sleep(std::time::Duration::from_millis(50));
+        match wait_for_process_exit(pid, deadline) {
+            Ok(true) => {}
+            Ok(false) => {
+                if let Err(error) = process::kill_owned_pid(&pidfd) {
+                    tracing::warn!(
+                        pid,
+                        pidfile = %pidfile.display(),
+                        error = %error,
+                        "owned dnsmasq SIGKILL failed; left for the inventory"
+                    );
+                }
+                let kill_deadline =
+                    std::time::Instant::now() + std::time::Duration::from_millis(500);
+                if let Err(error) = wait_for_process_exit(pid, kill_deadline) {
+                    tracing::warn!(
+                        pid,
+                        pidfile = %pidfile.display(),
+                        error = %error,
+                        "owned dnsmasq liveness after SIGKILL cannot be verified; left for the inventory"
+                    );
+                    return;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    pid,
+                    pidfile = %pidfile.display(),
+                    error = %error,
+                    "owned dnsmasq liveness after SIGTERM cannot be verified; left for the inventory"
+                );
+                return;
             }
         }
         for path in [pidfile, &identity_file] {
@@ -344,5 +386,17 @@ impl DhcpRuntime {
                 );
             }
         }
+    }
+}
+
+fn wait_for_process_exit(pid: i32, deadline: std::time::Instant) -> Result<bool, std::io::Error> {
+    loop {
+        if !process::pid_is_alive(pid)? {
+            return Ok(true);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }

@@ -42,6 +42,23 @@ for needle in (
 ):
     assert needle in cargo_test_body, needle
 assert text.count("run: cargo test --workspace --all-features\n") == 1
+# Issue #1359: macOS remains a compile plus targeted portable/fail-closed
+# test surface, with Linux-only production boundaries refusing instead of
+# silently succeeding.
+macos_job = re.search(r"^  macos-check:\n((?:    .*\n|\n)*)", text, re.MULTILINE)
+assert macos_job, "macos-check job missing"
+macos_body = macos_job.group(1)
+for needle in (
+    "run: cargo check --workspace --all-targets --locked\n",
+    "run: cargo test -p o3k-store --lib access_lock --locked\n",
+    "cargo test -p o3k-compute-agent --lib non_linux --locked",
+    "cargo test -p o3k --lib non_linux --locked",
+    "cargo test -p o3k --bin o3k non_linux --locked",
+    "cargo test -p o3kd --lib non_linux --locked",
+    "cargo test -p o3kd --bin o3kd non_linux --locked",
+    "cargo test -p o3k-compute-bin --bin o3k-compute-bin non_linux --locked",
+):
+    assert needle in macos_body, needle
 # Every #1089 evidence lane normalizes its artifact through one validator.
 assert "run: python3 -I scripts/validate_pp6_evidence.py --self-test" in text
 tablespace_text = (pathlib.Path(sys.argv[1]).parent / "pp6-postgres-tablespace-pressure.yml").read_text(

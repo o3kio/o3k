@@ -29,6 +29,35 @@ fn tls_configurations_from_environment() -> Result<TlsConfigurations, Box<dyn st
     Ok(TlsConfigurations { api, remote })
 }
 
+#[cfg(target_os = "linux")]
+fn verify_startup_authority(
+    data_dir: &std::path::Path,
+    backend: o3k_config::DatabaseBackend,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let backend = match backend {
+        o3k_config::DatabaseBackend::Postgres => "postgresql",
+        o3k_config::DatabaseBackend::Sqlite => "sqlite",
+    };
+    o3k::recovery_installation::deny_control_plane_startup_access_for_backend(data_dir, backend)
+        .map_err(std::io::Error::other)?;
+    Ok(())
+}
+
+/// Non-Linux hosts have no Linux installation-authority or store-lock
+/// support; the daemon must fail closed before binding listeners or opening
+/// canonical state.
+#[cfg(not(target_os = "linux"))]
+fn verify_startup_authority(
+    _data_dir: &std::path::Path,
+    _backend: o3k_config::DatabaseBackend,
+) -> Result<(), Box<dyn std::error::Error>> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "o3kd requires Linux host support: startup installation authority verification and store locking are unavailable on non-Linux hosts",
+    )
+    .into())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = o3k_config::Config::from_sources(std::env::args(), std::env::vars())?;
@@ -36,18 +65,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // the API listener, or opening canonical state. A custom TestLab data
     // directory remains accepted only when no installed release authority
     // claims this host.
-    #[cfg(target_os = "linux")]
-    {
-        let backend = match config.database_backend {
-            o3k_config::DatabaseBackend::Postgres => "postgresql",
-            o3k_config::DatabaseBackend::Sqlite => "sqlite",
-        };
-        o3k::recovery_installation::deny_control_plane_startup_access_for_backend(
-            &config.data_dir,
-            backend,
-        )
-        .map_err(std::io::Error::other)?;
-    }
+    verify_startup_authority(&config.data_dir, config.database_backend)?;
     let subscriber =
         tracing_subscriber::fmt().with_env_filter(EnvFilter::try_new(&config.log_filter)?);
     match config.log_format {
@@ -436,6 +454,26 @@ mod tests {
                 Err(std::io::Error::other("writer remains active").into())
             )
             .is_err()
+        );
+    }
+}
+
+#[cfg(all(test, not(target_os = "linux")))]
+mod non_linux_startup_tests {
+    use super::verify_startup_authority;
+
+    #[test]
+    fn non_linux_startup_authority_fails_closed() {
+        let error = verify_startup_authority(
+            std::path::Path::new("/nonexistent"),
+            o3k_config::DatabaseBackend::Sqlite,
+        )
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+        assert!(
+            error.contains("requires Linux host support"),
+            "startup authority must explain the Linux-only refusal: {error}"
         );
     }
 }

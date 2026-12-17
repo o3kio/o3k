@@ -1237,7 +1237,7 @@ fn deny_restore_quarantine(data_dir: &Path) -> Result<(), &'static str> {
 
 #[cfg(not(target_os = "linux"))]
 fn deny_restore_quarantine(_data_dir: &Path) -> Result<(), &'static str> {
-    Ok(())
+    Err("restore quarantine preflight requires Linux host support")
 }
 
 #[async_trait]
@@ -1966,6 +1966,31 @@ impl SystemUpgradeIo {
 mod tests {
     #![allow(clippy::assertions_on_constants)]
     use super::*;
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn non_linux_restore_quarantine_preflight_fails_closed() {
+        let Err(error) = deny_restore_quarantine(Path::new("/nonexistent")) else {
+            panic!("non-Linux restore quarantine preflight unexpectedly succeeded");
+        };
+        assert!(
+            error.contains("requires Linux host support"),
+            "restore quarantine must explain the Linux-only refusal: {error}"
+        );
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[tokio::test]
+    async fn non_linux_upgrade_lock_acquisition_fails_closed() {
+        let io = SystemUpgradeIo::from_env();
+        let Err(error) = io.acquire_lock().await else {
+            panic!("non-Linux upgrade lock acquisition unexpectedly succeeded");
+        };
+        assert!(
+            error.contains("restore quarantine") && error.contains("Linux"),
+            "upgrade lock acquisition must fail closed on non-Linux: {error}"
+        );
+    }
 
     #[test]
     fn upgrade_path_and_url_overrides_are_ignored_for_root() {

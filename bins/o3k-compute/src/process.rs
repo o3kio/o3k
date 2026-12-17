@@ -1,14 +1,25 @@
 use rustix::fd::OwnedFd;
 #[cfg(target_os = "linux")]
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
-pub(super) fn pid_is_alive(pid: i32) -> bool {
-    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-        return false;
+
+#[cfg(target_os = "linux")]
+pub(super) fn pid_is_alive(pid: i32) -> Result<bool, std::io::Error> {
+    let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
     };
-    !stat
+    Ok(!stat
         .split_whitespace()
         .nth(2)
-        .is_some_and(|state| state == "Z")
+        .is_some_and(|state| state == "Z"))
+}
+
+/// Non-Linux hosts have no Linux `/proc` process liveness authority; never
+/// guess that an unverifiable process is dead.
+#[cfg(not(target_os = "linux"))]
+pub(super) fn pid_is_alive(_pid: i32) -> Result<bool, std::io::Error> {
+    Err(unsupported_process_control())
 }
 
 /// Ownership verification for the orphan reap: the process cmdline must
@@ -79,24 +90,33 @@ pub(super) fn open_owned_pidfd(
     _root: &std::path::Path,
     _expected_starttime: u64,
 ) -> Result<OwnedFd, std::io::Error> {
-    Err(std::io::Error::new(
+    Err(unsupported_process_control())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn terminate_owned_pid(pidfd: &OwnedFd) -> Result<(), std::io::Error> {
+    pidfd_send_signal(pidfd, Signal::Term).map_err(std::io::Error::from)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn terminate_owned_pid(_pidfd: &OwnedFd) -> Result<(), std::io::Error> {
+    Err(unsupported_process_control())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn kill_owned_pid(pidfd: &OwnedFd) -> Result<(), std::io::Error> {
+    pidfd_send_signal(pidfd, Signal::Kill).map_err(std::io::Error::from)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn kill_owned_pid(_pidfd: &OwnedFd) -> Result<(), std::io::Error> {
+    Err(unsupported_process_control())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn unsupported_process_control() -> std::io::Error {
+    std::io::Error::new(
         std::io::ErrorKind::Unsupported,
-        "owned process pidfd requires Linux support",
-    ))
+        "owned process ownership, liveness, and signaling require Linux support",
+    )
 }
-
-#[cfg(target_os = "linux")]
-pub(super) fn terminate_owned_pid(pidfd: &OwnedFd) {
-    let _ = pidfd_send_signal(pidfd, Signal::Term);
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(super) fn terminate_owned_pid(_pidfd: &OwnedFd) {}
-
-#[cfg(target_os = "linux")]
-pub(super) fn kill_owned_pid(pidfd: &OwnedFd) {
-    let _ = pidfd_send_signal(pidfd, Signal::Kill);
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(super) fn kill_owned_pid(_pidfd: &OwnedFd) {}

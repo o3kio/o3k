@@ -571,7 +571,7 @@ jobs:
   macos-check:
     name: macOS workspace check (non-Linux portability)
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # pinned action; reads rust-toolchain.toml
@@ -588,6 +588,17 @@ jobs:
           echo "OPENSSL_DIR=${openssl_prefix}" >> "$GITHUB_ENV"
       - name: Type-check workspace on non-Linux
         run: cargo check --workspace --all-targets --locked
+      - name: Run non-Linux store-lock refusal test
+        run: cargo test -p o3k-store --lib access_lock --locked
+      - name: Run non-Linux fail-closed gate tests
+        run: |
+          set -euo pipefail
+          cargo test -p o3k-compute-agent --lib non_linux --locked
+          cargo test -p o3k --lib non_linux --locked
+          cargo test -p o3k --bin o3k non_linux --locked
+          cargo test -p o3kd --lib non_linux --locked
+          cargo test -p o3kd --bin o3kd non_linux --locked
+          cargo test -p o3k-compute-bin --bin o3k-compute-bin non_linux --locked
   # ADR-0133's required Rust test command, in its own job so it runs in
   # parallel with the nextest lane instead of after it. Its in-process run
   # keeps coverage of tests that share process-global state.

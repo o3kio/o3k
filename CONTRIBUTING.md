@@ -25,23 +25,29 @@ rustc --version  # must start with "rustc 1.97.1 "
 
 ## Platforms and development expectations
 
-- Linux is required for privileged host integration and real-host tests,
-  including libvirt/KVM, LVM/iSCSI/tgt, and TestLab/edge qualification
-  providers.
-- The workspace must type-check on non-Linux Unix workstations such as macOS so
-  the portable SQLite/simulated profile remains usable for development. CI
-  runs `cargo check --workspace --all-targets --locked` on `macos-latest`.
-  Before running the check locally, install its native prerequisites with
-  `brew install cmake protobuf pkg-config openssl@3` and add `$(brew --prefix
-  openssl@3)/lib/pkgconfig` to `PKG_CONFIG_PATH`. Contributors on macOS can run
-  that check plus portable unit tests that do not require Linux-only or
-  privileged host facilities.
-- Local store-lock acquisition (`o3k_store::StoreAccessLock`) uses portable
-  POSIX `openat`, `fstat`, `statat`, and `flock`. Linux-only capabilities remain
-  Linux-only and fail closed on other Unix targets: `SCM_RIGHTS` descriptor
-  handoff returns `io::ErrorKind::Unsupported`, and the backup control channel
-  and backup/restore/recovery operator paths that depend on it are compiled
+- Linux is required for production/runtime operation, privileged host
+  integration, and real-host tests, including libvirt/KVM, LVM/iSCSI/tgt, and
+  TestLab/edge qualification providers.
+- Linux-only production security and storage boundaries fail closed on other
+  Unix targets instead of silently bypassing checks:
+  `o3k_store::StoreAccessLock` acquisition (including read-only and owner-bound
+  acquisition) returns `io::ErrorKind::Unsupported` without creating lock or
+  directory state; `SCM_RIGHTS` descriptor handoff and receive-handoff return
+  `Unsupported`; `o3kd` startup authority/recovery preflights and the
+  `o3k` doctor/upgrade/rollback operator paths refuse non-Linux execution; and
+  the `o3k` backup/restore CLI commands and backup control channel are compiled
   only on Linux.
+  The compute runtime's process-ownership, liveness, and signaling helpers also
+  fail closed without Linux `/proc`/pidfd support.
+- Non-Linux Unix workstations such as macOS are supported for workspace
+  compilation and targeted portable/refusal unit tests only, not as a
+  production runtime or real-host profile. CI on `macos-latest` runs
+  `cargo check --workspace --all-targets --locked`,
+  `cargo test -p o3k-store --lib access_lock --locked`, and targeted
+  non-Linux fail-closed tests for the daemon, operator, compute-process, and
+  enrollment boundaries. Before running locally, install the native
+  prerequisites with `brew install cmake protobuf pkg-config openssl@3` and
+  add `$(brew --prefix openssl@3)/lib/pkgconfig` to `PKG_CONFIG_PATH`.
 
 ## Pull requests
 

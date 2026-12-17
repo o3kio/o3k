@@ -874,6 +874,13 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn deny_non_linux_operator(command: &str) -> Result<(), String> {
+    Err(format!(
+        "{command} requires Linux host support: installation authority, restore quarantine, and store-locking checks are unavailable on non-Linux hosts"
+    ))
+}
+
 #[cfg(target_os = "linux")]
 fn require_maintenance_selector() -> bool {
     match o3k::recovery_installation::verify_operator_installation_selector(Path::new(
@@ -1006,6 +1013,10 @@ fn installed_version() -> String {
 }
 
 fn run_doctor(json: bool) -> ExitCode {
+    #[cfg(not(target_os = "linux"))]
+    if let Err(reason) = deny_non_linux_operator("doctor") {
+        return doctor_access_denied(json, &reason);
+    }
     let is_root = o3k::context::current_euid() == 0;
     let context = Context::load(
         Arc::new(SystemExec::new(is_root)),
@@ -1093,6 +1104,11 @@ fn run_upgrade_cli(
     assume_yes: bool,
     json: bool,
 ) -> ExitCode {
+    #[cfg(not(target_os = "linux"))]
+    if let Err(reason) = deny_non_linux_operator("upgrade") {
+        eprintln!("o3k upgrade: {reason}");
+        return ExitCode::from(1);
+    }
     #[cfg(target_os = "linux")]
     {
         if o3k::ea_installation::verify_startup(&o3k::upgrade::state::default_data_dir(), None)
@@ -1132,6 +1148,11 @@ fn run_upgrade_cli(
 }
 
 fn run_rollback_cli(json: bool) -> ExitCode {
+    #[cfg(not(target_os = "linux"))]
+    if let Err(reason) = deny_non_linux_operator("rollback") {
+        eprintln!("o3k rollback: {reason}");
+        return ExitCode::from(1);
+    }
     #[cfg(target_os = "linux")]
     {
         if o3k::ea_installation::verify_startup(&o3k::upgrade::state::default_data_dir(), None)
@@ -1227,6 +1248,20 @@ fn render_upgrade_human(command: &str, outcome: &UpgradeOutcome) {
 mod cli_contract_tests {
     use super::Cli;
     use clap::Parser;
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn non_linux_operator_paths_fail_closed() {
+        for command in ["doctor", "upgrade", "rollback"] {
+            let error = super::deny_non_linux_operator(command)
+                .err()
+                .unwrap_or_default();
+            assert!(
+                error.contains(command) && error.contains("requires Linux host support"),
+                "{command} must refuse non-Linux operation: {error}"
+            );
+        }
+    }
 
     #[test]
     fn remote_enrollment_requires_an_explicit_controller_ca_pin() {

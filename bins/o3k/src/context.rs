@@ -697,24 +697,11 @@ fn path_override(key: &str) -> Option<PathBuf> {
     }
 }
 
-/// Real uid (first field of the `Uid:` line) read from `/proc/self/status`
-/// without libc. Returns a non-zero sentinel on any read failure; only a
-/// parsed zero marks root.
+/// Real uid reported by the portable `getuid(2)` process identity query.
+/// Only a zero uid marks root; the function does not read Linux `/proc`.
 #[must_use]
 pub fn current_euid() -> u32 {
-    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
-        return u32::MAX;
-    };
-    for line in status.lines() {
-        let Some(rest) = line.strip_prefix("Uid:") else {
-            continue;
-        };
-        let Some(real) = rest.split_whitespace().next() else {
-            return u32::MAX;
-        };
-        return real.parse().unwrap_or(u32::MAX);
-    }
-    u32::MAX
+    rustix::process::getuid().as_raw()
 }
 
 /// Leniently parses a `KEY=VALUE` shell environment file. Missing files and
@@ -1003,6 +990,12 @@ mod tests {
         ] {
             assert!(!is_safe_authorized_agents(invalid), "accepted {invalid:?}");
         }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn non_linux_current_euid_matches_rustix_real_uid() {
+        assert_eq!(current_euid(), rustix::process::getuid().as_raw());
     }
 
     #[test]
