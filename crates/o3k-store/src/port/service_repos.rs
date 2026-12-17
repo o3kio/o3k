@@ -366,6 +366,24 @@ pub trait IdentityRepository: Send + Sync {
     async fn list_keystone_projects(&self) -> Result<Vec<KeystoneProjectRecord>, StoreError>;
     async fn insert_keystone_user(&self, user: &KeystoneUserRecord) -> Result<(), StoreError>;
     async fn list_keystone_users(&self) -> Result<Vec<KeystoneUserRecord>, StoreError>;
+    /// Compare-and-swap upgrade of an enabled user's password verifier after
+    /// a successful login against a weaker legacy hash. Returns `true` only
+    /// when the durable verifier still matched `expected_hash`.
+    async fn upgrade_keystone_user_password_hash(
+        &self,
+        user_id: &str,
+        expected_hash: &str,
+        replacement_hash: &str,
+    ) -> Result<bool, StoreError>;
+    /// Compare-and-swap upgrade of an active governance credential verifier
+    /// after a successful login against a weaker legacy hash.
+    async fn upgrade_governance_credential_verifier(
+        &self,
+        credential_id: &str,
+        expected_verifier: &str,
+        replacement_verifier: &str,
+        updated_at: &str,
+    ) -> Result<bool, StoreError>;
     async fn insert_federated_binding(
         &self,
         binding: &FederatedBindingRecord,

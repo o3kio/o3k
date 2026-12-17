@@ -34,6 +34,7 @@ problem without printing secret values.
 | Bootstrap secret | `bootstrap_secret` | `O3K_BOOTSTRAP_SECRET` | `--bootstrap-secret` | unset |
 | Bootstrap password | `bootstrap_password` | `O3K_BOOTSTRAP_PASSWORD` | `--bootstrap-password` | unset |
 | Token signing key | `token_signing_key` | `O3K_TOKEN_SIGNING_KEY` | `--token-signing-key` | unset |
+| Token verification keys | `token_verification_keys` | `O3K_TOKEN_VERIFICATION_KEYS` | `--token-verification-key` (repeatable) | unset |
 | Compute control address | `compute_control_addr` | `O3K_COMPUTE_CONTROL_ADDR` | `--compute-control-addr` | `127.0.0.1:50051` |
 | Compute server certificate | `compute_server_certificate` | `O3K_COMPUTE_SERVER_CERTIFICATE` | `--compute-server-certificate` | unset |
 | Compute server private key | `compute_server_private_key` | `O3K_COMPUTE_SERVER_PRIVATE_KEY` | `--compute-server-private-key` | unset |
@@ -75,6 +76,18 @@ The Keystone bootstrap token route is enabled only when both
 `bootstrap_password` and a random `token_signing_key` (at least 32 bytes) are
 configured. Keep both values outside the TOML file when possible, for example
 in a protected environment or secret manager.
+
+`token_verification_keys` is an optional list of previously active signing keys
+accepted only for verifying unexpired tokens during rotation. In TOML it is an
+array; in the environment it is comma-separated; on the command line repeat
+`--token-verification-key`. Each key must be at least 32 bytes and must not
+contain a newline. To rotate, move the old active key into the verification-key
+list, configure the new key as `token_signing_key`, restart, and remove the old
+verification key after the maximum token TTL (one hour in the bootstrap
+profile). O3K issues symmetric HS256 JWTs carrying a `kid` SHA-256 fingerprint
+of the active key; asymmetric signing and JWKS publication are not supported.
+Immediate token revocation (`DELETE /v3/auth/tokens`) remains unsupported in the
+compatibility profile; tokens are TTL-bounded (see SPEC-0044).
 
 ## Password generation and Kolla-Ansible reuse
 

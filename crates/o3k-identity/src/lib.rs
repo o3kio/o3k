@@ -1,5 +1,6 @@
 use std::{
     fmt,
+    num::NonZeroU32,
     sync::{Arc, RwLock, RwLockReadGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -9,6 +10,11 @@ use base64::{
     engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD},
 };
 use hmac::{Hmac, Mac};
+use jsonwebtoken::{
+    Algorithm, DecodingKey, EncodingKey, Header as JwtHeader, Validation, decode, decode_header,
+    encode,
+};
+use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -477,14 +483,21 @@ impl IdentitySnapshot {
 
 /// PBKDF2-HMAC-SHA256 password hash stored as a self-describing string:
 /// `pbkdf2-sha256$<iterations>$<salt_b64>$<dk_b64>`.
+///
+/// Verifiers are derived and compared with `ring`'s PBKDF2 implementation. The
+/// legacy self-describing format is preserved so existing hashes remain
+/// verifiable; successful logins through a durable auth boundary transparently
+/// upgrade weak legacy verifiers to the current parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PasswordHash {
     encoded: Secret,
 }
 
 impl PasswordHash {
-    /// Production PBKDF2 iteration count, recorded in every encoded verifier.
-    pub const ITERATIONS: u32 = 120_000;
+    /// Production PBKDF2-HMAC-SHA256 iteration count (OWASP 2023+ minimum for
+    /// PBKDF2-HMAC-SHA256), recorded in every encoded verifier.
+    pub const ITERATIONS: u32 = 600_000;
+    const SALT_LEN: usize = 16;
     const DK_LEN: usize = 32;
 
     pub fn derive(password: &str) -> Result<Self, AuthError> {
@@ -505,7 +518,10 @@ impl PasswordHash {
         if iterations < 1 {
             return Err(AuthError::InvalidRequest);
         }
-        let salt = Uuid::new_v4().as_bytes().to_vec();
+        let mut salt = vec![0u8; Self::SALT_LEN];
+        SystemRandom::new()
+            .fill(&mut salt)
+            .map_err(|_| AuthError::InvalidRequest)?;
         Ok(Self {
             encoded: Secret::new(Self::encode(password.as_bytes(), &salt, iterations)?),
         })
@@ -524,25 +540,49 @@ impl PasswordHash {
         self.encoded.expose()
     }
 
-    pub fn verify(&self, password: &str) -> bool {
+    fn parsed(&self) -> Option<(u32, Vec<u8>, Vec<u8>)> {
         let parts: Vec<&str> = self.encoded.expose().split('$').collect();
         if parts.len() != 4 || parts[0] != "pbkdf2-sha256" {
-            return false;
+            return None;
         }
-        let Ok(iterations) = parts[1].parse::<u32>() else {
+        let iterations = parts[1].parse::<u32>().ok()?;
+        if iterations < 1 {
+            return None;
+        }
+        let salt = BASE64.decode(parts[2]).ok()?;
+        let expected = BASE64.decode(parts[3]).ok()?;
+        if salt.is_empty() || expected.is_empty() {
+            return None;
+        }
+        Some((iterations, salt, expected))
+    }
+
+    pub fn verify(&self, password: &str) -> bool {
+        let Some((iterations, salt, expected)) = self.parsed() else {
             return false;
         };
-        let Ok(salt) = BASE64.decode(parts[2]) else {
+        let Some(iterations) = NonZeroU32::new(iterations) else {
             return false;
         };
-        let Ok(expected) = BASE64.decode(parts[3]) else {
-            return false;
-        };
-        let Ok(derived) = pbkdf2_sha256(password.as_bytes(), &salt, iterations, expected.len())
-        else {
-            return false;
-        };
-        constant_time_eq(&derived, &expected)
+        ring::pbkdf2::verify(
+            ring::pbkdf2::PBKDF2_HMAC_SHA256,
+            iterations,
+            &salt,
+            password.as_bytes(),
+            &expected,
+        )
+        .is_ok()
+    }
+
+    /// Whether a successfully verified verifier should be re-derived with the
+    /// current production parameters. Never weakens an explicitly stronger
+    /// configured verifier.
+    fn needs_upgrade(&self) -> bool {
+        self.parsed().is_some_and(|(iterations, salt, expected)| {
+            iterations < Self::ITERATIONS
+                || (iterations == Self::ITERATIONS
+                    && (salt.len() < Self::SALT_LEN || expected.len() != Self::DK_LEN))
+        })
     }
 }
 
@@ -552,53 +592,26 @@ impl fmt::Display for PasswordHash {
     }
 }
 
-/// PKCS#5 PBKDF2 with HMAC-SHA256 PRF (RFC 8018).
+/// PKCS#5 PBKDF2 with HMAC-SHA256 PRF (RFC 8018), delegated to `ring`.
 fn pbkdf2_sha256(
     password: &[u8],
     salt: &[u8],
     iterations: u32,
     dk_len: usize,
 ) -> Result<Vec<u8>, AuthError> {
-    if iterations < 1 || dk_len == 0 {
+    if dk_len == 0 {
         return Err(AuthError::InvalidRequest);
     }
-    let mut out = Vec::with_capacity(dk_len);
-    let mut block_index: u32 = 1;
-    while out.len() < dk_len {
-        let mut mac =
-            HmacSha256::new_from_slice(password).map_err(|_| AuthError::InvalidRequest)?;
-        mac.update(salt);
-        mac.update(&block_index.to_be_bytes());
-        let mut u = mac.finalize().into_bytes();
-        let mut t = u;
-        for _ in 1..iterations {
-            let mut mac =
-                HmacSha256::new_from_slice(password).map_err(|_| AuthError::InvalidRequest)?;
-            mac.update(&u);
-            u = mac.finalize().into_bytes();
-            for (t_byte, u_byte) in t.iter_mut().zip(u.iter()) {
-                *t_byte ^= *u_byte;
-            }
-        }
-        out.extend_from_slice(&t);
-        block_index = block_index.saturating_add(1);
-        if block_index == 0 {
-            return Err(AuthError::InvalidRequest);
-        }
-    }
-    out.truncate(dk_len);
+    let iterations = NonZeroU32::new(iterations).ok_or(AuthError::InvalidRequest)?;
+    let mut out = vec![0u8; dk_len];
+    ring::pbkdf2::derive(
+        ring::pbkdf2::PBKDF2_HMAC_SHA256,
+        iterations,
+        salt,
+        password,
+        &mut out,
+    );
     Ok(out)
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut diff: u8 = 0;
-    for (l, r) in left.iter().zip(right.iter()) {
-        diff |= l ^ r;
-    }
-    diff == 0
 }
 
 /// Generates a new high-entropy credential secret for the bounded native
@@ -965,10 +978,25 @@ fn now_rfc3339() -> String {
     format_time(seconds).unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned())
 }
 
+enum PasswordUpgradeSource {
+    UserRow,
+    Credential(String),
+}
+
+struct PendingPasswordUpgrade {
+    user_id: String,
+    source: PasswordUpgradeSource,
+    current_verifier: String,
+}
+
 #[derive(Clone)]
 pub struct TokenService {
     snapshot: Arc<RwLock<IdentitySnapshot>>,
     signing_key: Secret,
+    /// Previously active signing keys accepted for verification only. New
+    /// tokens are always signed with `signing_key`.
+    verification_keys: Vec<Secret>,
+    store: Option<Arc<dyn IdentityRepository>>,
     token_ttl: Duration,
     catalog_endpoint: String,
     registry: Option<o3k_kernel::KernelRegistry>,
@@ -987,8 +1015,28 @@ impl TokenService {
         signing_key: Secret,
         token_ttl: Duration,
     ) -> Result<Self, AuthError> {
+        Self::load_with_verification_keys(store, signing_key, Vec::new(), token_ttl).await
+    }
+
+    /// Loads the durable snapshot with an active signing key plus previously
+    /// active keys retained for verification. Tokens signed by the active key
+    /// carry its `kid`; unexpired tokens carrying a configured verification
+    /// key's `kid` remain accepted so keys can be rotated without invalidating
+    /// in-flight credentials.
+    pub async fn load_with_verification_keys(
+        store: Arc<dyn IdentityRepository>,
+        signing_key: Secret,
+        verification_keys: Vec<Secret>,
+        token_ttl: Duration,
+    ) -> Result<Self, AuthError> {
         let snapshot = load_snapshot(store.as_ref()).await?;
-        Self::from_snapshot(snapshot, signing_key, token_ttl)
+        Self::build(
+            snapshot,
+            signing_key,
+            verification_keys,
+            token_ttl,
+            Some(store),
+        )
     }
 
     /// Builds a token service from an explicit identity snapshot. Used by
@@ -998,8 +1046,45 @@ impl TokenService {
         signing_key: Secret,
         token_ttl: Duration,
     ) -> Result<Self, AuthError> {
+        Self::from_snapshot_with_verification_keys(snapshot, signing_key, Vec::new(), token_ttl)
+    }
+
+    /// Builds a token service from an explicit snapshot with additional
+    /// verification-only keys for rotation.
+    pub fn from_snapshot_with_verification_keys(
+        snapshot: IdentitySnapshot,
+        signing_key: Secret,
+        verification_keys: Vec<Secret>,
+        token_ttl: Duration,
+    ) -> Result<Self, AuthError> {
+        Self::build(snapshot, signing_key, verification_keys, token_ttl, None)
+    }
+
+    fn build(
+        snapshot: IdentitySnapshot,
+        signing_key: Secret,
+        verification_keys: Vec<Secret>,
+        token_ttl: Duration,
+        store: Option<Arc<dyn IdentityRepository>>,
+    ) -> Result<Self, AuthError> {
         if signing_key.expose().len() < 32 {
             return Err(AuthError::WeakSigningKey);
+        }
+        let active_key_id = signing_key_id(&signing_key);
+        let mut accepted_keys: Vec<Secret> = Vec::new();
+        for key in verification_keys {
+            if key.expose().len() < 32 {
+                return Err(AuthError::WeakSigningKey);
+            }
+            let key_id = signing_key_id(&key);
+            if key_id == active_key_id
+                || accepted_keys
+                    .iter()
+                    .any(|existing| signing_key_id(existing) == key_id)
+            {
+                continue;
+            }
+            accepted_keys.push(key);
         }
         if token_ttl.is_zero() {
             return Err(AuthError::InvalidRequest);
@@ -1031,6 +1116,8 @@ impl TokenService {
         Ok(Self {
             snapshot: Arc::new(RwLock::new(snapshot)),
             signing_key,
+            verification_keys: accepted_keys,
+            store,
             token_ttl,
             catalog_endpoint,
             registry: None,
@@ -1192,7 +1279,41 @@ impl TokenService {
         request: &TokenRequest,
         now: SystemTime,
     ) -> Result<(String, TokenResponse), AuthError> {
-        let user_id = match request
+        self.issue_inner(request, now)
+            .map(|(token, response, _)| (token, response))
+    }
+
+    /// Issues a token and, when password authentication succeeds against a
+    /// weaker legacy verifier on a store-backed service, transparently
+    /// re-derives and persists the verifier at the current production
+    /// parameters. The upgrade is best-effort and never denies an otherwise
+    /// valid login; failed upgrades leave the existing verifier unchanged.
+    pub async fn issue_with_password_upgrade(
+        &self,
+        request: &TokenRequest,
+        now: SystemTime,
+    ) -> Result<(String, TokenResponse), AuthError> {
+        let (token, response, pending_upgrade) = self.issue_inner(request, now)?;
+        if let (Some(pending), Some(store)) = (pending_upgrade, self.store.clone())
+            && let Some(password) = request
+                .auth
+                .identity
+                .password
+                .as_ref()
+                .map(|identity| identity.user.password.as_str())
+        {
+            self.persist_password_upgrade(store, pending, password)
+                .await;
+        }
+        Ok((token, response))
+    }
+
+    fn issue_inner(
+        &self,
+        request: &TokenRequest,
+        now: SystemTime,
+    ) -> Result<(String, TokenResponse, Option<PendingPasswordUpgrade>), AuthError> {
+        let (user_id, pending_upgrade) = match request
             .auth
             .identity
             .methods
@@ -1218,16 +1339,8 @@ impl TokenService {
                 // (SPEC-0052 check 12) are additional verifiers: disabling or
                 // rotating one removes it from the snapshot, so new
                 // authenticated exchanges with that credential fail here.
-                if !user.password_hash.verify(&user_ref.password)
-                    && !self
-                        .snapshot_guard()
-                        .enabled_credentials_for(&user.id)
-                        .iter()
-                        .any(|credential| credential.verifier.verify(&user_ref.password))
-                {
-                    return Err(AuthError::Unauthorized);
-                }
-                user.id.clone()
+                let pending_upgrade = self.authenticate_password(&user, &user_ref.password)?;
+                (user.id.clone(), pending_upgrade)
             }
             // Keystone token re-authentication: a valid presented token is
             // exchanged for a freshly issued token (used by Cinder's Nova
@@ -1249,13 +1362,13 @@ impl TokenService {
                 if !user.enabled {
                     return Err(AuthError::Unauthorized);
                 }
-                user.id.clone()
+                (user.id.clone(), None)
             }
             _ => return Err(AuthError::InvalidRequest),
         };
 
-        match request.auth.scope.as_ref().and_then(ScopeRequest::project) {
-            None => self.issue_unscoped(&user_id, "password", None, now),
+        let issued = match request.auth.scope.as_ref().and_then(ScopeRequest::project) {
+            None => self.issue_unscoped(&user_id, "password", None, now)?,
             Some(project_ref) => {
                 let project = self.resolve_project(project_ref)?;
                 if !project.enabled {
@@ -1268,7 +1381,114 @@ impl TokenService {
                     return Err(AuthError::Unauthorized);
                 }
 
-                self.issue_scoped(&user_id, &project.id, &roles, "password", None, now)
+                self.issue_scoped(&user_id, &project.id, &roles, "password", None, now)?
+            }
+        };
+        Ok((issued.0, issued.1, pending_upgrade))
+    }
+
+    fn authenticate_password(
+        &self,
+        user: &SnapshotUser,
+        password: &str,
+    ) -> Result<Option<PendingPasswordUpgrade>, AuthError> {
+        if user.password_hash.verify(password) {
+            return Ok(user
+                .password_hash
+                .needs_upgrade()
+                .then(|| PendingPasswordUpgrade {
+                    user_id: user.id.clone(),
+                    source: PasswordUpgradeSource::UserRow,
+                    current_verifier: user.password_hash.encoded().to_owned(),
+                }));
+        }
+        let snapshot = self.snapshot_guard();
+        let Some(credential) = snapshot
+            .enabled_credentials_for(&user.id)
+            .into_iter()
+            .find(|credential| credential.verifier.verify(password))
+        else {
+            return Err(AuthError::Unauthorized);
+        };
+        let pending_upgrade = credential
+            .verifier
+            .needs_upgrade()
+            .then(|| PendingPasswordUpgrade {
+                user_id: user.id.clone(),
+                source: PasswordUpgradeSource::Credential(credential.id.clone()),
+                current_verifier: credential.verifier.encoded().to_owned(),
+            });
+        Ok(pending_upgrade)
+    }
+
+    async fn persist_password_upgrade(
+        &self,
+        store: Arc<dyn IdentityRepository>,
+        pending: PendingPasswordUpgrade,
+        password: &str,
+    ) {
+        let _reload_guard = self.reload_lock.lock().await;
+        let Ok(replacement) = PasswordHash::derive(password) else {
+            tracing::warn!("legacy password verifier upgrade skipped");
+            return;
+        };
+        let replacement_encoded = replacement.encoded().to_owned();
+        let updated_at = now_rfc3339();
+        let updated = match &pending.source {
+            PasswordUpgradeSource::UserRow => {
+                store
+                    .upgrade_keystone_user_password_hash(
+                        &pending.user_id,
+                        &pending.current_verifier,
+                        &replacement_encoded,
+                    )
+                    .await
+            }
+            PasswordUpgradeSource::Credential(credential_id) => {
+                store
+                    .upgrade_governance_credential_verifier(
+                        credential_id,
+                        &pending.current_verifier,
+                        &replacement_encoded,
+                        &updated_at,
+                    )
+                    .await
+            }
+        };
+        match updated {
+            Ok(true) => {
+                let mut snapshot = self
+                    .snapshot
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                match &pending.source {
+                    PasswordUpgradeSource::UserRow => {
+                        if let Some(user) = snapshot
+                            .users
+                            .iter_mut()
+                            .find(|user| user.id == pending.user_id)
+                            && user.password_hash.encoded() == pending.current_verifier
+                        {
+                            user.password_hash = replacement;
+                        }
+                    }
+                    PasswordUpgradeSource::Credential(credential_id) => {
+                        if let Some(credential) = snapshot
+                            .credentials
+                            .iter_mut()
+                            .find(|credential| credential.id == *credential_id)
+                            && credential.verifier.encoded() == pending.current_verifier
+                        {
+                            credential.verifier = replacement;
+                        }
+                    }
+                }
+            }
+            Ok(false) => {}
+            Err(_) => {
+                tracing::warn!(
+                    "legacy password verifier upgrade failed: durable store unavailable"
+                );
             }
         }
     }
@@ -1488,21 +1708,14 @@ impl TokenService {
                 .ok_or(AuthError::Unauthorized)?;
             let _ = (user_domain, project_domain);
         }
-        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
-        let payload = URL_SAFE_NO_PAD.encode(
-            serde_json::to_vec(&Claims {
-                sub: record.user_id.clone(),
-                project: Some(record.project_id.clone()),
-                issued: record.issued,
-                expires: record.expires,
-                token_id: record.token_id.clone(),
-                method: "governance".to_owned(),
-            })
-            .map_err(|_| AuthError::InvalidRequest)?,
-        );
-        let signing_input = format!("{header}.{payload}");
-        let signature = sign(&self.signing_key, signing_input.as_bytes())?;
-        Ok(format!("{signing_input}.{signature}"))
+        self.encode_token(&Claims {
+            sub: record.user_id.clone(),
+            project: Some(record.project_id.clone()),
+            issued: record.issued,
+            expires: record.expires,
+            token_id: record.token_id.clone(),
+            method: "governance".to_owned(),
+        })
     }
 
     /// Extracts an integrity-sealed replay record from a currently valid
@@ -1515,6 +1728,14 @@ impl TokenService {
     ) -> Result<ProjectTokenReplayRecord, AuthError> {
         let verified = self.verify(token, now)?;
         if verified.method != "governance" {
+            return Err(AuthError::InvalidRequest);
+        }
+        let header = decode_header(token).map_err(|_| AuthError::InvalidRequest)?;
+        let active_key_id = self.project_token_signing_key_id();
+        if header.kid.as_deref() != Some(active_key_id.as_str()) {
+            // Replay reconstructs the original token byte-for-byte under the
+            // active signing key; tokens accepted only via a retired
+            // verification key fail closed instead of minting a replacement.
             return Err(AuthError::InvalidRequest);
         }
         let TokenScope::Project(project_id) = verified.scope else {
@@ -1553,8 +1774,29 @@ impl TokenService {
     }
 
     fn project_token_signing_key_id(&self) -> String {
-        let digest = Sha256::digest(self.signing_key.expose().as_bytes());
-        format!("sha256:{}", URL_SAFE_NO_PAD.encode(digest))
+        signing_key_id(&self.signing_key)
+    }
+
+    fn encode_token(&self, claims: &Claims) -> Result<String, AuthError> {
+        let token = encode(
+            &jwt_header(&self.signing_key),
+            claims,
+            &EncodingKey::from_secret(self.signing_key.expose().as_bytes()),
+        )
+        .map_err(|_| AuthError::InvalidRequest)?;
+        if token.len() > MAX_TOKEN_LEN {
+            return Err(AuthError::InvalidRequest);
+        }
+        Ok(token)
+    }
+
+    fn signing_key_for_kid(&self, kid: &str) -> Option<&Secret> {
+        if signing_key_id(&self.signing_key) == kid {
+            return Some(&self.signing_key);
+        }
+        self.verification_keys
+            .iter()
+            .find(|key| signing_key_id(key) == kid)
     }
 
     fn issue_scoped(
@@ -1643,25 +1885,18 @@ impl TokenService {
             return Err(AuthError::Unauthorized);
         }
         let token_id = Uuid::now_v7().to_string();
-        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
         let project = match &scope {
             TokenScope::Unscoped => None,
             TokenScope::Project(project_id) => Some(project_id.clone()),
         };
-        let payload = URL_SAFE_NO_PAD.encode(
-            serde_json::to_vec(&Claims {
-                sub: user_id.to_owned(),
-                project,
-                issued,
-                expires,
-                token_id,
-                method: method.to_owned(),
-            })
-            .map_err(|_| AuthError::InvalidRequest)?,
-        );
-        let signing_input = format!("{header}.{payload}");
-        let signature = sign(&self.signing_key, signing_input.as_bytes())?;
-        let token = format!("{signing_input}.{signature}");
+        let token = self.encode_token(&Claims {
+            sub: user_id.to_owned(),
+            project,
+            issued,
+            expires,
+            token_id,
+            method: method.to_owned(),
+        })?;
         let issued_at = format_time(issued)?;
         let expires_at = format_time(expires)?;
         Ok((
@@ -1673,38 +1908,26 @@ impl TokenService {
     }
 
     pub fn verify(&self, token: &str, now: SystemTime) -> Result<VerifiedToken, AuthError> {
-        let mut parts = token.split('.');
-        let (Some(header), Some(payload), Some(signature), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
+        if token.is_empty() || token.len() > MAX_TOKEN_LEN {
+            return Err(AuthError::InvalidToken);
+        }
+        let header = decode_header(token).map_err(|_| AuthError::InvalidToken)?;
+        if header.alg != Algorithm::HS256 || header.typ.as_deref() != Some("JWT") {
+            return Err(AuthError::InvalidToken);
+        }
+        let Some(kid) = header.kid.as_deref() else {
             return Err(AuthError::InvalidToken);
         };
-        if token.len() > 4096 {
+        let Some(key) = self.signing_key_for_kid(kid) else {
             return Err(AuthError::InvalidToken);
-        }
-        let decoded_header = URL_SAFE_NO_PAD
-            .decode(header)
-            .map_err(|_| AuthError::InvalidToken)?;
-        let parsed_header: Header =
-            serde_json::from_slice(&decoded_header).map_err(|_| AuthError::InvalidToken)?;
-        if parsed_header.alg != "HS256" || parsed_header.typ != "JWT" {
-            return Err(AuthError::InvalidToken);
-        }
-        let signing_input = format!("{header}.{payload}");
-        let expected = URL_SAFE_NO_PAD
-            .decode(signature)
-            .map_err(|_| AuthError::InvalidToken)?;
-        let mut mac = HmacSha256::new_from_slice(self.signing_key.expose().as_bytes())
-            .map_err(|_| AuthError::InvalidToken)?;
-        mac.update(signing_input.as_bytes());
-        mac.verify_slice(&expected)
-            .map_err(|_| AuthError::InvalidToken)?;
-        let claims: Claims = serde_json::from_slice(
-            &URL_SAFE_NO_PAD
-                .decode(payload)
-                .map_err(|_| AuthError::InvalidToken)?,
+        };
+        let claims = decode::<Claims>(
+            token,
+            &DecodingKey::from_secret(key.expose().as_bytes()),
+            &jwt_validation(),
         )
-        .map_err(|_| AuthError::InvalidToken)?;
+        .map_err(|_| AuthError::InvalidToken)?
+        .claims;
 
         let now = now
             .duration_since(UNIX_EPOCH)
@@ -2185,10 +2408,29 @@ fn default_token_method() -> String {
     "password".to_owned()
 }
 
-#[derive(Debug, Deserialize)]
-struct Header {
-    alg: String,
-    typ: String,
+const MAX_TOKEN_LEN: usize = 4096;
+
+fn signing_key_id(key: &Secret) -> String {
+    let digest = Sha256::digest(key.expose().as_bytes());
+    format!("sha256:{}", URL_SAFE_NO_PAD.encode(digest))
+}
+
+fn jwt_header(key: &Secret) -> JwtHeader {
+    let mut header = JwtHeader::new(Algorithm::HS256);
+    header.typ = Some("JWT".to_owned());
+    header.kid = Some(signing_key_id(key));
+    header
+}
+
+fn jwt_validation() -> Validation {
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.required_spec_claims.clear();
+    validation.leeway = 0;
+    validation.validate_exp = false;
+    validation.validate_nbf = false;
+    validation.validate_aud = false;
+    validation.algorithms = vec![Algorithm::HS256];
+    validation
 }
 
 fn sign(key: &Secret, input: &[u8]) -> Result<String, AuthError> {
@@ -3467,6 +3709,186 @@ mod tests {
             service.verify(&parts.join("."), now),
             Err(AuthError::InvalidToken)
         );
+        let mut tampered_signature: Vec<&str> = token.split('.').collect();
+        tampered_signature[2] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        assert_eq!(
+            service.verify(&tampered_signature.join("."), now),
+            Err(AuthError::InvalidToken)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn issued_tokens_are_hs256_jwt_with_signing_key_kid() -> Result<(), AuthError> {
+        let service = service_with_snapshot()?;
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        let (token, _) = service.issue(&admin_request(), now)?;
+        let header = decode_header(&token).map_err(|_| AuthError::InvalidToken)?;
+        assert_eq!(header.alg, Algorithm::HS256);
+        assert_eq!(header.typ.as_deref(), Some("JWT"));
+        let expected_kid = signing_key_id(&service.signing_key);
+        assert_eq!(header.kid.as_deref(), Some(expected_kid.as_str()));
+        assert!(expected_kid.starts_with("sha256:"));
+        assert!(!expected_kid.contains(service.signing_key.expose()));
+        assert_eq!(service.verify(&token, now)?.user_id, "bootstrap-user");
+        Ok(())
+    }
+
+    #[test]
+    fn jwt_rejects_none_wrong_alg_missing_or_wrong_kid_and_wrong_key() -> Result<(), AuthError> {
+        let service = service_with_snapshot()?;
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        let claims = Claims {
+            sub: "bootstrap-user".to_owned(),
+            project: Some("eba29e2d-53de-461d-ae91-ede7402713cb".to_owned()),
+            issued: 1_000,
+            expires: 4_600,
+            token_id: "test-token-id".to_owned(),
+            method: "password".to_owned(),
+        };
+        let payload = URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&claims).map_err(|_| AuthError::InvalidRequest)?);
+
+        // alg:none is never accepted, even with a structurally valid payload.
+        let none_header = URL_SAFE_NO_PAD.encode(br#"{"alg":"none","typ":"JWT"}"#);
+        assert_eq!(
+            service.verify(&format!("{none_header}.{payload}."), now),
+            Err(AuthError::InvalidToken)
+        );
+
+        let active_key = service.signing_key.clone();
+        let active_kid = signing_key_id(&active_key);
+
+        // Wrong HMAC algorithm.
+        let mut hs384 = JwtHeader::new(Algorithm::HS384);
+        hs384.typ = Some("JWT".to_owned());
+        hs384.kid = Some(active_kid.clone());
+        let wrong_alg = encode(
+            &hs384,
+            &claims,
+            &EncodingKey::from_secret(active_key.expose().as_bytes()),
+        )
+        .map_err(|_| AuthError::InvalidRequest)?;
+        assert_eq!(
+            service.verify(&wrong_alg, now),
+            Err(AuthError::InvalidToken)
+        );
+
+        // Missing kid.
+        let mut missing_kid = JwtHeader::new(Algorithm::HS256);
+        missing_kid.typ = Some("JWT".to_owned());
+        let token = encode(
+            &missing_kid,
+            &claims,
+            &EncodingKey::from_secret(active_key.expose().as_bytes()),
+        )
+        .map_err(|_| AuthError::InvalidRequest)?;
+        assert_eq!(service.verify(&token, now), Err(AuthError::InvalidToken));
+
+        // Wrong kid signed by the active key.
+        let mut wrong_kid = JwtHeader::new(Algorithm::HS256);
+        wrong_kid.typ = Some("JWT".to_owned());
+        wrong_kid.kid = Some("sha256:not-the-active-key".to_owned());
+        let token = encode(
+            &wrong_kid,
+            &claims,
+            &EncodingKey::from_secret(active_key.expose().as_bytes()),
+        )
+        .map_err(|_| AuthError::InvalidRequest)?;
+        assert_eq!(service.verify(&token, now), Err(AuthError::InvalidToken));
+
+        // Active kid claimed, but signed by a different key.
+        let wrong_key = Secret::new("a-different-signing-key-with-at-least-32-bytes".to_owned());
+        let token = encode(
+            &jwt_header(&active_key),
+            &claims,
+            &EncodingKey::from_secret(wrong_key.expose().as_bytes()),
+        )
+        .map_err(|_| AuthError::InvalidRequest)?;
+        assert_eq!(service.verify(&token, now), Err(AuthError::InvalidToken));
+
+        // Oversized values are rejected before signature parsing.
+        let mut oversized_claims = claims;
+        oversized_claims.token_id = "x".repeat(MAX_TOKEN_LEN);
+        let oversized = encode(
+            &jwt_header(&active_key),
+            &oversized_claims,
+            &EncodingKey::from_secret(active_key.expose().as_bytes()),
+        )
+        .map_err(|_| AuthError::InvalidRequest)?;
+        assert!(oversized.len() > MAX_TOKEN_LEN);
+        assert_eq!(
+            service.verify(&oversized, now),
+            Err(AuthError::InvalidToken)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn signing_key_rotation_accepts_previous_key_and_signs_with_active_key() -> Result<(), AuthError>
+    {
+        let snapshot = service_with_snapshot()?.snapshot().clone();
+        let old_key = Secret::new("old-signing-key-material-with-at-least-32-bytes".to_owned());
+        let new_key = Secret::new("new-signing-key-material-with-at-least-32-bytes".to_owned());
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        let old_service = TokenService::from_snapshot(
+            snapshot.clone(),
+            old_key.clone(),
+            Duration::from_secs(3600),
+        )?;
+        let (old_token, _) = old_service.issue(&admin_request(), now)?;
+        let old_header = decode_header(&old_token).map_err(|_| AuthError::InvalidToken)?;
+        assert_eq!(
+            old_header.kid.as_deref(),
+            Some(signing_key_id(&old_key).as_str())
+        );
+
+        let rotated = TokenService::from_snapshot_with_verification_keys(
+            snapshot.clone(),
+            new_key.clone(),
+            vec![old_key.clone()],
+            Duration::from_secs(3600),
+        )?;
+        assert_eq!(rotated.verify(&old_token, now)?.user_id, "bootstrap-user");
+        assert_eq!(
+            rotated.verify(&old_token, now + Duration::from_secs(3600)),
+            Err(AuthError::ExpiredToken)
+        );
+
+        let (new_token, _) = rotated.issue(&admin_request(), now)?;
+        let new_header = decode_header(&new_token).map_err(|_| AuthError::InvalidToken)?;
+        assert_eq!(
+            new_header.kid.as_deref(),
+            Some(signing_key_id(&new_key).as_str())
+        );
+        assert_eq!(rotated.verify(&new_token, now)?.user_id, "bootstrap-user");
+        assert_eq!(
+            old_service.verify(&new_token, now),
+            Err(AuthError::InvalidToken)
+        );
+
+        // Retiring the previous key removes acceptance of old tokens.
+        let only_new = TokenService::from_snapshot(
+            snapshot.clone(),
+            new_key.clone(),
+            Duration::from_secs(3600),
+        )?;
+        assert_eq!(
+            only_new.verify(&old_token, now),
+            Err(AuthError::InvalidToken)
+        );
+
+        // Every configured verification key must meet the same minimum
+        // strength as the active signing key.
+        assert!(matches!(
+            TokenService::from_snapshot_with_verification_keys(
+                snapshot,
+                new_key,
+                vec![Secret::new("short".to_owned())],
+                Duration::from_secs(3600),
+            ),
+            Err(AuthError::WeakSigningKey)
+        ));
         Ok(())
     }
 
@@ -3554,7 +3976,7 @@ mod tests {
 
     #[test]
     fn secret_and_password_hash_display_are_redacted() -> Result<(), AuthError> {
-        let hash = PasswordHash::derive("hunter2-password")?;
+        let hash = PasswordHash::derive_with_iterations_for_testing("hunter2-password", 1_000)?;
         assert!(!format!("{hash:?}").contains("hunter2"));
         assert!(!format!("{hash}").contains("hunter2"));
         assert!(format!("{hash:?}").contains("redacted"));
@@ -3566,9 +3988,41 @@ mod tests {
 
     #[test]
     fn password_hash_round_trip_and_wrong_password() -> Result<(), AuthError> {
+        assert_eq!(PasswordHash::ITERATIONS, 600_000);
         let hash = PasswordHash::derive("correct-password")?;
+        assert!(hash.encoded().starts_with("pbkdf2-sha256$600000$"));
+        assert!(!hash.needs_upgrade());
         assert!(hash.verify("correct-password"));
         assert!(!hash.verify("wrong-password"));
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_pbkdf2_verifier_is_accepted_and_marked_for_upgrade() -> Result<(), AuthError> {
+        let legacy = PasswordHash::from_encoded(
+            "pbkdf2-sha256$1000$bGVnYWN5LXNhbHQtMTZieQ==$6JBt6kyQIREf/D6/nRbPwLzV57VQQM0oXMxo2dY/cdk="
+                .to_owned(),
+        );
+        assert!(legacy.verify("legacy-password"));
+        assert!(!legacy.verify("wrong-password"));
+        assert_eq!(
+            legacy.encoded(),
+            "pbkdf2-sha256$1000$bGVnYWN5LXNhbHQtMTZieQ==$6JBt6kyQIREf/D6/nRbPwLzV57VQQM0oXMxo2dY/cdk="
+        );
+        assert!(legacy.needs_upgrade());
+
+        let low = PasswordHash::derive_with_iterations_for_testing("low", 1_000)?;
+        assert!(low.verify("low"));
+        assert!(low.encoded().starts_with("pbkdf2-sha256$1000$"));
+        assert!(low.needs_upgrade());
+
+        // A verifier configured with stronger parameters is not downgraded.
+        let strong = PasswordHash::from_encoded(format!(
+            "pbkdf2-sha256$700000${}${}",
+            BASE64.encode([1u8; PasswordHash::SALT_LEN]),
+            BASE64.encode([2u8; PasswordHash::DK_LEN]),
+        ));
+        assert!(!strong.needs_upgrade());
         Ok(())
     }
 
@@ -3583,6 +4037,104 @@ mod tests {
             0xb7, 0x0b, 0xe1, 0x7b,
         ];
         assert_eq!(derived, expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn successful_password_login_upgrades_legacy_verifier_durably() -> Result<(), AuthError> {
+        let store = Arc::new(
+            o3k_store::testkit::open_memory()
+                .await
+                .map_err(|_| AuthError::IdentityUnavailable)?,
+        );
+        seed_identity_defaults(
+            store.as_ref(),
+            &BootstrapConfig {
+                catalog_endpoint: "http://127.0.0.1:8080".to_owned(),
+                bootstrap_password: Secret::new("password".to_owned()),
+                cinder_password: None,
+                cinder_endpoint: None,
+                pbkdf2_iterations: 1_000,
+                extra_projects: Vec::new(),
+            },
+        )
+        .await
+        .map_err(|_| AuthError::IdentityUnavailable)?;
+        let service = TokenService::load(
+            store.clone(),
+            Secret::new("a-secure-signing-key-with-at-least-32-bytes".to_owned()),
+            Duration::from_secs(3600),
+        )
+        .await?;
+        let initial = store
+            .list_keystone_users()
+            .await
+            .map_err(|_| AuthError::IdentityUnavailable)?
+            .into_iter()
+            .find(|user| user.id == "bootstrap-user")
+            .ok_or(AuthError::IdentityUnavailable)?
+            .password_hash;
+        assert!(initial.starts_with("pbkdf2-sha256$1000$"));
+
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        // Failed login must not rewrite the durable verifier.
+        assert!(matches!(
+            service
+                .issue_with_password_upgrade(&testkit::admin_request("wrong-password"), now)
+                .await,
+            Err(AuthError::Unauthorized)
+        ));
+        let after_failed = store
+            .list_keystone_users()
+            .await
+            .map_err(|_| AuthError::IdentityUnavailable)?
+            .into_iter()
+            .find(|user| user.id == "bootstrap-user")
+            .ok_or(AuthError::IdentityUnavailable)?
+            .password_hash;
+        assert_eq!(initial, after_failed);
+
+        let (token, _) = service
+            .issue_with_password_upgrade(&admin_request(), now)
+            .await?;
+        assert_eq!(service.verify(&token, now)?.user_id, "bootstrap-user");
+        let upgraded = store
+            .list_keystone_users()
+            .await
+            .map_err(|_| AuthError::IdentityUnavailable)?
+            .into_iter()
+            .find(|user| user.id == "bootstrap-user")
+            .ok_or(AuthError::IdentityUnavailable)?
+            .password_hash;
+        assert!(upgraded.starts_with("pbkdf2-sha256$600000$"));
+        assert_ne!(initial, upgraded);
+        assert!(PasswordHash::from_encoded(upgraded.clone()).verify("password"));
+        let snapshot_hash = service
+            .snapshot()
+            .users
+            .iter()
+            .find(|user| user.id == "bootstrap-user")
+            .ok_or(AuthError::IdentityUnavailable)?
+            .password_hash
+            .encoded()
+            .to_owned();
+        assert_eq!(snapshot_hash, upgraded);
+
+        // A second login succeeds against the upgraded snapshot verifier and
+        // leaves the durable hash unchanged.
+        let (second, _) = service
+            .issue_with_password_upgrade(&admin_request(), now)
+            .await?;
+        assert!(service.verify(&second, now).is_ok());
+        let after_second = store
+            .list_keystone_users()
+            .await
+            .map_err(|_| AuthError::IdentityUnavailable)?
+            .into_iter()
+            .find(|user| user.id == "bootstrap-user")
+            .ok_or(AuthError::IdentityUnavailable)?
+            .password_hash;
+        assert_eq!(upgraded, after_second);
         Ok(())
     }
 
@@ -4053,6 +4605,33 @@ mod tests {
             retired_key.replay_project_token(&replay_record, now),
             Err(AuthError::InvalidRequest)
         ));
+        let rotated = TokenService::from_snapshot_with_verification_keys(
+            service.snapshot().clone(),
+            Secret::new("a-new-active-signing-key-with-at-least-32-bytes".to_owned()),
+            vec![service.signing_key.clone()],
+            Duration::from_secs(900),
+        )?;
+        assert_eq!(rotated.verify(&token, now)?.user_id, "qualification-user");
+        assert!(matches!(
+            rotated.project_token_replay_record(&token, now),
+            Err(AuthError::InvalidRequest)
+        ));
+        assert!(matches!(
+            rotated.replay_project_token(&replay_record, now),
+            Err(AuthError::InvalidRequest)
+        ));
+        let (new_active_token, _) = rotated.issue_project_token(
+            "qualification-user",
+            "qualification-project",
+            now,
+            Duration::from_secs(900),
+        )?;
+        assert!(
+            rotated
+                .project_token_replay_record(&new_active_token, now)
+                .is_ok()
+        );
+        assert!(rotated.verify(&new_active_token, now).is_ok());
         assert_eq!(
             response.token.project().map(|project| project.id.as_str()),
             Some("qualification-project")
@@ -4373,16 +4952,30 @@ mod tests {
                 .map_err(|_| AuthError::IdentityUnavailable)?
         );
         service.reload(store.clone()).await?;
-        let (token, _) =
-            service.issue(&qualification_password_request("credential-secret"), now)?;
+        let (token, _) = service
+            .issue_with_password_upgrade(&qualification_password_request("credential-secret"), now)
+            .await?;
         assert!(service.verify(&token, now).is_ok());
+        let upgraded_credential = store
+            .get_governance_credential("credential-1")
+            .await
+            .map_err(|_| AuthError::IdentityUnavailable)?
+            .ok_or(AuthError::IdentityUnavailable)?;
         assert_eq!(
-            store
-                .get_governance_credential("credential-1")
-                .await
-                .map_err(|_| AuthError::IdentityUnavailable)?
-                .map(|record| record.disclosure_state),
-            Some(GOVERNANCE_DISCLOSURE_COMMITTED.to_owned())
+            upgraded_credential.disclosure_state,
+            GOVERNANCE_DISCLOSURE_COMMITTED
+        );
+        assert!(
+            upgraded_credential
+                .verifier
+                .starts_with("pbkdf2-sha256$600000$")
+        );
+        assert_eq!(
+            service.snapshot().credentials[0]
+                .verifier
+                .encoded()
+                .to_owned(),
+            upgraded_credential.verifier
         );
 
         // Disabling the credential plus reload blocks new exchanges, while the

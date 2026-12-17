@@ -149,6 +149,39 @@ TTL; shortening TTL is the accepted control. Making removal of the final
 membership immediately invalidate in-flight owner-scoped authorization would be
 a P12-IAM authorization-model change and is deliberately not part of #901.
 
+### Signing-key rotation, revocation deviation, and verifier upgrade (EA)
+
+Token-signing key rotation is a bounded verification overlap, not asymmetric
+signing. The active signing key (`token_signing_key`) signs every new JWT and
+its SHA-256 fingerprint is the token header `kid`; configured
+`token_verification_keys` accept unexpired tokens signed by previously active
+keys for verification only. Removing a previous key retires its tokens.
+Governance project-token replay remains bound to the active key identity: a
+token accepted through a previous verification key still validates for ordinary
+requests, but replay extraction/reconstruction fails closed rather than
+minting or replaying under a changed active key. No RS256/ES256, public-key, or
+JWKS distribution behavior is claimed.
+
+The selected Keystone compatibility profile continues to list
+`token-revocation` under `unsupported_operations`; this is an explicit EA
+deviation. `DELETE /v3/auth/tokens` is not exposed, no durable revocation list
+or distributed revocation state is introduced, and the registered canonical
+action `identity:RevokeToken` has no public route. Disabling a principal or
+project rejects subsequent authentication and token validation; disabling a
+credential rejects subsequent exchanges using that credential. Membership
+removal limits new scopes and role-based decisions, but an already-issued token
+retains its original lifetime up to the configured TTL (and the 900-second EA
+governance bound). Operators shorten TTL or remove an old signing key from the
+verification list to bound outstanding token authority.
+
+Legacy `pbkdf2-sha256$<iterations>$<salt>$<dk>` password verifiers remain
+accepted and production verifiers use 600,000 PBKDF2-HMAC-SHA256 iterations
+through `ring::pbkdf2` with a CSPRNG salt. A successful password login through
+the authenticating durable boundary upgrades a weaker user-row or
+governance-credential verifier with a compare-and-swap store update; stale
+updates and store failures leave the existing verifier unchanged and never
+weaken an explicitly stronger verifier.
+
 ## Store parity
 
 SQLite and PostgreSQL implement the same behavior through a shared

@@ -111,7 +111,11 @@ impl TokenIssuer for TokenIssuerAdapter {
             },
         };
 
-        match self.service.issue(&token_req, SystemTime::now()) {
+        match self
+            .service
+            .issue_with_password_upgrade(&token_req, SystemTime::now())
+            .await
+        {
             Ok((token, response)) => match serde_json::to_value(response) {
                 Ok(val) => Ok((token, val)),
                 Err(_) => Err(ProblemDetails::internal()),

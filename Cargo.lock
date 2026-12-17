@@ -2091,11 +2091,13 @@ dependencies = [
  "o3k-kernel",
  "o3k-store",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror",
  "tokio",
+ "tracing",
  "uuid",
 ]
 

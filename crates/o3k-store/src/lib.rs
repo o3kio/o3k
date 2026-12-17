@@ -542,6 +542,36 @@ pub async fn run_identity_repository_conformance<S: IdentityRepository>(
     store.insert_keystone_user(&user).await?;
     assert_eq!(store.list_keystone_users().await?, vec![user.clone()]);
 
+    // Compare-and-swap password verifier upgrade: matching stored verifier
+    // wins once, stale attempts fail closed, and disabled users are untouched.
+    assert!(
+        store
+            .upgrade_keystone_user_password_hash(
+                &user.id,
+                &user.password_hash,
+                "pbkdf2-sha256$600000$upgraded"
+            )
+            .await?
+    );
+    assert!(
+        !store
+            .upgrade_keystone_user_password_hash(
+                &user.id,
+                &user.password_hash,
+                "pbkdf2-sha256$600000$stale"
+            )
+            .await?
+    );
+    assert_eq!(
+        store
+            .list_keystone_users()
+            .await?
+            .into_iter()
+            .find(|candidate| candidate.id == user.id)
+            .map(|candidate| candidate.password_hash),
+        Some("pbkdf2-sha256$600000$upgraded".to_owned())
+    );
+
     let binding = FederatedBindingRecord {
         id: "binding-a".to_owned(),
         trusted_issuer_id: "issuer-a".to_owned(),
@@ -601,6 +631,15 @@ pub async fn run_identity_repository_conformance<S: IdentityRepository>(
         created_at: now.clone(),
     };
     store.insert_keystone_user(&disabled_user).await?;
+    assert!(
+        !store
+            .upgrade_keystone_user_password_hash(
+                &disabled_user.id,
+                &disabled_user.password_hash,
+                "pbkdf2-sha256$600000$disabled"
+            )
+            .await?
+    );
     let disabled_binding = FederatedBindingRecord {
         id: "binding-disabled-principal".to_owned(),
         trusted_issuer_id: "issuer-a".to_owned(),
