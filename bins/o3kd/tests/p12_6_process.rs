@@ -361,8 +361,11 @@ async fn database_controller_and_composition_cross_real_mtls_boundaries()
             expected_resource_type: o3k_kernel::ResourceType::new("database", "instance")?,
             accepted_principals: vec![PrincipalKind::User, PrincipalKind::Service],
             require_ownership: true,
+            ownership_exemption: None,
+            required_scope: o3k_kernel::ScopeRequirement::Any,
+            scope_gated_roles: Vec::new(),
             required_roles: Vec::new(),
-        });
+        })?;
     }
     let api_router = o3k_native_api::router(
         o3k_native_api::NativeApiState::new(

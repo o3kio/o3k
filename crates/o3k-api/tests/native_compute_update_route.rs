@@ -159,7 +159,7 @@ fn tenant_context() -> AuthContext {
         ),
         vec!["member".to_owned()],
         1,
-        2,
+        u64::MAX,
         "audit-test",
         "request-test",
         None,

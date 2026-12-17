@@ -2387,7 +2387,7 @@ async fn production_router_exposes_audit_show_route() -> Result<(), Box<dyn std:
         ),
         vec!["member".to_owned()],
         1,
-        2,
+        u64::MAX,
         "audit-test",
         "request-test",
         None,

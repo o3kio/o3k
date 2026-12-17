@@ -62,7 +62,7 @@ mod network_reader_tests {
             ),
             vec!["member".into()],
             1,
-            2,
+            u64::MAX,
             "audit",
             "request",
             None,

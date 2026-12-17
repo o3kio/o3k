@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     action::ActionId,
     auth_context::AuthContext,
+    error::KernelError,
     principal::PrincipalKind,
     resource::{ResourceTarget, ResourceType},
     scope::ScopeKind,
@@ -59,8 +60,20 @@ impl AuthorizationDecision {
 
 /// Service-neutral authorization port.
 pub trait Authorizer: Send + Sync {
-    /// Evaluates an authorization request and returns a decision.
-    fn authorize(&self, request: &AuthorizationRequest<'_>) -> AuthorizationDecision;
+    /// Evaluates an authorization request against the current system clock.
+    fn authorize(&self, request: &AuthorizationRequest<'_>) -> AuthorizationDecision {
+        self.authorize_at(request, current_unix_seconds())
+    }
+
+    /// Evaluates an authorization request at a caller-supplied UNIX timestamp in seconds.
+    ///
+    /// Expiry is enforced before policy lookup so an expired context cannot be
+    /// accepted by any action, including one that happens to be unknown.
+    fn authorize_at(
+        &self,
+        request: &AuthorizationRequest<'_>,
+        now_unix_seconds: u64,
+    ) -> AuthorizationDecision;
 
     /// Returns the canonical action policies known to this authorizer.
     ///
@@ -72,6 +85,56 @@ pub trait Authorizer: Send + Sync {
     }
 }
 
+fn current_unix_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// Declarative requirement on the caller's effective ownership/security scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeRequirement {
+    /// Any authenticated effective scope is accepted.
+    Any,
+    /// The effective scope kind must match exactly.
+    Exact(ScopeKind),
+}
+
+impl ScopeRequirement {
+    /// Returns whether the given effective scope kind satisfies this requirement.
+    #[must_use]
+    pub fn allows(self, kind: ScopeKind) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Exact(required) => kind == required,
+        }
+    }
+
+    /// Returns whether this requirement admits only System scope.
+    #[must_use]
+    pub fn is_system_only(self) -> bool {
+        matches!(self, Self::Exact(ScopeKind::System))
+    }
+}
+
+/// Narrow typed ownership-check exemption.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnershipExemption {
+    /// Ownership is not required when the effective scope has `scope` kind and
+    /// the caller carries `role`.
+    WhenScopeHasRole { scope: ScopeKind, role: String },
+}
+
+impl OwnershipExemption {
+    fn applies(&self, auth_context: &AuthContext) -> bool {
+        match self {
+            Self::WhenScopeHasRole { scope, role } => {
+                auth_context.effective_scope().kind() == *scope && auth_context.has_role(role)
+            }
+        }
+    }
+}
+
 /// Static policy definition for an action in the authorization inventory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionPolicy {
@@ -79,8 +142,230 @@ pub struct ActionPolicy {
     pub expected_resource_type: ResourceType,
     pub accepted_principals: Vec<PrincipalKind>,
     pub require_ownership: bool,
+    /// Optional narrowly typed exemption from `require_ownership`.
+    pub ownership_exemption: Option<OwnershipExemption>,
+    /// Required effective scope class for this action.
+    pub required_scope: ScopeRequirement,
+    /// Roles evaluated as part of the scope gate. Missing roles deny with
+    /// `ScopeMismatch`, preserving the combined system-scope/operator gate
+    /// used by administration actions.
+    pub scope_gated_roles: Vec<String>,
+    /// Roles evaluated after scope and ownership. Missing roles deny with
+    /// `UnauthorizedRole`.
     pub required_roles: Vec<String>,
 }
+
+#[derive(Debug, Clone, Copy)]
+struct StandardOwnershipExemption {
+    scope: ScopeKind,
+    role: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct StandardActionSpec {
+    namespace: &'static str,
+    action: &'static str,
+    resource_namespace: &'static str,
+    resource_name: &'static str,
+    accepted_principals: &'static [PrincipalKind],
+    require_ownership: bool,
+    ownership_exemption: Option<StandardOwnershipExemption>,
+    required_scope: ScopeRequirement,
+    scope_gated_roles: &'static [&'static str],
+    required_roles: &'static [&'static str],
+}
+
+impl StandardActionSpec {
+    const fn with_ownership_exemption(mut self, scope: ScopeKind, role: &'static str) -> Self {
+        self.ownership_exemption = Some(StandardOwnershipExemption { scope, role });
+        self
+    }
+}
+
+const USER: &[PrincipalKind] = &[PrincipalKind::User];
+const SERVICE: &[PrincipalKind] = &[PrincipalKind::Service];
+const USER_SERVICE: &[PrincipalKind] = &[PrincipalKind::User, PrincipalKind::Service];
+const OPERATOR: &[&str] = &["operator"];
+const ANY_SCOPE: ScopeRequirement = ScopeRequirement::Any;
+const SYSTEM_SCOPE: ScopeRequirement = ScopeRequirement::Exact(ScopeKind::System);
+
+#[allow(clippy::too_many_arguments)]
+const fn act(
+    namespace: &'static str,
+    action: &'static str,
+    resource_namespace: &'static str,
+    resource_name: &'static str,
+    accepted_principals: &'static [PrincipalKind],
+    require_ownership: bool,
+    required_scope: ScopeRequirement,
+    scope_gated_roles: &'static [&'static str],
+    required_roles: &'static [&'static str],
+) -> StandardActionSpec {
+    StandardActionSpec {
+        namespace,
+        action,
+        resource_namespace,
+        resource_name,
+        accepted_principals,
+        require_ownership,
+        ownership_exemption: None,
+        required_scope,
+        scope_gated_roles,
+        required_roles,
+    }
+}
+
+/// Declarative registration guard for namespaces reserved to System authority.
+///
+/// A policy registered into one of these namespaces without an explicit
+/// System-only scope requirement is defaulted to `ScopeRequirement::Exact(System)`
+/// rather than being allowed to weaken the namespace to project scope. An
+/// explicit non-System requirement is rejected. The guard lives at registration
+/// time so `authorize_at` never compares action or namespace literals.
+#[derive(Debug, Clone, Copy)]
+struct SystemNamespaceRule {
+    namespace: &'static str,
+    exempt_actions: &'static [&'static str],
+    default_scope_gated_roles: &'static [&'static str],
+}
+
+const SYSTEM_NAMESPACE_RULES: &[SystemNamespaceRule] = &[
+    SystemNamespaceRule {
+        namespace: "governance",
+        exempt_actions: &[],
+        default_scope_gated_roles: &[],
+    },
+    SystemNamespaceRule {
+        namespace: "composition",
+        exempt_actions: &[],
+        default_scope_gated_roles: &[],
+    },
+    SystemNamespaceRule {
+        namespace: "building_block",
+        exempt_actions: &["EnrollBuildingBlock"],
+        default_scope_gated_roles: OPERATOR,
+    },
+    SystemNamespaceRule {
+        namespace: "topology",
+        exempt_actions: &["ReadTopology"],
+        default_scope_gated_roles: &[],
+    },
+];
+
+/// Canonical built-in TestLab action inventory.
+///
+/// `StaticAuthorizer::standard` builds this table without fallible parsing;
+/// `StaticAuthorizer::try_standard` and the unit tests validate that every
+/// action and resource identifier is canonical and that registration accepts
+/// the complete table. Keep this table as the single declarative source of
+/// standard policy data.
+#[rustfmt::skip]
+const STANDARD_ACTION_SPECS: &[StandardActionSpec] = &[
+    act("building_block", "EnrollBuildingBlock", "building_block", "building_block", SERVICE, false, ANY_SCOPE, &[], &[]),
+    act("building_block", "ManageBuildingBlock", "building_block", "building_block", USER_SERVICE, false, SYSTEM_SCOPE, OPERATOR, &[]),
+    act("building_block", "ReadBuildingBlock", "building_block", "building_block", USER_SERVICE, false, SYSTEM_SCOPE, OPERATOR, &[]),
+    act("composition", "ManageCloudProfile", "composition", "cloud_profile", USER_SERVICE, false, SYSTEM_SCOPE, OPERATOR, &[]),
+    act("composition", "ReadCloudProfile", "composition", "cloud_profile", USER_SERVICE, false, SYSTEM_SCOPE, &[], &[]),
+    act("compute", "CreateFlavor", "compute", "flavor", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("compute", "CreateServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("compute", "DeleteFlavor", "compute", "flavor", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("compute", "DeleteKeypair", "compute", "keypair", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("compute", "DeleteServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("compute", "ImportKeypair", "compute", "keypair", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("compute", "ListFlavors", "compute", "flavor", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("compute", "ListKeypairs", "compute", "keypair", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("compute", "ListServers", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("compute", "ReadConsole", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("compute", "ReadFlavor", "compute", "flavor", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("compute", "ReadKeypair", "compute", "keypair", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("compute", "ReadServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("compute", "RebootServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("compute", "StartServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("compute", "StopServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("compute", "UpdateServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("governance", "DisableIdentity", "governance", "governance", USER, false, SYSTEM_SCOPE, &[], OPERATOR),
+    act("governance", "IssueProjectToken", "governance", "governance", USER, false, SYSTEM_SCOPE, &[], OPERATOR),
+    act("governance", "ManageAssignment", "governance", "governance", USER, false, SYSTEM_SCOPE, &[], OPERATOR),
+    act("governance", "ManageCredential", "governance", "governance", USER, false, SYSTEM_SCOPE, &[], OPERATOR),
+    act("governance", "ManageOperatorAssignment", "governance", "governance", USER, false, SYSTEM_SCOPE, &[], OPERATOR),
+    act("governance", "ManagePrincipal", "governance", "governance", USER, false, SYSTEM_SCOPE, &[], OPERATOR),
+    act("governance", "ManageProject", "governance", "governance", USER, false, SYSTEM_SCOPE, &[], OPERATOR),
+    act("governance", "ReadGovernance", "governance", "governance", USER, false, SYSTEM_SCOPE, &[], OPERATOR),
+    act("identity", "IssueToken", "identity", "token", USER_SERVICE, false, ANY_SCOPE, &[], &[]),
+    act("identity", "RevokeToken", "identity", "token", USER_SERVICE, false, ANY_SCOPE, &[], &[]),
+    act("identity", "ValidateToken", "identity", "token", USER_SERVICE, false, ANY_SCOPE, &[], &[]),
+    act("image", "CreateImage", "image", "image", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("image", "DeleteImage", "image", "image", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("image", "DownloadImage", "image", "image", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("image", "ListImages", "image", "image", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("image", "ReadImage", "image", "image", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("image", "UploadImage", "image", "image", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("metering", "ReadDefinitions", "metering", "definitions", USER, false, ANY_SCOPE, &[], &[]),
+    act("metering", "ReadUsage", "metering", "usage", USER, true, ANY_SCOPE, &[], &[]),
+    act("metering", "ReadUsageAll", "metering", "usage", USER, false, SYSTEM_SCOPE, &[], OPERATOR),
+    act("network", "AllocateAddress", "network", "floating_ip", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "CreateAddressPool", "network", "address_pool", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "CreateAddressRealm", "network", "address_realm", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "CreateEndpoint", "network", "endpoint", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "CreateNetwork", "network", "network", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "CreatePort", "network", "port", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "CreateRouter", "network", "router", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "CreateRouterInterface", "network", "router_interface", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "CreateSecurityGroup", "network", "security_group", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "CreateSecurityGroupRule", "network", "security_group_rule", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "CreateSubnet", "network", "subnet", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "DeleteAddressPool", "network", "address_pool", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "DeleteAddressRealm", "network", "address_realm", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "DeleteEndpoint", "network", "endpoint", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "DeleteNetwork", "network", "network", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "DeletePort", "network", "port", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "DeleteRouter", "network", "router", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "DeleteRouterInterface", "network", "router_interface", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "DeleteSecurityGroup", "network", "security_group", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "DeleteSecurityGroupRule", "network", "security_group_rule", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "DeleteSubnet", "network", "subnet", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ListAddressAllocations", "network", "floating_ip", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ListAddressPools", "network", "address_pool", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ListAddressRealms", "network", "address_realm", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ListEndpoints", "network", "endpoint", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ListExtensions", "network", "extension", USER_SERVICE, false, ANY_SCOPE, &[], &[]),
+    act("network", "ListNetworks", "network", "network", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ListPorts", "network", "port", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ListRouterInterfaces", "network", "router_interface", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ListRouters", "network", "router", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ListSecurityGroupRules", "network", "security_group_rule", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ListSecurityGroups", "network", "security_group", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ListSubnets", "network", "subnet", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ReadAddressAllocation", "network", "floating_ip", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ReadAddressPool", "network", "address_pool", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ReadAddressRealm", "network", "address_realm", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ReadEndpoint", "network", "endpoint", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ReadNetwork", "network", "network", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ReadPort", "network", "port", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ReadRouter", "network", "router", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ReadRouterInterface", "network", "router_interface", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ReadSecurityGroup", "network", "security_group", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ReadSecurityGroupRule", "network", "security_group_rule", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ReadSubnet", "network", "subnet", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "ReleaseAddress", "network", "floating_ip", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "UpdateNetwork", "network", "network", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("network", "UpdateSubnet", "network", "subnet", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("operation", "ReadOperation", "operation", "operation", USER_SERVICE, false, ANY_SCOPE, &[], &[]),
+    act("operator", "ReadDiagnostics", "operator", "diagnostics", USER, false, SYSTEM_SCOPE, &[], OPERATOR),
+    act("operator", "ReadProfile", "operator", "profile", USER, false, SYSTEM_SCOPE, &[], OPERATOR),
+    act("quota", "ManageQuota", "quota", "quota", USER_SERVICE, false, SYSTEM_SCOPE, OPERATOR, &[]),
+    act("quota", "ReadQuota", "quota", "quota", USER_SERVICE, true, ANY_SCOPE, &[], &[]).with_ownership_exemption(ScopeKind::System, "operator"),
+    act("topology", "ManageTopology", "topology", "failure_domain", USER_SERVICE, false, SYSTEM_SCOPE, OPERATOR, &[]),
+    act("topology", "ReadTopology", "topology", "failure_domain", USER_SERVICE, false, ANY_SCOPE, &[], &[]),
+    act("volume", "AttachVolume", "volume", "volume_attachment", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("volume", "CreateVolume", "volume", "volume", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("volume", "DeleteVolume", "volume", "volume", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("volume", "DetachVolume", "volume", "volume_attachment", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("volume", "ListVolumeAttachments", "volume", "volume_attachment", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("volume", "ListVolumes", "volume", "volume", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("volume", "ReadVolume", "volume", "volume", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("volume", "ReadVolumeAttachment", "volume", "volume_attachment", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+];
 
 /// Default Cloud Kernel static authorizer implementing fail-closed policy evaluation.
 #[derive(Debug, Clone)]
@@ -98,11 +383,26 @@ impl StaticAuthorizer {
     /// Creates an authorizer with the standard built-in TestLab action inventory.
     #[must_use]
     pub fn standard() -> Self {
-        let mut authorizer = Self {
-            policies: HashMap::new(),
-        };
-        authorizer.register_standard_actions();
+        let mut authorizer = Self::empty();
+        for spec in STANDARD_ACTION_SPECS {
+            let policy = action_policy_from_spec_unchecked(*spec);
+            authorizer.policies.insert(policy.action.clone(), policy);
+        }
         authorizer
+    }
+
+    /// Creates the standard inventory with validated construction.
+    ///
+    /// Unlike [`Self::standard`], this validates every standard action and
+    /// resource identifier and runs registration policy checks. It exists so
+    /// construction cannot silently skip malformed entries.
+    pub fn try_standard() -> Result<Self, KernelError> {
+        let mut authorizer = Self::empty();
+        for spec in STANDARD_ACTION_SPECS {
+            let policy = action_policy_from_spec(*spec)?;
+            authorizer.register(policy)?;
+        }
+        Ok(authorizer)
     }
 
     /// Creates an empty static authorizer (will deny all actions until policies are added).
@@ -113,514 +413,18 @@ impl StaticAuthorizer {
         }
     }
 
-    /// Registers a policy for an action.
-    pub fn register(&mut self, policy: ActionPolicy) {
+    /// Registers and validates a policy for an action.
+    ///
+    /// Malformed action/resource identifiers fail loudly with an error instead
+    /// of being silently dropped. Reserved system namespaces are normalized to
+    /// System-only scope or rejected if they attempt to weaken it.
+    pub fn register(&mut self, mut policy: ActionPolicy) -> Result<(), KernelError> {
+        validate_policy(&mut policy)?;
         self.policies.insert(policy.action.clone(), policy);
+        Ok(())
     }
 
-    fn register_standard_actions(&mut self) {
-        // Standard action inventory helper
-        let mut reg = |ns: &str, act: &str, res_ns: &str, res_name: &str, require_owner: bool| {
-            if let (Ok(action), Ok(expected_resource_type)) =
-                (ActionId::new(ns, act), ResourceType::new(res_ns, res_name))
-            {
-                self.policies.insert(
-                    action.clone(),
-                    ActionPolicy {
-                        action,
-                        expected_resource_type,
-                        accepted_principals: vec![PrincipalKind::User, PrincipalKind::Service],
-                        require_ownership: require_owner,
-                        required_roles: vec![],
-                    },
-                );
-            }
-        };
-
-        // Identity
-        reg("identity", "IssueToken", "identity", "token", false);
-        reg("identity", "ValidateToken", "identity", "token", false);
-        reg("identity", "RevokeToken", "identity", "token", false);
-
-        // Native quota projection: tenant reads are owner-scoped; administration
-        // is a distinct system/operator action and never inferred from routes.
-        reg("quota", "ReadQuota", "quota", "quota", true);
-        reg("quota", "ManageQuota", "quota", "quota", false);
-
-        // Native topology authority (P15.1, ADR-0184/SPEC-0047): reads are
-        // open to any authenticated principal; administration is a distinct
-        // system/operator action, gated to System scope below exactly like
-        // quota:ManageQuota.
-        reg(
-            "topology",
-            "ReadTopology",
-            "topology",
-            "failure_domain",
-            false,
-        );
-        reg(
-            "topology",
-            "ManageTopology",
-            "topology",
-            "failure_domain",
-            false,
-        );
-
-        // Cloud Kernel operation visibility is explicitly permissioned; the
-        // reader still applies durable owner-scope concealment below this
-        // policy check.
-        reg(
-            "operation",
-            "ReadOperation",
-            "operation",
-            "operation",
-            false,
-        );
-
-        // Declarative CloudProfile composition is a system-scoped operator
-        // concern; observed manifests and Catalog remain separate authorities.
-        reg(
-            "composition",
-            "ReadCloudProfile",
-            "composition",
-            "cloud_profile",
-            false,
-        );
-
-        // BuildingBlock lifecycle is system/operator administration, while
-        // enrollment is authenticated service-to-kernel registration.
-        reg(
-            "building_block",
-            "ReadBuildingBlock",
-            "building_block",
-            "building_block",
-            false,
-        );
-        reg(
-            "building_block",
-            "ManageBuildingBlock",
-            "building_block",
-            "building_block",
-            false,
-        );
-        reg(
-            "building_block",
-            "EnrollBuildingBlock",
-            "building_block",
-            "building_block",
-            false,
-        );
-        reg(
-            "composition",
-            "ManageCloudProfile",
-            "composition",
-            "cloud_profile",
-            false,
-        );
-
-        // Image
-        reg("image", "ListImages", "image", "image", true);
-        reg("image", "CreateImage", "image", "image", true);
-        reg("image", "ReadImage", "image", "image", true);
-        reg("image", "DeleteImage", "image", "image", true);
-        reg("image", "UploadImage", "image", "image", true);
-        reg("image", "DownloadImage", "image", "image", true);
-
-        // Network
-        reg("network", "ListNetworks", "network", "network", true);
-        reg("network", "CreateNetwork", "network", "network", true);
-        reg("network", "ReadNetwork", "network", "network", true);
-        reg("network", "UpdateNetwork", "network", "network", true);
-        reg("network", "DeleteNetwork", "network", "network", true);
-        reg("network", "ListSubnets", "network", "subnet", true);
-        reg("network", "CreateSubnet", "network", "subnet", true);
-        reg("network", "ReadSubnet", "network", "subnet", true);
-        reg("network", "UpdateSubnet", "network", "subnet", true);
-        reg("network", "DeleteSubnet", "network", "subnet", true);
-        reg("network", "ListPorts", "network", "port", true);
-        reg("network", "CreatePort", "network", "port", true);
-        reg("network", "ReadPort", "network", "port", true);
-        reg("network", "DeletePort", "network", "port", true);
-        reg(
-            "network",
-            "ListSecurityGroups",
-            "network",
-            "security_group",
-            true,
-        );
-        reg(
-            "network",
-            "ReadSecurityGroup",
-            "network",
-            "security_group",
-            true,
-        );
-        reg(
-            "network",
-            "CreateSecurityGroup",
-            "network",
-            "security_group",
-            true,
-        );
-        reg(
-            "network",
-            "DeleteSecurityGroup",
-            "network",
-            "security_group",
-            true,
-        );
-        reg(
-            "network",
-            "ListSecurityGroupRules",
-            "network",
-            "security_group_rule",
-            true,
-        );
-        reg(
-            "network",
-            "ReadSecurityGroupRule",
-            "network",
-            "security_group_rule",
-            true,
-        );
-        reg(
-            "network",
-            "CreateSecurityGroupRule",
-            "network",
-            "security_group_rule",
-            true,
-        );
-        reg(
-            "network",
-            "DeleteSecurityGroupRule",
-            "network",
-            "security_group_rule",
-            true,
-        );
-        reg("network", "ListRouters", "network", "router", true);
-        reg("network", "ReadRouter", "network", "router", true);
-        reg("network", "CreateRouter", "network", "router", true);
-        reg("network", "DeleteRouter", "network", "router", true);
-        reg(
-            "network",
-            "ListRouterInterfaces",
-            "network",
-            "router_interface",
-            true,
-        );
-        reg(
-            "network",
-            "ReadRouterInterface",
-            "network",
-            "router_interface",
-            true,
-        );
-        reg(
-            "network",
-            "CreateRouterInterface",
-            "network",
-            "router_interface",
-            true,
-        );
-        reg(
-            "network",
-            "DeleteRouterInterface",
-            "network",
-            "router_interface",
-            true,
-        );
-        // Public addresses are the native projection of the bounded routed
-        // fabric allocator. Keep their authorization distinct from address
-        // realms and endpoints so ownership is checked on the allocation.
-        reg(
-            "network",
-            "ListAddressAllocations",
-            "network",
-            "floating_ip",
-            true,
-        );
-        reg(
-            "network",
-            "ReadAddressAllocation",
-            "network",
-            "floating_ip",
-            true,
-        );
-        reg("network", "AllocateAddress", "network", "floating_ip", true);
-        reg("network", "ReleaseAddress", "network", "floating_ip", true);
-        reg("network", "ListExtensions", "network", "extension", false);
-
-        // Compute
-        reg("compute", "ListFlavors", "compute", "flavor", true);
-        reg("compute", "CreateFlavor", "compute", "flavor", true);
-        reg("compute", "ReadFlavor", "compute", "flavor", true);
-        reg("compute", "DeleteFlavor", "compute", "flavor", true);
-        reg("compute", "ListKeypairs", "compute", "keypair", true);
-        reg("compute", "ImportKeypair", "compute", "keypair", true);
-        reg("compute", "ReadKeypair", "compute", "keypair", true);
-        reg("compute", "DeleteKeypair", "compute", "keypair", true);
-        reg("compute", "ListServers", "compute", "server", true);
-        reg("compute", "CreateServer", "compute", "server", true);
-        reg("compute", "ReadServer", "compute", "server", true);
-        reg("compute", "UpdateServer", "compute", "server", true);
-        reg("compute", "DeleteServer", "compute", "server", true);
-        reg("compute", "StopServer", "compute", "server", true);
-        reg("compute", "StartServer", "compute", "server", true);
-        reg("compute", "RebootServer", "compute", "server", true);
-        reg("compute", "ReadConsole", "compute", "server", true);
-
-        // Volume
-        reg(
-            "volume",
-            "ListVolumeAttachments",
-            "volume",
-            "volume_attachment",
-            true,
-        );
-        reg(
-            "volume",
-            "AttachVolume",
-            "volume",
-            "volume_attachment",
-            true,
-        );
-        reg(
-            "volume",
-            "ReadVolumeAttachment",
-            "volume",
-            "volume_attachment",
-            true,
-        );
-        reg(
-            "volume",
-            "DetachVolume",
-            "volume",
-            "volume_attachment",
-            true,
-        );
-        // P12.2 — Native volume read actions
-        reg("volume", "ListVolumes", "volume", "volume", true);
-        reg("volume", "CreateVolume", "volume", "volume", true);
-        reg("volume", "ReadVolume", "volume", "volume", true);
-        reg("volume", "DeleteVolume", "volume", "volume", true);
-        // P12.2 — Native network read actions (canonical O3K resources)
-        reg(
-            "network",
-            "ListAddressRealms",
-            "network",
-            "address_realm",
-            true,
-        );
-        reg(
-            "network",
-            "ReadAddressRealm",
-            "network",
-            "address_realm",
-            true,
-        );
-        reg(
-            "network",
-            "CreateAddressRealm",
-            "network",
-            "address_realm",
-            true,
-        );
-        reg(
-            "network",
-            "DeleteAddressRealm",
-            "network",
-            "address_realm",
-            true,
-        );
-        reg(
-            "network",
-            "ListAddressPools",
-            "network",
-            "address_pool",
-            true,
-        );
-        reg(
-            "network",
-            "CreateAddressPool",
-            "network",
-            "address_pool",
-            true,
-        );
-        reg(
-            "network",
-            "ReadAddressPool",
-            "network",
-            "address_pool",
-            true,
-        );
-        reg(
-            "network",
-            "DeleteAddressPool",
-            "network",
-            "address_pool",
-            true,
-        );
-        reg("network", "ListEndpoints", "network", "endpoint", true);
-        reg("network", "CreateEndpoint", "network", "endpoint", true);
-        reg("network", "ReadEndpoint", "network", "endpoint", true);
-        reg("network", "DeleteEndpoint", "network", "endpoint", true);
-
-        // Native IAM governance administration is explicit system/operator
-        // authority over canonical O3K IAM state. It is never inferred from a
-        // tenant role name, route shape, or IdP claim, and ordinary project
-        // scope must never satisfy these actions.
-        let mut reg_system = |act: &str| {
-            if let (Ok(action), Ok(expected_resource_type)) = (
-                ActionId::new("governance", act),
-                ResourceType::new("governance", "governance"),
-            ) {
-                self.policies.insert(
-                    action.clone(),
-                    ActionPolicy {
-                        action,
-                        expected_resource_type,
-                        accepted_principals: vec![PrincipalKind::User],
-                        require_ownership: false,
-                        required_roles: vec!["operator".to_owned()],
-                    },
-                );
-            }
-        };
-        reg_system("ReadGovernance");
-        reg_system("ManageAssignment");
-        reg_system("ManageOperatorAssignment");
-        // SPEC-0052 check 12 bounded native administrative IAM workflow
-        // (SPEC-0044 EA qualification extension): project/principal/credential
-        // creation, bounded project-token issuance, and identity disable are
-        // system-scoped operator authority over the same canonical IAM store.
-        // The durable `operator_assignments` gate is the `operator` role on a
-        // System-scope AuthContext, which the identity layer only projects
-        // when an enabled `operator-console` assignment exists.
-        reg_system("ManageProject");
-        reg_system("ManagePrincipal");
-        reg_system("ManageCredential");
-        reg_system("IssueProjectToken");
-        reg_system("DisableIdentity");
-
-        if let (Ok(action), Ok(expected_resource_type)) = (
-            ActionId::new("operator", "ReadProfile"),
-            ResourceType::new("operator", "profile"),
-        ) {
-            self.policies.insert(
-                action.clone(),
-                ActionPolicy {
-                    action,
-                    expected_resource_type,
-                    accepted_principals: vec![PrincipalKind::User],
-                    require_ownership: false,
-                    required_roles: vec!["operator".to_owned()],
-                },
-            );
-        }
-
-        // Native Operator diagnostics (#903) is a bounded, read-only
-        // projection of canonical service/provider/capacity authority. It is
-        // explicit durable system/operator authority: never inferred from a
-        // tenant role name, route shape or IdP claim, and ordinary project
-        // scope must never satisfy it.
-        if let (Ok(action), Ok(expected_resource_type)) = (
-            ActionId::new("operator", "ReadDiagnostics"),
-            ResourceType::new("operator", "diagnostics"),
-        ) {
-            self.policies.insert(
-                action.clone(),
-                ActionPolicy {
-                    action,
-                    expected_resource_type,
-                    accepted_principals: vec![PrincipalKind::User],
-                    require_ownership: false,
-                    required_roles: vec!["operator".to_owned()],
-                },
-            );
-        }
-
-        // Native metering (#904) exposes the canonical meter catalog and
-        // bounded usage for one scope. Definitions are public, secret-free
-        // metadata and are readable by any authenticated user, so they carry
-        // no ownership requirement and no scope gate.
-        if let (Ok(action), Ok(expected_resource_type)) = (
-            ActionId::new("metering", "ReadDefinitions"),
-            ResourceType::new("metering", "definitions"),
-        ) {
-            self.policies.insert(
-                action.clone(),
-                ActionPolicy {
-                    action,
-                    expected_resource_type,
-                    accepted_principals: vec![PrincipalKind::User],
-                    require_ownership: false,
-                    required_roles: vec![],
-                },
-            );
-        }
-
-        // Usage is owner-scoped: a caller always reads the effective scope
-        // carried by its own `AuthContext`, never a scope taken from request
-        // JSON. `require_ownership` is meaningful here because the handler
-        // always authorizes this action against the caller's own scope.
-        if let (Ok(action), Ok(expected_resource_type)) = (
-            ActionId::new("metering", "ReadUsage"),
-            ResourceType::new("metering", "usage"),
-        ) {
-            self.policies.insert(
-                action.clone(),
-                ActionPolicy {
-                    action,
-                    expected_resource_type,
-                    accepted_principals: vec![PrincipalKind::User],
-                    require_ownership: true,
-                    required_roles: vec![],
-                },
-            );
-        }
-
-        // Cross-scope usage reads are a distinct durable system/operator
-        // capability, discoverable in the action inventory rather than
-        // expressed ad-hoc by the handler. It is never inferred from a tenant
-        // role name, and the system-scope gate below (like `operator` actions)
-        // ensures a project-scoped caller cannot satisfy it even with an
-        // `operator` role string.
-        if let (Ok(action), Ok(expected_resource_type)) = (
-            ActionId::new("metering", "ReadUsageAll"),
-            ResourceType::new("metering", "usage"),
-        ) {
-            self.policies.insert(
-                action.clone(),
-                ActionPolicy {
-                    action,
-                    expected_resource_type,
-                    accepted_principals: vec![PrincipalKind::User],
-                    require_ownership: false,
-                    required_roles: vec!["operator".to_owned()],
-                },
-            );
-        }
-
-        if let (Ok(action), Ok(expected_resource_type)) = (
-            ActionId::new("building_block", "EnrollBuildingBlock"),
-            ResourceType::new("building_block", "building_block"),
-        ) {
-            self.policies.insert(
-                action.clone(),
-                ActionPolicy {
-                    action,
-                    expected_resource_type,
-                    accepted_principals: vec![PrincipalKind::Service],
-                    require_ownership: false,
-                    required_roles: vec![],
-                },
-            );
-        }
-    }
-}
-
-impl Authorizer for StaticAuthorizer {
-    fn authorize(&self, request: &AuthorizationRequest<'_>) -> AuthorizationDecision {
+    fn evaluate(&self, request: &AuthorizationRequest<'_>) -> AuthorizationDecision {
         // 1. Look up policy for the requested action
         let Some(policy) = self.policies.get(&request.action) else {
             return AuthorizationDecision::Deny {
@@ -643,137 +447,45 @@ impl Authorizer for StaticAuthorizer {
             };
         }
 
-        if request.action == ActionId::new_unchecked("operator", "ReadProfile")
-            && request.auth_context.effective_scope().kind() != ScopeKind::System
+        // 4. Validate declarative scope requirement and scope-gated roles
+        let scope_kind = request.auth_context.effective_scope().kind();
+        if !policy.required_scope.allows(scope_kind)
+            || !policy
+                .scope_gated_roles
+                .iter()
+                .all(|role| request.auth_context.has_role(role))
         {
             return AuthorizationDecision::Deny {
                 reason: DecisionReason::ScopeMismatch,
             };
         }
 
-        // Operator diagnostics is system-scoped by construction. A tenant or
-        // project-scoped caller carrying an `operator` role name must never
-        // satisfy it; only durable System authority plus the required
-        // operator role can (the role is checked in step 5).
-        if request.action == ActionId::new_unchecked("operator", "ReadDiagnostics")
-            && request.auth_context.effective_scope().kind() != ScopeKind::System
-        {
-            return AuthorizationDecision::Deny {
-                reason: DecisionReason::ScopeMismatch,
-            };
-        }
-
-        // Cross-scope metering reads (`metering:ReadUsageAll`) are system-scoped
-        // by construction, exactly like the `operator` actions: a tenant or
-        // project-scoped caller carrying an `operator` role name must never
-        // satisfy one. Only durable System scope plus the required operator role
-        // can (the role is checked in step 5). Owner-scoped `metering:ReadUsage`
-        // has no gate here because its ownership check against the caller's own
-        // effective scope is honest and sufficient.
-        if request.action == ActionId::new_unchecked("metering", "ReadUsageAll")
-            && request.auth_context.effective_scope().kind() != ScopeKind::System
-        {
-            return AuthorizationDecision::Deny {
-                reason: DecisionReason::ScopeMismatch,
-            };
-        }
-
-        if request.action == ActionId::new_unchecked("quota", "ManageQuota")
-            && (request.auth_context.effective_scope().kind() != ScopeKind::System
-                || !request.auth_context.has_role("operator"))
-        {
-            return AuthorizationDecision::Deny {
-                reason: DecisionReason::ScopeMismatch,
-            };
-        }
-
-        // Canonical topology administration is durable system/operator
-        // authority, exactly like quota:ManageQuota: project/tenant scope must
-        // never satisfy it, even with an `operator` role string.
-        if request.action == ActionId::new_unchecked("topology", "ManageTopology")
-            && (request.auth_context.effective_scope().kind() != ScopeKind::System
-                || !request.auth_context.has_role("operator"))
-        {
-            return AuthorizationDecision::Deny {
-                reason: DecisionReason::ScopeMismatch,
-            };
-        }
-
-        // The `topology` namespace is reserved for canonical location-topology
-        // administration. Topology *reads* (`topology:ReadTopology`) are open
-        // to any authenticated principal, but every mutation action requires
-        // System scope. Gating the namespace (rather than a literal action
-        // list) means a newly registered topology mutation action cannot
-        // accidentally omit this check; the operator-role requirement stays
-        // explicit per action via `required_roles`.
-        if request.action.namespace() == "topology"
-            && request.action != ActionId::new_unchecked("topology", "ReadTopology")
-            && request.auth_context.effective_scope().kind() != ScopeKind::System
-        {
-            return AuthorizationDecision::Deny {
-                reason: DecisionReason::ScopeMismatch,
-            };
-        }
-
-        if request.action.namespace() == "composition"
-            && (request.auth_context.effective_scope().kind() != ScopeKind::System
-                || (request.action == ActionId::new_unchecked("composition", "ManageCloudProfile")
-                    && !request.auth_context.has_role("operator")))
-        {
-            return AuthorizationDecision::Deny {
-                reason: DecisionReason::ScopeMismatch,
-            };
-        }
-
-        if request.action.namespace() == "building_block"
-            && request.action != ActionId::new_unchecked("building_block", "EnrollBuildingBlock")
-            && (request.auth_context.effective_scope().kind() != ScopeKind::System
-                || !request.auth_context.has_role("operator"))
-        {
-            return AuthorizationDecision::Deny {
-                reason: DecisionReason::ScopeMismatch,
-            };
-        }
-
-        // The `governance` namespace is reserved for system/operator
-        // administration over canonical O3K IAM authority. Every action in it
-        // requires System scope; a tenant or project-scoped caller must never
-        // satisfy one even if it holds an `operator` role string inside a
-        // project. Gating by namespace (rather than a literal action list)
-        // means a newly registered governance action cannot accidentally omit
-        // this check.
-        if request.action.namespace() == "governance"
-            && request.auth_context.effective_scope().kind() != ScopeKind::System
-        {
-            return AuthorizationDecision::Deny {
-                reason: DecisionReason::ScopeMismatch,
-            };
-        }
-
-        // 4. Validate ownership if required
-        if policy.require_ownership
-            && !(request.action == ActionId::new_unchecked("quota", "ReadQuota")
-                && request.auth_context.effective_scope().kind() == ScopeKind::System
-                && request.auth_context.has_role("operator"))
-        {
-            let caller_scope_id = request.auth_context.effective_scope().id();
-            match request.resource_target.owner_scope() {
-                Some(target_scope) => {
-                    if target_scope != caller_scope_id {
+        // 5. Validate ownership if required, unless a typed exemption applies
+        if policy.require_ownership {
+            let exempt = policy
+                .ownership_exemption
+                .as_ref()
+                .is_some_and(|exemption| exemption.applies(request.auth_context));
+            if !exempt {
+                let caller_scope_id = request.auth_context.effective_scope().id();
+                match request.resource_target.owner_scope() {
+                    Some(target_scope) => {
+                        if target_scope != caller_scope_id {
+                            return AuthorizationDecision::Deny {
+                                reason: DecisionReason::ScopeMismatch,
+                            };
+                        }
+                    }
+                    None => {
                         return AuthorizationDecision::Deny {
-                            reason: DecisionReason::ScopeMismatch,
+                            reason: DecisionReason::MissingOwnership,
                         };
                     }
-                }
-                None => {
-                    return AuthorizationDecision::Deny {
-                        reason: DecisionReason::MissingOwnership,
-                    };
                 }
             }
         }
 
-        // 5. Validate required roles if any
+        // 6. Validate required roles if any
         for required_role in &policy.required_roles {
             if !request.auth_context.has_role(required_role) {
                 return AuthorizationDecision::Deny {
@@ -784,10 +496,735 @@ impl Authorizer for StaticAuthorizer {
 
         AuthorizationDecision::Allow
     }
+}
+
+fn action_policy_from_spec(spec: StandardActionSpec) -> Result<ActionPolicy, KernelError> {
+    let action = ActionId::new(spec.namespace, spec.action)?;
+    let expected_resource_type = ResourceType::new(spec.resource_namespace, spec.resource_name)?;
+    let ownership_exemption =
+        spec.ownership_exemption
+            .map(|exemption| OwnershipExemption::WhenScopeHasRole {
+                scope: exemption.scope,
+                role: exemption.role.to_owned(),
+            });
+    Ok(ActionPolicy {
+        action,
+        expected_resource_type,
+        accepted_principals: spec.accepted_principals.to_vec(),
+        require_ownership: spec.require_ownership,
+        ownership_exemption,
+        required_scope: spec.required_scope,
+        scope_gated_roles: spec
+            .scope_gated_roles
+            .iter()
+            .map(|role| (*role).to_owned())
+            .collect(),
+        required_roles: spec
+            .required_roles
+            .iter()
+            .map(|role| (*role).to_owned())
+            .collect(),
+    })
+}
+
+fn action_policy_from_spec_unchecked(spec: StandardActionSpec) -> ActionPolicy {
+    let action = ActionId::new_unchecked(spec.namespace, spec.action);
+    let expected_resource_type =
+        ResourceType::new_unchecked(spec.resource_namespace, spec.resource_name);
+    let ownership_exemption =
+        spec.ownership_exemption
+            .map(|exemption| OwnershipExemption::WhenScopeHasRole {
+                scope: exemption.scope,
+                role: exemption.role.to_owned(),
+            });
+    ActionPolicy {
+        action,
+        expected_resource_type,
+        accepted_principals: spec.accepted_principals.to_vec(),
+        require_ownership: spec.require_ownership,
+        ownership_exemption,
+        required_scope: spec.required_scope,
+        scope_gated_roles: spec
+            .scope_gated_roles
+            .iter()
+            .map(|role| (*role).to_owned())
+            .collect(),
+        required_roles: spec
+            .required_roles
+            .iter()
+            .map(|role| (*role).to_owned())
+            .collect(),
+    }
+}
+
+fn validate_policy(policy: &mut ActionPolicy) -> Result<(), KernelError> {
+    let canonical_action = ActionId::new(policy.action.namespace(), policy.action.action())?;
+    if canonical_action != policy.action {
+        return Err(KernelError::InvalidActionId(format!(
+            "action id {:?} is not canonical",
+            policy.action.as_str()
+        )));
+    }
+    let canonical_resource_type = ResourceType::new(
+        policy.expected_resource_type.namespace(),
+        policy.expected_resource_type.name(),
+    )?;
+    if canonical_resource_type != policy.expected_resource_type {
+        return Err(KernelError::InvalidResourceType(format!(
+            "resource type {:?} is not canonical",
+            policy.expected_resource_type
+        )));
+    }
+
+    if let Some(rule) = SYSTEM_NAMESPACE_RULES.iter().find(|rule| {
+        rule.namespace == policy.action.namespace()
+            && !rule.exempt_actions.contains(&policy.action.action())
+    }) {
+        match policy.required_scope {
+            ScopeRequirement::Any => {
+                policy.required_scope = ScopeRequirement::Exact(ScopeKind::System);
+            }
+            ScopeRequirement::Exact(ScopeKind::System) => {}
+            other => {
+                return Err(KernelError::InvalidAuthorizationPolicy(format!(
+                    "action {} in reserved system namespace {} cannot require {other:?}",
+                    policy.action, rule.namespace
+                )));
+            }
+        }
+        for role in rule.default_scope_gated_roles {
+            let role = (*role).to_owned();
+            if !policy.scope_gated_roles.contains(&role) {
+                policy.scope_gated_roles.push(role);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+impl Authorizer for StaticAuthorizer {
+    fn authorize_at(
+        &self,
+        request: &AuthorizationRequest<'_>,
+        now_unix_seconds: u64,
+    ) -> AuthorizationDecision {
+        if now_unix_seconds >= request.auth_context.expires_at() {
+            return AuthorizationDecision::Deny {
+                reason: DecisionReason::ExpiredContext,
+            };
+        }
+        self.evaluate(request)
+    }
 
     fn capabilities(&self) -> Vec<ActionPolicy> {
         let mut policies: Vec<ActionPolicy> = self.policies.values().cloned().collect();
         policies.sort_by_key(|policy| policy.action.as_str());
         policies
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        principal::{Principal, PrincipalId, ServicePrincipal, UserPrincipal},
+        scope::{OwnershipScope, ScopeId},
+    };
+    const ISSUED_AT: u64 = 1_700_000_000;
+    const EXPIRES_AT: u64 = 4_102_444_800;
+    const NOW: u64 = 1_700_000_100;
+    const OWN_SCOPE: &str = "scope-own";
+    const FOREIGN_SCOPE: &str = "scope-foreign";
+
+    fn matrix_user_context(project_id: &str) -> AuthContext {
+        let user = UserPrincipal::new(
+            PrincipalId::new_unchecked("usr-1"),
+            "test-user",
+            Some("default".to_owned()),
+        );
+        let scope = OwnershipScope::project(
+            ScopeId::new_unchecked(project_id),
+            Some("test-project".to_owned()),
+            Some("default".to_owned()),
+        );
+        AuthContext::new(
+            Principal::User(user),
+            scope,
+            vec!["member".to_owned()],
+            ISSUED_AT,
+            EXPIRES_AT,
+            "audit-matrix",
+            "req-matrix",
+            None,
+        )
+    }
+
+    fn matrix_system_context(roles: Vec<String>) -> AuthContext {
+        let user = UserPrincipal::new(PrincipalId::new_unchecked("usr-1"), "test-user", None);
+        let scope = OwnershipScope::new(
+            ScopeId::new_unchecked("system"),
+            ScopeKind::System,
+            Some("System".to_owned()),
+            None,
+        );
+        AuthContext::new(
+            Principal::User(user),
+            scope,
+            roles,
+            ISSUED_AT,
+            EXPIRES_AT,
+            "audit-matrix",
+            "req-matrix",
+            None,
+        )
+    }
+
+    #[test]
+    fn expired_context_is_denied_at_or_after_expiry_and_allowed_before() -> Result<(), KernelError>
+    {
+        let authorizer = StaticAuthorizer::standard();
+        let ctx = AuthContext::new(
+            Principal::User(UserPrincipal::new(
+                PrincipalId::new_unchecked("usr-1"),
+                "test-user",
+                None,
+            )),
+            OwnershipScope::project(ScopeId::new_unchecked("proj-1"), None, None),
+            vec!["member".to_owned()],
+            100,
+            200,
+            "audit-expiry",
+            "req-expiry",
+            None,
+        );
+        let request = AuthorizationRequest {
+            auth_context: &ctx,
+            action: ActionId::new("identity", "IssueToken")?,
+            resource_target: ResourceTarget::collection(
+                ResourceType::new("identity", "token")?,
+                None,
+            ),
+        };
+        assert_eq!(
+            authorizer.authorize_at(&request, 199),
+            AuthorizationDecision::Allow
+        );
+        assert_eq!(
+            authorizer.authorize_at(&request, 200),
+            AuthorizationDecision::Deny {
+                reason: DecisionReason::ExpiredContext,
+            }
+        );
+        assert_eq!(
+            authorizer.authorize_at(&request, 201),
+            AuthorizationDecision::Deny {
+                reason: DecisionReason::ExpiredContext,
+            }
+        );
+        assert_eq!(
+            authorizer.authorize_at(&request, u64::MAX),
+            AuthorizationDecision::Deny {
+                reason: DecisionReason::ExpiredContext,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn expired_context_is_checked_before_policy_lookup() -> Result<(), KernelError> {
+        let authorizer = StaticAuthorizer::empty();
+        let ctx = AuthContext::new(
+            Principal::User(UserPrincipal::new(
+                PrincipalId::new_unchecked("usr-1"),
+                "test-user",
+                None,
+            )),
+            OwnershipScope::project(ScopeId::new_unchecked("proj-1"), None, None),
+            vec![],
+            10,
+            10,
+            "audit-expiry",
+            "req-expiry",
+            None,
+        );
+        let request = AuthorizationRequest {
+            auth_context: &ctx,
+            action: ActionId::new("compute", "UnknownAction")?,
+            resource_target: ResourceTarget::collection(
+                ResourceType::new("compute", "server")?,
+                None,
+            ),
+        };
+        assert_eq!(
+            authorizer.authorize_at(&request, 10),
+            AuthorizationDecision::Deny {
+                reason: DecisionReason::ExpiredContext,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn default_authorize_uses_system_clock_for_expiry() -> Result<(), KernelError> {
+        let authorizer = StaticAuthorizer::standard();
+        let target = ResourceTarget::collection(ResourceType::new("identity", "token")?, None);
+        let expired = AuthContext::new(
+            Principal::User(UserPrincipal::new(
+                PrincipalId::new_unchecked("usr-1"),
+                "test-user",
+                None,
+            )),
+            OwnershipScope::project(ScopeId::new_unchecked("proj-1"), None, None),
+            vec![],
+            1,
+            1,
+            "audit-expiry",
+            "req-expiry",
+            None,
+        );
+        let request = AuthorizationRequest {
+            auth_context: &expired,
+            action: ActionId::new("identity", "IssueToken")?,
+            resource_target: target.clone(),
+        };
+        assert_eq!(
+            authorizer.authorize(&request),
+            AuthorizationDecision::Deny {
+                reason: DecisionReason::ExpiredContext,
+            }
+        );
+        let valid = AuthContext::new(
+            expired.principal().clone(),
+            expired.effective_scope().clone(),
+            vec![],
+            1,
+            u64::MAX,
+            "audit-valid",
+            "req-valid",
+            None,
+        );
+        let request = AuthorizationRequest {
+            auth_context: &valid,
+            action: ActionId::new("identity", "IssueToken")?,
+            resource_target: target,
+        };
+        assert_eq!(authorizer.authorize(&request), AuthorizationDecision::Allow);
+        Ok(())
+    }
+
+    #[test]
+    fn standard_inventory_is_valid_and_complete() -> Result<(), KernelError> {
+        let authorizer = StaticAuthorizer::try_standard()?;
+        let capabilities = authorizer.capabilities();
+        assert_eq!(STANDARD_ACTION_SPECS.len(), 104);
+        assert_eq!(capabilities.len(), STANDARD_ACTION_SPECS.len());
+        let mut action_ids = std::collections::HashSet::new();
+        for policy in &capabilities {
+            let canonical_action =
+                ActionId::new(policy.action.namespace(), policy.action.action())?;
+            assert_eq!(canonical_action, policy.action);
+            let canonical_resource_type = ResourceType::new(
+                policy.expected_resource_type.namespace(),
+                policy.expected_resource_type.name(),
+            )?;
+            assert_eq!(canonical_resource_type, policy.expected_resource_type);
+            assert!(action_ids.insert(policy.action.as_str()));
+        }
+        assert_eq!(action_ids.len(), 104);
+        assert_eq!(
+            capabilities
+                .iter()
+                .filter(|policy| policy.required_scope.is_system_only())
+                .count(),
+            17
+        );
+        assert_eq!(
+            capabilities
+                .iter()
+                .filter(|policy| !policy.scope_gated_roles.is_empty())
+                .count(),
+            5
+        );
+        assert_eq!(
+            capabilities
+                .iter()
+                .filter(|policy| policy.ownership_exemption.is_some())
+                .count(),
+            1
+        );
+        assert_eq!(
+            capabilities
+                .iter()
+                .filter(|policy| !policy.required_roles.is_empty())
+                .count(),
+            11
+        );
+        assert_eq!(StaticAuthorizer::standard().capabilities(), capabilities);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_policy_identifiers_are_rejected() -> Result<(), KernelError> {
+        let mut authorizer = StaticAuthorizer::empty();
+        let invalid_action = ActionId::new_unchecked("", "Broken");
+        assert!(
+            authorizer
+                .register(ActionPolicy {
+                    action: invalid_action,
+                    expected_resource_type: ResourceType::new("compute", "server")?,
+                    accepted_principals: vec![PrincipalKind::User],
+                    require_ownership: false,
+                    ownership_exemption: None,
+                    required_scope: ScopeRequirement::Any,
+                    scope_gated_roles: vec![],
+                    required_roles: vec![],
+                })
+                .is_err()
+        );
+        let non_canonical_action = ActionId::new_unchecked("Compute", "ReadServer");
+        assert!(
+            authorizer
+                .register(ActionPolicy {
+                    action: non_canonical_action,
+                    expected_resource_type: ResourceType::new("compute", "server")?,
+                    accepted_principals: vec![PrincipalKind::User],
+                    require_ownership: false,
+                    ownership_exemption: None,
+                    required_scope: ScopeRequirement::Any,
+                    scope_gated_roles: vec![],
+                    required_roles: vec![],
+                })
+                .is_err()
+        );
+        let invalid_resource = ResourceType::new_unchecked("", "server");
+        assert!(
+            authorizer
+                .register(ActionPolicy {
+                    action: ActionId::new("compute", "ReadServer")?,
+                    expected_resource_type: invalid_resource,
+                    accepted_principals: vec![PrincipalKind::User],
+                    require_ownership: false,
+                    ownership_exemption: None,
+                    required_scope: ScopeRequirement::Any,
+                    scope_gated_roles: vec![],
+                    required_roles: vec![],
+                })
+                .is_err()
+        );
+        let non_canonical_resource = ResourceType::new_unchecked("Compute", "Server");
+        assert!(
+            authorizer
+                .register(ActionPolicy {
+                    action: ActionId::new("compute", "ReadServer")?,
+                    expected_resource_type: non_canonical_resource,
+                    accepted_principals: vec![PrincipalKind::User],
+                    require_ownership: false,
+                    ownership_exemption: None,
+                    required_scope: ScopeRequirement::Any,
+                    scope_gated_roles: vec![],
+                    required_roles: vec![],
+                })
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reserved_system_namespaces_default_missing_scope_to_system() -> Result<(), KernelError> {
+        for (namespace, action, resource_name) in [
+            ("governance", "FutureAdminAction", "governance"),
+            ("topology", "ManageFutureAction", "failure_domain"),
+        ] {
+            let mut authorizer = StaticAuthorizer::standard();
+            authorizer.register(ActionPolicy {
+                action: ActionId::new(namespace, action)?,
+                expected_resource_type: ResourceType::new(namespace, resource_name)?,
+                accepted_principals: vec![PrincipalKind::User],
+                require_ownership: false,
+                ownership_exemption: None,
+                required_scope: ScopeRequirement::Any,
+                scope_gated_roles: vec![],
+                required_roles: vec!["operator".to_owned()],
+            })?;
+            let normalized = authorizer
+                .capabilities()
+                .into_iter()
+                .find(|policy| {
+                    policy.action.namespace() == namespace && policy.action.action() == action
+                })
+                .ok_or_else(|| {
+                    KernelError::InvalidAuthorizationPolicy("registered policy disappeared".into())
+                })?;
+            assert_eq!(
+                normalized.required_scope,
+                ScopeRequirement::Exact(ScopeKind::System)
+            );
+            let target = ResourceTarget::collection(
+                ResourceType::new(namespace, resource_name)?,
+                Some(ScopeId::new_unchecked("proj-1")),
+            );
+            let mut project = matrix_user_context("proj-1");
+            project = AuthContext::new(
+                project.principal().clone(),
+                project.effective_scope().clone(),
+                vec!["operator".to_owned()],
+                ISSUED_AT,
+                EXPIRES_AT,
+                "audit-reserved",
+                "req-reserved",
+                None,
+            );
+            let request = AuthorizationRequest {
+                auth_context: &project,
+                action: ActionId::new(namespace, action)?,
+                resource_target: target.clone(),
+            };
+            assert_eq!(
+                authorizer.authorize_at(&request, NOW),
+                AuthorizationDecision::Deny {
+                    reason: DecisionReason::ScopeMismatch,
+                }
+            );
+            let system = matrix_system_context(vec!["operator".to_owned()]);
+            let request = AuthorizationRequest {
+                auth_context: &system,
+                action: ActionId::new(namespace, action)?,
+                resource_target: target,
+            };
+            assert_eq!(
+                authorizer.authorize_at(&request, NOW),
+                AuthorizationDecision::Allow
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reserved_system_namespaces_reject_explicit_project_scope() -> Result<(), KernelError> {
+        for (namespace, action, resource_name) in [
+            ("governance", "FutureAdminAction", "governance"),
+            ("topology", "ManageFutureAction", "failure_domain"),
+        ] {
+            let mut authorizer = StaticAuthorizer::empty();
+            let result = authorizer.register(ActionPolicy {
+                action: ActionId::new(namespace, action)?,
+                expected_resource_type: ResourceType::new(namespace, resource_name)?,
+                accepted_principals: vec![PrincipalKind::User],
+                require_ownership: false,
+                ownership_exemption: None,
+                required_scope: ScopeRequirement::Exact(ScopeKind::Project),
+                scope_gated_roles: vec![],
+                required_roles: vec!["operator".to_owned()],
+            });
+            assert!(matches!(
+                result,
+                Err(KernelError::InvalidAuthorizationPolicy(_))
+            ));
+        }
+        Ok(())
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct MatrixContextSpec {
+        principal: String,
+        scope_kind: String,
+        roles: String,
+        owner: String,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct MatrixPolicyRecord {
+        action: String,
+        resource_type: String,
+        decisions: Vec<String>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct MatrixFixture {
+        schema_version: u32,
+        now_unix_seconds: u64,
+        context_order: Vec<MatrixContextSpec>,
+        policies: Vec<MatrixPolicyRecord>,
+    }
+
+    fn build_matrix_context(spec: &MatrixContextSpec) -> Result<AuthContext, KernelError> {
+        let roles = match spec.roles.as_str() {
+            "none" => vec![],
+            "member" => vec!["member".to_owned()],
+            "operator" => vec!["operator".to_owned()],
+            other => {
+                return Err(KernelError::InvalidIdentifier(format!(
+                    "unknown roles {other}"
+                )));
+            }
+        };
+        let (scope_id, kind, name) = match spec.scope_kind.as_str() {
+            "project" => (
+                ScopeId::new_unchecked(OWN_SCOPE),
+                ScopeKind::Project,
+                Some("test-project".to_owned()),
+            ),
+            "system" => (
+                ScopeId::new_unchecked("system"),
+                ScopeKind::System,
+                Some("System".to_owned()),
+            ),
+            other => {
+                return Err(KernelError::InvalidIdentifier(format!(
+                    "unknown scope_kind {other}"
+                )));
+            }
+        };
+        let scope = OwnershipScope::new(scope_id, kind, name, None);
+        match spec.principal.as_str() {
+            "user" => Ok(AuthContext::new(
+                Principal::User(UserPrincipal::new(
+                    PrincipalId::new_unchecked("usr-1"),
+                    "test-user",
+                    Some("default".to_owned()),
+                )),
+                scope,
+                roles,
+                ISSUED_AT,
+                EXPIRES_AT,
+                "audit-matrix",
+                "req-matrix",
+                None,
+            )),
+            "service" => {
+                let service = ServicePrincipal::new(
+                    PrincipalId::new_unchecked("svc-1"),
+                    "cinder",
+                    "volumev3",
+                );
+                Ok(AuthContext::new(
+                    Principal::Service(service.clone()),
+                    scope,
+                    roles,
+                    ISSUED_AT,
+                    EXPIRES_AT,
+                    "audit-matrix",
+                    "req-matrix",
+                    Some(service),
+                ))
+            }
+            other => Err(KernelError::InvalidIdentifier(format!(
+                "unknown principal {other}"
+            ))),
+        }
+    }
+
+    fn build_matrix_target(
+        resource_type: ResourceType,
+        spec: &MatrixContextSpec,
+    ) -> Result<ResourceTarget, KernelError> {
+        let owner = match spec.owner.as_str() {
+            "own" => match spec.scope_kind.as_str() {
+                "project" => Some(ScopeId::new_unchecked(OWN_SCOPE)),
+                "system" => Some(ScopeId::new_unchecked("system")),
+                other => {
+                    return Err(KernelError::InvalidIdentifier(format!(
+                        "unknown scope_kind {other}"
+                    )));
+                }
+            },
+            "foreign" => Some(ScopeId::new_unchecked(FOREIGN_SCOPE)),
+            "missing" => None,
+            other => {
+                return Err(KernelError::InvalidIdentifier(format!(
+                    "unknown owner {other}"
+                )));
+            }
+        };
+        Ok(ResourceTarget::collection(resource_type, owner))
+    }
+
+    fn encode_decision(decision: &AuthorizationDecision) -> String {
+        match decision {
+            AuthorizationDecision::Allow => "allow".to_owned(),
+            AuthorizationDecision::Deny { reason } => {
+                let reason = match reason {
+                    DecisionReason::Allowed => "allowed",
+                    DecisionReason::UnknownAction => "unknown_action",
+                    DecisionReason::UnknownResourceType => "unknown_resource_type",
+                    DecisionReason::ScopeMismatch => "scope_mismatch",
+                    DecisionReason::MissingOwnership => "missing_ownership",
+                    DecisionReason::UnsupportedPrincipal => "unsupported_principal",
+                    DecisionReason::UnauthorizedRole => "unauthorized_role",
+                    DecisionReason::ExpiredContext => "expired_context",
+                };
+                format!("deny:{reason}")
+            }
+        }
+    }
+
+    #[test]
+    fn static_authorizer_matches_pre_refactor_decision_matrix()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fixture: MatrixFixture = serde_json::from_str(include_str!(
+            "../tests/fixtures/authorization_decision_matrix.json"
+        ))?;
+        assert_eq!(fixture.schema_version, 1);
+        let fixture_contexts: std::collections::BTreeSet<_> = fixture
+            .context_order
+            .iter()
+            .map(|spec| {
+                (
+                    spec.principal.as_str(),
+                    spec.scope_kind.as_str(),
+                    spec.roles.as_str(),
+                    spec.owner.as_str(),
+                )
+            })
+            .collect();
+        let expected_contexts: std::collections::BTreeSet<_> = ["user", "service"]
+            .into_iter()
+            .flat_map(|principal| {
+                ["project", "system"]
+                    .into_iter()
+                    .flat_map(move |scope_kind| {
+                        ["none", "member", "operator"]
+                            .into_iter()
+                            .flat_map(move |roles| {
+                                ["own", "foreign", "missing"]
+                                    .into_iter()
+                                    .map(move |owner| (principal, scope_kind, roles, owner))
+                            })
+                    })
+            })
+            .collect();
+        assert_eq!(fixture.context_order.len(), expected_contexts.len());
+        assert_eq!(fixture_contexts, expected_contexts);
+        let authorizer = StaticAuthorizer::standard();
+        let mut capabilities = authorizer.capabilities();
+        capabilities.sort_by_key(|policy| policy.action.as_str());
+        assert_eq!(capabilities.len(), fixture.policies.len());
+        for (policy, expected) in capabilities.iter().zip(&fixture.policies) {
+            assert_eq!(policy.action.as_str(), expected.action);
+            assert_eq!(
+                policy.expected_resource_type.to_string(),
+                expected.resource_type
+            );
+            assert_eq!(expected.decisions.len(), fixture.context_order.len());
+            for (spec, expected_decision) in fixture.context_order.iter().zip(&expected.decisions) {
+                let auth_context = build_matrix_context(spec)?;
+                let resource_target =
+                    build_matrix_target(policy.expected_resource_type.clone(), spec)?;
+                let request = AuthorizationRequest {
+                    auth_context: &auth_context,
+                    action: policy.action.clone(),
+                    resource_target,
+                };
+                let actual =
+                    encode_decision(&authorizer.authorize_at(&request, fixture.now_unix_seconds));
+                assert_eq!(
+                    &actual, expected_decision,
+                    "action={} principal={} scope_kind={} roles={} owner={}",
+                    expected.action, spec.principal, spec.scope_kind, spec.roles, spec.owner
+                );
+            }
+        }
+        Ok(())
     }
 }
