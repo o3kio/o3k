@@ -1813,6 +1813,7 @@ dependencies = [
  "hpke",
  "jsonschema",
  "o3k-compute-agent",
+ "o3k-host-command",
  "o3k-provider-contract",
  "o3k-store",
  "openssl",
@@ -1941,6 +1942,7 @@ dependencies = [
  "http",
  "hyper-util",
  "o3k-domain",
+ "o3k-host-command",
  "o3k-image",
  "o3k-provider",
  "o3k-provider-contract",
@@ -1974,6 +1976,7 @@ dependencies = [
  "o3k-compute-agent",
  "o3k-console",
  "o3k-dhcp",
+ "o3k-host-command",
  "o3k-libvirt",
  "o3k-network",
  "o3k-provider",
@@ -2000,6 +2003,7 @@ dependencies = [
 name = "o3k-config-drive"
 version = "0.4.1-rc.2"
 dependencies = [
+ "o3k-host-command",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2048,6 +2052,7 @@ dependencies = [
 name = "o3k-dhcp"
 version = "0.4.1-rc.2"
 dependencies = [
+ "o3k-host-command",
  "serde",
  "serde_json",
  "thiserror",
@@ -2081,6 +2086,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "o3k-host-command"
+version = "0.4.1-rc.2"
+dependencies = [
+ "rustix 0.38.44",
+]
+
+[[package]]
 name = "o3k-identity"
 version = "0.4.1-rc.2"
 dependencies = [
@@ -2109,6 +2121,7 @@ version = "0.4.1-rc.2"
 dependencies = [
  "futures-util",
  "md-5",
+ "o3k-host-command",
  "o3k-kernel",
  "o3k-store",
  "rustix 0.38.44",
@@ -2155,6 +2168,7 @@ version = "0.4.1-rc.2"
 dependencies = [
  "async-trait",
  "chrono",
+ "o3k-host-command",
  "reqwest",
  "serde",
  "serde_json",
@@ -2200,6 +2214,7 @@ dependencies = [
  "fabric-plan",
  "o3k-dhcp",
  "o3k-domain",
+ "o3k-host-command",
  "o3k-kernel",
  "o3k-network-protocol",
  "o3k-store",
@@ -2218,6 +2233,7 @@ name = "o3k-network-bin"
 version = "0.4.1-rc.2"
 dependencies = [
  "o3k-domain",
+ "o3k-host-command",
  "o3k-network",
  "o3k-network-protocol",
  "o3k-store",
@@ -2342,6 +2358,7 @@ dependencies = [
  "async-trait",
  "hmac 0.12.1",
  "o3k-domain",
+ "o3k-host-command",
  "rustix 0.38.44",
  "serde",
  "serde_json",

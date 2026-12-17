@@ -15,13 +15,13 @@ use o3k_domain::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::process::Command;
 use std::{
     fmt,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 use thiserror::Error;
-use tokio::process::Command;
 
 pub fn storage_payload_fingerprint<T: Serialize>(payload: &T) -> Result<String, serde_json::Error> {
     let bytes = serde_json::to_vec(payload)?;
@@ -1309,20 +1309,31 @@ impl LvmCommandRunner for SystemLvmCommandRunner {
                 }
             });
             let task = tokio::spawn(async move {
-                let result = async {
-                    let output = Command::new(program)
-                        .kill_on_drop(true)
-                        .args(args)
-                        .output()
-                        .await
-                        .map_err(|_| LvmCommandError::Unavailable)?;
-                    Ok(LvmCommandOutput {
+                let result = tokio::task::spawn_blocking(move || {
+                    o3k_host_command::run(
+                        Command::new(program).args(args),
+                        o3k_host_command::CommandLimits::new(
+                            std::time::Duration::from_secs(30),
+                            1024 * 1024,
+                        ),
+                    )
+                })
+                .await
+                .map_err(|_| LvmCommandError::Failed)
+                .and_then(|result| match result {
+                    Ok(output) => Ok(LvmCommandOutput {
                         status: output.status.code().unwrap_or(1),
                         stdout: String::from_utf8(output.stdout)
                             .map_err(|_| LvmCommandError::Failed)?,
-                    })
-                }
-                .await;
+                    }),
+                    Err(error) if error.is_timeout() => Err(LvmCommandError::Timeout),
+                    Err(error)
+                        if error.kind() == o3k_host_command::BoundedCommandErrorKind::Spawn =>
+                    {
+                        Err(LvmCommandError::Unavailable)
+                    }
+                    Err(_) => Err(LvmCommandError::Failed),
+                });
                 let _ = sender.send(result);
             });
             tasks.push(Arc::new(tokio::sync::Mutex::new(Some(task))));

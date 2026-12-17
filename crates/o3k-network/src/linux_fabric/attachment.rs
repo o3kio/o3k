@@ -93,7 +93,7 @@ impl LinuxFabricAttachmentResolver {
         Self::with_command(
             root.into(),
             local_host.into(),
-            Arc::new(SystemLinuxFabricCommand),
+            Arc::new(SystemLinuxFabricCommand::new()),
         )
     }
 

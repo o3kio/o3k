@@ -10,6 +10,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+o3k-host-command = { path = "../o3k-host-command" }
 o3k-kernel = { path = "../o3k-kernel" }
 o3k-store = { path = "../o3k-store" }
 serde.workspace = true

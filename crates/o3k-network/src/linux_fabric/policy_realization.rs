@@ -213,7 +213,7 @@ impl StatefulPolicyProvider {
         let ownership = load_state(&root.join(STATE_FILE))?;
         Ok(Self {
             root,
-            command: Arc::new(SystemPolicyCommand { namespace: None }),
+            command: Arc::new(SystemPolicyCommand::new(None)),
             ownership,
         })
     }
@@ -230,9 +230,7 @@ impl StatefulPolicyProvider {
         let ownership = load_state(&root.join(STATE_FILE))?;
         Ok(Self {
             root,
-            command: Arc::new(SystemPolicyCommand {
-                namespace: Some(namespace.into()),
-            }),
+            command: Arc::new(SystemPolicyCommand::new(Some(namespace.into()))),
             ownership,
         })
     }

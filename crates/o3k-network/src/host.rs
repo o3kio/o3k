@@ -1686,7 +1686,7 @@ impl HostNetworkManager {
         config.validate()?;
         Ok(Self {
             config,
-            command: Arc::new(SystemNetworkCommand),
+            command: Arc::new(SystemNetworkCommand::new()),
             ownership: None,
             set_stable_bridge_mac: true,
             tap_access: None,
@@ -1710,7 +1710,7 @@ impl HostNetworkManager {
         validate_manifest(&config, &manifest)?;
         Ok(Self {
             config,
-            command: Arc::new(SystemNetworkCommand),
+            command: Arc::new(SystemNetworkCommand::new()),
             ownership: Some(Mutex::new(OwnershipStore { path, manifest })),
             set_stable_bridge_mac: true,
             tap_access: None,

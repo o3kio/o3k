@@ -21,12 +21,17 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
     process::Command,
+    time::Duration,
 };
 
 /// Expected PostgreSQL major version for the dump toolchain.
 pub const SUPPORTED_POSTGRES_MAJOR: &str = "16";
 /// Tool-generated entry types accepted for the exact-release schema.
 const ALLOWED_CONSTRAINT_TYPES: [&str; 2] = ["CONSTRAINT", "FK CONSTRAINT"];
+const PG_VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+const PG_DUMP_TIMEOUT: Duration = Duration::from_secs(1800);
+const PG_RESTORE_LIST_TIMEOUT: Duration = Duration::from_secs(300);
+const PG_RESTORE_LIST_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 /// Stable tool/classification failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,10 +72,11 @@ pub fn check_tool_versions() -> Result<ToolVersions, PgToolError> {
 }
 
 fn version_of(tool: &str) -> Result<String, PgToolError> {
-    let output = Command::new(tool)
-        .arg("--version")
-        .output()
-        .map_err(|_| PgToolError::new("pg-tool-unavailable"))?;
+    let output = o3k_host_command::run(
+        Command::new(tool).arg("--version"),
+        o3k_host_command::CommandLimits::new(PG_VERSION_TIMEOUT, 64 * 1024),
+    )
+    .map_err(|_| PgToolError::new("pg-tool-unavailable"))?;
     if !output.status.success() {
         return Err(PgToolError::new("pg-tool-unavailable"));
     }
@@ -94,9 +100,10 @@ pub fn run_pg_dump(database_url: &str, output: &Path) -> Result<u64, PgToolError
     if database_url.contains(char::is_whitespace) {
         return Err(PgToolError::new("database-url-invalid"));
     }
-    let status = Command::new("pg_dump")
-        // Never let an inherited PGPASSWORD participate: the reviewed URL has
-        // no password and argv is not secret storage.
+    let mut command = Command::new("pg_dump");
+    // Never let an inherited PGPASSWORD participate: the reviewed URL has
+    // no password and argv is not secret storage.
+    command
         .env_remove("PGPASSWORD")
         .arg("-Fc")
         .arg("--no-owner")
@@ -105,10 +112,19 @@ pub fn run_pg_dump(database_url: &str, output: &Path) -> Result<u64, PgToolError
         .arg("--file")
         .arg(output)
         .arg("--dbname")
-        .arg(database_url)
-        .status()
-        .map_err(|_| PgToolError::new("pg-dump-unavailable"))?;
-    if !status.success() {
+        .arg(database_url);
+    let command_output = o3k_host_command::run(
+        &mut command,
+        o3k_host_command::CommandLimits::new(PG_DUMP_TIMEOUT, 1024 * 1024),
+    )
+    .map_err(|error| {
+        if error.kind() == o3k_host_command::BoundedCommandErrorKind::Spawn {
+            PgToolError::new("pg-dump-unavailable")
+        } else {
+            PgToolError::new("pg-dump-failed")
+        }
+    })?;
+    if !command_output.status.success() {
         return Err(PgToolError::new("pg-dump-failed"));
     }
     let metadata = std::fs::symlink_metadata(output)
@@ -123,11 +139,17 @@ pub fn run_pg_dump(database_url: &str, output: &Path) -> Result<u64, PgToolError
 ///
 /// There is deliberately no `--dbname`; listing must not connect to a target.
 pub fn run_pg_restore_list(archive: &Path) -> Result<String, PgToolError> {
-    let output = Command::new("pg_restore")
-        .arg("--list")
-        .arg(archive)
-        .output()
-        .map_err(|_| PgToolError::new("pg-restore-unavailable"))?;
+    let output = o3k_host_command::run(
+        Command::new("pg_restore").arg("--list").arg(archive),
+        o3k_host_command::CommandLimits::new(PG_RESTORE_LIST_TIMEOUT, PG_RESTORE_LIST_MAX_BYTES),
+    )
+    .map_err(|error| {
+        if error.kind() == o3k_host_command::BoundedCommandErrorKind::Spawn {
+            PgToolError::new("pg-restore-unavailable")
+        } else {
+            PgToolError::new("pg-restore-list-failed")
+        }
+    })?;
     if !output.status.success() {
         return Err(PgToolError::new("pg-restore-list-failed"));
     }
@@ -464,14 +486,15 @@ pub mod restore_pg_validation {
     use sha2::{Digest, Sha256};
     use std::{
         fs::File,
-        io::{self, Read, Write},
+        io::{self, Read},
         path::Path,
-        process::{Command, Stdio},
+        process::Command,
+        time::Duration,
     };
 
     const STORAGE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
     const MAX_REPORT: usize = 8 * 1024 * 1024;
-    const TOOL_TIMEOUT: &str = "180";
+    const TOOL_TIMEOUT: Duration = Duration::from_secs(180);
     const CATALOG_SQL: &str = include_str!("restore_catalog.sql");
     const INIT: &str = r#"set -euo pipefail
 umask 077
@@ -768,17 +791,15 @@ exit 1
                 .args(args);
             run_bounded(command, input, limit)
         }
-        fn copy(&self, destination: &str, mut input: impl Read) -> Result<()> {
-            let mut child = Command::new("timeout")
+        fn copy(&self, destination: &str, input: impl Read + Send + 'static) -> Result<()> {
+            let mut command = Command::new("docker");
+            command
                 .env_clear()
                 .env(
                     "PATH",
                     "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                 )
                 .args([
-                    "--signal=KILL",
-                    TOOL_TIMEOUT,
-                    "docker",
                     "exec",
                     "-i",
                     "--user=65534:65534",
@@ -788,34 +809,18 @@ exit 1
                     r#"umask 077; cat > "$1""#,
                     "copy",
                     destination,
-                ])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|_| ValidationError::new("validation-tool-unavailable"))?;
-            let result = (|| {
-                let mut stdin = child
-                    .stdin
-                    .take()
-                    .ok_or_else(|| ValidationError::new("validation-copy-failed"))?;
-                io::copy(&mut input, &mut stdin)
-                    .map_err(|_| ValidationError::new("validation-copy-failed"))?;
-                drop(stdin);
-                if !child
-                    .wait()
-                    .map_err(|_| ValidationError::new("validation-copy-failed"))?
-                    .success()
-                {
-                    return Err(ValidationError::new("validation-copy-failed"));
-                }
+                ]);
+            let output = o3k_host_command::run_with_stdin(
+                &mut command,
+                input,
+                o3k_host_command::CommandLimits::new(TOOL_TIMEOUT, 64 * 1024),
+            )
+            .map_err(|_| ValidationError::new("validation-copy-failed"))?;
+            if output.status.success() {
                 Ok(())
-            })();
-            if result.is_err() {
-                let _ = child.kill();
-                let _ = child.wait();
+            } else {
+                Err(ValidationError::new("validation-copy-failed"))
             }
-            result
         }
         fn dump(&self) -> Result<Vec<u8>> {
             self.run(
@@ -950,68 +955,45 @@ exit 1
         }
     }
     fn run_output(command: &mut Command, limit: usize) -> Result<Vec<u8>> {
-        let mut wrapped = Command::new(command.get_program());
-        wrapped.args(command.get_args());
-        run_bounded(wrapped, None, limit)
+        run_bounded_command(command, None, limit)
     }
-    fn run_bounded(command: Command, input: Option<&[u8]>, limit: usize) -> Result<Vec<u8>> {
-        let mut wrapped = Command::new("timeout");
+    fn run_bounded(mut command: Command, input: Option<&[u8]>, limit: usize) -> Result<Vec<u8>> {
+        run_bounded_command(&mut command, input, limit)
+    }
+    fn run_bounded_command(
+        command: &mut Command,
+        input: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Vec<u8>> {
         // No libpq/Docker host/config injection from inherited operator environment.
-        wrapped
-            .env_clear()
-            .env(
-                "PATH",
-                "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-            )
-            .args(["--signal=KILL", TOOL_TIMEOUT])
-            .arg(command.get_program())
-            .args(command.get_args());
-        let mut child = wrapped
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| ValidationError::new("validation-tool-unavailable"))?;
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| ValidationError::new("validation-tool-failed"))?;
-        // Drain concurrently while bounded input is written to avoid pipe deadlock.
-        let mut stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| ValidationError::new("validation-tool-failed"))?;
-        let reader = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stdout
-                .by_ref()
-                .take((limit + 1) as u64)
-                .read_to_end(&mut bytes)
-                .map(|_| bytes)
-        });
-        let written = input.map_or(Ok(()), |bytes| stdin.write_all(bytes));
-        drop(stdin);
-        let bytes = match reader.join() {
-            Ok(Ok(bytes)) => bytes,
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(ValidationError::new("validation-tool-failed"));
-            }
+        command.env_clear().env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        );
+        let limits = o3k_host_command::CommandLimits::new(TOOL_TIMEOUT, limit);
+        let result = match input {
+            Some(bytes) => o3k_host_command::run_with_input(command, bytes, limits),
+            None => o3k_host_command::run(command, limits),
         };
-        if written.is_err() || bytes.len() > limit {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(ValidationError::new("validation-output-limit"));
+        match result {
+            Ok(output) if output.status.success() => Ok(output.stdout),
+            Ok(_) => Err(ValidationError::new("validation-execution-rejected")),
+            Err(error) => match error.kind() {
+                o3k_host_command::BoundedCommandErrorKind::Spawn => {
+                    Err(ValidationError::new("validation-tool-unavailable"))
+                }
+                o3k_host_command::BoundedCommandErrorKind::OutputLimit
+                | o3k_host_command::BoundedCommandErrorKind::Input => {
+                    Err(ValidationError::new("validation-output-limit"))
+                }
+                o3k_host_command::BoundedCommandErrorKind::Timeout => {
+                    Err(ValidationError::new("validation-execution-rejected"))
+                }
+                o3k_host_command::BoundedCommandErrorKind::Io => {
+                    Err(ValidationError::new("validation-tool-failed"))
+                }
+            },
         }
-        if !child
-            .wait()
-            .map_err(|_| ValidationError::new("validation-tool-failed"))?
-            .success()
-        {
-            return Err(ValidationError::new("validation-execution-rejected"));
-        }
-        Ok(bytes)
     }
 
     #[cfg(test)]

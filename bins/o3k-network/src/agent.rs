@@ -671,6 +671,27 @@ mod tests {
         observations: Arc<AtomicUsize>,
     }
 
+    struct HangingFakeIpRealizer {
+        ip_binary: std::path::PathBuf,
+        limits: o3k_host_command::CommandLimits,
+    }
+
+    impl NetworkPlanRealizer for HangingFakeIpRealizer {
+        type Error = String;
+
+        fn realize(&mut self, _plan: &o3k_network::NodeNetworkPlan) -> Result<(), Self::Error> {
+            let mut command = std::process::Command::new(&self.ip_binary);
+            command.args(["-j", "link", "show"]);
+            o3k_host_command::run(&mut command, self.limits)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
+
+        fn remove(&mut self, plan: &o3k_network::NodeNetworkPlan) -> Result<(), Self::Error> {
+            self.realize(plan)
+        }
+    }
+
     impl NetworkPlanRealizer for ObservingRealizer {
         type Error = &'static str;
 
@@ -1329,6 +1350,143 @@ mod tests {
             .is_err()
         );
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn hanging_fake_ip_reports_timeout_as_unknown_outcome_and_stays_responsive() {
+        use std::{
+            os::unix::fs::PermissionsExt,
+            time::{Duration, Instant},
+        };
+
+        let root = std::env::temp_dir().join(format!("o3k-network-timeout-{}", Uuid::now_v7()));
+        let fake_dir = std::env::temp_dir().join(format!("o3k-network-fake-ip-{}", Uuid::now_v7()));
+        fs::create_dir_all(&fake_dir).expect("fake binary dir");
+        let marker = fake_dir.join("entered");
+        let fake_ip = fake_dir.join("ip");
+        fs::write(
+            &fake_ip,
+            format!("#!/bin/sh\n: > '{}'\nexec sleep 30\n", marker.display()),
+        )
+        .expect("fake ip script");
+        let mut permissions = fs::metadata(&fake_ip)
+            .expect("fake ip metadata")
+            .permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&fake_ip, permissions).expect("fake ip permissions");
+
+        let service = NetworkAgentService::new_dynamic(
+            NetworkPlanExecutor::open(
+                &root,
+                NetworkAgentIdentity {
+                    agent_id: "agent-a".into(),
+                    agent_epoch: "epoch-1".into(),
+                },
+                NetworkControllerLease {
+                    controller_id: "bootstrap".into(),
+                    controller_epoch: "bootstrap".into(),
+                    fencing_token: 0,
+                },
+            )
+            .expect("executor"),
+            HangingFakeIpRealizer {
+                ip_binary: fake_ip,
+                limits: o3k_host_command::CommandLimits::new(Duration::from_millis(800), 64 * 1024),
+            },
+        )
+        .expect("dynamic service");
+        let expiry = now_ms().expect("clock") + 60_000;
+        service
+            .accept_lease(&lease("controller-a", "epoch-a", 2, expiry))
+            .expect("lease");
+        service
+            .register(&proto::Register {
+                agent_id: "agent-a".into(),
+                agent_epoch: "epoch-1".into(),
+            })
+            .expect("register");
+        let operation_id = Uuid::now_v7();
+        let deadline_unix_ms = now_ms().expect("clock") + 60_000;
+        let mut plan = o3k_network::NodeNetworkPlan {
+            schema_version: 1,
+            plan_id: Uuid::now_v7(),
+            node_id: "agent-a".into(),
+            operation_id,
+            deadline_unix_ms,
+            resource_generations: BTreeMap::new(),
+            intents: Vec::new(),
+            fabric: None,
+            gateway: None,
+            fingerprint_sha256: String::new(),
+        };
+        plan.fingerprint_sha256 =
+            o3k_network::canonical_plan_fingerprint(&plan).expect("fingerprint");
+        let command = proto::NetworkCommand {
+            command_id: Uuid::now_v7().to_string(),
+            operation_id: operation_id.to_string(),
+            idempotency_key: "fake-ip-timeout".into(),
+            agent_id: "agent-a".into(),
+            agent_epoch: "epoch-1".into(),
+            controller_id: "controller-a".into(),
+            controller_epoch: "epoch-a".into(),
+            fencing_token: 2,
+            deadline_unix_ms,
+            plan_json: serde_json::to_string(&plan).expect("plan json"),
+            remove: false,
+        };
+        let started = Instant::now();
+        let service_thread = service.clone();
+        let command_thread = command.clone();
+        let operation = std::thread::spawn(move || service_thread.execute(&command_thread));
+        let marker_deadline = Instant::now() + Duration::from_secs(2);
+        while !marker.exists() {
+            assert!(
+                Instant::now() < marker_deadline,
+                "fake ip never started before the deadline"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!operation.is_finished());
+
+        let observe_started = Instant::now();
+        let observation = service
+            .observe(&ObserveCommand {
+                command_id: command.command_id.clone(),
+            })
+            .expect("running observation");
+        assert_eq!(observation.status, "running");
+        assert!(observe_started.elapsed() < Duration::from_millis(200));
+
+        let control_started = Instant::now();
+        service
+            .accept_lease(&lease(
+                "controller-b",
+                "epoch-b",
+                3,
+                now_ms().expect("clock") + 60_000,
+            ))
+            .expect("takeover while fake ip hangs");
+        assert!(control_started.elapsed() < Duration::from_millis(200));
+
+        let result = operation
+            .join()
+            .expect("provider worker")
+            .expect("timeout is returned as an unknown result");
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(result.status, "unknown");
+        assert!(!result.replayed);
+        assert_eq!(result.error_code, "host_command_timed_out");
+        assert!(!result.error_code.contains("sleep"));
+        assert!(!result.error_code.contains('/'));
+
+        let observed = service
+            .observe(&ObserveCommand {
+                command_id: command.command_id.clone(),
+            })
+            .expect("post-timeout observation");
+        assert_eq!(observed.status, "unknown");
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(fake_dir);
     }
 
     #[test]

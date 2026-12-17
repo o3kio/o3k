@@ -1,5 +1,9 @@
 use super::AgentError;
-use std::time::Duration;
+use o3k_host_command::{BoundedCommandErrorKind, CommandLimits, run};
+use std::{process::Command, time::Duration};
+
+const ISCSI_COMMAND_LIMITS: CommandLimits =
+    CommandLimits::new(Duration::from_secs(30), 1024 * 1024);
 
 fn read_hostname() -> String {
     std::fs::read_to_string("/etc/hostname")
@@ -10,7 +14,10 @@ fn read_hostname() -> String {
 }
 
 fn read_first_ip() -> String {
-    match std::process::Command::new("hostname").arg("-I").output() {
+    match run(
+        Command::new("hostname").arg("-I"),
+        CommandLimits::with_default_output(Duration::from_secs(5)),
+    ) {
         Ok(output) if output.status.success() => {
             let stdout = String::from_utf8_lossy(&output.stdout);
             stdout
@@ -76,46 +83,14 @@ pub(super) fn iscsi_login(
     // The node record must exist before CHAP settings can be applied. Show
     // the node first (os-brick tolerates "no records found") and create the
     // record only when it is absent.
-    let node_show = iscsiadm_command()
-        .args(["--mode", "node", "-T", target_iqn, "-p", target_portal])
-        .output();
+    let mut show_command = iscsiadm_command();
+    show_command.args(["--mode", "node", "-T", target_iqn, "-p", target_portal]);
+    let node_show = run(&mut show_command, ISCSI_COMMAND_LIMITS);
     match node_show {
         Ok(output) if output.status.success() => {}
         Ok(_) | Err(_) => {
-            let node_new = iscsiadm_command()
-                .args([
-                    "--mode",
-                    "node",
-                    "-T",
-                    target_iqn,
-                    "-p",
-                    target_portal,
-                    "--op",
-                    "new",
-                ])
-                .output();
-            match node_new {
-                Ok(output) if output.status.success() => {}
-                Ok(_) => {
-                    // The redacted-message contract forbids raw command
-                    // output: iscsiadm stderr can disclose target details.
-                    tracing::debug!("iscsi node create command exited unsuccessfully");
-                    return Err(AgentError::Protocol("iscsi node create failed".to_owned()));
-                }
-                Err(_) => {
-                    return Err(AgentError::Protocol(
-                        "iscsiadm is not available; iscsi connector is unsupported on this host"
-                            .to_owned(),
-                    ));
-                }
-            }
-        }
-    }
-    if let Some((username, password)) = chap_auth {
-        // Apply CHAP to the node session before login. Credentials are passed
-        // as arguments and never logged or echoed into errors.
-        let update = iscsiadm_command()
-            .args([
+            let mut new_command = iscsiadm_command();
+            new_command.args([
                 "--mode",
                 "node",
                 "-T",
@@ -123,43 +98,89 @@ pub(super) fn iscsi_login(
                 "-p",
                 target_portal,
                 "--op",
-                "update",
-                "-n",
-                "node.session.auth.authmethod",
-                "-v",
-                "CHAP",
-                "-n",
-                "node.session.auth.username",
-                "-v",
-                username,
-                "-n",
-                "node.session.auth.password",
-                "-v",
-                password,
-            ])
-            .output();
-        match update {
-            Ok(output) if output.status.success() => {}
-            Ok(_) => {
-                tracing::debug!("iscsi CHAP update command exited unsuccessfully");
-                return Err(AgentError::Protocol("iscsi CHAP update failed".to_owned()));
-            }
-            Err(_) => {
-                return Err(AgentError::Protocol("iscsiadm is not available".to_owned()));
+                "new",
+            ]);
+            match run(&mut new_command, ISCSI_COMMAND_LIMITS) {
+                Ok(output) if output.status.success() => {}
+                Ok(_) => {
+                    // The redacted-message contract forbids raw command
+                    // output: iscsiadm stderr can disclose target details.
+                    tracing::debug!("iscsi node create command exited unsuccessfully");
+                    return Err(AgentError::Protocol("iscsi node create failed".to_owned()));
+                }
+                Err(error) if error.kind() == BoundedCommandErrorKind::Spawn => {
+                    return Err(AgentError::Protocol(
+                        "iscsiadm is not available; iscsi connector is unsupported on this host"
+                            .to_owned(),
+                    ));
+                }
+                Err(error) if error.is_timeout() => {
+                    return Err(AgentError::Protocol(
+                        "iscsi node create timed out".to_owned(),
+                    ));
+                }
+                Err(_) => {
+                    return Err(AgentError::Protocol("iscsi node create failed".to_owned()));
+                }
             }
         }
     }
-    let login = iscsiadm_command()
-        .args([
+    if let Some((username, password)) = chap_auth {
+        // Apply CHAP to the node session before login. Credentials are passed
+        // as arguments and never logged or echoed into errors.
+        let mut update_command = iscsiadm_command();
+        update_command.args([
             "--mode",
             "node",
             "-T",
             target_iqn,
             "-p",
             target_portal,
-            "--login",
-        ])
-        .output();
+            "--op",
+            "update",
+            "-n",
+            "node.session.auth.authmethod",
+            "-v",
+            "CHAP",
+            "-n",
+            "node.session.auth.username",
+            "-v",
+            username,
+            "-n",
+            "node.session.auth.password",
+            "-v",
+            password,
+        ]);
+        match run(&mut update_command, ISCSI_COMMAND_LIMITS) {
+            Ok(output) if output.status.success() => {}
+            Ok(_) => {
+                tracing::debug!("iscsi CHAP update command exited unsuccessfully");
+                return Err(AgentError::Protocol("iscsi CHAP update failed".to_owned()));
+            }
+            Err(error) if error.kind() == BoundedCommandErrorKind::Spawn => {
+                return Err(AgentError::Protocol("iscsiadm is not available".to_owned()));
+            }
+            Err(error) if error.is_timeout() => {
+                return Err(AgentError::Protocol(
+                    "iscsi CHAP update timed out".to_owned(),
+                ));
+            }
+            Err(_) => {
+                return Err(AgentError::Protocol("iscsi CHAP update failed".to_owned()));
+            }
+        }
+    }
+    let mut login_command = iscsiadm_command();
+    login_command.args([
+        "--mode",
+        "node",
+        "-T",
+        target_iqn,
+        "-p",
+        target_portal,
+        "--login",
+    ]);
+    let login = run(&mut login_command, ISCSI_COMMAND_LIMITS);
     match login {
         // Exit 15 means the session already exists, which is a successful
         // login (os-brick behavior).
@@ -171,9 +192,9 @@ pub(super) fn iscsi_login(
                 .find_map(|line| line.split("with session").nth(1))
                 .map(|value| value.trim().to_owned());
             for _ in 0..10 {
-                let device = iscsiadm_command()
-                    .args(["--mode", "session", "-P", "3"])
-                    .output()
+                let mut session_command = iscsiadm_command();
+                session_command.args(["--mode", "session", "-P", "3"]);
+                let device = run(&mut session_command, ISCSI_COMMAND_LIMITS)
                     .ok()
                     .map(|output| String::from_utf8_lossy(&output.stdout).to_string())
                     .unwrap_or_default();
@@ -199,7 +220,13 @@ pub(super) fn iscsi_login(
             );
             Err(AgentError::Protocol("iscsi login failed".to_owned()))
         }
-        Err(_) => Err(AgentError::Protocol("iscsiadm is not available".to_owned())),
+        Err(error) if error.kind() == BoundedCommandErrorKind::Spawn => {
+            Err(AgentError::Protocol("iscsiadm is not available".to_owned()))
+        }
+        Err(error) if error.is_timeout() => Err(AgentError::Protocol(
+            "iscsi login timed out; outcome unknown".to_owned(),
+        )),
+        Err(_) => Err(AgentError::Protocol("iscsi login failed".to_owned())),
     }
 }
 
@@ -246,9 +273,9 @@ pub(super) fn discover_iscsi_device(session_output: &str, target_iqn: &str) -> O
 
 pub(super) fn iscsi_logout(target_iqn: &str, target_portal: &str) -> Result<(), AgentError> {
     let _ = target_portal;
-    let logout = iscsiadm_command()
-        .args(["--mode", "node", "-T", target_iqn, "--logout"])
-        .output();
+    let mut logout_command = iscsiadm_command();
+    logout_command.args(["--mode", "node", "-T", target_iqn, "--logout"]);
+    let logout = run(&mut logout_command, ISCSI_COMMAND_LIMITS);
     match logout {
         Ok(output) if output.status.success() => Ok(()),
         Ok(_) => Ok(()),

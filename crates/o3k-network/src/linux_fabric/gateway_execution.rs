@@ -1,5 +1,6 @@
-use std::io;
-use std::process::Command;
+use super::HOST_NETWORK_COMMAND_LIMITS;
+use o3k_host_command::{CommandLimits, run};
+use std::{io, process::Command};
 
 pub(crate) trait LinuxGatewayCommand: Send + Sync {
     fn output(&self, program: &str, args: &[&str]) -> io::Result<(bool, String)>;
@@ -13,11 +14,21 @@ pub(crate) trait LinuxGatewayCommand: Send + Sync {
     }
 }
 
-pub(crate) struct SystemLinuxGatewayCommand;
+pub(crate) struct SystemLinuxGatewayCommand {
+    limits: CommandLimits,
+}
+
+impl SystemLinuxGatewayCommand {
+    pub(crate) fn new() -> Self {
+        Self {
+            limits: HOST_NETWORK_COMMAND_LIMITS,
+        }
+    }
+}
 
 impl LinuxGatewayCommand for SystemLinuxGatewayCommand {
     fn output(&self, program: &str, args: &[&str]) -> io::Result<(bool, String)> {
-        let output = Command::new(program).args(args).output()?;
+        let output = run(Command::new(program).args(args), self.limits).map_err(io::Error::from)?;
         Ok((
             output.status.success(),
             String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -25,15 +36,18 @@ impl LinuxGatewayCommand for SystemLinuxGatewayCommand {
     }
 
     fn run(&self, program: &str, args: &[&str]) -> io::Result<bool> {
-        Ok(Command::new(program).args(args).status()?.success())
+        let output = run(Command::new(program).args(args), self.limits).map_err(io::Error::from)?;
+        Ok(output.status.success())
     }
 
     fn gateway_marker(&self, namespace: &str, table: &str) -> io::Result<Option<String>> {
-        let output = Command::new("ip")
-            .args([
+        let output = run(
+            Command::new("ip").args([
                 "netns", "exec", namespace, "nft", "list", "table", "ip", table,
-            ])
-            .output()?;
+            ]),
+            self.limits,
+        )
+        .map_err(io::Error::from)?;
         if !output.status.success() {
             return Ok(None);
         }

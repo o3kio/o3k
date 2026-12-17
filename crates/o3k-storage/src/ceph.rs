@@ -13,9 +13,8 @@ use crate::{
 use async_trait::async_trait;
 use o3k_domain::{SnapshotConsistency, StorageCapabilities, StorageProviderReference};
 use serde::Deserialize;
-use std::{fmt, sync::Arc, time::Duration};
+use std::{fmt, process::Command, sync::Arc, time::Duration};
 use thiserror::Error;
-use tokio::{process::Command, time::timeout};
 
 const OWNER_KEY: &str = "o3k.owner";
 
@@ -119,13 +118,24 @@ impl CephCommandRunner for SystemCephCommandRunner {
         program: &str,
         args: &[String],
     ) -> Result<CephCommandOutput, CephCommandError> {
-        let output = timeout(
-            Duration::from_secs(30),
-            Command::new(program).args(args).output(),
-        )
+        let program = program.to_owned();
+        let args = args.to_vec();
+        let result = tokio::task::spawn_blocking(move || {
+            o3k_host_command::run(
+                Command::new(program).args(args),
+                o3k_host_command::CommandLimits::new(Duration::from_secs(30), 1024 * 1024),
+            )
+        })
         .await
-        .map_err(|_| CephCommandError::Timeout)?
-        .map_err(|_| CephCommandError::Unavailable)?;
+        .map_err(|_| CephCommandError::Failed)?;
+        let output = match result {
+            Ok(output) => output,
+            Err(error) if error.is_timeout() => return Err(CephCommandError::Timeout),
+            Err(error) if error.kind() == o3k_host_command::BoundedCommandErrorKind::Spawn => {
+                return Err(CephCommandError::Unavailable);
+            }
+            Err(_) => return Err(CephCommandError::Failed),
+        };
         Ok(CephCommandOutput {
             status: output.status.code().unwrap_or(1),
             stdout: String::from_utf8(output.stdout).map_err(|_| CephCommandError::Failed)?,

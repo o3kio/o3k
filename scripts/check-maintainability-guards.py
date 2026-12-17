@@ -339,7 +339,8 @@ APPROVED_HOST_EXECUTION_PATHS = {
     "bins/o3k/src/backup_pg_dump.rs",
     "bins/o3k-compute/src/iscsi.rs",
     "crates/o3k-config-drive/src/lib.rs",
-    "crates/o3k-dhcp/src/lib.rs",
+    "crates/o3k-dhcp/src",
+    "crates/o3k-host-command/src",
     "crates/o3k-image/src/execution.rs",
     "crates/o3k-network/src/linux_fabric",
     "crates/o3k-storage/src/ceph.rs",
@@ -352,6 +353,29 @@ APPROVED_HOST_EXECUTION_PATHS = {
     "crates/o3k-compute-agent/src",
     "crates/o3k-console/src",
 }
+
+# The helper crate is the only place allowed to own raw process lifecycle
+# calls. Every other approved adapter must route command execution through it
+# (or through the approved sys wrapper that delegates to it).
+BOUNDED_HOST_COMMAND_PATH = "crates/o3k-host-command/src"
+
+# Long-lived daemons are not request/response commands and cannot be bounded by
+# an output-capturing deadline. The dnsmasq supervisor owns the child lifecycle
+# explicitly and documents that fact with the marker below.
+LONG_LIVED_PROCESS_EXCEPTION_PATHS = {
+    "crates/o3k-dhcp/src",
+}
+LONG_LIVED_PROCESS_MARKER = "// o3k-host-command: long-lived process exception"
+
+DIRECT_PROCESS_TERMINAL_PATTERN = re.compile(
+    r"\.\s*(?:output|status|spawn|wait|wait_with_output)\s*\(\s*\)"
+)
+BOUNDED_HOST_COMMAND_REFERENCE = re.compile(
+    r"\bo3k_host_command\b|\brun_bounded(?:_with_timeout)?\s*\("
+)
+PROCESS_COMMAND_CONSTRUCTION = re.compile(
+    r"(?<![A-Za-z0-9_])Command::new\s*\(|\b(?:std|tokio)::process::Command\b"
+)
 
 
 def check_host_command_boundary(files: list[Path]) -> list[str]:
@@ -418,6 +442,57 @@ def check_host_command_boundary(files: list[Path]) -> list[str]:
                             "  Host execution belongs in an explicit execution adapter."
                         )
                     break
+
+        if not approved:
+            continue
+        if _path_is_or_below(rel, BOUNDED_HOST_COMMAND_PATH):
+            continue
+
+        # Approved adapters may construct argv-only Commands, but must not
+        # invoke raw process terminal APIs directly. A long-lived process may
+        # opt out only inside a documented exception path with the explicit
+        # marker near the lifecycle call.
+        for match in DIRECT_PROCESS_TERMINAL_PATTERN.finditer(code):
+            match_lines = _match_lines(code, match)
+            line_number = match_lines.start
+            if any(
+                _path_is_or_below(rel, exception_path)
+                for exception_path in LONG_LIVED_PROCESS_EXCEPTION_PATHS
+            ):
+                window_start = max(1, line_number - 14)
+                window = "\n".join(
+                    production_lines[window_start - 1 : line_number]
+                )
+                if LONG_LIVED_PROCESS_MARKER in window:
+                    continue
+            errors.append(
+                f"HOST EXECUTION ARCHITECTURE VIOLATION: {rel}:{line_number}\n"
+                "  command: direct process lifecycle call outside bounded host-command helper\n"
+                f"  code: {match.group(0).strip()}\n"
+                "  Use crates/o3k-host-command (timeout, bounded output, kill/reap, "
+                "redacted errors), or document a long-lived process exception."
+            )
+
+        if not BOUNDED_HOST_COMMAND_REFERENCE.search(code):
+            for match in PROCESS_COMMAND_CONSTRUCTION.finditer(code):
+                line_number = _match_lines(code, match).start
+                if any(
+                    _path_is_or_below(rel, exception_path)
+                    for exception_path in LONG_LIVED_PROCESS_EXCEPTION_PATHS
+                ):
+                    window_start = max(1, line_number - 14)
+                    window = "\n".join(
+                        production_lines[window_start - 1 : line_number]
+                    )
+                    if LONG_LIVED_PROCESS_MARKER in window:
+                        continue
+                errors.append(
+                    f"HOST EXECUTION ARCHITECTURE VIOLATION: {rel}:{line_number}\n"
+                    "  command: process Command constructed without bounded host-command helper\n"
+                    "  Route every production command through crates/o3k-host-command "
+                    "so a timeout and bounded output capture are enforced."
+                )
+                break
     return errors
 
 

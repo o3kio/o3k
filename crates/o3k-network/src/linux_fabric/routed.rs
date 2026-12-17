@@ -43,7 +43,7 @@ impl LinuxRoutedProvider {
         Ok(Self {
             config,
             root,
-            command: Arc::new(SystemRoutedCommand),
+            command: Arc::new(SystemRoutedCommand::new()),
             ownership,
         })
     }

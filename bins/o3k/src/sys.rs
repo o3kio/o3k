@@ -12,8 +12,8 @@ use async_trait::async_trait;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 /// Bound on any single host command.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -31,17 +31,9 @@ pub(crate) struct CommandOutcome {
     pub(crate) completed: bool,
 }
 
-/// Reads a byte stream to its end, ignoring read errors (the exit status and
-/// partial output are what the caller judges).
-fn read_all(mut reader: impl Read) -> Vec<u8> {
-    let mut buffer = Vec::new();
-    let _ = reader.read_to_end(&mut buffer);
-    buffer
-}
-
-/// Runs a host command with a bounded wait. On timeout the child is killed
-/// and the outcome is marked incomplete. A missing binary reports an
-/// [`std::io::ErrorKind::NotFound`] spawn error to the caller.
+/// Runs a host command with a bounded wait. On timeout the process group is
+/// killed and reaped and the outcome is marked incomplete. A missing binary
+/// reports an [`std::io::ErrorKind::NotFound`] spawn error to the caller.
 pub(crate) fn run_bounded(command: &mut Command) -> std::io::Result<CommandOutcome> {
     run_bounded_with_timeout(command, COMMAND_TIMEOUT)
 }
@@ -52,40 +44,23 @@ pub(crate) fn run_bounded_with_timeout(
     command: &mut Command,
     timeout: Duration,
 ) -> std::io::Result<CommandOutcome> {
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait()? {
-            Some(status) => {
-                let stdout = child.stdout.take().map(read_all);
-                let stderr = child.stderr.take().map(read_all);
-                return Ok(CommandOutcome {
-                    output: std::process::Output {
-                        status,
-                        stdout: stdout.unwrap_or_default(),
-                        stderr: stderr.unwrap_or_default(),
-                    },
-                    completed: true,
-                });
-            }
-            None if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Ok(CommandOutcome {
-                    output: std::process::Output {
-                        status: std::process::ExitStatus::default(),
-                        stdout: Vec::new(),
-                        stderr: Vec::new(),
-                    },
-                    completed: false,
-                });
-            }
-            None => std::thread::sleep(Duration::from_millis(20)),
-        }
+    match o3k_host_command::run(
+        command,
+        o3k_host_command::CommandLimits::new(timeout, o3k_host_command::DEFAULT_MAX_OUTPUT_BYTES),
+    ) {
+        Ok(output) => Ok(CommandOutcome {
+            output,
+            completed: true,
+        }),
+        Err(error) if error.is_timeout() => Ok(CommandOutcome {
+            output: std::process::Output {
+                status: std::process::ExitStatus::default(),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            },
+            completed: false,
+        }),
+        Err(error) => Err(error.into()),
     }
 }
 

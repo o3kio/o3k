@@ -10,6 +10,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+o3k-host-command = { path = "../o3k-host-command" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -8,8 +8,9 @@ use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Command,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use openssl::{
@@ -224,38 +225,18 @@ impl EnrollmentSigner for RootHelperEnrollmentSigner {
         if request.len() > 1024 * 1024 {
             return Err("signer request too large".to_owned());
         }
-        let mut child = Command::new(&self.command)
-            .arg("sign-csr")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| "cannot start enrollment signer".to_owned())?;
-        use std::io::Write;
-        child
-            .stdin
-            .take()
-            .ok_or_else(|| "signer stdin unavailable".to_owned())?
-            .write_all(&request)
-            .map_err(|_| "cannot send signer request".to_owned())?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while child
-            .try_wait()
-            .map_err(|_| "signer failed".to_owned())?
-            .is_none()
-        {
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill();
-                return Err("signer timed out".to_owned());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        }
-        let output = child
-            .wait_with_output()
-            .map_err(|_| "signer failed".to_owned())?;
-        if output.stdout.len() > 1024 * 1024 {
-            return Err("signer response too large".to_owned());
-        }
+        let output = o3k_host_command::run_with_input(
+            Command::new(&self.command).arg("sign-csr"),
+            &request,
+            o3k_host_command::CommandLimits::new(Duration::from_secs(10), 1024 * 1024),
+        )
+        .map_err(|error| match error.kind() {
+            o3k_host_command::BoundedCommandErrorKind::Timeout => "signer timed out",
+            o3k_host_command::BoundedCommandErrorKind::OutputLimit => "signer response too large",
+            o3k_host_command::BoundedCommandErrorKind::Spawn => "cannot start enrollment signer",
+            o3k_host_command::BoundedCommandErrorKind::Input
+            | o3k_host_command::BoundedCommandErrorKind::Io => "signer failed",
+        })?;
         if !output.status.success() {
             return Err("signer rejected request".to_owned());
         }

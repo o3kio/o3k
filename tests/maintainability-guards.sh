@@ -291,12 +291,30 @@ check_fixture "approved PostgreSQL persistence" 0 "" \
 echo "Test 32a: approved PostgreSQL execution capabilities -> ACCEPT"
 check_fixture "approved PostgreSQL execution capabilities" 0 "" \
     $'use sqlx::Executor;\nfn z_query() { let _ = sqlx::query_builder::QueryBuilder::new("SELECT 1"); }' "crates/o3k-store/src/postgres"
-echo "Test 33: approved Linux Network execution -> ACCEPT"
+echo "Test 33: approved Linux Network execution through bounded helper -> ACCEPT"
 check_fixture "approved Linux Network execution" 0 "" \
-    'pub fn z_run() { let _ = std::process::Command::new("ip"); }' "crates/o3k-network/src/linux_fabric"
+    $'use o3k_host_command::run;\npub fn z_run() { let mut command = std::process::Command::new("ip"); let _ = run(&mut command, o3k_host_command::CommandLimits::default()); }' "crates/o3k-network/src/linux_fabric"
 echo "Test 33a: shell alias remains forbidden in approved execution -> FAIL"
 check_fixture "shell alias in approved execution" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
-    $'use std::process::Command as HostCommand;\npub fn z_run() { let _ = HostCommand::new("sh").arg("-c"); }' "crates/o3k-network/src/linux_fabric"
+    $'use o3k_host_command::run;\nuse std::process::Command as HostCommand;\npub fn z_run() { let mut command = HostCommand::new("sh").arg("-c"); let _ = run(&mut command, o3k_host_command::CommandLimits::default()); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33b: direct process output in approved adapter -> FAIL"
+check_fixture "direct process output in approved adapter" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use o3k_host_command::run;\npub fn z_run() { let _ = std::process::Command::new("ip").arg("link").output(); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33c: direct process spawn in approved adapter -> FAIL"
+check_fixture "direct process spawn in approved adapter" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use o3k_host_command::run;\npub fn z_run() { let _ = std::process::Command::new("ip").arg("link").spawn(); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33d: approved adapter Command without bounded helper -> FAIL"
+check_fixture "approved adapter Command without bounded helper" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    'pub fn z_run() { let _ = std::process::Command::new("ip"); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33e: documented long-lived dnsmasq exception -> ACCEPT"
+check_fixture "documented long-lived dnsmasq exception" 0 "" \
+    $'pub fn z_launch() {\n    // o3k-host-command: long-lived process exception. Supervisor owns child lifecycle.\n    let mut child = std::process::Command::new("dnsmasq");\n    let _ = child.spawn();\n    let _ = child.wait();\n}' "crates/o3k-dhcp/src"
+echo "Test 33f: long-lived marker outside exception path -> FAIL"
+check_fixture "long-lived marker outside exception path" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use o3k_host_command::run;\npub fn z_launch() {\n    // o3k-host-command: long-lived process exception.\n    let mut child = std::process::Command::new("dnsmasq");\n    let _ = child.spawn();\n}' "crates/o3k-network/src/linux_fabric"
+echo "Test 33g: long-lived marker missing in exception path -> FAIL"
+check_fixture "long-lived marker missing in exception path" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'pub fn z_launch() { let mut child = std::process::Command::new("dnsmasq"); let _ = child.spawn(); }' "crates/o3k-dhcp/src"
 
 echo "Test 34: test-only file -> ACCEPT"
 TEST_FIXTURE_DIR="$REPO_ROOT/tests/z_guard_fixtures"

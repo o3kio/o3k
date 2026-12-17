@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
+o3k-host-command = { path = "../o3k-host-command" }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
