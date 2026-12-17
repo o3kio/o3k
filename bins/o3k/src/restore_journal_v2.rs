@@ -44,12 +44,14 @@ pub const JOURNAL_V2_PUBLICATION_MARKER: &str = "restore-journal-v2.marker";
 pub const JOURNAL_V2_PUBLICATION_MARKER_BYTES: &[u8] =
     b"o3k-restore-journal-v2-publication-marker-v1\n";
 
+#[cfg(target_os = "linux")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum JournalV2PublicationMarker {
     Absent,
     Present,
 }
 
+#[cfg(target_os = "linux")]
 fn classify_journal_v2_marker_lookup(
     lookup: std::result::Result<Vec<u8>, crate::recovery_files::RecoveryFileError>,
 ) -> std::result::Result<JournalV2PublicationMarker, JournalError> {
@@ -1486,6 +1488,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn journal_v2_marker_lookup_requires_verified_absence_or_exact_marker() {
         use crate::recovery_files::RecoveryFileError;
