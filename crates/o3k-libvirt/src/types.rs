@@ -244,54 +244,78 @@ fn select_latest_q35_machine_type(machine_types: &[String]) -> Result<String, Li
     })
 }
 
-/// Resolves and validates the configured guest CPU/machine ABI against host
-/// capabilities. Unsupported models and machine types fail closed with a
-/// typed `InvalidRequest` error rather than falling back to legacy defaults.
-pub fn resolve_guest_hardware(
-    config: &LibvirtConfig,
-    capabilities: &LibvirtCapabilities,
-) -> Result<GuestHardware, LibvirtError> {
-    let cpu_mode = match &config.cpu_mode {
-        GuestCpuMode::HostModel => GuestCpuMode::HostModel,
-        GuestCpuMode::HostPassthrough => GuestCpuMode::HostPassthrough,
-        GuestCpuMode::CustomModel(model) => {
-            validate_cpu_model_name(model)?;
-            let supported = capabilities
-                .cpu_models
-                .iter()
-                .any(|candidate| candidate == model)
-                || capabilities.cpu_model.as_deref() == Some(model.as_str());
-            if !supported {
-                return Err(LibvirtError::new(
-                    ErrorCategory::InvalidRequest,
-                    "configured guest CPU model is not supported by host capabilities",
-                ));
-            }
-            GuestCpuMode::CustomModel(model.clone())
-        }
-    };
-    let machine_type = match &config.machine_type {
-        MachineTypePolicy::LatestQ35 => {
-            select_latest_q35_machine_type(&capabilities.machine_types)?
-        }
+/// Resolves the configured machine policy against host capabilities.
+///
+/// The selected machine type is also used to scope libvirt domain-capability
+/// discovery (`get_domain_capabilities`) so CPU modes and custom models are
+/// validated for the exact guest machine ABI.
+pub(crate) fn resolve_machine_type(
+    policy: &MachineTypePolicy,
+    machine_types: &[String],
+) -> Result<String, LibvirtError> {
+    match policy {
+        MachineTypePolicy::LatestQ35 => select_latest_q35_machine_type(machine_types),
         MachineTypePolicy::Pinned(value) => {
-            if !is_versioned_q35_machine_type(value) {
-                return Err(LibvirtError::new(
-                    ErrorCategory::InvalidRequest,
-                    "machine type must be a versioned pc-q35-* machine type",
-                ));
-            }
-            if !capabilities
-                .machine_types
-                .iter()
-                .any(|candidate| candidate == value)
-            {
+            policy.validate()?;
+            if !machine_types.iter().any(|candidate| candidate == value) {
                 return Err(LibvirtError::new(
                     ErrorCategory::InvalidRequest,
                     "configured machine type is not supported by host capabilities",
                 ));
             }
-            value.clone()
+            Ok(value.clone())
+        }
+    }
+}
+
+/// Resolves and validates the configured guest CPU/machine ABI against host
+/// capabilities. Unsupported CPU modes, custom models, and machine types fail
+/// closed with typed errors rather than falling back to legacy defaults or
+/// unvalidated host capability fields.
+pub fn resolve_guest_hardware(
+    config: &LibvirtConfig,
+    capabilities: &LibvirtCapabilities,
+) -> Result<GuestHardware, LibvirtError> {
+    let machine_type = resolve_machine_type(&config.machine_type, &capabilities.machine_types)?;
+    let domain_cpu = capabilities.domain_cpu.as_ref().ok_or_else(|| {
+        LibvirtError::new(
+            ErrorCategory::Unavailable,
+            "libvirt domain capabilities are unavailable for guest CPU validation",
+        )
+    })?;
+    let cpu_mode = match &config.cpu_mode {
+        GuestCpuMode::HostModel => {
+            if !domain_cpu.host_model_supported {
+                return Err(LibvirtError::new(
+                    ErrorCategory::InvalidRequest,
+                    "configured guest CPU mode host-model is not supported by host domain capabilities",
+                ));
+            }
+            GuestCpuMode::HostModel
+        }
+        GuestCpuMode::HostPassthrough => {
+            if !domain_cpu.host_passthrough_supported {
+                return Err(LibvirtError::new(
+                    ErrorCategory::InvalidRequest,
+                    "configured guest CPU mode host-passthrough is not supported by host domain capabilities",
+                ));
+            }
+            GuestCpuMode::HostPassthrough
+        }
+        GuestCpuMode::CustomModel(model) => {
+            validate_cpu_model_name(model)?;
+            let supported = domain_cpu.custom_supported
+                && domain_cpu
+                    .custom_models
+                    .iter()
+                    .any(|candidate| candidate == model);
+            if !supported {
+                return Err(LibvirtError::new(
+                    ErrorCategory::InvalidRequest,
+                    "configured guest CPU model is not supported by host domain capabilities",
+                ));
+            }
+            GuestCpuMode::CustomModel(model.clone())
         }
     };
     Ok(GuestHardware {
@@ -351,17 +375,31 @@ impl LibvirtConfig {
     }
 }
 
+/// Mode-scoped CPU configuration reported by libvirt domain capabilities for
+/// the selected versioned machine type and `kvm` virttype.
+///
+/// `custom_models` contains only models from a supported `<mode
+/// name="custom" supported="yes">` entry whose explicit `usable` attribute is
+/// `yes`. Missing domain capabilities are represented by the enclosing
+/// `Option` being `None` so every CPU mode fails closed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DomainCpuCapabilities {
+    pub host_model_supported: bool,
+    pub host_passthrough_supported: bool,
+    pub custom_supported: bool,
+    pub custom_models: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct LibvirtCapabilities {
     pub uri: String,
     pub libvirt_version: Option<String>,
     pub hypervisor_version: Option<String>,
     pub architecture: Option<String>,
-    pub cpu_model: Option<String>,
-    pub cpu_models: Vec<String>,
     pub total_memory_kib: Option<u64>,
     pub total_vcpus: Option<u32>,
     pub machine_types: Vec<String>,
+    pub domain_cpu: Option<DomainCpuCapabilities>,
     pub kvm_available: bool,
     pub supported_operations: Vec<String>,
 }
@@ -375,7 +413,15 @@ impl LibvirtCapabilities {
         }
     }
 
+    pub fn usable_custom_cpu_models(&self) -> &[String] {
+        self.domain_cpu
+            .as_ref()
+            .map(|cpu| cpu.custom_models.as_slice())
+            .unwrap_or(&[])
+    }
+
     pub fn to_protocol_capabilities(&self) -> proto::Capabilities {
+        let custom_models = self.usable_custom_cpu_models();
         proto::Capabilities {
             architecture: self.architecture.clone().unwrap_or_default(),
             agent_provider_name: "o3k-libvirt".to_owned(),
@@ -403,8 +449,8 @@ impl LibvirtCapabilities {
                 },
                 proto::CapabilityFlag {
                     name: "cpu_models".to_owned(),
-                    supported: !self.cpu_models.is_empty(),
-                    bounded_value: bounded_capability_list(&self.cpu_models, 512),
+                    supported: !custom_models.is_empty(),
+                    bounded_value: bounded_capability_list(custom_models, 512),
                 },
                 proto::CapabilityFlag {
                     name: "machine_types".to_owned(),

@@ -7,9 +7,14 @@
 
 use std::{
     fmt, fs,
-    io::{Read, Seek, SeekFrom},
-    path::{Component, Path, PathBuf},
+    path::{Component, Path},
     sync::Arc,
+};
+
+#[cfg(any(test, feature = "libvirt"))]
+use std::{
+    io::{Read, Seek, SeekFrom},
+    path::PathBuf,
 };
 
 pub use o3k_provider_contract::compute_proto as proto;
@@ -20,6 +25,13 @@ use virt::{connect::Connect, domain::Domain};
 
 pub const LOCAL_SYSTEM_URI: &str = "qemu:///system";
 pub const O3K_METADATA_NAMESPACE: &str = "urn:o3k:compute:domain";
+
+/// Downstream PCI bus provided by the explicit `pcie-root-port` (index 1) and
+/// `pcie-to-pci-bridge` (index 2) topology below. Hotplugged virtio disks are
+/// placed on this bus. The bridge reserves slot 0; slots 1..=31 are usable.
+const HOTPLUG_PCI_BRIDGE_BUS: &str = "0x02";
+
+const GUEST_PCI_CONTROLLERS: &str = "<controller type=\"pci\" index=\"0\" model=\"pcie-root\" /><controller type=\"pci\" index=\"1\" model=\"pcie-root-port\"><address type=\"pci\" domain=\"0x0000\" bus=\"0x00\" slot=\"0x01\" function=\"0x0\" /></controller><controller type=\"pci\" index=\"2\" model=\"pcie-to-pci-bridge\"><address type=\"pci\" domain=\"0x0000\" bus=\"0x01\" slot=\"0x00\" function=\"0x0\" /></controller>";
 
 // These values are the stable public libvirt virDomainState values. Keep the
 // projection explicit: treating every non-active domain as stopped would turn
@@ -189,7 +201,7 @@ pub fn build_domain_xml(spec: &DomainSpec) -> Result<BuiltDomainXml, LibvirtErro
     let cpu = render_guest_cpu_xml(&spec.hardware.cpu_mode);
     let machine_type = xml_escape(&spec.hardware.machine_type);
     let xml = format!(
-        "<domain type=\"kvm\"><name>{}</name><memory unit=\"MiB\">{}</memory><currentMemory unit=\"MiB\">{}</currentMemory><vcpu>{}</vcpu><metadata><o3k:domain xmlns:o3k=\"{}\" server_id=\"{}\" project_id=\"{}\" generation=\"{}\" operation_id=\"{}\" managed_by=\"{}\" /></metadata><os><type machine=\"{}\">hvm</type></os>{}<devices><controller type=\"scsi\" index=\"0\" model=\"virtio-scsi\" /><controller type=\"pci\" index=\"1\" model=\"pci-bridge\" /><serial type=\"file\"><source path=\"{}\" append=\"on\" /><target type=\"isa-serial\" port=\"0\" /></serial><console type=\"file\"><source path=\"{}\" append=\"on\" /><target type=\"serial\" port=\"0\" /></console><disk type=\"file\" device=\"disk\"><driver name=\"qemu\" type=\"qcow2\" /><source file=\"{}\" /><target dev=\"vda\" bus=\"virtio\" /></disk>{}{}<rng model=\"virtio\"><backend model=\"random\">/dev/urandom</backend></rng></devices></domain>",
+        "<domain type=\"kvm\"><name>{}</name><memory unit=\"MiB\">{}</memory><currentMemory unit=\"MiB\">{}</currentMemory><vcpu>{}</vcpu><metadata><o3k:domain xmlns:o3k=\"{}\" server_id=\"{}\" project_id=\"{}\" generation=\"{}\" operation_id=\"{}\" managed_by=\"{}\" /></metadata><os><type machine=\"{}\">hvm</type></os>{}<devices><controller type=\"scsi\" index=\"0\" model=\"virtio-scsi\" />{}<serial type=\"file\"><source path=\"{}\" append=\"on\" /><target type=\"isa-serial\" port=\"0\" /></serial><console type=\"file\"><source path=\"{}\" append=\"on\" /><target type=\"serial\" port=\"0\" /></console><disk type=\"file\" device=\"disk\"><driver name=\"qemu\" type=\"qcow2\" /><source file=\"{}\" /><target dev=\"vda\" bus=\"virtio\" /></disk>{}{}<rng model=\"virtio\"><backend model=\"random\">/dev/urandom</backend></rng></devices></domain>",
         xml_escape(&name),
         spec.memory_mib,
         spec.memory_mib,
@@ -202,6 +214,7 @@ pub fn build_domain_xml(spec: &DomainSpec) -> Result<BuiltDomainXml, LibvirtErro
         xml_escape(&m.managed_by),
         machine_type,
         cpu,
+        GUEST_PCI_CONTROLLERS,
         xml_escape(&console_path),
         xml_escape(&console_path),
         xml_escape(&spec.image_id),
@@ -270,10 +283,10 @@ pub fn discover_domain_xml(name: &str, xml: &str) -> DiscoveryResult {
 /// volume identity so detach and observe can find it (libvirt preserves disk
 /// serials across attach; it strips custom device `<metadata>`).
 ///
-/// The disk is placed on the domain's pci-bridge (bus `0x01`). PCI bridges
-/// reserve slot 0 for the bridge itself, so the caller must supply a slot in
-/// `1..=31` (see `free_pci_bridge_slot`); a fixed slot would collide on
-/// multi-attach.
+/// The disk is placed on the downstream bus (`0x02`) of the explicit
+/// `pcie-to-pci-bridge` controller. PCI bridges reserve slot 0 for the bridge
+/// itself, so the caller must supply a slot in `1..=31` (see
+/// `free_pci_bridge_slot`); a fixed slot would collide on multi-attach.
 pub fn build_attach_disk_xml(
     volume_id: &str,
     attachment_id: &str,
@@ -300,8 +313,9 @@ pub fn build_attach_disk_xml(
   <source dev="{host_path}"/>
   <target dev="{device}" bus="virtio"/>
   <serial>{serial}</serial>
-  <address type="pci" domain="0x0000" bus="0x01" slot="0x{slot:02x}" function="0x0"/>
+  <address type="pci" domain="0x0000" bus="{bus}" slot="0x{slot:02x}" function="0x0"/>
 </disk>"#,
+        bus = HOTPLUG_PCI_BRIDGE_BUS,
         serial = o3k_disk_serial(volume_id)
     ))
 }
@@ -317,7 +331,8 @@ pub fn o3k_disk_serial(volume_id: &str) -> String {
 
 /// Parses the PCI slots already in use on a given bus from a domain XML
 /// document, returning them as a sorted set. Used to place a hotplugged disk
-/// on a free pci-bridge slot.
+/// on a free slot of the `pcie-to-pci-bridge` downstream bus.
+#[cfg(any(test, feature = "libvirt"))]
 fn used_pci_slots_on_bus(xml: &str, bus_hex: &str) -> Vec<u8> {
     let mut slots = Vec::new();
     let mut search_from = 0;
@@ -340,9 +355,11 @@ fn used_pci_slots_on_bus(xml: &str, bus_hex: &str) -> Vec<u8> {
     slots
 }
 
-/// Selects the lowest free slot in `1..=31` on the pci-bridge (bus `0x01`).
+/// Selects the lowest free slot in `1..=31` on the hotplug
+/// `pcie-to-pci-bridge` downstream bus (`0x02`).
+#[cfg(any(test, feature = "libvirt"))]
 fn free_pci_bridge_slot(xml: &str) -> Option<u8> {
-    let used = used_pci_slots_on_bus(xml, "0x01");
+    let used = used_pci_slots_on_bus(xml, HOTPLUG_PCI_BRIDGE_BUS);
     (1..=31).find(|slot| !used.contains(slot))
 }
 
@@ -616,14 +633,15 @@ impl LibvirtAdapter {
 
     pub async fn capabilities(&self) -> Result<LibvirtCapabilities, LibvirtError> {
         let uri = self.config.uri.clone();
-        run_blocking(move || backend_capabilities(&uri)).await
+        let config = self.config.clone();
+        run_blocking(move || backend_capabilities(&uri, &config)).await
     }
 
     pub async fn resolve_guest_hardware(&self) -> Result<GuestHardware, LibvirtError> {
         let uri = self.config.uri.clone();
         let config = self.config.clone();
         run_blocking(move || {
-            let capabilities = backend_capabilities(&uri)?;
+            let capabilities = backend_capabilities(&uri, &config)?;
             resolve_guest_hardware(&config, &capabilities)
         })
         .await
@@ -745,7 +763,7 @@ impl LibvirtAdapter {
 
     /// Hotplugs a block device into the domain and records durable volume
     /// identity in the disk metadata. The device is placed on a free
-    /// pci-bridge slot so repeated attaches never collide.
+    /// pcie-to-pci-bridge downstream slot so repeated attaches never collide.
     pub async fn attach_disk(
         &self,
         name: String,
@@ -821,7 +839,10 @@ where
 }
 
 #[cfg(not(feature = "libvirt"))]
-fn backend_capabilities(uri: &str) -> Result<LibvirtCapabilities, LibvirtError> {
+fn backend_capabilities(
+    uri: &str,
+    _config: &LibvirtConfig,
+) -> Result<LibvirtCapabilities, LibvirtError> {
     Err(LibvirtError::new(
         ErrorCategory::Unavailable,
         format!(
@@ -892,7 +913,10 @@ fn libvirt_provider_error(
 }
 
 #[cfg(feature = "libvirt")]
-fn backend_capabilities(uri: &str) -> Result<LibvirtCapabilities, LibvirtError> {
+fn backend_capabilities(
+    uri: &str,
+    config: &LibvirtConfig,
+) -> Result<LibvirtCapabilities, LibvirtError> {
     let connection = open(uri)?;
     let node = connection.get_node_info().map_err(|_| {
         LibvirtError::new(
@@ -906,25 +930,31 @@ fn backend_capabilities(uri: &str) -> Result<LibvirtCapabilities, LibvirtError> 
             "capability discovery failed",
         )
     })?;
+    let machine_types = parse_host_capabilities_machine_types(&capabilities_xml);
+    let selected_machine = resolve_machine_type(&config.machine_type, &machine_types)?;
     let domain_capabilities_xml = connection
-        .get_domain_capabilities(None, None, None, None, 0)
-        .unwrap_or_else(|error| {
+        .get_domain_capabilities(None, None, Some(&selected_machine), Some("kvm"), 0)
+        .map_err(|error| {
             tracing::warn!(
                 libvirt_error_code = %error.code(),
-                "libvirt domain capability discovery failed; named CPU models are unavailable"
+                machine_type = %selected_machine,
+                "libvirt domain capability discovery failed for selected machine type"
             );
-            String::new()
+            LibvirtError::new(
+                ErrorCategory::OperationFailed,
+                "domain capability discovery failed",
+            )
         });
+    let domain_cpu = domain_capabilities_for_machine(&selected_machine, domain_capabilities_xml)?;
     Ok(LibvirtCapabilities {
         uri: uri.to_owned(),
         libvirt_version: connection.get_lib_version().ok().map(version),
         hypervisor_version: connection.get_hyp_version().ok().map(version),
         architecture: xml_attribute(&capabilities_xml, "<arch", "name"),
-        cpu_model: Some(node.model),
-        cpu_models: parse_domain_capabilities_cpu_models(&domain_capabilities_xml),
         total_memory_kib: Some(node.memory),
         total_vcpus: Some(node.cpus),
-        machine_types: parse_host_capabilities_machine_types(&capabilities_xml),
+        machine_types,
+        domain_cpu: Some(domain_cpu),
         kvm_available: connection
             .get_type()
             .map(|kind| kind == "QEMU")
@@ -1163,7 +1193,7 @@ fn backend_attach_disk(
     let slot = free_pci_bridge_slot(&xml).ok_or_else(|| {
         LibvirtError::new(
             ErrorCategory::OperationFailed,
-            "no free pci-bridge slot for block-device attach",
+            "no free pcie-to-pci-bridge downstream slot for block-device attach",
         )
     })?;
     let disk_xml = build_attach_disk_xml(volume_id, attachment_id, host_path, device, slot)?;
@@ -1577,6 +1607,7 @@ fn validate_console_ownership(
 }
 
 #[cfg(any(test, feature = "libvirt"))]
+#[cfg(feature = "libvirt")]
 fn xml_attribute_values(xml: &str, tag: &str, attribute: &str) -> Vec<String> {
     xml.split(tag)
         .skip(1)
@@ -1616,30 +1647,57 @@ fn parse_host_capabilities_machine_types(xml: &str) -> Vec<String> {
 }
 
 #[cfg(any(test, feature = "libvirt"))]
-fn parse_domain_capabilities_cpu_models(xml: &str) -> Vec<String> {
-    let mut models = Vec::new();
-    let cpu_sections = xml_elements(xml, "cpu");
-    if cpu_sections.is_empty() {
-        parse_cpu_model_elements(xml, &mut models);
-    } else {
-        for section in cpu_sections {
-            parse_cpu_model_elements(section.text, &mut models);
-        }
-    }
-    models
+fn domain_capabilities_for_machine(
+    machine_type: &str,
+    domain_capabilities_xml: Result<String, LibvirtError>,
+) -> Result<DomainCpuCapabilities, LibvirtError> {
+    let xml = domain_capabilities_xml.map_err(|error| {
+        LibvirtError::new(
+            ErrorCategory::OperationFailed,
+            format!(
+                "domain capability discovery failed for machine type {machine_type}: {}",
+                error.message()
+            ),
+        )
+    })?;
+    Ok(parse_domain_capabilities_cpu(&xml))
 }
 
+/// Parses mode-scoped CPU support from a libvirt domain-capabilities document.
+///
+/// Only `<mode name="custom" supported="yes">` contributes custom CPU models,
+/// and only models with explicit `usable="yes"` are accepted. `usable="no"`,
+/// `usable="unknown"`, and a missing `usable` attribute all fail closed.
+/// Unsupported mode entries (`supported="no"`) contribute nothing.
 #[cfg(any(test, feature = "libvirt"))]
-fn parse_cpu_model_elements(xml: &str, models: &mut Vec<String>) {
-    for element in xml_elements(xml, "model") {
-        if attribute_from_fragment(element.attributes, "usable").is_some_and(|value| value == "no")
-        {
-            continue;
-        }
-        if !element.text.is_empty() {
-            push_unique(models, element.text.to_owned());
+fn parse_domain_capabilities_cpu(xml: &str) -> DomainCpuCapabilities {
+    let mut capabilities = DomainCpuCapabilities::default();
+    for cpu_section in xml_elements(xml, "cpu") {
+        for mode in xml_elements(cpu_section.text, "mode") {
+            let name = attribute_from_fragment(mode.attributes, "name");
+            let supported = attribute_from_fragment(mode.attributes, "supported")
+                .is_some_and(|value| value == "yes");
+            if !supported {
+                continue;
+            }
+            match name.as_deref() {
+                Some("host-model") => capabilities.host_model_supported = true,
+                Some("host-passthrough") => capabilities.host_passthrough_supported = true,
+                Some("custom") => {
+                    capabilities.custom_supported = true;
+                    for model in xml_elements(mode.text, "model") {
+                        let usable = attribute_from_fragment(model.attributes, "usable");
+                        if usable.as_deref() != Some("yes") || model.text.is_empty() {
+                            continue;
+                        }
+                        push_unique(&mut capabilities.custom_models, model.text.to_owned());
+                    }
+                }
+                _ => {}
+            }
         }
     }
+    capabilities
 }
 
 #[cfg(any(test, feature = "libvirt"))]
@@ -2103,8 +2161,6 @@ mod tests {
     fn golden_domain_xml_default_host_model_and_latest_q35() -> Result<(), LibvirtError> {
         let config = LibvirtConfig::default();
         let capabilities = LibvirtCapabilities {
-            cpu_model: Some("Broadwell".to_owned()),
-            cpu_models: vec!["Broadwell".to_owned(), "Skylake-Server".to_owned()],
             machine_types: vec![
                 "pc".to_owned(),
                 "q35".to_owned(),
@@ -2114,6 +2170,10 @@ mod tests {
                 "pc-q35-9.0".to_owned(),
                 "pc-i440fx-10.0".to_owned(),
             ],
+            domain_cpu: Some(DomainCpuCapabilities {
+                host_model_supported: true,
+                ..Default::default()
+            }),
             ..Default::default()
         };
         let hardware = resolve_guest_hardware(&config, &capabilities)?;
@@ -2136,7 +2196,7 @@ mod tests {
         };
         let built = build_domain_xml(&spec)?;
         assert_eq!(built.name, "o3k-f34e60659aed45678aab");
-        let expected = "<domain type=\"kvm\"><name>o3k-f34e60659aed45678aab</name><memory unit=\"MiB\">512</memory><currentMemory unit=\"MiB\">512</currentMemory><vcpu>2</vcpu><metadata><o3k:domain xmlns:o3k=\"urn:o3k:compute:domain\" server_id=\"golden-server\" project_id=\"project-1\" generation=\"1\" operation_id=\"operation-1\" managed_by=\"o3k-compute\" /></metadata><os><type machine=\"pc-q35-10.0\">hvm</type></os><cpu mode=\"host-model\" /><devices><controller type=\"scsi\" index=\"0\" model=\"virtio-scsi\" /><controller type=\"pci\" index=\"1\" model=\"pci-bridge\" /><serial type=\"file\"><source path=\"/var/lib/o3k/console/o3k-f34e60659aed45678aab.log\" append=\"on\" /><target type=\"isa-serial\" port=\"0\" /></serial><console type=\"file\"><source path=\"/var/lib/o3k/console/o3k-f34e60659aed45678aab.log\" append=\"on\" /><target type=\"serial\" port=\"0\" /></console><disk type=\"file\" device=\"disk\"><driver name=\"qemu\" type=\"qcow2\" /><source file=\"/var/lib/o3k/images/server/disk.qcow2\" /><target dev=\"vda\" bus=\"virtio\" /></disk><rng model=\"virtio\"><backend model=\"random\">/dev/urandom</backend></rng></devices></domain>";
+        let expected = "<domain type=\"kvm\"><name>o3k-f34e60659aed45678aab</name><memory unit=\"MiB\">512</memory><currentMemory unit=\"MiB\">512</currentMemory><vcpu>2</vcpu><metadata><o3k:domain xmlns:o3k=\"urn:o3k:compute:domain\" server_id=\"golden-server\" project_id=\"project-1\" generation=\"1\" operation_id=\"operation-1\" managed_by=\"o3k-compute\" /></metadata><os><type machine=\"pc-q35-10.0\">hvm</type></os><cpu mode=\"host-model\" /><devices><controller type=\"scsi\" index=\"0\" model=\"virtio-scsi\" /><controller type=\"pci\" index=\"0\" model=\"pcie-root\" /><controller type=\"pci\" index=\"1\" model=\"pcie-root-port\"><address type=\"pci\" domain=\"0x0000\" bus=\"0x00\" slot=\"0x01\" function=\"0x0\" /></controller><controller type=\"pci\" index=\"2\" model=\"pcie-to-pci-bridge\"><address type=\"pci\" domain=\"0x0000\" bus=\"0x01\" slot=\"0x00\" function=\"0x0\" /></controller><serial type=\"file\"><source path=\"/var/lib/o3k/console/o3k-f34e60659aed45678aab.log\" append=\"on\" /><target type=\"isa-serial\" port=\"0\" /></serial><console type=\"file\"><source path=\"/var/lib/o3k/console/o3k-f34e60659aed45678aab.log\" append=\"on\" /><target type=\"serial\" port=\"0\" /></console><disk type=\"file\" device=\"disk\"><driver name=\"qemu\" type=\"qcow2\" /><source file=\"/var/lib/o3k/images/server/disk.qcow2\" /><target dev=\"vda\" bus=\"virtio\" /></disk><rng model=\"virtio\"><backend model=\"random\">/dev/urandom</backend></rng></devices></domain>";
         assert_eq!(built.xml, expected);
         Ok(())
     }
@@ -2149,9 +2209,13 @@ mod tests {
             ..Default::default()
         };
         let capabilities = LibvirtCapabilities {
-            cpu_model: Some("Broadwell".to_owned()),
-            cpu_models: vec!["Broadwell".to_owned(), "Skylake-Server".to_owned()],
             machine_types: vec!["pc-q35-9.0".to_owned(), "pc-q35-8.2".to_owned()],
+            domain_cpu: Some(DomainCpuCapabilities {
+                host_model_supported: true,
+                custom_supported: true,
+                custom_models: vec!["Broadwell".to_owned(), "Skylake-Server".to_owned()],
+                ..Default::default()
+            }),
             ..Default::default()
         };
         let hardware = resolve_guest_hardware(&config, &capabilities)?;
@@ -2201,9 +2265,13 @@ mod tests {
     #[test]
     fn guest_hardware_resolution_fails_closed_for_unsupported_selection() {
         let capabilities = LibvirtCapabilities {
-            cpu_model: Some("Broadwell".to_owned()),
-            cpu_models: vec!["Broadwell".to_owned(), "Skylake-Server".to_owned()],
             machine_types: vec!["pc".to_owned(), "q35".to_owned(), "pc-q35-8.2".to_owned()],
+            domain_cpu: Some(DomainCpuCapabilities {
+                host_model_supported: true,
+                custom_supported: true,
+                custom_models: vec!["Broadwell".to_owned(), "Skylake-Server".to_owned()],
+                ..Default::default()
+            }),
             ..Default::default()
         };
         let unsupported_model = resolve_guest_hardware(
@@ -2285,6 +2353,135 @@ mod tests {
     }
 
     #[test]
+    fn guest_hardware_resolution_fails_closed_for_unsupported_cpu_modes() {
+        let no_host_model = LibvirtCapabilities {
+            machine_types: vec!["pc-q35-8.2".to_owned()],
+            domain_cpu: Some(DomainCpuCapabilities {
+                host_model_supported: false,
+                host_passthrough_supported: true,
+                custom_supported: true,
+                custom_models: vec!["Broadwell".to_owned()],
+            }),
+            ..Default::default()
+        };
+        assert!(matches!(
+            resolve_guest_hardware(&LibvirtConfig::default(), &no_host_model),
+            Err(LibvirtError {
+                category: ErrorCategory::InvalidRequest,
+                ..
+            })
+        ));
+
+        let no_passthrough = LibvirtCapabilities {
+            domain_cpu: Some(DomainCpuCapabilities {
+                host_model_supported: true,
+                host_passthrough_supported: false,
+                custom_supported: true,
+                custom_models: vec!["Broadwell".to_owned()],
+            }),
+            ..no_host_model.clone()
+        };
+        assert!(matches!(
+            resolve_guest_hardware(
+                &LibvirtConfig {
+                    cpu_mode: GuestCpuMode::HostPassthrough,
+                    ..Default::default()
+                },
+                &no_passthrough,
+            ),
+            Err(LibvirtError {
+                category: ErrorCategory::InvalidRequest,
+                ..
+            })
+        ));
+
+        let no_custom_mode = LibvirtCapabilities {
+            domain_cpu: Some(DomainCpuCapabilities {
+                host_model_supported: true,
+                host_passthrough_supported: true,
+                custom_supported: false,
+                custom_models: vec!["Broadwell".to_owned()],
+            }),
+            ..no_host_model.clone()
+        };
+        assert!(matches!(
+            resolve_guest_hardware(
+                &LibvirtConfig {
+                    cpu_mode: GuestCpuMode::CustomModel("Broadwell".to_owned()),
+                    ..Default::default()
+                },
+                &no_custom_mode,
+            ),
+            Err(LibvirtError {
+                category: ErrorCategory::InvalidRequest,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn guest_hardware_resolution_fails_closed_without_domain_capabilities() {
+        let capabilities = LibvirtCapabilities {
+            machine_types: vec!["pc-q35-8.2".to_owned()],
+            domain_cpu: None,
+            ..Default::default()
+        };
+        assert!(matches!(
+            resolve_guest_hardware(&LibvirtConfig::default(), &capabilities),
+            Err(LibvirtError {
+                category: ErrorCategory::Unavailable,
+                ..
+            })
+        ));
+
+        let empty_modes = LibvirtCapabilities {
+            domain_cpu: Some(DomainCpuCapabilities::default()),
+            ..capabilities
+        };
+        assert!(matches!(
+            resolve_guest_hardware(&LibvirtConfig::default(), &empty_modes),
+            Err(LibvirtError {
+                category: ErrorCategory::InvalidRequest,
+                ..
+            })
+        ));
+
+        let malformed = parse_domain_capabilities_cpu(
+            "<domainCapabilities><cpu><mode name='host-model' supported='yes'",
+        );
+        assert_eq!(malformed, DomainCpuCapabilities::default());
+        let malformed_caps = LibvirtCapabilities {
+            domain_cpu: Some(malformed),
+            ..empty_modes
+        };
+        assert!(matches!(
+            resolve_guest_hardware(&LibvirtConfig::default(), &malformed_caps),
+            Err(LibvirtError {
+                category: ErrorCategory::InvalidRequest,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn domain_capability_fetch_failure_fails_closed() {
+        let result = domain_capabilities_for_machine(
+            "pc-q35-8.2",
+            Err(LibvirtError::new(
+                ErrorCategory::OperationFailed,
+                "simulated provider failure",
+            )),
+        );
+        assert!(result.is_err());
+        if let Err(error) = result {
+            assert_eq!(error.category, ErrorCategory::OperationFailed);
+            assert!(error.message().contains("pc-q35-8.2"));
+            assert!(error.message().contains("simulated provider failure"));
+        }
+        assert!(!parse_domain_capabilities_cpu("").host_model_supported);
+    }
+
+    #[test]
     fn guest_cpu_config_parsing_and_capability_reporting() {
         assert_eq!(
             GuestCpuMode::from_config(None, None),
@@ -2311,8 +2508,13 @@ mod tests {
         assert!(MachineTypePolicy::from_config(Some("pc")).is_err());
 
         let capabilities = LibvirtCapabilities {
-            cpu_models: vec!["Broadwell".to_owned(), "Skylake-Server".to_owned()],
             machine_types: vec!["pc-q35-8.2".to_owned()],
+            domain_cpu: Some(DomainCpuCapabilities {
+                host_model_supported: true,
+                custom_supported: true,
+                custom_models: vec!["Broadwell".to_owned(), "Skylake-Server".to_owned()],
+                ..Default::default()
+            }),
             ..Default::default()
         }
         .to_protocol_capabilities();
@@ -2341,10 +2543,52 @@ mod tests {
             parse_host_capabilities_machine_types(host_capabilities),
             vec!["pc-q35-9.0", "q35", "pc-q35-8.2", "pc-i440fx-9.0"]
         );
-        let domain_capabilities = "<domainCapabilities><cpu><mode name='custom'><model usable='yes'>Skylake-Server</model><model usable=\"no\">Unusable</model><model usable='yes'>Broadwell</model></mode></cpu></domainCapabilities>";
+    }
+
+    #[test]
+    fn domain_capability_parser_scopes_cpu_modes_and_requires_explicit_usable_yes() {
+        let domain_capabilities = r#"<domainCapabilities>
+  <cpu>
+    <mode name='host-model' supported='yes'>
+      <model fallback='allow'>Broadwell</model>
+      <vendor>Intel</vendor>
+    </mode>
+    <mode name='host-passthrough' supported='no'/>
+    <mode name='custom' supported='yes'>
+      <model usable='yes'>Skylake-Server</model>
+      <model usable='no'>Unusable</model>
+      <model usable='unknown'>Unknown</model>
+      <model>MissingUsable</model>
+      <model usable="yes">Broadwell</model>
+    </mode>
+    <mode name='custom' supported='no'>
+      <model usable='yes'>DisabledCustom</model>
+    </mode>
+  </cpu>
+</domainCapabilities>"#;
         assert_eq!(
-            parse_domain_capabilities_cpu_models(domain_capabilities),
-            vec!["Skylake-Server", "Broadwell"]
+            parse_domain_capabilities_cpu(domain_capabilities),
+            DomainCpuCapabilities {
+                host_model_supported: true,
+                host_passthrough_supported: false,
+                custom_supported: true,
+                custom_models: vec!["Skylake-Server".to_owned(), "Broadwell".to_owned()],
+            }
+        );
+    }
+
+    #[test]
+    fn domain_capability_parser_ignores_unsupported_modes_entirely() {
+        let domain_capabilities = r#"<domainCapabilities><cpu>
+  <mode name='host-model' supported='no'><model>Broadwell</model></mode>
+  <mode name='host-passthrough' supported='no'/>
+  <mode name='custom' supported='no'>
+    <model usable='yes'>Skylake-Server</model>
+  </mode>
+</cpu></domainCapabilities>"#;
+        assert_eq!(
+            parse_domain_capabilities_cpu(domain_capabilities),
+            DomainCpuCapabilities::default()
         );
     }
 
@@ -2966,7 +3210,7 @@ mod block_device_tests {
         assert!(xml.contains("<disk type=\"block\" device=\"disk\">"));
         assert!(xml.contains("<source dev=\"/dev/sdb\"/>"));
         assert!(xml.contains("<target dev=\"vdb\" bus=\"virtio\"/>"));
-        assert!(xml.contains("bus=\"0x01\" slot=\"0x02\""));
+        assert!(xml.contains("bus=\"0x02\" slot=\"0x02\""));
         assert!(xml.contains("<serial>o3k-volume-1</serial>"));
         assert!(xml.contains(&format!("o3k-{}{}", "", "volume-1")));
         Ok(())
@@ -2979,7 +3223,7 @@ mod block_device_tests {
         assert!(build_attach_disk_xml("v", "", "/dev/sdb", "vdb", 2).is_err());
         assert!(build_attach_disk_xml("", "a", "/dev/sdb", "vdb", 2).is_err());
         assert!(build_attach_disk_xml("v", "a", "/dev/sdb", "/dev/vdb", 2).is_err());
-        // Slot 0 is reserved on a pci-bridge; slots above 31 are invalid.
+        // Slot 0 is reserved on the pcie-to-pci-bridge; slots above 31 are invalid.
         assert!(build_attach_disk_xml("v", "a", "/dev/sdb", "vdb", 0).is_err());
         assert!(build_attach_disk_xml("v", "a", "/dev/sdb", "vdb", 32).is_err());
     }
@@ -2987,12 +3231,14 @@ mod block_device_tests {
     #[test]
     fn free_pci_bridge_slot_skips_used_slots_and_slot_zero() {
         let xml = r#"<domain><devices>
-  <address type="pci" domain="0x0000" bus="0x01" slot="0x01" function="0x0"/>
-  <address type="pci" domain="0x0000" bus="0x01" slot="0x02" function="0x0"/>
+  <address type="pci" domain="0x0000" bus="0x02" slot="0x01" function="0x0"/>
+  <address type="pci" domain="0x0000" bus="0x02" slot="0x02" function="0x0"/>
+  <address type="pci" domain="0x0000" bus="0x01" slot="0x03" function="0x0"/>
   <address type="pci" domain="0x0000" bus="0x00" slot="0x01" function="0x0"/>
 </devices></domain>"#;
         assert_eq!(free_pci_bridge_slot(xml), Some(3));
-        assert_eq!(used_pci_slots_on_bus(xml, "0x01"), vec![1, 2]);
+        assert_eq!(used_pci_slots_on_bus(xml, "0x02"), vec![1, 2]);
+        assert_eq!(used_pci_slots_on_bus(xml, "0x01"), vec![3]);
         assert_eq!(used_pci_slots_on_bus(xml, "0x00"), vec![1]);
     }
 

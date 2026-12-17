@@ -52,11 +52,19 @@ The host-local libvirt adapter selects guest hardware from `O3K_COMPUTE_CPU_MODE
 (`host-model` default, `host-passthrough`, or `custom`), `O3K_COMPUTE_CPU_MODEL`
 (required only with `custom`), and `O3K_COMPUTE_MACHINE_TYPE` (`latest-q35`
 default or an exact versioned `pc-q35-*` machine type such as `pc-q35-8.2`).
-The selection is resolved against live libvirt capabilities at `o3k-compute`
-startup; unsupported CPU models, unsupported machine types, and legacy
-unversioned `pc`/`q35` aliases fail closed instead of falling back to legacy
-defaults, keeping libvirt readiness false and failing new creates before host
-mutation.
+Malformed or contradictory values (for example `custom` without a model, a
+model with `host-model`, or legacy unversioned `pc`/`q35` aliases) are rejected
+during configuration parsing, so `o3k-compute` exits before serving.
+
+At startup the selected versioned machine type is resolved from live host
+capabilities, and libvirt domain capabilities are queried for that machine type
+and the `kvm` virttype. `host-model`/`host-passthrough` support and custom CPU
+models must be explicitly supported (custom models only with `usable="yes"` in
+a supported `custom` mode); the host node CPU model is not a fallback. If live
+capability discovery fails or the selected CPU mode/model/machine type is
+unsupported, the `o3k-compute` process stays running but reports libvirt
+readiness false, and new creates fail closed before network/TAP preparation or
+any libvirt host mutation.
 
 The packaged libvirt profile also configures libvirtd unix-socket
 authorization for the o3k service account: `packaging/install.sh` installs a

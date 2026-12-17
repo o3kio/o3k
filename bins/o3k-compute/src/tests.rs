@@ -91,6 +91,84 @@ mod tests {
     }
 
     #[test]
+    fn startup_libvirt_resolution_fails_closed_for_unsupported_cpu_mode() {
+        let capabilities = o3k_libvirt::LibvirtCapabilities {
+            machine_types: vec!["pc-q35-8.2".to_owned()],
+            domain_cpu: Some(o3k_libvirt::DomainCpuCapabilities {
+                host_model_supported: false,
+                host_passthrough_supported: true,
+                custom_supported: true,
+                custom_models: Vec::new(),
+            }),
+            ..Default::default()
+        };
+        let resolution =
+            resolve_startup_libvirt(Ok(capabilities), &o3k_libvirt::LibvirtConfig::default());
+        assert!(!resolution.libvirt_ready);
+        assert!(resolution.guest_hardware.is_none());
+        assert!(resolution.projected_capabilities.is_none());
+        assert!(
+            resolution
+                .libvirt_error
+                .as_deref()
+                .is_some_and(|message| message.contains("host-model"))
+        );
+    }
+
+    #[test]
+    fn startup_libvirt_resolution_fails_closed_on_capability_fetch_failure() {
+        let resolution = resolve_startup_libvirt(
+            Err(o3k_libvirt::LibvirtError::new(
+                o3k_libvirt::ErrorCategory::OperationFailed,
+                "simulated domain capability fetch failure",
+            )),
+            &o3k_libvirt::LibvirtConfig::default(),
+        );
+        assert!(!resolution.libvirt_ready);
+        assert!(resolution.guest_hardware.is_none());
+        assert!(resolution.projected_capabilities.is_none());
+        assert!(
+            resolution.libvirt_error.as_deref().is_some_and(
+                |message| message.contains("simulated domain capability fetch failure")
+            )
+        );
+    }
+
+    #[test]
+    fn startup_libvirt_resolution_advertises_ready_only_after_hardware_validation() {
+        let capabilities = o3k_libvirt::LibvirtCapabilities {
+            machine_types: vec!["pc-q35-8.2".to_owned()],
+            domain_cpu: Some(o3k_libvirt::DomainCpuCapabilities {
+                host_model_supported: true,
+                host_passthrough_supported: true,
+                custom_supported: true,
+                custom_models: vec!["Broadwell".to_owned()],
+            }),
+            total_vcpus: Some(4),
+            total_memory_kib: Some(1024 * 1024),
+            ..Default::default()
+        };
+        let resolution =
+            resolve_startup_libvirt(Ok(capabilities), &o3k_libvirt::LibvirtConfig::default());
+        assert!(resolution.libvirt_ready);
+        assert!(resolution.libvirt_error.is_none());
+        assert_eq!(
+            resolution
+                .guest_hardware
+                .as_ref()
+                .map(|hardware| hardware.machine_type.as_str()),
+            Some("pc-q35-8.2")
+        );
+        assert_eq!(
+            resolution
+                .projected_capabilities
+                .as_ref()
+                .map(|capabilities| capabilities.max_vcpus),
+            Some(4)
+        );
+    }
+
+    #[test]
     fn hostname_normalization_discards_nul_padding_and_bounds_identity() {
         assert_eq!(
             normalized_hostname("compute-agent\0\0\0\n"),
@@ -1386,6 +1464,106 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(create_disk_gib(&unresolved), None);
+    }
+
+    #[tokio::test]
+    async fn create_without_resolved_guest_hardware_fails_before_network_preparation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use o3k_compute_agent::CommandExecutor;
+        use std::sync::{Arc, Mutex};
+
+        let root = env::temp_dir().join(format!("o3k-compute-guest-hw-{}", uuid::Uuid::now_v7()));
+        let _ = std::fs::remove_dir_all(&root);
+        let network_root = root.join("network");
+        let network = Arc::new(o3k_network::HostNetworkManager::with_ownership_root(
+            o3k_network::HostNetworkConfig {
+                bridge_name: "o3k-br0".to_owned(),
+                uplink: None,
+            },
+            &network_root,
+        )?);
+        let dhcp_root = root.join("dhcp");
+        let dhcp = Arc::new(Mutex::new(DhcpRuntime::open(
+            &dhcp_root,
+            "/does/not/exist",
+            "o3k-br0".to_owned(),
+        )?));
+        let artifact_root = root.join("artifacts");
+        let image_materializer = o3k_compute_agent::ImageMaterializer::open(
+            ArtifactStore::open(&artifact_root, "agent-1")?,
+            root.join("image-cache"),
+            1024 * 1024,
+        )?;
+        let executor = crate::runtime::LibvirtCommandExecutor {
+            adapter: o3k_libvirt::LibvirtAdapter::new(o3k_libvirt::LibvirtConfig::default())?,
+            artifact_root,
+            image_materializer,
+            network,
+            fabric_attachments: None,
+            local_host: "compute-a".to_owned(),
+            dhcp,
+            max_disk_gb: 1,
+            network_owned_by_external_agent: false,
+            guest_hardware: None,
+        };
+        // The invalid gateway/subnet would fail in prepare_network if the
+        // create handler reached network or TAP preparation at all.
+        let command = proto::Command {
+            command_id: "command-1".to_owned(),
+            operation_id: "operation-1".to_owned(),
+            resource_id: "server-1".to_owned(),
+            agent_id: "agent-1".to_owned(),
+            action: Some(proto::command::Action::Create(proto::CreateCommand {
+                image_id: "image".to_owned(),
+                flavor_id: "flavor".to_owned(),
+                network_port_ids: vec!["port-1".to_owned()],
+                resolved: Some(proto::ResolvedCreateInputs {
+                    image_artifact_id: "image-artifact".to_owned(),
+                    image_sha256: "a".repeat(64),
+                    image_format: "qcow2".to_owned(),
+                    vcpus: 1,
+                    memory_mib: 512,
+                    disk_gib: 0,
+                    config_drive_enabled: Some(false),
+                    project_id: "project-1".to_owned(),
+                    network_attachments: vec![proto::NetworkAttachment {
+                        port_id: "port-1".to_owned(),
+                        mac: "02:00:00:00:00:01".to_owned(),
+                        fixed_ipv4: "not-an-ip".to_owned(),
+                        subnet_cidr: "not-a-cidr".to_owned(),
+                        gateway_ipv4: "not-a-gateway".to_owned(),
+                    }],
+                    ..Default::default()
+                }),
+            })),
+            ..Default::default()
+        };
+
+        let result = executor.execute(&command).await?;
+        assert_eq!(result.state, proto::OperationState::Failed as i32);
+        assert_eq!(result.error_category, proto::ErrorCategory::NotFound as i32);
+        assert_eq!(result.resource_state, proto::ResourceState::Error as i32);
+        assert!(
+            result
+                .redacted_message
+                .contains("guest CPU/machine configuration is unavailable"),
+            "unexpected failure: {}",
+            result.redacted_message
+        );
+        assert!(
+            result.provider_resource_id.is_empty(),
+            "a pre-libvirt failure must not report a provider resource"
+        );
+        assert!(
+            !network_root.join("ownership.json").exists(),
+            "missing guest hardware must fail before network/TAP preparation persists state"
+        );
+        assert!(
+            !dhcp_root.join("dnsmasq.conf").exists(),
+            "missing guest hardware must fail before DHCP preparation"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
     }
 
     #[test]

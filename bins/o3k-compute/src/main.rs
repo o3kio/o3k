@@ -118,39 +118,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_env_filter(EnvFilter::from_default_env())
         .init();
     let libvirt = LibvirtAdapter::new(libvirt_config_from_env()?)?;
-    let (libvirt_ready, libvirt_error, guest_hardware) = match libvirt.capabilities().await {
-        Ok(capabilities) => {
-            let projected = capabilities.to_protocol_capabilities();
-            match o3k_libvirt::resolve_guest_hardware(libvirt.config(), &capabilities) {
-                Ok(hardware) => {
-                    tracing::info!(
-                        cpu_mode = %hardware.cpu_mode,
-                        machine_type = %hardware.machine_type,
-                        "libvirt guest hardware resolved"
-                    );
-                    let max_disk_gb = config.capabilities.max_disk_gb;
-                    config.capabilities = o3k_provider_contract::compute_proto::Capabilities {
-                        max_disk_gb,
-                        ..projected
-                    };
-                    (true, None, Some(hardware))
-                }
-                Err(error) => {
-                    let message = error.to_string();
-                    tracing::warn!(
-                        error = %message,
-                        "configured libvirt guest CPU/machine pair is unsupported by host capabilities"
-                    );
-                    (false, Some(message), None)
-                }
-            }
-        }
-        Err(error) => {
-            let message = error.to_string();
-            tracing::warn!(error = %message, "local libvirt is unavailable");
-            (false, Some(message), None)
-        }
-    };
+    let StartupLibvirtResolution {
+        libvirt_ready,
+        libvirt_error,
+        guest_hardware,
+        projected_capabilities,
+    } = resolve_startup_libvirt(libvirt.capabilities().await, libvirt.config());
+    if let Some(hardware) = &guest_hardware {
+        tracing::info!(
+            cpu_mode = %hardware.cpu_mode,
+            machine_type = %hardware.machine_type,
+            "libvirt guest hardware resolved"
+        );
+        let max_disk_gb = config.capabilities.max_disk_gb;
+        config.capabilities = o3k_provider_contract::compute_proto::Capabilities {
+            max_disk_gb,
+            ..projected_capabilities.unwrap_or_default()
+        };
+    } else if let Some(message) = &libvirt_error {
+        tracing::warn!(
+            error = %message,
+            "libvirt capability discovery or guest hardware validation failed; agent remains unready"
+        );
+    }
     let agent = AgentClient::new(config.clone())?;
     let agent_id = agent.load_identity()?;
     let artifact_root = agent.identity_file().with_extension("artifacts");
@@ -433,6 +423,47 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
     tokio::select! { _ = ctrl_c => {}, _ = terminate => {} }
+}
+
+struct StartupLibvirtResolution {
+    libvirt_ready: bool,
+    libvirt_error: Option<String>,
+    guest_hardware: Option<o3k_libvirt::GuestHardware>,
+    projected_capabilities: Option<o3k_provider_contract::compute_proto::Capabilities>,
+}
+
+/// Validates discovered libvirt capabilities and the selected guest hardware
+/// before any libvirt readiness is advertised. Both capability discovery
+/// failures and unsupported machine/CPU selections fail closed (`ready=false`).
+fn resolve_startup_libvirt(
+    capabilities: Result<o3k_libvirt::LibvirtCapabilities, o3k_libvirt::LibvirtError>,
+    config: &o3k_libvirt::LibvirtConfig,
+) -> StartupLibvirtResolution {
+    match capabilities {
+        Ok(capabilities) => {
+            let projected = capabilities.to_protocol_capabilities();
+            match o3k_libvirt::resolve_guest_hardware(config, &capabilities) {
+                Ok(hardware) => StartupLibvirtResolution {
+                    libvirt_ready: true,
+                    libvirt_error: None,
+                    guest_hardware: Some(hardware),
+                    projected_capabilities: Some(projected),
+                },
+                Err(error) => StartupLibvirtResolution {
+                    libvirt_ready: false,
+                    libvirt_error: Some(error.to_string()),
+                    guest_hardware: None,
+                    projected_capabilities: None,
+                },
+            }
+        }
+        Err(error) => StartupLibvirtResolution {
+            libvirt_ready: false,
+            libvirt_error: Some(error.to_string()),
+            guest_hardware: None,
+            projected_capabilities: None,
+        },
+    }
 }
 
 fn libvirt_config_values(

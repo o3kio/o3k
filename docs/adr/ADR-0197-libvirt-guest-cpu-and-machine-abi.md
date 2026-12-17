@@ -6,6 +6,11 @@ Supersedes: none
 Superseded-by: none
 Affected-services: compute, placement, governance
 
+> **Status note:** This ADR is Proposed and non-normative pending acceptance
+> through the repository ADR governance process. It does not amend
+> `contracts/execution-boundaries.md`, any accepted ADR, or any spec until
+> accepted.
+
 Related: [ADR-0052](ADR-0052-libvirt-capability-resource-reporting.md),
 [ADR-0057](ADR-0057-libvirt-tap-interface-attachment.md),
 [ADR-0160](ADR-0160-service-topology-and-execution-boundaries.md),
@@ -29,29 +34,44 @@ belongs to the host execution adapter and its validated configuration.
 1. Define an explicit `GuestHardware` pair (`cpu_mode`, `machine_type`) that is
    resolved and validated against `LibvirtCapabilities` before domain XML is
    generated.
-2. The default CPU mode is `host-model`. Operators may configure
-   `host-passthrough` or a named custom CPU model. A named custom model must be
-   reported by host capabilities (domain `<model>` entries not marked
-   `usable='no'`); unsupported or malformed selections fail closed with a typed
-   `InvalidRequest` error.
-3. The default machine policy is `latest-q35`: select the newest
+2. The default machine policy is `latest-q35`: select the newest
    host-supported versioned `pc-q35-*` machine type reported in host
    capabilities. An operator may pin an exact machine type, but it must be a
    versioned `pc-q35-*` type present in host capabilities. Legacy unversioned
    `pc`/`q35` aliases and unsupported machine types fail closed; there is no
    fallback to legacy `pc`.
+3. Domain-capability discovery is scoped to the selected versioned machine
+   type and the `kvm` virttype. CPU support is parsed per mode and fails
+   closed when domain capabilities are missing or unavailable:
+   - `host-model` and `host-passthrough` require explicit
+     `<mode name="..." supported="yes">` entries.
+   - The default CPU mode is `host-model`. Operators may configure
+     `host-passthrough` or a named custom CPU model.
+   - A named custom model is accepted only from a
+     `<mode name="custom" supported="yes">` entry whose model carries explicit
+     `usable="yes"`. Models marked `usable="no"`, `usable="unknown"`, or
+     lacking an explicit `usable` attribute are rejected, and the host node
+     CPU model is never used as a fallback.
+   - Unsupported modes, unsupported custom models, and malformed selections
+     fail closed with typed errors.
 4. Domain XML emits the resolved CPU element explicitly (`host-model`,
    `host-passthrough` with `check="none"`, or custom exact/forbid model), the
-   pinned versioned machine type in `<os><type machine="...">`, and a
+   pinned versioned machine type in `<os><type machine="...">`, an explicit
+   q35 PCIe topology (`pcie-root` index 0, `pcie-root-port` index 1,
+   `pcie-to-pci-bridge` index 2) for hotplugged disks on bus `0x02`, and a
    `virtio-rng` device backed by `/dev/urandom`.
 5. `o3k-compute` accepts host configuration through
    `O3K_COMPUTE_CPU_MODE` (`host-model`, `host-passthrough`, or `custom`),
    `O3K_COMPUTE_CPU_MODEL` (required only for `custom`), and
    `O3K_COMPUTE_MACHINE_TYPE` (unset/`latest-q35` or an exact versioned
-   `pc-q35-*`). Resolution occurs at agent startup against live capabilities;
-   if resolution fails, the agent does not advertise libvirt readiness and
-   create fails closed before host mutation.
-6. Host capability discovery reports available CPU models and machine types;
+   `pc-q35-*`). Malformed or contradictory configuration values are rejected
+   while parsing configuration, so the process exits before serving. Live
+   capability resolution failures (domain-capability fetch failure, an
+   unsupported host CPU mode/model, or an unsupported machine type) leave the
+   agent process running but libvirt readiness false; create fails closed
+   before network/TAP preparation or any libvirt definition.
+6. Host capability discovery reports supported machine types and only the
+   usable custom CPU models from the supported custom domain-capability mode;
    the protocol capability projection exposes bounded `cpu_models` and
    `machine_types` flags.
 
@@ -86,7 +106,8 @@ definitions.
 
 ### Positive
 
-- New guests receive an explicit, modern q35 ABI and useful host CPU features.
+- New guests receive an explicit, modern q35 ABI with valid PCIe topology and
+  useful host CPU features.
 - Unsupported CPU/machine selection fails closed instead of silently falling
   back to a legacy model.
 - Domain XML remains deterministic and self-describing for host-local
@@ -106,8 +127,10 @@ definitions.
 
 ## Evidence and open gates
 
-Unit tests cover golden XML for default and explicit configuration, capability
-XML parsing, and negative unsupported CPU-model/machine-type cases. This ADR
+Unit tests cover golden XML for default and explicit configuration, mode-scoped
+domain-capability parsing (including unusable/unknown models and unsupported
+modes), domain-capability fetch failure, start/executor fail-closed behavior,
+and negative unsupported CPU-mode/model/machine-type cases. This ADR
 does **not** claim real-host guest-boot evidence. The issue remains open for
 the protected real-host gate: boot existing images (for example CirrOS and
 Ubuntu) on versioned q35, verify guest `/proc/cpuinfo` exposes host-model
