@@ -336,62 +336,109 @@ def _expand_use_tree(tree: str, prefix: list[str]) -> list[tuple[list[str], str]
     return [(segments, alias or segments[-1])]
 
 
-def _rust_use_aliases(source: str) -> dict[str, set[str]]:
+def _rust_use_bindings(source: str) -> list[tuple[list[str], str]]:
+    bindings: list[tuple[list[str], str]] = []
+    for match in re.finditer(r"\buse\s+(?P<body>[^;]+);", source):
+        for segments, alias in _expand_use_tree(match.group("body"), []):
+            if segments and segments[-1] == "self":
+                segments = segments[:-1]
+                if alias == "self" and segments:
+                    alias = segments[-1]
+            if alias == "_" or not segments:
+                continue
+            bindings.append((segments, alias))
+    return bindings
+
+
+def _resolve_symbol_paths(
+    paths: dict[str, list[str]], max_length: int = 16
+) -> dict[str, list[str]]:
+    resolved = {name: list(segments) for name, segments in paths.items()}
+    for _ in range(len(resolved) + 2):
+        changed = False
+        for name, segments in resolved.items():
+            if not segments:
+                continue
+            first = segments[0]
+            if first == name or first not in resolved or not resolved[first]:
+                continue
+            candidate = resolved[first] + segments[1:]
+            if candidate != segments and len(candidate) <= max_length:
+                resolved[name] = candidate
+                changed = True
+        if not changed:
+            break
+    return resolved
+
+
+def _process_alias_sets(source: str) -> dict[str, set[str]]:
+    """Resolve use/type aliases to Command, Child, and CommandExt names."""
     aliases: dict[str, set[str]] = {
         "Command": set(),
         "Child": set(),
         "CommandExt": set(),
     }
-    for match in re.finditer(r"\buse\s+(?P<body>[^;]+);", source):
-        for segments, alias in _expand_use_tree(match.group("body"), []):
-            if alias == "_" or not segments or segments[0] not in ("std", "tokio"):
-                continue
-            path = segments[1:]
-            if path in (["process", "Command"], ["process", "Child"]):
-                aliases[path[-1]].add(alias)
-            elif path == ["process", "CommandExt"] or (
-                len(path) >= 3
-                and path[0] == "os"
-                and path[-2:] == ["process", "CommandExt"]
-            ):
-                aliases["CommandExt"].add(alias)
+    use_bindings = _rust_use_bindings(source)
+    symbol_paths: dict[str, list[str]] = {
+        alias: list(segments) for segments, alias in use_bindings
+    }
+    type_pattern = re.compile(
+        r"\btype\s+(?P<alias>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
+        r"(?P<path>(?:::)?[A-Za-z_][A-Za-z0-9_]*"
+        r"(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*;"
+    )
+    for match in type_pattern.finditer(source):
+        segments = [
+            part.strip()
+            for part in match.group("path").split("::")
+            if part.strip()
+        ]
+        symbol_paths[match.group("alias")] = segments
+    resolved = _resolve_symbol_paths(symbol_paths)
+
+    def classify(segments: list[str]) -> str | None:
+        if not segments or segments[0] not in ("std", "tokio"):
+            return None
+        path = segments[1:]
+        if path in (["process", "Command"], ["process", "Child"]):
+            return path[-1]
+        if path == ["process", "CommandExt"] or (
+            len(path) >= 3
+            and path[0] == "os"
+            and path[-2:] == ["process", "CommandExt"]
+        ):
+            return "CommandExt"
+        return None
+
+    for _segments, alias in use_bindings:
+        leaf = classify(resolved.get(alias, []))
+        if leaf is not None:
+            aliases[leaf].add(alias)
+    for alias, segments in resolved.items():
+        leaf = classify(segments)
+        if leaf is not None:
+            aliases[leaf].add(alias)
     return aliases
+
+
+def _rust_use_aliases(source: str) -> dict[str, set[str]]:
+    return _process_alias_sets(source)
 
 
 def _process_type_aliases(source: str, leaf: str) -> set[str]:
-    aliases: set[str] = set()
-    pattern = re.compile(
-        rf"\btype\s+(?P<alias>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
-        r"(?:::)?(?:std|tokio)\s*::\s*"
-        r"(?P<path>[A-Za-z_][A-Za-z0-9_]*(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*;"
-    )
-    for match in pattern.finditer(source):
-        segments = [part.strip() for part in match.group("path").split("::")]
-        if leaf in ("Command", "Child"):
-            matches = segments == ["process", leaf]
-        else:
-            matches = segments == ["process", "CommandExt"] or (
-                len(segments) >= 3
-                and segments[0] == "os"
-                and segments[-2:] == ["process", "CommandExt"]
-            )
-        if matches:
-            aliases.add(match.group("alias"))
-    return aliases
+    return set(_process_alias_sets(source)[leaf])
 
 
 def _host_command_aliases(source: str) -> set[str]:
-    return _rust_use_aliases(source)["Command"] | _process_type_aliases(source, "Command")
+    return _process_alias_sets(source)["Command"]
 
 
 def _process_child_aliases(source: str) -> set[str]:
-    return _rust_use_aliases(source)["Child"] | _process_type_aliases(source, "Child")
+    return _process_alias_sets(source)["Child"]
 
 
 def _command_ext_aliases(source: str) -> set[str]:
-    return _rust_use_aliases(source)["CommandExt"] | _process_type_aliases(
-        source, "CommandExt"
-    )
+    return _process_alias_sets(source)["CommandExt"]
 
 # Explicit execution boundaries.  Mixed application crates are narrowed to
 # the files that currently own host-tool invocation.
@@ -434,7 +481,8 @@ LONG_LIVED_PROCESS_MARKER = "// o3k-host-command: long-lived process exception"
 LONG_LIVED_PROCESS_MARKER_WINDOW_LINES = 20
 
 DIRECT_PROCESS_TERMINAL_METHOD_PATTERN = re.compile(
-    r"\.\s*(?:output|status|spawn|wait|wait_with_output|try_wait|kill|exec)\s*\(\s*\)"
+    r"\.\s*(?:output|status|spawn|wait|wait_with_output|try_wait|kill)\s*\(\s*\)"
+    r"|\.\s*exec\s*\("
 )
 FUNCTION_HEADER_PATTERN = re.compile(
     r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>{}]*>)?\s*\("
@@ -461,9 +509,9 @@ def _direct_process_lifecycle_matches(code: str) -> list[re.Match[str]]:
     command_ext_alt = _alias_alternation(_command_ext_aliases(code) | {"CommandExt"})
     ufcs = re.compile(
         rf"(?<![A-Za-z0-9_])(?:"
-        rf"{child_alt}\s*::\s*(?:wait|wait_with_output|try_wait|kill)"
-        rf"|{command_alt}\s*::\s*(?:spawn|output|status|exec)"
-        rf"|{command_ext_alt}\s*::\s*exec"
+        rf"(?:{child_alt})\s*::\s*(?:wait|wait_with_output|try_wait|kill)"
+        rf"|(?:{command_alt})\s*::\s*(?:spawn|output|status|exec)"
+        rf"|(?:{command_ext_alt})\s*::\s*exec"
         rf")\s*\("
     )
     matches = list(DIRECT_PROCESS_TERMINAL_METHOD_PATTERN.finditer(code))
@@ -555,6 +603,268 @@ def _bounded_helper_names(code: str) -> set[str]:
     ):
         names.add(match.group(2) or match.group(1))
     return names
+
+
+def _skip_ws(text: str, index: int) -> int:
+    while index < len(text) and text[index].isspace():
+        index += 1
+    return index
+
+
+def _keyword_at(text: str, index: int, word: str) -> bool:
+    if not text.startswith(word, index):
+        return False
+    before = text[index - 1] if index > 0 else ""
+    after_index = index + len(word)
+    after = text[after_index] if after_index < len(text) else ""
+    return not (before.isalnum() or before == "_") and not (
+        after.isalnum() or after == "_"
+    )
+
+
+def _matching_brace_end(text: str, open_index: int) -> int:
+    depth = 0
+    for index in range(open_index, len(text)):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+    return len(text)
+
+
+def _constant_bool(expression: str) -> bool | None:
+    """Evaluate a pure true/false !/&&/|| expression, else return None."""
+    text = expression.strip()
+    if not text:
+        return None
+    tokens: list[object] = []
+    index = 0
+    while index < len(text):
+        character = text[index]
+        if character.isspace():
+            index += 1
+            continue
+        if text.startswith("&&", index):
+            tokens.append("&&")
+            index += 2
+            continue
+        if text.startswith("||", index):
+            tokens.append("||")
+            index += 2
+            continue
+        if character in "!()":
+            tokens.append(character)
+            index += 1
+            continue
+        word = re.match(r"[A-Za-z_][A-Za-z0-9_]*", text[index:])
+        if word:
+            value = word.group(0)
+            if value == "true":
+                tokens.append(True)
+            elif value == "false":
+                tokens.append(False)
+            else:
+                tokens.append(None)
+            index += len(value)
+            continue
+        return None
+    position = 0
+
+    def parse_or() -> bool | None:
+        nonlocal position
+        value = parse_and()
+        while position < len(tokens) and tokens[position] == "||":
+            position += 1
+            right = parse_and()
+            if value is True or right is True:
+                value = True
+            elif value is False and right is False:
+                value = False
+            else:
+                value = None
+        return value
+
+    def parse_and() -> bool | None:
+        nonlocal position
+        value = parse_not()
+        while position < len(tokens) and tokens[position] == "&&":
+            position += 1
+            right = parse_not()
+            if value is False or right is False:
+                value = False
+            elif value is True and right is True:
+                value = True
+            else:
+                value = None
+        return value
+
+    def parse_not() -> bool | None:
+        nonlocal position
+        if position >= len(tokens):
+            return None
+        token = tokens[position]
+        if token == "!":
+            position += 1
+            value = parse_not()
+            return None if value is None else not value
+        if token == "(":
+            position += 1
+            value = parse_or()
+            if position >= len(tokens) or tokens[position] != ")":
+                return None
+            position += 1
+            return value
+        if token in (True, False, None):
+            position += 1
+            return token
+        return None
+
+    value = parse_or()
+    if position != len(tokens):
+        return None
+    return value
+
+
+def _if_statement_end(text: str, if_start: int) -> int | None:
+    brace = text.find("{", if_start)
+    if brace < 0:
+        return None
+    end = _matching_brace_end(text, brace)
+    index = _skip_ws(text, end)
+    if _keyword_at(text, index, "else"):
+        after_else = _skip_ws(text, index + 4)
+        if after_else < len(text) and text[after_else] == "{":
+            return _matching_brace_end(text, after_else)
+        if _keyword_at(text, after_else, "if"):
+            nested = _if_statement_end(text, after_else)
+            return nested if nested is not None else end
+    return end
+
+
+def _dead_code_spans(body: str) -> list[tuple[int, int]]:
+    """Return ranges statically unreachable by constant if/while conditions."""
+    spans: list[tuple[int, int]] = []
+    for match in re.finditer(r"\b(if|while)\b", body):
+        keyword = match.group(1)
+        brace = body.find("{", match.end())
+        if brace < 0:
+            continue
+        value = _constant_bool(body[match.end() : brace])
+        if value is None:
+            continue
+        then_end = _matching_brace_end(body, brace)
+        if keyword == "while":
+            if value is False:
+                spans.append((match.start(), then_end))
+            continue
+        if value is False:
+            spans.append((match.start(), then_end))
+            continue
+        index = _skip_ws(body, then_end)
+        if _keyword_at(body, index, "else"):
+            after_else = _skip_ws(body, index + 4)
+            if after_else < len(body) and body[after_else] == "{":
+                spans.append((index, _matching_brace_end(body, after_else)))
+            elif _keyword_at(body, after_else, "if"):
+                nested_end = _if_statement_end(body, after_else)
+                if nested_end is not None:
+                    spans.append((index, nested_end))
+            else:
+                spans.append((index, len(body)))
+    return spans
+
+
+def _closure_expression_end(body: str, start: int) -> int:
+    stack: list[str] = []
+    index = start
+    while index < len(body):
+        character = body[index]
+        if character in "([{":
+            stack.append(character)
+        elif character in ")]}":
+            if not stack:
+                return index
+            stack.pop()
+        elif not stack and character in ";,":
+            return index
+        index += 1
+    return len(body)
+
+
+INVOKED_CLOSURE_CALLEE = re.compile(
+    r"(?:^|[^A-Za-z0-9_])(?:"
+    r"tokio\s*::\s*(?:task\s*::\s*)?spawn_blocking"
+    r"|spawn_blocking"
+    r"|(?:std\s*::\s*)?thread\s*::\s*spawn"
+    r"|tokio\s*::\s*spawn"
+    r")\s*\(\s*$"
+)
+
+
+def _closure_is_invoked(body: str, start: int, end: int) -> bool:
+    """Return True for closures visibly passed to a spawn API or called now."""
+    if INVOKED_CLOSURE_CALLEE.search(body[:start]):
+        return True
+    if not re.search(r"(?:^|[^A-Za-z0-9_)])\s*\(\s*$", body[:start]):
+        return False
+    index = _skip_ws(body, end)
+    if index >= len(body) or body[index] != ")":
+        return False
+    index = _skip_ws(body, index + 1)
+    return index < len(body) and body[index] == "("
+
+
+def _uninvoked_closure_spans(body: str) -> list[tuple[int, int]]:
+    """Return closure ranges not visibly invoked directly or by a spawn API."""
+    spans: list[tuple[int, int]] = []
+    pattern = re.compile(
+        r"(?:(?:async\s+move|async|move)\s+)*(?:\|\||\|[^|;{}]*\|)"
+    )
+    for match in pattern.finditer(body):
+        start = match.start()
+        before = body[:start].rstrip()
+        if before:
+            previous = before[-1]
+            if previous.isalnum() or previous in "_)]?.":
+                if not re.search(
+                    r"(?:^|[^A-Za-z0-9_])(?:return|break|yield)$", before
+                ):
+                    continue
+        after = _skip_ws(body, match.end())
+        if after < len(body) and body[after] == "{":
+            end = _matching_brace_end(body, after)
+        else:
+            if re.match(r"[A-Za-z_][A-Za-z0-9_:{}()]*\s*=>", body[after:]):
+                continue
+            end = _closure_expression_end(body, after)
+        if not _closure_is_invoked(body, start, end):
+            spans.append((start, end))
+    return spans
+
+
+def _excluded_sink_spans(body: str) -> list[tuple[int, int]]:
+    return _dead_code_spans(body) + _uninvoked_closure_spans(body)
+
+
+def _offset_in_spans(offset: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start <= offset < end for start, end in spans)
+
+
+def _helper_sink_offsets(
+    body: str,
+    qualified: re.Pattern[str],
+    bare: re.Pattern[str],
+    excluded: list[tuple[int, int]],
+) -> set[int]:
+    offsets: set[int] = set()
+    for pattern in (qualified, bare):
+        for match in pattern.finditer(body):
+            open_index = match.end() - 1
+            if not _offset_in_spans(open_index, excluded):
+                offsets.add(open_index)
+    return offsets
 
 
 def _rust_container_spans(code: str) -> list[dict]:
@@ -722,6 +1032,7 @@ def _call_occurrences(
     """Resolve same-file function calls in a function body to unique ids."""
     body = _own_body_code(code, function, functions)
     base = function["body_start"]
+    excluded = _excluded_sink_spans(body)
     caller_container = function_containers.get(function["id"])
     call_pattern = re.compile(
         r"(?:(?P<recv>self|Self|[A-Za-z_][A-Za-z0-9_]*)\s*\.\s*"
@@ -740,6 +1051,9 @@ def _call_occurrences(
         else:
             name = match.group("bare")
         candidates = functions_by_name.get(name, [])
+        open_index = match.end() - 1
+        if _offset_in_spans(open_index, excluded):
+            continue
         if not candidates:
             continue
         targets: list[int] = []
@@ -800,7 +1114,7 @@ def _call_occurrences(
             if len(free) == 1:
                 targets = free
         if targets:
-            open_paren = base + match.end() - 1
+            open_paren = base + open_index
             resolved.append((open_paren, targets))
     return resolved
 
@@ -839,7 +1153,8 @@ def _routed_function_ids(
     routed: set[int] = set()
     for function in functions:
         body = _own_body_code(code, function, functions)
-        if qualified.search(body) or bare.search(body):
+        excluded = _excluded_sink_spans(body)
+        if _helper_sink_offsets(body, qualified, bare, excluded):
             routed.add(function["id"])
     changed = True
     while changed:
@@ -877,7 +1192,15 @@ def _first_argument_span(code: str, open_paren: int) -> tuple[int, int]:
 
 
 def _identifier_in(text: str, name: str) -> bool:
-    return re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", text) is not None
+    pattern = re.compile(
+        rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])"
+    )
+    for match in pattern.finditer(text):
+        prefix = text[: match.start()].rstrip()
+        if prefix.endswith(".") or prefix.endswith("::"):
+            continue
+        return True
+    return False
 
 
 def _construction_flows_to_bounded(
@@ -892,12 +1215,16 @@ def _construction_flows_to_bounded(
     qualified, bare = _direct_helper_patterns(code)
     body = _own_body_code(code, function, functions)
     base = function["body_start"]
-    sink_parens: set[int] = set()
-    for match in qualified.finditer(body):
-        sink_parens.add(base + match.end() - 1)
-    for match in bare.finditer(body):
-        sink_parens.add(base + match.end() - 1)
+    excluded = _excluded_sink_spans(body)
+    if _offset_in_spans(construction_offset - base, excluded):
+        return False
+    sink_parens = {
+        base + open_index
+        for open_index in _helper_sink_offsets(body, qualified, bare, excluded)
+    }
     for open_paren, targets in calls_by_function.get(function["id"], []):
+        if _offset_in_spans(open_paren - base, excluded):
+            continue
         if any(
             target in routed_ids and target != function["id"]
             for target in targets
@@ -910,7 +1237,8 @@ def _construction_flows_to_bounded(
     variables: set[str] = set()
     for name, init_start, init_end in bindings:
         if init_start <= construction_offset < init_end:
-            variables.add(name)
+            if not _offset_in_spans(init_start - base, excluded):
+                variables.add(name)
     if not variables:
         return False
     changed = True
@@ -918,6 +1246,8 @@ def _construction_flows_to_bounded(
         changed = False
         for name, init_start, init_end in bindings:
             if name in variables:
+                continue
+            if _offset_in_spans(init_start - base, excluded):
                 continue
             initializer = code[init_start:init_end]
             if any(_identifier_in(initializer, variable) for variable in variables):
