@@ -34,9 +34,10 @@ rustc --version  # must start with "rustc 1.97.1 "
   acquisition) returns `io::ErrorKind::Unsupported` without creating lock or
   directory state; `SCM_RIGHTS` descriptor handoff and receive-handoff return
   `Unsupported`; `o3kd` startup authority/recovery preflights and the
-  `o3k` doctor/upgrade/rollback operator paths refuse non-Linux execution; and
-  the `o3k` backup/restore CLI commands and backup control channel are compiled
-  only on Linux.
+  `o3k` doctor/upgrade/rollback and `enrollment-credential` operator paths
+  refuse non-Linux execution; `o3k-enrollment-issuer` CA/enrollment operations
+  refuse non-Linux before CA creation or export; and the `o3k` backup/restore
+  CLI commands and backup control channel are compiled only on Linux.
   The compute runtime's process-ownership, liveness, and signaling helpers also
   fail closed without Linux `/proc`/pidfd support.
 - Non-Linux Unix workstations such as macOS are supported for workspace
@@ -44,10 +45,11 @@ rustc --version  # must start with "rustc 1.97.1 "
   production runtime or real-host profile. CI on `macos-latest` runs
   `cargo check --workspace --all-targets --locked`,
   `cargo test -p o3k-store --lib access_lock --locked`, and targeted
-  non-Linux fail-closed tests for the daemon, operator, compute-process, and
-  enrollment boundaries. Before running locally, install the native
-  prerequisites with `brew install cmake protobuf pkg-config openssl@3` and
-  add `$(brew --prefix openssl@3)/lib/pkgconfig` to `PKG_CONFIG_PATH`.
+  non-Linux fail-closed tests for the daemon, operator, enrollment-issuer,
+  compute-process, and enrollment boundaries. Before running locally, install
+  the native prerequisites with
+  `brew install cmake protobuf pkg-config openssl@3` and add
+  `$(brew --prefix openssl@3)/lib/pkgconfig` to `PKG_CONFIG_PATH`.
 
 ## Pull requests
 

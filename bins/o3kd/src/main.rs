@@ -43,6 +43,14 @@ fn verify_startup_authority(
     Ok(())
 }
 
+#[cfg(not(target_os = "linux"))]
+fn non_linux_startup_refusal() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "o3kd requires Linux host support: startup installation authority verification and store locking are unavailable on non-Linux hosts",
+    )
+}
+
 /// Non-Linux hosts have no Linux installation-authority or store-lock
 /// support; the daemon must fail closed before binding listeners or opening
 /// canonical state.
@@ -51,15 +59,16 @@ fn verify_startup_authority(
     _data_dir: &std::path::Path,
     _backend: o3k_config::DatabaseBackend,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "o3kd requires Linux host support: startup installation authority verification and store locking are unavailable on non-Linux hosts",
-    )
-    .into())
+    Err(non_linux_startup_refusal().into())
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Fail closed before parsing configuration (including any configured
+    // file read), binding listeners, or touching canonical state.
+    #[cfg(not(target_os = "linux"))]
+    return Err(non_linux_startup_refusal().into());
+    #[allow(unreachable_code)]
     let config = o3k_config::Config::from_sources(std::env::args(), std::env::vars())?;
     // Verify the installed selector before acquiring the store lock, binding
     // the API listener, or opening canonical state. A custom TestLab data
@@ -460,10 +469,16 @@ mod tests {
 
 #[cfg(all(test, not(target_os = "linux")))]
 mod non_linux_startup_tests {
-    use super::verify_startup_authority;
+    use super::{non_linux_startup_refusal, verify_startup_authority};
 
     #[test]
     fn non_linux_startup_authority_fails_closed() {
+        let refusal = non_linux_startup_refusal();
+        assert_eq!(refusal.kind(), std::io::ErrorKind::Unsupported);
+        assert!(
+            refusal.to_string().contains("requires Linux host support"),
+            "pre-config startup refusal must explain the Linux-only gate: {refusal}"
+        );
         let error = verify_startup_authority(
             std::path::Path::new("/nonexistent"),
             o3k_config::DatabaseBackend::Sqlite,

@@ -566,8 +566,8 @@ jobs:
             target/testlab-artifacts/sbom.spdx.json
             target/testlab-artifacts/SHA256SUMS
   # Non-Linux portability check (issue #1359): the workspace must type-check on
-  # macOS even though privileged real-host providers and the Linux-only
-  # SCM_RIGHTS store-lock handoff are unavailable there.
+  # macOS; production StoreAccessLock acquisition/handoff and other Linux-only
+  # security/operator boundaries fail closed on non-Linux.
   macos-check:
     name: macOS workspace check (non-Linux portability)
     runs-on: macos-latest
@@ -598,6 +598,7 @@ jobs:
           cargo test -p o3k --bin o3k non_linux --locked
           cargo test -p o3kd --lib non_linux --locked
           cargo test -p o3kd --bin o3kd non_linux --locked
+          cargo test -p o3k-enrollment-issuer --bin o3k-enrollment-issuer non_linux --locked
           cargo test -p o3k-compute-bin --bin o3k-compute-bin non_linux --locked
   # ADR-0133's required Rust test command, in its own job so it runs in
   # parallel with the nextest lane instead of after it. Its in-process run

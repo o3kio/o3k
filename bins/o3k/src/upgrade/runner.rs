@@ -1981,8 +1981,26 @@ mod tests {
 
     #[cfg(not(target_os = "linux"))]
     #[tokio::test]
-    async fn non_linux_upgrade_lock_acquisition_fails_closed() {
-        let io = SystemUpgradeIo::from_env();
+    async fn non_linux_upgrade_lock_acquisition_fails_closed() -> Result<(), String> {
+        let root = std::env::temp_dir().join(format!(
+            "o3k-nonlinux-upgrade-lock-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|error| error.to_string())?
+                .as_nanos()
+        ));
+        let io = SystemUpgradeIo {
+            prefix: root.join("prefix"),
+            bin_dir: root.join("bin"),
+            config_dir: root.join("etc"),
+            data_dir: root.join("data"),
+            state_file: root.join(".o3k-upgrade-state.json"),
+            backup_dir: root.join("backups"),
+            download_dir: root.join("download"),
+            releases_url: DEFAULT_RELEASES_URL.to_owned(),
+            download_base: DEFAULT_DOWNLOAD_BASE.to_owned(),
+        };
         let Err(error) = io.acquire_lock().await else {
             panic!("non-Linux upgrade lock acquisition unexpectedly succeeded");
         };
@@ -1990,6 +2008,41 @@ mod tests {
             error.contains("restore quarantine") && error.contains("Linux"),
             "upgrade lock acquisition must fail closed on non-Linux: {error}"
         );
+        let Err(store_lock_error) = io.acquire_store_phase_lock().await else {
+            panic!("non-Linux upgrade store-phase lock unexpectedly succeeded");
+        };
+        assert!(
+            store_lock_error.contains("store lock"),
+            "store-phase lock must fail closed on non-Linux: {store_lock_error}"
+        );
+        let Err(rollback_error) = io.rollback_to_backup("backup-1").await else {
+            panic!("non-Linux rollback unexpectedly succeeded");
+        };
+        assert!(
+            rollback_error.contains("restore quarantine") && rollback_error.contains("Linux"),
+            "rollback must fail closed on non-Linux: {rollback_error}"
+        );
+        assert!(
+            !io.state_file.exists(),
+            "refused upgrade must not create state"
+        );
+        assert!(
+            !io.lock_path().exists(),
+            "refused upgrade must not create its lock"
+        );
+        assert!(
+            !io.data_dir.exists(),
+            "refused upgrade must not create the data dir"
+        );
+        assert!(
+            !io.backup_dir.exists(),
+            "refused rollback must not create backup state"
+        );
+        assert!(
+            !root.exists(),
+            "refused non-Linux upgrade must not create any host state"
+        );
+        Ok(())
     }
 
     #[test]

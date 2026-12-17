@@ -221,7 +221,7 @@ pub struct Context {
     /// True for the installed libvirt profile (`O3K_PROVIDER=agent` in
     /// `o3kd.env` or a systemd `o3k-compute.service` unit file).
     pub libvirt_profile: bool,
-    /// Whether doctor runs with the real root uid.
+    /// Whether doctor runs with the effective root uid.
     pub is_root: bool,
     /// Installation prefix candidates, preferred order.
     pub prefix_candidates: Vec<PathBuf>,
@@ -697,11 +697,12 @@ fn path_override(key: &str) -> Option<PathBuf> {
     }
 }
 
-/// Real uid reported by the portable `getuid(2)` process identity query.
-/// Only a zero uid marks root; the function does not read Linux `/proc`.
+/// Effective uid reported by the portable `geteuid(2)` process identity query.
+/// Only a zero effective uid marks root; the function does not read Linux
+/// `/proc`.
 #[must_use]
 pub fn current_euid() -> u32 {
-    rustix::process::getuid().as_raw()
+    rustix::process::geteuid().as_raw()
 }
 
 /// Leniently parses a `KEY=VALUE` shell environment file. Missing files and
@@ -994,8 +995,27 @@ mod tests {
 
     #[cfg(not(target_os = "linux"))]
     #[test]
-    fn non_linux_current_euid_matches_rustix_real_uid() {
-        assert_eq!(current_euid(), rustix::process::getuid().as_raw());
+    fn non_linux_current_euid_matches_rustix_effective_uid() {
+        let real_uid = rustix::process::getuid().as_raw();
+        let effective_uid = rustix::process::geteuid().as_raw();
+        let reported_uid = current_euid();
+        assert_eq!(
+            reported_uid, effective_uid,
+            "current_euid must report the effective uid (real {real_uid}, effective {effective_uid})"
+        );
+        if real_uid != effective_uid {
+            assert_ne!(
+                reported_uid, real_uid,
+                "current_euid must not fall back to the real uid"
+            );
+        }
+        // Root gating consumes this helper, so the effective identity used by
+        // callers must agree with the same predicate.
+        assert_eq!(
+            reported_uid == 0,
+            effective_uid == 0,
+            "root gating must follow the effective uid"
+        );
     }
 
     #[test]

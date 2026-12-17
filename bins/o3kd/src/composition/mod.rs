@@ -709,6 +709,7 @@ mod operation_drain_classification_tests {
     use super::{OperationDrainDisposition, classify_operation_for_drain};
     use o3k_store::OperationState;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn cancelled_drain_retains_the_lifetime_lock() -> Result<(), Box<dyn std::error::Error>> {
         let directory =

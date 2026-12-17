@@ -56,6 +56,7 @@ for needle in (
     "cargo test -p o3k --bin o3k non_linux --locked",
     "cargo test -p o3kd --lib non_linux --locked",
     "cargo test -p o3kd --bin o3kd non_linux --locked",
+    "cargo test -p o3k-enrollment-issuer --bin o3k-enrollment-issuer non_linux --locked",
     "cargo test -p o3k-compute-bin --bin o3k-compute-bin non_linux --locked",
 ):
     assert needle in macos_body, needle

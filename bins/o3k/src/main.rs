@@ -387,7 +387,65 @@ enum ResourceAction {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    dispatch(Cli::parse())
+}
+
+#[cfg(not(target_os = "linux"))]
+enum NonLinuxOperatorCommand {
+    Doctor { json: bool },
+    Upgrade,
+    Rollback,
+    EnrollmentCredential,
+}
+
+#[cfg(not(target_os = "linux"))]
+impl NonLinuxOperatorCommand {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Doctor { .. } => "doctor",
+            Self::Upgrade => "upgrade",
+            Self::Rollback => "rollback",
+            Self::EnrollmentCredential => "enrollment-credential",
+        }
+    }
+
+    fn refuse(self) -> ExitCode {
+        let reason = deny_non_linux_operator(self.name())
+            .err()
+            .unwrap_or_else(|| format!("{} requires Linux host support", self.name()));
+        match self {
+            Self::Doctor { json } => doctor_access_denied(json, &reason),
+            Self::Upgrade => {
+                eprintln!("o3k upgrade: {reason}");
+                ExitCode::from(1)
+            }
+            Self::Rollback => {
+                eprintln!("o3k rollback: {reason}");
+                ExitCode::from(1)
+            }
+            Self::EnrollmentCredential => handle_result(Err(reason)),
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn non_linux_operator_command(cli: &Cli) -> Option<NonLinuxOperatorCommand> {
+    match &cli.command {
+        Commands::Doctor { json } => Some(NonLinuxOperatorCommand::Doctor { json: *json }),
+        Commands::Upgrade { .. } => Some(NonLinuxOperatorCommand::Upgrade),
+        Commands::Rollback { .. } => Some(NonLinuxOperatorCommand::Rollback),
+        Commands::EnrollmentCredential { .. } => {
+            Some(NonLinuxOperatorCommand::EnrollmentCredential)
+        }
+        _ => None,
+    }
+}
+
+fn dispatch(cli: Cli) -> ExitCode {
+    #[cfg(not(target_os = "linux"))]
+    if let Some(operator) = non_linux_operator_command(&cli) {
+        return operator.refuse();
+    }
 
     match cli.command {
         Commands::Doctor { json } => run_doctor(json),
@@ -1251,16 +1309,131 @@ mod cli_contract_tests {
 
     #[cfg(not(target_os = "linux"))]
     #[test]
-    fn non_linux_operator_paths_fail_closed() {
-        for command in ["doctor", "upgrade", "rollback"] {
-            let error = super::deny_non_linux_operator(command)
+    fn non_linux_operator_paths_fail_closed() -> Result<(), Box<dyn std::error::Error>> {
+        use std::process::ExitCode;
+
+        let root = std::env::temp_dir().join(format!(
+            "o3k-nonlinux-operator-dispatch-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir(&root)?;
+        let create_out = root.join("create-credential");
+        let rotate_out = root.join("rotate-credential");
+        let create_out_arg = create_out.to_string_lossy().into_owned();
+        let rotate_out_arg = rotate_out.to_string_lossy().into_owned();
+        let commands: Vec<(Vec<String>, &str)> = vec![
+            (
+                vec!["o3k".into(), "doctor".into(), "--json".into()],
+                "doctor",
+            ),
+            (
+                vec![
+                    "o3k".into(),
+                    "upgrade".into(),
+                    "--check".into(),
+                    "--yes".into(),
+                    "--json".into(),
+                ],
+                "upgrade",
+            ),
+            (
+                vec![
+                    "o3k".into(),
+                    "rollback".into(),
+                    "--yes".into(),
+                    "--json".into(),
+                ],
+                "rollback",
+            ),
+            (
+                vec![
+                    "o3k".into(),
+                    "enrollment-credential".into(),
+                    "create".into(),
+                    "--out".into(),
+                    create_out_arg,
+                    "--api-url".into(),
+                    "http://127.0.0.1:9".into(),
+                ],
+                "enrollment-credential",
+            ),
+            (
+                vec![
+                    "o3k".into(),
+                    "enrollment-credential".into(),
+                    "rotate".into(),
+                    "--agent-id".into(),
+                    "compute-a".into(),
+                    "--agent-epoch".into(),
+                    "epoch-1".into(),
+                    "--out".into(),
+                    rotate_out_arg,
+                    "--api-url".into(),
+                    "http://127.0.0.1:9".into(),
+                ],
+                "enrollment-credential",
+            ),
+            (
+                vec![
+                    "o3k".into(),
+                    "enrollment-credential".into(),
+                    "revoke".into(),
+                    "--credential-id".into(),
+                    "credential-1".into(),
+                    "--api-url".into(),
+                    "http://127.0.0.1:9".into(),
+                ],
+                "enrollment-credential",
+            ),
+        ];
+        for (args, expected_command) in commands {
+            let cli = match super::Cli::try_parse_from(&args) {
+                Ok(cli) => cli,
+                Err(error) => {
+                    let _ = std::fs::remove_dir_all(&root);
+                    return Err(format!("failed to parse {args:?}: {error}").into());
+                }
+            };
+            let operator = match super::non_linux_operator_command(&cli) {
+                Some(operator) => operator,
+                None => {
+                    let _ = std::fs::remove_dir_all(&root);
+                    return Err(format!(
+                        "non-Linux operator command {expected_command} was not gated"
+                    )
+                    .into());
+                }
+            };
+            assert_eq!(operator.name(), expected_command);
+            let error = super::deny_non_linux_operator(operator.name())
                 .err()
                 .unwrap_or_default();
             assert!(
-                error.contains(command) && error.contains("requires Linux host support"),
-                "{command} must refuse non-Linux operation: {error}"
+                error.contains(expected_command) && error.contains("requires Linux host support"),
+                "{expected_command} must refuse non-Linux operation: {error}"
+            );
+            let code = super::dispatch(cli);
+            assert_eq!(
+                code,
+                ExitCode::from(1),
+                "{args:?} must fail closed on non-Linux"
             );
         }
+        assert!(
+            !create_out.exists() && !rotate_out.exists(),
+            "refused enrollment-credential dispatch must not create output files"
+        );
+        let entries = std::fs::read_dir(&root)?.count();
+        assert_eq!(
+            entries, 0,
+            "refused non-Linux operator dispatch must not create credential artifacts"
+        );
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
     }
 
     #[test]
