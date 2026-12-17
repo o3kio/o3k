@@ -8,6 +8,7 @@
 //! store-opening `o3k` maintenance commands) in a private mount namespace and
 //! asserts denial before any API listener or canonical store access.
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+#![cfg(target_os = "linux")]
 
 use std::{
     fs,

@@ -709,6 +709,7 @@ mod operation_drain_classification_tests {
     use super::{OperationDrainDisposition, classify_operation_for_drain};
     use o3k_store::OperationState;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn cancelled_drain_retains_the_lifetime_lock() -> Result<(), Box<dyn std::error::Error>> {
         let directory =
@@ -1041,6 +1042,28 @@ pub async fn build_composition(
     build_composition_with_guard(config, startup_guard).await
 }
 
+#[cfg(target_os = "linux")]
+fn deny_restore_state_for_backend(
+    data_dir: &Path,
+    backend: o3k_config::DatabaseBackend,
+) -> Result<(), &'static str> {
+    o3k::restore_preflight::deny_startup_if_restore_state_for_backend(
+        data_dir,
+        match backend {
+            o3k_config::DatabaseBackend::Sqlite => "sqlite",
+            o3k_config::DatabaseBackend::Postgres => "postgresql",
+        },
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+fn deny_restore_state_for_backend(
+    _data_dir: &Path,
+    _backend: o3k_config::DatabaseBackend,
+) -> Result<(), &'static str> {
+    Err("restore quarantine preflight requires Linux host support")
+}
+
 /// Acquires the process-lifetime store guard and rejects configured restore
 /// recovery state before callers bind an API listener or open canonical state.
 pub fn acquire_startup_guard(
@@ -1050,14 +1073,7 @@ pub fn acquire_startup_guard(
     // Authenticate the installed recovery selector before acquiring even the
     // canonical store-access guard. A selected but incomplete v2 generation
     // must not create a lock file or progress to listener/provider startup.
-    o3k::restore_preflight::deny_startup_if_restore_state_for_backend(
-        data_dir,
-        match backend {
-            o3k_config::DatabaseBackend::Sqlite => "sqlite",
-            o3k_config::DatabaseBackend::Postgres => "postgresql",
-        },
-    )
-    .map_err(std::io::Error::other)?;
+    deny_restore_state_for_backend(data_dir, backend).map_err(std::io::Error::other)?;
     deny_interrupted_backup_markers(data_dir)?;
     let guard = o3k_store::StoreAccessLock::acquire(data_dir)?;
     Ok(guard)
@@ -1079,14 +1095,8 @@ pub async fn build_composition_with_guard(
     // Repeat the denial check under the retained lock at the store-opening
     // boundary. This also protects direct composition callers that do not use
     // the process entry point's pre-bind gate.
-    o3k::restore_preflight::deny_startup_if_restore_state_for_backend(
-        &config.data_dir,
-        match config.database_backend {
-            o3k_config::DatabaseBackend::Sqlite => "sqlite",
-            o3k_config::DatabaseBackend::Postgres => "postgresql",
-        },
-    )
-    .map_err(std::io::Error::other)?;
+    deny_restore_state_for_backend(&config.data_dir, config.database_backend)
+        .map_err(std::io::Error::other)?;
     // An interrupted backup is denial-only forensic metadata (SPEC-0050 §7):
     // its presence blocks replacement-controller startup before any canonical
     // state is opened; its absence proves nothing and is never treated as
@@ -3545,8 +3555,10 @@ mod tests {
 mod backup_startup_tests {
     use super::{
         INTERRUPTED_BACKUP_MARKER_PREFIX, acquire_startup_guard, deny_interrupted_backup_markers,
-        expected_backup_executor_from, shutdown_signal_with_backup,
     };
+    #[cfg(target_os = "linux")]
+    use super::{expected_backup_executor_from, shutdown_signal_with_backup};
+    #[cfg(target_os = "linux")]
     use std::sync::Arc;
 
     struct TestDir(std::path::PathBuf);
@@ -3666,6 +3678,40 @@ mod backup_startup_tests {
         std::fs::write(&file_path, b"not a directory")?;
         assert!(deny_interrupted_backup_markers(&file_path).is_err());
         std::fs::remove_file(&file_path)?;
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn non_linux_startup_guard_refuses_without_creating_store_lock()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = TestDir::new("o3kd-nonlinux-startup-refusal")?;
+        let preflight_error = match super::deny_restore_state_for_backend(
+            &root.0,
+            o3k_config::DatabaseBackend::Sqlite,
+        ) {
+            Ok(()) => return Err("non-Linux restore preflight unexpectedly succeeded".into()),
+            Err(error) => error,
+        };
+        assert!(
+            preflight_error.contains("requires Linux host support"),
+            "restore preflight must explain the Linux-only refusal: {preflight_error}"
+        );
+        let guard_error = match acquire_startup_guard(&root.0, o3k_config::DatabaseBackend::Sqlite)
+        {
+            Ok(_) => return Err("non-Linux startup guard unexpectedly succeeded".into()),
+            Err(error) => error,
+        };
+        assert!(
+            guard_error
+                .to_string()
+                .contains("requires Linux host support"),
+            "startup guard must fail closed on non-Linux: {guard_error}"
+        );
+        assert!(
+            !root.0.join(".o3k-store.lock").exists(),
+            "refused startup must not create the canonical store lock"
+        );
         Ok(())
     }
 

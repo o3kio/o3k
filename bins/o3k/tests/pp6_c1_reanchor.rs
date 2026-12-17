@@ -9,6 +9,7 @@
 //! startup load path uses. Nothing here is an installed-release, production,
 //! or independent-security qualification claim.
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+#![cfg(target_os = "linux")]
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -7,6 +7,7 @@
 //! The test is skipped (with a message) when python3 or the `cryptography`
 //! module is unavailable; CI runners that have both execute it fully.
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+#![cfg(target_os = "linux")]
 
 use ed25519_dalek::VerifyingKey;
 use o3k::recovery_identity as identity;

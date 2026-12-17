@@ -156,7 +156,7 @@ fn configured_identity(installation: bool, _fallback: &str) -> Result<String, St
         let _ = installation;
         Ok(_fallback.to_owned())
     }
-    #[cfg(not(test))]
+    #[cfg(all(not(test), target_os = "linux"))]
     {
         let data_dir = std::env::var_os("O3K_DATA_DIR")
             .map(PathBuf::from)
@@ -168,6 +168,11 @@ fn configured_identity(installation: bool, _fallback: &str) -> Result<String, St
         } else {
             identities.1
         })
+    }
+    #[cfg(all(not(test), not(target_os = "linux")))]
+    {
+        let _ = installation;
+        Err("issuer installation identity requires Linux support".to_owned())
     }
 }
 
@@ -609,6 +614,7 @@ fn bounded<R: Read>(stream: &mut R) -> Result<Vec<u8>, String> {
     }
     Ok(b)
 }
+#[cfg(target_os = "linux")]
 fn peer_ok<S: std::os::fd::AsFd>(stream: &S) -> Result<(), String> {
     let uid: u32 = std::env::var("O3K_ENROLLMENT_SOCKET_UID")
         .ok()
@@ -628,6 +634,11 @@ fn peer_ok<S: std::os::fd::AsFd>(stream: &S) -> Result<(), String> {
         return Err("unauthorized peer".to_owned());
     }
     Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn peer_ok<S: std::os::fd::AsFd>(_stream: &S) -> Result<(), String> {
+    Err("enrollment issuer peer credential validation requires Linux support".to_owned())
 }
 fn load_ca(dir: &Path) -> Result<Option<(PKey<Private>, X509)>, String> {
     let dir_meta = match std::fs::symlink_metadata(dir) {
@@ -1096,48 +1107,86 @@ fn safe_component(value: &str) -> bool {
 fn status_authorized(uid: u32) -> bool {
     uid == 0
 }
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if std::env::args().nth(1).as_deref() == Some("--status") {
-        let id = std::env::args().nth(2).ok_or("missing attempt id")?;
+struct IssuerPaths {
+    legacy_key: PathBuf,
+    legacy_cert: PathBuf,
+    ca_dir: PathBuf,
+}
+
+impl IssuerPaths {
+    fn from_env() -> Self {
+        let legacy_key = PathBuf::from(
+            std::env::var("O3K_ENROLLMENT_CA_KEY")
+                .unwrap_or_else(|_| "/etc/o3k/ea/enrollment-ca-key.pem".into()),
+        );
+        let legacy_cert = PathBuf::from(
+            std::env::var("O3K_ENROLLMENT_CA_CERT")
+                .unwrap_or_else(|_| "/etc/o3k/ea/enrollment-ca.pem".into()),
+        );
+        let ca_dir = PathBuf::from(std::env::var("O3K_ENROLLMENT_CA_DIR").unwrap_or_else(|_| {
+            legacy_key
+                .parent()
+                .unwrap_or_else(|| Path::new("/etc/o3k/ea"))
+                .join("enrollment-ca")
+                .to_string_lossy()
+                .into_owned()
+        }));
+        Self {
+            legacy_key,
+            legacy_cert,
+            ca_dir,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn require_linux_operation(_operation: &str) -> Result<(), std::io::Error> {
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn require_linux_operation(operation: &str) -> Result<(), std::io::Error> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        format!("o3k-enrollment-issuer {operation} requires Linux host support"),
+    ))
+}
+
+fn run_issuer<R: Read + std::os::fd::AsFd, W: Write>(
+    args: &[String],
+    paths: &IssuerPaths,
+    input: &mut R,
+    output: &mut W,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let operation = args.first().map(String::as_str).unwrap_or("request");
+    // Refuse before resolving the CA, inspecting the journal, or creating CA
+    // directories/keys. Enrollment issuance, CA export, and status metadata
+    // are Linux-only authority surfaces; non-Linux hosts must fail closed.
+    require_linux_operation(operation)?;
+    if operation == "--status" {
+        let id = args.get(1).ok_or("missing attempt id")?;
         #[cfg(unix)]
         {
             if !status_authorized(rustix::process::geteuid().as_raw()) {
                 return Err("issuer status is root-only".into());
             }
         }
-        let entry = journal_read(&journal_path(), &id)?.ok_or("attempt not found")?;
-        serde_json::to_writer(std::io::stdout(), &StatusResponse::from(entry))?;
+        let entry = journal_read(&journal_path(), id)?.ok_or("attempt not found")?;
+        serde_json::to_writer(&mut *output, &StatusResponse::from(entry))?;
         return Ok(());
     }
-    let legacy_key = PathBuf::from(
-        std::env::var("O3K_ENROLLMENT_CA_KEY")
-            .unwrap_or_else(|_| "/etc/o3k/ea/enrollment-ca-key.pem".into()),
-    );
-    let legacy_cert = PathBuf::from(
-        std::env::var("O3K_ENROLLMENT_CA_CERT")
-            .unwrap_or_else(|_| "/etc/o3k/ea/enrollment-ca.pem".into()),
-    );
-    let ca_dir = PathBuf::from(std::env::var("O3K_ENROLLMENT_CA_DIR").unwrap_or_else(|_| {
-        legacy_key
-            .parent()
-            .unwrap_or_else(|| Path::new("/etc/o3k/ea"))
-            .join("enrollment-ca")
-            .to_string_lossy()
-            .into_owned()
-    }));
-    let (ca_key, ca_cert) =
-        ensure_ca(&ca_dir, &legacy_key, &legacy_cert).map_err(std::io::Error::other)?;
-    if std::env::args().nth(1).as_deref() == Some("--export-ca") {
+    let (ca_key, ca_cert) = ensure_ca(&paths.ca_dir, &paths.legacy_key, &paths.legacy_cert)
+        .map_err(std::io::Error::other)?;
+    if operation == "--export-ca" {
         // Installer-only mode: expose the public trust anchor so the
         // controller's compute listener can authenticate identities issued
         // by this installation-local CA. The private key remains root-only.
-        std::io::stdout().write_all(&ca_cert.to_pem()?)?;
+        output.write_all(&ca_cert.to_pem()?)?;
         return Ok(());
     }
     // systemd socket activation uses stdin/stdout for one connection (Accept=yes).
-    let mut input = std::io::stdin().lock();
-    let result = peer_ok(&input)
-        .and_then(|_| bounded(&mut input))
+    let result = peer_ok(&*input)
+        .and_then(|_| bounded(input))
         .and_then(|b| {
             serde_json::from_slice::<Request>(&b).map_err(|_| "invalid request".to_owned())
         })
@@ -1146,8 +1195,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(v) => serde_json::to_vec(&v)?,
         Err(e) => serde_json::to_vec(&ErrorResponse { error: e })?,
     };
-    std::io::stdout().write_all(&out)?;
+    output.write_all(&out)?;
     Ok(())
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let operation = args.first().map(String::as_str).unwrap_or("request");
+    // Non-Linux hosts refuse before reading CA paths, locking stdio, creating
+    // CA state, or servicing export/request/status modes (also enforced by
+    // run_issuer for direct callers and tests).
+    require_linux_operation(operation)?;
+    let paths = IssuerPaths::from_env();
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut input = stdin.lock();
+    let mut output = stdout.lock();
+    run_issuer(&args, &paths, &mut input, &mut output)
 }
 
 #[cfg(test)]
@@ -1164,6 +1228,47 @@ mod tests {
         assert!(status_authorized(0));
         assert!(!status_authorized(1));
         assert!(!status_authorized(u32::MAX));
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[test]
+    fn non_linux_issuer_refuses_before_ca_creation_and_export_fails_closed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = test_dir("non-linux-refusal");
+        let paths = IssuerPaths {
+            legacy_key: root.join("legacy-key.pem"),
+            legacy_cert: root.join("legacy-cert.pem"),
+            ca_dir: root.join("ca"),
+        };
+        let (mut input, _peer) = std::os::unix::net::UnixStream::pair()?;
+        let cases = [
+            vec!["--export-ca".to_owned()],
+            Vec::new(),
+            vec!["--status".to_owned(), "attempt-1".to_owned()],
+        ];
+        for args in cases {
+            let mut output = Vec::new();
+            let error = match run_issuer(&args, &paths, &mut input, &mut output) {
+                Ok(()) => {
+                    return Err(format!("non-Linux issuer {args:?} unexpectedly succeeded").into());
+                }
+                Err(error) => error,
+            };
+            assert!(
+                error.to_string().contains("requires Linux host support"),
+                "non-Linux issuer must explain the Linux-only refusal: {error}"
+            );
+            assert!(
+                output.is_empty(),
+                "refused issuer operation {args:?} must not write output"
+            );
+            assert!(
+                !paths.ca_dir.exists() && !paths.legacy_key.exists() && !paths.legacy_cert.exists(),
+                "non-Linux refusal must happen before CA directory/key creation"
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
+        Ok(())
     }
 
     #[cfg(unix)]

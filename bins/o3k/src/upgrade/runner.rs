@@ -1230,12 +1230,22 @@ fn validate_tar_entries(tarball: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn deny_restore_quarantine(data_dir: &Path) -> Result<(), &'static str> {
+    crate::restore_preflight::deny_startup_if_restore_state(data_dir)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn deny_restore_quarantine(_data_dir: &Path) -> Result<(), &'static str> {
+    Err("restore quarantine preflight requires Linux host support")
+}
+
 #[async_trait]
 impl UpgradeIo for SystemUpgradeIo {
     async fn acquire_lock(&self) -> Result<LockGuard, String> {
-        crate::restore_preflight::deny_startup_if_restore_state(&self.data_dir).map_err(
-            |reason| format!("upgrade or rollback denied by restore quarantine: {reason}"),
-        )?;
+        deny_restore_quarantine(&self.data_dir).map_err(|reason| {
+            format!("upgrade or rollback denied by restore quarantine: {reason}")
+        })?;
         let lock_path = self.lock_path();
         if let Some(parent) = lock_path.parent()
             && !parent.exists()
@@ -1294,7 +1304,7 @@ impl UpgradeIo for SystemUpgradeIo {
             .map_err(|error| format!("upgrade cannot acquire store lock: {error}"))?;
         // Observe quarantine under the retained D4 lock so designation cannot
         // race between authorization and binary publication.
-        crate::restore_preflight::deny_startup_if_restore_state(&self.data_dir)
+        deny_restore_quarantine(&self.data_dir)
             .map_err(|reason| format!("upgrade denied by recovery quarantine: {reason}"))?;
         Ok(crate::upgrade::engine::StorePhaseGuard::from_lock(lock))
     }
@@ -1861,9 +1871,9 @@ impl UpgradeIo for SystemUpgradeIo {
         // only in the lock path.  The check is read-only and runs before the
         // retained store-access lock below. Quarantine is checked again
         // under that lock before the first binary or database mutation.
-        crate::restore_preflight::deny_startup_if_restore_state(&self.data_dir).map_err(
-            |reason| format!("upgrade or rollback denied by restore quarantine: {reason}"),
-        )?;
+        deny_restore_quarantine(&self.data_dir).map_err(|reason| {
+            format!("upgrade or rollback denied by restore quarantine: {reason}")
+        })?;
         let dir = self.backup_dir.join(backup_id);
         let bytes = std::fs::read(dir.join("backup.json"))
             .map_err(|error| format!("cannot read the backup manifest: {error}"))?;
@@ -1899,9 +1909,9 @@ impl UpgradeIo for SystemUpgradeIo {
         self.stop_services().await?;
         let store_lock = o3k_store::StoreAccessLock::acquire(&self.data_dir)
             .map_err(|error| format!("rollback cannot acquire store lock: {error}"))?;
-        crate::restore_preflight::deny_startup_if_restore_state(&self.data_dir).map_err(
-            |reason| format!("upgrade or rollback denied by restore quarantine: {reason}"),
-        )?;
+        deny_restore_quarantine(&self.data_dir).map_err(|reason| {
+            format!("upgrade or rollback denied by restore quarantine: {reason}")
+        })?;
         for name in BINARIES {
             let saved = dir.join("bin").join(name);
             Self::install_file(&saved, &self.bin_dir.join(name), 0o755)?;
@@ -1956,6 +1966,84 @@ impl SystemUpgradeIo {
 mod tests {
     #![allow(clippy::assertions_on_constants)]
     use super::*;
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn non_linux_restore_quarantine_preflight_fails_closed() {
+        let Err(error) = deny_restore_quarantine(Path::new("/nonexistent")) else {
+            panic!("non-Linux restore quarantine preflight unexpectedly succeeded");
+        };
+        assert!(
+            error.contains("requires Linux host support"),
+            "restore quarantine must explain the Linux-only refusal: {error}"
+        );
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[tokio::test]
+    async fn non_linux_upgrade_lock_acquisition_fails_closed() -> Result<(), String> {
+        let root = std::env::temp_dir().join(format!(
+            "o3k-nonlinux-upgrade-lock-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|error| error.to_string())?
+                .as_nanos()
+        ));
+        let io = SystemUpgradeIo {
+            prefix: root.join("prefix"),
+            bin_dir: root.join("bin"),
+            config_dir: root.join("etc"),
+            data_dir: root.join("data"),
+            state_file: root.join(".o3k-upgrade-state.json"),
+            backup_dir: root.join("backups"),
+            download_dir: root.join("download"),
+            releases_url: DEFAULT_RELEASES_URL.to_owned(),
+            download_base: DEFAULT_DOWNLOAD_BASE.to_owned(),
+        };
+        let Err(error) = io.acquire_lock().await else {
+            panic!("non-Linux upgrade lock acquisition unexpectedly succeeded");
+        };
+        assert!(
+            error.contains("restore quarantine") && error.contains("Linux"),
+            "upgrade lock acquisition must fail closed on non-Linux: {error}"
+        );
+        let Err(store_lock_error) = io.acquire_store_phase_lock().await else {
+            panic!("non-Linux upgrade store-phase lock unexpectedly succeeded");
+        };
+        assert!(
+            store_lock_error.contains("store lock"),
+            "store-phase lock must fail closed on non-Linux: {store_lock_error}"
+        );
+        let Err(rollback_error) = io.rollback_to_backup("backup-1").await else {
+            panic!("non-Linux rollback unexpectedly succeeded");
+        };
+        assert!(
+            rollback_error.contains("restore quarantine") && rollback_error.contains("Linux"),
+            "rollback must fail closed on non-Linux: {rollback_error}"
+        );
+        assert!(
+            !io.state_file.exists(),
+            "refused upgrade must not create state"
+        );
+        assert!(
+            !io.lock_path().exists(),
+            "refused upgrade must not create its lock"
+        );
+        assert!(
+            !io.data_dir.exists(),
+            "refused upgrade must not create the data dir"
+        );
+        assert!(
+            !io.backup_dir.exists(),
+            "refused rollback must not create backup state"
+        );
+        assert!(
+            !root.exists(),
+            "refused non-Linux upgrade must not create any host state"
+        );
+        Ok(())
+    }
 
     #[test]
     fn upgrade_path_and_url_overrides_are_ignored_for_root() {

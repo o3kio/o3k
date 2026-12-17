@@ -12,6 +12,7 @@
 //! exactly as the verifier derives them.
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+#![cfg(target_os = "linux")]
 
 #[path = "../src/backup.rs"]
 #[allow(dead_code)]

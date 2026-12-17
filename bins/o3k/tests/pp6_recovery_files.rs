@@ -1,6 +1,7 @@
 //! Explicit C1 protected-file process evidence.  These tests are ignored by
 //! default because they require root and a local ext4 mount.
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+#![cfg(target_os = "linux")]
 
 use std::{
     fs,

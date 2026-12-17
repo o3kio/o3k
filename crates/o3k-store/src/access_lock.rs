@@ -5,21 +5,34 @@
 //! or a privileged/same-owner actor that can replace the data-directory path.
 //! Production deployments should place the data directory under a
 //! root-managed parent that the daemon account cannot modify.
+//!
+//! The production local store lock is Linux-only. On non-Linux Unix targets
+//! [`StoreAccessLock::acquire`], [`StoreAccessLock::acquire_read_only`],
+//! [`StoreAccessLock::acquire_read_only_for_owner`], descriptor handoff, and
+//! receive-handoff all fail closed with `io::ErrorKind::Unsupported` without
+//! creating lock files or directory state. Descriptor handoff via `SCM_RIGHTS`
+//! is likewise Linux-only.
 
 use std::{
-    error::Error,
-    fmt, fs, io,
-    io::{IoSlice, IoSliceMut, Read, Write},
-    os::{
-        fd::{AsFd, OwnedFd},
-        unix::fs::MetadataExt,
-        unix::net::UnixStream,
-    },
+    io,
+    os::{fd::OwnedFd, unix::net::UnixStream},
     path::Path,
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
+#[cfg(target_os = "linux")]
+use std::{error::Error, fmt};
+
+#[cfg(target_os = "linux")]
+use std::{fs, os::unix::fs::MetadataExt, thread, time::Instant};
+
+#[cfg(target_os = "linux")]
+use std::{
+    io::{IoSlice, IoSliceMut, Read, Write},
+    os::fd::AsFd,
+};
+
+#[cfg(target_os = "linux")]
 use rustix::{
     fs::{
         AtFlags, FileType, FlockOperation, Mode, OFlags, fchmod, flock, fstat, open, openat, statat,
@@ -33,10 +46,15 @@ use rustix::net::{
     SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
 };
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const LOCK_FILE: &str = ".o3k-store.lock";
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const DATA_DIR_MODE: u32 = 0o022;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const LOCK_FILE_MODE: u32 = 0o7777;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const PARENT_SETUP_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const PARENT_SETUP_LOCK_RETRY: Duration = Duration::from_millis(10);
 #[cfg(target_os = "linux")]
 const HANDOFF_FRAME: &[u8; 8] = b"O3KLOCK1";
@@ -75,10 +93,13 @@ pub struct StoreAccessLock {
     // Keep the data-directory and lock descriptors alive for the complete
     // guard lifetime. The directory lock prevents lock-file replacement from
     // splitting compliant openers.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     _lock_file: OwnedFd,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     _data_dir: OwnedFd,
 }
 
+#[cfg(target_os = "linux")]
 impl StoreAccessLock {
     /// Creates the data directory if absent, validates it and acquires its
     /// exclusive local store-access lock.
@@ -251,7 +272,12 @@ impl StoreAccessLock {
     pub fn data_dir_matches(&self, canonical: impl AsRef<Path>) -> io::Result<bool> {
         let directory_stat = fstat(&self._data_dir)?;
         let expected = fs::metadata(canonical.as_ref())?;
-        Ok(directory_stat.st_dev == expected.dev() && directory_stat.st_ino == expected.ino())
+        // `st_dev`/`st_ino` widths differ between Linux and macOS (for example
+        // macOS `st_dev` is signed), so widen both sides before comparing.
+        Ok(
+            i128::from(directory_stat.st_dev) == i128::from(expected.dev())
+                && i128::from(directory_stat.st_ino) == i128::from(expected.ino()),
+        )
     }
 
     /// Transfers this lock to a connected local executor without releasing
@@ -269,6 +295,10 @@ impl StoreAccessLock {
     /// unknown and must not start another store owner until it has established
     /// which process still holds the lock. The error returns this guard to the
     /// caller so a failed transfer cannot itself release the last known lock.
+    ///
+    /// This entrypoint uses Linux `SCM_RIGHTS` descriptor passing. On non-Linux
+    /// Unix targets it fails closed with `io::ErrorKind::Unsupported` and
+    /// returns the guard to the caller.
     #[cfg(target_os = "linux")]
     pub fn handoff(
         self,
@@ -347,6 +377,10 @@ impl StoreAccessLock {
     /// acknowledges ownership to the sender. The operation-scoped socket is
     /// consumed so any failed exchange closes it and releases unaccepted
     /// ancillary descriptors; it is returned only after a valid handoff.
+    ///
+    /// This entrypoint uses Linux `SCM_RIGHTS` descriptor passing. On non-Linux
+    /// Unix targets it fails closed with `io::ErrorKind::Unsupported` and closes
+    /// the consumed socket.
     #[cfg(target_os = "linux")]
     pub fn receive_handoff(
         mut stream: UnixStream,
@@ -466,6 +500,60 @@ impl StoreAccessLock {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+impl StoreAccessLock {
+    /// Non-Linux fail-closed acquisition: the production store lock is
+    /// Linux-only and never falls back to a weaker portable lock.
+    pub fn acquire(_data_dir: impl AsRef<Path>) -> io::Result<Self> {
+        Err(unsupported_store_access())
+    }
+
+    /// Non-Linux fail-closed read-only acquisition without side effects.
+    pub fn acquire_read_only(_data_dir: impl AsRef<Path>) -> io::Result<Self> {
+        Err(unsupported_store_access())
+    }
+
+    /// Non-Linux fail-closed owner-bound acquisition without side effects.
+    pub fn acquire_read_only_for_owner(
+        _data_dir: impl AsRef<Path>,
+        _expected_owner_uid: u32,
+    ) -> io::Result<Self> {
+        Err(unsupported_store_access())
+    }
+
+    /// Non-Linux fail-closed identity comparison: no guard can exist there.
+    pub fn data_dir_matches(&self, _canonical: impl AsRef<Path>) -> io::Result<bool> {
+        Err(unsupported_store_access())
+    }
+
+    /// Non-Linux fail-closed handoff entrypoint: descriptor transfer is
+    /// unavailable, so the lock is never released or handed off implicitly.
+    pub fn handoff(
+        self,
+        _stream: &mut UnixStream,
+        _timeout: Duration,
+    ) -> Result<(), (Self, io::Error)> {
+        Err((self, unsupported_store_access()))
+    }
+
+    /// Non-Linux fail-closed receive entrypoint: descriptor handoff is
+    /// unavailable, so a peer cannot acquire a lock through this path.
+    pub fn receive_handoff(
+        _stream: UnixStream,
+        _timeout: Duration,
+    ) -> io::Result<(Self, UnixStream)> {
+        Err(unsupported_store_access())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn unsupported_store_access() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "O3K production store-access lock requires Linux support",
+    )
+}
+
 #[cfg(target_os = "linux")]
 fn write_all_with_timeout(
     stream: &mut UnixStream,
@@ -545,6 +633,7 @@ fn read_exact_with_timeout(
     restore_result
 }
 
+#[cfg(target_os = "linux")]
 fn acquire_parent_setup_lock(parent_fd: &OwnedFd) -> io::Result<()> {
     let deadline = Instant::now() + PARENT_SETUP_LOCK_TIMEOUT;
     loop {
@@ -561,30 +650,44 @@ fn acquire_parent_setup_lock(parent_fd: &OwnedFd) -> io::Result<()> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn with_lock_context(context: &'static str, source: io::Error) -> io::Error {
     let kind = source.kind();
     io::Error::new(kind, LockContextError { context, source })
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Debug)]
 struct LockContextError {
     context: &'static str,
     source: io::Error,
 }
 
+#[cfg(target_os = "linux")]
 impl fmt::Display for LockContextError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}: {}", self.context, self.source)
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Error for LockContextError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         Some(&self.source)
     }
 }
 
+#[cfg(target_os = "linux")]
+// `st_mode` is `u32` on Linux but `u16` on macOS/BSD libc `struct stat`.
+// Normalize before permission-bit checks.
+#[allow(clippy::useless_conversion)]
+fn mode_bits(stat: &rustix::fs::Stat) -> u32 {
+    u32::from(stat.st_mode)
+}
+
+#[cfg(target_os = "linux")]
 fn validate_parent_directory(stat: &rustix::fs::Stat) -> io::Result<()> {
+    let mode = mode_bits(stat);
     if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
         return Err(invalid_data("O3K data-directory parent is not a directory"));
     }
@@ -602,8 +705,8 @@ fn validate_parent_directory(stat: &rustix::fs::Stat) -> io::Result<()> {
     // another uid from renaming this process-owned data-directory entry.
     // Same-owner and root replacement remain outside this local lock's
     // authority, as documented above.
-    let root_owned_sticky = stat.st_uid == 0 && stat.st_mode & 0o1000 != 0;
-    if stat.st_mode & DATA_DIR_MODE != 0 && !root_owned_sticky {
+    let root_owned_sticky = stat.st_uid == 0 && mode & 0o1000 != 0;
+    if mode & DATA_DIR_MODE != 0 && !root_owned_sticky {
         return Err(invalid_data(
             "O3K data-directory parent must not be group/other writable unless root-owned and sticky",
         ));
@@ -611,7 +714,9 @@ fn validate_parent_directory(stat: &rustix::fs::Stat) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn validate_directory(stat: &rustix::fs::Stat, expected_owner_uid: u32) -> io::Result<()> {
+    let mode = mode_bits(stat);
     if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
         return Err(invalid_data("O3K data path is not a directory"));
     }
@@ -620,28 +725,27 @@ fn validate_directory(stat: &rustix::fs::Stat, expected_owner_uid: u32) -> io::R
             "O3K data directory is not owned by the expected process uid",
         ));
     }
-    if stat.st_mode & DATA_DIR_MODE != 0 {
+    if mode & DATA_DIR_MODE != 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!(
-                "O3K data directory mode {:#o} is group/other writable",
-                stat.st_mode
-            ),
+            format!("O3K data directory mode {mode:#o} is group/other writable"),
         ));
     }
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn validate_lock_file(
     dir: &rustix::fs::Stat,
     lock: &rustix::fs::Stat,
     expected_owner_uid: u32,
 ) -> io::Result<()> {
+    let mode = mode_bits(lock);
     if FileType::from_raw_mode(lock.st_mode) != FileType::RegularFile
         || lock.st_uid != expected_owner_uid
         || lock.st_dev != dir.st_dev
         || lock.st_nlink != 1
-        || lock.st_mode & LOCK_FILE_MODE != 0o600
+        || mode & LOCK_FILE_MODE != 0o600
     {
         return Err(invalid_data(
             "O3K store lock must be an expected-owner, mode-0600 regular file on the data-directory device",
@@ -650,6 +754,7 @@ fn validate_lock_file(
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn validate_directory_entry(dir_fd: &OwnedFd, opened: &rustix::fs::Stat) -> io::Result<()> {
     let entry = statat(dir_fd, LOCK_FILE, AtFlags::SYMLINK_NOFOLLOW)?;
     if entry.st_dev != opened.st_dev || entry.st_ino != opened.st_ino {
@@ -660,22 +765,28 @@ fn validate_directory_entry(dir_fd: &OwnedFd, opened: &rustix::fs::Stat) -> io::
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn invalid_data(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::{
         fs, io,
-        io::{IoSlice, Read, Write},
-        os::fd::AsFd,
         os::unix::fs::{MetadataExt, PermissionsExt, symlink},
-        os::unix::net::{UnixListener, UnixStream},
+        os::unix::net::UnixStream,
         path::{Path, PathBuf},
         process::Command,
         sync::atomic::{AtomicU64, Ordering},
-        time::{Duration, Instant},
+        time::Duration,
+    };
+    #[cfg(target_os = "linux")]
+    use std::{
+        io::{IoSlice, Read, Write},
+        os::fd::AsFd,
+        os::unix::net::UnixListener,
+        time::Instant,
     };
 
     use super::{LOCK_FILE, StoreAccessLock, serialize_fork_sensitive_lock_test};
@@ -1383,6 +1494,126 @@ mod tests {
         drop(replacement);
         drop(original);
         fs::remove_dir_all(displaced)?;
+        Ok(())
+    }
+}
+
+#[cfg(all(test, not(target_os = "linux")))]
+mod non_linux_tests {
+    use std::{
+        fs, io,
+        os::unix::fs::{PermissionsExt, symlink},
+        os::unix::net::UnixStream,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+        time::Duration,
+    };
+
+    use super::{LOCK_FILE, StoreAccessLock};
+
+    struct TestDir(PathBuf);
+
+    static NEXT_TEST_DIR_ID: AtomicU64 = AtomicU64::new(1);
+
+    impl TestDir {
+        fn new() -> io::Result<Self> {
+            let suffix = NEXT_TEST_DIR_ID.fetch_add(1, Ordering::Relaxed);
+            let workspace = std::env::temp_dir().join(format!(
+                "o3k-store-lock-nonlinux-{}-{suffix}",
+                std::process::id()
+            ));
+            fs::create_dir(&workspace)?;
+            fs::set_permissions(&workspace, fs::Permissions::from_mode(0o700))?;
+            let data_dir = workspace.join("data");
+            fs::create_dir(&data_dir)?;
+            fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700))?;
+            Ok(Self(data_dir))
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            if let Some(workspace) = self.0.parent() {
+                let _ = fs::remove_dir_all(workspace);
+            }
+        }
+    }
+
+    #[test]
+    fn store_lock_acquisition_fails_closed_without_side_effects() -> io::Result<()> {
+        let root = TestDir::new()?;
+        let error = match StoreAccessLock::acquire(&root.0) {
+            Ok(lock) => {
+                drop(lock);
+                return Err(io::Error::other(
+                    "non-Linux store-access lock unexpectedly acquired",
+                ));
+            }
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(!root.0.join(LOCK_FILE).exists());
+
+        let missing = root.0.join("missing");
+        let error = match StoreAccessLock::acquire(&missing) {
+            Ok(lock) => {
+                drop(lock);
+                return Err(io::Error::other(
+                    "non-Linux store-access lock unexpectedly created state",
+                ));
+            }
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(!missing.exists());
+
+        let error = match StoreAccessLock::acquire_read_only(&root.0) {
+            Ok(lock) => {
+                drop(lock);
+                return Err(io::Error::other(
+                    "non-Linux read-only store-access lock unexpectedly acquired",
+                ));
+            }
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(!root.0.join(LOCK_FILE).exists());
+
+        let error = match StoreAccessLock::acquire_read_only_for_owner(&root.0, 65_534) {
+            Ok(lock) => {
+                drop(lock);
+                return Err(io::Error::other(
+                    "non-Linux owner-bound store-access lock unexpectedly acquired",
+                ));
+            }
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(!root.0.join(LOCK_FILE).exists());
+
+        let target = root.0.join("target");
+        fs::write(&target, b"unrelated")?;
+        symlink(&target, root.0.join(LOCK_FILE))?;
+        assert_eq!(
+            StoreAccessLock::acquire_read_only(&root.0)
+                .map(|_| ())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(fs::read(&target)?, b"unrelated");
+
+        let (_sender, receiver) = UnixStream::pair()?;
+        let error = match StoreAccessLock::receive_handoff(receiver, Duration::from_secs(1)) {
+            Ok((lock, _)) => {
+                drop(lock);
+                return Err(io::Error::other(
+                    "non-Linux store-lock receive_handoff unexpectedly succeeded",
+                ));
+            }
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
         Ok(())
     }
 }

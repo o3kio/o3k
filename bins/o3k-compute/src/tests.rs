@@ -4,7 +4,9 @@ mod tests {
     use crate::cleanup::cleanup_config_drive_artifact;
     use crate::cleanup::reap_config_drive_artifacts;
     use crate::dhcp::DhcpRuntime;
-    use crate::network::{DomainPresence, cleanup_instance_network};
+    #[cfg(target_os = "linux")]
+    use crate::network::DomainPresence;
+    use crate::network::cleanup_instance_network;
     use crate::process::pid_is_alive;
     use crate::runtime::{
         CommittedArtifact, CommittedCreateInputs, CreateDomainIdentity, NetworkAttachmentOwnership,
@@ -17,8 +19,35 @@ mod tests {
     use crate::*;
     use async_trait::async_trait;
     use o3k_compute_agent::ArtifactStore;
-    use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
     use std::path::PathBuf;
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn non_linux_process_helpers_fail_closed() {
+        let Err(liveness_error) = pid_is_alive(std::process::id() as i32) else {
+            panic!("non-Linux process liveness unexpectedly succeeded");
+        };
+        assert_eq!(liveness_error.kind(), std::io::ErrorKind::Unsupported);
+        let Err(pidfd_error) = crate::process::open_owned_pidfd(
+            std::process::id() as i32,
+            std::path::Path::new("/nonexistent"),
+            0,
+        ) else {
+            panic!("non-Linux pidfd ownership unexpectedly succeeded");
+        };
+        assert_eq!(pidfd_error.kind(), std::io::ErrorKind::Unsupported);
+        let (stream, _peer) =
+            std::os::unix::net::UnixStream::pair().expect("unix stream pair must be available");
+        let fd: std::os::fd::OwnedFd = stream.into();
+        let Err(term_error) = crate::process::terminate_owned_pid(&fd) else {
+            panic!("non-Linux process SIGTERM unexpectedly succeeded");
+        };
+        assert_eq!(term_error.kind(), std::io::ErrorKind::Unsupported);
+        let Err(kill_error) = crate::process::kill_owned_pid(&fd) else {
+            panic!("non-Linux process SIGKILL unexpectedly succeeded");
+        };
+        assert_eq!(kill_error.kind(), std::io::ErrorKind::Unsupported);
+    }
 
     #[test]
     fn hostname_normalization_discards_nul_padding_and_bounds_identity() {
@@ -307,7 +336,7 @@ mod tests {
     /// durable binding and leaves other ports' bindings untouched; the
     /// managed supervisor is stopped before lease-file mutation and restarted
     /// from the remaining bindings when any survive.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn delete_cleanup_removes_only_the_ports_durable_binding()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -598,7 +627,7 @@ mod tests {
     /// so the ownership check passes. TERM runs a trap that kills the
     /// background sleep first, so the reap (or the test cleanup) never
     /// orphans a process.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn spawn_fake_owned_dnsmasq(
         root: &std::path::Path,
         pidfile: &str,
@@ -666,7 +695,7 @@ mod tests {
     /// reap is ungated on bindings — at startup the supervisor is always
     /// None, so any owned dnsmasq is a leftover — and must kill it and
     /// remove its pidfile.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn reap_owned_dnsmasq_kills_owned_zero_binding_process()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -676,7 +705,7 @@ mod tests {
         let mut owned = spawn_fake_owned_dnsmasq(&root, "dnsmasq-test.pid")?;
         std::fs::write(root.join("dnsmasq-test.pid"), owned.id().to_string())?;
         assert!(
-            pid_is_alive(owned.id() as i32),
+            pid_is_alive(owned.id() as i32)?,
             "the fake dnsmasq must be running before the reap"
         );
 
@@ -700,7 +729,7 @@ mod tests {
     /// process must be killed and its pidfile removed while the durable
     /// binding survives, so `start_after_restart` re-serves it with a fresh
     /// supervisor afterward (asserted at the sequence level).
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn reap_owned_dnsmasq_kills_owned_process_while_bindings_exist()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -747,7 +776,7 @@ mod tests {
     /// at a foreign process (cmdline without the O3K dhcp root) and a pidfile
     /// with garbage content are skipped with a warning and left in place
     /// (fail-open: the process inventory and verifier catch residue).
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn reap_owned_dnsmasq_removes_dead_and_skips_foreign_pidfiles()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -775,7 +804,7 @@ mod tests {
             "a pidfile whose process is already gone must be removed"
         );
         assert!(
-            pid_is_alive(foreign.id() as i32),
+            pid_is_alive(foreign.id() as i32)?,
             "a foreign process must never be killed"
         );
         assert!(
@@ -796,7 +825,7 @@ mod tests {
     /// has NO recorded spawn identity is not provably O3K-owned (ASR-013
     /// invariant E): argv similarity alone must never be sufficient authority,
     /// so the reap fails closed and the spoof survives.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn reap_skips_argv_spoof_without_recorded_identity() -> Result<(), Box<dyn std::error::Error>> {
         let root = env::temp_dir().join(format!("o3k-compute-dhcp-spoof-{}", std::process::id()));
@@ -811,7 +840,7 @@ mod tests {
         runtime.reap_owned_dnsmasq()?;
 
         assert!(
-            pid_is_alive(spoof.id() as i32),
+            pid_is_alive(spoof.id() as i32)?,
             "an argv-spoofing process without a recorded identity must survive the reap"
         );
         assert!(
@@ -828,7 +857,7 @@ mod tests {
     /// identity — a PID-reuse replacement or a same-user argv spoof started
     /// at a different time — must never be signaled: the reap fails closed
     /// (ASR-013 invariants D and E).
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn reap_skips_process_with_mismatched_spawn_identity() -> Result<(), Box<dyn std::error::Error>>
     {
@@ -845,7 +874,7 @@ mod tests {
         runtime.reap_owned_dnsmasq()?;
 
         assert!(
-            pid_is_alive(spoof.id() as i32),
+            pid_is_alive(spoof.id() as i32)?,
             "a process whose start time mismatches the recorded identity must survive"
         );
         assert!(
@@ -867,6 +896,7 @@ mod tests {
     #[test]
     fn stale_pidfd_never_retargets_a_reused_numeric_pid() -> Result<(), Box<dyn std::error::Error>>
     {
+        use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
         let mut victim = std::process::Command::new("sleep").arg("60").spawn()?;
         let numeric_pid = Pid::from_raw(victim.id() as i32)
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid pid"))?;
@@ -915,7 +945,7 @@ mod tests {
     /// window. Required outcome on every iteration: the owned process is
     /// terminated exactly once (by the reap, or already dead), no watcher
     /// process is ever signaled, and the pidfile/identity pair is removed.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn reap_stress_never_signals_unowned_processes() -> Result<(), Box<dyn std::error::Error>> {
         for iteration in 0..100 {
@@ -958,7 +988,7 @@ mod tests {
             }
             runtime.reap_owned_dnsmasq()?;
             assert!(
-                pid_is_alive(watcher.id() as i32),
+                pid_is_alive(watcher.id() as i32)?,
                 "iteration {iteration}: the watcher process must never be signaled"
             );
             // The owned process must be terminated — by the test kill
@@ -974,7 +1004,7 @@ mod tests {
                 status.is_some(),
                 "iteration {iteration}: the owned process must be terminated by the reap \
                  (alive={}, cmdline={:?}, pidfile={:?}, identity={:?}, starttime_now={:?}, starttime_recorded={:?})",
-                pid_is_alive(owned.id() as i32),
+                pid_is_alive(owned.id() as i32).unwrap_or(false),
                 std::fs::read(format!("/proc/{}/cmdline", owned.id())).ok(),
                 std::fs::read_to_string(root.join("dnsmasq-stress.pid")).ok(),
                 std::fs::read_to_string(root.join("dnsmasq-stress.pid.owner")).ok(),
@@ -1005,10 +1035,12 @@ mod tests {
     /// Fake domain-presence probe for the startup residue sequence tests:
     /// the bin's default test build has no libvirt feature, so the real
     /// adapter can never produce the absent (`NotFound`) classification.
+    #[cfg(target_os = "linux")]
     struct FakeDomainPresence {
         absent: bool,
     }
 
+    #[cfg(target_os = "linux")]
     #[async_trait]
     impl DomainPresence for FakeDomainPresence {
         async fn domain_is_absent(&self, _name: &str) -> Result<bool, AgentError> {
@@ -1022,7 +1054,7 @@ mod tests {
     /// port to `instance_id` (no bridge/gateway records, so the
     /// manifest-only cleanup path is deterministic without kernel
     /// interfaces), and a live fake owned dnsmasq with its pidfile.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[allow(clippy::type_complexity)]
     fn startup_residue_fixture(
         root: &std::path::Path,
@@ -1094,7 +1126,7 @@ mod tests {
     /// forever (the real-host rerun caught exactly this: owned dnsmasq leak,
     /// pid 53279). This test drives the exact startup sequence function
     /// (`reap_startup_residue`) with a fake absent-domain presence probe.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn startup_residue_reaps_dnsmasq_of_stale_bound_absent_instance()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1106,7 +1138,7 @@ mod tests {
         let (dhcp, network, mut owned) =
             startup_residue_fixture(&root, "instance-absent-1", "port-1", "dnsmasq-crashed.pid")?;
         assert!(
-            pid_is_alive(owned.id() as i32),
+            pid_is_alive(owned.id() as i32)?,
             "the orphaned dnsmasq must be running before the sequence"
         );
 
@@ -1140,7 +1172,7 @@ mod tests {
     /// bindings (issue #88 S4 Window B — the live-bound orphan held the DHCP
     /// socket and blocked the fresh supervisor). The durable live binding
     /// survives and `start_after_restart` re-serves it afterward.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn startup_residue_reaps_dnsmasq_of_live_bound_instance()
     -> Result<(), Box<dyn std::error::Error>> {

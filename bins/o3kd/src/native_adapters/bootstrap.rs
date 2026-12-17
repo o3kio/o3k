@@ -13,12 +13,20 @@ fn installation_diagnostic_identity() -> Option<String> {
     let data_dir = std::env::var_os("O3K_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/var/lib/o3k"));
-    o3k_store::installation_token(&data_dir).ok().map(|token| {
-        // The installation token authenticates the local backup socket.
-        // Keep diagnostics correlation-only; never emit the token itself.
-        let fingerprint = Sha256::digest(token);
-        format!("sha256:{fingerprint:x}")
-    })
+    #[cfg(target_os = "linux")]
+    {
+        o3k_store::installation_token(&data_dir).ok().map(|token| {
+            // The installation token authenticates the local backup socket.
+            // Keep diagnostics correlation-only; never emit the token itself.
+            let fingerprint = Sha256::digest(token);
+            format!("sha256:{fingerprint:x}")
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = data_dir;
+        None
+    }
 }
 
 use o3k_kernel::{

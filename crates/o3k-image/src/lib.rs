@@ -97,7 +97,9 @@ async fn verify_and_remove_file(path: &Path, size: u64, checksum: &str) -> Resul
         }
         let current = rustix::fs::fstat(&file)
             .map_err(|_| ImageError::Storage(io::Error::other("fstat failed")))?;
-        if current.st_ino != metadata.ino() || current.st_dev != metadata.dev() {
+        if i128::from(current.st_ino) != i128::from(metadata.ino())
+            || i128::from(current.st_dev) != i128::from(metadata.dev())
+        {
             return Err(ImageError::CorruptMetadata(corrupt_metadata()));
         }
         rustix::fs::unlinkat(&directory, name, rustix::fs::AtFlags::empty())
@@ -136,7 +138,10 @@ fn remove_owned_partial(path: &Path, device: u64, inode: u64) -> Result<(), Imag
         let metadata = file.metadata().map_err(ImageError::Storage)?;
         let current = rustix::fs::fstat(&file)
             .map_err(|_| ImageError::Storage(io::Error::other("fstat failed")))?;
-        if !metadata.file_type().is_file() || current.st_dev != device || current.st_ino != inode {
+        if !metadata.file_type().is_file()
+            || i128::from(current.st_dev) != i128::from(device)
+            || i128::from(current.st_ino) != i128::from(inode)
+        {
             return Err(ImageError::CorruptMetadata(corrupt_metadata()));
         }
         rustix::fs::unlinkat(&directory, name, rustix::fs::AtFlags::empty())

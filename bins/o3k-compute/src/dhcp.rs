@@ -1,5 +1,4 @@
 use super::{AgentError, process, proto};
-use rustix::process::{Signal, pidfd_send_signal};
 use std::{net::Ipv4Addr, path::PathBuf};
 
 pub(crate) struct DhcpRuntime {
@@ -275,7 +274,19 @@ impl DhcpRuntime {
             );
             return;
         };
-        if !process::pid_is_alive(pid) {
+        let alive = match process::pid_is_alive(pid) {
+            Ok(alive) => alive,
+            Err(error) => {
+                tracing::warn!(
+                    pid,
+                    pidfile = %pidfile.display(),
+                    error = %error,
+                    "dnsmasq process liveness cannot be verified; left for the inventory"
+                );
+                return;
+            }
+        };
+        if !alive {
             // The process is already gone; only the stale pidfile (and its
             // recorded identity) remain.
             let identity_file = std::path::PathBuf::from(format!("{}.owner", pidfile.display()));
@@ -322,18 +333,60 @@ impl DhcpRuntime {
                 return;
             }
         };
-        let _ = pidfd_send_signal(&pidfd, Signal::Term);
+        if let Err(error) = process::terminate_owned_pid(&pidfd) {
+            tracing::warn!(
+                pid,
+                pidfile = %pidfile.display(),
+                error = %error,
+                "owned dnsmasq SIGTERM failed; verifying process exit before cleanup"
+            );
+        }
         // Bounded wait for SIGTERM to take effect; SIGKILL only if the
         // process is still alive after the window.
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2000);
-        while process::pid_is_alive(pid) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        if process::pid_is_alive(pid) {
-            let _ = pidfd_send_signal(&pidfd, Signal::Kill);
-            let kill_deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
-            while process::pid_is_alive(pid) && std::time::Instant::now() < kill_deadline {
-                std::thread::sleep(std::time::Duration::from_millis(50));
+        match cleanup_allowed_after_wait(wait_for_process_exit(pid, deadline)) {
+            Ok(()) => {}
+            Err(ReapCleanupRefusal::StillAlive) => {
+                if let Err(error) = process::kill_owned_pid(&pidfd) {
+                    tracing::warn!(
+                        pid,
+                        pidfile = %pidfile.display(),
+                        error = %error,
+                        "owned dnsmasq SIGKILL failed; liveness outcome unproven; left for the inventory"
+                    );
+                    return;
+                }
+                let kill_deadline =
+                    std::time::Instant::now() + std::time::Duration::from_millis(500);
+                match cleanup_allowed_after_wait(wait_for_process_exit(pid, kill_deadline)) {
+                    Ok(()) => {}
+                    Err(ReapCleanupRefusal::StillAlive) => {
+                        tracing::warn!(
+                            pid,
+                            pidfile = %pidfile.display(),
+                            "owned dnsmasq is still alive after SIGKILL; left for the inventory"
+                        );
+                        return;
+                    }
+                    Err(ReapCleanupRefusal::Unverifiable(error)) => {
+                        tracing::warn!(
+                            pid,
+                            pidfile = %pidfile.display(),
+                            error = %error,
+                            "owned dnsmasq liveness after SIGKILL cannot be verified; left for the inventory"
+                        );
+                        return;
+                    }
+                }
+            }
+            Err(ReapCleanupRefusal::Unverifiable(error)) => {
+                tracing::warn!(
+                    pid,
+                    pidfile = %pidfile.display(),
+                    error = %error,
+                    "owned dnsmasq liveness after SIGTERM cannot be verified; left for the inventory"
+                );
+                return;
             }
         }
         for path in [pidfile, &identity_file] {
@@ -345,5 +398,57 @@ impl DhcpRuntime {
                 );
             }
         }
+    }
+}
+
+enum ReapCleanupRefusal {
+    StillAlive,
+    Unverifiable(std::io::Error),
+}
+
+/// Ownership files may only be removed after positive confirmation that the
+/// process exited. A timeout (`Ok(false)`) or failed liveness query (`Err`)
+/// leaves the pidfile and `.owner` identity for the inventory.
+fn cleanup_allowed_after_wait(
+    wait: Result<bool, std::io::Error>,
+) -> Result<(), ReapCleanupRefusal> {
+    match wait {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(ReapCleanupRefusal::StillAlive),
+        Err(error) => Err(ReapCleanupRefusal::Unverifiable(error)),
+    }
+}
+
+fn wait_for_process_exit(pid: i32, deadline: std::time::Instant) -> Result<bool, std::io::Error> {
+    loop {
+        if !process::pid_is_alive(pid)? {
+            return Ok(true);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ReapCleanupRefusal, cleanup_allowed_after_wait};
+
+    #[test]
+    fn reap_cleanup_requires_confirmed_process_exit() {
+        assert!(cleanup_allowed_after_wait(Ok(true)).is_ok());
+        assert!(matches!(
+            cleanup_allowed_after_wait(Ok(false)),
+            Err(ReapCleanupRefusal::StillAlive)
+        ));
+        let unverifiable = cleanup_allowed_after_wait(Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "liveness unavailable",
+        )));
+        assert!(matches!(
+            unverifiable,
+            Err(ReapCleanupRefusal::Unverifiable(_))
+        ));
     }
 }

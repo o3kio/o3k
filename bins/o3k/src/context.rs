@@ -221,7 +221,7 @@ pub struct Context {
     /// True for the installed libvirt profile (`O3K_PROVIDER=agent` in
     /// `o3kd.env` or a systemd `o3k-compute.service` unit file).
     pub libvirt_profile: bool,
-    /// Whether doctor runs with the real root uid.
+    /// Whether doctor runs with the effective root uid.
     pub is_root: bool,
     /// Installation prefix candidates, preferred order.
     pub prefix_candidates: Vec<PathBuf>,
@@ -519,6 +519,7 @@ fn apply_doctor_profile(env: &mut BTreeMap<String, String>, profile: &DoctorProf
 /// Reads the installer's non-secret profile handoff. Installed files must be
 /// root-owned, non-symlink regular files with the exact service-readable mode; test
 /// sandboxes retain the same type/mode/schema checks without requiring root.
+#[allow(clippy::useless_conversion)]
 fn read_doctor_profile(path: &Path, installed: bool) -> Result<DoctorProfile, ()> {
     use std::io::Read;
     use std::os::unix::fs::MetadataExt;
@@ -549,11 +550,11 @@ fn read_doctor_profile(path: &Path, installed: bool) -> Result<DoctorProfile, ()
     let descriptor_stat = rustix::fs::fstat(&descriptor).map_err(|_| ())?;
     if rustix::fs::FileType::from_raw_mode(descriptor_stat.st_mode)
         != rustix::fs::FileType::RegularFile
-        || descriptor_stat.st_dev != before.dev()
-        || descriptor_stat.st_ino != before.ino()
+        || i128::from(descriptor_stat.st_dev) != i128::from(before.dev())
+        || i128::from(descriptor_stat.st_ino) != i128::from(before.ino())
         || descriptor_stat.st_uid != before.uid()
         || descriptor_stat.st_gid != before.gid()
-        || descriptor_stat.st_mode != before.mode()
+        || u32::from(descriptor_stat.st_mode) != before.mode()
         || descriptor_stat.st_size as u64 != before.len()
     {
         return Err(());
@@ -696,24 +697,12 @@ fn path_override(key: &str) -> Option<PathBuf> {
     }
 }
 
-/// Real uid (first field of the `Uid:` line) read from `/proc/self/status`
-/// without libc. Returns a non-zero sentinel on any read failure; only a
-/// parsed zero marks root.
+/// Effective uid reported by the portable `geteuid(2)` process identity query.
+/// Only a zero effective uid marks root; the function does not read Linux
+/// `/proc`.
 #[must_use]
 pub fn current_euid() -> u32 {
-    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
-        return u32::MAX;
-    };
-    for line in status.lines() {
-        let Some(rest) = line.strip_prefix("Uid:") else {
-            continue;
-        };
-        let Some(real) = rest.split_whitespace().next() else {
-            return u32::MAX;
-        };
-        return real.parse().unwrap_or(u32::MAX);
-    }
-    u32::MAX
+    rustix::process::geteuid().as_raw()
 }
 
 /// Leniently parses a `KEY=VALUE` shell environment file. Missing files and
@@ -1002,6 +991,31 @@ mod tests {
         ] {
             assert!(!is_safe_authorized_agents(invalid), "accepted {invalid:?}");
         }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn non_linux_current_euid_matches_rustix_effective_uid() {
+        let real_uid = rustix::process::getuid().as_raw();
+        let effective_uid = rustix::process::geteuid().as_raw();
+        let reported_uid = current_euid();
+        assert_eq!(
+            reported_uid, effective_uid,
+            "current_euid must report the effective uid (real {real_uid}, effective {effective_uid})"
+        );
+        if real_uid != effective_uid {
+            assert_ne!(
+                reported_uid, real_uid,
+                "current_euid must not fall back to the real uid"
+            );
+        }
+        // Root gating consumes this helper, so the effective identity used by
+        // callers must agree with the same predicate.
+        assert_eq!(
+            reported_uid == 0,
+            effective_uid == 0,
+            "root gating must follow the effective uid"
+        );
     }
 
     #[test]

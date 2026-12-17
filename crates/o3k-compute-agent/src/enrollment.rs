@@ -56,6 +56,16 @@ pub fn validate_issuer_peer_uid<S: std::os::fd::AsFd>(
     Ok(())
 }
 
+/// Non-Linux fail-closed peer identity check: kernel-provided peer credentials
+/// for this local issuer socket are unavailable, so validation never succeeds.
+#[cfg(not(target_os = "linux"))]
+pub fn validate_issuer_peer_uid<S: std::os::fd::AsFd>(
+    _stream: &S,
+    _expected_uid: u32,
+) -> Result<(), String> {
+    Err("enrollment issuer peer credential validation requires Linux support".to_owned())
+}
+
 impl UnixSocketEnrollmentSigner {
     pub fn new(socket: impl Into<PathBuf>) -> Self {
         Self {
@@ -69,9 +79,7 @@ impl UnixSocketEnrollmentSigner {
         #[cfg(unix)]
         {
             use std::os::unix::fs::{FileTypeExt, MetadataExt};
-            let self_uid = std::fs::metadata("/proc/self")
-                .map_err(|_| "cannot inspect service uid".to_owned())?
-                .uid();
+            let self_uid = rustix::process::geteuid().as_raw();
             if !meta.file_type().is_socket() || (meta.mode() & 0o777) != 0o600 {
                 return Err("enrollment issuer socket type or mode is unsafe".to_owned());
             }
@@ -738,6 +746,30 @@ mod tests {
                 rotation_deadline_unix_ms: 9_000,
             })
         }
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[test]
+    fn non_linux_socket_validation_uses_portable_effective_uid() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("issuer.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(
+            UnixSocketEnrollmentSigner::new(&path)
+                .validate_socket()
+                .is_ok(),
+            "mode-0600 socket owned by the effective uid must validate without /proc"
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(
+            UnixSocketEnrollmentSigner::new(&path)
+                .validate_socket()
+                .is_err(),
+            "socket mode validation must still fail closed"
+        );
     }
 
     #[test]
