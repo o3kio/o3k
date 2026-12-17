@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import yaml
 
 try:
     import yaml
@@ -33,6 +34,205 @@ assert "023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757" in tex
 assert "sha256sum --check --status" in text
 assert "run: bash scripts/validate-workflows.sh actionlint" in text
 assert "run: bash tests/workflow-validation.sh actionlint" in text
+def validate_parity_guards(workflow_text: str) -> None:
+    document = yaml.safe_load(workflow_text)
+    assert isinstance(document, dict), "CI workflow must parse as a YAML mapping"
+    jobs = document.get("jobs")
+    assert isinstance(jobs, dict), "CI workflow jobs mapping missing"
+    rust_job = jobs.get("rust")
+    assert isinstance(rust_job, dict), "rust job missing"
+    for key in ("if", "continue-on-error"):
+        assert key not in rust_job, (
+            "rust job must not be conditionally skipped or allowed to fail: "
+            f"{key}"
+        )
+    steps = rust_job.get("steps")
+    assert isinstance(steps, list), "rust job steps must be a list"
+    parity_steps = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and step.get("name") == "Check SQLite/PostgreSQL store schema parity"
+    ]
+    assert len(parity_steps) == 1, (
+        "store schema parity step must appear exactly once in rust job"
+    )
+    parity_step = parity_steps[0]
+    for key in ("if", "continue-on-error"):
+        assert key not in parity_step, (
+            "store schema parity step must not be conditionally skipped or allowed to fail: "
+            f"{key}"
+        )
+    run_text = parity_step.get("run")
+    assert isinstance(run_text, str), (
+        "store schema parity step must use a shell run block"
+    )
+    run_lines = [line.strip() for line in run_text.splitlines()]
+    assert "set -euo pipefail" in run_lines, (
+        "store schema parity step must use set -euo pipefail"
+    )
+    self_test_lines = [
+        i
+        for i, line in enumerate(run_lines)
+        if re.match(
+            r"^python3 scripts/check-store-schema-parity\.py --self-test(?:\s|$)", line
+        )
+    ]
+    live_lines = [
+        i
+        for i, line in enumerate(run_lines)
+        if re.match(r"^python3 scripts/check-store-schema-parity\.py(?:\s|$)", line)
+        and "--self-test" not in line.split()
+    ]
+    assert len(self_test_lines) == 1, "store schema parity self-test must run exactly once"
+    assert len(live_lines) == 1, "store schema parity live check must run exactly once"
+    assert self_test_lines[0] < live_lines[0], (
+        "store schema parity self-test must precede live check"
+    )
+
+    # Resolve GitHub Actions env precedence: workflow < job < step. A later
+    # definition overrides an earlier one, so an empty step value must fail.
+    effective_present = False
+    effective_value = None
+    for env_owner, label in (
+        (document.get("env"), "workflow"),
+        (rust_job.get("env"), "rust job"),
+        (parity_step.get("env"), "store schema parity step"),
+    ):
+        if env_owner is None:
+            continue
+        assert isinstance(env_owner, dict), f"{label} env must be a mapping"
+        if "O3K_DATABASE_URL" in env_owner:
+            effective_present = True
+            effective_value = env_owner["O3K_DATABASE_URL"]
+    assert effective_present, (
+        "O3K_DATABASE_URL must be available to the store schema parity step"
+    )
+    assert isinstance(effective_value, str) and effective_value.strip(), (
+        "O3K_DATABASE_URL available to the store schema parity step must have a non-empty string value"
+    )
+
+
+validate_parity_guards(text)
+
+parity_step_header = "      - name: Check SQLite/PostgreSQL store schema parity\n"
+rust_job_header = "  rust:\n"
+job_url_line = (
+    "      O3K_DATABASE_URL: postgres://o3k:password@127.0.0.1:5432/o3k_workspace_test_ci\n"
+)
+assert parity_step_header in text
+assert rust_job_header in text
+assert job_url_line in text
+parity_guard_mutations = (
+    (
+        "rust job if override",
+        text.replace(rust_job_header, rust_job_header + "    if: false\n", 1),
+    ),
+    (
+        "rust job quoted if override",
+        text.replace(rust_job_header, rust_job_header + '    "if": false\n', 1),
+    ),
+    (
+        "rust job single-quoted if override",
+        text.replace(rust_job_header, rust_job_header + "    'if': false\n", 1),
+    ),
+    (
+        "rust job continue-on-error override",
+        text.replace(
+            rust_job_header, rust_job_header + "    continue-on-error: true\n", 1
+        ),
+    ),
+    (
+        "rust job quoted continue-on-error override",
+        text.replace(
+            rust_job_header,
+            rust_job_header + '    "continue-on-error": true\n',
+            1,
+        ),
+    ),
+    (
+        "rust job merge-key if override",
+        text.replace(
+            rust_job_header,
+            rust_job_header + "    <<: *parity_guard_base\n",
+            1,
+        ).replace(
+            "jobs:\n",
+            "jobs:\n  x-parity-guard-base: &parity_guard_base\n    if: false\n",
+            1,
+        ),
+    ),
+    (
+        "store schema parity step if override",
+        text.replace(
+            parity_step_header, parity_step_header + "        if: ${{ false }}\n", 1
+        ),
+    ),
+    (
+        "store schema parity step quoted if override",
+        text.replace(
+            parity_step_header,
+            parity_step_header + '        "if": ${{ false }}\n',
+            1,
+        ),
+    ),
+    (
+        "store schema parity step single-quoted if override",
+        text.replace(
+            parity_step_header,
+            parity_step_header + "        'if': ${{ false }}\n",
+            1,
+        ),
+    ),
+    (
+        "store schema parity step continue-on-error override",
+        text.replace(
+            parity_step_header,
+            parity_step_header + "        continue-on-error: true\n",
+            1,
+        ),
+    ),
+    (
+        "store schema parity step quoted continue-on-error override",
+        text.replace(
+            parity_step_header,
+            parity_step_header + '        "continue-on-error": true\n',
+            1,
+        ),
+    ),
+    (
+        "store schema parity step merge-key continue-on-error override",
+        text.replace(
+            parity_step_header,
+            parity_step_header
+            + "        <<: &parity_step_guard_base\n"
+            + "          continue-on-error: true\n",
+            1,
+        ),
+    ),
+    (
+        "empty O3K_DATABASE_URL job env",
+        text.replace(job_url_line, '      O3K_DATABASE_URL: ""\n', 1),
+    ),
+    (
+        "empty O3K_DATABASE_URL step env",
+        text.replace(
+            parity_step_header,
+            parity_step_header
+            + '        env:\n          O3K_DATABASE_URL: ""\n',
+            1,
+        ),
+    ),
+)
+for label, mutated in parity_guard_mutations:
+    assert mutated != text, f"{label} mutation did not apply"
+    try:
+        validate_parity_guards(mutated)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError(f"{label} mutation unexpectedly passed parity guards")
+
 assert "run: bash tests/real-libvirt-harness.sh" in text
 assert "run: bash tests/p13_1_provider_harness.sh" in text
 assert "run: bash tests/openapi-governance.sh" in text
