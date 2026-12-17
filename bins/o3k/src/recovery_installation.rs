@@ -295,11 +295,32 @@ fn verify_startup_policy_selector(data_dir: &Path) -> Result<(String, RecoverySt
     }
 }
 
+/// Opens the policy-bound v2 recovery state directory. Its exact posture
+/// (`root:o3k` `0750`) is also the observer-readable home of the journal-v2
+/// publication marker.
+fn open_v2_recovery_state_directory(
+    policy: &crate::recovery_migration_selector::InstallationPolicyV2,
+    gid: u32,
+) -> Result<ProtectedDirectory> {
+    ProtectedDirectory::open(
+        Path::new(&policy.recovery_state_root),
+        0,
+        gid,
+        0o750,
+        policy.recovery_state_device,
+        policy.recovery_state_inode,
+    )
+    .map_err(|_| "protected recovery state directory is unsafe")
+}
+
 /// Opens the protected v2 journal directory, falling back to fail-closed
 /// metadata-only identity verification for observer identities that may only
 /// traverse the `o3k:o3k 0700` directory (for example the compute service
 /// identity). Only permission denials fall back: every other error,
-/// including an identity/protection mismatch, stays fatal.
+/// including an identity/protection mismatch, stays fatal. A selected v2
+/// generation requires the policy-bound journal directory to exist, so
+/// `NotFound` is fatal here unlike the legacy v1 genesis tolerance for an
+/// absent journal directory.
 fn open_v2_journal_directory(
     policy: &crate::recovery_migration_selector::InstallationPolicyV2,
     uid: u32,
@@ -337,14 +358,27 @@ fn open_v2_journal_directory(
 /// Reject operational startup whenever a journal-v2 publication exists. The
 /// journal is authenticated against the same complete selected v2 generation
 /// and current C1 trust/revocation state used by A10.1. A missing file is the
-/// only state that leaves ordinary startup eligible. Observer identities that
-/// cannot traverse the protected journal directory verify its policy-bound
-/// identity metadata-only and treat the publication as unobservable; any
-/// publication observed by a caller with directory access still denies.
+/// only state that leaves ordinary startup eligible.
+///
+/// Observer identities that cannot traverse the protected journal directory
+/// rely on the root-owned `root:o3k` `0640` publication marker in the
+/// protected recovery-state directory, which every journal-v2 publisher must
+/// durably write before the first journal byte. Both privileged and observer
+/// paths require a verified marker `NotFound`; a present, unsafe, or
+/// unreadable marker denies conservatively (including marker-only state after
+/// a crash before the first journal write). If the marker is absent, an
+/// observer verifies the policy-bound journal directory identity metadata-only
+/// and cannot observe the journal file contents; a caller with directory
+/// access still observes and denies any publication. The selected v2 policy
+/// requires the journal directory to exist, so its absence remains fatal
+/// (unlike the legacy v1 genesis absence tolerance).
 fn verify_selected_v2_journal_startup(data_dir: &Path) -> Result<()> {
     let context = selected_v2_journal_context(data_dir)?;
     let policy = &context.policy;
     let (uid, gid) = service_identity()?;
+    let state_directory = open_v2_recovery_state_directory(policy, gid)?;
+    crate::restore_journal_v2::require_no_journal_v2_publication_marker(&state_directory, gid)
+        .map_err(|_| "recovery journal-v2 publication marker is present or unsafe")?;
     let directory = open_v2_journal_directory(policy, uid, gid)?;
     let journal_path = Path::new(&policy.journal_directory).join("restore-journal-v2.json");
     match fs::symlink_metadata(&journal_path) {
@@ -496,15 +530,12 @@ fn verify_v2_generation(
         return Err("installation v2 policy discovery paths or target changed");
     }
     let (uid, service_gid) = service_identity()?;
-    let state_directory = ProtectedDirectory::open(
-        Path::new(&policy.recovery_state_root),
-        0,
+    let state_directory = open_v2_recovery_state_directory(&policy, service_gid)?;
+    crate::restore_journal_v2::require_no_journal_v2_publication_marker(
+        &state_directory,
         service_gid,
-        0o750,
-        policy.recovery_state_device,
-        policy.recovery_state_inode,
     )
-    .map_err(|_| "protected recovery state directory is unsafe")?;
+    .map_err(|_| "recovery journal-v2 publication marker is present or unsafe")?;
     let journal_directory = open_v2_journal_directory(&policy, uid, service_gid)?;
     let policy_digest = hex::encode(Sha256::digest(policy_bytes));
     if require_complete_generation {
@@ -731,6 +762,33 @@ struct MigrationPredecessorContext<'a> {
     policy_key: &'a VerifyingKey,
 }
 
+/// Returns whether a C1.1 re-anchor migration predecessor needs the D8
+/// journal directory for checkpoint verification. SPEC-0050 §7.3.4/§7.3.5 and
+/// §7.4.2 make preserved `NEVER_RECOVERED` an R-only rotation with no journal
+/// dependency and no checkpoint, so its `journal_directory` may be absent (for
+/// example under an observer identity or an installation with no journal
+/// handle). Recovered/designated/released predecessors require a checkpoint
+/// and therefore an authenticated journal directory.
+fn reanchor_migration_requires_journal(
+    preserved_state: RecoveryState,
+    checkpoint_digest: Option<&str>,
+    migration_checkpoint_digest: Option<&str>,
+) -> Result<bool> {
+    if preserved_state == RecoveryState::NeverRecovered {
+        if checkpoint_digest.is_some() || migration_checkpoint_digest.is_some() {
+            return Err("never-recovered migration predecessor must not bind a C1.1 checkpoint");
+        }
+        return Ok(false);
+    }
+    if checkpoint_digest.is_none() {
+        return Err("recovered migration predecessor lacks a C1.1 checkpoint");
+    }
+    if checkpoint_digest != migration_checkpoint_digest {
+        return Err("migration checkpoint does not match the C1.1 re-anchor");
+    }
+    Ok(true)
+}
+
 fn verify_migration_predecessor(
     context: &MigrationPredecessorContext<'_>,
     prior_state_bytes: &[u8],
@@ -771,35 +829,47 @@ fn verify_migration_predecessor(
                 context.policy_key_id,
                 context.policy_key,
             )?;
-            if record.preserved_state != RecoveryState::NeverRecovered
-                && record.checkpoint_digest.is_none()
-            {
-                return Err("recovered migration predecessor lacks a C1.1 checkpoint");
-            }
-            if record.checkpoint_digest != migration.checkpoint_digest {
-                return Err("migration checkpoint does not match the C1.1 re-anchor");
-            }
-            let journal_directory = context
-                .journal_directory
-                .ok_or("recovery journal identity or protection changed")?;
-            let _signing_request_lock = journal_directory
-                .try_lock_existing_file(
-                    "restore-signing-request.lock",
-                    context.uid,
-                    context.gid,
-                    0o600,
+            let requires_journal = reanchor_migration_requires_journal(
+                record.preserved_state,
+                record.checkpoint_digest.as_deref(),
+                migration.checkpoint_digest.as_deref(),
+            )?;
+            let journal_directory = if requires_journal {
+                Some(
+                    context
+                        .journal_directory
+                        .ok_or("recovery journal identity or protection changed")?,
                 )
-                .map_err(|_| "recovery journal signing lock is unsafe or busy")?;
-            let names = journal_directory
-                .list_names()
-                .map_err(|_| "recovery journal directory cannot be inspected")?;
-            let pending_signing_request_present = names.iter().any(|name| {
-                name == reanchor::PENDING_REQUEST_NAME
-                    || (name.starts_with("restore-reservation-") && name.ends_with(".lock"))
-            });
-            if pending_signing_request_present {
-                return Err("pending recovery journal work denies migration admission");
-            }
+            } else {
+                None
+            };
+            let _signing_request_lock = match journal_directory {
+                Some(directory) => directory
+                    .try_lock_existing_file(
+                        "restore-signing-request.lock",
+                        context.uid,
+                        context.gid,
+                        0o600,
+                    )
+                    .map_err(|_| "recovery journal signing lock is unsafe or busy")?,
+                None => None,
+            };
+            let pending_signing_request_present = match journal_directory {
+                Some(directory) => {
+                    let names = directory
+                        .list_names()
+                        .map_err(|_| "recovery journal directory cannot be inspected")?;
+                    let pending = names.iter().any(|name| {
+                        name == reanchor::PENDING_REQUEST_NAME
+                            || (name.starts_with("restore-reservation-") && name.ends_with(".lock"))
+                    });
+                    if pending {
+                        return Err("pending recovery journal work denies migration admission");
+                    }
+                    pending
+                }
+                None => false,
+            };
 
             let fixed_bundle_bytes = read_protected_config(
                 Path::new(&context.prior_policy.trust_bundle_path),
@@ -810,28 +880,36 @@ fn verify_migration_predecessor(
                 .state_directory
                 .read_bounded("trust.json", 0, context.gid, 0o640, MAX_DOCUMENT)
                 .map_err(|_| "durable recovery trust high-water state is unavailable")?;
-            let journal_bytes = journal_directory
-                .read_bounded(
-                    "restore-journal.json",
-                    context.uid,
-                    context.gid,
-                    0o600,
-                    64 * 1024 * 1024,
-                )
-                .map_err(|_| "recovery journal is unsafe or unavailable")?;
-            let checkpoint_bytes = journal_directory
-                .read_bounded(
-                    reanchor::CHECKPOINT_NAME,
-                    context.uid,
-                    context.gid,
-                    0o600,
-                    MAX_DOCUMENT,
-                )
-                .map_err(|_| "C1.1 journal checkpoint is missing")?;
-            let observed_checkpoint_digest = hex::encode(Sha256::digest(&checkpoint_bytes));
-            if record.checkpoint_digest.as_deref() != Some(observed_checkpoint_digest.as_str()) {
-                return Err("C1.1 journal checkpoint digest changed");
-            }
+            let (journal_bytes, checkpoint_bytes) = match journal_directory {
+                Some(directory) => {
+                    let journal_bytes = directory
+                        .read_bounded(
+                            "restore-journal.json",
+                            context.uid,
+                            context.gid,
+                            0o600,
+                            64 * 1024 * 1024,
+                        )
+                        .map_err(|_| "recovery journal is unsafe or unavailable")?;
+                    let checkpoint_bytes = directory
+                        .read_bounded(
+                            reanchor::CHECKPOINT_NAME,
+                            context.uid,
+                            context.gid,
+                            0o600,
+                            MAX_DOCUMENT,
+                        )
+                        .map_err(|_| "C1.1 journal checkpoint is missing")?;
+                    let observed_checkpoint_digest = hex::encode(Sha256::digest(&checkpoint_bytes));
+                    if record.checkpoint_digest.as_deref()
+                        != Some(observed_checkpoint_digest.as_str())
+                    {
+                        return Err("C1.1 journal checkpoint digest changed");
+                    }
+                    (Some(journal_bytes), Some(checkpoint_bytes))
+                }
+                None => (None, None),
+            };
             let consumption_record_bytes = context
                 .state_directory
                 .read_bounded(
@@ -856,15 +934,15 @@ fn verify_migration_predecessor(
                 staged_prior_policy_bytes: None,
                 staged_prior_trust_bytes: None,
                 state_tip_bytes: prior_state_bytes,
-                journal_bytes: Some(&journal_bytes),
-                checkpoint_bytes: Some(&checkpoint_bytes),
+                journal_bytes: journal_bytes.as_deref(),
+                checkpoint_bytes: checkpoint_bytes.as_deref(),
                 consumption_record_bytes: consumption_record_bytes.as_deref(),
                 pending_signing_request_present,
                 now: chrono::Utc::now().timestamp(),
             };
             let archives = ProtectedArchives {
                 state_directory: context.state_directory,
-                journal_directory: Some(journal_directory),
+                journal_directory,
                 uid: context.uid,
                 gid: context.gid,
             };
@@ -3415,5 +3493,48 @@ mod tests {
             scope,
         )
         .expect("fixture certificate binds to the policy scope");
+    }
+    #[test]
+    fn migration_reanchor_journal_requirement_follows_preserved_state() {
+        let digest = "a".repeat(64);
+        let other = "b".repeat(64);
+        assert_eq!(
+            reanchor_migration_requires_journal(RecoveryState::NeverRecovered, None, None),
+            Ok(false),
+            "R-only NEVER_RECOVERED predecessor has no journal dependency"
+        );
+        for (record_checkpoint, migration_checkpoint) in [
+            (Some(digest.as_str()), None),
+            (None, Some(digest.as_str())),
+            (Some(digest.as_str()), Some(digest.as_str())),
+        ] {
+            assert!(
+                reanchor_migration_requires_journal(
+                    RecoveryState::NeverRecovered,
+                    record_checkpoint,
+                    migration_checkpoint,
+                )
+                .is_err(),
+                "NEVER_RECOVERED must not bind a checkpoint"
+            );
+        }
+        for state in [RecoveryState::RecoveryDesignated, RecoveryState::Released] {
+            assert_eq!(
+                reanchor_migration_requires_journal(state, Some(&digest), Some(&digest)),
+                Ok(true)
+            );
+            assert!(
+                reanchor_migration_requires_journal(state, None, None).is_err(),
+                "recovered predecessors require a bound checkpoint"
+            );
+            assert!(
+                reanchor_migration_requires_journal(state, Some(&digest), None).is_err(),
+                "missing migration checkpoint binding is denied"
+            );
+            assert!(
+                reanchor_migration_requires_journal(state, Some(&digest), Some(&other)).is_err(),
+                "mismatched checkpoint binding is denied"
+            );
+        }
     }
 }

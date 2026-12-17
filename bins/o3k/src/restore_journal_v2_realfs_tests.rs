@@ -21,6 +21,7 @@ use uuid::Uuid;
 const NOW: i64 = 1_800_000_000;
 const KEY_ID: &str = "qualification-journal-key";
 const JOURNAL: &str = "restore-journal-v2.json";
+const STATE_DIR: &str = "state";
 const DISPOSABLE_HOST_ACK: &str = "I_AUTHORIZE_PP6_EXT4_JOURNAL_TEST_ON_THIS_DISPOSABLE_HOST";
 const TEST_ROOT_ENV: &str = "O3K_PP6_JOURNAL_TEST_ROOT";
 const HOST_ACK_ENV: &str = "O3K_PP6_DISPOSABLE_HOST_ACK";
@@ -28,8 +29,11 @@ const HOST_ACK_ENV: &str = "O3K_PP6_DISPOSABLE_HOST_ACK";
 struct Fixture {
     root: PathBuf,
     path: Option<PathBuf>,
+    state_path: Option<PathBuf>,
     device: u64,
     inode: u64,
+    state_device: u64,
+    state_inode: u64,
 }
 
 impl Fixture {
@@ -63,11 +67,43 @@ impl Fixture {
                 "new fixture directory has unsafe identity or mode; empty-directory cleanup: {cleanup:?}"
             ));
         }
+        let state_path = path.join(STATE_DIR);
+        let mut state_builder = fs::DirBuilder::new();
+        state_builder.mode(0o750);
+        if let Err(error) = state_builder.create(&state_path) {
+            let cleanup = fs::remove_dir(&path);
+            return Err(format!(
+                "create fixture state directory: {error}; empty-directory cleanup: {cleanup:?}"
+            ));
+        }
+        let state_metadata = match fs::symlink_metadata(&state_path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                let cleanup = fs::remove_dir(&path);
+                return Err(format!(
+                    "inspect fixture state directory: {error}; empty-directory cleanup: {cleanup:?}"
+                ));
+            }
+        };
+        if !state_metadata.is_dir()
+            || state_metadata.uid() != 0
+            || state_metadata.gid() != 0
+            || state_metadata.mode() & 0o7777 != 0o750
+            || state_metadata.dev() != metadata.dev()
+        {
+            let cleanup = fs::remove_dir(&state_path).and_then(|()| fs::remove_dir(&path));
+            return Err(format!(
+                "new fixture state directory has unsafe identity or mode; cleanup: {cleanup:?}"
+            ));
+        }
         let fixture = Self {
             root,
             path: Some(path),
+            state_path: Some(state_path),
             device: metadata.dev(),
             inode: metadata.ino(),
+            state_device: state_metadata.dev(),
+            state_inode: state_metadata.ino(),
         };
         let setup = (|| -> io::Result<()> {
             fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700))?;
@@ -96,8 +132,26 @@ impl Fixture {
             .expect("protected ext4 fixture")
     }
 
+    fn open_state(&self) -> ProtectedDirectory {
+        ProtectedDirectory::open(
+            self.state_path(),
+            0,
+            0,
+            0o750,
+            self.state_device,
+            self.state_inode,
+        )
+        .expect("protected ext4 fixture state")
+    }
+
     fn path(&self) -> &Path {
         self.path.as_deref().expect("fixture path is present")
+    }
+
+    fn state_path(&self) -> &Path {
+        self.state_path
+            .as_deref()
+            .expect("fixture state path is present")
     }
 
     fn cleanup(mut self) -> Result<(), String> {
@@ -158,6 +212,12 @@ fn qualification_root() -> Result<PathBuf, String> {
     Ok(canonical)
 }
 
+fn is_temp_name(name: &str, base: &str) -> bool {
+    let prefix = format!(".{base}.tmp-");
+    name.strip_prefix(&prefix)
+        .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 fn remove_fixture(path: &Path, device: u64, inode: u64) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| format!("inspect fixture before cleanup: {error}"))?;
@@ -179,12 +239,48 @@ fn remove_fixture(path: &Path, device: u64, inode: u64) -> Result<(), String> {
         let name = name.to_string_lossy();
         let metadata = fs::symlink_metadata(entry.path())
             .map_err(|error| format!("inspect fixture entry: {error}"))?;
+        if name == STATE_DIR {
+            if metadata.file_type().is_symlink()
+                || !metadata.is_dir()
+                || metadata.uid() != 0
+                || metadata.gid() != 0
+                || metadata.mode() & 0o7777 != 0o750
+                || metadata.dev() != device
+            {
+                return Err("fixture state directory identity changed; refusing cleanup".into());
+            }
+            for state_entry in fs::read_dir(entry.path())
+                .map_err(|error| format!("read fixture state before cleanup: {error}"))?
+            {
+                let state_entry =
+                    state_entry.map_err(|error| format!("read fixture state entry: {error}"))?;
+                let state_name = state_entry.file_name();
+                let state_name = state_name.to_string_lossy();
+                let state_metadata = fs::symlink_metadata(state_entry.path())
+                    .map_err(|error| format!("inspect fixture state entry: {error}"))?;
+                let allowed = state_name == JOURNAL_V2_PUBLICATION_MARKER
+                    || is_temp_name(&state_name, JOURNAL_V2_PUBLICATION_MARKER);
+                if !allowed
+                    || state_metadata.file_type().is_symlink()
+                    || !state_metadata.is_file()
+                    || state_metadata.dev() != device
+                    || state_metadata.uid() != 0
+                {
+                    return Err(format!(
+                        "unexpected fixture state entry; refusing cleanup: {}",
+                        state_entry.path().display()
+                    ));
+                }
+                fs::remove_file(state_entry.path())
+                    .map_err(|error| format!("remove fixture state file: {error}"))?;
+            }
+            fs::remove_dir(entry.path())
+                .map_err(|error| format!("remove fixture state directory: {error}"))?;
+            continue;
+        }
         let allowed_name = name == "restore-signing-request.lock"
             || name == JOURNAL
-            || (name.starts_with(".restore-journal-v2.json.tmp-") && {
-                let pid = &name[".restore-journal-v2.json.tmp-".len()..];
-                !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit())
-            });
+            || is_temp_name(&name, JOURNAL);
         if !allowed_name
             || metadata.file_type().is_symlink()
             || !metadata.is_file()
@@ -201,7 +297,7 @@ fn remove_fixture(path: &Path, device: u64, inode: u64) -> Result<(), String> {
     fs::remove_dir(path).map_err(|error| format!("remove fixture directory: {error}"))
 }
 
-fn open_child_fixture() -> (PathBuf, ProtectedDirectory) {
+fn open_child_fixture() -> (PathBuf, ProtectedDirectory, ProtectedDirectory) {
     let root = qualification_root().expect("authorized journal test root");
     let raw = std::env::var_os("O3K_JOURNAL_V2_FIXTURE")
         .expect("fixture path supplied by the parent test");
@@ -222,7 +318,23 @@ fn open_child_fixture() -> (PathBuf, ProtectedDirectory) {
     assert_eq!(metadata.dev(), root_metadata.dev());
     let protected = ProtectedDirectory::open(&fixture, 0, 0, 0o700, metadata.dev(), metadata.ino())
         .expect("protected ext4 fixture");
-    (fixture, protected)
+    let state_path = fixture.join(STATE_DIR);
+    let state_metadata = fs::symlink_metadata(&state_path).expect("fixture state metadata");
+    assert!(state_metadata.is_dir() && !state_metadata.file_type().is_symlink());
+    assert_eq!(state_metadata.uid(), 0);
+    assert_eq!(state_metadata.gid(), 0);
+    assert_eq!(state_metadata.mode() & 0o7777, 0o750);
+    assert_eq!(state_metadata.dev(), root_metadata.dev());
+    let state = ProtectedDirectory::open(
+        &state_path,
+        0,
+        0,
+        0o750,
+        state_metadata.dev(),
+        state_metadata.ino(),
+    )
+    .expect("protected ext4 fixture state");
+    (fixture, protected, state)
 }
 
 fn signing_key() -> SigningKey {
@@ -312,8 +424,12 @@ fn chain(target_inode: u64, phases: &[InactivePhase], key: &SigningKey) -> Vec<u
 }
 
 fn run_crash_child(point: &str, fixture: &Fixture) -> Option<i32> {
+    let test_name = concat!(module_path!(), "::publish_crash_child");
+    let test_name = test_name
+        .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+        .unwrap_or(test_name);
     Command::new(std::env::current_exe().expect("test executable"))
-        .arg(concat!(module_path!(), "::publish_crash_child"))
+        .arg(test_name)
         .arg("--exact")
         .arg("--nocapture")
         .env("O3K_RECOVERY_FILES_CRASH_AT", point)
@@ -330,23 +446,25 @@ fn publish_crash_child() {
     if std::env::var_os("O3K_JOURNAL_V2_FIXTURE").is_none() {
         return;
     }
-    let (fixture, protected) = open_child_fixture();
+    let (fixture, protected, state) = open_child_fixture();
     let key = signing_key();
-    let candidate = chain(
-        9,
-        &[
-            InactivePhase::Preflighted,
-            InactivePhase::TargetReservedInactive,
-        ],
-        &key,
-    );
     let first = chain(9, &[InactivePhase::Preflighted], &key);
-    let prior = if fs::symlink_metadata(fixture.join(JOURNAL)).is_ok() {
-        Some(first.as_slice())
+    let has_journal = fs::symlink_metadata(fixture.join(JOURNAL)).is_ok();
+    let candidate = if has_journal {
+        chain(
+            9,
+            &[
+                InactivePhase::Preflighted,
+                InactivePhase::TargetReservedInactive,
+            ],
+            &key,
+        )
     } else {
-        None
+        first.clone()
     };
+    let prior = has_journal.then_some(first.as_slice());
     let _ = restore_journal_v2::publish_chain(
+        &state,
         &protected,
         JOURNAL,
         prior,
@@ -379,7 +497,9 @@ fn signed_journal_publication_is_old_or_new_and_restart_requires_observation() {
     // those exact old bytes.
     for point in ["before-file-fsync", "after-file-fsync"] {
         let protected = fixture.open();
+        let state = fixture.open_state();
         restore_journal_v2::publish_chain(
+            &state,
             &protected,
             JOURNAL,
             None,
@@ -390,6 +510,14 @@ fn signed_journal_publication_is_old_or_new_and_restart_requires_observation() {
             0,
         )
         .expect("seed prior journal");
+        assert_eq!(
+            fs::read(fixture.state_path().join(JOURNAL_V2_PUBLICATION_MARKER))
+                .expect("publication marker exists"),
+            JOURNAL_V2_PUBLICATION_MARKER_BYTES,
+            "first journal publication publishes the observer marker"
+        );
+        drop(state);
+        drop(protected);
         let status = run_crash_child(point, &fixture);
         assert_eq!(status, Some(86), "injection at {point}");
         let observed = fixture
@@ -404,7 +532,9 @@ fn signed_journal_publication_is_old_or_new_and_restart_requires_observation() {
             InactivePhase::Preflighted
         );
         let restarted = fixture.open();
+        let restarted_state = fixture.open_state();
         let published = restore_journal_v2::publish_chain(
+            &restarted_state,
             &restarted,
             JOURNAL,
             Some(&observed),
@@ -428,7 +558,9 @@ fn signed_journal_publication_is_old_or_new_and_restart_requires_observation() {
     // Seed a prior signed record and prove that a validly signed alternate
     // prefix cannot replace it, even when the proposed append also verifies.
     let protected = fixture.open();
+    let state = fixture.open_state();
     let seeded = restore_journal_v2::publish_chain(
+        &state,
         &protected,
         JOURNAL,
         None,
@@ -449,6 +581,7 @@ fn signed_journal_publication_is_old_or_new_and_restart_requires_observation() {
     );
     assert_eq!(
         restore_journal_v2::publish_chain(
+            &state,
             &protected,
             JOURNAL,
             Some(&seeded),
@@ -466,6 +599,8 @@ fn signed_journal_publication_is_old_or_new_and_restart_requires_observation() {
             .expect("prior remains intact"),
         seeded
     );
+    drop(state);
+    drop(protected);
 
     // A crash after rename may have published the complete next journal even
     // though the writer never returned. Reopen and authenticate before any
@@ -476,7 +611,9 @@ fn signed_journal_publication_is_old_or_new_and_restart_requires_observation() {
             fs::remove_file(&path).expect("remove previous journal before reseed");
         }
         let protected = fixture.open();
+        let state = fixture.open_state();
         restore_journal_v2::publish_chain(
+            &state,
             &protected,
             JOURNAL,
             None,
@@ -487,6 +624,8 @@ fn signed_journal_publication_is_old_or_new_and_restart_requires_observation() {
             0,
         )
         .expect("seed prior journal for post-rename boundary");
+        drop(state);
+        drop(protected);
         let status = run_crash_child(point, &fixture);
         assert_eq!(status, Some(86), "injection at {point}");
         let restarted = fixture.open();
@@ -502,4 +641,198 @@ fn signed_journal_publication_is_old_or_new_and_restart_requires_observation() {
     fixture
         .cleanup()
         .expect("clean successful test fixture teardown");
+}
+
+#[test]
+#[ignore = "requires root and an isolated local ext4 qualification host"]
+fn marker_only_and_marker_drift_deny_and_block_publication() {
+    let key = signing_key();
+    let authority = authority(&key);
+    let preflighted = chain(9, &[InactivePhase::Preflighted], &key);
+
+    // Marker-only state (for example a crash before the first journal write)
+    // denies conservative startup eligibility even though no journal exists.
+    let fixture = Fixture::new().expect("authorized root/ext4 fixture");
+    let state = fixture.open_state();
+    assert_eq!(
+        restore_journal_v2::require_no_journal_v2_publication_marker(&state, 0),
+        Ok(())
+    );
+    state
+        .atomic_write(
+            JOURNAL_V2_PUBLICATION_MARKER,
+            None,
+            JOURNAL_V2_PUBLICATION_MARKER_BYTES,
+            0,
+        )
+        .expect("seed valid marker-only state");
+    assert!(fs::symlink_metadata(fixture.path().join(JOURNAL)).is_err());
+    assert_eq!(
+        restore_journal_v2::require_no_journal_v2_publication_marker(&state, 0),
+        Err(restore_journal_v2::JournalError::UnsafeStorage),
+        "marker-only state must deny conservatively"
+    );
+    fs::remove_file(fixture.state_path().join(JOURNAL_V2_PUBLICATION_MARKER))
+        .expect("reset marker-only fixture");
+    fixture
+        .cleanup()
+        .expect("clean marker-only fixture teardown");
+
+    // An unsafe or malformed marker denies startup and blocks every journal
+    // publication path before a first journal byte can be written.
+    for (label, prepare) in [
+        (
+            "malformed-marker",
+            Box::new(|state: &ProtectedDirectory, marker: &Path| {
+                state
+                    .atomic_write(JOURNAL_V2_PUBLICATION_MARKER, None, b"malformed", 0)
+                    .expect("seed malformed marker");
+                let _ = marker;
+            }) as Box<dyn Fn(&ProtectedDirectory, &Path)>,
+        ),
+        (
+            "wrong-mode-marker",
+            Box::new(|state: &ProtectedDirectory, marker: &Path| {
+                state
+                    .atomic_write(
+                        JOURNAL_V2_PUBLICATION_MARKER,
+                        None,
+                        JOURNAL_V2_PUBLICATION_MARKER_BYTES,
+                        0,
+                    )
+                    .expect("seed valid marker");
+                fs::set_permissions(marker, fs::Permissions::from_mode(0o600))
+                    .expect("drift marker mode");
+            }),
+        ),
+        (
+            "symlink-marker",
+            Box::new(|_state: &ProtectedDirectory, marker: &Path| {
+                std::os::unix::fs::symlink(
+                    marker
+                        .parent()
+                        .expect("state dir")
+                        .parent()
+                        .expect("journal dir")
+                        .join("restore-signing-request.lock"),
+                    marker,
+                )
+                .expect("seed marker symlink");
+            }),
+        ),
+    ] {
+        let fixture = Fixture::new().expect("authorized root/ext4 fixture");
+        let protected = fixture.open();
+        let state = fixture.open_state();
+        let marker = fixture.state_path().join(JOURNAL_V2_PUBLICATION_MARKER);
+        prepare(&state, &marker);
+        assert_eq!(
+            restore_journal_v2::require_no_journal_v2_publication_marker(&state, 0),
+            Err(restore_journal_v2::JournalError::UnsafeStorage),
+            "{label} must deny startup"
+        );
+        assert_eq!(
+            restore_journal_v2::publish_chain(
+                &state,
+                &protected,
+                JOURNAL,
+                None,
+                &preflighted,
+                &authority,
+                NOW,
+                0,
+                0,
+            ),
+            Err(restore_journal_v2::JournalError::UnsafeStorage),
+            "{label} must block publication"
+        );
+        assert!(
+            fs::symlink_metadata(fixture.path().join(JOURNAL)).is_err(),
+            "{label} must not leave a journal-v2 file"
+        );
+        if label == "symlink-marker" {
+            fs::remove_file(&marker).expect("remove marker symlink before cleanup");
+        } else {
+            fs::remove_file(&marker).expect("remove corrected marker before cleanup");
+        }
+        fixture
+            .cleanup()
+            .expect("clean marker drift fixture teardown");
+    }
+
+    // State-directory posture drift is itself fail-closed on both reopen and
+    // reads through an already-open anchored descriptor.
+    let fixture = Fixture::new().expect("authorized root/ext4 fixture");
+    let state = fixture.open_state();
+    fs::set_permissions(fixture.state_path(), fs::Permissions::from_mode(0o755))
+        .expect("drift state directory mode");
+    assert!(
+        ProtectedDirectory::open(
+            fixture.state_path(),
+            0,
+            0,
+            0o750,
+            fixture.state_device,
+            fixture.state_inode,
+        )
+        .is_err(),
+        "state-directory mode drift must fail reopen"
+    );
+    assert_eq!(
+        restore_journal_v2::require_no_journal_v2_publication_marker(&state, 0),
+        Err(restore_journal_v2::JournalError::UnsafeStorage),
+        "state-directory mode drift must fail anchored reads"
+    );
+    fs::set_permissions(fixture.state_path(), fs::Permissions::from_mode(0o750))
+        .expect("restore state directory mode");
+    fixture
+        .cleanup()
+        .expect("clean state drift fixture teardown");
+}
+
+#[test]
+#[ignore = "requires root and an isolated local ext4 qualification host"]
+fn publication_marker_is_durable_before_journal_and_crash_marker_only_denies() {
+    let fixture = Fixture::new().expect("authorized root/ext4 fixture");
+    // Crash after the marker file and its directory entry have been fsynced
+    // but before readback/write completion: the marker is durable while no
+    // journal-v2 file exists yet.
+    let status = run_crash_child("after-directory-fsync", &fixture);
+    assert_eq!(status, Some(86), "marker crash injection");
+    assert!(
+        fs::symlink_metadata(fixture.path().join(JOURNAL)).is_err(),
+        "crash during marker publication must not create a journal"
+    );
+    assert_eq!(
+        fs::read(fixture.state_path().join(JOURNAL_V2_PUBLICATION_MARKER))
+            .expect("marker exists after crash"),
+        JOURNAL_V2_PUBLICATION_MARKER_BYTES
+    );
+    let state = fixture.open_state();
+    assert_eq!(
+        restore_journal_v2::require_no_journal_v2_publication_marker(&state, 0),
+        Err(restore_journal_v2::JournalError::UnsafeStorage),
+        "marker-only crash state must deny startup"
+    );
+    // Exact-forward publication retry accepts the exact marker bytes and
+    // publishes the first journal only after re-verifying the marker.
+    let key = signing_key();
+    let preflighted = chain(9, &[InactivePhase::Preflighted], &key);
+    let protected = fixture.open();
+    let published = restore_journal_v2::publish_chain(
+        &state,
+        &protected,
+        JOURNAL,
+        None,
+        &preflighted,
+        &authority(&key),
+        NOW,
+        0,
+        0,
+    )
+    .expect("publication retry after marker-only crash");
+    assert_eq!(published, preflighted);
+    fixture
+        .cleanup()
+        .expect("clean marker-only crash fixture teardown");
 }

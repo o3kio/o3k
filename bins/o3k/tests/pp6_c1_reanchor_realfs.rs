@@ -3035,46 +3035,30 @@ fn genesis_startup_observation_supports_the_compute_identity() {
     fs::remove_dir_all(&fixture).unwrap();
 }
 
-/// The compute service identity (uid/gid 901, o3k group 900 only) cannot open
-/// the o3k:o3k 0700 journal directory or read the o3k:o3k-compute 0711 data
-/// root. A selected v2 `NEVER_RECOVERED` generation has no recovery-journal
-/// dependency either (SPEC-0050 §7.2.1/§7.4), so the v2 startup selector must
-/// apply the same metadata-only observer fallback as v1 while still denying a
-/// tampered trust bundle or a substituted journal directory identity (#1230).
-#[test]
-#[ignore = "requires root, private mount namespace, ext4 fixture, and test-only provenance signer"]
+/// Writes a complete selected v2 observation generation over an existing
+/// provisioned v1 installation and returns the fixture plus the digests the
+/// caller needs to construct a signed journal-v2 record.
 #[cfg(feature = "a10-process-test-hooks")]
-fn v2_genesis_startup_observation_supports_the_compute_identity() {
-    let fixture = root_fixture().expect("root fixture available");
-    let mut ctx = fresh_ctx();
-    let source_version = "v0.4.0-rc.5";
-    let source_commit = SOURCE_COMMIT;
-    let source_raw_manifest = source_release_manifest(
-        source_version,
-        source_commit,
-        "o3k-small-edge-v1",
-        &ctx.keys.policy.verifying_key(),
-    );
-    let source_artifact_digest = sha256_hex(b"source v2 observation fixture artifact");
-    let source_manifest = o3k::upgrade::release_identity::manifest_with_verified_artifact(
-        &source_raw_manifest,
-        &source_artifact_digest,
-    )
-    .unwrap();
-    let installation = setup_fixture_for_release(
-        &mut ctx,
-        &fixture,
-        false,
-        "o3k-small-edge-v1",
-        "postgresql",
-        &source_artifact_digest,
-        Some(source_manifest.clone()),
-    );
+#[allow(clippy::too_many_arguments)]
+fn write_v2_observation_generation(
+    ctx: &Ctx,
+    fixture: &Path,
+    installation: Installation,
+    source_policy: &PolicyFixture,
+    source_state_bytes: &[u8],
+    source_state_sequence: u64,
+    source_version: &str,
+    source_commit: &str,
+    source_artifact_digest: &str,
+    source_manifest: &[u8],
+    preserved_state: RecoveryState,
+    checkpoint_digest: Option<&str>,
+) -> (Installation, String, String) {
     let var = fixture.join("var");
     let share = var.join("share-fixture");
     let bin = var.join("bin-fixture");
     let etc_o3k = var.join("etc-fixture/o3k");
-    let source_manifest_digest = sha256_hex(&source_manifest);
+    let source_manifest_digest = sha256_hex(source_manifest);
 
     let target_version = "v0.4.1-a10";
     let target_commit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -3092,7 +3076,7 @@ fn v2_genesis_startup_observation_supports_the_compute_identity() {
     .unwrap();
     let target_manifest_digest = sha256_hex(&target_manifest);
 
-    let source = &installation.era1_policy;
+    let source = source_policy;
     let policy_payload = serde_json::json!({
         "format": "o3k-installation-policy-v2",
         "installation_id": ctx.target.installation_id,
@@ -3128,15 +3112,15 @@ fn v2_genesis_startup_observation_supports_the_compute_identity() {
     });
     let policy_bytes = sign(&policy_payload, &ctx.keys.policy, POLICY_SIGNER_ID);
     let policy_digest = sha256_hex(&policy_bytes);
-    let initial_state = fs::read(installation.state_root.join("state.json")).unwrap();
+    let initial_state = source_state_bytes.to_vec();
     let initial_state_digest = sha256_hex(&initial_state);
     let event_payload = serde_json::json!({
         "format": "o3k-installation-policy-migration-v1",
         "installation_id": ctx.target.installation_id,
         "site_id": ctx.target.site_id,
-        "sequence": 1,
+        "sequence": source_state_sequence.checked_add(1).unwrap(),
         "prior_record_digest": initial_state_digest,
-        "preserved_state": "NEVER_RECOVERED",
+        "preserved_state": serde_json::to_value(preserved_state).unwrap(),
         "prior_policy_format": "o3k-installation-policy-v1",
         "prior_policy_revision": source.policy.policy_revision,
         "prior_policy_digest": source.digest,
@@ -3162,7 +3146,7 @@ fn v2_genesis_startup_observation_supports_the_compute_identity() {
         "target_device": ctx.target.data_root_device,
         "target_inode": ctx.target.data_root_inode,
         "trust_bundle_digest": source.policy.trust_bundle_digest,
-        "checkpoint_digest": null,
+        "checkpoint_digest": checkpoint_digest,
         "signer_manifest_digest": target_manifest_digest,
     });
     let event_bytes = sign(&event_payload, &ctx.keys.policy, POLICY_SIGNER_ID);
@@ -3186,7 +3170,7 @@ fn v2_genesis_startup_observation_supports_the_compute_identity() {
         o3k::recovery_identity::canonical(&o3k::recovery_migration_selector::PolicyHighWaterV2 {
             format_epoch: 2,
             revision: source.policy.policy_revision + 1,
-            digest: policy_digest,
+            digest: policy_digest.clone(),
         })
         .unwrap();
     write_root_owned(
@@ -3239,7 +3223,7 @@ fn v2_genesis_startup_observation_supports_the_compute_identity() {
         &installation
             .state_root
             .join(format!("release-{source_manifest_digest}.json")),
-        &source_manifest,
+        source_manifest,
         0,
         900,
         0o640,
@@ -3277,6 +3261,222 @@ fn v2_genesis_startup_observation_supports_the_compute_identity() {
         900,
         0o640,
     );
+
+    (installation, policy_digest, target_artifact_digest)
+}
+
+/// The compute service identity (uid/gid 901, o3k group 900 only) cannot open
+/// the o3k:o3k 0700 journal directory or read the o3k:o3k-compute 0711 data
+/// root. A selected v2 `NEVER_RECOVERED` generation has no recovery-journal
+/// dependency either (SPEC-0050 §7.2.1/§7.4), so the v2 startup selector must
+/// apply the observer fallback while requiring the root-owned publication
+/// marker to be provably absent and still denying tampered trust material or a
+/// drifted/substituted journal directory identity (#1230).
+#[test]
+#[ignore = "requires root, private mount namespace, ext4 fixture, and test-only provenance signer"]
+#[cfg(feature = "a10-process-test-hooks")]
+fn v2_genesis_startup_observation_supports_the_compute_identity() {
+    let fixture = root_fixture().expect("root fixture available");
+    let mut ctx = fresh_ctx();
+    let source_version = "v0.4.0-rc.5";
+    let source_commit = SOURCE_COMMIT;
+    let source_raw_manifest = source_release_manifest(
+        source_version,
+        source_commit,
+        "o3k-small-edge-v1",
+        &ctx.keys.policy.verifying_key(),
+    );
+    let source_artifact_digest = sha256_hex(b"source v2 observation fixture artifact");
+    let source_manifest = o3k::upgrade::release_identity::manifest_with_verified_artifact(
+        &source_raw_manifest,
+        &source_artifact_digest,
+    )
+    .unwrap();
+    let installation = setup_fixture_for_release(
+        &mut ctx,
+        &fixture,
+        false,
+        "o3k-small-edge-v1",
+        "postgresql",
+        &source_artifact_digest,
+        Some(source_manifest.clone()),
+    );
+    let initial_state = fs::read(installation.state_root.join("state.json")).unwrap();
+    let source_policy = installation.era1_policy.clone();
+    let (installation, policy_digest, target_artifact_digest) = write_v2_observation_generation(
+        &ctx,
+        &fixture,
+        installation,
+        &source_policy,
+        &initial_state,
+        0,
+        source_version,
+        source_commit,
+        &source_artifact_digest,
+        &source_manifest,
+        RecoveryState::NeverRecovered,
+        None,
+    );
+
+    // Real signed journal-v2 publication plus the observer-visible marker
+    // must deny the compute identity before any readiness is advertised, and
+    // a marker-only state must deny conservatively even without a journal.
+    let state_marker = installation
+        .state_root
+        .join(o3k::restore_journal_v2::JOURNAL_V2_PUBLICATION_MARKER);
+    let journal_v2_path = installation.journal_dir.join("restore-journal-v2.json");
+    let journal_signer_era = era(1);
+    let request = o3k::restore_journal_v2::SigningRequest {
+        format: o3k::restore_journal_v2::REQUEST_FORMAT.to_string(),
+        branch: o3k::restore_journal_v2::BRANCH_INACTIVE.to_string(),
+        request_id: uuid::Uuid::from_u128(901),
+        request_nonce: "1".repeat(64),
+        operation_id: uuid::Uuid::from_u128(900),
+        artifact_sha256: "a".repeat(64),
+        site_id: ctx.target.site_id.clone(),
+        source_installation_id: "source-installation".to_string(),
+        target_installation_id: ctx.target.installation_id.clone(),
+        target_device: ctx.target.data_root_device,
+        target_inode: ctx.target.data_root_inode,
+        target_database_identity: "o3k_restore_900".to_string(),
+        profile: o3k::restore_journal_v2::PROFILE.to_string(),
+        backend: o3k::restore_journal_v2::BACKEND.to_string(),
+        backend_version: "16".to_string(),
+        deployment: o3k::restore_journal_v2::DEPLOYMENT.to_string(),
+        release_identity: target_artifact_digest.clone(),
+        installation_policy_sha256: policy_digest.clone(),
+        sequence: 1,
+        previous_signed_record_sha256: String::new(),
+        intended_transition: o3k::restore_journal_v2::InactivePhase::Preflighted,
+        verification: None,
+    };
+    let request_bytes = o3k::restore_journal_v2::canonical_request(&request).unwrap();
+    let journal_record = o3k::restore_journal_v2::SignedRecord {
+        format: o3k::restore_journal_v2::JOURNAL_FORMAT.to_string(),
+        request,
+        response: o3k::restore_journal_v2::SigningResponse {
+            format: o3k::restore_journal_v2::RESPONSE_FORMAT.to_string(),
+            request_sha256: o3k::restore_journal_v2::digest(&request_bytes),
+            key_id: journal_signer_era.journal_signer_id.clone(),
+            signature: hex(&journal_signer_era
+                .journal_signer
+                .sign(&request_bytes)
+                .to_bytes()),
+        },
+    };
+    let real_journal_v2 = o3k::restore_journal_v2::canonical(&o3k::restore_journal_v2::Journal {
+        format: o3k::restore_journal_v2::JOURNAL_FORMAT.to_string(),
+        branch: o3k::restore_journal_v2::BRANCH_INACTIVE.to_string(),
+        records: vec![journal_record],
+    })
+    .unwrap();
+
+    // Marker-only (for example a crash after marker publication and before
+    // the first journal write) denies conservative readiness.
+    write_root_owned(
+        &state_marker,
+        o3k::restore_journal_v2::JOURNAL_V2_PUBLICATION_MARKER_BYTES,
+        0,
+        900,
+        0o640,
+    );
+    let as_compute = "setpriv --reuid=901 --regid=901 --groups=900 {binary} doctor --json";
+    let (stdout, stderr, _) = run_in_namespace(&fixture, as_compute, &[]);
+    assert!(
+        stdout.contains("installation authority:"),
+        "marker-only state must deny the compute identity: {stdout} {stderr}"
+    );
+    assert!(
+        doctor_denial(&stdout).contains("marker"),
+        "marker-only denial must name the publication marker: {stdout}"
+    );
+    let (stdout, _, _) = run_in_namespace(&fixture, "{binary} doctor --json", &[]);
+    assert!(
+        stdout.contains("installation authority:") && doctor_denial(&stdout).contains("marker"),
+        "marker-only state must deny privileged startup observation too: {stdout}"
+    );
+    let marker_relative = state_marker
+        .strip_prefix(fixture.join("var"))
+        .expect("marker lives under the mounted var fixture");
+    let remove_marker = format!(
+        "setpriv --reuid=900 --regid=900 --clear-groups rm -f /var/lib/{}",
+        marker_relative.display()
+    );
+    let (_, remove_stderr, remove_status) = run_in_namespace(&fixture, &remove_marker, &[]);
+    assert!(
+        !remove_status.success(),
+        "o3k service identity must not clear the root-owned publication marker: {remove_stderr}"
+    );
+    assert_eq!(
+        fs::read(&state_marker).expect("marker remains after denied clear"),
+        o3k::restore_journal_v2::JOURNAL_V2_PUBLICATION_MARKER_BYTES
+    );
+    fs::remove_file(&state_marker).unwrap();
+
+    // A real signed restore-journal-v2.json is observed and authenticated by
+    // privileged startup, while the marker makes the same publication visible
+    // to the compute identity even though the D8 directory is inaccessible.
+    write_root_owned(&journal_v2_path, &real_journal_v2, 900, 900, 0o600);
+    let (stdout, _, _) = run_in_namespace(&fixture, "{binary} doctor --json", &[]);
+    assert!(
+        stdout.contains("installation authority:")
+            && doctor_denial(&stdout).contains("inactive recovery journal"),
+        "privileged startup must observe and deny authenticated journal-v2: {stdout}"
+    );
+    write_root_owned(
+        &state_marker,
+        o3k::restore_journal_v2::JOURNAL_V2_PUBLICATION_MARKER_BYTES,
+        0,
+        900,
+        0o640,
+    );
+    let (stdout, stderr, _) = run_in_namespace(&fixture, as_compute, &[]);
+    assert!(
+        stdout.contains("installation authority:"),
+        "published marked journal-v2 must deny the compute identity: {stdout} {stderr}"
+    );
+    assert!(
+        doctor_denial(&stdout).contains("marker"),
+        "compute denial must report the public marker before unobservable journal contents: {stdout}"
+    );
+
+    // Marker owner, mode and symlink drift all deny closed.
+    fs::set_permissions(&state_marker, fs::Permissions::from_mode(0o600)).unwrap();
+    let (stdout, _, _) = run_in_namespace(&fixture, as_compute, &[]);
+    assert!(
+        stdout.contains("installation authority:") && doctor_denial(&stdout).contains("marker"),
+        "marker mode drift must deny the compute identity: {stdout}"
+    );
+    fs::set_permissions(&state_marker, fs::Permissions::from_mode(0o640)).unwrap();
+    std::os::unix::fs::chown(&state_marker, Some(901), Some(900)).unwrap();
+    let (stdout, _, _) = run_in_namespace(&fixture, as_compute, &[]);
+    assert!(
+        stdout.contains("installation authority:") && doctor_denial(&stdout).contains("marker"),
+        "marker owner drift must deny the compute identity: {stdout}"
+    );
+    std::os::unix::fs::chown(&state_marker, Some(0), Some(900)).unwrap();
+    fs::remove_file(&state_marker).unwrap();
+    std::os::unix::fs::symlink(
+        installation.state_root.join("foreign-note.txt"),
+        &state_marker,
+    )
+    .unwrap();
+    let (stdout, _, _) = run_in_namespace(&fixture, as_compute, &[]);
+    assert!(
+        stdout.contains("installation authority:") && doctor_denial(&stdout).contains("marker"),
+        "marker symlink must deny the compute identity: {stdout}"
+    );
+    fs::remove_file(&state_marker).unwrap();
+    fs::remove_file(&journal_v2_path).unwrap();
+
+    // Recovery-state directory posture drift denies before marker lookup.
+    fs::set_permissions(&installation.state_root, fs::Permissions::from_mode(0o755)).unwrap();
+    let (stdout, _, _) = run_in_namespace(&fixture, as_compute, &[]);
+    assert!(
+        stdout.contains("installation authority:"),
+        "state directory mode drift must deny the compute identity: {stdout}"
+    );
+    fs::set_permissions(&installation.state_root, fs::Permissions::from_mode(0o750)).unwrap();
 
     // Privileged identities (root and the o3k service user) retain full
     // journal-directory access and must be admitted unchanged.
@@ -3328,6 +3528,30 @@ fn v2_genesis_startup_observation_supports_the_compute_identity() {
         .var
         .join("o3k-recovery")
         .join(&ctx.target.installation_id);
+    fs::set_permissions(&journal, fs::Permissions::from_mode(0o755)).unwrap();
+    let (stdout, _, _) = run_in_namespace(&fixture, as_compute, &[]);
+    assert!(
+        stdout.contains("installation authority:"),
+        "journal directory mode drift must deny the compute identity at the v2 guard: {stdout}"
+    );
+    fs::set_permissions(&journal, fs::Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::chown(&journal, Some(901), Some(901)).unwrap();
+    let (stdout, _, _) = run_in_namespace(&fixture, as_compute, &[]);
+    assert!(
+        stdout.contains("installation authority:"),
+        "journal directory owner drift must deny the compute identity at the v2 guard: {stdout}"
+    );
+    std::os::unix::fs::chown(&journal, Some(900), Some(900)).unwrap();
+    let symlink_target = installation.var.join("o3k-recovery-symlink-target");
+    fs::rename(&journal, &symlink_target).unwrap();
+    std::os::unix::fs::symlink(&symlink_target, &journal).unwrap();
+    let (stdout, _, _) = run_in_namespace(&fixture, as_compute, &[]);
+    assert!(
+        stdout.contains("installation authority:"),
+        "symlinked journal directory must deny the compute identity at the v2 guard: {stdout}"
+    );
+    fs::remove_file(&journal).unwrap();
+    fs::rename(&symlink_target, &journal).unwrap();
     let moved = installation.var.join("o3k-recovery-moved");
     fs::rename(&journal, &moved).unwrap();
     fs::create_dir(&journal).unwrap();
@@ -3341,6 +3565,311 @@ fn v2_genesis_startup_observation_supports_the_compute_identity() {
     assert!(
         doctor_denial(&stdout).contains("journal"),
         "the v2 denial must name the journal identity: {stdout}"
+    );
+    fs::remove_dir_all(&fixture).unwrap();
+}
+
+/// The compute service identity must also observe a v2 migration whose v1
+/// predecessor is an R-only `NEVER_RECOVERED` rotation: that predecessor has
+/// no C1.1 journal/checkpoint dependency (SPEC-0050 §7.3.4/§7.3.5/§7.4), so
+/// the observer's lack of journal-directory access must not fail migration
+/// predecessor authentication. The marker/observer checks still deny when a
+/// journal-v2 publication marker is present.
+#[test]
+#[ignore = "requires root, private mount namespace, ext4 fixture, and test-only provenance signer"]
+#[cfg(feature = "a10-process-test-hooks")]
+fn v2_r_only_never_recovered_predecessor_observation_supports_compute_identity() {
+    let fixture = root_fixture().expect("root fixture available");
+    let mut ctx = fresh_ctx();
+    let source_version = "v0.4.0-rc.5";
+    let source_commit = SOURCE_COMMIT;
+    let source_raw_manifest = source_release_manifest(
+        source_version,
+        source_commit,
+        "o3k-small-edge-v1",
+        &ctx.keys.policy.verifying_key(),
+    );
+    let source_artifact_digest = sha256_hex(b"source v2 observation fixture artifact");
+    let source_manifest = o3k::upgrade::release_identity::manifest_with_verified_artifact(
+        &source_raw_manifest,
+        &source_artifact_digest,
+    )
+    .unwrap();
+    let installation = setup_fixture_for_release(
+        &mut ctx,
+        &fixture,
+        false,
+        "o3k-small-edge-v1",
+        "postgresql",
+        &source_artifact_digest,
+        Some(source_manifest.clone()),
+    );
+    let var = fixture.join("var");
+    let era2 = era(2);
+    let tips = read_tips(&ctx, &var);
+    let docs = r_only_rotation_docs(
+        &ctx,
+        &installation.era1_policy,
+        &installation.era1_bundle,
+        &installation.era1,
+        &era2,
+        &tips,
+    );
+    stage_rotation_inputs(&fixture, &docs);
+    let (stderr, status) = run_reanchor(&fixture, false, false, &[]);
+    assert!(
+        status.success(),
+        "R-only NEVER_RECOVERED rotation failed before migration: {stderr}"
+    );
+    let prior_state = fs::read(installation.state_root.join("state.json")).unwrap();
+    let prior_tip: Signed<InstallationReanchor> = decode_signed(&prior_state);
+    assert_eq!(
+        prior_tip.payload.preserved_state,
+        RecoveryState::NeverRecovered
+    );
+    assert!(prior_tip.payload.checkpoint_digest.is_none());
+    let current_policy = read_policy(&var, &ctx.target.installation_id);
+    let (installation, policy_digest, target_artifact_digest) = write_v2_observation_generation(
+        &ctx,
+        &fixture,
+        installation,
+        &current_policy,
+        &prior_state,
+        prior_tip.payload.sequence,
+        source_version,
+        source_commit,
+        &source_artifact_digest,
+        &source_manifest,
+        RecoveryState::NeverRecovered,
+        None,
+    );
+    let as_compute = "setpriv --reuid=901 --regid=901 --groups=900 {binary} doctor --json";
+    let (stdout, stderr, _) = run_in_namespace(&fixture, as_compute, &[]);
+    assert!(
+        stdout.contains("\"checks\"")
+            && !stdout.contains("installation authority:")
+            && !stdout.contains("database profile configuration unavailable")
+            && !stdout.contains(DENIED_PREFIX),
+        "compute identity must pass v2 startup observation over an R-only predecessor: {stdout} {stderr}"
+    );
+
+    let state_marker = installation
+        .state_root
+        .join(o3k::restore_journal_v2::JOURNAL_V2_PUBLICATION_MARKER);
+    write_root_owned(
+        &state_marker,
+        o3k::restore_journal_v2::JOURNAL_V2_PUBLICATION_MARKER_BYTES,
+        0,
+        900,
+        0o640,
+    );
+    let (stdout, _, _) = run_in_namespace(&fixture, as_compute, &[]);
+    assert!(
+        stdout.contains("installation authority:") && doctor_denial(&stdout).contains("marker"),
+        "marker publication must still deny the compute identity over an R-only predecessor: {stdout}"
+    );
+    let journal_signer_era = era(2);
+    let request = o3k::restore_journal_v2::SigningRequest {
+        format: o3k::restore_journal_v2::REQUEST_FORMAT.to_string(),
+        branch: o3k::restore_journal_v2::BRANCH_INACTIVE.to_string(),
+        request_id: uuid::Uuid::from_u128(902),
+        request_nonce: "2".repeat(64),
+        operation_id: uuid::Uuid::from_u128(901),
+        artifact_sha256: "a".repeat(64),
+        site_id: ctx.target.site_id.clone(),
+        source_installation_id: "source-installation".to_string(),
+        target_installation_id: ctx.target.installation_id.clone(),
+        target_device: ctx.target.data_root_device,
+        target_inode: ctx.target.data_root_inode,
+        target_database_identity: "o3k_restore_901".to_string(),
+        profile: o3k::restore_journal_v2::PROFILE.to_string(),
+        backend: o3k::restore_journal_v2::BACKEND.to_string(),
+        backend_version: "16".to_string(),
+        deployment: o3k::restore_journal_v2::DEPLOYMENT.to_string(),
+        release_identity: target_artifact_digest,
+        installation_policy_sha256: policy_digest,
+        sequence: 1,
+        previous_signed_record_sha256: String::new(),
+        intended_transition: o3k::restore_journal_v2::InactivePhase::Preflighted,
+        verification: None,
+    };
+    let request_bytes = o3k::restore_journal_v2::canonical_request(&request).unwrap();
+    let record = o3k::restore_journal_v2::SignedRecord {
+        format: o3k::restore_journal_v2::JOURNAL_FORMAT.to_string(),
+        request,
+        response: o3k::restore_journal_v2::SigningResponse {
+            format: o3k::restore_journal_v2::RESPONSE_FORMAT.to_string(),
+            request_sha256: o3k::restore_journal_v2::digest(&request_bytes),
+            key_id: journal_signer_era.journal_signer_id.clone(),
+            signature: hex(&journal_signer_era
+                .journal_signer
+                .sign(&request_bytes)
+                .to_bytes()),
+        },
+    };
+    let real_journal = o3k::restore_journal_v2::canonical(&o3k::restore_journal_v2::Journal {
+        format: o3k::restore_journal_v2::JOURNAL_FORMAT.to_string(),
+        branch: o3k::restore_journal_v2::BRANCH_INACTIVE.to_string(),
+        records: vec![record],
+    })
+    .unwrap();
+    let journal_v2_path = installation.journal_dir.join("restore-journal-v2.json");
+    write_root_owned(&journal_v2_path, &real_journal, 900, 900, 0o600);
+    fs::remove_file(&state_marker).unwrap();
+    let (stdout, _, _) = run_in_namespace(&fixture, "{binary} doctor --json", &[]);
+    assert!(
+        stdout.contains("installation authority:")
+            && doctor_denial(&stdout).contains("inactive recovery journal"),
+        "privileged startup must still observe the real v2 journal: {stdout}"
+    );
+    write_root_owned(
+        &state_marker,
+        o3k::restore_journal_v2::JOURNAL_V2_PUBLICATION_MARKER_BYTES,
+        0,
+        900,
+        0o640,
+    );
+    let (stdout, _, _) = run_in_namespace(&fixture, as_compute, &[]);
+    assert!(
+        stdout.contains("installation authority:") && doctor_denial(&stdout).contains("marker"),
+        "R-only predecessor plus published marker must deny compute startup: {stdout}"
+    );
+    fs::remove_dir_all(&fixture).unwrap();
+}
+
+/// A v2 migration whose v1 predecessor is a designated re-anchor with a
+/// journal checkpoint must still authenticate that checkpoint through the
+/// journal directory (SPEC-0050 §7.3.4/§7.3.5/§7.4). The compute observer
+/// cannot substitute its inaccessible journal directory with a metadata-only
+/// pass and is denied before the authenticated designation disposition; a
+/// privileged caller that can open the journal authenticates the predecessor
+/// and reaches the designation denial, while checkpoint tampering changes the
+/// denial to a predecessor authentication failure.
+#[test]
+#[ignore = "requires root, private mount namespace, ext4 fixture, and test-only provenance signer"]
+#[cfg(feature = "a10-process-test-hooks")]
+fn v2_designated_predecessor_requires_and_authenticates_journal() {
+    let fixture = root_fixture().expect("root fixture available");
+    let mut ctx = fresh_ctx();
+    let source_version = "v0.4.0-rc.5";
+    let source_commit = SOURCE_COMMIT;
+    let source_raw_manifest = source_release_manifest(
+        source_version,
+        source_commit,
+        "o3k-small-edge-v1",
+        &ctx.keys.policy.verifying_key(),
+    );
+    let source_artifact_digest = sha256_hex(b"source v2 designated fixture artifact");
+    let source_manifest = o3k::upgrade::release_identity::manifest_with_verified_artifact(
+        &source_raw_manifest,
+        &source_artifact_digest,
+    )
+    .unwrap();
+    let installation = setup_fixture_for_release(
+        &mut ctx,
+        &fixture,
+        true,
+        "o3k-small-edge-v1",
+        "postgresql",
+        &source_artifact_digest,
+        Some(source_manifest.clone()),
+    );
+    let var = fixture.join("var");
+    let era2 = era(2);
+    let tips = read_tips(&ctx, &var);
+    let docs = rotation_docs(
+        &ctx,
+        &installation.era1_policy,
+        &installation.era1_bundle,
+        &installation.era1,
+        &era2,
+        &tips,
+        &authenticated_tip_hash(&installation.journal, &installation.era1),
+        OPERATION_ID,
+        RecoveryState::RecoveryDesignated,
+        RotationReason::Routine,
+        &hex(&[0x6F; 32]),
+        b"",
+        |_| {},
+    );
+    stage_rotation_inputs(&fixture, &docs);
+    let (stderr, status) = run_reanchor(&fixture, true, false, &[]);
+    assert!(
+        status.success(),
+        "designated rotation with checkpoint failed before migration: {stderr}"
+    );
+    let prior_state = fs::read(installation.state_root.join("state.json")).unwrap();
+    let prior_tip: Signed<InstallationReanchor> = decode_signed(&prior_state);
+    assert_eq!(
+        prior_tip.payload.preserved_state,
+        RecoveryState::RecoveryDesignated
+    );
+    let checkpoint_digest = prior_tip
+        .payload
+        .checkpoint_digest
+        .clone()
+        .expect("designated predecessor binds a checkpoint digest");
+    assert_eq!(
+        checkpoint_digest,
+        sha256_hex(docs.checkpoint.as_ref().expect("checkpoint bytes"))
+    );
+    let current_policy = read_policy(&var, &ctx.target.installation_id);
+    let (installation, _policy_digest, _target_artifact_digest) = write_v2_observation_generation(
+        &ctx,
+        &fixture,
+        installation,
+        &current_policy,
+        &prior_state,
+        prior_tip.payload.sequence,
+        source_version,
+        source_commit,
+        &source_artifact_digest,
+        &source_manifest,
+        RecoveryState::RecoveryDesignated,
+        Some(&checkpoint_digest),
+    );
+
+    let as_compute = "setpriv --reuid=901 --regid=901 --groups=900 {binary} doctor --json";
+    let (stdout, stderr, _) = run_in_namespace(&fixture, as_compute, &[]);
+    assert!(
+        stdout.contains("installation authority:"),
+        "designated predecessor must deny the observer without journal access: {stdout} {stderr}"
+    );
+    assert!(
+        doctor_denial(&stdout).contains("journal") && !doctor_denial(&stdout).contains(DENIAL),
+        "observer denial must come from required journal authentication, not the designation disposition: {stdout}"
+    );
+
+    let (stdout, stderr, _) = run_in_namespace(&fixture, "{binary} doctor --json", &[]);
+    assert!(
+        stdout.contains("installation authority:"),
+        "authenticated designated predecessor must still deny operational access: {stdout} {stderr}"
+    );
+    assert!(
+        doctor_denial(&stdout).contains(DENIAL),
+        "privileged caller must authenticate the journal-backed designation: {stdout}"
+    );
+
+    let checkpoint_path = installation.journal_dir.join(CHECKPOINT_NAME);
+    let authentic_checkpoint = fs::read(&checkpoint_path).unwrap();
+    let mut tampered = authentic_checkpoint.clone();
+    let mid = tampered.len() / 2;
+    tampered[mid] ^= 0x01;
+    write_root_owned(&checkpoint_path, &tampered, 900, 900, 0o600);
+    let (stdout, _, _) = run_in_namespace(&fixture, "{binary} doctor --json", &[]);
+    assert!(
+        stdout.contains("installation authority:") && !doctor_denial(&stdout).contains(DENIAL),
+        "tampered checkpoint must fail predecessor authentication before designation denial: {stdout}"
+    );
+    assert!(
+        doctor_denial(&stdout).contains("checkpoint") || doctor_denial(&stdout).contains("journal"),
+        "tampered checkpoint denial must identify checkpoint or journal authentication: {stdout}"
+    );
+    write_root_owned(&checkpoint_path, &authentic_checkpoint, 900, 900, 0o600);
+    let (stdout, _, _) = run_in_namespace(&fixture, "{binary} doctor --json", &[]);
+    assert!(
+        doctor_denial(&stdout).contains(DENIAL),
+        "restored checkpoint must authenticate the designated predecessor again: {stdout}"
     );
     fs::remove_dir_all(&fixture).unwrap();
 }
