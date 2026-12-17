@@ -106,9 +106,12 @@ definitions.
   indexes and malformed PCI address bus/slot values, and fails closed with a
   typed error when no supported bridge has capacity. The XML inspection helpers
   tokenize attributes outside quoted values, require whitespace between
-  attributes, handle both single- and double-quoted canonical output, decode
+  attributes, reject whitespace between `/` and `>` and leading whitespace in
+  closing tags, handle both single- and double-quoted canonical output, decode
   named and numeric character references, skip comments/CDATA/processing
-  instructions without interpreting their content as tags, and fail closed on
+  instructions without interpreting their content as tags, validate comment
+  bodies and processing-instruction targets, reject unsupported declarations
+  (including `DOCTYPE` and DTD declarations) fail closed, and fail closed on
   malformed or unterminated tags, attributes, comments, CDATA, or processing
   instructions.
 - **Cold migration:** Not implemented or claimed by this change. A future
@@ -151,8 +154,9 @@ start/executor fail-closed behavior, filtered capability advertisement, legacy
 and current PCI bridge bus derivation, multi-bridge capacity selection,
 single-quoted canonical XML slot scanning, quote-aware attribute tokenization
 and entity decoding with comment/CDATA/processing-instruction and
-spoof/malformed-XML rejection, malformed PCI address and duplicate bridge
-rejection, and negative unsupported CPU-mode/model/machine-type cases. This ADR
+spoof/malformed-XML rejection, malformed comments/PIs/declarations and tag
+spacing rejection, malformed PCI address and duplicate bridge rejection, and
+negative unsupported CPU-mode/model/machine-type cases. This ADR
 does **not** claim real-host guest-boot evidence. The issue remains open for
 the protected real-host gate: boot existing images (for example CirrOS and
 Ubuntu) on versioned q35, verify guest `/proc/cpuinfo` exposes host-model

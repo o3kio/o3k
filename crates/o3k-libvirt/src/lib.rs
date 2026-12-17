@@ -835,7 +835,7 @@ fn parse_opening_tag(tag: &str) -> Option<ParsedXmlTag<'_>> {
     if !valid_xml_name(name) {
         return None;
     }
-    let inner = tag[index..end].trim_end();
+    let inner = &tag[index..end];
     let (attribute_text, self_closing) = match inner.strip_suffix('/') {
         Some(stripped) => (stripped, true),
         None => (inner, false),
@@ -2065,9 +2065,22 @@ enum XmlMarkup<'a> {
     },
 }
 
+/// Validates the target portion of a processing instruction: a non-empty XML
+/// Name immediately after `<?`, followed by whitespace or the closing `?>`.
+fn valid_processing_instruction_target(inner: &str) -> bool {
+    let bytes = inner.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() && !is_xml_whitespace(bytes[index]) {
+        index += 1;
+    }
+    valid_xml_name(&inner[..index])
+}
+
 /// Finds the next opening or closing XML tag while skipping comments, CDATA
-/// sections, processing instructions, and declarations. Malformed or
-/// unterminated skipped sections fail closed with `Some(Err(()))`.
+/// sections, and processing instructions. Comment bodies and processing
+/// instruction targets are validated; declarations such as `DOCTYPE` and DTD
+/// declarations are unsupported and rejected fail closed, as are malformed or
+/// unterminated skipped sections.
 fn next_xml_markup<'a>(xml: &'a str, mut search_from: usize) -> Option<Result<XmlMarkup<'a>, ()>> {
     loop {
         let relative = xml[search_from..].find('<')?;
@@ -2077,6 +2090,10 @@ fn next_xml_markup<'a>(xml: &'a str, mut search_from: usize) -> Option<Result<Xm
             let Some(relative_end) = comment.find("-->") else {
                 return Some(Err(()));
             };
+            let body = &comment[..relative_end];
+            if body.contains("--") || body.ends_with('-') || body.contains("<!--") {
+                return Some(Err(()));
+            }
             search_from = start + "<!--".len() + relative_end + "-->".len();
             continue;
         }
@@ -2094,21 +2111,21 @@ fn next_xml_markup<'a>(xml: &'a str, mut search_from: usize) -> Option<Result<Xm
             let Some(relative_end) = pi.find("?>") else {
                 return Some(Err(()));
             };
+            if !valid_processing_instruction_target(&pi[..relative_end]) {
+                return Some(Err(()));
+            }
             search_from = start + "<?".len() + relative_end + "?>".len();
             continue;
         }
         if rest.starts_with("<!") {
-            let Some(end) = find_tag_end(xml, start) else {
-                return Some(Err(()));
-            };
-            search_from = end + 1;
-            continue;
+            return Some(Err(()));
         }
         if rest.starts_with("</") {
             let Some(end) = find_tag_end(xml, start) else {
                 return Some(Err(()));
             };
-            let name = xml[start + 2..end].trim();
+            let inner = &xml[start + 2..end];
+            let name = inner.trim_end_matches([' ', '\t', '\n', '\r']);
             if !valid_xml_name(name) {
                 return Some(Err(()));
             }
@@ -4342,6 +4359,53 @@ mod xml_parser_tests {
         ] {
             assert_eq!(xml_fragment_attribute(malformed, "path"), None);
         }
+    }
+
+    #[test]
+    fn xml_scanner_rejects_malformed_comments_pis_declarations_and_tag_spacing() {
+        for malformed in [
+            "<domain><!-- a -- b --></domain>",
+            "<domain><!-- a ---></domain>",
+            "<domain><!-- nested <!-- open --></domain>",
+            "<domain><??></domain>",
+            "<domain><? pi?></domain>",
+            "<domain><?pi/data?></domain>",
+            "<domain><!BOGUS></domain>",
+            "<domain><!DOCTYPE domain></domain>",
+            "<domain><!DOCTYPE domain [ <!ENTITY x 'y'> ]></domain>",
+        ] {
+            assert!(scan_xml_elements(malformed, "domain").is_none());
+            assert!(matches!(
+                discover_domain_xml("o3k-malformed-markup", malformed),
+                DiscoveryResult::Quarantined { .. }
+            ));
+        }
+
+        for malformed in ["<x / >", "<x a='1' / >", "<x a='1'/ >"] {
+            assert_eq!(xml_attribute_value(malformed, "a"), None);
+        }
+        for malformed in [
+            "<domain><machine name='pc-q35-8.2'></ machine></domain>",
+            "<domain><machine name='pc-q35-8.2'></machine > </ domain></domain>",
+        ] {
+            assert!(scan_xml_elements(malformed, "machine").is_none());
+        }
+
+        // Valid canonical forms remain accepted.
+        assert_eq!(
+            xml_attribute_value("<x a='1' />", "a"),
+            Some("1".to_owned())
+        );
+        assert_eq!(
+            scan_xml_elements(
+                "<domain><?xml version='1.0'?><?pi data?><machine name='pc-q35-8.2'/></domain>",
+                "machine"
+            )
+            .map(|elements| elements.len()),
+            Some(1)
+        );
+        assert!(scan_xml_elements("<domain><!-- ok --></domain>", "domain").is_some());
+        assert!(scan_xml_elements("<domain><!-- ok --></domain >", "domain").is_some());
     }
 
     #[test]
