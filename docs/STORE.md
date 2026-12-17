@@ -110,16 +110,18 @@ python3 scripts/check-store-schema-parity.py --self-test
 ```
 
 The self-test exercises type/default/expression normalization (including
-quote-aware handling of `::`, comment markers, and doubled quotes inside string
-literals), fail-closed comparator mutations (missing/extra column, type,
-nullability, default, primary key, unique constraint, index, foreign-key
-presence/action, CHECK, table), unsupported-attribute rejection, strict
-allow-list validation, stale allow-list entries, SQLite catalog extraction, and
-synthetic migration fixtures with a deliberately injected column mismatch and a
-deliberately changed CHECK constraint. It also applies the real SQLite
-migration tree to verify that extraction and the runtime `operations` rebuild
-still succeed, and checks that the mirrored runtime CREATE statements still
-match the raw SQL in `sqlite/core.rs`.
+quote-aware handling of `::`, comment markers, doubled quotes, prefixed string
+literals, cast type modifiers and numeric operands, and dialect-aware comments,
+dollar-quoted strings, bracket identifiers, and PostgreSQL subscripts),
+fail-closed comparator mutations (missing/extra column, type, nullability,
+default, primary key, unique constraint, index, foreign-key presence/action,
+CHECK, table), unsupported-attribute rejection, strict allow-list validation,
+stale allow-list entries, SQLite catalog extraction, and synthetic migration
+fixtures with a deliberately injected column mismatch and a deliberately
+changed CHECK constraint. It also applies the real SQLite migration tree to
+verify that extraction and the runtime `operations` rebuild still succeed, and
+checks that the mirrored runtime CREATE statements still match the raw SQL in
+`sqlite/core.rs`.
 
 CI runs both commands in the `rust` job of `.github/workflows/ci.yml` against
 the configured PostgreSQL 16.4 service before the main test suite. The workflow
@@ -152,7 +154,7 @@ boolean defaults (`true`/`false` versus `1`/`0`), timestamp default spellings
 (`CURRENT_TIMESTAMP`, `now()`, `datetime('now')`), redundant identifier
 parentheses, `= ANY`/`<> ALL` array forms versus `IN`/`NOT IN`, and byte-length
 spelling (`length(CAST(x AS BLOB))` versus `octet_length(x)`) are normalized.
-SQLite primary-key columns are treated as non-null even when `PRAGMA table_info`
+SQLite primary-key columns are treated as non-null even when `PRAGMA table_xinfo`
 reports `notnull=0`. Unique constraints and unique indexes are compared by
 column/predicate signature rather than by origin.
 
@@ -164,7 +166,9 @@ unsupported constraint types fail the check instead of being ignored. Material
 attributes that are not part of the compared structural signature also fail
 closed rather than being silently dropped: non-default index sort direction or
 explicit NULLS ordering, index operator-class or collation differences,
-non-default column collations, foreign-key MATCH type or deferrability, CHECK
+non-default column collations, PostgreSQL foreign-key `MATCH FULL`/`PARTIAL`,
+`ON DELETE`/`ON UPDATE SET NULL`/`SET DEFAULT` column lists, and deferrability,
+SQLite foreign-key `MATCH` clauses other than `NONE`/`SIMPLE`, CHECK
 `NOT VALID`/`NO INHERIT`, and deferrable unique/primary constraints. Current
 migrations use only the supported defaults, so a migration introducing one of
 these constructs must extend the extractor/comparison or receive an explicit
@@ -188,11 +192,14 @@ quoted SQL strings that begin with `CREATE`, normalizes whitespace and
 statements. This catches added, removed, or changed runtime table/index/trigger
 definitions in that function during `--self-test`.
 
-The drift check is textual and deliberately narrow. It does not execute the
-Rust runtime, validate the Rust rebuild's non-CREATE statements (`INSERT`,
-`DROP`, `ALTER`, transaction/integrity handling), or prove that the Python
-mirror's conditional branches are behaviorally identical. If
-`migrate_operation_resource_scope` changes non-CREATE rebuild logic or the
+The drift check is textual and deliberately narrow. Because it compares a set
+of extracted statements, it catches changed, added, or globally removed CREATE
+statement text but does not detect duplicate occurrences of an identical
+statement in different conditional branches or prove branch equivalence. It
+also does not execute the Rust runtime, validate the Rust rebuild's non-CREATE
+statements (`INSERT`, `DROP`, `ALTER`, transaction/integrity handling), or
+prove that the Python mirror's conditional branches are behaviorally identical.
+If `migrate_operation_resource_scope` changes non-CREATE rebuild logic or the
 mirror's branches, update `_apply_sqlite_runtime_schema` in the same change and
 keep the self-test passing. Likewise, trigger/function bodies outside the
 mirrored runtime operations rebuild remain outside the structural parity gate.
@@ -210,9 +217,9 @@ The explicit allow-list is
 list. Each entry has an exact comparison key, a `classification`
 (`intended_dialect_difference` or `known_schema_gap`), and a non-empty
 `rationale`; `known_schema_gap` entries also require a non-empty `follow_up`.
-Unknown fields, duplicate allow-list keys, invalid classifications, missing
-rationale or follow-up, unexpected top-level fields, and malformed JSON fail
-closed.
+Unknown fields, duplicate allow-list keys or duplicate JSON object fields,
+non-string or invalid classifications, whitespace-only keys, missing rationale
+or follow-up, unexpected top-level fields, and malformed JSON fail closed.
 
 An unlisted schema difference fails the gate. A stale allow-list entry also
 fails the gate, so fixing a divergence or adding an unintended one cannot leave

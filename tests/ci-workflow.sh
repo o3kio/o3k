@@ -94,7 +94,17 @@ assert len(live_lines) == 1, "store schema parity live check must run exactly on
 assert self_test_lines[0] < live_lines[0], "store schema parity self-test must precede live check"
 
 
-def env_has_key(block_text: str, header_indent: int, key: str) -> bool:
+for line in parity_step.splitlines():
+    if not line.strip() or line.lstrip().startswith("#"):
+        continue
+    if indent_of(line) == 8 and re.match(r"^(?:if|continue-on-error)\s*:", line.strip()):
+        raise AssertionError(
+            "store schema parity step must not be conditionally skipped or allowed to fail: "
+            f"{line.strip()}"
+        )
+
+
+def env_defined_value(block_text: str, header_indent: int, key: str) -> tuple[bool, str]:
     lines = block_text.splitlines()
     start = next(
         (
@@ -105,23 +115,65 @@ def env_has_key(block_text: str, header_indent: int, key: str) -> bool:
         None,
     )
     if start is None:
-        return False
-    key_pattern = re.compile(rf"^\s+{re.escape(key)}:")
-    for line in lines[start + 1 :]:
-        if line.strip() and indent_of(line) <= header_indent:
-            break
-        if key_pattern.match(line):
-            return True
-    return False
-
-
-assert any(
-    (
-        env_has_key(text, 0, "O3K_DATABASE_URL"),
-        env_has_key(rust_job, 4, "O3K_DATABASE_URL"),
-        env_has_key(parity_step, 8, "O3K_DATABASE_URL"),
+        return False, ""
+    key_pattern = re.compile(
+        rf"^(\s+){re.escape(key)}\s*:\s*(.*)$"
     )
-), "O3K_DATABASE_URL must be available to the store schema parity step"
+    found = False
+    value = ""
+    for i in range(start + 1, len(lines)):
+        line = lines[i]
+        if not line.strip():
+            continue
+        if indent_of(line) <= header_indent:
+            break
+        if line.lstrip().startswith("#"):
+            continue
+        match = key_pattern.match(line)
+        if not match:
+            continue
+        found = True
+        raw_value = match.group(2).strip()
+        if raw_value.startswith(("|", ">")):
+            key_indent = indent_of(line)
+            block_parts = []
+            for nested in lines[i + 1 :]:
+                if not nested.strip():
+                    continue
+                if indent_of(nested) <= key_indent:
+                    break
+                block_parts.append(nested.strip())
+            value = "\n".join(block_parts)
+        elif raw_value.startswith("#"):
+            value = ""
+        elif (
+            len(raw_value) >= 2
+            and raw_value[0] == raw_value[-1]
+            and raw_value[0] in ("'", '"')
+        ):
+            value = raw_value[1:-1]
+        else:
+            value = raw_value
+    return found, value
+
+
+effective_present = False
+effective_value = ""
+for env_block, env_header_indent in (
+    (text, 0),
+    (rust_job, 4),
+    (parity_step, 8),
+):
+    present, value = env_defined_value(
+        env_block, env_header_indent, "O3K_DATABASE_URL"
+    )
+    if present:
+        effective_present = True
+        effective_value = value
+assert effective_present, "O3K_DATABASE_URL must be available to the store schema parity step"
+assert effective_value.strip(), (
+    "O3K_DATABASE_URL available to the store schema parity step must have a non-empty value"
+)
 assert "run: bash tests/real-libvirt-harness.sh" in text
 assert "run: bash tests/p13_1_provider_harness.sh" in text
 assert "run: bash tests/openapi-governance.sh" in text

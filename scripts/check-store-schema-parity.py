@@ -228,10 +228,41 @@ class _SqlToken(NamedTuple):
 
 SQL_LITERAL_TOKEN_KINDS = {"str", "qident", "bqident"}
 SQL_TRIVIA_TOKEN_KINDS = {"ws", "comment"}
+SQL_DIALECT_POSTGRES = "postgresql"
+SQL_DIALECT_SQLITE = "sqlite"
+SQL_DIALECTS = {SQL_DIALECT_POSTGRES, SQL_DIALECT_SQLITE}
 
 
-def _sql_lex(sql: str) -> list[_SqlToken]:
+def _require_dialect(dialect: str) -> None:
+    if dialect not in SQL_DIALECTS:
+        raise SchemaParityError(f"unsupported SQL lexer dialect: {dialect!r}")
+
+
+def _scan_quoted_text(
+    sql: str,
+    quote_index: int,
+    quote: str,
+    *,
+    escape_backslash: bool,
+) -> int:
+    j = quote_index + 1
+    length = len(sql)
+    while j < length:
+        if escape_backslash and sql[j] == "\\":
+            j += 2
+            continue
+        if sql[j] == quote:
+            if j + 1 < length and sql[j + 1] == quote:
+                j += 2
+                continue
+            return j + 1
+        j += 1
+    raise SchemaParityError(f"unterminated SQL {quote} quote")
+
+
+def _sql_lex(sql: str, dialect: str) -> list[_SqlToken]:
     """Lex SQL while preserving quoted literals/identifiers and comments."""
+    _require_dialect(dialect)
     tokens: list[_SqlToken] = []
     length = len(sql)
     i = 0
@@ -256,93 +287,76 @@ def _sql_lex(sql: str) -> list[_SqlToken]:
             i = j
             continue
         if ch == "/" and i + 1 < length and sql[i + 1] == "*":
-            depth = 1
-            j = i + 2
-            while j < length and depth:
-                if sql[j] == "/" and j + 1 < length and sql[j + 1] == "*":
-                    depth += 1
-                    j += 2
-                elif sql[j] == "*" and j + 1 < length and sql[j + 1] == "/":
-                    depth -= 1
-                    j += 2
-                else:
-                    j += 1
-            if depth:
-                raise SchemaParityError("unterminated SQL block comment")
+            if dialect == SQL_DIALECT_SQLITE:
+                # SQLite block comments do not nest and an unterminated
+                # comment simply runs to end of input.
+                close = sql.find("*/", i + 2)
+                j = length if close == -1 else close + 2
+            else:
+                depth = 1
+                j = i + 2
+                while j < length and depth:
+                    if sql[j] == "/" and j + 1 < length and sql[j + 1] == "*":
+                        depth += 1
+                        j += 2
+                    elif sql[j] == "*" and j + 1 < length and sql[j + 1] == "/":
+                        depth -= 1
+                        j += 2
+                    else:
+                        j += 1
+                if depth:
+                    raise SchemaParityError("unterminated SQL block comment")
             add("comment", i, j)
             i = j
             continue
+        if ch in "eEbBxX" and i + 1 < length and sql[i + 1] == "'":
+            prefix = ch.upper()
+            if dialect == SQL_DIALECT_SQLITE and prefix != "X":
+                raise SchemaParityError(
+                    f"unsupported prefixed SQLite string literal: {prefix}'...'"
+                )
+            j = _scan_quoted_text(
+                sql,
+                i + 1,
+                "'",
+                escape_backslash=(prefix == "E" and dialect == SQL_DIALECT_POSTGRES),
+            )
+            add("str", i, j)
+            i = j
+            continue
+        if (
+            ch in "uU"
+            and i + 2 < length
+            and sql[i + 1] == "&"
+            and sql[i + 2] in ("'", '"')
+        ):
+            if dialect != SQL_DIALECT_POSTGRES:
+                raise SchemaParityError(
+                    f"unsupported prefixed {dialect} SQL literal: U&{sql[i + 2]}..."
+                )
+            quote = sql[i + 2]
+            j = _scan_quoted_text(sql, i + 2, quote, escape_backslash=False)
+            add("str" if quote == "'" else "qident", i, j)
+            i = j
+            continue
         if ch in ("'", '"', "`"):
-            quote = ch
-            previous = next(
-                (
-                    token
-                    for token in reversed(tokens)
-                    if token.kind not in SQL_TRIVIA_TOKEN_KINDS
-                ),
-                None,
-            )
-            escape_backslash = (
-                quote == "'"
-                and previous is not None
-                and previous.kind == "word"
-                and previous.text.lower() == "e"
-                and previous.end == i
-            )
-            j = i + 1
-            closed = False
-            while j < length:
-                if escape_backslash and sql[j] == "\\":
-                    j += 2
-                    continue
-                if sql[j] == quote:
-                    if j + 1 < length and sql[j + 1] == quote:
-                        j += 2
-                        continue
-                    j += 1
-                    closed = True
-                    break
-                j += 1
-            if not closed:
-                raise SchemaParityError(f"unterminated SQL {quote} quote")
-            kind = "str" if quote == "'" else ("qident" if quote == '"' else "bqident")
+            j = _scan_quoted_text(sql, i, "'" if ch == "'" else ch, escape_backslash=False)
+            kind = "str" if ch == "'" else ("qident" if ch == '"' else "bqident")
             add(kind, i, j)
             i = j
             continue
         if ch == "[":
-            close = sql.find("]", i + 1)
-            previous = next(
-                (
-                    token
-                    for token in reversed(tokens)
-                    if token.kind not in SQL_TRIVIA_TOKEN_KINDS
-                ),
-                None,
-            )
-            array_context = (
-                previous is not None
-                and previous.kind == "word"
-                and previous.text.lower() == "array"
-            )
-            subscript_context = False
-            if close != -1:
-                content = sql[i + 1 : close]
-                subscript_context = (
-                    content == ""
-                    or content.strip().isdigit()
-                    or any(marker in content for marker in (",", "'", '"'))
-                )
-            if not (array_context or subscript_context):
+            if dialect == SQL_DIALECT_SQLITE:
+                close = sql.find("]", i + 1)
                 if close == -1:
-                    raise SchemaParityError("unterminated SQL bracket identifier")
-                j = close + 1
-                add("qident", i, j)
-                i = j
+                    raise SchemaParityError("unterminated SQLite bracket identifier")
+                add("qident", i, close + 1)
+                i = close + 1
                 continue
             add("punct", i, i + 1)
             i += 1
             continue
-        if ch == "$":
+        if ch == "$" and dialect == SQL_DIALECT_POSTGRES:
             delimiter_match = re.match(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$", sql[i:])
             if delimiter_match:
                 delimiter = delimiter_match.group(0)
@@ -353,10 +367,19 @@ def _sql_lex(sql: str) -> list[_SqlToken]:
                 add("str", i, j)
                 i = j
                 continue
-        if ch.isalpha() or ch == "_":
+        if (
+            ch.isalpha()
+            or ch == "_"
+            or (dialect == SQL_DIALECT_SQLITE and ch == "$")
+        ):
             j = i + 1
             while j < length and (sql[j].isalnum() or sql[j] in "_$"):
                 j += 1
+            if j < length and sql[j] == "'":
+                prefix = sql[i:j]
+                raise SchemaParityError(
+                    f"unsupported SQL string-literal prefix {prefix!r} in {dialect} SQL"
+                )
             add("word", i, j)
             i = j
             continue
@@ -364,6 +387,18 @@ def _sql_lex(sql: str) -> list[_SqlToken]:
             j = i + 1
             while j < length and sql[j].isdigit():
                 j += 1
+            if j + 1 < length and sql[j] == "." and sql[j + 1].isdigit():
+                j += 1
+                while j < length and sql[j].isdigit():
+                    j += 1
+            if j < length and sql[j] in "eE":
+                exponent_end = j + 1
+                if exponent_end < length and sql[exponent_end] in "+-":
+                    exponent_end += 1
+                if exponent_end < length and sql[exponent_end].isdigit():
+                    j = exponent_end + 1
+                    while j < length and sql[j].isdigit():
+                        j += 1
             add("number", i, j)
             i = j
             continue
@@ -380,16 +415,17 @@ def _sql_lex(sql: str) -> list[_SqlToken]:
     return tokens
 
 
-def _strip_sql_comments(sql: str) -> str:
+def _strip_sql_comments(sql: str, dialect: str) -> str:
     return "".join(
-        " " if token.kind == "comment" else token.text for token in _sql_lex(sql)
+        " " if token.kind == "comment" else token.text
+        for token in _sql_lex(sql, dialect)
     )
 
 
-def _collapse_sql_whitespace(sql: str) -> str:
+def _collapse_sql_whitespace(sql: str, dialect: str) -> str:
     out: list[str] = []
     pending_space = False
-    for token in _sql_lex(sql):
+    for token in _sql_lex(sql, dialect):
         if token.kind in SQL_TRIVIA_TOKEN_KINDS:
             pending_space = True
             continue
@@ -401,7 +437,10 @@ def _collapse_sql_whitespace(sql: str) -> str:
 
 
 def _rewrite_sql_outside_literals(
-    sql: str, pattern: re.Pattern[str], replacement: Any
+    sql: str,
+    pattern: re.Pattern[str],
+    replacement: Any,
+    dialect: str,
 ) -> str:
     pieces: list[str] = []
     chunk: list[str] = []
@@ -411,7 +450,7 @@ def _rewrite_sql_outside_literals(
             pieces.append(pattern.sub(replacement, "".join(chunk)))
             chunk.clear()
 
-    for token in _sql_lex(sql):
+    for token in _sql_lex(sql, dialect):
         if token.kind in SQL_LITERAL_TOKEN_KINDS:
             flush()
             pieces.append(token.text)
@@ -422,11 +461,11 @@ def _rewrite_sql_outside_literals(
 
 
 def _find_regex_outside_literals(
-    sql: str, pattern: re.Pattern[str]
+    sql: str, pattern: re.Pattern[str], dialect: str
 ) -> re.Match[str] | None:
     literal_spans = [
         (token.start, token.end)
-        for token in _sql_lex(sql)
+        for token in _sql_lex(sql, dialect)
         if token.kind in SQL_LITERAL_TOKEN_KINDS
     ]
     for match in pattern.finditer(sql):
@@ -439,18 +478,18 @@ def _find_regex_outside_literals(
     return None
 
 
-def _significant_sql_tokens(sql: str) -> list[_SqlToken]:
+def _significant_sql_tokens(sql: str, dialect: str) -> list[_SqlToken]:
     return [
         token
-        for token in _sql_lex(sql)
+        for token in _sql_lex(sql, dialect)
         if token.kind not in SQL_TRIVIA_TOKEN_KINDS
     ]
 
 
-def _matching_paren_index(sql: str, open_index: int) -> int:
+def _matching_paren_index(sql: str, open_index: int, dialect: str) -> int:
     depth = 0
     seen_open = False
-    for token in _sql_lex(sql):
+    for token in _sql_lex(sql, dialect):
         if token.end <= open_index:
             continue
         if token.kind in SQL_TRIVIA_TOKEN_KINDS:
@@ -502,7 +541,7 @@ def _split_top_level(value: str) -> list[str]:
 
 
 def _extract_sqlite_checks(create_sql: str) -> list[str]:
-    create_sql = _strip_sql_comments(create_sql)
+    create_sql = _strip_sql_comments(create_sql, SQL_DIALECT_SQLITE)
     match = re.search(
         r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[^\s(]+\s*\(", create_sql, re.I
     )
@@ -580,7 +619,7 @@ def _extract_sqlite_checks(create_sql: str) -> list[str]:
 def _sqlite_index_predicate(index_sql: str | None) -> str | None:
     if not index_sql:
         return None
-    stripped = _strip_sql_comments(index_sql)
+    stripped = _strip_sql_comments(index_sql, SQL_DIALECT_SQLITE)
     # Index predicates in this schema are simple expressions; find WHERE outside
     # quotes and parentheses.
     depth = 0
@@ -709,13 +748,13 @@ CAST_TYPE_NAMES = (
     "cidr",
     "blob",
 )
-_CAST_TYPE_PATTERN = "|".join(
-    r"\s+".join(re.escape(part) for part in name.split())
-    for name in sorted(CAST_TYPE_NAMES, key=len, reverse=True)
-)
-_CAST_TYPE_RE = re.compile(
-    r"\s*(?P<type>" + _CAST_TYPE_PATTERN + r")(?P<array>\[\])?(?![A-Za-z0-9_])",
-    re.I,
+_CAST_TYPE_WORD_SEQUENCES = tuple(
+    (tuple(name.lower().split()), " ".join(name.lower().split()))
+    for name in sorted(
+        CAST_TYPE_NAMES,
+        key=lambda item: (len(item.split()), len(item)),
+        reverse=True,
+    )
 )
 NUMERIC_CAST_TYPES = {
     "bigint",
@@ -731,10 +770,10 @@ NUMERIC_CAST_TYPES = {
 }
 
 
-def _strip_outer_parens(value: str) -> str:
+def _strip_outer_parens(value: str, dialect: str) -> str:
     value = value.strip()
     while value.startswith("(") and value.endswith(")"):
-        significant = _significant_sql_tokens(value)
+        significant = _significant_sql_tokens(value, dialect)
         if (
             len(significant) < 2
             or significant[0].text != "("
@@ -759,47 +798,169 @@ def _strip_outer_parens(value: str) -> str:
     return value
 
 
-def _match_pg_cast_after(
-    tokens: list[_SqlToken], token_index: int, text: str
-) -> tuple[str, bool, int] | None:
-    next_index = token_index + 1
-    while next_index < len(tokens) and tokens[next_index].kind in SQL_TRIVIA_TOKEN_KINDS:
-        next_index += 1
-    if next_index >= len(tokens) or tokens[next_index].text != "::":
+def _next_significant_token_index(tokens: list[_SqlToken], start: int) -> int:
+    index = start
+    while index < len(tokens) and tokens[index].kind in SQL_TRIVIA_TOKEN_KINDS:
+        index += 1
+    return index
+
+
+def _parse_one_pg_cast(
+    tokens: list[_SqlToken], cast_op_index: int, value: str
+) -> tuple[str, bool, int]:
+    """Parse one PostgreSQL ``::type[(typmod)][[]]`` starting at ``::``.
+
+    Returns ``(canonical_type, is_array, last_token_index)`` or raises
+    SchemaParityError for unsupported/malformed cast syntax.
+    """
+    type_start = _next_significant_token_index(tokens, cast_op_index + 1)
+    if type_start >= len(tokens) or tokens[type_start].kind != "word":
+        raise SchemaParityError(f"unsupported PostgreSQL cast syntax in {value!r}")
+    word_indices: list[int] = []
+    cursor = type_start
+    while cursor < len(tokens) and tokens[cursor].kind == "word":
+        word_indices.append(cursor)
+        cursor = _next_significant_token_index(tokens, cursor + 1)
+    matched: tuple[int, str] | None = None
+    for words, canonical in _CAST_TYPE_WORD_SEQUENCES:
+        if len(words) > len(word_indices):
+            continue
+        if all(
+            tokens[word_indices[offset]].text.lower() == word
+            for offset, word in enumerate(words)
+        ):
+            matched = (len(words), canonical)
+            break
+    if matched is None:
+        unknown = tokens[type_start].text
+        raise SchemaParityError(
+            f"unsupported PostgreSQL cast type {unknown!r} in {value!r}"
+        )
+    word_count, cast_type = matched
+    last_index = word_indices[word_count - 1]
+    next_index = _next_significant_token_index(tokens, last_index + 1)
+    if next_index < len(tokens) and tokens[next_index].text == "(":
+        open_index = next_index
+        depth = 0
+        close_index: int | None = None
+        inner: list[_SqlToken] = []
+        cursor = open_index
+        while cursor < len(tokens):
+            token = tokens[cursor]
+            if token.kind in SQL_TRIVIA_TOKEN_KINDS:
+                cursor += 1
+                continue
+            if token.text == "(":
+                depth += 1
+                if depth > 1:
+                    raise SchemaParityError(
+                        f"nested PostgreSQL cast type modifier is not supported in {value!r}"
+                    )
+            elif token.text == ")":
+                depth -= 1
+                if depth == 0:
+                    close_index = cursor
+                    break
+            elif depth == 1:
+                inner.append(token)
+            cursor += 1
+        if close_index is None:
+            raise SchemaParityError(
+                f"unterminated PostgreSQL cast type modifier in {value!r}"
+            )
+        expect_number = True
+        for token in inner:
+            if expect_number:
+                if token.kind != "number":
+                    raise SchemaParityError(
+                        f"unsupported PostgreSQL cast type modifier in {value!r}"
+                    )
+            elif token.text != ",":
+                raise SchemaParityError(
+                    f"unsupported PostgreSQL cast type modifier in {value!r}"
+                )
+            expect_number = not expect_number
+        if expect_number or not inner:
+            raise SchemaParityError(
+                f"unsupported PostgreSQL cast type modifier in {value!r}"
+            )
+        last_index = close_index
+        next_index = _next_significant_token_index(tokens, last_index + 1)
+    is_array = False
+    while next_index < len(tokens) and tokens[next_index].text == "[":
+        close_bracket = _next_significant_token_index(tokens, next_index + 1)
+        if close_bracket >= len(tokens) or tokens[close_bracket].text != "]":
+            raise SchemaParityError(
+                f"unsupported PostgreSQL array cast syntax in {value!r}"
+            )
+        is_array = True
+        last_index = close_bracket
+        next_index = _next_significant_token_index(tokens, last_index + 1)
+    return cast_type, is_array, last_index
+
+
+def _parse_pg_cast_chain(
+    tokens: list[_SqlToken], operand_index: int, value: str
+) -> tuple[list[tuple[str, bool]], int] | None:
+    cast_op = _next_significant_token_index(tokens, operand_index + 1)
+    if cast_op >= len(tokens) or tokens[cast_op].text != "::":
         return None
-    match = _CAST_TYPE_RE.match(text, tokens[next_index].end)
-    if not match:
-        return None
-    cast_end = match.end()
-    skip_index = next_index + 1
-    while skip_index < len(tokens) and tokens[skip_index].start < cast_end:
-        skip_index += 1
-    cast_type = " ".join(match.group("type").lower().split())
-    return cast_type, match.group("array") is not None, skip_index
+    casts: list[tuple[str, bool]] = []
+    last_index: int
+    while True:
+        cast_type, is_array, last_index = _parse_one_pg_cast(tokens, cast_op, value)
+        casts.append((cast_type, is_array))
+        next_cast = _next_significant_token_index(tokens, last_index + 1)
+        if next_cast < len(tokens) and tokens[next_cast].text == "::":
+            cast_op = next_cast
+            continue
+        return casts, last_index + 1
+
+
+def _string_literal_prefix(text: str) -> str:
+    if text.startswith("'"):
+        return ""
+    if text.startswith("$"):
+        return "$"
+    if len(text) >= 3 and text[:2].lower() == "u&" and text[2] == "'":
+        return text[:2]
+    if len(text) >= 2 and text[0] in "eEbBxX" and text[1] == "'":
+        return text[0]
+    raise SchemaParityError(f"unrecognized SQL string literal token: {text!r}")
 
 
 def _remove_pg_casts(value: str) -> str:
-    tokens = _sql_lex(value)
+    tokens = _sql_lex(value, SQL_DIALECT_POSTGRES)
     out: list[str] = []
     index = 0
     while index < len(tokens):
         token = tokens[index]
         cast = None
-        if token.kind in SQL_LITERAL_TOKEN_KINDS or token.kind == "word" or token.text == ")":
-            cast = _match_pg_cast_after(tokens, index, value)
+        if (
+            token.kind in SQL_LITERAL_TOKEN_KINDS
+            or token.kind in ("word", "number")
+            or token.text in (")", "]")
+        ):
+            cast = _parse_pg_cast_chain(tokens, index, value)
         if cast is None:
             out.append(token.text)
             index += 1
             continue
-        cast_type, is_array, next_index = cast
+        casts, next_index = cast
         if token.kind == "str":
-            if is_array:
+            if any(is_array for _, is_array in casts):
                 raise SchemaParityError(
                     f"unsupported PostgreSQL array cast on string literal: {value!r}"
                 )
-            inner = token.text[1:-1].replace("''", "'")
-            if re.fullmatch(r"-?\d+", inner) and cast_type in NUMERIC_CAST_TYPES:
-                out.append(inner)
+            prefix = _string_literal_prefix(token.text)
+            if prefix == "":
+                inner = token.text[1:-1].replace("''", "'")
+                if re.fullmatch(r"-?\d+", inner) and any(
+                    cast_type in NUMERIC_CAST_TYPES for cast_type, _ in casts
+                ):
+                    out.append(inner)
+                else:
+                    out.append(token.text)
             else:
                 out.append(token.text)
         else:
@@ -808,14 +969,16 @@ def _remove_pg_casts(value: str) -> str:
     return "".join(out)
 
 
-def normalize_default(raw: str | None) -> str | None:
+def normalize_default(raw: str | None, dialect: str) -> str | None:
+    _require_dialect(dialect)
     if raw is None:
         return None
     value = raw.strip()
     if value.upper() == "NULL":
         return None
-    value = _remove_pg_casts(value)
-    value = _strip_outer_parens(value)
+    if dialect == SQL_DIALECT_POSTGRES:
+        value = _remove_pg_casts(value)
+    value = _strip_outer_parens(value, dialect)
     low = value.lower()
     if low in ("current_timestamp", "now()", "datetime('now')"):
         return "current_timestamp"
@@ -825,7 +988,7 @@ def normalize_default(raw: str | None) -> str | None:
         return "0"
     if re.fullmatch(r"-?\d+", value):
         return str(int(value))
-    return _collapse_sql_whitespace(value)
+    return _collapse_sql_whitespace(value, dialect)
 
 
 # ---------------------------------------------------------------------------
@@ -833,7 +996,15 @@ def normalize_default(raw: str | None) -> str | None:
 
 
 TOKEN_RE = re.compile(
-    r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<num>\d+)|(?P<ident>[A-Za-z_][A-Za-z0-9_.]*)"
+    r"\s*(?:"
+    r"(?P<str>"
+    r"[eE]'(?:[^'\\]|\\.|'')*'"
+    r"|[bBxX]'(?:[^']|'')*'"
+    r"|[uU]&'(?:[^']|'')*'"
+    r"|'(?:[^']|'')*'"
+    r")"
+    r"|(?P<num>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)"
+    r"|(?P<ident>[A-Za-z_][A-Za-z0-9_.]*)"
     r"|(?P<op><=|>=|<>|!=|[=<>()+\-*/,]))",
     re.X,
 )
@@ -850,33 +1021,34 @@ _ANY_ALL_RE = re.compile(r"([A-Za-z_][\w.]*)\s*(=|<>|!=)\s*(ANY|ALL)\s*\(", re.I
 
 
 def _preprocess_expression(expr: str, pg_side: bool) -> str:
+    dialect = SQL_DIALECT_POSTGRES if pg_side else SQL_DIALECT_SQLITE
     if pg_side:
         match = re.fullmatch(r"CHECK\s*\((.*)\)", expr.strip(), re.S | re.I)
         if match:
             expr = match.group(1)
-    expr = _collapse_sql_whitespace(expr)
+    expr = _collapse_sql_whitespace(expr, dialect)
     expr = _rewrite_sql_outside_literals(
-        expr, _LENGTH_CAST_BLOB_RE, r"octet_length(\1)"
+        expr, _LENGTH_CAST_BLOB_RE, r"octet_length(\1)", dialect
     )
     expr = _remove_pg_casts(expr)
     while True:
         updated = _rewrite_sql_outside_literals(
-            expr, _REDUNDANT_IDENT_PARENS_RE, r"\1"
+            expr, _REDUNDANT_IDENT_PARENS_RE, r"\1", dialect
         )
         if updated == expr:
             break
         expr = updated
 
     while True:
-        match = _find_regex_outside_literals(expr, _ANY_ALL_RE)
+        match = _find_regex_outside_literals(expr, _ANY_ALL_RE, dialect)
         if not match:
             break
         start = match.start()
         op = match.group(2)
         quantifier = match.group(3).upper()
         paren_start = match.end() - 1
-        close_index = _matching_paren_index(expr, paren_start)
-        inner = _strip_outer_parens(expr[paren_start + 1 : close_index])
+        close_index = _matching_paren_index(expr, paren_start, dialect)
+        inner = _strip_outer_parens(expr[paren_start + 1 : close_index], dialect)
         array_match = re.fullmatch(r"ARRAY\s*\[(.*)\]", inner, re.I | re.S)
         if not array_match:
             raise SchemaParityError(
@@ -914,9 +1086,6 @@ class _ExpressionParser:
             value = match.group(kind)
             if kind == "ident":
                 value = value.lower()
-            if kind == "str":
-                # Preserve SQL doubled-quote spelling for lossless rendering.
-                value = "'" + value[1:-1] + "'"
             self.tokens.append((kind, value))
         self.index = 0
 
@@ -1174,52 +1343,226 @@ def _sqlite_table_columns(
             "type": canonical_sqlite_type(raw_type),
             "raw_type": raw_type,
             "nullable": not bool(notnull) and not bool(pk),
-            "default": normalize_default(default),
+            "default": normalize_default(default, SQL_DIALECT_SQLITE),
             "raw_default": default,
         }
     return columns, tuple(pk_columns)
 
 
-def _validate_sqlite_table_attributes(table: str, create_sql: str) -> None:
-    tokens = _significant_sql_tokens(create_sql)
-    for index, token in enumerate(tokens):
-        if token.kind != "word":
+def _sqlite_token_text(token: _SqlToken) -> str | None:
+    if token.kind == "word":
+        return token.text
+    if token.kind == "str" and token.text.startswith("'"):
+        return token.text[1:-1].replace("''", "'")
+    if token.kind == "qident":
+        if token.text.startswith("[") and token.text.endswith("]"):
+            return token.text[1:-1]
+        if token.text.startswith('"') and token.text.endswith('"'):
+            return token.text[1:-1].replace('""', '"')
+    if token.kind == "bqident" and token.text.startswith("`") and token.text.endswith("`"):
+        return token.text[1:-1].replace("``", "`")
+    return None
+
+
+def _sqlite_table_body_items(
+    tokens: list[_SqlToken], table: str
+) -> tuple[list[list[_SqlToken]], list[_SqlToken]]:
+    open_index = next(
+        (index for index, token in enumerate(tokens) if token.text == "("), None
+    )
+    if open_index is None:
+        raise SchemaParityError(
+            f"SQLite CREATE TABLE lacks a table-definition body: {table}"
+        )
+    depth = 0
+    close_index: int | None = None
+    for index in range(open_index, len(tokens)):
+        token = tokens[index]
+        if token.text == "(":
+            depth += 1
+        elif token.text == ")":
+            depth -= 1
+            if depth == 0:
+                close_index = index
+                break
+    if close_index is None:
+        raise SchemaParityError(
+            f"unterminated SQLite CREATE TABLE body: {table}"
+        )
+    body = tokens[open_index + 1 : close_index]
+    items: list[list[_SqlToken]] = []
+    current: list[_SqlToken] = []
+    depth = 0
+    for token in body:
+        if token.text == "(":
+            depth += 1
+        elif token.text == ")":
+            depth -= 1
+            if depth < 0:
+                raise SchemaParityError(
+                    f"unbalanced SQLite CREATE TABLE body parenthesis: {table}"
+                )
+        if token.text == "," and depth == 0:
+            if not current:
+                raise SchemaParityError(
+                    f"empty SQLite column/constraint definition in table {table}"
+                )
+            items.append(current)
+            current = []
+        else:
+            current.append(token)
+    if depth != 0:
+        raise SchemaParityError(
+            f"unbalanced SQLite CREATE TABLE body parenthesis: {table}"
+        )
+    if not current:
+        raise SchemaParityError(
+            f"trailing comma in SQLite CREATE TABLE body: {table}"
+        )
+    items.append(current)
+    return items, tokens[close_index + 1 :]
+
+
+def _validate_sqlite_table_options(
+    table: str, suffix: list[_SqlToken]
+) -> None:
+    index = 0
+    while index < len(suffix):
+        token = suffix[index]
+        if token.text == ";":
+            index += 1
             continue
-        word = token.text.lower()
-        next_word = ""
-        if index + 1 < len(tokens) and tokens[index + 1].kind == "word":
-            next_word = tokens[index + 1].text.lower()
-        if word == "autoincrement":
+        if token.kind == "word":
+            word = token.text.lower()
+            next_word = ""
+            if index + 1 < len(suffix) and suffix[index + 1].kind == "word":
+                next_word = suffix[index + 1].text.lower()
+            if word == "strict":
+                raise SchemaParityError(
+                    f"unsupported SQLite STRICT table option in table {table}"
+                )
+            if word == "without" and next_word == "rowid":
+                raise SchemaParityError(
+                    f"unsupported SQLite WITHOUT ROWID table option in table {table}"
+                )
+        raise SchemaParityError(
+            f"unsupported SQLite table option {token.text!r} in table {table}"
+        )
+    return
+
+
+def _validate_sqlite_table_attributes(table: str, create_sql: str) -> None:
+    tokens = _significant_sql_tokens(create_sql, SQL_DIALECT_SQLITE)
+    items, suffix = _sqlite_table_body_items(tokens, table)
+    _validate_sqlite_table_options(table, suffix)
+
+    for item in items:
+        skip_indices: set[int] = set()
+        keyword_index = 0
+        if item[0].kind == "word" and item[0].text.lower() == "constraint":
+            if len(item) < 3:
+                raise SchemaParityError(
+                    f"malformed SQLite table constraint in table {table}"
+                )
+            skip_indices.update((0, 1))
+            keyword_index = 2
+        elif item[0].kind == "word" and item[0].text.lower() in (
+            "primary",
+            "unique",
+            "check",
+            "foreign",
+        ):
+            keyword_index = 0
+        else:
+            # Column definition: the leading token is the column name.
+            skip_indices.add(0)
+        if (
+            item[keyword_index].kind == "word"
+            and item[keyword_index].text.lower()
+            in ("primary", "unique", "check", "foreign")
+        ):
+            pass
+        elif keyword_index == 2:
             raise SchemaParityError(
-                f"unsupported SQLite AUTOINCREMENT attribute in table {table}"
+                f"unsupported SQLite table constraint in table {table}"
             )
-        if word == "strict":
+
+        depth = 0
+        saw_references = False
+        for pos, token in enumerate(item):
+            if pos in skip_indices:
+                continue
+            if token.text == "(":
+                depth += 1
+                continue
+            if token.text == ")":
+                depth -= 1
+                if depth < 0:
+                    raise SchemaParityError(
+                        f"unbalanced SQLite constraint parentheses in table {table}"
+                    )
+                continue
+            if depth != 0 or token.kind != "word":
+                continue
+            word = token.text.lower()
+            next_word = ""
+            if pos + 1 < len(item) and item[pos + 1].kind == "word":
+                next_word = item[pos + 1].text.lower()
+            if word == "autoincrement":
+                raise SchemaParityError(
+                    f"unsupported SQLite AUTOINCREMENT attribute in table {table}"
+                )
+            if word in ("collate", "deferrable", "initially"):
+                raise SchemaParityError(
+                    f"unsupported SQLite table attribute {word!r} in table {table}"
+                )
+            if word == "on" and next_word == "conflict":
+                raise SchemaParityError(
+                    f"unsupported SQLite ON CONFLICT clause in table {table}"
+                )
+            if word == "not" and next_word == "valid":
+                raise SchemaParityError(
+                    f"unsupported SQLite CHECK NOT VALID in table {table}"
+                )
+            if word == "no" and next_word == "inherit":
+                raise SchemaParityError(
+                    f"unsupported SQLite CHECK NO INHERIT in table {table}"
+                )
+            if word == "constraint":
+                if pos + 1 >= len(item):
+                    raise SchemaParityError(
+                        f"malformed SQLite CONSTRAINT clause in table {table}"
+                    )
+                skip_indices.add(pos + 1)
+                continue
+            if word == "references":
+                saw_references = True
+                if pos + 1 < len(item):
+                    skip_indices.add(pos + 1)
+                    if (
+                        pos + 3 < len(item)
+                        and item[pos + 2].text == "."
+                    ):
+                        skip_indices.add(pos + 3)
+                continue
+            if word == "match" and saw_references:
+                if pos + 1 >= len(item) or item[pos + 1].text in ("(", ",", ")"):
+                    raise SchemaParityError(
+                        f"unsupported SQLite foreign-key MATCH clause in table {table}"
+                    )
+                match_name = _sqlite_token_text(item[pos + 1])
+                if match_name is None or match_name.upper() not in ("NONE", "SIMPLE"):
+                    displayed = (
+                        match_name if match_name is not None else item[pos + 1].text
+                    )
+                    raise SchemaParityError(
+                        "unsupported SQLite foreign-key MATCH "
+                        f"{displayed.upper()} in table {table}; only NONE/SIMPLE "
+                        "are supported by parity check"
+                    )
+        if depth != 0:
             raise SchemaParityError(
-                f"unsupported SQLite STRICT table option in table {table}"
-            )
-        if word == "without" and next_word == "rowid":
-            raise SchemaParityError(
-                f"unsupported SQLite WITHOUT ROWID table option in table {table}"
-            )
-        if word == "on" and next_word == "conflict":
-            raise SchemaParityError(
-                f"unsupported SQLite ON CONFLICT clause in table {table}"
-            )
-        if word in ("collate", "deferrable", "initially"):
-            raise SchemaParityError(
-                f"unsupported SQLite table attribute {word!r} in table {table}"
-            )
-        if word == "match" and next_word in ("full", "partial"):
-            raise SchemaParityError(
-                f"unsupported SQLite foreign-key MATCH {next_word.upper()} in table {table}"
-            )
-        if word == "not" and next_word == "valid":
-            raise SchemaParityError(
-                f"unsupported SQLite CHECK NOT VALID in table {table}"
-            )
-        if word == "no" and next_word == "inherit":
-            raise SchemaParityError(
-                f"unsupported SQLite CHECK NO INHERIT in table {table}"
+                f"unbalanced SQLite constraint parentheses in table {table}"
             )
 
 
@@ -1230,7 +1573,7 @@ def _validate_sqlite_index_attributes(
     xinfo_rows: list[tuple[Any, ...]],
 ) -> tuple[str, ...]:
     if index_sql:
-        tokens = _significant_sql_tokens(index_sql)
+        tokens = _significant_sql_tokens(index_sql, SQL_DIALECT_SQLITE)
         for index, token in enumerate(tokens):
             if token.kind != "word" or token.text.lower() != "nulls":
                 continue
@@ -1519,6 +1862,16 @@ def _validate_postgres_foreign_key_attributes(row: dict[str, Any]) -> None:
             "deferrable PostgreSQL foreign key is not supported by parity check: "
             f"{label}"
         )
+    if row["has_delete_set_columns"] or row["has_update_set_columns"]:
+        actions = []
+        if row["has_delete_set_columns"]:
+            actions.append("ON DELETE")
+        if row["has_update_set_columns"]:
+            actions.append("ON UPDATE")
+        raise SchemaParityError(
+            "PostgreSQL foreign-key SET NULL/SET DEFAULT column list is not "
+            f"supported by parity check ({'/'.join(actions)}): {label}"
+        )
 
 
 def _validate_postgres_constraint_attributes(row: dict[str, Any]) -> None:
@@ -1598,7 +1951,7 @@ def _postgres_schema(url: str) -> dict[str, Any]:
             "type": canonical_postgres_type(raw_type),
             "raw_type": raw_type,
             "nullable": bool(row["nullable"]),
-            "default": normalize_default(row["default_expr"]),
+            "default": normalize_default(row["default_expr"], SQL_DIALECT_POSTGRES),
             "raw_default": row["default_expr"],
         }
 
@@ -1707,7 +2060,11 @@ def _postgres_schema(url: str) -> dict[str, Any]:
                    con.confdeltype AS delete_action,
                    con.confmatchtype AS match_type,
                    con.condeferrable AS deferrable,
-                   con.condeferred AS deferred
+                   con.condeferred AS deferred,
+                   (to_jsonb(con)->>'confdelsetcols') IS NOT NULL
+                       AS has_delete_set_columns,
+                   (to_jsonb(con)->>'confupdsetcols') IS NOT NULL
+                       AS has_update_set_columns
             FROM pg_constraint con
             JOIN pg_class c ON c.oid = con.conrelid
             JOIN pg_class rc ON rc.oid = con.confrelid
@@ -1985,9 +2342,23 @@ def compare_schemas(sqlite: dict[str, Any], postgres: dict[str, Any]) -> dict[st
     return findings
 
 
+def _allowlist_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise SchemaParityError(
+                f"duplicate JSON object key in allow-list: {key!r}"
+            )
+        result[key] = value
+    return result
+
+
 def load_allowlist(path: Path) -> dict[str, dict[str, str]]:
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = json.loads(
+            path.read_text(encoding="utf-8"),
+            object_pairs_hook=_allowlist_json_object,
+        )
     except FileNotFoundError as error:
         raise SchemaParityError(f"allow-list file not found: {path}") from error
     except json.JSONDecodeError as error:
@@ -2019,11 +2390,11 @@ def load_allowlist(path: Path) -> dict[str, dict[str, str]]:
         key = entry.get("key")
         classification = entry.get("classification")
         rationale = entry.get("rationale")
-        if not isinstance(key, str) or not key:
+        if not isinstance(key, str) or not key.strip():
             raise SchemaParityError(f"allow-list entry {index} requires non-empty string key")
         if key in result:
             raise SchemaParityError(f"duplicate allow-list key: {key}")
-        if classification not in VALID_CLASSES:
+        if not isinstance(classification, str) or classification not in VALID_CLASSES:
             raise SchemaParityError(
                 f"allow-list entry {key!r} classification must be one of {sorted(VALID_CLASSES)}"
             )
@@ -2255,21 +2626,33 @@ def _test_normalization() -> None:
         "REAL/double precision family",
     )
 
-    _assert_equal(normalize_default("'{}'::text"), "'{}'", "PostgreSQL text cast default")
-    _assert_equal(normalize_default("'{}'"), "'{}'", "SQLite JSON default")
     _assert_equal(
-        normalize_default("datetime('now')"),
-        normalize_default("now()"),
+        normalize_default("'{}'::text", SQL_DIALECT_POSTGRES),
+        "'{}'",
+        "PostgreSQL text cast default",
+    )
+    _assert_equal(normalize_default("'{}'", SQL_DIALECT_SQLITE), "'{}'", "SQLite JSON default")
+    _assert_equal(
+        normalize_default("datetime('now')", SQL_DIALECT_SQLITE),
+        normalize_default("now()", SQL_DIALECT_POSTGRES),
         "timestamp default functions",
     )
     _assert_equal(
-        normalize_default("CURRENT_TIMESTAMP"),
-        normalize_default("datetime('now')"),
+        normalize_default("CURRENT_TIMESTAMP", SQL_DIALECT_SQLITE),
+        normalize_default("datetime('now')", SQL_DIALECT_SQLITE),
         "CURRENT_TIMESTAMP equivalence",
     )
-    _assert_equal(normalize_default("true"), "1", "PostgreSQL boolean default")
-    _assert_equal(normalize_default("false"), "0", "PostgreSQL false default")
-    _assert_equal(normalize_default("'Active'::character varying"), "'Active'", "varchar cast default")
+    _assert_equal(
+        normalize_default("true", SQL_DIALECT_POSTGRES), "1", "PostgreSQL boolean default"
+    )
+    _assert_equal(
+        normalize_default("false", SQL_DIALECT_POSTGRES), "0", "PostgreSQL false default"
+    )
+    _assert_equal(
+        normalize_default("'Active'::character varying", SQL_DIALECT_POSTGRES),
+        "'Active'",
+        "varchar cast default",
+    )
 
     _assert_equal(
         canonical_check_expression("state IN ('active', 'error')", pg_side=False),
@@ -2323,28 +2706,118 @@ def _test_normalization() -> None:
         "cast removal strips only the outer cast of a literal",
     )
     _assert_equal(
-        normalize_default("'foo::text'"),
+        normalize_default("'foo::text'", SQL_DIALECT_POSTGRES),
         "'foo::text'",
         "default normalization preserves :: inside literal",
     )
     _assert_equal(
-        normalize_default("'it''s'::text"),
+        normalize_default("'it''s'::text", SQL_DIALECT_POSTGRES),
         "'it''s'",
         "cast removal preserves doubled quotes",
     )
     _assert_equal(_remove_pg_casts("value::text"), "value", "identifier cast removed")
     _assert_equal(_remove_pg_casts("'1'::integer"), "1", "numeric string cast normalized")
+    _assert_equal(
+        _remove_pg_casts("'abc'::character varying(64)"),
+        "'abc'",
+        "cast type modifier is removed with the cast",
+    )
+    _assert_equal(
+        _remove_pg_casts("'123'::numeric(10,2)"),
+        "123",
+        "numeric typmod cast normalizes numeric literal",
+    )
+    _assert_equal(_remove_pg_casts("0::integer"), "0", "numeric operand cast removed")
+    _assert_equal(
+        normalize_default("0::integer", SQL_DIALECT_POSTGRES),
+        "0",
+        "numeric operand default cast normalized",
+    )
+    _assert_equal(
+        normalize_default("'abc'::character varying(64)", SQL_DIALECT_POSTGRES),
+        "'abc'",
+        "typmod cast default normalized without trailing modifier",
+    )
+    _assert_equal(
+        _remove_pg_casts("value::text[]"),
+        "value",
+        "array cast on non-string operand removed",
+    )
     _assert_raises_schema_error(
         lambda: _remove_pg_casts("'1'::integer[]"),
         "array cast on string literal fails closed",
     )
+    _assert_raises_schema_error(
+        lambda: _remove_pg_casts("'x'::custom_type"),
+        "unknown cast type fails closed",
+    )
+    _assert_raises_schema_error(
+        lambda: normalize_default("'x'::custom_type", SQL_DIALECT_POSTGRES),
+        "unknown cast type in default fails closed",
+    )
+    _assert_raises_schema_error(
+        lambda: _remove_pg_casts("'x'::numeric(10,)"),
+        "malformed cast type modifier fails closed",
+    )
+    _assert_raises_schema_error(
+        lambda: _remove_pg_casts("'x'::text[1]"),
+        "array bounds cast syntax fails closed",
+    )
     _assert_equal(
-        _strip_sql_comments("SELECT 'a--b', 'c/*d*/e' -- real comment\n"),
+        normalize_default("E'123'::integer", SQL_DIALECT_POSTGRES),
+        "E'123'",
+        "E-prefixed numeric default preserves prefix and literal",
+    )
+    _assert_equal(
+        normalize_default("E'it\\'s'::text", SQL_DIALECT_POSTGRES),
+        "E'it\\'s'",
+        "E-prefixed escaped-quote default preserved",
+    )
+    _assert_equal(
+        _remove_pg_casts("B'1010'::text"),
+        "B'1010'",
+        "B-prefixed bit literal preserved",
+    )
+    _assert_equal(
+        _remove_pg_casts("X'1F'::text"),
+        "X'1F'",
+        "X-prefixed hex literal preserved",
+    )
+    _assert_equal(
+        _remove_pg_casts("U&'d\\0061t'::text"),
+        "U&'d\\0061t'",
+        "U&-prefixed unicode literal preserved",
+    )
+    _assert_raises_schema_error(
+        lambda: _sql_lex("N'foo'", SQL_DIALECT_POSTGRES),
+        "unknown prefixed literal fails closed",
+    )
+    _assert_raises_schema_error(
+        lambda: _sql_lex("E'foo'", SQL_DIALECT_SQLITE),
+        "PostgreSQL-only prefixed literal fails closed in SQLite dialect",
+    )
+    _assert_equal(
+        canonical_check_expression("state = E'1'::integer", pg_side=True),
+        "EQ(ID:state,LIT:E'1')",
+        "CHECK E-prefixed numeric literal is not corrupted by cast removal",
+    )
+    _assert_equal(
+        canonical_check_expression("state = E'it\\'s'::text", pg_side=True),
+        "EQ(ID:state,LIT:E'it\\'s')",
+        "CHECK E-prefixed escaped quote literal preserved",
+    )
+    _assert_equal(
+        _strip_sql_comments(
+            "SELECT 'a--b', 'c/*d*/e' -- real comment\n", SQL_DIALECT_POSTGRES
+        ),
         "SELECT 'a--b', 'c/*d*/e'  \n",
         "comment stripping preserves literal comment markers",
     )
     _assert_equal(
-        _strip_sql_comments("SELECT E'it\\'s -- not comment', 'a--b' -- gone\n"),
+        _strip_sql_comments(
+            "SELECT E'it\\'s -- not comment', 'a--b' -- gone\n",
+            SQL_DIALECT_POSTGRES,
+        ),
         "SELECT E'it\\'s -- not comment', 'a--b'  \n",
         "comment stripping preserves backslash-escaped quote in E-string",
     )
@@ -2354,22 +2827,69 @@ def _test_normalization() -> None:
         "cast removal preserves E-string literal contents",
     )
     _assert_equal(
-        _collapse_sql_whitespace("a /* block */ b 'c  --  /* d */'"),
+        _collapse_sql_whitespace(
+            "SELECT /* outer /* inner */ outer */ 1", SQL_DIALECT_POSTGRES
+        ),
+        "SELECT 1",
+        "PostgreSQL nested block comments consume nested delimiters",
+    )
+    _assert_equal(
+        _collapse_sql_whitespace(
+            "SELECT /* outer /* inner */ tail */ 1", SQL_DIALECT_SQLITE
+        ),
+        "SELECT tail */ 1",
+        "SQLite block comments stop at the first closing delimiter",
+    )
+    _assert_equal(
+        _collapse_sql_whitespace(
+            "SELECT $$a  b$$, $tag$x$$y$tag$", SQL_DIALECT_POSTGRES
+        ),
+        "SELECT $$a  b$$, $tag$x$$y$tag$",
+        "PostgreSQL dollar-quoted strings preserve contents verbatim",
+    )
+    _assert_equal(
+        _remove_pg_casts("$$foo::text$$::text"),
+        "$$foo::text$$",
+        "cast removal preserves dollar-quoted string literal contents",
+    )
+    sqlite_bracket_tokens = _significant_sql_tokens(
+        "[a,b'c1] [123,456] [strict] `match`", SQL_DIALECT_SQLITE
+    )
+    _assert_equal(
+        [token.kind for token in sqlite_bracket_tokens],
+        ["qident", "qident", "qident", "bqident"],
+        "SQLite bracket identifiers with commas/quotes/digits are quoted identifiers",
+    )
+    _assert_equal(
+        [token.text for token in sqlite_bracket_tokens],
+        ["[a,b'c1]", "[123,456]", "[strict]", "`match`"],
+        "SQLite bracket identifiers preserve their full text",
+    )
+    pg_subscript_tokens = _significant_sql_tokens(
+        "value = arr[idx] AND other = arr2[1]", SQL_DIALECT_POSTGRES
+    )
+    _assert_equal(
+        [token.text for token in pg_subscript_tokens if token.kind == "punct"],
+        ["=", "[", "]", "=", "[", "]"],
+        "PostgreSQL brackets are subscripts, not quoted identifiers",
+    )
+    _assert_equal(
+        _collapse_sql_whitespace("a /* block */ b 'c  --  /* d */'", SQL_DIALECT_POSTGRES),
         "a b 'c  --  /* d */'",
         "whitespace collapsing preserves literal spacing and comments markers",
     )
     _assert_equal(
-        _strip_outer_parens("(('a''))b'))"),
+        _strip_outer_parens("(('a''))b'))", SQL_DIALECT_POSTGRES),
         "'a''))b'",
         "outer paren stripping skips doubled quotes",
     )
     _assert_equal(
-        _strip_outer_parens("('foo)')"),
+        _strip_outer_parens("('foo)')", SQL_DIALECT_POSTGRES),
         "'foo)'",
         "outer paren stripping ignores parens inside literal",
     )
     _assert_equal(
-        _strip_outer_parens("'foo(bar)'"),
+        _strip_outer_parens("'foo(bar)'", SQL_DIALECT_POSTGRES),
         "'foo(bar)'",
         "outer paren stripping does not alter literal-only value",
     )
@@ -2611,6 +3131,16 @@ def _test_unsupported_attributes_fail_closed() -> None:
             "CREATE TABLE c (id TEXT, pid TEXT REFERENCES p(id) MATCH FULL);",
         ),
         (
+            "SQLite foreign-key MATCH FOO",
+            "CREATE TABLE p (id TEXT PRIMARY KEY); "
+            "CREATE TABLE c (id TEXT, pid TEXT REFERENCES p(id) MATCH FOO);",
+        ),
+        (
+            "SQLite foreign-key quoted MATCH FOO",
+            "CREATE TABLE p (id TEXT PRIMARY KEY); "
+            "CREATE TABLE c (id TEXT, pid TEXT REFERENCES p(id) MATCH 'FOO');",
+        ),
+        (
             "SQLite deferrable foreign key",
             "CREATE TABLE p (id TEXT PRIMARY KEY); "
             "CREATE TABLE c (id TEXT, pid TEXT REFERENCES p(id) "
@@ -2647,6 +3177,10 @@ def _test_unsupported_attributes_fail_closed() -> None:
             "SQLite WITHOUT ROWID",
             "CREATE TABLE t (id TEXT PRIMARY KEY) WITHOUT ROWID;",
         ),
+        (
+            "SQLite STRICT table",
+            "CREATE TABLE t (id TEXT PRIMARY KEY) STRICT;",
+        ),
     ]
     for label, script in sqlite_rejections:
         conn = sqlite3.connect(":memory:")
@@ -2677,6 +3211,33 @@ def _test_unsupported_attributes_fail_closed() -> None:
         ),
         "SQLite CHECK NO INHERIT rejected",
     )
+    _assert_raises_schema_error(
+        lambda: _validate_sqlite_table_attributes(
+            "t", "CREATE TABLE t (id TEXT UNIQUE ON CONFLICT REPLACE)"
+        ),
+        "SQLite ON CONFLICT rejected",
+    )
+    # Identifiers/expressions named like attributes are valid when they are not
+    # in a SQLite table-option or constraint-attribute position.
+    strict_conn = sqlite3.connect(":memory:")
+    try:
+        strict_conn.executescript(
+            """
+            CREATE TABLE strict_identifiers (
+                strict TEXT NOT NULL,
+                value TEXT NOT NULL CHECK (strict <> '' AND value <> 'strict')
+            );
+            CREATE INDEX strict_idx ON strict_identifiers(strict)
+                WHERE strict <> '';
+            """
+        )
+        strict_schema = extract_sqlite_schema_from_connection(strict_conn)
+        _assert_true(
+            "strict_identifiers" in strict_schema["tables"],
+            "SQLite column/expression named strict is accepted",
+        )
+    finally:
+        strict_conn.close()
     _assert_raises_schema_error(
         lambda: _validate_sqlite_index_attributes(
             "t",
@@ -2722,6 +3283,8 @@ def _test_unsupported_attributes_fail_closed() -> None:
         "match_type": "s",
         "deferrable": False,
         "deferred": False,
+        "has_delete_set_columns": False,
+        "has_update_set_columns": False,
     }
     _validate_postgres_foreign_key_attributes(valid_fk)
     for field, value, label in (
@@ -2729,6 +3292,8 @@ def _test_unsupported_attributes_fail_closed() -> None:
         ("match_type", "p", "PostgreSQL FK MATCH PARTIAL"),
         ("deferrable", True, "PostgreSQL deferrable FK"),
         ("deferred", True, "PostgreSQL initially deferred FK"),
+        ("has_delete_set_columns", True, "PostgreSQL FK ON DELETE column list"),
+        ("has_update_set_columns", True, "PostgreSQL FK ON UPDATE column list"),
     ):
         row = {**valid_fk, field: value}
         _assert_raises_schema_error(
@@ -2824,6 +3389,25 @@ def _test_allowlist_validation() -> None:
                 },
             ),
             (
+                "non-string classification",
+                {
+                    "schema_version": 1,
+                    "entries": [
+                        {
+                            **valid_entries["entries"][0],
+                            "classification": [],
+                        }
+                    ],
+                },
+            ),
+            (
+                "whitespace-only allow-list key",
+                {
+                    "schema_version": 1,
+                    "entries": [{**valid_entries["entries"][0], "key": "   "}],
+                },
+            ),
+            (
                 "missing rationale",
                 {
                     "schema_version": 1,
@@ -2867,6 +3451,25 @@ def _test_allowlist_validation() -> None:
         path.write_text("{not valid json", encoding="utf-8")
         _assert_raises_schema_error(
             lambda: load_allowlist(path), "malformed allow-list JSON fails closed"
+        )
+        path.write_text(
+            '{"schema_version": 1, "schema_version": 1, "entries": []}',
+            encoding="utf-8",
+        )
+        _assert_raises_schema_error(
+            lambda: load_allowlist(path),
+            "duplicate top-level JSON object key fails closed",
+        )
+        path.write_text(
+            '{"schema_version": 1, "entries": ['
+            '{"key": "a", "key": "b", '
+            '"classification": "intended_dialect_difference", '
+            '"rationale": "r"}]}',
+            encoding="utf-8",
+        )
+        _assert_raises_schema_error(
+            lambda: load_allowlist(path),
+            "duplicate entry JSON object key fails closed",
         )
         _assert_raises_schema_error(
             lambda: load_allowlist(Path(tmp) / "missing.json"),
@@ -3007,7 +3610,7 @@ def _test_real_sqlite_migration_extraction() -> None:
 
 
 def _normalize_runtime_schema_sql(sql: str) -> str:
-    collapsed = _collapse_sql_whitespace(sql)
+    collapsed = _collapse_sql_whitespace(sql, SQL_DIALECT_SQLITE)
     collapsed = re.sub(
         r"^(CREATE\s+(?:TABLE|INDEX|TRIGGER))\s+IF\s+NOT\s+EXISTS\s+",
         r"\1 ",
