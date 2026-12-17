@@ -160,6 +160,7 @@ for scheduling or compatibility decisions.
 - vCPU and memory capacity;
 - local disk capacity;
 - supported machine, firmware, disk, console, and lifecycle features;
+- supported versioned machine types and named guest CPU models;
 - artifact-transfer support;
 - config-drive support;
 - libvirt/QEMU versions where safe to report.
@@ -223,7 +224,15 @@ Compute-owned state includes only O3K-owned:
 - image/base references and instance overlay;
 - config-drive;
 - console artifact;
+- selected guest CPU mode and versioned machine type as recorded in the
+  host-local domain XML (see
+  [ADR-0197](../docs/adr/ADR-0197-libvirt-guest-cpu-and-machine-abi.md));
 - compute-local journal and manifests.
+
+Guest hardware selection must fail closed when configured CPU models or
+machine types are not reported by host capabilities. It does not claim live
+migration support; future cold or live migration must separately validate
+source and destination guest ABI compatibility.
 
 ## Network actions
 

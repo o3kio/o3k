@@ -49,6 +49,47 @@ mod tests {
         assert_eq!(kill_error.kind(), std::io::ErrorKind::Unsupported);
     }
 
+    fn test_guest_hardware() -> o3k_libvirt::GuestHardware {
+        o3k_libvirt::GuestHardware {
+            cpu_mode: o3k_libvirt::GuestCpuMode::HostModel,
+            machine_type: "pc-q35-8.2".to_owned(),
+        }
+    }
+
+    #[test]
+    fn libvirt_config_selects_explicit_guest_hardware_and_rejects_invalid_values() {
+        let default = libvirt_config_values(None, None, None).expect("default libvirt config");
+        assert_eq!(default.cpu_mode, o3k_libvirt::GuestCpuMode::HostModel);
+        assert_eq!(
+            default.machine_type,
+            o3k_libvirt::MachineTypePolicy::LatestQ35
+        );
+
+        let explicit =
+            libvirt_config_values(Some("custom"), Some("Skylake-Server"), Some("pc-q35-8.2"))
+                .expect("explicit libvirt config");
+        assert_eq!(
+            explicit.cpu_mode,
+            o3k_libvirt::GuestCpuMode::CustomModel("Skylake-Server".to_owned())
+        );
+        assert_eq!(
+            explicit.machine_type,
+            o3k_libvirt::MachineTypePolicy::Pinned("pc-q35-8.2".to_owned())
+        );
+
+        let passthrough = libvirt_config_values(Some("host-passthrough"), None, Some("latest-q35"))
+            .expect("host passthrough config");
+        assert_eq!(
+            passthrough.cpu_mode,
+            o3k_libvirt::GuestCpuMode::HostPassthrough
+        );
+
+        assert!(libvirt_config_values(Some("custom"), None, None).is_err());
+        assert!(libvirt_config_values(None, Some("Skylake-Server"), None).is_err());
+        assert!(libvirt_config_values(None, None, Some("pc")).is_err());
+        assert!(libvirt_config_values(None, None, Some("q35")).is_err());
+    }
+
     #[test]
     fn hostname_normalization_discards_nul_padding_and_bounds_identity() {
         assert_eq!(
@@ -1246,7 +1287,7 @@ mod tests {
             ..Default::default()
         };
 
-        let result = resolve_create_domain_spec(&command, None);
+        let result = resolve_create_domain_spec(&command, None, &test_guest_hardware());
         assert!(result.is_err());
         if let Err(error) = result {
             assert!(error.to_string().contains("committed artifact bytes"));
@@ -1268,7 +1309,7 @@ mod tests {
             ..Default::default()
         };
 
-        let result = resolve_create_domain_spec(&command, None);
+        let result = resolve_create_domain_spec(&command, None, &test_guest_hardware());
         assert!(result.is_err());
         if let Err(error) = result {
             assert!(
@@ -1403,7 +1444,7 @@ mod tests {
             },
         };
 
-        let result = resolve_create_domain_spec(&command, Some(&committed));
+        let result = resolve_create_domain_spec(&command, Some(&committed), &test_guest_hardware());
         assert!(result.is_err());
         if let Err(error) = result {
             assert!(error.to_string().contains("does not match"));
@@ -1478,7 +1519,7 @@ mod tests {
             },
         };
 
-        let result = resolve_create_domain_spec(&command, Some(&committed));
+        let result = resolve_create_domain_spec(&command, Some(&committed), &test_guest_hardware());
         assert!(result.is_err());
         if let Err(error) = result {
             assert!(error.to_string().contains("libvirt validation"));
@@ -1579,7 +1620,7 @@ mod tests {
                 managed_by: "o3k-compute".to_owned(),
             },
         };
-        let spec = resolve_create_domain_spec(&command, Some(&committed))
+        let spec = resolve_create_domain_spec(&command, Some(&committed), &test_guest_hardware())
             .expect("verified Fabric attachment should be accepted");
         assert_eq!(spec.network_interfaces[0].tap_name, "o3k-t-a1b2c3d4");
         assert_eq!(spec.network_interfaces[0].mac_address, guest_mac);
@@ -1590,6 +1631,8 @@ mod tests {
         assert!(xml.contains(&format!("mac address=\"{guest_mac}\"")));
         assert!(xml.contains("target dev=\"o3k-t-a1b2c3d4\""));
         assert!(!xml.contains(tap_mac));
+        assert!(xml.contains("<os><type machine=\"pc-q35-8.2\">hvm</type></os>"));
+        assert!(xml.contains("<cpu mode=\"host-model\" />"));
 
         let mut no_drive_command = command.clone();
         if let Some(proto::command::Action::Create(create)) = no_drive_command.action.as_mut()
@@ -1602,9 +1645,12 @@ mod tests {
         }
         let mut no_drive_committed = committed.clone();
         no_drive_committed.config_drive = None;
-        let no_drive_spec =
-            resolve_create_domain_spec(&no_drive_command, Some(&no_drive_committed))
-                .expect("explicitly disabled config drive should resolve without media");
+        let no_drive_spec = resolve_create_domain_spec(
+            &no_drive_command,
+            Some(&no_drive_committed),
+            &test_guest_hardware(),
+        )
+        .expect("explicitly disabled config drive should resolve without media");
         assert!(no_drive_spec.config_drive_image.is_none());
         let no_drive_xml = o3k_libvirt::build_domain_xml(&no_drive_spec)
             .expect("no-config-drive domain XML")

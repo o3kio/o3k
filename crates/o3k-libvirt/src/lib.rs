@@ -59,6 +59,8 @@ pub struct DomainSpec {
     /// Host-local materialized config-drive image bound to its content digest.
     pub config_drive_image: Option<ConfigDriveImage>,
     pub network_interfaces: Vec<DomainNetworkInterface>,
+    /// Resolved and validated guest CPU/machine ABI for the domain XML.
+    pub hardware: GuestHardware,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,25 +164,8 @@ pub fn console_log_path(image_path: &str, domain_name: &str) -> Result<String, L
 }
 
 pub fn build_domain_xml(spec: &DomainSpec) -> Result<BuiltDomainXml, LibvirtError> {
-    validate_metadata(&spec.metadata)?;
-    if spec.vcpus == 0
-        || spec.vcpus > 512
-        || spec.memory_mib == 0
-        || validate_image_source(&spec.image_id).is_err()
-        || spec
-            .config_drive_image
-            .as_ref()
-            .is_some_and(|image| validate_config_drive_image(image).is_err())
-        || spec.network_interfaces.iter().any(|interface| {
-            validate_tap_name(&interface.tap_name).is_err()
-                || validate_mac_address(&interface.mac_address).is_err()
-        })
-    {
-        return Err(LibvirtError::new(
-            ErrorCategory::InvalidRequest,
-            "domain resource values are invalid",
-        ));
-    }
+    validate_domain_spec_fields(spec)?;
+    validate_guest_hardware(&spec.hardware)?;
     let name = stable_domain_name(&spec.metadata.server_id);
     let console_path = console_log_path(&spec.image_id, &name)?;
     let m = &spec.metadata;
@@ -201,8 +186,10 @@ pub fn build_domain_xml(spec: &DomainSpec) -> Result<BuiltDomainXml, LibvirtErro
             xml_escape(&interface.tap_name)
         );
     }
+    let cpu = render_guest_cpu_xml(&spec.hardware.cpu_mode);
+    let machine_type = xml_escape(&spec.hardware.machine_type);
     let xml = format!(
-        "<domain type=\"kvm\"><name>{}</name><memory unit=\"MiB\">{}</memory><currentMemory unit=\"MiB\">{}</currentMemory><vcpu>{}</vcpu><metadata><o3k:domain xmlns:o3k=\"{}\" server_id=\"{}\" project_id=\"{}\" generation=\"{}\" operation_id=\"{}\" managed_by=\"{}\" /></metadata><os><type machine=\"pc\">hvm</type></os><devices><controller type=\"scsi\" index=\"0\" model=\"virtio-scsi\" /><controller type=\"pci\" index=\"1\" model=\"pci-bridge\" /><serial type=\"file\"><source path=\"{}\" append=\"on\" /><target type=\"isa-serial\" port=\"0\" /></serial><console type=\"file\"><source path=\"{}\" append=\"on\" /><target type=\"serial\" port=\"0\" /></console><disk type=\"file\" device=\"disk\"><driver name=\"qemu\" type=\"qcow2\" /><source file=\"{}\" /><target dev=\"vda\" bus=\"virtio\" /></disk>{}{}</devices></domain>",
+        "<domain type=\"kvm\"><name>{}</name><memory unit=\"MiB\">{}</memory><currentMemory unit=\"MiB\">{}</currentMemory><vcpu>{}</vcpu><metadata><o3k:domain xmlns:o3k=\"{}\" server_id=\"{}\" project_id=\"{}\" generation=\"{}\" operation_id=\"{}\" managed_by=\"{}\" /></metadata><os><type machine=\"{}\">hvm</type></os>{}<devices><controller type=\"scsi\" index=\"0\" model=\"virtio-scsi\" /><controller type=\"pci\" index=\"1\" model=\"pci-bridge\" /><serial type=\"file\"><source path=\"{}\" append=\"on\" /><target type=\"isa-serial\" port=\"0\" /></serial><console type=\"file\"><source path=\"{}\" append=\"on\" /><target type=\"serial\" port=\"0\" /></console><disk type=\"file\" device=\"disk\"><driver name=\"qemu\" type=\"qcow2\" /><source file=\"{}\" /><target dev=\"vda\" bus=\"virtio\" /></disk>{}{}<rng model=\"virtio\"><backend model=\"random\">/dev/urandom</backend></rng></devices></domain>",
         xml_escape(&name),
         spec.memory_mib,
         spec.memory_mib,
@@ -213,6 +200,8 @@ pub fn build_domain_xml(spec: &DomainSpec) -> Result<BuiltDomainXml, LibvirtErro
         m.generation,
         xml_escape(&m.operation_id),
         xml_escape(&m.managed_by),
+        machine_type,
+        cpu,
         xml_escape(&console_path),
         xml_escape(&console_path),
         xml_escape(&spec.image_id),
@@ -220,6 +209,42 @@ pub fn build_domain_xml(spec: &DomainSpec) -> Result<BuiltDomainXml, LibvirtErro
         network_interfaces
     );
     Ok(BuiltDomainXml { name, xml })
+}
+
+fn validate_domain_spec_fields(spec: &DomainSpec) -> Result<(), LibvirtError> {
+    validate_metadata(&spec.metadata)?;
+    if spec.vcpus == 0
+        || spec.vcpus > 512
+        || spec.memory_mib == 0
+        || validate_image_source(&spec.image_id).is_err()
+        || spec
+            .config_drive_image
+            .as_ref()
+            .is_some_and(|image| validate_config_drive_image(image).is_err())
+        || spec.network_interfaces.iter().any(|interface| {
+            validate_tap_name(&interface.tap_name).is_err()
+                || validate_mac_address(&interface.mac_address).is_err()
+        })
+    {
+        return Err(LibvirtError::new(
+            ErrorCategory::InvalidRequest,
+            "domain resource values are invalid",
+        ));
+    }
+    Ok(())
+}
+
+fn render_guest_cpu_xml(cpu_mode: &GuestCpuMode) -> String {
+    match cpu_mode {
+        GuestCpuMode::HostModel => "<cpu mode=\"host-model\" />".to_owned(),
+        GuestCpuMode::HostPassthrough => {
+            "<cpu mode=\"host-passthrough\" check=\"none\" />".to_owned()
+        }
+        GuestCpuMode::CustomModel(model) => format!(
+            "<cpu mode=\"custom\" match=\"exact\"><model fallback=\"forbid\">{}</model></cpu>",
+            xml_escape(model)
+        ),
+    }
 }
 
 pub fn discover_domain_xml(name: &str, xml: &str) -> DiscoveryResult {
@@ -571,6 +596,8 @@ impl fmt::Debug for LibvirtAdapter {
         f.debug_struct("LibvirtAdapter")
             .field("uri", &self.config.uri)
             .field("managed_domain_prefix", &self.config.managed_domain_prefix)
+            .field("cpu_mode", &self.config.cpu_mode)
+            .field("machine_type", &self.config.machine_type)
             .finish()
     }
 }
@@ -583,9 +610,23 @@ impl LibvirtAdapter {
         })
     }
 
+    pub fn config(&self) -> &LibvirtConfig {
+        &self.config
+    }
+
     pub async fn capabilities(&self) -> Result<LibvirtCapabilities, LibvirtError> {
         let uri = self.config.uri.clone();
         run_blocking(move || backend_capabilities(&uri)).await
+    }
+
+    pub async fn resolve_guest_hardware(&self) -> Result<GuestHardware, LibvirtError> {
+        let uri = self.config.uri.clone();
+        let config = self.config.clone();
+        run_blocking(move || {
+            let capabilities = backend_capabilities(&uri)?;
+            resolve_guest_hardware(&config, &capabilities)
+        })
+        .await
     }
 
     pub async fn read_console(
@@ -865,15 +906,25 @@ fn backend_capabilities(uri: &str) -> Result<LibvirtCapabilities, LibvirtError> 
             "capability discovery failed",
         )
     })?;
+    let domain_capabilities_xml = connection
+        .get_domain_capabilities(None, None, None, None, 0)
+        .unwrap_or_else(|error| {
+            tracing::warn!(
+                libvirt_error_code = %error.code(),
+                "libvirt domain capability discovery failed; named CPU models are unavailable"
+            );
+            String::new()
+        });
     Ok(LibvirtCapabilities {
         uri: uri.to_owned(),
         libvirt_version: connection.get_lib_version().ok().map(version),
         hypervisor_version: connection.get_hyp_version().ok().map(version),
         architecture: xml_attribute(&capabilities_xml, "<arch", "name"),
         cpu_model: Some(node.model),
+        cpu_models: parse_domain_capabilities_cpu_models(&domain_capabilities_xml),
         total_memory_kib: Some(node.memory),
         total_vcpus: Some(node.cpus),
-        machine_types: xml_values(&capabilities_xml, "<machine", "name"),
+        machine_types: parse_host_capabilities_machine_types(&capabilities_xml),
         kvm_available: connection
             .get_type()
             .map(|kind| kind == "QEMU")
@@ -1525,18 +1576,125 @@ fn validate_console_ownership(
     }
 }
 
-#[cfg(feature = "libvirt")]
-fn xml_attribute(xml: &str, tag: &str, attribute: &str) -> Option<String> {
-    xml_values(xml, tag, attribute).into_iter().next()
+#[cfg(any(test, feature = "libvirt"))]
+fn xml_attribute_values(xml: &str, tag: &str, attribute: &str) -> Vec<String> {
+    xml.split(tag)
+        .skip(1)
+        .filter_map(|part| {
+            attribute_from_fragment(part.split('>').next().unwrap_or(part), attribute)
+        })
+        .collect()
+}
+
+#[cfg(any(test, feature = "libvirt"))]
+fn attribute_from_fragment(fragment: &str, attribute: &str) -> Option<String> {
+    for quote in ['"', '\''] {
+        let marker = format!("{attribute}={quote}");
+        if let Some((_, value)) = fragment.split_once(&marker)
+            && let Some((value, _)) = value.split_once(quote)
+        {
+            return Some(xml_unescape(value));
+        }
+    }
+    None
+}
+
+#[cfg(any(test, feature = "libvirt"))]
+fn parse_host_capabilities_machine_types(xml: &str) -> Vec<String> {
+    let mut machine_types = Vec::new();
+    for element in xml_elements(xml, "machine") {
+        for attribute in ["canonical", "name"] {
+            if let Some(value) = attribute_from_fragment(element.attributes, attribute) {
+                push_unique(&mut machine_types, value);
+            }
+        }
+        if !element.text.is_empty() {
+            push_unique(&mut machine_types, element.text.to_owned());
+        }
+    }
+    machine_types
+}
+
+#[cfg(any(test, feature = "libvirt"))]
+fn parse_domain_capabilities_cpu_models(xml: &str) -> Vec<String> {
+    let mut models = Vec::new();
+    let cpu_sections = xml_elements(xml, "cpu");
+    if cpu_sections.is_empty() {
+        parse_cpu_model_elements(xml, &mut models);
+    } else {
+        for section in cpu_sections {
+            parse_cpu_model_elements(section.text, &mut models);
+        }
+    }
+    models
+}
+
+#[cfg(any(test, feature = "libvirt"))]
+fn parse_cpu_model_elements(xml: &str, models: &mut Vec<String>) {
+    for element in xml_elements(xml, "model") {
+        if attribute_from_fragment(element.attributes, "usable").is_some_and(|value| value == "no")
+        {
+            continue;
+        }
+        if !element.text.is_empty() {
+            push_unique(models, element.text.to_owned());
+        }
+    }
+}
+
+#[cfg(any(test, feature = "libvirt"))]
+struct XmlElement<'a> {
+    attributes: &'a str,
+    text: &'a str,
+}
+
+#[cfg(any(test, feature = "libvirt"))]
+fn xml_elements<'a>(xml: &'a str, tag: &str) -> Vec<XmlElement<'a>> {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut elements = Vec::new();
+    let mut search_from = 0;
+    while let Some(relative) = xml[search_from..].find(&open) {
+        let start = search_from + relative;
+        let after_name = xml[start + open.len()..].chars().next();
+        if !matches!(after_name, Some(' ' | '\t' | '\n' | '\r' | '>')) {
+            search_from = start + open.len();
+            continue;
+        }
+        let Some(open_end_relative) = xml[start..].find('>') else {
+            break;
+        };
+        let open_end = start + open_end_relative;
+        let attributes = &xml[start..=open_end];
+        let body_start = open_end + 1;
+        if xml[start..open_end].trim_end().ends_with('/') {
+            elements.push(XmlElement {
+                attributes,
+                text: "",
+            });
+            search_from = body_start;
+        } else if let Some(close_relative) = xml[body_start..].find(&close) {
+            let body_end = body_start + close_relative;
+            let text = xml[body_start..body_end].trim();
+            elements.push(XmlElement { attributes, text });
+            search_from = body_end + close.len();
+        } else {
+            break;
+        }
+    }
+    elements
+}
+
+#[cfg(any(test, feature = "libvirt"))]
+fn push_unique(values: &mut Vec<String>, value: String) {
+    if !value.is_empty() && !values.contains(&value) {
+        values.push(value);
+    }
 }
 
 #[cfg(feature = "libvirt")]
-fn xml_values(xml: &str, tag: &str, attribute: &str) -> Vec<String> {
-    xml.split(tag)
-        .skip(1)
-        .filter_map(|part| part.split_once(&format!("{attribute}=\"")))
-        .filter_map(|(_, value)| value.split_once('"').map(|(value, _)| value.to_owned()))
-        .collect()
+fn xml_attribute(xml: &str, tag: &str, attribute: &str) -> Option<String> {
+    xml_attribute_values(xml, tag, attribute).into_iter().next()
 }
 
 /// Compute-provider implementation backed by the local-system libvirt adapter.
@@ -1645,7 +1803,14 @@ impl o3k_provider::ComputeProvider for LibvirtProvider {
             .image_id
             .clone()
             .ok_or(o3k_provider::ProviderError::InvalidRequest)?;
-        let definition = build_domain_xml(&DomainSpec {
+        if request.vcpus == 0
+            || request.vcpus > 512
+            || request.memory_mib == 0
+            || validate_image_source(&image_id).is_err()
+        {
+            return Err(o3k_provider::ProviderError::InvalidRequest);
+        }
+        let mut spec = DomainSpec {
             metadata: DomainMetadata {
                 server_id: request.o3k_server_id.to_string(),
                 project_id: request.project_id,
@@ -1658,8 +1823,18 @@ impl o3k_provider::ComputeProvider for LibvirtProvider {
             image_id,
             config_drive_image: None,
             network_interfaces: Vec::new(),
-        })
-        .map_err(provider_error)?;
+            hardware: GuestHardware {
+                cpu_mode: GuestCpuMode::HostModel,
+                machine_type: String::new(),
+            },
+        };
+        validate_domain_spec_fields(&spec).map_err(provider_error)?;
+        spec.hardware = self
+            .adapter
+            .resolve_guest_hardware()
+            .await
+            .map_err(provider_error)?;
+        let definition = build_domain_xml(&spec).map_err(provider_error)?;
         self.adapter
             .define(DomainDefinition {
                 name: definition.name.clone(),
@@ -1780,6 +1955,13 @@ mod tests {
     use super::*;
     use o3k_provider::ComputeProvider;
 
+    fn test_hardware() -> GuestHardware {
+        GuestHardware {
+            cpu_mode: GuestCpuMode::HostModel,
+            machine_type: "pc-q35-8.2".to_owned(),
+        }
+    }
+
     #[tokio::test]
     async fn default_build_reports_missing_libvirt_without_blocking() -> Result<(), LibvirtError> {
         let _adapter = LibvirtAdapter::new(LibvirtConfig::default())?;
@@ -1894,6 +2076,7 @@ mod tests {
             memory_mib: 512,
             image_id: "/var/lib/o3k/disk&1.qcow2".to_owned(),
             config_drive_image: None,
+            hardware: test_hardware(),
             network_interfaces: Vec::new(),
         };
         let first = build_domain_xml(&spec)?;
@@ -1914,6 +2097,255 @@ mod tests {
             }
         );
         Ok(())
+    }
+
+    #[test]
+    fn golden_domain_xml_default_host_model_and_latest_q35() -> Result<(), LibvirtError> {
+        let config = LibvirtConfig::default();
+        let capabilities = LibvirtCapabilities {
+            cpu_model: Some("Broadwell".to_owned()),
+            cpu_models: vec!["Broadwell".to_owned(), "Skylake-Server".to_owned()],
+            machine_types: vec![
+                "pc".to_owned(),
+                "q35".to_owned(),
+                "pc-q35-2.12".to_owned(),
+                "pc-q35-8.2".to_owned(),
+                "pc-q35-10.0".to_owned(),
+                "pc-q35-9.0".to_owned(),
+                "pc-i440fx-10.0".to_owned(),
+            ],
+            ..Default::default()
+        };
+        let hardware = resolve_guest_hardware(&config, &capabilities)?;
+        assert_eq!(hardware.cpu_mode, GuestCpuMode::HostModel);
+        assert_eq!(hardware.machine_type, "pc-q35-10.0");
+        let spec = DomainSpec {
+            metadata: DomainMetadata {
+                server_id: "golden-server".to_owned(),
+                project_id: "project-1".to_owned(),
+                generation: 1,
+                operation_id: "operation-1".to_owned(),
+                managed_by: "o3k-compute".to_owned(),
+            },
+            vcpus: 2,
+            memory_mib: 512,
+            image_id: "/var/lib/o3k/images/server/disk.qcow2".to_owned(),
+            config_drive_image: None,
+            network_interfaces: Vec::new(),
+            hardware,
+        };
+        let built = build_domain_xml(&spec)?;
+        assert_eq!(built.name, "o3k-f34e60659aed45678aab");
+        let expected = "<domain type=\"kvm\"><name>o3k-f34e60659aed45678aab</name><memory unit=\"MiB\">512</memory><currentMemory unit=\"MiB\">512</currentMemory><vcpu>2</vcpu><metadata><o3k:domain xmlns:o3k=\"urn:o3k:compute:domain\" server_id=\"golden-server\" project_id=\"project-1\" generation=\"1\" operation_id=\"operation-1\" managed_by=\"o3k-compute\" /></metadata><os><type machine=\"pc-q35-10.0\">hvm</type></os><cpu mode=\"host-model\" /><devices><controller type=\"scsi\" index=\"0\" model=\"virtio-scsi\" /><controller type=\"pci\" index=\"1\" model=\"pci-bridge\" /><serial type=\"file\"><source path=\"/var/lib/o3k/console/o3k-f34e60659aed45678aab.log\" append=\"on\" /><target type=\"isa-serial\" port=\"0\" /></serial><console type=\"file\"><source path=\"/var/lib/o3k/console/o3k-f34e60659aed45678aab.log\" append=\"on\" /><target type=\"serial\" port=\"0\" /></console><disk type=\"file\" device=\"disk\"><driver name=\"qemu\" type=\"qcow2\" /><source file=\"/var/lib/o3k/images/server/disk.qcow2\" /><target dev=\"vda\" bus=\"virtio\" /></disk><rng model=\"virtio\"><backend model=\"random\">/dev/urandom</backend></rng></devices></domain>";
+        assert_eq!(built.xml, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn golden_domain_xml_explicit_cpu_model_and_pinned_q35() -> Result<(), LibvirtError> {
+        let config = LibvirtConfig {
+            cpu_mode: GuestCpuMode::CustomModel("Skylake-Server".to_owned()),
+            machine_type: MachineTypePolicy::Pinned("pc-q35-8.2".to_owned()),
+            ..Default::default()
+        };
+        let capabilities = LibvirtCapabilities {
+            cpu_model: Some("Broadwell".to_owned()),
+            cpu_models: vec!["Broadwell".to_owned(), "Skylake-Server".to_owned()],
+            machine_types: vec!["pc-q35-9.0".to_owned(), "pc-q35-8.2".to_owned()],
+            ..Default::default()
+        };
+        let hardware = resolve_guest_hardware(&config, &capabilities)?;
+        assert_eq!(
+            hardware,
+            GuestHardware {
+                cpu_mode: GuestCpuMode::CustomModel("Skylake-Server".to_owned()),
+                machine_type: "pc-q35-8.2".to_owned(),
+            }
+        );
+        let spec = DomainSpec {
+            metadata: DomainMetadata {
+                server_id: "explicit-server".to_owned(),
+                project_id: "project-1".to_owned(),
+                generation: 3,
+                operation_id: "operation-3".to_owned(),
+                managed_by: "o3k-compute".to_owned(),
+            },
+            vcpus: 1,
+            memory_mib: 128,
+            image_id: "/var/lib/o3k/images/explicit/disk.qcow2".to_owned(),
+            config_drive_image: None,
+            network_interfaces: Vec::new(),
+            hardware,
+        };
+        let xml = build_domain_xml(&spec)?.xml;
+        assert!(xml.contains("<os><type machine=\"pc-q35-8.2\">hvm</type></os>"));
+        assert!(xml.contains(
+            "<cpu mode=\"custom\" match=\"exact\"><model fallback=\"forbid\">Skylake-Server</model></cpu>"
+        ));
+        assert!(xml.contains(
+            "<rng model=\"virtio\"><backend model=\"random\">/dev/urandom</backend></rng>"
+        ));
+
+        let passthrough = build_domain_xml(&DomainSpec {
+            hardware: GuestHardware {
+                cpu_mode: GuestCpuMode::HostPassthrough,
+                machine_type: "pc-q35-8.2".to_owned(),
+            },
+            ..spec
+        })?
+        .xml;
+        assert!(passthrough.contains("<cpu mode=\"host-passthrough\" check=\"none\" />"));
+        Ok(())
+    }
+
+    #[test]
+    fn guest_hardware_resolution_fails_closed_for_unsupported_selection() {
+        let capabilities = LibvirtCapabilities {
+            cpu_model: Some("Broadwell".to_owned()),
+            cpu_models: vec!["Broadwell".to_owned(), "Skylake-Server".to_owned()],
+            machine_types: vec!["pc".to_owned(), "q35".to_owned(), "pc-q35-8.2".to_owned()],
+            ..Default::default()
+        };
+        let unsupported_model = resolve_guest_hardware(
+            &LibvirtConfig {
+                cpu_mode: GuestCpuMode::CustomModel("Unknown-Model".to_owned()),
+                ..Default::default()
+            },
+            &capabilities,
+        );
+        assert!(matches!(
+            unsupported_model,
+            Err(LibvirtError {
+                category: ErrorCategory::InvalidRequest,
+                ..
+            })
+        ));
+
+        let unsupported_machine = resolve_guest_hardware(
+            &LibvirtConfig {
+                machine_type: MachineTypePolicy::Pinned("pc-q35-99.0".to_owned()),
+                ..Default::default()
+            },
+            &capabilities,
+        );
+        assert!(matches!(
+            unsupported_machine,
+            Err(LibvirtError {
+                category: ErrorCategory::InvalidRequest,
+                ..
+            })
+        ));
+
+        for legacy in ["pc", "q35"] {
+            assert!(MachineTypePolicy::from_config(Some(legacy)).is_err());
+            let resolved = resolve_guest_hardware(
+                &LibvirtConfig {
+                    machine_type: MachineTypePolicy::Pinned(legacy.to_owned()),
+                    ..Default::default()
+                },
+                &capabilities,
+            );
+            assert!(resolved.is_err());
+        }
+
+        let no_versioned_q35 = LibvirtCapabilities {
+            machine_types: vec!["pc".to_owned(), "q35".to_owned()],
+            ..Default::default()
+        };
+        assert!(resolve_guest_hardware(&LibvirtConfig::default(), &no_versioned_q35).is_err());
+
+        let mut spec = DomainSpec {
+            metadata: DomainMetadata {
+                server_id: "negative-server".to_owned(),
+                project_id: "project".to_owned(),
+                generation: 1,
+                operation_id: "operation".to_owned(),
+                managed_by: "o3k-compute".to_owned(),
+            },
+            vcpus: 1,
+            memory_mib: 128,
+            image_id: "/var/lib/o3k/image.qcow2".to_owned(),
+            config_drive_image: None,
+            network_interfaces: Vec::new(),
+            hardware: GuestHardware {
+                cpu_mode: GuestCpuMode::HostModel,
+                machine_type: "pc".to_owned(),
+            },
+        };
+        assert!(matches!(
+            build_domain_xml(&spec),
+            Err(LibvirtError {
+                category: ErrorCategory::InvalidRequest,
+                ..
+            })
+        ));
+        spec.hardware.machine_type = "pc-q35-8.2".to_owned();
+        spec.hardware.cpu_mode = GuestCpuMode::CustomModel("bad\"model".to_owned());
+        assert!(build_domain_xml(&spec).is_err());
+    }
+
+    #[test]
+    fn guest_cpu_config_parsing_and_capability_reporting() {
+        assert_eq!(
+            GuestCpuMode::from_config(None, None),
+            Ok(GuestCpuMode::HostModel)
+        );
+        assert_eq!(
+            GuestCpuMode::from_config(Some("host-passthrough"), None),
+            Ok(GuestCpuMode::HostPassthrough)
+        );
+        assert_eq!(
+            GuestCpuMode::from_config(Some("custom"), Some("Skylake-Server")),
+            Ok(GuestCpuMode::CustomModel("Skylake-Server".to_owned()))
+        );
+        assert!(GuestCpuMode::from_config(Some("custom"), None).is_err());
+        assert!(GuestCpuMode::from_config(Some("host-model"), Some("Skylake-Server")).is_err());
+        assert_eq!(
+            MachineTypePolicy::from_config(None),
+            Ok(MachineTypePolicy::LatestQ35)
+        );
+        assert_eq!(
+            MachineTypePolicy::from_config(Some("pc-q35-8.2")),
+            Ok(MachineTypePolicy::Pinned("pc-q35-8.2".to_owned()))
+        );
+        assert!(MachineTypePolicy::from_config(Some("pc")).is_err());
+
+        let capabilities = LibvirtCapabilities {
+            cpu_models: vec!["Broadwell".to_owned(), "Skylake-Server".to_owned()],
+            machine_types: vec!["pc-q35-8.2".to_owned()],
+            ..Default::default()
+        }
+        .to_protocol_capabilities();
+        assert!(
+            capabilities
+                .flags
+                .iter()
+                .any(|flag| flag.name == "cpu_models"
+                    && flag.supported
+                    && flag.bounded_value == "Broadwell,Skylake-Server")
+        );
+        assert!(
+            capabilities
+                .flags
+                .iter()
+                .any(|flag| flag.name == "machine_types"
+                    && flag.supported
+                    && flag.bounded_value == "pc-q35-8.2")
+        );
+    }
+
+    #[test]
+    fn capability_xml_parsers_handle_libvirt_attribute_forms() {
+        let host_capabilities = "<capabilities><guest><arch name='x86_64'><machine canonical='pc-q35-9.0'>q35</machine><machine name='pc-q35-8.2'/><machine>pc-q35-8.2</machine><machine>pc-i440fx-9.0</machine></arch></guest></capabilities>";
+        assert_eq!(
+            parse_host_capabilities_machine_types(host_capabilities),
+            vec!["pc-q35-9.0", "q35", "pc-q35-8.2", "pc-i440fx-9.0"]
+        );
+        let domain_capabilities = "<domainCapabilities><cpu><mode name='custom'><model usable='yes'>Skylake-Server</model><model usable=\"no\">Unusable</model><model usable='yes'>Broadwell</model></mode></cpu></domainCapabilities>";
+        assert_eq!(
+            parse_domain_capabilities_cpu_models(domain_capabilities),
+            vec!["Skylake-Server", "Broadwell"]
+        );
     }
 
     #[test]
@@ -1940,6 +2372,7 @@ mod tests {
                 path: path.display().to_string(),
                 sha256: sha256_hex(content),
             }),
+            hardware: test_hardware(),
             network_interfaces: Vec::new(),
         };
         let xml = build_domain_xml(&spec)?.xml;
@@ -1969,6 +2402,7 @@ mod tests {
             memory_mib: 128,
             image_id: "/var/lib/o3k/image.qcow2".to_owned(),
             config_drive_image: None,
+            hardware: test_hardware(),
             network_interfaces: vec![DomainNetworkInterface {
                 tap_name: "o3ktap-a1b2c3d4".to_owned(),
                 mac_address: "02:00:00:00:00:01".to_owned(),
@@ -1999,6 +2433,7 @@ mod tests {
             memory_mib: 128,
             image_id: "/var/lib/o3k/image.qcow2".to_owned(),
             config_drive_image: None,
+            hardware: test_hardware(),
             network_interfaces: vec![DomainNetworkInterface {
                 tap_name: "o3k-t-a1b2c3d4".to_owned(),
                 mac_address: "fa:16:3e:12:34:56".to_owned(),
@@ -2077,6 +2512,7 @@ mod tests {
             memory_mib: 128,
             image_id: "/var/lib/o3k/image.qcow2".to_owned(),
             config_drive_image: None,
+            hardware: test_hardware(),
             network_interfaces: Vec::new(),
         };
         let xml = build_domain_xml(&spec)?.xml;
@@ -2107,6 +2543,7 @@ mod tests {
             memory_mib: 128,
             image_id: "/var/lib/o3k/image.qcow2".to_owned(),
             config_drive_image: None,
+            hardware: test_hardware(),
             network_interfaces: Vec::new(),
         };
         let owned_xml = build_domain_xml(&owned_spec)?.xml;
@@ -2152,6 +2589,7 @@ mod tests {
             memory_mib: 128,
             image_id: "/var/lib/o3k/image.qcow2".to_owned(),
             config_drive_image: None,
+            hardware: test_hardware(),
             network_interfaces: Vec::new(),
         };
         let owned_xml = build_domain_xml(&spec)?.xml;
@@ -2205,6 +2643,7 @@ mod tests {
             memory_mib: 128,
             image_id: "/var/lib/o3k/image.qcow2".to_owned(),
             config_drive_image: None,
+            hardware: test_hardware(),
             network_interfaces: Vec::new(),
         };
         let xml = build_domain_xml(&spec)?.xml;
@@ -2354,6 +2793,7 @@ mod tests {
                     memory_mib: 128,
                     image_id: image_id.to_owned(),
                     config_drive_image: None,
+                    hardware: test_hardware(),
                     network_interfaces: Vec::new(),
                 })
                 .is_err()
@@ -2374,6 +2814,7 @@ mod tests {
                         path: config_drive_image_path.to_owned(),
                         sha256: "0".repeat(64),
                     }),
+                    hardware: test_hardware(),
                     network_interfaces: Vec::new(),
                 })
                 .is_err()
@@ -2396,6 +2837,7 @@ mod tests {
                     memory_mib: 128,
                     image_id: "/var/lib/o3k/image.qcow2".to_owned(),
                     config_drive_image: None,
+                    hardware: test_hardware(),
                     network_interfaces: vec![network_interface],
                 })
                 .is_err()
@@ -2431,6 +2873,7 @@ mod tests {
             memory_mib: 128,
             image_id: "/var/lib/o3k/image.qcow2".to_owned(),
             config_drive_image: None,
+            hardware: test_hardware(),
             network_interfaces: Vec::new(),
         };
         let built = build_domain_xml(&spec)?;

@@ -32,6 +32,10 @@ pub(crate) struct LibvirtCommandExecutor {
     /// create arm uses it as an agent-side backstop (issue #606).
     pub(crate) max_disk_gb: u64,
     pub(crate) network_owned_by_external_agent: bool,
+    /// Host-resolved guest CPU/machine ABI, validated against libvirt
+    /// capabilities at startup. `None` means create must fail closed rather
+    /// than emit a legacy or implicit guest hardware model.
+    pub(crate) guest_hardware: Option<o3k_libvirt::GuestHardware>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +99,7 @@ pub(crate) struct CommittedCreateInputs {
 pub(crate) fn resolve_create_domain_spec(
     command: &proto::Command,
     committed: Option<&CommittedCreateInputs>,
+    guest_hardware: &o3k_libvirt::GuestHardware,
 ) -> Result<o3k_libvirt::DomainSpec, AgentError> {
     let Some(proto::command::Action::Create(create)) = command.action.as_ref() else {
         return Err(AgentError::Protocol(
@@ -225,6 +230,7 @@ pub(crate) fn resolve_create_domain_spec(
             }
         }),
         network_interfaces,
+        hardware: guest_hardware.clone(),
     };
     o3k_libvirt::build_domain_xml(&spec)
         .map(|_| spec)
@@ -567,6 +573,11 @@ impl CommandExecutor for LibvirtCommandExecutor {
                         error,
                     )
                 };
+                let Some(guest_hardware) = self.guest_hardware.clone() else {
+                    return definitive_failure(AgentError::Protocol(
+                        "libvirt guest CPU/machine configuration is unavailable".to_owned(),
+                    ));
+                };
                 let preparation = if self.network_owned_by_external_agent {
                     NetworkPreparation {
                         created_taps: Vec::new(),
@@ -640,20 +651,21 @@ impl CommandExecutor for LibvirtCommandExecutor {
                         );
                     }
                 };
-                let spec = match resolve_create_domain_spec(command, Some(&committed)) {
-                    Ok(value) => value,
-                    Err(error) => {
-                        return definitive_failure(return_after_create_rollback(
-                            &self.network,
-                            &self.dhcp,
-                            &preparation,
-                            &self.image_materializer,
-                            &self.artifact_root,
-                            &command.resource_id,
-                            error,
-                        ));
-                    }
-                };
+                let spec =
+                    match resolve_create_domain_spec(command, Some(&committed), &guest_hardware) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            return definitive_failure(return_after_create_rollback(
+                                &self.network,
+                                &self.dhcp,
+                                &preparation,
+                                &self.image_materializer,
+                                &self.artifact_root,
+                                &command.resource_id,
+                                error,
+                            ));
+                        }
+                    };
                 let definition = match o3k_libvirt::build_domain_xml(&spec) {
                     Ok(value) => value,
                     Err(_) => {

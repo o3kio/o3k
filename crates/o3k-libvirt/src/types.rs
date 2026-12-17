@@ -1,5 +1,7 @@
 //! Libvirt provider domain types: errors, configuration, capabilities.
 
+use std::{cmp::Ordering, fmt};
+
 use thiserror::Error;
 
 use crate::{ErrorCategory, proto};
@@ -7,7 +9,7 @@ use crate::{ErrorCategory, proto};
 pub const LOCAL_SYSTEM_URI: &str = "qemu:///system";
 pub const O3K_METADATA_NAMESPACE: &str = "urn:o3k:compute:domain";
 
-#[derive(Debug, Error)]
+#[derive(Debug, Error, PartialEq, Eq)]
 #[error("libvirt {category:?}: {message}")]
 pub struct LibvirtError {
     pub category: ErrorCategory,
@@ -32,10 +34,290 @@ impl LibvirtError {
     }
 }
 
-#[derive(Debug, Clone)]
+/// Explicit guest CPU mode written to libvirt domain XML.
+///
+/// `host-model` is the default because it gives ordinary guests the host CPU
+/// feature set while letting libvirt describe the model in a migration-aware
+/// form. `host-passthrough` exposes the host CPU directly. `CustomModel`
+/// selects one named CPU model that must be reported by host capabilities.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum GuestCpuMode {
+    #[default]
+    HostModel,
+    HostPassthrough,
+    CustomModel(String),
+}
+
+impl fmt::Display for GuestCpuMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::HostModel => f.write_str("host-model"),
+            Self::HostPassthrough => f.write_str("host-passthrough"),
+            Self::CustomModel(model) => write!(f, "custom:{model}"),
+        }
+    }
+}
+
+impl GuestCpuMode {
+    /// Parses the compute-agent configuration form:
+    /// `host-model`, `host-passthrough`, or `custom` plus a named model.
+    pub fn from_config(mode: Option<&str>, model: Option<&str>) -> Result<Self, LibvirtError> {
+        let mode = mode.map(str::trim).filter(|value| !value.is_empty());
+        let model = model.map(str::trim).filter(|value| !value.is_empty());
+        let value = match (mode, model) {
+            (None, None) => Self::HostModel,
+            (Some("host-model"), None) => Self::HostModel,
+            (Some("host-passthrough"), None) => Self::HostPassthrough,
+            (Some("custom"), Some(model)) => {
+                validate_cpu_model_name(model)?;
+                Self::CustomModel(model.to_owned())
+            }
+            (Some("custom"), None) => {
+                return Err(LibvirtError::new(
+                    ErrorCategory::InvalidRequest,
+                    "custom guest CPU mode requires a CPU model",
+                ));
+            }
+            (Some("host-model" | "host-passthrough"), Some(_)) => {
+                return Err(LibvirtError::new(
+                    ErrorCategory::InvalidRequest,
+                    "guest CPU model is only valid with custom CPU mode",
+                ));
+            }
+            (None, Some(_)) => {
+                return Err(LibvirtError::new(
+                    ErrorCategory::InvalidRequest,
+                    "guest CPU model requires custom CPU mode",
+                ));
+            }
+            (Some(_), _) => {
+                return Err(LibvirtError::new(
+                    ErrorCategory::InvalidRequest,
+                    "guest CPU mode must be host-model, host-passthrough, or custom",
+                ));
+            }
+        };
+        value.validate()?;
+        Ok(value)
+    }
+
+    fn validate(&self) -> Result<(), LibvirtError> {
+        match self {
+            Self::HostModel | Self::HostPassthrough => Ok(()),
+            Self::CustomModel(model) => validate_cpu_model_name(model),
+        }
+    }
+}
+
+fn validate_cpu_model_name(value: &str) -> Result<(), LibvirtError> {
+    if value.is_empty()
+        || value.len() > 64
+        || !value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'+'))
+    {
+        return Err(LibvirtError::new(
+            ErrorCategory::InvalidRequest,
+            "guest CPU model name is invalid",
+        ));
+    }
+    Ok(())
+}
+
+/// Machine-type policy resolved against libvirt host capabilities.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum MachineTypePolicy {
+    /// Choose the newest host-supported versioned `pc-q35-*` machine type.
+    #[default]
+    LatestQ35,
+    /// Require one exact host-supported versioned `pc-q35-*` machine type.
+    Pinned(String),
+}
+
+impl fmt::Display for MachineTypePolicy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::LatestQ35 => f.write_str("latest-q35"),
+            Self::Pinned(value) => f.write_str(value),
+        }
+    }
+}
+
+impl MachineTypePolicy {
+    pub fn from_config(value: Option<&str>) -> Result<Self, LibvirtError> {
+        match value.map(str::trim).filter(|value| !value.is_empty()) {
+            None | Some("latest-q35") => Ok(Self::LatestQ35),
+            Some(value) => {
+                if !is_versioned_q35_machine_type(value) {
+                    return Err(LibvirtError::new(
+                        ErrorCategory::InvalidRequest,
+                        "machine type must be a versioned pc-q35-* machine type",
+                    ));
+                }
+                Ok(Self::Pinned(value.to_owned()))
+            }
+        }
+    }
+
+    fn validate(&self) -> Result<(), LibvirtError> {
+        match self {
+            Self::LatestQ35 => Ok(()),
+            Self::Pinned(value) if is_versioned_q35_machine_type(value) => Ok(()),
+            Self::Pinned(_) => Err(LibvirtError::new(
+                ErrorCategory::InvalidRequest,
+                "machine type must be a versioned pc-q35-* machine type",
+            )),
+        }
+    }
+}
+
+/// Resolved guest hardware ABI emitted into the domain XML.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestHardware {
+    pub cpu_mode: GuestCpuMode,
+    pub machine_type: String,
+}
+
+/// Returns true only for a versioned q35 machine type such as `pc-q35-8.2`.
+///
+/// Legacy unversioned `pc` and `q35` aliases are deliberately rejected so a
+/// QEMU upgrade cannot silently change the guest ABI.
+pub fn is_versioned_q35_machine_type(value: &str) -> bool {
+    versioned_q35_parts(value).is_some()
+}
+
+fn versioned_q35_parts(value: &str) -> Option<Vec<u64>> {
+    let version = value.strip_prefix("pc-q35-")?;
+    let parts = version
+        .split('.')
+        .map(|part| {
+            if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            part.parse::<u64>().ok()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts)
+}
+
+fn compare_version_parts(left: &[u64], right: &[u64]) -> Ordering {
+    let length = left.len().max(right.len());
+    for index in 0..length {
+        let left = left.get(index).copied().unwrap_or_default();
+        let right = right.get(index).copied().unwrap_or_default();
+        match left.cmp(&right) {
+            Ordering::Equal => {}
+            ordering => return ordering,
+        }
+    }
+    Ordering::Equal
+}
+
+fn select_latest_q35_machine_type(machine_types: &[String]) -> Result<String, LibvirtError> {
+    let mut selected: Option<(Vec<u64>, &str)> = None;
+    for candidate in machine_types {
+        let Some(parts) = versioned_q35_parts(candidate) else {
+            continue;
+        };
+        let replace = match &selected {
+            None => true,
+            Some((current_parts, _)) => {
+                compare_version_parts(&parts, current_parts) == Ordering::Greater
+            }
+        };
+        if replace {
+            selected = Some((parts, candidate.as_str()));
+        }
+    }
+    selected.map(|(_, value)| value.to_owned()).ok_or_else(|| {
+        LibvirtError::new(
+            ErrorCategory::InvalidRequest,
+            "host capabilities do not report a supported versioned pc-q35 machine type",
+        )
+    })
+}
+
+/// Resolves and validates the configured guest CPU/machine ABI against host
+/// capabilities. Unsupported models and machine types fail closed with a
+/// typed `InvalidRequest` error rather than falling back to legacy defaults.
+pub fn resolve_guest_hardware(
+    config: &LibvirtConfig,
+    capabilities: &LibvirtCapabilities,
+) -> Result<GuestHardware, LibvirtError> {
+    let cpu_mode = match &config.cpu_mode {
+        GuestCpuMode::HostModel => GuestCpuMode::HostModel,
+        GuestCpuMode::HostPassthrough => GuestCpuMode::HostPassthrough,
+        GuestCpuMode::CustomModel(model) => {
+            validate_cpu_model_name(model)?;
+            let supported = capabilities
+                .cpu_models
+                .iter()
+                .any(|candidate| candidate == model)
+                || capabilities.cpu_model.as_deref() == Some(model.as_str());
+            if !supported {
+                return Err(LibvirtError::new(
+                    ErrorCategory::InvalidRequest,
+                    "configured guest CPU model is not supported by host capabilities",
+                ));
+            }
+            GuestCpuMode::CustomModel(model.clone())
+        }
+    };
+    let machine_type = match &config.machine_type {
+        MachineTypePolicy::LatestQ35 => {
+            select_latest_q35_machine_type(&capabilities.machine_types)?
+        }
+        MachineTypePolicy::Pinned(value) => {
+            if !is_versioned_q35_machine_type(value) {
+                return Err(LibvirtError::new(
+                    ErrorCategory::InvalidRequest,
+                    "machine type must be a versioned pc-q35-* machine type",
+                ));
+            }
+            if !capabilities
+                .machine_types
+                .iter()
+                .any(|candidate| candidate == value)
+            {
+                return Err(LibvirtError::new(
+                    ErrorCategory::InvalidRequest,
+                    "configured machine type is not supported by host capabilities",
+                ));
+            }
+            value.clone()
+        }
+    };
+    Ok(GuestHardware {
+        cpu_mode,
+        machine_type,
+    })
+}
+
+/// Validates a resolved guest hardware selection before XML generation.
+pub fn validate_guest_hardware(hardware: &GuestHardware) -> Result<(), LibvirtError> {
+    hardware.cpu_mode.validate()?;
+    if !is_versioned_q35_machine_type(&hardware.machine_type) {
+        return Err(LibvirtError::new(
+            ErrorCategory::InvalidRequest,
+            "machine type must be a versioned pc-q35-* machine type",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibvirtConfig {
     pub uri: String,
     pub managed_domain_prefix: String,
+    pub cpu_mode: GuestCpuMode,
+    pub machine_type: MachineTypePolicy,
 }
 
 impl Default for LibvirtConfig {
@@ -43,6 +325,8 @@ impl Default for LibvirtConfig {
         Self {
             uri: LOCAL_SYSTEM_URI.to_owned(),
             managed_domain_prefix: "o3k-".to_owned(),
+            cpu_mode: GuestCpuMode::default(),
+            machine_type: MachineTypePolicy::default(),
         }
     }
 }
@@ -61,6 +345,8 @@ impl LibvirtConfig {
                 "managed domain prefix is invalid",
             ));
         }
+        self.cpu_mode.validate()?;
+        self.machine_type.validate()?;
         Ok(())
     }
 }
@@ -72,6 +358,7 @@ pub struct LibvirtCapabilities {
     pub hypervisor_version: Option<String>,
     pub architecture: Option<String>,
     pub cpu_model: Option<String>,
+    pub cpu_models: Vec<String>,
     pub total_memory_kib: Option<u64>,
     pub total_vcpus: Option<u32>,
     pub machine_types: Vec<String>,
@@ -114,8 +401,34 @@ impl LibvirtCapabilities {
                     supported: true,
                     bounded_value: String::new(),
                 },
+                proto::CapabilityFlag {
+                    name: "cpu_models".to_owned(),
+                    supported: !self.cpu_models.is_empty(),
+                    bounded_value: bounded_capability_list(&self.cpu_models, 512),
+                },
+                proto::CapabilityFlag {
+                    name: "machine_types".to_owned(),
+                    supported: !self.machine_types.is_empty(),
+                    bounded_value: bounded_capability_list(&self.machine_types, 512),
+                },
             ],
             ..Default::default()
         }
     }
+}
+
+fn bounded_capability_list(values: &[String], max_bytes: usize) -> String {
+    let mut result = String::new();
+    for value in values {
+        let separator = usize::from(!result.is_empty());
+        if value.chars().any(char::is_control) || result.len() + separator + value.len() > max_bytes
+        {
+            break;
+        }
+        if separator == 1 {
+            result.push(',');
+        }
+        result.push_str(value);
+    }
+    result
 }

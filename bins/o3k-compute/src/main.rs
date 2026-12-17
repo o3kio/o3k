@@ -117,20 +117,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .json()
         .with_env_filter(EnvFilter::from_default_env())
         .init();
-    let libvirt = LibvirtAdapter::new(LibvirtConfig::default())?;
-    let (libvirt_ready, libvirt_error) = match libvirt.capabilities().await {
+    let libvirt = LibvirtAdapter::new(libvirt_config_from_env()?)?;
+    let (libvirt_ready, libvirt_error, guest_hardware) = match libvirt.capabilities().await {
         Ok(capabilities) => {
-            let max_disk_gb = config.capabilities.max_disk_gb;
-            config.capabilities = o3k_provider_contract::compute_proto::Capabilities {
-                max_disk_gb,
-                ..capabilities.to_protocol_capabilities()
-            };
-            (true, None)
+            let projected = capabilities.to_protocol_capabilities();
+            match o3k_libvirt::resolve_guest_hardware(libvirt.config(), &capabilities) {
+                Ok(hardware) => {
+                    tracing::info!(
+                        cpu_mode = %hardware.cpu_mode,
+                        machine_type = %hardware.machine_type,
+                        "libvirt guest hardware resolved"
+                    );
+                    let max_disk_gb = config.capabilities.max_disk_gb;
+                    config.capabilities = o3k_provider_contract::compute_proto::Capabilities {
+                        max_disk_gb,
+                        ..projected
+                    };
+                    (true, None, Some(hardware))
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    tracing::warn!(
+                        error = %message,
+                        "configured libvirt guest CPU/machine pair is unsupported by host capabilities"
+                    );
+                    (false, Some(message), None)
+                }
+            }
         }
         Err(error) => {
             let message = error.to_string();
             tracing::warn!(error = %message, "local libvirt is unavailable");
-            (false, Some(message))
+            (false, Some(message), None)
         }
     };
     let agent = AgentClient::new(config.clone())?;
@@ -279,6 +297,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         dhcp,
         max_disk_gb: config.capabilities.max_disk_gb,
         network_owned_by_external_agent,
+        guest_hardware,
     });
     info!(
         endpoint = %config.endpoint,
@@ -414,6 +433,29 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
     tokio::select! { _ = ctrl_c => {}, _ = terminate => {} }
+}
+
+fn libvirt_config_values(
+    cpu_mode: Option<&str>,
+    cpu_model: Option<&str>,
+    machine_type: Option<&str>,
+) -> Result<LibvirtConfig, Box<dyn std::error::Error>> {
+    Ok(LibvirtConfig {
+        cpu_mode: o3k_libvirt::GuestCpuMode::from_config(cpu_mode, cpu_model)?,
+        machine_type: o3k_libvirt::MachineTypePolicy::from_config(machine_type)?,
+        ..Default::default()
+    })
+}
+
+fn libvirt_config_from_env() -> Result<LibvirtConfig, Box<dyn std::error::Error>> {
+    let cpu_mode = env::var("O3K_COMPUTE_CPU_MODE").ok();
+    let cpu_model = env::var("O3K_COMPUTE_CPU_MODEL").ok();
+    let machine_type = env::var("O3K_COMPUTE_MACHINE_TYPE").ok();
+    libvirt_config_values(
+        cpu_mode.as_deref(),
+        cpu_model.as_deref(),
+        machine_type.as_deref(),
+    )
 }
 
 fn config_from_env() -> Result<AgentConfig, Box<dyn std::error::Error>> {

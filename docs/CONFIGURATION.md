@@ -48,6 +48,16 @@ The packaged libvirt profile installs with `O3K_COMPUTE_MAX_DISK_GB=30` (room fo
 installer-created TestLab VM plus at least two user VMs)
 (`packaging/install.sh`); tune it per host before scheduling larger flavors.
 
+The host-local libvirt adapter selects guest hardware from `O3K_COMPUTE_CPU_MODE`
+(`host-model` default, `host-passthrough`, or `custom`), `O3K_COMPUTE_CPU_MODEL`
+(required only with `custom`), and `O3K_COMPUTE_MACHINE_TYPE` (`latest-q35`
+default or an exact versioned `pc-q35-*` machine type such as `pc-q35-8.2`).
+The selection is resolved against live libvirt capabilities at `o3k-compute`
+startup; unsupported CPU models, unsupported machine types, and legacy
+unversioned `pc`/`q35` aliases fail closed instead of falling back to legacy
+defaults, keeping libvirt readiness false and failing new creates before host
+mutation.
+
 The packaged libvirt profile also configures libvirtd unix-socket
 authorization for the o3k service account: `packaging/install.sh` installs a
 policykit-1 rule (`/etc/polkit-1/rules.d/50-o3k-libvirt.rules`) granting only
