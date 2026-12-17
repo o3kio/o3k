@@ -150,18 +150,22 @@ impl DnsmasqSupervisor {
     /// Stop the owned process and remove only its managed pid file and the
     /// recorded spawn identity next to it.
     pub fn stop(&mut self) -> Result<(), DhcpError> {
-        // o3k-host-command: long-lived process exception. The serving dnsmasq
-        // child is spawned by launch() and owned by this supervisor; stopping
-        // it waits for the already-signaled child rather than bounding a
-        // request/response command.
         if let Some(child) = self.child.as_mut() {
+            // o3k-host-command: long-lived process exception. The serving
+            // dnsmasq child is spawned by launch() and owned by this
+            // supervisor; observe its status before deciding to signal.
             if child
                 .try_wait()
                 .map_err(|_| DhcpError::CommandFailed)?
                 .is_none()
             {
+                // o3k-host-command: long-lived process exception. Signal the
+                // owned serving dnsmasq child rather than a request/response
+                // command.
                 child.kill().map_err(|_| DhcpError::CommandFailed)?;
             }
+            // o3k-host-command: long-lived process exception. Reap the owned
+            // serving dnsmasq child that stop() signaled.
             child.wait().map_err(|_| DhcpError::CommandFailed)?;
         } else if let Some((pid, starttime)) = self.adopted_pid.take() {
             terminate_owned_process(pid, starttime)?;
@@ -265,10 +269,14 @@ fn launch(binary: &Path, config: &Path, pid_file: &Path) -> Result<Child, DhcpEr
         .arg(format!("--conf-file={}", config.display()))
         .arg(format!("--pid-file={}", pid_file.display()))
         .arg("--keep-in-foreground")
+        // o3k-host-command: long-lived process exception. Spawn the serving
+        // dnsmasq child directly for this supervisor to own.
         .spawn()
         .map_err(|_| DhcpError::CommandFailed)?;
     let deadline = Instant::now() + LIVENESS_GRACE;
     loop {
+        // o3k-host-command: long-lived process exception. Observe the owned
+        // serving dnsmasq child's early liveness.
         if child
             .try_wait()
             .map_err(|_| DhcpError::CommandFailed)?

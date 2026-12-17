@@ -93,6 +93,89 @@ class RustLexState:
         return "".join(output)
 
 
+def rust_comments(lines):
+    """Return comment text per 1-based line, ignoring strings/comments state.
+
+    Only real Rust comments are returned. Line, block, and nested block
+    comments are captured; string, raw string, byte/raw-byte string, and char
+    literal contents are skipped. Each value is the concatenated comment text
+    that appears on that source line.
+    """
+    comments = {}
+    block_comment_depth = 0
+    quote = None
+    raw_hashes = None
+
+    def record(line_number, text):
+        if text:
+            comments[line_number] = comments.get(line_number, "") + text
+
+    for line_number, line in enumerate(lines, 1):
+        text = []
+        i = 0
+        while i < len(line):
+            if block_comment_depth:
+                if line.startswith("/*", i):
+                    block_comment_depth += 1
+                    text.append("/*")
+                    i += 2
+                elif line.startswith("*/", i):
+                    block_comment_depth -= 1
+                    text.append("*/")
+                    i += 2
+                else:
+                    text.append(line[i])
+                    i += 1
+                continue
+            if raw_hashes is not None:
+                terminator = '"' + ("#" * raw_hashes)
+                if line.startswith(terminator, i):
+                    raw_hashes = None
+                    i += len(terminator)
+                else:
+                    i += 1
+                continue
+            if quote is not None:
+                if line[i] == "\\":
+                    i += 2
+                elif line[i] == quote:
+                    quote = None
+                    i += 1
+                else:
+                    i += 1
+                continue
+            if line.startswith("//", i):
+                text.append(line[i:])
+                break
+            if line.startswith("/*", i):
+                block_comment_depth = 1
+                text.append("/*")
+                i += 2
+                continue
+            char_literal = _CHAR_LITERAL.match(line, i)
+            if char_literal:
+                i = char_literal.end()
+                continue
+            if line[i] == '"':
+                quote = '"'
+                i += 1
+                continue
+            if line[i] == "'":
+                # A lifetime or unmatched quote is ordinary code; only a
+                # complete char literal is skipped above.
+                i += 1
+                continue
+            if line[i] == "r":
+                match = _RAW_STRING_OPEN.match(line, i)
+                if match:
+                    raw_hashes = len(match.group(1) or "")
+                    i = len(match.group(0)) + i
+                    continue
+            i += 1
+        record(line_number, "".join(text))
+    return comments
+
+
 def is_test_only_cfg(attribute):
     inner = attribute[len("#[cfg("):-2].replace(" ", "")
     if inner == "test":

@@ -25,7 +25,7 @@ from collections import defaultdict
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from rust_source_scope import RustLexState, classify_rust_lines, is_dedicated_test_file
+from rust_source_scope import RustLexState, classify_rust_lines, is_dedicated_test_file, rust_comments
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -297,37 +297,101 @@ HOST_IMPORT_PATTERNS = [
     ), "process Command type alias"),
 ]
 
-HOST_COMMAND_ALIAS_PATTERN = re.compile(
-    r"use\s+(?:::)?(?:std|tokio)::process::Command"
-    r"(?:\s+as\s+(?P<alias>[A-Za-z_][A-Za-z0-9_]*))?\s*;"
-)
-HOST_COMMAND_GROUP_PATTERN = re.compile(
-    r"use\s+(?:::)?(?:std|tokio)::process::\{(?P<body>[^;]*)\}\s*;",
-    re.DOTALL,
-)
-HOST_COMMAND_TYPE_ALIAS_PATTERN = re.compile(
-    r"type\s+(?P<alias>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
-    r"(?:::)?(?:std|tokio)::process::Command\s*;"
-)
+def _split_use_items(body: str) -> list[str]:
+    items: list[str] = []
+    depth = 0
+    start = 0
+    for index, character in enumerate(body):
+        if character == "{":
+            depth += 1
+        elif character == "}":
+            depth -= 1
+        elif character == "," and depth == 0:
+            items.append(body[start:index])
+            start = index + 1
+    items.append(body[start:])
+    return [item.strip() for item in items if item.strip()]
+
+
+def _expand_use_tree(tree: str, prefix: list[str]) -> list[tuple[list[str], str]]:
+    tree = tree.strip()
+    if not tree:
+        return []
+    if "{" in tree:
+        head, rest = tree.split("{", 1)
+        body = rest.rsplit("}", 1)[0]
+        base = prefix + [part for part in head.split("::") if part.strip()]
+        base = [part.strip() for part in base]
+        result: list[tuple[list[str], str]] = []
+        for item in _split_use_items(body):
+            result.extend(_expand_use_tree(item, base))
+        return result
+    alias = None
+    if " as " in tree:
+        tree, alias = tree.rsplit(" as ", 1)
+        alias = alias.strip()
+    segments = prefix + [part.strip() for part in tree.split("::") if part.strip()]
+    if not segments:
+        return []
+    return [(segments, alias or segments[-1])]
+
+
+def _rust_use_aliases(source: str) -> dict[str, set[str]]:
+    aliases: dict[str, set[str]] = {
+        "Command": set(),
+        "Child": set(),
+        "CommandExt": set(),
+    }
+    for match in re.finditer(r"\buse\s+(?P<body>[^;]+);", source):
+        for segments, alias in _expand_use_tree(match.group("body"), []):
+            if alias == "_" or not segments or segments[0] not in ("std", "tokio"):
+                continue
+            path = segments[1:]
+            if path in (["process", "Command"], ["process", "Child"]):
+                aliases[path[-1]].add(alias)
+            elif path == ["process", "CommandExt"] or (
+                len(path) >= 3
+                and path[0] == "os"
+                and path[-2:] == ["process", "CommandExt"]
+            ):
+                aliases["CommandExt"].add(alias)
+    return aliases
+
+
+def _process_type_aliases(source: str, leaf: str) -> set[str]:
+    aliases: set[str] = set()
+    pattern = re.compile(
+        rf"\btype\s+(?P<alias>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
+        r"(?:::)?(?:std|tokio)\s*::\s*"
+        r"(?P<path>[A-Za-z_][A-Za-z0-9_]*(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*;"
+    )
+    for match in pattern.finditer(source):
+        segments = [part.strip() for part in match.group("path").split("::")]
+        if leaf in ("Command", "Child"):
+            matches = segments == ["process", leaf]
+        else:
+            matches = segments == ["process", "CommandExt"] or (
+                len(segments) >= 3
+                and segments[0] == "os"
+                and segments[-2:] == ["process", "CommandExt"]
+            )
+        if matches:
+            aliases.add(match.group("alias"))
+    return aliases
 
 
 def _host_command_aliases(source: str) -> set[str]:
-    aliases = {
-        match.group("alias") or "Command"
-        for match in HOST_COMMAND_ALIAS_PATTERN.finditer(source)
-    }
-    for match in HOST_COMMAND_GROUP_PATTERN.finditer(source):
-        for item in match.group("body").split(","):
-            item = item.strip()
-            if not re.match(r"Command(?:\s+as\s+)?", item):
-                continue
-            alias_match = re.search(r"\bas\s+([A-Za-z_][A-Za-z0-9_]*)", item)
-            aliases.add(alias_match.group(1) if alias_match else "Command")
-    aliases.update(
-        match.group("alias")
-        for match in HOST_COMMAND_TYPE_ALIAS_PATTERN.finditer(source)
+    return _rust_use_aliases(source)["Command"] | _process_type_aliases(source, "Command")
+
+
+def _process_child_aliases(source: str) -> set[str]:
+    return _rust_use_aliases(source)["Child"] | _process_type_aliases(source, "Child")
+
+
+def _command_ext_aliases(source: str) -> set[str]:
+    return _rust_use_aliases(source)["CommandExt"] | _process_type_aliases(
+        source, "CommandExt"
     )
-    return aliases
 
 # Explicit execution boundaries.  Mixed application crates are narrowed to
 # the files that currently own host-tool invocation.
@@ -377,11 +441,14 @@ FUNCTION_HEADER_PATTERN = re.compile(
 )
 
 
-def _host_command_construction_pattern(code: str) -> re.Pattern[str]:
-    aliases = _host_command_aliases(code) | {"Command"}
-    alias_alt = "|".join(
+def _alias_alternation(aliases: set[str]) -> str:
+    return "|".join(
         re.escape(alias) for alias in sorted(aliases, key=len, reverse=True)
     )
+
+
+def _host_command_construction_pattern(code: str) -> re.Pattern[str]:
+    alias_alt = _alias_alternation(_host_command_aliases(code) | {"Command"})
     return re.compile(
         rf"(?<![A-Za-z0-9_])(?:(?:::)?(?:std|tokio)\s*::\s*process\s*::\s*)?"
         rf"(?:{alias_alt})\s*::\s*new\s*\("
@@ -389,14 +456,15 @@ def _host_command_construction_pattern(code: str) -> re.Pattern[str]:
 
 
 def _direct_process_lifecycle_matches(code: str) -> list[re.Match[str]]:
-    aliases = _host_command_aliases(code) | {"Command"}
-    alias_alt = "|".join(
-        re.escape(alias) for alias in sorted(aliases, key=len, reverse=True)
-    )
+    command_alt = _alias_alternation(_host_command_aliases(code) | {"Command"})
+    child_alt = _alias_alternation(_process_child_aliases(code) | {"Child"})
+    command_ext_alt = _alias_alternation(_command_ext_aliases(code) | {"CommandExt"})
     ufcs = re.compile(
-        rf"\b(?:Child\s*::\s*(?:wait|wait_with_output|try_wait|kill)"
-        rf"|(?:{alias_alt})\s*::\s*(?:spawn|output|status|exec)"
-        rf"|CommandExt\s*::\s*exec)\s*\("
+        rf"(?<![A-Za-z0-9_])(?:"
+        rf"{child_alt}\s*::\s*(?:wait|wait_with_output|try_wait|kill)"
+        rf"|{command_alt}\s*::\s*(?:spawn|output|status|exec)"
+        rf"|{command_ext_alt}\s*::\s*exec"
+        rf")\s*\("
     )
     matches = list(DIRECT_PROCESS_TERMINAL_METHOD_PATTERN.finditer(code))
     matches.extend(ufcs.finditer(code))
@@ -445,6 +513,7 @@ def _rust_function_spans(code: str) -> list[dict]:
             continue
         functions.append(
             {
+                "id": len(functions),
                 "name": name,
                 "start": match.start(),
                 "body_start": body_start,
@@ -488,41 +557,485 @@ def _bounded_helper_names(code: str) -> set[str]:
     return names
 
 
-def _bounded_function_names(code: str, functions: list[dict]) -> set[str]:
-    helper_names = _bounded_helper_names(code)
-    direct_calls = [r"o3k_host_command\s*::\s*run\w*\s*\("]
-    for name in helper_names:
-        direct_calls.append(
-            rf"(?<![A-Za-z0-9_.]){re.escape(name)}\s*\("
+def _rust_container_spans(code: str) -> list[dict]:
+    """Parse top-level-ish impl/trait containers from string-free code."""
+    containers: list[dict] = []
+    for match in re.finditer(r"\b(?:impl|trait)\b", code):
+        line_start = code.rfind("\n", 0, match.start()) + 1
+        prefix = code[line_start:match.start()]
+        if "->" in prefix or ":" in prefix or re.search(r"\bfn\b", prefix):
+            continue
+        brace = match.end()
+        while brace < len(code) and code[brace] not in "{;":
+            brace += 1
+        if brace >= len(code) or code[brace] != "{":
+            continue
+        depth = 0
+        end = brace
+        while end < len(code):
+            if code[end] == "{":
+                depth += 1
+            elif code[end] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            end += 1
+        if depth:
+            continue
+        containers.append(
+            {
+                "id": len(containers),
+                "start": match.start(),
+                "body_start": brace,
+                "end": end,
+                "header": code[match.start():brace],
+            }
         )
-    direct_pattern = re.compile("|".join(direct_calls))
-    bounded: set[str] = set()
-    bodies = {
-        id(function): code[function["body_start"] : function["end"] + 1]
-        for function in functions
-    }
+    return containers
+
+
+def _function_containers(
+    functions: list[dict], containers: list[dict]
+) -> dict[int, int | None]:
+    result: dict[int, int | None] = {}
     for function in functions:
-        if direct_pattern.search(bodies[id(function)]):
-            bounded.add(function["name"])
+        enclosing = [
+            container
+            for container in containers
+            if container["start"] < function["start"] <= container["end"]
+            and container["body_start"] < function["start"]
+        ]
+        if enclosing:
+            container = min(enclosing, key=lambda item: item["end"] - item["start"])
+            result[function["id"]] = container["id"]
+        else:
+            result[function["id"]] = None
+    return result
+
+
+def _own_body_code(code: str, function: dict, functions: list[dict]) -> str:
+    """Return function body with nested function definitions blanked."""
+    start = function["body_start"]
+    end = function["end"] + 1
+    chars = list(code[start:end])
+    for other in functions:
+        if other is function:
+            continue
+        if (
+            function["start"] < other["start"]
+            and other["end"] <= function["end"]
+        ):
+            rel_start = max(0, other["start"] - start)
+            rel_end = min(len(chars), other["end"] + 1 - start)
+            for index in range(rel_start, rel_end):
+                if chars[index] != "\n":
+                    chars[index] = " "
+    return "".join(chars)
+
+
+def _scan_statement_end(code: str, start: int, stop: int) -> int:
+    stack: list[str] = []
+    index = start
+    while index < stop:
+        character = code[index]
+        if character in "([{":
+            stack.append(character)
+        elif character in ")]}":
+            if stack:
+                stack.pop()
+        elif character == ";" and not stack:
+            return index
+        index += 1
+    return stop
+
+
+def _find_binding_equals(code: str, start: int, stop: int) -> int | None:
+    stack: list[str] = []
+    index = start
+    while index < stop:
+        character = code[index]
+        if character in "([{":
+            stack.append(character)
+        elif character in ")]}":
+            if stack:
+                stack.pop()
+        elif not stack:
+            if character == ";":
+                return None
+            if (
+                character == "="
+                and (index + 1 >= len(code) or code[index + 1] != "=")
+                and (index == 0 or code[index - 1] not in "=!<>")
+            ):
+                return index
+        index += 1
+    return None
+
+
+def _local_bindings(
+    code: str, function: dict, functions: list[dict]
+) -> list[tuple[str, int, int]]:
+    """Return (name, initializer_start, initializer_end) spans for locals."""
+    body = _own_body_code(code, function, functions)
+    base = function["body_start"]
+    stop = function["end"] + 1
+    entries: list[tuple[str, int, int]] = []
+    let_pattern = re.compile(
+        r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)(?=\s*(?::|=))"
+    )
+    for match in let_pattern.finditer(body):
+        name = match.group(1)
+        equals = _find_binding_equals(
+            code, base + match.end(), stop
+        )
+        if equals is None:
+            continue
+        init_start = equals + 1
+        init_end = _scan_statement_end(code, init_start, stop)
+        entries.append((name, init_start, init_end))
+    assignment_pattern = re.compile(
+        r"(?<![A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)"
+    )
+    for match in assignment_pattern.finditer(body):
+        name = match.group(1)
+        if name in {"if", "while", "match", "return"}:
+            continue
+        equals = base + match.end() - 1
+        # Skip `let` initializers already captured above.
+        prefix = code[max(base, equals - 32):equals]
+        if re.search(r"\blet\s+(?:mut\s+)?$", prefix):
+            continue
+        init_start = equals + 1
+        init_end = _scan_statement_end(code, init_start, stop)
+        entries.append((name, init_start, init_end))
+    return entries
+
+
+def _call_occurrences(
+    code: str,
+    function: dict,
+    functions: list[dict],
+    functions_by_name: dict[str, list[dict]],
+    function_containers: dict[int, int | None],
+    containers_by_id: dict[int, dict],
+) -> list[tuple[int, list[int]]]:
+    """Resolve same-file function calls in a function body to unique ids."""
+    body = _own_body_code(code, function, functions)
+    base = function["body_start"]
+    caller_container = function_containers.get(function["id"])
+    call_pattern = re.compile(
+        r"(?:(?P<recv>self|Self|[A-Za-z_][A-Za-z0-9_]*)\s*\.\s*"
+        r"(?P<method>[A-Za-z_][A-Za-z0-9_]*)\s*\()"
+        r"|(?:(?P<path>(?:::)?[A-Za-z_][A-Za-z0-9_]*"
+        r"(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*::\s*"
+        r"(?P<assoc>[A-Za-z_][A-Za-z0-9_]*)\s*\()"
+        r"|(?<![A-Za-z0-9_.:])(?P<bare>[A-Za-z_][A-Za-z0-9_]*)\s*\("
+    )
+    resolved: list[tuple[int, list[int]]] = []
+    for match in call_pattern.finditer(body):
+        if match.group("method"):
+            name = match.group("method")
+        elif match.group("assoc"):
+            name = match.group("assoc")
+        else:
+            name = match.group("bare")
+        candidates = functions_by_name.get(name, [])
+        if not candidates:
+            continue
+        targets: list[int] = []
+        if match.group("method"):
+            receiver = match.group("recv")
+            if receiver in ("self", "Self"):
+                if caller_container is not None:
+                    targets = [
+                        candidate["id"]
+                        for candidate in candidates
+                        if function_containers.get(candidate["id"])
+                        == caller_container
+                    ]
+            else:
+                method_candidates = [
+                    candidate
+                    for candidate in candidates
+                    if function_containers.get(candidate["id"]) is not None
+                ]
+                if len(method_candidates) == 1:
+                    targets = [method_candidates[0]["id"]]
+        elif match.group("assoc"):
+            path = re.sub(r"\s+", "", match.group("path")).lstrip(":")
+            segments = path.split("::") if path else []
+            last = segments[-1] if segments else ""
+            if last == "Self":
+                if caller_container is not None:
+                    targets = [
+                        candidate["id"]
+                        for candidate in candidates
+                        if function_containers.get(candidate["id"])
+                        == caller_container
+                    ]
+            elif last == "self":
+                free = [
+                    candidate["id"]
+                    for candidate in candidates
+                    if function_containers.get(candidate["id"]) is None
+                ]
+                if len(free) == 1:
+                    targets = free
+            elif path != "o3k_host_command":
+                matched: list[int] = []
+                for candidate in candidates:
+                    container_id = function_containers.get(candidate["id"])
+                    if container_id is None:
+                        continue
+                    header = containers_by_id[container_id]["header"]
+                    if re.search(rf"\b{re.escape(last)}\b", header):
+                        matched.append(candidate["id"])
+                targets = matched
+        else:
+            free = [
+                candidate["id"]
+                for candidate in candidates
+                if function_containers.get(candidate["id"]) is None
+            ]
+            if len(free) == 1:
+                targets = free
+        if targets:
+            open_paren = base + match.end() - 1
+            resolved.append((open_paren, targets))
+    return resolved
+
+
+def _direct_helper_patterns(code: str) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    helper_names = _bounded_helper_names(code)
+    qualified = re.compile(r"o3k_host_command\s*::\s*run\w*\s*\(")
+    bare_alt = _alias_alternation(helper_names) if helper_names else "(?!)"
+    bare = re.compile(rf"(?<![A-Za-z0-9_.:])(?:{bare_alt})\s*\(")
+    return qualified, bare
+
+
+def _routed_function_ids(
+    code: str,
+    functions: list[dict],
+    calls_by_function: dict[int, list[tuple[int, list[int]]]] | None = None,
+) -> set[int]:
+    if calls_by_function is None:
+        containers = _rust_container_spans(code)
+        function_containers = _function_containers(functions, containers)
+        containers_by_id = {container["id"]: container for container in containers}
+        functions_by_name: dict[str, list[dict]] = defaultdict(list)
+        for function in functions:
+            functions_by_name[function["name"]].append(function)
+        calls_by_function = {}
+        for function in functions:
+            calls_by_function[function["id"]] = _call_occurrences(
+                code,
+                function,
+                functions,
+                functions_by_name,
+                function_containers,
+                containers_by_id,
+            )
+    qualified, bare = _direct_helper_patterns(code)
+    routed: set[int] = set()
+    for function in functions:
+        body = _own_body_code(code, function, functions)
+        if qualified.search(body) or bare.search(body):
+            routed.add(function["id"])
     changed = True
     while changed:
         changed = False
         for function in functions:
-            if function["name"] in bounded:
+            if function["id"] in routed:
                 continue
-            body = bodies[id(function)]
-            for candidate in bounded:
-                if candidate == function["name"]:
-                    continue
-                call_pattern = re.compile(
-                    rf"(?:\bself\s*\.\s*|\bSelf\s*::\s*|(?<![A-Za-z0-9_.]))"
-                    rf"{re.escape(candidate)}\s*\("
-                )
-                if call_pattern.search(body):
-                    bounded.add(function["name"])
+            for _paren, targets in calls_by_function.get(function["id"], []):
+                if any(
+                    target in routed and target != function["id"]
+                    for target in targets
+                ):
+                    routed.add(function["id"])
                     changed = True
                     break
-    return bounded
+    return routed
+
+
+def _first_argument_span(code: str, open_paren: int) -> tuple[int, int]:
+    stack = ["("]
+    start = open_paren + 1
+    index = start
+    while index < len(code):
+        character = code[index]
+        if character in "([{":
+            stack.append(character)
+        elif character in ")]}":
+            if len(stack) == 1:
+                return start, index
+            stack.pop()
+        elif character == "," and len(stack) == 1:
+            return start, index
+        index += 1
+    return start, len(code)
+
+
+def _identifier_in(text: str, name: str) -> bool:
+    return re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", text) is not None
+
+
+def _construction_flows_to_bounded(
+    code: str,
+    function: dict,
+    construction_offset: int,
+    functions: list[dict],
+    routed_ids: set[int],
+    calls_by_function: dict[int, list[tuple[int, list[int]]]],
+    bindings: list[tuple[str, int, int]],
+) -> bool:
+    qualified, bare = _direct_helper_patterns(code)
+    body = _own_body_code(code, function, functions)
+    base = function["body_start"]
+    sink_parens: set[int] = set()
+    for match in qualified.finditer(body):
+        sink_parens.add(base + match.end() - 1)
+    for match in bare.finditer(body):
+        sink_parens.add(base + match.end() - 1)
+    for open_paren, targets in calls_by_function.get(function["id"], []):
+        if any(
+            target in routed_ids and target != function["id"]
+            for target in targets
+        ):
+            sink_parens.add(open_paren)
+    for open_paren in sorted(sink_parens):
+        arg_start, arg_end = _first_argument_span(code, open_paren)
+        if arg_start <= construction_offset < arg_end:
+            return True
+    variables: set[str] = set()
+    for name, init_start, init_end in bindings:
+        if init_start <= construction_offset < init_end:
+            variables.add(name)
+    if not variables:
+        return False
+    changed = True
+    while changed:
+        changed = False
+        for name, init_start, init_end in bindings:
+            if name in variables:
+                continue
+            initializer = code[init_start:init_end]
+            if any(_identifier_in(initializer, variable) for variable in variables):
+                variables.add(name)
+                changed = True
+    for open_paren in sorted(sink_parens):
+        if open_paren <= construction_offset:
+            continue
+        arg_start, arg_end = _first_argument_span(code, open_paren)
+        first_argument = code[arg_start:arg_end]
+        if any(_identifier_in(first_argument, variable) for variable in variables):
+            return True
+    return False
+
+
+def _bounded_function_names(code: str, functions: list[dict]) -> set[str]:
+    """Return unambiguous names of helper-routed functions.
+
+    A name is returned only when every function with that name that constructs
+    a Command routes that construction through the bounded helper flow or a
+    Command-returning builder. This keeps a bounded method from masking a
+    same-named trait/default or free function with a raw construction.
+    """
+    routed = _routed_function_ids(code, functions)
+    containers = _rust_container_spans(code)
+    function_containers = _function_containers(functions, containers)
+    containers_by_id = {container["id"]: container for container in containers}
+    functions_by_name: dict[str, list[dict]] = defaultdict(list)
+    for function in functions:
+        functions_by_name[function["name"]].append(function)
+    calls_by_function = {
+        function["id"]: _call_occurrences(
+            code,
+            function,
+            functions,
+            functions_by_name,
+            function_containers,
+            containers_by_id,
+        )
+        for function in functions
+    }
+    bindings_by_function = {
+        function["id"]: _local_bindings(code, function, functions)
+        for function in functions
+    }
+    aliases = _host_command_aliases(code) | {"Command"}
+    alias_alt = _alias_alternation(aliases)
+    construction_pattern = _host_command_construction_pattern(code)
+    bounded_ids: set[int] = set()
+    blocked_names: set[str] = set()
+    for function in functions:
+        builder = (
+            re.search(
+                rf"->\s*[^;{{]*\b(?:{alias_alt})\b",
+                function["return_text"],
+            )
+            is not None
+        )
+        clean = function["id"] in routed
+        for match in construction_pattern.finditer(code):
+            if _enclosing_function(functions, match.start()) is not function:
+                continue
+            if builder:
+                continue
+            if not _construction_flows_to_bounded(
+                code,
+                function,
+                match.start(),
+                functions,
+                routed,
+                calls_by_function,
+                bindings_by_function[function["id"]],
+            ):
+                clean = False
+                blocked_names.add(function["name"])
+                break
+        if clean:
+            bounded_ids.add(function["id"])
+    return {
+        function["name"]
+        for function in functions
+        if function["id"] in bounded_ids and function["name"] not in blocked_names
+    }
+
+
+def _long_lived_marker_lines(production_lines: tuple[str, ...]) -> list[int]:
+    comments = rust_comments(production_lines)
+    return sorted(
+        line_number
+        for line_number, text in comments.items()
+        if LONG_LIVED_PROCESS_MARKER in text
+    )
+
+
+def _reserve_long_lived_marker(
+    rel: str,
+    function: dict | None,
+    line_number: int,
+    marker_lines: list[int],
+    used_markers: set[int],
+) -> int | None:
+    if function is None:
+        return None
+    allowed_functions = LONG_LIVED_PROCESS_EXCEPTIONS.get(rel)
+    if not allowed_functions or function["name"] not in allowed_functions:
+        return None
+    candidates = [
+        marker_line
+        for marker_line in marker_lines
+        if marker_line not in used_markers
+        and function["start_line"] <= marker_line <= line_number
+        and line_number - marker_line <= LONG_LIVED_PROCESS_MARKER_WINDOW_LINES
+    ]
+    if not candidates:
+        return None
+    chosen = max(candidates)
+    used_markers.add(chosen)
+    return chosen
 
 
 def _long_lived_exception_allowed(
@@ -530,18 +1043,17 @@ def _long_lived_exception_allowed(
     function: dict | None,
     line_number: int,
     production_lines: tuple[str, ...],
+    used_markers: set[int] | None = None,
 ) -> bool:
-    if function is None:
-        return False
-    allowed_functions = LONG_LIVED_PROCESS_EXCEPTIONS.get(rel)
-    if not allowed_functions or function["name"] not in allowed_functions:
-        return False
-    window_start = max(
-        function["start_line"],
-        line_number - LONG_LIVED_PROCESS_MARKER_WINDOW_LINES,
+    marker_lines = _long_lived_marker_lines(production_lines)
+    if used_markers is None:
+        used_markers = set()
+    return (
+        _reserve_long_lived_marker(
+            rel, function, line_number, marker_lines, used_markers
+        )
+        is not None
     )
-    window = "\n".join(production_lines[window_start - 1 : line_number])
-    return LONG_LIVED_PROCESS_MARKER in window
 
 
 def check_host_command_boundary(files: list[Path]) -> list[str]:
@@ -614,51 +1126,100 @@ def check_host_command_boundary(files: list[Path]) -> list[str]:
         if _path_is_or_below(rel, BOUNDED_HOST_COMMAND_PATH):
             continue
 
-        functions = _rust_function_spans(code)
-        bounded_functions = _bounded_function_names(code, functions)
         aliases = _host_command_aliases(code) | {"Command"}
-        alias_alt = "|".join(
-            re.escape(alias) for alias in sorted(aliases, key=len, reverse=True)
-        )
-
-        # Approved adapters may construct argv-only Commands, but must not
-        # invoke raw process terminal APIs directly. A long-lived process may
-        # opt out only inside a documented exception file/function with the
-        # explicit marker attached near the lifecycle call.
-        for match in _direct_process_lifecycle_matches(code):
-            line_number = _match_lines(code, match).start
-            function = _enclosing_function(functions, match.start())
-            if _long_lived_exception_allowed(
-                rel, function, line_number, production_lines
-            ):
-                continue
-            errors.append(
-                f"HOST EXECUTION ARCHITECTURE VIOLATION: {rel}:{line_number}\n"
-                "  command: direct process lifecycle call outside bounded host-command helper\n"
-                f"  code: {match.group(0).strip()}\n"
-                "  Use crates/o3k-host-command (timeout, bounded output, kill/reap, "
-                "redacted errors), or document a long-lived process exception."
-            )
-
-        # Each production Command construction must be in a function that
-        # routes to a bounded host-command helper (directly or through an
-        # approved wrapper), a builder returning Command, or a documented
-        # long-lived exception. A single helper reference elsewhere in the file
-        # must not exempt unrelated constructions.
+        alias_alt = _alias_alternation(aliases)
         construction_pattern = _host_command_construction_pattern(code)
-        for match in construction_pattern.finditer(code):
+        lifecycle_events = [
+            (match.start(), 0, "lifecycle", match)
+            for match in _direct_process_lifecycle_matches(code)
+        ]
+        construction_events = [
+            (match.start(), 1, "construction", match)
+            for match in construction_pattern.finditer(code)
+        ]
+        events = sorted(
+            lifecycle_events + construction_events,
+            key=lambda item: (item[0], item[1]),
+        )
+        if not events:
+            continue
+        functions = _rust_function_spans(code)
+        containers = _rust_container_spans(code)
+        function_containers = _function_containers(functions, containers)
+        containers_by_id = {container["id"]: container for container in containers}
+        functions_by_name: dict[str, list[dict]] = defaultdict(list)
+        for function in functions:
+            functions_by_name[function["name"]].append(function)
+        calls_by_function = {
+            function["id"]: _call_occurrences(
+                code,
+                function,
+                functions,
+                functions_by_name,
+                function_containers,
+                containers_by_id,
+            )
+            for function in functions
+        }
+        routed_ids = _routed_function_ids(code, functions, calls_by_function)
+        bindings_by_function = (
+            {
+                function["id"]: _local_bindings(code, function, functions)
+                for function in functions
+            }
+            if construction_events
+            else {}
+        )
+        marker_lines = (
+            _long_lived_marker_lines(production_lines)
+            if rel in LONG_LIVED_PROCESS_EXCEPTIONS
+            else []
+        )
+        used_markers: set[int] = set()
+
+        for offset, _order, kind, match in events:
             line_number = _match_lines(code, match).start
-            function = _enclosing_function(functions, match.start())
-            if function is not None:
-                if function["name"] in bounded_functions:
-                    continue
-                if re.search(
-                    rf"->\s*[^;{{]*\b(?:{alias_alt})\b",
-                    function["return_text"],
+            function = _enclosing_function(functions, offset)
+            if kind == "lifecycle":
+                if (
+                    _reserve_long_lived_marker(
+                        rel, function, line_number, marker_lines, used_markers
+                    )
+                    is not None
                 ):
                     continue
-            if _long_lived_exception_allowed(
-                rel, function, line_number, production_lines
+                errors.append(
+                    f"HOST EXECUTION ARCHITECTURE VIOLATION: {rel}:{line_number}\n"
+                    "  command: direct process lifecycle call outside bounded host-command helper\n"
+                    f"  code: {match.group(0).strip()}\n"
+                    "  Use crates/o3k-host-command (timeout, bounded output, kill/reap, "
+                    "redacted errors), or document a long-lived process exception."
+                )
+                continue
+
+            if function is not None:
+                builder = (
+                    re.search(
+                        rf"->\s*[^;{{]*\b(?:{alias_alt})\b",
+                        function["return_text"],
+                    )
+                    is not None
+                )
+                if builder or _construction_flows_to_bounded(
+                    code,
+                    function,
+                    offset,
+                    functions,
+                    routed_ids,
+                    calls_by_function,
+                    bindings_by_function[function["id"]],
+                ):
+                    continue
+            if (
+                _reserve_long_lived_marker(
+                    rel, function, line_number, marker_lines, used_markers
+                )
+                is not None
             ):
                 continue
             errors.append(

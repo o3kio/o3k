@@ -3,8 +3,13 @@
 //! This crate is the single place that owns the process lifecycle safety
 //! properties required for host tool calls:
 //!
-//! - a hard deadline governing the entire operation (spawn, stdin delivery,
-//!   stdout/stderr drain, wait, and bounded kill/reap);
+//! - a deadline governing spawn, stdin delivery, stdout/stderr drain, and wait;
+//!   deadline expiry triggers process-group kill and a bounded reap rather
+//!   than a strict return-by-deadline guarantee, so the call may return after
+//!   the deadline while bounded cleanup (up to the `REAP_GRACE` window of
+//!   200 ms, plus normal poll/scheduling latency) completes;
+//! - transient `ETXTBSY` spawn failures are retried with a small bounded
+//!   backoff, while all other spawn errors are returned immediately;
 //! - bounded concurrent capture of stdout and stderr so a child cannot block
 //!   on a full pipe or exhaust memory;
 //! - bounded stdin delivery with an explicit input-size limit;
@@ -17,7 +22,9 @@
 //! On Unix (the supported host-command platform) pipes are non-blocking and
 //! driven by a single `poll(2)` loop in the calling thread: there are no
 //! output-reader threads to join after a timeout, the process group is killed
-//! on expiry, and the child is reaped with a bounded wait. A streaming stdin
+//! on expiry, and the child is reaped with a bounded wait that may extend past
+//! the deadline by the bounded `REAP_GRACE` cleanup window (200 ms, plus
+//! normal poll/scheduling latency). A streaming stdin
 //! reader is pumped by a detached helper thread because an arbitrary
 //! [`Read`] implementation can block; on timeout that thread is asked to stop
 //! and detached, never joined unboundedly, and the pipe fd remains owned by
@@ -67,12 +74,19 @@ const STREAM_POLL_QUANTUM: Duration = Duration::from_millis(5);
 const REAP_GRACE: Duration = Duration::from_millis(200);
 #[cfg(unix)]
 const REAP_POLL: Duration = Duration::from_millis(1);
+#[cfg(unix)]
+const SPAWN_RETRY_ATTEMPTS: usize = 16;
+#[cfg(unix)]
+const SPAWN_RETRY_MAX_BACKOFF: Duration = Duration::from_millis(8);
 
 /// Per-invocation execution bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommandLimits {
-    /// Hard deadline for the whole operation. Values above [`MAX_TIMEOUT`]
-    /// are clamped.
+    /// Deadline for the operation. Expiry triggers process-group kill and a
+    /// bounded reap rather than a strict return-by-deadline guarantee; the
+    /// call may return after this deadline while bounded cleanup runs (up to
+    /// the `REAP_GRACE` window of 200 ms plus poll/scheduling latency). Values
+    /// above [`MAX_TIMEOUT`] are clamped.
     pub timeout: Duration,
     /// Maximum captured bytes for each of stdout and stderr.
     pub max_output_bytes: usize,
@@ -268,8 +282,10 @@ fn input_error_from_io(error: io::Error) -> BoundedCommandError {
 /// process group so a timeout or output-limit abort also terminates descendants
 /// that might otherwise keep pipes open. A descendant that escapes the process
 /// group can keep a pipe open, but the supervisor closes its own pipe ends,
-/// kills and reaps the child with a bounded wait, and still returns by the
-/// deadline.
+/// kills and reaps the child with a bounded wait. Deadline expiry triggers that
+/// kill/reap; it is not a strict return-by-deadline guarantee because bounded
+/// cleanup may add up to the `REAP_GRACE` window (200 ms plus normal
+/// poll/scheduling latency) after the deadline.
 pub fn run(command: &mut Command, limits: CommandLimits) -> Result<Output, BoundedCommandError> {
     run_inner(command, None, limits, None)
 }
@@ -277,10 +293,12 @@ pub fn run(command: &mut Command, limits: CommandLimits) -> Result<Output, Bound
 /// Runs `command` like [`run`], aborting with
 /// [`BoundedCommandErrorKind::Cancelled`] when `cancelled` becomes `true`.
 ///
-/// Cancellation is observed within the poll quantum and goes through the same
-/// process-group kill and bounded reap path as a timeout. This is useful for
-/// callers that run host commands inside an abortable task and need the child
-/// terminated when the task's ownership ends.
+/// If `cancelled` is already `true` on entry the call returns
+/// [`BoundedCommandErrorKind::Cancelled`] before touching or spawning the child.
+/// Otherwise cancellation is observed within the poll quantum and goes through
+/// the same process-group kill and bounded reap path as a timeout. This is
+/// useful for callers that run host commands inside an abortable task and need
+/// the child terminated when the task's ownership ends.
 pub fn run_cancellable(
     command: &mut Command,
     limits: CommandLimits,
@@ -295,7 +313,10 @@ pub fn run_cancellable(
 /// [`CommandLimits::max_input_bytes`] the call fails without spawning with
 /// [`BoundedCommandErrorKind::InputLimit`]. Bytes are written non-blockingly
 /// while stdout and stderr are drained in the same event loop, so a child that
-/// stops reading cannot deadlock the caller past the deadline.
+/// stops reading cannot deadlock the caller indefinitely. Deadline expiry
+/// triggers process-group kill and a bounded reap rather than a strict
+/// return-by-deadline guarantee, so the return may include up to the bounded
+/// `REAP_GRACE` cleanup window (200 ms plus normal poll/scheduling latency).
 pub fn run_with_input(
     command: &mut Command,
     input: &[u8],
@@ -316,9 +337,10 @@ pub fn run_with_input(
 /// Because an arbitrary [`Read`] implementation may block indefinitely inside
 /// `read`, a timeout can detach the reader thread until that `read` call
 /// returns. The child process group, stdout/stderr pipes, and stdin pipe are
-/// still closed, killed/reaped, and returned promptly by the deadline; the
-/// detached thread holds no child pipe descriptor and is never joined
-/// unboundedly.
+/// still closed and killed/reaped; deadline expiry triggers that kill/reap and
+/// the return may follow the deadline by the bounded `REAP_GRACE` cleanup
+/// window (200 ms plus normal poll/scheduling latency). The detached thread
+/// holds no child pipe descriptor and is never joined unboundedly.
 pub fn run_with_stdin<R>(
     command: &mut Command,
     input: R,
@@ -354,6 +376,9 @@ fn run_inner(
 ) -> Result<Output, BoundedCommandError> {
     use std::os::unix::process::CommandExt as _;
 
+    if cancellation_requested(cancelled) {
+        return Err(cancelled_error());
+    }
     if let Some(Input::Bytes(bytes)) = &input
         && bytes.len() > limits.max_input_bytes
     {
@@ -368,8 +393,7 @@ fn run_inner(
         command.stdin(Stdio::null());
     }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let child = command
-        .spawn()
+    let child = spawn_child(command)
         .map_err(|error| BoundedCommandError::new(BoundedCommandErrorKind::Spawn, error.kind()))?;
     let mut process = ChildProcess::new(child);
 
@@ -424,6 +448,36 @@ fn run_inner(
         (Ok(output), _) => Ok(output),
         (Err(primary), Ok(())) => Err(primary),
         (Err(_), Err(cleanup_error)) => Err(cleanup_error),
+    }
+}
+
+/// Spawn a preconfigured child, retrying only transient `ETXTBSY` failures
+/// with a small bounded backoff. Freshly written executable fixtures can
+/// briefly report `ETXTBSY` when another descriptor still has the script open
+/// for writing; all other spawn errors are returned immediately.
+#[cfg(unix)]
+fn spawn_child(command: &mut Command) -> io::Result<Child> {
+    retry_busy_spawn(|| command.spawn())
+}
+
+#[cfg(unix)]
+fn retry_busy_spawn(mut spawn: impl FnMut() -> io::Result<Child>) -> io::Result<Child> {
+    let busy_error = rustix::io::Errno::TXTBSY.raw_os_error();
+    let mut backoff = Duration::from_millis(1);
+    let mut attempt = 0;
+    loop {
+        match spawn() {
+            Ok(child) => return Ok(child),
+            Err(error)
+                if error.raw_os_error() == Some(busy_error)
+                    && attempt + 1 < SPAWN_RETRY_ATTEMPTS =>
+            {
+                thread::sleep(backoff);
+                backoff = (backoff * 2).min(SPAWN_RETRY_MAX_BACKOFF);
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
     }
 }
 
@@ -1277,5 +1331,171 @@ mod tests {
             "elapsed {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn spawn_retry_is_limited_to_transient_etxtbsy() {
+        let mut attempts = 0;
+        let error = retry_busy_spawn(|| {
+            attempts += 1;
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "not transient",
+            ))
+        })
+        .expect_err("non-ETXTBSY spawn failure must surface immediately");
+        assert_eq!(attempts, 1);
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+
+        let mut attempts = 0;
+        let mut child = retry_busy_spawn(|| {
+            attempts += 1;
+            if attempts < 3 {
+                Err(io::Error::from_raw_os_error(
+                    rustix::io::Errno::TXTBSY.raw_os_error(),
+                ))
+            } else {
+                Command::new("/bin/true").spawn()
+            }
+        })
+        .expect("transient ETXTBSY retries and then spawns");
+        assert_eq!(attempts, 3);
+        let _ = child.wait();
+
+        let mut attempts = 0;
+        let error = retry_busy_spawn(|| {
+            attempts += 1;
+            Err(io::Error::from_raw_os_error(
+                rustix::io::Errno::TXTBSY.raw_os_error(),
+            ))
+        })
+        .expect_err("persistent ETXTBSY must stop after the bounded attempt budget");
+        assert_eq!(attempts, SPAWN_RETRY_ATTEMPTS);
+        assert_eq!(
+            error.raw_os_error(),
+            Some(rustix::io::Errno::TXTBSY.raw_os_error())
+        );
+    }
+
+    #[test]
+    fn executing_a_script_while_a_write_handle_is_open_retries_until_released() {
+        use std::{
+            fs,
+            os::unix::fs::PermissionsExt,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "o3k-host-command-spawn-retry-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let script = dir.join("fake.sh");
+        fs::write(&script, "#!/bin/sh\nprintf ok\n").expect("script");
+        let mut permissions = fs::metadata(&script).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&script, permissions).expect("permissions");
+        let write_handle = fs::OpenOptions::new()
+            .write(true)
+            .open(&script)
+            .expect("hold write handle");
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(30));
+            drop(write_handle);
+        });
+        let mut command = Command::new(&script);
+        let output = run(
+            &mut command,
+            CommandLimits::new(Duration::from_secs(2), 4096),
+        )
+        .expect("spawn succeeds after ETXTBSY clears");
+        release.join().expect("release thread");
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"ok");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn already_cancelled_call_does_not_spawn_child() {
+        use std::{
+            fs,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "o3k-host-command-cancel-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let marker = dir.join("spawned");
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", &format!(": > '{}'", marker.display())]);
+        let cancelled = AtomicBool::new(true);
+        let limits = CommandLimits::new(Duration::from_secs(1), 4096);
+        let error = run_cancellable(&mut command, limits, &cancelled)
+            .expect_err("pre-cancelled call must fail");
+        assert!(error.is_cancelled());
+
+        let mut missing = Command::new("/nonexistent/o3k-host-command-pre-cancel");
+        let error = run_cancellable(&mut missing, limits, &cancelled)
+            .expect_err("pre-cancelled call must not attempt spawn");
+        assert!(
+            error.is_cancelled(),
+            "pre-cancelled call must return Cancelled before spawn errors are possible"
+        );
+        thread::sleep(Duration::from_millis(20));
+        assert!(
+            !marker.exists(),
+            "pre-cancelled command must not start a child process"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn oversized_byte_input_fails_without_spawning_child() {
+        use std::{
+            fs,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "o3k-host-command-input-limit-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let marker = dir.join("spawned");
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", &format!(": > '{}'", marker.display())]);
+        let limits = CommandLimits::new(Duration::from_secs(1), 4096).with_max_input(4);
+        let error = run_with_input(&mut command, b"oversized", limits)
+            .expect_err("oversized byte input must fail before spawn");
+        assert_eq!(error.kind(), BoundedCommandErrorKind::InputLimit);
+
+        let mut missing = Command::new("/nonexistent/o3k-host-command-input-limit");
+        let error = run_with_input(&mut missing, b"oversized", limits)
+            .expect_err("input limit must be enforced before spawn");
+        assert_eq!(
+            error.kind(),
+            BoundedCommandErrorKind::InputLimit,
+            "input-limit failure must not be replaceable by a spawn error"
+        );
+        thread::sleep(Duration::from_millis(20));
+        assert!(
+            !marker.exists(),
+            "input-limit failure must not start a child process"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

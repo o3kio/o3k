@@ -27,19 +27,29 @@ real-host, edge-fleet, datacenter, or product-profile evidence.
 
 1. **Shared bounded helper is the production boundary.** Request/response host
    commands run through `crates/o3k-host-command` (`run`, `run_with_input`,
-   `run_with_stdin`, `run_cancellable`): argv-only execution, a hard deadline
-   governing spawn through bounded kill/reap, process-group SIGKILL plus
-   wait/reap on timeout or cancellation, bounded concurrent stdout/stderr
-   capture, bounded stdin delivery, and typed redacted errors. The
-   maintainability guard rejects direct process lifecycle calls (including
-   `try_wait`, `kill`, `exec`, and UFCS forms) in approved production adapters
-   unless they route through the helper. Each `Command` construction must be
-   in a function that reaches the helper, a `Command`-returning builder, or a
-   documented exception. The only current production exception is the
-   `DnsmasqSupervisor` serving process in
+   `run_with_stdin`, `run_cancellable`): argv-only execution, a deadline governing
+   spawn, stdin delivery, stdout/stderr drain, and wait, process-group SIGKILL
+   plus bounded wait/reap triggered on deadline expiry or cancellation,
+   bounded concurrent stdout/stderr capture, bounded stdin delivery, and typed
+   redacted errors. Deadline expiry triggers the bounded kill/reap path; it is
+   not a strict return-by-deadline guarantee, because reaping may extend the
+   return by the bounded `REAP_GRACE` cleanup window (200 ms plus normal
+   poll/scheduling latency) after the deadline. Transient `ETXTBSY` spawn
+   failures are retried with a small bounded backoff; all other spawn errors
+   are returned immediately. An already cancelled `run_cancellable` call
+   returns `Cancelled` before touching or spawning the child. The
+   maintainability guard rejects direct process
+   lifecycle calls (including `try_wait`, `kill`, `exec`, UFCS forms, and
+   `Command`/`Child`/`CommandExt` import aliases) in approved production
+   adapters unless they route through the helper. Each `Command` construction
+   must be in the flow that reaches the helper, a `Command`-returning builder,
+   or a documented exception; another helper call in the same function does not
+   exempt an unrelated raw construction. The only current production exception
+   is the `DnsmasqSupervisor` serving process in
    `crates/o3k-dhcp/src/lib.rs` (`is_running`, `stop`, `launch`), which owns a
    long-lived daemon lifecycle rather than a bounded request/response command
-   and carries the exception marker attached to each allowed lifecycle call.
+   and carries a real comment exception marker attached to each allowed
+   construction and lifecycle call (one marker per call; strings do not count).
 2. **Keep bounded argv tools for the current flat and fabric network scope.**
    Do not add a netlink implementation now, and do not rewrite the external
    `o3kio/fabric` crate. The measured baseline does not demonstrate a
