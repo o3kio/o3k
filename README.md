@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-f59e0b" />
+  <img alt="Status: Early Access qualification" src="https://img.shields.io/badge/status-Early%20Access%20qualification-f59e0b" />
   <img alt="Implementation: Rust" src="https://img.shields.io/badge/implementation-Rust-111827" />
   <img alt="Kubernetes target" src="https://img.shields.io/badge/Kubernetes-first--class%20target-326ce5" />
   <img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache--2.0-3b82f6" />
@@ -229,36 +229,33 @@ Multi-site/fleet/federation may later provide a common management plane, but it
 must not destroy local site autonomy or turn an unreliable WAN into the local
 cloud's correctness boundary.
 
-## One-line TestLab install (alpha)
+## Historical alpha TestLab installer (not current)
 
-On a clean Ubuntu 24.04 or Debian 12 x86_64 VM:
+The earlier `v0.2.0-alpha.2` libvirt TestLab alpha installer is superseded
+and recorded here as historical only:
 
-```bash
-curl -sfL https://get.o3k.io | sudo sh -
-```
+> **Not the current release or Early Access installer.** There is no current
+> supported public release and no Early Access (`v0.4.1`) release. The legacy
+> `v0.2.0-alpha.2` public GitHub prerelease (published 2026-08-15) is
+> superseded, test-use-only, and not a current support claim. The
+> `v0.2.0-alpha.*` track is not current maturity and must not be installed or
+> advertised as a supported release. `v0.4.1-rc.N` candidates are
+> qualification-only, and customer deployment is prohibited until the exact
+> authenticated release passes the SPEC-0052 acceptance gate and the owner
+> approves release publication
+> ([ADR-0191](docs/adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md),
+> [ADR-0196](docs/adr/ADR-0196-owner-directed-ea-security-review-gate-removal.md),
+> [SPEC-0052](docs/specs/SPEC-0052-early-access-profile-and-acceptance.md)).
 
-`get.o3k.io` is only a convenience redirect to the official GitHub Release
-asset. The canonical direct alpha URL is:
-
-```bash
-curl -sfL https://github.com/o3kio/o3k/releases/download/v0.2.0-alpha.2/install.sh | sudo sh -
-```
-
-The future stable URL will be
-`https://github.com/o3kio/o3k/releases/latest/download/install.sh` —
-it is **not** the alpha source and must not be used before a stable release
-exists.
-
-The installer is pinned to its own release: it installs the verified
-`v0.2.0-alpha.2` release bundle, bootstraps the libvirt TestLab (`test-vm`
-ACTIVE, console verified), and writes client credentials to
-`/etc/o3k/admin-openrc` and `/etc/o3k/clouds.yaml` — the admin password is
-never printed.
-
-**Supported:** Ubuntu 24.04 x86_64, Debian 12 x86_64, libvirt TestLab alpha.
-Version pinning and the dev/test overrides (`O3K_VERSION`,
-`O3K_RELEASE_BASE`), credentials, idempotent re-run, uninstall/purge, and
-troubleshooting: [docs/INSTALLER.md](docs/INSTALLER.md).
+The historical alpha path used the `get.o3k.io` convenience redirect, the
+`v0.2.0-alpha.2` release bundle, and Ubuntu 24.04 / Debian 12 x86_64 hosts
+with the libvirt TestLab alpha profile; those historical claims are not a
+current support statement. The gated Early Access installation contract and
+exact-artifact command are documented in
+[docs/INSTALLER.md](docs/INSTALLER.md) and
+[docs/operator/EARLY_ACCESS.md](docs/operator/EARLY_ACCESS.md); an install
+command is usable only after an authenticated Early Access release is
+published.
 
 **Not claimed:** production, HA, Kubernetes HA, full OpenStack parity,
 arbitrary datacenter scale, multi-region, live migration, ARM/RHEL/etc.
