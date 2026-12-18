@@ -260,7 +260,7 @@ def _write_temp(dir_fd, temporary, data, mode):
 
 def write_exclusive_atomic(path, data, mode=0o600):
     dir_fd, name, chain = open_parent(path)
-    temporary = ".o3k-tmp-" + os.urandom(12).hex()
+    temporary = name + ".tmp-" + os.urandom(12).hex()
     try:
         try:
             os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
@@ -287,7 +287,7 @@ def write_exclusive_atomic(path, data, mode=0o600):
 
 def replace_atomic(path, data, mode=0o600):
     dir_fd, name, chain = open_parent(path)
-    temporary = ".o3k-replace-" + os.urandom(12).hex()
+    temporary = name + ".tmp-" + os.urandom(12).hex()
     try:
         before_st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
         if (not stat.S_ISREG(before_st.st_mode) or before_st.st_nlink != 1
@@ -1011,7 +1011,7 @@ def cmd_projection_publish(args):
             raise
         gid = EGID
     dir_fd, name, chain = open_parent(scope_path)
-    temporary = ".o3k-scope-tmp-" + os.urandom(12).hex()
+    temporary = name + ".tmp-" + os.urandom(12).hex()
     try:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
         fd = os.open(temporary, flags, 0o600, dir_fd=dir_fd)
@@ -2643,31 +2643,71 @@ o3k_check_storage_admission() {
   local mode="$1" root="$2" vg="$3" pool="$4" namespace="$5" path
   local projection="$root/storage/o3k-storage-scope-v1.json"
   local transaction="$root/storage/.transaction/o3k-storage-transaction"
+  local identity="$root/installation-identity.json"
+  local local_key="$root/installation-local.key"
+  local key="$root/storage/ownership.key"
+  local env="$root/storage/o3k-storage.env"
+  local ledger="$root/.o3k-config-files"
   if [[ "$mode" == fresh ]]; then
-    for path in "$root/installation-identity.json" "$root/installation-local.key" \
-      "$root/storage/ownership.key" \
-      "$root/storage/o3k-storage.env" "$root/storage/o3k-storage-scope-v1.json" \
+    for path in "$identity" "$local_key" "$key" "$env" "$projection" \
       "$root/storage/.transaction"; do
       [[ -e "$path" || -L "$path" ]] && { echo "pre-existing storage identity transaction blocks fresh admission: $path" >&2; return 2; }
     done
     return 0
   fi
   [[ "$mode" == existing || "$mode" == interrupted ]] || return 2
-  for path in "$root/installation-identity.json" "$root/installation-local.key" \
-    "$root/storage/ownership.key" "$root/storage/o3k-storage.env" "$root/.o3k-config-files"; do
-    [[ -f "$path" && ! -L "$path" ]] || { echo "incomplete storage ownership state: $path" >&2; return 2; }
-  done
+  local require_ledger=1
+  if [[ "$mode" == existing ]]; then
+    for path in "$identity" "$local_key" "$key" "$env" "$ledger"; do
+      [[ -f "$path" && ! -L "$path" ]] || { echo "incomplete storage ownership state: $path" >&2; return 2; }
+    done
+  else
+    # An interrupted transaction may precede identity/key, environment, or
+    # configuration-ledger publication. Any state that is present must still be
+    # a regular non-symlink file, identity/key publication must be paired, and
+    # the caller proves present paths are owned by the transaction marker.
+    for path in "$identity" "$local_key" "$key" "$env" "$ledger"; do
+      if [[ -e "$path" || -L "$path" ]]; then
+        [[ -f "$path" && ! -L "$path" ]] || {
+          echo "incomplete storage ownership state: $path" >&2
+          return 2
+        }
+      fi
+    done
+    { [[ -f "$identity" && -f "$local_key" ]] ||
+      [[ ! -e "$identity" && ! -e "$local_key" ]]; } || {
+      echo "incomplete storage ownership state: identity/local-key publication is partial" >&2
+      return 2
+    }
+    if [[ -e "$identity" || -L "$identity" || -e "$key" || -L "$key" ]]; then
+      [[ -f "$identity" && ! -L "$identity" && -f "$key" && ! -L "$key" ]] || {
+        echo "incomplete storage ownership state: identity/key publication is partial" >&2
+        return 2
+      }
+    fi
+    if [[ -e "$env" || -L "$env" ]]; then
+      [[ -f "$key" && ! -L "$key" && -f "$identity" && ! -L "$identity" ]] || {
+        echo "incomplete storage ownership state: $env" >&2
+        return 2
+      }
+    fi
+    if [[ ! -e "$ledger" && ! -L "$ledger" ]]; then
+      require_ledger=0
+    fi
+  fi
   local identity_output identity_values=() installation_id site_id artifact
-  identity_output="$(o3k_storage_identity_values "$root/installation-identity.json")" || {
-    echo "installation identity is malformed or unverified" >&2; return 2;
-  }
-  mapfile -t identity_values <<<"$identity_output"
-  [[ "${#identity_values[@]}" == 3 ]] || return 2
-  installation_id="${identity_values[0]}"
-  site_id="${identity_values[1]}"
-  artifact="${identity_values[2]}"
-  o3k_storage_py scope-digest "$root/installation-identity.json" \
-    "$root/storage/ownership.key" "$namespace" storage >/dev/null || return 2
+  if [[ -e "$identity" || -L "$identity" || -e "$key" || -L "$key" ]]; then
+    [[ -f "$identity" && ! -L "$identity" && -f "$key" && ! -L "$key" ]] || return 2
+    identity_output="$(o3k_storage_identity_values "$identity")" || {
+      echo "installation identity is malformed or unverified" >&2; return 2;
+    }
+    mapfile -t identity_values <<<"$identity_output"
+    [[ "${#identity_values[@]}" == 3 ]] || return 2
+    installation_id="${identity_values[0]}"
+    site_id="${identity_values[1]}"
+    artifact="${identity_values[2]}"
+    o3k_storage_py scope-digest "$identity" "$key" "$namespace" storage >/dev/null || return 2
+  fi
   local transaction_arg=""
   if [[ "$mode" == existing ]]; then
     [[ -f "$projection" && ! -L "$projection" ]] || {
@@ -2684,12 +2724,13 @@ o3k_check_storage_admission() {
     [[ -f "$transaction" && ! -L "$transaction" ]] || return 2
     transaction_arg="$transaction"
   fi
-  python3 - "$root/installation-identity.json" "$root/.o3k-config-files" "$root" "$vg" "$pool" "$namespace" "$mode" <<'PY' || return 2
-import hashlib, json, os, pathlib, re, sys
+  python3 - "$identity" "$ledger" "$root" "$vg" "$pool" "$namespace" "$mode" "$require_ledger" <<'PY' || return 2
+import hashlib, json, pathlib, re, sys
 identity = pathlib.Path(sys.argv[1])
 ledger = pathlib.Path(sys.argv[2])
 root = pathlib.Path(sys.argv[3])
 vg, pool, namespace, mode = sys.argv[4:8]
+require_ledger = sys.argv[8] == '1'
 def unique_object(pairs):
     result = {}
     for key, item in pairs:
@@ -2697,74 +2738,87 @@ def unique_object(pairs):
             raise ValueError('duplicate installation identity key')
         result[key] = item
     return result
-try:
-    value = json.loads(identity.read_text(), object_pairs_hook=unique_object)
-except (OSError, ValueError) as error:
-    raise SystemExit(f'malformed installation identity: {error}')
-payload = value.get('payload') if isinstance(value, dict) else None
-if not isinstance(payload, dict) or not isinstance(payload.get('installation_id'), str) or not payload['installation_id']:
-    raise SystemExit('installation identity lacks installation_id')
-env_lines = (root / 'storage/o3k-storage.env').read_text().splitlines()
-env_values = {}
-for line in env_lines:
-    if not re.fullmatch(r'[A-Z][A-Z0-9_]*=[^\r\n\0]*', line):
-        raise SystemExit('malformed storage environment line')
-    key, value = line.split('=', 1)
-    if key in env_values:
-        raise SystemExit(f'duplicate storage environment binding: {key}')
-    env_values[key] = value
-expected = {
-    'O3K_STORAGE_VOLUME_GROUP': vg,
-    'O3K_STORAGE_THIN_POOL': pool,
-    'O3K_STORAGE_NAMESPACE': namespace,
-    'O3K_STORAGE_OWNERSHIP_KEY_FILE': str(root / 'storage/ownership.key'),
-    'O3K_STORAGE_INSTALLATION_ID_FILE': str(identity),
-}
-for key, expected_value in expected.items():
-    if env_values.get(key) != expected_value:
-        raise SystemExit(f'storage binding mismatch: {key}')
-rows = {}
-for line in ledger.read_text().splitlines():
-    parts = line.split('\t')
-    if (len(parts) != 3 or parts[0] not in ('o3k-config-file-v1', 'o3k-config-file-v2')
-            or not re.fullmatch(r'[A-Za-z0-9._/-]+', parts[1])
-            or parts[1].startswith('/') or parts[1].endswith('/')
-            or any(component in ('', '.', '..') for component in parts[1].split('/'))
-            or not re.fullmatch(r'[0-9a-f]{64}', parts[2])):
-        raise SystemExit('malformed configuration ownership ledger')
-    if parts[0] == 'o3k-config-file-v2' and parts[1] not in (
-            'storage/o3k-storage.env', 'o3kd.env', 'o3k-compute.env'):
-        raise SystemExit('v2 ledger entry is not an epoch configuration')
-    if parts[1] in rows:
-        raise SystemExit(f'duplicate ledger entry: {parts[1]}')
-    rows[parts[1]] = (parts[0], parts[2])
-required = ['installation-identity.json', 'storage/ownership.key', 'storage/o3k-storage.env']
-projection_rel = 'storage/o3k-storage-scope-v1.json'
-if mode == 'existing' or (root / projection_rel).exists():
-    required.append(projection_rel)
-for rel in required:
-    record = rows.get(rel)
-    if record is None:
-        raise SystemExit(f'ledger mismatch: {rel}')
-    marker, expected_digest = record
-    content = (root / rel).read_bytes()
-    if marker == 'o3k-config-file-v2' and rel == 'storage/o3k-storage.env':
-        key = b'O3K_STORAGE_AGENT_EPOCH='
-        lines = []
-        matches = 0
-        for line in content.splitlines(keepends=True):
-            if line.rstrip(b'\r\n').startswith(key):
-                value = line.rstrip(b'\r\n')[len(key):].decode('ascii', 'strict')
-                if not re.fullmatch(r'[A-Za-z0-9_-]+', value):
-                    raise SystemExit(f'malformed storage epoch: {rel}')
-                matches += 1
-                line = key + b'<epoch>\n'
-            lines.append(line)
-        if matches != 1:
-            raise SystemExit(f'malformed storage epoch configuration: {rel}')
-        content = b''.join(lines)
-    if hashlib.sha256(content).hexdigest() != expected_digest:
-        raise SystemExit(f'ledger mismatch: {rel}')
+if identity.exists():
+    try:
+        value = json.loads(identity.read_text(), object_pairs_hook=unique_object)
+    except (OSError, ValueError) as error:
+        raise SystemExit(f'malformed installation identity: {error}')
+    payload = value.get('payload') if isinstance(value, dict) else None
+    if not isinstance(payload, dict) or not isinstance(payload.get('installation_id'), str) or not payload['installation_id']:
+        raise SystemExit('installation identity lacks installation_id')
+env_path = root / 'storage/o3k-storage.env'
+if env_path.exists():
+    env_lines = env_path.read_text().splitlines()
+    env_values = {}
+    for line in env_lines:
+        if not re.fullmatch(r'[A-Z][A-Z0-9_]*=[^\r\n\0]*', line):
+            raise SystemExit('malformed storage environment line')
+        key, value = line.split('=', 1)
+        if key in env_values:
+            raise SystemExit(f'duplicate storage environment binding: {key}')
+        env_values[key] = value
+    expected = {
+        'O3K_STORAGE_VOLUME_GROUP': vg,
+        'O3K_STORAGE_THIN_POOL': pool,
+        'O3K_STORAGE_NAMESPACE': namespace,
+        'O3K_STORAGE_OWNERSHIP_KEY_FILE': str(root / 'storage/ownership.key'),
+        'O3K_STORAGE_INSTALLATION_ID_FILE': str(identity),
+    }
+    for key, expected_value in expected.items():
+        if env_values.get(key) != expected_value:
+            raise SystemExit(f'storage binding mismatch: {key}')
+if require_ledger:
+    rows = {}
+    for line in ledger.read_text().splitlines():
+        parts = line.split('\t')
+        if (len(parts) != 3 or parts[0] not in ('o3k-config-file-v1', 'o3k-config-file-v2')
+                or not re.fullmatch(r'[A-Za-z0-9._/-]+', parts[1])
+                or parts[1].startswith('/') or parts[1].endswith('/')
+                or any(component in ('', '.', '..') for component in parts[1].split('/'))
+                or not re.fullmatch(r'[0-9a-f]{64}', parts[2])):
+            raise SystemExit('malformed configuration ownership ledger')
+        if parts[0] == 'o3k-config-file-v2' and parts[1] not in (
+                'storage/o3k-storage.env', 'o3kd.env', 'o3k-compute.env'):
+            raise SystemExit('v2 ledger entry is not an epoch configuration')
+        if parts[1] in rows:
+            raise SystemExit(f'duplicate ledger entry: {parts[1]}')
+        rows[parts[1]] = (parts[0], parts[2])
+    projection_rel = 'storage/o3k-storage-scope-v1.json'
+    required = ['installation-identity.json', 'storage/ownership.key', 'storage/o3k-storage.env']
+    if mode == 'existing' or (root / projection_rel).exists():
+        required.append(projection_rel)
+    if mode == 'interrupted':
+        required = [rel for rel in required if (root / rel).exists()]
+    for rel in required:
+        record = rows.get(rel)
+        if record is None:
+            raise SystemExit(f'ledger mismatch: {rel}')
+        marker, expected_digest = record
+        content = (root / rel).read_bytes()
+        if marker == 'o3k-config-file-v2' and rel == 'storage/o3k-storage.env':
+            key = b'O3K_STORAGE_AGENT_EPOCH='
+            lines = []
+            matches = 0
+            for line in content.splitlines(keepends=True):
+                if line.rstrip(b'\r\n').startswith(key):
+                    value = line.rstrip(b'\r\n')[len(key):].decode('ascii', 'strict')
+                    if not re.fullmatch(r'[A-Za-z0-9_-]+', value):
+                        raise SystemExit(f'malformed storage epoch: {rel}')
+                    matches += 1
+                    line = key + b'<epoch>\n'
+                lines.append(line)
+            if matches != 1:
+                raise SystemExit(f'malformed storage epoch configuration: {rel}')
+            content = b''.join(lines)
+        if hashlib.sha256(content).hexdigest() != expected_digest:
+            raise SystemExit(f'ledger mismatch: {rel}')
+    for rel in rows:
+        if rel in required:
+            continue
+        if rel in ('installation-identity.json', 'storage/ownership.key', 'storage/o3k-storage.env', projection_rel):
+            if (root / rel).exists():
+                continue
+            raise SystemExit(f'ledger mismatch: {rel}')
 PY
   if [[ -n "$transaction_arg" || -e "$projection" || -L "$projection" ]]; then
     o3k_storage_scope_projection_validate "$projection" \
@@ -2773,6 +2827,8 @@ PY
   fi
 }
 
+# Caller-supplied interruption seam (install.sh maps this to its deterministic
+# fault injection; isolated tests may define it to model process termination).
 o3k_storage_fault() {
   if declare -F storage_fault_phase >/dev/null 2>&1; then
     storage_fault_phase "$1"

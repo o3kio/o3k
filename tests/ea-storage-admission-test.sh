@@ -233,6 +233,31 @@ reset_bad_tx
 sed -i '/^phase=disk-selected$/d' "$bad_tx"
 printf 'unknown=value\n' >>"$bad_tx"
 if validate_bad_tx; then exit 1; fi
+# Atomic-publication helper temporaries left inside the transaction directory
+# remain fail-closed for readers: only exact final records are listed.
+for leftover_temp in \
+  o3k-storage-transaction.tmp-0123456789abcdef01234567 \
+  attempt-0123456789abcdef.intent.tmp-0123456789abcdef01234567 \
+  attempt-0123456789abcdef.record.tmp-0123456789abcdef01234567 \
+  .o3k-tmp-0123456789abcdef01234567 \
+  .o3k-replace-0123456789abcdef01234567 \
+  .o3k-scope-tmp-0123456789abcdef01234567 \
+  .o3k-tmp-nothex; do
+  reset_bad_tx
+  printf 'partial-publication\n' >"$bad_dir/$leftover_temp"
+  if validate_bad_tx 2>/dev/null; then
+    echo "transaction reader accepted leftover helper temp: $leftover_temp" >&2
+    exit 1
+  fi
+  [[ -f "$bad_dir/$leftover_temp" ]]
+  rm -- "$bad_dir/$leftover_temp"
+done
+# The intentionally ignored rebuild-audit temporary remains readable so purge
+# and interrupted rebuild recovery can classify it without adopting it.
+reset_bad_tx
+printf '{"result":"started"}\n' >"$bad_dir/.o3k-rebuild-audit-tmp-0123456789abcdef01234567"
+validate_bad_tx
+rm -- "$bad_dir/.o3k-rebuild-audit-tmp-0123456789abcdef01234567"
 rm -rf "$temporary/bad-config"
 grep -Fqx "artifact_sha256=$ARTIFACT" "$transaction"
 

@@ -4,16 +4,145 @@
 # and by the isolated fault-injection contract; it must not perform work when
 # executed directly.
 o3k_transaction_reject_publication_temps() {
-  local final temporary found=0
+  local final temporary directory base name suffix found=0
+  local -A reported=()
+  o3k_reject_publication_temp() {
+    if [[ -z "${reported[$1]:-}" ]]; then
+      reported["$1"]=1
+      echo "unpublished Early Access installation state blocks retry: $1" >&2
+      found=1
+    fi
+  }
   for final in "$@"; do
     [[ -n "$final" ]] || return 1
+    directory="${final%/*}"
+    if [[ "$directory" == "$final" ]]; then
+      directory='.'
+    fi
+    base="${final##*/}"
     for temporary in "$final".tmp-*; do
       [[ -e "$temporary" || -L "$temporary" ]] || continue
-      echo "unpublished Early Access installation state blocks retry: $temporary" >&2
-      found=1
+      o3k_reject_publication_temp "$temporary"
     done
+    # Exact legacy helper publication temporaries in the target directory.
+    # Only the precise random-name grammar is rejected so unrelated
+    # similarly-named operator files are never treated as installation state.
+    for temporary in "$directory"/.o3k-tmp-* "$directory"/.o3k-replace-* \
+      "$directory"/.o3k-scope-tmp-*; do
+      [[ -e "$temporary" || -L "$temporary" ]] || continue
+      name="${temporary##*/}"
+      if [[ "$name" =~ ^\.o3k-(tmp|replace|scope-tmp)-[0-9a-f]{24}$ ]]; then
+        o3k_reject_publication_temp "$temporary"
+      fi
+    done
+    case "$base" in
+      installation-identity.json|installation-local.key)
+        for temporary in "$directory/.${base}."*.tmp; do
+          [[ -e "$temporary" || -L "$temporary" ]] || continue
+          name="${temporary##*/}"
+          suffix="${name#.${base}.}"
+          suffix="${suffix%.tmp}"
+          if [[ "$suffix" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ ]]; then
+            o3k_reject_publication_temp "$temporary"
+          fi
+        done
+        ;;
+      doctor-profile.json)
+        for temporary in "$directory"/.doctor-profile.*; do
+          [[ -e "$temporary" || -L "$temporary" ]] || continue
+          name="${temporary##*/}"
+          if [[ "$name" =~ ^\.doctor-profile\.[A-Za-z0-9]{6}$ ]]; then
+            o3k_reject_publication_temp "$temporary"
+          fi
+        done
+        ;;
+      compute-client-ca.pem)
+        for temporary in "$directory"/.compute-client-ca.*; do
+          [[ -e "$temporary" || -L "$temporary" ]] || continue
+          name="${temporary##*/}"
+          if [[ "$name" =~ ^\.compute-client-ca\.[A-Za-z0-9]{6}$ ]]; then
+            o3k_reject_publication_temp "$temporary"
+          fi
+        done
+        ;;
+      o3k-storage.env|o3kd.env|o3k-compute.env|o3k-network.env)
+        for temporary in "$directory/.${base}."* "$directory/${base}.tmp."*; do
+          [[ -e "$temporary" || -L "$temporary" ]] || continue
+          name="${temporary##*/}"
+          if [[ "$name" == ".${base}."* ]]; then
+            suffix="${name#.${base}.}"
+            [[ "$suffix" =~ ^[a-z0-9_]{8}$ ]] || continue
+            o3k_reject_publication_temp "$temporary"
+          elif [[ "$name" == "${base}.tmp."* ]]; then
+            suffix="${name#${base}.tmp.}"
+            [[ "$suffix" =~ ^[0-9]+$ ]] || continue
+            o3k_reject_publication_temp "$temporary"
+          fi
+        done
+        ;;
+      release-manifest.json)
+        for temporary in "$directory"/.o3k-release-manifest.*; do
+          [[ -e "$temporary" || -L "$temporary" ]] || continue
+          name="${temporary##*/}"
+          if [[ "$name" =~ ^\.o3k-release-manifest\.[A-Za-z0-9]{6}$ ]]; then
+            o3k_reject_publication_temp "$temporary"
+          fi
+        done
+        ;;
+    esac
+    case "$base" in
+      o3k-storage.env|o3kd.env|o3k-compute.env)
+        for temporary in "$directory"/.epoch.*; do
+          [[ -e "$temporary" || -L "$temporary" ]] || continue
+          name="${temporary##*/}"
+          if [[ "$name" =~ ^\.epoch\.[A-Za-z0-9]{6}$ ]]; then
+            o3k_reject_publication_temp "$temporary"
+          fi
+        done
+        ;;
+    esac
+    if [[ "$base" == ".transaction" || "$base" == "o3k-storage-transaction" || "${directory##*/}" == ".transaction" ]]; then
+      local scan_dir="$directory"
+      if [[ "$base" == ".transaction" ]]; then
+        scan_dir="$final"
+      fi
+      for temporary in "$scan_dir"/attempt-*.tmp-*; do
+        [[ -e "$temporary" || -L "$temporary" ]] || continue
+        name="${temporary##*/}"
+        if [[ "$name" =~ ^attempt-[0-9a-f]{16}\.(intent|record)\.tmp-.+$ ]]; then
+          o3k_reject_publication_temp "$temporary"
+        fi
+      done
+    fi
   done
   [[ "$found" == 0 ]]
+}
+
+# All Early Access publication targets whose sibling temporaries must block
+# fresh, interrupted, and completed admission before any mutation.
+o3k_transaction_reject_installer_publication_temps() {
+  local prefix="$1" config_dir="$2"
+  local lvm_dropin="${3:-/etc/systemd/system/o3k-storage.service.d/lvm-devices.conf}"
+  local -a targets=(
+    "$prefix/share/o3k/.o3k-install-transaction"
+    "$prefix/share/o3k/.o3k-installed"
+    "$prefix/share/o3k/release-manifest.json"
+    "$config_dir/.o3k-config-files"
+    "$config_dir/installation-identity.json"
+    "$config_dir/installation-local.key"
+    "$config_dir/storage/ownership.key"
+    "$config_dir/storage/o3k-storage.env"
+    "$config_dir/storage/o3k-storage-scope-v1.json"
+    "$config_dir/storage/.transaction"
+    "$config_dir/storage/.transaction/o3k-storage-transaction"
+    "$config_dir/o3kd.env"
+    "$config_dir/o3k-compute.env"
+    "$config_dir/o3k-network.env"
+    "$config_dir/doctor-profile.json"
+    "$config_dir/ea/compute-client-ca.pem"
+    "$lvm_dropin"
+  )
+  o3k_transaction_reject_publication_temps "${targets[@]}"
 }
 
 o3k_transaction_validate() {

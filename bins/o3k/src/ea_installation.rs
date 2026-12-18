@@ -62,13 +62,17 @@ impl<'de> Deserialize<'de> for UniqueManifest {
     }
 }
 
+fn publication_temp_name(name: &str) -> String {
+    format!("{name}.tmp-{}", uuid::Uuid::new_v4())
+}
+
 fn publish_new_file(
     directory: &fs::File,
     name: &str,
     bytes: &[u8],
     mode: u32,
 ) -> Result<(), &'static str> {
-    let temporary = format!(".{name}.{}.tmp", uuid::Uuid::new_v4());
+    let temporary = publication_temp_name(name);
     let result = (|| {
         let fd = openat(
             directory.as_fd(),
@@ -550,6 +554,24 @@ mod tests {
         assert_eq!(
             verify_envelope(&envelope, &wrong_anchor),
             Err("Early Access installation identity signature is invalid")
+        );
+    }
+
+    #[test]
+    fn publication_temp_names_stay_adjacent_to_the_final_name() {
+        let first = publication_temp_name("installation-identity.json");
+        let second = publication_temp_name("installation-identity.json");
+        assert_ne!(first, second);
+        let suffix = first
+            .strip_prefix("installation-identity.json.tmp-")
+            .expect("publication temp keeps final basename prefix");
+        assert!(!suffix.starts_with('.'));
+        assert!(is_uuid(suffix));
+        assert_eq!(
+            uuid::Uuid::parse_str(suffix)
+                .expect("publication temp suffix is a UUID")
+                .get_version_num(),
+            4
         );
     }
 
