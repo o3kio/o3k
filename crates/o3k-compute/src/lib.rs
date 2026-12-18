@@ -62,26 +62,30 @@ pub use attachment::AttachmentOrchestrator;
 
 /// Test-only fault pause (issue #87): sleeps the configured duration when the
 /// named env var is set. Absent, empty, non-numeric, or zero values are no-ops;
-/// production configuration never sets these variables.
-fn test_fault_pause_ms(name: &str, env_var: &str) {
-    test_fault_pause_ms_with(name, test_fault_pause_ms_value(std::env::var(env_var).ok()));
+/// production configuration never sets these variables. The pause is async so
+/// a configured test pause never blocks a Tokio worker thread.
+#[cfg(any(test, feature = "fault-injection"))]
+async fn test_fault_pause_ms(name: &str, env_var: &str) {
+    test_fault_pause_ms_with(name, test_fault_pause_ms_value(std::env::var(env_var).ok())).await;
 }
 
 /// The unconditional half of `test_fault_pause_ms`, split out so a caller can
 /// inject the pause value and tests can exercise the failpoint seam without
 /// mutating the process environment.
-fn test_fault_pause_ms_with(name: &str, ms: Option<u64>) {
+#[cfg(any(test, feature = "fault-injection"))]
+async fn test_fault_pause_ms_with(name: &str, ms: Option<u64>) {
     let Some(ms) = ms else {
         return;
     };
     tracing::warn!(pause_ms = ms, "test-only fault pause {} engaged", name);
-    std::thread::sleep(std::time::Duration::from_millis(ms));
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
     tracing::warn!(pause_ms = ms, "test-only fault pause {} released", name);
 }
 
 /// Async endpoint-release fault pause. Keeping the runtime schedulable lets
 /// concurrent repair/replay and unrelated DB-backed requests contend with the
 /// held serialization boundary while the crash window is open.
+#[cfg(any(test, feature = "fault-injection"))]
 async fn test_fault_pause_async_with(name: &str, ms: Option<u64>) {
     let Some(ms) = ms else {
         return;
@@ -91,6 +95,7 @@ async fn test_fault_pause_async_with(name: &str, ms: Option<u64>) {
     tracing::warn!(pause_ms = ms, "test-only fault pause {} released", name);
 }
 
+#[cfg(any(test, feature = "fault-injection"))]
 async fn test_fault_pause_until_release_file(name: &str) -> Result<(), crate::ComputeError> {
     let Some(path) = std::env::var_os("O3K_TEST_FAULT_PAUSE_BEFORE_ENDPOINT_RELEASE_RELEASE_FILE")
         .map(std::path::PathBuf::from)
@@ -129,6 +134,7 @@ async fn test_fault_pause_until_release_file(name: &str) -> Result<(), crate::Co
 /// targeted server when a target is configured.  The protected #1035 journey
 /// arms the daemon before a delete is dispatched, so unrelated terminal
 /// projections/replays must not consume the one crash window first.
+#[cfg(any(test, feature = "fault-injection"))]
 pub(crate) async fn test_fault_pause_async_for_resource(
     name: &str,
     ms: Option<u64>,
@@ -146,6 +152,7 @@ pub(crate) async fn test_fault_pause_async_for_resource(
     Ok(())
 }
 
+#[cfg(any(test, feature = "fault-injection"))]
 fn test_fault_target_matches(
     raw_target: Option<&std::ffi::OsStr>,
     resource_id: Option<uuid::Uuid>,
@@ -173,6 +180,7 @@ fn test_fault_target_matches(
 /// The checkpoint path is the phase boundary.  Once the repair sweep publishes
 /// it, replay is allowed to resume and normal production behavior is restored
 /// even though the replacement process inherited its environment at startup.
+#[cfg(any(test, feature = "fault-injection"))]
 fn test_fault_suppress_terminal_delete_release_matches(
     raw_target: Option<&std::ffi::OsStr>,
     raw_run: Option<&std::ffi::OsStr>,
@@ -206,6 +214,7 @@ fn test_fault_suppress_terminal_delete_release_matches(
 /// Validate the checkpoint that ends the replay-suppression window.  Merely
 /// seeing a file at the expected path is not sufficient: a stale or foreign
 /// marker must not re-enable endpoint release for the current crash target.
+#[cfg(any(test, feature = "fault-injection"))]
 fn test_fault_checkpoint_matches_current_run(
     path: &std::path::Path,
     resource_id: uuid::Uuid,
@@ -240,6 +249,7 @@ fn test_fault_checkpoint_matches_current_run(
     )
 }
 
+#[cfg(any(test, feature = "fault-injection"))]
 fn test_fault_checkpoint_document_matches(
     checkpoint: &serde_json::Value,
     resource_id: uuid::Uuid,
@@ -309,6 +319,7 @@ fn test_fault_checkpoint_document_matches(
 
 /// Runtime wrapper for [`test_fault_suppress_terminal_delete_release_matches`].
 /// This only reads test-only environment and never changes production behavior.
+#[cfg(any(test, feature = "fault-injection"))]
 pub(crate) fn test_fault_suppress_terminal_delete_release(resource_id: uuid::Uuid) -> bool {
     let checkpoint_published = std::env::var_os("O3K_TEST_FAULT_ORPHAN_REPAIR_CHECKPOINT_FILE")
         .map(std::path::PathBuf::from)
@@ -322,12 +333,14 @@ pub(crate) fn test_fault_suppress_terminal_delete_release(resource_id: uuid::Uui
     )
 }
 
+#[cfg(any(test, feature = "fault-injection"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TestFaultCheckpointDisposition {
     Inactive,
     PublishedAndReleased,
 }
 
+#[cfg(any(test, feature = "fault-injection"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TestFaultCheckpointPublicationFailure {
     step: &'static str,
@@ -335,6 +348,7 @@ pub(crate) struct TestFaultCheckpointPublicationFailure {
     errno: Option<i32>,
 }
 
+#[cfg(any(test, feature = "fault-injection"))]
 impl std::fmt::Display for TestFaultCheckpointPublicationFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Keep the event's human-readable reason bounded and path-free.  The
@@ -344,6 +358,7 @@ impl std::fmt::Display for TestFaultCheckpointPublicationFailure {
     }
 }
 
+#[cfg(any(test, feature = "fault-injection"))]
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub(crate) enum TestFaultCheckpointError {
     #[error("targeted orphan checkpoint configuration is invalid: {0}")]
@@ -358,6 +373,7 @@ pub(crate) enum TestFaultCheckpointError {
     PreconditionMissing,
 }
 
+#[cfg(any(test, feature = "fault-injection"))]
 impl TestFaultCheckpointError {
     pub(crate) fn failure_step(&self) -> &'static str {
         match self {
@@ -390,6 +406,7 @@ impl TestFaultCheckpointError {
     }
 }
 
+#[cfg(any(test, feature = "fault-injection"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TestFaultCheckpointConfig {
     checkpoint_path: std::path::PathBuf,
@@ -401,6 +418,7 @@ struct TestFaultCheckpointConfig {
     lock_timeout: Duration,
 }
 
+#[cfg(any(test, feature = "fault-injection"))]
 fn test_fault_checkpoint_config_from_values(
     checkpoint_path: Option<&std::ffi::OsStr>,
     target_server_id: Option<&str>,
@@ -481,6 +499,7 @@ fn test_fault_checkpoint_config_from_values(
     }))
 }
 
+#[cfg(any(test, feature = "fault-injection"))]
 fn test_fault_checkpoint_config_from_env()
 -> Result<Option<TestFaultCheckpointConfig>, TestFaultCheckpointError> {
     let target_server = std::env::var("O3K_TEST_FAULT_ORPHAN_REPAIR_TARGET_SERVER_ID").ok();
@@ -499,6 +518,7 @@ fn test_fault_checkpoint_config_from_env()
     )
 }
 
+#[cfg(any(test, feature = "fault-injection"))]
 fn test_fault_checkpoint_publication_failure(
     step: &'static str,
     error: std::io::Error,
@@ -519,6 +539,7 @@ fn test_fault_checkpoint_publication_failure(
     })
 }
 
+#[cfg(any(test, feature = "fault-injection"))]
 fn test_fault_checkpoint_publication_failure_text(
     step: &'static str,
     kind: &'static str,
@@ -530,12 +551,14 @@ fn test_fault_checkpoint_publication_failure_text(
     })
 }
 
+#[cfg(any(test, feature = "fault-injection"))]
 pub(crate) fn test_fault_orphan_checkpoint_validate_configuration()
 -> Result<(), TestFaultCheckpointError> {
     let _ = test_fault_checkpoint_config_from_env()?;
     Ok(())
 }
 
+#[cfg(any(test, feature = "fault-injection"))]
 fn test_fault_checkpoint_publish(
     config: &TestFaultCheckpointConfig,
     server_id: Uuid,
@@ -672,6 +695,7 @@ fn test_fault_checkpoint_publish(
     Ok(())
 }
 
+#[cfg(any(test, feature = "fault-injection"))]
 async fn test_fault_checkpoint_wait_for_release(
     config: &TestFaultCheckpointConfig,
 ) -> Result<(), TestFaultCheckpointError> {
@@ -687,6 +711,7 @@ async fn test_fault_checkpoint_wait_for_release(
     }
 }
 
+#[cfg(any(test, feature = "fault-injection"))]
 pub(crate) async fn test_fault_orphan_checkpoint_and_wait(
     server_id: uuid::Uuid,
     project_id: &str,
@@ -726,6 +751,7 @@ pub(crate) async fn test_fault_orphan_checkpoint_and_wait(
 
 /// Parse/guard half of `test_fault_pause_ms`; split out so the no-op
 /// conditions can be unit-tested without sleeping.
+#[cfg(any(test, feature = "fault-injection"))]
 fn test_fault_pause_ms_value(raw: Option<String>) -> Option<u64> {
     let raw = raw?;
     let Ok(ms) = raw.parse::<u64>() else {
@@ -735,6 +761,103 @@ fn test_fault_pause_ms_value(raw: Option<String>) -> Option<u64> {
         return None;
     }
     Some(ms)
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+pub(crate) fn test_fault_pause_before_endpoint_release_ms() -> Option<u64> {
+    test_fault_pause_ms_value(std::env::var("O3K_TEST_FAULT_PAUSE_BEFORE_ENDPOINT_RELEASE_MS").ok())
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+pub(crate) fn test_fault_orphan_repair_run_id() -> Option<String> {
+    std::env::var("O3K_TEST_FAULT_ORPHAN_REPAIR_RUN_ID").ok()
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+pub(crate) async fn test_fault_pause_after_placement_commit() {
+    test_fault_pause_ms(
+        "after-placement-commit",
+        "O3K_TEST_FAULT_PAUSE_AFTER_PLACEMENT_COMMIT_MS",
+    )
+    .await;
+}
+
+/// No-op stubs for release/production builds without the `fault-injection`
+/// feature. No test environment variable names or fault behavior are compiled
+/// into these builds.
+#[cfg(not(any(test, feature = "fault-injection")))]
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TestFaultCheckpointDisposition {
+    Inactive,
+    PublishedAndReleased,
+}
+
+#[cfg(not(any(test, feature = "fault-injection")))]
+#[allow(dead_code)]
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[error("fault injection is disabled in this build")]
+pub(crate) enum TestFaultCheckpointError {
+    Disabled,
+}
+
+#[cfg(not(any(test, feature = "fault-injection")))]
+impl TestFaultCheckpointError {
+    pub(crate) fn failure_step(&self) -> &'static str {
+        "disabled"
+    }
+
+    pub(crate) fn failure_kind(&self) -> &'static str {
+        "disabled"
+    }
+
+    pub(crate) fn failure_errno(&self) -> Option<i32> {
+        None
+    }
+}
+
+#[cfg(not(any(test, feature = "fault-injection")))]
+pub(crate) async fn test_fault_pause_async_for_resource(
+    _name: &str,
+    _ms: Option<u64>,
+    _resource_id: Option<uuid::Uuid>,
+) -> Result<(), crate::ComputeError> {
+    Ok(())
+}
+
+#[cfg(not(any(test, feature = "fault-injection")))]
+pub(crate) fn test_fault_suppress_terminal_delete_release(_resource_id: uuid::Uuid) -> bool {
+    false
+}
+
+#[cfg(not(any(test, feature = "fault-injection")))]
+pub(crate) fn test_fault_pause_before_endpoint_release_ms() -> Option<u64> {
+    None
+}
+
+#[cfg(not(any(test, feature = "fault-injection")))]
+pub(crate) fn test_fault_orphan_repair_run_id() -> Option<String> {
+    None
+}
+
+#[cfg(not(any(test, feature = "fault-injection")))]
+pub(crate) async fn test_fault_pause_after_placement_commit() {}
+
+#[cfg(not(any(test, feature = "fault-injection")))]
+pub(crate) fn test_fault_orphan_checkpoint_validate_configuration()
+-> Result<(), TestFaultCheckpointError> {
+    Ok(())
+}
+
+#[cfg(not(any(test, feature = "fault-injection")))]
+pub(crate) async fn test_fault_orphan_checkpoint_and_wait(
+    _server_id: uuid::Uuid,
+    _project_id: &str,
+    _endpoint_id: &str,
+    _binding_state: Option<&str>,
+    _live_reference_absent: bool,
+) -> Result<TestFaultCheckpointDisposition, TestFaultCheckpointError> {
+    Ok(TestFaultCheckpointDisposition::Inactive)
 }
 
 pub mod types;

@@ -1038,7 +1038,14 @@ pub fn expected_backup_executor_from(
 pub async fn build_composition(
     config: o3k_config::Config,
 ) -> Result<Composition, Box<dyn std::error::Error>> {
-    let startup_guard = acquire_startup_guard(&config.data_dir, config.database_backend)?;
+    let data_dir = config.data_dir.clone();
+    let backend = config.database_backend;
+    let startup_guard = tokio::task::spawn_blocking(move || {
+        acquire_startup_guard(&data_dir, backend).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| std::io::Error::other(format!("startup guard task failed: {error}")))?
+    .map_err(std::io::Error::other)?;
     build_composition_with_guard(config, startup_guard).await
 }
 

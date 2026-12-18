@@ -27,6 +27,11 @@ pub async fn acquire_shared_postgres_test_database_lock(
 }
 
 /// Validate a database before any destructive PostgreSQL test operation.
+///
+/// The environment-policy guard is compiled only for tests and evidence builds
+/// that explicitly enable `fault-injection`. Release/default builds fail
+/// closed and contain neither the guard env name nor destructive behavior.
+#[cfg(any(test, feature = "fault-injection"))]
 pub fn assert_destructive_postgres_test_database(database_url: &str) -> Result<(), String> {
     let options: sqlx::postgres::PgConnectOptions = database_url
         .parse()
@@ -35,6 +40,15 @@ pub fn assert_destructive_postgres_test_database(database_url: &str) -> Result<(
         "O3K_TEST_DATABASE_PURPOSE must identify the destructive test database".to_owned()
     })?;
     assert_destructive_postgres_test_database_name(options.get_database().unwrap_or(""), &purpose)
+}
+
+#[cfg(not(any(test, feature = "fault-injection")))]
+pub fn assert_destructive_postgres_test_database(_database_url: &str) -> Result<(), String> {
+    Err(
+        "destructive PostgreSQL test helpers are disabled in this build; enable the \
+         fault-injection feature for test or evidence builds"
+            .to_owned(),
+    )
 }
 
 pub fn assert_destructive_postgres_test_database_name(

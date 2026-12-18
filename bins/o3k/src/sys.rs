@@ -89,6 +89,22 @@ pub(crate) fn run_bounded_with_timeout(
     }
 }
 
+/// Async variant of [`run_bounded_with_timeout`] that isolates the polling
+/// sleep on the blocking thread pool instead of stalling a Tokio worker.
+pub(crate) async fn run_bounded_with_timeout_async(
+    mut command: Command,
+    timeout: Duration,
+) -> std::io::Result<CommandOutcome> {
+    tokio::task::spawn_blocking(move || run_bounded_with_timeout(&mut command, timeout))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+/// Async variant of [`run_bounded`] for async trait methods.
+async fn run_bounded_async(command: Command) -> std::io::Result<CommandOutcome> {
+    run_bounded_with_timeout_async(command, COMMAND_TIMEOUT).await
+}
+
 /// Runs `systemctl` through the shared bounded host-execution adapter.
 /// Callers remain responsible for authorization and verifying postconditions.
 #[cfg(all(target_os = "linux", feature = "a10-process-test-hooks"))]
@@ -157,7 +173,7 @@ impl SystemExec {
     async fn systemctl_is_active_inner(&self, unit: &str) -> UnitState {
         let mut command = Command::new("systemctl");
         command.args(["is-active", unit]);
-        match run_bounded(&mut command) {
+        match run_bounded_async(command).await {
             Ok(outcome) if !outcome.completed => UnitState::Unknown,
             Ok(outcome) if outcome.output.status.success() => UnitState::Active,
             Ok(outcome) => match outcome.output.status.code() {
@@ -205,7 +221,7 @@ impl SystemExec {
     /// build lacks `-G`); the control-identity probe keeps no extra groups
     /// so a granted connection still means a boundary breach.
     async fn virsh_uri_inner(&self, user: Option<&str>) -> Result<String, String> {
-        let mut command = if self.is_root {
+        let command = if self.is_root {
             let Some(user) = user else {
                 return self.virsh_uri_inner_unprivileged().await;
             };
@@ -228,7 +244,7 @@ impl SystemExec {
         } else {
             return self.virsh_uri_inner_unprivileged().await;
         };
-        match run_bounded(&mut command) {
+        match run_bounded_async(command).await {
             Ok(outcome) if !outcome.completed => Err("virsh timed out".to_owned()),
             Ok(outcome) if outcome.output.status.success() => {
                 Ok(String::from_utf8_lossy(&outcome.output.stdout)
@@ -247,7 +263,7 @@ impl SystemExec {
     async fn virsh_uri_inner_unprivileged(&self) -> Result<String, String> {
         let mut command = Command::new("virsh");
         command.args(["-c", "qemu:///system", "uri"]);
-        match run_bounded(&mut command) {
+        match run_bounded_async(command).await {
             Ok(outcome) if !outcome.completed => Err("virsh timed out".to_owned()),
             Ok(outcome) if outcome.output.status.success() => {
                 Ok(String::from_utf8_lossy(&outcome.output.stdout)
@@ -266,7 +282,7 @@ impl SystemExec {
     async fn virsh_list_names_inner(&self) -> Result<Vec<String>, String> {
         let mut command = Command::new("virsh");
         command.args(["-c", "qemu:///system", "list", "--all", "--name"]);
-        match run_bounded(&mut command) {
+        match run_bounded_async(command).await {
             Ok(outcome) if !outcome.completed => Err("virsh timed out".to_owned()),
             Ok(outcome) if outcome.output.status.success() => {
                 let text = String::from_utf8_lossy(&outcome.output.stdout);
@@ -289,7 +305,7 @@ impl SystemExec {
     async fn ip_link_names_inner(&self) -> Result<Vec<String>, String> {
         let mut command = Command::new("ip");
         command.args(["-o", "link", "show"]);
-        match run_bounded(&mut command) {
+        match run_bounded_async(command).await {
             Ok(outcome) if !outcome.completed => Err("ip command timed out".to_owned()),
             Ok(outcome) if outcome.output.status.success() => {
                 let text = String::from_utf8_lossy(&outcome.output.stdout);
@@ -320,7 +336,7 @@ impl SystemExec {
     async fn df_avail_kib_inner(&self, path: &Path) -> Result<u64, String> {
         let mut command = Command::new("df");
         command.args(["-Pk", &path.display().to_string()]);
-        match run_bounded(&mut command) {
+        match run_bounded_async(command).await {
             Ok(outcome) if !outcome.completed => Err("df command timed out".to_owned()),
             Ok(outcome) if outcome.output.status.success() => {
                 let text = String::from_utf8_lossy(&outcome.output.stdout);

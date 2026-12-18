@@ -138,21 +138,17 @@ impl DaemonCreateResolver {
                     })
                     .to_owned()
             };
-            let public_address = self
-                .public_allocator
-                .as_ref()
-                .map(|allocator| {
-                    allocator
-                        .list(&request.project_id)
-                        .map_err(|_| ProviderError::InvalidRequest)
-                })
-                .transpose()?
-                .and_then(|bindings| {
-                    bindings
-                        .into_iter()
-                        .find(|binding| binding.endpoint_id == Some(port.id))
-                        .map(|binding| binding.public_address)
-                });
+            let public_address = if let Some(allocator) = self.public_allocator.as_ref() {
+                allocator
+                    .list_async(&request.project_id)
+                    .await
+                    .map_err(|_| ProviderError::InvalidRequest)?
+                    .into_iter()
+                    .find(|binding| binding.endpoint_id == Some(port.id))
+                    .map(|binding| binding.public_address)
+            } else {
+                None
+            };
             let (policies, policy_defaults) = if self.network_dispatcher.is_some() {
                 let policies = self
                     .network

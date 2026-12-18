@@ -13,8 +13,8 @@ mod tests {
         StartupDomainRestore, StartupJournalRefresh, StartupTapRestore, VerifiedNetworkAttachment,
         already_detached_result, capacity_failure_result, create_disk_gib,
         definitive_create_failure_result, definitive_failure_result, inspect_not_found_result,
-        resolve_create_domain_spec, restore_expected_running_domains_with_window,
-        verify_owned_domain,
+        reconcile_dhcp_on_startup, resolve_create_domain_spec,
+        restore_expected_running_domains_with_window, verify_owned_domain,
     };
     use crate::*;
     use async_trait::async_trait;
@@ -1183,7 +1183,7 @@ mod tests {
     ) -> Result<
         (
             Arc<Mutex<DhcpRuntime>>,
-            o3k_network::HostNetworkManager,
+            Arc<o3k_network::HostNetworkManager>,
             std::process::Child,
         ),
         Box<dyn std::error::Error>,
@@ -1232,7 +1232,7 @@ mod tests {
             },
             &network_root,
         )?;
-        Ok((Arc::new(Mutex::new(runtime)), network, owned))
+        Ok((Arc::new(Mutex::new(runtime)), Arc::new(network), owned))
     }
 
     /// Issue #88 S3 rerun (PR #569): a create whose DHCP prep completed

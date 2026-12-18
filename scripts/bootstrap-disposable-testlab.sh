@@ -515,10 +515,13 @@ if [[ "${O3K_PP5_SIGNED_ARTIFACT_MODE:-false}" == true ]]; then
   [[ "${O3K_PP5_RELEASE_SOURCE_SHA:-}" =~ ^[0-9a-fA-F]{40}$ ]] || fail "signed PP.5 mode requires O3K_PP5_RELEASE_SOURCE_SHA"
   bash "$ROOT_DIR/scripts/install-pp5-signed-artifact.sh" "$O3K_PP5_RELEASE_DIST_DIR" "$STATE_ROOT" "$O3K_PP5_RELEASE_SOURCE_SHA"
 else
-  cargo build --locked --release --bin o3kd --bin o3k
+  cargo build --locked --release \
+    --features o3kd/fault-injection,o3k/fault-injection \
+    --bin o3kd --bin o3k
   # virt-sys deliberately tolerates a missing pkg-config probe for docs builds;
   # make the runtime link explicit after the host preflight proves libvirt exists.
-  RUSTFLAGS="${RUSTFLAGS:-} -l dylib=virt" cargo build --locked --release --features libvirt --bin o3k-compute-bin
+  RUSTFLAGS="${RUSTFLAGS:-} -l dylib=virt" cargo build --locked --release \
+    --features libvirt,fault-injection --bin o3k-compute-bin
   sudo -n install -m 0755 "$ROOT_DIR/target/release/o3kd" "$STATE_ROOT/bin/o3kd"
   sudo -n install -m 0755 "$ROOT_DIR/target/release/o3k" "$STATE_ROOT/bin/o3k"
   sudo -n install -m 0755 "$ROOT_DIR/target/release/o3k-compute-bin" "$STATE_ROOT/bin/o3k-compute"

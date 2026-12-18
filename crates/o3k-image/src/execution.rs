@@ -25,6 +25,7 @@ const QEMU_IMG_MAX_OPEN_FILES: u64 = 128;
 /// regardless of PATH. Disabled by default; any value other than exactly
 /// `1` leaves behavior unchanged. Never a public API; used by the failure
 /// matrix harness and the unit test only.
+#[cfg(any(test, feature = "fault-injection"))]
 pub(crate) const O3K_TEST_QEMU_IMG_FAIL: &str = "O3K_TEST_QEMU_IMG_FAIL";
 
 #[cfg(test)]
@@ -183,7 +184,9 @@ where
     // Test-only failpoint (issue #607): read by this process before any
     // spawn, so it cannot be bypassed by PATH manipulation. The exact value
     // "1" injects a bounded, deterministic failure; unset or any other value
-    // keeps the normal sandboxed invocation.
+    // keeps the normal sandboxed invocation. Release builds without the
+    // `fault-injection` feature do not compile this hook or its env name.
+    #[cfg(any(test, feature = "fault-injection"))]
     if std::env::var_os(O3K_TEST_QEMU_IMG_FAIL).is_some_and(|value| value == "1") {
         return Err(io::Error::other(
             "qemu-img failure injected by O3K_TEST_QEMU_IMG_FAIL",

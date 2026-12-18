@@ -26,6 +26,18 @@ use crate::{
     pagination::{CollectionLink, CollectionPage},
 };
 
+/// Test/evidence-only marker opt-in seam. Compiled out in default/release
+/// builds so the environment variable name does not appear in the binary.
+#[cfg(any(test, feature = "fault-injection"))]
+fn test_create_lock_waiter_marker() -> Option<std::path::PathBuf> {
+    std::env::var_os("O3K_TEST_CREATE_LOCK_WAITER_MARKER").map(std::path::PathBuf::from)
+}
+
+#[cfg(not(any(test, feature = "fault-injection")))]
+fn test_create_lock_waiter_marker() -> Option<std::path::PathBuf> {
+    None
+}
+
 #[derive(Serialize)]
 pub(crate) struct FlavorResponse {
     id: String,
@@ -885,8 +897,7 @@ pub(crate) async fn create_server(
     // if this create's lock future is actually polled to Pending. It lets the
     // campaign release the deterministic repair pause after the request has
     // entered the mutex queue, rather than after merely spawning a CLI.
-    let create_wait_marker =
-        std::env::var_os("O3K_TEST_CREATE_LOCK_WAITER_MARKER").map(std::path::PathBuf::from);
+    let create_wait_marker = test_create_lock_waiter_marker();
     let _orphan_repair_guard = service
         .orphan_repair_create_lock_guard(create_wait_marker.as_deref())
         .await;

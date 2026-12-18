@@ -317,9 +317,7 @@ impl ComputeService {
         operation_id: &str,
         state: o3k_store::OperationState,
     ) -> Result<(), ComputeError> {
-        let pause_ms = crate::test_fault_pause_ms_value(
-            std::env::var("O3K_TEST_FAULT_PAUSE_BEFORE_ENDPOINT_RELEASE_MS").ok(),
-        );
+        let pause_ms = crate::test_fault_pause_before_endpoint_release_ms();
         self.project_terminal_binding_outcome_with_pause(operation_id, state, pause_ms)
             .await
     }
@@ -523,9 +521,7 @@ impl ComputeService {
         &self,
         request: &CreateInstanceRequest,
     ) -> Result<(), ComputeError> {
-        let pause_ms = crate::test_fault_pause_ms_value(
-            std::env::var("O3K_TEST_FAULT_PAUSE_BEFORE_ENDPOINT_RELEASE_MS").ok(),
-        );
+        let pause_ms = crate::test_fault_pause_before_endpoint_release_ms();
         self.release_server_endpoints_from_intent_with_pause(request, pause_ms)
             .await
     }
@@ -1386,7 +1382,7 @@ impl ComputeService {
         if let Err(error) = crate::test_fault_orphan_checkpoint_validate_configuration() {
             tracing::warn!(
                 event = "orphan_repair_checkpoint_failed_closed",
-                run_id = ?std::env::var("O3K_TEST_FAULT_ORPHAN_REPAIR_RUN_ID").ok(),
+                run_id = ?crate::test_fault_orphan_repair_run_id(),
                 failure_reason = %error,
                 failure_step = error.failure_step(),
                 failure_kind = error.failure_kind(),
@@ -1527,7 +1523,7 @@ impl ComputeService {
                                     resource_id = %resource.id,
                                     project_id = %resource.project_id,
                                     port_id = %port_id,
-                                    run_id = ?std::env::var("O3K_TEST_FAULT_ORPHAN_REPAIR_RUN_ID").ok(),
+                                    run_id = ?crate::test_fault_orphan_repair_run_id(),
                                     binding_state = ?info.binding_state,
                                     failure_reason = %error,
                                     failure_step = error.failure_step(),

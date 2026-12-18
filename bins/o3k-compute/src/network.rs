@@ -5,13 +5,18 @@ use async_trait::async_trait;
 use o3k_libvirt::{ErrorCategory, LibvirtAdapter, stable_domain_name};
 use std::sync::{Arc, Mutex};
 
+#[derive(Clone)]
 pub(super) struct NetworkPreparation {
     pub(crate) created_taps: Vec<o3k_network::TapSpec>,
     pub(crate) added_dhcp_ports: Vec<String>,
     pub(crate) external_owner: bool,
 }
 
-pub(super) fn rollback_network(
+fn join_failure(context: &str, error: tokio::task::JoinError) -> AgentError {
+    AgentError::Protocol(format!("{context} task failed: {error}"))
+}
+
+fn rollback_network(
     network: &o3k_network::HostNetworkManager,
     dhcp: &Arc<Mutex<DhcpRuntime>>,
     preparation: &NetworkPreparation,
@@ -44,7 +49,17 @@ pub(super) fn rollback_network(
     first_error.map_or(Ok(()), Err)
 }
 
-pub(super) fn return_after_network_rollback(
+async fn rollback_network_async(
+    network: Arc<o3k_network::HostNetworkManager>,
+    dhcp: Arc<Mutex<DhcpRuntime>>,
+    preparation: NetworkPreparation,
+) -> Result<(), AgentError> {
+    tokio::task::spawn_blocking(move || rollback_network(&network, &dhcp, &preparation))
+        .await
+        .map_err(|error| join_failure("network rollback", error))?
+}
+
+fn return_after_network_rollback_blocking(
     network: &o3k_network::HostNetworkManager,
     dhcp: &Arc<Mutex<DhcpRuntime>>,
     preparation: &NetworkPreparation,
@@ -58,8 +73,22 @@ pub(super) fn return_after_network_rollback(
     }
 }
 
-pub(super) fn return_after_create_rollback(
-    network: &o3k_network::HostNetworkManager,
+pub(super) async fn return_after_network_rollback(
+    network: &Arc<o3k_network::HostNetworkManager>,
+    dhcp: &Arc<Mutex<DhcpRuntime>>,
+    preparation: &NetworkPreparation,
+    error: AgentError,
+) -> AgentError {
+    match rollback_network_async(Arc::clone(network), Arc::clone(dhcp), preparation.clone()).await {
+        Ok(()) => error,
+        Err(rollback_error) => AgentError::Protocol(format!(
+            "{error}; network rollback also failed: {rollback_error}"
+        )),
+    }
+}
+
+pub(super) async fn return_after_create_rollback(
+    network: &Arc<o3k_network::HostNetworkManager>,
     dhcp: &Arc<Mutex<DhcpRuntime>>,
     preparation: &NetworkPreparation,
     image_materializer: &o3k_compute_agent::ImageMaterializer,
@@ -67,17 +96,41 @@ pub(super) fn return_after_create_rollback(
     instance_id: &str,
     error: AgentError,
 ) -> AgentError {
-    let error = return_after_network_rollback(network, dhcp, preparation, error);
-    match image_materializer.delete_instance(instance_id) {
-        Ok(()) => match super::cleanup::cleanup_console_log(artifact_root, instance_id) {
-            Ok(()) => error,
-            Err(cleanup_error) => AgentError::Protocol(format!(
-                "{error}; console rollback also failed: {cleanup_error}"
-            )),
-        },
-        Err(cleanup_error) => AgentError::Protocol(format!(
+    let error = return_after_network_rollback(network, dhcp, preparation, error).await;
+    let image_materializer = image_materializer.clone();
+    let artifact_root = artifact_root.to_path_buf();
+    let instance_id = instance_id.to_owned();
+    let outcome = tokio::task::spawn_blocking(move || {
+        match image_materializer.delete_instance(&instance_id) {
+            Ok(()) => match super::cleanup::cleanup_console_log(&artifact_root, &instance_id) {
+                Ok(()) => Ok(()),
+                Err(cleanup_error) => Err((1_u8, cleanup_error.to_string())),
+            },
+            Err(cleanup_error) => Err((2_u8, cleanup_error.to_string())),
+        }
+    })
+    .await;
+    match outcome {
+        Ok(Ok(())) => error,
+        Ok(Err((1, cleanup_error))) => AgentError::Protocol(format!(
+            "{error}; console rollback also failed: {cleanup_error}"
+        )),
+        Ok(Err((_, cleanup_error))) => AgentError::Protocol(format!(
             "{error}; image rollback also failed: {cleanup_error}"
         )),
+        Err(join_error) => {
+            join_failure("create rollback", join_error).with_prefixed_context(&error)
+        }
+    }
+}
+
+trait PrefixRollbackError {
+    fn with_prefixed_context(self, original: &AgentError) -> AgentError;
+}
+
+impl PrefixRollbackError for AgentError {
+    fn with_prefixed_context(self, original: &AgentError) -> AgentError {
+        AgentError::Protocol(format!("{original}; {self}"))
     }
 }
 
@@ -103,11 +156,24 @@ pub(super) fn cleanup_instance_network(
         .map_err(|error| AgentError::Protocol(format!("owned bridge cleanup failed: {error}")))
 }
 
+pub(super) async fn cleanup_instance_network_async(
+    network: &Arc<o3k_network::HostNetworkManager>,
+    dhcp: &Arc<Mutex<DhcpRuntime>>,
+    instance_id: &str,
+) -> Result<(), AgentError> {
+    let network = Arc::clone(network);
+    let dhcp = Arc::clone(dhcp);
+    let instance_id = instance_id.to_owned();
+    tokio::task::spawn_blocking(move || cleanup_instance_network(&network, &dhcp, &instance_id))
+        .await
+        .map_err(|error| join_failure("network cleanup", error))?
+}
+
 #[async_trait]
 pub(super) trait DomainPresence: Send + Sync {
     /// `Ok(true)`: the domain provably does not exist — its recorded network
     /// state may be reaped. `Ok(false)`: the domain exists. `Err`: presence
-    /// is unknown — fail closed, the instance keeps its network state.
+    /// is unknown — fail closed; the instance keeps its network state.
     async fn domain_is_absent(&self, name: &str) -> Result<bool, AgentError>;
 }
 
@@ -138,7 +204,7 @@ impl DomainPresence for LibvirtAdapter {
 /// any other recorded instance still uses it, and every deletion is bounded
 /// by the manifest and the kernel ownership checks.
 pub(super) async fn reap_stale_instance_networks(
-    network: &o3k_network::HostNetworkManager,
+    network: &Arc<o3k_network::HostNetworkManager>,
     dhcp: &Arc<Mutex<DhcpRuntime>>,
     presence: &dyn DomainPresence,
 ) -> Result<(), AgentError> {
@@ -156,7 +222,9 @@ pub(super) async fn reap_stale_instance_networks(
                     instance_id = %instance_id,
                     "reaping network residue of absent instance"
                 );
-                if let Err(error) = cleanup_instance_network(network, dhcp, &instance_id) {
+                if let Err(error) =
+                    cleanup_instance_network_async(network, dhcp, &instance_id).await
+                {
                     first_error.get_or_insert(error);
                 }
             }
@@ -173,7 +241,7 @@ pub(super) async fn reap_stale_instance_networks(
     first_error.map_or(Ok(()), Err)
 }
 
-pub(super) fn prepare_network(
+fn prepare_network_blocking(
     command: &proto::Command,
     network: &o3k_network::HostNetworkManager,
     dhcp: &Arc<Mutex<DhcpRuntime>>,
@@ -224,7 +292,7 @@ pub(super) fn prepare_network(
             Ok((_, true)) => preparation.created_taps.push(spec.clone()),
             Ok((_, false)) => {}
             Err(error) => {
-                return Err(return_after_network_rollback(
+                return Err(return_after_network_rollback_blocking(
                     network,
                     dhcp,
                     &preparation,
@@ -240,7 +308,7 @@ pub(super) fn prepare_network(
         Ok(added) => preparation.added_dhcp_ports = added,
         Err(error) => {
             drop(runtime);
-            return Err(return_after_network_rollback(
+            return Err(return_after_network_rollback_blocking(
                 network,
                 dhcp,
                 &preparation,
@@ -249,4 +317,17 @@ pub(super) fn prepare_network(
         }
     }
     Ok(preparation)
+}
+
+pub(super) async fn prepare_network(
+    command: &proto::Command,
+    network: &Arc<o3k_network::HostNetworkManager>,
+    dhcp: &Arc<Mutex<DhcpRuntime>>,
+) -> Result<NetworkPreparation, AgentError> {
+    let command = command.clone();
+    let network = Arc::clone(network);
+    let dhcp = Arc::clone(dhcp);
+    tokio::task::spawn_blocking(move || prepare_network_blocking(&command, &network, &dhcp))
+        .await
+        .map_err(|error| join_failure("network preparation", error))?
 }

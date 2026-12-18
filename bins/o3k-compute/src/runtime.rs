@@ -4,10 +4,10 @@ use super::cleanup::{
 use super::dhcp::DhcpRuntime;
 use super::iscsi;
 use super::network::{
-    DomainPresence, NetworkPreparation, cleanup_instance_network, prepare_network,
+    DomainPresence, NetworkPreparation, cleanup_instance_network_async, prepare_network,
     reap_stale_instance_networks, return_after_create_rollback, return_after_network_rollback,
 };
-use super::test_fault_pause_ms;
+use super::{test_fault_pause_after_define, test_fault_pause_after_start};
 use async_trait::async_trait;
 use o3k_compute_agent::{AgentError, CommandExecutionResult, CommandExecutor, ConsoleLogResult};
 use o3k_libvirt::{ErrorCategory, LibvirtAdapter, stable_domain_name};
@@ -239,7 +239,7 @@ pub(crate) fn resolve_create_domain_spec(
         })
 }
 
-pub(crate) fn resolve_committed_create_inputs(
+fn resolve_committed_create_inputs_blocking(
     command: &proto::Command,
     artifact_root: &std::path::Path,
     image_materializer: &o3k_compute_agent::ImageMaterializer,
@@ -369,6 +369,38 @@ pub(crate) fn resolve_committed_create_inputs(
     })
 }
 
+pub(crate) async fn resolve_committed_create_inputs(
+    command: &proto::Command,
+    artifact_root: &std::path::Path,
+    image_materializer: &o3k_compute_agent::ImageMaterializer,
+    network: &Arc<o3k_network::HostNetworkManager>,
+    network_owned_by_external_agent: bool,
+    fabric_attachments: Option<&Arc<o3k_network::LinuxFabricAttachmentResolver>>,
+    local_host: &str,
+) -> Result<CommittedCreateInputs, AgentError> {
+    let command = command.clone();
+    let artifact_root = artifact_root.to_path_buf();
+    let image_materializer = image_materializer.clone();
+    let network = Arc::clone(network);
+    let fabric_attachments = fabric_attachments.cloned();
+    let local_host = local_host.to_owned();
+    tokio::task::spawn_blocking(move || {
+        resolve_committed_create_inputs_blocking(
+            &command,
+            &artifact_root,
+            &image_materializer,
+            &network,
+            network_owned_by_external_agent,
+            fabric_attachments.as_deref(),
+            &local_host,
+        )
+    })
+    .await
+    .map_err(|error| {
+        AgentError::Protocol(format!("create input resolution task failed: {error}"))
+    })?
+}
+
 #[async_trait]
 impl CommandExecutor for LibvirtCommandExecutor {
     async fn execute(
@@ -479,17 +511,14 @@ impl CommandExecutor for LibvirtCommandExecutor {
                     Ok(value) => value,
                     Err(error) if error.category == ErrorCategory::NotFound => {
                         if !self.network_owned_by_external_agent {
-                            cleanup_instance_network(
+                            cleanup_instance_network_async(
                                 &self.network,
                                 &self.dhcp,
                                 &command.resource_id,
-                            )?;
+                            )
+                            .await?;
                         }
-                        self.image_materializer
-                            .delete_instance(&command.resource_id)
-                            .map_err(|_| {
-                                AgentError::Protocol("instance image cleanup failed".to_owned())
-                            })?;
+                        self.delete_instance_image(&command.resource_id).await?;
                         reap_config_drive_artifacts(
                             &self.artifact_root,
                             &command.agent_id,
@@ -517,13 +546,10 @@ impl CommandExecutor for LibvirtCommandExecutor {
                     .await
                     .map_err(agent_error)?;
                 if !self.network_owned_by_external_agent {
-                    cleanup_instance_network(&self.network, &self.dhcp, &command.resource_id)?;
+                    cleanup_instance_network_async(&self.network, &self.dhcp, &command.resource_id)
+                        .await?;
                 }
-                self.image_materializer
-                    .delete_instance(&command.resource_id)
-                    .map_err(|_| {
-                        AgentError::Protocol("instance image cleanup failed".to_owned())
-                    })?;
+                self.delete_instance_image(&command.resource_id).await?;
                 reap_config_drive_artifacts(
                     &self.artifact_root,
                     &command.agent_id,
@@ -585,7 +611,7 @@ impl CommandExecutor for LibvirtCommandExecutor {
                         external_owner: true,
                     }
                 } else {
-                    match prepare_network(command, &self.network, &self.dhcp) {
+                    match prepare_network(command, &self.network, &self.dhcp).await {
                         Ok(preparation) => preparation,
                         Err(error) => return definitive_failure(error),
                     }
@@ -593,12 +619,15 @@ impl CommandExecutor for LibvirtCommandExecutor {
                 match self.adapter.inspect(name.clone()).await {
                     Ok(existing) => {
                         if let Err(error) = verify_owned_domain(&existing, &command.resource_id) {
-                            return definitive_failure(return_after_network_rollback(
-                                &self.network,
-                                &self.dhcp,
-                                &preparation,
-                                error,
-                            ));
+                            return definitive_failure(
+                                return_after_network_rollback(
+                                    &self.network,
+                                    &self.dhcp,
+                                    &preparation,
+                                    error,
+                                )
+                                .await,
+                            );
                         }
                         return success("domain already exists", resource_state(&existing));
                     }
@@ -609,7 +638,8 @@ impl CommandExecutor for LibvirtCommandExecutor {
                             &self.dhcp,
                             &preparation,
                             agent_error(error),
-                        ));
+                        )
+                        .await);
                     }
                 }
                 let committed = match resolve_committed_create_inputs(
@@ -618,9 +648,11 @@ impl CommandExecutor for LibvirtCommandExecutor {
                     &self.image_materializer,
                     &self.network,
                     self.network_owned_by_external_agent,
-                    self.fabric_attachments.as_deref(),
+                    self.fabric_attachments.as_ref(),
                     &self.local_host,
-                ) {
+                )
+                .await
+                {
                     Ok(value) => value,
                     Err(error) => {
                         // Issue #611 (ASR-021 agent-control-plane-network-interruption):
@@ -647,7 +679,8 @@ impl CommandExecutor for LibvirtCommandExecutor {
                                 &self.artifact_root,
                                 &command.resource_id,
                                 error,
-                            ),
+                            )
+                            .await,
                         );
                     }
                 };
@@ -655,29 +688,35 @@ impl CommandExecutor for LibvirtCommandExecutor {
                     match resolve_create_domain_spec(command, Some(&committed), &guest_hardware) {
                         Ok(value) => value,
                         Err(error) => {
-                            return definitive_failure(return_after_create_rollback(
+                            return definitive_failure(
+                                return_after_create_rollback(
+                                    &self.network,
+                                    &self.dhcp,
+                                    &preparation,
+                                    &self.image_materializer,
+                                    &self.artifact_root,
+                                    &command.resource_id,
+                                    error,
+                                )
+                                .await,
+                            );
+                        }
+                    };
+                let definition = match o3k_libvirt::build_domain_xml(&spec) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        return definitive_failure(
+                            return_after_create_rollback(
                                 &self.network,
                                 &self.dhcp,
                                 &preparation,
                                 &self.image_materializer,
                                 &self.artifact_root,
                                 &command.resource_id,
-                                error,
-                            ));
-                        }
-                    };
-                let definition = match o3k_libvirt::build_domain_xml(&spec) {
-                    Ok(value) => value,
-                    Err(_) => {
-                        return definitive_failure(return_after_create_rollback(
-                            &self.network,
-                            &self.dhcp,
-                            &preparation,
-                            &self.image_materializer,
-                            &self.artifact_root,
-                            &command.resource_id,
-                            AgentError::Protocol("domain XML is invalid".to_owned()),
-                        ));
+                                AgentError::Protocol("domain XML is invalid".to_owned()),
+                            )
+                            .await,
+                        );
                     }
                 };
                 let definition_name = definition.name.clone();
@@ -687,15 +726,18 @@ impl CommandExecutor for LibvirtCommandExecutor {
                 ) {
                     Ok(path) => path,
                     Err(error) => {
-                        return definitive_failure(return_after_create_rollback(
-                            &self.network,
-                            &self.dhcp,
-                            &preparation,
-                            &self.image_materializer,
-                            &self.artifact_root,
-                            &command.resource_id,
-                            agent_error(error),
-                        ));
+                        return definitive_failure(
+                            return_after_create_rollback(
+                                &self.network,
+                                &self.dhcp,
+                                &preparation,
+                                &self.image_materializer,
+                                &self.artifact_root,
+                                &command.resource_id,
+                                agent_error(error),
+                            )
+                            .await,
+                        );
                     }
                 };
                 let console_root = match std::path::Path::new(&console_path)
@@ -704,45 +746,54 @@ impl CommandExecutor for LibvirtCommandExecutor {
                 {
                     Ok(root) => root,
                     Err(error) => {
-                        return definitive_failure(return_after_create_rollback(
+                        return definitive_failure(
+                            return_after_create_rollback(
+                                &self.network,
+                                &self.dhcp,
+                                &preparation,
+                                &self.image_materializer,
+                                &self.artifact_root,
+                                &command.resource_id,
+                                error,
+                            )
+                            .await,
+                        );
+                    }
+                };
+                if let Err(error) = std::fs::create_dir_all(console_root) {
+                    return definitive_failure(
+                        return_after_create_rollback(
                             &self.network,
                             &self.dhcp,
                             &preparation,
                             &self.image_materializer,
                             &self.artifact_root,
                             &command.resource_id,
-                            error,
-                        ));
-                    }
-                };
-                if let Err(error) = std::fs::create_dir_all(console_root) {
-                    return definitive_failure(return_after_create_rollback(
-                        &self.network,
-                        &self.dhcp,
-                        &preparation,
-                        &self.image_materializer,
-                        &self.artifact_root,
-                        &command.resource_id,
-                        AgentError::Protocol(format!(
-                            "console log root could not be created: {error}"
-                        )),
-                    ));
+                            AgentError::Protocol(format!(
+                                "console log root could not be created: {error}"
+                            )),
+                        )
+                        .await,
+                    );
                 }
                 #[cfg(unix)]
                 if let Err(error) =
                     std::fs::set_permissions(console_root, std::fs::Permissions::from_mode(0o2730))
                 {
-                    return definitive_failure(return_after_create_rollback(
-                        &self.network,
-                        &self.dhcp,
-                        &preparation,
-                        &self.image_materializer,
-                        &self.artifact_root,
-                        &command.resource_id,
-                        AgentError::Protocol(format!(
-                            "console log root permissions could not be set: {error}"
-                        )),
-                    ));
+                    return definitive_failure(
+                        return_after_create_rollback(
+                            &self.network,
+                            &self.dhcp,
+                            &preparation,
+                            &self.image_materializer,
+                            &self.artifact_root,
+                            &command.resource_id,
+                            AgentError::Protocol(format!(
+                                "console log root permissions could not be set: {error}"
+                            )),
+                        )
+                        .await,
+                    );
                 }
                 let console_file = match std::fs::OpenOptions::new()
                     .create(true)
@@ -751,7 +802,28 @@ impl CommandExecutor for LibvirtCommandExecutor {
                 {
                     Ok(file) => file,
                     Err(error) => {
-                        return definitive_failure(return_after_create_rollback(
+                        return definitive_failure(
+                            return_after_create_rollback(
+                                &self.network,
+                                &self.dhcp,
+                                &preparation,
+                                &self.image_materializer,
+                                &self.artifact_root,
+                                &command.resource_id,
+                                AgentError::Protocol(format!(
+                                    "console log could not be created: {error}"
+                                )),
+                            )
+                            .await,
+                        );
+                    }
+                };
+                #[cfg(unix)]
+                if let Err(error) =
+                    console_file.set_permissions(std::fs::Permissions::from_mode(0o660))
+                {
+                    return definitive_failure(
+                        return_after_create_rollback(
                             &self.network,
                             &self.dhcp,
                             &preparation,
@@ -759,26 +831,11 @@ impl CommandExecutor for LibvirtCommandExecutor {
                             &self.artifact_root,
                             &command.resource_id,
                             AgentError::Protocol(format!(
-                                "console log could not be created: {error}"
+                                "console log permissions could not be set: {error}"
                             )),
-                        ));
-                    }
-                };
-                #[cfg(unix)]
-                if let Err(error) =
-                    console_file.set_permissions(std::fs::Permissions::from_mode(0o660))
-                {
-                    return definitive_failure(return_after_create_rollback(
-                        &self.network,
-                        &self.dhcp,
-                        &preparation,
-                        &self.image_materializer,
-                        &self.artifact_root,
-                        &command.resource_id,
-                        AgentError::Protocol(format!(
-                            "console log permissions could not be set: {error}"
-                        )),
-                    ));
+                        )
+                        .await,
+                    );
                 }
                 tracing::warn!(
                     command_id = %command.command_id,
@@ -817,9 +874,10 @@ impl CommandExecutor for LibvirtCommandExecutor {
                         &self.artifact_root,
                         &command.resource_id,
                         agent_error(error),
-                    ));
+                    )
+                    .await);
                 }
-                test_fault_pause_ms("after-define", "O3K_TEST_FAULT_PAUSE_AFTER_DEFINE_MS");
+                test_fault_pause_after_define().await;
                 if let Err(error) = self
                     .adapter
                     .start_owned(definition_name.clone(), command.resource_id.clone())
@@ -853,9 +911,10 @@ impl CommandExecutor for LibvirtCommandExecutor {
                         &self.artifact_root,
                         &command.resource_id,
                         error,
-                    ));
+                    )
+                    .await);
                 }
-                test_fault_pause_ms("after-start", "O3K_TEST_FAULT_PAUSE_AFTER_START_MS");
+                test_fault_pause_after_start().await;
                 let inspection = match self.adapter.inspect(definition_name.clone()).await {
                     Ok(value) => value,
                     Err(error) => {
@@ -887,7 +946,8 @@ impl CommandExecutor for LibvirtCommandExecutor {
                             &self.artifact_root,
                             &command.resource_id,
                             error,
-                        ));
+                        )
+                        .await);
                     }
                 };
                 if let Err(error) = verify_owned_domain(&inspection, &command.resource_id) {
@@ -909,7 +969,8 @@ impl CommandExecutor for LibvirtCommandExecutor {
                         &self.artifact_root,
                         &command.resource_id,
                         error,
-                    ));
+                    )
+                    .await);
                 }
                 let console_log = match self
                     .adapter
@@ -1009,7 +1070,11 @@ impl CommandExecutor for LibvirtCommandExecutor {
                 })
             }
             Some(proto::command::Action::CollectConnector(_)) => {
-                let connector = iscsi::collect_host_connector()?;
+                let connector = tokio::task::spawn_blocking(iscsi::collect_host_connector)
+                    .await
+                    .map_err(|error| {
+                        AgentError::Protocol(format!("connector collection task failed: {error}"))
+                    })??;
                 let mut result = success("connector collected", proto::ResourceState::Running)?;
                 result.block_device = Some(proto::BlockDeviceObservation {
                     volume_id: String::new(),
@@ -1040,18 +1105,29 @@ impl CommandExecutor for LibvirtCommandExecutor {
                     )));
                 }
                 let host_path = if device.driver_volume_type == "iscsi" {
-                    let chap_auth =
-                        if device.auth_username.is_empty() || device.auth_password.is_empty() {
+                    let login_device = device.clone();
+                    let host_path = tokio::task::spawn_blocking(move || {
+                        let chap_auth = if login_device.auth_username.is_empty()
+                            || login_device.auth_password.is_empty()
+                        {
                             None
                         } else {
-                            Some((device.auth_username.as_str(), device.auth_password.as_str()))
+                            Some((
+                                login_device.auth_username.as_str(),
+                                login_device.auth_password.as_str(),
+                            ))
                         };
-                    let host_path = iscsi::iscsi_login(
-                        &device.target_iqn,
-                        &device.target_portal,
-                        device.target_lun,
-                        chap_auth,
-                    )?;
+                        iscsi::iscsi_login(
+                            &login_device.target_iqn,
+                            &login_device.target_portal,
+                            login_device.target_lun,
+                            chap_auth,
+                        )
+                    })
+                    .await
+                    .map_err(|error| {
+                        AgentError::Protocol(format!("iscsi login task failed: {error}"))
+                    })??;
                     host_path.ok_or_else(|| {
                         AgentError::Protocol(
                             "iscsi login succeeded but no device path was observed".to_owned(),
@@ -1156,7 +1232,11 @@ impl CommandExecutor for LibvirtCommandExecutor {
                     .await
                     .map_err(agent_error)?;
                 if device.driver_volume_type == "iscsi" {
-                    let _ = iscsi::iscsi_logout(&device.target_iqn, &device.target_portal);
+                    let logout_device = device.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        iscsi::iscsi_logout(&logout_device.target_iqn, &logout_device.target_portal)
+                    })
+                    .await;
                 }
                 let mut result = success("block device detached", proto::ResourceState::Running)?;
                 result.block_device = Some(proto::BlockDeviceObservation {
@@ -1416,6 +1496,17 @@ pub(crate) fn agent_error(error: o3k_libvirt::LibvirtError) -> AgentError {
 }
 
 impl LibvirtCommandExecutor {
+    async fn delete_instance_image(&self, resource_id: &str) -> Result<(), AgentError> {
+        let image_materializer = self.image_materializer.clone();
+        let resource_id = resource_id.to_owned();
+        tokio::task::spawn_blocking(move || image_materializer.delete_instance(&resource_id))
+            .await
+            .map_err(|error| {
+                AgentError::Protocol(format!("instance image cleanup task failed: {error}"))
+            })?
+            .map_err(|_| AgentError::Protocol("instance image cleanup failed".to_owned()))
+    }
+
     /// Polls until the domain is inactive or the bounded wait expires.
     async fn wait_for_domain_inactive(
         &self,
@@ -1457,6 +1548,17 @@ pub(crate) fn reconcile_dhcp_on_startup(
         .map_err(|_| "DHCP runtime lock is poisoned".to_owned())?
         .start_after_restart(network)
         .map_err(|error| format!("DHCP reconciliation failed: {error}"))
+}
+
+pub(crate) async fn reconcile_dhcp_on_startup_async(
+    dhcp: &Arc<Mutex<DhcpRuntime>>,
+    network: &Arc<o3k_network::HostNetworkManager>,
+) -> Result<(), String> {
+    let dhcp = Arc::clone(dhcp);
+    let network = Arc::clone(network);
+    tokio::task::spawn_blocking(move || reconcile_dhcp_on_startup(&dhcp, &network))
+        .await
+        .map_err(|error| format!("DHCP reconciliation task failed: {error}"))?
 }
 
 /// Bounded window for the startup domain restoration. A host reboot leaves
@@ -1574,23 +1676,32 @@ impl StartupTapRestore for NetworkStartupTapRestore {
             }
             return Ok(());
         }
-        let specs = self
-            .network
-            .owned_tap_specs_for_instance(resource_id)
-            .map_err(|error| AgentError::Protocol(format!("owned TAP lookup failed: {error}")))?;
-        for spec in specs {
-            let (name, created) = self.network.ensure_tap(&spec).map_err(|error| {
-                AgentError::Protocol(format!("owned TAP restoration failed: {error}"))
-            })?;
-            if created {
-                tracing::info!(
-                    resource_id = %resource_id,
-                    tap = %name,
-                    "re-created owned TAP during startup domain restoration"
-                );
+        let network = Arc::clone(&self.network);
+        let resource_id = resource_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let specs = network
+                .owned_tap_specs_for_instance(&resource_id)
+                .map_err(|error| {
+                    AgentError::Protocol(format!("owned TAP lookup failed: {error}"))
+                })?;
+            for spec in specs {
+                let (name, created) = network.ensure_tap(&spec).map_err(|error| {
+                    AgentError::Protocol(format!("owned TAP restoration failed: {error}"))
+                })?;
+                if created {
+                    tracing::info!(
+                        resource_id = %resource_id,
+                        tap = %name,
+                        "re-created owned TAP during startup domain restoration"
+                    );
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        })
+        .await
+        .map_err(|error| {
+            AgentError::Protocol(format!("owned TAP restoration task failed: {error}"))
+        })?
     }
 }
 
@@ -1805,22 +1916,37 @@ pub(crate) async fn restore_expected_running_domains_with_window(
 /// residue is retried on the next restart; startup is never blocked by an
 /// unreachable or unknown libvirt.
 pub(crate) async fn reap_startup_residue(
-    network: &o3k_network::HostNetworkManager,
+    network: &Arc<o3k_network::HostNetworkManager>,
     dhcp: &Arc<Mutex<DhcpRuntime>>,
     presence: &dyn DomainPresence,
 ) -> Result<(), AgentError> {
-    let partial_error = network
-        .reap_partial_links()
-        .map_err(|error| AgentError::Protocol(format!("provisional link reap failed: {error}")))
-        .err();
+    let network_for_reap = Arc::clone(network);
+    let partial_error =
+        match tokio::task::spawn_blocking(move || network_for_reap.reap_partial_links()).await {
+            Ok(result) => result.err().map(|error| {
+                AgentError::Protocol(format!("provisional link reap failed: {error}"))
+            }),
+            Err(error) => Some(AgentError::Protocol(format!(
+                "provisional link reap task failed: {error}"
+            ))),
+        };
     let stale_error = reap_stale_instance_networks(network, dhcp, presence)
         .await
         .err();
-    let reap_error = dhcp
-        .lock()
-        .map_err(|_| AgentError::Protocol("DHCP runtime lock is poisoned".to_owned()))
-        .and_then(|runtime| runtime.reap_owned_dnsmasq())
-        .err();
+    let dhcp_for_reap = Arc::clone(dhcp);
+    let reap_error = match tokio::task::spawn_blocking(move || {
+        dhcp_for_reap
+            .lock()
+            .map_err(|_| AgentError::Protocol("DHCP runtime lock is poisoned".to_owned()))
+            .and_then(|runtime| runtime.reap_owned_dnsmasq())
+    })
+    .await
+    {
+        Ok(result) => result.err(),
+        Err(error) => Some(AgentError::Protocol(format!(
+            "owned dnsmasq reap task failed: {error}"
+        ))),
+    };
     match (partial_error, stale_error, reap_error) {
         (Some(error), _, _) | (None, Some(error), _) | (None, None, Some(error)) => Err(error),
         (None, None, None) => Ok(()),

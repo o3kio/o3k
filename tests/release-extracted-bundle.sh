@@ -116,6 +116,12 @@ printf '\nO3K_A10_MIGRATION_CRASH_AT\n' >>"$DEBUG/bin/o3kd"
 rehash "$DEBUG"
 expect_fail "rehashed A10 fault-injection marker" "$DEBUG" "$WORK_DIR/debug.log" "fault-injection marker"
 
+FAULT="$WORK_DIR/fault-injection-marker"
+clone_bundle "$FAULT"
+printf '\nO3K_TEST_FAULT_PAUSE_BEFORE_DISPATCH_MS\n' >>"$FAULT/bin/o3kd"
+rehash "$FAULT"
+expect_fail "rehashed O3K_TEST_ fault-injection marker" "$FAULT" "$WORK_DIR/fault.log" "O3K_TEST_"
+
 KEY="$WORK_DIR/test-key"
 clone_bundle "$KEY"
 awk 'NF && $0 !~ /^-----/ { print; exit }' "$ROOT_DIR/bins/o3k/tests/fixtures/a10-release-verify.pub" \

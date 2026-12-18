@@ -51,16 +51,18 @@ pub mod storage_workflow;
 /// Test-only fault pause (issue #87): sleeps the configured duration when the
 /// named env var is set. Absent, empty, non-numeric, or zero values are no-ops;
 /// production configuration never sets these variables.
-fn test_fault_pause_ms(name: &str, env_var: &str) {
+#[cfg(any(test, feature = "fault-injection"))]
+async fn test_fault_pause_ms(name: &str, env_var: &str) {
     let Some(ms) = test_fault_pause_ms_value(std::env::var(env_var).ok()) else {
         return;
     };
     tracing::info!(pause_ms = ms, "test-only fault pause {} enabled", name);
-    std::thread::sleep(std::time::Duration::from_millis(ms));
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
 }
 
 /// Parse/guard half of `test_fault_pause_ms`; split out so the no-op
 /// conditions can be unit-tested without sleeping.
+#[cfg(any(test, feature = "fault-injection"))]
 fn test_fault_pause_ms_value(raw: Option<String>) -> Option<u64> {
     let raw = raw?;
     let Ok(ms) = raw.parse::<u64>() else {
@@ -71,6 +73,17 @@ fn test_fault_pause_ms_value(raw: Option<String>) -> Option<u64> {
     }
     Some(ms)
 }
+
+/// Named, compile-time-gated `before-dispatch` pause. In release builds
+/// without `fault-injection` this compiles to an empty async function and the
+/// environment variable name is not present in the binary.
+#[cfg(any(test, feature = "fault-injection"))]
+async fn test_fault_pause_before_dispatch() {
+    test_fault_pause_ms("before-dispatch", "O3K_TEST_FAULT_PAUSE_BEFORE_DISPATCH_MS").await;
+}
+
+#[cfg(not(any(test, feature = "fault-injection")))]
+async fn test_fault_pause_before_dispatch() {}
 
 pub mod types;
 pub use crate::types::*;
@@ -1707,7 +1720,7 @@ where
             )
             .await?;
         self.event(operation_id, resource.id, JournalEventKind::ProviderStarted);
-        test_fault_pause_ms("before-dispatch", "O3K_TEST_FAULT_PAUSE_BEFORE_DISPATCH_MS");
+        test_fault_pause_before_dispatch().await;
         match self.provider.create_instance(request).await {
             Ok(provider_operation) => {
                 validate_provider_operation_owner(operation_id, &provider_operation)?;

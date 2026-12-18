@@ -96,6 +96,17 @@ impl PostgresStore {
     }
 
     #[doc(hidden)]
+    #[cfg(not(any(test, feature = "fault-injection")))]
+    pub async fn clean_tables_for_testing(&self) -> Result<(), StoreError> {
+        Err(StoreError::Corrupt(
+            "destructive PostgreSQL test helpers are disabled in this build; enable the \
+             fault-injection feature for test or evidence builds"
+                .into(),
+        ))
+    }
+
+    #[doc(hidden)]
+    #[cfg(any(test, feature = "fault-injection"))]
     pub async fn clean_tables_for_testing(&self) -> Result<(), StoreError> {
         let options = self.pool.connect_options();
         let database = options.get_database().unwrap_or("");

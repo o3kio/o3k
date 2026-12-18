@@ -16,7 +16,7 @@ use tonic::transport::{Certificate, Identity, Server, ServerTlsConfig};
 use tracing::info;
 use uuid::Uuid;
 
-fn required(name: &str) -> Result<String, Box<dyn std::error::Error>> {
+fn required(name: &str) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     env::var(name).map_err(|_| format!("missing required environment variable {name}").into())
 }
 
@@ -53,7 +53,7 @@ mod public_removal_tests {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // The workspace intentionally contains dependencies that expose both
     // Rustls provider families.  Select the workspace's explicit `ring`
     // provider before tonic constructs server TLS state; otherwise a
@@ -87,109 +87,117 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let server_key = fs::read(required("O3K_NETWORK_TLS_KEY")?)?;
     let client_ca = fs::read(required("O3K_NETWORK_TLS_CLIENT_CA")?)?;
 
-    let executor = NetworkPlanExecutor::open(
-        root,
-        NetworkAgentIdentity {
-            agent_id,
-            agent_epoch,
-        },
-        NetworkControllerLease {
-            controller_id: String::new(),
-            controller_epoch: String::new(),
-            fencing_token: 0,
-        },
-    )?;
-    let tap_access = match (
-        env::var("O3K_NETWORK_TAP_USER")
-            .ok()
-            .filter(|value| !value.trim().is_empty()),
-        env::var("O3K_NETWORK_TAP_GROUP")
-            .ok()
-            .filter(|value| !value.trim().is_empty()),
-    ) {
-        (None, None) => None,
-        (Some(user), Some(group)) => Some(TapAccess { user, group }),
-        _ => {
-            return Err(
-                "O3K_NETWORK_TAP_USER and O3K_NETWORK_TAP_GROUP must be set together".into(),
-            );
-        }
-    };
-    let flat = FlatNetworkRealizer::open_with_tap_access(
-        HostNetworkConfig {
-            bridge_name,
-            uplink: flat_uplink,
-        },
-        ownership_root,
-        dhcp_root.clone(),
-        dnsmasq.clone(),
-        tap_access,
-    )?;
-    let routed = match external_realm {
-        Some(realm) => Some(LinuxRoutedProvider::open(
-            RoutedExternalConfig {
-                external_realm_id: realm,
-                uplink: required("O3K_NETWORK_UPLINK")?,
-                bridge: required("O3K_NETWORK_BRIDGE")?,
-            },
-            PathBuf::from(required("O3K_NETWORK_ROUTED_ROOT")?),
-        )?),
-        None => None,
-    };
-    let policy = match env::var("O3K_NETWORK_POLICY_ROOT") {
-        Ok(root) => Some(StatefulPolicyProvider::open(root)?),
-        Err(_) => None,
-    };
-    let public = match env::var("O3K_NETWORK_PUBLIC_ROOT") {
-        Ok(root) => Some(PublicAddressRealizer::open(
-            root,
-            required("O3K_NETWORK_UPLINK")?,
-        )?),
-        Err(_) => None,
-    };
-    let fabric = match env::var("O3K_NETWORK_FABRIC_ROOT") {
-        Ok(root) => Some(FabricRealizer::new(o3k_network::LinuxFabricBackend::open(
-            o3k_network::LinuxFabricConfig::for_root(root)
-                .with_public_uplink(required("O3K_NETWORK_UPLINK")?),
-        )?)),
-        Err(_) => None,
-    };
-    let fabric_dhcp = if fabric.is_some() {
-        Some(o3k_network::FabricDhcpRealizer::open(
-            dhcp_root.join("fabric"),
-            dnsmasq,
-        )?)
-    } else {
-        None
-    };
-    let gateway = match env::var("O3K_NETWORK_GATEWAY_ROOT") {
-        Ok(root) => {
-            let contexts = match env::var("O3K_NETWORK_REALM_CONTEXTS") {
-                Ok(path) => serde_json::from_slice(&fs::read(path)?)?,
-                Err(_) => fabric
-                    .as_ref()
-                    .map(|fabric| fabric.backend().realm_execution_contexts())
-                    .unwrap_or_default(),
+    let (service, recovered) = tokio::task::spawn_blocking(
+        move || -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
+            let executor = NetworkPlanExecutor::open(
+                root,
+                NetworkAgentIdentity {
+                    agent_id,
+                    agent_epoch,
+                },
+                NetworkControllerLease {
+                    controller_id: String::new(),
+                    controller_epoch: String::new(),
+                    fencing_token: 0,
+                },
+            )?;
+            let tap_access = match (
+                env::var("O3K_NETWORK_TAP_USER")
+                    .ok()
+                    .filter(|value| !value.trim().is_empty()),
+                env::var("O3K_NETWORK_TAP_GROUP")
+                    .ok()
+                    .filter(|value| !value.trim().is_empty()),
+            ) {
+                (None, None) => None,
+                (Some(user), Some(group)) => Some(TapAccess { user, group }),
+                _ => {
+                    return Err(
+                        "O3K_NETWORK_TAP_USER and O3K_NETWORK_TAP_GROUP must be set together"
+                            .into(),
+                    );
+                }
             };
-            Some(L3GatewayRealizer::new(LinuxL3GatewayProvider::open(
-                root, contexts,
-            )?))
-        }
-        Err(_) => None,
-    };
-    let realizer = CompositeRealizer {
-        flat,
-        routed,
-        policy,
-        public,
-        fabric,
-        fabric_dhcp,
-        gateway,
-    };
-    let service = agent::NetworkAgentService::new_dynamic(executor, realizer)?;
-    let recovered = service.reconcile_pending()?;
+            let flat = FlatNetworkRealizer::open_with_tap_access(
+                HostNetworkConfig {
+                    bridge_name,
+                    uplink: flat_uplink,
+                },
+                ownership_root,
+                dhcp_root.clone(),
+                dnsmasq.clone(),
+                tap_access,
+            )?;
+            let routed = match external_realm {
+                Some(realm) => Some(LinuxRoutedProvider::open(
+                    RoutedExternalConfig {
+                        external_realm_id: realm,
+                        uplink: required("O3K_NETWORK_UPLINK")?,
+                        bridge: required("O3K_NETWORK_BRIDGE")?,
+                    },
+                    PathBuf::from(required("O3K_NETWORK_ROUTED_ROOT")?),
+                )?),
+                None => None,
+            };
+            let policy = match env::var("O3K_NETWORK_POLICY_ROOT") {
+                Ok(root) => Some(StatefulPolicyProvider::open(root)?),
+                Err(_) => None,
+            };
+            let public = match env::var("O3K_NETWORK_PUBLIC_ROOT") {
+                Ok(root) => Some(PublicAddressRealizer::open(
+                    root,
+                    required("O3K_NETWORK_UPLINK")?,
+                )?),
+                Err(_) => None,
+            };
+            let fabric = match env::var("O3K_NETWORK_FABRIC_ROOT") {
+                Ok(root) => Some(FabricRealizer::new(o3k_network::LinuxFabricBackend::open(
+                    o3k_network::LinuxFabricConfig::for_root(root)
+                        .with_public_uplink(required("O3K_NETWORK_UPLINK")?),
+                )?)),
+                Err(_) => None,
+            };
+            let fabric_dhcp = if fabric.is_some() {
+                Some(o3k_network::FabricDhcpRealizer::open(
+                    dhcp_root.join("fabric"),
+                    dnsmasq,
+                )?)
+            } else {
+                None
+            };
+            let gateway = match env::var("O3K_NETWORK_GATEWAY_ROOT") {
+                Ok(root) => {
+                    let contexts = match env::var("O3K_NETWORK_REALM_CONTEXTS") {
+                        Ok(path) => serde_json::from_slice(&fs::read(path)?)?,
+                        Err(_) => fabric
+                            .as_ref()
+                            .map(|fabric| fabric.backend().realm_execution_contexts())
+                            .unwrap_or_default(),
+                    };
+                    Some(L3GatewayRealizer::new(LinuxL3GatewayProvider::open(
+                        root, contexts,
+                    )?))
+                }
+                Err(_) => None,
+            };
+            let realizer = CompositeRealizer {
+                flat,
+                routed,
+                policy,
+                public,
+                fabric,
+                fabric_dhcp,
+                gateway,
+            };
+            let service = agent::NetworkAgentService::new_dynamic(executor, realizer)?;
+            let recovered = service.reconcile_pending()?;
+            Ok((service, recovered.len()))
+        },
+    )
+    .await
+    .map_err(|error| std::io::Error::other(format!("network startup task failed: {error}")))??;
     info!(
-        pending = recovered.len(),
+        pending = recovered,
         "reconciled pending network plans at startup"
     );
     let tls = ServerTlsConfig::new()

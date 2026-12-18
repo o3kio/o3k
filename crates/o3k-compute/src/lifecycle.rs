@@ -3,7 +3,7 @@ use super::{
     ComputeService, CreateInstanceRequest, CreateMutationReceipt, LimitKey, MutationReceipt,
     OwnershipScope, ReconcileError, ResourceAmount, ResourceId, ResourceTarget, ResourceType,
     SchedulerFlavor, Server, ServerCreateInput, ServerId, ServerState, StoreError, Uuid,
-    requests_match_with_keypair_migration, test_fault_pause_ms,
+    requests_match_with_keypair_migration, test_fault_pause_after_placement_commit,
 };
 
 use o3k_kernel::{
@@ -621,10 +621,7 @@ impl ComputeService {
         // durable; the server/resource/create-operation intent is not yet
         // persisted. Killed here, restart startup reconciliation must release
         // the orphan allocation and the retried create must stay idempotent.
-        test_fault_pause_ms(
-            "after-placement-commit",
-            "O3K_TEST_FAULT_PAUSE_AFTER_PLACEMENT_COMMIT_MS",
-        );
+        test_fault_pause_after_placement_commit().await;
         // Reserve only after all pre-persistence validation and placement
         // checks have succeeded.  Placement is a control-plane allocation;
         // no provider side effect is allowed before this durable quota

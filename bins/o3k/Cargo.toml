@@ -55,6 +55,9 @@ backup-test-hooks = ["o3k-store/backup-test-hooks"]
 # in the isolated test process; production builds retain the pinned
 # release key below.
 a10-process-test-hooks = []
+# Test/evidence-only fault-injection hooks. Off by default; release builds
+# must never enable it.
+fault-injection = ["o3k-store/fault-injection", "o3k-compute-agent/fault-injection"]
 
 [lib]
 name = "o3k"

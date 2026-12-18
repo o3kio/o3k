@@ -16,6 +16,18 @@ use o3k_native_api::{
 use o3k_store::{DurableStore, storage::StorageRepository};
 use uuid::Uuid;
 
+/// Test/evidence-only marker opt-in seam. Compiled out in default/release
+/// builds so the environment variable name does not appear in the binary.
+#[cfg(any(test, feature = "fault-injection"))]
+fn test_create_lock_waiter_marker() -> Option<std::path::PathBuf> {
+    std::env::var_os("O3K_TEST_CREATE_LOCK_WAITER_MARKER").map(std::path::PathBuf::from)
+}
+
+#[cfg(not(any(test, feature = "fault-injection")))]
+fn test_create_lock_waiter_marker() -> Option<std::path::PathBuf> {
+    None
+}
+
 #[async_trait::async_trait]
 pub trait PublicAddressWorkflow: Send + Sync {
     async fn remove(&self, project_id: &str, allocation_id: Uuid) -> Result<(), String>;
@@ -999,7 +1011,8 @@ impl ResourceApplication for GenericResourceApplication {
                     .as_ref()
                     .ok_or(ResourceApplicationError::NotReady)?;
                 let item = allocator
-                    .get(auth.effective_scope().id().as_str(), id)
+                    .get_async(auth.effective_scope().id().as_str(), id)
+                    .await
                     .map_err(|_| ResourceApplicationError::NotFound)?;
                 let record = self.store.get_resource(id).await.ok();
                 let spec = record
@@ -2294,11 +2307,12 @@ impl ResourceApplication for GenericResourceApplication {
                 .transpose()
                 .map_err(|_| ResourceApplicationError::Validation)?;
             let mut binding = allocator
-                .allocate_with_id(
+                .allocate_with_id_async(
                     auth.effective_scope().id().as_str(),
                     &operation_id,
                     canonical_id.unwrap_or_else(Uuid::now_v7),
                 )
+                .await
                 .map_err(|error| {
                     tracing::warn!(
                         error = %error,
@@ -2309,11 +2323,12 @@ impl ResourceApplication for GenericResourceApplication {
                 })?;
             if let Some(port_id) = port_id {
                 binding = allocator
-                    .associate(
+                    .associate_async(
                         auth.effective_scope().id().as_str(),
                         binding.allocation_id,
                         port_id,
                     )
+                    .await
                     .map_err(|error| {
                         tracing::warn!(
                             error = %error,
@@ -2399,8 +2414,7 @@ impl ResourceApplication for GenericResourceApplication {
         // nor allow this create to durably reference a port the sweep just
         // released. The lock is taken before any network call, matching the
         // sweep's locking.
-        let create_wait_marker =
-            std::env::var_os("O3K_TEST_CREATE_LOCK_WAITER_MARKER").map(std::path::PathBuf::from);
+        let create_wait_marker = test_create_lock_waiter_marker();
         let _orphan_repair_guard = self
             .compute
             .orphan_repair_create_lock_guard(create_wait_marker.as_deref())
@@ -3024,7 +3038,8 @@ impl ResourceApplication for GenericResourceApplication {
                 .ok_or(ResourceApplicationError::NotReady)?;
             let project_id = auth.effective_scope().id().as_str();
             let binding = allocator
-                .get(project_id, resource_id)
+                .get_async(project_id, resource_id)
+                .await
                 .map_err(|_| ResourceApplicationError::NotFound)?;
             if binding.endpoint_id.is_some() {
                 if let Some(workflow) = self.public_address_workflow.as_ref() {
@@ -3034,11 +3049,13 @@ impl ResourceApplication for GenericResourceApplication {
                         .map_err(|_| ResourceApplicationError::Conflict)?;
                 }
                 allocator
-                    .disassociate(project_id, resource_id)
+                    .disassociate_async(project_id, resource_id)
+                    .await
                     .map_err(|_| ResourceApplicationError::Conflict)?;
             }
             allocator
-                .release(project_id, resource_id)
+                .release_async(project_id, resource_id)
+                .await
                 .map_err(|_| ResourceApplicationError::Conflict)?;
             self.store
                 .update_resource(
