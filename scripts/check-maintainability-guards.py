@@ -615,7 +615,12 @@ def _enclosing_function(functions: list[dict], offset: int) -> dict | None:
 
 
 def _bounded_helper_names(code: str) -> set[str]:
-    names = {"run_bounded", "run_bounded_with_timeout"}
+    names = {
+        "run_bounded",
+        "run_bounded_with_timeout",
+        "run_bounded_async",
+        "run_bounded_with_timeout_async",
+    }
     for match in re.finditer(
         r"use\s+(?:::)?o3k_host_command::\{([^}]*)\}\s*;", code, re.DOTALL
     ):
