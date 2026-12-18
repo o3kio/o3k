@@ -42,6 +42,7 @@ trace_path="$work_dir/trace.jsonl"
 data_dir="$work_dir/data"
 log_path="$work_dir/o3kd.log"
 O3K_BOOTSTRAP_PASSWORD="$password" \
+O3K_TESTLAB_BOOTSTRAP_FLAVORS=enabled \
 O3K_TOKEN_SIGNING_KEY="p13-1b-token-signing-key-012345678901234567890123" \
 O3K_COMPATIBILITY_TRACE_PATH="$trace_path" \
   "$o3kd" --listen-addr "127.0.0.1:${port}" --data-dir "$data_dir" >"$log_path" 2>&1 &

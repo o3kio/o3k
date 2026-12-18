@@ -164,11 +164,13 @@ impl BuildingBlockAdapter {
             }
             .to_owned(),
             effective_scope: auth.effective_scope().id().as_str().to_owned(),
+            effective_scope_kind: auth.effective_scope().kind().as_str().to_owned(),
             service: "building_block".to_owned(),
             action: format!("building_block:{action}"),
             resource_type: Some("building_block:building_block".to_owned()),
             resource_id: Some(block.id.clone()),
             owner_scope: None,
+            owner_scope_kind: None,
             operation_id: None,
             outcome: "succeeded".to_owned(),
             reason_category: None,

@@ -86,6 +86,10 @@ fn spawn_o3kd(port: u16, data_dir: &std::path::Path, backend: &Backend) -> Child
             required("O3K_P12_7_BOOTSTRAP_SECRET"),
         ),
         ("O3K_TOKEN_SIGNING_KEY".to_owned(), SIGNING_KEY.to_owned()),
+        (
+            "O3K_TESTLAB_BOOTSTRAP_FLAVORS".to_owned(),
+            "enabled".to_owned(),
+        ),
         ("O3K_OIDC_TRUST_ID".to_owned(), "p12-7-keycloak".to_owned()),
         ("O3K_OIDC_ISSUER".to_owned(), required("O3K_P12_7_ISSUER")),
         ("O3K_OIDC_AUDIENCE".to_owned(), "o3k".to_owned()),
@@ -2404,7 +2408,8 @@ async fn production_router_exposes_audit_show_route() -> Result<(), Box<dyn std:
     let reader = std::sync::Arc::new(Reader(event));
     let cursor = o3k_native_api::pagination::CursorConfig::new(vec![7; 32])?;
     let native = NativeApiState::new(None, cursor, Some(issuer), None, None, None)?
-        .with_audit_reader(reader);
+        .with_audit_reader(reader)
+        .with_authorizer(std::sync::Arc::new(o3k_kernel::StaticAuthorizer::standard()));
 
     let app = o3k_api::router_with_state(o3k_api::AppState::new().with_native_api(native));
     let response = tower::ServiceExt::oneshot(

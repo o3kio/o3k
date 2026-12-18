@@ -32,7 +32,13 @@ fn row_event(r: AuditEventRecord) -> Result<AuditEvent, o3k_kernel::KernelError>
         .ok_or_else(|| err("invalid audit action"))?;
     let service = ServiceNamespace::new(r.service).map_err(err)?;
     let action = ActionId::new(service.as_str(), action_name).map_err(err)?;
-    let scope = OwnershipScope::project(ScopeId::new_unchecked(r.effective_scope), None, None);
+    let effective_kind = o3k_kernel::ScopeKind::parse(&r.effective_scope_kind).map_err(err)?;
+    let scope = OwnershipScope::new(
+        ScopeId::new_unchecked(r.effective_scope),
+        effective_kind,
+        None,
+        None,
+    );
     let resource_type = r
         .resource_type
         .as_deref()
@@ -54,9 +60,24 @@ fn row_event(r: AuditEventRecord) -> Result<AuditEvent, o3k_kernel::KernelError>
         action,
         resource_type,
         resource_id: r.resource_id.map(ResourceId::new_unchecked),
-        owner_scope: r
-            .owner_scope
-            .map(|v| OwnershipScope::project(ScopeId::new_unchecked(v), None, None)),
+        owner_scope: match r.owner_scope {
+            Some(id) => {
+                // Rows written before scope-kind persistence were always
+                // project-scoped; a missing owner kind therefore defaults to
+                // project rather than guessing from the identifier.
+                let kind = match r.owner_scope_kind.as_deref() {
+                    Some(kind) => o3k_kernel::ScopeKind::parse(kind).map_err(err)?,
+                    None => o3k_kernel::ScopeKind::Project,
+                };
+                Some(OwnershipScope::new(
+                    ScopeId::new_unchecked(id),
+                    kind,
+                    None,
+                    None,
+                ))
+            }
+            None => None,
+        },
         authorization_decision: None,
         operation_id: r.operation_id.and_then(|v| uuid::Uuid::parse_str(&v).ok()),
         outcome: match r.outcome.as_str() {

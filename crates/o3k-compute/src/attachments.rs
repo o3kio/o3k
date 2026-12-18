@@ -29,7 +29,7 @@ impl ComputeService {
                     .map_err(|_| ComputeError::InvalidRequest)?,
                 ResourceId::new(server_id.as_uuid().to_string())
                     .map_err(|_| ComputeError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -115,7 +115,7 @@ impl ComputeService {
                     .map_err(|_| ComputeError::InvalidRequest)?,
                 ResourceId::new(server_id.as_uuid().to_string())
                     .map_err(|_| ComputeError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -165,7 +165,7 @@ impl ComputeService {
                     .map_err(|_| ComputeError::InvalidRequest)?,
                 ResourceId::new(server_id.as_uuid().to_string())
                     .map_err(|_| ComputeError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -216,7 +216,7 @@ impl ComputeService {
                     .map_err(|_| ComputeError::InvalidRequest)?,
                 ResourceId::new(server_id.as_uuid().to_string())
                     .map_err(|_| ComputeError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);

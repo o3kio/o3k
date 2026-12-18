@@ -33,6 +33,7 @@ problem without printing secret values.
 | CellHV client key | `cellhv_client_key` | `O3K_CELLHV_CLIENT_KEY` | `--cellhv-client-key` | unset |
 | Bootstrap secret | `bootstrap_secret` | `O3K_BOOTSTRAP_SECRET` | `--bootstrap-secret` | unset |
 | Bootstrap password | `bootstrap_password` | `O3K_BOOTSTRAP_PASSWORD` | `--bootstrap-password` | unset |
+| TestLab bootstrap flavors | `testlab_bootstrap_flavors` | `O3K_TESTLAB_BOOTSTRAP_FLAVORS` | `--testlab-bootstrap-flavors` | disabled |
 | Token signing key | `token_signing_key` | `O3K_TOKEN_SIGNING_KEY` | `--token-signing-key` | unset |
 | Token verification keys | `token_verification_keys` | `O3K_TOKEN_VERIFICATION_KEYS` | `--token-verification-key` (repeatable) | unset |
 | Compute control address | `compute_control_addr` | `O3K_COMPUTE_CONTROL_ADDR` | `--compute-control-addr` | `127.0.0.1:50051` |
@@ -95,6 +96,15 @@ The Keystone bootstrap token route is enabled only when both
 configured. Keep both values outside the TOML file when possible, for example
 in a protected environment or secret manager.
 
+`testlab_bootstrap_flavors` is disabled by default. It accepts `enabled` or
+`disabled` case-insensitively; an unset or empty environment value means
+disabled, and any other value is rejected before startup. Only when this
+option is explicitly enabled does `o3kd` seed the TestLab `test.small` and
+`test.medium` flavors. Production and Early Access deployments must leave it
+disabled and create flavors through a tenant-admin API request. The Helm chart
+defaults `config.testlabBootstrapFlavors` to `false`; disposable TestLab
+launchers opt in explicitly via `O3K_TESTLAB_BOOTSTRAP_FLAVORS=enabled`.
+
 `token_verification_keys` is an optional list of previously active signing keys
 accepted only for verifying unexpired tokens during rotation. In TOML it is an
 array; in the environment it is comma-separated; on the command line repeat
@@ -116,6 +126,16 @@ responses until clients re-authenticate. Drain in-flight sessions or wait out
 the maximum token TTL (one hour in the bootstrap profile) around the rollout.
 Immediate token revocation (`DELETE /v3/auth/tokens`) remains unsupported in the
 compatibility profile; tokens are TTL-bounded (see SPEC-0044).
+
+Tokens issued before the typed scope discriminator existed are interpreted
+fail-closed during verification: a legacy token without a scope claim is
+project-scoped only when it carries a `project` claim that names an existing
+enabled durable project row, and unscoped otherwise. A legacy token is never
+interpreted as System-scoped. The literal project ID or name `system` is an
+ordinary project scope and requires a real enabled project row; it does not
+grant operator or System authority. Tokens referencing a deleted or disabled
+project, or a legacy token without a matching durable project, are rejected
+with 401 after upgrade.
 
 ## Password generation and Kolla-Ansible reuse
 

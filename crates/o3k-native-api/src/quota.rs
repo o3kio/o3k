@@ -102,7 +102,7 @@ fn authorize(
             action,
             resource_target: ResourceTarget::collection(
                 ResourceType::new_unchecked("quota", "quota"),
-                Some(scope.id().clone())
+                Some(scope.clone())
             ),
         }),
         AuthorizationDecision::Allow
@@ -110,9 +110,8 @@ fn authorize(
 }
 
 pub async fn list(auth: BearerAuth, State(state): State<NativeApiState>) -> Response {
-    let Some(reader) = state.quota_reader.as_ref() else {
-        return ProblemDetails::new(ErrorCode::NotAvailable).into_response();
-    };
+    // Authorization precedes the authority-presence check so an unauthorized
+    // caller learns nothing about configuration or parameter validity.
     if !authorize(
         &state,
         &auth.0,
@@ -121,6 +120,9 @@ pub async fn list(auth: BearerAuth, State(state): State<NativeApiState>) -> Resp
     ) {
         return ProblemDetails::new(ErrorCode::Forbidden).into_response();
     }
+    let Some(reader) = state.quota_reader.as_ref() else {
+        return ProblemDetails::new(ErrorCode::NotAvailable).into_response();
+    };
     match reader.list(auth.0.effective_scope()).await {
         Ok(items) => {
             Json(serde_json::json!({"version":"v1","scope":auth.0.effective_scope(),"items":items}))
@@ -135,9 +137,6 @@ pub async fn show(
     Path((namespace, dimension)): Path<(String, String)>,
     State(state): State<NativeApiState>,
 ) -> Response {
-    let Some(reader) = state.quota_reader.as_ref() else {
-        return ProblemDetails::new(ErrorCode::NotAvailable).into_response();
-    };
     if !authorize(
         &state,
         &auth.0,
@@ -146,6 +145,9 @@ pub async fn show(
     ) {
         return ProblemDetails::new(ErrorCode::Forbidden).into_response();
     }
+    let Some(reader) = state.quota_reader.as_ref() else {
+        return ProblemDetails::new(ErrorCode::NotAvailable).into_response();
+    };
     let key = match LimitKey::new(&namespace, &dimension) {
         Ok(k) => k,
         Err(_) => return ProblemDetails::new(ErrorCode::ResourceNotFound).into_response(),
@@ -165,9 +167,6 @@ pub async fn operator_list(
     Path(project): Path<String>,
     State(state): State<NativeApiState>,
 ) -> Response {
-    let Some(reader) = state.quota_reader.as_ref() else {
-        return ProblemDetails::new(ErrorCode::NotAvailable).into_response();
-    };
     let scope = match ScopeId::new(project) {
         Ok(id) => OwnershipScope::project(id, None, None),
         Err(_) => return ProblemDetails::new(ErrorCode::BadRequest).into_response(),
@@ -180,6 +179,9 @@ pub async fn operator_list(
     ) {
         return ProblemDetails::new(ErrorCode::Forbidden).into_response();
     }
+    let Some(reader) = state.quota_reader.as_ref() else {
+        return ProblemDetails::new(ErrorCode::NotAvailable).into_response();
+    };
     match reader.list(&scope).await {
         Ok(items) => {
             Json(serde_json::json!({"version":"v1","scope":scope,"items":items})).into_response()
@@ -227,9 +229,6 @@ async fn mutate(
     body: LimitRequest,
     _clear: bool,
 ) -> Response {
-    let Some(reader) = state.quota_reader.as_ref() else {
-        return ProblemDetails::new(ErrorCode::NotAvailable).into_response();
-    };
     let scope = match ScopeId::new(project) {
         Ok(id) => OwnershipScope::project(id, None, None),
         Err(_) => return ProblemDetails::new(ErrorCode::BadRequest).into_response(),
@@ -242,6 +241,9 @@ async fn mutate(
     ) {
         return ProblemDetails::new(ErrorCode::Forbidden).into_response();
     }
+    let Some(reader) = state.quota_reader.as_ref() else {
+        return ProblemDetails::new(ErrorCode::NotAvailable).into_response();
+    };
     let key = match LimitKey::new(&namespace, &dimension) {
         Ok(k) => k,
         Err(_) => return ProblemDetails::new(ErrorCode::BadRequest).into_response(),

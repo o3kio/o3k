@@ -186,6 +186,7 @@ helm upgrade --install o3k "${ROOT_DIR}/deployments/helm/o3k/" \
     --namespace "${NAMESPACE}" \
     --set image.pullPolicy="Never" \
     --set config.provider="agent" \
+    --set config.testlabBootstrapFlavors=true \
     --set persistence.size="2Gi" \
     --set auth.existingSecret="o3k-bootstrap-auth" \
     --set tls.enabled=true \

@@ -21,7 +21,7 @@ cleanup() { if [[ -n "${o3kd_pid:-}" ]]; then kill "$o3kd_pid" 2>/dev/null || tr
 trap cleanup EXIT
 trace_path="$work_dir/trace.jsonl"; data_dir="$work_dir/data"
 : >"$trace_path"
-O3K_BOOTSTRAP_PASSWORD="$password" O3K_TOKEN_SIGNING_KEY="p13-1c-token-signing-key-012345678901234567890123" O3K_COMPATIBILITY_TRACE_PATH="$trace_path" \
+O3K_BOOTSTRAP_PASSWORD="$password" O3K_TESTLAB_BOOTSTRAP_FLAVORS=enabled O3K_TOKEN_SIGNING_KEY="p13-1c-token-signing-key-012345678901234567890123" O3K_COMPATIBILITY_TRACE_PATH="$trace_path" \
   "$o3kd" --listen-addr "127.0.0.1:${port}" --data-dir "$data_dir" >"$work_dir/o3kd.log" 2>&1 &
 o3kd_pid=$!
 for _ in $(seq 1 120); do curl -fsS "http://127.0.0.1:${port}/readyz" >/dev/null 2>&1 && break; sleep 0.1; done

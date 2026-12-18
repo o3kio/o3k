@@ -49,11 +49,12 @@ impl ComputeService {
             action: act.clone(),
             resource_target: ResourceTarget::collection(
                 ResourceType::new("compute", "server").map_err(|_| ComputeError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
-        if !decision.is_allowed() {
+        if !decision.is_allowed() || auth.effective_scope().kind() != o3k_kernel::ScopeKind::Project
+        {
             let event = AuditEvent::from_auth(auth, ns, act, AuditOutcome::Denied)
                 .with_decision(decision)
                 .with_reason("unauthorized");
@@ -72,6 +73,9 @@ impl ComputeService {
         auth: &AuthContext,
         id: ServerId,
     ) -> Result<i64, ComputeError> {
+        if auth.effective_scope().kind() != o3k_kernel::ScopeKind::Project {
+            return Err(ComputeError::Unauthorized);
+        }
         let record = self
             .store
             .get_resource(id.as_uuid())
@@ -93,6 +97,9 @@ impl ComputeService {
         auth: &AuthContext,
         id: ServerId,
     ) -> Result<(Option<String>, Option<String>), ComputeError> {
+        if auth.effective_scope().kind() != o3k_kernel::ScopeKind::Project {
+            return Err(ComputeError::Unauthorized);
+        }
         let record = self
             .store
             .get_resource(id.as_uuid())
@@ -165,16 +172,17 @@ impl ComputeService {
                 ResourceType::new("compute", "server").map_err(|_| ComputeError::InvalidRequest)?,
                 ResourceId::new(id.as_uuid().to_string())
                     .map_err(|_| ComputeError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
-        if !decision.is_allowed() {
+        if !decision.is_allowed() || auth.effective_scope().kind() != o3k_kernel::ScopeKind::Project
+        {
             let event = AuditEvent::from_auth(auth, ns, act, AuditOutcome::Denied)
                 .with_decision(decision)
                 .with_reason("unauthorized");
             self.record_required_audit(&event).await?;
-            return Err(ComputeError::NotFound);
+            return Err(ComputeError::Unauthorized);
         }
         self.show_server(auth.effective_scope().id().as_str(), id)
             .await
@@ -263,14 +271,15 @@ impl ComputeService {
         let target = ResourceTarget::instance(
             ResourceType::new("compute", "server").map_err(|_| ComputeError::InvalidRequest)?,
             ResourceId::new(id.as_uuid().to_string()).map_err(|_| ComputeError::InvalidRequest)?,
-            Some(auth.effective_scope().id().clone()),
+            Some(auth.effective_scope().clone()),
         );
         let decision = self.authorizer.authorize(&AuthorizationRequest {
             auth_context: auth,
             action: act.clone(),
             resource_target: target,
         });
-        if !decision.is_allowed() {
+        if !decision.is_allowed() || auth.effective_scope().kind() != o3k_kernel::ScopeKind::Project
+        {
             let event = AuditEvent::from_auth(auth, ns, act, AuditOutcome::Denied)
                 .with_decision(decision)
                 .with_reason("unauthorized");
@@ -390,7 +399,7 @@ impl ComputeService {
         let target = ResourceTarget::instance(
             ResourceType::new("compute", "server").map_err(|_| ComputeError::InvalidRequest)?,
             ResourceId::new(id.as_uuid().to_string()).map_err(|_| ComputeError::InvalidRequest)?,
-            Some(auth.effective_scope().id().clone()),
+            Some(auth.effective_scope().clone()),
         );
         if !self
             .authorizer
@@ -400,6 +409,7 @@ impl ComputeService {
                 resource_target: target,
             })
             .is_allowed()
+            || auth.effective_scope().kind() != o3k_kernel::ScopeKind::Project
         {
             return Err(ComputeError::NotFound);
         }

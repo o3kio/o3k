@@ -3,7 +3,8 @@
 use o3k_kernel::metering::MAX_OPEN_INTERVALS;
 use o3k_kernel::{
     INGEST_BUCKET_WIDTH_MS, KernelError, MAX_USAGE_SERIES, MeterObservation, MeterUnit,
-    MeteringRepository, UsageGranularity, UsageQuery, UsageStatus,
+    MeteringRepository, OwnershipScope, ScopeId, ScopeKind, UsageGranularity, UsageQuery,
+    UsageStatus,
 };
 use o3k_store::{O3kStore, SqliteStore};
 use std::sync::{
@@ -30,7 +31,11 @@ fn observation(
 ) -> MeterObservation {
     MeterObservation {
         meter_key: METER.into(),
-        scope: scope.into(),
+        scope: o3k_kernel::OwnershipScope::project(
+            o3k_kernel::ScopeId::new_unchecked(scope),
+            None,
+            None,
+        ),
         resource_id: resource.into(),
         quantity,
         consuming,
@@ -41,7 +46,11 @@ fn observation(
 
 fn query(scope: &str, start: i64, end: i64, evaluated_at: i64) -> UsageQuery {
     UsageQuery {
-        scope: scope.into(),
+        scope: o3k_kernel::OwnershipScope::project(
+            o3k_kernel::ScopeId::new_unchecked(scope),
+            None,
+            None,
+        ),
         meter_keys: vec![METER.into()],
         start_ms: start,
         end_ms: end,
@@ -1571,4 +1580,65 @@ async fn mid_fold_rollback_keeps_interval_open_and_converges() {
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(path.with_extension("db-wal"));
     let _ = std::fs::remove_file(path.with_extension("db-shm"));
+}
+
+#[tokio::test]
+async fn project_system_and_system_scope_series_are_isolated() {
+    let store = memory_store().await;
+    let project_scope = OwnershipScope::new(
+        ScopeId::new_unchecked("system"),
+        ScopeKind::Project,
+        None,
+        None,
+    );
+    let system_scope = OwnershipScope::new(
+        ScopeId::new_unchecked("system"),
+        ScopeKind::System,
+        None,
+        None,
+    );
+    let observation = |scope: &OwnershipScope, consuming: bool, at: i64| MeterObservation {
+        meter_key: METER.into(),
+        scope: scope.clone(),
+        resource_id: "server-1".into(),
+        quantity: u64::from(consuming),
+        consuming,
+        observed_at_ms: at,
+        authority: "o3k-lifecycle".into(),
+    };
+    let usage = |scope: &OwnershipScope| UsageQuery {
+        scope: scope.clone(),
+        meter_keys: vec![METER.into()],
+        start_ms: T0,
+        end_ms: T0 + HOUR,
+        granularity: UsageGranularity::Hour,
+        resource_id: None,
+        evaluated_at_ms: T0 + HOUR,
+    };
+
+    store
+        .record_observation(&observation(&project_scope, true, T0))
+        .await
+        .unwrap();
+    store
+        .record_observation(&observation(&project_scope, false, T0 + 60_000))
+        .await
+        .unwrap();
+    store
+        .record_observation(&observation(&system_scope, true, T0))
+        .await
+        .unwrap();
+    store
+        .record_observation(&observation(&system_scope, false, T0 + 120_000))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        hourly_total(&store.usage(&usage(&project_scope)).await.unwrap()),
+        "60.000"
+    );
+    assert_eq!(
+        hourly_total(&store.usage(&usage(&system_scope)).await.unwrap()),
+        "120.000"
+    );
 }

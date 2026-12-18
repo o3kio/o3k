@@ -6,25 +6,32 @@ use super::{
 use o3k_kernel::{ActionId, AuditEvent, AuditOutcome, AuthorizationRequest, ServiceNamespace};
 use o3k_store::server_state_from_storage;
 
+/// Bootstrap/TestLab flavor catalog used only by explicit TestLab/bootstrap
+/// wiring and tests. Production services do not synthesize flavors.
+#[must_use]
+pub fn testlab_bootstrap_flavors() -> Vec<Flavor> {
+    vec![
+        Flavor {
+            id: Uuid::from_u128(1),
+            name: "test.small".to_owned(),
+            vcpus: 1,
+            ram_mib: 512,
+            disk_gib: 10,
+        },
+        Flavor {
+            id: Uuid::from_u128(2),
+            name: "test.medium".to_owned(),
+            vcpus: 2,
+            ram_mib: 2048,
+            disk_gib: 20,
+        },
+    ]
+}
+
 impl ComputeService {
     #[must_use]
     pub fn flavors(&self) -> Vec<Flavor> {
-        vec![
-            Flavor {
-                id: Uuid::from_u128(1),
-                name: "test.small".to_owned(),
-                vcpus: 1,
-                ram_mib: 512,
-                disk_gib: 10,
-            },
-            Flavor {
-                id: Uuid::from_u128(2),
-                name: "test.medium".to_owned(),
-                vcpus: 2,
-                ram_mib: 2048,
-                disk_gib: 20,
-            },
-        ]
+        self.bootstrap_flavors.clone()
     }
 
     pub async fn flavors_for_auth(&self, auth: &AuthContext) -> Result<Vec<Flavor>, ComputeError> {
@@ -38,7 +45,7 @@ impl ComputeService {
             action: act.clone(),
             resource_target: ResourceTarget::collection(
                 ResourceType::new("compute", "flavor").map_err(|_| ComputeError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -88,7 +95,7 @@ impl ComputeService {
             action: act.clone(),
             resource_target: ResourceTarget::collection(
                 ResourceType::new("compute", "flavor").map_err(|_| ComputeError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -186,7 +193,7 @@ impl ComputeService {
             resource_target: ResourceTarget::instance(
                 ResourceType::new("compute", "flavor").map_err(|_| ComputeError::InvalidRequest)?,
                 ResourceId::new(id.to_string()).map_err(|_| ComputeError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -195,7 +202,7 @@ impl ComputeService {
                 .with_decision(decision)
                 .with_reason("unauthorized");
             self.record_required_audit(&event).await?;
-            return Err(ComputeError::NotFound);
+            return Err(ComputeError::Unauthorized);
         }
         self.flavor_for_project(auth.effective_scope().id().as_str(), id)
             .await
@@ -232,7 +239,7 @@ impl ComputeService {
             resource_target: ResourceTarget::instance(
                 ResourceType::new("compute", "flavor").map_err(|_| ComputeError::InvalidRequest)?,
                 ResourceId::new(id.to_string()).map_err(|_| ComputeError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -241,7 +248,7 @@ impl ComputeService {
                 .with_decision(decision)
                 .with_reason("unauthorized");
             self.record_required_audit(&event).await?;
-            return Err(ComputeError::NotFound);
+            return Err(ComputeError::Unauthorized);
         }
         match self
             .delete_flavor(auth.effective_scope().id().as_str(), id)

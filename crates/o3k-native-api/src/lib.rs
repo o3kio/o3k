@@ -1364,6 +1364,23 @@ mod tests {
         )
     }
 
+    fn test_audit_reader_context() -> AuthContext {
+        AuthContext::new(
+            Principal::User(UserPrincipal::new(
+                PrincipalId::new_unchecked("audit-reader-1"),
+                "audit-reader",
+                None,
+            )),
+            OwnershipScope::project(ScopeId::new_unchecked("project-a"), None, None),
+            vec!["reader".to_owned()],
+            1,
+            u64::MAX,
+            "audit-test",
+            "request-test",
+            None,
+        )
+    }
+
     fn test_manifest_registry() -> ManifestRegistry {
         let mut reg = ManifestRegistry::new();
         let m = ServiceManifest {
@@ -1970,7 +1987,7 @@ mod tests {
 
     fn audit_test_events() -> Arc<Vec<o3k_kernel::AuditEvent>> {
         use o3k_kernel::{ActionId, AuditEvent, AuditOutcome, EventId, ServiceNamespace};
-        let auth = test_operator_context(false);
+        let auth = test_audit_reader_context();
         let scope = auth.effective_scope().clone();
         let mut first = AuditEvent::from_auth(
             &auth,
@@ -2017,7 +2034,7 @@ mod tests {
     #[tokio::test]
     async fn audit_api_b0_contract_matrix() {
         let events = audit_test_events();
-        let issuer = Arc::new(TestIssuer(test_operator_context(false)));
+        let issuer = Arc::new(TestIssuer(test_audit_reader_context()));
         let reader = Arc::new(TestAuditReader {
             events,
             unavailable: false,
@@ -2032,7 +2049,8 @@ mod tests {
             None,
         )
         .unwrap()
-        .with_audit_reader(reader);
+        .with_audit_reader(reader)
+        .with_authorizer(Arc::new(o3k_kernel::StaticAuthorizer::standard()));
         let app = router(state);
         let request = |uri: &str| {
             axum::http::Request::builder()
@@ -2109,7 +2127,7 @@ mod tests {
         let unavailable_state = NativeApiState::new(
             Some(test_manifest_registry()),
             pagination::CursorConfig::new(vec![7; 32]).unwrap(),
-            Some(Arc::new(TestIssuer(test_operator_context(false)))),
+            Some(Arc::new(TestIssuer(test_audit_reader_context()))),
             None,
             None,
             None,
@@ -2118,7 +2136,8 @@ mod tests {
         .with_audit_reader(Arc::new(TestAuditReader {
             events: Arc::new(Vec::new()),
             unavailable: true,
-        }));
+        }))
+        .with_authorizer(Arc::new(o3k_kernel::StaticAuthorizer::standard()));
         let response = tower::ServiceExt::oneshot(router(unavailable_state), request("/audit"))
             .await
             .unwrap();

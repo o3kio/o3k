@@ -53,11 +53,13 @@ impl o3k_native_api::composition::CompositionReader for CloudProfileAdapter {
             principal_id: auth.principal().id().to_string(),
             principal_kind: "user".to_owned(),
             effective_scope: auth.effective_scope().id().as_str().to_owned(),
+            effective_scope_kind: auth.effective_scope().kind().as_str().to_owned(),
             service: "composition".to_owned(),
             action: "composition:ManageCloudProfile".to_owned(),
             resource_type: Some("composition:cloud_profile".to_owned()),
             resource_id: Some(profile.profile_id.clone()),
             owner_scope: None,
+            owner_scope_kind: None,
             operation_id: None,
             outcome: "succeeded".to_owned(),
             reason_category: None,
@@ -185,7 +187,23 @@ mod tests {
         let audit = match store {
             O3kStore::Sqlite(sqlite) => {
                 sqlite
-                    .list_audit_events_page("system", None, 100)
+                    .list_audit_events_page_query(&o3k_kernel::AuditQuery {
+                        scope: operator_context().effective_scope().clone(),
+                        after_event_id: None,
+                        event_id: None,
+                        limit: 100,
+                        service: None,
+                        action: None,
+                        outcome: None,
+                        resource_type: None,
+                        resource_id: None,
+                        operation_id: None,
+                        principal_id: None,
+                        request_id: None,
+                        audit_id: None,
+                        from_timestamp: None,
+                        until_timestamp: None,
+                    })
                     .await
                     .unwrap()
                     .items

@@ -15,3 +15,6 @@ data:
   {{- if .Values.config.publicCatalogUrl }}
   O3K_PUBLIC_CATALOG_URL: {{ .Values.config.publicCatalogUrl | quote }}
   {{- end }}
+  {{- if .Values.config.testlabBootstrapFlavors }}
+  O3K_TESTLAB_BOOTSTRAP_FLAVORS: "enabled"
+  {{- end }}

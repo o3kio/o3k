@@ -78,6 +78,7 @@ start_o3kd() {
     local state="$1" o3kd_port="$2"
     mkdir -p "$state"
     O3K_BOOTSTRAP_PASSWORD="$password" \
+    O3K_TESTLAB_BOOTSTRAP_FLAVORS=enabled \
     O3K_TOKEN_SIGNING_KEY="p13-6f-supplement-signing-key-0123456789012" \
     O3K_CINDER_ENDPOINT="http://127.0.0.1:$o3kd_port" \
     O3K_EXTRA_TENANT_PROJECT_ID="$tenb_project" \

@@ -4,6 +4,11 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 script="$root/tests/ea-qualification/ea-workload.sh"
 bash -n "$script"
 grep -Fq 'GUEST_USER="${EA_GUEST_USER:-}"' "$script"
+grep -Fq 'set EA_FLAVOR to a flavor created through the public tenant-admin API' "$script"
+if grep -Fq 'EA_FLAVOR:-test.medium' "$script"; then
+  echo 'EA workload must not depend on an implicit TestLab bootstrap flavor' >&2
+  exit 1
+fi
 grep -Fq 'set EA_GUEST_USER to the account provisioned by the digest-pinned workload image' "$script"
 grep -Fq 'hostkey_pin_source=authenticated_openstack_server_console_log' "$script"
 grep -Fq 'openstack console log show --lines 500' "$script"

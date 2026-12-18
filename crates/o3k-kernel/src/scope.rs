@@ -116,4 +116,16 @@ impl ScopeKind {
             Self::System => "system",
         }
     }
+
+    /// Parses the canonical durable/wire scope-kind string.
+    pub fn parse(value: &str) -> Result<Self, KernelError> {
+        match value {
+            "project" => Ok(Self::Project),
+            "domain" => Ok(Self::Domain),
+            "system" => Ok(Self::System),
+            _ => Err(KernelError::InvalidScopeId(format!(
+                "unknown scope kind `{value}`"
+            ))),
+        }
+    }
 }

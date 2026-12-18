@@ -1292,6 +1292,41 @@ mod tests {
         let _ = std::fs::remove_file(path.with_extension("db-shm"));
     }
 
+    async fn stored_system_audit(
+        store: &SqliteStore,
+        event_id: &str,
+    ) -> Result<crate::AuditEventRecord, crate::StoreError> {
+        use o3k_kernel::{AuditQuery, OwnershipScope, ScopeId, ScopeKind};
+        let page = store
+            .list_audit_events_page_query(&AuditQuery {
+                scope: OwnershipScope::new(
+                    ScopeId::new_unchecked("system"),
+                    ScopeKind::System,
+                    None,
+                    None,
+                ),
+                after_event_id: None,
+                event_id: Some(event_id.to_owned()),
+                limit: 1,
+                service: None,
+                action: None,
+                outcome: None,
+                resource_type: None,
+                resource_id: None,
+                operation_id: None,
+                principal_id: None,
+                request_id: None,
+                audit_id: None,
+                from_timestamp: None,
+                until_timestamp: None,
+            })
+            .await?;
+        page.items
+            .into_iter()
+            .next()
+            .ok_or(crate::StoreError::ResourceNotFound)
+    }
+
     fn audit_event(event_id: &str, principal: &str) -> AuditEvent {
         use o3k_kernel::{
             ActionId, AuditOutcome, EventId, OwnershipScope, PrincipalId, PrincipalKind,
@@ -1338,8 +1373,7 @@ mod tests {
             snapshot.regions.iter().any(|r| r.id == "audit-region"),
             "mutation persisted"
         );
-        let stored = store
-            .get_audit_event("system", audit.event_id.as_str())
+        let stored = stored_system_audit(&store, audit.event_id.as_str())
             .await
             .unwrap();
         assert_eq!(
@@ -1378,7 +1412,7 @@ mod tests {
             "failed mutation must not persist: {snapshot:?}"
         );
         // Only the pre-existing audit row survives the rollback.
-        let surviving = store.get_audit_event("system", "collide-1").await.unwrap();
+        let surviving = stored_system_audit(&store, "collide-1").await.unwrap();
         assert_eq!(
             surviving,
             crate::AuditEventRecord::from_kernel_event(&prior),
@@ -1405,7 +1439,7 @@ mod tests {
         );
         let snapshot = store.load_snapshot().await.unwrap();
         assert!(snapshot.failure_domains.iter().all(|d| d.id != "bad-az"));
-        let rows = store.get_audit_event("system", "fk-fail-1").await;
+        let rows = stored_system_audit(&store, "fk-fail-1").await;
         assert!(
             matches!(rows, Err(crate::StoreError::ResourceNotFound)),
             "failed mutation leaves no audit row: {rows:?}"

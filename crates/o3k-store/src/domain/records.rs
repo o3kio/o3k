@@ -366,11 +366,16 @@ pub struct AuditEventRecord {
     pub principal_id: String,
     pub principal_kind: String,
     pub effective_scope: String,
+    /// Durable scope kind for `effective_scope` (`project`, `domain`, or
+    /// `system`). Scope ID alone is not unique across kinds.
+    pub effective_scope_kind: String,
     pub service: String,
     pub action: String,
     pub resource_type: Option<String>,
     pub resource_id: Option<String>,
     pub owner_scope: Option<String>,
+    /// Durable scope kind for `owner_scope`, when an owner is recorded.
+    pub owner_scope_kind: Option<String>,
     pub operation_id: Option<String>,
     pub outcome: String,
     pub reason_category: Option<String>,
@@ -390,10 +395,8 @@ impl AuditEventRecord {
                 o3k_kernel::PrincipalKind::User => "user".to_owned(),
                 o3k_kernel::PrincipalKind::Service => "service".to_owned(),
             },
-            // Durable scope predicates use the canonical scope identifier;
-            // the scope kind is supplied by the surrounding AuthContext and
-            // is not encoded into this project-scoped storage key.
             effective_scope: event.effective_scope.id().as_str().to_owned(),
+            effective_scope_kind: event.effective_scope.kind().as_str().to_owned(),
             service: event.service_namespace.to_string(),
             action: event.action.to_string(),
             resource_type: event.resource_type.as_ref().map(|v| v.to_string()),
@@ -402,6 +405,10 @@ impl AuditEventRecord {
                 .owner_scope
                 .as_ref()
                 .map(|v| v.id().as_str().to_owned()),
+            owner_scope_kind: event
+                .owner_scope
+                .as_ref()
+                .map(|v| v.kind().as_str().to_owned()),
             operation_id: event.operation_id.map(|v| v.to_string()),
             outcome: event.outcome.to_string(),
             reason_category: event.reason_category.as_deref().map(normalize_audit_reason),

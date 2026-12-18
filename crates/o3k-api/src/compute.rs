@@ -346,9 +346,9 @@ fn compute_error_at(error: ComputeError, _phase: &'static str) -> axum::response
     };
     let response = match error {
         ComputeError::Unauthorized => keystone_error(
-            StatusCode::UNAUTHORIZED,
-            "Unauthorized",
-            "The request has not been authenticated.",
+            StatusCode::FORBIDDEN,
+            "Forbidden",
+            "The request is not authorized for this compute operation.",
         ),
         ComputeError::NotFound => keystone_error(
             StatusCode::NOT_FOUND,
@@ -467,7 +467,8 @@ pub(crate) fn project_auth_context(
     project_id: &str,
 ) -> Result<o3k_kernel::AuthContext, axum::response::Response> {
     let auth = require_auth_context(state, headers)?;
-    if auth.effective_scope().id().as_str() != project_id {
+    let scope = auth.effective_scope();
+    if scope.kind() != o3k_kernel::ScopeKind::Project || scope.id().as_str() != project_id {
         return Err(keystone_error(
             StatusCode::NOT_FOUND,
             "Not Found",

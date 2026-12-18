@@ -23,6 +23,9 @@ impl o3k_native_api::volume::VolumeReader for VolumeReaderAdapter {
         auth: &o3k_kernel::AuthContext,
         id: Uuid,
     ) -> Result<VolumeItem, NativeReadError> {
+        if auth.effective_scope().kind() != o3k_kernel::ScopeKind::Project {
+            return Err(NativeReadError::Forbidden);
+        }
         let project_id = auth.effective_scope().id().as_str();
         if !authorize_instance(
             auth,

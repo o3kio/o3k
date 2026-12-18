@@ -15,7 +15,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use o3k_kernel::{
-    ActionId, AuthorizationDecision, AuthorizationRequest, ResourceTarget, ResourceType, ScopeId,
+    ActionId, AuthorizationDecision, AuthorizationRequest, OwnershipScope, ResourceTarget,
+    ResourceType, ScopeId, ScopeKind,
 };
 use serde::Serialize;
 
@@ -151,7 +152,12 @@ pub async fn operator_profile(
     };
     let target = ResourceTarget::collection(
         ResourceType::new_unchecked("operator", "profile"),
-        Some(ScopeId::new_unchecked("system")),
+        Some(OwnershipScope::new(
+            ScopeId::new_unchecked("system"),
+            ScopeKind::System,
+            Some("System".to_owned()),
+            None,
+        )),
     );
     match authorizer.authorize(&AuthorizationRequest {
         auth_context: &auth.0,

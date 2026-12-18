@@ -50,6 +50,7 @@ impl ComputeService {
             config_drive_cleaner: None,
             authorizer: Arc::new(StaticAuthorizer::standard()),
             audit_sink,
+            bootstrap_flavors: Vec::new(),
             metering: None,
             coordination: None,
         }
@@ -64,6 +65,16 @@ impl ComputeService {
         Arc<P>: Into<ProviderBackend>,
     {
         Self::new(store, provider, Arc::new(MemoryAuditSink::new()))
+            .with_bootstrap_flavors(crate::testlab_bootstrap_flavors())
+    }
+
+    /// Replaces the bootstrap/TestLab flavor catalog exposed alongside
+    /// project-scoped durable flavors. Production construction leaves this
+    /// empty unless the deployment explicitly seeds a bootstrap catalog.
+    #[must_use]
+    pub fn with_bootstrap_flavors(mut self, flavors: Vec<crate::Flavor>) -> Self {
+        self.bootstrap_flavors = flavors;
+        self
     }
 
     #[must_use]
@@ -209,10 +220,15 @@ impl ComputeService {
         let Some(observer) = self.metering.as_ref() else {
             return Ok(());
         };
+        let scope = o3k_kernel::OwnershipScope::project(
+            o3k_kernel::ScopeId::new_unchecked(resource.project_id.clone()),
+            None,
+            None,
+        );
         observer
             .observe_resource_state(
                 &resource.kind,
-                &resource.project_id,
+                &scope,
                 &resource.id.to_string(),
                 observed_state,
             )

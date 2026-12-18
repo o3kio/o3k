@@ -1730,7 +1730,7 @@ impl ImageService {
             action: act.clone(),
             resource_target: ResourceTarget::collection(
                 ResourceType::new("image", "image").map_err(|_| ImageError::InvalidMetadata)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -1876,7 +1876,7 @@ impl ImageService {
             action: act.clone(),
             resource_target: ResourceTarget::collection(
                 ResourceType::new("image", "image").map_err(|_| ImageError::InvalidMetadata)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -1914,7 +1914,7 @@ impl ImageService {
             resource_target: ResourceTarget::instance(
                 ResourceType::new("image", "image").map_err(|_| ImageError::InvalidMetadata)?,
                 ResourceId::new(id.to_string()).map_err(|_| ImageError::InvalidMetadata)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -1960,7 +1960,7 @@ impl ImageService {
             resource_target: ResourceTarget::instance(
                 ResourceType::new("image", "image").map_err(|_| ImageError::InvalidMetadata)?,
                 ResourceId::new(id.to_string()).map_err(|_| ImageError::InvalidMetadata)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -2070,7 +2070,7 @@ impl ImageService {
             resource_target: ResourceTarget::instance(
                 ResourceType::new("image", "image").map_err(|_| ImageError::InvalidMetadata)?,
                 ResourceId::new(id.to_string()).map_err(|_| ImageError::InvalidMetadata)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -2212,7 +2212,7 @@ impl ImageService {
             resource_target: ResourceTarget::instance(
                 ResourceType::new("image", "image").map_err(|_| ImageError::InvalidMetadata)?,
                 ResourceId::new(id.to_string()).map_err(|_| ImageError::InvalidMetadata)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -2295,7 +2295,7 @@ impl ImageService {
             resource_target: ResourceTarget::instance(
                 ResourceType::new("image", "image").map_err(|_| ImageError::InvalidMetadata)?,
                 ResourceId::new(id.to_string()).map_err(|_| ImageError::InvalidMetadata)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -2681,7 +2681,7 @@ impl ImageService {
             resource_target: ResourceTarget::instance(
                 ResourceType::new("image", "image").map_err(|_| ImageError::InvalidMetadata)?,
                 ResourceId::new(id.to_string()).map_err(|_| ImageError::InvalidMetadata)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);

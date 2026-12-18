@@ -195,8 +195,33 @@ async fn postgres_topology_audit_is_atomic_with_the_mutation() {
         .await
         .unwrap();
     let stored = store
-        .get_audit_event("system", "pg-audit-ok")
+        .list_audit_events_page_query(&o3k_kernel::AuditQuery {
+            scope: o3k_kernel::OwnershipScope::new(
+                o3k_kernel::ScopeId::new_unchecked("system"),
+                o3k_kernel::ScopeKind::System,
+                None,
+                None,
+            ),
+            after_event_id: None,
+            event_id: Some("pg-audit-ok".to_owned()),
+            limit: 10,
+            service: None,
+            action: None,
+            outcome: None,
+            resource_type: None,
+            resource_id: None,
+            operation_id: None,
+            principal_id: None,
+            request_id: None,
+            audit_id: None,
+            from_timestamp: None,
+            until_timestamp: None,
+        })
         .await
+        .unwrap()
+        .items
+        .into_iter()
+        .next()
         .unwrap();
     assert_eq!(
         stored,
@@ -231,8 +256,33 @@ async fn postgres_topology_audit_is_atomic_with_the_mutation() {
         "failed mutation must not persist"
     );
     let surviving = store
-        .get_audit_event("system", "pg-audit-collide")
+        .list_audit_events_page_query(&o3k_kernel::AuditQuery {
+            scope: o3k_kernel::OwnershipScope::new(
+                o3k_kernel::ScopeId::new_unchecked("system"),
+                o3k_kernel::ScopeKind::System,
+                None,
+                None,
+            ),
+            after_event_id: None,
+            event_id: Some("pg-audit-collide".to_owned()),
+            limit: 10,
+            service: None,
+            action: None,
+            outcome: None,
+            resource_type: None,
+            resource_id: None,
+            operation_id: None,
+            principal_id: None,
+            request_id: None,
+            audit_id: None,
+            from_timestamp: None,
+            until_timestamp: None,
+        })
         .await
+        .unwrap()
+        .items
+        .into_iter()
+        .next()
         .unwrap();
     assert_eq!(
         surviving,

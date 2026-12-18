@@ -11,7 +11,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::Engine as _;
-use o3k_kernel::{AuditEvent, AuditQuery, AuthContext};
+use o3k_kernel::{
+    ActionId, AuditEvent, AuditQuery, AuthContext, AuthorizationDecision, AuthorizationRequest,
+    ResourceTarget, ResourceType,
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -29,6 +32,8 @@ pub trait AuditReader: Send + Sync {
 pub enum AuditReadError {
     /// The durable Audit repository is unavailable or degraded.
     Unavailable,
+    /// The caller is not authorized to read audit events in its scope.
+    Forbidden,
     /// The requested event does not exist in the caller's effective scope.
     NotFound,
     /// The repository returned an invalid page, indicating an internal fault.
@@ -75,11 +80,31 @@ fn query_identity(q: &ListQuery) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(h.finalize())
 }
 
+fn authorize_audit(state: &NativeApiState, auth: &AuthContext) -> bool {
+    let Some(authorizer) = state.authorizer.as_ref() else {
+        return false;
+    };
+    matches!(
+        authorizer.authorize(&AuthorizationRequest {
+            auth_context: auth,
+            action: ActionId::new_unchecked("audit", "ReadAudit"),
+            resource_target: ResourceTarget::collection(
+                ResourceType::new_unchecked("audit", "event"),
+                Some(auth.effective_scope().clone()),
+            ),
+        }),
+        AuthorizationDecision::Allow
+    )
+}
+
 pub async fn list_audit(
     auth: BearerAuth,
     Query(q): Query<ListQuery>,
     State(state): State<NativeApiState>,
 ) -> Response {
+    if !authorize_audit(&state, &auth.0) {
+        return ProblemDetails::new(ErrorCode::Forbidden).into_response();
+    }
     let Some(reader) = state.audit_reader.as_ref() else {
         return ProblemDetails::new(ErrorCode::NotAvailable).into_response();
     };
@@ -88,7 +113,7 @@ pub async fn list_audit(
     let validated = match state.cursor_config.validate_query_with_identity(
         q.limit.as_deref(),
         q.cursor.as_deref(),
-        scope.id().as_str(),
+        &scope.to_string(),
         "audit",
         &identity,
     ) {
@@ -114,6 +139,9 @@ pub async fn list_audit(
     };
     let page = match reader.list_page(&auth.0, query).await {
         Ok(p) => p,
+        Err(AuditReadError::Forbidden) => {
+            return ProblemDetails::new(ErrorCode::Forbidden).into_response();
+        }
         Err(AuditReadError::Unavailable) => {
             return ProblemDetails::new(ErrorCode::NotAvailable).into_response();
         }
@@ -136,6 +164,9 @@ pub async fn show_audit(
     Path(id): Path<String>,
     State(state): State<NativeApiState>,
 ) -> Response {
+    if !authorize_audit(&state, &auth.0) {
+        return ProblemDetails::new(ErrorCode::Forbidden).into_response();
+    }
     let Some(reader) = state.audit_reader.as_ref() else {
         return ProblemDetails::new(ErrorCode::NotAvailable).into_response();
     };
@@ -147,6 +178,7 @@ pub async fn show_audit(
         Err(AuditReadError::NotFound) => {
             ProblemDetails::new(ErrorCode::ResourceNotFound).into_response()
         }
+        Err(AuditReadError::Forbidden) => ProblemDetails::new(ErrorCode::Forbidden).into_response(),
         Err(AuditReadError::Unavailable) => {
             ProblemDetails::new(ErrorCode::NotAvailable).into_response()
         }

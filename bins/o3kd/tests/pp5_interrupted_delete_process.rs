@@ -92,6 +92,7 @@ fn start_o3kd(
             "off",
         ])
         .env("O3K_BOOTSTRAP_PASSWORD", BOOTSTRAP_PASSWORD)
+        .env("O3K_TESTLAB_BOOTSTRAP_FLAVORS", "enabled")
         .env("O3K_TOKEN_SIGNING_KEY", TOKEN_SIGNING_KEY)
         .stdout(Stdio::null())
         .stderr(Stdio::null());

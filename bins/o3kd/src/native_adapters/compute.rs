@@ -23,6 +23,9 @@ impl o3k_native_api::compute::ServerReader for ServerReaderAdapter {
         auth: &o3k_kernel::AuthContext,
         id: Uuid,
     ) -> Result<ServerItem, NativeReadError> {
+        if auth.effective_scope().kind() != o3k_kernel::ScopeKind::Project {
+            return Err(NativeReadError::Forbidden);
+        }
         match self
             .service
             .show_server_for_auth(auth, o3k_domain::ServerId::from_uuid(id))
@@ -64,8 +67,8 @@ impl o3k_native_api::compute::ServerReader for ServerReaderAdapter {
             Err(e) => {
                 tracing::error!(error = %e, server_id = %id, "native server show failed");
                 Err(match e {
-                    o3k_compute::ComputeError::Unauthorized
-                    | o3k_compute::ComputeError::NotFound => NativeReadError::NotFound,
+                    o3k_compute::ComputeError::Unauthorized => NativeReadError::Forbidden,
+                    o3k_compute::ComputeError::NotFound => NativeReadError::NotFound,
                     _ => NativeReadError::Internal,
                 })
             }

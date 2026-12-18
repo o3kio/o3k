@@ -872,7 +872,11 @@ impl NetworkService {
                 None => auth.effective_scope().id().as_str().to_owned(),
             },
         };
-        let owner_scope = ScopeId::new(owner_scope).map_err(|_| NetworkError::InvalidRequest)?;
+        let owner_scope = OwnershipScope::project(
+            ScopeId::new(owner_scope).map_err(|_| NetworkError::InvalidRequest)?,
+            None,
+            None,
+        );
         let target = match resource_id {
             Some(id) => ResourceTarget::instance(
                 resource_type.clone(),
@@ -904,7 +908,7 @@ impl NetworkService {
                 .with_resource(
                     resource_type.clone(),
                     audit_target,
-                    Some(OwnershipScope::project(owner_scope, None, None)),
+                    Some(owner_scope.clone()),
                 )
                 .with_decision(decision.clone())
                 .with_reason("unauthorized"),

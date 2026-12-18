@@ -1032,6 +1032,18 @@ impl GrpcControllerAdapter {
         original_actor: impl Into<String>,
         resource: &o3k_kernel::ResourceReference,
     ) -> Result<o3k_kernel::DelegationContext, SdkError> {
+        self.issue_parent_delegation_with_roles(context, original_actor, Vec::new(), resource)
+    }
+
+    /// Issues a parent delegation carrying the authenticated parent request's
+    /// role inputs alongside its original actor and scope.
+    pub fn issue_parent_delegation_with_roles(
+        &self,
+        context: &OperationContext,
+        original_actor: impl Into<String>,
+        roles: Vec<String>,
+        resource: &o3k_kernel::ResourceReference,
+    ) -> Result<o3k_kernel::DelegationContext, SdkError> {
         let key_id = self
             .delegation_key_id
             .clone()
@@ -1050,6 +1062,7 @@ impl GrpcControllerAdapter {
             issuer: "o3k-control-plane".into(),
             key_id: key_id.clone(),
             original_actor: original_actor.into(),
+            roles,
             owner_scope: context.owner_scope.to_string(),
             calling_service: self.service_id.clone(),
             recipient_service: "o3k-composition".into(),
@@ -1067,6 +1080,7 @@ impl GrpcControllerAdapter {
         Ok(o3k_kernel::DelegationContext {
             credential_id: claims.credential_id,
             original_actor: claims.original_actor,
+            roles: claims.roles,
             original_scope: context.owner_scope.clone(),
             calling_service: o3k_kernel::ServicePrincipal::new(
                 o3k_kernel::PrincipalId::new_unchecked(self.service_id.clone()),
@@ -1218,6 +1232,7 @@ fn delegation_wire(
         issuer: "o3k-control-plane".into(),
         key_id: delegation.key_id.clone(),
         original_actor: delegation.original_actor.clone(),
+        roles: delegation.roles.clone(),
         owner_scope: delegation.original_scope.to_string(),
         calling_service: delegation.calling_service.name().to_owned(),
         recipient_service: delegation.recipient_service.name().to_owned(),
@@ -1748,6 +1763,8 @@ pub struct DelegationClaims {
     pub issuer: String,
     pub key_id: String,
     pub original_actor: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
     pub owner_scope: String,
     pub calling_service: String,
     pub recipient_service: String,
@@ -2021,6 +2038,7 @@ mod tests {
             issuer: "o3k".into(),
             key_id: "k1".into(),
             original_actor: "user".into(),
+            roles: Vec::new(),
             owner_scope: "project:p1".into(),
             calling_service: "svc-a".into(),
             recipient_service: "svc-b".into(),

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     principal::{Principal, ServicePrincipal},
-    scope::OwnershipScope,
+    scope::{OwnershipScope, ScopeKind},
 };
 
 /// Canonical O3K Cloud Kernel authorization and authentication context.
@@ -73,6 +73,33 @@ impl AuthContext {
     #[must_use]
     pub fn has_role(&self, role_name: &str) -> bool {
         self.roles.iter().any(|r| r.eq_ignore_ascii_case(role_name))
+    }
+
+    /// Checks whether this context satisfies a policy role requirement.
+    ///
+    /// Tenant roles form a bounded hierarchy: `admin` implies `member` and
+    /// `reader`, and `member` implies `reader`. The `operator` role is a
+    /// system-scope role and does not imply tenant roles at project scope.
+    /// At System scope, `operator` satisfies tenant role requirements so
+    /// system operators can act on tenant resources while scope and
+    /// ownership gates remain mandatory.
+    #[must_use]
+    pub fn satisfies_role(&self, role_name: &str) -> bool {
+        let required = role_name.to_ascii_lowercase();
+        let system_scope = self.effective_scope.kind() == ScopeKind::System;
+        self.roles.iter().any(|held| {
+            if held.eq_ignore_ascii_case(role_name) {
+                return true;
+            }
+            match held.to_ascii_lowercase().as_str() {
+                "admin" => matches!(required.as_str(), "admin" | "member" | "reader"),
+                "member" => matches!(required.as_str(), "member" | "reader"),
+                "operator" if system_scope => {
+                    matches!(required.as_str(), "admin" | "member" | "reader")
+                }
+                _ => false,
+            }
+        })
     }
 
     /// Returns the token issuance timestamp (UNIX epoch seconds).

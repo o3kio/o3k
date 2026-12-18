@@ -190,8 +190,8 @@ impl QuotaRepository for SqliteStore {
         if result.rows_affected() != 1 {
             return Err(StoreError::QuotaGenerationConflict);
         }
-        let audit_result = sqlx::query("INSERT INTO audit_events (event_id,timestamp,request_id,audit_id,principal_id,principal_kind,effective_scope,service,action,resource_type,resource_id,owner_scope,operation_id,outcome,reason_category) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_id) DO NOTHING")
-            .bind(&audit.event_id).bind(&audit.timestamp).bind(&audit.request_id).bind(&audit.audit_id).bind(&audit.principal_id).bind(&audit.principal_kind).bind(&audit.effective_scope).bind(&audit.service).bind(&audit.action).bind(&audit.resource_type).bind(&audit.resource_id).bind(&audit.owner_scope).bind(&audit.operation_id).bind(&audit.outcome).bind(&audit.reason_category)
+        let audit_result = sqlx::query("INSERT INTO audit_events (event_id,timestamp,request_id,audit_id,principal_id,principal_kind,effective_scope,effective_scope_kind,service,action,resource_type,resource_id,owner_scope,owner_scope_kind,operation_id,outcome,reason_category) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_id) DO NOTHING")
+            .bind(&audit.event_id).bind(&audit.timestamp).bind(&audit.request_id).bind(&audit.audit_id).bind(&audit.principal_id).bind(&audit.principal_kind).bind(&audit.effective_scope).bind(&audit.effective_scope_kind).bind(&audit.service).bind(&audit.action).bind(&audit.resource_type).bind(&audit.resource_id).bind(&audit.owner_scope).bind(&audit.owner_scope_kind).bind(&audit.operation_id).bind(&audit.outcome).bind(&audit.reason_category)
             .execute(&mut *tx).await.map_err(StoreError::Database)?;
         if audit_result.rows_affected() != 1 {
             return Err(StoreError::AuditEventConflict);
@@ -559,6 +559,17 @@ async fn query_in_use_usage(
     let ns = key.namespace().as_str();
     let res = key.resource();
     let scope_id = scope.id().as_str();
+    if !key.is_known() {
+        return Err(StoreError::Corrupt(format!(
+            "unknown or unregistered limit key '{key}'"
+        )));
+    }
+    // In-use usage exists only for project-owned resources. System and Domain
+    // scopes never aggregate ordinary project resources; their reservations
+    // remain separately keyed by (scope_id, scope_kind).
+    if scope.kind() != ScopeKind::Project {
+        return Ok(0);
+    }
 
     match (ns, res) {
         ("compute", "servers") => {
@@ -804,11 +815,13 @@ mod tests {
             principal_id: "operator".into(),
             principal_kind: "user".into(),
             effective_scope: "system".into(),
+            effective_scope_kind: "project".into(),
             service: "quota".into(),
             action: "quota:ManageQuota".into(),
             resource_type: Some("quota:limit".into()),
             resource_id: Some("compute:servers".into()),
             owner_scope: Some(scope.into()),
+            owner_scope_kind: Some("project".into()),
             operation_id: None,
             outcome: "succeeded".into(),
             reason_category: Some("quota_update".into()),
@@ -1073,6 +1086,111 @@ mod tests {
         let usage_b = store.get_usage(&scope_b, &key).await?;
         assert_eq!(usage_a.total_consumed(), Some(1));
         assert_eq!(usage_b.total_consumed(), Some(2));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn project_system_and_system_scope_are_isolated_for_limits_usage_and_reservations()
+    -> Result<(), StoreError> {
+        let store = crate::testkit::open_memory().await?;
+        let project_system = OwnershipScope::project(ScopeId::new_unchecked("system"), None, None);
+        let system = OwnershipScope::new(
+            ScopeId::new_unchecked("system"),
+            ScopeKind::System,
+            None,
+            None,
+        );
+        let key = LimitKey::compute_servers();
+
+        // A project literally named "system" owns one live server resource.
+        sqlx::query("INSERT INTO resources (id,kind,project_id,generation,observed_generation,desired_state,observed_state) VALUES ('system-server','compute_instance','system',1,0,'ACTIVE','ACTIVE')")
+            .execute(&store.pool)
+            .await
+            .map_err(StoreError::Database)?;
+
+        store
+            .set_limit(&project_system, &key, LimitValue::Maximum(5))
+            .await?;
+        store
+            .set_limit(&system, &key, LimitValue::Maximum(7))
+            .await?;
+        assert_eq!(
+            store.get_limit(&project_system, &key).await?,
+            LimitValue::Maximum(5)
+        );
+        assert_eq!(
+            store.get_limit(&system, &key).await?,
+            LimitValue::Maximum(7)
+        );
+
+        // System scope never aggregates project-owned resources, even when the
+        // scope id string is identical.
+        let project_usage = store.get_usage(&project_system, &key).await?;
+        assert_eq!(project_usage.in_use, 1);
+        assert_eq!(project_usage.reserved, 0);
+        let system_usage = store.get_usage(&system, &key).await?;
+        assert_eq!(system_usage.in_use, 0);
+        assert_eq!(system_usage.reserved, 0);
+
+        // Reservations are keyed by (scope_id, scope_kind).
+        let amounts = vec![ResourceAmount::new(key.clone(), 2)];
+        let project_res = store
+            .reserve_quota(&project_system, "op-system-project", &amounts)
+            .await?;
+        let system_res = store
+            .reserve_quota(&system, "op-system-scope", &amounts)
+            .await?;
+        assert_eq!(project_res.scope.kind(), ScopeKind::Project);
+        assert_eq!(system_res.scope.kind(), ScopeKind::System);
+        assert_eq!(store.get_usage(&project_system, &key).await?.reserved, 2);
+        assert_eq!(store.get_usage(&system, &key).await?.reserved, 2);
+
+        // The round-tripped reservation preserves the typed scope kind.
+        let stored = store
+            .get_reservation_for_operation("op-system-scope")
+            .await?
+            .ok_or_else(|| StoreError::ReservationNotFound)?;
+        assert_eq!(stored.scope.kind(), ScopeKind::System);
+        assert_eq!(stored.scope.id().as_str(), "system");
+
+        // An operation_id belongs to the stored typed scope. Replaying it
+        // under a same-identifier different-kind scope is a conflict whether
+        // the amounts match or not.
+        let different_amounts = vec![ResourceAmount::new(key.clone(), 3)];
+        for requested in [&project_system, &system] {
+            let (operation_id, foreign) = if requested.kind() == ScopeKind::Project {
+                ("op-system-scope", &project_system)
+            } else {
+                ("op-system-project", &system)
+            };
+            assert!(matches!(
+                store.reserve_quota(foreign, operation_id, &amounts).await,
+                Err(StoreError::ReservationConflict(_))
+            ));
+            assert!(matches!(
+                store
+                    .reserve_quota(foreign, operation_id, &different_amounts)
+                    .await,
+                Err(StoreError::ReservationConflict(_))
+            ));
+        }
+
+        // A valid replay returns the stored scope, not the caller-supplied
+        // metadata on the requested scope.
+        let requested_with_metadata = OwnershipScope::new(
+            ScopeId::new_unchecked("system"),
+            ScopeKind::Project,
+            Some("caller-supplied".into()),
+            Some("domain-a".into()),
+        );
+        let replay = store
+            .reserve_quota(&requested_with_metadata, "op-system-project", &amounts)
+            .await?;
+        assert_eq!(replay.id, project_res.id);
+        assert_eq!(replay.scope, project_res.scope);
+        assert_eq!(replay.scope.name(), None);
+        assert_eq!(replay.scope.domain_id(), None);
 
         Ok(())
     }

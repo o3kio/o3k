@@ -31,7 +31,7 @@ impl NetworkService {
             action: act.clone(),
             resource_target: ResourceTarget::collection(
                 ResourceType::new("network", "subnet").map_err(|_| NetworkError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -251,7 +251,7 @@ impl NetworkService {
             action: act.clone(),
             resource_target: ResourceTarget::collection(
                 ResourceType::new("network", "subnet").map_err(|_| NetworkError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -307,7 +307,7 @@ impl NetworkService {
             resource_target: ResourceTarget::instance(
                 ResourceType::new("network", "subnet").map_err(|_| NetworkError::InvalidRequest)?,
                 ResourceId::new(id.to_string()).map_err(|_| NetworkError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -358,7 +358,7 @@ impl NetworkService {
             resource_target: ResourceTarget::instance(
                 ResourceType::new("network", "subnet").map_err(|_| NetworkError::InvalidRequest)?,
                 ResourceId::new(id.to_string()).map_err(|_| NetworkError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         if !self.authorizer.authorize(&request).is_allowed() {
@@ -503,7 +503,7 @@ impl NetworkService {
             resource_target: ResourceTarget::instance(
                 ResourceType::new("network", "subnet").map_err(|_| NetworkError::InvalidRequest)?,
                 ResourceId::new(id.to_string()).map_err(|_| NetworkError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);

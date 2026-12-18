@@ -44,6 +44,7 @@ const SECRET_MARKERS: [&str; 6] = [
 struct TestIssuer {
     tenant: AuthContext,
     tenant_operator: AuthContext,
+    project_system: AuthContext,
     system: AuthContext,
     operator: AuthContext,
 }
@@ -64,6 +65,7 @@ impl o3k_native_api::auth::TokenIssuer for TestIssuer {
         match token {
             "tenant-token" => Ok(self.tenant.clone()),
             "tenant-operator-token" => Ok(self.tenant_operator.clone()),
+            "project-system-token" => Ok(self.project_system.clone()),
             "system-token" => Ok(self.system.clone()),
             "operator-token" => Ok(self.operator.clone()),
             _ => Err(o3k_native_api::error::ProblemDetails::unauthorized()),
@@ -149,7 +151,7 @@ impl MeteringReader for FakeMeteringReader {
         let narrowed_away = query.resource_id.as_deref().is_some_and(|resource_id| {
             !RESOURCES
                 .iter()
-                .any(|(id, scope)| *id == resource_id && *scope == query.scope)
+                .any(|(id, scope)| *id == resource_id && *scope == query.scope.id().as_str())
         });
         let meters = query
             .meter_keys
@@ -203,6 +205,7 @@ fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
         Some(Arc::new(TestIssuer {
             tenant: auth_context("project-a", ScopeKind::Project, &["member"]),
             tenant_operator: auth_context("project-b", ScopeKind::Project, &["operator"]),
+            project_system: auth_context("system", ScopeKind::Project, &["member"]),
             system: auth_context("system", ScopeKind::System, &["admin"]),
             operator: auth_context("system", ScopeKind::System, &["operator"]),
         })),
@@ -274,6 +277,7 @@ async fn tenant_reads_its_own_scope_without_a_scope_parameter() -> TestResult {
     };
     assert_eq!(responses.len(), 1);
     assert_eq!(responses[0]["scope"], "project-a");
+    assert_eq!(responses[0]["scope_kind"], "project");
     assert_eq!(responses[0]["status"], "complete");
     assert_eq!(responses[0]["meter_key"], "compute:instance_seconds");
     assert_eq!(responses[0]["granularity"], "hour");
@@ -291,7 +295,8 @@ async fn tenant_reads_its_own_scope_without_a_scope_parameter() -> TestResult {
     let Some(query) = fixture.reader.last_query() else {
         return Err("reader saw a query".into());
     };
-    assert_eq!(query.scope, "project-a");
+    assert_eq!(query.scope.id().as_str(), "project-a");
+    assert_eq!(query.scope.kind(), ScopeKind::Project);
 
     for secret in SECRET_MARKERS {
         assert!(
@@ -337,11 +342,13 @@ async fn explicit_scope_equal_to_the_callers_own_scope_is_allowed() -> TestResul
     assert_eq!(status, StatusCode::OK);
     let value: Value = serde_json::from_str(&body)?;
     assert_eq!(value[0]["scope"], "project-a");
+    assert_eq!(value[0]["scope_kind"], "project");
 
     let Some(query) = fixture.reader.last_query() else {
         return Err("reader saw a query".into());
     };
-    assert_eq!(query.scope, "project-a");
+    assert_eq!(query.scope.id().as_str(), "project-a");
+    assert_eq!(query.scope.kind(), ScopeKind::Project);
     Ok(())
 }
 
@@ -362,11 +369,13 @@ async fn system_operator_can_select_another_scope() -> TestResult {
     assert_eq!(status, StatusCode::OK);
     let value: Value = serde_json::from_str(&body)?;
     assert_eq!(value[0]["scope"], "project-a");
+    assert_eq!(value[0]["scope_kind"], "project");
 
     let Some(query) = fixture.reader.last_query() else {
         return Err("reader saw a query".into());
     };
-    assert_eq!(query.scope, "project-a");
+    assert_eq!(query.scope.id().as_str(), "project-a");
+    assert_eq!(query.scope.kind(), ScopeKind::Project);
 
     for secret in SECRET_MARKERS {
         assert!(
@@ -521,7 +530,7 @@ async fn cross_scope_read_capability_is_discoverable_in_the_authorization_invent
     );
     if let Some(policy) = read_usage {
         assert!(policy.require_ownership);
-        assert!(policy.required_roles.is_empty());
+        assert_eq!(policy.required_roles, vec!["reader".to_owned()]);
     }
 
     let read_usage_all = capabilities
@@ -574,6 +583,98 @@ async fn definitions_limit_is_bounded() -> TestResult {
 #[tokio::test]
 async fn definitions_version_constant_is_exposed() {
     assert_eq!(METERING_VERSION, "v1");
+}
+
+#[tokio::test]
+async fn scope_kind_disambiguates_project_system_from_system_scope() -> TestResult {
+    let fixture = fixture()?;
+
+    // A project literally named "system" reads its own project-scoped usage
+    // without parameters and when naming its typed scope explicitly.
+    let (status, body) = get(&fixture.app, USAGE, Some("project-system-token")).await?;
+    assert_eq!(status, StatusCode::OK);
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value[0]["scope"], "system");
+    assert_eq!(value[0]["scope_kind"], "project");
+    let query = fixture.reader.last_query().ok_or("reader saw a query")?;
+    assert_eq!(query.scope.id().as_str(), "system");
+    assert_eq!(query.scope.kind(), ScopeKind::Project);
+
+    // Naming the same ID as System scope is a genuinely different target and
+    // a project caller cannot read it.
+    let project_as_system = format!("{}&scope=system&scope_kind=system", USAGE);
+    let (status, _) = get(
+        &fixture.app,
+        &project_as_system,
+        Some("project-system-token"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let project_typed = format!("{}&scope=system&scope_kind=project", USAGE);
+    let (status, body) = get(&fixture.app, &project_typed, Some("project-system-token")).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value[0]["scope_kind"], "project");
+
+    // The System operator defaults to its own System scope and can target the
+    // project named "system" only by stating its kind explicitly. The response
+    // carries the canonical kind for each target.
+    let (status, body) = get(&fixture.app, USAGE, Some("operator-token")).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value[0]["scope"], "system");
+    assert_eq!(value[0]["scope_kind"], "system");
+    let query = fixture.reader.last_query().ok_or("reader saw a query")?;
+    assert_eq!(query.scope.kind(), ScopeKind::System);
+
+    // Without an explicit kind, the legacy ID-only `scope=system` for this
+    // caller still means the caller's own System scope.
+    let legacy_system = format!("{}&scope=system", USAGE);
+    let (status, body) = get(&fixture.app, &legacy_system, Some("operator-token")).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value[0]["scope_kind"], "system");
+
+    let (status, body) = get(&fixture.app, &project_typed, Some("operator-token")).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value[0]["scope"], "system");
+    assert_eq!(value[0]["scope_kind"], "project");
+    let query = fixture.reader.last_query().ok_or("reader saw a query")?;
+    assert_eq!(query.scope.kind(), ScopeKind::Project);
+
+    let explicit_system = format!("{}&scope=system&scope_kind=system", USAGE);
+    let (status, body) = get(&fixture.app, &explicit_system, Some("operator-token")).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value[0]["scope_kind"], "system");
+
+    // Domain targets are typed as Domain rather than silently coerced to a
+    // project with the same ID.
+    let domain = format!("{}&scope=domain-a&scope_kind=domain", USAGE);
+    let (status, body) = get(&fixture.app, &domain, Some("operator-token")).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let value: Value = serde_json::from_str(&body)?;
+    assert_eq!(value[0]["scope"], "domain-a");
+    assert_eq!(value[0]["scope_kind"], "domain");
+    let query = fixture.reader.last_query().ok_or("reader saw a query")?;
+    assert_eq!(query.scope.kind(), ScopeKind::Domain);
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_or_scope_less_scope_kind_is_rejected() -> TestResult {
+    let fixture = fixture()?;
+    for uri in [
+        format!("{}&scope=project-a&scope_kind=bogus", USAGE),
+        format!("{}&scope_kind=project", USAGE),
+        format!("{}&scope_kind=system", USAGE),
+    ] {
+        let (status, _) = get(&fixture.app, &uri, Some("tenant-token")).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+    }
+    Ok(())
 }
 
 fn body_status_code(body: &str) -> Result<u16, Box<dyn std::error::Error>> {

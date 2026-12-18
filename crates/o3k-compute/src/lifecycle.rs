@@ -27,7 +27,7 @@ impl ComputeService {
             action: act.clone(),
             resource_target: ResourceTarget::collection(
                 ResourceType::new("compute", "server").map_err(|_| ComputeError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -81,7 +81,7 @@ impl ComputeService {
         let action = context.action.clone();
         let target = ResourceTarget::collection(
             ResourceType::new("compute", "server").map_err(|_| ComputeError::InvalidRequest)?,
-            Some(auth.effective_scope().id().clone()),
+            Some(auth.effective_scope().clone()),
         );
         if !self
             .authorizer

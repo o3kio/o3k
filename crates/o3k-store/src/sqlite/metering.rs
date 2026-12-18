@@ -42,11 +42,13 @@ fn interval_id(observation: &MeterObservation) -> String {
     uuid::Uuid::new_v5(
         &uuid::Uuid::NAMESPACE_URL,
         format!(
-            "o3k:metering:interval:{}:{}:{}:{}:{}:{}:{}",
+            "o3k:metering:interval:{}:{}:{}:{}:{}:{}:{}:{}:{}",
             observation.meter_key.len(),
             observation.meter_key,
-            observation.scope.len(),
-            observation.scope,
+            observation.scope.kind().as_str().len(),
+            observation.scope.kind().as_str(),
+            observation.scope.id().as_str().len(),
+            observation.scope.id().as_str(),
             observation.resource_id.len(),
             observation.resource_id,
             observation.observed_at_ms
@@ -54,6 +56,33 @@ fn interval_id(observation: &MeterObservation) -> String {
         .as_bytes(),
     )
     .to_string()
+}
+
+/// Pre-scope-kind deterministic interval identity. Rows written before
+/// migration 0067 retain this id while defaulting to Project scope, so a
+/// replay of an already-closed pre-upgrade Project interval must still match
+/// its legacy row instead of opening a duplicate interval.
+fn legacy_project_interval_id(observation: &MeterObservation) -> Option<String> {
+    if observation.scope.kind() != o3k_kernel::ScopeKind::Project {
+        return None;
+    }
+    Some(
+        uuid::Uuid::new_v5(
+            &uuid::Uuid::NAMESPACE_URL,
+            format!(
+                "o3k:metering:interval:{}:{}:{}:{}:{}:{}:{}",
+                observation.meter_key.len(),
+                observation.meter_key,
+                observation.scope.id().as_str().len(),
+                observation.scope.id().as_str(),
+                observation.resource_id.len(),
+                observation.resource_id,
+                observation.observed_at_ms
+            )
+            .as_bytes(),
+        )
+        .to_string(),
+    )
 }
 
 /// Completeness of the requested period relative to O3K metering authority.
@@ -141,11 +170,12 @@ impl SqliteStore {
     ) -> Result<Option<OpenInterval>, KernelError> {
         let row = sqlx::query(
             "SELECT interval_id, quantity, started_at_ms, authority FROM metering_intervals \
-             WHERE meter_key = ?1 AND scope = ?2 AND resource_id = ?3 AND ended_at_ms IS NULL \
+             WHERE meter_key = ?1 AND scope_kind = ?2 AND scope = ?3 AND resource_id = ?4 AND ended_at_ms IS NULL \
              ORDER BY started_at_ms DESC LIMIT 1",
         )
         .bind(&observation.meter_key)
-        .bind(&observation.scope)
+        .bind(observation.scope.kind().as_str())
+        .bind(observation.scope.id().as_str())
         .bind(&observation.resource_id)
         .fetch_optional(&mut *connection)
         .await
@@ -170,11 +200,26 @@ impl SqliteStore {
         observation: &MeterObservation,
         quantity: i64,
     ) -> Result<bool, KernelError> {
+        Self::interval_matches_stored_id(
+            connection,
+            observation,
+            quantity,
+            &interval_id(observation),
+        )
+        .await
+    }
+
+    async fn interval_matches_stored_id(
+        connection: &mut sqlx::sqlite::SqliteConnection,
+        observation: &MeterObservation,
+        quantity: i64,
+        stored_interval_id: &str,
+    ) -> Result<bool, KernelError> {
         let row = sqlx::query(
-            "SELECT meter_key, scope, resource_id, quantity, authority \
+            "SELECT meter_key, scope_kind, scope, resource_id, quantity, authority \
              FROM metering_intervals WHERE interval_id = ?1",
         )
-        .bind(interval_id(observation))
+        .bind(stored_interval_id)
         .fetch_optional(&mut *connection)
         .await
         .map_err(store_err)?;
@@ -182,12 +227,14 @@ impl SqliteStore {
             return Ok(false);
         };
         let meter_key: String = row.try_get("meter_key").map_err(store_err)?;
+        let scope_kind: String = row.try_get("scope_kind").map_err(store_err)?;
         let scope: String = row.try_get("scope").map_err(store_err)?;
         let resource_id: String = row.try_get("resource_id").map_err(store_err)?;
         let stored_quantity: i64 = row.try_get("quantity").map_err(store_err)?;
         let authority: String = row.try_get("authority").map_err(store_err)?;
         if meter_key != observation.meter_key
-            || scope != observation.scope
+            || scope_kind != observation.scope.kind().as_str()
+            || scope != observation.scope.id().as_str()
             || resource_id != observation.resource_id
             || stored_quantity != quantity
             || authority != observation.authority
@@ -207,10 +254,11 @@ impl SqliteStore {
     ) -> Result<Option<i64>, KernelError> {
         let max_ended: Option<i64> = sqlx::query_scalar(
             "SELECT MAX(ended_at_ms) FROM metering_intervals \
-             WHERE meter_key = ?1 AND scope = ?2 AND resource_id = ?3",
+             WHERE meter_key = ?1 AND scope_kind = ?2 AND scope = ?3 AND resource_id = ?4",
         )
         .bind(&observation.meter_key)
-        .bind(&observation.scope)
+        .bind(observation.scope.kind().as_str())
+        .bind(observation.scope.id().as_str())
         .bind(&observation.resource_id)
         .fetch_one(&mut *connection)
         .await
@@ -262,14 +310,26 @@ impl SqliteStore {
 
         let mut open = Self::load_open_interval(connection, observation).await?;
         if open.is_none() && observation.consuming {
+            // Pre-upgrade closed rows keep their legacy Project interval id.
+            // Recognize a replay before inserting so it converges instead of
+            // colliding with closed history (including zero-duration closes,
+            // where the overlap check alone cannot see the duplicate).
+            if let Some(legacy_id) = legacy_project_interval_id(observation)
+                && legacy_id != interval_id(observation)
+                && Self::interval_matches_stored_id(connection, observation, quantity, &legacy_id)
+                    .await?
+            {
+                return Ok(());
+            }
             let inserted = sqlx::query(
                 "INSERT INTO metering_intervals \
-                 (interval_id, meter_key, scope, resource_id, quantity, started_at_ms, ended_at_ms, authority) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7)",
+                 (interval_id, meter_key, scope_kind, scope, resource_id, quantity, started_at_ms, ended_at_ms, authority) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8)",
             )
             .bind(interval_id(observation))
             .bind(&observation.meter_key)
-            .bind(&observation.scope)
+            .bind(observation.scope.kind().as_str())
+            .bind(observation.scope.id().as_str())
             .bind(&observation.resource_id)
             .bind(quantity)
             .bind(observation.observed_at_ms)
@@ -373,9 +433,10 @@ impl SqliteStore {
             // instead of silently wrapping inside SQL.
             let existing = sqlx::query(
                 "SELECT quantity_millis FROM metering_aggregates \
-                 WHERE scope = ?1 AND meter_key = ?2 AND resource_id = ?3 AND bucket_start_ms = ?4",
+                 WHERE scope_kind = ?1 AND scope = ?2 AND meter_key = ?3 AND resource_id = ?4 AND bucket_start_ms = ?5",
             )
-            .bind(&observation.scope)
+            .bind(observation.scope.kind().as_str())
+            .bind(observation.scope.id().as_str())
             .bind(&observation.meter_key)
             .bind(&observation.resource_id)
             .bind(bucket_start_ms)
@@ -395,13 +456,14 @@ impl SqliteStore {
                 .map_err(|_| KernelError::MeteringCorrupt("metering aggregate overflow".into()))?;
             sqlx::query(
                 "INSERT INTO metering_aggregates \
-                 (scope, meter_key, resource_id, bucket_start_ms, bucket_width_ms, quantity_millis) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
-                 ON CONFLICT (scope, meter_key, resource_id, bucket_start_ms) \
+                 (scope_kind, scope, meter_key, resource_id, bucket_start_ms, bucket_width_ms, quantity_millis) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                 ON CONFLICT (scope_kind, scope, meter_key, resource_id, bucket_start_ms) \
                  DO UPDATE SET quantity_millis = excluded.quantity_millis, \
                                bucket_width_ms = excluded.bucket_width_ms",
             )
-            .bind(&observation.scope)
+            .bind(observation.scope.kind().as_str())
+            .bind(observation.scope.id().as_str())
             .bind(&observation.meter_key)
             .bind(&observation.resource_id)
             .bind(bucket_start_ms)
@@ -451,11 +513,12 @@ impl SqliteStore {
         let rows = if let Some(resource_id) = &query.resource_id {
             sqlx::query(
                 "SELECT resource_id, bucket_start_ms, quantity_millis FROM metering_aggregates \
-                 WHERE scope = ?1 AND meter_key = ?2 AND resource_id = ?3 \
-                   AND bucket_start_ms >= ?4 AND bucket_start_ms < ?5 \
-                 ORDER BY bucket_start_ms, resource_id LIMIT ?6",
+                 WHERE scope_kind = ?1 AND scope = ?2 AND meter_key = ?3 AND resource_id = ?4 \
+                   AND bucket_start_ms >= ?5 AND bucket_start_ms < ?6 \
+                 ORDER BY bucket_start_ms, resource_id LIMIT ?7",
             )
-            .bind(&query.scope)
+            .bind(query.scope.kind().as_str())
+            .bind(query.scope.id().as_str())
             .bind(meter_key)
             .bind(resource_id)
             .bind(query.start_ms)
@@ -467,11 +530,12 @@ impl SqliteStore {
         } else {
             sqlx::query(
                 "SELECT resource_id, bucket_start_ms, quantity_millis FROM metering_aggregates \
-                 WHERE scope = ?1 AND meter_key = ?2 \
-                   AND bucket_start_ms >= ?3 AND bucket_start_ms < ?4 \
-                 ORDER BY bucket_start_ms, resource_id LIMIT ?5",
+                 WHERE scope_kind = ?1 AND scope = ?2 AND meter_key = ?3 \
+                   AND bucket_start_ms >= ?4 AND bucket_start_ms < ?5 \
+                 ORDER BY bucket_start_ms, resource_id LIMIT ?6",
             )
-            .bind(&query.scope)
+            .bind(query.scope.kind().as_str())
+            .bind(query.scope.id().as_str())
             .bind(meter_key)
             .bind(query.start_ms)
             .bind(query.end_ms)
@@ -512,12 +576,13 @@ impl SqliteStore {
         let rows = if let Some(resource_id) = &query.resource_id {
             sqlx::query(
                 "SELECT quantity, started_at_ms FROM metering_intervals \
-                 WHERE meter_key = ?1 AND scope = ?2 AND resource_id = ?3 \
-                   AND ended_at_ms IS NULL AND started_at_ms < ?4 \
-                 ORDER BY started_at_ms, resource_id LIMIT ?5",
+                 WHERE meter_key = ?1 AND scope_kind = ?2 AND scope = ?3 AND resource_id = ?4 \
+                   AND ended_at_ms IS NULL AND started_at_ms < ?5 \
+                 ORDER BY started_at_ms, resource_id LIMIT ?6",
             )
             .bind(meter_key)
-            .bind(&query.scope)
+            .bind(query.scope.kind().as_str())
+            .bind(query.scope.id().as_str())
             .bind(resource_id)
             .bind(query.end_ms)
             .bind(limit)
@@ -527,11 +592,12 @@ impl SqliteStore {
         } else {
             sqlx::query(
                 "SELECT quantity, started_at_ms FROM metering_intervals \
-                 WHERE meter_key = ?1 AND scope = ?2 AND ended_at_ms IS NULL AND started_at_ms < ?3 \
-                 ORDER BY started_at_ms, resource_id LIMIT ?4",
+                 WHERE meter_key = ?1 AND scope_kind = ?2 AND scope = ?3 AND ended_at_ms IS NULL AND started_at_ms < ?4 \
+                 ORDER BY started_at_ms, resource_id LIMIT ?5",
             )
             .bind(meter_key)
-            .bind(&query.scope)
+            .bind(query.scope.kind().as_str())
+            .bind(query.scope.id().as_str())
             .bind(query.end_ms)
             .bind(limit)
             .fetch_all(&mut *connection)
@@ -685,7 +751,11 @@ mod tests {
     fn observation(consuming: bool, at: i64) -> MeterObservation {
         MeterObservation {
             meter_key: "compute:instance_seconds".into(),
-            scope: "project-a".into(),
+            scope: o3k_kernel::OwnershipScope::project(
+                o3k_kernel::ScopeId::new_unchecked("project-a"),
+                None,
+                None,
+            ),
             resource_id: "server-1".into(),
             quantity: if consuming { 1 } else { 0 },
             consuming,

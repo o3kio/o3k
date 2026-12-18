@@ -5,12 +5,16 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use o3k_kernel::{AuditQuery, DurableAuditRepository, OwnershipScope, ScopeId};
+use o3k_kernel::{AuditQuery, DurableAuditRepository, OwnershipScope, ScopeId, ScopeKind};
 use o3k_store::{AuditEventRecord, AuditRepository, PostgresStore, StoreError};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, postgres::PgConnection};
 
 fn event(id: &str, scope: &str) -> AuditEventRecord {
+    event_with_kind(id, scope, "project")
+}
+
+fn event_with_kind(id: &str, scope: &str, kind: &str) -> AuditEventRecord {
     AuditEventRecord {
         event_id: id.into(),
         timestamp: format!("2026-01-01T00:00:{id}Z"),
@@ -19,11 +23,13 @@ fn event(id: &str, scope: &str) -> AuditEventRecord {
         principal_id: "principal-a".into(),
         principal_kind: "user".into(),
         effective_scope: scope.into(),
+        effective_scope_kind: kind.into(),
         service: "compute".into(),
         action: "compute:read".into(),
         resource_type: Some("compute:server".into()),
         resource_id: Some(format!("resource-{id}")),
         owner_scope: Some(scope.into()),
+        owner_scope_kind: Some(kind.into()),
         operation_id: None,
         outcome: "succeeded".into(),
         reason_category: Some("ok".into()),
@@ -33,7 +39,7 @@ fn event(id: &str, scope: &str) -> AuditEventRecord {
 async fn store() -> Option<PostgresStore> {
     let url = std::env::var("O3K_DATABASE_URL").ok()?;
     let store = PostgresStore::connect(&url).await.ok()?;
-    sqlx::query("DELETE FROM audit_events WHERE event_id IN ('0001','0002','0003','0004','0005','0006','concurrent','different-a','different-b')")
+    sqlx::query("DELETE FROM audit_events WHERE event_id IN ('0001','0002','0003','0004','0005','0006','concurrent','different-a','different-b','system-project','system-system')")
         .execute(store.pool())
         .await
         .ok()?;
@@ -143,7 +149,7 @@ async fn postgres_pre_audit_schema_upgrades_without_losing_existing_state() {
         migrations: Cow::Owned(
             all.migrations
                 .iter()
-                .take(all.migrations.len() - 2)
+                .filter(|migration| migration.version < 66)
                 .cloned()
                 .collect(),
         ),
@@ -154,17 +160,103 @@ async fn postgres_pre_audit_schema_upgrades_without_losing_existing_state() {
     legacy.run(&pool).await.unwrap();
     sqlx::query("INSERT INTO resources (id,kind,project_id,generation,observed_generation,desired_state,observed_state) VALUES ('migration-resource','compute:server','project-a',1,0,'ACTIVE','UNKNOWN')")
         .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO audit_events (event_id,timestamp,request_id,audit_id,principal_id,principal_kind,effective_scope,service,action,resource_type,resource_id,owner_scope,operation_id,outcome,reason_category) VALUES ('legacy-event','2026-01-01T00:00:01Z','request-legacy','audit-legacy','principal-a','user','system','compute','compute:read','compute:server','resource-legacy','system',NULL,'succeeded','ok')")
+        .execute(&pool)
+        .await
+        .unwrap();
     pool.close().await;
     let store = PostgresStore::connect(&isolated_url).await.unwrap();
+    let legacy_row = store
+        .get_audit_event("system", "legacy-event")
+        .await
+        .unwrap();
+    assert_eq!(legacy_row.effective_scope_kind, "project");
+    assert_eq!(legacy_row.owner_scope_kind, None);
     let event = event("migration-event", "project-a");
     store.insert_audit_event(&event).await.unwrap();
-    assert!(
+    assert_eq!(
         store
             .get_audit_event("project-a", "migration-event")
             .await
-            .is_ok()
+            .unwrap(),
+        event
     );
-    sqlx::query("DELETE FROM audit_events WHERE event_id = 'migration-event'")
+    // A typed System event sharing the same scope id coexists with the
+    // upgraded legacy project-scoped row.
+    let system_event = event_with_kind("system-event", "system", "system");
+    store.insert_audit_event(&system_event).await.unwrap();
+    let unified = o3k_store::O3kStore::Postgres(store);
+    let project_page = unified
+        .page(&AuditQuery {
+            scope: OwnershipScope::new(
+                ScopeId::new_unchecked("system"),
+                ScopeKind::Project,
+                None,
+                None,
+            ),
+            after_event_id: None,
+            event_id: None,
+            limit: 10,
+            service: None,
+            action: None,
+            outcome: None,
+            resource_type: None,
+            resource_id: None,
+            operation_id: None,
+            principal_id: None,
+            request_id: None,
+            audit_id: None,
+            from_timestamp: None,
+            until_timestamp: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        project_page
+            .events
+            .iter()
+            .map(|event| event.event_id.as_str())
+            .collect::<Vec<_>>(),
+        ["legacy-event"]
+    );
+    let system_page = unified
+        .page(&AuditQuery {
+            scope: OwnershipScope::new(
+                ScopeId::new_unchecked("system"),
+                ScopeKind::System,
+                None,
+                None,
+            ),
+            after_event_id: None,
+            event_id: None,
+            limit: 10,
+            service: None,
+            action: None,
+            outcome: None,
+            resource_type: None,
+            resource_id: None,
+            operation_id: None,
+            principal_id: None,
+            request_id: None,
+            audit_id: None,
+            from_timestamp: None,
+            until_timestamp: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        system_page
+            .events
+            .iter()
+            .map(|event| event.event_id.as_str())
+            .collect::<Vec<_>>(),
+        ["system-event"]
+    );
+    let store = match unified {
+        o3k_store::O3kStore::Postgres(store) => store,
+        _ => unreachable!(),
+    };
+    sqlx::query("DELETE FROM audit_events WHERE event_id IN ('migration-event','legacy-event','system-event')")
         .execute(store.pool())
         .await
         .unwrap();
@@ -229,6 +321,63 @@ async fn test_lock() -> tokio::sync::MutexGuard<'static, ()> {
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
         .lock()
         .await
+}
+
+#[tokio::test]
+async fn postgres_unified_audit_scope_kind_isolation() {
+    let _guard = test_lock().await;
+    let Some(url) = std::env::var("O3K_DATABASE_URL").ok() else {
+        eprintln!("skipping PostgreSQL audit scope-kind isolation: O3K_DATABASE_URL unavailable");
+        return;
+    };
+    let Some(_postgres_guard) = acquire_database_guard(&url).await else {
+        eprintln!(
+            "skipping PostgreSQL audit scope-kind isolation: cannot acquire shared test-database guard"
+        );
+        return;
+    };
+    let Some(store) = store().await else {
+        eprintln!("skipping PostgreSQL audit scope-kind isolation: O3K_DATABASE_URL unavailable");
+        return;
+    };
+    let unified = o3k_store::O3kStore::Postgres(store);
+    let project = event_with_kind("system-project", "system", "project");
+    let system = event_with_kind("system-system", "system", "system");
+    unified.insert_audit_event(&project).await.unwrap();
+    unified.insert_audit_event(&system).await.unwrap();
+    for (kind, expected) in [
+        (ScopeKind::Project, "system-project"),
+        (ScopeKind::System, "system-system"),
+    ] {
+        let page = unified
+            .page(&AuditQuery {
+                scope: OwnershipScope::new(ScopeId::new_unchecked("system"), kind, None, None),
+                after_event_id: None,
+                event_id: None,
+                limit: 10,
+                service: None,
+                action: None,
+                outcome: None,
+                resource_type: None,
+                resource_id: None,
+                operation_id: None,
+                principal_id: None,
+                request_id: None,
+                audit_id: None,
+                from_timestamp: None,
+                until_timestamp: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            page.events
+                .iter()
+                .map(|event| event.event_id.as_str())
+                .collect::<Vec<_>>(),
+            vec![expected]
+        );
+        assert_eq!(page.events[0].effective_scope.kind(), kind);
+    }
 }
 
 #[tokio::test]

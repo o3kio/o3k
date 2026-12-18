@@ -321,8 +321,12 @@ entries:
     supported_fields: [id, name, vcpus, ram, disk]
     known_deviations:
       - Flavor extra specifications and administrative extensions are out of scope.
+      - Flavors are project-scoped durable resources rather than upstream Nova's global/admin-managed catalog; create and delete require tenant admin authority (SPEC-0009).
+      - Ordinary tenant members cannot create or delete flavors; global operator flavor management is not implemented. Flavor authorization precedes target lookup: a caller lacking the role required for the action receives 403 for existing, missing, or foreign-project flavor IDs alike; a caller holding the required role receives 404 for a missing or foreign-project flavor, and a mismatched {project_id} path is concealed as 404 before service authorization.
     executable_tests:
       - crates/o3k-api/tests/health.rs::nova_server_lifecycle_uses_project_scoped_envelopes
+      - crates/o3k-compute/src/lib.rs::tests::flavor_management_requires_tenant_admin_and_bootstrap_catalog_is_explicit
+      - bins/o3kd/tests/tenant_role_process.rs::tenant_roles_gate_flavor_catalog_and_project_sentinel_is_not_system
     status: implemented
   - service: compute
     operation: flavor_list_show_delete
@@ -335,8 +339,12 @@ entries:
     supported_fields: [id, name, vcpus, ram, disk]
     known_deviations:
       - Flavor extra specifications and administrative extensions are out of scope.
+      - Flavors are project-scoped durable resources rather than upstream Nova's global/admin-managed catalog; reads require tenant reader and delete requires tenant admin (SPEC-0009).
+      - The test.small/test.medium bootstrap catalog exists only when testlab_bootstrap_flavors (O3K_TESTLAB_BOOTSTRAP_FLAVORS / Helm config.testlabBootstrapFlavors) is explicitly enabled; production and Early Access services start with an empty catalog. Flavor authorization precedes target lookup: a caller lacking the role required for the action receives 403 for existing, missing, or foreign-project flavor IDs alike; a caller holding the required role receives 404 for a missing or foreign-project flavor, and a mismatched {project_id} path is concealed as 404 before service authorization.
     executable_tests:
       - crates/o3k-api/tests/health.rs::nova_server_lifecycle_uses_project_scoped_envelopes
+      - crates/o3k-compute/src/lib.rs::tests::flavor_management_requires_tenant_admin_and_bootstrap_catalog_is_explicit
+      - bins/o3kd/tests/tenant_role_process.rs::tenant_roles_gate_flavor_catalog_and_project_sentinel_is_not_system
     status: implemented
   - service: compute
     operation: server_create

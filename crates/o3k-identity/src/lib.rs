@@ -158,6 +158,17 @@ pub enum TokenAuthorization {
         roles: Vec<RoleDetails>,
         catalog: Vec<ServiceDetails>,
     },
+    System {
+        system: SystemScopeDetails,
+        roles: Vec<RoleDetails>,
+        catalog: Vec<ServiceDetails>,
+    },
+}
+
+/// Keystone projection of a system-scoped token.
+#[derive(Debug, Serialize)]
+pub struct SystemScopeDetails {
+    pub all: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -174,8 +185,16 @@ impl TokenDetails {
     #[must_use]
     pub fn project(&self) -> Option<&ProjectDetails> {
         match &self.authorization {
-            TokenAuthorization::Unscoped {} => None,
+            TokenAuthorization::Unscoped {} | TokenAuthorization::System { .. } => None,
             TokenAuthorization::Project { project, .. } => Some(project),
+        }
+    }
+
+    #[must_use]
+    pub fn system(&self) -> Option<&SystemScopeDetails> {
+        match &self.authorization {
+            TokenAuthorization::System { system, .. } => Some(system),
+            TokenAuthorization::Unscoped {} | TokenAuthorization::Project { .. } => None,
         }
     }
 
@@ -183,7 +202,8 @@ impl TokenDetails {
     pub fn roles(&self) -> &[RoleDetails] {
         match &self.authorization {
             TokenAuthorization::Unscoped {} => &[],
-            TokenAuthorization::Project { roles, .. } => roles,
+            TokenAuthorization::Project { roles, .. }
+            | TokenAuthorization::System { roles, .. } => roles,
         }
     }
 
@@ -191,7 +211,8 @@ impl TokenDetails {
     pub fn catalog(&self) -> &[ServiceDetails] {
         match &self.authorization {
             TokenAuthorization::Unscoped {} => &[],
-            TokenAuthorization::Project { catalog, .. } => catalog,
+            TokenAuthorization::Project { catalog, .. }
+            | TokenAuthorization::System { catalog, .. } => catalog,
         }
     }
 }
@@ -893,6 +914,7 @@ pub async fn seed_identity_defaults_in_region(
     for (id, name) in [
         ("admin", "admin"),
         ("member", "member"),
+        ("reader", "reader"),
         ("service", "service"),
     ] {
         store
@@ -1842,9 +1864,9 @@ impl TokenService {
         now: SystemTime,
     ) -> Result<(String, TokenResponse), AuthError> {
         let authorized = self.authorize_federated_system(identity)?;
-        self.issue_scoped(
+        self.issue_with_scope(
             &authorized.principal_id,
-            "system",
+            TokenScope::System,
             &[("operator-console".to_owned(), "operator".to_owned())],
             "federated",
             Some(identity.expires_at),
@@ -2030,6 +2052,7 @@ impl TokenService {
         }
         self.encode_token(&Claims {
             sub: record.user_id.clone(),
+            scope: Some(ClaimScope::Project),
             project: Some(record.project_id.clone()),
             issued: record.issued,
             expires: record.expires,
@@ -2205,12 +2228,14 @@ impl TokenService {
             return Err(AuthError::Unauthorized);
         }
         let token_id = Uuid::now_v7().to_string();
-        let project = match &scope {
-            TokenScope::Unscoped => None,
-            TokenScope::Project(project_id) => Some(project_id.clone()),
+        let (claim_scope, project) = match &scope {
+            TokenScope::Unscoped => (ClaimScope::Unscoped, None),
+            TokenScope::Project(project_id) => (ClaimScope::Project, Some(project_id.clone())),
+            TokenScope::System => (ClaimScope::System, None),
         };
         let token = self.encode_token(&Claims {
             sub: user_id.to_owned(),
+            scope: Some(claim_scope),
             project,
             issued,
             expires,
@@ -2258,29 +2283,38 @@ impl TokenService {
         }
 
         // Validation is fail-closed against the durable identity universe:
-        // the subject user must still exist and be enabled, and a scoped token
-        // additionally requires its project to exist and be enabled.
+        // the subject user must still exist and be enabled, a project-scoped
+        // token additionally requires its durable project to exist and be
+        // enabled, and a typed system token requires the durable
+        // operator-console assignment. The literal string "system" in the
+        // project/scope position is never inferred as system authority.
         let snapshot = self.snapshot_guard();
-        let user = snapshot.user_by_id(&claims.sub);
-        let scope = match claims.project.as_deref() {
-            None => match user {
-                Some(user) if user.enabled => TokenScope::Unscoped,
-                _ => return Err(AuthError::InvalidToken),
-            },
-            Some(project_id) => {
-                let project = snapshot.project_by_id(project_id);
-                match (user, project) {
-                    (Some(user), Some(project)) if user.enabled && project.enabled => {}
-                    (Some(user), None)
-                        if project_id == "system"
-                            && user.enabled
-                            && snapshot
-                                .operator_assignment_for(&user.id, "operator-console")
-                                .is_some() => {}
-                    _ => return Err(AuthError::InvalidToken),
+        let user = snapshot
+            .user_by_id(&claims.sub)
+            .filter(|user| user.enabled)
+            .ok_or(AuthError::InvalidToken)?;
+        let scope = match (claims.scope, claims.project.as_deref()) {
+            (Some(ClaimScope::Unscoped), None) | (None, None) => TokenScope::Unscoped,
+            (Some(ClaimScope::System), None) => {
+                if snapshot
+                    .operator_assignment_for(&user.id, "operator-console")
+                    .is_none()
+                {
+                    return Err(AuthError::InvalidToken);
+                }
+                TokenScope::System
+            }
+            (Some(ClaimScope::Project), Some(project_id)) | (None, Some(project_id)) => {
+                if snapshot
+                    .project_by_id(project_id)
+                    .filter(|project| project.enabled)
+                    .is_none()
+                {
+                    return Err(AuthError::InvalidToken);
                 }
                 TokenScope::Project(project_id.to_owned())
             }
+            _ => return Err(AuthError::InvalidToken),
         };
 
         Ok(VerifiedToken {
@@ -2297,7 +2331,7 @@ impl TokenService {
         let verified = self.verify(token, now)?;
         let roles = match &verified.scope {
             TokenScope::Unscoped => Vec::new(),
-            TokenScope::Project(project_id) if project_id == "system" => {
+            TokenScope::System => {
                 vec![("operator-console".to_owned(), "operator".to_owned())]
             }
             TokenScope::Project(project_id) => self
@@ -2320,38 +2354,52 @@ impl TokenService {
 
     pub fn auth_context(&self, token: &str, now: SystemTime) -> Result<AuthContext, AuthError> {
         let verified = self.verify(token, now)?;
-        let TokenScope::Project(project_id) = &verified.scope else {
-            // An unscoped token authenticates a principal but never authorizes
-            // an operation: it has no project, role, or ownership scope.
-            return Err(AuthError::Unauthorized);
+        let project_id = match &verified.scope {
+            TokenScope::Unscoped => {
+                // An unscoped token authenticates a principal but never
+                // authorizes an operation: it has no project, role, or
+                // ownership scope.
+                return Err(AuthError::Unauthorized);
+            }
+            TokenScope::System => {
+                let snapshot = self.snapshot_guard();
+                let user = snapshot
+                    .user_by_id(&verified.user_id)
+                    .ok_or(AuthError::InvalidToken)?;
+                let principal_id =
+                    PrincipalId::new(&user.id).map_err(|_| AuthError::InvalidToken)?;
+                // The durable operator-console assignment is enforced by
+                // `verify` above; the `operator` role here is the canonical
+                // projection that system-scoped policies match on. The real
+                // gate is the System scope, so do not remove the verify-side
+                // assignment check and assume this role string alone
+                // authorizes system actions.
+                return Ok(AuthContext::new(
+                    Principal::User(UserPrincipal::new(
+                        principal_id,
+                        &user.name,
+                        Some(user.domain_id.clone()),
+                    )),
+                    OwnershipScope::new(
+                        ScopeId::new_unchecked("system"),
+                        ScopeKind::System,
+                        Some("System".to_owned()),
+                        None,
+                    ),
+                    vec!["operator".to_owned()],
+                    verified.issued,
+                    verified.expires,
+                    Uuid::now_v7().to_string(),
+                    Uuid::now_v7().to_string(),
+                    None,
+                ));
+            }
+            TokenScope::Project(project_id) => project_id,
         };
         let snapshot = self.snapshot_guard();
         let user = snapshot
             .user_by_id(&verified.user_id)
             .ok_or(AuthError::InvalidToken)?;
-        if project_id == "system" {
-            let principal_id = PrincipalId::new(&user.id).map_err(|_| AuthError::InvalidToken)?;
-            // The durable operator-console assignment is enforced by `verify`
-            // above; the `operator` role here is the canonical projection that
-            // system-scoped policies match on. The real gate is the System
-            // scope, so do not remove the verify-side assignment check and
-            // assume this role string alone authorizes system actions.
-            return Ok(AuthContext::new(
-                Principal::User(UserPrincipal::new(principal_id, &user.name, None)),
-                OwnershipScope::new(
-                    ScopeId::new_unchecked("system"),
-                    ScopeKind::System,
-                    Some("System".to_owned()),
-                    None,
-                ),
-                vec!["operator".to_owned()],
-                verified.issued,
-                verified.expires,
-                Uuid::now_v7().to_string(),
-                Uuid::now_v7().to_string(),
-                None,
-            ));
-        }
         let project = snapshot
             .project_by_id(project_id)
             .ok_or(AuthError::InvalidToken)?;
@@ -2487,82 +2535,24 @@ impl TokenService {
         issued_at: String,
         expires_at: String,
     ) -> Result<TokenDetails, AuthError> {
-        let user = self
-            .snapshot_guard()
-            .user_by_id(user_id)
-            .cloned()
-            .ok_or(AuthError::InvalidToken)?;
-        let TokenScope::Project(project_id) = scope else {
-            return Ok(TokenDetails {
-                expires_at,
-                issued_at,
-                methods: vec![method.to_owned()],
-                user: UserDetails {
-                    id: user.id.clone(),
-                    name: user.name.clone(),
-                    domain: DomainDetails {
-                        id: user.domain_id.clone(),
-                        name: self
-                            .snapshot_guard()
-                            .domain_by_id(&user.domain_id)
-                            .map_or_else(|| user.domain_id.clone(), |domain| domain.name.clone()),
-                    },
-                    password_expires_at: None,
+        let (user, user_domain) = {
+            let snapshot = self.snapshot_guard();
+            let user = snapshot
+                .user_by_id(user_id)
+                .cloned()
+                .ok_or(AuthError::InvalidToken)?;
+            let user_domain = snapshot.domain_by_id(&user.domain_id).map_or_else(
+                || DomainDetails {
+                    id: user.domain_id.clone(),
+                    name: user.domain_id.clone(),
                 },
-                authorization: TokenAuthorization::Unscoped {},
-            });
+                |domain| DomainDetails {
+                    id: domain.id.clone(),
+                    name: domain.name.clone(),
+                },
+            );
+            (user, user_domain)
         };
-        if project_id == "system" {
-            let role_details = roles
-                .iter()
-                .map(|(id, name)| RoleDetails {
-                    id: id.clone(),
-                    name: name.clone(),
-                })
-                .collect();
-            return Ok(TokenDetails {
-                expires_at,
-                issued_at,
-                methods: vec![method.to_owned()],
-                user: UserDetails {
-                    id: user.id.clone(),
-                    name: user.name.clone(),
-                    domain: DomainDetails {
-                        id: user.domain_id.clone(),
-                        name: "System".to_owned(),
-                    },
-                    password_expires_at: None,
-                },
-                authorization: TokenAuthorization::Project {
-                    project: ProjectDetails {
-                        id: "system".to_owned(),
-                        name: "System".to_owned(),
-                        domain: DomainDetails {
-                            id: "system".to_owned(),
-                            name: "System".to_owned(),
-                        },
-                    },
-                    roles: role_details,
-                    catalog: Vec::new(),
-                },
-            });
-        }
-        let project = self
-            .snapshot_guard()
-            .project_by_id(project_id)
-            .cloned()
-            .ok_or(AuthError::InvalidToken)?;
-        let user_domain = self
-            .snapshot_guard()
-            .domain_by_id(&user.domain_id)
-            .cloned()
-            .ok_or(AuthError::InvalidToken)?;
-        let project_domain = self
-            .snapshot_guard()
-            .domain_by_id(&project.domain_id)
-            .cloned()
-            .ok_or(AuthError::InvalidToken)?;
-
         let mut role_details: Vec<RoleDetails> = roles
             .iter()
             .map(|(id, name)| RoleDetails {
@@ -2570,34 +2560,75 @@ impl TokenService {
                 name: name.clone(),
             })
             .collect();
-        role_details.sort_by(|left, right| left.name.cmp(&right.name));
-
-        Ok(TokenDetails {
-            expires_at,
-            issued_at,
-            methods: vec![method.to_owned()],
-            user: UserDetails {
-                id: user.id.clone(),
-                name: user.name.clone(),
-                domain: DomainDetails {
-                    id: user_domain.id.clone(),
-                    name: user_domain.name.clone(),
+        match scope {
+            TokenScope::Unscoped => Ok(TokenDetails {
+                expires_at,
+                issued_at,
+                methods: vec![method.to_owned()],
+                user: UserDetails {
+                    id: user.id,
+                    name: user.name,
+                    domain: user_domain,
+                    password_expires_at: None,
                 },
-                password_expires_at: None,
-            },
-            authorization: TokenAuthorization::Project {
-                project: ProjectDetails {
-                    id: project.id.clone(),
-                    name: project.name.clone(),
-                    domain: DomainDetails {
-                        id: project_domain.id.clone(),
-                        name: project_domain.name.clone(),
+                authorization: TokenAuthorization::Unscoped {},
+            }),
+            TokenScope::System => {
+                role_details.sort_by(|left, right| left.name.cmp(&right.name));
+                Ok(TokenDetails {
+                    expires_at,
+                    issued_at,
+                    methods: vec![method.to_owned()],
+                    user: UserDetails {
+                        id: user.id,
+                        name: user.name,
+                        domain: user_domain,
+                        password_expires_at: None,
                     },
-                },
-                roles: role_details,
-                catalog: self.catalog(project_id),
-            },
-        })
+                    authorization: TokenAuthorization::System {
+                        system: SystemScopeDetails { all: true },
+                        roles: role_details,
+                        catalog: Vec::new(),
+                    },
+                })
+            }
+            TokenScope::Project(project_id) => {
+                let project = self
+                    .snapshot_guard()
+                    .project_by_id(project_id)
+                    .cloned()
+                    .ok_or(AuthError::InvalidToken)?;
+                let project_domain = self
+                    .snapshot_guard()
+                    .domain_by_id(&project.domain_id)
+                    .cloned()
+                    .ok_or(AuthError::InvalidToken)?;
+                role_details.sort_by(|left, right| left.name.cmp(&right.name));
+                Ok(TokenDetails {
+                    expires_at,
+                    issued_at,
+                    methods: vec![method.to_owned()],
+                    user: UserDetails {
+                        id: user.id,
+                        name: user.name,
+                        domain: user_domain,
+                        password_expires_at: None,
+                    },
+                    authorization: TokenAuthorization::Project {
+                        project: ProjectDetails {
+                            id: project.id.clone(),
+                            name: project.name.clone(),
+                            domain: DomainDetails {
+                                id: project_domain.id.clone(),
+                                name: project_domain.name.clone(),
+                            },
+                        },
+                        roles: role_details,
+                        catalog: self.catalog(project_id),
+                    },
+                })
+            }
+        }
     }
 
     /// Builds the service catalog projected from the canonical Cloud Kernel registry.
@@ -2666,6 +2697,7 @@ impl TokenService {
 pub enum TokenScope {
     Unscoped,
     Project(String),
+    System,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2712,9 +2744,22 @@ impl ProjectTokenReplayRecord {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ClaimScope {
+    Unscoped,
+    Project,
+    System,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct Claims {
     sub: String,
+    /// Explicit token scope discriminator. Legacy tokens without this claim
+    /// are interpreted from the presence of `project`; the literal project id
+    /// `"system"` is never upgraded to system scope.
+    #[serde(default)]
+    scope: Option<ClaimScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     project: Option<String>,
     issued: u64,
@@ -3204,6 +3249,10 @@ mod tests {
                     name: "member".to_owned(),
                 },
                 SnapshotRole {
+                    id: "reader".to_owned(),
+                    name: "reader".to_owned(),
+                },
+                SnapshotRole {
                     id: "service".to_owned(),
                     name: "service".to_owned(),
                 },
@@ -3464,12 +3513,22 @@ mod tests {
         let (token, response) = service.issue_federated_system(&identity, now)?;
         let verified = service.verify(&token, now)?;
         assert_eq!(verified.user_id, "bootstrap-user");
-        assert_eq!(verified.scope, TokenScope::Project("system".to_owned()));
+        assert_eq!(verified.scope, TokenScope::System);
         assert_eq!(verified.expires, 1_200);
+        assert!(response.token.project().is_none());
+        assert_eq!(response.token.system().map(|system| system.all), Some(true));
         assert_eq!(
-            response.token.project().map(|project| project.id.as_str()),
-            Some("system")
+            response
+                .token
+                .roles()
+                .iter()
+                .map(|role| role.name.as_str())
+                .collect::<Vec<_>>(),
+            ["operator"]
         );
+        assert_eq!(response.token.user.domain.id, "default");
+        assert_eq!(response.token.user.domain.name, "Default");
+        assert!(response.token.catalog().is_empty());
 
         let context = service.auth_context(&token, now)?;
         assert_eq!(context.principal().id().as_str(), "bootstrap-user");
@@ -3674,6 +3733,7 @@ mod tests {
         let (token, _) = service.issue(&unscoped_password_request("admin", "password"), now)?;
         let claims = claims_of(&token)?;
         assert_eq!(claims["sub"], "bootstrap-user");
+        assert_eq!(claims["scope"], "unscoped");
         assert!(claims.get("project").is_none());
         let body = serde_json::to_value(TokenResponse {
             token: service.verify_details(&token, now)?.token,
@@ -3694,12 +3754,165 @@ mod tests {
         let now = UNIX_EPOCH + Duration::from_secs(1_000);
         let (token, _) = service.issue(&admin_request(), now)?;
         let claims = claims_of(&token)?;
+        assert_eq!(claims["scope"], "project");
         assert_eq!(claims["project"], "eba29e2d-53de-461d-ae91-ede7402713cb");
         let verified = service.verify(&token, now)?;
         assert_eq!(
             verified.scope,
             TokenScope::Project("eba29e2d-53de-461d-ae91-ede7402713cb".to_owned())
         );
+        Ok(())
+    }
+
+    #[test]
+    fn project_scoped_system_project_is_never_system_authority() -> Result<(), AuthError> {
+        let mut snapshot = service_with_snapshot()?.snapshot().clone();
+        snapshot.projects.push(SnapshotProject {
+            id: "system".to_owned(),
+            domain_id: "default".to_owned(),
+            name: "system".to_owned(),
+            enabled: true,
+        });
+        snapshot.assignments.push(SnapshotAssignment {
+            user_id: "bootstrap-user".to_owned(),
+            project_id: "system".to_owned(),
+            role_id: "admin".to_owned(),
+        });
+        let service = TokenService::from_snapshot(
+            snapshot,
+            Secret::new("a-secure-signing-key-with-at-least-32-bytes".to_owned()),
+            Duration::from_secs(3600),
+        )?;
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        let request: TokenRequest = serde_json::from_value(serde_json::json!({
+            "auth": {
+                "identity": {
+                    "methods": ["password"],
+                    "password": {"user": {"name": "admin", "password": "password"}}
+                },
+                "scope": {"project": {"name": "system"}}
+            }
+        }))
+        .map_err(|_| AuthError::InvalidRequest)?;
+        let (token, response) = service.issue(&request, now)?;
+        let verified = service.verify(&token, now)?;
+        assert_eq!(verified.scope, TokenScope::Project("system".to_owned()));
+        assert_eq!(
+            response.token.project().map(|project| project.id.as_str()),
+            Some("system")
+        );
+        assert!(response.token.system().is_none());
+        let context = service.auth_context(&token, now)?;
+        assert_eq!(context.effective_scope().kind(), ScopeKind::Project);
+        assert_eq!(context.effective_scope().id().as_str(), "system");
+        assert!(!context.has_role("operator"));
+        assert_eq!(context.roles(), &["admin".to_owned()]);
+
+        // Legacy tokens that predate the explicit scope claim carry only a
+        // project id. The literal `"system"` project id remains an ordinary
+        // project even when a durable operator assignment also exists.
+        let legacy = service.encode_token(&Claims {
+            sub: "bootstrap-user".to_owned(),
+            scope: None,
+            project: Some("system".to_owned()),
+            issued: 1_000,
+            expires: 4_600,
+            token_id: "legacy-system-project".to_owned(),
+            method: "password".to_owned(),
+        })?;
+        let legacy_verified = service.verify(&legacy, now)?;
+        assert_eq!(
+            legacy_verified.scope,
+            TokenScope::Project("system".to_owned())
+        );
+        let legacy_context = service.auth_context(&legacy, now)?;
+        assert_eq!(legacy_context.effective_scope().kind(), ScopeKind::Project);
+        assert!(!legacy_context.has_role("operator"));
+
+        // Removing the durable project row rejects the project-scoped token
+        // instead of falling back to system sentinel behavior.
+        let mut without_project = service.snapshot().clone();
+        without_project
+            .projects
+            .retain(|project| project.id != "system");
+        let without_project = TokenService::from_snapshot(
+            without_project,
+            Secret::new("a-secure-signing-key-with-at-least-32-bytes".to_owned()),
+            Duration::from_secs(3600),
+        )?;
+        assert_eq!(
+            without_project.verify(&token, now),
+            Err(AuthError::InvalidToken)
+        );
+        assert_eq!(
+            without_project.verify(&legacy, now),
+            Err(AuthError::InvalidToken)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_claim_scope_mismatches_and_unknown_scope_fail_closed() -> Result<(), AuthError> {
+        let service = service_with_snapshot()?;
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        let project_id = "eba29e2d-53de-461d-ae91-ede7402713cb";
+        let malformed = [
+            Claims {
+                sub: "bootstrap-user".to_owned(),
+                scope: Some(ClaimScope::System),
+                project: Some(project_id.to_owned()),
+                issued: 1_000,
+                expires: 4_600,
+                token_id: "system-with-project".to_owned(),
+                method: "federated".to_owned(),
+            },
+            Claims {
+                sub: "bootstrap-user".to_owned(),
+                scope: Some(ClaimScope::Project),
+                project: None,
+                issued: 1_000,
+                expires: 4_600,
+                token_id: "project-without-project".to_owned(),
+                method: "password".to_owned(),
+            },
+            Claims {
+                sub: "bootstrap-user".to_owned(),
+                scope: Some(ClaimScope::Unscoped),
+                project: Some(project_id.to_owned()),
+                issued: 1_000,
+                expires: 4_600,
+                token_id: "unscoped-with-project".to_owned(),
+                method: "password".to_owned(),
+            },
+        ];
+        for claims in malformed {
+            let token = service.encode_token(&claims)?;
+            assert_eq!(
+                service.verify(&token, now),
+                Err(AuthError::InvalidToken),
+                "malformed claims should fail closed: {claims:?}"
+            );
+        }
+        let unknown_scope = Claims {
+            sub: "bootstrap-user".to_owned(),
+            scope: None,
+            project: Some(project_id.to_owned()),
+            issued: 1_000,
+            expires: 4_600,
+            token_id: "unknown-scope".to_owned(),
+            method: "password".to_owned(),
+        };
+        let mut payload =
+            serde_json::to_value(&unknown_scope).map_err(|_| AuthError::InvalidRequest)?;
+        payload["scope"] = serde_json::Value::String("domain".to_owned());
+        let active_key = service.signing_key.clone();
+        let token = encode(
+            &jwt_header(&active_key),
+            &payload,
+            &EncodingKey::from_secret(active_key.expose().as_bytes()),
+        )
+        .map_err(|_| AuthError::InvalidRequest)?;
+        assert_eq!(service.verify(&token, now), Err(AuthError::InvalidToken));
         Ok(())
     }
 
@@ -4060,6 +4273,7 @@ mod tests {
         let now = UNIX_EPOCH + Duration::from_secs(1_000);
         let claims = Claims {
             sub: "bootstrap-user".to_owned(),
+            scope: Some(ClaimScope::Project),
             project: Some("eba29e2d-53de-461d-ae91-ede7402713cb".to_owned()),
             issued: 1_000,
             expires: 4_600,
@@ -6247,11 +6461,13 @@ mod tests {
             principal_id: "operator".to_owned(),
             principal_kind: "user".to_owned(),
             effective_scope: "system".to_owned(),
+            effective_scope_kind: "project".to_owned(),
             service: "governance".to_owned(),
             action: "governance:ManageCredential".to_owned(),
             resource_type: Some("governance:governance".to_owned()),
             resource_id: Some("credential-1".to_owned()),
             owner_scope: Some("system".to_owned()),
+            owner_scope_kind: Some("project".to_owned()),
             operation_id: Some(format!("credential-operation-{tag}")),
             outcome: "succeeded".to_owned(),
             reason_category: None,

@@ -3,7 +3,7 @@
 use std::time::SystemTime;
 
 use axum::http::StatusCode;
-use o3k_kernel::AuthContext;
+use o3k_kernel::{AuthContext, ScopeKind};
 
 use crate::{AppState, error::keystone_error};
 
@@ -39,4 +39,25 @@ pub(crate) fn require_auth_context(
             "The request has not been authenticated.",
         )
     })
+}
+
+/// Requires an authenticated project-scoped context.
+///
+/// Project-scoped compatibility routes must reject System-scope tokens even
+/// when the System scope identifier is the literal string `system`: scope kind
+/// is part of authorization identity, not an inferred property of the id.
+#[allow(clippy::result_large_err)]
+pub(crate) fn require_project_auth_context(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+) -> Result<AuthContext, axum::response::Response> {
+    let auth = require_auth_context(state, headers)?;
+    if auth.effective_scope().kind() != ScopeKind::Project {
+        return Err(keystone_error(
+            StatusCode::FORBIDDEN,
+            "Forbidden",
+            "The request requires a project-scoped token.",
+        ));
+    }
+    Ok(auth)
 }

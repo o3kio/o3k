@@ -605,6 +605,16 @@ actions:
     require_ownership: true
     public_discovery: false
 
+  # Native Audit read action (#1352). Authorization precedes bounded event
+  # lookup; ownership binds the request to the caller's typed effective scope.
+  - action_id: "audit:ReadAudit"
+    service_namespace: "audit"
+    resource_type: "event"
+    target_kind: "collection"
+    accepted_principal_classes: ["user", "service"]
+    require_ownership: true
+    public_discovery: false
+
   # P15.1 — Native topology authority actions (canonical O3K failure domains,
   # regions, and availability domains). ReadTopology is readable by any
   # authenticated principal; ManageTopology is durable system/operator

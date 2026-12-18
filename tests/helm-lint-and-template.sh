@@ -14,6 +14,16 @@ if helm template test-release deployments/helm/o3k/ --set replicaCount=3 2>/dev/
 fi
 echo "    PASS: replicaCount > 1 without multiController.enabled correctly rejected"
 
+echo "==> Testing TestLab bootstrap flavors are disabled by default and opt-in explicitly..."
+OUT_DEFAULT=$(helm template test-release deployments/helm/o3k/)
+if echo "$OUT_DEFAULT" | grep -q "O3K_TESTLAB_BOOTSTRAP_FLAVORS"; then
+    echo "ERROR: default Helm template seeds TestLab bootstrap flavors" >&2
+    exit 1
+fi
+OUT_TESTLAB=$(helm template test-release deployments/helm/o3k/ --set config.testlabBootstrapFlavors=true)
+echo "$OUT_TESTLAB" | grep -q 'O3K_TESTLAB_BOOTSTRAP_FLAVORS: "enabled"'
+echo "    PASS: TestLab bootstrap flavors default off and render only on explicit opt-in"
+
 echo "==> Testing multi-controller validation: replicaCount=3 with multiController.enabled=true..."
 OUT_3=$(helm template test-release deployments/helm/o3k/ --set replicaCount=3 --set multiController.enabled=true)
 echo "$OUT_3" | grep -q "replicas: 3"

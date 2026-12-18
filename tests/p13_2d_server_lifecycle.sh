@@ -20,7 +20,7 @@ mkdir -p "$project_dir"
 cleanup() { [[ -z "$o3kd_pid" ]] || { kill "$o3kd_pid" 2>/dev/null || true; wait "$o3kd_pid" 2>/dev/null || true; }; rm -rf "$work_dir"; }
 trap cleanup EXIT
 start() {
-  env "${database_env[@]}" O3K_BOOTSTRAP_PASSWORD="$password" O3K_TOKEN_SIGNING_KEY="p13-2d-token-signing-key-012345678901234567890123" O3K_COMPATIBILITY_TRACE_PATH="$trace_path" "$o3kd" --listen-addr "127.0.0.1:$port" --data-dir "$work_dir/data" >"$work_dir/o3kd.log" 2>&1 &
+  env "${database_env[@]}" O3K_BOOTSTRAP_PASSWORD="$password" O3K_TESTLAB_BOOTSTRAP_FLAVORS=enabled O3K_TOKEN_SIGNING_KEY="p13-2d-token-signing-key-012345678901234567890123" O3K_COMPATIBILITY_TRACE_PATH="$trace_path" "$o3kd" --listen-addr "127.0.0.1:$port" --data-dir "$work_dir/data" >"$work_dir/o3kd.log" 2>&1 &
   o3kd_pid=$!; for _ in $(seq 1 120); do curl -fsS "http://127.0.0.1:$port/readyz" >/dev/null 2>&1 && return; sleep .1; done; cat "$work_dir/o3kd.log" >&2; exit 1
 }
 start

@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-use crate::error::KernelError;
+use crate::{error::KernelError, scope::OwnershipScope};
 
 /// Fixed width of the durable ingest bucket.
 ///
@@ -255,8 +255,10 @@ pub fn meter_definition(key: &str) -> Option<&'static MeterDefinition> {
 pub struct MeterObservation {
     /// Advertised meter key.
     pub meter_key: String,
-    /// Effective ownership scope the resource belongs to.
-    pub scope: String,
+    /// Effective ownership scope the resource belongs to (typed identifier
+    /// plus kind, so a project literally named `system` never collides with
+    /// the System scope).
+    pub scope: OwnershipScope,
     /// Canonical resource identity.
     pub resource_id: String,
     /// Unit quantity while consuming (`> 0`).
@@ -275,8 +277,9 @@ impl MeterObservation {
         if meter_definition(&self.meter_key).is_none() {
             return Err(KernelError::InvalidIdentifier("meter key".into()));
         }
-        if self.scope.is_empty() || self.scope.len() > 256 {
-            return Err(KernelError::InvalidScopeId(self.scope.clone()));
+        let scope_id = self.scope.id().as_str();
+        if scope_id.is_empty() || scope_id.len() > 256 {
+            return Err(KernelError::InvalidScopeId(scope_id.to_owned()));
         }
         if self.resource_id.is_empty() || self.resource_id.len() > 256 {
             return Err(KernelError::InvalidResourceId(self.resource_id.clone()));
@@ -302,7 +305,7 @@ impl MeterObservation {
 pub struct MeterIntervalRecord {
     pub interval_id: String,
     pub meter_key: String,
-    pub scope: String,
+    pub scope: OwnershipScope,
     pub resource_id: String,
     pub quantity: u64,
     pub started_at_ms: i64,
@@ -315,7 +318,7 @@ pub struct MeterIntervalRecord {
 /// and ingest bucket.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MeterAggregateRecord {
-    pub scope: String,
+    pub scope: OwnershipScope,
     pub meter_key: String,
     pub resource_id: String,
     pub bucket_start_ms: i64,
@@ -327,7 +330,7 @@ pub struct MeterAggregateRecord {
 /// `AuthContext` by the caller and is never taken from request JSON.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageQuery {
-    pub scope: String,
+    pub scope: OwnershipScope,
     pub meter_keys: Vec<String>,
     pub start_ms: i64,
     pub end_ms: i64,
@@ -342,8 +345,9 @@ impl UsageQuery {
     /// Validates bounds and normalizes nothing: callers receive a hard error
     /// instead of a silently truncated authoritative result.
     pub fn validate(&self) -> Result<(), KernelError> {
-        if self.scope.is_empty() || self.scope.len() > 256 {
-            return Err(KernelError::InvalidScopeId(self.scope.clone()));
+        let scope_id = self.scope.id().as_str();
+        if scope_id.is_empty() || scope_id.len() > 256 {
+            return Err(KernelError::InvalidScopeId(scope_id.to_owned()));
         }
         if self.meter_keys.is_empty() || self.meter_keys.len() > MAX_USAGE_METERS {
             return Err(KernelError::InvalidIdentifier("meter selection".into()));
@@ -529,7 +533,7 @@ pub struct MeterUsage {
 /// Complete bounded usage response for one scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MeterUsageReport {
-    pub scope: String,
+    pub scope: OwnershipScope,
     pub start_ms: i64,
     pub end_ms: i64,
     /// Instant through which the response reflects authoritative usage.
@@ -582,7 +586,7 @@ pub trait LifecycleMeteringObserver: Send + Sync {
     async fn observe_resource_state(
         &self,
         kind: &str,
-        project_id: &str,
+        scope: &OwnershipScope,
         resource_id: &str,
         observed_state: &str,
     ) -> Result<(), KernelError>;
@@ -593,7 +597,7 @@ pub trait LifecycleMeteringObserver: Send + Sync {
     async fn observe_allocation(
         &self,
         meter_key: &str,
-        project_id: &str,
+        scope: &OwnershipScope,
         resource_id: &str,
         quantity: u64,
         consuming: bool,
@@ -719,7 +723,7 @@ mod tests {
     #[test]
     fn usage_query_rejects_unbounded_or_misaligned_requests() {
         let base = UsageQuery {
-            scope: "project-a".into(),
+            scope: OwnershipScope::project(crate::ScopeId::new_unchecked("project-a"), None, None),
             meter_keys: vec!["compute:instance_seconds".into()],
             start_ms: 0,
             end_ms: UsageGranularity::Hour.width_ms(),
@@ -758,7 +762,7 @@ mod tests {
     #[test]
     fn usage_query_bounds_bucket_count() {
         let hourly_over_366_days = UsageQuery {
-            scope: "project-a".into(),
+            scope: OwnershipScope::project(crate::ScopeId::new_unchecked("project-a"), None, None),
             meter_keys: vec!["compute:instance_seconds".into()],
             start_ms: 0,
             end_ms: MAX_USAGE_RANGE_MS,
@@ -783,7 +787,7 @@ mod tests {
     fn observations_validate_quantity_consistency() {
         let consuming = MeterObservation {
             meter_key: "compute:instance_seconds".into(),
-            scope: "project-a".into(),
+            scope: OwnershipScope::project(crate::ScopeId::new_unchecked("project-a"), None, None),
             resource_id: "server-1".into(),
             quantity: 1,
             consuming: true,

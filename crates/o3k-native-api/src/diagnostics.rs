@@ -23,7 +23,8 @@ use crate::{
     error::{ErrorCode, ProblemDetails},
 };
 use o3k_kernel::{
-    ActionId, AuthorizationDecision, AuthorizationRequest, ResourceTarget, ResourceType, ScopeId,
+    ActionId, AuthorizationDecision, AuthorizationRequest, OwnershipScope, ResourceTarget,
+    ResourceType, ScopeId, ScopeKind,
 };
 
 /// Version served by this contract.
@@ -477,7 +478,12 @@ fn authorize(state: &NativeApiState, auth: &o3k_kernel::AuthContext) -> bool {
             action: ActionId::new_unchecked("operator", "ReadDiagnostics"),
             resource_target: ResourceTarget::collection(
                 ResourceType::new_unchecked("operator", "diagnostics"),
-                Some(ScopeId::new_unchecked("system")),
+                Some(OwnershipScope::new(
+                    ScopeId::new_unchecked("system"),
+                    ScopeKind::System,
+                    Some("System".to_owned()),
+                    None,
+                )),
             ),
         }),
         AuthorizationDecision::Allow

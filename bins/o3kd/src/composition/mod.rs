@@ -1490,6 +1490,10 @@ pub async fn build_composition_with_guard(
             o3k_config::Provider::Agent => unreachable!("agent provider handled above"),
         }
     };
+    if config.testlab_bootstrap_flavors {
+        compute_service =
+            compute_service.with_bootstrap_flavors(o3k_compute::testlab_bootstrap_flavors());
+    }
     compute_service = compute_service.with_coordination(
         coordination_store.clone(),
         controller_id.clone(),

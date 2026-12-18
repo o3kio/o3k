@@ -1,6 +1,6 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use o3k_kernel::{LimitKey, LimitValue, OwnershipScope, ScopeId};
+use o3k_kernel::{LimitKey, LimitValue, OwnershipScope, ResourceAmount, ScopeId, ScopeKind};
 use o3k_store::{PostgresStore, StoreError, quota::QuotaRepository};
 use sqlx::postgres::PgPoolOptions;
 
@@ -115,4 +115,106 @@ async fn drop_disposable_database(admin_url: &str, database: &str) {
         drop_result.is_ok(),
         "failed to drop disposable database {database} after retries: {drop_result:?}"
     );
+}
+
+#[tokio::test]
+async fn postgres_quota_operation_id_is_bound_to_stored_scope_kind() {
+    let Some(url) = std::env::var("O3K_DATABASE_URL").ok() else {
+        eprintln!("skipping PostgreSQL quota scope-kind replay: O3K_DATABASE_URL unavailable");
+        return;
+    };
+    let parsed = url::Url::parse(&url).unwrap();
+    let database = format!("o3k_quota_scope_{}", uuid::Uuid::now_v7().simple());
+    let mut admin_url = parsed.clone();
+    admin_url.set_path("/postgres");
+    let admin_url = admin_url.to_string();
+    let admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(admin_url.as_str())
+        .await
+        .unwrap();
+    sqlx::query(&format!("CREATE DATABASE {database}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    let mut isolated_url = parsed;
+    isolated_url.set_path(&format!("/{database}"));
+    let store = PostgresStore::connect(isolated_url.as_str()).await.unwrap();
+
+    let project_system = OwnershipScope::project(ScopeId::new_unchecked("system"), None, None);
+    let system = OwnershipScope::new(
+        ScopeId::new_unchecked("system"),
+        ScopeKind::System,
+        None,
+        None,
+    );
+    let key = LimitKey::compute_servers();
+    let amounts = vec![ResourceAmount::new(key.clone(), 2)];
+    let different_amounts = vec![ResourceAmount::new(key.clone(), 3)];
+
+    let project_res = store
+        .reserve_quota(&project_system, "op-shared-project-system", &amounts)
+        .await
+        .unwrap();
+    assert_eq!(project_res.scope.kind(), ScopeKind::Project);
+    let system_res = store
+        .reserve_quota(&system, "op-shared-system", &amounts)
+        .await
+        .unwrap();
+    assert_eq!(system_res.scope.kind(), ScopeKind::System);
+
+    // Replaying an operation_id under the same identifier with the other kind
+    // is a conflict, both when amounts match and when they differ.
+    for (foreign_scope, operation_id) in [
+        (&system, "op-shared-project-system"),
+        (&project_system, "op-shared-system"),
+    ] {
+        assert!(matches!(
+            store
+                .reserve_quota(foreign_scope, operation_id, &amounts)
+                .await,
+            Err(StoreError::ReservationConflict(_))
+        ));
+        assert!(matches!(
+            store
+                .reserve_quota(foreign_scope, operation_id, &different_amounts)
+                .await,
+            Err(StoreError::ReservationConflict(_))
+        ));
+    }
+
+    // A same-scope idempotent replay returns the durable stored scope, not the
+    // caller-supplied name/domain metadata.
+    let requested_with_metadata = OwnershipScope::new(
+        ScopeId::new_unchecked("system"),
+        ScopeKind::System,
+        Some("caller-supplied".into()),
+        Some("domain-a".into()),
+    );
+    let replay = store
+        .reserve_quota(&requested_with_metadata, "op-shared-system", &amounts)
+        .await
+        .unwrap();
+    assert_eq!(replay.id, system_res.id);
+    assert_eq!(replay.scope, system_res.scope);
+    assert_eq!(replay.scope.kind(), ScopeKind::System);
+    assert_eq!(replay.scope.name(), None);
+    assert_eq!(replay.scope.domain_id(), None);
+
+    let stored = store
+        .get_reservation_for_operation("op-shared-system")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.scope.kind(), ScopeKind::System);
+    let stored_project = store
+        .get_reservation_for_operation("op-shared-project-system")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored_project.scope.kind(), ScopeKind::Project);
+
+    store.pool().close().await;
+    drop_disposable_database(admin_url.as_str(), &database).await;
 }

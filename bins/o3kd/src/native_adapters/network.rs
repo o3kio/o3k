@@ -84,6 +84,9 @@ impl o3k_native_api::network::NetworkReader for NetworkReaderAdapter {
         auth: &o3k_kernel::AuthContext,
         id: Uuid,
     ) -> Result<AddressRealmItem, NativeReadError> {
+        if auth.effective_scope().kind() != o3k_kernel::ScopeKind::Project {
+            return Err(NativeReadError::Forbidden);
+        }
         let project_id = auth.effective_scope().id().as_str();
         if !authorize_instance(
             auth,
@@ -109,6 +112,9 @@ impl o3k_native_api::network::NetworkReader for NetworkReaderAdapter {
                 .into_iter()
                 .find(|realm| realm.id == id)
             {
+                if realm.project_id != project_id {
+                    continue;
+                }
                 return Ok(AddressRealmItem {
                     id: realm.id.to_string(),
                     project_id: realm.project_id,
