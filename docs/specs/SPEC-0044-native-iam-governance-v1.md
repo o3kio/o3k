@@ -288,10 +288,14 @@ never returned in ordinary responses or written to audit, logs, or evidence.
 This is an O3K-native system operator capability only. It does not add Keystone
 project/user/credential administration routes, change the selected Keystone
 compatibility profile, create a second IAM store, or make Keystone vocabulary
-authoritative. The extension requires a protected implementation PR and
-separate architecture and security review before it is normative or usable for
-EA acceptance. Until then, the v1 governance API remains read-and-assignment
-only and SPEC-0052 check 12 is `NOT_RUN`/blocked.
+authoritative. The extension requires a protected implementation PR and owner
+acceptance before it is usable for EA acceptance (the separate independent
+security-review prerequisite for the EA scope is removed by ADR-0196; protected
+review, required CI, and executable evidence remain). The bounded check-12
+handlers and routes are registered in `o3k_native_api::router`; as of
+`8d5a678f`, production `o3kd` (`o3k_api::router_with_state`) does not yet mount
+them, and no first-operator path exists. Until the amendment below is accepted,
+implemented, and qualified, SPEC-0052 check 12 remains `NOT_RUN`/blocked.
 
 The extension's actions are explicit and use the same system-scoped policy
 registration as the v1 actions: `governance:ManageProject`,
@@ -316,6 +320,108 @@ request identity can be read. Once committed, retries return only the durable
 reconstruct, or redisclose the credential secret. Credential rotation or
 revocation is a new explicitly authorized operation with its own request
 identity.
+
+### Initial operator bootstrap and production route mounting (proposed amendment)
+
+**Status: Proposed for owner acceptance (2026-12-16, revised after independent
+contract/security review), bounded to SPEC-0052 `early-access-v1` /
+`installation-local`.** This subsection governs only the one-time
+first-operator path, strict native token-request validation, and production
+serving of the governance routes; it adds no general unauthenticated
+administration capability.
+
+- **Canonical identity and repository boundary:** installation/site authority
+  is solely the startup-verified `/etc/o3k/installation-identity.json`
+  (`o3k-installation-identity-v1`, canonical lowercase UUIDv4 `installation_id`
+  and `site_id`, distinct from ADR-0194 remote-enrollment UUIDv5 identifiers),
+  retained in `NativeApiState`. Initial operator bootstrap executes through
+  `GovernanceRepository` on the existing canonical IAM tables
+  (`keystone_users`, `governance_credentials`, `operator_assignments`, audit,
+  `governance_requests`, plus a minimal per-installation singleton bootstrap
+  latch record). No second IAM store, seed fixture, or Keystone admin API is
+  introduced. The root-only local CLI entrypoint is `o3k bootstrap operator
+  --operator-name <name> --request-id <id> --secret-out <path> [--api-url
+  <url>]`, which reads the verified identity locally and writes a first-time
+  disclosed secret only to a new root-owned `0600` `O_EXCL` file (never
+  overwriting on replay).
+- **Deterministic admission order:** verified EA profile/identity (`403` on
+  non-EA, `503` if selected EA identity is unobservable) -> constant-time
+  `X-O3K-Bootstrap-Secret` authentication (`401`) -> structural body/member
+  validation (`400`) -> normalized `installation_id`/`site_id` binding (`403`)
+  -> durable `request_id` replay lookup (`200` creation-time snapshot or `409`
+  on fingerprint/action mismatch) -> duplicate `operator_name` pre-check
+  (`409`, never consuming the latch or writing a pin/audit) -> atomic commit.
+- **Atomic singleton latch and insert-only transaction:** one store
+  transaction claims the `installation_id` singleton latch by database
+  compare-and-swap (`INSERT ... ON CONFLICT (installation_id) DO NOTHING` or
+  conditional `UPDATE ... WHERE consumed_at IS NULL`, requiring
+  `rows_affected() == 1` under PostgreSQL `READ COMMITTED` and SQLite immediate
+  write serialization; never a process-local lock or bare `SELECT` count),
+  verifies zero enabled `operator_assignments` under that lock, and inserts
+  (a) the fresh dedicated human principal (server-allocated canonical UUIDv4,
+  `default` domain, unusable placeholder row verifier, strictly insert-only —
+  never `ON CONFLICT DO UPDATE` or upsert of `bootstrap-user`/`admin`), (b) its
+  active `password` credential (PBKDF2 verifier of a 43-character base64url
+  CSPRNG secret only), (c) its enabled `operator-console` assignment, (d)
+  **exactly one** `AuditEventRecord`, and (e) the secret-free
+  `GovernanceRequestRecord` pin. `rows_affected() != 1`, a raced name
+  conflict, or any audit/pin failure rolls back every write including latch
+  consumption. Unobservable commit outcome returns `503 NOT_AVAILABLE` until
+  the durable request identity resolves.
+- **Single audit event and correlation identity:** the one audit record uses
+  `principal_id = "o3k-bootstrap"` (`service`), `effective_scope = "system"`,
+  `owner_scope = "system"`, `service = "governance"`, `action =
+  "governance:BootstrapInitialOperator"`, `resource_type =
+  "governance:governance"`, `resource_id = <new principal_id>`, `outcome =
+  "succeeded"`, and `request_id = <HTTP correlation request_id>` (never the
+  body idempotency key, which lives only in `governance_requests`).
+  `reason_category` carries only bounded `installation_id`, `site_id`,
+  `credential_id`, and `operator_assignment_id` metadata — never secrets,
+  verifiers, tokens, or idempotency keys.
+- **Normalization, replay snapshot, and disable safety:** UUIDv4 inputs are
+  normalized to canonical lowercase hyphenated form before binding comparison
+  and request fingerprinting; `request_id` (1..=128 UTF-8 bytes) and
+  `operator_name` (1..=256 UTF-8 bytes, no leading/trailing whitespace) reject
+  C0/DEL control characters. The pinned `response_json` is the immutable
+  creation-time snapshot (`secret` omitted, `enabled: true`, `status:
+  "active"`). Equivalent retries return that exact snapshot verbatim without
+  reads of live authority, writes, or new audit, even after later disable or
+  rotation, and never re-enable any record. Once committed, the latch
+  permanently rejects any new `request_id` with `409 CONFLICT`, including
+  after all operators are disabled.
+- **Strict token-request union and EA password `System` exchange:**
+  `/identity/tokens` enforces the per-method allowed-member table in SPEC-0052
+  §check-12 (matching the OpenAPI `oneOf` with `deny_unknown_fields` on all
+  variants and nested objects, rejecting `password`+`federated`, `scope` on
+  `token`, and all other cross-method members with `400`). `PasswordAuth` with
+  `scope: {kind: "system"}` is gated strictly to verified EA
+  `installation-local` controllers (`403 FORBIDDEN` on non-EA before
+  authentication). On EA, `0 < exp - iat <= 900` (`min(configured_ttl, 900)`)
+  applies to exactly three variants: native password `System`, native password
+  project scope, and `governance:IssueProjectToken`; Keystone `/v3`, federated
+  OIDC, native `TokenAuth` reauthentication, credential lifetimes, and non-EA
+  TTLs are unchanged. Verification re-checks enabled principal and enabled
+  `operator-console` assignment on every request.
+- **Extraction versus semantic validation:** `/bootstrap/operator` and
+  `/identity/tokens` map extractor failures (size, syntax, duplicate keys,
+  types, unknown/cross-method members) to `400 BAD_REQUEST` `problem+json`
+  and run semantic checks after extraction. The existing check-12
+  `governance_admin` DTOs retain their documented extractor `422` behavior.
+- **Production route parity and response schemas:** `o3kd` serves
+  `o3k_api::router_with_state`, so the production router must mount
+  `/bootstrap/operator` and all 22 v1 governance operations from the same
+  shared route-mounting definition as `o3k_native_api::router`. Real-process
+  `o3kd` tests must cover all 23 operations plus concurrent first-operator
+  races (`READ COMMITTED` and SQLite), audit/pin rollback, unknown outcomes,
+  replay-after-disable creation-time snapshots, and verification fencing as
+  enumerated in SPEC-0052. Touched response schemas are aligned with the
+  serializers: `OperatorAssignmentView.profile` is constrained to
+  `operator-console`, and `PrincipalProjection` in `native-iam.yaml` admits
+  the serializer-emitted `password_expires_at: null` field.
+
+Wire schemas are in
+[native-iam.yaml](../../contracts/openapi/native-iam.yaml) and
+[native-governance-v1.schema.json](../../contracts/native-governance-v1.schema.json).
 
 ## Non-goals
 

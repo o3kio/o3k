@@ -22,7 +22,8 @@
     { "$ref": "#/$defs/tokenIssued" },
     { "$ref": "#/$defs/identityDisabled" },
     { "$ref": "#/$defs/membershipAssigned" },
-    { "$ref": "#/$defs/membershipRemoved" }
+    { "$ref": "#/$defs/membershipRemoved" },
+    { "$ref": "#/$defs/initialOperatorBootstrap" }
   ],
   "$defs": {
     "project": {
@@ -82,7 +83,7 @@
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "principal_id": { "type": "string", "minLength": 1 },
-        "profile": { "type": "string", "minLength": 1 },
+        "profile": { "type": "string", "const": "operator-console" },
         "enabled": { "type": "boolean" },
         "created_at": { "type": "string", "minLength": 1 },
         "updated_at": { "type": "string", "minLength": 1 }
@@ -204,9 +205,9 @@
       "properties": {
         "operation_id": { "type": "string", "minLength": 1 },
         "credential": { "$ref": "#/$defs/credential" },
-        "secret": { "type": "string", "minLength": 32 }
+        "secret": { "type": "string", "minLength": 43, "maxLength": 43, "pattern": "^[A-Za-z0-9_-]{43}$" }
       },
-      "description": "The newly created credential secret may appear only on the single authenticated response whose disclosure authorization was durably committed; client receipt or storage is not guaranteed. Replays and durable state omit the secret."
+      "description": "The newly created 32-byte base64url (43-char) credential secret may appear only on the single authenticated response whose disclosure authorization was durably committed; client receipt or storage is not guaranteed. Replays and durable state omit the secret."
     },
     "tokenIssued": {
       "type": "object",
@@ -252,6 +253,19 @@
         "role_id": { "type": "string", "minLength": 1 },
         "removed": { "type": "boolean", "const": true }
       }
+    },
+    "initialOperatorBootstrap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "principal", "credential", "operator_assignment"],
+      "properties": {
+        "operation_id": { "type": "string", "minLength": 1 },
+        "principal": { "$ref": "#/$defs/principal" },
+        "credential": { "$ref": "#/$defs/credential" },
+        "operator_assignment": { "$ref": "#/$defs/operatorAssignment" },
+        "secret": { "type": "string", "minLength": 43, "maxLength": 43, "pattern": "^[A-Za-z0-9_-]{43}$" }
+      },
+      "description": "SPEC-0052 one-time EA installation operator bootstrap result. Binds a fresh dedicated principal (insert-only, never bootstrap-user), its initial password credential, and its enabled operator-console assignment, gated by an atomic database-enforced singleton latch on the verified o3k-installation-identity-v1 UUIDv4 installation_id. The secret appears only on the single disclosure-committed response; replays return the immutable creation-time snapshot (enabled=true, status=active, secret omitted) even after later disable, and never read live authority or re-enable disabled records."
     }
   }
 }

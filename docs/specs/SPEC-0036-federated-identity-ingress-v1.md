@@ -112,6 +112,23 @@ resource and scope authorization; route discovery never grants access. A
 service principal remains a service principal and cannot become a system human
 principal through federation.
 
+**Native password ingress note (proposed EA amendment, 2026-12-16, revised):**
+only on a controller retaining a verified `/etc/o3k/installation-identity.json`
+(`o3k-installation-identity-v1`, UUIDv4) for `early-access-v1` /
+`installation-local`, an enabled canonical human principal holding an enabled
+durable `operator-console` assignment may also request this same System scope
+through native password authentication (`PasswordAuth` with
+`scope: {kind: "system"}`, mutually exclusive with `project_id`) as specified
+in SPEC-0052 and `contracts/openapi/native-iam.yaml`. On any non-EA or
+unverified installation, `PasswordAuth` carrying `scope` is denied with `403
+FORBIDDEN` before authentication. On EA, issuance validates the enabled
+principal, active password credential, and enabled `operator-console`
+assignment, caps the access token at `0 < exp - iat <= 900` seconds, and
+re-checks the enabled principal and assignment on every verification. This
+local credential ingress adds no federation trust, IdP claim mapping,
+principal class, or scope kind, and leaves the federated exchange and external
+expiry contract above unchanged.
+
 ## 6. Failure and audit contract
 
 Federation failures use the native RFC 9457 Problem Details family and stable
