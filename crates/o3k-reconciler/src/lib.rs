@@ -47,6 +47,8 @@ use uuid::Uuid;
 pub mod native_volume_workflow;
 pub mod storage_volume_workflow;
 pub mod storage_workflow;
+#[cfg(test)]
+mod storage_workflow_test_store;
 
 /// Test-only fault pause (issue #87): sleeps the configured duration when the
 /// named env var is set. Absent, empty, non-numeric, or zero values are no-ops;

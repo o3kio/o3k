@@ -17,8 +17,8 @@ use super::{
     PostgresStore,
     helpers::{
         insert_postgres_canonical_acceptance, map_pg_error, parse_uuid,
-        postgres_existing_acceptance, postgres_existing_acceptance_tx, row_to_operation,
-        row_to_resource, validate_existing_canonical_reservation,
+        postgres_existing_acceptance, postgres_existing_acceptance_tx, row_to_agent_command,
+        row_to_operation, row_to_resource, validate_existing_canonical_reservation,
         validate_image_overlay_transition,
     },
 };
@@ -1569,6 +1569,10 @@ impl DurableStore for PostgresStore {
     ) -> Result<AgentCommandRecord, StoreError> {
         let operation_id_str = command.operation_id.to_string();
         let resource_id_str = command.resource_id.to_string();
+        let accepted_sequence =
+            crate::domain::state::agent_command_sequence_i64(command.accepted_sequence)?;
+        let last_sequence =
+            crate::domain::state::agent_command_sequence_i64(command.last_sequence)?;
         let result = sqlx::query(
             "INSERT INTO agent_commands (command_id, idempotency_key, operation_id, resource_id, agent_id, agent_epoch, payload_fingerprint_sha256, payload, state, accepted_sequence, last_sequence, provider_operation_id, provider_resource_id, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
@@ -1582,8 +1586,8 @@ impl DurableStore for PostgresStore {
         .bind(&command.payload_fingerprint_sha256)
         .bind(&command.payload)
         .bind(command.state.as_str())
-        .bind(command.accepted_sequence as i64)
-        .bind(command.last_sequence as i64)
+        .bind(accepted_sequence)
+        .bind(last_sequence)
         .bind(&command.provider_operation_id)
         .bind(&command.provider_resource_id)
         .execute(&self.pool)
@@ -1637,39 +1641,11 @@ impl DurableStore for PostgresStore {
             .bind(command_id)
             .fetch_optional(&self.pool)
             .await
-            .map_err(StoreError::Database)?;
-
-        match row {
-            Some(row) => {
-                let op_id_str: String = row.get("operation_id");
-                let op_id = parse_uuid(&op_id_str)?;
-                let res_id_str: String = row.get("resource_id");
-                let res_id = parse_uuid(&res_id_str)?;
-                let state_str: String = row.get("state");
-                let state = AgentCommandState::parse(&state_str)?;
-                let acc_seq: i64 = row.get("accepted_sequence");
-                let last_seq: i64 = row.get("last_sequence");
-
-                Ok(AgentCommandRecord {
-                    command_id: row.get("command_id"),
-                    idempotency_key: row.get("idempotency_key"),
-                    operation_id: op_id,
-                    resource_id: res_id,
-                    agent_id: row.get("agent_id"),
-                    agent_epoch: row.get("agent_epoch"),
-                    payload_fingerprint_sha256: row.get("payload_fingerprint_sha256"),
-                    payload: row.get("payload"),
-                    state,
-                    accepted_sequence: acc_seq as u64,
-                    last_sequence: last_seq as u64,
-                    provider_operation_id: row.get("provider_operation_id"),
-                    provider_resource_id: row.get("provider_resource_id"),
-                })
-            }
-            None => Err(StoreError::Corrupt(format!(
-                "agent command `{command_id}` not found"
-            ))),
-        }
+            .map_err(StoreError::Database)?
+            .ok_or_else(|| {
+                StoreError::Corrupt(format!("agent command `{command_id}` not found"))
+            })?;
+        row_to_agent_command(&row)
     }
 
     async fn get_agent_command_by_idempotency_key(
@@ -1720,30 +1696,74 @@ impl DurableStore for PostgresStore {
         provider_operation_id: Option<&str>,
         provider_resource_id: Option<&str>,
     ) -> Result<AgentCommandRecord, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let row = sqlx::query("SELECT * FROM agent_commands WHERE command_id = $1 FOR UPDATE")
+            .bind(command_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?
+            .ok_or_else(|| {
+                StoreError::Corrupt(format!("agent command `{command_id}` not found"))
+            })?;
+        let current = row_to_agent_command(&row)?;
+        let plan = crate::domain::state::plan_agent_command_update(
+            &current,
+            state,
+            accepted_sequence,
+            last_sequence,
+            provider_operation_id,
+            provider_resource_id,
+        )?;
+        let (state, accepted_sequence, last_sequence, provider_operation_id, provider_resource_id) =
+            match plan {
+                crate::domain::state::AgentCommandUpdatePlan::ReturnCurrent => {
+                    tx.rollback().await.map_err(StoreError::Database)?;
+                    return Ok(current);
+                }
+                crate::domain::state::AgentCommandUpdatePlan::Update {
+                    state,
+                    accepted_sequence,
+                    last_sequence,
+                    provider_operation_id,
+                    provider_resource_id,
+                } => (
+                    state,
+                    accepted_sequence,
+                    last_sequence,
+                    provider_operation_id,
+                    provider_resource_id,
+                ),
+            };
+        let accepted_sequence =
+            crate::domain::state::agent_command_sequence_i64(accepted_sequence)?;
+        let last_sequence = crate::domain::state::agent_command_sequence_i64(last_sequence)?;
+        let expected_last_sequence =
+            crate::domain::state::agent_command_sequence_i64(current.last_sequence)?;
         let res = sqlx::query(
             "UPDATE agent_commands
              SET state = $1, accepted_sequence = $2, last_sequence = $3,
-                 provider_operation_id = COALESCE($4, provider_operation_id),
-                 provider_resource_id = COALESCE($5, provider_resource_id),
+                 provider_operation_id = $4,
+                 provider_resource_id = $5,
                  updated_at = CURRENT_TIMESTAMP
-             WHERE command_id = $6",
+             WHERE command_id = $6 AND last_sequence = $7",
         )
         .bind(state.as_str())
-        .bind(accepted_sequence as i64)
-        .bind(last_sequence as i64)
+        .bind(accepted_sequence)
+        .bind(last_sequence)
         .bind(provider_operation_id)
         .bind(provider_resource_id)
         .bind(command_id)
-        .execute(&self.pool)
+        .bind(expected_last_sequence)
+        .execute(&mut *tx)
         .await
         .map_err(StoreError::Database)?;
 
-        if res.rows_affected() == 0 {
+        if res.rows_affected() != 1 {
             return Err(StoreError::Corrupt(format!(
-                "agent command `{command_id}` not found"
+                "agent command `{command_id}` update lost sequence race"
             )));
         }
-
+        tx.commit().await.map_err(StoreError::Database)?;
         self.get_agent_command(command_id).await
     }
 

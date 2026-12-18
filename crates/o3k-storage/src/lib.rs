@@ -823,6 +823,9 @@ pub struct StorageAttachmentRequest {
     /// parse this into an identity.
     pub host_id: String,
     pub access_mode: AttachmentAccessMode,
+    /// Durable attachment deletion policy bound into the wire payload and
+    /// its fingerprint.
+    pub delete_on_termination: bool,
 }
 #[derive(Debug, Clone)]
 pub struct StorageExecutionContext {

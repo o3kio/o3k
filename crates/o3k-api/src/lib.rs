@@ -191,6 +191,64 @@ impl Default for AppState {
     }
 }
 
+/// Typed classification of a native attachment detach failure for callers
+/// that need to decide between a bounded inline retry, deferring to durable
+/// storage reconciliation, or failing the current request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeAttachmentFailureClass {
+    /// Failed before the durable `Detaching` transition from transient fence
+    /// or store contention; safe to retry under a fresh fence and the same
+    /// deterministic command identity.
+    RetryablePreTransition,
+    /// The durable outcome is unknown or in flight; reconciliation must
+    /// observe it before any further mutation.
+    InFlightUnknown,
+    /// Decisive failure; do not retry or treat as success.
+    Deterministic,
+}
+
+/// Typed failure payload returned by [`NativeAttachmentWorkflow::detach_classified`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeAttachmentFailure {
+    class: NativeAttachmentFailureClass,
+    message: String,
+}
+
+impl NativeAttachmentFailure {
+    #[must_use]
+    pub fn new(class: NativeAttachmentFailureClass, message: String) -> Self {
+        Self { class, message }
+    }
+
+    #[must_use]
+    pub fn deterministic(message: String) -> Self {
+        Self::new(NativeAttachmentFailureClass::Deterministic, message)
+    }
+
+    #[must_use]
+    pub const fn class(&self) -> NativeAttachmentFailureClass {
+        self.class
+    }
+
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    #[must_use]
+    pub fn into_message(self) -> String {
+        self.message
+    }
+}
+
+impl std::fmt::Display for NativeAttachmentFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for NativeAttachmentFailure {}
+
 /// Durable native VolumeAttachment orchestration supplied by the composition
 /// root. The protocol adapter owns authorization and wire responses; this
 /// boundary owns replayable storage/compute execution and restart recovery.
@@ -198,6 +256,17 @@ impl Default for AppState {
 pub trait NativeAttachmentWorkflow: Send + Sync {
     async fn attach(&self, attachment_id: uuid::Uuid) -> Result<(), String>;
     async fn detach(&self, attachment_id: uuid::Uuid) -> Result<(), String>;
+    /// Detach once and preserve the typed failure classification. The default
+    /// keeps older implementations compatible while conservatively treating
+    /// their opaque error strings as deterministic (never skipped/retried).
+    async fn detach_classified(
+        &self,
+        attachment_id: uuid::Uuid,
+    ) -> Result<(), NativeAttachmentFailure> {
+        self.detach(attachment_id)
+            .await
+            .map_err(NativeAttachmentFailure::deterministic)
+    }
     async fn recover(&self) -> Result<(), String>;
 }
 

@@ -79,6 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 server_id: uuid::Uuid::new_v4(),
                 host_id: required("O3K_CEPH_HOST_ID")?,
                 access_mode: AttachmentAccessMode::ReadWrite,
+                delete_on_termination: false,
             };
             match action.as_str() {
                 "prepare" => {

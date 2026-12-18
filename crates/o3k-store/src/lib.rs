@@ -438,6 +438,12 @@ pub mod testkit {
     pub async fn open_file(path: &Path) -> Result<TestStore, StoreError> {
         SqliteStore::connect_file(path).await
     }
+
+    /// Builds the adapter's transient database-failure shape so application
+    /// tests can inject a store outage without depending on sqlx error types.
+    pub fn transient_database_error() -> StoreError {
+        StoreError::Database(sqlx::Error::PoolTimedOut)
+    }
 }
 
 /// Runs the behavior shared by every durable store adapter.

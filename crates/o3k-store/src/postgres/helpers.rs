@@ -5,11 +5,11 @@ use sqlx::{Row, postgres::PgRow};
 use uuid::Uuid;
 
 use crate::{
-    CanonicalAddressPoolRecord, CanonicalAddressRealmRecord, CanonicalEndpointRecord,
-    CanonicalNetworkPolicyRecord, CanonicalNetworkRecord, CanonicalOperationRecord,
-    IdempotencyReservationRequest, ImageMetadataRecord, ImageOverlayState,
-    NetworkAddressAllocationRecord, NetworkIntentRecord, NetworkRecord, OperationRecord,
-    OperationState, PortRecord, ResourceRecord, ResourceRelationshipRecord,
+    AgentCommandRecord, AgentCommandState, CanonicalAddressPoolRecord, CanonicalAddressRealmRecord,
+    CanonicalEndpointRecord, CanonicalNetworkPolicyRecord, CanonicalNetworkRecord,
+    CanonicalOperationRecord, IdempotencyReservationRequest, ImageMetadataRecord,
+    ImageOverlayState, NetworkAddressAllocationRecord, NetworkIntentRecord, NetworkRecord,
+    OperationRecord, OperationState, PortRecord, ResourceRecord, ResourceRelationshipRecord,
     SecurityGroupBindingRecord, SecurityGroupRecord, SecurityGroupRuleRecord, StoreError,
     SubnetRecord, VolumeAttachmentRecord, validate_canonical_idempotent_operation_identity,
 };
@@ -79,6 +79,50 @@ pub(crate) fn row_to_resource(row: &PgRow) -> Result<ResourceRecord, StoreError>
         desired_state: row.get("desired_state"),
         observed_state: row.get("observed_state"),
         provider_id: row.get("provider_id"),
+    })
+}
+
+pub(crate) fn row_to_agent_command(row: &PgRow) -> Result<AgentCommandRecord, StoreError> {
+    let operation_id = parse_uuid(
+        &row.try_get::<String, _>("operation_id")
+            .map_err(StoreError::Database)?,
+    )?;
+    let resource_id = parse_uuid(
+        &row.try_get::<String, _>("resource_id")
+            .map_err(StoreError::Database)?,
+    )?;
+    let state = AgentCommandState::parse(
+        &row.try_get::<String, _>("state")
+            .map_err(StoreError::Database)?,
+    )?;
+    let accepted_sequence: i64 = row
+        .try_get("accepted_sequence")
+        .map_err(StoreError::Database)?;
+    let last_sequence: i64 = row.try_get("last_sequence").map_err(StoreError::Database)?;
+    Ok(AgentCommandRecord {
+        command_id: row.try_get("command_id").map_err(StoreError::Database)?,
+        idempotency_key: row
+            .try_get("idempotency_key")
+            .map_err(StoreError::Database)?,
+        operation_id,
+        resource_id,
+        agent_id: row.try_get("agent_id").map_err(StoreError::Database)?,
+        agent_epoch: row.try_get("agent_epoch").map_err(StoreError::Database)?,
+        payload_fingerprint_sha256: row
+            .try_get("payload_fingerprint_sha256")
+            .map_err(StoreError::Database)?,
+        payload: row.try_get("payload").map_err(StoreError::Database)?,
+        state,
+        accepted_sequence: u64::try_from(accepted_sequence)
+            .map_err(|_| StoreError::Corrupt("negative agent command sequence".to_owned()))?,
+        last_sequence: u64::try_from(last_sequence)
+            .map_err(|_| StoreError::Corrupt("negative agent command sequence".to_owned()))?,
+        provider_operation_id: row
+            .try_get("provider_operation_id")
+            .map_err(StoreError::Database)?,
+        provider_resource_id: row
+            .try_get("provider_resource_id")
+            .map_err(StoreError::Database)?,
     })
 }
 

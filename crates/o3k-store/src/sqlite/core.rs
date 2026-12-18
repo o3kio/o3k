@@ -3,8 +3,8 @@ use super::{
     helpers::{
         agent_command_from_row, ensure_image_overlay_identity, image_overlay_from_row,
         image_overlay_identity_matches, operation_from_row, parse_uuid, resource_from_row,
-        sqlite_sequence, validate_base_identity, validate_image_overlay,
-        validate_image_overlay_identity, validate_image_overlay_transition,
+        validate_base_identity, validate_image_overlay, validate_image_overlay_identity,
+        validate_image_overlay_transition,
     },
 };
 use async_trait::async_trait;
@@ -367,70 +367,42 @@ pub(super) async fn update_agent_command_once_sqlite(
         .map_err(StoreError::Database)?
         .ok_or(StoreError::OperationNotFound)?;
     let current = agent_command_from_row(&row)?;
-    if last_sequence < current.last_sequence {
-        transaction.rollback().await.map_err(StoreError::Database)?;
-        return Ok(current);
-    }
-    if last_sequence == current.last_sequence {
-        if current.state == state
-            && current.accepted_sequence == accepted_sequence
-            && provider_operation_id
-                .is_none_or(|value| current.provider_operation_id.as_deref() == Some(value))
-            && provider_resource_id
-                .is_none_or(|value| current.provider_resource_id.as_deref() == Some(value))
-        {
+    let plan = match crate::domain::state::plan_agent_command_update(
+        &current,
+        state,
+        accepted_sequence,
+        last_sequence,
+        provider_operation_id,
+        provider_resource_id,
+    )? {
+        crate::domain::state::AgentCommandUpdatePlan::ReturnCurrent => {
             transaction.rollback().await.map_err(StoreError::Database)?;
             return Ok(current);
         }
-        return Err(StoreError::Corrupt(
-            "conflicting agent command evidence at one sequence".to_owned(),
-        ));
-    }
-    if matches!(
-        current.state,
-        AgentCommandState::Succeeded | AgentCommandState::Failed
-    ) && current.state != state
-    {
-        return Err(StoreError::Corrupt(
-            "terminal agent command state cannot regress".to_owned(),
-        ));
-    }
-    if current.state == AgentCommandState::UnknownOutcome
-        && matches!(
+        crate::domain::state::AgentCommandUpdatePlan::Update {
             state,
-            AgentCommandState::Accepted | AgentCommandState::Running
-        )
-    {
-        return Err(StoreError::Corrupt(
-            "unknown-outcome agent command cannot regress to in-flight".to_owned(),
-        ));
-    }
-    if provider_operation_id.is_some_and(|value| {
-        current
-            .provider_operation_id
-            .as_deref()
-            .is_some_and(|existing| existing != value)
-    }) || provider_resource_id.is_some_and(|value| {
-        current
-            .provider_resource_id
-            .as_deref()
-            .is_some_and(|existing| existing != value)
-    }) {
-        return Err(StoreError::Corrupt(
-            "agent command provider identity conflicts with durable state".to_owned(),
-        ));
-    }
-    let accepted_sequence = accepted_sequence.max(current.accepted_sequence);
-    let provider_operation_id = provider_operation_id.or(current.provider_operation_id.as_deref());
-    let provider_resource_id = provider_resource_id.or(current.provider_resource_id.as_deref());
+            accepted_sequence,
+            last_sequence,
+            provider_operation_id,
+            provider_resource_id,
+        } => (
+            state,
+            accepted_sequence,
+            last_sequence,
+            provider_operation_id,
+            provider_resource_id,
+        ),
+    };
+    let (state, accepted_sequence, last_sequence, provider_operation_id, provider_resource_id) =
+        plan;
     let result = sqlx::query("UPDATE agent_commands SET state = ?, accepted_sequence = ?, last_sequence = ?, provider_operation_id = ?, provider_resource_id = ?, updated_at = CURRENT_TIMESTAMP WHERE command_id = ? AND last_sequence = ?")
         .bind(state.as_str())
-        .bind(sqlite_sequence(accepted_sequence)?)
-        .bind(sqlite_sequence(last_sequence)?)
-        .bind(provider_operation_id)
-        .bind(provider_resource_id)
+        .bind(crate::domain::state::agent_command_sequence_i64(accepted_sequence)?)
+        .bind(crate::domain::state::agent_command_sequence_i64(last_sequence)?)
+        .bind(provider_operation_id.as_deref())
+        .bind(provider_resource_id.as_deref())
         .bind(command_id)
-        .bind(sqlite_sequence(current.last_sequence)?)
+        .bind(crate::domain::state::agent_command_sequence_i64(current.last_sequence)?)
         .execute(&mut *transaction)
         .await
         .map_err(StoreError::Database)?;
@@ -2572,8 +2544,12 @@ impl DurableStore for SqliteStore {
         .bind(&command.payload_fingerprint_sha256)
         .bind(&command.payload)
         .bind(command.state.as_str())
-        .bind(sqlite_sequence(command.accepted_sequence)?)
-        .bind(sqlite_sequence(command.last_sequence)?)
+        .bind(crate::domain::state::agent_command_sequence_i64(
+            command.accepted_sequence,
+        )?)
+        .bind(crate::domain::state::agent_command_sequence_i64(
+            command.last_sequence,
+        )?)
         .bind(&command.provider_operation_id)
         .bind(&command.provider_resource_id)
         .execute(&self.pool)
