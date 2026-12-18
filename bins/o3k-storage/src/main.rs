@@ -367,6 +367,56 @@ fn storage_error_category(
     }
 }
 
+struct InstallationIdentity {
+    installation_id: String,
+    site_id: String,
+    release_artifact_sha256: String,
+}
+
+fn load_ownership_key(path: &std::path::Path) -> Result<String, Box<dyn std::error::Error>> {
+    o3k_storage::load_ownership_key(path).map_err(|error| {
+        std::io::Error::new(
+            match error {
+                o3k_storage::SafeFileError::Unavailable => std::io::ErrorKind::NotFound,
+                o3k_storage::SafeFileError::Unsafe => std::io::ErrorKind::PermissionDenied,
+            },
+            match error {
+                o3k_storage::SafeFileError::Unavailable => "storage ownership key is unavailable",
+                o3k_storage::SafeFileError::Unsafe => {
+                    "invalid storage ownership key posture or format"
+                }
+            },
+        )
+        .into()
+    })
+}
+
+fn load_installation_identity(
+    path: &std::path::Path,
+    trust_anchor: &std::path::Path,
+) -> Result<InstallationIdentity, Box<dyn std::error::Error>> {
+    let identity =
+        o3k_storage::load_installation_identity(path, trust_anchor).map_err(|error| {
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, error.to_string())
+        })?;
+    Ok(InstallationIdentity {
+        installation_id: identity.payload.installation_id,
+        site_id: identity.payload.site_id,
+        release_artifact_sha256: identity.payload.release_artifact_sha256,
+    })
+}
+
+fn installation_trust_anchor_path(identity_path: &std::path::Path) -> PathBuf {
+    env::var("O3K_STORAGE_INSTALLATION_TRUST_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            identity_path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("/etc/o3k"))
+                .join(o3k_storage::INSTALLATION_TRUST_KEY_FILE_NAME)
+        })
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Feature unification can expose multiple Rustls crypto providers in
@@ -380,6 +430,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         env::var("O3K_STORAGE_JOURNAL")
             .unwrap_or_else(|_| "/var/lib/o3k/storage/journal.json".into()),
     );
+    let ownership_key_file = PathBuf::from(env::var("O3K_STORAGE_OWNERSHIP_KEY_FILE")?);
+    let ownership_secret = load_ownership_key(&ownership_key_file)?;
+    let installation_id_file = PathBuf::from(env::var("O3K_STORAGE_INSTALLATION_ID_FILE")?);
+    let trust_anchor_file = installation_trust_anchor_path(&installation_id_file);
+    let identity = load_installation_identity(&installation_id_file, &trust_anchor_file)?;
+    let scope_file = ownership_key_file
+        .parent()
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "storage ownership key has no configuration directory",
+            )
+        })?
+        .join(o3k_storage::STORAGE_SCOPE_FILE_NAME);
     let executor = Executor {
         journal: Arc::new(StorageJournal::open(journal)?),
         agent_id: env::var("O3K_STORAGE_AGENT_ID")?,
@@ -391,61 +455,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             volume_group: env::var("O3K_STORAGE_VOLUME_GROUP")?,
             thin_pool: env::var("O3K_STORAGE_THIN_POOL")?,
             provider_namespace: env::var("O3K_STORAGE_NAMESPACE").unwrap_or_else(|_| "o3k".into()),
-            ownership_secret: {
-                use std::os::unix::fs::MetadataExt;
-                let path = env::var("O3K_STORAGE_OWNERSHIP_KEY_FILE")?;
-                let metadata = std::fs::symlink_metadata(&path)?;
-                if !metadata.file_type().is_file()
-                    || metadata.uid() != 0
-                    || metadata.gid() != 0
-                    || metadata.mode() & 0o077 != 0
-                    || metadata.mode() & 0o600 != 0o600
-                {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        "invalid storage ownership key posture",
-                    )
-                    .into());
-                }
-                let secret = std::fs::read_to_string(path)?.trim().to_owned();
-                if secret.len() != 64 || !secret.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "invalid storage ownership key format",
-                    )
-                    .into());
-                }
-                secret
-            },
-            installation_id: serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(
-                {
-                    let path = env::var("O3K_STORAGE_INSTALLATION_ID_FILE")?;
-                    use std::os::unix::fs::MetadataExt;
-                    let metadata = std::fs::symlink_metadata(&path)?;
-                    if !metadata.file_type().is_file()
-                        || metadata.uid() != 0
-                        || metadata.mode() & 0o022 != 0
-                    {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::PermissionDenied,
-                            "invalid installation identity posture",
-                        )
-                        .into());
-                    }
-                    path
-                },
-            )?)?
-            .get("payload")
-            .and_then(serde_json::Value::as_object)
-            .and_then(|payload| payload.get("installation_id"))
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "installation identity has no installation_id",
-                )
-            })?
-            .to_owned(),
+            ownership_secret,
+            installation_id: identity.installation_id,
+            site_id: identity.site_id,
+            release_artifact_sha256: identity.release_artifact_sha256,
+            scope_file,
         })?),
         controller_identity: env::var("O3K_STORAGE_CONTROLLER_IDENTITY")?,
     };
@@ -466,6 +480,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::storage_error_category;
     use o3k_domain::StorageErrorCategory as Category;
@@ -473,20 +488,51 @@ mod tests {
 
     #[test]
     fn installation_identity_uses_signed_payload() {
-        let value: serde_json::Value = serde_json::json!({
-            "payload": {"installation_id": "installation-a"},
-            "verification_key": "00",
-            "signature": "00"
-        });
+        use ed25519_dalek::SigningKey;
+        let key = SigningKey::from_bytes(&[11; 32]);
+        let payload = o3k_storage::InstallationIdentityPayload {
+            format: o3k_storage::INSTALLATION_IDENTITY_SCHEMA.into(),
+            profile: o3k_storage::INSTALLATION_IDENTITY_PROFILE.into(),
+            authority: o3k_storage::INSTALLATION_IDENTITY_AUTHORITY.into(),
+            backend: o3k_storage::INSTALLATION_IDENTITY_BACKEND.into(),
+            installation_id: "018f1f6d-7b7a-7cc2-9c1a-529c02c89a43".into(),
+            site_id: "018f1f6d-7b7a-7cc2-9c1a-529c02c89a44".into(),
+            release_version: "v0.4.1".into(),
+            release_artifact_sha256: "a".repeat(64),
+            data_root: "/var/lib/o3k".into(),
+            config_root: "/etc/o3k".into(),
+            data_root_device: 1,
+            data_root_inode: 2,
+            config_root_device: 1,
+            config_root_inode: 3,
+        };
+        let envelope = o3k_storage::sign_envelope(payload, &key).expect("sign identity");
+        let anchor = *key.verifying_key().as_bytes();
+        let encoded = serde_json::to_vec(&envelope).expect("serialize identity");
+        let parsed = o3k_storage::parse_and_verify_envelope(&encoded, &anchor)
+            .expect("valid signed identity");
         assert_eq!(
+            parsed.payload.installation_id,
+            "018f1f6d-7b7a-7cc2-9c1a-529c02c89a43"
+        );
+        let value: serde_json::Value = serde_json::from_slice(&encoded).expect("json");
+        assert!(value.get("installation_id").is_none());
+        assert!(
             value
                 .get("payload")
-                .and_then(serde_json::Value::as_object)
-                .and_then(|payload| payload.get("installation_id"))
-                .and_then(serde_json::Value::as_str),
-            Some("installation-a")
+                .and_then(|p| p.get("installation_id"))
+                .is_some()
         );
-        assert!(value.get("installation_id").is_none());
+        let mut tampered = encoded.clone();
+        let position = tampered
+            .windows(b"018f1f6d-7b7a-7cc2-9c1a-529c02c89a43".len())
+            .position(|window| window == b"018f1f6d-7b7a-7cc2-9c1a-529c02c89a43")
+            .expect("installation id present");
+        tampered[position] = b'b';
+        assert!(o3k_storage::parse_and_verify_envelope(&tampered, &anchor).is_err());
+        let mut wrong_anchor = anchor;
+        wrong_anchor[0] ^= 1;
+        assert!(o3k_storage::parse_and_verify_envelope(&encoded, &wrong_anchor).is_err());
     }
 
     #[test]
@@ -519,17 +565,121 @@ mod tests {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod deadline_tests {
     use super::Executor;
+    use hmac::{Hmac, Mac};
     use o3k_domain::{
         StorageAction, StorageCommandEnvelope, StorageCommandPayload, StorageObservation,
         StorageOperationState, StorageVolumeCommandPayload, VolumeId,
     };
     use o3k_storage::{
-        LvmCommandError, LvmCommandOutput, LvmCommandRunner, LvmConfig, LvmStorageProvider,
-        StorageJournal, storage_command_deadline, storage_payload_fingerprint,
+        LvmCommandError, LvmCommandOutput, LvmCommandRunner, LvmConfig, LvmScopeDevice,
+        LvmScopeMarkers, LvmScopeMembership, LvmScopePv, LvmScopeRecord, LvmScopeThinPool,
+        LvmScopeVolumeGroup, LvmStorageProvider, StorageJournal, storage_command_deadline,
+        storage_payload_fingerprint,
     };
+    use sha2::{Digest, Sha256};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime};
     use uuid::Uuid;
+
+    fn test_config() -> LvmConfig {
+        LvmConfig {
+            volume_group: "o3k-test-vg".to_owned(),
+            thin_pool: "o3k-thin".to_owned(),
+            provider_namespace: "testlab".to_owned(),
+            ownership_secret: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                .to_owned(),
+            installation_id: "test-installation".to_owned(),
+            site_id: "test-site".to_owned(),
+            release_artifact_sha256:
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+            scope_file: std::path::PathBuf::from("/etc/o3k/storage/o3k-storage-scope-v1.json"),
+        }
+    }
+
+    fn test_scope(configuration: &LvmConfig) -> LvmScopeRecord {
+        let mut mac = Hmac::<Sha256>::new_from_slice(configuration.ownership_secret.as_bytes())
+            .expect("test secret");
+        mac.update(configuration.installation_id.as_bytes());
+        mac.update(&[0]);
+        mac.update(configuration.provider_namespace.as_bytes());
+        mac.update(&[0]);
+        mac.update(b"storage");
+        mac.update(&[0]);
+        let storage_scope = format!(
+            "o3k_storage_{}",
+            mac.finalize()
+                .into_bytes()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        );
+        let mut mac = Hmac::<Sha256>::new_from_slice(configuration.ownership_secret.as_bytes())
+            .expect("test secret");
+        mac.update(configuration.installation_id.as_bytes());
+        mac.update(&[0]);
+        mac.update(configuration.provider_namespace.as_bytes());
+        mac.update(&[0]);
+        mac.update(b"pool");
+        mac.update(&[0]);
+        let pool_scope = format!(
+            "o3k_pool_{}",
+            mac.finalize()
+                .into_bytes()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        );
+        let installation_tag = format!(
+            "o3k_inst_{}",
+            Sha256::digest(configuration.installation_id.as_bytes())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        );
+        let transaction_id =
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned();
+        LvmScopeRecord {
+            schema: o3k_storage::STORAGE_SCOPE_SCHEMA.to_owned(),
+            transaction_id: transaction_id.clone(),
+            installation_id: configuration.installation_id.clone(),
+            site_id: configuration.site_id.clone(),
+            release_artifact_sha256: configuration.release_artifact_sha256.clone(),
+            device: LvmScopeDevice {
+                path: "/dev/vdb".to_owned(),
+                dev_t: "8:16".to_owned(),
+                sysfs_path: "/sys/devices/pci0000:00/0000:00:02.0/virtio0/block/vdb".to_owned(),
+                identity_kind: "ID_SERIAL".to_owned(),
+                identity_value: "TESTDISK0001".to_owned(),
+            },
+            pv: LvmScopePv {
+                name: "/dev/vdb".to_owned(),
+                uuid: "pv0001-0002-0003-0004-0005-0006-000007".to_owned(),
+                vg_uuid: "vg0001-0002-0003-0004-0005-0006-000007".to_owned(),
+            },
+            volume_group: LvmScopeVolumeGroup {
+                name: configuration.volume_group.clone(),
+                uuid: "vg0001-0002-0003-0004-0005-0006-000007".to_owned(),
+                kind: "vg".to_owned(),
+                pv_count: 1,
+            },
+            thin_pool: LvmScopeThinPool {
+                name: configuration.thin_pool.clone(),
+                uuid: "po0001-0002-0003-0004-0005-0006-000007".to_owned(),
+                vg_uuid: "vg0001-0002-0003-0004-0005-0006-000007".to_owned(),
+                kind: "thin-pool".to_owned(),
+            },
+            markers: LvmScopeMarkers {
+                storage_scope,
+                pool_scope,
+                transaction_tag: format!("o3k_tx_{transaction_id}"),
+                installation_tag,
+            },
+            membership: LvmScopeMembership {
+                sole_pv: true,
+                sole_thin_pool: true,
+            },
+        }
+    }
 
     /// Recorded `(program, args)` invocations, shared with the test.
     type RecordedCalls = Arc<Mutex<Vec<(String, Vec<String>)>>>;
@@ -563,17 +713,11 @@ mod deadline_tests {
     ) {
         let temp = Arc::new(tempfile::tempdir().expect("tempdir"));
         let runner = BlockingRunner::default();
-        let provider = LvmStorageProvider::with_runner(
-            LvmConfig {
-                volume_group: "o3k-test-vg".to_owned(),
-                thin_pool: "o3k-thin".to_owned(),
-                provider_namespace: "testlab".to_owned(),
-                ownership_secret: "test-secret".to_owned(),
-                installation_id: "test-installation".to_owned(),
-            },
-            runner.clone(),
-        )
-        .expect("provider config");
+        let configuration = test_config();
+        let scope = test_scope(&configuration);
+        let provider =
+            LvmStorageProvider::with_runner_and_scope(configuration, scope, runner.clone())
+                .expect("provider config");
         let executor = Executor::<BlockingRunner> {
             journal: Arc::new(
                 StorageJournal::open(temp.path().join("journal.json")).expect("journal"),
@@ -736,10 +880,12 @@ mod replay_tests {
         StorageVolumeCommandPayload, VolumeAttachmentId, VolumeId,
     };
     use o3k_storage::{
-        LvmCommandError, LvmCommandOutput, LvmCommandRunner, LvmConfig, LvmStorageProvider,
-        StorageJournal, storage_command_deadline, storage_payload_fingerprint,
+        LvmCommandError, LvmCommandOutput, LvmCommandRunner, LvmConfig, LvmScopeDevice,
+        LvmScopeMarkers, LvmScopeMembership, LvmScopePv, LvmScopeRecord, LvmScopeThinPool,
+        LvmScopeVolumeGroup, LvmStorageProvider, StorageJournal, storage_command_deadline,
+        storage_payload_fingerprint,
     };
-    use sha2::Sha256;
+    use sha2::{Digest, Sha256};
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime};
@@ -748,6 +894,12 @@ mod replay_tests {
     const NAMESPACE: &str = "testlab";
     const VOLUME_GROUP: &str = "o3k-test-vg";
     const THIN_POOL: &str = "o3k-thin";
+    const PV_UUID: &str = "pv0001-0002-0003-0004-0005-0006-000007";
+    const VG_UUID: &str = "vg0001-0002-0003-0004-0005-0006-000007";
+    const POOL_UUID: &str = "po0001-0002-0003-0004-0005-0006-000007";
+    const LV_UUID: &str = "lv0001-0002-0003-0004-0005-0006-000007";
+    const TRANSACTION_ID: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const RELEASE_DIGEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     type RecordedCalls = Arc<Mutex<Vec<(String, Vec<String>)>>>;
     type Script = Arc<Mutex<VecDeque<ScriptedStep>>>;
@@ -823,23 +975,35 @@ mod replay_tests {
         }
     }
 
-    const VGS_ARGS: &[&str] = &[
+    const PVS_ARGS: &[&str] = &[
+        "--readonly",
         "--reportformat",
         "json",
         "--units",
         "b",
         "--nosuffix",
         "--options",
-        "vg_name,vg_size,vg_free,vg_tags",
+        "pv_name,pv_uuid,vg_name",
+    ];
+    const VGS_ARGS: &[&str] = &[
+        "--readonly",
+        "--reportformat",
+        "json",
+        "--units",
+        "b",
+        "--nosuffix",
+        "--options",
+        "vg_name,vg_uuid,vg_size,vg_free,vg_tags",
     ];
     const LVS_ARGS: &[&str] = &[
+        "--readonly",
         "--reportformat",
         "json",
         "--units",
         "b",
         "--nosuffix",
         "--options",
-        "lv_name,lv_size,lv_tags,lv_attr,vg_name",
+        "lv_name,lv_uuid,lv_size,lv_tags,lv_attr,vg_name",
     ];
     const LVS_SELECT_ARGS: &[&str] = &[
         "--reportformat",
@@ -848,14 +1012,17 @@ mod replay_tests {
         "b",
         "--nosuffix",
         "--options",
-        "lv_name,lv_size,lv_tags,lv_attr,vg_name",
+        "lv_name,lv_uuid,lv_size,lv_tags,lv_attr,vg_name",
         "--select",
         "lv_name!~^o3k-s-",
     ];
 
     /// Same scheme the provider uses for `LvmStorageProvider::volume_marker`.
     fn volume_marker(volume_id: VolumeId, project_id: &str) -> String {
-        let mut mac = Hmac::<Sha256>::new_from_slice(b"test-secret").expect("test key");
+        let mut mac = Hmac::<Sha256>::new_from_slice(
+            b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        )
+        .expect("test key");
         mac.update(b"test-installation");
         mac.update(&[0]);
         mac.update(NAMESPACE.as_bytes());
@@ -875,7 +1042,10 @@ mod replay_tests {
 
     /// Same scheme the provider uses for `LvmStorageProvider::scope_marker`.
     fn scope_marker(kind: &str) -> String {
-        let mut mac = Hmac::<Sha256>::new_from_slice(b"test-secret").expect("test key");
+        let mut mac = Hmac::<Sha256>::new_from_slice(
+            b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        )
+        .expect("test key");
         mac.update(b"test-installation");
         mac.update(&[0]);
         mac.update(NAMESPACE.as_bytes());
@@ -889,6 +1059,102 @@ mod replay_tests {
             .map(|b| format!("{b:02x}"))
             .collect();
         format!("o3k_{kind}_{hex}")
+    }
+
+    fn transaction_tag() -> String {
+        format!("o3k_tx_{TRANSACTION_ID}")
+    }
+
+    fn installation_tag() -> String {
+        format!(
+            "o3k_inst_{}",
+            Sha256::digest(b"test-installation")
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        )
+    }
+
+    fn vg_tags() -> String {
+        format!(
+            "{},{},{}",
+            scope_marker("storage"),
+            transaction_tag(),
+            installation_tag()
+        )
+    }
+
+    fn pool_tags() -> String {
+        format!(
+            "{},{},{}",
+            scope_marker("pool"),
+            transaction_tag(),
+            installation_tag()
+        )
+    }
+
+    fn config() -> LvmConfig {
+        LvmConfig {
+            volume_group: VOLUME_GROUP.to_owned(),
+            thin_pool: THIN_POOL.to_owned(),
+            provider_namespace: NAMESPACE.to_owned(),
+            ownership_secret: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                .to_owned(),
+            installation_id: "test-installation".to_owned(),
+            site_id: "test-site".to_owned(),
+            release_artifact_sha256: RELEASE_DIGEST.to_owned(),
+            scope_file: std::path::PathBuf::from("/etc/o3k/storage/o3k-storage-scope-v1.json"),
+        }
+    }
+
+    fn scope(configuration: &LvmConfig) -> LvmScopeRecord {
+        LvmScopeRecord {
+            schema: o3k_storage::STORAGE_SCOPE_SCHEMA.to_owned(),
+            transaction_id: TRANSACTION_ID.to_owned(),
+            installation_id: configuration.installation_id.clone(),
+            site_id: configuration.site_id.clone(),
+            release_artifact_sha256: configuration.release_artifact_sha256.clone(),
+            device: LvmScopeDevice {
+                path: "/dev/vdb".to_owned(),
+                dev_t: "8:16".to_owned(),
+                sysfs_path: "/sys/devices/pci0000:00/0000:00:02.0/virtio0/block/vdb".to_owned(),
+                identity_kind: "ID_SERIAL".to_owned(),
+                identity_value: "TESTDISK0001".to_owned(),
+            },
+            pv: LvmScopePv {
+                name: "/dev/vdb".to_owned(),
+                uuid: PV_UUID.to_owned(),
+                vg_uuid: VG_UUID.to_owned(),
+            },
+            volume_group: LvmScopeVolumeGroup {
+                name: configuration.volume_group.clone(),
+                uuid: VG_UUID.to_owned(),
+                kind: "vg".to_owned(),
+                pv_count: 1,
+            },
+            thin_pool: LvmScopeThinPool {
+                name: configuration.thin_pool.clone(),
+                uuid: POOL_UUID.to_owned(),
+                vg_uuid: VG_UUID.to_owned(),
+                kind: "thin-pool".to_owned(),
+            },
+            markers: LvmScopeMarkers {
+                storage_scope: scope_marker("storage"),
+                pool_scope: scope_marker("pool"),
+                transaction_tag: transaction_tag(),
+                installation_tag: installation_tag(),
+            },
+            membership: LvmScopeMembership {
+                sole_pv: true,
+                sole_thin_pool: true,
+            },
+        }
+    }
+
+    fn provider<R: LvmCommandRunner>(configuration: LvmConfig, runner: R) -> LvmStorageProvider<R> {
+        let record = scope(&configuration);
+        LvmStorageProvider::with_runner_and_scope(configuration, record, runner)
+            .expect("provider config")
     }
 
     fn ok(body: String) -> Result<LvmCommandOutput, LvmCommandError> {
@@ -910,15 +1176,26 @@ mod replay_tests {
         }
     }
 
+    fn pvs_json() -> String {
+        format!(
+            r#"{{"report":[{{"pv":[{{"pv_name":"/dev/vdb","pv_uuid":"{PV_UUID}","vg_name":"{VOLUME_GROUP}"}}]}}]}}"#
+        )
+    }
+
     fn vgs_json(tags: &str) -> String {
         format!(
-            r#"{{"report":[{{"vg":[{{"vg_name":"{VOLUME_GROUP}","vg_size":"10000","vg_free":"4000","vg_tags":"{tags}"}}]}}]}}"#
+            r#"{{"report":[{{"vg":[{{"vg_name":"{VOLUME_GROUP}","vg_uuid":"{VG_UUID}","vg_size":"10000","vg_free":"4000","vg_tags":"{tags}"}}]}}]}}"#
         )
     }
 
     fn lv_json(name: &str, tags: &str, attr: &str) -> String {
+        let uuid = if name == THIN_POOL {
+            POOL_UUID
+        } else {
+            LV_UUID
+        };
         format!(
-            r#"{{"lv_name":"{name}","lv_size":"4096","lv_tags":"{tags}","lv_attr":"{attr}","vg_name":"{VOLUME_GROUP}"}}"#
+            r#"{{"lv_name":"{name}","lv_uuid":"{uuid}","lv_size":"4096","lv_tags":"{tags}","lv_attr":"{attr}","vg_name":"{VOLUME_GROUP}"}}"#
         )
     }
 
@@ -926,54 +1203,49 @@ mod replay_tests {
         format!(r#"{{"report":[{{"lv":[{}]}}]}}"#, entries.join(","))
     }
 
-    /// The exact seven-call sequence of one successful create_volume:
-    /// scope check, pool check, absent-select, lvcreate, then re-observe.
+    fn scope_steps() -> Vec<ScriptedStep> {
+        vec![
+            step("pvs", PVS_ARGS, ok(pvs_json())),
+            step("vgs", VGS_ARGS, ok(vgs_json(&vg_tags()))),
+            step(
+                "lvs",
+                LVS_ARGS,
+                ok(lvs_json(&[lv_json(THIN_POOL, &pool_tags(), "twi-aotz--")])),
+            ),
+        ]
+    }
+
+    /// The exact command sequence of one successful create_volume: initial
+    /// inspect scope proof and absent select, pre-mutation scope proof,
+    /// lvcreate, then post-mutation scope proof and observation.
     fn success_script(volume_id: VolumeId, project_id: &str) -> Vec<ScriptedStep> {
         let lv_name = format!("o3k-v-{}", volume_id.as_uuid().simple());
         let marker = volume_marker(volume_id, project_id);
-        vec![
-            step("vgs", VGS_ARGS, ok(vgs_json(&scope_marker("storage")))),
-            step(
-                "lvs",
-                LVS_ARGS,
-                ok(lvs_json(&[lv_json(
-                    THIN_POOL,
-                    &scope_marker("pool"),
-                    "twi-aotz--",
-                )])),
-            ),
-            step("lvs", LVS_SELECT_ARGS, ok(lvs_json(&[]))),
-            step(
-                "lvcreate",
-                &[
-                    "--type",
-                    "thin",
-                    "--name",
-                    &lv_name,
-                    "--virtualsize",
-                    "4096B",
-                    "--addtag",
-                    &marker,
-                    &format!("{VOLUME_GROUP}/{THIN_POOL}"),
-                ],
-                ok(String::new()),
-            ),
-            step("vgs", VGS_ARGS, ok(vgs_json(&scope_marker("storage")))),
-            step(
-                "lvs",
-                LVS_ARGS,
-                ok(lvs_json(&[lv_json(
-                    THIN_POOL,
-                    &scope_marker("pool"),
-                    "twi-aotz--",
-                )])),
-            ),
-            step(
-                "lvs",
-                LVS_SELECT_ARGS,
-                ok(lvs_json(&[lv_json(&lv_name, &marker, "Vwi-aotz--")])),
-            ),
-        ]
+        let mut script = scope_steps();
+        script.push(step("lvs", LVS_SELECT_ARGS, ok(lvs_json(&[]))));
+        script.extend(scope_steps());
+        script.push(step(
+            "lvcreate",
+            &[
+                "--type",
+                "thin",
+                "--name",
+                &lv_name,
+                "--virtualsize",
+                "4096B",
+                "--addtag",
+                &marker,
+                &format!("{VOLUME_GROUP}/{THIN_POOL}"),
+            ],
+            ok(String::new()),
+        ));
+        script.extend(scope_steps());
+        script.push(step(
+            "lvs",
+            LVS_SELECT_ARGS,
+            ok(lvs_json(&[lv_json(&lv_name, &marker, "Vwi-aotz--")])),
+        ));
+        script
     }
 
     fn command(
@@ -1013,17 +1285,7 @@ mod replay_tests {
         journal: &Arc<StorageJournal>,
         runner: CountingRunner,
     ) -> Executor<CountingRunner> {
-        let provider = LvmStorageProvider::with_runner(
-            LvmConfig {
-                volume_group: VOLUME_GROUP.to_owned(),
-                thin_pool: THIN_POOL.to_owned(),
-                provider_namespace: NAMESPACE.to_owned(),
-                ownership_secret: "test-secret".to_owned(),
-                installation_id: "test-installation".to_owned(),
-            },
-            runner,
-        )
-        .expect("provider config");
+        let provider = provider(config(), runner);
         Executor::<CountingRunner> {
             journal: journal.clone(),
             agent_id: "storage-a".to_owned(),
@@ -1175,37 +1437,17 @@ mod replay_tests {
         // then the owned-LV select.
         let lv_name = format!("o3k-v-{}", volume_id.as_uuid().simple());
         let marker = volume_marker(volume_id, "project-a");
+        let mut prepare_script = scope_steps();
+        prepare_script.push(step(
+            "lvs",
+            LVS_SELECT_ARGS,
+            ok(lvs_json(&[lv_json(&lv_name, &marker, "Vwi-aotz--")])),
+        ));
         let runner = CountingRunner {
             calls: Arc::new(Mutex::new(Vec::new())),
-            script: Arc::new(Mutex::new(VecDeque::from(vec![
-                step("vgs", VGS_ARGS, ok(vgs_json(&scope_marker("storage")))),
-                step(
-                    "lvs",
-                    LVS_ARGS,
-                    ok(lvs_json(&[lv_json(
-                        THIN_POOL,
-                        &scope_marker("pool"),
-                        "twi-aotz--",
-                    )])),
-                ),
-                step(
-                    "lvs",
-                    LVS_SELECT_ARGS,
-                    ok(lvs_json(&[lv_json(&lv_name, &marker, "Vwi-aotz--")])),
-                ),
-            ]))),
+            script: Arc::new(Mutex::new(VecDeque::from(prepare_script))),
         };
-        let provider = LvmStorageProvider::with_runner(
-            LvmConfig {
-                volume_group: VOLUME_GROUP.to_owned(),
-                thin_pool: THIN_POOL.to_owned(),
-                provider_namespace: NAMESPACE.to_owned(),
-                ownership_secret: "test-secret".to_owned(),
-                installation_id: "test-installation".to_owned(),
-            },
-            runner.clone(),
-        )
-        .expect("provider config");
+        let provider = provider(config(), runner.clone());
         let executor = Executor::<CountingRunner> {
             journal,
             // The enrolled executor instance the envelope targets (the
@@ -1244,13 +1486,16 @@ mod replay_tests {
     impl LvmCommandRunner for ForeignScopeRunner {
         async fn run(
             &self,
-            _program: &str,
+            program: &str,
             _args: &[String],
         ) -> Result<LvmCommandOutput, LvmCommandError> {
-            Ok(LvmCommandOutput {
-                status: 0,
-                stdout: r#"{"report":[{"vg":[{"vg_name":"o3k-test-vg","vg_size":"10000","vg_free":"4000","vg_tags":"foreign_tag"}]}]}"#.to_owned(),
-            })
+            let stdout = match program {
+                "pvs" => pvs_json(),
+                "vgs" => vgs_json("foreign_tag"),
+                "lvs" => lvs_json(&[lv_json(THIN_POOL, &pool_tags(), "twi-aotz--")]),
+                _ => return Err(LvmCommandError::Failed),
+            };
+            Ok(LvmCommandOutput { status: 0, stdout })
         }
     }
 
@@ -1289,17 +1534,7 @@ mod replay_tests {
             canonical_payload_fingerprint: storage_payload_fingerprint(&payload)
                 .expect("fingerprint"),
         };
-        let provider = LvmStorageProvider::with_runner(
-            LvmConfig {
-                volume_group: VOLUME_GROUP.to_owned(),
-                thin_pool: THIN_POOL.to_owned(),
-                provider_namespace: NAMESPACE.to_owned(),
-                ownership_secret: "test-secret".to_owned(),
-                installation_id: "test-installation".to_owned(),
-            },
-            ForeignScopeRunner,
-        )
-        .expect("provider config");
+        let provider = provider(config(), ForeignScopeRunner);
         let executor = Executor::<ForeignScopeRunner> {
             journal,
             agent_id: "storage-a".to_owned(),

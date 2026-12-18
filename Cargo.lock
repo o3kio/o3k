@@ -1815,6 +1815,7 @@ dependencies = [
  "o3k-compute-agent",
  "o3k-host-command",
  "o3k-provider-contract",
+ "o3k-storage",
  "o3k-store",
  "openssl",
  "reqwest",
@@ -2356,11 +2357,14 @@ name = "o3k-storage"
 version = "0.4.1-rc.2"
 dependencies = [
  "async-trait",
+ "ed25519-dalek",
+ "hex",
  "hmac 0.12.1",
  "o3k-domain",
  "o3k-host-command",
  "rustix 0.38.44",
  "serde",
+ "serde_jcs",
  "serde_json",
  "sha2 0.10.9",
  "thiserror",
@@ -2372,6 +2376,7 @@ dependencies = [
 name = "o3k-storage-bin"
 version = "0.4.1-rc.2"
 dependencies = [
+ "ed25519-dalek",
  "hex",
  "hmac 0.12.1",
  "o3k-controller-protocol",
@@ -2380,6 +2385,8 @@ dependencies = [
  "o3k-storage",
  "openssl",
  "rustls",
+ "serde",
+ "serde_jcs",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",

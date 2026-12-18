@@ -10,8 +10,11 @@ repository.workspace = true
 o3k-controller-protocol = { path = "../../crates/o3k-controller-protocol" }
 o3k-domain = { path = "../../crates/o3k-domain" }
 o3k-storage = { path = "../../crates/o3k-storage" }
+ed25519-dalek.workspace = true
 openssl.workspace = true
 rustls.workspace = true
+serde.workspace = true
+serde_jcs.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 hex.workspace = true
@@ -21,6 +24,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+o3k-storage = { path = "../../crates/o3k-storage", features = ["test-support"] }
 hmac.workspace = true
 o3k-controller-protocol = { path = "../../crates/o3k-controller-protocol" }
 o3k-reconciler = { path = "../../crates/o3k-reconciler" }

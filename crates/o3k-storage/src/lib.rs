@@ -13,15 +13,34 @@ use o3k_domain::{
     StorageCommandEnvelope, StorageObservation, StorageOperationState, StorageProviderReference,
     VolumeAttachmentId, VolumeId,
 };
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Serialize,
+    de::{MapAccess, SeqAccess, Visitor},
+};
 use sha2::{Digest, Sha256};
 use std::process::Command;
 use std::{
     fmt,
+    fs::File,
+    io::Read,
+    os::fd::AsFd,
+    path::{Component, Path, PathBuf},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 use thiserror::Error;
+
+mod installation_identity;
+pub use installation_identity::{
+    ControlledFilePosture, IDENTITY_POSTURE, INSTALLATION_IDENTITY_AUTHORITY,
+    INSTALLATION_IDENTITY_BACKEND, INSTALLATION_IDENTITY_FILE_NAME, INSTALLATION_IDENTITY_PROFILE,
+    INSTALLATION_IDENTITY_SCHEMA, INSTALLATION_TRUST_KEY_FILE_NAME, InstallationIdentity,
+    InstallationIdentityEnvelope, InstallationIdentityError, InstallationIdentityPayload,
+    MAX_INSTALLATION_IDENTITY_BYTES, OWNERSHIP_KEY_POSTURE, SafeFileError, TRUST_ANCHOR_POSTURE,
+    envelope_verification, identity_signing_bytes, is_lower_hex_digest, is_safe_identifier,
+    load_installation_identity, load_ownership_key, parse_and_verify_envelope,
+    read_controlled_file, sign_envelope, validate_payload,
+};
 
 pub fn storage_payload_fingerprint<T: Serialize>(payload: &T) -> Result<String, serde_json::Error> {
     let bytes = serde_json::to_vec(payload)?;
@@ -1125,6 +1144,790 @@ pub mod testkit {
     }
 }
 
+pub const STORAGE_SCOPE_SCHEMA: &str = "o3k-storage-scope-v1";
+pub const STORAGE_SCOPE_FILE_NAME: &str = "o3k-storage-scope-v1.json";
+const MAX_SCOPE_RECORD_BYTES: usize = 16 * 1024;
+const PVS_PROBE_ARGS: &[&str] = &[
+    "--readonly",
+    "--reportformat",
+    "json",
+    "--units",
+    "b",
+    "--nosuffix",
+    "--options",
+    "pv_name,pv_uuid,vg_name",
+];
+const VGS_PROBE_ARGS: &[&str] = &[
+    "--readonly",
+    "--reportformat",
+    "json",
+    "--units",
+    "b",
+    "--nosuffix",
+    "--options",
+    "vg_name,vg_uuid,vg_size,vg_free,vg_tags",
+];
+const LVS_PROBE_ARGS: &[&str] = &[
+    "--readonly",
+    "--reportformat",
+    "json",
+    "--units",
+    "b",
+    "--nosuffix",
+    "--options",
+    "lv_name,lv_uuid,lv_size,lv_tags,lv_attr,vg_name",
+];
+
+fn is_lvm_native_uuid(value: &str) -> bool {
+    const GROUPS: [usize; 7] = [6, 4, 4, 4, 4, 4, 6];
+    let mut parts = value.split('-');
+    for length in GROUPS {
+        let Some(part) = parts.next() else {
+            return false;
+        };
+        if part.len() != length
+            || !part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'!' | b'#'))
+        {
+            return false;
+        }
+    }
+    parts.next().is_none()
+}
+
+fn is_hex_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
+fn is_safe_device_path(value: &str) -> bool {
+    value.starts_with("/dev/")
+        && value.len() > 5
+        && value.len() <= 256
+        && !value[5..].contains('/')
+        && !value.contains("..")
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'_' | b'.' | b'-' | b'+' | b':')
+        })
+}
+
+fn is_safe_sysfs_path(value: &str) -> bool {
+    value.starts_with("/sys/")
+        && value.len() > 5
+        && value.len() <= 512
+        && !value.bytes().any(|byte| byte <= 0x20 || byte == 0x7f)
+        && Path::new(value)
+            .components()
+            .all(|component| matches!(component, Component::RootDir | Component::Normal(_)))
+}
+
+fn is_safe_marker(value: &str, prefix: &str) -> bool {
+    value.strip_prefix(prefix).is_some_and(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LvmScopeDevice {
+    pub path: String,
+    pub dev_t: String,
+    pub sysfs_path: String,
+    pub identity_kind: String,
+    pub identity_value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LvmScopePv {
+    pub name: String,
+    pub uuid: String,
+    pub vg_uuid: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LvmScopeVolumeGroup {
+    pub name: String,
+    pub uuid: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub pv_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LvmScopeThinPool {
+    pub name: String,
+    pub uuid: String,
+    pub vg_uuid: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LvmScopeMarkers {
+    pub storage_scope: String,
+    pub pool_scope: String,
+    pub transaction_tag: String,
+    pub installation_tag: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LvmScopeMembership {
+    pub sole_pv: bool,
+    pub sole_thin_pool: bool,
+}
+
+/// Non-secret installer-to-provider scope projection (`o3k-storage-scope-v1`).
+/// Tags are corroborating only; this durable record binds the authenticated
+/// installation/site, release artifact, canonical device, native LVM object
+/// UUIDs/names/types, sole-membership relations, and O3K markers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LvmScopeRecord {
+    pub schema: String,
+    pub transaction_id: String,
+    pub installation_id: String,
+    pub site_id: String,
+    pub release_artifact_sha256: String,
+    pub device: LvmScopeDevice,
+    pub pv: LvmScopePv,
+    pub volume_group: LvmScopeVolumeGroup,
+    pub thin_pool: LvmScopeThinPool,
+    pub markers: LvmScopeMarkers,
+    pub membership: LvmScopeMembership,
+}
+
+impl LvmScopeRecord {
+    fn validate_structure(&self) -> Result<(), StorageProviderError> {
+        if self.schema != STORAGE_SCOPE_SCHEMA
+            || !is_hex_digest(&self.transaction_id)
+            || !is_safe_identifier(&self.installation_id)
+            || !is_safe_identifier(&self.site_id)
+            || !is_hex_digest(&self.release_artifact_sha256)
+        {
+            return Err(StorageProviderError::ForeignResource);
+        }
+        if !is_safe_device_path(&self.device.path) {
+            return Err(StorageProviderError::ForeignResource);
+        }
+        let (major, minor) = self
+            .device
+            .dev_t
+            .split_once(':')
+            .ok_or(StorageProviderError::ForeignResource)?;
+        if major.is_empty()
+            || minor.is_empty()
+            || !major.bytes().all(|b| b.is_ascii_digit())
+            || !minor.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(StorageProviderError::ForeignResource);
+        }
+        if !is_safe_sysfs_path(&self.device.sysfs_path) {
+            return Err(StorageProviderError::ForeignResource);
+        }
+        if !matches!(self.device.identity_kind.as_str(), "ID_SERIAL" | "ID_WWN")
+            || self.device.identity_value.is_empty()
+            || self.device.identity_value.len() > 256
+            || self
+                .device
+                .identity_value
+                .bytes()
+                .any(|b| !(0x21..=0x7e).contains(&b))
+        {
+            return Err(StorageProviderError::ForeignResource);
+        }
+        if self.pv.name != self.device.path
+            || !is_lvm_native_uuid(&self.pv.uuid)
+            || !is_lvm_native_uuid(&self.pv.vg_uuid)
+            || !is_lvm_native_uuid(&self.volume_group.uuid)
+            || !is_lvm_native_uuid(&self.thin_pool.uuid)
+            || self.volume_group.kind != "vg"
+            || self.volume_group.pv_count != 1
+            || self.thin_pool.kind != "thin-pool"
+            || self.pv.vg_uuid != self.volume_group.uuid
+            || self.thin_pool.vg_uuid != self.volume_group.uuid
+            || !is_safe_identifier(&self.volume_group.name)
+            || !is_safe_identifier(&self.thin_pool.name)
+            || self.volume_group.name == self.thin_pool.name
+            || !self.membership.sole_pv
+            || !self.membership.sole_thin_pool
+        {
+            return Err(StorageProviderError::ForeignResource);
+        }
+        if !is_safe_marker(&self.markers.storage_scope, "o3k_storage_")
+            || !is_safe_marker(&self.markers.pool_scope, "o3k_pool_")
+            || !is_safe_marker(&self.markers.transaction_tag, "o3k_tx_")
+            || !is_safe_marker(&self.markers.installation_tag, "o3k_inst_")
+        {
+            return Err(StorageProviderError::ForeignResource);
+        }
+        Ok(())
+    }
+}
+
+/// Strict JSON value that rejects duplicate object keys at every nesting level.
+struct UniqueJson(serde_json::Value);
+
+impl<'de> Deserialize<'de> for UniqueJson {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct UniqueVisitor;
+
+        impl<'de> Visitor<'de> for UniqueVisitor {
+            type Value = UniqueJson;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON value without duplicate object keys")
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(UniqueJson(serde_json::Value::Bool(value)))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+                Ok(UniqueJson(serde_json::Value::Number(value.into())))
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(UniqueJson(serde_json::Value::Number(value.into())))
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                serde_json::Number::from_f64(value)
+                    .map(|number| UniqueJson(serde_json::Value::Number(number)))
+                    .ok_or_else(|| E::custom("non-finite JSON number"))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(UniqueJson(serde_json::Value::String(value.to_owned())))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
+                Ok(UniqueJson(serde_json::Value::String(value)))
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(UniqueJson(serde_json::Value::Null))
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(UniqueJson(serde_json::Value::Null))
+            }
+
+            fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                UniqueJson::deserialize(deserializer)
+            }
+
+            fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut values = Vec::new();
+                while let Some(value) = sequence.next_element::<UniqueJson>()? {
+                    values.push(value.0);
+                }
+                Ok(UniqueJson(serde_json::Value::Array(values)))
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut values = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if values.contains_key(&key) {
+                        return Err(serde::de::Error::custom("duplicate JSON object key"));
+                    }
+                    let value = map.next_value::<UniqueJson>()?;
+                    values.insert(key, value.0);
+                }
+                Ok(UniqueJson(serde_json::Value::Object(values)))
+            }
+        }
+
+        deserializer.deserialize_any(UniqueVisitor)
+    }
+}
+
+fn parse_scope_record_bytes(bytes: &[u8]) -> Result<LvmScopeRecord, StorageProviderError> {
+    if bytes.is_empty() || bytes.len() > MAX_SCOPE_RECORD_BYTES {
+        return Err(StorageProviderError::ForeignResource);
+    }
+    let unique: UniqueJson =
+        serde_json::from_slice(bytes).map_err(|_| StorageProviderError::ForeignResource)?;
+    let record: LvmScopeRecord =
+        serde_json::from_value(unique.0).map_err(|_| StorageProviderError::ForeignResource)?;
+    record.validate_structure()?;
+    Ok(record)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ParentChainEntry {
+    dev: u64,
+    ino: u64,
+    uid: u32,
+    gid: u32,
+    mode: u32,
+}
+
+struct ScopeParent {
+    directory: File,
+    name: String,
+    chain: Vec<ParentChainEntry>,
+}
+
+#[allow(clippy::unnecessary_cast)]
+fn open_scope_parent(path: &Path) -> Result<ScopeParent, StorageProviderError> {
+    use rustix::fs::{Mode, OFlags, fstat, open, openat};
+    use std::os::fd::AsFd;
+
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+    {
+        return Err(StorageProviderError::ForeignResource);
+    }
+    let parent = path.parent().ok_or(StorageProviderError::ForeignResource)?;
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty() && !value.contains('/'))
+        .ok_or(StorageProviderError::ForeignResource)?
+        .to_owned();
+    let root = open(
+        Path::new("/"),
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )
+    .map_err(|_| StorageProviderError::Unavailable)?;
+    let mut directory = File::from(root);
+    let validate_directory = |file: &File| -> Result<ParentChainEntry, StorageProviderError> {
+        let stat = fstat(file.as_fd()).map_err(|_| StorageProviderError::Unavailable)?;
+        if stat.st_mode & 0o170000 != 0o040000 {
+            return Err(StorageProviderError::ForeignResource);
+        }
+        let owner_ok = {
+            #[cfg(test)]
+            {
+                stat.st_uid == 0 || stat.st_uid == rustix::process::geteuid().as_raw()
+            }
+            #[cfg(not(test))]
+            {
+                stat.st_uid == 0
+            }
+        };
+        if !owner_ok || stat.st_mode & 0o022 != 0 {
+            return Err(StorageProviderError::ForeignResource);
+        }
+        Ok(ParentChainEntry {
+            dev: stat.st_dev as u64,
+            ino: stat.st_ino as u64,
+            uid: stat.st_uid as u32,
+            gid: stat.st_gid as u32,
+            mode: stat.st_mode as u32,
+        })
+    };
+    let mut chain = vec![validate_directory(&directory)?];
+    for component in parent.components() {
+        match component {
+            Component::RootDir => continue,
+            Component::Normal(part) => {
+                let next_fd = openat(
+                    directory.as_fd(),
+                    part,
+                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                    Mode::empty(),
+                )
+                .map_err(|error| {
+                    if error == rustix::io::Errno::LOOP {
+                        StorageProviderError::ForeignResource
+                    } else {
+                        StorageProviderError::Unavailable
+                    }
+                })?;
+                let next = File::from(next_fd);
+                chain.push(validate_directory(&next)?);
+                directory = next;
+            }
+            _ => return Err(StorageProviderError::ForeignResource),
+        }
+    }
+    Ok(ScopeParent {
+        directory,
+        name,
+        chain,
+    })
+}
+
+fn configured_o3k_group_id() -> Result<u32, StorageProviderError> {
+    let groups =
+        std::fs::read_to_string("/etc/group").map_err(|_| StorageProviderError::Unavailable)?;
+    let mut matches = groups.lines().filter_map(|line| {
+        let mut fields = line.split(':');
+        (fields.next()? == "o3k")
+            .then(|| fields.nth(1)?.parse::<u32>().ok())
+            .flatten()
+    });
+    let gid = matches
+        .next()
+        .ok_or(StorageProviderError::ForeignResource)?;
+    if matches.next().is_some() {
+        return Err(StorageProviderError::ForeignResource);
+    }
+    Ok(gid)
+}
+
+fn read_small_regular_file(
+    path: &Path,
+    max_bytes: usize,
+    require_root_owner: bool,
+    allow_zero_size_virtual: bool,
+) -> Result<Vec<u8>, StorageProviderError> {
+    use rustix::fs::{Mode, OFlags, fstat, open};
+    use std::os::fd::AsFd;
+    let metadata =
+        std::fs::symlink_metadata(path).map_err(|_| StorageProviderError::Unavailable)?;
+    if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+        return Err(StorageProviderError::ForeignResource);
+    }
+    let fd = open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map_err(|error| {
+        if error == rustix::io::Errno::LOOP {
+            StorageProviderError::ForeignResource
+        } else {
+            StorageProviderError::Unavailable
+        }
+    })?;
+    let before_stat = fstat(fd.as_fd()).map_err(|_| StorageProviderError::Unavailable)?;
+    let before = ScopeFileSnapshot::from_stat(&before_stat);
+    if before.mode & 0o170000 != 0o100000
+        || before.nlink != 1
+        || before.size > max_bytes as u64
+        || (require_root_owner && before.uid != 0)
+        || before.mode & 0o022 != 0
+    {
+        return Err(StorageProviderError::ForeignResource);
+    }
+    let mut file = File::from(fd);
+    let mut bytes = Vec::with_capacity(before.size as usize);
+    file.by_ref()
+        .take((max_bytes + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| StorageProviderError::Unavailable)?;
+    let after_stat = fstat(file.as_fd()).map_err(|_| StorageProviderError::Unavailable)?;
+    let after = ScopeFileSnapshot::from_stat(&after_stat);
+    let size_matches = bytes.len() == before.size as usize
+        || (allow_zero_size_virtual && before.size == 0 && bytes.len() <= max_bytes);
+    if !size_matches || bytes.len() > max_bytes || after != before {
+        return Err(StorageProviderError::ForeignResource);
+    }
+    Ok(bytes)
+}
+
+fn swap_uses_device(path: &Path) -> Result<bool, StorageProviderError> {
+    let bytes = read_small_regular_file(Path::new("/proc/swaps"), 1024 * 1024, false, true)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| StorageProviderError::ForeignResource)?;
+    for (index, line) in text.lines().enumerate() {
+        if index == 0 {
+            if !line.starts_with("Filename") {
+                return Err(StorageProviderError::ForeignResource);
+            }
+            continue;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        if fields.len() < 5 {
+            return Err(StorageProviderError::ForeignResource);
+        }
+        if Path::new(fields[0]) == path {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn valid_udev_field(value: &str, allow_space: bool) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 256
+        && bytes
+            .iter()
+            .all(|byte| (0x21..=0x7e).contains(byte) || (allow_space && *byte == b' '))
+}
+
+fn validate_udev_identity_record(
+    data: &[u8],
+    identity_kind: &str,
+    identity_value: &str,
+) -> Result<(), StorageProviderError> {
+    let text = std::str::from_utf8(data).map_err(|_| StorageProviderError::ForeignResource)?;
+    let mut serial: Option<&str> = None;
+    let mut wwn: Option<&str> = None;
+    let mut line_count = 0usize;
+    for line in text.split('\n') {
+        if line.is_empty() {
+            continue;
+        }
+        line_count += 1;
+        if line.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
+            return Err(StorageProviderError::ForeignResource);
+        }
+        let Some((prefix, rest)) = line.split_once(':') else {
+            return Err(StorageProviderError::ForeignResource);
+        };
+        if !matches!(prefix, "S" | "I" | "G" | "Q" | "V" | "E") || rest.is_empty() {
+            return Err(StorageProviderError::ForeignResource);
+        }
+        if prefix == "E" {
+            let Some((key, value)) = rest.split_once('=') else {
+                return Err(StorageProviderError::ForeignResource);
+            };
+            if !valid_udev_field(key, false) || !valid_udev_field(value, true) {
+                return Err(StorageProviderError::ForeignResource);
+            }
+            match key {
+                "ID_SERIAL" => {
+                    if serial.is_some() {
+                        return Err(StorageProviderError::ForeignResource);
+                    }
+                    serial = Some(value);
+                }
+                "ID_WWN" => {
+                    if wwn.is_some() {
+                        return Err(StorageProviderError::ForeignResource);
+                    }
+                    wwn = Some(value);
+                }
+                _ => {}
+            }
+        }
+    }
+    if line_count == 0 {
+        return Err(StorageProviderError::ForeignResource);
+    }
+    let selected = match identity_kind {
+        "ID_SERIAL" => serial,
+        "ID_WWN" => wwn,
+        _ => return Err(StorageProviderError::ForeignResource),
+    };
+    if selected != Some(identity_value) {
+        return Err(StorageProviderError::ForeignResource);
+    }
+    Ok(())
+}
+
+fn verify_live_device(device: &LvmScopeDevice) -> Result<(), StorageProviderError> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let path = Path::new(&device.path);
+    let metadata =
+        std::fs::symlink_metadata(path).map_err(|_| StorageProviderError::Unavailable)?;
+    if metadata.file_type().is_symlink() || !metadata.file_type().is_block_device() {
+        return Err(StorageProviderError::ForeignResource);
+    }
+    let canonical = std::fs::canonicalize(path).map_err(|_| StorageProviderError::Unavailable)?;
+    if canonical != path {
+        return Err(StorageProviderError::ForeignResource);
+    }
+    let rdev = metadata.rdev();
+    let major = ((rdev >> 8) & 0xfff) | ((rdev >> 32) & !0xfff);
+    let minor = (rdev & 0xff) | ((rdev >> 12) & !0xff);
+    if device.dev_t != format!("{major}:{minor}") {
+        return Err(StorageProviderError::ForeignResource);
+    }
+    let expected_sysfs = std::fs::canonicalize(format!("/sys/dev/block/{major}:{minor}"))
+        .map_err(|_| StorageProviderError::Unavailable)?;
+    if expected_sysfs != Path::new(&device.sysfs_path) {
+        return Err(StorageProviderError::ForeignResource);
+    }
+    if swap_uses_device(path)? {
+        return Err(StorageProviderError::ForeignResource);
+    }
+    let udev_path = format!("/run/udev/data/b{major}:{minor}");
+    let udev = read_small_regular_file(Path::new(&udev_path), 1024 * 1024, true, false)?;
+    validate_udev_identity_record(&udev, &device.identity_kind, &device.identity_value)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScopeFileSnapshot {
+    dev: u64,
+    ino: u64,
+    uid: u32,
+    gid: u32,
+    mode: u32,
+    size: u64,
+    nlink: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    ctime: i64,
+    ctime_nsec: i64,
+}
+
+impl ScopeFileSnapshot {
+    #[allow(clippy::unnecessary_cast)]
+    fn from_stat(stat: &rustix::fs::Stat) -> Self {
+        Self {
+            dev: stat.st_dev as u64,
+            ino: stat.st_ino as u64,
+            uid: stat.st_uid as u32,
+            gid: stat.st_gid as u32,
+            mode: stat.st_mode as u32,
+            size: stat.st_size as u64,
+            nlink: stat.st_nlink as u64,
+            mtime: stat.st_mtime as i64,
+            mtime_nsec: stat.st_mtime_nsec as i64,
+            ctime: stat.st_ctime as i64,
+            ctime_nsec: stat.st_ctime_nsec as i64,
+        }
+    }
+}
+
+fn validate_scope_file_posture(snapshot: ScopeFileSnapshot) -> Result<(), StorageProviderError> {
+    if snapshot.mode & 0o170000 != 0o100000
+        || snapshot.nlink != 1
+        || snapshot.size < 2
+        || snapshot.size > MAX_SCOPE_RECORD_BYTES as u64
+        || snapshot.mode & 0o777 != 0o640
+    {
+        return Err(StorageProviderError::ForeignResource);
+    }
+    let owner_ok = if cfg!(test) {
+        snapshot.uid == 0 || snapshot.uid == rustix::process::geteuid().as_raw()
+    } else {
+        snapshot.uid == 0
+    };
+    if !owner_ok {
+        return Err(StorageProviderError::ForeignResource);
+    }
+    let group_ok = if cfg!(test) {
+        let expected = configured_o3k_group_id().unwrap_or(0);
+        snapshot.gid == expected || snapshot.gid == rustix::process::getegid().as_raw()
+    } else {
+        snapshot.gid == configured_o3k_group_id()?
+    };
+    if !group_ok {
+        return Err(StorageProviderError::ForeignResource);
+    }
+    Ok(())
+}
+
+fn bounded_scope_read_consistent(
+    before: ScopeFileSnapshot,
+    after: ScopeFileSnapshot,
+    bytes_len: usize,
+) -> bool {
+    before.size == bytes_len as u64 && bytes_len <= MAX_SCOPE_RECORD_BYTES && before == after
+}
+
+/// Read and structurally validate one installer-published
+/// `o3k-storage-scope-v1` projection without reading the root-only ownership
+/// key. The provider uses the same loader at startup and re-validates marker
+/// binding against its configured ownership secret before any inspect or
+/// mutation; this entry point exposes the installed-account projection read
+/// boundary for regression tests.
+pub fn load_storage_scope_projection(path: &Path) -> Result<LvmScopeRecord, StorageProviderError> {
+    load_scope_record(path)
+}
+
+fn load_scope_record(path: &Path) -> Result<LvmScopeRecord, StorageProviderError> {
+    load_scope_record_inner(path, || {})
+}
+
+fn load_scope_record_inner<F: FnOnce()>(
+    path: &Path,
+    after_read: F,
+) -> Result<LvmScopeRecord, StorageProviderError> {
+    use rustix::fs::{AtFlags, Mode, OFlags, fstat, openat, statat};
+
+    let parent = open_scope_parent(path)?;
+    let path_before_stat = statat(
+        parent.directory.as_fd(),
+        parent.name.as_str(),
+        AtFlags::SYMLINK_NOFOLLOW,
+    )
+    .map_err(|error| {
+        if error == rustix::io::Errno::LOOP {
+            StorageProviderError::ForeignResource
+        } else {
+            StorageProviderError::Unavailable
+        }
+    })?;
+    if path_before_stat.st_mode & 0o170000 == 0o120000 {
+        return Err(StorageProviderError::ForeignResource);
+    }
+    let path_before = ScopeFileSnapshot::from_stat(&path_before_stat);
+    validate_scope_file_posture(path_before)?;
+    let fd = openat(
+        parent.directory.as_fd(),
+        parent.name.as_str(),
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map_err(|error| {
+        if error == rustix::io::Errno::LOOP {
+            StorageProviderError::ForeignResource
+        } else {
+            StorageProviderError::Unavailable
+        }
+    })?;
+    let before_stat = fstat(fd.as_fd()).map_err(|_| StorageProviderError::Unavailable)?;
+    let before = ScopeFileSnapshot::from_stat(&before_stat);
+    validate_scope_file_posture(before)?;
+    if before != path_before {
+        return Err(StorageProviderError::ForeignResource);
+    }
+    let mut file = File::from(fd);
+    let mut bytes = Vec::with_capacity(before.size as usize);
+    file.by_ref()
+        .take((MAX_SCOPE_RECORD_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| StorageProviderError::Unavailable)?;
+    after_read();
+    let path_after_stat = statat(
+        parent.directory.as_fd(),
+        parent.name.as_str(),
+        AtFlags::SYMLINK_NOFOLLOW,
+    )
+    .map_err(|_| StorageProviderError::ForeignResource)?;
+    let path_after = ScopeFileSnapshot::from_stat(&path_after_stat);
+    let after_stat = fstat(file.as_fd()).map_err(|_| StorageProviderError::Unavailable)?;
+    let after = ScopeFileSnapshot::from_stat(&after_stat);
+    if !bounded_scope_read_consistent(before, after, bytes.len()) || path_after != before {
+        return Err(StorageProviderError::ForeignResource);
+    }
+    // Re-open the parent chain through the path to detect an ancestor swap or
+    // permission change while the held descriptor was used for the read.
+    let revalidated = open_scope_parent(path).map_err(|_| StorageProviderError::ForeignResource)?;
+    if revalidated.chain != parent.chain || revalidated.name != parent.name {
+        return Err(StorageProviderError::ForeignResource);
+    }
+    parse_scope_record_bytes(&bytes)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LvmConfig {
     pub volume_group: String,
@@ -1134,6 +1937,16 @@ pub struct LvmConfig {
     /// Public namespace/project/resource values alone are never sufficient.
     pub ownership_secret: String,
     pub installation_id: String,
+    /// Canonical installation site bound into the authenticated installation
+    /// identity and checked against the installer-published scope projection.
+    pub site_id: String,
+    /// Exact release artifact digest from the authenticated installation
+    /// identity, matched to the scope projection.
+    pub release_artifact_sha256: String,
+    /// Path of the non-secret `o3k-storage-scope-v1` projection. This is
+    /// derived from the existing root-owned installation configuration handoff
+    /// path; it is not an independent authority channel.
+    pub scope_file: PathBuf,
 }
 
 impl LvmConfig {
@@ -1142,7 +1955,6 @@ impl LvmConfig {
             &self.volume_group,
             &self.thin_pool,
             &self.provider_namespace,
-            &self.ownership_secret,
             &self.installation_id,
         ] {
             if value.is_empty()
@@ -1153,6 +1965,17 @@ impl LvmConfig {
             {
                 return Err(StorageProviderError::InvalidConfiguration);
             }
+        }
+        if !is_hex_digest(&self.ownership_secret)
+            || !is_safe_identifier(&self.site_id)
+            || !is_hex_digest(&self.release_artifact_sha256)
+            || !self.scope_file.is_absolute()
+            || self
+                .scope_file
+                .components()
+                .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+        {
+            return Err(StorageProviderError::InvalidConfiguration);
         }
         if self.volume_group == self.thin_pool {
             return Err(StorageProviderError::InvalidConfiguration);
@@ -1262,6 +2085,7 @@ impl LvmCommandRunner for SystemLvmCommandRunner {
         // Keep the executable surface closed even if a future provider call
         // accidentally forwards an attacker-controlled program name.
         let trusted_program = match program {
+            "pvs" => "/usr/sbin/pvs",
             "vgs" => "/usr/sbin/vgs",
             "lvs" => "/usr/sbin/lvs",
             "lvcreate" => "/usr/sbin/lvcreate",
@@ -1363,6 +2187,8 @@ impl LvmCommandRunner for SystemLvmCommandRunner {
 #[derive(Clone)]
 pub struct LvmStorageProvider<R = SystemLvmCommandRunner> {
     config: LvmConfig,
+    scope: LvmScopeRecord,
+    verify_host_device: bool,
     runner: Arc<R>,
 }
 
@@ -1389,17 +2215,79 @@ impl LvmStorageProvider<SystemLvmCommandRunner> {
 }
 
 impl<R: LvmCommandRunner> LvmStorageProvider<R> {
+    /// Construct a provider by reading the installer-published scope
+    /// projection once at startup. A restart/reconnect constructs a fresh
+    /// provider and therefore re-reads and re-validates the record.
     pub fn with_runner(config: LvmConfig, runner: R) -> Result<Self, StorageProviderError> {
         config.validate()?;
-        Ok(Self {
+        let scope = load_scope_record(&config.scope_file)?;
+        let provider = Self {
             config,
+            scope,
+            verify_host_device: true,
             runner: Arc::new(runner),
-        })
+        };
+        provider.validate_scope_binding(&provider.scope)?;
+        Ok(provider)
+    }
+
+    /// Construct a provider from an already parsed projection. This is a
+    /// composition/test seam for callers that obtained the projection from
+    /// the validated scope loader or an authenticated fixture; unlike
+    /// [`LvmStorageProvider::new`] it does not re-open the projection file or
+    /// verify the live host block device. It is compiled only for crate unit
+    /// tests or the explicit `test-support` feature. Production executables
+    /// must use [`LvmStorageProvider::new`] /
+    /// [`LvmStorageProvider::with_runner`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_runner_and_scope(
+        config: LvmConfig,
+        scope: LvmScopeRecord,
+        runner: R,
+    ) -> Result<Self, StorageProviderError> {
+        config.validate()?;
+        let provider = Self {
+            config,
+            scope: scope.clone(),
+            verify_host_device: false,
+            runner: Arc::new(runner),
+        };
+        provider.validate_scope_binding(&scope)?;
+        Ok(provider)
     }
 
     #[must_use]
     pub fn config(&self) -> &LvmConfig {
         &self.config
+    }
+
+    #[must_use]
+    pub fn scope_record(&self) -> &LvmScopeRecord {
+        &self.scope
+    }
+
+    fn validate_scope_binding(&self, scope: &LvmScopeRecord) -> Result<(), StorageProviderError> {
+        scope.validate_structure()?;
+        let mut digest = Sha256::new();
+        digest.update(scope.installation_id.as_bytes());
+        let installation_digest = digest
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        if scope.installation_id != self.config.installation_id
+            || scope.site_id != self.config.site_id
+            || scope.release_artifact_sha256 != self.config.release_artifact_sha256
+            || scope.volume_group.name != self.config.volume_group
+            || scope.thin_pool.name != self.config.thin_pool
+            || scope.markers.transaction_tag != format!("o3k_tx_{}", scope.transaction_id)
+            || scope.markers.installation_tag != format!("o3k_inst_{installation_digest}")
+            || scope.markers.storage_scope != self.scope_marker("storage")?
+            || scope.markers.pool_scope != self.scope_marker("pool")?
+        {
+            return Err(StorageProviderError::ForeignResource);
+        }
+        Ok(())
     }
 
     fn run_args(&self, args: &[&str]) -> Vec<String> {
@@ -1508,24 +2396,48 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
     where
         R: LvmCommandRunner + Sync,
     {
-        let output = self
-            .checked_command(
-                "vgs",
-                &self.run_args(&[
-                    "--reportformat",
-                    "json",
-                    "--units",
-                    "b",
-                    "--nosuffix",
-                    "--options",
-                    "vg_name,vg_size,vg_free,vg_tags",
-                ]),
-            )
+        let scope = &self.scope;
+        if self.verify_host_device {
+            verify_live_device(&scope.device)?;
+        }
+        let pv_output = self
+            .checked_command("pvs", &self.run_args(PVS_PROBE_ARGS))
             .await?;
-        let storage_scope = self.scope_marker("storage")?;
-        let matching_volume_groups = parse_vgs(&output.stdout)?
+        let pvs = parse_pvs(&pv_output.stdout)?;
+        let device_matches = pvs
+            .iter()
+            .filter(|entry| entry.pv_name == scope.device.path)
+            .collect::<Vec<_>>();
+        let uuid_matches = pvs
+            .iter()
+            .filter(|entry| entry.pv_uuid == scope.pv.uuid)
+            .collect::<Vec<_>>();
+        if device_matches.len() != 1 || uuid_matches.len() != 1 {
+            return Err(StorageProviderError::ForeignResource);
+        }
+        let pv = device_matches[0];
+        if pv.pv_uuid != scope.pv.uuid
+            || pv.vg_name.as_deref() != Some(scope.volume_group.name.as_str())
+        {
+            return Err(StorageProviderError::ForeignResource);
+        }
+        let vg_members = pvs
+            .iter()
+            .filter(|entry| entry.vg_name.as_deref() == Some(scope.volume_group.name.as_str()))
+            .collect::<Vec<_>>();
+        if vg_members.len() != 1
+            || vg_members[0].pv_uuid != scope.pv.uuid
+            || !scope.membership.sole_pv
+        {
+            return Err(StorageProviderError::ForeignResource);
+        }
+
+        let vg_output = self
+            .checked_command("vgs", &self.run_args(VGS_PROBE_ARGS))
+            .await?;
+        let matching_volume_groups = parse_vgs(&vg_output.stdout)?
             .into_iter()
-            .filter(|entry| entry.vg_name == self.config.volume_group)
+            .filter(|entry| entry.vg_name == scope.volume_group.name)
             .collect::<Vec<_>>();
         if matching_volume_groups.len() != 1 {
             return Err(StorageProviderError::ForeignResource);
@@ -1534,40 +2446,72 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
             .into_iter()
             .next()
             .ok_or(StorageProviderError::ForeignResource)?;
-        if !volume_group.tags.iter().any(|tag| tag == &storage_scope) {
+        let expected_vg_tags = [
+            scope.markers.storage_scope.as_str(),
+            scope.markers.transaction_tag.as_str(),
+            scope.markers.installation_tag.as_str(),
+        ];
+        if volume_group.vg_uuid != scope.volume_group.uuid
+            || volume_group.tags.len() != expected_vg_tags.len()
+            || expected_vg_tags.iter().any(|expected| {
+                volume_group
+                    .tags
+                    .iter()
+                    .filter(|tag| *tag == *expected)
+                    .count()
+                    != 1
+            })
+            || volume_group
+                .tags
+                .iter()
+                .any(|tag| !expected_vg_tags.contains(&tag.as_str()))
+        {
             return Err(StorageProviderError::ForeignResource);
         }
 
-        let output = self
-            .checked_command(
-                "lvs",
-                &self.run_args(&[
-                    "--reportformat",
-                    "json",
-                    "--units",
-                    "b",
-                    "--nosuffix",
-                    "--options",
-                    "lv_name,lv_size,lv_tags,lv_attr,vg_name",
-                ]),
-            )
+        let lv_output = self
+            .checked_command("lvs", &self.run_args(LVS_PROBE_ARGS))
             .await?;
-        let pool_scope = self.scope_marker("pool")?;
-        let matching_thin_pools = parse_lvs(&output.stdout)?
-            .into_iter()
+        let lvs = parse_lvs(&lv_output.stdout)?;
+        let matching_thin_pools = lvs
+            .iter()
             .filter(|entry| {
-                entry.lv_name == self.config.thin_pool && entry.vg_name == self.config.volume_group
+                entry.lv_name == scope.thin_pool.name && entry.vg_name == scope.volume_group.name
             })
             .collect::<Vec<_>>();
-        if matching_thin_pools.len() != 1 {
+        let thin_pools = lvs
+            .iter()
+            .filter(|entry| {
+                entry.vg_name == scope.volume_group.name && entry.lv_attr.starts_with('t')
+            })
+            .collect::<Vec<_>>();
+        if matching_thin_pools.len() != 1
+            || thin_pools.len() != 1
+            || !scope.membership.sole_thin_pool
+        {
             return Err(StorageProviderError::ForeignResource);
         }
-        let thin_pool = matching_thin_pools
-            .into_iter()
-            .next()
-            .ok_or(StorageProviderError::ForeignResource)?;
-        if !thin_pool.lv_attr.starts_with('t')
-            || !thin_pool.tags.iter().any(|tag| tag == &pool_scope)
+        let thin_pool = matching_thin_pools[0];
+        let expected_pool_tags = [
+            scope.markers.pool_scope.as_str(),
+            scope.markers.transaction_tag.as_str(),
+            scope.markers.installation_tag.as_str(),
+        ];
+        if thin_pool.lv_uuid != scope.thin_pool.uuid
+            || !thin_pool.lv_attr.starts_with('t')
+            || thin_pool.tags.len() != expected_pool_tags.len()
+            || expected_pool_tags.iter().any(|expected| {
+                thin_pool
+                    .tags
+                    .iter()
+                    .filter(|tag| *tag == *expected)
+                    .count()
+                    != 1
+            })
+            || thin_pool
+                .tags
+                .iter()
+                .any(|tag| !expected_pool_tags.contains(&tag.as_str()))
         {
             return Err(StorageProviderError::ForeignResource);
         }
@@ -1594,7 +2538,7 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
                     "b",
                     "--nosuffix",
                     "--options",
-                    "lv_name,lv_size,lv_tags,lv_attr,vg_name",
+                    "lv_name,lv_uuid,lv_size,lv_tags,lv_attr,vg_name",
                     "--select",
                     "lv_name!~^o3k-s-",
                 ]),
@@ -1603,6 +2547,9 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
         let marker = self.volume_marker(volume_id, project_id)?;
         let entries = parse_lvs(&output.stdout)?;
         let expected_name = self.lv_name(volume_id);
+        let expected_name_present = entries.iter().any(|entry| {
+            entry.vg_name == self.config.volume_group && entry.lv_name == expected_name
+        });
         let matches = entries
             .into_iter()
             .filter(|entry| {
@@ -1614,6 +2561,9 @@ impl<R: LvmCommandRunner> LvmStorageProvider<R> {
             return Err(StorageProviderError::Conflict);
         }
         let Some(entry) = matches.into_iter().next() else {
+            if expected_name_present {
+                return Err(StorageProviderError::ForeignResource);
+            }
             return Err(StorageProviderError::NotFound);
         };
         if entry
@@ -1677,6 +2627,7 @@ where
         let marker = self.volume_marker(request.volume_id, &request.project_id)?;
         let name = self.lv_name(request.volume_id);
         let size = format!("{}B", request.size_bytes);
+        self.verify_scope().await?;
         self.checked_command(
             "lvcreate",
             &self.run_args(&[
@@ -1723,6 +2674,7 @@ where
             .owned_lv(request.volume_id, &request.project_id, request.generation)
             .await?
             .lv_name;
+        self.verify_scope().await?;
         self.checked_command(
             "lvremove",
             &self.run_args(&["--yes", &format!("{}/{}", self.config.volume_group, name)]),
@@ -1811,6 +2763,7 @@ where
             &request.project_id,
             request.source_generation,
         )?;
+        self.verify_scope().await?;
         self.checked_command(
             "lvcreate",
             &self.run_args(&[
@@ -1840,6 +2793,7 @@ where
         if request.project_id.is_empty() || request.source_generation == 0 {
             return Err(StorageProviderError::InvalidRequest);
         }
+        self.verify_scope().await?;
         let output = self
             .checked_command(
                 "lvs",
@@ -1850,7 +2804,7 @@ where
                     "b",
                     "--nosuffix",
                     "--options",
-                    "lv_name,lv_size,lv_tags,lv_attr,vg_name",
+                    "lv_name,lv_uuid,lv_size,lv_tags,lv_attr,vg_name",
                     "--select",
                     "lv_name!~^o3k-v-",
                 ]),
@@ -1862,14 +2816,38 @@ where
             request.source_generation,
         )?;
         let name = self.snapshot_name(request.snapshot_id);
-        let owned = parse_lvs(&output.stdout)?.into_iter().any(|entry| {
-            entry.lv_name == name
-                && entry.vg_name == self.config.volume_group
-                && entry.tags.iter().any(|tag| tag == &marker)
-        });
-        if !owned {
-            return Err(StorageProviderError::NotFound);
+        let entries = parse_lvs(&output.stdout)?;
+        let expected_name_present = entries
+            .iter()
+            .any(|entry| entry.vg_name == self.config.volume_group && entry.lv_name == name);
+        let matches = entries
+            .into_iter()
+            .filter(|entry| {
+                entry.vg_name == self.config.volume_group
+                    && entry.lv_name == name
+                    && entry.tags.iter().any(|tag| tag == &marker)
+            })
+            .collect::<Vec<_>>();
+        if matches.len() > 1 {
+            return Err(StorageProviderError::Conflict);
         }
+        let Some(entry) = matches.into_iter().next() else {
+            return if expected_name_present {
+                Err(StorageProviderError::ForeignResource)
+            } else {
+                Err(StorageProviderError::NotFound)
+            };
+        };
+        if entry
+            .tags
+            .iter()
+            .filter(|tag| tag.starts_with("o3k_owner_") || tag.starts_with("o3k_volume_owner_"))
+            .count()
+            != 1
+        {
+            return Err(StorageProviderError::Conflict);
+        }
+        self.verify_scope().await?;
         self.checked_command(
             "lvremove",
             &self.run_args(&["--yes", &format!("{}/{}", self.config.volume_group, name)]),
@@ -1880,19 +2858,62 @@ where
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LvmReport<T> {
     report: Vec<T>,
 }
 
 #[derive(Debug, Deserialize)]
-struct LvmRows<T> {
+#[serde(deny_unknown_fields)]
+struct LvmLvRows<T> {
     lv: Option<Vec<T>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LvmVgRows<T> {
     vg: Option<Vec<T>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LvmPvRows<T> {
+    pv: Option<Vec<T>>,
+}
+
+fn parse_lvm_report<T, R>(
+    payload: &str,
+    rows: impl FnOnce(R) -> Option<Vec<T>>,
+) -> Result<Vec<T>, StorageProviderError>
+where
+    T: serde::de::DeserializeOwned,
+    R: serde::de::DeserializeOwned,
+{
+    if payload.is_empty() || payload.len() > 4 * 1024 * 1024 {
+        return Err(StorageProviderError::CommandFailed);
+    }
+    // LVM report output is JSON too: duplicate keys, extra fields, multiple
+    // report objects, or trailing data are malformed/ambiguous and must not be
+    // mistaken for a single observed object.
+    let unique: UniqueJson =
+        serde_json::from_str(payload).map_err(|_| StorageProviderError::CommandFailed)?;
+    let report: LvmReport<R> =
+        serde_json::from_value(unique.0).map_err(|_| StorageProviderError::CommandFailed)?;
+    if report.report.len() != 1 {
+        return Err(StorageProviderError::CommandFailed);
+    }
+    Ok(report
+        .report
+        .into_iter()
+        .next()
+        .and_then(rows)
+        .unwrap_or_default())
 }
 
 #[derive(Debug, Clone)]
 struct LvmLv {
     lv_name: String,
+    lv_uuid: String,
     lv_size: u64,
     tags: Vec<String>,
     vg_name: String,
@@ -1902,86 +2923,121 @@ struct LvmLv {
 #[derive(Debug, Clone)]
 struct LvmVg {
     vg_name: String,
+    vg_uuid: String,
     size_bytes: u64,
     free_bytes: u64,
     tags: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LvmPv {
+    pv_name: String,
+    pv_uuid: String,
+    vg_name: Option<String>,
+}
+
 fn parse_lvs(payload: &str) -> Result<Vec<LvmLv>, StorageProviderError> {
-    let report: LvmReport<LvmRows<LvmLvJson>> =
-        serde_json::from_str(payload).map_err(|_| StorageProviderError::CommandFailed)?;
-    report
-        .report
+    parse_lvm_report::<LvmLvJson, LvmLvRows<LvmLvJson>>(payload, |report| report.lv)?
         .into_iter()
-        .flat_map(|row| row.lv.unwrap_or_default())
         .map(|row| {
             Ok(LvmLv {
                 lv_name: row.lv_name,
+                lv_uuid: row.lv_uuid,
                 lv_size: parse_bytes(&row.lv_size)?,
-                tags: row
-                    .lv_tags
-                    .split(',')
-                    .filter(|tag| !tag.is_empty())
-                    .map(ToOwned::to_owned)
-                    .collect(),
+                tags: split_lvm_tags(&row.lv_tags)?,
                 vg_name: row.vg_name,
                 lv_attr: row.lv_attr,
-            })
-        })
-        .collect::<Result<Vec<_>, StorageProviderError>>()
-}
-
-fn parse_vgs(payload: &str) -> Result<Vec<LvmVg>, StorageProviderError> {
-    let report: LvmReport<LvmRows<LvmVgJson>> =
-        serde_json::from_str(payload).map_err(|_| StorageProviderError::CommandFailed)?;
-    report
-        .report
-        .into_iter()
-        .flat_map(|row| row.vg.unwrap_or_default())
-        .map(|row| {
-            Ok(LvmVg {
-                vg_name: row.vg_name,
-                size_bytes: parse_bytes(&row.vg_size)?,
-                free_bytes: parse_bytes(&row.vg_free)?,
-                tags: row
-                    .vg_tags
-                    .split(',')
-                    .filter(|tag| !tag.is_empty())
-                    .map(ToOwned::to_owned)
-                    .collect(),
             })
         })
         .collect()
 }
 
-fn parse_bytes(value: &str) -> Result<u64, StorageProviderError> {
-    let number = value
-        .parse::<f64>()
-        .map_err(|_| StorageProviderError::CommandFailed)?;
-    if !number.is_finite() || number < 0.0 || number > u64::MAX as f64 {
+fn parse_vgs(payload: &str) -> Result<Vec<LvmVg>, StorageProviderError> {
+    parse_lvm_report::<LvmVgJson, LvmVgRows<LvmVgJson>>(payload, |report| report.vg)?
+        .into_iter()
+        .map(|row| {
+            Ok(LvmVg {
+                vg_name: row.vg_name,
+                vg_uuid: row.vg_uuid,
+                size_bytes: parse_bytes(&row.vg_size)?,
+                free_bytes: parse_bytes(&row.vg_free)?,
+                tags: split_lvm_tags(&row.vg_tags)?,
+            })
+        })
+        .collect()
+}
+
+fn parse_pvs(payload: &str) -> Result<Vec<LvmPv>, StorageProviderError> {
+    Ok(
+        parse_lvm_report::<LvmPvJson, LvmPvRows<LvmPvJson>>(payload, |report| report.pv)?
+            .into_iter()
+            .map(|row| LvmPv {
+                pv_name: row.pv_name,
+                pv_uuid: row.pv_uuid,
+                vg_name: (!row.vg_name.is_empty()).then_some(row.vg_name),
+            })
+            .collect(),
+    )
+}
+
+fn split_lvm_tags(tags: &str) -> Result<Vec<String>, StorageProviderError> {
+    if tags.is_empty() {
+        return Ok(Vec::new());
+    }
+    if tags.len() > 16 * 1024 {
         return Err(StorageProviderError::CommandFailed);
     }
-    Ok(number as u64)
+    let mut result = Vec::new();
+    for tag in tags.split(',') {
+        if tag.is_empty()
+            || tag.len() > 1024
+            || tag
+                .bytes()
+                .any(|byte| !(0x21..=0x7e).contains(&byte) || byte == b',')
+        {
+            return Err(StorageProviderError::CommandFailed);
+        }
+        result.push(tag.to_owned());
+    }
+    Ok(result)
+}
+
+fn parse_bytes(value: &str) -> Result<u64, StorageProviderError> {
+    if value.is_empty() || value.len() > 20 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(StorageProviderError::CommandFailed);
+    }
+    value
+        .parse::<u64>()
+        .map_err(|_| StorageProviderError::CommandFailed)
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LvmLvJson {
     lv_name: String,
+    lv_uuid: String,
     lv_size: String,
-    #[serde(default)]
     lv_tags: String,
-    #[serde(default)]
     lv_attr: String,
     vg_name: String,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LvmVgJson {
     vg_name: String,
+    vg_uuid: String,
     vg_size: String,
     vg_free: String,
-    #[serde(default)]
     vg_tags: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LvmPvJson {
+    pv_name: String,
+    pv_uuid: String,
+    vg_name: String,
 }
 
 #[cfg(test)]
@@ -1991,6 +3047,13 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::Mutex;
     use uuid::Uuid;
+
+    const PV_UUID: &str = "pv0001-0002-0003-0004-0005-0006-000007";
+    const VG_UUID: &str = "vg0001-0002-0003-0004-0005-0006-000007";
+    const POOL_UUID: &str = "po0001-0002-0003-0004-0005-0006-000007";
+    const LV_UUID: &str = "lv0001-0002-0003-0004-0005-0006-000007";
+    const RELEASE_DIGEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const TRANSACTION_ID: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
     #[derive(Default)]
     struct FakeRunner {
@@ -2072,24 +3135,6 @@ mod tests {
         }
     }
 
-    const VGS_ARGS: &[&str] = &[
-        "--reportformat",
-        "json",
-        "--units",
-        "b",
-        "--nosuffix",
-        "--options",
-        "vg_name,vg_size,vg_free,vg_tags",
-    ];
-    const LVS_ARGS: &[&str] = &[
-        "--reportformat",
-        "json",
-        "--units",
-        "b",
-        "--nosuffix",
-        "--options",
-        "lv_name,lv_size,lv_tags,lv_attr,vg_name",
-    ];
     const LVS_SELECT_ARGS: &[&str] = &[
         "--reportformat",
         "json",
@@ -2097,7 +3142,7 @@ mod tests {
         "b",
         "--nosuffix",
         "--options",
-        "lv_name,lv_size,lv_tags,lv_attr,vg_name",
+        "lv_name,lv_uuid,lv_size,lv_tags,lv_attr,vg_name",
         "--select",
         "lv_name!~^o3k-s-",
     ];
@@ -2113,15 +3158,118 @@ mod tests {
         })
     }
 
-    fn vgs_report(tags: &str) -> String {
+    fn config_mac(configuration: &LvmConfig, parts: &[&[u8]]) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(configuration.ownership_secret.as_bytes())
+            .expect("test secret");
+        mac.update(configuration.installation_id.as_bytes());
+        mac.update(&[0]);
+        for part in parts {
+            mac.update(part);
+            mac.update(&[0]);
+        }
+        mac.finalize()
+            .into_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    fn storage_scope_marker(configuration: &LvmConfig) -> String {
         format!(
-            r#"{{"report":[{{"vg":[{{"vg_name":"o3k-test-vg","vg_size":"10000","vg_free":"4000","vg_tags":"{tags}"}}]}}]}}"#
+            "o3k_storage_{}",
+            config_mac(
+                configuration,
+                &[configuration.provider_namespace.as_bytes(), b"storage"]
+            )
         )
     }
 
-    fn lv_entry(name: &str, tags: &str, attr: &str) -> String {
+    fn pool_scope_marker(configuration: &LvmConfig) -> String {
         format!(
-            r#"{{"lv_name":"{name}","lv_size":"4096","lv_tags":"{tags}","lv_attr":"{attr}","vg_name":"o3k-test-vg"}}"#
+            "o3k_pool_{}",
+            config_mac(
+                configuration,
+                &[configuration.provider_namespace.as_bytes(), b"pool"]
+            )
+        )
+    }
+
+    fn installation_tag(configuration: &LvmConfig) -> String {
+        let digest = Sha256::digest(configuration.installation_id.as_bytes());
+        format!(
+            "o3k_inst_{}",
+            digest
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        )
+    }
+
+    fn transaction_tag() -> String {
+        format!("o3k_tx_{TRANSACTION_ID}")
+    }
+
+    fn valid_scope(configuration: &LvmConfig) -> LvmScopeRecord {
+        LvmScopeRecord {
+            schema: STORAGE_SCOPE_SCHEMA.to_owned(),
+            transaction_id: TRANSACTION_ID.to_owned(),
+            installation_id: configuration.installation_id.clone(),
+            site_id: configuration.site_id.clone(),
+            release_artifact_sha256: configuration.release_artifact_sha256.clone(),
+            device: LvmScopeDevice {
+                path: "/dev/vdb".to_owned(),
+                dev_t: "8:16".to_owned(),
+                sysfs_path: "/sys/devices/pci0000:00/0000:00:02.0/virtio0/block/vdb".to_owned(),
+                identity_kind: "ID_SERIAL".to_owned(),
+                identity_value: "TESTDISK0001".to_owned(),
+            },
+            pv: LvmScopePv {
+                name: "/dev/vdb".to_owned(),
+                uuid: PV_UUID.to_owned(),
+                vg_uuid: VG_UUID.to_owned(),
+            },
+            volume_group: LvmScopeVolumeGroup {
+                name: configuration.volume_group.clone(),
+                uuid: VG_UUID.to_owned(),
+                kind: "vg".to_owned(),
+                pv_count: 1,
+            },
+            thin_pool: LvmScopeThinPool {
+                name: configuration.thin_pool.clone(),
+                uuid: POOL_UUID.to_owned(),
+                vg_uuid: VG_UUID.to_owned(),
+                kind: "thin-pool".to_owned(),
+            },
+            markers: LvmScopeMarkers {
+                storage_scope: storage_scope_marker(configuration),
+                pool_scope: pool_scope_marker(configuration),
+                transaction_tag: transaction_tag(),
+                installation_tag: installation_tag(configuration),
+            },
+            membership: LvmScopeMembership {
+                sole_pv: true,
+                sole_thin_pool: true,
+            },
+        }
+    }
+
+    fn pvs_entry(device: &str, uuid: &str, vg: &str) -> String {
+        format!(r#"{{"pv_name":"{device}","pv_uuid":"{uuid}","vg_name":"{vg}"}}"#)
+    }
+
+    fn pvs_report(entries: &[String]) -> String {
+        format!(r#"{{"report":[{{"pv":[{}]}}]}}"#, entries.join(","))
+    }
+
+    fn vgs_entry(name: &str, uuid: &str, tags: &str) -> String {
+        format!(
+            r#"{{"vg_name":"{name}","vg_uuid":"{uuid}","vg_size":"10000","vg_free":"4000","vg_tags":"{tags}"}}"#
+        )
+    }
+
+    fn lv_entry(name: &str, uuid: &str, tags: &str, attr: &str) -> String {
+        format!(
+            r#"{{"lv_name":"{name}","lv_uuid":"{uuid}","lv_size":"4096","lv_tags":"{tags}","lv_attr":"{attr}","vg_name":"o3k-test-vg"}}"#
         )
     }
 
@@ -2129,48 +3277,60 @@ mod tests {
         format!(r#"{{"report":[{{"lv":[{}]}}]}}"#, entries.join(","))
     }
 
-    fn scripted_provider(script: Vec<ScriptedResponse>) -> LvmStorageProvider<ScriptedRunner> {
-        LvmStorageProvider::with_runner(
-            config(),
-            ScriptedRunner {
-                calls: Mutex::new(Vec::new()),
-                script: Mutex::new(script.into_iter().collect()),
-            },
+    fn vg_tags_default() -> String {
+        let configuration = config();
+        format!(
+            "{},{},{}",
+            storage_scope_marker(&configuration),
+            transaction_tag(),
+            installation_tag(&configuration)
         )
-        .expect("valid config")
     }
 
-    fn must_marker(result: Result<String, StorageProviderError>) -> String {
-        match result {
-            Ok(value) => value,
-            Err(_) => unreachable!("test configuration must produce a marker"),
+    fn pool_tags_default() -> String {
+        let configuration = config();
+        format!(
+            "{},{},{}",
+            pool_scope_marker(&configuration),
+            transaction_tag(),
+            installation_tag(&configuration)
+        )
+    }
+
+    fn pvs_check() -> ScriptedResponse {
+        ScriptedResponse {
+            program: "pvs",
+            args: scripted_args(PVS_PROBE_ARGS),
+            response: ok_json(pvs_report(&[pvs_entry("/dev/vdb", PV_UUID, "o3k-test-vg")])),
         }
     }
 
-    /// A `verify_scope` that passes: VG carries the storage scope tag and the
-    /// thin pool carries the pool tag with a thin-pool `lv_attr`.
-    fn valid_scope_entries(provider: &LvmStorageProvider<ScriptedRunner>) -> Vec<String> {
-        vec![lv_entry(
-            "o3k-thin",
-            &must_marker(provider.scope_marker("pool")),
-            "twi-aotz--",
-        )]
-    }
-
-    fn vgs_with_storage_tag(provider: &LvmStorageProvider<ScriptedRunner>) -> ScriptedResponse {
+    fn vgs_check() -> ScriptedResponse {
         ScriptedResponse {
             program: "vgs",
-            args: scripted_args(VGS_ARGS),
-            response: ok_json(vgs_report(&must_marker(provider.scope_marker("storage")))),
+            args: scripted_args(VGS_PROBE_ARGS),
+            response: ok_json(format!(
+                r#"{{"report":[{{"vg":[{}]}}]}}"#,
+                vgs_entry("o3k-test-vg", VG_UUID, &vg_tags_default())
+            )),
         }
     }
 
-    fn thin_pool_check(entries: Vec<String>) -> ScriptedResponse {
+    fn lvs_check() -> ScriptedResponse {
         ScriptedResponse {
             program: "lvs",
-            args: scripted_args(LVS_ARGS),
-            response: ok_json(lvs_report(&entries)),
+            args: scripted_args(LVS_PROBE_ARGS),
+            response: ok_json(lvs_report(&[lv_entry(
+                "o3k-thin",
+                POOL_UUID,
+                &pool_tags_default(),
+                "twi-aotz--",
+            )])),
         }
+    }
+
+    fn valid_scope_checks() -> Vec<ScriptedResponse> {
+        vec![pvs_check(), vgs_check(), lvs_check()]
     }
 
     fn owned_lv_select(entries: Vec<String>) -> ScriptedResponse {
@@ -2181,13 +3341,44 @@ mod tests {
         }
     }
 
+    fn scripted_provider(script: Vec<ScriptedResponse>) -> LvmStorageProvider<ScriptedRunner> {
+        scripted_provider_with_config(config(), script)
+    }
+
+    fn scripted_provider_with_config(
+        configuration: LvmConfig,
+        script: Vec<ScriptedResponse>,
+    ) -> LvmStorageProvider<ScriptedRunner> {
+        let scope = valid_scope(&configuration);
+        LvmStorageProvider::with_runner_and_scope(
+            configuration,
+            scope,
+            ScriptedRunner {
+                calls: Mutex::new(Vec::new()),
+                script: Mutex::new(script.into_iter().collect()),
+            },
+        )
+        .expect("valid config and scope")
+    }
+
+    fn must_marker(result: Result<String, StorageProviderError>) -> String {
+        match result {
+            Ok(value) => value,
+            Err(_) => unreachable!("test configuration must produce a marker"),
+        }
+    }
+
     fn config() -> LvmConfig {
         LvmConfig {
             volume_group: "o3k-test-vg".to_owned(),
             thin_pool: "o3k-thin".to_owned(),
             provider_namespace: "testlab".to_owned(),
-            ownership_secret: "test-secret".to_owned(),
+            ownership_secret: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                .to_owned(),
             installation_id: "test-installation".to_owned(),
+            site_id: "test-site".to_owned(),
+            release_artifact_sha256: RELEASE_DIGEST.to_owned(),
+            scope_file: PathBuf::from("/etc/o3k/storage/o3k-storage-scope-v1.json"),
         }
     }
 
@@ -2218,12 +3409,47 @@ mod tests {
             .validate()
             .is_err()
         );
+        assert!(
+            LvmConfig {
+                site_id: "bad site".to_owned(),
+                ..config()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            LvmConfig {
+                release_artifact_sha256: "not-a-digest".to_owned(),
+                ..config()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            LvmConfig {
+                scope_file: PathBuf::from("relative/scope.json"),
+                ..config()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            LvmConfig {
+                scope_file: PathBuf::from("/etc/o3k/../scope.json"),
+                ..config()
+            }
+            .validate()
+            .is_err()
+        );
     }
 
     #[test]
     fn provider_markers_bind_the_right_identity() {
+        let configuration = config();
+        let scope = valid_scope(&configuration);
         let provider =
-            LvmStorageProvider::with_runner(config(), FakeRunner::default()).expect("valid config");
+            LvmStorageProvider::with_runner_and_scope(configuration, scope, FakeRunner::default())
+                .expect("valid config");
         assert_ne!(
             provider.volume_marker(volume().volume_id, "project-a"),
             provider.volume_marker(volume().volume_id, "project-b")
@@ -2240,11 +3466,470 @@ mod tests {
 
     #[test]
     fn parsers_accept_bounded_lvm_json() {
-        let lvs = r#"{"report":[{"lv":[{"lv_name":"o3k-v-1","lv_size":"4096","lv_tags":"o3k_owner_ab,o3k_other","vg_name":"o3k-test-vg"}]}]}"#;
-        assert_eq!(parse_lvs(lvs).expect("lvs")[0].tags.len(), 2);
-        let vgs =
-            r#"{"report":[{"vg":[{"vg_name":"o3k-test-vg","vg_size":"10000","vg_free":"4000"}]}]}"#;
-        assert_eq!(parse_vgs(vgs).expect("vgs")[0].free_bytes, 4000);
+        let lvs = format!(
+            r#"{{"report":[{{"lv":[{}]}}]}}"#,
+            r#"{"lv_name":"o3k-v-1","lv_uuid":"lv0001-0002-0003-0004-0005-0006-000007","lv_size":"4096","lv_tags":"o3k_owner_ab,o3k_other","lv_attr":"Vwi-a-tz--","vg_name":"o3k-test-vg"}"#
+        );
+        assert_eq!(parse_lvs(&lvs).expect("lvs")[0].tags.len(), 2);
+        let vgs = format!(
+            r#"{{"report":[{{"vg":[{}]}}]}}"#,
+            r#"{"vg_name":"o3k-test-vg","vg_uuid":"vg0001-0002-0003-0004-0005-0006-000007","vg_size":"10000","vg_free":"4000","vg_tags":""}"#
+        );
+        assert_eq!(parse_vgs(&vgs).expect("vgs")[0].free_bytes, 4000);
+        let pvs = pvs_report(&[pvs_entry("/dev/vdb", PV_UUID, "o3k-test-vg")]);
+        assert_eq!(parse_pvs(&pvs).expect("pvs")[0].pv_uuid, PV_UUID);
+    }
+
+    #[test]
+    fn scope_record_accepts_valid_native_projection_and_rejects_forgery() {
+        let configuration = config();
+        let scope = valid_scope(&configuration);
+        let bytes = serde_json::to_vec(&scope).expect("serialize scope");
+        assert_eq!(
+            parse_scope_record_bytes(&bytes).expect("valid scope"),
+            scope
+        );
+
+        // Duplicate keys at any nesting level are rejected.
+        let json = String::from_utf8(bytes.clone()).expect("utf8 json");
+        let duplicate = json.replace(
+            r#""schema":"o3k-storage-scope-v1""#,
+            r#""schema":"o3k-storage-scope-v1","schema":"o3k-storage-scope-v1""#,
+        );
+        assert_eq!(
+            parse_scope_record_bytes(duplicate.as_bytes()),
+            Err(StorageProviderError::ForeignResource)
+        );
+        // Unknown fields are rejected.
+        let unknown = json.replacen('{', r#"{"unexpected":true,"#, 1);
+        assert_eq!(
+            parse_scope_record_bytes(unknown.as_bytes()),
+            Err(StorageProviderError::ForeignResource)
+        );
+        // Missing fields, malformed JSON, and oversized/empty input fail.
+        let missing = json.replace(r#","site_id":"test-site""#, "");
+        assert_eq!(
+            parse_scope_record_bytes(missing.as_bytes()),
+            Err(StorageProviderError::ForeignResource)
+        );
+        assert_eq!(
+            parse_scope_record_bytes(b"{"),
+            Err(StorageProviderError::ForeignResource)
+        );
+        assert_eq!(
+            parse_scope_record_bytes(&[]),
+            Err(StorageProviderError::ForeignResource)
+        );
+        assert_eq!(
+            parse_scope_record_bytes(&vec![b' '; MAX_SCOPE_RECORD_BYTES + 1]),
+            Err(StorageProviderError::ForeignResource)
+        );
+
+        // RFC-4122 UUID syntax, whitespace, and alternate separators are not
+        // valid native LVM identifiers.
+        let mut bad_uuid = scope.clone();
+        bad_uuid.pv.uuid = "11111111-1111-4111-8111-111111111111".to_owned();
+        assert_eq!(
+            bad_uuid.validate_structure(),
+            Err(StorageProviderError::ForeignResource)
+        );
+        let mut bad_uuid_case = scope.clone();
+        bad_uuid_case.volume_group.uuid = "VG0001-0002-0003-0004-0005-0006-000007".to_owned();
+        bad_uuid_case.pv.vg_uuid = bad_uuid_case.volume_group.uuid.clone();
+        bad_uuid_case.thin_pool.vg_uuid = bad_uuid_case.volume_group.uuid.clone();
+        // Uppercase is not normalized away; it is a different live UUID and
+        // must match exactly when observed.
+        assert_eq!(bad_uuid_case.validate_structure(), Ok(()));
+        let mut bad_separator = scope.clone();
+        bad_separator.pv.uuid = PV_UUID.replace('-', "_");
+        assert_eq!(
+            bad_separator.validate_structure(),
+            Err(StorageProviderError::ForeignResource)
+        );
+
+        // Forged or non-canonical device/sysfs bindings fail closed.
+        let mut bad_device = scope.clone();
+        bad_device.device.path = "/dev/../vdb".to_owned();
+        bad_device.pv.name = "/dev/../vdb".to_owned();
+        assert_eq!(
+            bad_device.validate_structure(),
+            Err(StorageProviderError::ForeignResource)
+        );
+        let mut bad_sysfs = scope.clone();
+        bad_sysfs.device.sysfs_path = "/sys/../dev/block/8:16".to_owned();
+        assert_eq!(
+            bad_sysfs.validate_structure(),
+            Err(StorageProviderError::ForeignResource)
+        );
+        let mut bad_identity = scope.clone();
+        bad_identity.device.identity_kind = "ID_MODEL".to_owned();
+        assert_eq!(
+            bad_identity.validate_structure(),
+            Err(StorageProviderError::ForeignResource)
+        );
+
+        // Marker syntax must be canonical O3K prefix + 64 hex digits.
+        let mut forged_marker = scope.clone();
+        forged_marker.markers.storage_scope = "o3k_storage_public".to_owned();
+        assert_eq!(
+            forged_marker.validate_structure(),
+            Err(StorageProviderError::ForeignResource)
+        );
+        // Conflicting membership flags fail closed.
+        let mut ambiguous_membership = scope.clone();
+        ambiguous_membership.membership.sole_pv = false;
+        assert_eq!(
+            ambiguous_membership.validate_structure(),
+            Err(StorageProviderError::ForeignResource)
+        );
+    }
+
+    #[test]
+    fn scope_binding_rejects_identity_marker_and_name_mismatches() {
+        let configuration = config();
+        let scope = valid_scope(&configuration);
+        let cases: Vec<(&str, LvmScopeRecord)> = vec![
+            ("installation", {
+                let mut value = scope.clone();
+                value.installation_id = "foreign-installation".to_owned();
+                value
+            }),
+            ("site", {
+                let mut value = scope.clone();
+                value.site_id = "foreign-site".to_owned();
+                value
+            }),
+            ("artifact", {
+                let mut value = scope.clone();
+                value.release_artifact_sha256 = "c".repeat(64);
+                value
+            }),
+            ("storage-marker", {
+                let mut value = scope.clone();
+                value.markers.storage_scope = format!("o3k_storage_{}", "1".repeat(64));
+                value
+            }),
+            ("pool-marker", {
+                let mut value = scope.clone();
+                value.markers.pool_scope = format!("o3k_pool_{}", "2".repeat(64));
+                value
+            }),
+            ("transaction-marker", {
+                let mut value = scope.clone();
+                value.markers.transaction_tag = format!("o3k_tx_{}", "3".repeat(64));
+                value
+            }),
+            ("installation-marker", {
+                let mut value = scope.clone();
+                value.markers.installation_tag = format!("o3k_inst_{}", "4".repeat(64));
+                value
+            }),
+            ("volume-group-name", {
+                let mut value = scope.clone();
+                value.volume_group.name = "foreign-vg".to_owned();
+                value
+            }),
+            ("thin-pool-name", {
+                let mut value = scope.clone();
+                value.thin_pool.name = "foreign-pool".to_owned();
+                value
+            }),
+            ("pv-membership", {
+                let mut value = scope.clone();
+                value.pv.vg_uuid = "aa0001-0002-0003-0004-0005-0006-000007".to_owned();
+                value
+            }),
+            ("pool-membership", {
+                let mut value = scope.clone();
+                value.thin_pool.vg_uuid = "aa0001-0002-0003-0004-0005-0006-000007".to_owned();
+                value
+            }),
+        ];
+        for (name, bad_scope) in cases {
+            let result = LvmStorageProvider::with_runner_and_scope(
+                config(),
+                bad_scope,
+                ScriptedRunner::default(),
+            );
+            assert_eq!(
+                result.err(),
+                Some(StorageProviderError::ForeignResource),
+                "scope mismatch case {name} must fail closed"
+            );
+        }
+    }
+
+    #[test]
+    fn scope_loader_rejects_writable_parent_chain() {
+        let result = open_scope_parent(Path::new(
+            "/tmp/o3k-scope-loader-test/storage/o3k-storage-scope-v1.json",
+        ))
+        .map(|_| ());
+        assert_eq!(result, Err(StorageProviderError::ForeignResource));
+        assert_eq!(
+            open_scope_parent(Path::new("relative/scope.json")).map(|_| ()),
+            Err(StorageProviderError::ForeignResource)
+        );
+        assert_eq!(
+            open_scope_parent(Path::new("/etc/o3k/../scope.json")).map(|_| ()),
+            Err(StorageProviderError::ForeignResource)
+        );
+    }
+
+    #[test]
+    fn bounded_scope_read_rejects_replacement_and_size_changes() {
+        let before = ScopeFileSnapshot {
+            dev: 1,
+            ino: 2,
+            uid: 0,
+            gid: 986,
+            mode: 0o100640,
+            size: 512,
+            nlink: 1,
+            mtime: 10,
+            mtime_nsec: 20,
+            ctime: 30,
+            ctime_nsec: 40,
+        };
+        assert!(bounded_scope_read_consistent(before, before, 512));
+        // A short read, oversized read, or any pre/post metadata change
+        // (device/inode replacement, owner/group/mode change, owner rewrite,
+        // timestamp change, size mismatch, hard link) fails closed.
+        assert!(!bounded_scope_read_consistent(before, before, 511));
+        assert!(!bounded_scope_read_consistent(before, before, 513));
+        assert!(!bounded_scope_read_consistent(
+            before,
+            before,
+            MAX_SCOPE_RECORD_BYTES + 1
+        ));
+        let mutations: Vec<ScopeFileSnapshot> = vec![
+            ScopeFileSnapshot { dev: 9, ..before },
+            ScopeFileSnapshot { ino: 9, ..before },
+            ScopeFileSnapshot {
+                uid: 65534,
+                ..before
+            },
+            ScopeFileSnapshot { gid: 0, ..before },
+            ScopeFileSnapshot {
+                mode: 0o100644,
+                ..before
+            },
+            ScopeFileSnapshot {
+                size: 513,
+                ..before
+            },
+            ScopeFileSnapshot { nlink: 2, ..before },
+            ScopeFileSnapshot {
+                mtime: 11,
+                ..before
+            },
+            ScopeFileSnapshot {
+                mtime_nsec: 21,
+                ..before
+            },
+            ScopeFileSnapshot {
+                ctime: 31,
+                ..before
+            },
+            ScopeFileSnapshot {
+                ctime_nsec: 41,
+                ..before
+            },
+        ];
+        for after in mutations {
+            assert!(!bounded_scope_read_consistent(before, after, 512));
+        }
+    }
+
+    struct SafeLoaderFixture {
+        base: PathBuf,
+        path: PathBuf,
+    }
+
+    impl Drop for SafeLoaderFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
+    }
+
+    fn safe_loader_fixture() -> SafeLoaderFixture {
+        use std::os::unix::fs::PermissionsExt;
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let base = PathBuf::from(format!(
+            "/run/o3k-scope-loader-unit-{}-{suffix}",
+            std::process::id()
+        ));
+        if rustix::process::geteuid().as_raw() == 0 {
+            std::fs::create_dir(&base).expect("create root-owned loader fixture");
+            std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755))
+                .expect("fixture mode");
+        } else {
+            let uid = rustix::process::geteuid().as_raw().to_string();
+            let gid = rustix::process::getegid().as_raw().to_string();
+            let status = std::process::Command::new("sudo")
+                .args(["-n", "install", "-d", "-m", "0755", "-o", &uid, "-g", &gid])
+                .arg(&base)
+                .status()
+                .expect("sudo install loader fixture");
+            assert!(status.success(), "sudo install loader fixture failed");
+        }
+        let config = base.join("config");
+        let storage = config.join("storage");
+        std::fs::create_dir_all(&storage).expect("create loader fixture dirs");
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o755))
+            .expect("config mode");
+        std::fs::set_permissions(&storage, std::fs::Permissions::from_mode(0o755))
+            .expect("storage mode");
+        let path = storage.join("o3k-storage-scope-v1.json");
+        SafeLoaderFixture { base, path }
+    }
+
+    fn write_scope_fixture(path: &Path, bytes: &[u8]) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, bytes).expect("write scope fixture");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o640))
+            .expect("scope fixture mode");
+    }
+
+    #[test]
+    fn scope_loader_detects_replacement_and_size_change_during_bounded_read() {
+        let fixture = safe_loader_fixture();
+        let scope = valid_scope(&config());
+        let valid = serde_json::to_vec(&scope).expect("serialize scope");
+        write_scope_fixture(&fixture.path, &valid);
+        assert_eq!(
+            load_scope_record(&fixture.path).expect("valid fixture"),
+            scope
+        );
+
+        // Size change on the opened inode during the bounded read.
+        let path = fixture.path.clone();
+        let grown = vec![b'x'; valid.len() + 8];
+        let result = load_scope_record_inner(&path, || {
+            std::fs::write(&path, &grown).expect("rewrite scope during read");
+        });
+        assert_eq!(
+            result,
+            Err(StorageProviderError::ForeignResource),
+            "size change during bounded read must fail closed"
+        );
+
+        // Atomic path replacement during the read (different inode).
+        write_scope_fixture(&fixture.path, &valid);
+        let replacement = fixture.path.with_file_name("replacement.json");
+        write_scope_fixture(&replacement, &valid);
+        let result = load_scope_record_inner(&fixture.path, || {
+            std::fs::rename(&replacement, &fixture.path).expect("replace scope path during read");
+        });
+        assert_eq!(
+            result,
+            Err(StorageProviderError::ForeignResource),
+            "file replacement during bounded read must fail closed"
+        );
+
+        // Symlink replacement during the read.
+        write_scope_fixture(&fixture.path, &valid);
+        let target = fixture.path.with_file_name("target.json");
+        write_scope_fixture(&target, &valid);
+        let result = load_scope_record_inner(&fixture.path, || {
+            std::fs::remove_file(&fixture.path).expect("unlink scope during read");
+            std::os::unix::fs::symlink(&target, &fixture.path).expect("symlink scope during read");
+        });
+        assert_eq!(
+            result,
+            Err(StorageProviderError::ForeignResource),
+            "symlink replacement during bounded read must fail closed"
+        );
+
+        // Parent directory becoming group-writable during the read.
+        std::fs::remove_file(&fixture.path).expect("remove symlink scope");
+        write_scope_fixture(&fixture.path, &valid);
+        let storage = fixture.path.parent().expect("storage parent").to_path_buf();
+        let result = load_scope_record_inner(&fixture.path, || {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&storage, std::fs::Permissions::from_mode(0o775))
+                .expect("writable parent during read");
+        });
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&storage, std::fs::Permissions::from_mode(0o755))
+            .expect("restore parent mode");
+        assert_eq!(
+            result,
+            Err(StorageProviderError::ForeignResource),
+            "writable parent during bounded read must fail closed"
+        );
+    }
+
+    #[test]
+    fn scope_loader_maps_failure_categories_strictly() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = safe_loader_fixture();
+        let scope = valid_scope(&config());
+        let valid = serde_json::to_vec(&scope).expect("serialize scope");
+
+        // Missing scope record is Unavailable, never ForeignResource.
+        assert_eq!(
+            load_scope_record(&fixture.path),
+            Err(StorageProviderError::Unavailable)
+        );
+
+        // Unsafe file posture or schema failures are ForeignResource.
+        write_scope_fixture(&fixture.path, &valid);
+        std::fs::set_permissions(&fixture.path, std::fs::Permissions::from_mode(0o600))
+            .expect("wrong mode");
+        assert_eq!(
+            load_scope_record(&fixture.path),
+            Err(StorageProviderError::ForeignResource),
+            "wrong scope mode"
+        );
+
+        write_scope_fixture(&fixture.path, &valid);
+        let hardlink = fixture.path.with_file_name("scope-hardlink.json");
+        std::fs::hard_link(&fixture.path, &hardlink).expect("hardlink scope");
+        assert_eq!(
+            load_scope_record(&fixture.path),
+            Err(StorageProviderError::ForeignResource),
+            "hardlinked scope"
+        );
+        std::fs::remove_file(&hardlink).expect("remove hardlink");
+
+        let target = fixture.path.with_file_name("scope-target.json");
+        write_scope_fixture(&target, &valid);
+        std::fs::remove_file(&fixture.path).expect("remove scope before symlink");
+        std::os::unix::fs::symlink(&target, &fixture.path).expect("symlink scope");
+        assert_eq!(
+            load_scope_record(&fixture.path),
+            Err(StorageProviderError::ForeignResource),
+            "symlinked scope"
+        );
+        std::fs::remove_file(&fixture.path).expect("remove symlink");
+        std::fs::remove_file(&target).expect("remove target");
+
+        write_scope_fixture(&fixture.path, b"{malformed");
+        assert_eq!(
+            load_scope_record(&fixture.path),
+            Err(StorageProviderError::ForeignResource),
+            "malformed scope JSON"
+        );
+
+        write_scope_fixture(&fixture.path, &valid);
+        let storage = fixture.path.parent().expect("storage parent").to_path_buf();
+        std::fs::set_permissions(&storage, std::fs::Permissions::from_mode(0o775))
+            .expect("writable storage parent");
+        assert_eq!(
+            load_scope_record(&fixture.path),
+            Err(StorageProviderError::ForeignResource),
+            "writable parent"
+        );
+        std::fs::set_permissions(&storage, std::fs::Permissions::from_mode(0o755))
+            .expect("restore storage parent");
+        assert_eq!(
+            load_scope_record(&fixture.path).expect("restored valid scope"),
+            scope
+        );
     }
 
     #[test]
@@ -2288,7 +3973,7 @@ mod tests {
 
     #[tokio::test]
     async fn create_command_uses_thin_pool_and_ownership_marker() {
-        let output = r#"{"report":[{"lv":[{"lv_name":"o3k-v-00000000000000000000000000000007","lv_size":"4096","lv_tags":"o3k_owner_8a1d0b1c3ef2edc9a6c0f2da22d50ee1d3f4fb5b8f2f13b3b7d1e07a4a5b4c9d","vg_name":"o3k-test-vg"}]}]}"#;
+        let output = r#"{"report":[{"lv":[{"lv_name":"o3k-v-00000000000000000000000000000007","lv_uuid":"lv0001-0002-0003-0004-0005-0006-000007","lv_size":"4096","lv_tags":"o3k_owner_8a1d0b1c3ef2edc9a6c0f2da22d50ee1d3f4fb5b8f2f13b3b7d1e07a4a5b4c9d","lv_attr":"Vwi-a-tz--","vg_name":"o3k-test-vg"}]}]}"#;
         let runner = FakeRunner {
             calls: Mutex::new(Vec::new()),
             output: Mutex::new(Some(LvmCommandOutput {
@@ -2296,7 +3981,9 @@ mod tests {
                 stdout: output.to_owned(),
             })),
         };
-        let provider = LvmStorageProvider::with_runner(config(), runner).expect("valid config");
+        let scope = valid_scope(&config());
+        let provider = LvmStorageProvider::with_runner_and_scope(config(), scope, runner)
+            .expect("valid config");
         // The fake output is deliberately not used as ownership evidence here;
         // this test only ensures invalid fixture markers fail closed.
         assert!(provider.create_volume(&volume()).await.is_err());
@@ -2304,11 +3991,18 @@ mod tests {
 
     #[tokio::test]
     async fn scope_vg_without_storage_tag_is_foreign() {
-        let provider = scripted_provider(vec![ScriptedResponse {
-            program: "vgs",
-            args: scripted_args(VGS_ARGS),
-            response: ok_json(vgs_report("foreign_tag,other")),
-        }]);
+        let configuration = config();
+        let provider = scripted_provider(vec![
+            pvs_check(),
+            ScriptedResponse {
+                program: "vgs",
+                args: scripted_args(VGS_PROBE_ARGS),
+                response: ok_json(format!(
+                    r#"{{"report":[{{"vg":[{}]}}]}}"#,
+                    vgs_entry("o3k-test-vg", VG_UUID, "foreign_tag,other")
+                )),
+            },
+        ]);
 
         let error = provider
             .inspect_volume(&volume())
@@ -2317,20 +4011,26 @@ mod tests {
 
         assert_eq!(error, StorageProviderError::ForeignResource);
         provider.runner.assert_consumed();
+        assert_eq!(
+            storage_scope_marker(&configuration),
+            storage_scope_marker(&config())
+        );
     }
 
     #[tokio::test]
     async fn duplicate_configured_volume_groups_are_foreign() {
-        let markers = scripted_provider(Vec::new());
-        let storage_scope = must_marker(markers.scope_marker("storage"));
-        let duplicate_vgs = format!(
-            r#"{{"report":[{{"vg":[{{"vg_name":"o3k-test-vg","vg_size":"10000","vg_free":"4000","vg_tags":"{storage_scope}"}},{{"vg_name":"o3k-test-vg","vg_size":"10000","vg_free":"4000","vg_tags":"{storage_scope}"}}]}}]}}"#
-        );
-        let provider = scripted_provider(vec![ScriptedResponse {
-            program: "vgs",
-            args: scripted_args(VGS_ARGS),
-            response: ok_json(duplicate_vgs),
-        }]);
+        let provider = scripted_provider(vec![
+            pvs_check(),
+            ScriptedResponse {
+                program: "vgs",
+                args: scripted_args(VGS_PROBE_ARGS),
+                response: ok_json(format!(
+                    r#"{{"report":[{{"vg":[{},{}]}}]}}"#,
+                    vgs_entry("o3k-test-vg", VG_UUID, &vg_tags_default()),
+                    vgs_entry("o3k-test-vg", VG_UUID, &vg_tags_default())
+                )),
+            },
+        ]);
 
         let error = provider
             .inspect_volume(&volume())
@@ -2343,12 +4043,19 @@ mod tests {
 
     #[tokio::test]
     async fn thin_pool_without_pool_tag_is_foreign() {
-        // Markers are pure functions of the provider config; a throwaway
-        // provider computes them without touching the scripted runner.
-        let markers = scripted_provider(Vec::new());
         let provider = scripted_provider(vec![
-            vgs_with_storage_tag(&markers),
-            thin_pool_check(vec![lv_entry("o3k-thin", "unrelated_tag", "twi-aotz--")]),
+            pvs_check(),
+            vgs_check(),
+            ScriptedResponse {
+                program: "lvs",
+                args: scripted_args(LVS_PROBE_ARGS),
+                response: ok_json(lvs_report(&[lv_entry(
+                    "o3k-thin",
+                    POOL_UUID,
+                    "unrelated_tag",
+                    "twi-aotz--",
+                )])),
+            },
         ]);
 
         let error = provider
@@ -2362,15 +4069,15 @@ mod tests {
 
     #[tokio::test]
     async fn duplicate_configured_thin_pools_are_foreign() {
-        let markers = scripted_provider(Vec::new());
-        let pool = lv_entry(
-            "o3k-thin",
-            &must_marker(markers.scope_marker("pool")),
-            "twi-aotz--",
-        );
+        let pool = lv_entry("o3k-thin", POOL_UUID, &pool_tags_default(), "twi-aotz--");
         let provider = scripted_provider(vec![
-            vgs_with_storage_tag(&markers),
-            thin_pool_check(vec![pool.clone(), pool]),
+            pvs_check(),
+            vgs_check(),
+            ScriptedResponse {
+                program: "lvs",
+                args: scripted_args(LVS_PROBE_ARGS),
+                response: ok_json(lvs_report(&[pool.clone(), pool])),
+            },
         ]);
 
         let error = provider
@@ -2384,14 +4091,19 @@ mod tests {
 
     #[tokio::test]
     async fn thin_pool_with_non_thin_lv_attr_is_foreign() {
-        let markers = scripted_provider(Vec::new());
         let provider = scripted_provider(vec![
-            vgs_with_storage_tag(&markers),
-            thin_pool_check(vec![lv_entry(
-                "o3k-thin",
-                &must_marker(markers.scope_marker("pool")),
-                "Vwi-aotz--",
-            )]),
+            pvs_check(),
+            vgs_check(),
+            ScriptedResponse {
+                program: "lvs",
+                args: scripted_args(LVS_PROBE_ARGS),
+                response: ok_json(lvs_report(&[lv_entry(
+                    "o3k-thin",
+                    POOL_UUID,
+                    &pool_tags_default(),
+                    "Vwi-aotz--",
+                )])),
+            },
         ]);
 
         let error = provider
@@ -2404,17 +4116,194 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn wrong_pv_vg_thin_pool_identity_and_membership_are_foreign() {
+        let foreign_pv_uuid = "zz0001-0002-0003-0004-0005-0006-000007";
+        let foreign_vg_uuid = "aa0001-0002-0003-0004-0005-0006-000007";
+        let foreign_pool_uuid = "pp0001-0002-0003-0004-0005-0006-000007";
+        let extra_pv = pvs_entry(
+            "/dev/vdc",
+            "cc0001-0002-0003-0004-0005-0006-000007",
+            "o3k-test-vg",
+        );
+        let extra_pool = lv_entry(
+            "foreign-thin",
+            "ff0001-0002-0003-0004-0005-0006-000007",
+            &pool_tags_default(),
+            "twi-aotz--",
+        );
+        let cases: Vec<(&str, Vec<ScriptedResponse>)> = vec![
+            (
+                "pv-uuid-mismatch",
+                vec![ScriptedResponse {
+                    program: "pvs",
+                    args: scripted_args(PVS_PROBE_ARGS),
+                    response: ok_json(pvs_report(&[pvs_entry(
+                        "/dev/vdb",
+                        foreign_pv_uuid,
+                        "o3k-test-vg",
+                    )])),
+                }],
+            ),
+            (
+                "duplicate-device-pv",
+                vec![ScriptedResponse {
+                    program: "pvs",
+                    args: scripted_args(PVS_PROBE_ARGS),
+                    response: ok_json(pvs_report(&[
+                        pvs_entry("/dev/vdb", PV_UUID, "o3k-test-vg"),
+                        pvs_entry("/dev/vdb", PV_UUID, "o3k-test-vg"),
+                    ])),
+                }],
+            ),
+            (
+                "extra-vg-member",
+                vec![ScriptedResponse {
+                    program: "pvs",
+                    args: scripted_args(PVS_PROBE_ARGS),
+                    response: ok_json(pvs_report(&[
+                        pvs_entry("/dev/vdb", PV_UUID, "o3k-test-vg"),
+                        extra_pv.clone(),
+                    ])),
+                }],
+            ),
+            (
+                "vg-uuid-mismatch",
+                vec![
+                    pvs_check(),
+                    ScriptedResponse {
+                        program: "vgs",
+                        args: scripted_args(VGS_PROBE_ARGS),
+                        response: ok_json(format!(
+                            r#"{{"report":[{{"vg":[{}]}}]}}"#,
+                            vgs_entry("o3k-test-vg", foreign_vg_uuid, &vg_tags_default())
+                        )),
+                    },
+                ],
+            ),
+            (
+                "pool-uuid-mismatch",
+                vec![
+                    pvs_check(),
+                    vgs_check(),
+                    ScriptedResponse {
+                        program: "lvs",
+                        args: scripted_args(LVS_PROBE_ARGS),
+                        response: ok_json(lvs_report(&[lv_entry(
+                            "o3k-thin",
+                            foreign_pool_uuid,
+                            &pool_tags_default(),
+                            "twi-aotz--",
+                        )])),
+                    },
+                ],
+            ),
+            (
+                "extra-thin-pool",
+                vec![
+                    pvs_check(),
+                    vgs_check(),
+                    ScriptedResponse {
+                        program: "lvs",
+                        args: scripted_args(LVS_PROBE_ARGS),
+                        response: ok_json(lvs_report(&[
+                            lv_entry("o3k-thin", POOL_UUID, &pool_tags_default(), "twi-aotz--"),
+                            extra_pool,
+                        ])),
+                    },
+                ],
+            ),
+            (
+                "missing-expected-thin-pool",
+                vec![
+                    pvs_check(),
+                    vgs_check(),
+                    ScriptedResponse {
+                        program: "lvs",
+                        args: scripted_args(LVS_PROBE_ARGS),
+                        response: ok_json(lvs_report(&[lv_entry(
+                            "foreign-thin",
+                            POOL_UUID,
+                            &pool_tags_default(),
+                            "twi-aotz--",
+                        )])),
+                    },
+                ],
+            ),
+            (
+                "forged-transaction-tag",
+                vec![
+                    pvs_check(),
+                    ScriptedResponse {
+                        program: "vgs",
+                        args: scripted_args(VGS_PROBE_ARGS),
+                        response: ok_json(format!(
+                            r#"{{"report":[{{"vg":[{}]}}]}}"#,
+                            vgs_entry(
+                                "o3k-test-vg",
+                                VG_UUID,
+                                &format!(
+                                    "{},{},{},{}",
+                                    storage_scope_marker(&config()),
+                                    transaction_tag(),
+                                    format_args!("o3k_tx_{}", "9".repeat(64)),
+                                    installation_tag(&config())
+                                )
+                            )
+                        )),
+                    },
+                ],
+            ),
+            (
+                "forged-installation-tag",
+                vec![
+                    pvs_check(),
+                    vgs_check(),
+                    ScriptedResponse {
+                        program: "lvs",
+                        args: scripted_args(LVS_PROBE_ARGS),
+                        response: ok_json(lvs_report(&[lv_entry(
+                            "o3k-thin",
+                            POOL_UUID,
+                            &format!(
+                                "{},{},{},{}",
+                                pool_scope_marker(&config()),
+                                transaction_tag(),
+                                format_args!("o3k_inst_{}", "8".repeat(64)),
+                                installation_tag(&config())
+                            ),
+                            "twi-aotz--",
+                        )])),
+                    },
+                ],
+            ),
+        ];
+        for (name, script) in cases {
+            let provider = scripted_provider(script);
+            let error = provider
+                .inspect_volume(&volume())
+                .await
+                .expect_err("scope mismatch must fail closed");
+            assert_eq!(
+                error,
+                StorageProviderError::ForeignResource,
+                "scope mismatch case {name}"
+            );
+            provider.runner.assert_consumed();
+        }
+    }
+
+    #[tokio::test]
     async fn owned_lv_with_valid_marker_but_wrong_name_is_foreign() {
         let markers = scripted_provider(Vec::new());
-        let provider = scripted_provider(vec![
-            vgs_with_storage_tag(&markers),
-            thin_pool_check(valid_scope_entries(&markers)),
-            owned_lv_select(vec![lv_entry(
-                "not-an-o3k-volume",
-                &must_marker(markers.volume_marker(volume().volume_id, "project-a")),
-                "Vwi-aotz--",
-            )]),
-        ]);
+        let marker = must_marker(markers.volume_marker(volume().volume_id, "project-a"));
+        let mut script = valid_scope_checks();
+        script.push(owned_lv_select(vec![lv_entry(
+            "not-an-o3k-volume",
+            LV_UUID,
+            &marker,
+            "Vwi-aotz--",
+        )]));
+        let provider = scripted_provider(script);
 
         let error = provider
             .inspect_volume(&volume())
@@ -2429,14 +4318,12 @@ mod tests {
     async fn duplicate_volume_markers_conflict() {
         let markers = scripted_provider(Vec::new());
         let marker = must_marker(markers.volume_marker(volume().volume_id, "project-a"));
-        let provider = scripted_provider(vec![
-            vgs_with_storage_tag(&markers),
-            thin_pool_check(valid_scope_entries(&markers)),
-            owned_lv_select(vec![
-                lv_entry("o3k-v-dup-a", &marker, "Vwi-aotz--"),
-                lv_entry("o3k-v-dup-b", &marker, "Vwi-aotz--"),
-            ]),
-        ]);
+        let mut script = valid_scope_checks();
+        script.push(owned_lv_select(vec![
+            lv_entry("o3k-v-dup-a", LV_UUID, &marker, "Vwi-aotz--"),
+            lv_entry("o3k-v-dup-b", POOL_UUID, &marker, "Vwi-aotz--"),
+        ]));
+        let provider = scripted_provider(script);
 
         let error = provider
             .inspect_volume(&volume())
@@ -2451,15 +4338,14 @@ mod tests {
     async fn conflicting_owner_tags_are_foreign() {
         let markers = scripted_provider(Vec::new());
         let marker = must_marker(markers.volume_marker(volume().volume_id, "project-a"));
-        let provider = scripted_provider(vec![
-            vgs_with_storage_tag(&markers),
-            thin_pool_check(valid_scope_entries(&markers)),
-            owned_lv_select(vec![lv_entry(
-                "o3k-v-00000000000000000000000000000007",
-                &format!("{marker},o3k_volume_owner_conflict"),
-                "Vwi-aotz--",
-            )]),
-        ]);
+        let mut script = valid_scope_checks();
+        script.push(owned_lv_select(vec![lv_entry(
+            "o3k-v-00000000000000000000000000000007",
+            LV_UUID,
+            &format!("{marker},o3k_volume_owner_conflict"),
+            "Vwi-aotz--",
+        )]));
+        let provider = scripted_provider(script);
         assert_eq!(
             provider.inspect_volume(&volume()).await,
             Err(StorageProviderError::Conflict)
@@ -2468,24 +4354,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn another_project_marker_is_not_found() {
+    async fn another_project_marker_is_foreign() {
         let markers = scripted_provider(Vec::new());
-        let provider = scripted_provider(vec![
-            vgs_with_storage_tag(&markers),
-            thin_pool_check(valid_scope_entries(&markers)),
-            owned_lv_select(vec![lv_entry(
-                "o3k-v-00000000000000000000000000000007",
-                &must_marker(markers.volume_marker(volume().volume_id, "project-b")),
-                "Vwi-aotz--",
-            )]),
-        ]);
+        let mut script = valid_scope_checks();
+        script.push(owned_lv_select(vec![lv_entry(
+            "o3k-v-00000000000000000000000000000007",
+            LV_UUID,
+            &must_marker(markers.volume_marker(volume().volume_id, "project-b")),
+            "Vwi-aotz--",
+        )]));
+        let provider = scripted_provider(script);
 
         let error = provider
             .inspect_volume(&volume())
             .await
             .expect_err("another project's marker must not resolve this volume");
 
-        assert_eq!(error, StorageProviderError::NotFound);
+        assert_eq!(error, StorageProviderError::ForeignResource);
         provider.runner.assert_consumed();
     }
 
@@ -2506,28 +4391,58 @@ mod tests {
                 .map(|byte| format!("{byte:02x}"))
                 .collect::<String>()
         );
-        let provider = scripted_provider(vec![
-            vgs_with_storage_tag(&markers),
-            thin_pool_check(valid_scope_entries(&markers)),
-            owned_lv_select(vec![lv_entry(
-                "o3k-v-00000000000000000000000000000007",
-                &public_marker,
-                "Vwi-aotz--",
-            )]),
-        ]);
+        let mut script = valid_scope_checks();
+        script.push(owned_lv_select(vec![lv_entry(
+            "o3k-v-00000000000000000000000000000007",
+            LV_UUID,
+            &public_marker,
+            "Vwi-aotz--",
+        )]));
+        let provider = scripted_provider(script);
 
         let error = provider
             .inspect_volume(&volume())
             .await
             .expect_err("public deterministic marker must not prove ownership");
-        assert_eq!(error, StorageProviderError::NotFound);
+        assert_eq!(error, StorageProviderError::ForeignResource);
+        provider.runner.assert_consumed();
+    }
+
+    #[tokio::test]
+    async fn forged_marker_delete_never_issues_lvremove() {
+        let markers = scripted_provider(Vec::new());
+        let forged_marker = format!("o3k_volume_owner_{}", "f".repeat(64));
+        let mut script = valid_scope_checks();
+        script.push(owned_lv_select(vec![lv_entry(
+            "o3k-v-00000000000000000000000000000007",
+            LV_UUID,
+            &forged_marker,
+            "Vwi-aotz--",
+        )]));
+        let provider = scripted_provider(script);
+        // Any lvremove call would panic in ScriptedRunner because it is not
+        // scripted; the result must be a read-only fail-closed rejection.
+        let error = provider
+            .delete_volume(&volume())
+            .await
+            .expect_err("forged marker must not authorize deletion");
+        assert_eq!(error, StorageProviderError::ForeignResource);
+        assert!(
+            markers
+                .volume_marker(volume().volume_id, "project-a")
+                .map(|marker| marker != forged_marker)
+                .unwrap_or(false)
+        );
         provider.runner.assert_consumed();
     }
 
     #[test]
     fn installation_identity_changes_every_ownership_marker() {
-        let first = LvmStorageProvider::with_runner(
-            config(),
+        let first_config = config();
+        let first_scope = valid_scope(&first_config);
+        let first = LvmStorageProvider::with_runner_and_scope(
+            first_config,
+            first_scope,
             ScriptedRunner {
                 calls: Mutex::new(Vec::new()),
                 script: Mutex::new(VecDeque::new()),
@@ -2536,8 +4451,10 @@ mod tests {
         .expect("valid config");
         let mut foreign_config = config();
         foreign_config.installation_id = "foreign-installation".to_owned();
-        let foreign = LvmStorageProvider::with_runner(
+        let foreign_scope = valid_scope(&foreign_config);
+        let foreign = LvmStorageProvider::with_runner_and_scope(
             foreign_config,
+            foreign_scope,
             ScriptedRunner {
                 calls: Mutex::new(Vec::new()),
                 script: Mutex::new(VecDeque::new()),
@@ -2554,11 +4471,11 @@ mod tests {
         );
         assert_eq!(
             must_marker(first.volume_marker(volume().volume_id, "project-a")),
-            "o3k_volume_owner_1098fbb51a6f62025f9022b49ea3cd36c39468a7b45273ebc7c88953850509c2"
+            "o3k_volume_owner_fff6710da295d68a608f0a8322c1f3794a8aae978751171364ef95415c076188"
         );
         assert_eq!(
             must_marker(first.scope_marker("storage")),
-            "o3k_storage_6662ae62cc4ee7869250669f8912d13ef1a867b6e2f80d18e04329f446731d90"
+            "o3k_storage_9526ce2fd7c2f45cf9f1b5b30d125893ccf62ae80b0093934fde2503b8a6be06"
         );
     }
 }

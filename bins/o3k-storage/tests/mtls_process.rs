@@ -1,5 +1,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use ed25519_dalek::{Signer, SigningKey};
+use hmac::{Hmac, Mac};
 use o3k_controller_protocol::storage::{
     StorageCommand, storage_executor_client::StorageExecutorClient,
 };
@@ -8,14 +10,15 @@ use o3k_domain::{
     StorageOperationState, StorageVolumeCommandPayload, VolumeId,
 };
 use o3k_storage::{StorageJournal, storage_payload_fingerprint};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     net::TcpListener,
     os::unix::fs::{MetadataExt, PermissionsExt},
     os::unix::process::CommandExt,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tempfile::TempDir;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity};
@@ -180,43 +183,234 @@ fn certs() -> (TempDir, String) {
     (root, "spiffe://o3k/controller".into())
 }
 
-fn storage_identity(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
-    let key = root.join("ownership.key");
-    fs::write(
-        &key,
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    )
-    .unwrap();
-    let mut key_permissions = fs::metadata(&key).unwrap().permissions();
-    key_permissions.set_mode(0o600);
-    fs::set_permissions(&key, key_permissions).unwrap();
-    if fs::metadata(&key).unwrap().uid() != 0 {
-        let status = Command::new("sudo")
-            .args(["-n", "chown", "root:root"])
-            .arg(&key)
-            .status()
-            .expect("sudo chown ownership key");
-        assert!(status.success(), "sudo chown ownership key failed");
-    }
+const TEST_INSTALLATION_ID: &str = "00000000-0000-4000-8000-000000000001";
+const TEST_SITE_ID: &str = "00000000-0000-4000-8000-000000000002";
+const TEST_RELEASE_DIGEST: &str =
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const TEST_OWNERSHIP_SECRET: &str =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const TEST_PV_UUID: &str = "pv0001-0002-0003-0004-0005-0006-000007";
+const TEST_VG_UUID: &str = "vg0001-0002-0003-0004-0005-0006-000007";
+const TEST_POOL_UUID: &str = "po0001-0002-0003-0004-0005-0006-000007";
+const TEST_TRANSACTION_ID: &str =
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-    let installation = root.join("installation.json");
-    fs::write(
-        &installation,
-        r#"{"payload":{"installation_id":"00000000-0000-4000-8000-000000000001"}}"#,
-    )
-    .unwrap();
-    let mut installation_permissions = fs::metadata(&installation).unwrap().permissions();
-    installation_permissions.set_mode(0o600);
-    fs::set_permissions(&installation, installation_permissions).unwrap();
-    if fs::metadata(&installation).unwrap().uid() != 0 {
-        let status = Command::new("sudo")
-            .args(["-n", "chown", "root:root"])
-            .arg(&installation)
-            .status()
-            .expect("sudo chown installation identity");
-        assert!(status.success(), "sudo chown installation identity failed");
+struct SecureDir(PathBuf);
+
+impl Drop for SecureDir {
+    fn drop(&mut self) {
+        let _ = Command::new("sudo")
+            .args(["-n", "rm", "-rf", "--"])
+            .arg(&self.0)
+            .status();
     }
-    (key, installation)
+}
+
+fn root_command(program: &str, args: &[&str]) {
+    let status = if fs::metadata("/proc/self").unwrap().uid() == 0 {
+        Command::new(program).args(args).status()
+    } else {
+        Command::new("sudo")
+            .args(["-n", program])
+            .args(args)
+            .status()
+    }
+    .expect("privileged helper command");
+    assert!(status.success(), "{program} {args:?} failed");
+}
+
+fn secure_dir() -> SecureDir {
+    let suffix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = PathBuf::from(format!(
+        "/run/o3k-storage-test-{}-{suffix}",
+        std::process::id()
+    ));
+    if fs::metadata("/proc/self").unwrap().uid() == 0 {
+        fs::create_dir(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        root_command("chown", &["root:root", path.to_str().unwrap()]);
+    } else {
+        root_command(
+            "install",
+            &[
+                "-d",
+                "-m",
+                "0700",
+                "-o",
+                "root",
+                "-g",
+                "root",
+                path.to_str().unwrap(),
+            ],
+        );
+    }
+    SecureDir(path)
+}
+
+fn install_root_file(source: &Path, destination: &Path, mode: &str, group: &str) {
+    if fs::metadata("/proc/self").unwrap().uid() == 0 {
+        fs::copy(source, destination).unwrap();
+        let metadata = fs::metadata(destination).unwrap();
+        let mut permissions = metadata.permissions();
+        permissions.set_mode(u32::from_str_radix(mode, 8).unwrap());
+        fs::set_permissions(destination, permissions).unwrap();
+        root_command(
+            "chown",
+            &[&format!("root:{group}"), destination.to_str().unwrap()],
+        );
+    } else {
+        root_command(
+            "install",
+            &[
+                "-m",
+                mode,
+                "-o",
+                "root",
+                "-g",
+                group,
+                source.to_str().unwrap(),
+                destination.to_str().unwrap(),
+            ],
+        );
+    }
+}
+
+fn scope_marker(kind: &str) -> String {
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(TEST_OWNERSHIP_SECRET.as_bytes()).expect("test key");
+    mac.update(TEST_INSTALLATION_ID.as_bytes());
+    mac.update(&[0]);
+    mac.update(b"o3k");
+    mac.update(&[0]);
+    mac.update(kind.as_bytes());
+    mac.update(&[0]);
+    let hex = mac
+        .finalize()
+        .into_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!("o3k_{kind}_{hex}")
+}
+
+fn ensure_o3k_group() {
+    // The installed provider projection posture is root:o3k 0640. CI runners
+    // do not pre-provision the installed service group, so create it
+    // idempotently before staging the fixture.
+    let status = if fs::metadata("/proc/self").unwrap().uid() == 0 {
+        Command::new("sh")
+            .args([
+                "-c",
+                "getent group o3k >/dev/null 2>&1 || groupadd --system o3k",
+            ])
+            .status()
+    } else {
+        Command::new("sudo")
+            .args([
+                "-n",
+                "sh",
+                "-c",
+                "getent group o3k >/dev/null 2>&1 || groupadd --system o3k",
+            ])
+            .status()
+    }
+    .expect("ensure o3k group");
+    assert!(status.success(), "ensure o3k group failed");
+}
+
+fn storage_identity(certs_root: &Path) -> (SecureDir, PathBuf, PathBuf) {
+    ensure_o3k_group();
+    let secure = secure_dir();
+    let staging = certs_root.join("staging");
+    fs::create_dir_all(&staging).unwrap();
+
+    let key = secure.0.join("ownership.key");
+    let staged_key = staging.join("ownership.key");
+    fs::write(&staged_key, TEST_OWNERSHIP_SECRET).unwrap();
+    install_root_file(&staged_key, &key, "0600", "root");
+
+    let payload = serde_json::json!({
+        "format": "o3k-installation-identity-v1",
+        "profile": "early-access-v1",
+        "authority": "installation-local",
+        "backend": "postgresql",
+        "installation_id": TEST_INSTALLATION_ID,
+        "site_id": TEST_SITE_ID,
+        "release_version": "v0.4.1",
+        "release_artifact_sha256": TEST_RELEASE_DIGEST,
+        "data_root": "/var/lib/o3k",
+        "config_root": "/etc/o3k",
+        "data_root_device": 1,
+        "data_root_inode": 2,
+        "config_root_device": 1,
+        "config_root_inode": 3,
+    });
+    let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+    let canonical = serde_jcs::to_vec(&payload).unwrap();
+    let signature = signing_key.sign(&canonical);
+    let envelope = serde_json::json!({
+        "payload": payload,
+        "verification_key": hex::encode(signing_key.verifying_key().to_bytes()),
+        "signature": hex::encode(signature.to_bytes()),
+    });
+    let installation = secure.0.join("installation-identity.json");
+    let staged_installation = staging.join("installation-identity.json");
+    fs::write(&staged_installation, serde_json::to_vec(&envelope).unwrap()).unwrap();
+    install_root_file(&staged_installation, &installation, "0644", "root");
+    let trust_anchor = secure.0.join("installation-local.key");
+    let staged_trust_anchor = staging.join("installation-local.key");
+    fs::write(&staged_trust_anchor, signing_key.verifying_key().to_bytes()).unwrap();
+    install_root_file(&staged_trust_anchor, &trust_anchor, "0644", "root");
+
+    let installation_tag = format!(
+        "o3k_inst_{}",
+        Sha256::digest(TEST_INSTALLATION_ID.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    let scope = serde_json::json!({
+        "schema": "o3k-storage-scope-v1",
+        "transaction_id": TEST_TRANSACTION_ID,
+        "installation_id": TEST_INSTALLATION_ID,
+        "site_id": TEST_SITE_ID,
+        "release_artifact_sha256": TEST_RELEASE_DIGEST,
+        "device": {
+            "path": "/dev/vdb",
+            "dev_t": "8:16",
+            "sysfs_path": "/sys/devices/pci0000:00/0000:00:02.0/virtio0/block/vdb",
+            "identity_kind": "ID_SERIAL",
+            "identity_value": "TESTDISK0001",
+        },
+        "pv": {"name": "/dev/vdb", "uuid": TEST_PV_UUID, "vg_uuid": TEST_VG_UUID},
+        "volume_group": {
+            "name": "test-vg",
+            "uuid": TEST_VG_UUID,
+            "type": "vg",
+            "pv_count": 1,
+        },
+        "thin_pool": {
+            "name": "test-pool",
+            "uuid": TEST_POOL_UUID,
+            "vg_uuid": TEST_VG_UUID,
+            "type": "thin-pool",
+        },
+        "markers": {
+            "storage_scope": scope_marker("storage"),
+            "pool_scope": scope_marker("pool"),
+            "transaction_tag": format!("o3k_tx_{TEST_TRANSACTION_ID}"),
+            "installation_tag": installation_tag,
+        },
+        "membership": {"sole_pv": true, "sole_thin_pool": true},
+    });
+    let scope_file = secure.0.join("o3k-storage-scope-v1.json");
+    let staged_scope = staging.join("o3k-storage-scope-v1.json");
+    fs::write(&staged_scope, serde_json::to_vec(&scope).unwrap()).unwrap();
+    install_root_file(&staged_scope, &scope_file, "0640", "o3k");
+    (secure, key, installation)
 }
 
 fn storage_executor_command(
@@ -441,7 +635,7 @@ fn valid_command(
 #[tokio::test]
 async fn process_executor_enforces_ca_signed_client_certificates() {
     let (root, _) = certs();
-    let (ownership_key, installation_id) = storage_identity(root.path());
+    let (_secure, ownership_key, installation_id) = storage_identity(root.path());
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -508,7 +702,7 @@ async fn process_executor_enforces_ca_signed_client_certificates() {
 #[tokio::test]
 async fn process_executor_replays_succeeded_command_without_remutation() {
     let (root, _) = certs();
-    let (ownership_key, installation_id) = storage_identity(root.path());
+    let (_secure, ownership_key, installation_id) = storage_identity(root.path());
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -595,7 +789,7 @@ async fn process_executor_replays_succeeded_command_without_remutation() {
 #[tokio::test]
 async fn process_executor_rejects_conflicting_and_stale_duplicate_commands() {
     let (root, _) = certs();
-    let (ownership_key, installation_id) = storage_identity(root.path());
+    let (_secure, ownership_key, installation_id) = storage_identity(root.path());
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()

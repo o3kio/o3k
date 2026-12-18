@@ -47,6 +47,8 @@ jobs:
           bash scripts/lvm-testlab-profile.sh provision
       - name: Build LVM provider smoke gate
         run: cargo build -p o3k-storage --example lvm-provider-smoke
+      - name: Build LVM provider volume helper
+        run: cargo build -p o3k-storage --example lvm-provider-volume
       - name: Run LVM provider lifecycle and cleanup evidence
         env:
           O3K_LVM_RUN_ID: ${{ github.run_id }}
@@ -58,12 +60,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p target/lvm-provider-artifacts
-          sudo -n env \
-            O3K_LVM_VOLUME_GROUP="${O3K_LVM_VOLUME_GROUP}" \
-            O3K_LVM_THIN_POOL="${O3K_LVM_THIN_POOL}" \
-            O3K_LVM_PROVIDER_NAMESPACE="${O3K_LVM_PROVIDER_NAMESPACE}" \
-            O3K_LVM_HOST_ID="${O3K_LVM_HOST_ID}" \
-            target/debug/examples/lvm-provider-smoke \
+          sudo -n --preserve-env=PATH,CARGO_HOME,O3K_LVM_RUN_ID,O3K_LVM_STATE_BASE,O3K_LVM_PROVIDER_NAMESPACE,O3K_LVM_VOLUME_GROUP,O3K_LVM_THIN_POOL,O3K_LVM_HOST_ID \
+            env O3K_LVM_SMOKE_BINARY="${GITHUB_WORKSPACE}/target/debug/examples/lvm-provider-smoke" \
+            bash scripts/lvm-provider-gate.sh \
             | tee target/lvm-provider-artifacts/lvm-provider-smoke.json >/dev/null
           python3 - target/lvm-provider-artifacts/lvm-provider-smoke.json "${GITHUB_SHA}" <<'PY'
           import json, sys
@@ -75,6 +74,34 @@ jobs:
           value["source_commit"] = source_commit
           json.dump(value, open(path, "w", encoding="utf-8"), indent=2, sort_keys=True)
           open(path, "a", encoding="utf-8").write("\n")
+          PY
+      - name: Run foreign-ownership category falsification
+        env:
+          O3K_LVM_RUN_ID: ${{ github.run_id }}
+          O3K_LVM_STATE_BASE: /var/lib/o3k-lvm-testlab
+          O3K_LVM_PROVIDER_NAMESPACE: testlab-${{ github.run_id }}
+          O3K_LVM_VOLUME_GROUP: o3k-lvm-${{ steps.runner.outputs.run_slug }}
+          O3K_LVM_THIN_POOL: o3k-thin-${{ steps.runner.outputs.run_slug }}
+        run: |
+          set -euo pipefail
+          sudo -n --preserve-env=PATH,CARGO_HOME,O3K_LVM_RUN_ID,O3K_LVM_STATE_BASE,O3K_LVM_PROVIDER_NAMESPACE,O3K_LVM_VOLUME_GROUP,O3K_LVM_THIN_POOL \
+            env O3K_LVM_VOLUME_BINARY="${GITHUB_WORKSPACE}/target/debug/examples/lvm-provider-volume" \
+            bash scripts/lvm-foreign-category-gate.sh
+      - name: Assert foreign-ownership rejection categories
+        run: |
+          python3 - target/lvm-provider-artifacts/lvm-foreign-categories.json <<'PY'
+          import json, sys
+          path, = sys.argv[1:]
+          value = json.load(open(path, encoding="utf-8"))
+          assert value["artifact_type"] == "lvm-foreign-categories", value
+          assert value["status"] == "passed", value
+          assert value["foreign_mutations"] == 0, value
+          assert value["allowed_categories"] == ["foreign_resource", "conflict", "unavailable"], value
+          categories = {case["label"]: case["category"] for case in value["cases"]}
+          assert categories["wrong-installation"] == "foreign_resource", value
+          assert categories["wrong-device-path"] == "unavailable", value
+          assert set(categories.values()) <= set(value["allowed_categories"]), value
+          assert len(categories) >= 2, value
           PY
       - name: Tear down disposable tagged LVM profile
         if: always()
@@ -92,4 +119,7 @@ jobs:
         with:
           name: lvm-provider-evidence
           if-no-files-found: warn
-          path: target/lvm-provider-artifacts/lvm-provider-smoke.json
+          path: |
+            target/lvm-provider-artifacts/lvm-provider-smoke.json
+            target/lvm-provider-artifacts/lvm-foreign-categories.json
+            target/lvm-provider-artifacts/lvm-foreign-*.json

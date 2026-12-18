@@ -157,11 +157,23 @@ ea_guest_wait_ssh() {
 ea_guest_prepare_storage() {
   : "${remote[*]:?}" "${storage_vg:?}" "${storage_pool:?}" "${root:?}"
   "${remote[@]}" 'sudo -n cloud-init status --wait && sudo -n test -e /dev/kvm'
-  "${remote[@]}" "sudo -n pvcreate --force --yes /dev/vdb && sudo -n vgcreate '$storage_vg' /dev/vdb && sudo -n lvcreate --yes --type thin-pool -L 14G -n '$storage_pool' '$storage_vg'"
-  foreign_vg="o3k-foreign-${name//[^A-Za-z0-9]/}"
-  foreign_db="o3k_foreign_${name//[^A-Za-z0-9]/}"
-  "${remote[@]}" "sudo -n pvcreate --force --yes /dev/vdc && sudo -n vgcreate '$foreign_vg' /dev/vdc && sudo -n lvcreate --yes -L 256M -n sentinel '$foreign_vg' && sudo -n dd if=/dev/urandom of=/dev/$foreign_vg/sentinel bs=1M count=8 status=none && sudo -n -u postgres createdb '$foreign_db' && sudo -n -u postgres psql -d '$foreign_db' -v ON_ERROR_STOP=1 -Atqc \"create table sentinel(value text); insert into sentinel values ('$name');\""
-  "${remote[@]}" "set -e; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d postgres -Atqc \"select datname||'|'||pg_get_userbyid(datdba) from pg_database where datname='$foreign_db'\"; sudo -n -u postgres pg_dump -d '$foreign_db' | sha256sum; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$root/foreign-before.txt"
+  # /dev/vdb is the installer-selected dedicated blank whole disk.  Never
+  # pre-create a PV/VG/thin pool here: the authenticated installer owns the
+  # single LVM transaction and requires the selected disk to remain blank.
+  local device=/dev/vdb
+  "${remote[@]}" "sudo -n bash -s" <<'REMOTE_BLANK' || return 1
+set -euo pipefail
+test -b /dev/vdb
+test "$(readlink -f -- /dev/vdb)" = /dev/vdb
+test "$(lsblk -nrpo TYPE -- /dev/vdb)" = disk
+test "$(lsblk -nrpo NAME -- /dev/vdb | wc -l)" -eq 1
+set +e
+output="$(blkid --probe --output export -- /dev/vdb 2>/dev/null)"
+rc=$?
+set -e
+test "$rc" -eq 2
+test -z "$output"
+REMOTE_BLANK
 }
 
 ea_guest_admit_artifact() {
@@ -185,15 +197,76 @@ set -u
 printf '%s\n' 'evidence-format=ea-installer-boundary-v2'
 printf 'artifact_sha256='; sha256sum "$HOME/o3k-ea-1268/artifact" | awk '{print $1}'
 printf 'manifest_sha256='; sha256sum "$HOME/o3k-ea-1268/bundle/manifest.json" 2>/dev/null | awk '{print $1}' || true
-for path in /usr/local/share/o3k/.o3k-install-transaction /usr/local/share/o3k/.o3k-installed /usr/local/share/o3k/release-manifest.json /etc/o3k/installation-identity.json /etc/o3k/storage/o3k-storage.env; do
-  test -f "$path" && { stat -c '%n %F %s %a %U:%G' "$path"; sha256sum "$path"; } || printf 'absent %s\n' "$path"
+for path in /usr/local/share/o3k/.o3k-install-transaction /usr/local/share/o3k/.o3k-installed /usr/local/share/o3k/release-manifest.json /etc/o3k/installation-identity.json /etc/o3k/installation-local.key /etc/o3k/storage/ownership.key /etc/o3k/storage/o3k-storage.env /etc/o3k/storage/o3k-storage-scope-v1.json /etc/o3k/.o3k-config-files /etc/o3k/storage/.transaction/o3k-storage-transaction /etc/o3k/storage/.transaction/o3k-storage-transaction.lock; do
+  if test -f "$path" && ! test -L "$path"; then
+    printf 'posture %s ' "$path"
+    stat -c '%F %s %a %U:%G' "$path"
+    sha256sum "$path"
+  else
+    printf 'absent %s\n' "$path"
+  fi
 done
+if test -d /etc/o3k/storage/.transaction && ! test -L /etc/o3k/storage/.transaction; then
+  printf 'posture_dir %s ' /etc/o3k/storage/.transaction
+  stat -c '%F %s %a %U:%G' /etc/o3k/storage/.transaction
+else
+  printf 'posture_dir %s absent\n' /etc/o3k/storage/.transaction
+fi
+if test -f /etc/o3k/storage/o3k-storage-scope-v1.json && ! test -L /etc/o3k/storage/o3k-storage-scope-v1.json; then
+  printf '%s\n' 'storage_scope_projection_begin'
+  python3 - <<'PY'
+import json
+value = json.load(open('/etc/o3k/storage/o3k-storage-scope-v1.json', encoding='utf-8'))
+print(json.dumps(value, sort_keys=True, separators=(',', ':')))
+PY
+  printf '%s\n' 'storage_scope_projection_end'
+fi
+if test -f /etc/o3k/storage/.transaction/o3k-storage-transaction && ! test -L /etc/o3k/storage/.transaction/o3k-storage-transaction; then
+  printf '%s\n' 'storage_transaction_record_begin'
+  sed -n '1,120p' /etc/o3k/storage/.transaction/o3k-storage-transaction
+  printf '%s\n' 'storage_transaction_record_end'
+fi
+if test -f /etc/o3k/installation-identity.json && ! test -L /etc/o3k/installation-identity.json; then
+  printf '%s\n' 'installation_identity_begin'
+  python3 - <<'PY'
+import json
+value = json.load(open('/etc/o3k/installation-identity.json', encoding='utf-8'))
+print(json.dumps(value, sort_keys=True, separators=(',', ':')))
+PY
+  printf '%s\n' 'installation_identity_end'
+fi
 printf '%s\n' migration_rows_begin
 sudo -n -u postgres psql -d o3k -Atqc 'select version,description,success from _sqlx_migrations order by version'
 printf '%s\n' migration_rows_end
 printf 'migration_status='; sudo -n -u postgres psql -d o3k -Atqc 'select count(*) from _sqlx_migrations' | grep -Eq '^[1-9]' && echo 0 || echo 1
 if curl -fsS --max-time 5 http://127.0.0.1:18080/healthz >/dev/null 2>&1; then echo api_readiness_status=0; else echo api_readiness_status=1; fi
+if test -f /etc/o3k/installation-identity.json && ! test -L /etc/o3k/installation-identity.json; then
+  python3 - <<'PY'
+import json
+v=json.load(open('/etc/o3k/installation-identity.json', encoding='utf-8'))
+payload=v.get('payload', {})
+print('observed_installation_id=' + str(payload.get('installation_id', '')))
+print('observed_site_id=' + str(payload.get('site_id', '')))
+print('observed_identity_artifact_sha256=' + str(payload.get('release_artifact_sha256', '')))
+PY
+fi
 printf '%s\n' storage_scope_begin
-grep -E '^O3K_STORAGE_(VOLUME_GROUP|THIN_POOL)=' /etc/o3k/storage/o3k-storage.env 2>/dev/null || true
+grep -E '^O3K_STORAGE_(VOLUME_GROUP|THIN_POOL|NAMESPACE|INSTALLATION_ID_FILE)=' /etc/o3k/storage/o3k-storage.env 2>/dev/null || true
+printf '%s\n' storage_scope_end
+if test -f /etc/o3k/installation-identity.json && test -f /etc/o3k/storage/ownership.key; then
+  python3 - <<'PY'
+import hashlib, hmac, json
+v=json.load(open('/etc/o3k/installation-identity.json', encoding='utf-8'))
+i=v.get('payload', {}).get('installation_id', '')
+k=open('/etc/o3k/storage/ownership.key','rb').read().strip()
+env=dict(line.rstrip('\n').split('=',1) for line in open('/etc/o3k/storage/o3k-storage.env', encoding='utf-8') if '=' in line)
+n=env.get('O3K_STORAGE_NAMESPACE', '')
+if len(k) != 64 or not i or not n: raise SystemExit(1)
+for kind, prefix in [('storage','o3k_storage_'),('pool','o3k_pool_')]:
+ print('expected_'+kind+'_tag='+prefix+hmac.new(k, (i+'\0'+n+'\0'+kind+'\0').encode(), hashlib.sha256).hexdigest())
+PY
+fi
+printf 'observed_vg_tags='; vgs --noheadings --options tags --select "vg_name=${O3K_LVM_VOLUME_GROUP:-}" 2>/dev/null | tr -d '[:space:]' || true; printf '\n'
+printf 'observed_pool_tags='; lvs --noheadings --options tags --select "vg_name=${O3K_LVM_VOLUME_GROUP:-} && lv_name=${O3K_LVM_THIN_POOL:-}" 2>/dev/null | tr -d '[:space:]' || true; printf '\n'
 REMOTE_STATE
 }

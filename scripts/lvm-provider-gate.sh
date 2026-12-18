@@ -10,13 +10,30 @@ mkdir -p -- "${ARTIFACT_DIR}"
 OUTPUT="${ARTIFACT_DIR}/lvm-provider-smoke.json"
 rm -f -- "${OUTPUT}"
 
-: "${O3K_LVM_VOLUME_GROUP:?O3K_LVM_VOLUME_GROUP is required}"
-: "${O3K_LVM_THIN_POOL:?O3K_LVM_THIN_POOL is required}"
-: "${O3K_LVM_PROVIDER_NAMESPACE:?O3K_LVM_PROVIDER_NAMESPACE is required}"
 : "${O3K_LVM_HOST_ID:?O3K_LVM_HOST_ID is required}"
+: "${O3K_LVM_RUN_ID:?O3K_LVM_RUN_ID is required}"
 
-cargo run --quiet --manifest-path "${ROOT_DIR}/Cargo.toml" \
-    -p o3k-storage --example lvm-provider-smoke >"${OUTPUT}"
+if [[ -z "${O3K_LVM_SCOPE_FILE:-}" ]]; then
+    # The profile owns the disposable installation identity, ownership key,
+    # transaction record, and provider scope projection. Never synthesize a
+    # second authority for the component gate.
+    eval "$(bash "${ROOT_DIR}/scripts/lvm-testlab-profile.sh" env)"
+fi
+for required in O3K_LVM_VOLUME_GROUP O3K_LVM_THIN_POOL O3K_LVM_PROVIDER_NAMESPACE \
+    O3K_LVM_OWNERSHIP_SECRET O3K_LVM_INSTALLATION_ID O3K_LVM_SITE_ID \
+    O3K_LVM_RELEASE_ARTIFACT_SHA256 O3K_LVM_SCOPE_FILE; do
+    [[ -n "${!required:-}" ]] || { echo "missing required LVM provider input: ${required}" >&2; exit 2; }
+done
+export O3K_LVM_VOLUME_GROUP O3K_LVM_THIN_POOL O3K_LVM_PROVIDER_NAMESPACE \
+    O3K_LVM_OWNERSHIP_SECRET O3K_LVM_INSTALLATION_ID O3K_LVM_SITE_ID \
+    O3K_LVM_RELEASE_ARTIFACT_SHA256 O3K_LVM_SCOPE_FILE O3K_LVM_HOST_ID
+
+if [[ -n "${O3K_LVM_SMOKE_BINARY:-}" ]]; then
+    "${O3K_LVM_SMOKE_BINARY}" >"${OUTPUT}"
+else
+    cargo run --quiet --manifest-path "${ROOT_DIR}/Cargo.toml" \
+        -p o3k-storage --example lvm-provider-smoke >"${OUTPUT}"
+fi
 
 python3 - "${OUTPUT}" <<'PY'
 import json, sys

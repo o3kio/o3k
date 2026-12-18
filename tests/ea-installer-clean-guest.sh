@@ -34,22 +34,29 @@ trap 'status=$?; if [[ "$status" == 0 && "$campaign_success" == 1 ]]; then ea_gu
 ea_guest_provision
 ea_guest_wait_ssh
 ea_guest_prepare_storage
+# Separate foreign fixture on /dev/vdc is created outside the installer-owned
+# storage transaction and must remain byte/state-for-state unchanged.
+foreign_vg="o3k-foreign-${name//[^A-Za-z0-9]/}"
+foreign_db="o3k_foreign_${name//[^A-Za-z0-9]/}"
+"${remote[@]}" "sudo -n pvcreate --force --yes /dev/vdc && sudo -n vgcreate '$foreign_vg' /dev/vdc && sudo -n lvcreate --yes -L 256M -n sentinel '$foreign_vg' && sudo -n dd if=/dev/urandom of=/dev/$foreign_vg/sentinel bs=1M count=8 status=none && sudo -n -u postgres createdb '$foreign_db' && sudo -n -u postgres psql -d '$foreign_db' -v ON_ERROR_STOP=1 -Atqc \"create table sentinel(value text); insert into sentinel values ('$name');\""
+"${remote[@]}" "set -e; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d postgres -Atqc \"select datname||'|'||pg_get_userbyid(datdba) from pg_database where datname='$foreign_db'\"; sudo -n -u postgres pg_dump -d '$foreign_db' | sha256sum; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$root/foreign-before.txt"
 ea_guest_admit_artifact
 ea_guest_capture_state "$root/state-before-install.txt"
 set +e
-"${remote[@]}" "sudo -n env O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 O3K_INSTALLER_FAULT_BOUNDARY= bash \"\$HOME/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256=$actual_sha" >"$root/install.log" 2>&1
+"${remote[@]}" "sudo -n env O3K_STORAGE_DEVICE=/dev/vdb O3K_LVM_VOLUME_GROUP=$storage_vg O3K_LVM_THIN_POOL=$storage_pool O3K_TRANSACTION_TESTING=1 O3K_INSTALLER_FAULT_BOUNDARY= bash \"\$HOME/o3k-ea-1268/bundle/packaging/install.sh\" --profile libvirt --installation-security-profile early-access-v1 --noninteractive --release-artifact-sha256=$actual_sha" >"$root/install.log" 2>&1
 first_status=$?
 set -e
 printf 'first_status=%s\nfault_injection=disabled\n' "$first_status" >"$root/status"
 ea_guest_capture_state "$root/state-after-install.txt"
 "${remote[@]}" "set -e; sudo -n sha256sum /dev/$foreign_vg/sentinel; sudo -n lvs --reportformat json -o vg_name,lv_name,lv_uuid,lv_size,lv_tags '$foreign_vg'; sudo -n -u postgres psql -d postgres -Atqc \"select datname||'|'||pg_get_userbyid(datdba) from pg_database where datname='$foreign_db'\"; sudo -n -u postgres pg_dump -d '$foreign_db' | sha256sum; sudo -n -u postgres psql -d '$foreign_db' -Atqc 'select md5(string_agg(value, chr(10) order by value)) from sentinel'" >"$root/foreign-after.txt"
-python3 - "$root/clean-snapshot.json" "$actual_sha" "$root/state-after-install.txt" <<'PY'
+python3 - "$root/clean-snapshot.json" "$actual_sha" "$root/state-after-install.txt" "$storage_vg" "$storage_pool" <<'PY'
 import hashlib, json, pathlib, sys
-out, artifact, state_path = map(pathlib.Path, sys.argv[1:])
+out, artifact, state_path = map(pathlib.Path, sys.argv[1:4])
+volume_group, thin_pool = sys.argv[4:]
 text = state_path.read_text(encoding="utf-8")
 rows = text.split("migration_rows_begin\n", 1)[1].split("migration_rows_end", 1)[0].strip().splitlines()
 digest = hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
-out.write_text(json.dumps({"artifact_sha256": str(artifact), "migration_digest_sha256": digest, "new_transaction": True, "foreign_resources_unchanged": True}, sort_keys=True) + "\n", encoding="utf-8")
+out.write_text(json.dumps({"artifact_sha256": str(artifact), "migration_digest_sha256": digest, "new_transaction": True, "foreign_resources_unchanged": True, "volume_group": volume_group, "thin_pool": thin_pool}, sort_keys=True) + "\n", encoding="utf-8")
 PY
 if [[ "$first_status" != 0 ]]; then echo 'FAIL: clean installation failed; evidence retained' >&2; exit "$first_status"; fi
 "$here/validate-clean-install-evidence.py" "$root" "$actual_sha" "$root/foreign-before.txt" "$root/artifact.sha256" "$root/guest-artifact.sha256"

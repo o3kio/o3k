@@ -4,6 +4,8 @@ import json
 import pathlib
 import sys
 
+from validate_storage_ownership_evidence import EvidenceError, validate_ownership_state
+
 if len(sys.argv) != 6:
     raise SystemExit(2)
 root = pathlib.Path(sys.argv[1])
@@ -76,7 +78,9 @@ absolute_owned_paths = {
     "/etc/o3k/admin-openrc", "/etc/o3k/clouds.yaml",
     "/etc/o3k/.o3k-config-files", "/etc/o3k/installation-identity.json",
     "/etc/o3k/installation-local.key", "/etc/o3k/storage/ownership.key",
-    "/etc/o3k/storage/o3k-storage.env", "/etc/o3k/storage/controller-client.pem",
+    "/etc/o3k/storage/o3k-storage.env",
+    "/etc/o3k/storage/o3k-storage-scope-v1.json",
+    "/etc/o3k/storage/controller-client.pem",
     "/etc/o3k/storage/controller-client-key.pem",
     "/etc/systemd/system/o3k-storage.service.d/lvm-devices.conf",
     "/usr/local/libexec/o3k-sync-storage-epoch", "/etc/sudoers.d/o3k-sync-storage-epoch",
@@ -92,6 +96,8 @@ def owned_path_is_safe(path):
             and (path.startswith("bin/") or path.startswith("share/o3k/")))
 if not isinstance(paths, list) or len(paths) != len(set(paths)) or any(not owned_path_is_safe(path) for path in paths):
     raise SystemExit("transaction owned-path set is malformed")
+if "/etc/o3k/storage/o3k-storage-scope-v1.json" not in paths:
+    raise SystemExit("transaction owned-path set omits the storage scope projection")
 if data["migrations"].get("status") != "complete" or not data["migrations"].get("applied"):
     raise SystemExit("migration evidence incomplete")
 rows = data["migrations"]["applied"]
@@ -157,4 +163,13 @@ if expected_vg not in data["storage_ownership"].get("vg_tags", "").split(","):
     raise SystemExit("VG tag does not match derived authenticated scope")
 if expected_pool not in data["storage_ownership"].get("pool_tags", "").split(","):
     raise SystemExit("thin-pool tag does not match derived authenticated scope")
+try:
+    validate_ownership_state(
+        after_text,
+        expected_artifact,
+        transaction["storage_vg"],
+        transaction["storage_thin_pool"],
+    )
+except EvidenceError as error:
+    raise SystemExit(f"storage ownership evidence invalid: {error}")
 print("PASS")

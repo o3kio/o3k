@@ -249,8 +249,12 @@ if [[ $PURGE -eq 1 ]]; then
     CONFIG_FILE_LEDGER="$CONFIG_DIR/.o3k-config-files"
     config_file_unverified=false
     config_file_owned() {
-      local relative="$1" target="$CONFIG_DIR/$1" expected actual
+      local relative="$1" target="$CONFIG_DIR/$1" expected actual row marker parent
       [[ -f "$CONFIG_FILE_LEDGER" && ! -L "$CONFIG_FILE_LEDGER" ]] || return 1
+      if [[ "$relative" == */* ]]; then
+        parent="$CONFIG_DIR/${relative%%/*}"
+        [[ -d "$parent" && ! -L "$parent" ]] || return 1
+      fi
       [[ -f "$target" && ! -L "$target" ]] || return 1
       row="$(awk -F $'\t' -v key="$relative" \
         '$2 == key { print $1 "\t" $3; exit }' "$CONFIG_FILE_LEDGER")"
@@ -290,14 +294,58 @@ PY
     # the testlab flavor ownership record are ledger-owned too (install.sh
     # and bootstrap-testlab.sh record them), so purge removes them under the
     # same digest-verification fence.
-    for file in o3kd.env doctor-profile.json o3kd.env.lock o3k-compute.env admin-openrc clouds.yaml testlab-key.pem testlab-flavor-id; do
+    for file in o3kd.env doctor-profile.json o3kd.env.lock o3k-compute.env admin-openrc clouds.yaml testlab-key.pem testlab-flavor-id \
+      installation-identity.json installation-local.key \
+      storage/ownership.key storage/o3k-storage.env storage/o3k-storage-scope-v1.json \
+      storage/controller-client.pem storage/controller-client-key.pem; do
       if config_file_owned "$file"; then
         rm -f -- "$CONFIG_DIR/$file"
-      elif [[ -e "$CONFIG_DIR/$file" ]]; then
+      elif [[ -e "$CONFIG_DIR/$file" || -L "$CONFIG_DIR/$file" ]]; then
         echo "preserving unverified config file: $CONFIG_DIR/$file" >&2
         config_file_unverified=true
       fi
     done
+    # The dedicated transaction directory holds only root-owned diagnostics
+    # for installer-managed native storage. Remove only exact known regular
+    # records there; never follow or delete a symlink/wrong-type entry and
+    # preserve any unrecognized state.
+    if [[ -d "$CONFIG_DIR/storage" && ! -L "$CONFIG_DIR/storage" ]]; then
+      if [[ -e "$CONFIG_DIR/storage/.transaction" || -L "$CONFIG_DIR/storage/.transaction" ]]; then
+        if [[ -d "$CONFIG_DIR/storage/.transaction" && ! -L "$CONFIG_DIR/storage/.transaction" ]]; then
+          for file in "$CONFIG_DIR/storage/.transaction"/o3k-storage-transaction \
+            "$CONFIG_DIR/storage/.transaction"/o3k-storage-transaction.lock \
+            "$CONFIG_DIR/storage/.transaction"/attempt-*.intent \
+            "$CONFIG_DIR/storage/.transaction"/attempt-*.record \
+            "$CONFIG_DIR/storage/.transaction"/rebuild-audit-*.json \
+            "$CONFIG_DIR/storage/.transaction"/.o3k-rebuild-audit-tmp-*; do
+            [[ -e "$file" || -L "$file" ]] || continue
+            base="${file##*/}"
+            if [[ -f "$file" && ! -L "$file" ]] && {
+              [[ "$base" == o3k-storage-transaction || "$base" == o3k-storage-transaction.lock ]] \
+                || [[ "$base" =~ ^attempt-[0-9a-f]{16}\.(intent|record)$ ]] \
+                || [[ "$base" =~ ^rebuild-audit-[0-9a-f]{64}-[0-9]+-[0-9]+-[0-9]+\.json$ ]] \
+                || [[ "$base" =~ ^\.o3k-rebuild-audit-tmp-[0-9a-f]{24}$ ]]
+            }; then
+              rm -f -- "$file"
+            else
+              echo "preserving unverified storage transaction entry: $file" >&2
+              config_file_unverified=true
+            fi
+          done
+          rmdir -- "$CONFIG_DIR/storage/.transaction" 2>/dev/null || {
+            echo "preserving unknown storage transaction state: $CONFIG_DIR/storage/.transaction" >&2
+            config_file_unverified=true
+          }
+        else
+          echo "preserving unsafe storage transaction path: $CONFIG_DIR/storage/.transaction" >&2
+          config_file_unverified=true
+        fi
+      fi
+      rmdir -- "$CONFIG_DIR/storage" 2>/dev/null || true
+    elif [[ -e "$CONFIG_DIR/storage" || -L "$CONFIG_DIR/storage" ]]; then
+      echo "preserving unsafe storage config path: $CONFIG_DIR/storage" >&2
+      config_file_unverified=true
+    fi
     if [[ -d "$CONFIG_DIR/tls" && ! -L "$CONFIG_DIR/tls" ]]; then
       for file in ca.pem server.pem server-key.pem agent.pem agent-key.pem agent-id agent-fingerprint; do
         if config_file_owned "tls/$file"; then

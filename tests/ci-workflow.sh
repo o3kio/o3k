@@ -580,6 +580,10 @@ assert "run: bash tests/helm-lint-and-template.sh" in text
 assert "run: bash tests/kubernetes-version-consistency.sh" in text
 assert "run: sudo bash tests/installer-negative.sh" in text
 assert "run: bash tests/pp4-core-installer-contract.sh" in text
+assert "run: bash tests/test-ea-identity-envelope.sh" in text
+assert "run: bash tests/ea-storage-lock-lifecycle.sh" in text
+assert "run: bash tests/ea-storage-admission-fence.sh" in text
+assert "run: bash tests/ea-storage-transaction-negative.sh" in text
 assert "run: bash tests/release-consumer-trust.sh" in text
 # The installer-negative matrix skip is vacuous on any non-24.04 runner:
 # the dedicated job must stay pinned to ubuntu-24.04.

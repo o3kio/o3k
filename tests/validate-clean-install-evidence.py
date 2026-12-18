@@ -5,6 +5,8 @@ import json
 import pathlib
 import sys
 
+from validate_storage_ownership_evidence import EvidenceError, validate_ownership_state
+
 if len(sys.argv) != 6:
     raise SystemExit(2)
 root = pathlib.Path(sys.argv[1])
@@ -32,4 +34,12 @@ if not rows or hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest() != j
 snapshot = json.loads(regular(root / "clean-snapshot.json"))
 if snapshot.get("artifact_sha256") != expected or snapshot.get("new_transaction") is not True or snapshot.get("foreign_resources_unchanged") is not True:
     raise SystemExit("clean snapshot binding is incomplete")
+volume_group = snapshot.get("volume_group")
+thin_pool = snapshot.get("thin_pool")
+if not isinstance(volume_group, str) or not isinstance(thin_pool, str) or not volume_group or not thin_pool:
+    raise SystemExit("clean snapshot storage selection is incomplete")
+try:
+    validate_ownership_state(state, expected, volume_group, thin_pool)
+except EvidenceError as error:
+    raise SystemExit(f"storage ownership evidence invalid: {error}")
 print("PASS")

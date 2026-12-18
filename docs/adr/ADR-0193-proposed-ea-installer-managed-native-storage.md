@@ -95,11 +95,15 @@ retryable busy result and must not inspect or mutate through the first
 installer's transaction. This lock does not fence an unrelated privileged LVM
 writer, so the immediate identity/state recheck remains mandatory.
 
-LVM mutations must not use force options to overwrite existing state. A
-failed mutation or failed post-mutation inspection has an unknown outcome and
-must stop; it must not be interpreted as a blank/absent object or trigger
-automatic cleanup. No installer recovery path deletes, retags, adopts, or
-overwrites foreign storage. State that cannot be proven exact requires the
+LVM mutations must not use force options to overwrite existing state. The
+`--yes` prompt-suppression option is distinct from the forbidden force options
+`--force`/`-f`: `--yes` only suppresses noninteractive confirmation prompts and
+is not authorization to overwrite, adopt, or remove unproven state, while
+`--force`/`-f` remain forbidden on every creation, tagging, and removal
+command. A failed mutation or failed post-mutation inspection has an unknown
+outcome and must stop; it must not be interpreted as a blank/absent object or
+trigger automatic cleanup. No installer recovery path deletes, retags, adopts,
+or overwrites foreign storage. State that cannot be proven exact requires the
 documented clean disposable rebuild boundary after preserving external data.
 
 ## Threat analysis and qualification traceability
@@ -173,54 +177,102 @@ installer has no path to invoke this action.
 
 ### 3.1 Provider scope handoff
 
-After the `owned` phase, the installer atomically publishes one
+Native LVM execution runs in a dedicated standalone root-owned
+`o3k-storage.service` executor. `o3kd` remains the `o3k:o3k` control-plane
+service and is configured with `native_lvm_provider: None`; it never opens the
+root-only ownership secret, installation trust anchor, or transaction records.
+The storage executor receives its bounded configuration through the root-owned
+installation configuration handoff and mounts only the directories and device
+nodes it needs. No privilege or group-membership expansion of `o3kd` is
+authorized, and no new network, environment-variable, command-line, or
+secret-delivery channel is introduced.
+
+The installation authority is a root-owned Ed25519 installation identity. The
+trust anchor `/etc/o3k/installation-local.key` contains the raw 32-byte
+Ed25519 public key (`root:root`, mode `0644`, regular non-symlink file with
+link count 1, exact length 32) and is non-secret. During fresh provisioning the
+installer-generated signing seed exists only in process memory, is used to sign
+the identity, and is discarded; it is never written to disk. The identity file
+`/etc/o3k/installation-identity.json` (`root:root`, mode `0644`, regular
+non-symlink file with link count 1, at most 16 KiB) is a canonical envelope
+`{payload, verification_key, signature}` where `payload` has exactly the 14
+fields `format`, `profile`, `authority`, `backend`, `installation_id`,
+`site_id`, `release_version`, `release_artifact_sha256`, `data_root`,
+`config_root`, `data_root_device`, `data_root_inode`, `config_root_device`,
+and `config_root_inode`, with no unknown or duplicate keys at any nesting level.
+`verification_key` must be canonical lowercase hex matching the raw trust
+anchor byte for byte, and `signature` must be canonical lowercase hex Ed25519
+over the JCS-canonicalized payload. Identifiers and digests use their strict
+canonical spelling. The identity and trust anchor are validated by the same
+strict schema and posture rules in Rust and shell admission/provisioning code.
+
+After the durable `owned` phase, the installer atomically publishes one
 `o3k-storage-scope-v1` record through the existing root-owned installation
 configuration handoff. The record contains the transaction ID, authenticated
 installation/site identity, release artifact digest, canonical device binding
 (`dev_t`, sysfs path, stable serial/WWN), PV/VG/thin-pool native UUIDs, the
 expected VG/pool names and types, sole-PV/sole-thin-pool membership, and the
-already accepted O3K scope/ownership markers. Because the in-process provider
-is consumed by `o3kd.service` under the installed `o3k:o3k` account, this
-non-secret projection is root-owned, group `o3k`, mode `0640`, atomically
-replaced, and flushed before the provider may be started. The ownership key,
-credential material, and other secret-bearing files remain separate root-only
-records and are never group-readable. This is a local configuration record,
-not a new network, environment-variable, command-line, or secret-delivery
-channel; no privilege or group-membership expansion is authorized.
+already accepted O3K scope/ownership markers. The projection is root-owned,
+group `o3k`, mode `0640`, atomically replaced, and flushed before the storage
+executor or any provider operation may use it. The ownership key, transaction
+records, credential material, and other secret-bearing files remain separate
+root-only records (`root:root`, mode `0600` or stricter transaction directory
+`0700`) and are never group-readable. This is a local configuration record
+derived from the authenticated installation handoff, not a new authority
+channel.
 
 The containing configuration directory and its parents must be root-owned and
 not group/world-writable, with only the `o3k` traversal/read permission needed
-for this projection. The provider opens the projection as a regular file with
-`O_NOFOLLOW` (or an equivalent no-symlink guarantee), bounds the read size, and
-performs pre-read and post-read `fstat` checks. Device/inode, owner, mode, and
-size must remain identical and the file must remain non-symlink throughout the
-read; any replacement or TOCTOU discrepancy fails closed before provider use.
-The projection contains no credential, ownership key, or other secret.
+for this projection. Every read of the identity, trust anchor, ownership key,
+scope projection, transaction record, and attempt record uses directory-relative
+descriptors opened without following symlinks, with the complete parent chain
+opened as directories and validated before use. The reader bounds the read
+size, checks the post-open file posture and link count, holds the parent
+directory descriptor against path swaps, and performs pre-read, post-read, and
+path-snapshot comparisons of device/inode, owner, group, mode, size, link
+count, and timestamps. Any replacement, hard link, symlink, parent swap, or
+TOCTOU discrepancy fails closed before use.
 
-The provider reads the record only at startup and on every restart/reconnect.
-It verifies ownership, mode, schema, artifact and installation identity, and
-recomputes the existing marker binding with the already configured ownership
-secret. Before every inspect or mutation it performs read-only `pvs`, `vgs`,
-and `lvs` checks and requires exactly one matching device, PV, VG, and
-thin-pool UUID with the recorded names, types, and sole-membership relations.
-The record and live observations must agree; tags remain corroborating
-evidence, never authority by themselves.
+The ownership key file is exactly 64 lowercase hexadecimal characters with no
+newline or surrounding whitespace (`root:root`, mode `0600`, regular
+non-symlink file with link count 1). Transaction, intent, attempt, and audit
+records are root-owned, mode `0600`, under the root-only `.transaction`
+directory. The projection contains no credential, ownership key, or other
+secret.
 
-Missing, stale, malformed, duplicate, unreadable, permission-invalid,
-artifact-mismatched, installation-mismatched, or membership-ambiguous records
-fail closed as `ForeignResource`/`Unavailable` before any provider mutation.
-The provider does not recreate, repair, adopt, retag, delete, or overwrite a
-scope record or LVM object. A reviewer must decide whether this existing local
-configuration handoff is an acceptable authenticated authority boundary and
-which exact provider failure category is required for each record-invalid case;
-this amendment does not claim that decision has been made.
+The provider reads the scope record only at startup and on every
+restart/reconnect. It verifies identity, trust anchor, ownership, mode, schema,
+artifact and installation identity, and recomputes the existing marker binding
+with the already configured ownership secret. Before every inspect or mutation
+it performs read-only `pvs`, `vgs`, and `lvs` checks and requires exactly one
+matching device, PV, VG, and thin-pool UUID with the recorded names, types, and
+sole-membership relations. It also rejects a device used by swap (from
+`/proc/swaps`) and parses udev identity records strictly with exact, unique
+`E:ID_SERIAL=` / `E:ID_WWN=` lines and bounding. The VG carries exactly the expected
+`o3k_storage_<installation-bound digest>`, `o3k_tx_<transaction ID>`, and
+`o3k_inst_<installation digest>` tags; the thin pool carries exactly the
+expected `o3k_pool_<installation-bound digest>`, `o3k_tx_<transaction ID>`, and
+`o3k_inst_<installation digest>` tags. Duplicate, missing, or extra tags on
+either object fail closed. The record and live observations must agree; tags
+remain corroborating evidence, never authority by themselves.
+
+Failure categories are fixed: a missing or unreadable scope record, or an I/O
+failure reading it, is `Unavailable`; an unsafe parent chain, symlink,
+non-regular file, hard link, wrong owner/group/mode/size, malformed JSON or
+schema, invalid UUID/name/type/membership, marker or tag mismatch, pre/post/path
+snapshot inconsistency, swap use, holder, or device binding mismatch is
+`ForeignResource`; and invalid provider configuration is
+`InvalidConfiguration`. The provider does not recreate, repair, adopt, retag,
+delete, or overwrite a scope record or LVM object.
 
 Acceptance must include an installed-account regression that reads and
 validates the projection as `o3k`, rejects root-only or malformed projections,
-rejects symlink replacement, writable parent directories, file replacement or
-size changes during bounded reads, and confirms that credentials and ownership
-keys remain inaccessible. The test must prove that startup, admission,
-inspection, and mutation require no privilege expansion.
+rejects symlink replacement, writable parent directories, hard links, file
+replacement or size changes during bounded reads, and confirms that credentials
+and ownership keys remain inaccessible. The test must prove that startup,
+admission, inspection, and mutation require no privilege expansion, and that
+the root storage executor starts and repeatedly validates the same projection
+with identical failure categories.
 
 ### 3.2 Implementation and evidence requirements
 
@@ -244,56 +296,147 @@ The installer must not create or follow a lock through a user-writable parent.
 Each parent component is opened as a directory without following symlinks and
 checked for root ownership and non-group/world-writable mode before the lock is
 opened; the held directory descriptor prevents a path swap during acquisition.
-The lock is held from the post-lock admission
-recheck through the LVM command and post-command read-only observation. A
+The lock is held from the post-lock admission recheck through every LVM
+command, ownership-tag mutation, and post-command read-only observation. A
 second installer returns `busy` without inspection or mutation. The kernel
 releases the advisory lock on process exit or reboot; no stale-lock deletion or
-break procedure exists. Persistent transaction state remains authoritative:
-after reacquiring the lock, recovery must observe the recorded phase and live
-LVM state before any continuation. An unknown outcome never authorizes a
-destructive action or blind retry.
+break procedure exists. Every caller releases the lock on normal completion,
+error, trap, and signal paths, without masking the original failure. Persistent
+transaction state remains authoritative: after reacquiring the lock, recovery
+must observe the recorded phase and live LVM state before any continuation. An
+unknown outcome never authorizes a destructive action or blind retry.
 
-Before each external mutation, write the intent and expected phase to a
-temporary file in the same directory, `fsync` the file, atomically rename it,
-then `fsync` the directory. Only after that boundary may the LVM command run.
-After the command, perform read-only observation, append the observed native
-UUID/result to a new transaction record with a strictly monotonic phase and
-unique attempt ID, `fsync` file and directory, and only then release the lock.
-A recovery record with a phase regression, duplicate attempt ID, or mismatched
-transaction identity is malformed and blocks continuation. A lost response
-remains unknown until this observation proves one exact transaction-owned
-result.
+The durable transaction header is `o3k-storage-transaction-v2`. Its phases are
+strictly ordered `disk-selected|pv-created|vg-created|pool-created|owned`.
+Before each external mutation, write one durable intent
+(`o3k-storage-intent-v1`) containing exactly `transaction_id`, `attempt_id`,
+`seq`, `operation`, `target`, and `phase` to an exclusive no-follow file in the
+same directory, `fsync` the file, atomically rename it, then `fsync` the
+directory. Only after that boundary may the LVM command run. After the command,
+perform read-only observation and write one `o3k-storage-attempt-v1` record
+containing exactly `transaction_id`, `attempt_id`, `seq`, `phase` plus exactly
+one of `pv_uuid`, `vg_uuid`, `pool_uuid`, or `observed`, using an exclusive
+no-follow file and `fsync` of file and directory, and only then release the
+lock. Records must use the strict canonical line-oriented header and exact
+field grammar (header line followed by unique `key=value` fields) with no
+extra or missing fields, canonical values, unique attempt IDs and monotonic
+sequences, no unexpected files in the transaction directory, and phase
+progression consistent with the intent/record chain. A recovery record with a phase regression,
+duplicate attempt ID or sequence, mismatched transaction identity, malformed
+field, or unexpected file blocks continuation. A lost response remains unknown
+until this observation proves one exact transaction-owned result. Retrying
+`o3k_storage_transaction_own` when the durable phase is already `owned` is
+idempotent: it re-verifies the owned state and creates no new attempt, intent,
+record, or LVM mutation.
 
-The only accepted “empty” LVM outputs are a successful (`exit 0`) report with
+Ownership-tag mutation is never performed inline by `install.sh`. A locked
+durable transaction helper writes the intent, performs an immediate live
+identity/binding recheck inside the lock, applies `vgchange --addtag` /
+`lvchange --addtag` for the exact recorded markers, performs read-only
+post-observation, and writes the observation record before returning. The
+helper has deterministic interruption points before the intent, after the
+intent and before the mutation, after the mutation and before the observation
+record, and after the record; interruption at any point leaves durable state
+whose recovery observes the live tags/UUIDs before continuation or fails
+closed. Environment and configuration publications are atomic and ordered only
+after durable ordering permits them: ownership tags and the durable
+observation record precede scope/config publication, and publication precedes
+service start. Publication uses exclusive no-follow temporary files in the same
+directory, `fsync` of file and directory, and atomic rename.
+
+Durable teardown of a proven `owned` transaction and bounded rollback of a
+partially provisioned disposable LVM profile use the same transaction
+authority as installation; qualification/profile helpers never execute an
+unjournaled `vgchange -an`, `vgremove`, or `pvremove`. Every teardown
+external mutation is preceded by a durable exclusive intent naming the exact
+operation, target, and current phase, followed by an exact read-only
+post-state observation and a matching durable attempt record; teardown
+attempts remain in the current transaction phase and never advance or regress
+phase. Before recording `vg-deactivated`, the helper verifies the exact
+observation-only `lvs lv_name,lv_active` JSON report for the expected sole
+thin-pool LV (or the exact empty LV set for a VG-only partial shape), rejects
+missing, extra, duplicated, unexpected, or foreign rows and activation values,
+and requires the real inactive value (verified locally on LVM 2.03.16: JSON
+`lv_active` is `active` when active and the empty string when inactive, while a
+metadata-only `--readonly` scan reports `unknown`) rather than trusting command
+exit status alone. A retry
+reuses a pending intent for an interrupted operation, observes the live
+activation state first, records the existing observation without reissuing
+`vgchange` when the exact inactive state is already present, and reissues
+under the same intent only when the mutation is still active; otherwise it
+continues only from a durably observed post-state, so partial removal such as a
+removed VG with an unassigned PV remaining converges cleanly without stranding
+or reissuing an already observed removal. A partial
+provisioning transaction reconciles an unpersisted PV/VG/pool creation only
+when exact live transaction tags/UUIDs and the matching creation intent prove
+the object; foreign, untagged, duplicated, malformed, or unproven state fails
+closed with zero mutations. The transaction lock is held through teardown and
+through safe detach/removal of transaction state, the lock path, and the
+transaction directory so the lock file cannot be replaced while cleanup is in
+progress.
+
+The only accepted "empty" LVM outputs are a successful (`exit 0`) report with
 zero non-whitespace bytes for optional absence queries, or a successful report
 containing exactly one record whose fields match the requested object. For
 `findmnt`, exit 1 with empty output means no mount; every other non-zero exit
 fails closed. For `blkid --probe`, exit 2 with empty output means no signature;
 every other result fails closed. `pvs`, `vgs`, and `lvs` errors, timeouts,
 multiple rows, extra fields, malformed JSON, duplicate keys, or non-empty
-unexpected output are unknown/ambiguous and stop before mutation.
+unexpected output are unknown/ambiguous and stop before mutation. Udev
+identity metadata is parsed with the same strict, duplicate-rejecting,
+field-exact rules and bounded size; malformed or ambiguous records fail closed.
 
 Native LVM UUIDs must match exactly
 `^[A-Za-z0-9!#]{6}(-[A-Za-z0-9!#]{4}){5}-[A-Za-z0-9!#]{6}$`; RFC-4122 UUIDs,
 whitespace, case normalization, and alternate separators are invalid. Reports
 must prove one selected PV, one VG containing only that PV, and one expected LV
 whose type is thin-pool; all recorded UUIDs, names, and memberships must match.
+The unclaimed selected device check, performed before transaction admission
+and again immediately before the first PV mutation, must require a canonical
+non-symlink whole block device with matching `dev_t`, sysfs path, and stable
+serial/WWN and reject swap use (from `/proc/swaps`), any holder (from the sysfs
+holders directory), partitions, mounts, recognized signatures, pre-existing
+PVs, and malformed or duplicate inspection output. Transaction continuation
+re-proves canonical device binding and rejects swap use; once the owned thin
+pool exists, its own device-mapper holders are expected, while any unexpected
+LVM object, membership, identity, or durability inconsistency fails closed
+before mutation.
 
 Disposable rebuild is not an installer retry mode or an environment-variable
 switch. It requires a typed, root-only operator action containing the literal
 operation `o3k-disposable-rebuild-v1`, canonical path, `dev_t`, sysfs identity,
 serial/WWN, transaction ID, every object UUID, reason, and expiry. The action
 is accepted only after a fresh read-only proof of complete ownership and a
-second explicit confirmation of the same typed payload. Audit records contain
-the payload digest, actor, timestamp, and result. Any mismatch, expiry,
-ambiguity, foreign object, wildcard/name-only target, or force flag rejects;
-ordinary install/retry code has no call path to this action.
-
-The recommended reviewer decision is to accept these boundaries as the minimum
-EA contract. Rejecting or changing them requires naming the replacement lock,
-durability, output grammar, or destructive-action boundary and providing
-equivalent negative evidence; no implementation may proceed on an unstated
-alternative.
+second explicit confirmation of the same typed payload. After confirmation and
+before the first destructive command, the action re-proves complete ownership
+and revalidates the payload expiry while the exclusive lock is held; expiry
+that elapses during confirmation or waiting fails closed with a terminal
+failed audit record and zero destructive mutations. Audit records are written
+to distinct append-safe exclusive no-follow files and contain the payload
+digest, actor, per-record timestamp, transaction/object identity, and result;
+each record recomputes its timestamp, epoch, and sequence rather than reusing
+a process-start timestamp. Each record is written as a `0600` exclusive
+no-follow temporary file named `.o3k-rebuild-audit-tmp-<hex>` in the held
+root-only transaction directory with file `fsync`, published to its final
+`rebuild-audit-*.json` name by an atomic no-replace rename
+(`renameat2(RENAME_NOREPLACE)`, failing closed if unavailable) that consumes
+the temporary name, followed by directory `fsync`, and the directory chain is
+revalidated; an interrupted write leaves only the ignored temporary file or a
+complete single-link final record, never a truncated or multiply-linked final
+record. Cleanup and failure decisions derive from validated durable final
+audit records rather than in-memory flags: `started` with no terminal outcome
+closes with exactly one failed/interrupted record, while durable `completed`,
+`failed`, or `interrupted` outcomes never receive another terminal record. If
+the terminal failed/interrupted write is interrupted before publication,
+cleanup retries it; if publication still fails, the action exits fatally with
+status 2. Once the `started` record is written, any explicit failure,
+`INT`/`TERM`/`HUP` signal, or shell `set -e` failure appends exactly one
+terminal failed/interrupted record (or leaves the already recorded single
+terminal failure) and never a false `completed` record; any audit-write
+failure is fatal and fails the action closed, including on cleanup paths. Any
+mismatch, expiry, ambiguity, foreign object, wildcard/name-only target, or
+force flag rejects; ordinary install/retry code has no call path to this
+action.
 
 ### 4. Qualification and release gates
 
