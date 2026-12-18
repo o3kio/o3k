@@ -1799,10 +1799,51 @@ pub async fn test_durable_store_agent_commands<S: StoreUnderTest>(store: Arc<S>)
         provider_resource_id: None,
     };
 
-    store
+    let inserted = store
         .insert_agent_command(&cmd)
         .await
         .expect("insert_agent_command");
+    assert_eq!(inserted, cmd);
+    // Exact duplicate insert is idempotent and returns the durable record.
+    assert_eq!(
+        store
+            .insert_agent_command(&cmd)
+            .await
+            .expect("duplicate insert_agent_command"),
+        cmd
+    );
+    // Same idempotency key with conflicting identity data is a typed corrupt
+    // conflict rather than a silent replay.
+    let conflicting_payload = AgentCommandRecord {
+        payload_fingerprint_sha256: "f".repeat(64),
+        payload: b"different-command".to_vec(),
+        ..cmd.clone()
+    };
+    assert!(matches!(
+        store.insert_agent_command(&conflicting_payload).await,
+        Err(StoreError::Corrupt(_))
+    ));
+    // Reusing a command id under another idempotency key is an idempotency
+    // conflict, not a resource-exists acknowledgement.
+    let reused_command_id = AgentCommandRecord {
+        idempotency_key: format!("idemp-other-{}", Uuid::now_v7()),
+        ..cmd.clone()
+    };
+    assert!(matches!(
+        store.insert_agent_command(&reused_command_id).await,
+        Err(StoreError::IdempotencyConflict)
+    ));
+    // Out-of-range sequences must fail closed rather than truncate to i64.
+    let overflow_command = AgentCommandRecord {
+        command_id: format!("cmd-overflow-{}", Uuid::now_v7()),
+        idempotency_key: format!("idemp-overflow-{}", Uuid::now_v7()),
+        accepted_sequence: u64::MAX,
+        ..cmd.clone()
+    };
+    assert!(matches!(
+        store.insert_agent_command(&overflow_command).await,
+        Err(StoreError::Corrupt(_))
+    ));
 
     let by_id = store
         .get_agent_command(&cmd_id)
@@ -1822,7 +1863,7 @@ pub async fn test_durable_store_agent_commands<S: StoreUnderTest>(store: Arc<S>)
         .expect("get_agent_command_by_operation");
     assert_eq!(by_op.command_id, cmd_id);
 
-    store
+    let running = store
         .update_agent_command(
             &cmd_id,
             AgentCommandState::Running,
@@ -1833,12 +1874,144 @@ pub async fn test_durable_store_agent_commands<S: StoreUnderTest>(store: Arc<S>)
         )
         .await
         .expect("update_agent_command");
+    assert_eq!(running.state, AgentCommandState::Running);
+    // An exact duplicate insert of the original pending command identity must
+    // return the current non-pending row, not reset its durable progress.
+    assert_eq!(
+        store
+            .insert_agent_command(&cmd)
+            .await
+            .expect("duplicate insert returns current row"),
+        running
+    );
+
+    // Stale sequence returns the durable row unchanged.
+    let stale = store
+        .update_agent_command(&cmd_id, AgentCommandState::Accepted, 0, 0, None, None)
+        .await
+        .expect("stale sequence is a no-op");
+    assert_eq!(stale, running);
+    // Same sequence with identical evidence is an idempotent no-op.
+    assert_eq!(
+        store
+            .update_agent_command(
+                &cmd_id,
+                AgentCommandState::Running,
+                1,
+                1,
+                Some("p-op-1"),
+                Some("p-res-1"),
+            )
+            .await
+            .expect("same-sequence retry"),
+        running
+    );
+    // Same sequence with conflicting evidence is corrupt.
+    assert!(matches!(
+        store
+            .update_agent_command(
+                &cmd_id,
+                AgentCommandState::Accepted,
+                1,
+                1,
+                Some("p-op-1"),
+                Some("p-res-1"),
+            )
+            .await,
+        Err(StoreError::Corrupt(_))
+    ));
+    // Provider identity cannot be rewritten after it was recorded.
+    assert!(matches!(
+        store
+            .update_agent_command(
+                &cmd_id,
+                AgentCommandState::Running,
+                1,
+                2,
+                Some("p-op-other"),
+                Some("p-res-1"),
+            )
+            .await,
+        Err(StoreError::Corrupt(_))
+    ));
+    // Out-of-range sequence input must not wrap or truncate.
+    assert!(matches!(
+        store
+            .update_agent_command(
+                &cmd_id,
+                AgentCommandState::Running,
+                1,
+                u64::MAX,
+                Some("p-op-1"),
+                Some("p-res-1"),
+            )
+            .await,
+        Err(StoreError::Corrupt(_))
+    ));
 
     let rec = store
         .list_recoverable_agent_commands()
         .await
         .expect("list_recoverable_agent_commands");
     assert!(rec.iter().any(|c| c.command_id == cmd_id));
+
+    let unknown = store
+        .update_agent_command(
+            &cmd_id,
+            AgentCommandState::UnknownOutcome,
+            1,
+            2,
+            Some("p-op-1"),
+            Some("p-res-1"),
+        )
+        .await
+        .expect("unknown outcome");
+    assert_eq!(unknown.state, AgentCommandState::UnknownOutcome);
+    assert!(matches!(
+        store
+            .update_agent_command(
+                &cmd_id,
+                AgentCommandState::Running,
+                1,
+                3,
+                Some("p-op-1"),
+                Some("p-res-1"),
+            )
+            .await,
+        Err(StoreError::Corrupt(_))
+    ));
+    let succeeded = store
+        .update_agent_command(
+            &cmd_id,
+            AgentCommandState::Succeeded,
+            1,
+            3,
+            Some("p-op-1"),
+            Some("p-res-1"),
+        )
+        .await
+        .expect("succeeded");
+    assert_eq!(succeeded.state, AgentCommandState::Succeeded);
+    assert_eq!(
+        store
+            .get_agent_command(&cmd_id)
+            .await
+            .expect("durable command after range failure"),
+        succeeded
+    );
+    assert!(matches!(
+        store
+            .update_agent_command(
+                &cmd_id,
+                AgentCommandState::Failed,
+                1,
+                4,
+                Some("p-op-1"),
+                Some("p-res-1"),
+            )
+            .await,
+        Err(StoreError::Corrupt(_))
+    ));
 }
 
 pub async fn test_durable_store_artifact_transfers<S: StoreUnderTest>(store: Arc<S>) {

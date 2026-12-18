@@ -24,10 +24,15 @@ pub(crate) struct FaultInjectingStore {
     fail_insert_operation_after_commit: AtomicBool,
     fail_insert_agent_command_after_commit: AtomicBool,
     fail_command_update_after_commit: AtomicBool,
+    fail_terminal_command_update_after_commit: AtomicBool,
+    fail_failed_command_update_before_commit: AtomicBool,
+    fail_operation_update_after_commit: AtomicBool,
+    skip_next_command_lookup: AtomicBool,
     injected_attachment_update_failures: AtomicUsize,
     injected_insert_operation_failures: AtomicUsize,
     injected_insert_agent_command_failures: AtomicUsize,
     injected_command_update_failures: AtomicUsize,
+    injected_operation_update_failures: AtomicUsize,
 }
 
 impl FaultInjectingStore {
@@ -38,10 +43,15 @@ impl FaultInjectingStore {
             fail_insert_operation_after_commit: AtomicBool::new(false),
             fail_insert_agent_command_after_commit: AtomicBool::new(false),
             fail_command_update_after_commit: AtomicBool::new(false),
+            fail_terminal_command_update_after_commit: AtomicBool::new(false),
+            fail_failed_command_update_before_commit: AtomicBool::new(false),
+            fail_operation_update_after_commit: AtomicBool::new(false),
+            skip_next_command_lookup: AtomicBool::new(false),
             injected_attachment_update_failures: AtomicUsize::new(0),
             injected_insert_operation_failures: AtomicUsize::new(0),
             injected_insert_agent_command_failures: AtomicUsize::new(0),
             injected_command_update_failures: AtomicUsize::new(0),
+            injected_operation_update_failures: AtomicUsize::new(0),
         }
     }
 
@@ -65,6 +75,30 @@ impl FaultInjectingStore {
             .store(true, Ordering::SeqCst);
     }
 
+    pub(crate) fn arm_terminal_command_update_after_commit_failure(&self) {
+        self.fail_terminal_command_update_after_commit
+            .store(true, Ordering::SeqCst);
+    }
+
+    /// Fail the next transition of a command to `Failed` before it commits,
+    /// modelling a crash/failure after an earlier operation finalization.
+    pub(crate) fn arm_failed_command_update_before_commit_failure(&self) {
+        self.fail_failed_command_update_before_commit
+            .store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn arm_operation_update_after_commit_failure(&self) {
+        self.fail_operation_update_after_commit
+            .store(true, Ordering::SeqCst);
+    }
+
+    /// Simulate a race where the idempotency-key lookup misses a command row
+    /// that is already durable (forcing `prepare_detach` down the insert
+    /// collision path) exactly once.
+    pub(crate) fn skip_next_command_lookup(&self) {
+        self.skip_next_command_lookup.store(true, Ordering::SeqCst);
+    }
+
     pub(crate) fn injected_attachment_update_failures(&self) -> usize {
         self.injected_attachment_update_failures
             .load(Ordering::SeqCst)
@@ -82,6 +116,11 @@ impl FaultInjectingStore {
 
     pub(crate) fn injected_command_update_failures(&self) -> usize {
         self.injected_command_update_failures.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn injected_operation_update_failures(&self) -> usize {
+        self.injected_operation_update_failures
+            .load(Ordering::SeqCst)
     }
 }
 
@@ -430,7 +469,8 @@ impl DurableStore for FaultInjectingStore {
         error_category: Option<&str>,
         error_message: Option<&str>,
     ) -> Result<OperationRecord, StoreError> {
-        self.inner
+        let result = self
+            .inner
             .update_operation(
                 id,
                 state,
@@ -438,7 +478,17 @@ impl DurableStore for FaultInjectingStore {
                 error_category,
                 error_message,
             )
-            .await
+            .await;
+        if self
+            .fail_operation_update_after_commit
+            .swap(false, Ordering::SeqCst)
+            && result.is_ok()
+        {
+            self.injected_operation_update_failures
+                .fetch_add(1, Ordering::SeqCst);
+            return Err(o3k_store::testkit::transient_database_error());
+        }
+        result
     }
 
     async fn list_non_terminal_lifecycle_operations(
@@ -489,6 +539,9 @@ impl DurableStore for FaultInjectingStore {
         &self,
         idempotency_key: &str,
     ) -> Result<AgentCommandRecord, StoreError> {
+        if self.skip_next_command_lookup.swap(false, Ordering::SeqCst) {
+            return Err(StoreError::OperationNotFound);
+        }
         self.inner
             .get_agent_command_by_idempotency_key(idempotency_key)
             .await
@@ -512,6 +565,15 @@ impl DurableStore for FaultInjectingStore {
         provider_operation_id: Option<&str>,
         provider_resource_id: Option<&str>,
     ) -> Result<AgentCommandRecord, StoreError> {
+        if state == AgentCommandState::Failed
+            && self
+                .fail_failed_command_update_before_commit
+                .swap(false, Ordering::SeqCst)
+        {
+            self.injected_command_update_failures
+                .fetch_add(1, Ordering::SeqCst);
+            return Err(o3k_store::testkit::transient_database_error());
+        }
         let result = self
             .inner
             .update_agent_command(
@@ -525,6 +587,18 @@ impl DurableStore for FaultInjectingStore {
             .await;
         if self
             .fail_command_update_after_commit
+            .swap(false, Ordering::SeqCst)
+            && result.is_ok()
+        {
+            self.injected_command_update_failures
+                .fetch_add(1, Ordering::SeqCst);
+            return Err(o3k_store::testkit::transient_database_error());
+        }
+        if (matches!(
+            state,
+            AgentCommandState::Succeeded | AgentCommandState::Failed
+        )) && self
+            .fail_terminal_command_update_after_commit
             .swap(false, Ordering::SeqCst)
             && result.is_ok()
         {

@@ -107,6 +107,7 @@ impl<R: LvmCommandRunner + Sync> Executor<R> {
                     server_id: p.server_id,
                     host_id: p.server_id.to_string(),
                     access_mode: p.access_mode,
+                    delete_on_termination: p.delete_on_termination,
                 };
                 match action {
                     StorageAction::PrepareAttachment => {

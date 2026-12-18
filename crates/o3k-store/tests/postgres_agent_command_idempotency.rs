@@ -170,12 +170,167 @@ async fn postgres_agent_command_idempotency_recompare_matches_sqlite() {
         "unexpected error: {error:?}"
     );
 
-    // The durable row behind the idempotency key is unchanged.
+    let running = store
+        .update_agent_command(
+            &command.command_id,
+            AgentCommandState::Running,
+            1,
+            1,
+            Some("p-op-1"),
+            Some("p-res-1"),
+        )
+        .await
+        .expect("update agent command");
+    assert_eq!(running.state, AgentCommandState::Running);
+    // Exact duplicate insert of the original pending identity returns the
+    // current non-pending row, matching SQLite semantics.
+    assert_eq!(
+        store
+            .insert_agent_command(&command)
+            .await
+            .expect("duplicate insert returns current row"),
+        running
+    );
+    // Stale sequence is a no-op; identical same-sequence evidence is an
+    // idempotent no-op; conflicting evidence at one sequence is Corrupt.
+    assert_eq!(
+        store
+            .update_agent_command(
+                &command.command_id,
+                AgentCommandState::Accepted,
+                0,
+                0,
+                None,
+                None,
+            )
+            .await
+            .expect("stale sequence no-op"),
+        running
+    );
+    assert_eq!(
+        store
+            .update_agent_command(
+                &command.command_id,
+                AgentCommandState::Running,
+                1,
+                1,
+                Some("p-op-1"),
+                Some("p-res-1"),
+            )
+            .await
+            .expect("same-sequence retry"),
+        running
+    );
+    assert!(matches!(
+        store
+            .update_agent_command(
+                &command.command_id,
+                AgentCommandState::Accepted,
+                1,
+                1,
+                Some("p-op-1"),
+                Some("p-res-1"),
+            )
+            .await,
+        Err(StoreError::Corrupt(_))
+    ));
+    // Provider identity conflicts and out-of-range sequences fail closed.
+    assert!(matches!(
+        store
+            .update_agent_command(
+                &command.command_id,
+                AgentCommandState::Running,
+                1,
+                2,
+                Some("p-op-other"),
+                Some("p-res-1"),
+            )
+            .await,
+        Err(StoreError::Corrupt(_))
+    ));
+    assert!(matches!(
+        store
+            .update_agent_command(
+                &command.command_id,
+                AgentCommandState::Running,
+                1,
+                u64::MAX,
+                Some("p-op-1"),
+                Some("p-res-1"),
+            )
+            .await,
+        Err(StoreError::Corrupt(_))
+    ));
+    let overflow_command = AgentCommandRecord {
+        command_id: "pg-command-overflow".to_owned(),
+        idempotency_key: "pg-volume-create-overflow".to_owned(),
+        accepted_sequence: u64::MAX,
+        ..command.clone()
+    };
+    assert!(matches!(
+        store.insert_agent_command(&overflow_command).await,
+        Err(StoreError::Corrupt(_))
+    ));
+
+    // UnknownOutcome cannot regress to Running; terminal Succeeded cannot
+    // regress to Failed.
+    let unknown = store
+        .update_agent_command(
+            &command.command_id,
+            AgentCommandState::UnknownOutcome,
+            1,
+            2,
+            Some("p-op-1"),
+            Some("p-res-1"),
+        )
+        .await
+        .expect("unknown outcome");
+    assert_eq!(unknown.state, AgentCommandState::UnknownOutcome);
+    assert!(matches!(
+        store
+            .update_agent_command(
+                &command.command_id,
+                AgentCommandState::Running,
+                1,
+                3,
+                Some("p-op-1"),
+                Some("p-res-1"),
+            )
+            .await,
+        Err(StoreError::Corrupt(_))
+    ));
+    let succeeded = store
+        .update_agent_command(
+            &command.command_id,
+            AgentCommandState::Succeeded,
+            1,
+            3,
+            Some("p-op-1"),
+            Some("p-res-1"),
+        )
+        .await
+        .expect("succeeded");
+    assert_eq!(succeeded.state, AgentCommandState::Succeeded);
+    assert!(matches!(
+        store
+            .update_agent_command(
+                &command.command_id,
+                AgentCommandState::Failed,
+                1,
+                4,
+                Some("p-op-1"),
+                Some("p-res-1"),
+            )
+            .await,
+        Err(StoreError::Corrupt(_))
+    ));
+
+    // The durable row behind the idempotency key reflects the final state.
     let existing = store
         .get_agent_command_by_idempotency_key(&command.idempotency_key)
         .await
         .expect("existing durable record");
-    assert_eq!(existing, command);
+    assert_eq!(existing, succeeded);
 }
 
 /// Acquires a session-level advisory lock on the shared PostgreSQL test
