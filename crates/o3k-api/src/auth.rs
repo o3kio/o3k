@@ -10,7 +10,7 @@ use crate::{AppState, error::keystone_error};
 // Axum handlers consume the concrete response directly; boxing this error would
 // add conversions across every OpenStack adapter without changing behavior.
 #[allow(clippy::result_large_err)]
-pub(crate) fn require_auth_context(
+pub(crate) async fn require_auth_context(
     state: &AppState,
     headers: &axum::http::HeaderMap,
 ) -> Result<AuthContext, axum::response::Response> {
@@ -32,6 +32,13 @@ pub(crate) fn require_auth_context(
                 "The request has not been authenticated.",
             )
         })?;
+    service.reload_from_store().await.map_err(|_| {
+        keystone_error(
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized",
+            "The request has not been authenticated.",
+        )
+    })?;
     service.auth_context(token, SystemTime::now()).map_err(|_| {
         keystone_error(
             StatusCode::UNAUTHORIZED,
@@ -47,11 +54,11 @@ pub(crate) fn require_auth_context(
 /// when the System scope identifier is the literal string `system`: scope kind
 /// is part of authorization identity, not an inferred property of the id.
 #[allow(clippy::result_large_err)]
-pub(crate) fn require_project_auth_context(
+pub(crate) async fn require_project_auth_context(
     state: &AppState,
     headers: &axum::http::HeaderMap,
 ) -> Result<AuthContext, axum::response::Response> {
-    let auth = require_auth_context(state, headers)?;
+    let auth = require_auth_context(state, headers).await?;
     if auth.effective_scope().kind() != ScopeKind::Project {
         return Err(keystone_error(
             StatusCode::FORBIDDEN,

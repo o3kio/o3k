@@ -7,7 +7,7 @@
 
 use ed25519_dalek::SigningKey;
 use serde::{
-    Deserialize,
+    Deserialize, Serialize,
     de::{MapAccess, Visitor},
 };
 use std::{
@@ -156,26 +156,65 @@ type IdentityPayload = o3k_storage::InstallationIdentityPayload;
 #[cfg(test)]
 type IdentityEnvelope = o3k_storage::InstallationIdentityEnvelope;
 
+/// Retained verified installation identity payload. Only the fields needed by
+/// runtime authority decisions are exposed; filesystem bindings and signature
+/// material remain internal verification inputs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifiedInstallation {
+    pub format: String,
+    pub profile: String,
+    pub authority: String,
+    pub installation_id: String,
+    pub site_id: String,
+    pub release_version: String,
+    pub release_artifact_sha256: String,
+}
+
+impl From<&IdentityPayload> for VerifiedInstallation {
+    fn from(payload: &IdentityPayload) -> Self {
+        Self {
+            format: payload.format.clone(),
+            profile: payload.profile.clone(),
+            authority: payload.authority.clone(),
+            installation_id: payload.installation_id.clone(),
+            site_id: payload.site_id.clone(),
+            release_version: payload.release_version.clone(),
+            release_artifact_sha256: payload.release_artifact_sha256.clone(),
+        }
+    }
+}
+
 /// Validate authenticated release selection and the durable, root-owned EA
 /// identity before an installed control-plane process opens state or listens.
 pub fn verify_startup(
     data_root: &Path,
     expected_backend: Option<&str>,
 ) -> Result<bool, &'static str> {
+    verify_startup_identity(data_root, expected_backend).map(|verified| verified.is_some())
+}
+
+/// Verifies the installed selector and, when Early Access is selected, returns
+/// the retained verified installation identity payload. `Ok(None)` means EA is
+/// not selected (TestLab/legacy/C1 selector); `Err` means EA was selected but
+/// the installation identity or trust boundary could not be verified.
+pub fn verify_startup_identity(
+    data_root: &Path,
+    expected_backend: Option<&str>,
+) -> Result<Option<VerifiedInstallation>, &'static str> {
     let manifest_path = Path::new("/usr/local/share/o3k/release-manifest.json");
     let manifest = match crate::upgrade::release_identity::read_fixed_installed_release_manifest() {
         Ok(bytes) => bytes,
         Err(_) => {
             return match fs::symlink_metadata(manifest_path) {
                 Ok(_) => Err("installed release manifest is unsafe or unavailable"),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(_) => Err("installed release manifest cannot be observed"),
             };
         }
     };
     let (object, selector) = selector_from_manifest(&manifest)?;
     match selector {
-        Selector::Legacy | Selector::C1 => return Ok(false),
+        Selector::Legacy | Selector::C1 => return Ok(None),
         Selector::EarlyAccess => {}
     }
 
@@ -234,10 +273,23 @@ pub fn verify_startup(
     {
         return Err("Early Access installation directory binding changed");
     }
-    if !is_uuid(&payload.installation_id) || !is_uuid(&payload.site_id) {
+    if !is_uuid_v4(&payload.installation_id)
+        || !is_uuid_v4(&payload.site_id)
+        || payload.installation_id == payload.site_id
+    {
         return Err("Early Access installation identity is malformed");
     }
-    Ok(true)
+    Ok(Some(VerifiedInstallation::from(payload)))
+}
+
+/// Root-only local verification used by the installation-owner operator CLI.
+/// Performs the same full startup identity verification as `o3kd`.
+pub fn verify_local_identity() -> Result<VerifiedInstallation, &'static str> {
+    if geteuid().as_raw() != 0 {
+        return Err("Early Access operator bootstrap requires root");
+    }
+    verify_startup_identity(Path::new("/var/lib/o3k"), Some("postgresql"))?
+        .ok_or("Early Access installation identity is not selected")
 }
 
 fn selector_from_manifest(
@@ -466,8 +518,38 @@ pub fn provision(data_root: &Path) -> Result<(), &'static str> {
     write_result
 }
 
-fn is_uuid(value: &str) -> bool {
-    uuid::Uuid::parse_str(value).is_ok_and(|uuid| uuid.to_string() == value)
+fn is_canonical_uuid_v4(uuid: uuid::Uuid) -> bool {
+    uuid.get_version_num() == 4 && uuid.get_variant() == uuid::Variant::RFC4122
+}
+
+fn is_uuid_v4(value: &str) -> bool {
+    uuid::Uuid::parse_str(value)
+        .is_ok_and(|uuid| is_canonical_uuid_v4(uuid) && uuid.hyphenated().to_string() == value)
+}
+
+/// Accepts hyphenated hex UUIDv4 in either case and returns canonical
+/// lowercase hyphenated form; non-v4 or non-RFC-4122 values are rejected.
+pub fn normalize_uuid_v4(value: &str) -> Option<String> {
+    if !value.is_ascii() || value.len() != 36 {
+        return None;
+    }
+    let bytes = value.as_bytes();
+    for (index, byte) in bytes.iter().enumerate() {
+        match index {
+            8 | 13 | 18 | 23 => {
+                if *byte != b'-' {
+                    return None;
+                }
+            }
+            _ => {
+                if !byte.is_ascii_hexdigit() {
+                    return None;
+                }
+            }
+        }
+    }
+    let uuid = uuid::Uuid::parse_str(value).ok()?;
+    is_canonical_uuid_v4(uuid).then(|| uuid.hyphenated().to_string())
 }
 
 #[cfg(test)]
@@ -483,9 +565,17 @@ mod tests {
 
     #[test]
     fn uuid_requires_canonical_spelling() {
-        assert!(is_uuid("018f1f6d-7b7a-7cc2-9c1a-529c02c89a43"));
-        assert!(!is_uuid("NOT-A-UUID"));
-        assert!(!is_uuid("018F1F6D-7B7A-7CC2-9C1A-529C02C89A43"));
+        assert!(is_uuid_v4("018f1f6d-7b7a-4cc2-9c1a-529c02c89a43"));
+        assert!(!is_uuid_v4("NOT-A-UUID"));
+        assert!(!is_uuid_v4("018F1F6D-7B7A-4CC2-9C1A-529C02C89A43"));
+        assert_eq!(
+            normalize_uuid_v4("018F1F6D-7B7A-4CC2-9C1A-529C02C89A43").as_deref(),
+            Some("018f1f6d-7b7a-4cc2-9c1a-529c02c89a43")
+        );
+        assert_eq!(
+            normalize_uuid_v4("018f1f6d-7b7a-7cc2-9c1a-529c02c89a43"),
+            None
+        );
     }
 
     #[test]
@@ -525,8 +615,8 @@ mod tests {
             profile: o3k_storage::INSTALLATION_IDENTITY_PROFILE.into(),
             authority: o3k_storage::INSTALLATION_IDENTITY_AUTHORITY.into(),
             backend: o3k_storage::INSTALLATION_IDENTITY_BACKEND.into(),
-            installation_id: "018f1f6d-7b7a-7cc2-9c1a-529c02c89a43".into(),
-            site_id: "018f1f6d-7b7a-7cc2-9c1a-529c02c89a44".into(),
+            installation_id: "018f1f6d-7b7a-4cc2-9c1a-529c02c89a43".into(),
+            site_id: "018f1f6d-7b7a-4cc2-9c1a-529c02c89a44".into(),
             release_version: "v0.4.1".into(),
             release_artifact_sha256: "a".repeat(64),
             data_root: "/var/lib/o3k".into(),
@@ -540,7 +630,7 @@ mod tests {
         let anchor = *key.verifying_key().as_bytes();
         assert_eq!(verify_envelope(&envelope, &anchor), Ok(()));
         let mut changed = envelope.clone();
-        changed.payload.site_id = "018f1f6d-7b7a-7cc2-9c1a-529c02c89a45".into();
+        changed.payload.site_id = "018f1f6d-7b7a-4cc2-9c1a-529c02c89a45".into();
         assert_eq!(
             verify_envelope(&changed, &anchor),
             Err("Early Access installation identity signature is invalid")

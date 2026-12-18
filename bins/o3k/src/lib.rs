@@ -60,6 +60,8 @@ pub mod backup_reservation;
 pub mod backup_trust;
 #[cfg(target_os = "linux")]
 pub mod backup_verify;
+#[cfg(target_os = "linux")]
+pub mod bootstrap_cli;
 pub mod checks;
 pub mod context;
 pub mod db;

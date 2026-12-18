@@ -935,10 +935,14 @@ mod tests {
     }
 
     fn app(system: bool, references_valid: bool) -> axum::Router {
+        app_for_context(context(system), references_valid)
+    }
+
+    fn app_for_context(context: AuthContext, references_valid: bool) -> axum::Router {
         let state = NativeApiState::new(
             None,
             CursorConfig::new(vec![9u8; 32]).unwrap(),
-            Some(Arc::new(TestIssuer(context(system)))),
+            Some(Arc::new(TestIssuer(context))),
             None,
             None,
             None,
@@ -947,6 +951,41 @@ mod tests {
         .with_governance_reader(Arc::new(FakeReader { references_valid }))
         .with_authorizer(Arc::new(StaticAuthorizer::standard()));
         router(state)
+    }
+
+    fn system_context_without_operator_role() -> AuthContext {
+        AuthContext::new(
+            Principal::User(UserPrincipal::new(
+                PrincipalId::new_unchecked("operator-1"),
+                "operator",
+                None,
+            )),
+            OwnershipScope::new(
+                ScopeId::new_unchecked("system"),
+                ScopeKind::System,
+                None,
+                None,
+            ),
+            vec![],
+            1,
+            u64::MAX,
+            "audit-test",
+            "request-test",
+            None,
+        )
+    }
+
+    async fn delete(app: axum::Router, uri: &str) -> StatusCode {
+        let request = axum::http::Request::builder()
+            .method("DELETE")
+            .uri(uri)
+            .header("authorization", "Bearer test")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        tower::ServiceExt::oneshot(app, request)
+            .await
+            .unwrap()
+            .status()
     }
 
     async fn get(app: axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
@@ -995,6 +1034,65 @@ mod tests {
         let (status, body) = get(app(true, true), "/operator/governance/projects").await;
         assert_eq!(status, StatusCode::OK);
         crate::assert_governance_schema(&body);
+    }
+
+    #[tokio::test]
+    async fn governance_system_context_without_operator_role_is_denied_every_route() {
+        // Defense in depth: a System-scoped AuthContext that was injected
+        // without the durable operator role (no enabled operator-console
+        // assignment) is denied every governance route, even though its scope
+        // is System.
+        let read_routes = [
+            "/operator/governance/projects",
+            "/operator/governance/projects/proj-1",
+            "/operator/governance/principals",
+            "/operator/governance/principals/user-1",
+            "/operator/governance/roles",
+            "/operator/governance/capabilities",
+            "/operator/governance/assignments",
+            "/operator/governance/operator-assignments",
+        ];
+        for uri in read_routes {
+            let (status, _) = get(
+                app_for_context(system_context_without_operator_role(), true),
+                uri,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "GET {uri}");
+        }
+        for (uri, body) in [
+            (
+                "/operator/governance/assignments",
+                serde_json::json!({
+                    "principal_id": "user-1",
+                    "project_id": "proj-1",
+                    "role_id": "role-1"
+                }),
+            ),
+            (
+                "/operator/governance/operator-assignments",
+                serde_json::json!({"principal_id": "user-1", "profile": "operator-console"}),
+            ),
+        ] {
+            let (status, _) = post(
+                app_for_context(system_context_without_operator_role(), true),
+                uri,
+                body,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "POST {uri}");
+        }
+        for uri in [
+            "/operator/governance/assignments/assign-1",
+            "/operator/governance/operator-assignments/op-1",
+        ] {
+            let status = delete(
+                app_for_context(system_context_without_operator_role(), true),
+                uri,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "DELETE {uri}");
+        }
     }
 
     #[tokio::test]

@@ -13,8 +13,10 @@ info:
     The versioned native O3K IAM ingress. This contract covers the bounded
     password/token/federated exchange, canonical AuthContext projection,
     operator-console probe, check-12 governance administration, and the
-    proposed EA one-time initial operator bootstrap. It does not advertise
-    OpenStack parity.
+    accepted EA one-time initial operator bootstrap (SPEC-0052 §8 check-12
+    amendment, accepted 2026-12-18). It does not advertise OpenStack parity.
+    Contract acceptance confers no installed-evidence or release credit without
+    exact-artifact evidence.
 servers:
   - url: http://127.0.0.1:8080/o3k/v1
 security: []
@@ -24,39 +26,59 @@ paths:
       operationId: bootstrapInitialOperator
       summary: Bootstrap the one-time EA installation operator
       description: >-
-        Proposed EA amendment (SPEC-0052 check 12, SPEC-0044). Sole identity
+        Accepted EA amendment (SPEC-0052 check 12, SPEC-0044; accepted
+        2026-12-18). Contract acceptance confers no installed-evidence or
+        release credit without exact-artifact evidence. Sole identity
         authority is the startup-verified /etc/o3k/installation-identity.json
         (o3k-installation-identity-v1, lowercase UUIDv4 installation_id and
-        site_id, distinct from ADR-0194 remote-enrollment UUIDv5 IDs),
-        retained in NativeApiState; the root-only operator CLI reads that file
-        locally. Deterministic check order: (1) verified EA profile/identity
-        (403 on non-EA, 503 if selected EA identity is unobservable), (2)
-        constant-time X-O3K-Bootstrap-Secret authentication (401), (3)
-        structural body/member validation (400 problem+json, 1 MiB limit),
-        (4) normalized installation_id/site_id binding (403), (5) durable
-        request_id replay lookup (200 creation-time snapshot or 409 on
-        fingerprint/action mismatch), (6) duplicate operator_name pre-check
-        (409 without consuming the latch, writing a pin/audit, or upserting
-        any existing user including bootstrap-user/admin), (7) one atomic
-        GovernanceRepository transaction. The transaction claims the
-        per-installation singleton latch by database compare-and-swap (INSERT
-        ... ON CONFLICT DO NOTHING or conditional UPDATE ... WHERE consumed_at
-        IS NULL requiring rows_affected() == 1 under PostgreSQL READ COMMITTED
-        and SQLite immediate write serialization; never a process-local lock),
-        verifies zero enabled operator_assignments under that lock, and
-        insert-only creates the dedicated principal, active password
-        credential (43-char base64url CSPRNG secret, PBKDF2 verifier only),
-        enabled operator-console assignment, exactly one AuditEventRecord
-        (effective_scope=system, owner_scope=system, resource_id=new
-        principal_id, request_id=HTTP correlation ID, never the body
-        idempotency key), and the secret-free creation-time snapshot pin. Any
-        latch/name/audit/pin failure rolls back everything. The secret is
-        disclosed at most once under disclosure-committed semantics with
-        Cache-Control: no-store; equivalent retries return the immutable
-        creation-time snapshot verbatim even after later disable and never
-        re-enable any record. Once committed, the latch permanently rejects
-        any new request_id with 409. X-O3K-Bootstrap-Secret is never a bearer
-        token or stored credential.
+        site_id that must be distinct, payload.backend=postgresql for the
+        PostgreSQL-only verified-EA runtime, distinct from ADR-0194
+        remote-enrollment UUIDv5 IDs), retained in NativeApiState; the
+        root-only operator CLI reads that file locally, preflights
+        --secret-out (component-wise no-symlink parent traversal, root-owned
+        non-group/other-writable parent, nonexistent destination, creatable
+        parent, file+directory fsync) before network access so failure cannot
+        consume the latch, retains the preflighted parent dirfd through the
+        network/bootstrap call, performs creation/check/fsync/cleanup with
+        dirfd-relative openat/statat/unlinkat so path replacement cannot
+        redirect disclosure, and validates O3K_BOOTSTRAP_SECRET_FILE as a
+        single-link regular root-owned no-group/other-access file without
+        following symlinks.
+        Existing --secret-out is always refused including on replay; recovery
+        is authenticated credential rotation or clean rebuild, never
+        re-bootstrap. Deterministic check order: (1) verified EA profile/
+        identity (403 on non-EA, 503 if selected EA identity is unobservable),
+        (2) constant-time X-O3K-Bootstrap-Secret authentication (401), (3)
+        structural body/member validation (400 problem+json, 1 MiB limit;
+        equal installation_id/site_id is 400), (4) normalized
+        installation_id/site_id binding (403), (5) durable request_id replay
+        lookup (200 creation-time snapshot or 409 on fingerprint/action
+        mismatch), (6) duplicate operator_name pre-check (409 without
+        consuming the latch, writing a pin/audit, or upserting any existing
+        user including bootstrap-user/admin), (7) one atomic
+        GovernanceRepository transaction. The transaction first acquires
+        database-global bootstrap serialization (PostgreSQL fixed-key
+        transaction advisory lock pg_advisory_xact_lock independent of
+        caller-supplied installation_id; SQLite store-conformance immediate
+        write serialization), then claims the per-installation singleton latch
+        by database compare-and-swap (INSERT ... ON CONFLICT DO NOTHING or
+        conditional UPDATE ... WHERE consumed_at IS NULL requiring
+        rows_affected() == 1 under PostgreSQL 16 default READ COMMITTED;
+        never a process-local lock), verifies zero enabled operator_assignments
+        under that lock so distinct installation IDs cannot both commit, and
+        insert-only creates the
+        dedicated principal, active password credential (43-char base64url
+        CSPRNG secret, PBKDF2 verifier only), enabled operator-console
+        assignment, exactly one AuditEventRecord (effective_scope=system,
+        owner_scope=system, resource_id=new principal_id, request_id=HTTP
+        correlation ID, never the body idempotency key), and the secret-free
+        creation-time snapshot pin. Any latch/name/audit/pin failure rolls back
+        everything. The secret is disclosed at most once under
+        disclosure-committed semantics with Cache-Control: no-store;
+        equivalent retries return the immutable creation-time snapshot
+        verbatim even after later disable and never re-enable any record. Once
+        committed, the latch permanently rejects any new request_id with 409.
+        X-O3K-Bootstrap-Secret is never a bearer token or stored credential.
       security:
         - bootstrapSecretAuth: []
       parameters:
@@ -119,22 +141,42 @@ paths:
         installation-local; on any non-EA, C1, TestLab, or unverified
         installation, PasswordAuth with scope returns 403 FORBIDDEN before
         credential verification. On verified EA, password system exchange
-        requires an enabled human principal, a valid active password
-        credential, and an enabled durable operator-console assignment
-        (non-enumerating 401 on failure). Every system exchange requires an
-        enabled operator-console assignment and never accepts caller-selected
-        roles. A system token projects token.project as {id: system, name:
-        System, domain: {id: system, name: System}} with an empty catalog and
-        token.user.password_expires_at = null. On verified EA only, exactly
+        requires an enabled human principal in the enabled Default domain, a
+        valid active password credential, and an enabled durable
+        operator-console assignment (non-enumerating 401 on failure; disabled
+        or missing Default domain also fails closed 401 for System
+        issuance/authorization). Every system exchange requires an enabled
+        operator-console assignment and never accepts caller-selected roles.
+        A system token uses the typed System scope model: token.system =
+        {all: true} with no token.project, roles projected solely from
+        operator-console (operator), an empty catalog, and
+        token.user.password_expires_at = null; the native /identity/tokens
+        response projects token.system and never a legacy project sentinel.
+        On verified EA only, exactly
         three variants enforce 0 < exp - iat <= min(configured_ttl, 900)
         seconds: (1) password + scope system, (2) password + project_id, and
         (3) POST /operator/governance/tokens (governance:IssueProjectToken).
         Keystone /v3 tokens, federated OIDC exchanges, native token reauth,
-        credential lifetimes, and non-EA TTLs are unchanged. Verification
-        re-checks that the principal and its operator-console assignment
-        remain enabled (disabling only a credential blocks new exchanges
-        without immediately revoking already-issued tokens). Token-bearing
-        responses set Cache-Control: no-store. Body limit is 1 MiB.
+        credential lifetimes, and non-EA TTLs are unchanged by that cap;
+        native TokenAuth
+        reauthentication of a presented System token preserves the typed
+        System scope and operator projection (no project sentinel) at the
+        configured TTL, while project tokens remain project-scoped and
+        unscoped tokens fail closed 401. Every bearer
+        verification path (native TokenAuth reauth/auth_context, token
+        issuance/discovery, OpenStack compatibility
+        require_auth_context/project_auth_context/auth_context/verify, and
+        Keystone issuance/validate/check) reloads the durable identity
+        snapshot before validation and fences disabled principals, System
+        tokens with a disabled/missing Default domain or removed/disabled
+        operator-console assignments immediately (401 on native/reauth/compat
+        project routes; 404 on Keystone validate/check). Project-scoped bearer -> 403 on system-
+        scoped governance routes; System bearer with removed/disabled
+        operator assignment -> 401; injected non-operator System AuthContext is
+        denied 403 by policy, all with zero mutation. Disabling only a
+        credential blocks new exchanges without immediately revoking
+        already-issued tokens before exp. Token-bearing responses set
+        Cache-Control: no-store. Body limit is 1 MiB.
       requestBody:
         required: true
         content:
@@ -906,10 +948,14 @@ paths:
       description: >-
         Disables a canonical principal or project and reloads the identity
         snapshot so new exchanges and validation/authorization of
-        already-issued tokens for the disabled identity are rejected.
+        already-issued tokens for the disabled identity are rejected (401 on
+        native/reauth/compat project routes, 404 on Keystone validate/check).
         Qualification acceptance targets governance-created identities only;
         legacy bootstrap seed reset behavior is outside this contract.
-        Requires the system-scoped governance:DisableIdentity action.
+        Requires the system-scoped governance:DisableIdentity action; a valid
+        project-scoped bearer receives 403 with zero mutation, a System bearer
+        with removed/disabled operator-console assignment receives 401, and a
+        policy-injected non-operator System AuthContext receives 403.
       security:
         - bearerAuth: []
       parameters:
@@ -1102,6 +1148,7 @@ components:
             (o3k-installation-identity-v1) UUIDv4 installation_id (never the
             remote-enrollment UUIDv5). Normalized to canonical lowercase
             hyphenated form before binding comparison and request fingerprinting.
+            Must be distinct from site_id; equal IDs return 400 BAD_REQUEST.
         site_id:
           type: string
           format: uuid
@@ -1110,6 +1157,7 @@ components:
             Must match the verified o3k-installation-identity-v1 UUIDv4 site_id
             (never the remote-enrollment UUIDv5). Normalized to canonical
             lowercase hyphenated form before binding comparison and fingerprinting.
+            Must be distinct from installation_id; equal IDs return 400 BAD_REQUEST.
         operator_name:
           type: string
           minLength: 1
@@ -1231,13 +1279,17 @@ components:
     IssuedToken:
       type: object
       additionalProperties: false
-      required: [id, issued_at, expires_at, project, user]
+      required: [id, issued_at, expires_at, user]
       properties:
         id: {type: string, minLength: 1, readOnly: true}
         issued_at: {type: string, format: date-time, readOnly: true}
         expires_at: {type: string, format: date-time, readOnly: true}
         project: {$ref: '#/components/schemas/ScopeProjection'}
+        system: {$ref: '#/components/schemas/SystemScopeProjection'}
         user: {$ref: '#/components/schemas/PrincipalProjection'}
+      oneOf:
+        - required: [project]
+        - required: [system]
     CurrentContext:
       type: object
       additionalProperties: false
@@ -1288,6 +1340,12 @@ components:
         id: {type: string, minLength: 1}
         name: {type: string, minLength: 1}
         domain: {$ref: '#/components/schemas/DomainProjection'}
+    SystemScopeProjection:
+      type: object
+      additionalProperties: false
+      required: [all]
+      properties:
+        all: {const: true}
     DomainProjection:
       type: object
       additionalProperties: false
@@ -1728,12 +1786,9 @@ components:
           id: REDACTED_NATIVE_TOKEN
           issued_at: '2026-12-16T00:00:00Z'
           expires_at: '2026-12-16T00:15:00Z'
-          project:
-            id: system
-            name: System
-            domain: {id: system, name: System}
+          system: {all: true}
           user:
             id: 8c2d4f6a-1b3e-4c5d-8a9b-0c1d2e3f4b02
             name: ea-installation-operator
-            domain: {id: default, name: System}
+            domain: {id: default, name: Default}
             password_expires_at: null

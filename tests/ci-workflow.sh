@@ -432,6 +432,53 @@ for needle in (
 ):
     assert needle in cargo_test_body, needle
 assert text.count("run: cargo test --workspace --all-features\n") == 1
+# SPEC-0052 §8 check-12 EA real-process evidence must stay wired into a
+# protected mandatory CI lane with the pinned PostgreSQL 16 service. Parse the
+# YAML structurally so job/step guards cannot silently skip it.
+check12_job = workflow["jobs"].get("ea-check12-operator-bootstrap")
+assert isinstance(check12_job, dict), "check-12 EA operator bootstrap job missing"
+for key in ("if", "continue-on-error"):
+    assert key not in check12_job, f"check-12 EA job must not set {key}"
+check12_services = check12_job.get("services")
+assert isinstance(check12_services, dict), "check-12 EA job services missing"
+check12_postgres = check12_services.get("postgres")
+assert isinstance(check12_postgres, dict), "check-12 EA job postgres service missing"
+assert check12_postgres.get("image") == "postgres:16.4", (
+    "check-12 EA job postgres must use postgres:16.4"
+)
+check12_env = check12_job.get("env")
+assert isinstance(check12_env, dict), "check-12 EA job env missing"
+assert check12_env.get("O3K_DATABASE_URL") == EXPECTED_DATABASE_URL, (
+    "check-12 EA job O3K_DATABASE_URL missing or changed"
+)
+assert check12_env.get("O3K_TEST_DATABASE_PURPOSE") == "workspace", (
+    "check-12 EA job O3K_TEST_DATABASE_PURPOSE must be workspace"
+)
+check12_steps = check12_job.get("steps")
+assert isinstance(check12_steps, list) and check12_steps, "check-12 EA job steps missing"
+check12_run_lines = []
+for step in check12_steps:
+    assert isinstance(step, dict), "check-12 EA job step must be a mapping"
+    for key in ("if", "continue-on-error"):
+        assert key not in step, f"check-12 EA step must not set {key}"
+    run = step.get("run")
+    if isinstance(run, str):
+        check12_run_lines.extend(active_run_lines(run))
+for needle in (
+    "cargo build -p o3k --bin o3k --all-features",
+    "cargo test -p o3k-store --lib --all-features \\",
+    "concurrent_sqlite_bootstrap_has_exactly_one_winner -- --nocapture",
+    "cargo test -p o3k-store --test postgres_governance --all-features \\",
+    "postgres_bootstrap_initial_operator_concurrency_and_rollback -- --nocapture",
+    "postgres_bootstrap_distinct_installation_ids_are_globally_serialized -- --nocapture",
+    "cargo test -p o3k --lib --all-features bootstrap_cli -- --nocapture",
+    "cargo test -p o3kd --test check12_ea_operator_bootstrap_process \\",
+    "--all-features -- --ignored --nocapture",
+):
+    assert needle in check12_run_lines, f"check-12 EA lane missing: {needle}"
+assert any("sudo -E env" in line for line in check12_run_lines), (
+    "check-12 EA real-process suite must run with root privileges"
+)
 # Issue #1359: macOS remains a compile plus targeted portable/fail-closed
 # test surface, with Linux-only production boundaries refusing instead of
 # silently succeeding.

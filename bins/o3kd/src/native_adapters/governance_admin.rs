@@ -235,8 +235,14 @@ impl GovernanceAdminAdapter {
             .identity
             .as_ref()
             .ok_or(GovernanceAdminError::Unavailable)?;
+        let max_ttl = self.max_token_ttl();
         let token = identity
-            .replay_project_token_with_binding(&replay.claims, SystemTime::now(), &expected_binding)
+            .replay_project_token_with_binding_and_max_ttl(
+                &replay.claims,
+                SystemTime::now(),
+                &expected_binding,
+                max_ttl,
+            )
             .map_err(|error| match error {
                 o3k_identity::AuthError::Unauthorized => GovernanceAdminError::InvalidReference,
                 o3k_identity::AuthError::IdentityUnavailable => GovernanceAdminError::Unavailable,
@@ -249,6 +255,15 @@ impl GovernanceAdminAdapter {
             issued_at: replay.claims.issued_at(),
             expires_at: replay.claims.expires_at(),
         })?))
+    }
+
+    /// Governance-issued access tokens were already bounded at 900 seconds
+    /// unconditionally before the EA amendment; this retains that existing
+    /// bound on every profile, so no profile-conditional TTL state is needed.
+    fn max_token_ttl(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(
+            o3k_native_api::governance_admin::EA_ACCESS_TOKEN_TTL_MAX_SECS,
+        )
     }
 
     async fn reload_identity(&self) -> Result<(), GovernanceAdminError> {
@@ -318,7 +333,8 @@ impl GovernanceAdminAdapter {
         if !principal.enabled {
             return Err(GovernanceAdminError::InvalidReference);
         }
-        let secret = o3k_identity::generate_credential_secret();
+        let secret = o3k_identity::generate_credential_secret()
+            .map_err(|_| GovernanceAdminError::Internal)?;
         let verifier = self.derive_credential_verifier(&secret).await?;
         let timestamp = now_rfc3339();
         let credential = GovernanceCredentialRecord {
@@ -575,7 +591,8 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
         if existing.status != GOVERNANCE_CREDENTIAL_STATUS_ACTIVE {
             return Err(GovernanceAdminError::Conflict);
         }
-        let secret = o3k_identity::generate_credential_secret();
+        let secret = o3k_identity::generate_credential_secret()
+            .map_err(|_| GovernanceAdminError::Internal)?;
         let verifier = self.derive_credential_verifier(&secret).await?;
         let timestamp = now_rfc3339();
         let replacement = GovernanceCredentialRecord {
@@ -707,14 +724,13 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
         let operation_id = uuid::Uuid::now_v7().to_string();
         let request_binding =
             Self::token_request_binding(&request.request_id, &token_body, &operation_id)?;
+        let max_ttl = self.max_token_ttl();
         let replay_claims = identity
             .prepare_project_token_replay_record_with_binding(
                 &request.principal_id,
                 &request.project_id,
                 SystemTime::now(),
-                std::time::Duration::from_secs(
-                    o3k_native_api::governance_admin::EA_ACCESS_TOKEN_TTL_MAX_SECS,
-                ),
+                max_ttl,
                 &request_binding,
             )
             .map_err(|error| {
@@ -770,10 +786,11 @@ impl GovernanceAdmin for GovernanceAdminAdapter {
         // request ID can therefore replay the winner exactly without signing
         // or disclosing a second token.
         let token = identity
-            .replay_project_token_with_binding(
+            .replay_project_token_with_binding_and_max_ttl(
                 &replay_record.claims,
                 SystemTime::now(),
                 &request_binding,
+                max_ttl,
             )
             .map_err(|error| {
                 tracing::debug!(%error, "reserved governance project token could not be reconstructed");

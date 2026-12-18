@@ -1092,6 +1092,22 @@ pub async fn build_composition_with_guard(
     config: o3k_config::Config,
     store_lock: o3k_store::StoreAccessLock,
 ) -> Result<Composition, Box<dyn std::error::Error>> {
+    build_composition_with_guard_and_installation(config, store_lock, None).await
+}
+
+/// Builds the operational composition with the installation identity verified
+/// by the process entry point before any listener or store opening.
+pub async fn build_composition_with_guard_and_installation(
+    config: o3k_config::Config,
+    store_lock: o3k_store::StoreAccessLock,
+    verified_installation: Option<o3k_native_api::installation::EarlyAccessInstallation>,
+) -> Result<Composition, Box<dyn std::error::Error>> {
+    let installation = match verified_installation {
+        Some(installation) => {
+            o3k_native_api::installation::InstallationContext::Verified(installation)
+        }
+        None => o3k_native_api::installation::InstallationContext::NotEarlyAccess,
+    };
     // This must precede every store open and all readiness/worker/session work.
     // The lock is local to this data directory and does not fence remote
     // PostgreSQL writers or a controller on another host.
@@ -1714,6 +1730,7 @@ pub async fn build_composition_with_guard(
             std::sync::Arc::new(crate::native_adapters::TokenIssuerAdapter {
                 service: std::sync::Arc::new(id_service.clone()),
                 oidc_validator: oidc_validator.clone(),
+                installation: installation.clone(),
             }) as std::sync::Arc<dyn o3k_native_api::auth::TokenIssuer>
         });
     // The governance adapter shares the same identity snapshot as the token
@@ -1909,6 +1926,7 @@ pub async fn build_composition_with_guard(
         std::sync::Arc::new(crate::native_adapters::TokenIssuerAdapter {
             service: std::sync::Arc::new(id_service.clone()),
             oidc_validator: oidc_validator.clone(),
+            installation: installation.clone(),
         }) as std::sync::Arc<dyn o3k_native_api::auth::TokenIssuer>
     });
     let governance_identity = identity
@@ -1921,6 +1939,12 @@ pub async fn build_composition_with_guard(
             identity: governance_identity.clone(),
             password_hash_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
         });
+    let operator_bootstrap_adapter: std::sync::Arc<
+        dyn o3k_native_api::operator_bootstrap::OperatorBootstrap,
+    > = std::sync::Arc::new(crate::native_adapters::OperatorBootstrapAdapter {
+        store: native_api_store.clone(),
+        password_hash_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+    });
     let storage_intent_epoch = storage_intent_epoch(&controller_epoch);
     let mut storage_fence_for_drain = None;
     let native_attachment_workflow: Option<Arc<dyn o3k_api::NativeAttachmentWorkflow>> =
@@ -2205,6 +2229,14 @@ pub async fn build_composition_with_guard(
             },
         ))
         .with_governance_admin(governance_admin_adapter)
+        .with_installation(installation)
+        .with_operator_bootstrap(operator_bootstrap_adapter);
+    let native_state = if let Some(secret) = config.bootstrap_secret() {
+        native_state.with_bootstrap_secret(secret.expose().to_owned())
+    } else {
+        native_state
+    };
+    let native_state = native_state
         .with_resource_application(generic_application)
         .with_authorizer(std::sync::Arc::new(o3k_kernel::StaticAuthorizer::standard()));
     let native_lifecycle_registry = native_state

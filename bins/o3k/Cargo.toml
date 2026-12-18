@@ -41,6 +41,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 # ADR-0194 remote enrollment client: certificate-validated HTTPS and mTLS
 # enrollment transport (rustls via the workspace reqwest configuration).
 reqwest = { workspace = true, features = ["json", "rustls"] }
+rustls.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

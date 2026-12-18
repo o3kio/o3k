@@ -70,6 +70,7 @@
     "migrations/0065_artifact_transfer_2gib.sql": "d884f13a7aeba656b7d8deb09fe305f9e1c18454f3ec1bda490dcc347e8f9c31",
     "migrations/0066_audit_scope_kind.sql": "e542122e71b295d783a7da88ac3a66fdccf77a6f62ab9ff7f81726267d07f334",
     "migrations/0067_metering_scope_kind.sql": "a1beb38c69e37186b81b5b9d4c94580eca715f37d0122d94863bc2c97f6dcb0f",
+    "migrations/0068_installation_operator_bootstrap.sql": "aca75f98a5f9421a5378a36e9b4a21c064c0664811a009fcd356a393af36ee0e",
     "migrations_postgres/0001_initial.sql": "f462a76803a706b0fcd7a83050672e00599da654aa8910f467fca63de1b31d56",
     "migrations_postgres/0002_coordination.sql": "74bb6f71c6023e879ae45adaf7c044f657e977d5152a078ca545263ec65932d6",
     "migrations_postgres/0003_network_intents.sql": "b14343337e1e74fba60cfe1c174fea0b7587bcf4b987ae03853f7e0b1edf36ce",
@@ -119,7 +120,8 @@
     "migrations_postgres/0064_image_receiving_file_identity.sql": "ad1ae98030af36cb95f5b56e84f787fbfcd3482fc0b6784890a390dd00c267bd",
     "migrations_postgres/0065_artifact_transfer_2gib.sql": "1e77ad36d6dc28524cf6de911c4512a80ba30dee549492170cde1de03e2a9661",
     "migrations_postgres/0066_audit_scope_kind.sql": "e542122e71b295d783a7da88ac3a66fdccf77a6f62ab9ff7f81726267d07f334",
-    "migrations_postgres/0067_metering_scope_kind.sql": "25d9918dae2b990f8c01f89037a9a70b9f601ac7bf6f50d3fe1a438067b7474f"
+    "migrations_postgres/0067_metering_scope_kind.sql": "25d9918dae2b990f8c01f89037a9a70b9f601ac7bf6f50d3fe1a438067b7474f",
+    "migrations_postgres/0068_installation_operator_bootstrap.sql": "aca75f98a5f9421a5378a36e9b4a21c064c0664811a009fcd356a393af36ee0e"
   },
   "repositories": [
     {
@@ -1112,6 +1114,12 @@
           "definition_sha256": "781903bdeb2d4a2a9308098b65409cfd43c21cc2e9c298bf3b04475ae09a0bd8"
         },
         {
+          "kind": "table",
+          "schema": "main",
+          "name": "installation_operator_bootstrap",
+          "definition_sha256": "5730a14f4e70265bf03cb6438281d9a0b5831f75107f915dcab3f36ac49f181b"
+        },
+        {
           "kind": "index",
           "schema": "main",
           "name": "idx_governance_credentials_active_principal",
@@ -1138,6 +1146,12 @@
           "definition_sha256": "781903bdeb2d4a2a9308098b65409cfd43c21cc2e9c298bf3b04475ae09a0bd8"
         },
         {
+          "kind": "table",
+          "schema": "public",
+          "name": "installation_operator_bootstrap",
+          "definition_sha256": "5730a14f4e70265bf03cb6438281d9a0b5831f75107f915dcab3f36ac49f181b"
+        },
+        {
           "kind": "index",
           "schema": "public",
           "name": "idx_governance_credentials_active_principal",
@@ -1151,7 +1165,8 @@
         }
       ],
       "migration_ids": [
-        "0059_governance_admin_workflow"
+        "0059_governance_admin_workflow",
+        "0068_installation_operator_bootstrap"
       ]
     },
     {
@@ -2705,7 +2720,8 @@
         "0064_image_receiving_file_identity",
         "0065_artifact_transfer_2gib",
         "0066_audit_scope_kind",
-        "0067_metering_scope_kind"
+        "0067_metering_scope_kind",
+        "0068_installation_operator_bootstrap"
       ]
     },
     {

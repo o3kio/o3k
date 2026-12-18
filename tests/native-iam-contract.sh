@@ -196,10 +196,17 @@ for name in ("NativePasswordProjectTokenResponse", "NativePasswordSystemTokenRes
     response_validator.validate(examples[name]["value"])
 sys_token = examples["NativePasswordSystemTokenResponse"]["value"]["token"]
 proj_token = examples["NativePasswordProjectTokenResponse"]["value"]["token"]
-assert sys_token["project"] == {
-    "id": "system", "name": "System", "domain": {"id": "system", "name": "System"}
-}
+assert "project" not in sys_token
+assert sys_token["system"] == {"all": True}
+assert sys_token["user"]["domain"] == {"id": "default", "name": "Default"}
 assert sys_token["user"]["password_expires_at"] is None
+assert "project" in proj_token and "system" not in proj_token
+both_scopes = json.loads(json.dumps(examples["NativePasswordSystemTokenResponse"]["value"]))
+both_scopes["token"]["project"] = proj_token["project"]
+assert not response_validator.is_valid(both_scopes)
+missing_scope = json.loads(json.dumps(examples["NativePasswordSystemTokenResponse"]["value"]))
+del missing_scope["token"]["system"]
+assert not response_validator.is_valid(missing_scope)
 assert "password_expires_at" in schemas["PrincipalProjection"]["required"]
 issued = datetime.datetime.fromisoformat(sys_token["issued_at"].replace("Z", "+00:00"))
 expires = datetime.datetime.fromisoformat(sys_token["expires_at"].replace("Z", "+00:00"))
@@ -383,16 +390,51 @@ for anchor in (
     "Concurrent first-operator race",
     "Replay after disable",
     "Verification fencing",
+    "Accepted contract amendment (2026-12-18)",
+    "payload.backend == \"postgresql\"",
+    "concurrent_sqlite_bootstrap_has_exactly_one_winner",
+    "postgres_bootstrap_distinct_installation_ids_are_globally_serialized",
+    "pg_advisory_xact_lock",
+    "all 24 check-12 operations = 1 bootstrap + 1",
+    "0068_installation_operator_bootstrap.sql",
+    "0066_audit_scope_kind",
+    "payload.installation_id != payload.site_id",
+    "disabled `Default` domain",
+    "injected non-operator `System`",
+    "TokenAuth",
+    "Keystone",
+    "preflights `--secret-out`",
+    "cannot consume the one-time server",
+    "single-link regular file",
+    "authenticated credential rotation",
 ):
     assert anchor in spec52, f"SPEC-0052 missing review anchor: {anchor}"
 assert "OperatorAssignmentView.profile" in spec44
+assert "all 24 check-12 operations" in spec44
 assert "PasswordAuth" in spec36 and "403" in spec36
+assert "accepted contract amendment" in spec52.lower()
+assert "exact-artifact evidence" in spec52
+assert "Proposed for owner acceptance" not in spec52
+assert "Proposed EA amendment" not in text
+assert "proposed EA one-time" not in text
 
 for anchor in (
     "/etc/o3k/installation-identity.json",
     "NativeApiState",
     "rows_affected() == 1",
     "READ COMMITTED",
+    "PostgreSQL-only verified-EA runtime",
+    "distinct",
+    "enabled Default domain",
+    "401",
+    "403",
+    "TokenAuth",
+    "Keystone",
+    "injected non-operator System AuthContext",
+    "preflights",
+    "O3K_BOOTSTRAP_SECRET_FILE",
+    "credential rotation",
+    "re-bootstrap",
     "409",
     "bootstrap-user",
     "effective_scope=system",
@@ -402,6 +444,9 @@ for anchor in (
     assert anchor in bootstrap_op["description"] or anchor in text, (
         f"native-iam.yaml missing contract anchor: {anchor}"
     )
+assert "Accepted EA amendment (SPEC-0052 check 12" in bootstrap_op["description"]
+assert "no installed-evidence or" in bootstrap_op["description"]
+assert "proposed" not in text.lower()
 
 assert "REDACTED_EXTERNAL_TOKEN" in text
 assert "password_hash" not in text

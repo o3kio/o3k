@@ -411,7 +411,8 @@ administration capability.
   `o3k_api::router_with_state`, so the production router must mount
   `/bootstrap/operator` and all 22 v1 governance operations from the same
   shared route-mounting definition as `o3k_native_api::router`. Real-process
-  `o3kd` tests must cover all 23 operations plus concurrent first-operator
+  `o3kd` tests must cover all 24 check-12 operations (1 bootstrap + 1 identity
+  token + 22 governance) plus concurrent first-operator
   races (`READ COMMITTED` and SQLite), audit/pin rollback, unknown outcomes,
   replay-after-disable creation-time snapshots, and verification fencing as
   enumerated in SPEC-0052. Touched response schemas are aligned with the

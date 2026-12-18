@@ -33,9 +33,12 @@ pub mod error;
 pub mod governance;
 pub mod governance_admin;
 pub mod identity;
+pub mod installation;
+pub mod json_strict;
 pub mod metering;
 pub mod network;
 pub mod operation;
+pub mod operator_bootstrap;
 pub mod pagination;
 pub mod quota;
 pub mod remote_enrollment;
@@ -63,6 +66,13 @@ pub struct NativeApiState {
     /// SPEC-0052 check 12 bounded native administrative IAM workflow
     /// (SPEC-0044 EA qualification extension).
     pub governance_admin: Option<std::sync::Arc<dyn governance_admin::GovernanceAdmin>>,
+    /// Retained startup-verified Early Access installation context.
+    pub installation: installation::InstallationContext,
+    /// One-time EA initial operator bootstrap workflow.
+    pub operator_bootstrap: Option<std::sync::Arc<dyn operator_bootstrap::OperatorBootstrap>>,
+    /// Configured `O3K_BOOTSTRAP_SECRET` used only for constant-time header
+    /// authentication on the bootstrap route.
+    pub bootstrap_secret: Option<String>,
     pub diagnostics_reader: Option<std::sync::Arc<dyn diagnostics::DiagnosticsReader>>,
     pub metering_reader: Option<std::sync::Arc<dyn metering::MeteringReader>>,
     /// Validated generic resource descriptors.  This is the northbound
@@ -173,6 +183,9 @@ impl NativeApiState {
             quota_reader: None,
             governance_reader: None,
             governance_admin: None,
+            installation: installation::InstallationContext::NotEarlyAccess,
+            operator_bootstrap: None,
+            bootstrap_secret: None,
             diagnostics_reader: None,
             metering_reader: None,
             resource_index,
@@ -298,6 +311,27 @@ impl NativeApiState {
     }
 
     #[must_use]
+    pub fn with_installation(mut self, installation: installation::InstallationContext) -> Self {
+        self.installation = installation;
+        self
+    }
+
+    #[must_use]
+    pub fn with_operator_bootstrap(
+        mut self,
+        workflow: std::sync::Arc<dyn operator_bootstrap::OperatorBootstrap>,
+    ) -> Self {
+        self.operator_bootstrap = Some(workflow);
+        self
+    }
+
+    #[must_use]
+    pub fn with_bootstrap_secret(mut self, secret: impl Into<String>) -> Self {
+        self.bootstrap_secret = Some(secret.into());
+        self
+    }
+
+    #[must_use]
     pub fn with_diagnostics_reader(
         mut self,
         reader: std::sync::Arc<dyn diagnostics::DiagnosticsReader>,
@@ -342,9 +376,99 @@ impl NativeApiState {
     }
 }
 
+/// Mounts the shared bootstrap and operator-governance route definition.
+///
+/// Both the standalone native router and the production compatibility router
+/// (`o3k_api::router_with_state`) call this single definition so no path can
+/// drift into a route-miss `405` or generic resource-action fallthrough.
+pub fn mount_operator_governance_routes<S>(router: Router<S>, prefix: &str) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    NativeApiState: axum::extract::FromRef<S>,
+{
+    let route = |suffix: &str| format!("{prefix}{suffix}");
+    router
+        .route(
+            &route(operator_bootstrap::BOOTSTRAP_PATH_SUFFIX),
+            post(operator_bootstrap::bootstrap_operator),
+        )
+        .route(
+            &route("/operator/governance/projects"),
+            get(governance::list_projects).post(governance_admin::create_project),
+        )
+        .route(
+            &route("/operator/governance/projects/{id}"),
+            get(governance::show_project),
+        )
+        .route(
+            &route("/operator/governance/principals"),
+            get(governance::list_principals).post(governance_admin::create_principal),
+        )
+        .route(
+            &route("/operator/governance/principals/{id}"),
+            get(governance::show_principal),
+        )
+        .route(
+            &route("/operator/governance/roles"),
+            get(governance::list_roles),
+        )
+        .route(
+            &route("/operator/governance/capabilities"),
+            get(governance::list_capabilities),
+        )
+        .route(
+            &route("/operator/governance/assignments"),
+            get(governance::list_assignments).post(governance::create_assignment),
+        )
+        .route(
+            &route("/operator/governance/assignments/{id}"),
+            axum::routing::delete(governance::delete_assignment),
+        )
+        .route(
+            &route("/operator/governance/operator-assignments"),
+            get(governance::list_operator_assignments).post(governance::create_operator_assignment),
+        )
+        .route(
+            &route("/operator/governance/operator-assignments/{id}"),
+            axum::routing::delete(governance::delete_operator_assignment),
+        )
+        .route(
+            &route("/operator/governance/credentials"),
+            post(governance_admin::create_credential),
+        )
+        .route(
+            &route("/operator/governance/credentials/{id}"),
+            get(governance_admin::show_credential),
+        )
+        .route(
+            &route("/operator/governance/credentials/{id}/actions/rotate"),
+            post(governance_admin::rotate_credential),
+        )
+        .route(
+            &route("/operator/governance/credentials/{id}/actions/disable"),
+            post(governance_admin::disable_credential),
+        )
+        .route(
+            &route("/operator/governance/identities/actions/disable"),
+            post(governance_admin::disable_identity),
+        )
+        .route(
+            &route("/operator/governance/tokens"),
+            post(governance_admin::issue_project_token),
+        )
+        .route(
+            &route("/operator/governance/memberships"),
+            post(governance_admin::assign_membership),
+        )
+        .route(
+            &route("/operator/governance/memberships/actions/remove"),
+            post(governance_admin::remove_membership),
+        )
+}
+
 /// Builds the native API router with the given state.
 pub fn router(state: NativeApiState) -> Router {
-    Router::new()
+    let router = Router::new()
         .route("/", get(api_root))
         .route("/services", get(discover_services))
         .route("/resource-types", get(discover_resource_types))
@@ -453,75 +577,6 @@ pub fn router(state: NativeApiState) -> Router {
             axum::routing::put(quota::set).delete(quota::clear),
         )
         .route("/operations/{id}", get(operation::show_operation))
-        .route(
-            "/operator/governance/projects",
-            get(governance::list_projects).post(governance_admin::create_project),
-        )
-        .route(
-            "/operator/governance/projects/{id}",
-            get(governance::show_project),
-        )
-        .route(
-            "/operator/governance/principals",
-            get(governance::list_principals).post(governance_admin::create_principal),
-        )
-        .route(
-            "/operator/governance/principals/{id}",
-            get(governance::show_principal),
-        )
-        .route("/operator/governance/roles", get(governance::list_roles))
-        .route(
-            "/operator/governance/capabilities",
-            get(governance::list_capabilities),
-        )
-        .route(
-            "/operator/governance/assignments",
-            get(governance::list_assignments).post(governance::create_assignment),
-        )
-        .route(
-            "/operator/governance/assignments/{id}",
-            axum::routing::delete(governance::delete_assignment),
-        )
-        .route(
-            "/operator/governance/operator-assignments",
-            get(governance::list_operator_assignments).post(governance::create_operator_assignment),
-        )
-        .route(
-            "/operator/governance/operator-assignments/{id}",
-            axum::routing::delete(governance::delete_operator_assignment),
-        )
-        .route(
-            "/operator/governance/credentials",
-            post(governance_admin::create_credential),
-        )
-        .route(
-            "/operator/governance/credentials/{id}",
-            get(governance_admin::show_credential),
-        )
-        .route(
-            "/operator/governance/credentials/{id}/actions/rotate",
-            post(governance_admin::rotate_credential),
-        )
-        .route(
-            "/operator/governance/credentials/{id}/actions/disable",
-            post(governance_admin::disable_credential),
-        )
-        .route(
-            "/operator/governance/identities/actions/disable",
-            post(governance_admin::disable_identity),
-        )
-        .route(
-            "/operator/governance/tokens",
-            post(governance_admin::issue_project_token),
-        )
-        .route(
-            "/operator/governance/memberships",
-            post(governance_admin::assign_membership),
-        )
-        .route(
-            "/operator/governance/memberships/actions/remove",
-            post(governance_admin::remove_membership),
-        )
         .route("/operator/diagnostics", get(diagnostics::summary))
         .route("/operator/diagnostics/database", get(diagnostics::database))
         .route("/operator/diagnostics/services", get(diagnostics::services))
@@ -531,7 +586,9 @@ pub fn router(state: NativeApiState) -> Router {
         )
         .route("/operator/diagnostics/capacity", get(diagnostics::capacity))
         .route("/metering/definitions", get(metering::definitions))
-        .route("/metering/usage", get(metering::usage))
+        .route("/metering/usage", get(metering::usage));
+    let router = mount_operator_governance_routes(router, "");
+    router
         .layer(DefaultBodyLimit::max(1_048_576))
         .with_state(state)
 }
@@ -633,6 +690,7 @@ pub async fn api_root() -> Json<ApiRootResponse> {
             "/o3k/v1/identity/tokens",
             "/o3k/v1/identity/scopes",
             "/o3k/v1/identity/me",
+            "/o3k/v1/bootstrap/operator",
             "/o3k/v1/bootstrap/credentials",
             "/o3k/v1/bootstrap/credentials/rotate",
             "/o3k/v1/bootstrap/credentials/revoke",

@@ -82,12 +82,23 @@ pub fn deny_control_plane_startup_access(configured_data_dir: &Path) -> Result<(
 
 /// Control-plane startup guard that also binds an EA identity to the selected
 /// database backend before composition opens durable state.
+pub fn verify_control_plane_startup_identity(
+    configured_data_dir: &Path,
+    expected_backend: &str,
+) -> Result<Option<crate::ea_installation::VerifiedInstallation>> {
+    let identity = crate::ea_installation::verify_startup_identity(
+        configured_data_dir,
+        Some(expected_backend),
+    )?;
+    deny_installed_executable_access(configured_data_dir, Path::new("/usr/local/bin/o3kd"))?;
+    Ok(identity)
+}
+
 pub fn deny_control_plane_startup_access_for_backend(
     configured_data_dir: &Path,
     expected_backend: &str,
 ) -> Result<()> {
-    crate::ea_installation::verify_startup(configured_data_dir, Some(expected_backend))?;
-    deny_installed_executable_access(configured_data_dir, Path::new("/usr/local/bin/o3kd"))
+    verify_control_plane_startup_identity(configured_data_dir, expected_backend).map(|_| ())
 }
 
 /// Guards operator maintenance commands with the same fixed installation

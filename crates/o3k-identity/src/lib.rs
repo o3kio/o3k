@@ -497,7 +497,11 @@ impl IdentitySnapshot {
     fn enabled_credentials_for(&self, principal_id: &str) -> Vec<&SnapshotCredential> {
         self.credentials
             .iter()
-            .filter(|credential| credential.enabled && credential.principal_id == principal_id)
+            .filter(|credential| {
+                credential.enabled
+                    && credential.kind == "password"
+                    && credential.principal_id == principal_id
+            })
             .collect()
     }
 }
@@ -690,16 +694,18 @@ fn pbkdf2_sha256(
 }
 
 /// Generates a new high-entropy credential secret for the bounded native
-/// administrative workflow (SPEC-0052 check 12). The value is produced by the
-/// operating system's CSPRNG (via UUIDv4), is returned to the operator
-/// exactly once over the authenticated response, and is never persisted:
-/// only its PBKDF2 verifier is durable.
-#[must_use]
-pub fn generate_credential_secret() -> Secret {
-    let mut bytes = Vec::with_capacity(32);
-    bytes.extend_from_slice(Uuid::new_v4().as_bytes());
-    bytes.extend_from_slice(Uuid::new_v4().as_bytes());
-    Secret::new(URL_SAFE_NO_PAD.encode(bytes))
+/// administrative workflow (SPEC-0052 check 12). The value is produced from
+/// 32 operating-system CSPRNG bytes encoded as 43-character base64url, is
+/// returned to the operator exactly once over the authenticated response, and
+/// is never persisted: only its PBKDF2 verifier is durable.
+pub fn generate_credential_secret() -> Result<Secret, AuthError> {
+    let mut bytes = [0u8; 32];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| AuthError::InvalidRequest)?;
+    let encoded = URL_SAFE_NO_PAD.encode(bytes);
+    bytes.fill(0);
+    Ok(Secret::new(encoded))
 }
 
 /// Builds the non-authenticating placeholder verifier stored on user rows
@@ -1365,6 +1371,32 @@ impl TokenService {
         Ok(())
     }
 
+    /// Reloads from the store this service was constructed with. A snapshot-
+    /// only service has no durable authority to refresh and is a no-op.
+    pub async fn reload_from_store(&self) -> Result<(), AuthError> {
+        let Some(store) = self.store.clone() else {
+            return Ok(());
+        };
+        self.reload(store).await
+    }
+
+    /// The configured token lifetime before any profile-specific cap.
+    #[must_use]
+    pub fn configured_token_ttl(&self) -> Duration {
+        self.token_ttl
+    }
+
+    fn user_is_service(snapshot: &IdentitySnapshot, user_id: &str) -> bool {
+        snapshot.assignments.iter().any(|assignment| {
+            assignment.user_id == user_id
+                && snapshot
+                    .roles
+                    .iter()
+                    .find(|role| role.id == assignment.role_id)
+                    .is_some_and(|role| role.name == "service")
+        })
+    }
+
     /// Returns only enabled project scopes currently assigned to the
     /// canonical principal bound to `identity`. Domain and system scopes are
     /// intentionally absent until their authorization semantics are proven.
@@ -1473,6 +1505,19 @@ impl TokenService {
         request: &TokenRequest,
         now: SystemTime,
     ) -> Result<(String, TokenResponse), AuthError> {
+        self.issue_with_password_upgrade_max_ttl(request, now, None)
+            .await
+    }
+
+    /// Password exchange with an optional profile cap on a project-scoped
+    /// access token (`min(configured_ttl, max_ttl)`). Token reauthentication
+    /// and unscoped exchanges are never bounded by this cap.
+    pub async fn issue_with_password_upgrade_max_ttl(
+        &self,
+        request: &TokenRequest,
+        now: SystemTime,
+        max_ttl: Option<Duration>,
+    ) -> Result<(String, TokenResponse), AuthError> {
         let methods: Vec<&str> = request
             .auth
             .identity
@@ -1496,13 +1541,112 @@ impl TokenService {
         }
         let password = password_identity.user.password.clone();
         let pending_upgrade = self.authenticate_password_async(&user, &password).await?;
-        let (token, response) =
-            self.issue_for_authenticated_user(&user.id, request.auth.scope.as_ref(), now)?;
+        let (token, response) = match request.auth.scope.as_ref().and_then(ScopeRequest::project) {
+            Some(project_ref) => {
+                let project = self.resolve_project(project_ref)?;
+                if !project.enabled {
+                    return Err(AuthError::Unauthorized);
+                }
+                let roles = self.snapshot_guard().role_names_for(&user.id, &project.id);
+                if roles.is_empty() {
+                    return Err(AuthError::Unauthorized);
+                }
+                let ttl = max_ttl.map_or(self.token_ttl, |cap| self.token_ttl.min(cap));
+                self.issue_with_scope_and_ttl(
+                    &user.id,
+                    TokenScope::Project(project.id.clone()),
+                    &roles,
+                    "password",
+                    None,
+                    now,
+                    ttl,
+                )?
+            }
+            None => self.issue_unscoped(&user.id, "password", None, now)?,
+        };
         if let (Some(pending), Some(store)) = (pending_upgrade, self.store.clone()) {
             self.persist_password_upgrade(store, pending, &password)
                 .await;
         }
         Ok((token, response))
+    }
+
+    /// EA profile password `System` exchange. The caller performs the
+    /// installation-profile gate; this method enforces the canonical identity
+    /// prerequisites and emits the bounded system token model.
+    pub async fn issue_password_system(
+        &self,
+        user_id: &str,
+        password: &str,
+        now: SystemTime,
+        max_ttl: Duration,
+    ) -> Result<(String, TokenResponse), AuthError> {
+        let user = {
+            let snapshot = self.snapshot_guard();
+            let domain = snapshot
+                .domain_by_name("Default")
+                .or_else(|| snapshot.domain_by_id("default"))
+                .filter(|domain| domain.enabled)
+                .ok_or(AuthError::Unauthorized)?;
+            let user = snapshot
+                .user_by_id(user_id)
+                .filter(|user| user.enabled && user.domain_id == domain.id)
+                .cloned()
+                .ok_or(AuthError::Unauthorized)?;
+            if Self::user_is_service(&snapshot, &user.id)
+                || snapshot
+                    .operator_assignment_for(&user.id, "operator-console")
+                    .is_none()
+            {
+                return Err(AuthError::Unauthorized);
+            }
+            user
+        };
+        let pending_upgrade = self.authenticate_password_async(&user, password).await?;
+        let (token, response) = self.issue_with_scope_and_ttl(
+            &user.id,
+            TokenScope::System,
+            &[("operator-console".to_owned(), "operator".to_owned())],
+            "password",
+            None,
+            now,
+            self.token_ttl.min(max_ttl),
+        )?;
+        if let (Some(pending), Some(store)) = (pending_upgrade, self.store.clone()) {
+            self.persist_password_upgrade(store, pending, password)
+                .await;
+        }
+        Ok((token, response))
+    }
+
+    /// Native `TokenAuth` reauthentication for a typed `System` token.
+    ///
+    /// Re-verifies the presented token under the current durable snapshot
+    /// (enabled principal, enabled `Default` domain, enabled
+    /// `operator-console` assignment), requires the typed `TokenScope::System`
+    /// scope, and issues a fresh typed `System` token with method `token`,
+    /// the canonical `operator` role projection, and the configured TTL.
+    /// Native `TokenAuth` reauthentication is explicitly not bounded by the
+    /// EA 900-second password/project cap. Project and unscoped tokens fail
+    /// closed here; project `TokenAuth` reauthentication continues through
+    /// the canonical Keystone-compatible token exchange path.
+    pub fn reauthenticate_system(
+        &self,
+        token: &str,
+        now: SystemTime,
+    ) -> Result<(String, TokenResponse), AuthError> {
+        let verified = self.verify(token, now)?;
+        if verified.scope != TokenScope::System {
+            return Err(AuthError::Unauthorized);
+        }
+        self.issue_with_scope(
+            &verified.user_id,
+            TokenScope::System,
+            &[("operator-console".to_owned(), "operator".to_owned())],
+            "token",
+            None,
+            now,
+        )
     }
 
     fn issue_inner(
@@ -1882,9 +2026,14 @@ impl TokenService {
         let binding = snapshot
             .federated_binding_for(identity)
             .ok_or(AuthError::Unauthorized)?;
+        let domain = snapshot
+            .domain_by_name("Default")
+            .or_else(|| snapshot.domain_by_id("default"))
+            .filter(|domain| domain.enabled)
+            .ok_or(AuthError::Unauthorized)?;
         let user = snapshot
             .user_by_id(&binding.principal_id)
-            .filter(|user| user.enabled)
+            .filter(|user| user.enabled && user.domain_id == domain.id)
             .ok_or(AuthError::Unauthorized)?;
         snapshot
             .operator_assignment_for(&user.id, "operator-console")
@@ -2012,13 +2161,32 @@ impl TokenService {
         now: SystemTime,
         expected_binding: &str,
     ) -> Result<String, AuthError> {
+        self.replay_project_token_with_binding_and_max_ttl(
+            record,
+            now,
+            expected_binding,
+            Duration::from_secs(900),
+        )
+    }
+
+    /// Reconstructs a pinned governance token while enforcing the caller's
+    /// profile-specific maximum lifetime. EA callers pass 900 seconds;
+    /// non-EA callers pass the configured lifetime so existing semantics are
+    /// unchanged.
+    pub fn replay_project_token_with_binding_and_max_ttl(
+        &self,
+        record: &ProjectTokenReplayRecord,
+        now: SystemTime,
+        expected_binding: &str,
+        max_ttl: Duration,
+    ) -> Result<String, AuthError> {
         let now_secs = now
             .duration_since(UNIX_EPOCH)
             .map_err(|_| AuthError::InvalidRequest)?
             .as_secs();
         if record.token_id.is_empty()
             || record.expires <= record.issued
-            || record.expires - record.issued > 900
+            || record.expires - record.issued > max_ttl.as_secs()
             || now_secs >= record.expires
             || record.signing_key_id != self.project_token_signing_key_id()
             || record.request_binding != expected_binding
@@ -2296,9 +2464,14 @@ impl TokenService {
         let scope = match (claims.scope, claims.project.as_deref()) {
             (Some(ClaimScope::Unscoped), None) | (None, None) => TokenScope::Unscoped,
             (Some(ClaimScope::System), None) => {
-                if snapshot
-                    .operator_assignment_for(&user.id, "operator-console")
-                    .is_none()
+                let default_domain = snapshot
+                    .domain_by_name("Default")
+                    .or_else(|| snapshot.domain_by_id("default"))
+                    .filter(|domain| domain.enabled && user.domain_id == domain.id);
+                if default_domain.is_none()
+                    || snapshot
+                        .operator_assignment_for(&user.id, "operator-console")
+                        .is_none()
                 {
                     return Err(AuthError::InvalidToken);
                 }
@@ -3566,6 +3739,71 @@ mod tests {
         )?;
         assert!(matches!(
             service_binding.issue_federated_system(&identity, now),
+            Err(AuthError::Unauthorized)
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn disabled_default_domain_rejects_system_password_and_federated_operator_auth()
+    -> Result<(), AuthError> {
+        let service = service_with_snapshot()?;
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        let (token, _) = service
+            .issue_password_system("bootstrap-user", "password", now, Duration::from_secs(900))
+            .await?;
+        assert_eq!(service.verify(&token, now)?.user_id, "bootstrap-user");
+        let (reauth_token, reauth_response) = service.reauthenticate_system(&token, now)?;
+        let reauth_verified = service.verify(&reauth_token, now)?;
+        assert_eq!(reauth_verified.scope, TokenScope::System);
+        assert_eq!(reauth_verified.method, "token");
+        assert!(reauth_response.token.project().is_none());
+        assert_eq!(
+            reauth_response.token.system().map(|system| system.all),
+            Some(true)
+        );
+        assert_eq!(
+            reauth_response
+                .token
+                .roles()
+                .iter()
+                .map(|role| role.name.as_str())
+                .collect::<Vec<_>>(),
+            ["operator"]
+        );
+
+        let mut snapshot = service.snapshot().clone();
+        snapshot
+            .domains
+            .iter_mut()
+            .find(|domain| domain.id == "default")
+            .ok_or(AuthError::InvalidRequest)?
+            .enabled = false;
+        let disabled = TokenService::from_snapshot(
+            snapshot,
+            Secret::new("a-secure-signing-key-with-at-least-32-bytes".to_owned()),
+            Duration::from_secs(3600),
+        )?;
+        assert!(matches!(
+            disabled.verify(&token, now),
+            Err(AuthError::InvalidToken)
+        ));
+        assert!(matches!(
+            disabled.reauthenticate_system(&token, now),
+            Err(AuthError::InvalidToken)
+        ));
+        assert!(matches!(
+            disabled
+                .issue_password_system("bootstrap-user", "password", now, Duration::from_secs(900),)
+                .await,
+            Err(AuthError::Unauthorized)
+        ));
+        assert!(matches!(
+            disabled.authorize_federated_system(&alice_identity()),
+            Err(AuthError::Unauthorized)
+        ));
+        assert!(matches!(
+            disabled.issue_federated_system(&alice_identity(), now),
             Err(AuthError::Unauthorized)
         ));
         Ok(())

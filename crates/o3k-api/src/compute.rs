@@ -461,12 +461,12 @@ pub(crate) fn should_query_live_console(offset: u64) -> bool {
 }
 
 #[allow(clippy::result_large_err)]
-pub(crate) fn project_auth_context(
+pub(crate) async fn project_auth_context(
     state: &AppState,
     headers: &axum::http::HeaderMap,
     project_id: &str,
 ) -> Result<o3k_kernel::AuthContext, axum::response::Response> {
-    let auth = require_auth_context(state, headers)?;
+    let auth = require_auth_context(state, headers).await?;
     let scope = auth.effective_scope();
     if scope.kind() != o3k_kernel::ScopeKind::Project || scope.id().as_str() != project_id {
         return Err(keystone_error(
@@ -496,7 +496,7 @@ pub(crate) async fn list_flavors(
     headers: axum::http::HeaderMap,
     Path(project_id): Path<String>,
 ) -> axum::response::Response {
-    let auth = match project_auth_context(&state, &headers, &project_id) {
+    let auth = match project_auth_context(&state, &headers, &project_id).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -532,7 +532,7 @@ pub(crate) async fn create_flavor(
     Path(project_id): Path<String>,
     request: Result<Json<CreateFlavorEnvelope>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match project_auth_context(&state, &headers, &project_id) {
+    let auth = match project_auth_context(&state, &headers, &project_id).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -573,7 +573,7 @@ pub(crate) async fn show_flavor(
     headers: axum::http::HeaderMap,
     Path((project_id, id)): Path<(String, uuid::Uuid)>,
 ) -> axum::response::Response {
-    let auth = match project_auth_context(&state, &headers, &project_id) {
+    let auth = match project_auth_context(&state, &headers, &project_id).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -599,7 +599,7 @@ pub(crate) async fn list_flavor_extra_specs(
     headers: axum::http::HeaderMap,
     Path((project_id, id)): Path<(String, uuid::Uuid)>,
 ) -> axum::response::Response {
-    let auth = match project_auth_context(&state, &headers, &project_id) {
+    let auth = match project_auth_context(&state, &headers, &project_id).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -618,7 +618,7 @@ pub(crate) async fn delete_flavor(
     headers: axum::http::HeaderMap,
     Path((project_id, id)): Path<(String, uuid::Uuid)>,
 ) -> axum::response::Response {
-    let auth = match project_auth_context(&state, &headers, &project_id) {
+    let auth = match project_auth_context(&state, &headers, &project_id).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -637,7 +637,7 @@ pub(crate) async fn list_keypairs(
     headers: axum::http::HeaderMap,
     Path(project_id): Path<String>,
 ) -> axum::response::Response {
-    let auth = match project_auth_context(&state, &headers, &project_id) {
+    let auth = match project_auth_context(&state, &headers, &project_id).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -665,7 +665,7 @@ pub(crate) async fn create_keypair(
     Path(project_id): Path<String>,
     request: Result<Json<CreateKeypairEnvelope>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match project_auth_context(&state, &headers, &project_id) {
+    let auth = match project_auth_context(&state, &headers, &project_id).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -719,7 +719,7 @@ pub(crate) async fn show_keypair(
     headers: axum::http::HeaderMap,
     Path((project_id, name)): Path<(String, String)>,
 ) -> axum::response::Response {
-    let auth = match project_auth_context(&state, &headers, &project_id) {
+    let auth = match project_auth_context(&state, &headers, &project_id).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -741,7 +741,7 @@ pub(crate) async fn delete_keypair(
     headers: axum::http::HeaderMap,
     Path((project_id, name)): Path<(String, String)>,
 ) -> axum::response::Response {
-    let auth = match project_auth_context(&state, &headers, &project_id) {
+    let auth = match project_auth_context(&state, &headers, &project_id).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -761,7 +761,7 @@ pub(crate) async fn create_server(
     Path(project_id): Path<String>,
     request: Result<Json<CreateServerEnvelope>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match project_auth_context(&state, &headers, &project_id) {
+    let auth = match project_auth_context(&state, &headers, &project_id).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -1137,7 +1137,7 @@ pub(crate) async fn list_servers(
     Query(query): Query<ServerListQuery>,
     request_uri: Uri,
 ) -> axum::response::Response {
-    let auth = match project_auth_context(&state, &headers, &project_id) {
+    let auth = match project_auth_context(&state, &headers, &project_id).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -1171,7 +1171,7 @@ pub(crate) async fn show_server(
     headers: axum::http::HeaderMap,
     Path((project_id, id)): Path<(String, uuid::Uuid)>,
 ) -> axum::response::Response {
-    let auth = match project_auth_context(&state, &headers, &project_id) {
+    let auth = match project_auth_context(&state, &headers, &project_id).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -1197,7 +1197,7 @@ pub(crate) async fn update_server(
     Path((project_id, id)): Path<(String, uuid::Uuid)>,
     request: Result<Json<UpdateServerEnvelope>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match project_auth_context(&state, &headers, &project_id) {
+    let auth = match project_auth_context(&state, &headers, &project_id).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -1232,7 +1232,7 @@ pub(crate) async fn show_server_metadata(
     headers: axum::http::HeaderMap,
     Path((project_id, id)): Path<(String, uuid::Uuid)>,
 ) -> axum::response::Response {
-    let auth = match project_auth_context(&state, &headers, &project_id) {
+    let auth = match project_auth_context(&state, &headers, &project_id).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -1254,7 +1254,7 @@ pub(crate) async fn delete_server(
     headers: axum::http::HeaderMap,
     Path((project_id, id)): Path<(String, uuid::Uuid)>,
 ) -> axum::response::Response {
-    let auth = match project_auth_context(&state, &headers, &project_id) {
+    let auth = match project_auth_context(&state, &headers, &project_id).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -1335,7 +1335,7 @@ pub(crate) async fn server_action(
     Path((project_id, id)): Path<(String, uuid::Uuid)>,
     request: Result<Json<serde_json::Value>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match project_auth_context(&state, &headers, &project_id) {
+    let auth = match project_auth_context(&state, &headers, &project_id).await {
         Ok(value) => value,
         Err(response) => return response,
     };

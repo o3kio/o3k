@@ -32,6 +32,13 @@ pub(crate) async fn issue_token(
             "identity is not configured",
         );
     };
+    if service.reload_from_store().await.is_err() {
+        return keystone_error(
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized",
+            "The request has not been authenticated.",
+        );
+    }
     match service
         .issue_with_password_upgrade(&request, SystemTime::now())
         .await
@@ -107,6 +114,9 @@ pub(crate) async fn validate_token(
         );
     };
 
+    if service.reload_from_store().await.is_err() {
+        return keystone_error(StatusCode::NOT_FOUND, "Not Found", "Could not find token");
+    }
     match service.verify_details(token, SystemTime::now()) {
         Ok(response) => {
             let Ok(subject_token) = HeaderValue::from_str(token) else {
@@ -150,6 +160,9 @@ pub(crate) async fn check_token(
         return StatusCode::BAD_REQUEST.into_response();
     };
 
+    if service.reload_from_store().await.is_err() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     match service.verify(token, SystemTime::now()) {
         Ok(_) => {
             let Ok(subject_token) = HeaderValue::from_str(token) else {
@@ -191,7 +204,7 @@ struct AuthorizedProjectsResponse {
 // Axum handlers consume the concrete response directly; boxing this error would
 // add conversions across every OpenStack adapter without changing behavior.
 #[allow(clippy::result_large_err)]
-fn authenticated_subject(
+async fn authenticated_subject(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<
@@ -213,6 +226,10 @@ fn authenticated_subject(
         .or_else(|| headers.get("x-subject-token"))
         .and_then(|value| value.to_str().ok())
         .ok_or_else(unauthenticated)?;
+    service
+        .reload_from_store()
+        .await
+        .map_err(|_| unauthenticated())?;
     service
         .verify(token, SystemTime::now())
         .map(|verified| (service.clone(), verified))
@@ -247,7 +264,7 @@ pub(crate) async fn list_auth_projects(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let (service, verified) = match authenticated_subject(&state, &headers) {
+    let (service, verified) = match authenticated_subject(&state, &headers).await {
         Ok(subject) => subject,
         Err(response) => return response,
     };
@@ -264,7 +281,7 @@ pub(crate) async fn list_user_projects(
     Path(user_id): Path<String>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let (service, verified) = match authenticated_subject(&state, &headers) {
+    let (service, verified) = match authenticated_subject(&state, &headers).await {
         Ok(subject) => subject,
         Err(response) => return response,
     };
@@ -288,7 +305,7 @@ pub(crate) async fn list_projects(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let (service, verified) = match authenticated_subject(&state, &headers) {
+    let (service, verified) = match authenticated_subject(&state, &headers).await {
         Ok(subject) => subject,
         Err(response) => return response,
     };

@@ -3,9 +3,9 @@ use sqlx::Row;
 
 use super::PostgresStore;
 use crate::governance::{
-    CreateAssignmentOutcome, CreateGovernanceIdentityOutcome, GovernanceAssignmentFilter,
-    GovernancePrincipalRecord, GovernanceReferences, GovernanceRepository,
-    GovernanceRoleGrantRecord,
+    BootstrapInitialOperatorOutcome, CreateAssignmentOutcome, CreateGovernanceIdentityOutcome,
+    GovernanceAssignmentFilter, GovernancePrincipalRecord, GovernanceReferences,
+    GovernanceRepository, GovernanceRoleGrantRecord,
 };
 use crate::port::durable::bounded_fetch_limit;
 use crate::{
@@ -106,10 +106,20 @@ fn postgres_user_row(r: &sqlx::postgres::PgRow) -> Result<KeystoneUserRecord, St
         name: r.try_get("name").map_err(StoreError::Database)?,
         password_hash: r.try_get("password_hash").map_err(StoreError::Database)?,
         email: r.try_get("email").map_err(StoreError::Database)?,
-        enabled: r.try_get("enabled").map_err(StoreError::Database)?,
+        enabled: r
+            .try_get::<i32, _>("enabled")
+            .map_err(StoreError::Database)?
+            != 0,
         created_at: r.try_get("created_at").map_err(StoreError::Database)?,
     })
 }
+
+/// Stable database-global transaction advisory lock key (`"O3KBoots"` in
+/// ASCII) serializing the one-time initial operator bootstrap. The key is
+/// independent of any caller-supplied installation ID so distinct
+/// installations racing under `READ COMMITTED` cannot both observe zero
+/// enabled operators and commit.
+const BOOTSTRAP_ADVISORY_LOCK_KEY: i64 = 0x4f33_4b42_6f6f_7473;
 
 const PROJECTS_PAGE: &str = "SELECT id, domain_id, name, description, enabled, created_at FROM keystone_projects WHERE ($1::text IS NULL OR id > $1) ORDER BY id ASC LIMIT $2";
 const PRINCIPALS_PAGE: &str = "SELECT u.id, u.domain_id, u.name, u.email, u.enabled, u.created_at, EXISTS(SELECT 1 FROM keystone_role_assignments ra JOIN keystone_roles r ON r.id = ra.role_id WHERE ra.user_id = u.id AND r.name = 'service') AS is_service FROM keystone_users u WHERE ($1::text IS NULL OR u.id > $1) ORDER BY u.id ASC LIMIT $2";
@@ -438,7 +448,7 @@ impl GovernanceRepository for PostgresStore {
             .bind(&project.domain_id)
             .bind(&project.name)
             .bind(&project.description)
-            .bind(project.enabled)
+            .bind(if project.enabled { 1 } else { 0 })
             .bind(&project.created_at)
             .execute(&mut *tx)
             .await
@@ -475,7 +485,7 @@ impl GovernanceRepository for PostgresStore {
             .bind(&user.name)
             .bind(&user.password_hash)
             .bind(&user.email)
-            .bind(user.enabled)
+            .bind(if user.enabled { 1 } else { 0 })
             .bind(&user.created_at)
             .execute(&mut *tx)
             .await
@@ -602,13 +612,12 @@ impl GovernanceRepository for PostgresStore {
         request: &GovernanceRequestRecord,
     ) -> Result<bool, StoreError> {
         let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
-        let disabled = sqlx::query(
-            "UPDATE keystone_users SET enabled = FALSE WHERE id = $1 AND enabled = TRUE",
-        )
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(StoreError::Database)?;
+        let disabled =
+            sqlx::query("UPDATE keystone_users SET enabled = 0 WHERE id = $1 AND enabled = 1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(StoreError::Database)?;
         if disabled.rows_affected() != 1 {
             tx.rollback().await.map_err(StoreError::Database)?;
             return Ok(false);
@@ -626,13 +635,12 @@ impl GovernanceRepository for PostgresStore {
         request: &GovernanceRequestRecord,
     ) -> Result<bool, StoreError> {
         let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
-        let disabled = sqlx::query(
-            "UPDATE keystone_projects SET enabled = FALSE WHERE id = $1 AND enabled = TRUE",
-        )
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(StoreError::Database)?;
+        let disabled =
+            sqlx::query("UPDATE keystone_projects SET enabled = 0 WHERE id = $1 AND enabled = 1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(StoreError::Database)?;
         if disabled.rows_affected() != 1 {
             tx.rollback().await.map_err(StoreError::Database)?;
             return Ok(false);
@@ -785,6 +793,112 @@ impl GovernanceRepository for PostgresStore {
         insert_required_request(&mut tx, request).await?;
         tx.commit().await.map_err(StoreError::Database)?;
         Ok(())
+    }
+
+    async fn governance_principal_name_exists(&self, name: &str) -> Result<bool, StoreError> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM keystone_users WHERE name = $1")
+            .bind(name)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        Ok(count > 0)
+    }
+
+    async fn bootstrap_initial_operator(
+        &self,
+        installation_id: &str,
+        site_id: &str,
+        consumed_at: &str,
+        user: &KeystoneUserRecord,
+        credential: &GovernanceCredentialRecord,
+        assignment: &OperatorAssignmentRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<BootstrapInitialOperatorOutcome, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        // Acquire the database-global bootstrap lock before touching the
+        // latch or enabled-operator rows. The transaction-scoped advisory
+        // lock is released automatically on commit, rollback, or error.
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(BOOTSTRAP_ADVISORY_LOCK_KEY)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        let latch = sqlx::query("INSERT INTO installation_operator_bootstrap (installation_id, site_id, consumed_at) VALUES ($1, $2, $3) ON CONFLICT (installation_id) DO NOTHING")
+            .bind(installation_id)
+            .bind(site_id)
+            .bind(consumed_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        if latch.rows_affected() != 1 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(BootstrapInitialOperatorOutcome::Conflict);
+        }
+        let enabled_operators: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM operator_assignments WHERE enabled = TRUE")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(StoreError::Database)?;
+        if enabled_operators != 0 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(BootstrapInitialOperatorOutcome::Conflict);
+        }
+        let inserted_user = sqlx::query("INSERT INTO keystone_users (id, domain_id, name, password_hash, email, enabled, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (name) DO NOTHING")
+            .bind(&user.id)
+            .bind(&user.domain_id)
+            .bind(&user.name)
+            .bind(&user.password_hash)
+            .bind(&user.email)
+            .bind(if user.enabled { 1 } else { 0 })
+            .bind(&user.created_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        if inserted_user.rows_affected() != 1 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(BootstrapInitialOperatorOutcome::Conflict);
+        }
+        let inserted_credential = sqlx::query("INSERT INTO governance_credentials (id, principal_id, kind, verifier, status, disclosure_state, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (principal_id) WHERE status = 'active' DO NOTHING")
+            .bind(&credential.id)
+            .bind(&credential.principal_id)
+            .bind(&credential.kind)
+            .bind(&credential.verifier)
+            .bind(&credential.status)
+            .bind(&credential.disclosure_state)
+            .bind(&credential.created_at)
+            .bind(&credential.updated_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        if inserted_credential.rows_affected() != 1 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(BootstrapInitialOperatorOutcome::Conflict);
+        }
+        let inserted_assignment = sqlx::query("INSERT INTO operator_assignments (id, user_id, profile, enabled, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (user_id, profile) DO NOTHING")
+            .bind(&assignment.id)
+            .bind(&assignment.user_id)
+            .bind(&assignment.profile)
+            .bind(assignment.enabled)
+            .bind(&assignment.created_at)
+            .bind(&assignment.updated_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        if inserted_assignment.rows_affected() != 1 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(BootstrapInitialOperatorOutcome::Conflict);
+        }
+        if let Err(error) = insert_required_audit(&mut tx, audit).await {
+            let _ = tx.rollback().await;
+            return Err(error);
+        }
+        if let Err(error) = insert_required_request(&mut tx, request).await {
+            let _ = tx.rollback().await;
+            return Err(error);
+        }
+        tx.commit().await.map_err(StoreError::Database)?;
+        Ok(BootstrapInitialOperatorOutcome::Committed)
     }
 }
 

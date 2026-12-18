@@ -10,6 +10,7 @@ use o3k_native_api::{
 pub struct TokenIssuerAdapter {
     pub service: Arc<o3k_identity::TokenService>,
     pub oidc_validator: Option<Arc<o3k_identity::oidc::OidcValidator>>,
+    pub installation: o3k_native_api::installation::InstallationContext,
 }
 
 impl TokenIssuerAdapter {
@@ -33,6 +34,25 @@ impl TokenIssuer for TokenIssuerAdapter {
             .auth
             .credential()
             .map_err(ProblemDetails::bad_request)?;
+        let verified_ea = self.installation.is_verified_early_access();
+        // The strict non-EA gate runs before any durable snapshot refresh,
+        // credential verification, or token issuance.
+        if matches!(
+            &credential,
+            NativeCredentialV1::Password { system: true, .. }
+        ) && !verified_ea
+        {
+            return Err(ProblemDetails::forbidden(None));
+        }
+        // Every native authentication/reauth/discovery path refreshes the
+        // durable identity snapshot before using durable authority, so a
+        // removed/disabled principal, project, credential, or operator
+        // assignment is fenced immediately.
+        let _ = self
+            .service
+            .reload_from_store()
+            .await
+            .map_err(|_| ProblemDetails::unauthorized())?;
         if let NativeCredentialV1::Federated {
             ref access_token,
             ref project_id,
@@ -63,46 +83,109 @@ impl TokenIssuer for TokenIssuerAdapter {
                 Err(_) => Err(ProblemDetails::unauthorized()),
             };
         }
-        let (methods, password, token) = match credential {
-            NativeCredentialV1::Password { user_id, password } => (
-                vec!["password".to_owned()],
-                Some(o3k_identity::PasswordIdentity {
-                    user: o3k_identity::UserReference {
-                        id: Some(user_id),
-                        name: None,
-                        domain: None,
-                        password,
+        if let NativeCredentialV1::Password {
+            user_id,
+            password,
+            system,
+        } = credential
+        {
+            if system {
+                return match self
+                    .service
+                    .issue_password_system(
+                        &user_id,
+                        &password,
+                        SystemTime::now(),
+                        std::time::Duration::from_secs(900),
+                    )
+                    .await
+                {
+                    Ok((token, response)) => serde_json::to_value(response)
+                        .map(|value| (token, value))
+                        .map_err(|_| ProblemDetails::internal()),
+                    Err(_) => Err(ProblemDetails::unauthorized()),
+                };
+            }
+            let Some(project_id) = request.auth.project_scope() else {
+                return Err(ProblemDetails::unauthorized());
+            };
+            let token_req = o3k_identity::TokenRequest {
+                auth: o3k_identity::Auth {
+                    identity: o3k_identity::Identity {
+                        methods: vec!["password".to_owned()],
+                        password: Some(o3k_identity::PasswordIdentity {
+                            user: o3k_identity::UserReference {
+                                id: Some(user_id),
+                                name: None,
+                                domain: None,
+                                password,
+                            },
+                        }),
+                        token: None,
                     },
-                }),
-                None,
-            ),
-            NativeCredentialV1::Token { token } => (
-                vec!["token".to_owned()],
-                None,
-                Some(o3k_identity::TokenIdentity { id: token }),
-            ),
-            NativeCredentialV1::Federated { .. } => {
-                return Err(ProblemDetails::bad_request("invalid federated credential"));
+                    scope: Some(o3k_identity::ScopeRequest::Structured(
+                        o3k_identity::StructuredScope {
+                            project: Some(o3k_identity::ProjectReference {
+                                id: Some(project_id.to_owned()),
+                                name: None,
+                                domain: None,
+                            }),
+                        },
+                    )),
+                },
+            };
+            let max_ttl = verified_ea.then(|| std::time::Duration::from_secs(900));
+            return match self
+                .service
+                .issue_with_password_upgrade_max_ttl(&token_req, SystemTime::now(), max_ttl)
+                .await
+            {
+                Ok((token, response)) => serde_json::to_value(response)
+                    .map(|value| (token, value))
+                    .map_err(|_| ProblemDetails::internal()),
+                Err(_) => Err(ProblemDetails::unauthorized()),
+            };
+        }
+        let NativeCredentialV1::Token { token } = credential else {
+            return Err(ProblemDetails::bad_request("invalid native credential"));
+        };
+        let verified = self
+            .service
+            .verify(&token, SystemTime::now())
+            .map_err(|_| ProblemDetails::unauthorized())?;
+        let project_id = match verified.scope {
+            o3k_identity::TokenScope::System => {
+                // System-token native TokenAuth reauthentication preserves the
+                // typed System scope/operator projection at the configured TTL
+                // (not the EA 900-second password/project cap). `verify` above
+                // already proved the presented token is a live System token
+                // under the refreshed snapshot.
+                return match self
+                    .service
+                    .reauthenticate_system(&token, SystemTime::now())
+                {
+                    Ok((token, response)) => serde_json::to_value(response)
+                        .map(|value| (token, value))
+                        .map_err(|_| ProblemDetails::internal()),
+                    Err(_) => Err(ProblemDetails::unauthorized()),
+                };
+            }
+            o3k_identity::TokenScope::Project(project_id) => project_id,
+            o3k_identity::TokenScope::Unscoped => {
+                return Err(ProblemDetails::unauthorized());
             }
         };
-        // Native token issuance stays project-scoped. Keystone's unscoped
-        // discovery flow is deliberately not exposed on the native surface, so
-        // a project-less native request remains a bounded rejection.
-        let Some(project_id) = request.auth.project_id.as_ref() else {
-            return Err(ProblemDetails::unauthorized());
-        };
-        // Build a Keystone-compatible TokenRequest from native request
         let token_req = o3k_identity::TokenRequest {
             auth: o3k_identity::Auth {
                 identity: o3k_identity::Identity {
-                    methods,
-                    password,
-                    token,
+                    methods: vec!["token".to_owned()],
+                    password: None,
+                    token: Some(o3k_identity::TokenIdentity { id: token }),
                 },
                 scope: Some(o3k_identity::ScopeRequest::Structured(
                     o3k_identity::StructuredScope {
                         project: Some(o3k_identity::ProjectReference {
-                            id: Some(project_id.clone()),
+                            id: Some(project_id),
                             name: None,
                             domain: None,
                         }),
@@ -110,21 +193,26 @@ impl TokenIssuer for TokenIssuerAdapter {
                 )),
             },
         };
-
         match self
             .service
             .issue_with_password_upgrade(&token_req, SystemTime::now())
             .await
         {
-            Ok((token, response)) => match serde_json::to_value(response) {
-                Ok(val) => Ok((token, val)),
-                Err(_) => Err(ProblemDetails::internal()),
-            },
+            Ok((token, response)) => serde_json::to_value(response)
+                .map(|value| (token, value))
+                .map_err(|_| ProblemDetails::internal()),
             Err(_) => Err(ProblemDetails::unauthorized()),
         }
     }
 
     async fn auth_context(&self, token: &str) -> Result<o3k_kernel::AuthContext, ProblemDetails> {
+        // Every bearer verification re-checks the refreshed durable snapshot:
+        // a disabled principal or removed operator-console assignment rejects
+        // an already-issued token immediately.
+        self.service
+            .reload_from_store()
+            .await
+            .map_err(|_| ProblemDetails::unauthorized())?;
         self.service
             .auth_context(token, SystemTime::now())
             .map_err(|_| ProblemDetails::unauthorized())
@@ -144,6 +232,10 @@ impl TokenIssuer for TokenIssuerAdapter {
             tracing::debug!(error = %error, "federated OIDC validation failed");
             ProblemDetails::unauthorized()
         })?;
+        self.service
+            .reload_from_store()
+            .await
+            .map_err(|_| ProblemDetails::unauthorized())?;
         self.service
             .discover_federated_scopes(&identity)
             .map(|scopes| {

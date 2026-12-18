@@ -453,7 +453,7 @@ async fn scoped_store(
     ),
     Response,
 > {
-    let auth = project_auth_context(state, headers, project_id)?;
+    let auth = project_auth_context(state, headers, project_id).await?;
     state
         .storage_store
         .clone()

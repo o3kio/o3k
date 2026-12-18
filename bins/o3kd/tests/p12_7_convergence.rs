@@ -236,6 +236,7 @@ async fn build_http_runtime_with_identity_and_scheduler(
     let token_issuer: Arc<dyn TokenIssuer> = Arc::new(o3kd::native_adapters::TokenIssuerAdapter {
         service: Arc::new(identity.clone()),
         oidc_validator,
+        installation: Default::default(),
     });
     let native = o3k_native_api::NativeApiState::new(
         Some(manifests),
@@ -361,6 +362,7 @@ async fn run_native_openstack_http_conformance(
     let token_issuer: Arc<dyn TokenIssuer> = Arc::new(o3kd::native_adapters::TokenIssuerAdapter {
         service: Arc::new(identity.clone()),
         oidc_validator: None,
+        installation: Default::default(),
     });
     let native = o3k_native_api::NativeApiState::new(
         Some(manifests),

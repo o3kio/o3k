@@ -11,33 +11,48 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use o3k_kernel::AuthContext;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use uuid::Uuid;
 
 use crate::{NativeApiState, error::ProblemDetails};
 
 // ── Native Token Request DTO ──────────────────────────────────────────────
 
-/// Native token request (SPEC-0030 §5).
+/// Native token request (SPEC-0030 §5, SPEC-0052 check 12).
 ///
 /// This is the canonical native IAM request, separate from the
-/// Keystone-compatible `TokenRequest`. Both map to the same O3K IAM.
-#[derive(Clone, Serialize, Deserialize)]
+/// Keystone-compatible `TokenRequest`. Both map to the same O3K IAM. The wire
+/// shape is a strict tagged union on `auth.method`; parsing rejects duplicate
+/// JSON keys, unknown/cross-method members, and wrong types before any
+/// authentication or token issuance.
+#[derive(Clone)]
 pub struct NativeTokenRequestV1 {
     pub auth: NativeAuth,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-pub struct NativeAuth {
-    pub method: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub password: Option<NativePasswordCredentials>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub federated: Option<NativeFederatedCredentials>,
+/// Strict union of the four permitted native authentication variants.
+#[derive(Clone, PartialEq, Eq)]
+pub enum NativeAuth {
+    Password {
+        credentials: NativePasswordCredentials,
+        scope: NativePasswordScope,
+    },
+    Token {
+        token: String,
+    },
+    FederatedProject {
+        project_id: String,
+        credentials: NativeFederatedCredentials,
+    },
+    FederatedSystem {
+        credentials: NativeFederatedCredentials,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NativePasswordScope {
+    Project(String),
+    System,
 }
 
 /// Validated native credential.  The wire DTO remains deliberately separate
@@ -47,6 +62,7 @@ pub enum NativeCredentialV1 {
     Password {
         user_id: String,
         password: String,
+        system: bool,
     },
     Token {
         token: String,
@@ -58,11 +74,9 @@ pub enum NativeCredentialV1 {
     },
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct NativeFederatedCredentials {
     pub access_token: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<NativeFederatedScope>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -74,8 +88,7 @@ pub struct FederatedScopeDescriptor {
     pub can_request_token: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "kind")]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum NativeFederatedScope {
     System,
 }
@@ -97,14 +110,29 @@ impl std::fmt::Debug for NativeTokenRequestV1 {
 
 impl std::fmt::Debug for NativeAuth {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("NativeAuth")
-            .field("method", &self.method)
-            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
-            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
-            .field("project_id", &self.project_id)
-            .field("federated", &self.federated)
-            .finish()
+        match self {
+            Self::Password { credentials, scope } => formatter
+                .debug_struct("Password")
+                .field("credentials", credentials)
+                .field("scope", scope)
+                .finish(),
+            Self::Token { .. } => formatter
+                .debug_struct("Token")
+                .field("token", &"<redacted>")
+                .finish(),
+            Self::FederatedProject {
+                project_id,
+                credentials,
+            } => formatter
+                .debug_struct("FederatedProject")
+                .field("project_id", project_id)
+                .field("credentials", credentials)
+                .finish(),
+            Self::FederatedSystem { credentials } => formatter
+                .debug_struct("FederatedSystem")
+                .field("credentials", credentials)
+                .finish(),
+        }
     }
 }
 
@@ -113,7 +141,6 @@ impl std::fmt::Debug for NativeFederatedCredentials {
         formatter
             .debug_struct("NativeFederatedCredentials")
             .field("access_token", &"<redacted>")
-            .field("scope", &self.scope)
             .finish()
     }
 }
@@ -121,9 +148,12 @@ impl std::fmt::Debug for NativeFederatedCredentials {
 impl std::fmt::Debug for NativeCredentialV1 {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Password { user_id, .. } => formatter
+            Self::Password {
+                user_id, system, ..
+            } => formatter
                 .debug_struct("Password")
                 .field("user_id", user_id)
+                .field("system", system)
                 .field("password", &"<redacted>")
                 .finish(),
             Self::Token { .. } => formatter
@@ -142,76 +172,193 @@ impl std::fmt::Debug for NativeCredentialV1 {
     }
 }
 
+impl NativeTokenRequestV1 {
+    /// Parses and validates the strict wire request from bounded raw JSON.
+    pub fn parse_strict(bytes: &[u8]) -> Result<Self, &'static str> {
+        let value = crate::json_strict::parse_strict_json(bytes)
+            .map_err(|_| "invalid native credential request")?;
+        Self::from_value(value)
+    }
+
+    /// Validates an already-parsed JSON value against the strict union.
+    pub fn from_value(value: serde_json::Value) -> Result<Self, &'static str> {
+        let serde_json::Value::Object(root) = value else {
+            return Err("invalid native credential request");
+        };
+        if root.len() != 1 || !root.contains_key("auth") {
+            return Err("invalid native credential request");
+        }
+        let Some(serde_json::Value::Object(auth)) = root.get("auth") else {
+            return Err("invalid native credential request");
+        };
+        let method = match auth.get("method") {
+            Some(serde_json::Value::String(method)) => method.as_str(),
+            _ => return Err("invalid native credential request"),
+        };
+        let only_members = |allowed: &[&str]| -> Result<(), &'static str> {
+            if auth
+                .keys()
+                .all(|key| allowed.iter().any(|allowed| allowed == key))
+            {
+                Ok(())
+            } else {
+                Err("invalid native credential request")
+            }
+        };
+        let string = |value: Option<&serde_json::Value>| -> Result<String, &'static str> {
+            match value {
+                Some(serde_json::Value::String(text)) => Ok(text.clone()),
+                _ => Err("invalid native credential request"),
+            }
+        };
+        let system_scope = |value: Option<&serde_json::Value>| -> Result<(), &'static str> {
+            let Some(serde_json::Value::Object(scope)) = value else {
+                return Err("invalid native credential request");
+            };
+            if scope.len() != 1
+                || scope.get("kind").and_then(serde_json::Value::as_str) != Some("system")
+            {
+                return Err("invalid native credential request");
+            }
+            Ok(())
+        };
+        let auth = match method {
+            "password" => {
+                only_members(&["method", "password", "project_id", "scope"])?;
+                let Some(serde_json::Value::Object(password)) = auth.get("password") else {
+                    return Err("invalid native credential request");
+                };
+                if password.len() != 2
+                    || !password.contains_key("user_id")
+                    || !password.contains_key("password")
+                {
+                    return Err("invalid native credential request");
+                }
+                let user_id = string(password.get("user_id"))?;
+                let password_value = string(password.get("password"))?;
+                if user_id.is_empty()
+                    || user_id.len() > 255
+                    || password_value.is_empty()
+                    || password_value.len() > 4096
+                {
+                    return Err("invalid native credential request");
+                }
+                let has_project = auth.contains_key("project_id");
+                let has_scope = auth.contains_key("scope");
+                if has_project == has_scope {
+                    return Err("invalid native credential request");
+                }
+                let scope = if has_project {
+                    let project_id = string(auth.get("project_id"))?;
+                    if project_id.is_empty() || project_id.len() > 255 {
+                        return Err("invalid native credential request");
+                    }
+                    NativePasswordScope::Project(project_id)
+                } else {
+                    system_scope(auth.get("scope"))?;
+                    NativePasswordScope::System
+                };
+                NativeAuth::Password {
+                    credentials: NativePasswordCredentials {
+                        user_id,
+                        password: password_value,
+                    },
+                    scope,
+                }
+            }
+            "token" => {
+                only_members(&["method", "token"])?;
+                let token = string(auth.get("token"))?;
+                if token.is_empty() {
+                    return Err("invalid native credential request");
+                }
+                NativeAuth::Token { token }
+            }
+            "federated" => {
+                only_members(&["method", "federated", "project_id"])?;
+                let Some(serde_json::Value::Object(federated)) = auth.get("federated") else {
+                    return Err("invalid native credential request");
+                };
+                if auth.contains_key("project_id") {
+                    let project_id = string(auth.get("project_id"))?;
+                    if project_id.is_empty() || project_id.len() > 255 {
+                        return Err("invalid native credential request");
+                    }
+                    if federated.len() != 1 || !federated.contains_key("access_token") {
+                        return Err("invalid native credential request");
+                    }
+                    let access_token = string(federated.get("access_token"))?;
+                    if access_token.is_empty() || access_token.len() > 8192 {
+                        return Err("invalid native credential request");
+                    }
+                    NativeAuth::FederatedProject {
+                        project_id,
+                        credentials: NativeFederatedCredentials { access_token },
+                    }
+                } else {
+                    if federated.len() != 2
+                        || !federated.contains_key("access_token")
+                        || !federated.contains_key("scope")
+                    {
+                        return Err("invalid native credential request");
+                    }
+                    let access_token = string(federated.get("access_token"))?;
+                    if access_token.is_empty() || access_token.len() > 8192 {
+                        return Err("invalid native credential request");
+                    }
+                    system_scope(federated.get("scope"))?;
+                    NativeAuth::FederatedSystem {
+                        credentials: NativeFederatedCredentials { access_token },
+                    }
+                }
+            }
+            _ => return Err("invalid native credential request"),
+        };
+        Ok(Self { auth })
+    }
+}
+
 impl NativeAuth {
     pub fn credential(&self) -> Result<NativeCredentialV1, &'static str> {
-        match (
-            self.method.as_str(),
-            self.password.as_ref(),
-            self.token.as_ref(),
-        ) {
-            ("password", Some(password), None)
-                if !password.user_id.is_empty() && !password.password.is_empty() =>
-            {
-                Ok(NativeCredentialV1::Password {
-                    user_id: password.user_id.clone(),
-                    password: password.password.clone(),
-                })
-            }
-            ("token", None, Some(token)) if !token.is_empty() => Ok(NativeCredentialV1::Token {
+        match self {
+            Self::Password { credentials, scope } => Ok(NativeCredentialV1::Password {
+                user_id: credentials.user_id.clone(),
+                password: credentials.password.clone(),
+                system: matches!(scope, NativePasswordScope::System),
+            }),
+            Self::Token { token } => Ok(NativeCredentialV1::Token {
                 token: token.clone(),
             }),
-            ("federated", None, None)
-                if self
-                    .project_id
-                    .as_ref()
-                    .is_some_and(|project_id| !project_id.is_empty())
-                    && self
-                        .federated
-                        .as_ref()
-                        .is_some_and(|credentials| credentials.scope.is_none()) =>
-            {
-                let project_id = self
-                    .project_id
-                    .as_deref()
-                    .filter(|project_id| !project_id.is_empty())
-                    .ok_or("federated credential requires project_id")?;
-                let access_token = self
-                    .federated
-                    .as_ref()
-                    .map(|credentials| credentials.access_token.as_str())
-                    .filter(|token| !token.is_empty())
-                    .ok_or("federated credential requires access_token")?;
-                Ok(NativeCredentialV1::Federated {
-                    access_token: access_token.to_owned(),
-                    project_id: project_id.to_owned(),
-                    system: false,
-                })
-            }
-            ("federated", None, None)
-                if self.federated.as_ref().is_some_and(|credentials| {
-                    matches!(credentials.scope, Some(NativeFederatedScope::System))
-                }) && self.project_id.is_none() =>
-            {
-                let access_token = self
-                    .federated
-                    .as_ref()
-                    .map(|credentials| credentials.access_token.as_str())
-                    .filter(|token| !token.is_empty())
-                    .ok_or("federated credential requires access_token")?;
-                Ok(NativeCredentialV1::Federated {
-                    access_token: access_token.to_owned(),
-                    project_id: String::new(),
-                    system: true,
-                })
-            }
-            ("password" | "token", _, _) => Err("credential does not match method"),
-            ("federated", _, _) => Err("credential does not match method"),
-            _ => Err("unknown native credential method"),
+            Self::FederatedProject {
+                project_id,
+                credentials,
+            } => Ok(NativeCredentialV1::Federated {
+                access_token: credentials.access_token.clone(),
+                project_id: project_id.clone(),
+                system: false,
+            }),
+            Self::FederatedSystem { credentials } => Ok(NativeCredentialV1::Federated {
+                access_token: credentials.access_token.clone(),
+                project_id: String::new(),
+                system: true,
+            }),
+        }
+    }
+
+    #[must_use]
+    pub fn project_scope(&self) -> Option<&str> {
+        match self {
+            Self::Password {
+                scope: NativePasswordScope::Project(project_id),
+                ..
+            } => Some(project_id),
+            Self::FederatedProject { project_id, .. } => Some(project_id),
+            _ => None,
         }
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct NativePasswordCredentials {
     pub user_id: String,
     pub password: String,
@@ -270,82 +417,108 @@ mod tests {
     use super::*;
     use axum::http::HeaderValue;
 
-    fn auth(
-        method: &str,
-        password: Option<NativePasswordCredentials>,
-        token: Option<&str>,
-    ) -> NativeAuth {
-        NativeAuth {
-            method: method.to_owned(),
-            password,
-            token: token.map(str::to_owned),
-            project_id: None,
-            federated: None,
+    fn password(user_id: &str, password: &str, system: bool) -> NativeAuth {
+        NativeAuth::Password {
+            credentials: NativePasswordCredentials {
+                user_id: user_id.to_owned(),
+                password: password.to_owned(),
+            },
+            scope: if system {
+                NativePasswordScope::System
+            } else {
+                NativePasswordScope::Project("project-a".to_owned())
+            },
         }
     }
 
     #[test]
     fn credentials_are_strictly_discriminated() {
         assert!(matches!(
-            auth(
-                "password",
-                Some(NativePasswordCredentials {
-                    user_id: "u".into(),
-                    password: "p".into()
-                }),
-                None
-            )
-            .credential(),
-            Ok(NativeCredentialV1::Password { .. })
+            password("u", "p", false).credential(),
+            Ok(NativeCredentialV1::Password { system: false, .. })
         ));
         assert!(matches!(
-            auth("token", None, Some("t")).credential(),
+            password("u", "p", true).credential(),
+            Ok(NativeCredentialV1::Password { system: true, .. })
+        ));
+        assert!(matches!(
+            NativeAuth::Token { token: "t".into() }.credential(),
             Ok(NativeCredentialV1::Token { .. })
         ));
-        assert!(auth("password", None, Some("t")).credential().is_err());
-        assert!(
-            auth(
-                "token",
-                Some(NativePasswordCredentials {
-                    user_id: "u".into(),
-                    password: "p".into()
-                }),
-                None
-            )
-            .credential()
-            .is_err()
-        );
-        assert!(auth("other", None, None).credential().is_err());
     }
 
     #[test]
     fn federated_credentials_require_explicit_scope_and_method() {
-        let mut request = auth("federated", None, None);
-        request.project_id = Some("project-a".into());
-        request.federated = Some(NativeFederatedCredentials {
-            access_token: "external-access-token".into(),
-            scope: None,
-        });
+        let project = NativeAuth::FederatedProject {
+            project_id: "project-a".into(),
+            credentials: NativeFederatedCredentials {
+                access_token: "external-access-token".into(),
+            },
+        };
         assert!(matches!(
-            request.credential(),
-            Ok(NativeCredentialV1::Federated { project_id, .. }) if project_id == "project-a"
+            project.credential(),
+            Ok(NativeCredentialV1::Federated { project_id, system: false, .. })
+                if project_id == "project-a"
         ));
-
-        request.project_id = None;
-        assert!(request.credential().is_err());
-
-        request.federated = Some(NativeFederatedCredentials {
-            access_token: "external-access-token".into(),
-            scope: Some(NativeFederatedScope::System),
-        });
+        let system = NativeAuth::FederatedSystem {
+            credentials: NativeFederatedCredentials {
+                access_token: "external-access-token".into(),
+            },
+        };
         assert!(matches!(
-            request.credential(),
+            system.credential(),
             Ok(NativeCredentialV1::Federated { system: true, project_id, .. })
                 if project_id.is_empty()
         ));
+    }
 
-        request.project_id = Some("project-a".into());
-        assert!(request.credential().is_err());
+    #[test]
+    fn strict_parser_accepts_all_four_tagged_variants() {
+        let valid = [
+            r#"{"auth":{"method":"password","password":{"user_id":"u","password":"p"},"project_id":"project-a"}}"#,
+            r#"{"auth":{"method":"password","password":{"user_id":"u","password":"p"},"scope":{"kind":"system"}}}"#,
+            r#"{"auth":{"method":"token","token":"token-value"}}"#,
+            r#"{"auth":{"method":"federated","project_id":"project-a","federated":{"access_token":"external"}}}"#,
+            r#"{"auth":{"method":"federated","federated":{"access_token":"external","scope":{"kind":"system"}}}}"#,
+        ];
+        for body in valid {
+            assert!(
+                NativeTokenRequestV1::parse_strict(body.as_bytes()).is_ok(),
+                "expected valid request: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn strict_parser_rejects_duplicates_unknown_cross_method_and_types() {
+        let invalid = [
+            r#"{"auth":{"method":"password","password":{"user_id":"u","password":"p"},"project_id":"project-a"},"auth":{}}"#,
+            r#"{"auth":{"method":"password","password":{"user_id":"u","password":"p"},"project_id":"project-a","token":"t"}}"#,
+            r#"{"auth":{"method":"password","password":{"user_id":"u","password":"p"}}}"#,
+            r#"{"auth":{"method":"password","password":{"user_id":"u","password":"p"},"project_id":"p","scope":{"kind":"system"}}}"#,
+            r#"{"auth":{"method":"password","password":{"user_id":"u","password":"p"},"project_id":"p","scope":{"kind":"project"}}}"#,
+            r#"{"auth":{"method":"password","password":{"user_id":"u","password":"p"},"project_id":"p","scope":{"kind":"system","extra":true}}}"#,
+            r#"{"auth":{"method":"password","password":{"user_id":"u","password":"p","extra":true},"project_id":"p"}}"#,
+            r#"{"auth":{"method":"password","password":{"user_id":"u","password":"p","password":"q"},"project_id":"p"}}"#,
+            r#"{"auth":{"method":"password","password":{"user_id":"u"},"project_id":"p"}}"#,
+            r#"{"auth":{"method":"password","password":{"user_id":"u","password":"p"},"project_id":7}}"#,
+            r#"{"auth":{"method":"token","token":"t","project_id":"p"}}"#,
+            r#"{"auth":{"method":"token","token":""}}"#,
+            r#"{"auth":{"method":"federated","project_id":"p","federated":{"access_token":"a","scope":{"kind":"system"}}}}"#,
+            r#"{"auth":{"method":"federated","project_id":"p","federated":{"access_token":"a"},"scope":{"kind":"system"}}}"#,
+            r#"{"auth":{"method":"federated","federated":{"access_token":"a"}}}"#,
+            r#"{"auth":{"method":"federated","federated":{"access_token":"a","scope":{"kind":"system"},"extra":true}}}"#,
+            r#"{"auth":{"method":"unknown","password":{"user_id":"u","password":"p"},"project_id":"p"}}"#,
+            r#"{"auth":{"method":"password","password":{"user_id":"u","password":"p"},"project_id":"p"},"extra":true}"#,
+            r#"{"auth":[]}"#,
+            r#"{"auth":{"method":"password","password":{"user_id":"u","password":"p"},"project_id":"p"},""#,
+        ];
+        for body in invalid {
+            assert!(
+                NativeTokenRequestV1::parse_strict(body.as_bytes()).is_err(),
+                "expected invalid request: {body}"
+            );
+        }
     }
 
     #[test]

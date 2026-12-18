@@ -307,7 +307,11 @@ pub const REPOSITORY_FAMILIES: &[RepositoryFamily] = &[
         // (verifier + disclosure state only) and durable request identity.
         repository_id: "governance",
         state_family: "iam_and_security_scope",
-        tables: &["governance_credentials", "governance_requests"],
+        tables: &[
+            "governance_credentials",
+            "governance_requests",
+            "installation_operator_bootstrap",
+        ],
     },
     RepositoryFamily {
         repository_id: "identity",
@@ -4253,10 +4257,10 @@ mod tests {
             assert_eq!(postgres_tables, family.tables.to_vec());
             total_tables += tables.len();
         }
-        // 85 tables: the 78 baseline tables, two SPEC-0052 check-12 governance
-        // tables, three remote-enrollment tables, and two image-transfer state
-        // tables (publication and receiving).
-        assert_eq!(total_tables, 85);
+        // 86 tables: the 78 baseline tables, three SPEC-0052 check-12
+        // governance/bootstrap tables, three remote-enrollment tables, and two
+        // image-transfer state tables (publication and receiving).
+        assert_eq!(total_tables, 86);
 
         let release = inventory
             .iter()

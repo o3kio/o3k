@@ -60,6 +60,18 @@ pub enum CreateGovernanceIdentityOutcome<T> {
     Existing(T),
 }
 
+/// Outcome of the atomic installation-bound initial operator bootstrap
+/// transaction. `Conflict` means the singleton latch was already consumed, an
+/// enabled operator assignment already existed, or a durable uniqueness key
+/// conflicted; the whole transaction rolled back so no partial state remains.
+/// Store failures (including audit or request-pin conflicts) propagate as
+/// `StoreError` after rolling back the transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootstrapInitialOperatorOutcome {
+    Committed,
+    Conflict,
+}
+
 /// Credential lifecycle status values persisted in `governance_credentials`.
 pub const GOVERNANCE_CREDENTIAL_STATUS_ACTIVE: &str = "active";
 pub const GOVERNANCE_CREDENTIAL_STATUS_DISABLED: &str = "disabled";
@@ -313,6 +325,31 @@ pub trait GovernanceRepository: Send + Sync {
         audit: &AuditEventRecord,
         request: &GovernanceRequestRecord,
     ) -> Result<(), StoreError>;
+
+    /// Reports whether a canonical principal with `name` already exists.
+    async fn governance_principal_name_exists(&self, name: &str) -> Result<bool, StoreError>;
+
+    /// Atomically commits the installation-bound one-time initial operator:
+    /// claims the singleton latch keyed by canonical `installation_id` with a
+    /// database-enforced compare-and-swap (`INSERT ... ON CONFLICT DO
+    /// NOTHING`, requiring one affected row), verifies zero enabled
+    /// `operator_assignments` rows while holding the latch, then inserts the
+    /// dedicated principal (insert-only), active password credential, enabled
+    /// `operator-console` assignment, exactly one audit event, and the
+    /// secret-free request pin. Any failure or conflict rolls back everything,
+    /// including latch consumption.
+    #[allow(clippy::too_many_arguments)]
+    async fn bootstrap_initial_operator(
+        &self,
+        installation_id: &str,
+        site_id: &str,
+        consumed_at: &str,
+        user: &KeystoneUserRecord,
+        credential: &GovernanceCredentialRecord,
+        assignment: &OperatorAssignmentRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<BootstrapInitialOperatorOutcome, StoreError>;
 }
 
 fn project_row(r: &sqlx::sqlite::SqliteRow) -> Result<KeystoneProjectRecord, StoreError> {
@@ -1096,6 +1133,108 @@ impl GovernanceRepository for SqliteStore {
         tx.commit().await.map_err(StoreError::Database)?;
         Ok(())
     }
+
+    async fn governance_principal_name_exists(&self, name: &str) -> Result<bool, StoreError> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM keystone_users WHERE name = ?")
+            .bind(name)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        Ok(count > 0)
+    }
+
+    async fn bootstrap_initial_operator(
+        &self,
+        installation_id: &str,
+        site_id: &str,
+        consumed_at: &str,
+        user: &KeystoneUserRecord,
+        credential: &GovernanceCredentialRecord,
+        assignment: &OperatorAssignmentRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<BootstrapInitialOperatorOutcome, StoreError> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(StoreError::Database)?;
+        let latch = sqlx::query("INSERT INTO installation_operator_bootstrap (installation_id, site_id, consumed_at) VALUES (?, ?, ?) ON CONFLICT(installation_id) DO NOTHING")
+            .bind(installation_id)
+            .bind(site_id)
+            .bind(consumed_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        if latch.rows_affected() != 1 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(BootstrapInitialOperatorOutcome::Conflict);
+        }
+        let enabled_operators: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM operator_assignments WHERE enabled = 1")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(StoreError::Database)?;
+        if enabled_operators != 0 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(BootstrapInitialOperatorOutcome::Conflict);
+        }
+        let inserted_user = sqlx::query("INSERT INTO keystone_users (id, domain_id, name, password_hash, email, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(name) DO NOTHING")
+            .bind(&user.id)
+            .bind(&user.domain_id)
+            .bind(&user.name)
+            .bind(&user.password_hash)
+            .bind(&user.email)
+            .bind(if user.enabled { 1 } else { 0 })
+            .bind(&user.created_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        if inserted_user.rows_affected() != 1 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(BootstrapInitialOperatorOutcome::Conflict);
+        }
+        let inserted_credential = sqlx::query("INSERT INTO governance_credentials (id, principal_id, kind, verifier, status, disclosure_state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(principal_id) WHERE status = 'active' DO NOTHING")
+            .bind(&credential.id)
+            .bind(&credential.principal_id)
+            .bind(&credential.kind)
+            .bind(&credential.verifier)
+            .bind(&credential.status)
+            .bind(&credential.disclosure_state)
+            .bind(&credential.created_at)
+            .bind(&credential.updated_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        if inserted_credential.rows_affected() != 1 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(BootstrapInitialOperatorOutcome::Conflict);
+        }
+        let inserted_assignment = sqlx::query("INSERT INTO operator_assignments (id, user_id, profile, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, profile) DO NOTHING")
+            .bind(&assignment.id)
+            .bind(&assignment.user_id)
+            .bind(&assignment.profile)
+            .bind(if assignment.enabled { 1 } else { 0 })
+            .bind(&assignment.created_at)
+            .bind(&assignment.updated_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+        if inserted_assignment.rows_affected() != 1 {
+            tx.rollback().await.map_err(StoreError::Database)?;
+            return Ok(BootstrapInitialOperatorOutcome::Conflict);
+        }
+        if let Err(error) = insert_required_audit(&mut tx, audit).await {
+            let _ = tx.rollback().await;
+            return Err(error);
+        }
+        if let Err(error) = insert_required_request(&mut tx, request).await {
+            let _ = tx.rollback().await;
+            return Err(error);
+        }
+        tx.commit().await.map_err(StoreError::Database)?;
+        Ok(BootstrapInitialOperatorOutcome::Committed)
+    }
 }
 
 /// Builds a validated bounded page from a look-ahead fetch. `rows` holds at
@@ -1148,6 +1287,7 @@ async fn insert_required_request(
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
     use crate::port::service_repos::IdentityRepository;
@@ -2087,6 +2227,345 @@ mod tests {
             store.get_governance_request(&first.request_id).await?,
             Some(first)
         );
+        Ok(())
+    }
+
+    struct BootstrapRecords {
+        user: KeystoneUserRecord,
+        credential: GovernanceCredentialRecord,
+        assignment: OperatorAssignmentRecord,
+        audit: AuditEventRecord,
+        request: GovernanceRequestRecord,
+    }
+
+    fn bootstrap_records(
+        tag: &str,
+        operator_name: &str,
+        installation_id: &str,
+        request_id: &str,
+    ) -> BootstrapRecords {
+        let user_id = format!("bootstrap-user-{tag}");
+        let credential_id = format!("bootstrap-cred-{tag}");
+        let assignment_id = format!("bootstrap-assign-{tag}");
+        let reason = format!(
+            "installation_id={installation_id};site_id=site-test;credential_id={credential_id};operator_assignment_id={assignment_id}"
+        );
+        BootstrapRecords {
+            user: KeystoneUserRecord {
+                id: user_id.clone(),
+                domain_id: "default".to_owned(),
+                name: operator_name.to_owned(),
+                password_hash: "bootstrap-placeholder".to_owned(),
+                email: None,
+                enabled: true,
+                created_at: NOW.to_owned(),
+            },
+            credential: GovernanceCredentialRecord {
+                id: credential_id,
+                principal_id: user_id.clone(),
+                kind: "password".to_owned(),
+                verifier: "pbkdf2-sha256$1000$salt$verifier".to_owned(),
+                status: "active".to_owned(),
+                disclosure_state: "disclosure-committed".to_owned(),
+                created_at: NOW.to_owned(),
+                updated_at: NOW.to_owned(),
+            },
+            assignment: OperatorAssignmentRecord {
+                id: assignment_id,
+                user_id: user_id.clone(),
+                profile: "operator-console".to_owned(),
+                enabled: true,
+                created_at: NOW.to_owned(),
+                updated_at: NOW.to_owned(),
+            },
+            audit: AuditEventRecord {
+                event_id: format!("bootstrap-audit-{tag}"),
+                timestamp: NOW.to_owned(),
+                request_id: "correlation-id".to_owned(),
+                audit_id: format!("bootstrap-audit-id-{tag}"),
+                principal_id: "o3k-bootstrap".to_owned(),
+                principal_kind: "service".to_owned(),
+                effective_scope: "system".to_owned(),
+                effective_scope_kind: "system".to_owned(),
+                service: "governance".to_owned(),
+                action: "governance:BootstrapInitialOperator".to_owned(),
+                resource_type: Some("governance:governance".to_owned()),
+                resource_id: Some(user_id.clone()),
+                owner_scope: Some("system".to_owned()),
+                owner_scope_kind: Some("system".to_owned()),
+                operation_id: Some(format!("bootstrap-op-{tag}")),
+                outcome: "succeeded".to_owned(),
+                reason_category: Some(reason),
+            },
+            request: GovernanceRequestRecord {
+                request_id: request_id.to_owned(),
+                action: "governance:BootstrapInitialOperator".to_owned(),
+                fingerprint: format!("fingerprint-{tag}"),
+                operation_id: format!("bootstrap-op-{tag}"),
+                response_json: serde_json::json!({
+                    "operation_id": format!("bootstrap-op-{tag}"),
+                    "principal": {"id": user_id, "enabled": true},
+                    "credential": {"id": format!("bootstrap-cred-{tag}"), "status": "active"},
+                    "operator_assignment": {"id": format!("bootstrap-assign-{tag}"), "enabled": true},
+                })
+                .to_string(),
+                created_at: NOW.to_owned(),
+            },
+        }
+    }
+
+    async fn bootstrap_count(store: &SqliteStore, table: &str) -> Result<i64, StoreError> {
+        sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+            .fetch_one(&store.pool)
+            .await
+            .map_err(StoreError::Database)
+    }
+
+    async fn run_bootstrap(
+        store: &SqliteStore,
+        installation_id: &str,
+        records: &BootstrapRecords,
+    ) -> Result<BootstrapInitialOperatorOutcome, StoreError> {
+        store
+            .bootstrap_initial_operator(
+                installation_id,
+                "site-test",
+                NOW,
+                &records.user,
+                &records.credential,
+                &records.assignment,
+                &records.audit,
+                &records.request,
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn bootstrap_initial_operator_commits_atomically_and_never_reopens()
+    -> Result<(), StoreError> {
+        let store = crate::testkit::open_memory().await?;
+        seed_domain(&store).await?;
+        let first = bootstrap_records("first", "Operator One", "install-uuid-1", "request-1");
+        assert_eq!(
+            run_bootstrap(&store, "install-uuid-1", &first).await?,
+            BootstrapInitialOperatorOutcome::Committed
+        );
+        for table in [
+            "keystone_users",
+            "governance_credentials",
+            "operator_assignments",
+            "audit_events",
+            "governance_requests",
+            "installation_operator_bootstrap",
+        ] {
+            assert_eq!(bootstrap_count(&store, table).await?, 1, "{table}");
+        }
+        assert_eq!(
+            store.get_governance_request("request-1").await?,
+            Some(first.request.clone())
+        );
+        let latch = sqlx::query_as::<_, (String, String, String)>(
+            "SELECT installation_id, site_id, consumed_at FROM installation_operator_bootstrap",
+        )
+        .fetch_one(&store.pool)
+        .await
+        .map_err(StoreError::Database)?;
+        assert_eq!(
+            latch,
+            (
+                "install-uuid-1".to_owned(),
+                "site-test".to_owned(),
+                NOW.to_owned()
+            )
+        );
+        let stored_audit = sqlx::query_as::<_, (String, Option<String>)>(
+            "SELECT action, reason_category FROM audit_events",
+        )
+        .fetch_one(&store.pool)
+        .await
+        .map_err(StoreError::Database)?;
+        assert_eq!(stored_audit.0, "governance:BootstrapInitialOperator");
+        let reason = stored_audit.1.expect("reason metadata");
+        assert!(reason.contains("installation_id=install-uuid-1"));
+        assert!(reason.contains("site_id=site-test"));
+        assert!(reason.contains("credential_id=bootstrap-cred-first"));
+        assert!(reason.contains("operator_assignment_id=bootstrap-assign-first"));
+
+        // A fresh request_id against the consumed latch conflicts without writes.
+        let second = bootstrap_records("second", "Operator Two", "install-uuid-1", "request-2");
+        assert_eq!(
+            run_bootstrap(&store, "install-uuid-1", &second).await?,
+            BootstrapInitialOperatorOutcome::Conflict
+        );
+        assert_eq!(bootstrap_count(&store, "keystone_users").await?, 1);
+        assert_eq!(bootstrap_count(&store, "governance_credentials").await?, 1);
+        assert_eq!(bootstrap_count(&store, "operator_assignments").await?, 1);
+        assert_eq!(bootstrap_count(&store, "audit_events").await?, 1);
+        assert_eq!(bootstrap_count(&store, "governance_requests").await?, 1);
+        assert_eq!(store.get_governance_request("request-2").await?, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bootstrap_conflicts_rollback_latch_and_allow_fresh_request_id()
+    -> Result<(), StoreError> {
+        let store = crate::testkit::open_memory().await?;
+        seed_domain(&store).await?;
+        // Duplicate existing operator name must not consume latch or mutate user.
+        seed_user(&store, "existing", true).await?;
+        let mut duplicate = bootstrap_records(
+            "duplicate",
+            "name-existing",
+            "install-uuid-2",
+            "request-dup",
+        );
+        duplicate.user.name = "name-existing".to_owned();
+        assert_eq!(
+            run_bootstrap(&store, "install-uuid-2", &duplicate).await?,
+            BootstrapInitialOperatorOutcome::Conflict
+        );
+        assert_eq!(
+            bootstrap_count(&store, "installation_operator_bootstrap").await?,
+            0
+        );
+        assert_eq!(bootstrap_count(&store, "governance_credentials").await?, 0);
+        assert_eq!(bootstrap_count(&store, "operator_assignments").await?, 0);
+        assert_eq!(bootstrap_count(&store, "audit_events").await?, 0);
+        assert_eq!(bootstrap_count(&store, "governance_requests").await?, 0);
+
+        // Duplicate audit event_id rolls back every row and latch claim.
+        sqlx::query("INSERT INTO audit_events (event_id,timestamp,request_id,audit_id,principal_id,principal_kind,effective_scope,service,action,outcome) VALUES ('bootstrap-audit-base','2026-01-01T00:00:00Z','req','audit','p','user','system','s','a','succeeded')")
+            .execute(&store.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        let mut duplicate_audit =
+            bootstrap_records("audit", "Operator Audit", "install-uuid-2", "request-audit");
+        duplicate_audit.audit.event_id = "bootstrap-audit-base".to_owned();
+        assert!(matches!(
+            run_bootstrap(&store, "install-uuid-2", &duplicate_audit).await,
+            Err(StoreError::AuditEventConflict)
+        ));
+        assert_eq!(
+            bootstrap_count(&store, "installation_operator_bootstrap").await?,
+            0
+        );
+        assert_eq!(bootstrap_count(&store, "governance_credentials").await?, 0);
+        assert_eq!(bootstrap_count(&store, "operator_assignments").await?, 0);
+        assert_eq!(bootstrap_count(&store, "audit_events").await?, 1);
+        assert_eq!(bootstrap_count(&store, "governance_requests").await?, 0);
+
+        // Duplicate request_id rolls back every row and latch claim.
+        let seeded_pin = request_record("request-pin");
+        store.insert_governance_request(&seeded_pin).await?;
+        let mut duplicate_pin =
+            bootstrap_records("pin", "Operator Pin", "install-uuid-2", "request-pin");
+        duplicate_pin.request = seeded_pin.clone();
+        assert!(matches!(
+            run_bootstrap(&store, "install-uuid-2", &duplicate_pin).await,
+            Err(StoreError::IdempotencyConflict)
+        ));
+        assert_eq!(
+            bootstrap_count(&store, "installation_operator_bootstrap").await?,
+            0
+        );
+        assert_eq!(bootstrap_count(&store, "governance_credentials").await?, 0);
+        assert_eq!(bootstrap_count(&store, "operator_assignments").await?, 0);
+        assert_eq!(bootstrap_count(&store, "audit_events").await?, 1);
+        assert_eq!(bootstrap_count(&store, "governance_requests").await?, 1);
+
+        // Fresh request_id succeeds after all rollbacks.
+        let fresh = bootstrap_records("fresh", "Operator Fresh", "install-uuid-2", "request-fresh");
+        assert_eq!(
+            run_bootstrap(&store, "install-uuid-2", &fresh).await?,
+            BootstrapInitialOperatorOutcome::Committed
+        );
+        assert_eq!(
+            bootstrap_count(&store, "installation_operator_bootstrap").await?,
+            1
+        );
+        assert_eq!(bootstrap_count(&store, "governance_credentials").await?, 1);
+        assert_eq!(bootstrap_count(&store, "operator_assignments").await?, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bootstrap_requires_zero_enabled_operator_assignments_without_consuming_latch()
+    -> Result<(), StoreError> {
+        let store = crate::testkit::open_memory().await?;
+        seed_domain(&store).await?;
+        seed_user(&store, "seeded-op", true).await?;
+        sqlx::query("INSERT INTO operator_assignments (id,user_id,profile,enabled,created_at,updated_at) VALUES ('pre-assign','seeded-op','operator-console',1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')")
+            .execute(&store.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        let records = bootstrap_records(
+            "blocked",
+            "Operator Blocked",
+            "install-uuid-3",
+            "request-blocked",
+        );
+        assert_eq!(
+            run_bootstrap(&store, "install-uuid-3", &records).await?,
+            BootstrapInitialOperatorOutcome::Conflict
+        );
+        assert_eq!(
+            bootstrap_count(&store, "installation_operator_bootstrap").await?,
+            0
+        );
+        assert_eq!(bootstrap_count(&store, "governance_requests").await?, 0);
+
+        // Disabling the pre-existing assignment unblocks bootstrap.
+        sqlx::query("UPDATE operator_assignments SET enabled = 0 WHERE id = 'pre-assign'")
+            .execute(&store.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        assert_eq!(
+            run_bootstrap(&store, "install-uuid-3", &records).await?,
+            BootstrapInitialOperatorOutcome::Committed
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn concurrent_sqlite_bootstrap_has_exactly_one_winner() -> Result<(), StoreError> {
+        let path = std::env::temp_dir().join(format!(
+            "o3k-bootstrap-race-{}.sqlite",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let store = std::sync::Arc::new(crate::testkit::open_file(&path).await?);
+        seed_domain(&store).await?;
+        let mut tasks = Vec::new();
+        for index in 0..8 {
+            let store = store.clone();
+            tasks.push(tokio::spawn(async move {
+                let records = bootstrap_records(
+                    &format!("race-{index}"),
+                    &format!("Operator Race {index}"),
+                    "install-race",
+                    &format!("request-race-{index}"),
+                );
+                run_bootstrap(&store, "install-race", &records).await
+            }));
+        }
+        let mut committed = 0;
+        let mut conflicts = 0;
+        for task in tasks {
+            match task.await.expect("task")? {
+                BootstrapInitialOperatorOutcome::Committed => committed += 1,
+                BootstrapInitialOperatorOutcome::Conflict => conflicts += 1,
+            }
+        }
+        assert_eq!((committed, conflicts), (1, 7));
+        assert_eq!(
+            bootstrap_count(&store, "installation_operator_bootstrap").await?,
+            1
+        );
+        assert_eq!(bootstrap_count(&store, "governance_credentials").await?, 1);
+        assert_eq!(bootstrap_count(&store, "operator_assignments").await?, 1);
+        assert_eq!(bootstrap_count(&store, "audit_events").await?, 1);
+        assert_eq!(bootstrap_count(&store, "governance_requests").await?, 1);
+        drop(store);
+        let _ = std::fs::remove_file(&path);
         Ok(())
     }
 }
