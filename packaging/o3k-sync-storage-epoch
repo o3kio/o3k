@@ -10,8 +10,7 @@ storage=$root/storage/o3k-storage.env
 daemon=$root/o3kd.env
 compute=$root/o3k-compute.env
 [ -f "$storage" ] && [ -f "$daemon" ] || exit 0
-tmpdir=$root/storage
-tmp=$(mktemp "$tmpdir/.epoch.XXXXXX")
+tmp=$(mktemp "$storage.tmp-XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 sed "s/^O3K_STORAGE_AGENT_EPOCH=.*/O3K_STORAGE_AGENT_EPOCH=$epoch/" "$storage" >"$tmp"
 if ! grep -q '^O3K_STORAGE_AGENT_EPOCH=' "$tmp"; then
@@ -20,7 +19,7 @@ fi
 chmod --reference="$storage" "$tmp"
 chown --reference="$storage" "$tmp"
 sync -f "$tmp"
-tmp2=$(mktemp "$root/.epoch.XXXXXX")
+tmp2=$(mktemp "$daemon.tmp-XXXXXX")
 trap 'rm -f "$tmp" "$tmp2"' EXIT
 sed "s/^O3K_STORAGE_AGENT_EPOCH=.*/O3K_STORAGE_AGENT_EPOCH=$epoch/" "$daemon" >"$tmp2"
 if ! grep -q '^O3K_STORAGE_AGENT_EPOCH=' "$tmp2"; then
@@ -30,7 +29,7 @@ chmod --reference="$daemon" "$tmp2"
 chown --reference="$daemon" "$tmp2"
 sync -f "$tmp2"
 if [ -f "$compute" ]; then
-  tmp3=$(mktemp "$root/.epoch.XXXXXX")
+  tmp3=$(mktemp "$compute.tmp-XXXXXX")
   trap 'rm -f "$tmp" "$tmp2" "$tmp3"' EXIT
   if grep -q '^O3K_COMPUTE_AGENT_EPOCH=' "$compute"; then
     sed "s/^O3K_COMPUTE_AGENT_EPOCH=.*/O3K_COMPUTE_AGENT_EPOCH=$epoch/" "$compute" >"$tmp3"

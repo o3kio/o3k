@@ -41,12 +41,16 @@ fi
 grep -Fq 'suspend evidence-guest' "$preserve_log"
 ! grep -Eq 'destroy|undefine|unexpected rm' "$preserve_log"
 command rm -f -- "$preserve_log"
-if grep -Fq 'virsh .* destroy' "$here/ea-installer-guest-lifecycle.sh"; then
-  echo 'candidate lifecycle admission must not mutate guests' >&2
+if grep -Eq 'virsh[[:space:]]+.*destroy' "$here/ea-installer-guest-lifecycle.sh"; then
+  echo 'candidate lifecycle admission must not destroy guests' >&2
   exit 1
 fi
-if grep -Eq 'pvcreate|vgcreate|lvcreate' "$here/ea-installer-guest-lifecycle.sh"; then
+if grep -Eq '(^|[^[:alnum:]_])(pvcreate|vgcreate|lvcreate)([^[:alnum:]_]|$)' "$here/ea-installer-guest-lifecycle.sh"; then
   echo 'candidate lifecycle admission must not mutate storage' >&2
+  exit 1
+fi
+if grep -Eq '/dev/vdb.*(pvcreate|vgcreate|lvcreate)|(pvcreate|vgcreate|lvcreate).*/dev/vdb' "$here/ea-installer-guest-lifecycle.sh"; then
+  echo 'candidate lifecycle admission must leave /dev/vdb blank for the installer' >&2
   exit 1
 fi
 grep -Fq 'printf '\''%s %s\n'\'' "$ip" "$(cat "$root/$name-hostkey.pub")"' "$here/ea-installer-guest-lifecycle.sh"

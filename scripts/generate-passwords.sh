@@ -100,7 +100,7 @@ if [[ -z "$bootstrap_secret" ]]; then bootstrap_secret="$(openssl rand -hex 32)"
 [[ "$signing_key" =~ ^[[:xdigit:]]{64,}$ ]] || die "token signing key must be at least 32 bytes of hex"
 [[ "$bootstrap_secret" =~ ^[[:xdigit:]]{64}$ ]] || die "bootstrap secret must be 32 bytes of hex"
 
-tmp="${OUTPUT_FILE}.tmp.$$"
+tmp="${OUTPUT_FILE}.tmp-$$"
 trap 'rm -f -- "$tmp"' EXIT
 {
   # Preserve the original line order and every unrelated line byte-for-byte:

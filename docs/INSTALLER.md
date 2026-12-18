@@ -371,13 +371,25 @@ prefix, authenticated artifact digest, profile, authority, and selected
 native-storage VG/thin-pool (including an explicit no-storage selection) match
 exactly. A completed install's `.o3k-installed` ownership rows must match the
 exact file set derived from that same artifact and profile before the installer
-can replace a file. The storage ownership key, storage environment, installed
-file manifest, and configuration ledger use same-directory temporary files
-with final permissions set before atomic publication. An orphan publication
-temporary fails closed and requires the documented clean rebuild. Malformed,
-altered, or mismatched markers fail closed; the
-installer never treats a partial footprint as a fresh target or removes
-foreign state. The marker is retained after `.o3k-installed` publication until service activation,
+can replace a file. Every installer file published by sibling rename uses a same-directory
+temporary named `<final>.tmp-<nonce>` with final permissions set before atomic
+publication. This covers the install transaction marker, installed-file
+manifest, release manifest and config ledger, installation identity/key,
+storage ownership key, storage environment, storage scope projection, storage
+transaction and attempt records, daemon/compute/network environment files,
+doctor profile, compute-client CA bundle, and the systemd
+`lvm-devices.conf` drop-in. Before any fresh, interrupted-resume, or
+completed-existing admission branch mutates state, the installer rejects an
+orphan `<final>.tmp-*` for every one of those targets, as well as exact
+recognized legacy helper temporary forms in their target locations
+(`.o3k-tmp-<24hex>`, `.o3k-replace-<24hex>`, `.o3k-scope-tmp-<24hex>`, and the
+former Rust UUID, `mktemp`, config-env, password-generator, and epoch helper
+names). Malformed or unrelated similarly named files are not treated as O3K
+publication state, and transaction-directory readers continue to reject any
+unexpected entry. An orphan publication temporary fails closed and requires
+the documented clean rebuild. Malformed, altered, or mismatched markers fail
+closed; the installer never treats a partial footprint as a fresh target or
+removes foreign state. The marker is retained after `.o3k-installed` publication until service activation,
 readiness, ownership-ledger publication, and the completion boundary finish;
 this makes an interruption in any later phase an exact-transaction retry rather
 than an ambiguous completed install.
@@ -402,9 +414,26 @@ The supported Early Access installer states are deliberately explicit:
 * Foreign, ambiguous, malformed, unreadable, corrupt, or mismatched state is
   rejected before mutation. There is no numeric `EA_EXISTING` operator mode
   and no implicit existing-state adoption.
-* Destructive rebuild is an explicit operator procedure outside ordinary
-  installer retry. It preserves only data that the documented provider and
-  operator procedure explicitly protects; it is not controller-state restore.
+* Destructive rebuild is a separate, explicit root-only operator action
+  (`packaging/o3k-storage-disposable-rebuild.sh --payload FILE` with literal
+  operation `o3k-disposable-rebuild-v1`), outside ordinary installer retry and
+  with no call path from `install.sh`. It accepts only a root-owned mode-0600
+  typed JSON payload with exact fields: `operation`, canonical `config_root`,
+  `device` (`path`, `dev_t`, `sysfs_path`, `identity_kind` of `ID_SERIAL` or
+  `ID_WWN`, and `identity_value`), 64-hex `transaction_id`, native LVM
+  `pv_uuid`, `vg_uuid`, and `pool_uuid`, `reason`, and `expiry_unix`. After a
+  fresh read-only proof of complete transaction ownership it requires retyping
+  the exact canonical JSON payload as confirmation, then re-proves ownership
+  and expiry under the exclusive transaction lock before any destructive
+  command. It writes `0600` exclusive no-replace `rebuild-audit-*.json`
+  records (schema `o3k-disposable-rebuild-audit-v1`) containing the payload
+  digest, actor, timestamp, result and phase, transaction and device identity,
+  object UUIDs, reason, and expiry. It destroys only fully proven
+  transaction-owned LVM objects with exact `lvremove`, `vgremove`, and
+  `pvremove` targets, never erases a whole disk, rejects foreign/ambiguous/
+  mismatched/expired/wildcard/name-only/force requests, and never deletes
+  foreign PostgreSQL state, installation identity, or operator workload data.
+  It is not controller-state restore.
 
 The publication boundaries are therefore either exact-transaction continuation
 (payload, identity, ownership, storage, manifest, activation, and completion)

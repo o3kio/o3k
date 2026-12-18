@@ -98,7 +98,7 @@ else:
     lines.append(new_line + b"\n")
 updated = b"".join(lines)
 mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
-fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+fd, temporary = tempfile.mkstemp(prefix=f"{path.name}.tmp-", dir=path.parent)
 try:
     with os.fdopen(fd, "wb") as handle:
         handle.write(updated)

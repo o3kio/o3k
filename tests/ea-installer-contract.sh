@@ -148,7 +148,7 @@ from pathlib import Path
 import sys
 
 installer = Path(sys.argv[1]).read_text()
-assert 'o3k_transaction_reject_publication_temps' in installer
+assert 'o3k_transaction_reject_installer_publication_temps' in installer
 assert 'pre-existing Early Access storage identity transaction blocks fresh admission' in installer
 assert 'bundle_missing_binary()' in installer
 assert 'storage_agent_id="$(cat "$TLS_DIR/agent-id")"' in installer
@@ -158,6 +158,18 @@ dropin_write = installer.index('/etc/systemd/system/o3k-storage.service.d/lvm-de
 foreign_fence = installer.index('configured VG contains foreign or non-thin-pool logical volume')
 assert foreign_fence < dropin < dropin_write
 PY
+# Publication helpers stage same-directory temporaries named <final>.tmp-*.
+grep -Fq 'temporary = name + ".tmp-" + os.urandom(12).hex()' "$ROOT/packaging/ea-storage-admission.sh"
+[[ "$(grep -Fc 'temporary = name + ".tmp-" + os.urandom(12).hex()' "$ROOT/packaging/ea-storage-admission.sh")" == 3 ]]
+grep -Fq 'prefix=f"{path.name}.tmp-"' "$ROOT/packaging/config-env.sh"
+grep -Fq 'tmp="${OUTPUT_FILE}.tmp-$$"' "$ROOT/scripts/generate-passwords.sh"
+grep -Fq 'mktemp "$storage.tmp-XXXXXX"' "$ROOT/packaging/o3k-sync-storage-epoch"
+grep -Fq 'mktemp "$daemon.tmp-XXXXXX"' "$ROOT/packaging/o3k-sync-storage-epoch"
+grep -Fq 'mktemp "$compute.tmp-XXXXXX"' "$ROOT/packaging/o3k-sync-storage-epoch"
+grep -Fq 'mktemp "$CONFIG_DIR/ea/compute-client-ca.pem.tmp-XXXXXX"' "$INSTALLER"
+grep -Fq 'mktemp "$CONFIG_DIR/doctor-profile.json.tmp-XXXXXX"' "$INSTALLER"
+grep -Fq 'mktemp "$PREFIX/share/o3k/release-manifest.json.tmp-XXXXXX"' "$INSTALLER"
+grep -Fq 'format!("{name}.tmp-{}", uuid::Uuid::new_v4())' "$ROOT/bins/o3k/src/ea_installation.rs"
 # scope_marker() digest for the default executor namespace "o3k".
 [[ "$(printf %s o3k | sha256sum | awk '{print $1}')" == "57998bfb2d2157322c5cc8d1025fe01edf9f08baa6524dacc97923b371915951" ]]
 grep -Fq 'coreutils' "$WRAPPER"
@@ -181,6 +193,7 @@ grep -Fq 'O3K_COMPUTE_CONTROL_ENDPOINT=$CONTROLLER_ENDPOINT' "$ROOT/packaging/in
 grep -Fq 'compute-client-ca.pem' "$ROOT/packaging/install.sh"
 grep -Fq 'install -d -m 0750 -o root -g o3k "$CONFIG_DIR/ea"' "$ROOT/packaging/install.sh"
 grep -Fq 'if operation == "--export-ca" {' "$ROOT/bins/o3k-enrollment-issuer/src/main.rs"
+grep -Fq 'vec!["--export-ca".to_owned()]' "$ROOT/bins/o3k-enrollment-issuer/src/main.rs"
 grep -Fq 'o3k_upsert_env_setting' "$ROOT/packaging/install.sh"
 grep -Fq '"O3K_EA_REMOTE_ENROLLMENT=1"' "$ROOT/packaging/install.sh"
 python3 - "$ROOT/packaging/install.sh" <<'PY'
@@ -245,6 +258,7 @@ assert 'clean rebuild is required' in installer[interrupted_identity:interrupted
 interrupted_end = installer.index('\n  fi\nfi\nif [[ "$STORAGE_ENABLED" == 1', interrupted_identity)
 assert 'installation-local-provision --data-root "$DATA_DIR"' not in installer[interrupted_identity:interrupted_end]
 PY
+grep -Fq 'file-publish "$CONFIG_DIR/storage/o3k-storage.env" 0600' "$ROOT/packaging/install.sh"
 python3 - "$ROOT/packaging/ea-storage-admission.sh" <<'PY'
 from pathlib import Path
 import sys
