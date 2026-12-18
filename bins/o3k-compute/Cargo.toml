@@ -25,6 +25,7 @@ o3k-compute-agent = { path = "../../crates/o3k-compute-agent" }
 o3k = { path = "../o3k" }
 o3k-console = { path = "../../crates/o3k-console" }
 o3k-dhcp = { path = "../../crates/o3k-dhcp" }
+o3k-host-command = { path = "../../crates/o3k-host-command" }
 o3k-libvirt = { path = "../../crates/o3k-libvirt" }
 o3k-network = { path = "../../crates/o3k-network" }
 o3k-provider = { path = "../../crates/o3k-provider" }

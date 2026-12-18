@@ -3,16 +3,19 @@
 //! These are bounded argv-only probes. They are kept outside the coordinator
 //! so process execution remains an explicit execution boundary.
 
+use o3k_host_command::{CommandLimits, run};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, path::Path, str::FromStr};
-use tokio::process::Command;
+use std::{collections::BTreeMap, path::Path, process::Command, str::FromStr, time::Duration};
 
 /// Run the repository-owned destination smoke probe.  The probe is an
 /// explicit execution boundary: it must exercise the real provider and emit
 /// machine-readable observations for all three destination capabilities.
 pub async fn probe_destination_smoke(program: &Path, refs: &mut Vec<String>) -> bool {
-    let output = Command::new(program).output().await;
-    let Ok(output) = output else { return false };
+    let mut command = Command::new(program);
+    let limit = CommandLimits::new(Duration::from_secs(300), 1024 * 1024);
+    let Ok(Ok(output)) = tokio::task::spawn_blocking(move || run(&mut command, limit)).await else {
+        return false;
+    };
     if !output.status.success() {
         return false;
     }
@@ -94,15 +97,18 @@ pub async fn probe_guest_checksum(
         .arg("-i")
         .arg(key)
         .arg(format!("cirros@{guest_ip}"))
-        .arg("sudo sha256sum /mnt/p14-volume/p14-checksum-input")
-        .output()
+        .arg("sudo sha256sum /mnt/p14-volume/p14-checksum-input");
+    let limit = CommandLimits::new(Duration::from_secs(120), 1024 * 1024);
+    tokio::task::spawn_blocking(move || run(&mut command, limit))
         .await
-        .is_ok_and(|output| {
-            output.status.success()
-                && String::from_utf8_lossy(&output.stdout)
-                    .split_whitespace()
-                    .next()
-                    == Some(expected_sha256)
+        .is_ok_and(|result| {
+            result.is_ok_and(|output| {
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout)
+                        .split_whitespace()
+                        .next()
+                        == Some(expected_sha256)
+            })
         })
 }
 
@@ -112,11 +118,17 @@ pub async fn probe_toolchain(
     provider_version: &str,
     refs: &mut Vec<String>,
 ) -> (bool, BTreeMap<String, String>) {
-    let tofu_result = Command::new(tofu).arg("version").output().await;
-    let tofu_ok = tofu_result.is_ok_and(|output| {
-        output.status.success()
-            && String::from_utf8_lossy(&output.stdout).contains("OpenTofu v1.12.6")
-    });
+    let mut version_command = Command::new(tofu);
+    version_command.arg("version");
+    let limit = CommandLimits::new(Duration::from_secs(30), 1024 * 1024);
+    let tofu_ok = tokio::task::spawn_blocking(move || run(&mut version_command, limit))
+        .await
+        .is_ok_and(|result| {
+            result.is_ok_and(|output| {
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("OpenTofu v1.12.6")
+            })
+        });
     let provider_hash = std::fs::read(provider)
         .ok()
         .map(|bytes| format!("{:x}", Sha256::digest(bytes)));

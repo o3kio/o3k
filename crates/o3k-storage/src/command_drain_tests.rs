@@ -68,6 +68,37 @@ async fn cancelled_lvm_caller_keeps_subprocess_owned_until_drain()
 }
 
 #[tokio::test]
+async fn aborting_owned_lvm_task_cancels_kills_and_reaps_subprocess()
+-> Result<(), Box<dyn std::error::Error>> {
+    use tokio::io::AsyncReadExt;
+    let (runner, caller, mut stream, _path) = blocked_command().await?;
+    let slot = runner
+        .owned
+        .tasks
+        .lock()
+        .map_err(|_| std::io::Error::other("command registry poisoned"))?
+        .first()
+        .cloned()
+        .ok_or_else(|| std::io::Error::other("missing owned command task"))?;
+    {
+        let mut guard = slot.lock().await;
+        guard
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("finished owned command task"))?
+            .abort();
+    }
+    let result = tokio::time::timeout(Duration::from_secs(3), caller).await??;
+    assert_eq!(result, Err(LvmCommandError::Failed));
+    let mut buffer = [0_u8; 8];
+    let read = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buffer)).await??;
+    assert_eq!(
+        read, 0,
+        "cancelled LVM command should kill and reap the child so its socket closes"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn lvm_command_deadline_cannot_be_retried_as_success()
 -> Result<(), Box<dyn std::error::Error>> {
     let (runner, caller, stream, _path) = blocked_command().await?;

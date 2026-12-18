@@ -6,6 +6,11 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[features]
+test-support = []
+# Test/evidence-only fault-injection hooks. Off by default.
+fault-injection = ["o3k-store/fault-injection"]
+
 [lints]
 workspace = true
 
@@ -15,6 +20,7 @@ fabric-plan.workspace = true
 fabric-linux.workspace = true
 o3k-dhcp = { path = "../o3k-dhcp" }
 o3k-domain = { path = "../o3k-domain" }
+o3k-host-command = { path = "../o3k-host-command" }
 o3k-kernel = { path = "../o3k-kernel" }
 o3k-store = { path = "../o3k-store" }
 serde.workspace = true
@@ -24,10 +30,6 @@ rustix = { workspace = true, features = ["fs"] }
 thiserror.workspace = true
 tokio.workspace = true
 uuid.workspace = true
-
-[features]
-# Test/evidence-only fault-injection hooks. Off by default.
-fault-injection = ["o3k-store/fault-injection"]
 
 [dev-dependencies]
 fabric-conformance.workspace = true

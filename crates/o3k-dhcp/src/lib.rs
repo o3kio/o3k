@@ -124,6 +124,8 @@ impl DnsmasqSupervisor {
 
     /// Returns whether the owned process is still running.
     pub fn is_running(&mut self) -> Result<bool, DhcpError> {
+        // o3k-host-command: long-lived process exception. The dnsmasq
+        // supervisor owns the serving child and only observes its liveness.
         if let Some(child) = self.child.as_mut() {
             return Ok(child
                 .try_wait()
@@ -149,13 +151,21 @@ impl DnsmasqSupervisor {
     /// recorded spawn identity next to it.
     pub fn stop(&mut self) -> Result<(), DhcpError> {
         if let Some(child) = self.child.as_mut() {
+            // o3k-host-command: long-lived process exception. The serving
+            // dnsmasq child is spawned by launch() and owned by this
+            // supervisor; observe its status before deciding to signal.
             if child
                 .try_wait()
                 .map_err(|_| DhcpError::CommandFailed)?
                 .is_none()
             {
+                // o3k-host-command: long-lived process exception. Signal the
+                // owned serving dnsmasq child rather than a request/response
+                // command.
                 child.kill().map_err(|_| DhcpError::CommandFailed)?;
             }
+            // o3k-host-command: long-lived process exception. Reap the owned
+            // serving dnsmasq child that stop() signaled.
             child.wait().map_err(|_| DhcpError::CommandFailed)?;
         } else if let Some((pid, starttime)) = self.adopted_pid.take() {
             terminate_owned_process(pid, starttime)?;
@@ -193,19 +203,22 @@ fn terminate_owned_process(pid: i32, starttime: u64) -> Result<(), DhcpError> {
     if process_starttime(pid) != Some(starttime) {
         return Ok(());
     }
-    Command::new("kill")
-        .args(["-TERM", &pid.to_string()])
-        .status()
-        .map_err(|_| DhcpError::CommandFailed)?;
+    let kill_limits = o3k_host_command::CommandLimits::with_default_output(Duration::from_secs(10));
+    o3k_host_command::run(
+        Command::new("kill").args(["-TERM", &pid.to_string()]),
+        kill_limits,
+    )
+    .map_err(|_| DhcpError::CommandFailed)?;
     let deadline = Instant::now() + LIVENESS_GRACE;
     while process_starttime(pid) == Some(starttime) && Instant::now() < deadline {
         std::thread::sleep(POLL_INTERVAL);
     }
     if process_starttime(pid) == Some(starttime) {
-        Command::new("kill")
-            .args(["-KILL", &pid.to_string()])
-            .status()
-            .map_err(|_| DhcpError::CommandFailed)?;
+        o3k_host_command::run(
+            Command::new("kill").args(["-KILL", &pid.to_string()]),
+            kill_limits,
+        )
+        .map_err(|_| DhcpError::CommandFailed)?;
     }
     Ok(())
 }
@@ -220,23 +233,20 @@ fn terminate_owned_process(pid: i32, starttime: u64) -> Result<(), DhcpError> {
 /// unknown and allowed to proceed; the post-spawn liveness check in
 /// [`launch`] still guards the serving process.
 fn verify_config(binary: &Path, config: &Path) -> Result<(), DhcpError> {
-    let mut probe = Command::new(binary)
-        .arg("--test")
-        .arg(format!("--conf-file={}", config.display()))
-        .spawn()
-        .map_err(|_| DhcpError::CommandFailed)?;
-    let deadline = Instant::now() + CONFIG_PROBE_TIMEOUT;
-    loop {
-        match probe.try_wait().map_err(|_| DhcpError::CommandFailed)? {
-            Some(status) if status.success() => return Ok(()),
-            Some(_) => return Err(DhcpError::CommandFailed),
-            None if Instant::now() >= deadline => {
-                let _ = probe.kill();
-                let _ = probe.wait();
-                return Ok(());
-            }
-            None => std::thread::sleep(POLL_INTERVAL),
-        }
+    let output = o3k_host_command::run(
+        Command::new(binary)
+            .arg("--test")
+            .arg(format!("--conf-file={}", config.display())),
+        o3k_host_command::CommandLimits::new(CONFIG_PROBE_TIMEOUT, 64 * 1024),
+    );
+    match output {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(_) => Err(DhcpError::CommandFailed),
+        // A binary that neither accepts nor rejects the config within the
+        // bounded window is treated as unknown and allowed to proceed; the
+        // post-spawn liveness check below still guards the serving process.
+        Err(error) if error.is_timeout() => Ok(()),
+        Err(_) => Err(DhcpError::CommandFailed),
     }
 }
 
@@ -250,16 +260,23 @@ fn verify_config(binary: &Path, config: &Path) -> Result<(), DhcpError> {
 /// start instead.
 fn launch(binary: &Path, config: &Path, pid_file: &Path) -> Result<Child, DhcpError> {
     verify_config(binary, config)?;
+    // o3k-host-command: long-lived process exception. The serving dnsmasq is
+    // intentionally not bounded by a deadline or exited-output helper; the
+    // supervisor owns its lifecycle and the bounded liveness check below.
     let mut child = Command::new(binary)
         // dnsmasq 2.90 rejects the space-separated form for these optional
         // long options ("junk found in command line"); use `--opt=value`.
         .arg(format!("--conf-file={}", config.display()))
         .arg(format!("--pid-file={}", pid_file.display()))
         .arg("--keep-in-foreground")
+        // o3k-host-command: long-lived process exception. Spawn the serving
+        // dnsmasq child directly for this supervisor to own.
         .spawn()
         .map_err(|_| DhcpError::CommandFailed)?;
     let deadline = Instant::now() + LIVENESS_GRACE;
     loop {
+        // o3k-host-command: long-lived process exception. Observe the owned
+        // serving dnsmasq child's early liveness.
         if child
             .try_wait()
             .map_err(|_| DhcpError::CommandFailed)?

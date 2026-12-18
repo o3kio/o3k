@@ -31,6 +31,7 @@ non_application_crates = [
   "o3k-console",
   "o3k-database-example",
   "o3k-dhcp",
+  "o3k-host-command",
   "o3k-domain",
   "o3k-kernel",
   "o3k-storage",

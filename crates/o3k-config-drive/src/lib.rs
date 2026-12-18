@@ -15,6 +15,7 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     process::Command,
+    time::Duration,
 };
 use uuid::Uuid;
 
@@ -59,14 +60,17 @@ impl IsoCommandRunner for SystemIsoCommandRunner {
     }
 
     fn run(&self, program: &OsStr, args: &[OsString]) -> Result<(), io::Error> {
-        let status = Command::new(program).args(args).status()?;
-        if status.success() {
+        let output = o3k_host_command::run(
+            Command::new(program).args(args),
+            o3k_host_command::CommandLimits::new(Duration::from_secs(120), 1024 * 1024),
+        )
+        .map_err(io::Error::from)?;
+        if output.status.success() {
             Ok(())
         } else {
-            Err(io::Error::other(format!(
-                "{} exited unsuccessfully",
-                program.to_string_lossy()
-            )))
+            Err(io::Error::other(
+                "config-drive ISO command exited unsuccessfully",
+            ))
         }
     }
 }

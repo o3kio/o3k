@@ -1686,7 +1686,7 @@ impl HostNetworkManager {
         config.validate()?;
         Ok(Self {
             config,
-            command: Arc::new(SystemNetworkCommand),
+            command: Arc::new(SystemNetworkCommand::new()),
             ownership: None,
             set_stable_bridge_mac: true,
             tap_access: None,
@@ -1710,7 +1710,28 @@ impl HostNetworkManager {
         validate_manifest(&config, &manifest)?;
         Ok(Self {
             config,
-            command: Arc::new(SystemNetworkCommand),
+            command: Arc::new(SystemNetworkCommand::new()),
+            ownership: Some(Mutex::new(OwnershipStore { path, manifest })),
+            set_stable_bridge_mac: true,
+            tap_access: None,
+        })
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn with_test_command(
+        config: HostNetworkConfig,
+        command: Arc<dyn NetworkCommand>,
+        root: impl Into<PathBuf>,
+    ) -> Result<Self, HostNetworkError> {
+        config.validate()?;
+        let root = root.into();
+        fs::create_dir_all(&root).map_err(HostNetworkError::OwnershipStorage)?;
+        let path = root.join("ownership.json");
+        let manifest = load_ownership(&path)?;
+        validate_manifest(&config, &manifest)?;
+        Ok(Self {
+            config,
+            command,
             ownership: Some(Mutex::new(OwnershipStore { path, manifest })),
             set_stable_bridge_mac: true,
             tap_access: None,

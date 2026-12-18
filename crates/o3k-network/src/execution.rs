@@ -663,6 +663,39 @@ impl FlatNetworkRealizer {
         })
     }
 
+    /// Opens the production flat realizer with an injected bounded `ip`
+    /// executable and limits. This seam exists only for tests that need to
+    /// exercise the real host adapter without mutating the test host.
+    #[cfg(feature = "test-support")]
+    pub fn open_with_test_ip(
+        network: HostNetworkConfig,
+        network_ownership_root: impl Into<PathBuf>,
+        dhcp_root: impl Into<PathBuf>,
+        dnsmasq_binary: impl Into<PathBuf>,
+        ip_binary: impl Into<PathBuf>,
+        limits: o3k_host_command::CommandLimits,
+    ) -> Result<Self, FlatNetworkError> {
+        let dnsmasq_binary = dnsmasq_binary.into();
+        let dhcp = DhcpService::open(dhcp_root)?;
+        let supervisor = dhcp.adopt_supervisor(&dnsmasq_binary)?;
+        let command: std::sync::Arc<dyn crate::linux_fabric::network_execution::NetworkCommand> =
+            std::sync::Arc::new(
+                crate::linux_fabric::network_execution::SystemNetworkCommand::for_test(
+                    ip_binary, limits,
+                ),
+            );
+        Ok(Self {
+            network: HostNetworkManager::with_test_command(
+                network,
+                command,
+                network_ownership_root,
+            )?,
+            dhcp,
+            dnsmasq_binary,
+            supervisor,
+        })
+    }
+
     fn unsupported(intent: &NetworkPlanIntent) -> bool {
         matches!(
             intent,

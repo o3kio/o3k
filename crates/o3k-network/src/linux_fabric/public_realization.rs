@@ -48,7 +48,7 @@ impl PublicAddressRealizer {
         Ok(Self {
             root,
             uplink,
-            command: Arc::new(SystemPublicCommand),
+            command: Arc::new(SystemPublicCommand::new()),
             owned,
             owned_addresses,
             owned_bindings,

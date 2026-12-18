@@ -1,10 +1,9 @@
 use std::{
     fs,
-    io::{self, Read},
+    io::{self},
     path::Path,
-    process::{Command, Output, Stdio},
-    thread,
-    time::{Duration, Instant},
+    process::{Command, Output},
+    time::Duration,
 };
 
 #[cfg(test)]
@@ -229,54 +228,9 @@ where
     ]);
     command.arg(qemu_img);
     command.args(args);
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| io::Error::other("qemu-img stdout was not piped"))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| io::Error::other("qemu-img stderr was not piped"))?;
-    let stdout_reader = thread::spawn(move || read_bounded_output(stdout));
-    let stderr_reader = thread::spawn(move || read_bounded_output(stderr));
-    let deadline = Instant::now() + QEMU_IMG_TIMEOUT;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            break child.wait()?;
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
-    let stdout = stdout_reader
-        .join()
-        .map_err(|_| io::Error::other("qemu-img stdout reader panicked"))??;
-    let stderr = stderr_reader
-        .join()
-        .map_err(|_| io::Error::other("qemu-img stderr reader panicked"))??;
-    Ok(Output {
-        status,
-        stdout,
-        stderr,
-    })
-}
-
-fn read_bounded_output<R: Read>(reader: R) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    reader
-        .take(QEMU_IMG_MAX_OUTPUT_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > QEMU_IMG_MAX_OUTPUT_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "qemu-img output exceeded the safety bound",
-        ));
-    }
-    Ok(bytes)
+    o3k_host_command::run(
+        &mut command,
+        o3k_host_command::CommandLimits::new(QEMU_IMG_TIMEOUT, QEMU_IMG_MAX_OUTPUT_BYTES as usize),
+    )
+    .map_err(io::Error::from)
 }

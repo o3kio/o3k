@@ -15,13 +15,13 @@ use o3k_domain::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::process::Command;
 use std::{
     fmt,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 use thiserror::Error;
-use tokio::process::Command;
 
 pub fn storage_payload_fingerprint<T: Serialize>(payload: &T) -> Result<String, serde_json::Error> {
     let bytes = serde_json::to_vec(payload)?;
@@ -1276,6 +1276,7 @@ impl LvmCommandRunner for SystemLvmCommandRunner {
         use std::sync::atomic::Ordering;
         let program = trusted_program.to_owned();
         let args = args.to_vec();
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (sender, receiver) = tokio::sync::oneshot::channel();
         {
             let mut tasks = self
@@ -1308,21 +1309,46 @@ impl LvmCommandRunner for SystemLvmCommandRunner {
                     std::task::Poll::Pending => true,
                 }
             });
+            let task_cancelled = Arc::clone(&cancelled);
             let task = tokio::spawn(async move {
-                let result = async {
-                    let output = Command::new(program)
-                        .kill_on_drop(true)
-                        .args(args)
-                        .output()
-                        .await
-                        .map_err(|_| LvmCommandError::Unavailable)?;
-                    Ok(LvmCommandOutput {
+                // Dropping this task future (abort or runtime shutdown) signals
+                // the blocking host-command supervisor to kill and reap the
+                // child process group. An aborted outer caller does not abort
+                // this owned task, so drain still observes the subprocess.
+                struct CancelOnDrop(Arc<std::sync::atomic::AtomicBool>);
+                impl Drop for CancelOnDrop {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::Release);
+                    }
+                }
+                let _cancel_on_drop = CancelOnDrop(task_cancelled);
+                let blocking_cancelled = Arc::clone(&cancelled);
+                let result = tokio::task::spawn_blocking(move || {
+                    o3k_host_command::run_cancellable(
+                        Command::new(program).args(args),
+                        o3k_host_command::CommandLimits::new(
+                            std::time::Duration::from_secs(30),
+                            1024 * 1024,
+                        ),
+                        &blocking_cancelled,
+                    )
+                })
+                .await
+                .map_err(|_| LvmCommandError::Failed)
+                .and_then(|result| match result {
+                    Ok(output) => Ok(LvmCommandOutput {
                         status: output.status.code().unwrap_or(1),
                         stdout: String::from_utf8(output.stdout)
                             .map_err(|_| LvmCommandError::Failed)?,
-                    })
-                }
-                .await;
+                    }),
+                    Err(error) if error.is_timeout() => Err(LvmCommandError::Timeout),
+                    Err(error)
+                        if error.kind() == o3k_host_command::BoundedCommandErrorKind::Spawn =>
+                    {
+                        Err(LvmCommandError::Unavailable)
+                    }
+                    Err(_) => Err(LvmCommandError::Failed),
+                });
                 let _ = sender.send(result);
             });
             tasks.push(Arc::new(tokio::sync::Mutex::new(Some(task))));

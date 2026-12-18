@@ -291,12 +291,269 @@ check_fixture "approved PostgreSQL persistence" 0 "" \
 echo "Test 32a: approved PostgreSQL execution capabilities -> ACCEPT"
 check_fixture "approved PostgreSQL execution capabilities" 0 "" \
     $'use sqlx::Executor;\nfn z_query() { let _ = sqlx::query_builder::QueryBuilder::new("SELECT 1"); }' "crates/o3k-store/src/postgres"
-echo "Test 33: approved Linux Network execution -> ACCEPT"
+echo "Test 33: approved Linux Network execution through bounded helper -> ACCEPT"
 check_fixture "approved Linux Network execution" 0 "" \
-    'pub fn z_run() { let _ = std::process::Command::new("ip"); }' "crates/o3k-network/src/linux_fabric"
+    $'use o3k_host_command::run;\npub fn z_run() { let mut command = std::process::Command::new("ip"); let _ = run(&mut command, o3k_host_command::CommandLimits::default()); }' "crates/o3k-network/src/linux_fabric"
 echo "Test 33a: shell alias remains forbidden in approved execution -> FAIL"
 check_fixture "shell alias in approved execution" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
-    $'use std::process::Command as HostCommand;\npub fn z_run() { let _ = HostCommand::new("sh").arg("-c"); }' "crates/o3k-network/src/linux_fabric"
+    $'use o3k_host_command::run;\nuse std::process::Command as HostCommand;\npub fn z_run() { let mut command = HostCommand::new("sh").arg("-c"); let _ = run(&mut command, o3k_host_command::CommandLimits::default()); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33b: direct process output in approved adapter -> FAIL"
+check_fixture "direct process output in approved adapter" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use o3k_host_command::run;\npub fn z_run() { let _ = std::process::Command::new("ip").arg("link").output(); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33c: direct process spawn in approved adapter -> FAIL"
+check_fixture "direct process spawn in approved adapter" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use o3k_host_command::run;\npub fn z_run() { let _ = std::process::Command::new("ip").arg("link").spawn(); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33d: approved adapter Command without bounded helper -> FAIL"
+check_fixture "approved adapter Command without bounded helper" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    'pub fn z_run() { let _ = std::process::Command::new("ip"); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33e: long-lived marker in a different dnsmasq file -> FAIL"
+check_fixture "long-lived marker in different dnsmasq file" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'pub fn z_launch() {\n    // o3k-host-command: long-lived process exception. Supervisor owns child lifecycle.\n    let mut child = std::process::Command::new("dnsmasq");\n    let _ = child.spawn();\n    let _ = child.wait();\n}' "crates/o3k-dhcp/src"
+echo "Test 33f: long-lived marker outside exception path -> FAIL"
+check_fixture "long-lived marker outside exception path" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use o3k_host_command::run;\npub fn z_launch() {\n    // o3k-host-command: long-lived process exception.\n    let mut child = std::process::Command::new("dnsmasq");\n    let _ = child.spawn();\n}' "crates/o3k-network/src/linux_fabric"
+echo "Test 33g: long-lived marker missing in exception path -> FAIL"
+check_fixture "long-lived marker missing in exception path" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'pub fn z_launch() { let mut child = std::process::Command::new("dnsmasq"); let _ = child.spawn(); }' "crates/o3k-dhcp/src"
+echo "Test 33h: long-lived exception file/function/marker semantics -> PASS"
+python3 - "$GUARD" <<'PY'
+import runpy
+import sys
+
+policy = runpy.run_path(sys.argv[1])
+allowed = policy["_long_lived_exception_allowed"]
+spans = policy["_rust_function_spans"]
+lifecycle = policy["_direct_process_lifecycle_matches"]
+enclosing = policy["_enclosing_function"]
+
+
+def exception_applies(code, rel="crates/o3k-dhcp/src/lib.rs"):
+    lines = tuple(code.splitlines())
+    functions = spans(code)
+    matches = lifecycle(code)
+    assert matches, code
+    match = matches[0]
+    function = enclosing(functions, match.start())
+    line_number = code.count("\n", 0, match.start()) + 1
+    return allowed(rel, function, line_number, lines)
+
+
+marker = "// o3k-host-command: long-lived process exception"
+allowed_code = (
+    "fn stop(&mut self) {\n"
+    f"    {marker}\n"
+    "    let _ = child.try_wait();\n"
+    "}\n"
+)
+assert exception_applies(allowed_code)
+
+missing_marker = "fn stop(&mut self) {\n    let _ = child.try_wait();\n}\n"
+assert not exception_applies(missing_marker)
+
+wrong_function = (
+    "fn other(&mut self) {\n"
+    f"    {marker}\n"
+    "    let _ = child.try_wait();\n"
+    "}\n"
+)
+assert not exception_applies(wrong_function)
+
+wrong_file = allowed_code
+assert not exception_applies(wrong_file, "crates/o3k-dhcp/src/other.rs")
+
+too_far = (
+    "fn stop(&mut self) {\n"
+    f"    {marker}\n"
+    + "".join("    \n" for _ in range(25))
+    + "    let _ = child.try_wait();\n"
+    "}\n"
+)
+assert not exception_applies(too_far)
+
+string_marker_code = (
+    "fn stop(&mut self) {\n"
+    '    let _ = "// o3k-host-command: long-lived process exception";\n'
+    '    let _ = r#"// o3k-host-command: long-lived process exception"#;\n'
+    "    let _ = child.try_wait();\n"
+    "}\n"
+)
+assert not exception_applies(string_marker_code)
+
+comment_code = (
+    "fn stop(&mut self) {\n"
+    f"    {marker}\n"
+    "    let _ = child.try_wait();\n"
+    "    let _ = child.kill();\n"
+    "}\n"
+)
+comment_lines = tuple(comment_code.splitlines())
+comment_functions = spans(comment_code)
+matches = lifecycle(comment_code)
+assert len(matches) == 2
+first, second = sorted(matches, key=lambda match: match.start())
+used = set()
+first_line = comment_code.count("\n", 0, first.start()) + 1
+second_line = comment_code.count("\n", 0, second.start()) + 1
+assert allowed(
+    "crates/o3k-dhcp/src/lib.rs",
+    enclosing(comment_functions, first.start()),
+    first_line,
+    comment_lines,
+    used,
+)
+assert not allowed(
+    "crates/o3k-dhcp/src/lib.rs",
+    enclosing(comment_functions, second.start()),
+    second_line,
+    comment_lines,
+    used,
+)
+
+two_marker_code = (
+    "fn stop(&mut self) {\n"
+    f"    {marker}\n"
+    "    let _ = child.try_wait();\n"
+    f"    {marker}\n"
+    "    let _ = child.kill();\n"
+    "}\n"
+)
+two_marker_lines = tuple(two_marker_code.splitlines())
+two_marker_functions = spans(two_marker_code)
+two_matches = sorted(lifecycle(two_marker_code), key=lambda match: match.start())
+assert len(two_matches) == 2
+used_two = set()
+for match in two_matches:
+    line_number = two_marker_code.count("\n", 0, match.start()) + 1
+    assert allowed(
+        "crates/o3k-dhcp/src/lib.rs",
+        enclosing(two_marker_functions, match.start()),
+        line_number,
+        two_marker_lines,
+        used_two,
+    )
+print("  PASS: long-lived exception requires real per-event attached comment markers")
+PY
+echo "Test 33i: direct process try_wait in approved adapter -> FAIL"
+check_fixture "direct process try_wait in approved adapter" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use o3k_host_command::run;\npub fn z_run(c: &mut std::process::Command) { let _ = run(c, o3k_host_command::CommandLimits::default()); let _ = c.try_wait(); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33j: direct process kill in approved adapter -> FAIL"
+check_fixture "direct process kill in approved adapter" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use o3k_host_command::run;\npub fn z_run(c: &mut std::process::Child) { let _ = run(&mut std::process::Command::new("ip"), o3k_host_command::CommandLimits::default()); let _ = c.kill(); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33k: direct process exec with argv in approved adapter -> FAIL"
+check_fixture "direct process exec with argv in approved adapter" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use o3k_host_command::run;\nuse std::os::unix::process::CommandExt;\npub fn z_run(c: &mut std::process::Command) { let _ = run(c, o3k_host_command::CommandLimits::default()); let _ = c.exec(&["ip", "link"]); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33k1: direct process exec with single argument -> FAIL"
+check_fixture "direct process exec with single argument" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use std::os::unix::process::CommandExt;\npub fn z_run(c: &mut std::process::Command, program: std::ffi::CString) { let _ = c.exec(program); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33k2: unrelated execution/execute methods -> ACCEPT"
+check_fixture "unrelated execution and execute methods" 0 "" \
+    $'struct Helper;\nimpl Helper { fn execution(&self) {} fn execute(&self) {} }\npub fn z_run(helper: &Helper) { helper.execution(); helper.execute(); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33l: UFCS Child::wait in approved adapter -> FAIL"
+check_fixture "UFCS Child::wait in approved adapter" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use o3k_host_command::run;\npub fn z_run(child: &mut std::process::Child) { let _ = std::process::Child::wait(child); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33m: UFCS Command::spawn in approved adapter -> FAIL"
+check_fixture "UFCS Command::spawn in approved adapter" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use o3k_host_command::run;\npub fn z_run(c: &mut std::process::Command) { let _ = std::process::Command::spawn(c); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33n: UFCS CommandExt::exec in approved adapter -> FAIL"
+check_fixture "UFCS CommandExt::exec in approved adapter" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use std::os::unix::process::CommandExt;\npub fn z_run(c: &mut std::process::Command) { let _ = CommandExt::exec(c, &["ip"]); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33o: helper reference in one function does not exempt another construction -> FAIL"
+check_fixture "helper reference does not exempt another construction" 1 "Command constructed without bounded host-command helper" \
+    $'use o3k_host_command::run;\npub fn z_bounded(c: &mut std::process::Command) { let _ = run(c, o3k_host_command::CommandLimits::default()); }\npub fn z_unbounded() { let _ = std::process::Command::new("ip"); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33p: Command-returning builder function -> ACCEPT"
+check_fixture "Command-returning builder function" 0 "" \
+    'pub fn z_build() -> std::process::Command { std::process::Command::new("ip") }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33q: bounded wrapper chain -> ACCEPT"
+check_fixture "bounded wrapper chain" 0 "" \
+    $'use o3k_host_command::run;\nfn z_inner(c: &mut std::process::Command) { let _ = run(c, o3k_host_command::CommandLimits::default()); }\npub fn z_outer() { let mut c = std::process::Command::new("ip"); z_inner(&mut c); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33r: aliased Child UFCS lifecycle call -> FAIL"
+check_fixture "aliased Child UFCS lifecycle call" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use std::process::Child as C;\npub fn z_run(c: &mut C) { let _ = C::wait(c); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33s: aliased CommandExt UFCS exec -> FAIL"
+check_fixture "aliased CommandExt UFCS exec" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use std::os::unix::process::CommandExt as CE;\npub fn z_run(c: &mut std::process::Command) { let _ = CE::exec(c, &["ip"]); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33t: grouped and type-alias lifecycle forms -> FAIL"
+check_fixture "grouped and type-alias lifecycle forms" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use std::process::{Child as C};\ntype ChildAlias = std::process::Child;\npub fn z_run(c: &mut C, d: &mut ChildAlias) { let _ = C::wait(c); let _ = ChildAlias::kill(d); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33u: aliased Command construction routed through helper -> ACCEPT"
+check_fixture "aliased Command construction routed through helper" 0 "" \
+    $'use std::process::Command as C;\nuse o3k_host_command::run;\npub fn z_run() { let mut c = C::new("ip"); let _ = run(&mut c, o3k_host_command::CommandLimits::default()); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33v: mixed helper call and unrelated raw Command -> FAIL"
+check_fixture "mixed helper call and unrelated raw Command" 1 "Command constructed without bounded host-command helper" \
+    $'use o3k_host_command::run;\npub fn z_mixed(c: &mut std::process::Command) { let _ = run(c, o3k_host_command::CommandLimits::default()); let _ = std::process::Command::new("ip"); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33w: mixed helper call and unflowed raw binding -> FAIL"
+check_fixture "mixed helper call and unflowed raw binding" 1 "Command constructed without bounded host-command helper" \
+    $'use o3k_host_command::run;\npub fn z_mixed(c: &mut std::process::Command) { let raw = std::process::Command::new("ip"); let _ = run(c, o3k_host_command::CommandLimits::default()); let _ = raw; }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33x: same-named trait default raw construction not hidden by impl helper -> FAIL"
+check_fixture "same-named trait default raw construction" 1 "Command constructed without bounded host-command helper" \
+    $'use o3k_host_command::run;\ntrait T { fn run(&self, c: &mut std::process::Command) { let _ = std::process::Command::new("ip"); } }\nstruct X;\nimpl T for X { fn run(&self, c: &mut std::process::Command) { let _ = run(c, o3k_host_command::CommandLimits::default()); } }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33y: module-qualified type alias Child -> FAIL"
+check_fixture "module-qualified type alias Child" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use std::process;\ntype C = process::Child;\ntype D = C;\npub fn z_run(c: &mut C, d: &mut D) { let _ = C::wait(c); let _ = D::kill(d); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33z: renamed module-qualified type alias Child -> FAIL"
+check_fixture "renamed module-qualified type alias Child" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use std::process as p;\ntype C = p::Child;\npub fn z_run(c: &mut C) { let _ = C::wait(c); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33aa: chained Command type aliases order-independent -> FAIL"
+check_fixture "chained Command type aliases order-independent" 1 "Command constructed without bounded host-command helper" \
+    $'type B = A;\ntype A = std::process::Command;\ntype D = B;\npub fn z_run() { let _ = D::new("ip"); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33ab: nested module import and CommandExt type alias chain -> FAIL"
+check_fixture "nested module import and CommandExt type alias chain" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'use std::{os::unix::process as p};\ntype CE = p::CommandExt;\ntype Leaf = CE;\npub fn z_run(c: &mut std::process::Command) { let _ = Leaf::exec(c, &["ip"]); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33ac: chained module-qualified Command type aliases -> FAIL"
+check_fixture "chained module-qualified Command type aliases" 1 "Command constructed without bounded host-command helper" \
+    $'use std::process as p;\ntype A = p::Command;\ntype B = A;\npub fn z_run() { let _ = B::new("ip"); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33ad: raw Command binding passed only through same-named field -> FAIL"
+check_fixture "raw Command binding passed only through same-named field" 1 "Command constructed without bounded host-command helper" \
+    $'use o3k_host_command::run;\nstruct Holder { c: std::process::Command }\npub fn z_run(holder: &mut Holder) { let c = std::process::Command::new("evil"); let _ = run(&mut holder.c, o3k_host_command::CommandLimits::default()); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33ae: helper call inside uninvoked closure -> FAIL"
+check_fixture "helper call inside uninvoked closure" 1 "Command constructed without bounded host-command helper" \
+    $'use o3k_host_command::run;\npub fn z_run() { let _deferred = move || run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default()); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33af: uninvoked closure sink does not route outer Command binding -> FAIL"
+check_fixture "uninvoked closure sink does not route outer Command binding" 1 "Command constructed without bounded host-command helper" \
+    $'use o3k_host_command::run;\npub fn z_run() { let mut command = std::process::Command::new("ip"); let _deferred = move || run(&mut command, o3k_host_command::CommandLimits::default()); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33ag: closure passed to unknown helper is not treated as invoked -> FAIL"
+check_fixture "closure passed to unknown helper is not treated as invoked" 1 "Command constructed without bounded host-command helper" \
+    $'use o3k_host_command::run;\nfn defer<F: FnOnce()>(_: F) {}\npub fn z_run() { defer(|| { let _ = run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default()); }); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33ah: helper call inside if false dead branch -> FAIL"
+check_fixture "helper call inside if false dead branch" 1 "Command constructed without bounded host-command helper" \
+    $'use o3k_host_command::run;\npub fn z_run() { if false { let _ = run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default()); } }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33ai: helper call inside dead else branch -> FAIL"
+check_fixture "helper call inside dead else branch" 1 "Command constructed without bounded host-command helper" \
+    $'use o3k_host_command::run;\npub fn z_run() { if true { } else { let _ = run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default()); } }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33aj: helper call inside while false dead branch -> FAIL"
+check_fixture "helper call inside while false dead branch" 1 "Command constructed without bounded host-command helper" \
+    $'use o3k_host_command::run;\npub fn z_run() { while false { let _ = run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default()); } }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33ak: direct, as_mut, shared-ref, and cancellable bounded flows -> ACCEPT"
+check_fixture "direct, as_mut, shared-ref, and cancellable bounded flows" 0 "" \
+    $'use o3k_host_command::run;\npub fn z_direct() { let _ = run(&mut std::process::Command::new("ip"), o3k_host_command::CommandLimits::default()); }\npub fn z_as_mut() { let mut command = std::process::Command::new("ip"); let _ = run(command.as_mut(), o3k_host_command::CommandLimits::default()); }\npub fn z_shared() { let command = std::process::Command::new("ip"); let _ = run(&command, o3k_host_command::CommandLimits::default()); }\npub fn z_cancellable(cancel: &std::sync::atomic::AtomicBool) { let _ = o3k_host_command::run_cancellable(&mut std::process::Command::new("ip"), o3k_host_command::CommandLimits::default(), cancel); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33al: invoked spawn and immediate closures remain bounded -> ACCEPT"
+check_fixture "invoked spawn and immediate closures remain bounded" 0 "" \
+    $'use o3k_host_command::run;\npub fn z_spawn_blocking() { let _ = tokio::task::spawn_blocking(move || run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default())); }\npub fn z_thread_spawn() { let _ = std::thread::spawn(move || run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default())); }\npub fn z_immediate() { let _ = (move || run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default()))(); }' "crates/o3k-network/src/linux_fabric"
+
+echo "Test 33am: duplicate alias names across modules for Child -> FAIL"
+check_fixture "duplicate alias names across modules for Child" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'mod a { use std::process::Child as C; pub fn f(c: &mut C) { let _ = C::wait(c); } }\nmod b { use std::fs::File as C; }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33an: duplicate alias names across modules for Command -> FAIL"
+check_fixture "duplicate alias names across modules for Command" 1 "Command constructed without bounded host-command helper" \
+    $'mod a { use std::process::Command as C; pub fn f() { let _ = C::new("ip"); } }\nmod b { use std::fs::File as C; }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33ao: duplicate alias names across modules for CommandExt -> FAIL"
+check_fixture "duplicate alias names across modules for CommandExt" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'mod a { use std::os::unix::process::CommandExt as C; pub fn f(c: &mut std::process::Command) { let _ = C::exec(c, &["ip"]); } }\nmod b { use std::fs::File as C; }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33ap: later type alias does not overwrite earlier Child alias -> FAIL"
+check_fixture "later type alias does not overwrite earlier Child alias" 1 "HOST EXECUTION ARCHITECTURE VIOLATION" \
+    $'mod a { use std::process::Child as C; pub fn f(c: &mut C) { let _ = C::wait(c); } }\nmod b { pub type C = std::fs::File; }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33aq: fake spawn_blocking path does not invoke closure -> FAIL"
+check_fixture "fake spawn_blocking path does not invoke closure" 1 "Command constructed without bounded host-command helper" \
+    $'use o3k_host_command::run;\nmod fake { pub fn spawn_blocking<F: FnOnce()>(_f: F) {} }\npub fn z_run() { fake::spawn_blocking(move || run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default())); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33ar: fake thread::spawn path does not invoke closure -> FAIL"
+check_fixture "fake thread::spawn path does not invoke closure" 1 "Command constructed without bounded host-command helper" \
+    $'use o3k_host_command::run;\nmod fake { pub mod thread { pub fn spawn<F: FnOnce()>(_f: F) {} } }\npub fn z_run() { fake::thread::spawn(move || run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default())); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33as: fake tokio task spawn_blocking path does not invoke closure -> FAIL"
+check_fixture "fake tokio task spawn_blocking path does not invoke closure" 1 "Command constructed without bounded host-command helper" \
+    $'use o3k_host_command::run;\nmod fake { pub mod tokio { pub mod task { pub fn spawn_blocking<F: FnOnce()>(_f: F) {} } } }\npub fn z_run() { fake::tokio::task::spawn_blocking(move || run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default())); }' "crates/o3k-network/src/linux_fabric"
+echo "Test 33at: documented spawn forms remain bounded -> ACCEPT"
+check_fixture "documented spawn forms remain bounded" 0 "" \
+    $'use o3k_host_command::run;\npub fn z_bare_spawn_blocking() { spawn_blocking(move || run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default())); }\npub fn z_thread_spawn() { thread::spawn(move || run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default())); }\npub fn z_tokio_spawn() { tokio::spawn(move || run(std::process::Command::new("ip"), o3k_host_command::CommandLimits::default())); }' "crates/o3k-network/src/linux_fabric"
 
 echo "Test 34: test-only file -> ACCEPT"
 TEST_FIXTURE_DIR="$REPO_ROOT/tests/z_guard_fixtures"

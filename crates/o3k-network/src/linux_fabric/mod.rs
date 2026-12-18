@@ -20,6 +20,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::Arc,
+    time::Duration,
 };
 use tap_observation::observe_endpoint_tap;
 use thiserror::Error;
@@ -162,17 +163,31 @@ impl From<LinuxFabricError> for FabricError {
         Self::Backend(error.to_string())
     }
 }
+pub(crate) const HOST_NETWORK_COMMAND_LIMITS: o3k_host_command::CommandLimits =
+    o3k_host_command::CommandLimits::new(Duration::from_secs(10), 1024 * 1024);
+
 pub(crate) trait LinuxFabricCommand: Send + Sync {
     fn output(&self, program: &str, args: &[&str]) -> io::Result<(bool, String)>;
     fn run(&self, program: &str, args: &[&str]) -> io::Result<bool>;
     fn run_with_input(&self, program: &str, args: &[&str], input: &[u8]) -> io::Result<bool>;
 }
 
-pub(crate) struct SystemLinuxFabricCommand;
+pub(crate) struct SystemLinuxFabricCommand {
+    limits: o3k_host_command::CommandLimits,
+}
+
+impl SystemLinuxFabricCommand {
+    pub(crate) fn new() -> Self {
+        Self {
+            limits: HOST_NETWORK_COMMAND_LIMITS,
+        }
+    }
+}
 
 impl LinuxFabricCommand for SystemLinuxFabricCommand {
     fn output(&self, program: &str, args: &[&str]) -> io::Result<(bool, String)> {
-        let output = Command::new(program).args(args).output()?;
+        let output = o3k_host_command::run(Command::new(program).args(args), self.limits)
+            .map_err(io::Error::from)?;
         Ok((
             output.status.success(),
             String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -180,20 +195,16 @@ impl LinuxFabricCommand for SystemLinuxFabricCommand {
     }
 
     fn run(&self, program: &str, args: &[&str]) -> io::Result<bool> {
-        Ok(Command::new(program).args(args).status()?.success())
+        let output = o3k_host_command::run(Command::new(program).args(args), self.limits)
+            .map_err(io::Error::from)?;
+        Ok(output.status.success())
     }
 
     fn run_with_input(&self, program: &str, args: &[&str], input: &[u8]) -> io::Result<bool> {
-        let mut child = Command::new(program)
-            .args(args)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(input)?;
-        }
-        Ok(child.wait()?.success())
+        let output =
+            o3k_host_command::run_with_input(Command::new(program).args(args), input, self.limits)
+                .map_err(io::Error::from)?;
+        Ok(output.status.success())
     }
 }
 pub struct LinuxFabricBackend {
@@ -421,7 +432,7 @@ impl LinuxFabricBackend {
             config,
             state_path: state_path.clone(),
             plans_path: plans_path.clone(),
-            command: Arc::new(SystemLinuxFabricCommand),
+            command: Arc::new(SystemLinuxFabricCommand::new()),
             state: load_state(&state_path)?,
             plans: load_plans(&plans_path)?,
             shared: Some(shared),
@@ -1235,6 +1246,52 @@ pub(crate) fn ephemeral_port_low() -> Option<u16> {
     let content = std::fs::read_to_string(path).ok()?;
     let first = content.split_whitespace().next()?;
     first.parse::<u16>().ok()
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+pub(crate) mod test_support {
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        path::{Path, PathBuf},
+    };
+    use uuid::Uuid;
+
+    /// Disposable executable fixture for exercising real host-command adapters
+    /// without touching host network state.
+    pub(crate) struct TempFakeBinary {
+        dir: PathBuf,
+        path: PathBuf,
+    }
+
+    impl TempFakeBinary {
+        pub(crate) fn new(label: &str, script: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "o3k-network-fake-{label}-{}",
+                Uuid::now_v7().simple()
+            ));
+            fs::create_dir_all(&dir).expect("fake binary directory");
+            let path = dir.join(label);
+            fs::write(&path, script).expect("fake binary script");
+            let mut permissions = fs::metadata(&path)
+                .expect("fake binary metadata")
+                .permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&path, permissions).expect("fake binary permissions");
+            Self { dir, path }
+        }
+
+        pub(crate) fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TempFakeBinary {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3169,7 +3226,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("o3k-tap-microgate-{}", Uuid::now_v7()));
         let mut plan = plan_with_realm(Uuid::now_v7());
         plan.directory.entries[0].selected_host = plan.local_host.clone();
-        let command: Arc<dyn LinuxFabricCommand> = Arc::new(SystemLinuxFabricCommand);
+        let command: Arc<dyn LinuxFabricCommand> = Arc::new(SystemLinuxFabricCommand::new());
         let mut backend =
             LinuxFabricBackend::with_command(LinuxFabricConfig::for_root(&root), command.clone())
                 .expect("provider backend");

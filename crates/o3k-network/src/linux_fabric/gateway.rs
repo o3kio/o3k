@@ -76,7 +76,7 @@ impl LinuxL3GatewayProvider {
         let provider = Self {
             root,
             realm_contexts,
-            command: Arc::new(SystemLinuxGatewayCommand),
+            command: Arc::new(SystemLinuxGatewayCommand::new()),
             state,
         };
         provider.validate_loaded_state()?;

@@ -172,3 +172,44 @@ pub(crate) fn is_same_created_tap(
             |master| matches!(master, LiveLinkMaster::Name(name) if name == &expected.realm_bridge),
         )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct StaticOutput(&'static str);
+
+    impl LinuxFabricCommand for StaticOutput {
+        fn output(&self, _program: &str, _args: &[&str]) -> std::io::Result<(bool, String)> {
+            Ok((true, self.0.to_owned()))
+        }
+
+        fn run(&self, _program: &str, _args: &[&str]) -> std::io::Result<bool> {
+            Ok(true)
+        }
+
+        fn run_with_input(
+            &self,
+            _program: &str,
+            _args: &[&str],
+            _input: &[u8],
+        ) -> std::io::Result<bool> {
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn unexpected_ip_json_maps_to_typed_malformed_without_panicking() {
+        let command = StaticOutput("not-json");
+        assert_eq!(
+            observe_endpoint_tap(&command, "o3k-tap"),
+            Err(TapObservationError::Malformed)
+        );
+
+        let wrong_shape = StaticOutput(r#"[{"ifname":"o3k-tap","ifindex":0}]"#);
+        assert_eq!(
+            observe_endpoint_tap(&wrong_shape, "o3k-tap"),
+            Err(TapObservationError::Malformed)
+        );
+    }
+}
