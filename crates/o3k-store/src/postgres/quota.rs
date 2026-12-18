@@ -106,8 +106,8 @@ impl QuotaRepository for PostgresStore {
         if result.rows_affected() != 1 {
             return Err(StoreError::QuotaGenerationConflict);
         }
-        let audit_result = sqlx::query("INSERT INTO audit_events (event_id,timestamp,request_id,audit_id,principal_id,principal_kind,effective_scope,service,action,resource_type,resource_id,owner_scope,operation_id,outcome,reason_category) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT(event_id) DO NOTHING")
-            .bind(&audit.event_id).bind(&audit.timestamp).bind(&audit.request_id).bind(&audit.audit_id).bind(&audit.principal_id).bind(&audit.principal_kind).bind(&audit.effective_scope).bind(&audit.service).bind(&audit.action).bind(&audit.resource_type).bind(&audit.resource_id).bind(&audit.owner_scope).bind(&audit.operation_id).bind(&audit.outcome).bind(&audit.reason_category)
+        let audit_result = sqlx::query("INSERT INTO audit_events (event_id,timestamp,request_id,audit_id,principal_id,principal_kind,effective_scope,effective_scope_kind,service,action,resource_type,resource_id,owner_scope,owner_scope_kind,operation_id,outcome,reason_category) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) ON CONFLICT(event_id) DO NOTHING")
+            .bind(&audit.event_id).bind(&audit.timestamp).bind(&audit.request_id).bind(&audit.audit_id).bind(&audit.principal_id).bind(&audit.principal_kind).bind(&audit.effective_scope).bind(&audit.effective_scope_kind).bind(&audit.service).bind(&audit.action).bind(&audit.resource_type).bind(&audit.resource_id).bind(&audit.owner_scope).bind(&audit.owner_scope_kind).bind(&audit.operation_id).bind(&audit.outcome).bind(&audit.reason_category)
             .execute(&mut *tx).await.map_err(StoreError::Database)?;
         if audit_result.rows_affected() != 1 {
             return Err(StoreError::AuditEventConflict);
@@ -242,6 +242,8 @@ impl QuotaRepository for PostgresStore {
 
         if let Some(row) = existing {
             let res_id_str: String = row.get("id");
+            let stored_scope_id: String = row.get("scope_id");
+            let stored_scope_kind: String = row.get("scope_kind");
             let state_str: String = row.get("state");
             let created_at: String = row.get("created_at");
             let res_id = ReservationId::parse(res_id_str.clone())
@@ -275,6 +277,15 @@ impl QuotaRepository for PostgresStore {
                 )));
             }
 
+            // An operation_id is globally unique and belongs to the stored
+            // typed scope. Replaying the same operation under another scope
+            // (including Project "system" versus System) is a conflict, never
+            // an idempotent hit, regardless of whether the amounts match.
+            if stored_scope_id != scope.id().as_str() || stored_scope_kind != scope.kind().as_str()
+            {
+                return Err(StoreError::ReservationConflict(operation_id.to_owned()));
+            }
+
             if amounts_match(&existing_amounts, amounts) {
                 tx.commit().await.map_err(StoreError::Database)?;
                 let st = match state_str.as_str() {
@@ -282,9 +293,16 @@ impl QuotaRepository for PostgresStore {
                     "released" => ReservationState::Released,
                     _ => ReservationState::Pending,
                 };
+                let stored_scope = OwnershipScope::new(
+                    ScopeId::new_unchecked(stored_scope_id),
+                    ScopeKind::parse(&stored_scope_kind)
+                        .map_err(|e| StoreError::Corrupt(e.to_string()))?,
+                    None,
+                    None,
+                );
                 return Ok(Reservation {
                     id: res_id,
-                    scope: scope.clone(),
+                    scope: stored_scope,
                     operation_id: operation_id.to_owned(),
                     amounts: existing_amounts,
                     state: st,
@@ -544,6 +562,17 @@ impl PostgresStore {
         let ns = key.namespace().as_str();
         let res = key.resource();
         let scope_id = scope.id().as_str();
+        if !key.is_known() {
+            return Err(StoreError::Corrupt(format!(
+                "unknown or unregistered limit key '{key}'"
+            )));
+        }
+        // In-use usage exists only for project-owned resources. System and Domain
+        // scopes never aggregate ordinary project resources; their reservations
+        // remain separately keyed by (scope_id, scope_kind).
+        if scope.kind() != ScopeKind::Project {
+            return Ok(0);
+        }
 
         match (ns, res) {
             ("compute", "servers") => {

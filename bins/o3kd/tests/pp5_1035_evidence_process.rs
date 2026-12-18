@@ -411,6 +411,7 @@ fn start_o3kd(
             "o3k_compute=debug,info",
         ])
         .env("O3K_BOOTSTRAP_PASSWORD", BOOTSTRAP_PASSWORD)
+        .env("O3K_TESTLAB_BOOTSTRAP_FLAVORS", "enabled")
         .env("O3K_TOKEN_SIGNING_KEY", TOKEN_SIGNING_KEY)
         .env("O3K_EXTRA_TENANT_PROJECT_ID", FOREIGN_PROJECT_ID)
         .env("O3K_EXTRA_TENANT_PROJECT_NAME", "pp5-foreign")
@@ -1439,11 +1440,13 @@ async fn run_iteration(
     fs::remove_file(&old_endpoint_release_gate).ok();
     File::create(&release)?;
     let old_controller = controller_identity("old", run_id);
-    // The operator diagnostics route is deliberately system-scoped.  Seed a
-    // run-local system project/role assignment before the evidence process is
-    // started, then let the real IAM snapshot load it during startup.  This
-    // keeps the proof on the production authentication path without a test
+    // The operator diagnostics route is deliberately system-scoped.  Seed the
+    // durable federated binding and operator-console assignment, then mint a
+    // typed system token through the production federated exchange before the
+    // replacement process starts.  This keeps the proof on the production
+    // authentication path without a project named "system" or a test
     // authorization bypass.
+    let operator_token;
     {
         evidence.checkpoint("bootstrap_daemon_startup")?;
         let bootstrap_child = start_o3kd(
@@ -1490,41 +1493,29 @@ async fn run_iteration(
         );
         let store = backend.connect().await?;
         let now_ts = now();
+        let trusted_issuer_id = "pp5-operator-issuer".to_owned();
+        let issuer = "https://idp.pp5.example.test".to_owned();
+        let subject = format!("pp5-operator-{run_id}");
         store_operation(
             evidence,
             "bootstrap_daemon_stopped_fixture_seed",
-            "insert_keystone_project",
+            "insert_federated_binding",
             backend,
             false,
             None,
             None,
         );
         store
-            .insert_keystone_project(&o3k_store::KeystoneProjectRecord {
-                id: "system".to_owned(),
-                domain_id: "default".to_owned(),
-                name: "system".to_owned(),
-                description: Some("PP.5 operator proof scope".to_owned()),
+            .insert_federated_binding(&o3k_store::FederatedBindingRecord {
+                id: format!("pp5-operator-binding-{run_id}"),
+                trusted_issuer_id: trusted_issuer_id.clone(),
+                issuer: issuer.clone(),
+                subject: subject.clone(),
+                principal_id: "bootstrap-user".to_owned(),
+                principal_type: "user".to_owned(),
                 enabled: true,
                 created_at: now_ts.clone(),
-            })
-            .await?;
-        store_operation(
-            evidence,
-            "bootstrap_daemon_stopped_fixture_seed",
-            "insert_keystone_role_assignment",
-            backend,
-            false,
-            None,
-            None,
-        );
-        store
-            .insert_keystone_role_assignment(&o3k_store::KeystoneRoleAssignmentRecord {
-                id: format!("pp5-system-admin-{run_id}"),
-                user_id: "bootstrap-user".to_owned(),
-                project_id: "system".to_owned(),
-                role_id: "admin".to_owned(),
-                created_at: now_ts.clone(),
+                updated_at: now_ts.clone(),
             })
             .await?;
         store_operation(
@@ -1546,6 +1537,34 @@ async fn run_iteration(
                 updated_at: now_ts,
             })
             .await?;
+        store_operation(
+            evidence,
+            "bootstrap_daemon_stopped_fixture_seed",
+            "issue_federated_system_token",
+            backend,
+            false,
+            None,
+            None,
+        );
+        let repository: std::sync::Arc<dyn IdentityRepository> = std::sync::Arc::new(store);
+        let identity_service = o3k_identity::TokenService::load(
+            repository,
+            o3k_identity::Secret::new(TOKEN_SIGNING_KEY.to_owned()),
+            Duration::from_secs(24 * 60 * 60),
+        )
+        .await?;
+        let identity = o3k_identity::oidc::ValidatedExternalIdentity {
+            trusted_issuer_id,
+            issuer,
+            subject,
+            expires_at: u64::MAX,
+        };
+        let (minted, response) =
+            identity_service.issue_federated_system(&identity, std::time::SystemTime::now())?;
+        if response.token.system().is_none() || response.token.project().is_some() {
+            return Err("PP.5 operator fixture did not mint a typed system token".into());
+        }
+        operator_token = minted;
     }
     evidence.checkpoint("fixture_setup_daemon_startup")?;
     let setup_child = start_o3kd(
@@ -2179,7 +2198,6 @@ async fn run_iteration(
         evidence.set("lease_busy_before_expiry", busy);
     }
 
-    let operator_token = token(&client, new_http, "admin", BOOTSTRAP_PASSWORD, "system").await?;
     let diag_start = Instant::now();
     let diag = client
         .get(format!(

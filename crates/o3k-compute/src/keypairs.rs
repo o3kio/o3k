@@ -61,7 +61,7 @@ impl ComputeService {
             resource_target: ResourceTarget::collection(
                 ResourceType::new("compute", "keypair")
                     .map_err(|_| ComputeError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -117,7 +117,7 @@ impl ComputeService {
             resource_target: ResourceTarget::collection(
                 ResourceType::new("compute", "keypair")
                     .map_err(|_| ComputeError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -166,7 +166,7 @@ impl ComputeService {
                 ResourceType::new("compute", "keypair")
                     .map_err(|_| ComputeError::InvalidRequest)?,
                 ResourceId::new(name.to_string()).map_err(|_| ComputeError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -218,7 +218,7 @@ impl ComputeService {
                 ResourceType::new("compute", "keypair")
                     .map_err(|_| ComputeError::InvalidRequest)?,
                 ResourceId::new(name.to_string()).map_err(|_| ComputeError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);

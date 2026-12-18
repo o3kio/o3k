@@ -1121,8 +1121,8 @@ async fn insert_required_audit(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     audit: &AuditEventRecord,
 ) -> Result<(), StoreError> {
-    let result = sqlx::query("INSERT INTO audit_events (event_id,timestamp,request_id,audit_id,principal_id,principal_kind,effective_scope,service,action,resource_type,resource_id,owner_scope,operation_id,outcome,reason_category) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_id) DO NOTHING")
-        .bind(&audit.event_id).bind(&audit.timestamp).bind(&audit.request_id).bind(&audit.audit_id).bind(&audit.principal_id).bind(&audit.principal_kind).bind(&audit.effective_scope).bind(&audit.service).bind(&audit.action).bind(&audit.resource_type).bind(&audit.resource_id).bind(&audit.owner_scope).bind(&audit.operation_id).bind(&audit.outcome).bind(&audit.reason_category)
+    let result = sqlx::query("INSERT INTO audit_events (event_id,timestamp,request_id,audit_id,principal_id,principal_kind,effective_scope,effective_scope_kind,service,action,resource_type,resource_id,owner_scope,owner_scope_kind,operation_id,outcome,reason_category) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_id) DO NOTHING")
+        .bind(&audit.event_id).bind(&audit.timestamp).bind(&audit.request_id).bind(&audit.audit_id).bind(&audit.principal_id).bind(&audit.principal_kind).bind(&audit.effective_scope).bind(&audit.effective_scope_kind).bind(&audit.service).bind(&audit.action).bind(&audit.resource_type).bind(&audit.resource_id).bind(&audit.owner_scope).bind(&audit.owner_scope_kind).bind(&audit.operation_id).bind(&audit.outcome).bind(&audit.reason_category)
         .execute(&mut **tx).await.map_err(StoreError::Database)?;
     if result.rows_affected() != 1 {
         return Err(StoreError::AuditEventConflict);
@@ -1224,11 +1224,13 @@ mod tests {
             principal_id: "operator".to_owned(),
             principal_kind: "user".to_owned(),
             effective_scope: "system".to_owned(),
+            effective_scope_kind: "project".to_owned(),
             service: "identity".to_owned(),
             action: "identity:CreateRoleAssignment".to_owned(),
             resource_type: Some("identity:role_assignment".to_owned()),
             resource_id: None,
             owner_scope: None,
+            owner_scope_kind: None,
             operation_id: None,
             outcome: "succeeded".to_owned(),
             reason_category: None,

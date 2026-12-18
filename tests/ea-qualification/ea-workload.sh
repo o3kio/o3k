@@ -295,7 +295,7 @@ run() {
   trap cleanup EXIT
   readiness
   local image_file="${EA_IMAGE_FILE:-}" image_sha="${EA_IMAGE_SHA256:-}"
-  local flavor="${EA_FLAVOR:-test.medium}"
+  local flavor="${EA_FLAVOR:?set EA_FLAVOR to a flavor created through the public tenant-admin API for this campaign}"
   local network="${PREFIX}-network" server="${PREFIX}-server" security_group="${PREFIX}-ssh" image_id network_id server_id security_group_id volume_id attachment_id project_id
   local keypair="${PREFIX}-keypair"
   printf '%s\n' "$server" >"$OUT/server.name"

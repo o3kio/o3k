@@ -13,11 +13,17 @@ pub(crate) fn row(r: &sqlx::sqlite::SqliteRow) -> Result<AuditEventRecord, Store
         principal_id: r.try_get("principal_id").map_err(StoreError::Database)?,
         principal_kind: r.try_get("principal_kind").map_err(StoreError::Database)?,
         effective_scope: r.try_get("effective_scope").map_err(StoreError::Database)?,
+        effective_scope_kind: r
+            .try_get("effective_scope_kind")
+            .map_err(StoreError::Database)?,
         service: r.try_get("service").map_err(StoreError::Database)?,
         action: r.try_get("action").map_err(StoreError::Database)?,
         resource_type: r.try_get("resource_type").map_err(StoreError::Database)?,
         resource_id: r.try_get("resource_id").map_err(StoreError::Database)?,
         owner_scope: r.try_get("owner_scope").map_err(StoreError::Database)?,
+        owner_scope_kind: r
+            .try_get("owner_scope_kind")
+            .map_err(StoreError::Database)?,
         operation_id: r.try_get("operation_id").map_err(StoreError::Database)?,
         outcome: r.try_get("outcome").map_err(StoreError::Database)?,
         reason_category: r.try_get("reason_category").map_err(StoreError::Database)?,
@@ -36,7 +42,7 @@ pub(crate) async fn insert_audit_event_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     e: &AuditEventRecord,
 ) -> Result<(), StoreError> {
-    let result = sqlx::query("INSERT INTO audit_events (event_id,timestamp,request_id,audit_id,principal_id,principal_kind,effective_scope,service,action,resource_type,resource_id,owner_scope,operation_id,outcome,reason_category) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_id) DO NOTHING").bind(&e.event_id).bind(&e.timestamp).bind(&e.request_id).bind(&e.audit_id).bind(&e.principal_id).bind(&e.principal_kind).bind(&e.effective_scope).bind(&e.service).bind(&e.action).bind(&e.resource_type).bind(&e.resource_id).bind(&e.owner_scope).bind(&e.operation_id).bind(&e.outcome).bind(&e.reason_category).execute(&mut **tx).await.map_err(StoreError::Database)?;
+    let result = sqlx::query("INSERT INTO audit_events (event_id,timestamp,request_id,audit_id,principal_id,principal_kind,effective_scope,effective_scope_kind,service,action,resource_type,resource_id,owner_scope,owner_scope_kind,operation_id,outcome,reason_category) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_id) DO NOTHING").bind(&e.event_id).bind(&e.timestamp).bind(&e.request_id).bind(&e.audit_id).bind(&e.principal_id).bind(&e.principal_kind).bind(&e.effective_scope).bind(&e.effective_scope_kind).bind(&e.service).bind(&e.action).bind(&e.resource_type).bind(&e.resource_id).bind(&e.owner_scope).bind(&e.owner_scope_kind).bind(&e.operation_id).bind(&e.outcome).bind(&e.reason_category).execute(&mut **tx).await.map_err(StoreError::Database)?;
     if result.rows_affected() == 0 {
         let existing = sqlx::query("SELECT * FROM audit_events WHERE event_id=?")
             .bind(&e.event_id)
@@ -50,7 +56,7 @@ pub(crate) async fn insert_audit_event_tx(
     }
     Ok(())
 }
-const SELECT: &str = "SELECT * FROM audit_events WHERE effective_scope = ? AND (? IS NULL OR event_id > ?) ORDER BY event_id LIMIT ?";
+const SELECT: &str = "SELECT * FROM audit_events WHERE effective_scope_kind = 'project' AND effective_scope = ? AND (? IS NULL OR event_id > ?) ORDER BY event_id LIMIT ?";
 #[async_trait]
 impl AuditRepository for SqliteStore {
     async fn insert_audit_event(&self, e: &AuditEventRecord) -> Result<(), StoreError> {
@@ -61,7 +67,7 @@ impl AuditRepository for SqliteStore {
     }
     async fn get_audit_event(&self, scope: &str, id: &str) -> Result<AuditEventRecord, StoreError> {
         row(
-            &sqlx::query("SELECT * FROM audit_events WHERE effective_scope=? AND event_id=?")
+            &sqlx::query("SELECT * FROM audit_events WHERE effective_scope_kind='project' AND effective_scope=? AND event_id=?")
                 .bind(scope)
                 .bind(id)
                 .fetch_optional(&self.pool)
@@ -100,8 +106,10 @@ impl AuditRepository for SqliteStore {
         query: &AuditQuery,
     ) -> Result<RepositoryPage<AuditEventRecord>, StoreError> {
         let n = crate::port::durable::bounded_fetch_limit(query.limit)?;
-        let mut sql = String::from("SELECT * FROM audit_events WHERE effective_scope = ?");
-        let mut binds: Vec<&str> = vec![query.scope.id().as_str()];
+        let mut sql = String::from(
+            "SELECT * FROM audit_events WHERE effective_scope_kind = ? AND effective_scope = ?",
+        );
+        let mut binds: Vec<&str> = vec![query.scope.kind().as_str(), query.scope.id().as_str()];
         macro_rules! eq_filter {
             ($value:expr, $column:literal) => {
                 if let Some(value) = $value.as_deref() {

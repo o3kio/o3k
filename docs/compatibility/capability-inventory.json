@@ -19,7 +19,8 @@
       "id": "compute.flavor_collection_list",
       "implementation_state": "implemented",
       "known_gaps": [
-        "Protected run 30717871057 historically observed GET /v2.1/bootstrap-project/flavors returning 405; protected evidence remains failed and requires a rerun."
+        "Protected run 30717871057 historically observed GET /v2.1/bootstrap-project/flavors returning 405; protected evidence remains failed and requires a rerun.",
+        "Flavors are project-scoped durable resources rather than upstream Nova's global/admin-managed catalog; reads require tenant reader and role denial returns 403 (SPEC-0009 compatibility deviation)."
       ],
       "method": "GET",
       "observed_method_status": {
@@ -38,7 +39,10 @@
       "release_relevance": "required",
       "rust_locations": [
         "crates/o3k-api/src/lib.rs:118",
-        "crates/o3k-api/tests/health.rs:479"
+        "crates/o3k-api/src/compute.rs",
+        "crates/o3k-compute/src/flavors.rs",
+        "crates/o3k-api/tests/health.rs:479",
+        "bins/o3kd/tests/tenant_role_process.rs"
       ],
       "service": "compute"
     },
@@ -53,7 +57,9 @@
       "id": "compute.flavor_collection_create",
       "implementation_state": "implemented",
       "known_gaps": [
-        "Protected deployment verification remains a release-gate task."
+        "Protected deployment verification remains a release-gate task.",
+        "Flavors are project-scoped durable resources rather than upstream Nova's global/admin-managed catalog; create requires tenant admin and ordinary members are denied (SPEC-0009 compatibility deviation).",
+        "The test.small/test.medium bootstrap catalog exists only when testlab_bootstrap_flavors (O3K_TESTLAB_BOOTSTRAP_FLAVORS / Helm config.testlabBootstrapFlavors) is explicitly enabled; production and Early Access services start with an empty catalog. A caller lacking tenant admin receives 403."
       ],
       "method": "POST",
       "official_sources": [
@@ -65,7 +71,10 @@
       "protected_runner": "pending",
       "release_relevance": "required",
       "rust_locations": [
-        "crates/o3k-api/tests/health.rs::nova_server_lifecycle_uses_project_scoped_envelopes"
+        "crates/o3k-api/src/compute.rs",
+        "crates/o3k-compute/src/flavors.rs",
+        "crates/o3k-api/tests/health.rs::nova_server_lifecycle_uses_project_scoped_envelopes",
+        "bins/o3kd/tests/tenant_role_process.rs"
       ],
       "service": "compute"
     },
@@ -79,7 +88,9 @@
       ],
       "id": "compute.flavor_collection_detail",
       "implementation_state": "implemented",
-      "known_gaps": [],
+      "known_gaps": [
+        "Flavors are project-scoped durable resources rather than upstream Nova's global/admin-managed catalog; reads require tenant reader (SPEC-0009 compatibility deviation); role denial returns 403."
+      ],
       "method": "GET",
       "official_sources": [
         "https://docs.openstack.org/api-ref/compute/#list-flavors-with-details"
@@ -91,6 +102,8 @@
       "release_relevance": "required",
       "rust_locations": [
         "crates/o3k-api/src/lib.rs:119",
+        "crates/o3k-api/src/compute.rs",
+        "crates/o3k-compute/src/flavors.rs",
         "crates/o3k-api/tests/health.rs:490"
       ],
       "service": "compute"
@@ -106,7 +119,9 @@
       "id": "compute.flavor_member_delete",
       "implementation_state": "implemented",
       "known_gaps": [
-        "Protected deployment verification remains a release-gate task."
+        "Protected deployment verification remains a release-gate task.",
+        "Flavors are project-scoped durable resources rather than upstream Nova's global/admin-managed catalog; delete requires tenant admin and ordinary members are denied (SPEC-0009 compatibility deviation). Flavor authorization precedes target lookup: a caller lacking the role required for the action receives 403 for existing, missing, or foreign-project flavor IDs alike; a caller holding the required role receives 404 for a missing or foreign-project flavor, and a mismatched {project_id} path is concealed as 404 before service authorization.",
+        "Global operator flavor management is not implemented."
       ],
       "method": "DELETE",
       "official_sources": [
@@ -118,7 +133,10 @@
       "protected_runner": "pending",
       "release_relevance": "required",
       "rust_locations": [
-        "crates/o3k-api/tests/health.rs::nova_server_lifecycle_uses_project_scoped_envelopes"
+        "crates/o3k-api/src/compute.rs",
+        "crates/o3k-compute/src/flavors.rs",
+        "crates/o3k-api/tests/health.rs::nova_server_lifecycle_uses_project_scoped_envelopes",
+        "bins/o3kd/tests/tenant_role_process.rs"
       ],
       "service": "compute"
     },
@@ -132,7 +150,9 @@
       ],
       "id": "compute.flavor_member_show",
       "implementation_state": "implemented",
-      "known_gaps": [],
+      "known_gaps": [
+        "Flavors are project-scoped durable resources rather than upstream Nova's global/admin-managed catalog; reads require tenant reader (SPEC-0009 compatibility deviation). Flavor authorization precedes target lookup: a caller lacking the role required for the action receives 403 for existing, missing, or foreign-project flavor IDs alike; a caller holding the required role receives 404 for a missing or foreign-project flavor, and a mismatched {project_id} path is concealed as 404 before service authorization."
+      ],
       "method": "GET",
       "official_sources": [
         "https://docs.openstack.org/api-ref/compute/#show-flavor-details"
@@ -144,6 +164,8 @@
       "release_relevance": "required",
       "rust_locations": [
         "crates/o3k-api/src/lib.rs:120",
+        "crates/o3k-api/src/compute.rs",
+        "crates/o3k-compute/src/flavors.rs",
         "crates/o3k-api/tests/health.rs"
       ],
       "service": "compute"

@@ -296,7 +296,7 @@ impl LifecycleMeteringObserver for ToggleVolumeMeter {
     async fn observe_resource_state(
         &self,
         _kind: &str,
-        _project_id: &str,
+        _scope: &o3k_kernel::OwnershipScope,
         _resource_id: &str,
         _observed_state: &str,
     ) -> Result<(), KernelError> {
@@ -306,7 +306,7 @@ impl LifecycleMeteringObserver for ToggleVolumeMeter {
     async fn observe_allocation(
         &self,
         meter_key: &str,
-        project_id: &str,
+        _scope: &o3k_kernel::OwnershipScope,
         resource_id: &str,
         quantity: u64,
         consuming: bool,
@@ -317,7 +317,7 @@ impl LifecycleMeteringObserver for ToggleVolumeMeter {
         self.store
             .record_observation(&MeterObservation {
                 meter_key: meter_key.to_owned(),
-                scope: project_id.to_owned(),
+                scope: _scope.clone(),
                 resource_id: resource_id.to_owned(),
                 quantity: if consuming { quantity } else { 0 },
                 consuming,
@@ -439,7 +439,11 @@ async fn lost_open_observation_is_repaired_by_the_next_volume_read()
     meter.set_now(BASE_MS + HOUR_MS / 2);
     let report = store
         .usage(&UsageQuery {
-            scope: PROJECT.to_owned(),
+            scope: o3k_kernel::OwnershipScope::project(
+                o3k_kernel::ScopeId::new_unchecked(PROJECT),
+                None,
+                None,
+            ),
             meter_keys: vec![o3k_api::VOLUME_ALLOCATION_METER.to_owned()],
             start_ms: BASE_MS,
             end_ms: BASE_MS + HOUR_MS,
@@ -484,7 +488,11 @@ async fn volume_usage(
 ) -> Result<MeterUsageReport, Box<dyn std::error::Error>> {
     Ok(store
         .usage(&UsageQuery {
-            scope: PROJECT.to_owned(),
+            scope: o3k_kernel::OwnershipScope::project(
+                o3k_kernel::ScopeId::new_unchecked(PROJECT),
+                None,
+                None,
+            ),
             meter_keys: vec![o3k_api::VOLUME_ALLOCATION_METER.to_owned()],
             start_ms: BASE_MS,
             end_ms: BASE_MS + HOUR_MS,
@@ -652,7 +660,11 @@ async fn resource_usage(
 ) -> Result<MeterUsageReport, Box<dyn std::error::Error>> {
     Ok(store
         .usage(&UsageQuery {
-            scope: PROJECT.to_owned(),
+            scope: o3k_kernel::OwnershipScope::project(
+                o3k_kernel::ScopeId::new_unchecked(PROJECT),
+                None,
+                None,
+            ),
             meter_keys: vec![o3k_api::VOLUME_ALLOCATION_METER.to_owned()],
             start_ms: BASE_MS,
             end_ms: BASE_MS + HOUR_MS,

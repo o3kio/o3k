@@ -40,6 +40,7 @@ cleanup() {
 trap cleanup EXIT
 
 O3K_BOOTSTRAP_PASSWORD="$password" \
+O3K_TESTLAB_BOOTSTRAP_FLAVORS=enabled \
 O3K_TOKEN_SIGNING_KEY="p13-4-attachment-token-signing-key-012345678901234567890123" \
 O3K_CINDER_PASSWORD="$password" \
 O3K_CINDER_ENDPOINT="http://127.0.0.1:$port" \

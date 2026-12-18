@@ -199,10 +199,15 @@ where
         let Some(observer) = self.metering.as_ref() else {
             return Ok(());
         };
+        let scope = o3k_kernel::OwnershipScope::project(
+            o3k_kernel::ScopeId::new_unchecked(resource.project_id.clone()),
+            None,
+            None,
+        );
         observer
             .observe_resource_state(
                 &resource.kind,
-                &resource.project_id,
+                &scope,
                 &resource.id.to_string(),
                 observed_state,
             )

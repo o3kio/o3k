@@ -180,7 +180,7 @@ impl LifecycleMeteringObserver for CountingMeter {
     async fn observe_resource_state(
         &self,
         _kind: &str,
-        _project_id: &str,
+        _scope: &o3k_kernel::OwnershipScope,
         _resource_id: &str,
         _observed_state: &str,
     ) -> Result<(), KernelError> {
@@ -191,7 +191,7 @@ impl LifecycleMeteringObserver for CountingMeter {
     async fn observe_allocation(
         &self,
         _meter_key: &str,
-        _project_id: &str,
+        _scope: &o3k_kernel::OwnershipScope,
         _resource_id: &str,
         _quantity: u64,
         _consuming: bool,

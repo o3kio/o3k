@@ -441,7 +441,7 @@ async fn database_controller_and_composition_cross_real_mtls_boundaries()
             None,
         )),
         OwnershipScope::project(ScopeId::new("project-api")?, None, None),
-        Vec::new(),
+        vec!["member".into()],
         1,
         u64::MAX,
         "api-audit",
@@ -531,7 +531,7 @@ async fn database_controller_and_composition_cross_real_mtls_boundaries()
             None,
         )),
         quota_scope,
-        Vec::new(),
+        vec!["member".into()],
         1,
         u64::MAX,
         "quota-audit",
@@ -635,7 +635,12 @@ async fn database_controller_and_composition_cross_real_mtls_boundaries()
         resource_id: o3k_kernel::ResourceId::new(parent_id.to_string())?,
         generation: 1,
     };
-    let delegation = controller.issue_parent_delegation(&context, "user-a", &resource_reference)?;
+    let delegation = controller.issue_parent_delegation_with_roles(
+        &context,
+        "user-a",
+        vec!["member".into()],
+        &resource_reference,
+    )?;
 
     // A correctly signed delegation for another owner scope must still fail
     // parent ownership validation before the generic composition service can
@@ -646,9 +651,10 @@ async fn database_controller_and_composition_cross_real_mtls_boundaries()
         audit_correlation: "p12-6-foreign-scope".into(),
         ..context.clone()
     };
-    let foreign_delegation = controller.issue_parent_delegation(
+    let foreign_delegation = controller.issue_parent_delegation_with_roles(
         &foreign_context,
         "user-foreign",
+        vec!["member".into()],
         &resource_reference,
     )?;
     let foreign_credential = serde_json::to_vec(&SignedDelegation {
@@ -658,6 +664,7 @@ async fn database_controller_and_composition_cross_real_mtls_boundaries()
             issuer: "o3k-control-plane".into(),
             key_id: foreign_delegation.key_id.clone(),
             original_actor: foreign_delegation.original_actor.clone(),
+            roles: foreign_delegation.roles.clone(),
             owner_scope: foreign_delegation.original_scope.to_string(),
             calling_service: foreign_delegation.calling_service.name().into(),
             recipient_service: foreign_delegation.recipient_service.name().into(),
@@ -703,6 +710,7 @@ async fn database_controller_and_composition_cross_real_mtls_boundaries()
             issuer: "o3k-control-plane".into(),
             key_id: delegation.key_id.clone(),
             original_actor: delegation.original_actor.clone(),
+            roles: delegation.roles.clone(),
             owner_scope: delegation.original_scope.to_string(),
             calling_service: delegation.calling_service.name().into(),
             recipient_service: delegation.recipient_service.name().into(),
@@ -764,7 +772,7 @@ async fn database_controller_and_composition_cross_real_mtls_boundaries()
                         None,
                     )),
                     OwnershipScope::project(ScopeId::new("project-b")?, None, None),
-                    Vec::new(),
+                    vec!["reader".into()],
                     1,
                     u64::MAX,
                     "foreign-child-check",
@@ -1038,9 +1046,10 @@ async fn database_controller_and_composition_cross_real_mtls_boundaries()
         replay_identity: "p12-6-session-replacement".into(),
         ..reconcile_request.context.clone()
     };
-    let replacement_delegation = replacement.issue_parent_delegation(
+    let replacement_delegation = replacement.issue_parent_delegation_with_roles(
         &replacement_context,
         "user-a",
+        vec!["member".into()],
         &reconcile_request.resource.reference,
     )?;
     let replacement_outcome = replacement
@@ -1111,9 +1120,10 @@ async fn database_controller_and_composition_cross_real_mtls_boundaries()
         replay_identity: "database-create-1".into(),
         audit_correlation: "p12-6-process-restart".into(),
     };
-    let restarted_delegation = restarted_controller.issue_parent_delegation(
+    let restarted_delegation = restarted_controller.issue_parent_delegation_with_roles(
         &restarted_context,
         "user-a",
+        vec!["member".into()],
         &o3k_kernel::ResourceReference {
             resource_type: o3k_kernel::ResourceType::new("database", "instance")?,
             resource_id: o3k_kernel::ResourceId::new(parent_id.to_string())?,
@@ -1762,9 +1772,10 @@ async fn p12_6_reconstructs_two_independent_control_plane_runtimes()
         replay_identity: "runtime-recovery-create".into(),
         audit_correlation: "p12-6-runtime-recovery".into(),
     };
-    let recovered_delegation = controller_b.issue_parent_delegation(
+    let recovered_delegation = controller_b.issue_parent_delegation_with_roles(
         &recovered_context,
         "user-runtime-recovery",
+        vec!["member".into()],
         &recovered_reference,
     )?;
     let recovered_outcome = controller_b

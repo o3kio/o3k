@@ -3800,7 +3800,7 @@ mod reconciler_tests {
         async fn observe_resource_state(
             &self,
             kind: &str,
-            project_id: &str,
+            _scope: &o3k_kernel::OwnershipScope,
             resource_id: &str,
             observed_state: &str,
         ) -> Result<(), o3k_kernel::KernelError> {
@@ -3812,7 +3812,7 @@ mod reconciler_tests {
             if let Ok(mut observed) = self.observed.lock() {
                 observed.push((
                     kind.to_owned(),
-                    project_id.to_owned(),
+                    _scope.id().as_str().to_owned(),
                     resource_id.to_owned(),
                     observed_state.to_owned(),
                 ));
@@ -3823,7 +3823,7 @@ mod reconciler_tests {
         async fn observe_allocation(
             &self,
             _meter_key: &str,
-            _project_id: &str,
+            _scope: &o3k_kernel::OwnershipScope,
             _resource_id: &str,
             _quantity: u64,
             _consuming: bool,
@@ -3839,7 +3839,7 @@ mod reconciler_tests {
         async fn observe_resource_state(
             &self,
             _kind: &str,
-            _project_id: &str,
+            _scope: &o3k_kernel::OwnershipScope,
             _resource_id: &str,
             _observed_state: &str,
         ) -> Result<(), o3k_kernel::KernelError> {
@@ -3851,7 +3851,7 @@ mod reconciler_tests {
         async fn observe_allocation(
             &self,
             _meter_key: &str,
-            _project_id: &str,
+            _scope: &o3k_kernel::OwnershipScope,
             _resource_id: &str,
             _quantity: u64,
             _consuming: bool,
@@ -3949,7 +3949,7 @@ mod reconciler_tests {
         async fn observe_resource_state(
             &self,
             _kind: &str,
-            _project_id: &str,
+            _scope: &o3k_kernel::OwnershipScope,
             _resource_id: &str,
             _observed_state: &str,
         ) -> Result<(), o3k_kernel::KernelError> {
@@ -3964,7 +3964,7 @@ mod reconciler_tests {
         async fn observe_allocation(
             &self,
             _meter_key: &str,
-            _project_id: &str,
+            _scope: &o3k_kernel::OwnershipScope,
             _resource_id: &str,
             _quantity: u64,
             _consuming: bool,
@@ -5841,7 +5841,7 @@ mod reconciler_tests {
         async fn observe_resource_state(
             &self,
             kind: &str,
-            project_id: &str,
+            _scope: &o3k_kernel::OwnershipScope,
             resource_id: &str,
             observed_state: &str,
         ) -> Result<(), o3k_kernel::KernelError> {
@@ -5863,7 +5863,7 @@ mod reconciler_tests {
                 .store
                 .record_observation(&o3k_kernel::MeterObservation {
                     meter_key: "compute:instance_seconds".to_owned(),
-                    scope: project_id.to_owned(),
+                    scope: _scope.clone(),
                     resource_id: resource_id.to_owned(),
                     quantity: if consuming { 1 } else { 0 },
                     consuming,
@@ -5880,7 +5880,7 @@ mod reconciler_tests {
         async fn observe_allocation(
             &self,
             _meter_key: &str,
-            _project_id: &str,
+            _scope: &o3k_kernel::OwnershipScope,
             _resource_id: &str,
             _quantity: u64,
             _consuming: bool,
@@ -5896,7 +5896,11 @@ mod reconciler_tests {
         use o3k_kernel::{UsageGranularity, UsageQuery};
         store
             .usage(&UsageQuery {
-                scope: "project".to_owned(),
+                scope: o3k_kernel::OwnershipScope::project(
+                    o3k_kernel::ScopeId::new_unchecked("project"),
+                    None,
+                    None,
+                ),
                 meter_keys: vec!["compute:instance_seconds".to_owned()],
                 start_ms: METERING_BASE_MS,
                 end_ms: METERING_BASE_MS + METERING_HOUR_MS,

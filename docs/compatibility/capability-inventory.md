@@ -58,8 +58,15 @@ Evidence states are independent: route implementation does not imply contract, C
 ## Known gaps
 
 - `compute.flavor_collection_list`: Protected run 30717871057 historically observed GET /v2.1/bootstrap-project/flavors returning 405; protected evidence remains failed and requires a rerun.
+- `compute.flavor_collection_list`: Flavors are project-scoped durable resources rather than upstream Nova's global/admin-managed catalog; reads require tenant reader and role denial returns 403 (SPEC-0009 compatibility deviation).
 - `compute.flavor_collection_create`: Protected deployment verification remains a release-gate task.
+- `compute.flavor_collection_create`: Flavors are project-scoped durable resources rather than upstream Nova's global/admin-managed catalog; create requires tenant admin and ordinary members are denied (SPEC-0009 compatibility deviation).
+- `compute.flavor_collection_create`: The test.small/test.medium bootstrap catalog exists only when testlab_bootstrap_flavors (O3K_TESTLAB_BOOTSTRAP_FLAVORS / Helm config.testlabBootstrapFlavors) is explicitly enabled; production and Early Access services start with an empty catalog. A caller lacking tenant admin receives 403.
+- `compute.flavor_collection_detail`: Flavors are project-scoped durable resources rather than upstream Nova's global/admin-managed catalog; reads require tenant reader (SPEC-0009 compatibility deviation); role denial returns 403.
 - `compute.flavor_member_delete`: Protected deployment verification remains a release-gate task.
+- `compute.flavor_member_delete`: Flavors are project-scoped durable resources rather than upstream Nova's global/admin-managed catalog; delete requires tenant admin and ordinary members are denied (SPEC-0009 compatibility deviation). Flavor authorization precedes target lookup: a caller lacking the role required for the action receives 403 for existing, missing, or foreign-project flavor IDs alike; a caller holding the required role receives 404 for a missing or foreign-project flavor, and a mismatched {project_id} path is concealed as 404 before service authorization.
+- `compute.flavor_member_delete`: Global operator flavor management is not implemented.
+- `compute.flavor_member_show`: Flavors are project-scoped durable resources rather than upstream Nova's global/admin-managed catalog; reads require tenant reader (SPEC-0009 compatibility deviation). Flavor authorization precedes target lookup: a caller lacking the role required for the action receives 403 for existing, missing, or foreign-project flavor IDs alike; a caller holding the required role receives 404 for a missing or foreign-project flavor, and a mismatched {project_id} path is concealed as 404 before service authorization.
 - `compute.keypair_collection_list`: Private-key generation is intentionally unsupported.
 - `compute.keypair_collection_import`: The private key never crosses the API boundary.
 - `compute.keypair_member_delete`: Deletion is rejected while an owned server still references the keypair.

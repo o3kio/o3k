@@ -22,8 +22,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use o3k_kernel::{
-    ActionId, AuthContext, AuthorizationDecision, AuthorizationRequest, ResourceTarget,
-    ResourceType,
+    ActionId, AuthContext, AuthorizationDecision, AuthorizationRequest, ResourceScope,
+    ResourceTarget, ResourceType, ScopeKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -460,6 +460,17 @@ fn ready_for_mutation(
     }
 }
 
+pub(crate) fn scope_permits_descriptor(
+    scope_kind: ScopeKind,
+    descriptor_scope: ResourceScope,
+) -> bool {
+    match descriptor_scope {
+        ResourceScope::Tenant => scope_kind == ScopeKind::Project,
+        ResourceScope::System => scope_kind == ScopeKind::System,
+        ResourceScope::Mixed => matches!(scope_kind, ScopeKind::Project | ScopeKind::System),
+    }
+}
+
 fn authorize(
     state: &NativeApiState,
     descriptor: &ResourceDescriptor,
@@ -470,15 +481,18 @@ fn authorize(
     let Some(authorizer) = state.authorizer.as_ref() else {
         return Err(ErrorCode::Forbidden);
     };
+    if !scope_permits_descriptor(auth.effective_scope().kind(), descriptor.scope) {
+        return Err(ErrorCode::Forbidden);
+    }
     let target = match id {
         Some(id) => ResourceTarget::instance(
             descriptor.resource_type.clone(),
             o3k_kernel::ResourceId::new_unchecked(id),
-            Some(auth.effective_scope().id().clone()),
+            Some(auth.effective_scope().clone()),
         ),
         None => ResourceTarget::collection(
             descriptor.resource_type.clone(),
-            Some(auth.effective_scope().id().clone()),
+            Some(auth.effective_scope().clone()),
         ),
     };
     match authorizer.authorize(&AuthorizationRequest {
@@ -517,6 +531,91 @@ mod tests {
             ownership: o3k_kernel::ServiceOwnership::O3kImplemented,
             ready: true,
         }
+    }
+
+    fn test_auth_context(scope_id: &str, kind: ScopeKind, roles: &[&str]) -> AuthContext {
+        AuthContext::new(
+            o3k_kernel::Principal::User(o3k_kernel::UserPrincipal::new(
+                o3k_kernel::PrincipalId::new_unchecked("test-user"),
+                "test-user",
+                Some("default".to_owned()),
+            )),
+            o3k_kernel::OwnershipScope::new(
+                o3k_kernel::ScopeId::new_unchecked(scope_id),
+                kind,
+                None,
+                None,
+            ),
+            roles.iter().map(|role| (*role).to_owned()).collect(),
+            1,
+            u64::MAX,
+            "audit-native-scope",
+            "request-native-scope",
+            None,
+        )
+    }
+
+    #[test]
+    fn resource_scope_requires_matching_typed_caller_scope_kind() {
+        let state = NativeApiState::new(
+            None,
+            crate::pagination::CursorConfig::default(),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .with_authorizer(Arc::new(o3k_kernel::StaticAuthorizer::standard()));
+        let action = ActionId::new_unchecked("compute", "ListServers");
+        let project_reader = test_auth_context("project-a", ScopeKind::Project, &["reader"]);
+        let system_operator = test_auth_context("system", ScopeKind::System, &["operator"]);
+        let domain_reader = test_auth_context("default", ScopeKind::Domain, &["reader"]);
+
+        let mut tenant = descriptor("compute", "server", "servers");
+        tenant.scope = ResourceScope::Tenant;
+        assert_eq!(
+            authorize(&state, &tenant, &action, &project_reader, None),
+            Ok(())
+        );
+        assert_eq!(
+            authorize(&state, &tenant, &action, &system_operator, None),
+            Err(ErrorCode::Forbidden)
+        );
+        assert_eq!(
+            authorize(&state, &tenant, &action, &domain_reader, None),
+            Err(ErrorCode::Forbidden)
+        );
+
+        let mut system = descriptor("compute", "server", "servers");
+        system.scope = ResourceScope::System;
+        assert_eq!(
+            authorize(&state, &system, &action, &project_reader, None),
+            Err(ErrorCode::Forbidden)
+        );
+        assert_eq!(
+            authorize(&state, &system, &action, &system_operator, None),
+            Ok(())
+        );
+        assert_eq!(
+            authorize(&state, &system, &action, &domain_reader, None),
+            Err(ErrorCode::Forbidden)
+        );
+
+        let mut mixed = descriptor("compute", "server", "servers");
+        mixed.scope = ResourceScope::Mixed;
+        assert_eq!(
+            authorize(&state, &mixed, &action, &project_reader, None),
+            Ok(())
+        );
+        assert_eq!(
+            authorize(&state, &mixed, &action, &system_operator, None),
+            Ok(())
+        );
+        assert_eq!(
+            authorize(&state, &mixed, &action, &domain_reader, None),
+            Err(ErrorCode::Forbidden)
+        );
     }
 
     #[test]

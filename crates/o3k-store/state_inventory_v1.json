@@ -68,6 +68,8 @@
     "migrations/0063_image_receiving_expectations.sql": "3a92051ee1aaf0a66836ef60e7dec2ca939673d52c83dd59e4998e58abc2fe4f",
     "migrations/0064_image_receiving_file_identity.sql": "6e9f5ad38a51ffd21075acb058f626fa7052e28a6ecf469c0d02a6f337e07b13",
     "migrations/0065_artifact_transfer_2gib.sql": "d884f13a7aeba656b7d8deb09fe305f9e1c18454f3ec1bda490dcc347e8f9c31",
+    "migrations/0066_audit_scope_kind.sql": "e542122e71b295d783a7da88ac3a66fdccf77a6f62ab9ff7f81726267d07f334",
+    "migrations/0067_metering_scope_kind.sql": "a1beb38c69e37186b81b5b9d4c94580eca715f37d0122d94863bc2c97f6dcb0f",
     "migrations_postgres/0001_initial.sql": "f462a76803a706b0fcd7a83050672e00599da654aa8910f467fca63de1b31d56",
     "migrations_postgres/0002_coordination.sql": "74bb6f71c6023e879ae45adaf7c044f657e977d5152a078ca545263ec65932d6",
     "migrations_postgres/0003_network_intents.sql": "b14343337e1e74fba60cfe1c174fea0b7587bcf4b987ae03853f7e0b1edf36ce",
@@ -115,7 +117,9 @@
     "migrations_postgres/0062_image_receiving.sql": "8d85940aac1aa470aa26ae201b806576750815673d4d9451cbf0882899bbcf46",
     "migrations_postgres/0063_image_receiving_expectations.sql": "59ce1d53f2ada52be8da84067ad889e22df893e2f9afd7e13c897c18c70ca9a3",
     "migrations_postgres/0064_image_receiving_file_identity.sql": "ad1ae98030af36cb95f5b56e84f787fbfcd3482fc0b6784890a390dd00c267bd",
-    "migrations_postgres/0065_artifact_transfer_2gib.sql": "1e77ad36d6dc28524cf6de911c4512a80ba30dee549492170cde1de03e2a9661"
+    "migrations_postgres/0065_artifact_transfer_2gib.sql": "1e77ad36d6dc28524cf6de911c4512a80ba30dee549492170cde1de03e2a9661",
+    "migrations_postgres/0066_audit_scope_kind.sql": "e542122e71b295d783a7da88ac3a66fdccf77a6f62ab9ff7f81726267d07f334",
+    "migrations_postgres/0067_metering_scope_kind.sql": "25d9918dae2b990f8c01f89037a9a70b9f601ac7bf6f50d3fe1a438067b7474f"
   },
   "repositories": [
     {
@@ -127,61 +131,61 @@
           "kind": "table",
           "schema": "main",
           "name": "audit_events",
-          "definition_sha256": "ada27f73286bbe01f688ff2cd12d553d06f8561b401911c8744d2e76a080970b"
+          "definition_sha256": "1b53d7d7ee41d4c9ff2c67adbb728f037ba22ed47fac634eb985dd618533dfd1"
         },
         {
           "kind": "index",
           "schema": "main",
           "name": "idx_audit_operation",
-          "definition_sha256": "39d8fe03cbf8a8bbf440161fbc6357766da3095261e8d8b23f4a2930ae1deb8a"
+          "definition_sha256": "1788fcb19dfa2934b034101649ab70d6cd7eb54616ad0f39b60116a625bb88a6"
         },
         {
           "kind": "index",
           "schema": "main",
           "name": "idx_audit_scope_action_event",
-          "definition_sha256": "88b12db0b03f7cfa756efadcfb1e8a589c078bf0d7685172f97184d8436c6f8f"
+          "definition_sha256": "dde7f21f4b563b3984f072382dd4f56b51317aa17508183452f24daf72965ece"
         },
         {
           "kind": "index",
           "schema": "main",
           "name": "idx_audit_scope_audit_event",
-          "definition_sha256": "5d36d4168171096fa92211f8caad184b92b2ede3523afaf30dfd2d285383409f"
+          "definition_sha256": "d466d17c531bd8fb51cecdea195e2fe0d3033933f5d8499139899640bb6ed9b1"
         },
         {
           "kind": "index",
           "schema": "main",
           "name": "idx_audit_scope_outcome_event",
-          "definition_sha256": "8076d5b0a2dca87b2ddc24fb116e040648100421a2d1fe3bbf59022672a84efc"
+          "definition_sha256": "4dda91a1a8ab18fc43db7b6e82b99a6a3c262620e60b2f9eb5642a12d765b91f"
         },
         {
           "kind": "index",
           "schema": "main",
           "name": "idx_audit_scope_principal_event",
-          "definition_sha256": "830b84d2a8e66e4ddcc70808b21efeaa161a391ba01ad57b612a6dcc120ab343"
+          "definition_sha256": "19132117d7b67b8f0c2031ad7b8b03c4d6e6a4b408340befa0b718a6597099b5"
         },
         {
           "kind": "index",
           "schema": "main",
           "name": "idx_audit_scope_request_event",
-          "definition_sha256": "55c8311d3b6edba59683b6ab83b18361c7eb36d65aaad6c495c73112b9ab1a08"
+          "definition_sha256": "d9c0fa066e8c274563607793a8d48d8a20911adc84e9e68c70d29b8f29abb0cc"
         },
         {
           "kind": "index",
           "schema": "main",
           "name": "idx_audit_scope_resource_event",
-          "definition_sha256": "776ca094a18f479c8442b57709f6d000d594d076a3af9baba54ecdac6d3a4983"
+          "definition_sha256": "73a728e71d8fad8d2522e8a17f2ff43908aaee4c925daa406a2d4a94657a53e8"
         },
         {
           "kind": "index",
           "schema": "main",
           "name": "idx_audit_scope_service_event",
-          "definition_sha256": "2a8cfd677dcd9e9237b9c45f45bef2280c6bd3338b301745ffa9be8f4076f1e0"
+          "definition_sha256": "5fad738bc605e845e87e309d31eadc1ecf04e6d0a579a0fbfbc779c9a6ec8f5a"
         },
         {
           "kind": "index",
           "schema": "main",
           "name": "idx_audit_scope_time",
-          "definition_sha256": "a0d57205ed22c900de68eee7b8e3e634db67d6f0be926fbd144d304a126cfc42"
+          "definition_sha256": "49722cd15289188341ae343c287cc5fd0994fe375ed72d7a1f67afb70ee261f2"
         }
       ],
       "postgres_objects": [
@@ -189,68 +193,69 @@
           "kind": "table",
           "schema": "public",
           "name": "audit_events",
-          "definition_sha256": "ada27f73286bbe01f688ff2cd12d553d06f8561b401911c8744d2e76a080970b"
+          "definition_sha256": "1b53d7d7ee41d4c9ff2c67adbb728f037ba22ed47fac634eb985dd618533dfd1"
         },
         {
           "kind": "index",
           "schema": "public",
           "name": "idx_audit_operation",
-          "definition_sha256": "39d8fe03cbf8a8bbf440161fbc6357766da3095261e8d8b23f4a2930ae1deb8a"
+          "definition_sha256": "1788fcb19dfa2934b034101649ab70d6cd7eb54616ad0f39b60116a625bb88a6"
         },
         {
           "kind": "index",
           "schema": "public",
           "name": "idx_audit_scope_action_event",
-          "definition_sha256": "88b12db0b03f7cfa756efadcfb1e8a589c078bf0d7685172f97184d8436c6f8f"
+          "definition_sha256": "dde7f21f4b563b3984f072382dd4f56b51317aa17508183452f24daf72965ece"
         },
         {
           "kind": "index",
           "schema": "public",
           "name": "idx_audit_scope_audit_event",
-          "definition_sha256": "5d36d4168171096fa92211f8caad184b92b2ede3523afaf30dfd2d285383409f"
+          "definition_sha256": "d466d17c531bd8fb51cecdea195e2fe0d3033933f5d8499139899640bb6ed9b1"
         },
         {
           "kind": "index",
           "schema": "public",
           "name": "idx_audit_scope_outcome_event",
-          "definition_sha256": "8076d5b0a2dca87b2ddc24fb116e040648100421a2d1fe3bbf59022672a84efc"
+          "definition_sha256": "4dda91a1a8ab18fc43db7b6e82b99a6a3c262620e60b2f9eb5642a12d765b91f"
         },
         {
           "kind": "index",
           "schema": "public",
           "name": "idx_audit_scope_principal_event",
-          "definition_sha256": "830b84d2a8e66e4ddcc70808b21efeaa161a391ba01ad57b612a6dcc120ab343"
+          "definition_sha256": "19132117d7b67b8f0c2031ad7b8b03c4d6e6a4b408340befa0b718a6597099b5"
         },
         {
           "kind": "index",
           "schema": "public",
           "name": "idx_audit_scope_request_event",
-          "definition_sha256": "55c8311d3b6edba59683b6ab83b18361c7eb36d65aaad6c495c73112b9ab1a08"
+          "definition_sha256": "d9c0fa066e8c274563607793a8d48d8a20911adc84e9e68c70d29b8f29abb0cc"
         },
         {
           "kind": "index",
           "schema": "public",
           "name": "idx_audit_scope_resource_event",
-          "definition_sha256": "776ca094a18f479c8442b57709f6d000d594d076a3af9baba54ecdac6d3a4983"
+          "definition_sha256": "73a728e71d8fad8d2522e8a17f2ff43908aaee4c925daa406a2d4a94657a53e8"
         },
         {
           "kind": "index",
           "schema": "public",
           "name": "idx_audit_scope_service_event",
-          "definition_sha256": "2a8cfd677dcd9e9237b9c45f45bef2280c6bd3338b301745ffa9be8f4076f1e0"
+          "definition_sha256": "5fad738bc605e845e87e309d31eadc1ecf04e6d0a579a0fbfbc779c9a6ec8f5a"
         },
         {
           "kind": "index",
           "schema": "public",
           "name": "idx_audit_scope_time",
-          "definition_sha256": "a0d57205ed22c900de68eee7b8e3e634db67d6f0be926fbd144d304a126cfc42"
+          "definition_sha256": "49722cd15289188341ae343c287cc5fd0994fe375ed72d7a1f67afb70ee261f2"
         }
       ],
       "migration_ids": [
         "0024_audit_events",
         "0025_audit_query_indexes",
         "0041_audit_events",
-        "0042_audit_query_indexes"
+        "0042_audit_query_indexes",
+        "0066_audit_scope_kind"
       ]
     },
     {
@@ -1614,7 +1619,7 @@
           "kind": "table",
           "schema": "main",
           "name": "metering_aggregates",
-          "definition_sha256": "a58d57f427b0ba933f62dea37283f0040b8a33bdd4394441c373dfb5792def56"
+          "definition_sha256": "a9ff1ed116b32a1771532b3006fdbaf9b053183d4e5f9fbcff1fbdeceb54135f"
         },
         {
           "kind": "table",
@@ -1626,31 +1631,31 @@
           "kind": "table",
           "schema": "main",
           "name": "metering_intervals",
-          "definition_sha256": "2f59e0d2ad7087ce27c531f91f77791362bad0f2414381546233593e3b342ed1"
+          "definition_sha256": "5f97b3c7f50cd5a777a8936ce5539805ff7b13c982b03eeae8ae99590b901ed4"
         },
         {
           "kind": "index",
           "schema": "main",
           "name": "idx_metering_aggregates_scope_bucket",
-          "definition_sha256": "8ccfc518b437013ff6e0cc7238b7216a79e6cee5964c435e48cf8db466516ef1"
+          "definition_sha256": "61689beb61f08199d43baa577ab68d95b41b173a45e92169b94b8a4e7ff5da58"
         },
         {
           "kind": "index",
           "schema": "main",
           "name": "idx_metering_intervals_open",
-          "definition_sha256": "c3385932f8c5133ecbc89f46f92d39630d4ac81edea6639bd7fa495d1bdf4704"
+          "definition_sha256": "605c3d2d08902aa29f01e76948bde0239bd6f148c14194dda9bdf6e6ba6831c6"
         },
         {
           "kind": "index",
           "schema": "main",
           "name": "idx_metering_intervals_open_series",
-          "definition_sha256": "1ef7a6135de1cabed60475019aa81815eb6bd67e9a9f3be7ee2906e5111b9f5d"
+          "definition_sha256": "16870a358a6fbd4c2b6b1fa69f3f4744060f22d4a1429c43df1d3535c6cdb83e"
         },
         {
           "kind": "index",
           "schema": "main",
           "name": "idx_metering_intervals_series",
-          "definition_sha256": "1635019d343fe01b39b64cef2d5f7dd56af89d31e54308cbe9e1caeea226708a"
+          "definition_sha256": "4162f6212565f8cabd16c80c5cf66fc15dcac6fd5561eb7e0ec413fdb9b46ba7"
         }
       ],
       "postgres_objects": [
@@ -1658,7 +1663,7 @@
           "kind": "table",
           "schema": "public",
           "name": "metering_aggregates",
-          "definition_sha256": "a58d57f427b0ba933f62dea37283f0040b8a33bdd4394441c373dfb5792def56"
+          "definition_sha256": "932bb74fa85c4fa0aa86de88afdd99c750b6c5af8c6252db6823d892896e19db"
         },
         {
           "kind": "table",
@@ -1670,36 +1675,37 @@
           "kind": "table",
           "schema": "public",
           "name": "metering_intervals",
-          "definition_sha256": "2f59e0d2ad7087ce27c531f91f77791362bad0f2414381546233593e3b342ed1"
+          "definition_sha256": "5f97b3c7f50cd5a777a8936ce5539805ff7b13c982b03eeae8ae99590b901ed4"
         },
         {
           "kind": "index",
           "schema": "public",
           "name": "idx_metering_aggregates_scope_bucket",
-          "definition_sha256": "8ccfc518b437013ff6e0cc7238b7216a79e6cee5964c435e48cf8db466516ef1"
+          "definition_sha256": "61689beb61f08199d43baa577ab68d95b41b173a45e92169b94b8a4e7ff5da58"
         },
         {
           "kind": "index",
           "schema": "public",
           "name": "idx_metering_intervals_open",
-          "definition_sha256": "c3385932f8c5133ecbc89f46f92d39630d4ac81edea6639bd7fa495d1bdf4704"
+          "definition_sha256": "605c3d2d08902aa29f01e76948bde0239bd6f148c14194dda9bdf6e6ba6831c6"
         },
         {
           "kind": "index",
           "schema": "public",
           "name": "idx_metering_intervals_open_series",
-          "definition_sha256": "1ef7a6135de1cabed60475019aa81815eb6bd67e9a9f3be7ee2906e5111b9f5d"
+          "definition_sha256": "16870a358a6fbd4c2b6b1fa69f3f4744060f22d4a1429c43df1d3535c6cdb83e"
         },
         {
           "kind": "index",
           "schema": "public",
           "name": "idx_metering_intervals_series",
-          "definition_sha256": "1635019d343fe01b39b64cef2d5f7dd56af89d31e54308cbe9e1caeea226708a"
+          "definition_sha256": "4162f6212565f8cabd16c80c5cf66fc15dcac6fd5561eb7e0ec413fdb9b46ba7"
         }
       ],
       "migration_ids": [
         "0028_metering",
-        "0045_metering"
+        "0045_metering",
+        "0067_metering_scope_kind"
       ]
     },
     {
@@ -2697,7 +2703,9 @@
         "0062_image_receiving",
         "0063_image_receiving_expectations",
         "0064_image_receiving_file_identity",
-        "0065_artifact_transfer_2gib"
+        "0065_artifact_transfer_2gib",
+        "0066_audit_scope_kind",
+        "0067_metering_scope_kind"
       ]
     },
     {

@@ -76,6 +76,20 @@ pub async fn show_address_realm(
     State(state): State<NativeApiState>,
     Path(id): Path<Uuid>,
 ) -> Response {
+    let ctx = auth.0;
+    // Dedicated tenant-resource show routes must enforce the same typed
+    // descriptor scope gate as generic resource collection/show routes.
+    // Scope kind is part of authorization identity: a System token can never
+    // satisfy a Tenant descriptor by using a project literally named
+    // "system".
+    if !crate::resource::scope_permits_descriptor(
+        ctx.effective_scope().kind(),
+        o3k_kernel::ResourceScope::Tenant,
+    ) {
+        return ProblemDetails::forbidden(None)
+            .with_request_id(request_id.0)
+            .into_response();
+    }
     let Some(ref reader) = state.network_reader else {
         return ProblemDetails::with_detail(
             ErrorCode::NotAvailable,
@@ -85,17 +99,17 @@ pub async fn show_address_realm(
         .into_response();
     };
 
-    let ctx = auth.0;
     match reader.show_address_realm(&ctx, id).await {
         Ok(realm) => {
             let envelope = realm_to_native_v1(&realm);
             (StatusCode::OK, Json(envelope)).into_response()
         }
-        Err(NativeReadError::NotFound | NativeReadError::Forbidden) => {
-            ProblemDetails::not_found(Some(&id.to_string()))
-                .with_request_id(request_id.0)
-                .into_response()
-        }
+        Err(NativeReadError::Forbidden) => ProblemDetails::forbidden(None)
+            .with_request_id(request_id.0)
+            .into_response(),
+        Err(NativeReadError::NotFound) => ProblemDetails::not_found(Some(&id.to_string()))
+            .with_request_id(request_id.0)
+            .into_response(),
         Err(NativeReadError::Internal) => ProblemDetails::internal()
             .with_request_id(request_id.0)
             .into_response(),

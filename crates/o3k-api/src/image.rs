@@ -13,7 +13,7 @@ use o3k_image::{ImageError, ImageRecord};
 use std::sync::Arc;
 use tokio_util::io::{ReaderStream, StreamReader};
 
-use crate::{AppState, auth::require_auth_context, error::keystone_error};
+use crate::{AppState, auth::require_project_auth_context, error::keystone_error};
 
 #[derive(serde::Deserialize)]
 pub(crate) struct CreateImageRequest {
@@ -63,9 +63,9 @@ pub(crate) fn image_response(image: ImageRecord) -> ImageResponse {
 pub(crate) fn image_error(error: ImageError) -> axum::response::Response {
     match error {
         ImageError::Unauthorized => keystone_error(
-            StatusCode::UNAUTHORIZED,
-            "Unauthorized",
-            "The request has not been authenticated.",
+            StatusCode::FORBIDDEN,
+            "Forbidden",
+            "The request is not authorized for this image operation.",
         ),
         ImageError::NotFound => {
             keystone_error(StatusCode::NOT_FOUND, "Not Found", "image was not found")
@@ -142,7 +142,7 @@ pub(crate) async fn download_image(
     headers: axum::http::HeaderMap,
     Path(id): Path<uuid::Uuid>,
 ) -> axum::response::Response {
-    let auth = match require_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers) {
         Ok(auth) => auth,
         Err(response) => return response,
     };
@@ -188,7 +188,7 @@ pub(crate) async fn create_image(
     headers: axum::http::HeaderMap,
     request: Result<Json<CreateImageRequest>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match require_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers) {
         Ok(auth) => auth,
         Err(response) => return response,
     };
@@ -225,7 +225,7 @@ pub(crate) async fn list_images(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    let auth = match require_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers) {
         Ok(auth) => auth,
         Err(response) => return response,
     };
@@ -250,7 +250,7 @@ pub(crate) async fn show_image(
     headers: axum::http::HeaderMap,
     Path(id): Path<uuid::Uuid>,
 ) -> axum::response::Response {
-    let auth = match require_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers) {
         Ok(auth) => auth,
         Err(response) => return response,
     };
@@ -273,7 +273,7 @@ pub(crate) async fn upload_image(
     Path(id): Path<uuid::Uuid>,
     body: Body,
 ) -> axum::response::Response {
-    let auth = match require_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers) {
         Ok(auth) => auth,
         Err(response) => return response,
     };
@@ -368,7 +368,7 @@ pub(crate) async fn delete_image(
     headers: axum::http::HeaderMap,
     Path(id): Path<uuid::Uuid>,
 ) -> axum::response::Response {
-    let auth = match require_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers) {
         Ok(auth) => auth,
         Err(response) => return response,
     };

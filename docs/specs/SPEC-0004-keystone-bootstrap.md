@@ -95,7 +95,8 @@ project ID:   eba29e2d-53de-461d-ae91-ede7402713cb
 project name: admin
 domain ID:    default
 domain name:  Default
-role ID/name: member
+role IDs/names: admin, member, reader, service
+bootstrap-user assignments: admin and member in the bootstrap project
 ```
 
 Project and user names are not internal IDs. In particular, the project name

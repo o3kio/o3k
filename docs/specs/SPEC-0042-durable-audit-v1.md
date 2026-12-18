@@ -21,6 +21,37 @@ The durable repository is the canonical Audit history. Operation state remains
 authoritative for work state; Audit records the evidence and correlation, and
 must not become a second mutable Operation state machine.
 
+### Typed scope kinds and isolation
+
+Audit events persist their effective scope as a typed pair
+`(effective_scope_kind, effective_scope)` and, when an owner scope is present,
+`(owner_scope_kind, owner_scope)`. Scope kinds are the canonical `project`,
+`domain`, and `system` values; a scope identifier is unique only within its
+kind. A project literally named `"system"` is an ordinary Project scope and is
+never confused with the System scope in inserts, indexes, list/show queries,
+ownership reconstruction, or cursor binding. New events always record both
+kind and identifier; missing owner kinds on legacy unified reads default to
+Project only when an owner scope identifier is present.
+
+Native Audit reads are gated by the canonical `audit:ReadAudit` action
+(`audit:event`, `USER_SERVICE`, ownership required) against the caller's
+effective scope. Project readers read their own project scope; System operators
+read the System scope. List and show queries filter by the typed scope pair, and
+the cursor binds the typed scope identity (`<kind>:<id>`), so a continuation
+from one scope kind cannot cross into another. Event existence never grants
+access to another scope or resource.
+
+The SQLite and PostgreSQL forward-only migrations add
+`effective_scope_kind TEXT NOT NULL DEFAULT 'project'` and nullable
+`owner_scope_kind`, and rebuild Audit indexes with the effective kind as the
+leading scope key. Existing Audit rows predate scope-kind persistence and are
+therefore assigned Project scope. A legacy System-scoped event whose scope
+identifier happened to be `"system"` cannot be distinguished from the project
+after migration and is not recovered as System scope; deployments that must
+preserve that distinction need an out-of-band archive before upgrade. Legacy
+string-only repository APIs filter Project scope; new writes must use typed
+scope fields.
+
 ## Mandatory durability classes
 
 The following events are mandatory Audit evidence:
@@ -130,9 +161,10 @@ and compliance export are future adapters, not hidden durability assumptions.
 SQLite and PostgreSQL implementations must provide equivalent insert,
 idempotency/conflict, show, bounded page, index, prune, and restart semantics.
 The query must execute with a database limit of at most `requested + 1`; the
-service must not load all history into memory. Required indexes cover effective
-scope, deterministic ordering, and each advertised filter combination as
-appropriate to the supported profile.
+service must not load all history into memory. Required indexes cover the typed
+effective scope `(effective_scope_kind, effective_scope)`, deterministic
+ordering, and each advertised filter combination as appropriate to the
+supported profile.
 
 Migrations are forward-only and restart-safe. A successful append remains
 queryable after process restart. Transaction failures produce no false

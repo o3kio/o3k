@@ -27,8 +27,9 @@ use crate::{
 };
 use o3k_kernel::{
     ActionId, AuthorizationDecision, AuthorizationRequest, Clock, MAX_USAGE_METERS,
-    MeterAggregation, MeterDefinition, MeterUnit, MeterUsage, MeterUsageReport, ResourceTarget,
-    ResourceType, ScopeId, SystemClock, UsageGranularity, UsageQuery, UsageStatus,
+    MeterAggregation, MeterDefinition, MeterUnit, MeterUsage, MeterUsageReport, OwnershipScope,
+    ResourceTarget, ResourceType, ScopeId, ScopeKind, SystemClock, UsageGranularity, UsageQuery,
+    UsageStatus,
 };
 
 /// Version served by this contract.
@@ -158,6 +159,10 @@ pub struct MeterUsageBucketView {
 #[derive(Debug, Clone, Serialize)]
 pub struct MeterUsageResponse {
     pub scope: String,
+    /// Canonical scope kind paired with `scope`. Scope identifiers are only
+    /// unique within their kind, so a project literally named `system` and
+    /// the System scope must be distinguishable on the wire.
+    pub scope_kind: ScopeKind,
     pub meter_key: String,
     pub unit: MeterUnit,
     pub aggregation: MeterAggregation,
@@ -188,6 +193,10 @@ pub struct UsageQueryParams {
     /// Cross-scope selection. Honored only when it equals the caller's own
     /// scope or the caller satisfies `metering:ReadUsageAll`.
     pub scope: Option<String>,
+    /// Optional typed disambiguator for `scope`. Scope identifiers are only
+    /// unique within their kind, so a System operator selecting the ordinary
+    /// project literally named `system` must say `scope_kind=project`.
+    pub scope_kind: Option<String>,
     pub start: Option<String>,
     pub end: Option<String>,
     pub granularity: Option<String>,
@@ -198,6 +207,7 @@ pub struct UsageQueryParams {
 const USAGE_QUERY_FIELDS: &[&str] = &[
     "meter",
     "scope",
+    "scope_kind",
     "start",
     "end",
     "granularity",
@@ -228,6 +238,7 @@ impl<'de> Deserialize<'de> for UsageQueryParams {
                     match key.as_str() {
                         "meter" => params.meter.push(value),
                         "scope" => params.scope = Some(value),
+                        "scope_kind" => params.scope_kind = Some(value),
                         "start" => params.start = Some(value),
                         "end" => params.end = Some(value),
                         "granularity" => params.granularity = Some(value),
@@ -317,7 +328,12 @@ fn authorize_read_definitions(state: &NativeApiState, auth: &o3k_kernel::AuthCon
             action: ActionId::new_unchecked("metering", "ReadDefinitions"),
             resource_target: ResourceTarget::collection(
                 ResourceType::new_unchecked("metering", "definitions"),
-                Some(ScopeId::new_unchecked("system")),
+                Some(OwnershipScope::new(
+                    ScopeId::new_unchecked("system"),
+                    ScopeKind::System,
+                    Some("System".to_owned()),
+                    None,
+                )),
             ),
         }),
         AuthorizationDecision::Allow
@@ -335,7 +351,7 @@ fn authorize_read_usage(state: &NativeApiState, auth: &o3k_kernel::AuthContext) 
             action: ActionId::new_unchecked("metering", "ReadUsage"),
             resource_target: ResourceTarget::collection(
                 ResourceType::new_unchecked("metering", "usage"),
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         }),
         AuthorizationDecision::Allow
@@ -349,7 +365,7 @@ fn authorize_read_usage(state: &NativeApiState, auth: &o3k_kernel::AuthContext) 
 fn authorize_read_usage_all(
     state: &NativeApiState,
     auth: &o3k_kernel::AuthContext,
-    target_scope: &str,
+    target_scope: &OwnershipScope,
 ) -> bool {
     let Some(authorizer) = state.authorizer.as_ref() else {
         return false;
@@ -360,7 +376,7 @@ fn authorize_read_usage_all(
             action: ActionId::new_unchecked("metering", "ReadUsageAll"),
             resource_target: ResourceTarget::collection(
                 ResourceType::new_unchecked("metering", "usage"),
-                Some(ScopeId::new_unchecked(target_scope)),
+                Some(target_scope.clone()),
             ),
         }),
         AuthorizationDecision::Allow
@@ -419,16 +435,37 @@ pub async fn usage(
     // requires `metering:ReadUsageAll` (System scope plus the operator role),
     // never an ad-hoc role-name check. A caller that fails it is denied
     // outright and never silently downgraded to its own scope.
-    let caller_scope_id = auth.0.effective_scope().id().as_str().to_owned();
+    let caller_scope = auth.0.effective_scope().clone();
+    let requested_kind = match query.scope_kind.as_deref() {
+        None => None,
+        Some(value) => match ScopeKind::parse(value) {
+            Ok(kind) => Some(kind),
+            Err(_) => return ProblemDetails::new(ErrorCode::BadRequest).into_response(),
+        },
+    };
     let target_scope = match query.scope.as_deref() {
-        Some(scope) if scope == caller_scope_id.as_str() => scope.to_owned(),
-        Some(scope) => {
-            if !authorize_read_usage_all(&state, &auth.0, scope) {
-                return forbidden(auth.0.request_id());
-            }
-            scope.to_owned()
+        None if requested_kind.is_some() => {
+            return ProblemDetails::new(ErrorCode::BadRequest).into_response();
         }
-        None => caller_scope_id,
+        None => caller_scope,
+        Some(scope) => {
+            let requested = match requested_kind {
+                Some(kind) => OwnershipScope::new(ScopeId::new_unchecked(scope), kind, None, None),
+                // Without an explicit kind, preserve v1 compatibility: an ID
+                // matching the caller's own effective scope means that scope,
+                // and any genuinely foreign ID selects a project target.
+                None if scope == caller_scope.id().as_str() => caller_scope.clone(),
+                None => OwnershipScope::project(ScopeId::new_unchecked(scope), None, None),
+            };
+            if requested == caller_scope {
+                caller_scope
+            } else {
+                if !authorize_read_usage_all(&state, &auth.0, &requested) {
+                    return forbidden(auth.0.request_id());
+                }
+                requested
+            }
+        }
     };
 
     let Some(reader) = state.metering_reader.as_ref() else {
@@ -531,7 +568,8 @@ fn usage_response(
         });
     }
     Ok(MeterUsageResponse {
-        scope: report.scope.clone(),
+        scope: report.scope.id().as_str().to_owned(),
+        scope_kind: report.scope.kind(),
         meter_key: usage.meter_key.clone(),
         unit: usage.unit,
         aggregation,
@@ -570,7 +608,7 @@ mod tests {
 
     fn sample_report() -> MeterUsageReport {
         MeterUsageReport {
-            scope: "project-a".to_owned(),
+            scope: OwnershipScope::project(ScopeId::new_unchecked("project-a"), None, None),
             start_ms: 1_699_999_200_000,
             end_ms: 1_700_002_800_000,
             observed_through_ms: 1_700_002_800_000,
@@ -731,6 +769,7 @@ mod tests {
         let params: UsageQueryParams = serde_json::from_value(serde_json::json!({
             "meter": "compute:instance_seconds",
             "scope": "project-a",
+            "scope_kind": "project",
             "start": "2023-11-14T22:00:00Z",
             "end": "2023-11-14T23:00:00Z",
             "granularity": "day",
@@ -739,12 +778,22 @@ mod tests {
         .unwrap();
         assert_eq!(params.meter, vec!["compute:instance_seconds".to_owned()]);
         assert_eq!(params.scope.as_deref(), Some("project-a"));
+        assert_eq!(params.scope_kind.as_deref(), Some("project"));
         assert_eq!(params.granularity.as_deref(), Some("day"));
         assert_eq!(params.resource_id.as_deref(), Some("server-1"));
 
         let empty: UsageQueryParams = serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(empty.meter.is_empty());
         assert!(empty.scope.is_none());
+        assert!(empty.scope_kind.is_none());
+
+        let system_kind: UsageQueryParams = serde_json::from_value(serde_json::json!({
+            "scope": "system",
+            "scope_kind": "system"
+        }))
+        .unwrap();
+        assert_eq!(system_kind.scope.as_deref(), Some("system"));
+        assert_eq!(system_kind.scope_kind.as_deref(), Some("system"));
 
         // A typo such as `scopes` must not silently degrade to the caller's
         // own scope: it is a hard decode error (→ 400 at the HTTP boundary).
@@ -811,6 +860,7 @@ mod tests {
             object_keys(&value),
             std::collections::BTreeSet::from([
                 "scope".to_owned(),
+                "scope_kind".to_owned(),
                 "meter_key".to_owned(),
                 "unit".to_owned(),
                 "aggregation".to_owned(),
@@ -966,7 +1016,7 @@ mod tests {
         async fn usage(&self, query: &UsageQuery) -> Result<MeterUsageReport, MeteringError> {
             let mut report = sample_report();
             report.scope = query.scope.clone();
-            match query.scope.as_str() {
+            match query.scope.id().as_str() {
                 "complete" => report.meters[0].status = UsageStatus::Complete,
                 "partial" => report.meters[0].status = UsageStatus::Partial,
                 "unavailable" => report.meters[0].status = UsageStatus::Unavailable,
@@ -980,7 +1030,7 @@ mod tests {
 
     fn query_for_scope(scope: &str) -> UsageQuery {
         UsageQuery {
-            scope: scope.to_owned(),
+            scope: OwnershipScope::project(ScopeId::new_unchecked(scope), None, None),
             meter_keys: vec!["compute:instance_seconds".to_owned()],
             start_ms: 1_699_999_200_000,
             end_ms: 1_700_002_800_000,

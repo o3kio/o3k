@@ -104,6 +104,7 @@ def check_actions_and_services(root: Path) -> list[str]:
     # ambiguously owned by Compute or Neutron, and topology administration is
     # not misread as an OpenStack service action.
     native_only_actions = {
+        "audit:ReadAudit",
         "network:ListAddressRealms",
         "network:ReadAddressRealm",
         "volume:ListVolumes",

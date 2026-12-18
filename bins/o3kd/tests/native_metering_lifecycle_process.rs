@@ -666,7 +666,11 @@ impl o3k_api::NativeVolumeWorkflow for TestVolumeWorkflow {
             metering
                 .observe_allocation(
                     o3k_api::VOLUME_ALLOCATION_METER,
-                    &current.volume.project_id,
+                    &OwnershipScope::project(
+                        ScopeId::new_unchecked(current.volume.project_id.clone()),
+                        None,
+                        None,
+                    ),
                     &volume_id.to_string(),
                     current.volume.size_bytes,
                     true,
@@ -702,7 +706,11 @@ impl o3k_api::NativeVolumeWorkflow for TestVolumeWorkflow {
             metering
                 .observe_allocation(
                     o3k_api::VOLUME_ALLOCATION_METER,
-                    project_id,
+                    &OwnershipScope::project(
+                        ScopeId::new_unchecked(project_id.to_owned()),
+                        None,
+                        None,
+                    ),
                     &volume_id.to_string(),
                     current.volume.size_bytes,
                     false,
@@ -720,7 +728,7 @@ impl o3k_api::NativeVolumeWorkflow for TestVolumeWorkflow {
 
 fn volume_query(scope: &str, start_ms: i64, end_ms: i64) -> UsageQuery {
     UsageQuery {
-        scope: scope.to_owned(),
+        scope: OwnershipScope::project(ScopeId::new_unchecked(scope), None, None),
         meter_keys: vec![o3k_api::VOLUME_ALLOCATION_METER.to_owned()],
         start_ms,
         end_ms,
@@ -741,7 +749,8 @@ async fn volume_report(
 }
 
 fn assert_volume_total(report: &MeterUsageReport, total: &str, status: &str) {
-    assert_eq!(report.scope, "project-a");
+    assert_eq!(report.scope.id().as_str(), "project-a");
+    assert_eq!(report.scope.kind(), ScopeKind::Project);
     assert_eq!(report.meters.len(), 1);
     assert_eq!(report.meters[0].unit.as_str(), "byte_second");
     assert_eq!(report.meters[0].total, total, "{report:?}");
@@ -1133,7 +1142,7 @@ impl o3k_kernel::LifecycleMeteringObserver for FailingMeteringObserver {
     async fn observe_resource_state(
         &self,
         _kind: &str,
-        _project_id: &str,
+        _scope: &o3k_kernel::OwnershipScope,
         _resource_id: &str,
         _observed_state: &str,
     ) -> Result<(), o3k_kernel::KernelError> {
@@ -1146,7 +1155,7 @@ impl o3k_kernel::LifecycleMeteringObserver for FailingMeteringObserver {
     async fn observe_allocation(
         &self,
         _meter_key: &str,
-        _project_id: &str,
+        _scope: &o3k_kernel::OwnershipScope,
         _resource_id: &str,
         _quantity: u64,
         _consuming: bool,

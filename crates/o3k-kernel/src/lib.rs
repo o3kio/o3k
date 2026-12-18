@@ -178,7 +178,7 @@ mod tests {
         let target = ResourceTarget::instance(
             ResourceType::new("compute", "server")?,
             ResourceId::new("srv-1")?,
-            Some(ScopeId::new("proj-1")?),
+            Some(OwnershipScope::project(ScopeId::new("proj-1")?, None, None)),
         );
         let req = AuthorizationRequest {
             auth_context: &ctx,
@@ -192,11 +192,83 @@ mod tests {
     }
 
     #[test]
+    fn authorizer_matches_owner_scope_kind_not_only_scope_id() -> Result<(), KernelError> {
+        let auth = StaticAuthorizer::standard();
+        let project_system = AuthContext::new(
+            test_user_context("usr-1", "system").principal().clone(),
+            OwnershipScope::project(
+                ScopeId::new("system")?,
+                Some("system".to_owned()),
+                Some("default".to_owned()),
+            ),
+            vec!["reader".to_owned()],
+            TEST_ISSUED_AT,
+            TEST_EXPIRES_AT,
+            "audit-project-system",
+            "req-project-system",
+            None,
+        );
+        let project_target = ResourceTarget::instance(
+            ResourceType::new("compute", "server")?,
+            ResourceId::new("srv-1")?,
+            Some(OwnershipScope::project(ScopeId::new("system")?, None, None)),
+        );
+        let system_target = ResourceTarget::instance(
+            ResourceType::new("compute", "server")?,
+            ResourceId::new("srv-1")?,
+            Some(OwnershipScope::new(
+                ScopeId::new("system")?,
+                ScopeKind::System,
+                Some("System".to_owned()),
+                None,
+            )),
+        );
+
+        let request = AuthorizationRequest {
+            auth_context: &project_system,
+            action: ActionId::new("compute", "ReadServer")?,
+            resource_target: project_target.clone(),
+        };
+        assert!(auth.authorize(&request).is_allowed());
+
+        // A project named/id'd "system" must not own or access System targets.
+        let request = AuthorizationRequest {
+            auth_context: &project_system,
+            action: ActionId::new("compute", "ReadServer")?,
+            resource_target: system_target.clone(),
+        };
+        assert_eq!(
+            auth.authorize(&request).reason(),
+            &DecisionReason::ScopeMismatch
+        );
+
+        // A typed System operator must not access a tenant target that merely
+        // shares the literal "system" id, even though System-scope operators
+        // satisfy tenant role requirements at System scope.
+        let system_operator = test_system_operator_context();
+        let request = AuthorizationRequest {
+            auth_context: &system_operator,
+            action: ActionId::new("compute", "ReadServer")?,
+            resource_target: project_target,
+        };
+        assert_eq!(
+            auth.authorize(&request).reason(),
+            &DecisionReason::ScopeMismatch
+        );
+        Ok(())
+    }
+
+    #[test]
     fn operator_action_requires_system_user_scope_and_operator_role() -> Result<(), KernelError> {
         let auth = StaticAuthorizer::standard();
         let target = ResourceTarget::collection(
             ResourceType::new("operator", "profile")?,
-            Some(ScopeId::new("system")?),
+            Some(OwnershipScope::new(
+                ScopeId::new("system")?,
+                ScopeKind::System,
+                Some("System".to_owned()),
+                None,
+            )),
         );
         let system = test_system_operator_context();
         let request = AuthorizationRequest {
@@ -254,7 +326,12 @@ mod tests {
         let auth = StaticAuthorizer::standard();
         let target = ResourceTarget::collection(
             ResourceType::new("governance", "governance")?,
-            Some(ScopeId::new("system")?),
+            Some(OwnershipScope::new(
+                ScopeId::new("system")?,
+                ScopeKind::System,
+                Some("System".to_owned()),
+                None,
+            )),
         );
         let system = test_system_operator_context();
 
@@ -367,7 +444,12 @@ mod tests {
         })?;
         let target = ResourceTarget::collection(
             ResourceType::new("governance", "governance")?,
-            Some(ScopeId::new("system")?),
+            Some(OwnershipScope::new(
+                ScopeId::new("system")?,
+                ScopeKind::System,
+                Some("System".to_owned()),
+                None,
+            )),
         );
         // A project-scoped caller with an `operator` role string is denied.
         let mut project = test_user_context("usr-1", "proj-1");
@@ -532,7 +614,7 @@ mod tests {
         let target = ResourceTarget::instance(
             ResourceType::new("compute", "server")?,
             ResourceId::new("srv-1")?,
-            Some(ScopeId::new("proj-2")?),
+            Some(OwnershipScope::project(ScopeId::new("proj-2")?, None, None)),
         );
         let req = AuthorizationRequest {
             auth_context: &ctx,
@@ -551,7 +633,7 @@ mod tests {
         let ctx = test_user_context("usr-1", "proj-1");
         let target = ResourceTarget::collection(
             ResourceType::new("compute", "server")?,
-            Some(ScopeId::new("proj-1")?),
+            Some(OwnershipScope::project(ScopeId::new("proj-1")?, None, None)),
         );
         let req = AuthorizationRequest {
             auth_context: &ctx,
@@ -570,7 +652,7 @@ mod tests {
         let ctx = test_user_context("usr-1", "proj-1");
         let target = ResourceTarget::collection(
             ResourceType::new("database", "instance")?,
-            Some(ScopeId::new("proj-1")?),
+            Some(OwnershipScope::project(ScopeId::new("proj-1")?, None, None)),
         );
         let req = AuthorizationRequest {
             auth_context: &ctx,

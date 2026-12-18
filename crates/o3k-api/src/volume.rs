@@ -41,10 +41,15 @@ pub async fn observe_volume_allocation(
     let Some(observer) = metering else {
         return Ok(());
     };
+    let scope = o3k_kernel::OwnershipScope::project(
+        o3k_kernel::ScopeId::new_unchecked(scope.to_owned()),
+        None,
+        None,
+    );
     observer
         .observe_allocation(
             VOLUME_ALLOCATION_METER,
-            scope,
+            &scope,
             resource_id,
             size_bytes,
             consuming,

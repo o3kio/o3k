@@ -165,6 +165,10 @@ pub struct DelegationContext {
     pub credential_id: Uuid,
     /// Original user principal identity.
     pub original_actor: String,
+    /// Role names carried from the authenticated parent request so delegated
+    /// cross-service work preserves the original actor's tenant role input.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
     /// Original ownership/security scope.
     pub original_scope: OwnershipScope,
     /// Calling service principal identity.

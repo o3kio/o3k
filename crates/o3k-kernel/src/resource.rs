@@ -2,7 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{error::KernelError, scope::ScopeId};
+use crate::{error::KernelError, scope::OwnershipScope};
 
 /// Stable identifier of a cloud resource.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -97,19 +97,19 @@ pub enum ResourceTarget {
     /// Collection target (e.g. creating a new resource in a scope, or listing resources in a scope).
     Collection {
         resource_type: ResourceType,
-        owner_scope: Option<ScopeId>,
+        owner_scope: Option<OwnershipScope>,
     },
     /// Instance target (e.g. reading, updating, or deleting a specific resource instance).
     Instance {
         resource_type: ResourceType,
         resource_id: ResourceId,
-        owner_scope: Option<ScopeId>,
+        owner_scope: Option<OwnershipScope>,
     },
 }
 
 impl ResourceTarget {
     /// Constructs a collection target.
-    pub fn collection(resource_type: ResourceType, owner_scope: Option<ScopeId>) -> Self {
+    pub fn collection(resource_type: ResourceType, owner_scope: Option<OwnershipScope>) -> Self {
         Self::Collection {
             resource_type,
             owner_scope,
@@ -120,7 +120,7 @@ impl ResourceTarget {
     pub fn instance(
         resource_type: ResourceType,
         resource_id: ResourceId,
-        owner_scope: Option<ScopeId>,
+        owner_scope: Option<OwnershipScope>,
     ) -> Self {
         Self::Instance {
             resource_type,
@@ -138,9 +138,13 @@ impl ResourceTarget {
         }
     }
 
-    /// Returns the target's `owner_scope`, if specified.
+    /// Returns the target's typed `owner_scope`, if specified.
+    ///
+    /// Authorization compares both the scope identifier and the typed scope
+    /// kind so a System scope and a project whose id happens to be `system`
+    /// are never interchangeable.
     #[must_use]
-    pub fn owner_scope(&self) -> Option<&ScopeId> {
+    pub fn owner_scope(&self) -> Option<&OwnershipScope> {
         match self {
             Self::Collection { owner_scope, .. } => owner_scope.as_ref(),
             Self::Instance { owner_scope, .. } => owner_scope.as_ref(),

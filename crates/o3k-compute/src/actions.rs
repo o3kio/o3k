@@ -32,7 +32,7 @@ impl ComputeService {
                 resource_target: ResourceTarget::instance(
                     resource_type,
                     resource_id,
-                    Some(auth.effective_scope().id().clone()),
+                    Some(auth.effective_scope().clone()),
                 ),
             })
             .is_allowed()
@@ -62,7 +62,7 @@ impl ComputeService {
         let target = ResourceTarget::instance(
             ResourceType::new("compute", "server").map_err(|_| ComputeError::InvalidRequest)?,
             ResourceId::new(id.as_uuid().to_string()).map_err(|_| ComputeError::InvalidRequest)?,
-            Some(auth.effective_scope().id().clone()),
+            Some(auth.effective_scope().clone()),
         );
         if !self
             .authorizer
@@ -215,7 +215,7 @@ impl ComputeService {
                 ResourceType::new("compute", "server").map_err(|_| ComputeError::InvalidRequest)?,
                 ResourceId::new(id.as_uuid().to_string())
                     .map_err(|_| ComputeError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);
@@ -272,7 +272,7 @@ impl ComputeService {
         let target = ResourceTarget::instance(
             ResourceType::new("compute", "server").map_err(|_| ComputeError::InvalidRequest)?,
             ResourceId::new(id.to_string()).map_err(|_| ComputeError::InvalidRequest)?,
-            Some(auth.effective_scope().id().clone()),
+            Some(auth.effective_scope().clone()),
         );
         if !self
             .authorizer
@@ -823,7 +823,7 @@ impl ComputeService {
                 ResourceType::new("compute", "server").map_err(|_| ComputeError::InvalidRequest)?,
                 ResourceId::new(id.as_uuid().to_string())
                     .map_err(|_| ComputeError::InvalidRequest)?,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         };
         let decision = self.authorizer.authorize(&req);

@@ -129,6 +129,8 @@ pub enum ConfigError {
     InvalidDeploymentProfile,
     #[error("network gateway realization must be `enabled` or `disabled`")]
     InvalidNetworkGatewayRealization,
+    #[error("testlab bootstrap flavors must be `enabled` or `disabled`")]
+    InvalidTestlabBootstrapFlavors,
     #[error(
         "PostgreSQL database backend is strictly required for the Kubernetes deployment profile; SQLite is rejected"
     )]
@@ -144,6 +146,7 @@ struct PartialConfig {
     database_url: Option<String>,
     deployment_profile: Option<String>,
     network_gateway_realization: Option<String>,
+    testlab_bootstrap_flavors: Option<String>,
     log_format: Option<String>,
     log_filter: Option<String>,
     provider: Option<String>,
@@ -172,6 +175,7 @@ struct FileConfig {
     database_backend: Option<String>,
     database_url: Option<String>,
     deployment_profile: Option<String>,
+    testlab_bootstrap_flavors: Option<String>,
     log_format: Option<String>,
     log_filter: Option<String>,
     provider: Option<String>,
@@ -200,6 +204,7 @@ impl From<FileConfig> for PartialConfig {
             database_backend: file.database_backend,
             database_url: file.database_url,
             deployment_profile: file.deployment_profile,
+            testlab_bootstrap_flavors: file.testlab_bootstrap_flavors,
             log_format: file.log_format,
             log_filter: file.log_filter,
             provider: file.provider,
@@ -245,6 +250,9 @@ impl PartialConfig {
         }
         if other.network_gateway_realization.is_some() {
             self.network_gateway_realization = other.network_gateway_realization;
+        }
+        if other.testlab_bootstrap_flavors.is_some() {
+            self.testlab_bootstrap_flavors = other.testlab_bootstrap_flavors;
         }
         if other.log_format.is_some() {
             self.log_format = other.log_format;
@@ -314,6 +322,7 @@ impl PartialConfig {
                 environment,
                 "O3K_NETWORK_GATEWAY_REALIZATION",
             ),
+            testlab_bootstrap_flavors: value_from_env(environment, "O3K_TESTLAB_BOOTSTRAP_FLAVORS"),
             log_format: value_from_env(environment, "O3K_LOG_FORMAT"),
             log_filter: value_from_env(environment, "O3K_LOG_FILTER"),
             provider: value_from_env(environment, "O3K_PROVIDER"),
@@ -376,6 +385,9 @@ impl PartialConfig {
                 "--database-url" => result.database_url = Some(value("--database-url")?),
                 "--deployment-profile" | "--deployment-mode" => {
                     result.deployment_profile = Some(value(option)?)
+                }
+                "--testlab-bootstrap-flavors" => {
+                    result.testlab_bootstrap_flavors = Some(value("--testlab-bootstrap-flavors")?)
                 }
                 "--log-format" => result.log_format = Some(value("--log-format")?),
                 "--log-filter" => result.log_filter = Some(value("--log-filter")?),
@@ -600,6 +612,18 @@ impl PartialConfig {
             _ => return Err(ConfigError::InvalidNetworkGatewayRealization),
         };
 
+        let testlab_bootstrap_flavors = match self
+            .testlab_bootstrap_flavors
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "" | "disabled" => false,
+            "enabled" => true,
+            _ => return Err(ConfigError::InvalidTestlabBootstrapFlavors),
+        };
+
         let database_backend = match self
             .database_backend
             .as_deref()
@@ -633,6 +657,7 @@ impl PartialConfig {
             database_backend,
             deployment_profile,
             network_gateway_realization,
+            testlab_bootstrap_flavors,
             database_url: self.database_url.map(Secret),
             log_format,
             log_filter,
@@ -1166,6 +1191,81 @@ mod tests {
         assert!(matches!(
             result,
             Err(ConfigError::InvalidNetworkGatewayRealization)
+        ));
+    }
+
+    #[test]
+    fn unset_testlab_bootstrap_flavors_defaults_to_disabled()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let config = Config::from_sources(["o3kd".to_owned()], Vec::new())?;
+        assert!(!config.testlab_bootstrap_flavors);
+        Ok(())
+    }
+
+    #[test]
+    fn testlab_bootstrap_flavors_empty_and_disabled_values_are_disabled()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for value in ["", "disabled", "DISABLED"] {
+            let config = Config::from_sources(
+                ["o3kd".to_owned()],
+                env(&[("O3K_TESTLAB_BOOTSTRAP_FLAVORS", value)]),
+            )?;
+            assert!(!config.testlab_bootstrap_flavors, "value={value:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn testlab_bootstrap_flavors_enabled_value_activates_explicit_seed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let config = Config::from_sources(
+            ["o3kd".to_owned()],
+            env(&[("O3K_TESTLAB_BOOTSTRAP_FLAVORS", "enabled")]),
+        )?;
+        assert!(config.testlab_bootstrap_flavors);
+        Ok(())
+    }
+
+    #[test]
+    fn testlab_bootstrap_flavors_file_and_cli_precedence() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let path = PathBuf::from(format!(
+            "/tmp/o3k-config-test-{}-testlab-flavors.toml",
+            std::process::id()
+        ));
+        fs::write(&path, "testlab_bootstrap_flavors = 'enabled'\n")?;
+        let from_file = Config::from_sources(
+            [
+                "o3kd".to_owned(),
+                "--config".to_owned(),
+                path.display().to_string(),
+            ],
+            Vec::new(),
+        )?;
+        assert!(from_file.testlab_bootstrap_flavors);
+        let cli_override = Config::from_sources(
+            [
+                "o3kd".to_owned(),
+                "--config".to_owned(),
+                path.display().to_string(),
+                "--testlab-bootstrap-flavors=disabled".to_owned(),
+            ],
+            Vec::new(),
+        )?;
+        assert!(!cli_override.testlab_bootstrap_flavors);
+        let _ = fs::remove_file(&path);
+        Ok(())
+    }
+
+    #[test]
+    fn testlab_bootstrap_flavors_rejects_unknown_values() {
+        let result = Config::from_sources(
+            ["o3kd".to_owned()],
+            env(&[("O3K_TESTLAB_BOOTSTRAP_FLAVORS", "true")]),
+        );
+        assert!(matches!(
+            result,
+            Err(ConfigError::InvalidTestlabBootstrapFlavors)
         ));
     }
 }

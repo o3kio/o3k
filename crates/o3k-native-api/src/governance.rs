@@ -308,7 +308,7 @@ fn authorize(state: &NativeApiState, auth: &AuthContext, action: &str) -> bool {
             action: ActionId::new_unchecked("governance", action),
             resource_target: ResourceTarget::collection(
                 ResourceType::new_unchecked("governance", "governance"),
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         }),
         AuthorizationDecision::Allow

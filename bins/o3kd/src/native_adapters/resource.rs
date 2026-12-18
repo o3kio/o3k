@@ -1381,9 +1381,10 @@ impl ResourceApplication for GenericResourceApplication {
                 generation: 1,
             };
             let delegation = controller
-                .issue_parent_delegation(
+                .issue_parent_delegation_with_roles(
                     &context,
                     auth.principal().id().to_string(),
+                    auth.roles().to_vec(),
                     &parent_reference,
                 )
                 .map_err(|_| ResourceApplicationError::Unauthorized)?;
@@ -3177,9 +3178,10 @@ impl ResourceApplication for GenericResourceApplication {
                 generation: resource.generation,
             };
             let delegation = controller
-                .issue_parent_delegation(
+                .issue_parent_delegation_with_roles(
                     &context,
                     auth.principal().id().to_string(),
+                    auth.roles().to_vec(),
                     &parent_reference,
                 )
                 .map_err(|_| ResourceApplicationError::Unauthorized)?;

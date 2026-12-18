@@ -104,6 +104,10 @@ config:
   logFormat: json
   provider: agent
   publicCatalogUrl: ""
+  # Explicit TestLab-only flavor bootstrap (test.small/test.medium).
+  # Production and Early Access deployments must leave this disabled and
+  # create flavors through the tenant admin API.
+  testlabBootstrapFlavors: false
 
 # Health and readiness probes
 probes:

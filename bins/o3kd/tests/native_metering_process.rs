@@ -90,6 +90,10 @@ impl TokenIssuer for TestIssuer {
     }
 }
 
+fn project_scope(id: &str) -> OwnershipScope {
+    OwnershipScope::project(ScopeId::new_unchecked(id), None, None)
+}
+
 fn auth_context(scope_id: &str, scope_kind: ScopeKind, roles: &[&str]) -> AuthContext {
     AuthContext::new(
         Principal::User(UserPrincipal::new(
@@ -277,7 +281,12 @@ async fn metering_http_usage_journey_is_exact_and_replay_safe() -> TestResult {
 
     clock.set(BASE_MS);
     adapter
-        .observe_resource_state("compute_instance", scope, "server-1", "ACTIVE")
+        .observe_resource_state(
+            "compute_instance",
+            &project_scope(scope),
+            "server-1",
+            "ACTIVE",
+        )
         .await?;
 
     // The adapter evaluates queries at its own clock, so advance to the window
@@ -311,7 +320,12 @@ async fn metering_http_usage_journey_is_exact_and_replay_safe() -> TestResult {
     // SHUTOFF closes the interval; the identical query must not double count.
     clock.set(BASE_MS + HOUR_MS);
     adapter
-        .observe_resource_state("compute_instance", scope, "server-1", "SHUTOFF")
+        .observe_resource_state(
+            "compute_instance",
+            &project_scope(scope),
+            "server-1",
+            "SHUTOFF",
+        )
         .await?;
     let (status, body) = get(&app, &uri, Some("tenant-token")).await?;
     assert_eq!(status, StatusCode::OK);
@@ -324,7 +338,12 @@ async fn metering_http_usage_journey_is_exact_and_replay_safe() -> TestResult {
 
     // Replaying the close is an idempotent no-op through the real authority.
     adapter
-        .observe_resource_state("compute_instance", scope, "server-1", "SHUTOFF")
+        .observe_resource_state(
+            "compute_instance",
+            &project_scope(scope),
+            "server-1",
+            "SHUTOFF",
+        )
         .await?;
     let (status, body) = get(&app, &uri, Some("tenant-token")).await?;
     assert_eq!(status, StatusCode::OK);
@@ -346,13 +365,23 @@ async fn metering_http_usage_journey_is_exact_and_replay_safe() -> TestResult {
 async fn metering_http_adapter_refuses_undecodable_states() -> TestResult {
     let Runtime { adapter, .. } = build_runtime(BASE_MS).await?;
     let error = adapter
-        .observe_resource_state("compute_instance", "project-a", "server-1", "WOBBLING")
+        .observe_resource_state(
+            "compute_instance",
+            &project_scope("project-a"),
+            "server-1",
+            "WOBBLING",
+        )
         .await
         .expect_err("an unknown state must fail closed");
     assert!(matches!(error, o3k_kernel::KernelError::MeteringCorrupt(_)));
 
     adapter
-        .observe_resource_state("network_network", "project-a", "net-1", "ACTIVE")
+        .observe_resource_state(
+            "network_network",
+            &project_scope("project-a"),
+            "net-1",
+            "ACTIVE",
+        )
         .await
         .expect("a non-metered kind is a no-op");
     Ok(())

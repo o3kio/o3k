@@ -14,6 +14,9 @@
     "granularity": {
       "enum": ["hour", "day"]
     },
+    "scope_kind": {
+      "enum": ["project", "domain", "system"]
+    },
     "status": {
       "enum": ["complete", "partial", "unavailable"]
     },
@@ -87,6 +90,7 @@
       "additionalProperties": false,
       "required": [
         "scope",
+        "scope_kind",
         "meter_key",
         "unit",
         "aggregation",
@@ -102,6 +106,7 @@
       ],
       "properties": {
         "scope": { "type": "string", "minLength": 1 },
+        "scope_kind": { "$ref": "#/definitions/scope_kind" },
         "meter_key": { "type": "string", "minLength": 1 },
         "unit": { "$ref": "#/definitions/unit" },
         "aggregation": { "$ref": "#/definitions/aggregation" },

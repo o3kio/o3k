@@ -82,6 +82,7 @@ provider_installation {
 EOF
 
 O3K_BOOTSTRAP_PASSWORD="$password" \
+O3K_TESTLAB_BOOTSTRAP_FLAVORS=enabled \
 O3K_TOKEN_SIGNING_KEY="p13-5b-token-signing-key-012345678901234567890123" \
 O3K_CINDER_PASSWORD="$password" \
 O3K_CINDER_ENDPOINT="http://127.0.0.1:$port" \
@@ -111,6 +112,7 @@ restart_daemon() {
   wait "$pid" 2>/dev/null || true
   pid=""
   O3K_BOOTSTRAP_PASSWORD="$password" \
+  O3K_TESTLAB_BOOTSTRAP_FLAVORS=enabled \
   O3K_TOKEN_SIGNING_KEY="p13-5b-token-signing-key-012345678901234567890123" \
   O3K_CINDER_PASSWORD="$password" \
   O3K_CINDER_ENDPOINT="http://127.0.0.1:$port" \
@@ -558,6 +560,7 @@ pid=""
 # before reconstructing the same persisted store.
 sleep 1
 O3K_BOOTSTRAP_PASSWORD="$password" \
+O3K_TESTLAB_BOOTSTRAP_FLAVORS=enabled \
 O3K_TOKEN_SIGNING_KEY="p13-5b-token-signing-key-012345678901234567890123" \
 O3K_NETWORK_EXTERNAL_REALM_ID="$external_realm_id" \
 O3K_PUBLIC_POOL_CIDR="$external_pool_cidr" \
@@ -857,7 +860,7 @@ rm -f security-group.tf
 kill "$pid" 2>/dev/null || true
 wait "$pid" 2>/dev/null || true
 pid=""
-O3K_BOOTSTRAP_PASSWORD="$password" O3K_TOKEN_SIGNING_KEY="p13-5b-token-signing-key-012345678901234567890123" O3K_COMPATIBILITY_TRACE_PATH="$work_dir/trace.jsonl" \
+O3K_BOOTSTRAP_PASSWORD="$password" O3K_TESTLAB_BOOTSTRAP_FLAVORS=enabled O3K_TOKEN_SIGNING_KEY="p13-5b-token-signing-key-012345678901234567890123" O3K_COMPATIBILITY_TRACE_PATH="$work_dir/trace.jsonl" \
 O3K_LVM_VOLUME_GROUP="${O3K_LVM_VOLUME_GROUP:-}" O3K_LVM_THIN_POOL="${O3K_LVM_THIN_POOL:-}" O3K_LVM_PROVIDER_NAMESPACE="${O3K_LVM_PROVIDER_NAMESPACE:-}" \
   "$o3kd" --listen-addr "127.0.0.1:$port" --data-dir "$work_dir/data" >"$work_dir/o3kd.log" 2>&1 &
 pid=$!

@@ -170,6 +170,72 @@ Authorization happens before:
 A resource record that lacks required ownership metadata is invalid for a
 tenant-scoped operation and fails closed.
 
+## Tenant role model and per-action requirements
+
+The bounded Early Access tenant role model is explicit and intentionally
+small. Role names are compared case-insensitively and carry no meaning beyond
+the following policy inputs:
+
+- `reader` — may perform tenant read, list, show, detail, download, console
+  read, usage read, and quota read operations;
+- `member` — may perform ordinary tenant lifecycle mutations; implies
+  `reader`;
+- `admin` — may perform tenant administrative catalog mutations; implies
+  `member` and `reader`;
+- `operator` — a System-scope role, separate from the tenant hierarchy. A
+  `operator` role held at project scope does not satisfy `reader`, `member`, or
+  `admin`. At `System` scope, `operator` satisfies tenant role requirements so
+  an operator can act on System-scoped ownership exemptions, but the action's
+  required scope and ownership gates still apply.
+
+The hierarchy is bounded to `admin -> member -> reader` and `member -> reader`.
+The `service` role and other compatibility role names do not imply tenant
+roles. Role enforcement is policy-driven: each canonical kernel action policy
+declares `required_roles`, and the shared authorizer checks them with the role
+hierarchy after principal, scope, and ownership checks. `scope_gated_roles`
+remain exact System-gate checks and are not expanded through the tenant
+hierarchy. Role inputs for a token are re-derived from durable project role
+assignments when the identity snapshot is loaded or reloaded.
+
+Per-action role requirements in the current standard action inventory are:
+
+| Namespace | Required role | Actions |
+| --- | --- | --- |
+| `compute` | `reader` | `ListFlavors`, `ReadFlavor`, `ListServers`, `ReadServer`, `ReadConsole`, `ListKeypairs`, `ReadKeypair` |
+| `compute` | `member` | `CreateServer`, `DeleteServer`, `UpdateServer`, `StartServer`, `StopServer`, `RebootServer`, `ImportKeypair`, `DeleteKeypair` |
+| `compute` | `admin` | `CreateFlavor`, `DeleteFlavor` |
+| `image` | `reader` | `ListImages`, `ReadImage`, `DownloadImage` |
+| `image` | `member` | `CreateImage`, `UploadImage`, `DeleteImage` |
+| `network` | `reader` | `ListAddressAllocations`, `ListAddressPools`, `ListAddressRealms`, `ListEndpoints`, `ListExtensions`, `ListNetworks`, `ListPorts`, `ListRouterInterfaces`, `ListRouters`, `ListSecurityGroupRules`, `ListSecurityGroups`, `ListSubnets`, `ReadAddressAllocation`, `ReadAddressPool`, `ReadAddressRealm`, `ReadEndpoint`, `ReadNetwork`, `ReadPort`, `ReadRouter`, `ReadRouterInterface`, `ReadSecurityGroup`, `ReadSecurityGroupRule`, `ReadSubnet` |
+| `network` | `member` | `AllocateAddress`, `CreateAddressPool`, `CreateAddressRealm`, `CreateEndpoint`, `CreateNetwork`, `CreatePort`, `CreateRouter`, `CreateRouterInterface`, `CreateSecurityGroup`, `CreateSecurityGroupRule`, `CreateSubnet`, `DeleteAddressPool`, `DeleteAddressRealm`, `DeleteEndpoint`, `DeleteNetwork`, `DeletePort`, `DeleteRouter`, `DeleteRouterInterface`, `DeleteSecurityGroup`, `DeleteSecurityGroupRule`, `DeleteSubnet`, `ReleaseAddress`, `UpdateNetwork`, `UpdateSubnet` |
+| `volume` | `reader` | `ListVolumes`, `ReadVolume`, `ListVolumeAttachments`, `ReadVolumeAttachment` |
+| `volume` | `member` | `CreateVolume`, `DeleteVolume`, `AttachVolume`, `DetachVolume` |
+| `operation` | `reader` | `ReadOperation` |
+| `metering` | `reader` | `ReadUsage` |
+| `quota` | `reader` | `ReadQuota` (with the existing System-scope `operator` ownership exemption) |
+| `operator`, `governance`, `metering:ReadUsageAll` | `operator` | System-scoped administration/diagnostics actions; required scope is `System` |
+| `composition:ManageCloudProfile`, `building_block:ManageBuildingBlock`, `building_block:ReadBuildingBlock`, `topology:ManageTopology`, `quota:ManageQuota` | `operator` (scope-gated) | System-scoped administration actions; required scope is `System` |
+
+The following actions remain deliberately role-free within their existing
+scope, principal, and authentication gates:
+
+- `identity:IssueToken`, `identity:ValidateToken`, `identity:RevokeToken`;
+- `topology:ReadTopology` (any authenticated scope);
+- `building_block:EnrollBuildingBlock` (service principal);
+- `composition:ReadCloudProfile` (System scope);
+- `metering:ReadDefinitions` (any authenticated scope).
+
+All other actions in the standard inventory have no `required_roles` and remain
+governed by their declared scope, scope-gated roles, ownership, and principal
+rules. In particular, a `reader`-only principal cannot mutate tenant resources;
+a `member` can perform ordinary tenant mutations but cannot manage
+administrative catalog resources such as flavors unless an action explicitly
+requires only `member`; and flavor create/delete requires tenant `admin`.
+The project-scoped flavor compatibility deviation is recorded in SPEC-0009 and
+the compatibility matrix. A System-scope operator satisfies tenant role
+requirements at System scope, but ownership still blocks tenant-owned targets
+unless the action declares an explicit ownership exemption.
+
 ## Current OpenStack/Keystone compatibility resources
 
 The declared Keystone-compatible profile may expose:
@@ -230,12 +296,14 @@ user ID:    bootstrap-user
 user name:  admin
 project ID: eba29e2d-53de-461d-ae91-ede7402713cb
 project name: admin
-role ID:    member
-role name:  member
+role IDs/names: admin, member, reader, service
+bootstrap-user assignments: admin and member in the bootstrap project
 ```
 
 The duplicate user/project display name is intentional evidence that names and
-IDs are different concepts.
+IDs are different concepts. The seeded `admin` assignment satisfies `member`
+and `reader` through the bounded tenant role hierarchy; explicit `member` is
+retained for compatibility with existing clients and assertions.
 
 The bootstrap profile must not expose the password or signing key.
 
@@ -274,7 +342,7 @@ the canonical `AuthContext`, including:
 
 - safe token ID/digest;
 - principal/user ID;
-- effective project/scope ID;
+- typed effective scope (`Unscoped`, `Project(scope_id)`, or `System`);
 - role/policy inputs needed by the compatibility response;
 - authentication method;
 - issue/expiry timestamps;
@@ -291,12 +359,69 @@ Validation fails closed for:
 - expiry;
 - revocation where enabled;
 - malformed version;
-- missing required scope;
+- mismatched or unknown explicit scope discriminator, or a missing scope
+  discriminator outside the documented legacy no-claim compatibility shape;
 - disabled principal/project compatibility record;
+- a `System` token without a durable enabled `operator-console` assignment;
 - impossible role assignment;
 - unacceptable bounded clock skew.
 
 Responses must not disclose whether a user, project, role, or secret exists.
+
+## Typed token scope and the `system` sentinel
+
+Token scope is a typed O3K IAM value and is never inferred from an arbitrary
+project name or ID string:
+
+```text
+TokenScope
+  Unscoped
+  Project(scope_id)
+  System
+```
+
+Tokens issued by O3K always carry an explicit serialized scope discriminator
+(`unscoped`, `project`, or `system`). The `project` claim is present only for
+`Project` scope and must equal the project/scope ID:
+
+- `Unscoped` requires no `project` claim and produces no effective ownership
+  scope; unscoped tokens authenticate a subject for project discovery only and
+  never authorize an operation;
+- `Project(project_id)` requires a `project` claim naming an existing enabled
+  durable project row and an enabled user;
+- `System` requires no `project` claim, an enabled user, and an enabled durable
+  `operator-console` assignment. It is issued only by server-selected system
+  policy (the bounded federated system exchange/operator profile), never by
+  password project scope or by treating a project assignment as system
+  authority.
+
+Verification fails closed for any explicit scope/project mismatch (for example
+`system` plus a project, `project` without a project, or `unscoped` plus a
+project), unknown scope discriminator value, or failed durable
+identity/operator check.
+
+For compatibility with tokens issued before the explicit discriminator existed,
+verification also accepts a legacy no-claim shape: a token with no `scope`
+claim is interpreted as `Project(project_id)` when a `project` claim is present
+and `Unscoped` otherwise. A legacy token can never be interpreted as `System`,
+and the literal project ID or name `"system"` is an ordinary project scope that
+still requires a real enabled durable project row. This compatibility path has
+no token-format version or rejection cutoff in the current implementation:
+legacy tokens without a scope claim remain acceptable until they expire or the
+same durable user/project checks fail. A future versioned cutoff must be
+specified here with tests; until then, deployments that require immediate
+rejection of pre-discriminator tokens must enforce it outside this verification
+path (for example by shortening token lifetime or rejecting them at the edge).
+
+The compatibility token response preserves scope-specific shapes:
+
+- project-scoped: `project`, `roles`, and `catalog`;
+- unscoped: no `project`, `roles`, or `catalog`;
+- system-scoped: `system: {all: true}`, `roles: [operator]`, an empty catalog,
+  and the real user domain, with no synthetic `project` object.
+
+No code path may use the literal string `"system"` in a project position as a
+sentinel for System authority.
 
 ## Service identity and delegation
 
@@ -320,7 +445,10 @@ Examples include compute resolving image content, realizing a network port,
 reserving capacity, or orchestrating a volume attachment.
 
 The service principal does not replace the original user/scope and does not
-automatically grant administrator access.
+automatically grant administrator access. A signed parent delegation preserves
+the original actor's bounded tenant role inputs alongside the original actor
+and scope so downstream service work remains subject to the original role
+requirements; the calling service principal never adds tenant authority.
 
 In-process calls may pass the typed context directly.
 
@@ -490,8 +618,14 @@ Audit data excludes:
 - same-scope allowed path;
 - wrong-scope denial;
 - role/policy reduction;
+- tenant role hierarchy and per-role authorization matrix (`reader`, `member`,
+  `admin`, `operator`, no-role) across the standard action inventory;
+- reader-only mutation denial, member tenant mutation, and tenant-admin flavor
+  catalog management;
 - endpoint without policy declaration fails closed;
 - URL project/path mismatch;
+- typed token scope fail-closed checks and rejection of a project-scoped
+  `"system"` sentinel as System authority;
 - user plus service-principal dual context;
 - service principal cannot broaden user scope implicitly;
 - no cross-tenant existence disclosure through idempotency;
@@ -518,6 +652,8 @@ Audit data excludes:
 - application credentials;
 - trusts;
 - online key rotation without an accepted design;
-- system-scoped administration unless selected by a later profile;
+- broad Keystone domain/system administration or custom role definitions beyond
+  the bounded tenant role model and operator-console system profile defined
+  here;
 - public O3K-native service-registry API;
 - making this Cloud Kernel refactor a prerequisite for `v0.2.0-alpha.1`.

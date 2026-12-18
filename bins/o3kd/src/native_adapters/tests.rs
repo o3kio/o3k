@@ -2693,7 +2693,28 @@ mod native_governance_tests {
             panic!("test harness is sqlite-backed");
         };
         sqlite
-            .list_audit_events_page("system", None, 100)
+            .list_audit_events_page_query(&o3k_kernel::AuditQuery {
+                scope: OwnershipScope::new(
+                    ScopeId::new_unchecked("system"),
+                    ScopeKind::System,
+                    None,
+                    None,
+                ),
+                after_event_id: None,
+                event_id: None,
+                limit: 100,
+                service: None,
+                action: None,
+                outcome: None,
+                resource_type: None,
+                resource_id: None,
+                operation_id: None,
+                principal_id: None,
+                request_id: None,
+                audit_id: None,
+                from_timestamp: None,
+                until_timestamp: None,
+            })
             .await
             .expect("audit page")
             .items

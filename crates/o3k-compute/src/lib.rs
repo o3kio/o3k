@@ -891,6 +891,9 @@ pub struct ComputeService {
     config_drive_cleaner: Option<o3k_config_drive::ConfigDriveStore>,
     authorizer: Arc<dyn Authorizer>,
     audit_sink: Arc<dyn o3k_kernel::RequiredAuditPublisher>,
+    /// Bootstrap/TestLab flavor catalog. Empty by default in production
+    /// construction; the composition root and tests provide it explicitly.
+    bootstrap_flavors: Vec<Flavor>,
     /// Optional metering observer that projects each durably applied compute
     /// lifecycle state into O3K metering authority. Wired by the composition
     /// root; without it the projection is a no-op so existing tests and hosts
@@ -1024,6 +1027,7 @@ mod actions;
 mod attachments;
 mod construction;
 mod flavors;
+pub use flavors::testlab_bootstrap_flavors;
 mod keypairs;
 mod lifecycle;
 mod read;
@@ -7784,6 +7788,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn flavor_management_requires_tenant_admin_and_bootstrap_catalog_is_explicit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let service = service("flavor-roles").await?;
+        let reader_auth = test_compute_auth("proj-a", "user-reader", "reader");
+        let member_auth = test_compute_auth("proj-a", "user-member", "member");
+        let admin_auth = test_compute_auth("proj-a", "user-admin", "admin");
+
+        assert!(!service.flavors_for_auth(&reader_auth).await?.is_empty());
+        assert!(!service.flavors_for_auth(&member_auth).await?.is_empty());
+
+        for auth in [&reader_auth, &member_auth] {
+            assert!(matches!(
+                service
+                    .create_flavor_for_auth(auth, "member-flavor".to_owned(), 1, 512, 5)
+                    .await,
+                Err(ComputeError::Unauthorized)
+            ));
+        }
+        let created = service
+            .create_flavor_for_auth(&admin_auth, "admin-flavor".to_owned(), 1, 512, 5)
+            .await?;
+        assert_eq!(created.name, "admin-flavor");
+        for auth in [&reader_auth, &member_auth] {
+            assert!(matches!(
+                service.delete_flavor_for_auth(auth, created.id).await,
+                Err(ComputeError::Unauthorized)
+            ));
+        }
+        // Missing/foreign resource still conceals existence as NotFound after
+        // the caller's role requirement is satisfied.
+        assert!(matches!(
+            service
+                .delete_flavor_for_auth(&admin_auth, Uuid::from_u128(99))
+                .await,
+            Err(ComputeError::NotFound)
+        ));
+        assert!(matches!(
+            service
+                .flavor_for_auth(&reader_auth, Uuid::from_u128(99))
+                .await,
+            Err(ComputeError::NotFound)
+        ));
+        service
+            .delete_flavor_for_auth(&admin_auth, created.id)
+            .await?;
+
+        let path = PathBuf::from(format!(
+            "/tmp/o3k-compute-production-flavors-{}.sqlite",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let store = Arc::new(o3k_store::testkit::open_file(&path).await?);
+        let production = ComputeService::new(
+            store,
+            Arc::new(FakeComputeProvider::new()),
+            Arc::new(o3k_kernel::MemoryAuditSink::new()),
+        );
+        assert!(
+            production.flavors().is_empty(),
+            "production ComputeService::new must not synthesize TestLab flavors"
+        );
+        let explicit = production.with_bootstrap_flavors(testlab_bootstrap_flavors());
+        assert_eq!(explicit.flavors().len(), 2);
+        let _ = std::fs::remove_file(&path);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn canonical_native_create_replays_one_compute_operation()
     -> Result<(), Box<dyn std::error::Error>> {
         use o3k_store::DurableStore;
@@ -9110,14 +9182,14 @@ mod tests {
         async fn observe_resource_state(
             &self,
             kind: &str,
-            project_id: &str,
+            _scope: &o3k_kernel::OwnershipScope,
             resource_id: &str,
             observed_state: &str,
         ) -> Result<(), o3k_kernel::KernelError> {
             if let Ok(mut observed) = self.observed.lock() {
                 observed.push((
                     kind.to_owned(),
-                    project_id.to_owned(),
+                    _scope.id().as_str().to_owned(),
                     resource_id.to_owned(),
                     observed_state.to_owned(),
                 ));
@@ -9128,7 +9200,7 @@ mod tests {
         async fn observe_allocation(
             &self,
             _meter_key: &str,
-            _project_id: &str,
+            _scope: &o3k_kernel::OwnershipScope,
             _resource_id: &str,
             _quantity: u64,
             _consuming: bool,
@@ -9144,7 +9216,7 @@ mod tests {
         async fn observe_resource_state(
             &self,
             _kind: &str,
-            _project_id: &str,
+            _scope: &o3k_kernel::OwnershipScope,
             _resource_id: &str,
             _observed_state: &str,
         ) -> Result<(), o3k_kernel::KernelError> {
@@ -9156,7 +9228,7 @@ mod tests {
         async fn observe_allocation(
             &self,
             _meter_key: &str,
-            _project_id: &str,
+            _scope: &o3k_kernel::OwnershipScope,
             _resource_id: &str,
             _quantity: u64,
             _consuming: bool,

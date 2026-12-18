@@ -18,7 +18,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use o3k_kernel::{
     Clock, KernelError, LifecycleMeteringObserver, METER_CATALOG, MeterObservation,
-    MeteringRepository,
+    MeteringRepository, OwnershipScope,
 };
 use o3k_native_api::metering::{
     MeterDefinitionView, MeterDefinitionsPage, MeteringError, MeteringReader, encode_cursor,
@@ -136,7 +136,7 @@ impl MeteringAdapter {
     async fn record(
         &self,
         meter_key: &str,
-        scope: &str,
+        scope: &OwnershipScope,
         resource_id: &str,
         quantity: u64,
         consuming: bool,
@@ -144,7 +144,7 @@ impl MeteringAdapter {
         self.store
             .record_observation(&MeterObservation {
                 meter_key: meter_key.to_owned(),
-                scope: scope.to_owned(),
+                scope: scope.clone(),
                 resource_id: resource_id.to_owned(),
                 quantity,
                 consuming,
@@ -218,7 +218,7 @@ impl LifecycleMeteringObserver for MeteringAdapter {
     async fn observe_resource_state(
         &self,
         kind: &str,
-        project_id: &str,
+        scope: &OwnershipScope,
         resource_id: &str,
         observed_state: &str,
     ) -> Result<(), KernelError> {
@@ -232,7 +232,7 @@ impl LifecycleMeteringObserver for MeteringAdapter {
         })?;
         self.record(
             COMPUTE_INSTANCE_METER,
-            project_id,
+            scope,
             resource_id,
             if consuming { 1 } else { 0 },
             consuming,
@@ -243,14 +243,14 @@ impl LifecycleMeteringObserver for MeteringAdapter {
     async fn observe_allocation(
         &self,
         meter_key: &str,
-        project_id: &str,
+        scope: &OwnershipScope,
         resource_id: &str,
         quantity: u64,
         consuming: bool,
     ) -> Result<(), KernelError> {
         self.record(
             meter_key,
-            project_id,
+            scope,
             resource_id,
             if consuming { quantity } else { 0 },
             consuming,
@@ -300,9 +300,13 @@ mod tests {
         (adapter, clock, store)
     }
 
+    fn project_scope(id: &str) -> OwnershipScope {
+        OwnershipScope::project(o3k_kernel::ScopeId::new_unchecked(id), None, None)
+    }
+
     fn query(scope: &str, meter_key: &str, start_ms: i64, end_ms: i64) -> UsageQuery {
         UsageQuery {
-            scope: scope.to_owned(),
+            scope: project_scope(scope),
             meter_keys: vec![meter_key.to_owned()],
             start_ms,
             end_ms,
@@ -345,7 +349,12 @@ mod tests {
     async fn unknown_state_is_corrupt_and_never_silently_idle() {
         let (adapter, _clock, _store) = build_adapter(0).await;
         let error = adapter
-            .observe_resource_state("compute_instance", "project-a", "server-1", "WOBBLING")
+            .observe_resource_state(
+                "compute_instance",
+                &project_scope("project-a"),
+                "server-1",
+                "WOBBLING",
+            )
             .await
             .expect_err("an unknown state must fail closed");
         assert!(matches!(error, KernelError::MeteringCorrupt(_)));
@@ -355,7 +364,12 @@ mod tests {
     async fn non_metered_kind_is_a_no_op() {
         let (adapter, _clock, store) = build_adapter(0).await;
         adapter
-            .observe_resource_state("network_network", "project-a", "net-1", "ACTIVE")
+            .observe_resource_state(
+                "network_network",
+                &project_scope("project-a"),
+                "net-1",
+                "ACTIVE",
+            )
             .await
             .expect("a non-metered kind is a no-op");
         let report = store
@@ -406,7 +420,7 @@ mod tests {
         adapter
             .observe_allocation(
                 VOLUME_ALLOCATION_METER,
-                "project-a",
+                &project_scope("project-a"),
                 "vol-1",
                 1_000_000,
                 true,
@@ -417,7 +431,7 @@ mod tests {
         adapter
             .observe_allocation(
                 VOLUME_ALLOCATION_METER,
-                "project-a",
+                &project_scope("project-a"),
                 "vol-1",
                 1_000_000,
                 false,
@@ -442,22 +456,42 @@ mod tests {
 
         clock.set(BASE);
         adapter
-            .observe_resource_state("compute_instance", "project-a", "server-1", "ACTIVE")
+            .observe_resource_state(
+                "compute_instance",
+                &project_scope("project-a"),
+                "server-1",
+                "ACTIVE",
+            )
             .await
             .expect("active");
         clock.set(BASE + HOUR);
         adapter
-            .observe_resource_state("compute_instance", "project-a", "server-1", "SHUTOFF")
+            .observe_resource_state(
+                "compute_instance",
+                &project_scope("project-a"),
+                "server-1",
+                "SHUTOFF",
+            )
             .await
             .expect("shutoff");
         clock.set(BASE + 2 * HOUR);
         adapter
-            .observe_resource_state("compute_instance", "project-a", "server-1", "ACTIVE")
+            .observe_resource_state(
+                "compute_instance",
+                &project_scope("project-a"),
+                "server-1",
+                "ACTIVE",
+            )
             .await
             .expect("active again");
         clock.set(BASE + 3 * HOUR);
         adapter
-            .observe_resource_state("compute_instance", "project-a", "server-1", "DELETED")
+            .observe_resource_state(
+                "compute_instance",
+                &project_scope("project-a"),
+                "server-1",
+                "DELETED",
+            )
             .await
             .expect("deleted");
 
@@ -483,7 +517,12 @@ mod tests {
         // Replaying the terminal delete is an idempotent close, never a re-open
         // and never a second accrual.
         adapter
-            .observe_resource_state("compute_instance", "project-a", "server-1", "DELETED")
+            .observe_resource_state(
+                "compute_instance",
+                &project_scope("project-a"),
+                "server-1",
+                "DELETED",
+            )
             .await
             .expect("replay deleted");
         let replay = store

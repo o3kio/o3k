@@ -24,7 +24,7 @@ pub(super) fn authorize_collection(
             action,
             resource_target: ResourceTarget::collection(
                 resource_type,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         })
         .is_allowed()
@@ -55,7 +55,7 @@ pub(super) fn authorize_instance(
             resource_target: ResourceTarget::instance(
                 resource_type,
                 resource_id,
-                Some(auth.effective_scope().id().clone()),
+                Some(auth.effective_scope().clone()),
             ),
         })
         .is_allowed()

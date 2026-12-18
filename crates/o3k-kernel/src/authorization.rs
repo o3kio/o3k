@@ -205,6 +205,9 @@ impl StandardActionSpec {
 const USER: &[PrincipalKind] = &[PrincipalKind::User];
 const SERVICE: &[PrincipalKind] = &[PrincipalKind::Service];
 const USER_SERVICE: &[PrincipalKind] = &[PrincipalKind::User, PrincipalKind::Service];
+const READER: &[&str] = &["reader"];
+const MEMBER: &[&str] = &["member"];
+const ADMIN: &[&str] = &["admin"];
 const OPERATOR: &[&str] = &["operator"];
 const ANY_SCOPE: ScopeRequirement = ScopeRequirement::Any;
 const SYSTEM_SCOPE: ScopeRequirement = ScopeRequirement::Exact(ScopeKind::System);
@@ -281,28 +284,29 @@ const SYSTEM_NAMESPACE_RULES: &[SystemNamespaceRule] = &[
 /// standard policy data.
 #[rustfmt::skip]
 const STANDARD_ACTION_SPECS: &[StandardActionSpec] = &[
+    act("audit", "ReadAudit", "audit", "event", USER_SERVICE, true, ANY_SCOPE, &[], READER),
     act("building_block", "EnrollBuildingBlock", "building_block", "building_block", SERVICE, false, ANY_SCOPE, &[], &[]),
     act("building_block", "ManageBuildingBlock", "building_block", "building_block", USER_SERVICE, false, SYSTEM_SCOPE, OPERATOR, &[]),
     act("building_block", "ReadBuildingBlock", "building_block", "building_block", USER_SERVICE, false, SYSTEM_SCOPE, OPERATOR, &[]),
     act("composition", "ManageCloudProfile", "composition", "cloud_profile", USER_SERVICE, false, SYSTEM_SCOPE, OPERATOR, &[]),
     act("composition", "ReadCloudProfile", "composition", "cloud_profile", USER_SERVICE, false, SYSTEM_SCOPE, &[], &[]),
-    act("compute", "CreateFlavor", "compute", "flavor", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("compute", "CreateServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("compute", "DeleteFlavor", "compute", "flavor", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("compute", "DeleteKeypair", "compute", "keypair", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("compute", "DeleteServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("compute", "ImportKeypair", "compute", "keypair", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("compute", "ListFlavors", "compute", "flavor", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("compute", "ListKeypairs", "compute", "keypair", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("compute", "ListServers", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("compute", "ReadConsole", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("compute", "ReadFlavor", "compute", "flavor", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("compute", "ReadKeypair", "compute", "keypair", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("compute", "ReadServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("compute", "RebootServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("compute", "StartServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("compute", "StopServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("compute", "UpdateServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("compute", "CreateFlavor", "compute", "flavor", USER_SERVICE, true, ANY_SCOPE, &[], ADMIN),
+    act("compute", "CreateServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("compute", "DeleteFlavor", "compute", "flavor", USER_SERVICE, true, ANY_SCOPE, &[], ADMIN),
+    act("compute", "DeleteKeypair", "compute", "keypair", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("compute", "DeleteServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("compute", "ImportKeypair", "compute", "keypair", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("compute", "ListFlavors", "compute", "flavor", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("compute", "ListKeypairs", "compute", "keypair", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("compute", "ListServers", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("compute", "ReadConsole", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("compute", "ReadFlavor", "compute", "flavor", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("compute", "ReadKeypair", "compute", "keypair", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("compute", "ReadServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("compute", "RebootServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("compute", "StartServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("compute", "StopServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("compute", "UpdateServer", "compute", "server", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
     act("governance", "DisableIdentity", "governance", "governance", USER, false, SYSTEM_SCOPE, &[], OPERATOR),
     act("governance", "IssueProjectToken", "governance", "governance", USER, false, SYSTEM_SCOPE, &[], OPERATOR),
     act("governance", "ManageAssignment", "governance", "governance", USER, false, SYSTEM_SCOPE, &[], OPERATOR),
@@ -314,77 +318,77 @@ const STANDARD_ACTION_SPECS: &[StandardActionSpec] = &[
     act("identity", "IssueToken", "identity", "token", USER_SERVICE, false, ANY_SCOPE, &[], &[]),
     act("identity", "RevokeToken", "identity", "token", USER_SERVICE, false, ANY_SCOPE, &[], &[]),
     act("identity", "ValidateToken", "identity", "token", USER_SERVICE, false, ANY_SCOPE, &[], &[]),
-    act("image", "CreateImage", "image", "image", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("image", "DeleteImage", "image", "image", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("image", "DownloadImage", "image", "image", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("image", "ListImages", "image", "image", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("image", "ReadImage", "image", "image", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("image", "UploadImage", "image", "image", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("image", "CreateImage", "image", "image", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("image", "DeleteImage", "image", "image", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("image", "DownloadImage", "image", "image", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("image", "ListImages", "image", "image", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("image", "ReadImage", "image", "image", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("image", "UploadImage", "image", "image", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
     act("metering", "ReadDefinitions", "metering", "definitions", USER, false, ANY_SCOPE, &[], &[]),
-    act("metering", "ReadUsage", "metering", "usage", USER, true, ANY_SCOPE, &[], &[]),
+    act("metering", "ReadUsage", "metering", "usage", USER, true, ANY_SCOPE, &[], READER),
     act("metering", "ReadUsageAll", "metering", "usage", USER, false, SYSTEM_SCOPE, &[], OPERATOR),
-    act("network", "AllocateAddress", "network", "floating_ip", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "CreateAddressPool", "network", "address_pool", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "CreateAddressRealm", "network", "address_realm", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "CreateEndpoint", "network", "endpoint", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "CreateNetwork", "network", "network", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "CreatePort", "network", "port", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "CreateRouter", "network", "router", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "CreateRouterInterface", "network", "router_interface", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "CreateSecurityGroup", "network", "security_group", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "CreateSecurityGroupRule", "network", "security_group_rule", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "CreateSubnet", "network", "subnet", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "DeleteAddressPool", "network", "address_pool", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "DeleteAddressRealm", "network", "address_realm", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "DeleteEndpoint", "network", "endpoint", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "DeleteNetwork", "network", "network", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "DeletePort", "network", "port", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "DeleteRouter", "network", "router", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "DeleteRouterInterface", "network", "router_interface", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "DeleteSecurityGroup", "network", "security_group", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "DeleteSecurityGroupRule", "network", "security_group_rule", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "DeleteSubnet", "network", "subnet", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ListAddressAllocations", "network", "floating_ip", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ListAddressPools", "network", "address_pool", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ListAddressRealms", "network", "address_realm", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ListEndpoints", "network", "endpoint", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ListExtensions", "network", "extension", USER_SERVICE, false, ANY_SCOPE, &[], &[]),
-    act("network", "ListNetworks", "network", "network", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ListPorts", "network", "port", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ListRouterInterfaces", "network", "router_interface", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ListRouters", "network", "router", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ListSecurityGroupRules", "network", "security_group_rule", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ListSecurityGroups", "network", "security_group", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ListSubnets", "network", "subnet", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ReadAddressAllocation", "network", "floating_ip", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ReadAddressPool", "network", "address_pool", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ReadAddressRealm", "network", "address_realm", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ReadEndpoint", "network", "endpoint", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ReadNetwork", "network", "network", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ReadPort", "network", "port", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ReadRouter", "network", "router", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ReadRouterInterface", "network", "router_interface", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ReadSecurityGroup", "network", "security_group", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ReadSecurityGroupRule", "network", "security_group_rule", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ReadSubnet", "network", "subnet", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "ReleaseAddress", "network", "floating_ip", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "UpdateNetwork", "network", "network", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("network", "UpdateSubnet", "network", "subnet", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("operation", "ReadOperation", "operation", "operation", USER_SERVICE, false, ANY_SCOPE, &[], &[]),
+    act("network", "AllocateAddress", "network", "floating_ip", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "CreateAddressPool", "network", "address_pool", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "CreateAddressRealm", "network", "address_realm", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "CreateEndpoint", "network", "endpoint", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "CreateNetwork", "network", "network", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "CreatePort", "network", "port", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "CreateRouter", "network", "router", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "CreateRouterInterface", "network", "router_interface", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "CreateSecurityGroup", "network", "security_group", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "CreateSecurityGroupRule", "network", "security_group_rule", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "CreateSubnet", "network", "subnet", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "DeleteAddressPool", "network", "address_pool", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "DeleteAddressRealm", "network", "address_realm", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "DeleteEndpoint", "network", "endpoint", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "DeleteNetwork", "network", "network", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "DeletePort", "network", "port", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "DeleteRouter", "network", "router", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "DeleteRouterInterface", "network", "router_interface", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "DeleteSecurityGroup", "network", "security_group", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "DeleteSecurityGroupRule", "network", "security_group_rule", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "DeleteSubnet", "network", "subnet", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "ListAddressAllocations", "network", "floating_ip", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ListAddressPools", "network", "address_pool", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ListAddressRealms", "network", "address_realm", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ListEndpoints", "network", "endpoint", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ListExtensions", "network", "extension", USER_SERVICE, false, ANY_SCOPE, &[], READER),
+    act("network", "ListNetworks", "network", "network", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ListPorts", "network", "port", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ListRouterInterfaces", "network", "router_interface", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ListRouters", "network", "router", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ListSecurityGroupRules", "network", "security_group_rule", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ListSecurityGroups", "network", "security_group", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ListSubnets", "network", "subnet", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ReadAddressAllocation", "network", "floating_ip", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ReadAddressPool", "network", "address_pool", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ReadAddressRealm", "network", "address_realm", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ReadEndpoint", "network", "endpoint", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ReadNetwork", "network", "network", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ReadPort", "network", "port", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ReadRouter", "network", "router", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ReadRouterInterface", "network", "router_interface", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ReadSecurityGroup", "network", "security_group", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ReadSecurityGroupRule", "network", "security_group_rule", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ReadSubnet", "network", "subnet", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("network", "ReleaseAddress", "network", "floating_ip", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "UpdateNetwork", "network", "network", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("network", "UpdateSubnet", "network", "subnet", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("operation", "ReadOperation", "operation", "operation", USER_SERVICE, false, ANY_SCOPE, &[], READER),
     act("operator", "ReadDiagnostics", "operator", "diagnostics", USER, false, SYSTEM_SCOPE, &[], OPERATOR),
     act("operator", "ReadProfile", "operator", "profile", USER, false, SYSTEM_SCOPE, &[], OPERATOR),
     act("quota", "ManageQuota", "quota", "quota", USER_SERVICE, false, SYSTEM_SCOPE, OPERATOR, &[]),
-    act("quota", "ReadQuota", "quota", "quota", USER_SERVICE, true, ANY_SCOPE, &[], &[]).with_ownership_exemption(ScopeKind::System, "operator"),
+    act("quota", "ReadQuota", "quota", "quota", USER_SERVICE, true, ANY_SCOPE, &[], READER).with_ownership_exemption(ScopeKind::System, "operator"),
     act("topology", "ManageTopology", "topology", "failure_domain", USER_SERVICE, false, SYSTEM_SCOPE, OPERATOR, &[]),
     act("topology", "ReadTopology", "topology", "failure_domain", USER_SERVICE, false, ANY_SCOPE, &[], &[]),
-    act("volume", "AttachVolume", "volume", "volume_attachment", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("volume", "CreateVolume", "volume", "volume", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("volume", "DeleteVolume", "volume", "volume", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("volume", "DetachVolume", "volume", "volume_attachment", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("volume", "ListVolumeAttachments", "volume", "volume_attachment", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("volume", "ListVolumes", "volume", "volume", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("volume", "ReadVolume", "volume", "volume", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
-    act("volume", "ReadVolumeAttachment", "volume", "volume_attachment", USER_SERVICE, true, ANY_SCOPE, &[], &[]),
+    act("volume", "AttachVolume", "volume", "volume_attachment", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("volume", "CreateVolume", "volume", "volume", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("volume", "DeleteVolume", "volume", "volume", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("volume", "DetachVolume", "volume", "volume_attachment", USER_SERVICE, true, ANY_SCOPE, &[], MEMBER),
+    act("volume", "ListVolumeAttachments", "volume", "volume_attachment", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("volume", "ListVolumes", "volume", "volume", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("volume", "ReadVolume", "volume", "volume", USER_SERVICE, true, ANY_SCOPE, &[], READER),
+    act("volume", "ReadVolumeAttachment", "volume", "volume_attachment", USER_SERVICE, true, ANY_SCOPE, &[], READER),
 ];
 
 /// Default Cloud Kernel static authorizer implementing fail-closed policy evaluation.
@@ -493,10 +497,12 @@ impl StaticAuthorizer {
                 .as_ref()
                 .is_some_and(|exemption| exemption.applies(request.auth_context));
             if !exempt {
-                let caller_scope_id = request.auth_context.effective_scope().id();
+                let caller_scope = request.auth_context.effective_scope();
                 match request.resource_target.owner_scope() {
                     Some(target_scope) => {
-                        if target_scope != caller_scope_id {
+                        if target_scope.id() != caller_scope.id()
+                            || target_scope.kind() != caller_scope.kind()
+                        {
                             return AuthorizationDecision::Deny {
                                 reason: DecisionReason::ScopeMismatch,
                             };
@@ -513,7 +519,7 @@ impl StaticAuthorizer {
 
         // 6. Validate required roles if any
         for required_role in &policy.required_roles {
-            if !request.auth_context.has_role(required_role) {
+            if !request.auth_context.satisfies_role(required_role) {
                 return AuthorizationDecision::Deny {
                     reason: DecisionReason::UnauthorizedRole,
                 };
@@ -891,7 +897,7 @@ mod tests {
     fn standard_inventory_is_valid_and_complete() -> Result<(), KernelError> {
         let authorizer = StaticAuthorizer::try_standard()?;
         let capabilities = authorizer.capabilities();
-        assert_eq!(STANDARD_ACTION_SPECS.len(), 104);
+        assert_eq!(STANDARD_ACTION_SPECS.len(), 105);
         assert_eq!(capabilities.len(), STANDARD_ACTION_SPECS.len());
         let mut action_ids = std::collections::HashSet::new();
         for policy in &capabilities {
@@ -905,7 +911,7 @@ mod tests {
             assert_eq!(canonical_resource_type, policy.expected_resource_type);
             assert!(action_ids.insert(policy.action.as_str()));
         }
-        assert_eq!(action_ids.len(), 104);
+        assert_eq!(action_ids.len(), 105);
         assert_eq!(
             capabilities
                 .iter()
@@ -932,9 +938,306 @@ mod tests {
                 .iter()
                 .filter(|policy| !policy.required_roles.is_empty())
                 .count(),
-            11
+            93
         );
         assert_eq!(StaticAuthorizer::standard().capabilities(), capabilities);
+        Ok(())
+    }
+
+    fn role_context(scope: OwnershipScope, roles: &[&str]) -> AuthContext {
+        AuthContext::new(
+            Principal::User(UserPrincipal::new(
+                PrincipalId::new_unchecked("usr-role"),
+                "test-role-user",
+                Some("default".to_owned()),
+            )),
+            scope,
+            roles.iter().map(|role| (*role).to_owned()).collect(),
+            ISSUED_AT,
+            EXPIRES_AT,
+            "audit-role",
+            "req-role",
+            None,
+        )
+    }
+
+    fn decision_for(
+        authorizer: &StaticAuthorizer,
+        context: &AuthContext,
+        namespace: &str,
+        action: &str,
+        resource_namespace: &str,
+        resource: &str,
+        owner: &str,
+    ) -> Result<AuthorizationDecision, KernelError> {
+        let request = AuthorizationRequest {
+            auth_context: context,
+            action: ActionId::new(namespace, action)?,
+            resource_target: ResourceTarget::collection(
+                ResourceType::new(resource_namespace, resource)?,
+                Some(if owner == "system" {
+                    OwnershipScope::new(
+                        ScopeId::new_unchecked("system"),
+                        ScopeKind::System,
+                        Some("System".to_owned()),
+                        None,
+                    )
+                } else {
+                    OwnershipScope::project(ScopeId::new_unchecked(owner), None, None)
+                }),
+            ),
+        };
+        Ok(authorizer.authorize_at(&request, NOW))
+    }
+
+    #[test]
+    fn tenant_role_hierarchy_is_bounded_and_applies_to_required_roles() -> Result<(), KernelError> {
+        let project = OwnershipScope::project(
+            ScopeId::new_unchecked(OWN_SCOPE),
+            Some("test-project".to_owned()),
+            Some("default".to_owned()),
+        );
+        let reader = role_context(project.clone(), &["reader"]);
+        let member = role_context(project.clone(), &["member"]);
+        let admin = role_context(project.clone(), &["admin"]);
+        let operator = role_context(project, &["operator"]);
+
+        assert!(reader.satisfies_role("reader"));
+        assert!(!reader.satisfies_role("member"));
+        assert!(!reader.satisfies_role("admin"));
+        assert!(member.satisfies_role("reader"));
+        assert!(member.satisfies_role("member"));
+        assert!(!member.satisfies_role("admin"));
+        assert!(admin.satisfies_role("reader"));
+        assert!(admin.satisfies_role("member"));
+        assert!(admin.satisfies_role("admin"));
+        assert!(!operator.satisfies_role("reader"));
+        assert!(!operator.satisfies_role("member"));
+        assert!(!operator.satisfies_role("admin"));
+
+        let system_operator = matrix_system_context(vec!["operator".to_owned()]);
+        assert!(system_operator.satisfies_role("reader"));
+        assert!(system_operator.satisfies_role("member"));
+        assert!(system_operator.satisfies_role("admin"));
+        Ok(())
+    }
+
+    #[test]
+    fn reader_only_principal_can_read_but_cannot_mutate() -> Result<(), KernelError> {
+        let authorizer = StaticAuthorizer::standard();
+        let reader = role_context(
+            OwnershipScope::project(
+                ScopeId::new_unchecked(OWN_SCOPE),
+                Some("test-project".to_owned()),
+                Some("default".to_owned()),
+            ),
+            &["reader"],
+        );
+        for (namespace, action, resource_namespace, resource) in [
+            ("compute", "ListServers", "compute", "server"),
+            ("compute", "ReadFlavor", "compute", "flavor"),
+            ("image", "ListImages", "image", "image"),
+            ("network", "ListNetworks", "network", "network"),
+            ("network", "ReadSubnet", "network", "subnet"),
+            ("volume", "ListVolumes", "volume", "volume"),
+            ("metering", "ReadUsage", "metering", "usage"),
+            ("quota", "ReadQuota", "quota", "quota"),
+        ] {
+            assert_eq!(
+                decision_for(
+                    &authorizer,
+                    &reader,
+                    namespace,
+                    action,
+                    resource_namespace,
+                    resource,
+                    OWN_SCOPE,
+                )?,
+                AuthorizationDecision::Allow,
+                "reader should be allowed {namespace}:{action}"
+            );
+        }
+        for (namespace, action, resource_namespace, resource) in [
+            ("compute", "CreateServer", "compute", "server"),
+            ("compute", "CreateFlavor", "compute", "flavor"),
+            ("image", "UploadImage", "image", "image"),
+            ("network", "DeleteNetwork", "network", "network"),
+            ("volume", "DeleteVolume", "volume", "volume"),
+        ] {
+            assert_eq!(
+                decision_for(
+                    &authorizer,
+                    &reader,
+                    namespace,
+                    action,
+                    resource_namespace,
+                    resource,
+                    OWN_SCOPE,
+                )?,
+                AuthorizationDecision::Deny {
+                    reason: DecisionReason::UnauthorizedRole,
+                },
+                "reader must not mutate {namespace}:{action}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn member_mutates_tenant_resources_but_cannot_manage_flavors() -> Result<(), KernelError> {
+        let authorizer = StaticAuthorizer::standard();
+        let member = role_context(
+            OwnershipScope::project(
+                ScopeId::new_unchecked(OWN_SCOPE),
+                Some("test-project".to_owned()),
+                Some("default".to_owned()),
+            ),
+            &["member"],
+        );
+        for (namespace, action, resource_namespace, resource) in [
+            ("compute", "CreateServer", "compute", "server"),
+            ("compute", "DeleteKeypair", "compute", "keypair"),
+            ("image", "UploadImage", "image", "image"),
+            ("network", "DeleteNetwork", "network", "network"),
+            ("volume", "DeleteVolume", "volume", "volume"),
+            ("compute", "ListServers", "compute", "server"),
+        ] {
+            assert_eq!(
+                decision_for(
+                    &authorizer,
+                    &member,
+                    namespace,
+                    action,
+                    resource_namespace,
+                    resource,
+                    OWN_SCOPE,
+                )?,
+                AuthorizationDecision::Allow,
+                "member should be allowed {namespace}:{action}"
+            );
+        }
+        for (action, resource) in [("CreateFlavor", "flavor"), ("DeleteFlavor", "flavor")] {
+            assert_eq!(
+                decision_for(
+                    &authorizer,
+                    &member,
+                    "compute",
+                    action,
+                    "compute",
+                    resource,
+                    OWN_SCOPE,
+                )?,
+                AuthorizationDecision::Deny {
+                    reason: DecisionReason::UnauthorizedRole,
+                },
+                "member must not manage flavors via {action}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tenant_admin_can_manage_flavors_and_implies_member_and_reader() -> Result<(), KernelError> {
+        let authorizer = StaticAuthorizer::standard();
+        let admin = role_context(
+            OwnershipScope::project(
+                ScopeId::new_unchecked(OWN_SCOPE),
+                Some("test-project".to_owned()),
+                Some("default".to_owned()),
+            ),
+            &["admin"],
+        );
+        for (namespace, action, resource_namespace, resource) in [
+            ("compute", "CreateFlavor", "compute", "flavor"),
+            ("compute", "DeleteFlavor", "compute", "flavor"),
+            ("compute", "CreateServer", "compute", "server"),
+            ("compute", "ListServers", "compute", "server"),
+            ("network", "DeleteNetwork", "network", "network"),
+            ("volume", "ReadVolume", "volume", "volume"),
+        ] {
+            assert_eq!(
+                decision_for(
+                    &authorizer,
+                    &admin,
+                    namespace,
+                    action,
+                    resource_namespace,
+                    resource,
+                    OWN_SCOPE,
+                )?,
+                AuthorizationDecision::Allow,
+                "admin should be allowed {namespace}:{action}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn project_operator_role_does_not_grant_tenant_roles() -> Result<(), KernelError> {
+        let authorizer = StaticAuthorizer::standard();
+        let project_operator = role_context(
+            OwnershipScope::project(
+                ScopeId::new_unchecked(OWN_SCOPE),
+                Some("test-project".to_owned()),
+                Some("default".to_owned()),
+            ),
+            &["operator"],
+        );
+        for (namespace, action, resource_namespace, resource) in [
+            ("compute", "ListServers", "compute", "server"),
+            ("compute", "CreateServer", "compute", "server"),
+            ("network", "ListNetworks", "network", "network"),
+        ] {
+            assert_eq!(
+                decision_for(
+                    &authorizer,
+                    &project_operator,
+                    namespace,
+                    action,
+                    resource_namespace,
+                    resource,
+                    OWN_SCOPE,
+                )?,
+                AuthorizationDecision::Deny {
+                    reason: DecisionReason::UnauthorizedRole,
+                },
+                "project-scope operator must not satisfy {namespace}:{action}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn system_operator_satisfies_tenant_roles_only_with_scope_and_ownership_gates()
+    -> Result<(), KernelError> {
+        let authorizer = StaticAuthorizer::standard();
+        let system_operator = matrix_system_context(vec!["operator".to_owned()]);
+        assert_eq!(
+            decision_for(
+                &authorizer,
+                &system_operator,
+                "quota",
+                "ReadQuota",
+                "quota",
+                "quota",
+                "system",
+            )?,
+            AuthorizationDecision::Allow
+        );
+        assert_eq!(
+            decision_for(
+                &authorizer,
+                &system_operator,
+                "compute",
+                "ListServers",
+                "compute",
+                "server",
+                OWN_SCOPE,
+            )?,
+            AuthorizationDecision::Deny {
+                reason: DecisionReason::ScopeMismatch,
+            }
+        );
         Ok(())
     }
 
@@ -1036,7 +1339,11 @@ mod tests {
             );
             let target = ResourceTarget::collection(
                 ResourceType::new(namespace, resource_name)?,
-                Some(ScopeId::new_unchecked("proj-1")),
+                Some(OwnershipScope::project(
+                    ScopeId::new_unchecked("proj-1"),
+                    None,
+                    None,
+                )),
             );
             let mut project = matrix_user_context("proj-1");
             project = AuthContext::new(
@@ -1125,7 +1432,9 @@ mod tests {
     fn build_matrix_context(spec: &MatrixContextSpec) -> Result<AuthContext, KernelError> {
         let roles = match spec.roles.as_str() {
             "none" => vec![],
+            "reader" => vec!["reader".to_owned()],
             "member" => vec!["member".to_owned()],
+            "admin" => vec!["admin".to_owned()],
             "operator" => vec!["operator".to_owned()],
             other => {
                 return Err(KernelError::InvalidIdentifier(format!(
@@ -1195,15 +1504,28 @@ mod tests {
     ) -> Result<ResourceTarget, KernelError> {
         let owner = match spec.owner.as_str() {
             "own" => match spec.scope_kind.as_str() {
-                "project" => Some(ScopeId::new_unchecked(OWN_SCOPE)),
-                "system" => Some(ScopeId::new_unchecked("system")),
+                "project" => Some(OwnershipScope::project(
+                    ScopeId::new_unchecked(OWN_SCOPE),
+                    None,
+                    None,
+                )),
+                "system" => Some(OwnershipScope::new(
+                    ScopeId::new_unchecked("system"),
+                    ScopeKind::System,
+                    Some("System".to_owned()),
+                    None,
+                )),
                 other => {
                     return Err(KernelError::InvalidIdentifier(format!(
                         "unknown scope_kind {other}"
                     )));
                 }
             },
-            "foreign" => Some(ScopeId::new_unchecked(FOREIGN_SCOPE)),
+            "foreign" => Some(OwnershipScope::project(
+                ScopeId::new_unchecked(FOREIGN_SCOPE),
+                None,
+                None,
+            )),
             "missing" => None,
             other => {
                 return Err(KernelError::InvalidIdentifier(format!(
@@ -1258,7 +1580,7 @@ mod tests {
                 ["project", "system"]
                     .into_iter()
                     .flat_map(move |scope_kind| {
-                        ["none", "member", "operator"]
+                        ["none", "reader", "member", "admin", "operator"]
                             .into_iter()
                             .flat_map(move |roles| {
                                 ["own", "foreign", "missing"]

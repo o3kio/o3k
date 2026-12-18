@@ -76,7 +76,7 @@ pub async fn list_operations(
     };
     let operation_target = ResourceTarget::collection(
         ResourceType::new_unchecked("operation", "operation"),
-        Some(auth.0.effective_scope().id().clone()),
+        Some(auth.0.effective_scope().clone()),
     );
     if !matches!(
         authorizer.authorize(&AuthorizationRequest {
@@ -177,7 +177,7 @@ pub async fn show_operation(
     let operation_target = ResourceTarget::instance(
         ResourceType::new_unchecked("operation", "operation"),
         o3k_kernel::ResourceId::new_unchecked(id.to_string()),
-        Some(auth.0.effective_scope().id().clone()),
+        Some(auth.0.effective_scope().clone()),
     );
     if !matches!(
         authorizer.authorize(&AuthorizationRequest {

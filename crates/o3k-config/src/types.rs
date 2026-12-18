@@ -67,6 +67,10 @@ pub struct Config {
     /// Host-side L3Gateway realization activation for o3kd. Defaults to
     /// enabled; the bounded TestLab flat profile disables it.
     pub network_gateway_realization: bool,
+    /// Explicit TestLab-only fixture flavor bootstrap for o3kd. Defaults to
+    /// disabled so production and Early Access profiles start with an empty
+    /// flavor catalog; only TestLab launch scripts explicitly opt in.
+    pub testlab_bootstrap_flavors: bool,
     pub log_format: LogFormat,
     pub log_filter: String,
     pub provider: Provider,
@@ -101,6 +105,7 @@ impl fmt::Debug for Config {
                 "network_gateway_realization",
                 &self.network_gateway_realization,
             )
+            .field("testlab_bootstrap_flavors", &self.testlab_bootstrap_flavors)
             .field("database_url", &self.database_url)
             .field("log_format", &self.log_format)
             .field("log_filter", &self.log_filter)

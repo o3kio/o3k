@@ -133,7 +133,7 @@ impl CompositionResourceHandler {
                 None,
             )),
             scope,
-            Vec::new(),
+            claims.roles,
             claims.issued_at_unix_ms / 1000,
             claims.expires_at_unix_ms / 1000,
             request.context.audit_correlation.clone(),

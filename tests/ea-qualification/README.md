@@ -115,7 +115,10 @@ They cross-check each expected name against Placement and an enabled/up
 `nova-compute` service before recording evidence.
 The lifecycle mode also requires `EA_ALLOW_MUTATION=1`, a unique
 `EA_CAMPAIGN_PREFIX=o3k-ea-3h-*`, explicit image/flavor/network inputs, and a
-source-bound `EA_WORKLOAD_SCRIPT` plus `EA_WORKLOAD_SCRIPT_SHA256`. It invokes
+source-bound `EA_WORKLOAD_SCRIPT` plus `EA_WORKLOAD_SCRIPT_SHA256`.
+The single-host workload helper likewise requires an explicit `EA_FLAVOR`; the
+Early Access profile does not seed the TestLab bootstrap flavors, so create the
+campaign flavor through the public tenant-admin API first. It invokes
 the existing tenant/volume workload under a separate evidence directory.
 Cross-host guest east-west connectivity and native volume provider locality
 are explicitly recorded as `NOT_RUN` until a workload and supported evidence
