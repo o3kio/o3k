@@ -2813,7 +2813,10 @@ mod tests {
             operation_id: "operation-&<>\"'".to_owned(),
             managed_by: "o3k-compute".to_owned(),
         };
-        let image_id = "/var/lib/o3k/images/disk-&<>\"'.qcow2".to_owned();
+        // Keep XML metacharacters in the surviving state-root component as
+        // well as the filename so the derived console path itself exercises
+        // XML escaping and parser recovery, not only the image source.
+        let image_id = "/var/lib/o3k-&<>\"'/images/server/disk.qcow2".to_owned();
         let spec = DomainSpec {
             metadata: metadata.clone(),
             vcpus: 2,
@@ -2831,6 +2834,12 @@ mod tests {
         };
         let built = build_domain_xml(&spec)?;
         let console_path = console_log_path(&image_id, &built.name)?;
+        assert!(
+            console_path.contains("-&<>\"'"),
+            "derived console path must retain metacharacters: {console_path}"
+        );
+        let escaped_console = xml_escape(&console_path);
+        assert!(escaped_console.contains("/var/lib/o3k-&amp;&lt;&gt;&quot;&apos;/console/"));
         assert_eq!(
             built
                 .xml
@@ -2841,13 +2850,7 @@ mod tests {
         assert_eq!(
             built
                 .xml
-                .matches(
-                    format!(
-                        "<source path=\"{}\" append=\"on\" />",
-                        xml_escape(&console_path)
-                    )
-                    .as_str()
-                )
+                .matches(format!("<source path=\"{}\" append=\"on\" />", escaped_console).as_str())
                 .count(),
             2
         );

@@ -1050,5 +1050,136 @@ assert ".inspect_server(" in probe
 assert "registry.dispatch_command" not in probe
 assert "o3kd-compute-service-to-scheduler-to-agent-to-libvirt" in probe
 PY
+
+python3 - "${ROOT_DIR}/.github/workflows/real-host-validation.yml" <<'PY'
+import pathlib
+import sys
+
+text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+
+
+def step_block(name):
+    marker = f"      - name: {name}\n"
+    assert marker in text, name
+    return text.split(marker, 1)[1].split("\n      - name:", 1)[0]
+
+
+tools = step_block("Install pinned P13.4 provider tools and build runtime")
+assert "cargo build --locked -p o3k-libvirt --example guest-abi-domain" in tools
+assert "test -x target/debug/examples/guest-abi-domain" in tools
+
+inputs = step_block("Prepare P13.4 disposable guest inputs")
+ubuntu_url = (
+    "https://cloud-images.ubuntu.com/releases/releases/noble/"
+    "release-20260911/ubuntu-24.04-server-cloudimg-amd64.img"
+)
+ubuntu_sha = "612b2c0cc1bc413a6cb8c38fd611794caf0f2b436c50013d8b3794db12ad7354"
+for needle in (
+    f"UBUNTU_IMAGE_URL: {ubuntu_url}",
+    f"UBUNTU_IMAGE_SHA256: {ubuntu_sha}",
+    'ubuntu_image="${RUNNER_TEMP}/o3k-p13-4-ubuntu-${slug}.img"',
+    '"${UBUNTU_IMAGE_URL}"',
+    '"${UBUNTU_IMAGE_SHA256}"',
+    'O3K_LIBVIRT_ABI_UBUNTU_IMAGE_PATH=',
+    "ssh-keygen -q -t ed25519",
+):
+    assert needle in inputs, needle
+assert '"${RUNNER_TEMP}/o3k-p13-4-ubuntu-${slug}.img"' in step_block(
+    "Remove P13.4 disposable guest inputs"
+)
+
+for name, step_id, kind, image_env in (
+    (
+        "Run real-libvirt guest CPU and q35 ABI gate",
+        "libvirt_abi_guest",
+        "cirros",
+        'O3K_LIBVIRT_ABI_IMAGE_PATH="${O3K_LVM_GUEST_IMAGE_PATH}"',
+    ),
+    (
+        "Run real-libvirt Ubuntu q35 guest ABI gate",
+        "libvirt_abi_guest_ubuntu",
+        "ubuntu",
+        'O3K_LIBVIRT_ABI_IMAGE_PATH="${O3K_LIBVIRT_ABI_UBUNTU_IMAGE_PATH}"',
+    ),
+):
+    block = step_block(name)
+    assert f"id: {step_id}" in block
+    assert (
+        "if: steps.storage_guest_inputs.outcome == 'success' && "
+        "steps.storage_tools.outcome == 'success'" in block
+    )
+    assert f"O3K_LIBVIRT_ABI_IMAGE_KIND: {kind}" in block
+    assert "O3K_LIBVIRT_ABI_RUN_ID: ${{ github.run_id }}" in block
+    assert "O3K_LIBVIRT_ABI_RUN_ATTEMPT: ${{ github.run_attempt }}" in block
+    assert "O3K_LIBVIRT_ABI_SOURCE_SHA: ${{ inputs.target_sha || github.sha }}" in block
+    assert "O3K_LIBVIRT_ABI_RUN_ATTEMPT=" in block
+    assert "O3K_LIBVIRT_ABI_SOURCE_SHA=" in block
+    assert "O3K_LIBVIRT_ABI_DOMAIN_HELPER=" in block
+    assert "guest-abi-domain" in block
+    assert image_env in block
+    assert "continue-on-error" not in block
+    assert "bash scripts/real-libvirt-guest-abi-gate.sh" in block
+
+for name, kind in (
+    ("Clean up real-libvirt guest ABI state", "cirros"),
+    ("Clean up real-libvirt Ubuntu guest ABI state", "ubuntu"),
+):
+    block = step_block(name)
+    assert "if: always() && steps.storage_guest_inputs.outcome == 'success'" in block
+    assert f"O3K_LIBVIRT_ABI_IMAGE_KIND: {kind}" in block
+    assert "O3K_LIBVIRT_ABI_RUN_ATTEMPT=" in block
+    assert "O3K_LIBVIRT_ABI_SOURCE_SHA=" in block
+    assert "O3K_LIBVIRT_ABI_DOMAIN_HELPER=" in block
+    assert "bash scripts/real-libvirt-guest-abi-gate.sh cleanup" in block
+
+verify = step_block("Verify all P13.4 protected storage gates ran")
+assert "LIBVIRT_ABI_OUTCOME: ${{ steps.libvirt_abi_guest.outcome }}" in verify
+assert "LIBVIRT_ABI_UBUNTU_OUTCOME: ${{ steps.libvirt_abi_guest_ubuntu.outcome }}" in verify
+assert '"${LIBVIRT_ABI_OUTCOME}"' in verify
+assert '"${LIBVIRT_ABI_UBUNTU_OUTCOME}"' in verify
+
+evidence = step_block("Write redacted P13.4 protected storage evidence")
+assert "LIBVIRT_ABI_OUTCOME:" in evidence
+assert "LIBVIRT_ABI_UBUNTU_OUTCOME:" in evidence
+assert '"real_libvirt_guest_abi": os.environ["LIBVIRT_ABI_OUTCOME"]' in evidence
+assert (
+    '"real_libvirt_ubuntu_guest_abi": os.environ["LIBVIRT_ABI_UBUNTU_OUTCOME"]'
+    in evidence
+)
+
+validator = step_block("Validate real-libvirt guest ABI evidence artifacts")
+for needle in (
+    "EXPECTED_RUN_ID: ${{ github.run_id }}",
+    "EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}",
+    "EXPECTED_SOURCE_SHA: ${{ inputs.target_sha || github.sha }}",
+    'for kind in ("cirros", "ubuntu"):',
+    "path.is_file() and not path.is_symlink()",
+    "stat.S_ISREG(path.lstat().st_mode)",
+    'assert value.get("run_id") == expected_run_id',
+    'assert value.get("run_attempt") == expected_run_attempt',
+    'assert value.get("tested_source_sha") == expected_source_sha',
+    'assert value.get("status") == "passed"',
+    'assert value.get("reason") == "passed"',
+    'assert value.get("image_kind") == kind',
+    "assert set(required) <= set(observed)",
+    'assert cleanup.get("status") == "passed"',
+):
+    assert needle in validator, needle
+
+abi_upload = step_block("Upload real-libvirt guest ABI artifacts")
+assert "if: steps.libvirt_abi_evidence.outcome == 'success'" in abi_upload
+assert "target/libvirt-abi-guest-artifacts/libvirt-abi-cirros-result.json" in abi_upload
+assert "target/libvirt-abi-guest-artifacts/libvirt-abi-ubuntu-result.json" in abi_upload
+assert "if-no-files-found: error" in abi_upload
+assert "if-no-files-found: error" in step_block("Upload redacted real-host artifacts")
+assert (
+    text.index("Clean up real-libvirt guest ABI state")
+    < text.index("Validate real-libvirt guest ABI evidence artifacts")
+    < text.index("Upload real-libvirt guest ABI artifacts")
+)
+assert "O3K_LIBVIRT_ABI_IMAGE_PATH: ${{ vars." not in text
+assert "O3K_LIBVIRT_ABI_SSH_PRIVATE_KEY: ${{ secrets." not in text
+PY
+
 echo "real-host workflow guard tests passed"
 python3 "${ROOT_DIR}/tests/pp5_testlab_epoch_guard.py"

@@ -160,21 +160,39 @@ single-quoted canonical XML slot scanning, quote-aware attribute tokenization
 and entity decoding with comment/CDATA/processing-instruction and
 spoof/malformed-XML rejection, malformed comments/PIs/declarations and tag
 spacing rejection, malformed PCI address and duplicate bridge rejection,
-full-field XML escaping/recovery for metadata, image/config-drive/console paths,
-and negative unsupported CPU-mode/model/machine-type cases.
+full-field XML escaping/recovery for metadata, image/config-drive/console paths
+(the escaping test places XML metacharacters in the surviving state-root
+component so the derived console path itself exercises escaping and parser
+recovery), and negative unsupported CPU-mode/model/machine-type cases.
 
 The protected real-libvirt gate is implemented as
 `scripts/real-libvirt-guest-abi-gate.sh` and wired into the existing
 protected workflow `.github/workflows/real-host-validation.yml` after the
-P13.4 disposable CirrOS inputs are prepared. It fails closed when tools or
-libvirt capabilities are missing, verifies `virsh dumpxml` for explicit
-`host-model` CPU, versioned `pc-q35-*` machine, `virtio-rng`, config-drive and
-serial/console devices, boots the guest, and requires guest `/proc/cpuinfo`
-host-model feature evidence plus config-drive and serial-console markers. Its
-mock-command self-tests cover happy-path CirrOS/Ubuntu branches and negative
-capability/CPU/config-drive/input failures; those self-tests are **not**
-real-host evidence. The exact invocation and cleanup contract are documented in
-`docs/real-libvirt-testing.md`.
+P13.4 disposable CirrOS and pinned Ubuntu 24.04 inputs are prepared. Domain XML
+is generated through the production `o3k_libvirt::build_domain_xml` builder
+by the `guest-abi-domain` example binary, which the protected workflow builds
+with `cargo build --locked -p o3k-libvirt --example guest-abi-domain`; the
+gate carries no duplicate hand-written domain XML/device template. The gate
+validates absolute safe paths, rejects symlinks on every existing path
+component, requires the exact derived run-scoped state root, validates
+artifact paths before creation/write, and removes or overwrites stale/unverified
+artifacts. Results bind the full run ID, run attempt, and tested source SHA;
+the workflow validates both CirrOS and Ubuntu result artifacts (schema,
+identity, passed status/evidence fields, cleanup status) before accepting them
+and uses fail-closed artifact uploads. The gate fails closed when tools or
+libvirt capabilities are missing, verifies `virsh dumpxml` for production
+metadata, explicit `host-model` CPU, versioned `pc-q35-*` machine, PCIe
+controller topology, `virtio-rng` backend, root disk, config-drive, network
+interface, and serial/console devices, boots the guest, and requires guest
+`/proc/cpuinfo` host-model feature evidence plus config-drive and
+serial-console markers. Cleanup uses the same path validation and refuses
+unowned/non-matching domains or TAPs. Mock-command self-tests cover happy-path
+CirrOS/Ubuntu branches (including cloud-config YAML parsing for a
+representative quoted SSH key) and negative capability/CPU/config-drive/serial
+marker/define/start, stale-artifact, malformed/non-derived/symlinked path, and
+unowned-domain/TAP cleanup refusal cases; those self-tests are **not**
+real-host evidence. The exact invocation, Ubuntu image pin, and cleanup
+contract are documented in `docs/real-libvirt-testing.md`.
 
 State of evidence:
 
