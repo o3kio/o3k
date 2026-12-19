@@ -133,6 +133,8 @@ o3k_transaction_reject_installer_publication_temps() {
     "$config_dir/storage/ownership.key"
     "$config_dir/storage/o3k-storage.env"
     "$config_dir/storage/o3k-storage-scope-v1.json"
+    "$config_dir/storage/controller-client.pem"
+    "$config_dir/storage/controller-client-key.pem"
     "$config_dir/storage/.transaction"
     "$config_dir/storage/.transaction/o3k-storage-transaction"
     "$config_dir/o3kd.env"
@@ -145,41 +147,55 @@ o3k_transaction_reject_installer_publication_temps() {
   o3k_transaction_reject_publication_temps "${targets[@]}"
 }
 
-o3k_transaction_validate() {
-  [[ "$EA_INSTALL" == 1 ]] || return 0
-  [[ -f "$INSTALL_TRANSACTION" && ! -L "$INSTALL_TRANSACTION" ]] || return 1
+o3k_transaction_validate_marker() {
+  local marker="$1"
+  [[ -f "$marker" && ! -L "$marker" ]] || return 1
   local ownership
-  ownership="$(stat -c '%u:%g:%a' "$INSTALL_TRANSACTION")"
+  ownership="$(stat -c '%u:%g:%a' "$marker")" || return 1
   if [[ "${O3K_TRANSACTION_TESTING:-0}" == 1 ]]; then
     [[ "${ownership##*:}" == 600 ]] || return 1
   else
     [[ "$ownership" == "0:0:600" ]] || return 1
   fi
-  grep -Fqx "o3k-install-transaction-v1 prefix=$PREFIX" "$INSTALL_TRANSACTION" || return 1
-  grep -Fqx "artifact_sha256=$RELEASE_ARTIFACT_SHA256" "$INSTALL_TRANSACTION" || return 1
   [[ "$RELEASE_ARTIFACT_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || return 1
-  grep -Fqx 'profile=o3k-early-access-v1 authority=installation-local' "$INSTALL_TRANSACTION" || return 1
-  local line path header_count=0 artifact_count=0 profile_count=0 phase_count=0
-  local storage_vg_count=0 storage_thin_pool_count=0
-  declare -A seen=()
-  while IFS= read -r line; do
-    case "$line" in
-      'o3k-install-transaction-v1 prefix='*) header_count=$((header_count + 1)) ;;
-      "artifact_sha256=$RELEASE_ARTIFACT_SHA256") artifact_count=$((artifact_count + 1)) ;;
-      'profile=o3k-early-access-v1 authority=installation-local') profile_count=$((profile_count + 1)) ;;
-      "storage_vg=${O3K_LVM_VOLUME_GROUP:-}") storage_vg_count=$((storage_vg_count + 1)) ;;
-      "storage_thin_pool=${O3K_LVM_THIN_POOL:-}") storage_thin_pool_count=$((storage_thin_pool_count + 1)) ;;
-      'phase=payload') phase_count=$((phase_count + 1)) ;;
-      path=*)
-        path="${line#path=}"
-        [[ -n "$path" && -z "${seen[$path]:-}" ]] || return 1
-        seen["$path"]=1
-        ;;
-      *) return 1 ;;
-    esac
-  done <"$INSTALL_TRANSACTION"
-  [[ "$header_count" == 1 && "$artifact_count" == 1 && "$profile_count" == 1 \
-    && "$storage_vg_count" == 1 && "$storage_thin_pool_count" == 1 && "$phase_count" == 1 ]]
+  local -a lines=() allowed_paths=() expected_metadata=(
+    "o3k-install-transaction-v1 prefix=$PREFIX"
+    "artifact_sha256=$RELEASE_ARTIFACT_SHA256"
+    'profile=o3k-early-access-v1 authority=installation-local'
+    "storage_vg=${O3K_LVM_VOLUME_GROUP:-}"
+    "storage_thin_pool=${O3K_LVM_THIN_POOL:-}"
+    'phase=payload'
+  )
+  mapfile -t lines <"$marker" || return 1
+  ((${#lines[@]} >= ${#expected_metadata[@]})) || return 1
+  local index
+  for index in "${!expected_metadata[@]}"; do
+    [[ "${lines[$index]}" == "${expected_metadata[$index]}" ]] || return 1
+  done
+  allowed_paths=("${O3K_TRANSACTION_ALLOWED_PATHS[@]}")
+  local path_count=$((${#lines[@]} - ${#expected_metadata[@]}))
+  # A marker created by o3k_transaction_begin has metadata only and no path
+  # records. o3k_transaction_record_paths atomically adds the complete allowed
+  # path set; partial, duplicate, foreign, or reordered path records are
+  # therefore corruption/tampering and fail closed.
+  ((path_count == 0)) && return 0
+  ((path_count == ${#allowed_paths[@]})) || return 1
+  local -A seen=()
+  local path line
+  for index in "${!allowed_paths[@]}"; do
+    path="${allowed_paths[$index]}"
+    [[ -n "$path" && "$path" != *$'\n'* && "$path" != *$'\r'* ]] || return 1
+    [[ -z "${seen[$path]:-}" ]] || return 1
+    seen["$path"]=1
+    line="${lines[$((${#expected_metadata[@]} + index))]}"
+    [[ "$line" == "path=$path" ]] || return 1
+  done
+}
+
+o3k_transaction_validate() {
+  [[ "$EA_INSTALL" == 1 ]] || return 0
+  [[ -n "${PREFIX:-}" ]] || return 1
+  o3k_transaction_validate_marker "$INSTALL_TRANSACTION"
 }
 
 # A payload interruption can happen after the release manifest has been
@@ -188,7 +204,7 @@ o3k_transaction_validate() {
 # published manifest both identify this exact authenticated EA artifact.
 o3k_transaction_resume_admission() {
   local release_manifest="$1" installed_ledger="$2"
-  [[ -e "$INSTALL_TRANSACTION" && -n "$RELEASE_ARTIFACT_SHA256" ]] || return 1
+  [[ ( -e "$INSTALL_TRANSACTION" || -L "$INSTALL_TRANSACTION" ) && -n "$RELEASE_ARTIFACT_SHA256" ]] || return 1
   o3k_transaction_validate || return 1
   [[ -f "$release_manifest" && ! -L "$release_manifest" ]] || return 1
   if [[ -e "$installed_ledger" || -L "$installed_ledger" ]]; then
@@ -220,11 +236,12 @@ PY
 
 o3k_transaction_begin() {
   [[ "$EA_INSTALL" == 1 ]] || return 0
-  if [[ -e "$INSTALL_TRANSACTION" ]]; then
+  if [[ -e "$INSTALL_TRANSACTION" || -L "$INSTALL_TRANSACTION" ]]; then
     o3k_transaction_validate || return 1
     return 0
   fi
-  local temporary="$INSTALL_TRANSACTION.tmp-$$"
+  local temporary
+  temporary="$(mktemp "$INSTALL_TRANSACTION.tmp-XXXXXX")" || return 1
   {
     printf 'o3k-install-transaction-v1 prefix=%s\n' "$PREFIX"
     printf 'artifact_sha256=%s\n' "$RELEASE_ARTIFACT_SHA256"
@@ -232,21 +249,48 @@ o3k_transaction_begin() {
     printf 'storage_vg=%s\n' "${O3K_LVM_VOLUME_GROUP:-}"
     printf 'storage_thin_pool=%s\n' "${O3K_LVM_THIN_POOL:-}"
     printf 'phase=payload\n'
-  } >"$temporary"
-  chmod 0600 "$temporary"
-  mv -f -- "$temporary" "$INSTALL_TRANSACTION"
+  } >"$temporary" || { rm -f -- "$temporary"; return 1; }
+  chmod 0600 "$temporary" || { rm -f -- "$temporary"; return 1; }
+  if [[ ! -f "$temporary" || -L "$temporary" ]] \
+    || [[ -e "$INSTALL_TRANSACTION" || -L "$INSTALL_TRANSACTION" ]]; then
+    rm -f -- "$temporary"
+    return 1
+  fi
+  mv -fT -- "$temporary" "$INSTALL_TRANSACTION" || { rm -f -- "$temporary"; return 1; }
 }
 
 o3k_transaction_record_paths() {
   [[ "$EA_INSTALL" == 1 ]] || return 0
-  local temporary="$INSTALL_TRANSACTION.tmp-$$"
-  cp --no-preserve=mode,ownership "$INSTALL_TRANSACTION" "$temporary"
-  chmod 0600 "$temporary"
+  o3k_transaction_validate || return 1
+  local temporary
+  temporary="$(mktemp "$INSTALL_TRANSACTION.tmp-XXXXXX")" || return 1
+  cp --no-dereference --no-preserve=mode,ownership "$INSTALL_TRANSACTION" "$temporary" \
+    || { rm -f -- "$temporary"; return 1; }
+  chmod 0600 "$temporary" || { rm -f -- "$temporary"; return 1; }
   local path
   for path in "${O3K_TRANSACTION_ALLOWED_PATHS[@]}"; do
     grep -Fqx "path=$path" "$temporary" || printf 'path=%s\n' "$path" >>"$temporary"
   done
-  mv -f -- "$temporary" "$INSTALL_TRANSACTION"
+  # Re-validate both the source marker and the staged copy before replacing
+  # the marker. Any concurrent symlink/non-regular substitution fails closed.
+  o3k_transaction_validate || { rm -f -- "$temporary"; return 1; }
+  o3k_transaction_validate_marker "$temporary" || { rm -f -- "$temporary"; return 1; }
+  mv -fT -- "$temporary" "$INSTALL_TRANSACTION" || { rm -f -- "$temporary"; return 1; }
+}
+
+# Atomically publish a staged same-directory sibling temporary after verifying
+# that the staged file is regular (not a symlink) and that an existing target
+# is a readable regular file with identical bytes. Symlinks (including
+# dangling symlinks) and foreign content fail closed without replacing them.
+o3k_publish_verified_rename() {
+  local temporary="$1" destination="$2"
+  [[ -n "$temporary" && -n "$destination" ]] || return 1
+  [[ -f "$temporary" && ! -L "$temporary" ]] || return 1
+  if [[ -e "$destination" || -L "$destination" ]]; then
+    [[ -f "$destination" && ! -L "$destination" && -r "$destination" ]] || return 1
+    cmp -s -- "$temporary" "$destination" || return 1
+  fi
+  mv -fT -- "$temporary" "$destination"
 }
 
 o3k_transaction_owns() {
@@ -308,7 +352,7 @@ o3k_install_manifest_syntax_validate() {
   [[ "${#manifest_lines[@]}" -ge 2 && "${manifest_lines[0]:-}" == "$expected_header" ]] || return 1
   for line in "${manifest_lines[@]:1}"; do
     [[ -n "$line" && "$line" != /* && "$line" != *$'\r'* && "$line" != *$'\t'* \
-      && "$line" =~ ^[A-Za-z0-9._/-]+$ ]] || return 1
+      && "$line" =~ ^[A-Za-z0-9._@/-]+$ ]] || return 1
     [[ -z "${seen[$line]:-}" ]] || return 1
     IFS=/ read -ra components <<< "$line"
     for component in "${components[@]}"; do
@@ -345,15 +389,427 @@ o3k_install_manifest_validate() {
     local destination="$prefix/$line" mode expected_owner
     [[ -f "$destination" && ! -L "$destination" ]] || return 1
     mode="$(stat -c '%a' "$destination")" || return 1
-    if [[ "$line" == bin/* ]]; then
-      [[ "$mode" == 755 ]] || return 1
-    else
-      [[ "$mode" == 644 ]] || return 1
-    fi
+    case "$line" in
+      bin/*|share/o3k/*.sh) [[ "$mode" == 755 ]] || return 1 ;;
+      *) [[ "$mode" == 644 ]] || return 1 ;;
+    esac
     expected_owner="$(stat -c '%u:%g' "$destination")" || return 1
     if [[ "${O3K_TRANSACTION_TESTING:-0}" != 1 ]]; then
       [[ "$expected_owner" == 0:0 ]] || return 1
     fi
   done
   return 0
+}
+
+# Derive the exact installed-file set and installer-owned transaction paths
+# from the selected profile/storage mode. install.sh and the executable
+# admission contract both call this helper so manifest validation and marker
+# path authority cannot drift from the files the installer actually publishes.
+o3k_install_derive_file_sets() {
+  INSTALLED_FILES=(
+    bin/o3kd
+    bin/o3k
+    share/o3k/o3kd.service
+    share/o3k/reset.sh
+    share/o3k/uninstall.sh
+    share/o3k/diagnose.sh
+    share/o3k/preflight.sh
+    share/o3k/bootstrap-certs.sh
+    share/o3k/bootstrap-testlab.sh
+    share/o3k/generate-passwords.sh
+    share/o3k/release-manifest.json
+    share/o3k/SHA256SUMS
+    share/o3k/backup-trust.example.json
+  )
+  if [[ "$EA_INSTALL" == 1 ]]; then
+    INSTALLED_FILES+=(
+      bin/o3k-enrollment-issuer
+      share/o3k/o3k-enrollment-issuer@.service
+      share/o3k/o3k-enrollment-issuer.socket
+    )
+  fi
+  if [[ "$PROFILE" == libvirt ]]; then
+    INSTALLED_FILES+=(
+      bin/o3k-compute share/o3k/o3k-compute.service share/o3k/50-o3k-libvirt.rules
+      bin/o3k-network share/o3k/o3k-network.service
+    )
+  fi
+  if [[ "$STORAGE_ENABLED" == 1 ]]; then
+    INSTALLED_FILES+=(bin/o3k-storage-bin share/o3k/o3k-storage.service)
+  fi
+  O3K_TRANSACTION_ALLOWED_PATHS=("${INSTALLED_FILES[@]}")
+  if [[ "$EA_INSTALL" == 1 ]]; then
+    O3K_TRANSACTION_ALLOWED_PATHS+=(
+      "$CONFIG_DIR/o3kd.env" "$CONFIG_DIR/doctor-profile.json"
+      "$CONFIG_DIR/admin-openrc" "$CONFIG_DIR/clouds.yaml"
+      "$CONFIG_DIR/.o3k-config-files" "$CONFIG_DIR/installation-identity.json"
+      "$CONFIG_DIR/installation-local.key" "$CONFIG_DIR/storage/ownership.key"
+      "$CONFIG_DIR/storage/o3k-storage.env" "$CONFIG_DIR/storage/o3k-storage-scope-v1.json"
+      "$CONFIG_DIR/storage/controller-client.pem"
+      "$CONFIG_DIR/storage/controller-client-key.pem"
+      "$CONFIG_DIR/o3k-compute.env" "$CONFIG_DIR/o3k-network.env"
+      "$CONFIG_DIR/ea/compute-client-ca.pem"
+      "/etc/systemd/system/o3k-storage.service.d/lvm-devices.conf"
+      "/usr/local/libexec/o3k-sync-storage-epoch" "/etc/sudoers.d/o3k-sync-storage-epoch"
+    )
+  fi
+}
+
+# Storage client credentials are published before the configuration ownership
+# ledger. A completed retry may replace them only when the ledger records their
+# exact digest; an interrupted retry may replace them only when the transaction
+# claims the path and the existing bytes still match the authenticated TLS
+# identity. Symlinks and non-regular files always fail closed.
+o3k_ea_validate_storage_client_credentials() {
+  local mode="$1"
+  [[ "$STORAGE_ENABLED" == 1 ]] || return 0
+  local pem="$CONFIG_DIR/storage/controller-client.pem"
+  local key="$CONFIG_DIR/storage/controller-client-key.pem"
+  local source_pem="$CONFIG_DIR/tls/agent.pem"
+  local source_key="$CONFIG_DIR/tls/agent-key.pem"
+  case "$mode" in
+    completed)
+      local path
+      for path in "$pem" "$key"; do
+        [[ -f "$path" && ! -L "$path" ]] || {
+          echo "existing Early Access installation has missing or unsafe storage client credential: $path" >&2
+          return 2
+        }
+      done
+      [[ -f "$CONFIG_FILE_LEDGER" && ! -L "$CONFIG_FILE_LEDGER" ]] || {
+        echo "existing Early Access installation is missing configuration ownership ledger" >&2
+        return 2
+      }
+      if ! python3 - "$CONFIG_FILE_LEDGER" "$CONFIG_DIR" <<'PY'
+import hashlib, pathlib, re, sys
+
+ledger, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+rows = {}
+for line in ledger.read_text().splitlines():
+    parts = line.split("\t")
+    if len(parts) != 3:
+        raise SystemExit("malformed configuration ownership ledger")
+    marker, relative, digest = parts
+    if (marker not in ("o3k-config-file-v1", "o3k-config-file-v2")
+            or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+        raise SystemExit("malformed configuration ownership ledger")
+    if relative in rows:
+        raise SystemExit(f"duplicate configuration ownership ledger entry: {relative}")
+    if marker == "o3k-config-file-v2" and relative not in (
+            "storage/o3k-storage.env", "o3kd.env", "o3k-compute.env"):
+        raise SystemExit("v2 ledger entry is not an epoch configuration")
+    rows[relative] = (marker, digest)
+for relative in ("storage/controller-client.pem", "storage/controller-client-key.pem"):
+    row = rows.get(relative)
+    if row is None or row[0] != "o3k-config-file-v1":
+        raise SystemExit(f"ledger mismatch: {relative}")
+    content = (root / relative).read_bytes()
+    if hashlib.sha256(content).hexdigest() != row[1]:
+        raise SystemExit(f"ledger mismatch: {relative}")
+PY
+      then
+        echo "existing Early Access storage client credentials do not match configuration ownership ledger" >&2
+        return 2
+      fi
+      ;;
+    interrupted)
+      local pair destination source
+      for pair in "$pem:$source_pem" "$key:$source_key"; do
+        destination="${pair%%:*}"
+        source="${pair#*:}"
+        if [[ -e "$destination" || -L "$destination" ]]; then
+          [[ -f "$destination" && ! -L "$destination" ]] || {
+            echo "unsafe interrupted storage client credential: $destination" >&2
+            return 2
+          }
+          grep -Fqx "path=$destination" "$INSTALL_TRANSACTION" || {
+            echo "unowned interrupted storage client credential: $destination" >&2
+            return 2
+          }
+          cmp -s -- "$source" "$destination" || {
+            echo "foreign interrupted storage client credential: $destination" >&2
+            return 2
+          }
+        fi
+      done
+      ;;
+    *) return 2 ;;
+  esac
+  return 0
+}
+
+# Read-only Early Access admission. This runs before account creation,
+# directory ownership marking, transaction marker rewriting, or payload and
+# storage publication. It only inspects durable state and the installed
+# verifier; every rejection exits before any host mutation.
+o3k_ea_install_admission_state() {
+  local path storage_admission_mode storage_identity_path state_path
+  local identity_path identity_key_path
+  local storage_vg="${O3K_LVM_VOLUME_GROUP:-}"
+  local storage_thin_pool="${O3K_LVM_THIN_POOL:-}"
+  o3k_install_derive_file_sets
+  EA_INSTALL_STATE=fresh
+  INSTALLED_RELEASE="$PREFIX/share/o3k/release-manifest.json"
+  INSTALLED_LEDGER="$PREFIX/share/o3k/.o3k-installed"
+  INSTALL_TRANSACTION="$PREFIX/share/o3k/.o3k-install-transaction"
+  INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
+  CONFIG_FILE_LEDGER="$CONFIG_DIR/.o3k-config-files"
+  if ! o3k_transaction_reject_installer_publication_temps "$PREFIX" "$CONFIG_DIR"; then
+    echo "unpublished Early Access state requires deterministic clean rebuild; refusing fresh admission" >&2
+    exit 2
+  fi
+  if [[ -e "$INSTALLED_RELEASE" || -L "$INSTALLED_RELEASE" \
+    || -e "$INSTALLED_LEDGER" || -L "$INSTALLED_LEDGER" ]]; then
+    if [[ -e "$INSTALL_TRANSACTION" || -L "$INSTALL_TRANSACTION" ]]; then
+      o3k_transaction_resume_admission "$INSTALLED_RELEASE" "$INSTALLED_LEDGER" || {
+        echo "interrupted Early Access publication does not match this exact transaction and artifact" >&2
+        exit 1
+      }
+      if [[ -e "$INSTALLED_LEDGER" || -L "$INSTALLED_LEDGER" ]]; then
+        o3k_install_manifest_validate "$INSTALLED_LEDGER" "$PREFIX" "${INSTALLED_FILES[@]}" || {
+          echo "corrupt Early Access installed-file ownership manifest blocks admission: $INSTALLED_LEDGER" >&2
+          exit 2
+        }
+      fi
+    else
+      [[ -f "$INSTALLED_RELEASE" && ! -L "$INSTALLED_RELEASE" \
+        && -f "$INSTALLED_LEDGER" && ! -L "$INSTALLED_LEDGER" \
+        && -x "$PREFIX/bin/o3k" && -n "$RELEASE_ARTIFACT_SHA256" ]] || {
+        echo "incomplete or foreign installation state blocks Early Access admission" >&2
+        exit 1
+      }
+      o3k_install_manifest_validate "$INSTALLED_LEDGER" "$PREFIX" "${INSTALLED_FILES[@]}" || {
+        echo "corrupt Early Access installed-file ownership manifest blocks admission: $INSTALLED_LEDGER" >&2
+        exit 2
+      }
+      python3 - "$INSTALLED_RELEASE" "$RELEASE_ARTIFACT_SHA256" <<'PY'
+import json, sys
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate installed manifest key")
+        result[key] = value
+    return result
+try:
+    with open(sys.argv[1], encoding="utf-8") as stream:
+        value = json.load(stream, object_pairs_hook=unique_object)
+except (OSError, ValueError) as error:
+    raise SystemExit(f"O3K installer: installed release manifest is malformed: {error}")
+if (value.get("profile_id"), value.get("installation_security_profile"),
+    value.get("installation_authority"), value.get("release_artifact_sha256")) != (
+        "o3k-early-access-v1", "early-access-v1", "installation-local", sys.argv[2]):
+    raise SystemExit("O3K installer: existing installation is not this exact Early Access artifact")
+PY
+      "$PREFIX/bin/o3k" installation-local-verify --data-root "$DATA_DIR" \
+        || { echo "existing Early Access installation identity is invalid" >&2; exit 1; }
+      EA_INSTALL_STATE=completed
+    fi
+  fi
+  if [[ "$EA_INSTALL_STATE" == fresh \
+    && ( -e "$INSTALL_TRANSACTION" || -L "$INSTALL_TRANSACTION" ) ]]; then
+    o3k_transaction_validate || {
+      echo "interrupted installation belongs to a different artifact or authority" >&2
+      exit 1
+    }
+    EA_INSTALL_STATE=interrupted
+  fi
+  if [[ "$EA_INSTALL_STATE" == fresh ]]; then
+    for path in "$PREFIX/share/o3k/.o3k-install-transaction" \
+      "$PREFIX/share/o3k/release-manifest.json" "$PREFIX/share/o3k/.o3k-installed" \
+      "$CONFIG_DIR/installation-policy.json" "$CONFIG_DIR/recovery-trust.json" \
+      "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/installation-local.key" \
+      "$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env" \
+      "$CONFIG_DIR/storage/o3k-storage-scope-v1.json" \
+      "$CONFIG_DIR/storage/.transaction" \
+      "$CONFIG_DIR/o3kd.env" "$CONFIG_DIR/doctor-profile.json" \
+      "$CONFIG_DIR/admin-openrc" "$CONFIG_DIR/clouds.yaml" \
+      "$CONFIG_DIR/.o3k-config-files" \
+      "$CONFIG_DIR/storage/controller-client.pem" \
+      "$CONFIG_DIR/storage/controller-client-key.pem" \
+      "$CONFIG_DIR/o3k-compute.env" "$CONFIG_DIR/o3k-network.env" \
+      "$CONFIG_DIR/ea/compute-client-ca.pem" \
+      "$PREFIX/bin/o3k-compute" "$PREFIX/bin/o3k-network" \
+      "$PREFIX/bin/o3k-storage-bin" \
+      /etc/systemd/system/o3kd.service /etc/systemd/system/o3k-compute.service \
+      /etc/systemd/system/o3k-network.service /etc/systemd/system/o3k-storage.service \
+      /etc/systemd/system/o3k-storage.service.d/lvm-devices.conf \
+      /usr/local/libexec/o3k-sync-storage-epoch /etc/sudoers.d/o3k-sync-storage-epoch \
+      /var/lib/o3k-recovery /var/lib/o3k-recovery-state; do
+      if [[ -e "$path" || -L "$path" ]]; then
+        echo "Early Access requires a fresh target; existing installation/recovery state blocks admission: $path" >&2
+        exit 1
+      fi
+    done
+    if [[ -e "$DATA_DIR" ]] && find "$DATA_DIR" -mindepth 1 -maxdepth 1 -print -quit | grep -q .; then
+      echo "Early Access requires an empty fresh state directory: $DATA_DIR" >&2
+      exit 1
+    fi
+    o3k_check_storage_admission fresh "$CONFIG_DIR" "$storage_vg" "$storage_thin_pool" o3k
+    # A fresh EA admission must not consume a half-published storage
+    # ownership transaction.  Check both directory entries and symlinks before
+    # installing any payload or touching the host; recovery is an explicit
+    # clean rebuild and never deletes foreign state.
+    for storage_identity_path in \
+      "$CONFIG_DIR/installation-identity.json" \
+      "$CONFIG_DIR/storage/ownership.key" \
+      "$CONFIG_DIR/storage/o3k-storage.env"; do
+      if [[ -e "$storage_identity_path" || -L "$storage_identity_path" ]]; then
+        echo "pre-existing Early Access storage identity transaction blocks fresh admission: $storage_identity_path" >&2
+        exit 2
+      fi
+    done
+  else
+    if [[ "$EA_INSTALL_STATE" == completed || "$EA_INSTALL_STATE" == interrupted ]]; then
+      storage_admission_mode=existing
+      [[ "$EA_INSTALL_STATE" == interrupted ]] && storage_admission_mode=interrupted
+      o3k_ea_validate_storage_client_credentials "$EA_INSTALL_STATE" || exit 2
+      o3k_check_storage_admission "$storage_admission_mode" "$CONFIG_DIR" \
+        "$storage_vg" "$storage_thin_pool" o3k || exit 2
+    fi
+    if [[ "$EA_INSTALL_STATE" == completed ]]; then
+    # Existing EA retries must have a complete, immutable storage scope before
+    # any payload/system or LVM mutation.  Missing, replaced, malformed, or
+    # ledger-divergent state is ambiguous and therefore fails closed.
+    for storage_identity_path in \
+      "$CONFIG_DIR/installation-identity.json" \
+      "$CONFIG_DIR/storage/ownership.key" \
+      "$CONFIG_DIR/storage/o3k-storage.env" \
+      "$CONFIG_DIR/storage/o3k-storage-scope-v1.json" \
+      "$CONFIG_DIR/storage/controller-client.pem" \
+      "$CONFIG_DIR/storage/controller-client-key.pem" \
+      "$CONFIG_DIR/.o3k-config-files"; do
+      [[ -f "$storage_identity_path" && ! -L "$storage_identity_path" ]] || {
+        echo "existing Early Access installation has incomplete storage ownership state: $storage_identity_path" >&2
+        exit 2
+      }
+    done
+    o3k_storage_py ownership-key-validate "$CONFIG_DIR/storage/ownership.key" || {
+      echo "existing storage ownership key is malformed or has unsafe owner/group/mode" >&2
+      exit 2
+    }
+    grep -Fqx "O3K_STORAGE_VOLUME_GROUP=$storage_vg" "$CONFIG_DIR/storage/o3k-storage.env" || {
+      echo "existing storage scope VG differs from requested VG" >&2
+      exit 2
+    }
+    grep -Fqx "O3K_STORAGE_THIN_POOL=$storage_thin_pool" "$CONFIG_DIR/storage/o3k-storage.env" || {
+      echo "existing storage scope thin pool differs from requested thin pool" >&2
+      exit 2
+    }
+    grep -Fqx "O3K_STORAGE_NAMESPACE=o3k" "$CONFIG_DIR/storage/o3k-storage.env" || {
+      echo "existing storage scope namespace differs from Early Access authority" >&2
+      exit 2
+    }
+    grep -Fqx "O3K_STORAGE_OWNERSHIP_KEY_FILE=$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env" || {
+      echo "existing storage scope key binding differs from installation" >&2
+      exit 2
+    }
+    grep -Fqx "O3K_STORAGE_INSTALLATION_ID_FILE=$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/o3k-storage.env" || {
+      echo "existing storage scope identity binding differs from installation" >&2
+      exit 2
+    }
+    python3 - "$CONFIG_DIR/.o3k-config-files" "$CONFIG_DIR" <<'PY'
+import hashlib, pathlib, sys
+ledger, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+rows = {}
+for line in ledger.read_text().splitlines():
+    parts = line.split('\t')
+    if len(parts) == 3 and parts[0] in ('o3k-config-file-v1', 'o3k-config-file-v2'): rows[parts[1]] = parts
+for rel in ('installation-identity.json','storage/ownership.key','storage/o3k-storage.env','storage/o3k-storage-scope-v1.json'):
+    path = root / rel
+    row = rows.get(rel)
+    if row is None: raise SystemExit(f'ledger mismatch: {rel}')
+    marker, _, expected = row
+    content = path.read_bytes()
+    if marker == 'o3k-config-file-v2' and rel == 'storage/o3k-storage.env':
+        import re
+        content = re.sub(rb'(?m)^O3K_STORAGE_AGENT_EPOCH=[A-Za-z0-9_-]+(?:\r?\n|$)', b'O3K_STORAGE_AGENT_EPOCH=<epoch>\n', content, count=1)
+    if expected != hashlib.sha256(content).hexdigest():
+        raise SystemExit(f'ledger mismatch: {rel}')
+PY
+    else
+      # A validated in-flight transaction may not have published storage
+      # state yet. Any state that is present must be complete, regular, and
+      # explicitly listed by the transaction marker; ambiguous partial state
+      # is blocked.
+      for state_path in "$CONFIG_DIR/installation-identity.json" \
+        "$CONFIG_DIR/installation-local.key" \
+        "$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env" \
+        "$CONFIG_DIR/storage/o3k-storage-scope-v1.json" \
+        "$CONFIG_DIR/storage/controller-client.pem" \
+        "$CONFIG_DIR/storage/controller-client-key.pem" \
+        "$CONFIG_DIR/.o3k-config-files" \
+        "$CONFIG_DIR/o3kd.env" "$CONFIG_DIR/doctor-profile.json" \
+        "$CONFIG_DIR/admin-openrc" "$CONFIG_DIR/clouds.yaml" \
+        "$CONFIG_DIR/o3k-compute.env" "$CONFIG_DIR/o3k-network.env" \
+        "$CONFIG_DIR/ea/compute-client-ca.pem"; do
+        if [[ -e "$state_path" || -L "$state_path" ]]; then
+          [[ -f "$state_path" && ! -L "$state_path" ]] || { echo "unsafe interrupted state: $state_path" >&2; exit 2; }
+          grep -Fqx "path=$state_path" "$INSTALL_TRANSACTION" || { echo "unowned interrupted state: $state_path" >&2; exit 2; }
+        fi
+      done
+      { [[ -f "$CONFIG_DIR/installation-identity.json" && -f "$CONFIG_DIR/installation-local.key" ]] ||
+        [[ ! -e "$CONFIG_DIR/installation-identity.json" && ! -e "$CONFIG_DIR/installation-local.key" ]]; } || {
+        echo "partial interrupted installation identity" >&2; exit 2;
+      }
+      if [[ -e "$CONFIG_DIR/storage/o3k-storage.env" ]]; then
+        [[ -e "$CONFIG_DIR/storage/ownership.key" ]] || { echo "storage env without ownership key" >&2; exit 2; }
+        [[ "$(stat -c '%u:%g:%a' "$CONFIG_DIR/storage/ownership.key")" == "0:0:600" ]] || exit 2
+        grep -Fqx "O3K_STORAGE_VOLUME_GROUP=$storage_vg" "$CONFIG_DIR/storage/o3k-storage.env" || exit 2
+        grep -Fqx "O3K_STORAGE_THIN_POOL=$storage_thin_pool" "$CONFIG_DIR/storage/o3k-storage.env" || exit 2
+        grep -Fqx 'O3K_STORAGE_NAMESPACE=o3k' "$CONFIG_DIR/storage/o3k-storage.env" || exit 2
+        grep -Fqx "O3K_STORAGE_OWNERSHIP_KEY_FILE=$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env" || exit 2
+        grep -Fqx "O3K_STORAGE_INSTALLATION_ID_FILE=$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/o3k-storage.env" || exit 2
+      fi
+      if [[ -e "$CONFIG_DIR/.o3k-config-files" ]]; then
+        python3 - "$CONFIG_DIR/.o3k-config-files" "$CONFIG_DIR" <<'PY'
+import hashlib, pathlib, sys
+ledger, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+rows = {}
+for line in ledger.read_text().splitlines():
+    parts = line.split('\t')
+    if len(parts) != 3 or parts[0] not in ('o3k-config-file-v1', 'o3k-config-file-v2'):
+        raise SystemExit('malformed configuration ownership ledger')
+    if parts[0] == 'o3k-config-file-v2' and parts[1] not in ('storage/o3k-storage.env', 'o3kd.env', 'o3k-compute.env'):
+        raise SystemExit('v2 ledger entry is not an epoch configuration')
+    rows[parts[1]] = parts
+for rel in ('installation-identity.json','storage/ownership.key','storage/o3k-storage.env','storage/o3k-storage-scope-v1.json'):
+    path = root / rel
+    row = rows.get(rel)
+    if path.exists() and row is None:
+        raise SystemExit(f'ledger mismatch: {rel}')
+    if path.exists() and row is not None:
+        marker, _, expected = row
+        content = path.read_bytes()
+        if marker == 'o3k-config-file-v2' and rel == 'storage/o3k-storage.env':
+            import re
+            content = re.sub(rb'(?m)^O3K_STORAGE_AGENT_EPOCH=[A-Za-z0-9_-]+(?:\r?\n|$)', b'O3K_STORAGE_AGENT_EPOCH=<epoch>\n', content, count=1)
+        if expected != hashlib.sha256(content).hexdigest():
+            raise SystemExit(f'ledger mismatch: {rel}')
+PY
+      fi
+    fi
+  fi
+  # Interrupted EA transactions must authenticate the already-published
+  # installation identity during read-only admission, before this invocation
+  # creates directories, rewrites the marker, or writes any payload. The
+  # existing installed binary is the only authority permitted for this check;
+  # a partial identity or an invalid binding fails closed before mutation.
+  if [[ "$EA_INSTALL_STATE" == interrupted ]]; then
+    identity_path="$CONFIG_DIR/installation-identity.json"
+    identity_key_path="$CONFIG_DIR/installation-local.key"
+    [[ -f "$PREFIX/bin/o3k" && ! -L "$PREFIX/bin/o3k" ]] || {
+      echo "interrupted Early Access transaction lacks installed verifier; clean rebuild is required" >&2
+      exit 2
+    }
+    [[ -f "$identity_path" && ! -L "$identity_path" \
+      && -f "$identity_key_path" && ! -L "$identity_key_path" ]] || {
+      echo "partial Early Access installation identity blocks payload publication" >&2
+      exit 2
+    }
+    "$PREFIX/bin/o3k" installation-local-verify --data-root "$DATA_DIR" || {
+      echo "interrupted Early Access installation-local identity verification failed before payload publication" >&2
+      exit 1
+    }
+  fi
 }

@@ -460,4 +460,164 @@ O3K_LVM_THIN_POOL=ea-owned-pool
 o3k_transaction_validate
 rm -f -- "$MARKER"
 
+
+# Dangling symlinks are present installation state and must never be replaced
+# as though the path were fresh. The marker itself, release manifest, and
+# installed ledger are all checked without following links.
+rm -f -- "$MARKER" "$RELEASE_MANIFEST" "$MANIFEST"
+O3K_TRANSACTION_ALLOWED_PATHS=(bin/o3kd share/o3k/release-manifest.json "$CONFIG_DIR/storage/ownership.key")
+unset O3K_LVM_VOLUME_GROUP O3K_LVM_THIN_POOL || true
+o3k_transaction_begin
+o3k_transaction_record_paths
+o3k_transaction_validate
+cat >"$RELEASE_MANIFEST" <<JSON
+{"profile_id":"o3k-early-access-v1","installation_security_profile":"early-access-v1","installation_authority":"installation-local","release_artifact_sha256":"$RELEASE_ARTIFACT_SHA256"}
+JSON
+o3k_transaction_resume_admission "$RELEASE_MANIFEST" "$MANIFEST"
+mv -- "$MARKER" "$ROOT/valid-transaction-marker"
+ln -s "$ROOT/does-not-exist" "$MARKER"
+! o3k_transaction_resume_admission "$RELEASE_MANIFEST" "$MANIFEST"
+[[ -L "$MARKER" && ! -e "$MARKER" ]]
+! o3k_transaction_begin
+[[ -L "$MARKER" && ! -e "$MARKER" ]]
+rm -- "$MARKER"
+mv -- "$ROOT/valid-transaction-marker" "$MARKER"
+ln -s "$ROOT/does-not-exist" "$RELEASE_MANIFEST.foreign"
+mv -fT -- "$RELEASE_MANIFEST.foreign" "$RELEASE_MANIFEST"
+! o3k_transaction_resume_admission "$RELEASE_MANIFEST" "$MANIFEST"
+[[ -L "$RELEASE_MANIFEST" && ! -e "$RELEASE_MANIFEST" ]]
+rm -- "$RELEASE_MANIFEST"
+cat >"$RELEASE_MANIFEST" <<JSON
+{"profile_id":"o3k-early-access-v1","installation_security_profile":"early-access-v1","installation_authority":"installation-local","release_artifact_sha256":"$RELEASE_ARTIFACT_SHA256"}
+JSON
+ln -s "$ROOT/does-not-exist" "$MANIFEST"
+! o3k_transaction_resume_admission "$RELEASE_MANIFEST" "$MANIFEST"
+[[ -L "$MANIFEST" && ! -e "$MANIFEST" ]]
+rm -- "$MANIFEST"
+rm -f -- "$MARKER" "$RELEASE_MANIFEST"
+
+# A metadata-only marker is valid resumable metadata and begin must return it
+# unchanged; after record_paths the complete allowed path list must match the
+# canonical order exactly. Foreign, duplicate, missing, reordered, unknown,
+# and malformed records all fail closed.
+o3k_transaction_begin
+cp -- "$MARKER" "$ROOT/metadata-marker"
+marker_hash_before="$(sha256sum "$MARKER")"
+marker_inode_before="$(stat -c '%i:%Y' "$MARKER")"
+o3k_transaction_begin
+[[ "$(sha256sum "$MARKER")" == "$marker_hash_before" ]]
+[[ "$(stat -c '%i:%Y' "$MARKER")" == "$marker_inode_before" ]]
+o3k_transaction_validate
+printf 'path=bin/o3kd\n' >>"$MARKER"
+! o3k_transaction_validate
+cp -- "$ROOT/metadata-marker" "$MARKER"
+o3k_transaction_record_paths
+o3k_transaction_validate
+cp -- "$MARKER" "$ROOT/canonical-marker"
+assert_marker_corrupt() { # label
+  local label="$1"
+  if o3k_transaction_validate 2>/dev/null; then
+    echo "corrupt transaction marker accepted: $label" >&2
+    exit 1
+  fi
+  cp -- "$ROOT/canonical-marker" "$MARKER"
+}
+python3 - "$MARKER" "$CONFIG_DIR/storage/ownership.key" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1]); key = Path(sys.argv[2])
+t = p.read_text()
+p.write_text(t.replace(f"path={key}", f"path={key}.foreign", 1))
+PY
+assert_marker_corrupt 'foreign path'
+python3 - "$MARKER" "$CONFIG_DIR/storage/ownership.key" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1]); key = Path(sys.argv[2])
+t = p.read_text()
+p.write_text(t.replace(f"path={key}", 'path=share/o3k/release-manifest.json', 1))
+PY
+assert_marker_corrupt 'duplicate path'
+python3 - "$MARKER" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+lines = p.read_text().splitlines()
+path_indexes = [i for i, line in enumerate(lines) if line.startswith('path=')]
+lines[path_indexes[-1]], lines[path_indexes[-2]] = lines[path_indexes[-2]], lines[path_indexes[-1]]
+p.write_text('\n'.join(lines) + '\n')
+PY
+assert_marker_corrupt 'reordered paths'
+sed -i '/^path=share\/o3k\/release-manifest.json$/d' "$MARKER"
+assert_marker_corrupt 'partial paths'
+printf 'path=bin/o3kd\n' >>"$MARKER"
+assert_marker_corrupt 'extra path'
+printf 'unexpected=record\n' >>"$MARKER"
+assert_marker_corrupt 'unknown record'
+printf 'path=\n' >>"$MARKER"
+assert_marker_corrupt 'empty path'
+sed -i '/^phase=payload$/d' "$MARKER"
+assert_marker_corrupt 'missing required metadata'
+printf 'phase=payload\n' >>"$MARKER"
+assert_marker_corrupt 'duplicate metadata'
+python3 - "$MARKER" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+lines = p.read_text().splitlines()
+lines[0], lines[1] = lines[1], lines[0]
+p.write_text('\n'.join(lines) + '\n')
+PY
+assert_marker_corrupt 'reordered metadata'
+printf '\n' >>"$MARKER"
+assert_marker_corrupt 'extra blank line'
+cp -- "$ROOT/canonical-marker" "$MARKER"
+
+# Installed-file manifest validation enforces the exact ordered file set and
+# the real installed modes: executables under bin/ and packaged shell helpers
+# under share/o3k/ are 0755, while data/units are 0644.
+mkdir -p "$PREFIX/share/o3k"
+printf '#!/bin/sh\nexit 0\n' >"$PREFIX/bin/o3kd"
+printf '#!/bin/sh\nexit 0\n' >"$PREFIX/share/o3k/reset.sh"
+chmod 0755 "$PREFIX/bin/o3kd" "$PREFIX/share/o3k/reset.sh"
+printf 'o3k-installed-v1 prefix=%s\nbin/o3kd\nshare/o3k/reset.sh\n' "$PREFIX" >"$MANIFEST"
+chmod 0644 "$MANIFEST"
+o3k_install_manifest_validate "$MANIFEST" "$PREFIX" bin/o3kd share/o3k/reset.sh
+chmod 0644 "$PREFIX/share/o3k/reset.sh"
+! o3k_install_manifest_validate "$MANIFEST" "$PREFIX" bin/o3kd share/o3k/reset.sh
+chmod 0755 "$PREFIX/share/o3k/reset.sh"
+printf 'o3k-installed-v1 prefix=%s\nshare/o3k/reset.sh\nbin/o3kd\n' "$PREFIX" >"$MANIFEST"
+! o3k_install_manifest_validate "$MANIFEST" "$PREFIX" bin/o3kd share/o3k/reset.sh
+printf 'o3k-installed-v1 prefix=%s\nbin/o3kd\nshare/o3k/reset.sh\nshare/o3k/foreign\n' "$PREFIX" >"$MANIFEST"
+! o3k_install_manifest_validate "$MANIFEST" "$PREFIX" bin/o3kd share/o3k/reset.sh
+
+# Verified atomic publication rejects symlink targets (including dangling
+# links) and foreign content without touching either side.
+publish_dir="$ROOT/publish"
+mkdir -p "$publish_dir"
+printf 'trusted-bundle\n' >"$publish_dir/temp"
+o3k_publish_verified_rename "$publish_dir/temp" "$publish_dir/final"
+[[ ! -e "$publish_dir/temp" && "$(cat "$publish_dir/final")" == 'trusted-bundle' ]]
+printf 'trusted-bundle\n' >"$publish_dir/temp"
+o3k_publish_verified_rename "$publish_dir/temp" "$publish_dir/final"
+[[ ! -e "$publish_dir/temp" && "$(cat "$publish_dir/final")" == 'trusted-bundle' ]]
+printf 'foreign-content\n' >"$publish_dir/final"
+printf 'trusted-bundle\n' >"$publish_dir/temp"
+final_inode="$(stat -c '%i' "$publish_dir/final")"
+! o3k_publish_verified_rename "$publish_dir/temp" "$publish_dir/final"
+[[ -f "$publish_dir/temp" && "$(cat "$publish_dir/final")" == 'foreign-content' ]]
+[[ "$(stat -c '%i' "$publish_dir/final")" == "$final_inode" ]]
+printf 'trusted-bundle\n' >"$publish_dir/link-target"
+ln -s "$publish_dir/link-target" "$publish_dir/symlink-final"
+printf 'trusted-bundle\n' >"$publish_dir/temp"
+! o3k_publish_verified_rename "$publish_dir/temp" "$publish_dir/symlink-final"
+[[ -L "$publish_dir/symlink-final" && -f "$publish_dir/temp" ]]
+ln -s "$publish_dir/missing-target" "$publish_dir/dangling-final"
+printf 'trusted-bundle\n' >"$publish_dir/temp"
+! o3k_publish_verified_rename "$publish_dir/temp" "$publish_dir/dangling-final"
+[[ -L "$publish_dir/dangling-final" && ! -e "$publish_dir/dangling-final" && -f "$publish_dir/temp" ]]
+ln -s "$publish_dir/link-target" "$publish_dir/symlink-temp"
+! o3k_publish_verified_rename "$publish_dir/symlink-temp" "$publish_dir/new-final"
+[[ -L "$publish_dir/symlink-temp" && ! -e "$publish_dir/new-final" ]]
+
 echo 'EA installer transaction fault-injection: PASS'

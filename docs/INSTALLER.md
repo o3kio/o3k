@@ -375,9 +375,10 @@ can replace a file. Every installer file published by sibling rename uses a same
 temporary named `<final>.tmp-<nonce>` with final permissions set before atomic
 publication. This covers the install transaction marker, installed-file
 manifest, release manifest and config ledger, installation identity/key,
-storage ownership key, storage environment, storage scope projection, storage
-transaction and attempt records, daemon/compute/network environment files,
-doctor profile, compute-client CA bundle, and the systemd
+storage ownership key, storage environment, storage controller client
+credentials, storage scope projection, storage transaction and attempt records,
+daemon/compute/network environment files, doctor profile, compute-client CA
+bundle, and the systemd
 `lvm-devices.conf` drop-in. Before any fresh, interrupted-resume, or
 completed-existing admission branch mutates state, the installer rejects an
 orphan `<final>.tmp-*` for every one of those targets, as well as exact
