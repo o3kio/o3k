@@ -799,28 +799,36 @@ def _python_dotted_name(node: ast.AST) -> str | None:
     return ".".join(parts)
 
 
-def _parent_python_path(path: str) -> str:
-    if not path:
-        return ""
-    return pathlib.PurePosixPath(path).parent.as_posix()
+class PythonPath(NamedTuple):
+    path: str
+    trackable: bool = True
 
 
-def _join_python_paths(left: str, right: str) -> str:
-    if right.startswith("/"):
-        return right
-    if not left or left == ".":
-        return right
-    if not right or right == ".":
-        return left
-    return (pathlib.PurePosixPath(left) / right).as_posix()
+def _parent_python_path(value: PythonPath) -> PythonPath:
+    if not value.path:
+        return value
+    parent = pathlib.PurePosixPath(value.path).parent.as_posix()
+    return PythonPath(parent, value.trackable)
+
+
+def _join_python_paths(left: PythonPath, right: PythonPath) -> PythonPath:
+    if right.path.startswith("/"):
+        path = right.path
+    elif not left.path or left.path == ".":
+        path = right.path
+    elif not right.path or right.path == ".":
+        path = left.path
+    else:
+        path = (pathlib.PurePosixPath(left.path) / right.path).as_posix()
+    return PythonPath(path, left.trackable and right.trackable)
 
 
 def _python_path_value(
     node: ast.AST,
-    variables: dict[str, str],
+    variables: dict[str, PythonPath],
     *,
     allow_literal: bool,
-) -> str | None:
+) -> PythonPath | None:
     """Reconstruct a path value from Path/literal ``/`` expressions.
 
     ``allow_literal`` permits a bare string only where a path component is
@@ -828,10 +836,13 @@ def _python_path_value(
     of ``/`` must be a path expression: a ``Path(...)`` call, a tracked path
     variable, or an accepted path chain. Absolute anchors are preserved
     through ``.parent``/``.parents`` and never collapsed to a relative suffix.
+    Unresolved dynamic ``Path(...)`` arguments keep a path-like dynamic base
+    but are marked non-trackable so temporary test roots are not propagated
+    through variable assignments.
     """
     if isinstance(node, ast.Constant):
         if allow_literal and isinstance(node.value, str):
-            return node.value
+            return PythonPath(node.value)
         return None
     if isinstance(node, ast.Name):
         return variables.get(node.id)
@@ -849,7 +860,8 @@ def _python_path_value(
         dotted = _python_dotted_name(node.func)
         name = dotted.rsplit(".", 1)[-1] if dotted else ""
         if name in PYTHON_PATH_CONSTRUCTORS:
-            parts: list[str] = []
+            parts: list[PythonPath] = []
+            trackable = True
             for arg in node.args:
                 if isinstance(arg, ast.Name) and arg.id == "__file__":
                     continue
@@ -857,15 +869,21 @@ def _python_path_value(
                     arg, variables, allow_literal=True
                 )
                 if suffix is None:
-                    return None
-                if suffix:
+                    # Path(...) is itself path-like even when an argument is
+                    # dynamic (for example Path(sys.argv[1])). Preserve a
+                    # dynamic base so later `/ "relative/file"` joins resolve.
+                    trackable = False
+                    continue
+                if not suffix.trackable:
+                    trackable = False
+                if suffix.path:
                     parts.append(suffix)
             if not parts:
-                return ""
+                return PythonPath("", trackable)
             value = parts[0]
             for part in parts[1:]:
                 value = _join_python_paths(value, part)
-            return value
+            return PythonPath(value.path, trackable and value.trackable)
         if (
             isinstance(node.func, ast.Attribute)
             and node.func.attr in {"absolute", "expanduser", "resolve"}
@@ -875,6 +893,9 @@ def _python_path_value(
             )
         return None
     if isinstance(node, ast.Attribute):
+        dotted = _python_dotted_name(node)
+        if dotted is not None and dotted in variables:
+            return variables[dotted]
         base = _python_path_value(
             node.value, variables, allow_literal=False
         )
@@ -911,27 +932,34 @@ def _python_path_value(
     return None
 
 
-def _python_path_variables(tree: ast.AST) -> dict[str, str]:
+def _python_assignment_target_name(target: ast.AST) -> str | None:
+    if isinstance(target, ast.Name):
+        return target.id
+    if isinstance(target, ast.Attribute):
+        return _python_dotted_name(target)
+    return None
+
+
+def _python_path_variables(tree: ast.AST) -> dict[str, PythonPath]:
     assignments: list[tuple[str, ast.AST]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
             for target in node.targets:
-                if isinstance(target, ast.Name):
-                    assignments.append((target.id, node.value))
-        elif (
-            isinstance(node, ast.AnnAssign)
-            and isinstance(node.target, ast.Name)
-            and node.value is not None
-        ):
-            assignments.append((node.target.id, node.value))
-    variables: dict[str, str] = {}
+                name = _python_assignment_target_name(target)
+                if name is not None:
+                    assignments.append((name, node.value))
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            name = _python_assignment_target_name(node.target)
+            if name is not None:
+                assignments.append((name, node.value))
+    variables: dict[str, PythonPath] = {}
     for _ in range(len(assignments) + 1):
         updated = dict(variables)
         for name, value in assignments:
             suffix = _python_path_value(
                 value, variables, allow_literal=True
             )
-            if suffix is not None:
+            if suffix is not None and suffix.trackable:
                 updated[name] = suffix
         if updated == variables:
             break
@@ -1051,9 +1079,9 @@ def extract_python_references(
             suffix = _python_path_value(
                 node, path_variables, allow_literal=False
             )
-            if suffix:
+            if suffix is not None and suffix.path:
                 candidates |= resolve_python_path_suffix(
-                    all_entries, owner, suffix
+                    all_entries, owner, suffix.path
                 )
         elif isinstance(node, ast.Call):
             func = node.func
@@ -1079,9 +1107,9 @@ def extract_python_references(
                 suffix = _python_path_value(
                     node, path_variables, allow_literal=False
                 )
-                if suffix:
+                if suffix is not None and suffix.path:
                     candidates |= resolve_python_path_suffix(
-                        all_entries, owner, suffix
+                        all_entries, owner, suffix.path
                     )
 
     # Collect explicitly referenced path strings, excluding docstrings and
@@ -1515,8 +1543,10 @@ def run_self_test() -> None:
         (root / "tests" / "dynamic_loader.py").write_text(
             "import importlib.util\n"
             "import os\n"
+            "import pathlib\n"
             "import subprocess\n"
             "import subprocess as sp\n"
+            "import sys\n"
             "from os import system as run_shell\n"
             "from pathlib import Path\n"
             "SCRIPT = (Path(__file__).resolve().parents[1] / \"scripts\"\n"
@@ -1526,6 +1556,15 @@ def run_self_test() -> None:
             "ABS_NEGATIVE = (Path(\"/tmp/campaign\").parent / \"scripts\"\n"
             "                / \"negative-abs-target.py\")\n"
             "INT_NEGATIVE = 1 / \"scripts/negative-int-target.py\"\n"
+            "ARGV_PARENTS = (Path(sys.argv[1]).parents[2]\n"
+            "                / \"scripts/argv-parent-target.py\")\n"
+            "ARGV_CHAIN = (pathlib.Path(sys.argv[1]).parent.parent\n"
+            "              / \"tests/argv-chain-target.sh\")\n"
+            "class Loader:\n"
+            "    def __init__(self):\n"
+            "        self.repo = Path(__file__).resolve().parents[1]\n"
+            "    def attribute_reference(self):\n"
+            "        return self.repo / \"scripts/attribute-target.py\"\n"
             "SPEC = importlib.util.spec_from_file_location(\"dynamic_target\", SCRIPT)\n"
             "MODULE = importlib.util.module_from_spec(SPEC)\n"
             "SPEC.loader.exec_module(MODULE)\n"
@@ -1550,6 +1589,12 @@ def run_self_test() -> None:
         (root / "scripts" / "negative-int-target.py").write_text(
             "value = 1\n", encoding="utf-8"
         )
+        (root / "scripts" / "argv-parent-target.py").write_text(
+            "value = 1\n", encoding="utf-8"
+        )
+        (root / "scripts" / "attribute-target.py").write_text(
+            "value = 1\n", encoding="utf-8"
+        )
         for fixture_name in (
             "shell-command.sh",
             "keyword-resource.sh",
@@ -1562,6 +1607,7 @@ def run_self_test() -> None:
             "helper file.sh",
             "printed-command.sh",
             "assert-command.sh",
+            "argv-chain-target.sh",
         ):
             (root / "tests" / fixture_name).write_text(
                 "#!/bin/sh\n", encoding="utf-8"
@@ -1675,7 +1721,10 @@ def run_self_test() -> None:
             "scripts/substituted.sh",
             "scripts/heredoc_helper.py",
             "scripts/dynamic-target.py",
+            "scripts/argv-parent-target.py",
+            "scripts/attribute-target.py",
             "tests/shell-command.sh",
+            "tests/argv-chain-target.sh",
             "tests/helper file.sh",
             "tests/keyword-resource.sh",
             "tests/system-resource.sh",
@@ -1691,8 +1740,11 @@ def run_self_test() -> None:
         }
         for path in (
             "scripts/dynamic-target.py",
+            "scripts/argv-parent-target.py",
+            "scripts/attribute-target.py",
             "tests/helper file.sh",
             "tests/shell-command.sh",
+            "tests/argv-chain-target.sh",
             "tests/keyword-resource.sh",
             "tests/system-resource.sh",
             "tests/system-keyword-resource.sh",
