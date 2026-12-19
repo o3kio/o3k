@@ -153,7 +153,7 @@ in ADR-0193 §4 and SPEC-0052 remain authoritative.
 | Companion OpenAPI contract (proposed) | `contracts/openapi/remote-enrollment.yaml` | `99aceeae68b549635b04bf6742a2a71b3fa7595d` |
 | SPEC-0052 §2 and "Proposed ADR-0194 EA dependency decision" | `docs/specs/SPEC-0052-early-access-profile-and-acceptance.md` | `1b54e32ad7e5233e9cd7b88ad8fdba86fc951637` |
 | Amended agent-identity ADR | `docs/adr/ADR-0188-stable-host-compute-and-network-agent-identity-separation.md` | `df8dc0bf1ad52db21661c762a8e499a6a0ae79e6` |
-| Superseded direction input (divergent, see B.3) | `docs/proposals/ADR-0191-remote-ea-enrollment-amendment.md` | `554ba005b00bf23e52833fda88c54b2656860056` |
+| Superseded direction input (divergent, see B.3) | `docs/archive/proposals/ADR-0191-remote-ea-enrollment-amendment.md` | `554ba005b00bf23e52833fda88c54b2656860056` |
 
 ### B.2 Decisions the reviewer must make
 
@@ -219,7 +219,7 @@ in ADR-0193 §4 and SPEC-0052 remain authoritative.
    add `422` responses to `/o3k/v1/bootstrap/issue` and `/o3k/v1/bootstrap/join`
    or record in the ADR that `422` is returned only where the schema documents
    it.
-3. `docs/proposals/ADR-0191-remote-ea-enrollment-amendment.md`: prepend a
+3. `docs/archive/proposals/ADR-0191-remote-ea-enrollment-amendment.md`: prepend a
    status note — "Status: historical input to ADR-0194. Where this proposal
    and ADR-0194 differ, ADR-0194 is authoritative. Not an accepted contract."
 4. SPEC-0052 §10 operator material (at B3 acceptance): add "EA remote

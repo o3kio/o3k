@@ -176,7 +176,7 @@ cp "$ROOT_DIR/packaging/o3k-sync-storage-epoch" "$ROOT_DIR/packaging/o3k-sync-st
 cp "$ROOT_DIR/scripts/generate-passwords.sh" "$OUT_DIR/scripts/"
 cp "$ROOT_DIR/scripts/validate-release-e2e-evidence.py" "$OUT_DIR/scripts/"
 cp "$ROOT_DIR/contracts/release-e2e-evidence.schema.json" "$OUT_DIR/contracts/"
-cp "$ROOT_DIR/docs/compatibility.md" "$ROOT_DIR/docs/cirros-walkthrough.md" "$ROOT_DIR/docs/release-evidence-schema.md" "$ROOT_DIR/docs/human-review-schema.md" "$ROOT_DIR/docs/security-review-checklist.md" "$OUT_DIR/docs/"
+cp "$ROOT_DIR/docs/cirros-walkthrough.md" "$ROOT_DIR/docs/release-evidence-schema.md" "$ROOT_DIR/docs/human-review-schema.md" "$OUT_DIR/docs/"
 # Release notes are version-parametric: copy docs/releases/v$VERSION.md when
 # that release note exists (older bundles simply carry no release note).
 if [[ -f "$ROOT_DIR/docs/releases/v$VERSION.md" ]]; then

@@ -128,7 +128,7 @@ surface.
 Concrete implementation defaults for D2/D4/D7/D8/D9/D10/D12/D13, the
 matching proposed schema fields, negative-test prototype results and the
 single exact-revision technical decision request are consolidated in
-[`PP6_TECHNICAL_CONTRACT_APPROVAL.md`](../pp/PP6_TECHNICAL_CONTRACT_APPROVAL.md).
+[`PP6_TECHNICAL_CONTRACT_APPROVAL.md`](../decisions/PP6_TECHNICAL_CONTRACT_APPROVAL.md).
 The named interim reviewer recorded `accepted` on #975, and approved PR #1156
 at the exact submitted source revision above after the final signer-authorization
 test update. The #975 tracking record identifies the accepted scope as the
@@ -140,7 +140,7 @@ technical acceptance does not accept later revisions, SPEC-0051, runtime
 correctness, release readiness, or production evidence.
 
 Amendments A1–A9 (2026-10-16) to the D1–D13 recommendations are listed
-in [the decision packet](../pp/PP6_BACKUP_RESTORE_DECISION_PACKET.md#proposed-amendments-2026-10-16).
+in [the decision packet](../decisions/PP6_BACKUP_RESTORE_DECISION_PACKET.md#proposed-amendments-2026-10-16).
 Architecture proposal acceptance is recorded below. The interim
 non-independent review arrangement is accepted under ADR-0190. The dated
 architecture and governance records below preserve their historical state;
@@ -619,7 +619,7 @@ follows from this contract decision.
 
 ## Evidence required before claiming PP.6 support
 
-See [PP.6 gap analysis and executable plan](../pp/PP6_GAP_ANALYSIS.md) and
+See [PP.6 gap analysis and executable plan](../archive/pp/PP6_GAP_ANALYSIS.md) and
 [SPEC-0050](../specs/SPEC-0050-pp6-control-plane-backup-restore.md). This
 proposal is architecture intent, not runtime evidence.
 

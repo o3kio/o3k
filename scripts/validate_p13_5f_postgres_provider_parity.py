@@ -32,7 +32,7 @@ EVIDENCE_ONLY_PREFIXES = (
     "docs/status/",
     "docs/compatibility/",
     "compatibility/product-profiles.yaml",
-    "docs/P13_IMPLEMENTATION_PLAN.md",
+    "docs/archive/notes/P13_IMPLEMENTATION_PLAN.md",
 )
 
 

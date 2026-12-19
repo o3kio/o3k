@@ -2,7 +2,7 @@
 """Local byte-identical shim for the get.o3k.io installer endpoint (issue #613).
 
 Implements the exact production Worker route contract from
-packaging/get-o3k-worker/ (see docs/plan/one-line-installer.md):
+packaging/get-o3k-worker/ (see docs/archive/plan/one-line-installer.md):
 
     GET /                          -> packaging/get-o3k.sh verbatim
     GET /install.sh                -> packaging/get-o3k.sh verbatim

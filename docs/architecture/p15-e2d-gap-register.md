@@ -308,7 +308,7 @@ Rules:
   measurements require them; preserve one logical O3K authority and idempotency
   across partitions (ADR-0182).
 - **Current implementation:** multi-controller correctness exists — durable
-  leases/fencing (`docs/reports/P7_MULTI_CONTROLLER_ACCEPTANCE_EVIDENCE.md`,
+  leases/fencing (`docs/archive/reports/P7_MULTI_CONTROLLER_ACCEPTANCE_EVIDENCE.md`,
   `crates/o3k-compute/tests/multi_controller_acceptance.rs`, controller
   sessions and heartbeat at `bins/o3kd/src/composition/mod.rs:255-302`). No
   cells, sharding, or hierarchical scheduling (`o3k-cellhv` is a gRPC
@@ -495,7 +495,7 @@ Rules:
   passed|failed|not-executed|not-proven);
   `scripts/validate-profile-state.py` (profile-set match, field contract,
   evidence vocabulary, native-alpha isolation, source-commit resolvability,
-  consistency with `docs/release-tracker.md`, and a conservative
+  consistency with `docs/archive/notes/release-tracker.md`, and a conservative
   `claim_reconciliation` cross-check for the README, roadmap, compatibility
   matrix, and E2D register public inputs);
   `tests/profile-state.sh` mutation-rejection CI harness (six mutations must be

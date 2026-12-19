@@ -12,7 +12,7 @@ Governance checks (SPEC-0024):
    under the native profile, so "passed external Cinder" can never be
    interpreted as native alpha readiness;
 5. every source_commit resolves in this repository's git history;
-6. consistency with docs/release-tracker.md: while the tracker remains
+6. consistency with docs/archive/notes/release-tracker.md: while the tracker remains
    blocked/pending, native-rust-testlab full-profile evidence must not be
    `passed` and its release relevance must not claim readiness.
 
@@ -104,14 +104,14 @@ def load_yaml(path, errors):
 
 
 def tracker_state(root, errors):
-    tracker = root / "docs" / "release-tracker.md"
+    tracker = root / "docs" / "archive" / "notes" / "release-tracker.md"
     if not tracker.is_file():
-        fail(errors, "missing docs/release-tracker.md for tracker cross-check")
+        fail(errors, "missing docs/archive/notes/release-tracker.md for tracker cross-check")
         return None, None
     text = tracker.read_text(encoding="utf-8")
     match = TRACKER_CONTRACT.search(text)
     if not match:
-        fail(errors, "docs/release-tracker.md tracker-contract block is missing")
+        fail(errors, "docs/archive/notes/release-tracker.md tracker-contract block is missing")
         return None, None
     metadata = {}
     for line in match.group("body").splitlines():
