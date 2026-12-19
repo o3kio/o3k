@@ -165,7 +165,8 @@ PY
 grep -Fq 'temporary = name + ".tmp-" + os.urandom(12).hex()' "$ROOT/packaging/ea-storage-admission.sh"
 [[ "$(grep -Fc 'temporary = name + ".tmp-" + os.urandom(12).hex()' "$ROOT/packaging/ea-storage-admission.sh")" == 3 ]]
 grep -Fq 'prefix=f"{path.name}.tmp-"' "$ROOT/packaging/config-env.sh"
-grep -Fq 'tmp="${OUTPUT_FILE}.tmp-$$"' "$ROOT/scripts/generate-passwords.sh"
+grep -Fq 'tmp="$(mktemp "$OUTPUT_FILE.tmp-XXXXXX")"' "$ROOT/scripts/generate-passwords.sh"
+! grep -Fq 'tmp="${OUTPUT_FILE}.tmp-$$"' "$ROOT/scripts/generate-passwords.sh"
 grep -Fq 'mktemp "$storage.tmp-XXXXXX"' "$ROOT/packaging/o3k-sync-storage-epoch"
 grep -Fq 'mktemp "$daemon.tmp-XXXXXX"' "$ROOT/packaging/o3k-sync-storage-epoch"
 grep -Fq 'mktemp "$compute.tmp-XXXXXX"' "$ROOT/packaging/o3k-sync-storage-epoch"

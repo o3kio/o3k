@@ -379,19 +379,34 @@ identity/key, storage ownership key, storage environment, storage controller
 client credentials, storage scope projection, storage transaction and attempt
 records, daemon/compute/network environment files, doctor profile,
 compute-client CA bundle, and the systemd `lvm-devices.conf` drop-in. It is not
-a single multi-file transaction: publication boundaries validate the target and
-the existing parent chain before staging and recheck them immediately before
-the final rename, rejecting symlinked or non-directory parents, foreign-owned
-or group-/world-writable parents (except a trusted sticky directory owned by
-the root/invoking account), symlinked, foreign-owned, multiply-linked, or
-group-/world-writable targets, and foreign content without overwriting them.
-The shell publication helpers fail closed when a target or existing parent
-chain changes during staging; the descriptor-relative storage helpers do the
-same through their validated directory chain. The Rust installation identity
-publisher validates its opened `/etc/o3k` directory descriptor, stages with
-`O_NOFOLLOW`/`O_EXCL`, uses a no-replace rename for absent targets, and verifies
-the published inode. Ancestors above the validated installation roots remain
-host-root-owned system directories rather than package-controlled state.
+a single multi-file transaction. Publication boundaries validate the target
+and the existing parent path components before staging and recheck them
+immediately before the final rename, rejecting symlinked or non-directory
+parents, foreign-owned or group-/world-writable targets, and foreign content
+without overwriting them. The shell publication helpers check each existing
+parent path component's current attributes (non-symlink directory, trusted
+owner, and not group-/world-writable except for a trusted sticky directory
+owned by root or the invoking account) and revalidate the target snapshot and
+posture; they do not maintain a descriptor-relative device/inode identity for
+the parent chain, and sticky-directory tolerance is their explicit exception.
+Staged-temporary posture is independently checked after writing by the
+descriptor-relative Python publication helpers (`o3k_upsert_env_setting` and
+the storage-admission helper), the transaction marker writers,
+`o3k_publish_verified_rename`, `scripts/generate-passwords.sh`, and the
+doctor-profile stager; the remaining shell staging paths recheck parent and
+target boundaries but do not independently assert staged-temporary posture.
+The descriptor-relative storage helpers traverse the full parent chain through
+directory descriptors with `O_NOFOLLOW`, compare the complete
+device/inode/owner/group/mode chain on reopen, validate the staged temporary's
+regular single-link owner/mode posture, and permit a sticky group-/world-writable
+parent only under the isolated `O3K_TRANSACTION_TESTING=1` test seam. All
+helpers reject symlinked, foreign-owned, multiply-linked, or group-/world-writable
+targets and foreign content without overwriting them. The Rust installation
+identity publisher validates its opened `/etc/o3k` directory descriptor,
+stages with `O_NOFOLLOW`/`O_EXCL`, uses a no-replace rename for absent targets,
+and verifies the published inode. Ancestors above the validated installation
+roots remain host-root-owned system directories rather than package-controlled
+state.
 Before any fresh,
 interrupted-resume, or completed-existing admission branch mutates state, the
 read-only admission rejects an orphan `<final>.tmp-*` for every one of those
@@ -445,11 +460,12 @@ The supported Early Access installer states are deliberately explicit:
   does not adopt state by name.
 * Admission is read-only: foreign, ambiguous, malformed, unreadable, corrupt,
   or mismatched state is rejected before any host mutation. Publication
-  boundaries re-check target and existing parent-chain safety before replacing a
-  file, within the boundary guarantees described above; the Rust
-  installation-identity publisher uses its opened directory descriptor and
-  no-replace rename for absent targets. There is no numeric `EA_EXISTING`
-  operator mode and no implicit existing-state adoption.
+  boundaries re-check target and existing parent path-component safety before
+  replacing a file, within the exact shell-attribute and descriptor-relative
+  boundary guarantees described above; the Rust installation-identity
+  publisher uses its opened directory descriptor and no-replace rename for
+  absent targets. There is no numeric `EA_EXISTING` operator mode and no
+  implicit existing-state adoption.
 * Destructive rebuild is a separate, explicit root-only operator action
   (`packaging/o3k-storage-disposable-rebuild.sh --payload FILE` with literal
   operation `o3k-disposable-rebuild-v1`), outside ordinary installer retry and

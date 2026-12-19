@@ -929,6 +929,26 @@ run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe installation target'
 [[ "$(stat -c '%a' "$case_dir/prefix/share/o3k/file")" == 666 ]]
 assert_no_publication_temp "$case_dir/prefix/share/o3k" file
 
+case_dir="$(new_case helper-owned-file-hardlink-target)"
+cat >"$case_dir/run.sh" <<'EOF'
+source "$WORK/base.sh"
+PREFIX="$CASE/prefix"
+CONFIG_DIR="$CASE/config"
+mkdir -p "$PREFIX/share/o3k" "$CONFIG_DIR"
+INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
+INSTALL_TRANSACTION="$PREFIX/share/o3k/.o3k-install-transaction"
+printf 'share/o3k/file\n' >"$INSTALL_MANIFEST"
+printf 'source\n' >"$CASE/source"
+printf 'old\n' >"$PREFIX/share/o3k/file"
+ln "$PREFIX/share/o3k/file" "$PREFIX/share/o3k/file-alias"
+install_owned_file "$CASE/source" "$PREFIX/share/o3k/file" share/o3k/file 0644
+EOF
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe installation target'
+[[ "$(cat "$case_dir/prefix/share/o3k/file")" == 'old' ]]
+[[ "$(cat "$case_dir/prefix/share/o3k/file-alias")" == 'old' ]]
+[[ "$(stat -c '%h' "$case_dir/prefix/share/o3k/file")" == 2 ]]
+assert_no_publication_temp "$case_dir/prefix/share/o3k" file
+
 case_dir="$(new_case helper-owned-file-post-staging-change)"
 cat >"$case_dir/run.sh" <<'EOF'
 source "$WORK/base.sh"

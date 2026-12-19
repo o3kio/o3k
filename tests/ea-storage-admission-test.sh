@@ -702,6 +702,17 @@ fi
 [[ "$(stat -c '%i:%a' "$publication_root/env")" == "$env_inode" ]]
 [[ "$(cat "$publication_root/env")" == 'old-env' ]]
 
+printf 'old-env\n' >"$publication_root/hardlink-env"
+ln "$publication_root/hardlink-env" "$publication_root/hardlink-env-alias"
+if printf 'new-env\n' | \
+  o3k_storage_py file-publish "$publication_root/hardlink-env" 0600 replace 2>/dev/null; then
+  echo 'storage file publication accepted a multiply-linked replacement target' >&2
+  exit 1
+fi
+[[ "$(cat "$publication_root/hardlink-env")" == 'old-env' ]]
+[[ "$(cat "$publication_root/hardlink-env-alias")" == 'old-env' ]]
+[[ "$(stat -c '%h' "$publication_root/hardlink-env")" == 2 ]]
+
 if printf 'new-env\n' | \
   o3k_storage_py file-publish "$publication_root/linked/env" 0600 replace 2>/dev/null; then
   echo 'storage file publication accepted a symlinked parent' >&2
@@ -735,6 +746,7 @@ fi
 # rename.
 python3 - "$ROOT/packaging/ea-storage-admission.sh" "$publication_root" <<'PY'
 from pathlib import Path
+import json
 import os
 import sys
 
@@ -830,6 +842,54 @@ expect_failure(
 if not parent.is_symlink() or (parent_moved / "file").exists():
     raise SystemExit("publication followed a parent changed during staging")
 no_temps(parent_moved)
+namespace["_write_temp"] = orig_write_temp
+
+# Rebuild-audit publication rejects a staged temporary whose posture changes
+# after write, before any audit hook or no-replace rename, and leaves no state.
+audit_tx = root / "audit-tx"
+audit_tx.mkdir(mode=0o700)
+transaction_id = "a" * 64
+audit_name = f"rebuild-audit-{transaction_id}-1-1-1.json"
+audit_record = {
+    "schema": "o3k-disposable-rebuild-audit-v1",
+    "payload_digest": "b" * 64,
+    "actor": "root",
+    "timestamp": "2026-01-01T00:00:00Z",
+    "result": "started",
+    "phase": "proof-verified",
+    "operation": "o3k-disposable-rebuild-v1",
+    "transaction_id": transaction_id,
+    "device": {
+        "path": "/dev/vdb",
+        "dev_t": "8:16",
+        "sysfs_path": "/sys/devices/pci0000:00/block/vdb",
+        "identity_kind": "ID_SERIAL",
+        "identity_value": "test-disk",
+    },
+    "pv_uuid": "pv0001-aaaa-bbbb-cccc-dddd-eeee-ff0001",
+    "vg_uuid": "vg0001-aaaa-bbbb-cccc-dddd-eeee-ff0002",
+    "pool_uuid": "lp0001-aaaa-bbbb-cccc-dddd-eeee-ff0003",
+    "volume_group": "vg-test",
+    "thin_pool": "pool",
+    "reason": "staged temporary posture test",
+    "expiry_unix": 4102444800,
+}
+def chmod_audit_temp(dir_fd, temporary, data, mode):
+    orig_write_temp(dir_fd, temporary, data, mode)
+    os.chmod(audit_tx / temporary, 0o666)
+namespace["_write_temp"] = chmod_audit_temp
+expect_failure(
+    lambda: namespace["cmd_rebuild_audit"](
+        [str(audit_tx), audit_name, json.dumps(audit_record)]
+    ),
+    "staged rebuild audit temporary posture",
+)
+if (audit_tx / audit_name).exists():
+    raise SystemExit("unsafe rebuild audit temporary was published")
+leftovers = list(audit_tx.iterdir())
+if leftovers:
+    raise SystemExit(f"rebuild audit staged temporary left behind: {leftovers}")
+namespace["_write_temp"] = orig_write_temp
 print("storage publication staging races: PASS")
 PY
 

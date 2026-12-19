@@ -346,6 +346,16 @@ if printf 'new\n' | o3k_publish_stdin_atomic "$publish_safety/world-target" 0600
 fi
 [[ "$(cat "$publish_safety/world-target")" == 'old' && "$(stat -c '%a' "$publish_safety/world-target")" == 666 ]]
 
+printf 'old\n' >"$publish_safety/hardlink-target"
+ln "$publish_safety/hardlink-target" "$publish_safety/hardlink-alias"
+if printf 'new\n' | o3k_publish_stdin_atomic "$publish_safety/hardlink-target" 0600 >/dev/null 2>&1; then
+  echo 'atomic stdin publication accepted a multiply-linked target' >&2
+  exit 1
+fi
+[[ "$(cat "$publish_safety/hardlink-target")" == 'old' ]]
+[[ "$(cat "$publish_safety/hardlink-alias")" == 'old' ]]
+[[ "$(stat -c '%h' "$publish_safety/hardlink-target")" == 2 ]]
+
 if [[ $EUID -eq 0 ]]; then
   mkdir "$publish_safety/foreign-parent"
   chown 65534:65534 "$publish_safety/foreign-parent"
@@ -442,6 +452,16 @@ if o3k_upsert_env_setting "$publish_safety/upsert-world.env" KEY=updated 2>/dev/
   exit 1
 fi
 [[ "$(cat "$publish_safety/upsert-world.env")" == 'KEY=keep' ]]
+
+printf 'KEY=keep\n' >"$publish_safety/upsert-hardlink.env"
+ln "$publish_safety/upsert-hardlink.env" "$publish_safety/upsert-hardlink-alias.env"
+if o3k_upsert_env_setting "$publish_safety/upsert-hardlink.env" KEY=updated 2>/dev/null; then
+  echo 'environment upsert accepted a multiply-linked target' >&2
+  exit 1
+fi
+[[ "$(cat "$publish_safety/upsert-hardlink.env")" == 'KEY=keep' ]]
+[[ "$(cat "$publish_safety/upsert-hardlink-alias.env")" == 'KEY=keep' ]]
+[[ "$(stat -c '%h' "$publish_safety/upsert-hardlink.env")" == 2 ]]
 
 if [[ $EUID -eq 0 ]]; then
   printf 'KEY=keep\n' >"$publish_safety/upsert-foreign.env"

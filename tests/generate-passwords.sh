@@ -79,6 +79,19 @@ fi
 [[ "$(sha256sum "$WORK_DIR/world-target.env" | awk '{print $1}')" == "$before" ]]
 [[ "$(stat -c '%a' "$WORK_DIR/world-target.env")" == 666 ]]
 
+# A multiply-linked target is rejected without changing either filename.
+cp "$output" "$WORK_DIR/hardlink-target.env"
+ln "$WORK_DIR/hardlink-target.env" "$WORK_DIR/hardlink-alias.env"
+before="$(sha256sum "$WORK_DIR/hardlink-target.env" | awk '{print $1}')"
+if bash "$ROOT_DIR/scripts/generate-passwords.sh" \
+  --output "$WORK_DIR/hardlink-target.env" >/dev/null 2>&1; then
+  echo "generator accepted a multiply-linked target" >&2
+  exit 1
+fi
+[[ "$(sha256sum "$WORK_DIR/hardlink-target.env" | awk '{print $1}')" == "$before" ]]
+[[ "$(sha256sum "$WORK_DIR/hardlink-alias.env" | awk '{print $1}')" == "$before" ]]
+[[ "$(stat -c '%h' "$WORK_DIR/hardlink-target.env")" == 2 ]]
+
 if [[ $EUID -eq 0 ]]; then
   mkdir "$WORK_DIR/foreign-parent"
   chown 65534:65534 "$WORK_DIR/foreign-parent"
@@ -99,6 +112,48 @@ if [[ $EUID -eq 0 ]]; then
   fi
   [[ "$(sha256sum "$WORK_DIR/foreign-target.env" | awk '{print $1}')" == "$before" ]]
 fi
+
+# A freshly allocated staged temporary that is replaced by a symlink, hard link,
+# or directory before any secret is written is rejected by the staged posture
+# check, without following the link, truncating the victim, or leaving state.
+tamper_bin="$WORK_DIR/tamper-bin"
+mkdir "$tamper_bin"
+cat >"$tamper_bin/mktemp" <<'EOF'
+#!/usr/bin/env bash
+path="$(/usr/bin/mktemp "$@")" || exit $?
+case "${O3K_TEST_TAMPER_KIND:-}" in
+  symlink)
+    rm -f -- "$path"
+    ln -s "$O3K_TEST_TAMPER_VICTIM" "$path"
+    ;;
+  hardlink)
+    rm -f -- "$path"
+    ln "$O3K_TEST_TAMPER_VICTIM" "$path"
+    ;;
+  directory)
+    rm -f -- "$path"
+    mkdir -- "$path"
+    ;;
+esac
+printf '%s\n' "$path"
+EOF
+chmod 0755 "$tamper_bin/mktemp"
+for kind in symlink hardlink directory; do
+  tamper_output="$WORK_DIR/tampered-$kind.env"
+  victim="$WORK_DIR/tampered-$kind.victim"
+  printf 'victim-%s\n' "$kind" >"$victim"
+  victim_before="$(sha256sum "$victim" | awk '{print $1}')"
+  if PATH="$tamper_bin:/usr/bin:/bin" O3K_TEST_TAMPER_KIND="$kind" \
+    O3K_TEST_TAMPER_VICTIM="$victim" \
+    bash "$ROOT_DIR/scripts/generate-passwords.sh" \
+    --output "$tamper_output" >/dev/null 2>&1; then
+    echo "generator accepted a tampered staged temporary ($kind)" >&2
+    exit 1
+  fi
+  [[ "$(sha256sum "$victim" | awk '{print $1}')" == "$victim_before" ]]
+  [[ ! -e "$tamper_output" && ! -L "$tamper_output" ]]
+  [[ -z "$(find "$WORK_DIR" -maxdepth 1 -name "tampered-$kind.env.tmp-*" -print -quit)" ]]
+done
 
 # The target and parent chain are rechecked after staging; a change made while
 # the staged file is being finalized must fail closed.

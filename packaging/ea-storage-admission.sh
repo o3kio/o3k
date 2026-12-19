@@ -1453,6 +1453,9 @@ def cmd_rebuild_audit(args):
         except FileNotFoundError:
             pass
         _write_temp(dir_fd, temporary, encoded, 0o600)
+        temp_st = os.stat(temporary, dir_fd=dir_fd, follow_symlinks=False)
+        if not staged_temp_posture_ok(temp_st, 0o600):
+            fail("staged rebuild audit temporary has unsafe posture")
         _rebuild_audit_hook(record)
         check_fd, current_chain = open_directory(tx_dir, require_mode=0o700)
         os.close(check_fd)

@@ -77,6 +77,19 @@ check_target_posture() {
   fi
 }
 
+check_staged_posture() {
+  local path="$1" expected_mode="$2" info staged_uid staged_mode staged_links
+  [[ ! -L "$path" ]] || die "staged output is a symlink"
+  [[ -f "$path" ]] || die "staged output is not a regular file"
+  info="$(stat -c '%u %a %h' -- "$path" 2>/dev/null)" || die "cannot inspect staged output"
+  read -r staged_uid staged_mode staged_links <<<"$info"
+  [[ "$staged_uid" =~ ^[0-9]+$ && "$staged_mode" =~ ^[0-7]+$ && "$staged_links" =~ ^[0-9]+$ ]] \
+    || die "invalid staged output metadata"
+  [[ "$staged_uid" == "$EUID" || "$staged_uid" == 0 ]] || die "staged output has untrusted owner"
+  [[ "$staged_links" == 1 ]] || die "staged output has multiple hard links"
+  [[ "$staged_mode" == "$expected_mode" ]] || die "staged output has unsafe posture"
+}
+
 check_parent_chain "$OUTPUT_FILE"
 parent="${OUTPUT_FILE%/*}"
 [[ -w "$parent" ]] || die "output parent is not writable"
@@ -162,8 +175,24 @@ if [[ -z "$bootstrap_secret" ]]; then bootstrap_secret="$(openssl rand -hex 32)"
 [[ "$signing_key" =~ ^[[:xdigit:]]{64,}$ ]] || die "token signing key must be at least 32 bytes of hex"
 [[ "$bootstrap_secret" =~ ^[[:xdigit:]]{64}$ ]] || die "bootstrap secret must be 32 bytes of hex"
 
-tmp="${OUTPUT_FILE}.tmp-$$"
-trap 'rm -f -- "$tmp"' EXIT
+tmp=""
+cleanup_tmp() {
+  if [[ -n "$tmp" && "$tmp" == "$OUTPUT_FILE".tmp-* ]]; then
+    rm -rf -- "$tmp"
+  fi
+}
+trap cleanup_tmp EXIT
+# Revalidate the publication boundary immediately before creating a fresh,
+# exclusive random temporary. mktemp never reuses or truncates a pre-existing
+# path, and the staged temporary is checked before any secret is written.
+check_parent_chain "$OUTPUT_FILE"
+check_target_posture "$OUTPUT_FILE"
+[[ "$(target_snapshot "$OUTPUT_FILE")" == "$target_before" ]] || die "output changed before staging"
+tmp="$(mktemp "$OUTPUT_FILE.tmp-XXXXXX")" || die "cannot create staged output"
+check_parent_chain "$OUTPUT_FILE"
+check_target_posture "$OUTPUT_FILE"
+[[ "$(target_snapshot "$OUTPUT_FILE")" == "$target_before" ]] || die "output changed during staging"
+check_staged_posture "$tmp" 600
 {
   # Preserve the original line order and every unrelated line byte-for-byte:
   # the two generated keys are replaced in place, so regeneration is
@@ -200,14 +229,11 @@ trap 'rm -f -- "$tmp"' EXIT
   [[ $bootstrap_secret_written -eq 1 ]] || printf 'O3K_BOOTSTRAP_SECRET=%q\n' "$bootstrap_secret"
 } >"$tmp"
 chmod 0600 "$tmp"
-[[ -f "$tmp" && ! -L "$tmp" ]] || die "staged output is not a regular file"
-tmp_info="$(stat -c '%u %a %h' -- "$tmp" 2>/dev/null)" || die "cannot inspect staged output"
-read -r tmp_uid tmp_mode tmp_links <<<"$tmp_info"
-[[ "$tmp_uid" == "$EUID" || "$tmp_uid" == 0 ]] || die "staged output has untrusted owner"
-[[ "$tmp_links" == 1 && "$tmp_mode" == 600 ]] || die "staged output has unsafe posture"
+check_staged_posture "$tmp" 600
 check_parent_chain "$OUTPUT_FILE"
 check_target_posture "$OUTPUT_FILE"
 [[ "$(target_snapshot "$OUTPUT_FILE")" == "$target_before" ]] || die "output changed during staging"
 mv -fT -- "$tmp" "$OUTPUT_FILE"
+tmp=""
 trap - EXIT
 printf 'generated O3K credentials at %s\n' "$OUTPUT_FILE"

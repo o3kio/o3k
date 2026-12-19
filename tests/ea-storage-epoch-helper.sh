@@ -135,6 +135,22 @@ chmod 0600 "$writable_epoch_target/storage/o3k-storage.env"
 assert_epoch_unchanged "$writable_epoch_target"
 rm -rf -- "$writable_epoch_target"
 
+hardlink_epoch_target=$(mktemp -d)
+make_epoch_case "$hardlink_epoch_target"
+ln "$hardlink_epoch_target/storage/o3k-storage.env" \
+  "$hardlink_epoch_target/storage/o3k-storage-alias.env"
+if O3K_EPOCH_HELPER_TEST=1 O3K_EPOCH_HELPER_ROOT="$hardlink_epoch_target" \
+  bash packaging/o3k-sync-storage-epoch unsafe-target 2>/dev/null; then
+  echo 'epoch helper accepted a multiply-linked target' >&2
+  exit 1
+fi
+[ "$(cat "$hardlink_epoch_target/storage/o3k-storage.env")" = 'O3K_STORAGE_AGENT_EPOCH=old' ]
+[ "$(cat "$hardlink_epoch_target/storage/o3k-storage-alias.env")" = 'O3K_STORAGE_AGENT_EPOCH=old' ]
+[ "$(stat -c '%h' "$hardlink_epoch_target/storage/o3k-storage.env")" -eq 2 ]
+[ "$(cat "$hardlink_epoch_target/o3kd.env")" = 'O3K_STORAGE_AGENT_EPOCH=old' ]
+[ -z "$(find "$hardlink_epoch_target" -maxdepth 2 -name '*.tmp-*' -print -quit)" ]
+rm -rf -- "$hardlink_epoch_target"
+
 foreign_epoch_target=$(mktemp -d)
 make_epoch_case "$foreign_epoch_target"
 chown 65534:65534 "$foreign_epoch_target/storage/o3k-storage.env"
