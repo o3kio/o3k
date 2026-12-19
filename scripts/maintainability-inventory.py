@@ -992,9 +992,18 @@ evidence only.
     print(f"\n  wrote {OUTPUT_DIR / 'summary.md'}")
 
     # Also write the docs/maintainability architecture-baseline.md
+    unresolved_count = sum(
+        1 for info in roles.values() if info["role"] == "unresolved"
+    )
     arch_baseline = f"""# Current Architecture Snapshot
 
-Generated from workspace inventory at `{ws['git_sha']}`.
+Generated from the current workspace inventory for this committed snapshot
+(post-#1357 module split).
+
+The source revision SHA is intentionally not embedded in this committed
+snapshot to avoid a self-referential stale hash; the generated
+`target/generated-maintainability/summary.md` records the revision used for the
+inventory run.
 
 This is a current-tree monitoring snapshot, not the immutable P13.4 baseline.
 That historical evidence remains under
@@ -1008,7 +1017,9 @@ That historical evidence remains under
 
 ## Crate Roles
 
-See `architecture-roles.md` for the full classification.
+See `architecture-roles.md` for the full classification. Unresolved crate roles
+are intentionally reported there ({unresolved_count} currently) as inventory
+classification follow-up, not architecture-guard failures.
 
 ## Key Numbers
 
@@ -1082,7 +1093,11 @@ Run `scripts/maintainability-inventory.py` to refresh this current snapshot.
     for name, info in sorted(roles.items()):
         desc = role_desc.get(info["role"], "")
         roles_md += f"| `{name}` | {info['role']} | {desc} |\n"
-    roles_md += "\n## Unresolved\n\n"
+    roles_md += (
+        "\n## Unresolved\n\n"
+        "Unresolved crates are reported intentionally as inventory "
+        "classification follow-up, not architecture-guard failures.\n\n"
+    )
     for name, info in sorted(roles.items()):
         if info["role"] == "unresolved":
             roles_md += f"- `{name}`\n"

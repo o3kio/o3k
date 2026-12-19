@@ -40,9 +40,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # from current HEAD.
 BASELINE_DIR = REPO_ROOT / "docs" / "maintainability" / "baselines" / "p13-4"
 BASELINE_SHA = "edb464ec43b1d12207faae903ea14b7824123f39"
-MODULE_LINE_BASELINE = (
-    REPO_ROOT / "docs" / "maintainability" / "baselines" / "module-production-lines.json"
+MODULE_LINE_BASELINE_REL = Path(
+    "docs/maintainability/baselines/module-production-lines.json"
 )
+MODULE_LINE_BASELINE = REPO_ROOT / MODULE_LINE_BASELINE_REL
+MODULE_LINE_BASELINE_BASE_ENV = "O3K_MAINTAINABILITY_BASELINE_BASE"
 
 # ─── Helpers ───
 
@@ -1847,6 +1849,81 @@ def production_line_count(path: Path) -> int:
     )
 
 
+def _parse_module_line_baseline(
+    raw: str, display: str
+) -> tuple[dict[str, int] | None, str | None]:
+    try:
+        data = json.loads(raw, object_pairs_hook=_reject_duplicate_json_keys)
+    except ValueError as error:
+        return None, (
+            f"MODULE SIZE BASELINE UNVERIFIABLE: cannot read {display}: {error}"
+        )
+    if not isinstance(data, dict):
+        return None, (
+            f"MODULE SIZE BASELINE UNVERIFIABLE: {display}: baseline must be a JSON object"
+        )
+    keys = set(data)
+    missing = MODULE_LINE_BASELINE_FIELDS - keys
+    unknown = keys - MODULE_LINE_BASELINE_FIELDS
+    if missing:
+        return None, (
+            f"MODULE SIZE BASELINE UNVERIFIABLE: {display}: missing baseline field(s) "
+            + ", ".join(sorted(missing))
+        )
+    if unknown:
+        return None, (
+            f"MODULE SIZE BASELINE UNVERIFIABLE: {display}: unknown baseline field(s) "
+            + ", ".join(sorted(unknown))
+        )
+    schema_version = data.get("schema_version")
+    if type(schema_version) is not int or schema_version != MODULE_LINE_BASELINE_SCHEMA_VERSION:
+        return None, (
+            f"MODULE SIZE BASELINE UNVERIFIABLE: {display}: unsupported schema_version "
+            f"{schema_version!r}"
+        )
+    budget = data.get("budget")
+    if type(budget) is not int or budget != MODULE_PRODUCTION_LINE_BUDGET:
+        return None, (
+            f"MODULE SIZE BASELINE UNVERIFIABLE: {display}: baseline budget "
+            f"{budget!r} does not match enforced budget {MODULE_PRODUCTION_LINE_BUDGET}"
+        )
+    metric = data.get("metric")
+    if metric != MODULE_LINE_BASELINE_METRIC:
+        return None, (
+            f"MODULE SIZE BASELINE UNVERIFIABLE: {display}: metric "
+            f"{metric!r} does not match enforced metric"
+        )
+    files = data.get("files")
+    if not isinstance(files, dict):
+        return None, (
+            f"MODULE SIZE BASELINE UNVERIFIABLE: {display}: baseline files must be an object"
+        )
+    entries: dict[str, int] = {}
+    for rel, count in files.items():
+        if not _valid_baseline_rel_path(rel):
+            return None, (
+                f"MODULE SIZE BASELINE UNVERIFIABLE: {display}: invalid path entry {rel!r}"
+            )
+        if type(count) is not int or count <= MODULE_PRODUCTION_LINE_BUDGET:
+            return None, (
+                "MODULE SIZE BASELINE UNVERIFIABLE: "
+                f"{display}: {rel} has invalid over-budget count {count!r}"
+            )
+        ceiling = MODULE_LINE_BASELINE_CEILINGS.get(rel)
+        if ceiling is None:
+            return None, (
+                "MODULE SIZE BASELINE UNVERIFIABLE: "
+                f"{display}: {rel} is not an approved frozen-baseline path"
+            )
+        if count > ceiling:
+            return None, (
+                "MODULE SIZE BASELINE UNVERIFIABLE: "
+                f"{display}: {rel} count {count} exceeds frozen ceiling {ceiling}"
+            )
+        entries[rel] = count
+    return entries, None
+
+
 def _load_module_line_baseline(
     baseline_path: Path | None = None,
 ) -> tuple[dict[str, int] | None, str | None]:
@@ -1857,69 +1934,147 @@ def _load_module_line_baseline(
         return None, f"MODULE SIZE BASELINE UNVERIFIABLE: missing {display}"
     try:
         raw = path.read_text(encoding="utf-8")
-        data = json.loads(raw, object_pairs_hook=_reject_duplicate_json_keys)
-    except (OSError, UnicodeError, ValueError) as error:
+    except (OSError, UnicodeError) as error:
         return None, (
             f"MODULE SIZE BASELINE UNVERIFIABLE: cannot read {display}: {error}"
         )
-    if not isinstance(data, dict):
-        return None, "MODULE SIZE BASELINE UNVERIFIABLE: baseline must be a JSON object"
-    keys = set(data)
-    missing = MODULE_LINE_BASELINE_FIELDS - keys
-    unknown = keys - MODULE_LINE_BASELINE_FIELDS
-    if missing:
-        return None, (
-            "MODULE SIZE BASELINE UNVERIFIABLE: missing baseline field(s) "
-            + ", ".join(sorted(missing))
+    return _parse_module_line_baseline(raw, display)
+
+
+def _is_default_module_baseline_path(path: Path) -> bool:
+    try:
+        return path.resolve() == (REPO_ROOT / MODULE_LINE_BASELINE_REL).resolve()
+    except OSError:
+        return False
+
+
+def _git_stdout(args: list[str]) -> tuple[str | None, str | None]:
+    try:
+        result = subprocess.run(
+            ["git", *args],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            cwd=REPO_ROOT,
         )
-    if unknown:
-        return None, (
-            "MODULE SIZE BASELINE UNVERIFIABLE: unknown baseline field(s) "
-            + ", ".join(sorted(unknown))
+    except (OSError, subprocess.TimeoutExpired, UnicodeError) as error:
+        return None, str(error)
+    if result.returncode != 0:
+        detail = result.stderr.strip() or (
+            f"git {' '.join(args[:2])} exited {result.returncode}"
         )
-    schema_version = data.get("schema_version")
-    if type(schema_version) is not int or schema_version != MODULE_LINE_BASELINE_SCHEMA_VERSION:
-        return None, (
-            "MODULE SIZE BASELINE UNVERIFIABLE: unsupported schema_version "
-            f"{schema_version!r}"
-        )
-    budget = data.get("budget")
-    if type(budget) is not int or budget != MODULE_PRODUCTION_LINE_BUDGET:
-        return None, (
-            "MODULE SIZE BASELINE UNVERIFIABLE: baseline budget "
-            f"{budget!r} does not match enforced budget {MODULE_PRODUCTION_LINE_BUDGET}"
-        )
-    metric = data.get("metric")
-    if metric != MODULE_LINE_BASELINE_METRIC:
-        return None, (
-            "MODULE SIZE BASELINE UNVERIFIABLE: metric "
-            f"{metric!r} does not match enforced metric"
-        )
-    files = data.get("files")
-    if not isinstance(files, dict):
-        return None, "MODULE SIZE BASELINE UNVERIFIABLE: baseline files must be an object"
-    entries: dict[str, int] = {}
-    for rel, count in files.items():
-        if not _valid_baseline_rel_path(rel):
-            return None, f"MODULE SIZE BASELINE UNVERIFIABLE: invalid path entry {rel!r}"
-        if type(count) is not int or count <= MODULE_PRODUCTION_LINE_BUDGET:
+        return None, detail
+    return result.stdout, None
+
+
+def _resolve_module_baseline_base_revision() -> tuple[str | None, str | None]:
+    """Resolve the base revision used to enforce baseline monotonicity."""
+    explicit = os.environ.get(MODULE_LINE_BASELINE_BASE_ENV)
+    if explicit is not None:
+        revision = explicit.strip()
+        if not revision:
             return None, (
-                "MODULE SIZE BASELINE UNVERIFIABLE: "
-                f"{rel} has invalid over-budget count {count!r}"
+                "MODULE SIZE BASELINE BASE UNVERIFIABLE: "
+                f"{MODULE_LINE_BASELINE_BASE_ENV} is set but empty"
             )
-        ceiling = MODULE_LINE_BASELINE_CEILINGS.get(rel)
-        if ceiling is None:
+        if revision.startswith("-") or any(
+            character in revision for character in "\0\r\n\t "
+        ):
             return None, (
-                "MODULE SIZE BASELINE UNVERIFIABLE: "
-                f"{rel} is not an approved frozen-baseline path"
+                "MODULE SIZE BASELINE BASE UNVERIFIABLE: invalid base revision "
+                f"{explicit!r} in {MODULE_LINE_BASELINE_BASE_ENV}"
             )
-        if count > ceiling:
-            return None, (
-                "MODULE SIZE BASELINE UNVERIFIABLE: "
-                f"{rel} count {count} exceeds frozen ceiling {ceiling}"
+        return revision, None
+
+    origin_main, _origin_error = _git_stdout(
+        ["rev-parse", "--verify", "origin/main^{commit}"]
+    )
+    if origin_main is not None:
+        merge_base, merge_error = _git_stdout(["merge-base", "HEAD", "origin/main"])
+        if merge_base is not None and merge_base.strip():
+            return merge_base.strip(), None
+        return None, (
+            "MODULE SIZE BASELINE BASE UNVERIFIABLE: cannot compute merge-base "
+            f"with origin/main: {merge_error}"
+        )
+
+    parent, parent_error = _git_stdout(["rev-parse", "--verify", "HEAD^"])
+    if parent is not None and parent.strip():
+        return parent.strip(), None
+    return None, (
+        "MODULE SIZE BASELINE BASE UNVERIFIABLE: origin/main is unavailable and "
+        f"HEAD^ fallback failed: {parent_error}"
+    )
+
+
+def _load_module_line_baseline_at_revision(
+    revision: str,
+) -> tuple[dict[str, int] | None, str | None]:
+    """Load the baseline from a git revision.
+
+    Returns ``(None, None)`` when the baseline file did not yet exist at the
+    base revision, which permits the initial reviewed introduction.
+    """
+    if not revision or revision.startswith("-") or any(
+        character in revision for character in "\0\r\n\t "
+    ):
+        return None, (
+            "MODULE SIZE BASELINE BASE UNVERIFIABLE: invalid base revision "
+            f"{revision!r}"
+        )
+    commit_output, commit_error = _git_stdout(
+        ["rev-parse", "--verify", f"{revision}^{{commit}}"]
+    )
+    if commit_output is None:
+        return None, (
+            "MODULE SIZE BASELINE BASE UNVERIFIABLE: cannot resolve base revision "
+            f"{revision!r}: {commit_error}"
+        )
+    commit = commit_output.strip()
+    rel = MODULE_LINE_BASELINE_REL.as_posix()
+    tree_output, tree_error = _git_stdout(
+        ["ls-tree", "-r", "--name-only", commit, "--", rel]
+    )
+    if tree_output is None:
+        return None, (
+            "MODULE SIZE BASELINE BASE UNVERIFIABLE: cannot inspect base revision "
+            f"{commit}: {tree_error}"
+        )
+    if rel not in {line.strip() for line in tree_output.splitlines()}:
+        return None, None
+    raw, raw_error = _git_stdout(["show", f"{commit}:{rel}"])
+    if raw is None:
+        return None, (
+            "MODULE SIZE BASELINE BASE UNVERIFIABLE: cannot read "
+            f"{rel} at base revision {commit}: {raw_error}"
+        )
+    return _parse_module_line_baseline(raw, f"{commit}:{rel}")
+
+
+def _validate_module_baseline_monotonic(
+    previous_entries: dict[str, int] | None,
+    current_entries: dict[str, int],
+) -> list[str]:
+    """Reject baseline paths added or counts raised relative to the base."""
+    if previous_entries is None:
+        return []
+    errors: list[str] = []
+    for rel, current in sorted(current_entries.items()):
+        if rel not in previous_entries:
+            errors.append(
+                f"MODULE SIZE BASELINE REGRESSION: {rel}: path added to baseline "
+                f"with count {current}; baseline edits must not add paths relative "
+                "to the base revision"
             )
-        entries[rel] = count
-    return entries, None
+            continue
+        previous = previous_entries[rel]
+        if current > previous:
+            errors.append(
+                f"MODULE SIZE BASELINE REGRESSION: {rel}: count raised from "
+                f"{previous} in base revision to {current}; the module-size "
+                "baseline may only shrink"
+            )
+    return errors
 
 
 def evaluate_module_production_line_budget(
@@ -1986,10 +2141,26 @@ def check_module_production_lines(
     baseline_path: Path | None = None,
 ) -> list[str]:
     """Reject new or growing over-budget production modules."""
-    baseline_entries, error = _load_module_line_baseline(baseline_path)
+    path = baseline_path or MODULE_LINE_BASELINE
+    baseline_entries, error = _load_module_line_baseline(path)
     if error is not None:
         return [error]
-    return evaluate_module_production_line_budget(files, baseline_entries or {})
+    current_entries = baseline_entries or {}
+    errors: list[str] = []
+    if _is_default_module_baseline_path(path):
+        revision, revision_error = _resolve_module_baseline_base_revision()
+        if revision_error is not None:
+            return [revision_error]
+        previous_entries, previous_error = _load_module_line_baseline_at_revision(
+            revision
+        )
+        if previous_error is not None:
+            return [previous_error]
+        errors.extend(
+            _validate_module_baseline_monotonic(previous_entries, current_entries)
+        )
+    errors.extend(evaluate_module_production_line_budget(files, current_entries))
+    return errors
 
 
 # ─── Main ───

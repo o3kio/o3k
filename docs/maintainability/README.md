@@ -14,7 +14,7 @@ arbitrary modules.
 |------|-------------|
 | `README.md` | This file |
 | `architecture-baseline.md` | Current snapshot of architecture metrics (not the immutable baseline) |
-| `architecture-roles.md` | Current architectural role classification for every crate and binary |
+| `architecture-roles.md` | Current architectural role classification for every crate and binary; unresolved entries are reported intentionally as inventory classification follow-up, not guard failures |
 | `refactor-contract.md` | Checklist for verifying refactoring PRs preserve behavior |
 
 ## Generated Outputs
@@ -102,16 +102,30 @@ are split; it may only shrink:
   allow-list.
 
 The baseline is a normal reviewed file under `docs/maintainability/baselines/`,
-separate from the immutable historical P13.4 material. Baseline edits are
-reviewed like policy changes and may only remove entries or ratchet counts
-downward; they must not add paths or raise counts. Guard 5 self-tests in
-`tests/maintainability-guards.sh` cover new oversized production fixtures,
-ignored oversized test-only paths (`tests.rs`, `*_tests.rs`, `tests/`,
-`examples/`, `conformance/`), inline `#[cfg(test)]` modules, loader validation
-(missing/malformed/unreadable/duplicate-key JSON, bad schema/budget/metric or
-paths/counts), full-guard rejection of baseline path additions or ceiling
-raises, valid ratchet-down updates, growth and stale entries, inventory/guard
-scope agreement, and symlinked source-directory rejection. Issue #1357 split
+separate from the immutable historical P13.4 material. Frozen ceilings alone
+cannot prevent a later edit from re-raising a previously ratcheted count or
+re-adding a removed path, so Guard 5 also enforces monotonicity against the base
+revision: it loads the baseline at the base revision and rejects any path added
+or count raised relative to that revision, while allowing decreases and entry
+removals. CI supplies the protected base revision through
+`O3K_MAINTAINABILITY_BASELINE_BASE` (`pull_request.base.sha`,
+`merge_group.base_sha`, or `before` for pushes). Locally, when that variable is
+unset, Guard 5 uses the merge-base with `origin/main` when available and
+otherwise `HEAD^`; if the baseline file did not exist at the base revision
+(such as its initial reviewed introduction), initial entries are allowed. Git
+or base-revision failures, including malformed previous baselines, fail closed.
+
+Baseline edits are reviewed like policy changes and may only remove entries or
+ratchet counts downward; they must not add paths or raise counts relative to the
+base revision. Guard 5 self-tests in `tests/maintainability-guards.sh` cover new
+oversized production fixtures, ignored oversized test-only paths (`tests.rs`,
+`*_tests.rs`, `tests/`, `examples/`, `conformance/`), inline `#[cfg(test)]`
+modules, loader validation (missing/malformed/unreadable/duplicate-key JSON,
+bad schema/budget/metric or paths/counts), full-guard rejection of baseline path
+additions or ceiling raises, base-revision monotonic rejection of re-raised
+counts and re-added paths, valid decreases and removals, unverifiable/malformed
+base handling, growth and stale entries, inventory/guard scope agreement, and
+symlinked source-directory rejection. Issue #1357 split
 `bins/o3kd/src/composition/network.rs` (3,521 production lines) and
 `crates/o3k-compute-agent/src/lib.rs` (5,110 production lines) into cohesive
 production submodules, each newly created module now below the 1,500-line

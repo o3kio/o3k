@@ -1,6 +1,12 @@
 # Current Architecture Snapshot
 
-Generated from workspace inventory at `4fe68e4a102d0b989e89764d8d17828655c9ab2d`.
+Generated from the current workspace inventory for this committed snapshot
+(post-#1357 module split).
+
+The source revision SHA is intentionally not embedded in this committed
+snapshot to avoid a self-referential stale hash; the generated
+`target/generated-maintainability/summary.md` records the revision used for the
+inventory run.
 
 This is a current-tree monitoring snapshot, not the immutable P13.4 baseline.
 That historical evidence remains under
@@ -14,7 +20,9 @@ That historical evidence remains under
 
 ## Crate Roles
 
-See `architecture-roles.md` for the full classification.
+See `architecture-roles.md` for the full classification. Unresolved crate roles
+are intentionally reported there (5 currently) as inventory
+classification follow-up, not architecture-guard failures.
 
 ## Key Numbers
 

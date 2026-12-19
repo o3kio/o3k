@@ -43,6 +43,8 @@ Role mapping for each workspace crate and binary.
 
 ## Unresolved
 
+Unresolved crates are reported intentionally as inventory classification follow-up, not architecture-guard failures.
+
 - `o3k-enrollment-issuer`
 - `o3k-host-command`
 - `o3k-metrics`

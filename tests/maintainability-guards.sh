@@ -1125,6 +1125,247 @@ print("  PASS: symlinked source directory is rejected with a clear error")
 PY
 PASS=$((PASS + 1))
 
+echo "Test 34g: base-revision monotonic baseline enforcement -> PASS"
+python3 - "$GUARD" "$REPO_ROOT" <<'PY'
+import contextlib
+import copy
+import io
+import json
+import os
+import runpy
+import sys
+import tempfile
+from pathlib import Path
+from unittest import mock
+
+policy = runpy.run_path(sys.argv[1])
+root = Path(sys.argv[2]).resolve()
+func_globals = policy["main"].__globals__
+assert func_globals["REPO_ROOT"] == root
+budget = func_globals["MODULE_PRODUCTION_LINE_BUDGET"]
+schema_version = func_globals["MODULE_LINE_BASELINE_SCHEMA_VERSION"]
+metric = func_globals["MODULE_LINE_BASELINE_METRIC"]
+ceiling_entries = func_globals["MODULE_LINE_BASELINE_CEILINGS"]
+base_env = func_globals["MODULE_LINE_BASELINE_BASE_ENV"]
+
+
+def baseline_doc(files):
+    return {
+        "schema_version": schema_version,
+        "budget": budget,
+        "metric": metric,
+        "files": files,
+    }
+
+
+def write_json(path: Path, value) -> Path:
+    path.write_text(json.dumps(value), encoding="utf-8")
+    return path
+
+
+def check_error(errors, needle):
+    assert errors, f"expected error containing {needle!r}, got none"
+    assert any(needle in error for error in errors), (needle, errors)
+
+
+approved = max(ceiling_entries, key=ceiling_entries.get)
+ceiling = ceiling_entries[approved]
+validate = func_globals["_validate_module_baseline_monotonic"]
+
+assert validate(None, {approved: ceiling}) == []
+check_error(
+    validate({}, {approved: ceiling}),
+    "MODULE SIZE BASELINE REGRESSION",
+)
+check_error(
+    validate({approved: ceiling - 200}, {approved: ceiling}),
+    "MODULE SIZE BASELINE REGRESSION",
+)
+assert validate({approved: ceiling}, {approved: ceiling - 200}) == []
+assert validate({approved: ceiling}, {}) == []
+assert validate({approved: ceiling}, {approved: ceiling}) == []
+
+resolve = func_globals["_resolve_module_baseline_base_revision"]
+with mock.patch.dict(os.environ, {base_env: ""}):
+    revision, error = resolve()
+    assert revision is None and error and "set but empty" in error, (revision, error)
+with mock.patch.dict(os.environ, {base_env: "-bad"}):
+    revision, error = resolve()
+    assert revision is None and error and "invalid base revision" in error, (
+        revision,
+        error,
+    )
+
+original_git_stdout = func_globals["_git_stdout"]
+load_at_revision = func_globals["_load_module_line_baseline_at_revision"]
+
+
+def with_git(responses, call):
+    def fake_git(args):
+        for prefix, result in responses:
+            if tuple(args[: len(prefix)]) == prefix:
+                return result
+        raise AssertionError(f"unexpected git invocation: {args}")
+
+    func_globals["_git_stdout"] = fake_git
+    try:
+        return call()
+    finally:
+        func_globals["_git_stdout"] = original_git_stdout
+
+
+rel = func_globals["MODULE_LINE_BASELINE_REL"].as_posix()
+commit = "a" * 40
+missing_entries, missing_error = with_git(
+    [
+        (("rev-parse", "--verify"), (commit + "\n", None)),
+        (("ls-tree", "-r"), ("", None)),
+    ],
+    lambda: load_at_revision("mock-base"),
+)
+assert (missing_entries, missing_error) == (None, None), (
+    missing_entries,
+    missing_error,
+)
+malformed_entries, malformed_error = with_git(
+    [
+        (("rev-parse", "--verify"), (commit + "\n", None)),
+        (("ls-tree", "-r"), (rel + "\n", None)),
+        (("show",), ("{not-json", None)),
+    ],
+    lambda: load_at_revision("mock-base"),
+)
+assert malformed_entries is None and malformed_error, malformed_error
+assert "MODULE SIZE BASELINE UNVERIFIABLE" in malformed_error, malformed_error
+assert "cannot read" in malformed_error, malformed_error
+unresolved_entries, unresolved_error = with_git(
+    [(("rev-parse", "--verify"), (None, "fatal: bad revision"))],
+    lambda: load_at_revision("0" * 40),
+)
+assert unresolved_entries is None and unresolved_error, unresolved_error
+assert "cannot resolve base revision" in unresolved_error, unresolved_error
+
+original_baseline = func_globals["MODULE_LINE_BASELINE"]
+original_ceilings = func_globals["MODULE_LINE_BASELINE_CEILINGS"]
+original_predicate = func_globals["_is_default_module_baseline_path"]
+original_resolve = func_globals["_resolve_module_baseline_base_revision"]
+original_load_at = func_globals["_load_module_line_baseline_at_revision"]
+real_document = json.loads(original_baseline.read_text(encoding="utf-8"))
+real_files = real_document["files"]
+probe = root / "crates/o3k-kernel/src/z_guard_monotonic_probe.rs"
+probe_rel = str(probe.relative_to(root))
+previous_state = {"entries": None, "error": None}
+
+
+def write_probe(count: int) -> None:
+    probe.write_text(
+        "\n".join(f"pub fn z_monotonic_line_{i}() {{}}" for i in range(count))
+        + "\n",
+        encoding="utf-8",
+    )
+    func_globals["_production_source"].cache_clear()
+
+
+def run_main(baseline_path: Path, ceilings: dict[str, int]) -> tuple[int, str]:
+    func_globals["MODULE_LINE_BASELINE"] = baseline_path
+    func_globals["MODULE_LINE_BASELINE_CEILINGS"] = ceilings
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        return policy["main"](), output.getvalue()
+
+
+def set_previous(entries, error=None) -> None:
+    previous_state["entries"] = entries
+    previous_state["error"] = error
+
+
+try:
+    with tempfile.TemporaryDirectory() as temporary:
+        temp = Path(temporary)
+        func_globals["_is_default_module_baseline_path"] = lambda _path: True
+        func_globals["_resolve_module_baseline_base_revision"] = (
+            lambda: ("mock-base", None)
+        )
+
+        def fake_load_at(revision):
+            assert revision == "mock-base", revision
+            if previous_state["error"] is not None:
+                return None, previous_state["error"]
+            entries = previous_state["entries"]
+            return (None if entries is None else copy.deepcopy(entries)), None
+
+        func_globals["_load_module_line_baseline_at_revision"] = fake_load_at
+
+        current = write_json(temp / "current.json", real_document)
+        set_previous(None)
+        rc, output = run_main(current, original_ceilings)
+        assert rc == 0, output
+        assert "GUARDRAIL CHECK PASSED" in output, output
+
+        lowered_previous = copy.deepcopy(real_files)
+        lowered_previous[approved] = max(budget + 1, ceiling - 200)
+        set_previous(lowered_previous)
+        rc, output = run_main(current, original_ceilings)
+        assert rc == 1, output
+        assert "MODULE SIZE BASELINE REGRESSION" in output, output
+        assert approved in output, output
+
+        set_previous(
+            copy.deepcopy(real_files),
+            error="MODULE SIZE BASELINE BASE UNVERIFIABLE: malformed previous",
+        )
+        rc, output = run_main(current, original_ceilings)
+        assert rc == 1, output
+        assert "MODULE SIZE BASELINE BASE UNVERIFIABLE" in output, output
+
+        probe_ceilings = {**original_ceilings, probe_rel: 1650}
+        write_probe(1550)
+        ratcheted_files = copy.deepcopy(real_files)
+        ratcheted_files[probe_rel] = 1550
+        ratcheted_doc = write_json(
+            temp / "ratcheted-probe.json", baseline_doc(ratcheted_files)
+        )
+        previous_with_probe = copy.deepcopy(real_files)
+        previous_with_probe[probe_rel] = 1600
+        set_previous(previous_with_probe)
+        rc, output = run_main(ratcheted_doc, probe_ceilings)
+        assert rc == 0, output
+        assert "GUARDRAIL CHECK PASSED" in output, output
+
+        write_probe(1500)
+        removed_doc = write_json(temp / "removed-probe.json", real_document)
+        set_previous(ratcheted_files)
+        rc, output = run_main(removed_doc, probe_ceilings)
+        assert rc == 0, output
+        assert "GUARDRAIL CHECK PASSED" in output, output
+
+        write_probe(1600)
+        readded_files = copy.deepcopy(real_files)
+        readded_files[probe_rel] = 1600
+        readded_doc = write_json(
+            temp / "readded-probe.json", baseline_doc(readded_files)
+        )
+        set_previous(copy.deepcopy(real_files))
+        rc, output = run_main(readded_doc, probe_ceilings)
+        assert rc == 1, output
+        assert "MODULE SIZE BASELINE REGRESSION" in output, output
+        assert "path added to baseline" in output, output
+finally:
+    probe.unlink(missing_ok=True)
+    func_globals["_production_source"].cache_clear()
+    func_globals["MODULE_LINE_BASELINE"] = original_baseline
+    func_globals["MODULE_LINE_BASELINE_CEILINGS"] = original_ceilings
+    func_globals["_is_default_module_baseline_path"] = original_predicate
+    func_globals["_resolve_module_baseline_base_revision"] = original_resolve
+    func_globals["_load_module_line_baseline_at_revision"] = original_load_at
+    func_globals["_git_stdout"] = original_git_stdout
+print(
+    "  PASS: monotonic helper and full guard reject raised/readded baseline "
+    "paths relative to base and allow decreases/removals/initial introduction"
+)
+PY
+PASS=$((PASS + 1))
+
 echo "Test 35: dependency cycle -> SKIP (requires isolated Cargo.toml fixture)"
 echo "Test 36: weakened safety policy -> SKIP (requires isolated Cargo.toml fixture)"
 echo
