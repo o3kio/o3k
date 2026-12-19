@@ -85,13 +85,31 @@ sudo -u postgres psql -d postgres -c 'SELECT version();'
 sudo systemctl is-active postgresql o3kd o3k-compute
 curl -fsS http://127.0.0.1:18080/readyz
 curl -fsS http://127.0.0.1:9100/readyz
-sudo o3k doctor
+sudo -u o3k o3k doctor
 ```
+
+Run offline diagnostics as the `o3k` service account, as shown, rather than
+as root. On the Early Access PostgreSQL profile the local socket uses peer
+authentication for role `o3k`, so an unqualified `sudo o3k doctor` fails the
+database check; the installer's doctor gate uses the same service-account
+handoff and refuses to fall back to root.
 
 Readiness includes canonical controller and compute-agent state, not only
 process liveness. If installation fails, use the reported failing stage and
 the redacted checks below; retry only after understanding whether the failed
 transaction left owned state that the installer can safely resume.
+
+### Pre-release 0057 migration checksum repair
+
+A disposable qualification host that applied the unpublished `b8059d26`
+revision recorded a legacy SHA-384 checksum for migration 0057 and will fail
+SQLx checksum validation until that exact ledger row is repaired. The
+v0.4.1-rc.2 release notes contain the exact legacy and current checksums and
+the guarded PostgreSQL and SQLite procedures:
+[Pre-release 0057 migration checksum repair](../releases/v0.4.1-rc.2.md#pre-release-0057-migration-checksum-repair).
+Use that procedure only for the exact legacy row; stop for any other checksum,
+failed row, or version 58 state. Version 0058 is the idempotent convergence
+migration applied after 0057 is accepted.
 
 ## Initial cloud and compute hosts
 
@@ -161,7 +179,7 @@ storage payloads are not protected by controller database procedures.
 Start with read-only observations:
 
 ```sh
-sudo o3k doctor --json > doctor.json
+sudo -u o3k o3k doctor --json > doctor.json
 sudo systemctl status --no-pager o3kd o3k-compute
 sudo journalctl -u o3kd -u o3k-compute --since '15 minutes ago' --no-pager
 ```
@@ -173,6 +191,43 @@ out; inspect canonical operation/resource state first. For unresolved defects,
 open an issue with O3K version, source SHA, artifact digest, host count, and
 redacted diagnostics. Maintainer support is best-effort during Early Access;
 there is no enterprise SLA.
+
+## Security notes and residual risk
+
+### Storage executor device access
+
+The Early Access installer starts the native storage executor as root with
+`CAP_SYS_ADMIN` under systemd `DevicePolicy=closed`. Its device-policy
+drop-in (`/etc/systemd/system/o3k-storage.service.d/lvm-devices.conf`) allows
+the exact configured physical-volume node, the configured thin pool's exact
+data/metadata mapper nodes, `/dev/mapper/control`, and the systemd device
+class `block-device-mapper` (`DeviceAllow=block-device-mapper rw`). The class
+grant is broader than the configured VG. It is currently required because
+tenant `o3k-v-*` thin-LV mapper nodes are created after the unit starts and
+systemd `DeviceAllow` has no `/dev` path wildcard. This is an accepted
+residual risk in this candidate, not a narrowed per-device grant.
+
+The compensating control is at the storage executor RPC/provider surface:
+inspect and mutation operations validate the live PV/VG/thin-pool identity,
+membership, scope tags, installation/site/namespace binding, installed scope
+projection, and per-resource ownership marker before issuing an LVM command.
+Foreign, conflicting, another-project, forged-marker, and mismatched-scope
+requests fail closed before mutation. Scripted-runner tests in
+`crates/o3k-storage/src/lib.rs` cover these ownership rejections, and the create
+and delete regression tests
+(`create_volume_rejects_foreign_scope_without_lvcreate`,
+`forged_marker_delete_never_issues_lvremove`) additionally assert that no
+`lvcreate` or `lvremove` command is issued on the rejected path.
+
+The grant is not a containment boundary against a compromised executor
+process itself. Because the unit runs as root with `CAP_SYS_ADMIN` and allows
+the `block-device-mapper` class, a compromised executor process could open or
+operate on foreign device-mapper nodes directly, bypassing RPC validation.
+The systemd device policy confines other services and processes, not
+malicious code already running under this executor identity. Hardening
+direction remains narrowing per-device grants as `o3k-v-*` mapper nodes appear
+or moving the executor to a non-root LVM-matched capability set; neither is
+implemented or claimed here.
 
 ## Workload data and clean rebuild
 

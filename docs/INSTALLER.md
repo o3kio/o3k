@@ -427,7 +427,12 @@ upgrade state.
 Troubleshooting boundary: store diagnostics require an approved offline
 maintenance window with `o3kd` stopped and no other store opener. Run
 `sudo -u o3k o3k doctor --json` as the canonical service account and retain its
-output with the release and upgrade state files for diagnosis. The CLI requires
+output with the release and upgrade state files for diagnosis (an unqualified
+root `o3k doctor` fails PostgreSQL peer authentication on the EA profile). If
+SQLx rejects migration 0057 with a checksum mismatch on a disposable
+pre-release qualification host, use only the exact guarded ledger repair in the
+[v0.4.1-rc.2 release notes](releases/v0.4.1-rc.2.md#pre-release-0057-migration-checksum-repair);
+do not hand-edit the ledger for any other mismatch. The CLI requires
 the existing exclusive lifetime lock; root, missing lock state, contention or
 recovery quarantine produces a bounded denial report before probes. Offline
 service/API checks may fail because the daemon is stopped. Do not require an
@@ -535,6 +540,7 @@ gated Early Access installation and diagnostics, use
 | `partial TLS identity set under /etc/o3k/tls` | Some but not all of the 7 TLS files exist. The installer refuses to regenerate valid identities; complete the set manually or remove the partial set deliberately. Never use `--force`. |
 | `installation failed; the host holds recoverable O3K-owned state` | The bundled installer failed (for example a foreign populated install path). The host holds O3K-owned recoverable state; re-running the installer converges safely. |
 | `TestLab bootstrap failed` | The public-API bootstrap failed after a successful install — inspect `openstack` CLI output; re-running is safe and idempotent. |
+| SQLx reports migration 0057 was previously applied but modified | Only a disposable pre-release qualification host from unpublished `b8059d26` can have this legacy checksum. Follow the exact guarded repair in the [v0.4.1-rc.2 release notes](releases/v0.4.1-rc.2.md#pre-release-0057-migration-checksum-repair); stop for any other mismatch instead of editing the ledger. |
 
 Test coverage for these paths lives in
 [`tests/installer-negative.sh`](../tests/installer-negative.sh) and
@@ -614,3 +620,10 @@ inspection, failed mutation, or unknown mutation outcome fails closed without
 cleanup. No force option may overwrite existing state. A clean disposable
 rebuild is the only recovery path for state that cannot be proven exact;
 foreign storage is never adopted, retagged, overwritten, or deleted.
+
+The executor service's device policy allows the exact configured PV and
+thin-pool mapper nodes plus the systemd `block-device-mapper` class for
+tenant mapper nodes created after startup. That class grant is broader than
+the configured VG; the RPC/provider-surface ownership checks are the
+compensating control, and the accepted residual risk is documented in
+[the Early Access security notes](operator/EARLY_ACCESS.md#security-notes-and-residual-risk).

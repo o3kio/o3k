@@ -4018,6 +4018,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn create_volume_rejects_foreign_scope_without_lvcreate() {
+        let provider = scripted_provider(vec![
+            pvs_check(),
+            ScriptedResponse {
+                program: "vgs",
+                args: scripted_args(VGS_PROBE_ARGS),
+                response: ok_json(format!(
+                    r#"{{"report":[{{"vg":[{}]}}]}}"#,
+                    vgs_entry("o3k-test-vg", VG_UUID, "foreign_tag,other")
+                )),
+            },
+        ]);
+
+        let error = provider
+            .create_volume(&volume())
+            .await
+            .expect_err("foreign scope must reject creation");
+
+        assert_eq!(error, StorageProviderError::ForeignResource);
+        // lvcreate is not scripted, so ScriptedRunner would fail the call if
+        // the provider attempted any mutation after scope rejection.
+        provider.runner.assert_consumed();
+    }
+
+    #[tokio::test]
     async fn duplicate_configured_volume_groups_are_foreign() {
         let provider = scripted_provider(vec![
             pvs_check(),

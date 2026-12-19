@@ -52,11 +52,13 @@ sudo systemctl is-active o3k-compute.service
 curl -fsS http://127.0.0.1:18080/healthz
 curl -fsS http://127.0.0.1:18080/readyz
 curl -fsS http://127.0.0.1:9100/readyz
-sudo o3k doctor
+sudo -u o3k o3k doctor
 ```
 
-`healthz` reports process health. `readyz` reports whether the control plane
-or compute agent is ready. `o3k doctor` combines read-only host, service,
+Run `o3k doctor` as the `o3k` service account, not as root; root does not hold
+the service-owned store access or PostgreSQL peer identity. `healthz` reports
+process health. `readyz` reports whether the control plane or compute agent is
+ready. `o3k doctor` combines read-only host, service,
 database, identity, compute, libvirt, network, cloud, security, and release
 checks. Its machine-readable shape is defined by
 [`contracts/o3k-doctor-output.schema.json`](../../contracts/o3k-doctor-output.schema.json).
@@ -75,7 +77,7 @@ must be inspected for secrets or provider payloads before it leaves the host:
 
 ```sh
 sudo systemctl status --no-pager o3kd.service o3k-compute.service
-sudo o3k doctor --json > doctor.json
+sudo -u o3k o3k doctor --json > doctor.json
 ```
 
 Review `doctor.json` for the failing check and remove it after sharing the

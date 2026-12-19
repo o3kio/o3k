@@ -392,6 +392,9 @@ impl StoreAccessLock {
                 "store-lock handoff timeout must be positive",
             ));
         }
+        let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "handoff timeout is too large")
+        })?;
         let previous_timeout = stream.read_timeout()?;
         stream.set_read_timeout(Some(timeout))?;
         let result = (|| {
@@ -399,23 +402,39 @@ impl StoreAccessLock {
             let mut payload = [IoSliceMut::new(&mut frame)];
             let mut control = [0_u8; HANDOFF_CONTROL_BUFFER_BYTES];
             let mut ancillary = RecvAncillaryBuffer::new(&mut control);
-            let received = recvmsg(
-                &mut stream,
-                &mut payload,
-                &mut ancillary,
-                RecvFlags::CMSG_CLOEXEC,
-            )
-            .map_err(|error| {
-                let error = io::Error::from(error);
-                if error.kind() == io::ErrorKind::WouldBlock {
-                    io::Error::new(
+            let received = loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
                         "store-lock handoff descriptor receive timed out",
-                    )
-                } else {
-                    error
+                    ));
                 }
-            })?;
+                stream.set_read_timeout(Some(remaining))?;
+                match recvmsg(
+                    &mut stream,
+                    &mut payload,
+                    &mut ancillary,
+                    RecvFlags::CMSG_CLOEXEC,
+                ) {
+                    Ok(received) => break received,
+                    Err(error) => {
+                        let error = io::Error::from(error);
+                        match error.kind() {
+                            io::ErrorKind::Interrupted if Instant::now() < deadline => continue,
+                            io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted => {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::TimedOut,
+                                    "store-lock handoff descriptor receive timed out",
+                                ));
+                            }
+                            _ => return Err(error),
+                        }
+                    }
+                }
+            };
             // Convert every received SCM_RIGHTS entry to owned descriptors
             // before any validation can return. This ensures malformed frames,
             // unexpected control messages and MSG_CTRUNC all close descriptors
@@ -1282,7 +1301,7 @@ mod tests {
         let data_dir = root.0.join("data");
         let lock = StoreAccessLock::acquire(&data_dir)?;
         let (_sender, receiver) = UnixStream::pair()?;
-        let error = match StoreAccessLock::receive_handoff(receiver, Duration::from_millis(10)) {
+        let error = match StoreAccessLock::receive_handoff(receiver, Duration::from_millis(100)) {
             Ok((lock, _)) => {
                 drop(lock);
                 return Err(io::Error::other("empty handoff was accepted"));
