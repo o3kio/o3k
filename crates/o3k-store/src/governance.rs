@@ -95,10 +95,9 @@ pub struct GovernanceAssignmentFilter {
     pub role_id: Option<String>,
 }
 
-/// Narrow repository port for bounded native IAM governance reads and atomic
-/// (assignment + required audit) mutations.
+/// Bounded native IAM governance reads and existence checks.
 #[async_trait]
-pub trait GovernanceRepository: Send + Sync {
+pub trait GovernanceReadRepository: Send + Sync {
     async fn list_governance_projects_page(
         &self,
         after_id: Option<&str>,
@@ -158,6 +157,41 @@ pub trait GovernanceRepository: Send + Sync {
         project_id: &str,
         role_id: &str,
     ) -> Result<GovernanceReferences, StoreError>;
+
+    /// Reads one credential record (verifier + disclosure state; never a
+    /// recoverable secret, which is unrepresentable here).
+    async fn get_governance_credential(
+        &self,
+        id: &str,
+    ) -> Result<Option<GovernanceCredentialRecord>, StoreError>;
+
+    /// Reads the active credential for a principal, if any.
+    async fn get_active_governance_credential_for_principal(
+        &self,
+        principal_id: &str,
+    ) -> Result<Option<GovernanceCredentialRecord>, StoreError>;
+
+    /// Reads a durable request-identity record for replay detection.
+    async fn get_governance_request(
+        &self,
+        request_id: &str,
+    ) -> Result<Option<GovernanceRequestRecord>, StoreError>;
+
+    /// Resolves an assignment by its durable triple.
+    async fn get_governance_assignment_by_triple(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        role_id: &str,
+    ) -> Result<Option<KeystoneRoleAssignmentRecord>, StoreError>;
+
+    /// Reports whether a canonical principal with `name` already exists.
+    async fn governance_principal_name_exists(&self, name: &str) -> Result<bool, StoreError>;
+}
+
+/// Atomic native IAM governance mutations with required audit/request pins.
+#[async_trait]
+pub trait GovernanceMutationRepository: Send + Sync {
     async fn create_role_assignment_with_audit(
         &self,
         assignment: &KeystoneRoleAssignmentRecord,
@@ -256,25 +290,6 @@ pub trait GovernanceRepository: Send + Sync {
         request: &GovernanceRequestRecord,
     ) -> Result<bool, StoreError>;
 
-    /// Reads one credential record (verifier + disclosure state; never a
-    /// recoverable secret, which is unrepresentable here).
-    async fn get_governance_credential(
-        &self,
-        id: &str,
-    ) -> Result<Option<GovernanceCredentialRecord>, StoreError>;
-
-    /// Reads the active credential for a principal, if any.
-    async fn get_active_governance_credential_for_principal(
-        &self,
-        principal_id: &str,
-    ) -> Result<Option<GovernanceCredentialRecord>, StoreError>;
-
-    /// Reads a durable request-identity record for replay detection.
-    async fn get_governance_request(
-        &self,
-        request_id: &str,
-    ) -> Result<Option<GovernanceRequestRecord>, StoreError>;
-
     /// Pins a durable request identity without a domain change (the
     /// assignment-create replay path where authority already existed).
     /// `Ok(false)` reports a raced key conflict; the caller must re-read the
@@ -284,14 +299,6 @@ pub trait GovernanceRepository: Send + Sync {
         &self,
         request: &GovernanceRequestRecord,
     ) -> Result<bool, StoreError>;
-
-    /// Resolves an assignment by its durable triple.
-    async fn get_governance_assignment_by_triple(
-        &self,
-        user_id: &str,
-        project_id: &str,
-        role_id: &str,
-    ) -> Result<Option<KeystoneRoleAssignmentRecord>, StoreError>;
 
     /// Atomically assigns membership, mirroring
     /// [`GovernanceRepository::create_role_assignment_with_audit`] while also
@@ -326,9 +333,6 @@ pub trait GovernanceRepository: Send + Sync {
         request: &GovernanceRequestRecord,
     ) -> Result<(), StoreError>;
 
-    /// Reports whether a canonical principal with `name` already exists.
-    async fn governance_principal_name_exists(&self, name: &str) -> Result<bool, StoreError>;
-
     /// Atomically commits the installation-bound one-time initial operator:
     /// claims the singleton latch keyed by canonical `installation_id` with a
     /// database-enforced compare-and-swap (`INSERT ... ON CONFLICT DO
@@ -350,6 +354,17 @@ pub trait GovernanceRepository: Send + Sync {
         audit: &AuditEventRecord,
         request: &GovernanceRequestRecord,
     ) -> Result<BootstrapInitialOperatorOutcome, StoreError>;
+}
+
+/// Compatibility aggregate for the native IAM governance read and mutation ports. It declares no methods directly; prefer the narrow sub-trait a caller needs.
+pub trait GovernanceRepository:
+    Send + Sync + GovernanceReadRepository + GovernanceMutationRepository
+{
+}
+
+impl<T> GovernanceRepository for T where
+    T: Send + Sync + GovernanceReadRepository + GovernanceMutationRepository
+{
 }
 
 fn project_row(r: &sqlx::sqlite::SqliteRow) -> Result<KeystoneProjectRecord, StoreError> {
@@ -459,7 +474,7 @@ fn sqlite_user_row(r: &sqlx::sqlite::SqliteRow) -> Result<KeystoneUserRecord, St
 }
 
 #[async_trait]
-impl GovernanceRepository for SqliteStore {
+impl GovernanceReadRepository for SqliteStore {
     async fn list_governance_projects_page(
         &self,
         after_id: Option<&str>,
@@ -671,6 +686,69 @@ impl GovernanceRepository for SqliteStore {
         })
     }
 
+    async fn get_governance_credential(
+        &self,
+        id: &str,
+    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
+        let row = sqlx::query("SELECT id, principal_id, kind, verifier, status, disclosure_state, created_at, updated_at FROM governance_credentials WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        row.as_ref().map(credential_row).transpose()
+    }
+
+    async fn get_active_governance_credential_for_principal(
+        &self,
+        principal_id: &str,
+    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
+        let row = sqlx::query("SELECT id, principal_id, kind, verifier, status, disclosure_state, created_at, updated_at FROM governance_credentials WHERE principal_id = ? AND status = 'active'")
+            .bind(principal_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        row.as_ref().map(credential_row).transpose()
+    }
+
+    async fn get_governance_request(
+        &self,
+        request_id: &str,
+    ) -> Result<Option<GovernanceRequestRecord>, StoreError> {
+        let row = sqlx::query("SELECT request_id, action, fingerprint, operation_id, response_json, created_at FROM governance_requests WHERE request_id = ?")
+            .bind(request_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        row.as_ref().map(request_row).transpose()
+    }
+
+    async fn get_governance_assignment_by_triple(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        role_id: &str,
+    ) -> Result<Option<KeystoneRoleAssignmentRecord>, StoreError> {
+        let row = sqlx::query("SELECT id, user_id, project_id, role_id, created_at FROM keystone_role_assignments WHERE user_id = ? AND project_id = ? AND role_id = ?")
+            .bind(user_id)
+            .bind(project_id)
+            .bind(role_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        row.as_ref().map(assignment_row).transpose()
+    }
+    async fn governance_principal_name_exists(&self, name: &str) -> Result<bool, StoreError> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM keystone_users WHERE name = ?")
+            .bind(name)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        Ok(count > 0)
+    }
+}
+
+#[async_trait]
+impl GovernanceMutationRepository for SqliteStore {
     async fn create_role_assignment_with_audit(
         &self,
         assignment: &KeystoneRoleAssignmentRecord,
@@ -990,42 +1068,6 @@ impl GovernanceRepository for SqliteStore {
         Ok(true)
     }
 
-    async fn get_governance_credential(
-        &self,
-        id: &str,
-    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
-        let row = sqlx::query("SELECT id, principal_id, kind, verifier, status, disclosure_state, created_at, updated_at FROM governance_credentials WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(StoreError::Database)?;
-        row.as_ref().map(credential_row).transpose()
-    }
-
-    async fn get_active_governance_credential_for_principal(
-        &self,
-        principal_id: &str,
-    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
-        let row = sqlx::query("SELECT id, principal_id, kind, verifier, status, disclosure_state, created_at, updated_at FROM governance_credentials WHERE principal_id = ? AND status = 'active'")
-            .bind(principal_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(StoreError::Database)?;
-        row.as_ref().map(credential_row).transpose()
-    }
-
-    async fn get_governance_request(
-        &self,
-        request_id: &str,
-    ) -> Result<Option<GovernanceRequestRecord>, StoreError> {
-        let row = sqlx::query("SELECT request_id, action, fingerprint, operation_id, response_json, created_at FROM governance_requests WHERE request_id = ?")
-            .bind(request_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(StoreError::Database)?;
-        row.as_ref().map(request_row).transpose()
-    }
-
     async fn insert_governance_request(
         &self,
         request: &GovernanceRequestRecord,
@@ -1044,22 +1086,6 @@ impl GovernanceRepository for SqliteStore {
             return Err(StoreError::IdempotencyConflict);
         }
         Ok(true)
-    }
-
-    async fn get_governance_assignment_by_triple(
-        &self,
-        user_id: &str,
-        project_id: &str,
-        role_id: &str,
-    ) -> Result<Option<KeystoneRoleAssignmentRecord>, StoreError> {
-        let row = sqlx::query("SELECT id, user_id, project_id, role_id, created_at FROM keystone_role_assignments WHERE user_id = ? AND project_id = ? AND role_id = ?")
-            .bind(user_id)
-            .bind(project_id)
-            .bind(role_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(StoreError::Database)?;
-        row.as_ref().map(assignment_row).transpose()
     }
 
     async fn create_governance_assignment_with_audit(
@@ -1132,15 +1158,6 @@ impl GovernanceRepository for SqliteStore {
         insert_required_request(&mut tx, request).await?;
         tx.commit().await.map_err(StoreError::Database)?;
         Ok(())
-    }
-
-    async fn governance_principal_name_exists(&self, name: &str) -> Result<bool, StoreError> {
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM keystone_users WHERE name = ?")
-            .bind(name)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(StoreError::Database)?;
-        Ok(count > 0)
     }
 
     async fn bootstrap_initial_operator(

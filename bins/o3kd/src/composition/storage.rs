@@ -15,7 +15,8 @@ use o3k_storage::{
     StorageVolumeObservation, StorageVolumeRequest,
 };
 use o3k_store;
-use o3k_store::{DurableStore, StorageRepository};
+use o3k_store::AgentCommandRepository;
+use o3k_store::StorageRepository;
 use rustix::fs::{FlockOperation, flock};
 use std::fs::{File, OpenOptions};
 use std::path::PathBuf;
@@ -2773,9 +2774,12 @@ mod releaser_tests {
         StorageSnapshotObservation, StorageSnapshotRequest, StorageVolumeObservation,
         StorageVolumeRequest,
     };
+    use o3k_store::AgentCommandRepository;
+    use o3k_store::OperationRepository;
+    use o3k_store::ResourceRepository;
     use o3k_store::{
-        AgentCommandRecord, AgentCommandState, ControllerEpoch, ControllerId, DurableStore,
-        O3kStore, OperationRecord, OperationState, ResourceRecord, StorageRepository, VolumeRecord,
+        AgentCommandRecord, AgentCommandState, ControllerEpoch, ControllerId, O3kStore,
+        OperationRecord, OperationState, ResourceRecord, StorageRepository, VolumeRecord,
     };
     use std::collections::BTreeSet;
     use std::sync::{
@@ -5398,7 +5402,10 @@ mod wire_recovery_tests {
     };
     use o3k_reconciler::native_volume_workflow::NativeVolumeWorkflow;
     use o3k_reconciler::storage_volume_workflow::StorageVolumeIntent;
-    use o3k_store::{BootstrapRepository, DurableStore, O3kStore, StorageRepository};
+    use o3k_store::AgentCommandRepository;
+    use o3k_store::OperationRepository;
+    use o3k_store::ResourceRepository;
+    use o3k_store::{BootstrapRepository, O3kStore, StorageRepository};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},

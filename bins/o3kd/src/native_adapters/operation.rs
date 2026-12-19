@@ -1,8 +1,9 @@
+use o3k_store::OperationRepository;
+use o3k_store::ResourceRepository;
 use std::sync::Arc;
 
 use o3k_native_api::error::NativeReadError;
 use o3k_native_api::pagination::RepositoryPage;
-use o3k_store::DurableStore;
 use uuid::Uuid;
 
 /// Store-backed canonical operation visibility adapter. Historical operation
@@ -123,8 +124,8 @@ mod operation_visibility_tests {
     use o3k_native_api::auth::{NativeTokenRequestV1, TokenIssuer};
     use o3k_native_api::error::ProblemDetails;
     use o3k_store::{
-        CanonicalOperationRecord, DurableStore, IdempotencyReservationRequest, OperationRecord,
-        OperationState, ResourceRecord,
+        CanonicalOperationRecord, IdempotencyReservationRequest, OperationRecord, OperationState,
+        ResourceRecord,
     };
     use std::path::PathBuf;
     use std::sync::Arc;

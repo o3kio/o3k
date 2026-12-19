@@ -1,8 +1,9 @@
+use o3k_store::CanonicalNetworkRepository;
+use o3k_store::CanonicalRealmRepository;
 use std::sync::Arc;
 
 use o3k_kernel::Authorizer;
 use o3k_native_api::{error::NativeReadError, network::AddressRealmItem};
-use o3k_store::NetworkRepository;
 use uuid::Uuid;
 
 #[cfg(test)]

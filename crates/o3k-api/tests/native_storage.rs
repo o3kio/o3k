@@ -17,7 +17,8 @@ use o3k_storage::{
     StorageProviderError, StorageSnapshotObservation, StorageSnapshotRequest,
     StorageVolumeObservation, StorageVolumeRequest,
 };
-use o3k_store::{DurableStore, StorageRepository, VolumeRecord, testkit::TestStore};
+use o3k_store::ResourceRepository;
+use o3k_store::{StorageRepository, VolumeRecord, testkit::TestStore};
 use std::{
     collections::BTreeMap,
     sync::{

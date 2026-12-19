@@ -22,10 +22,13 @@ mod governance_admin_workflow_tests {
     };
     use o3k_store::governance::{
         GOVERNANCE_CREDENTIAL_KIND_PASSWORD, GOVERNANCE_CREDENTIAL_STATUS_ACTIVE,
-        GOVERNANCE_DISCLOSURE_COMMITTED, GovernanceRepository,
+        GOVERNANCE_DISCLOSURE_COMMITTED,
     };
     use o3k_store::port::service_repos::IdentityRepository;
-    use o3k_store::{GovernanceCredentialRecord, GovernanceRequestRecord, O3kStore};
+    use o3k_store::{
+        GovernanceCredentialRecord, GovernanceMutationRepository, GovernanceReadRepository,
+        GovernanceRequestRecord, O3kStore,
+    };
 
     use crate::native_adapters::GovernanceAdminAdapter;
 

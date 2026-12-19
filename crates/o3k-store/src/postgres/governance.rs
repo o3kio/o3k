@@ -5,11 +5,12 @@ use super::PostgresStore;
 use crate::governance::{
     BootstrapInitialOperatorOutcome, CreateAssignmentOutcome, CreateGovernanceIdentityOutcome,
     GovernanceAssignmentFilter, GovernancePrincipalRecord, GovernanceReferences,
-    GovernanceRepository, GovernanceRoleGrantRecord,
+    GovernanceRoleGrantRecord,
 };
 use crate::port::durable::bounded_fetch_limit;
 use crate::{
-    AuditEventRecord, GovernanceCredentialRecord, GovernanceRequestRecord, KeystoneProjectRecord,
+    AuditEventRecord, GovernanceCredentialRecord, GovernanceMutationRepository,
+    GovernanceReadRepository, GovernanceRequestRecord, KeystoneProjectRecord,
     KeystoneRoleAssignmentRecord, KeystoneRoleRecord, KeystoneUserRecord, OperatorAssignmentRecord,
     RepositoryPage, StoreError,
 };
@@ -128,7 +129,7 @@ const ASSIGNMENTS_PAGE: &str = "SELECT id, user_id, project_id, role_id, created
 const OPERATOR_PAGE: &str = "SELECT id, user_id, profile, enabled, created_at, updated_at FROM operator_assignments WHERE ($1::text IS NULL OR id > $1) ORDER BY id ASC LIMIT $2";
 
 #[async_trait]
-impl GovernanceRepository for PostgresStore {
+impl GovernanceReadRepository for PostgresStore {
     async fn list_governance_projects_page(
         &self,
         after_id: Option<&str>,
@@ -332,6 +333,69 @@ impl GovernanceRepository for PostgresStore {
         })
     }
 
+    async fn get_governance_credential(
+        &self,
+        id: &str,
+    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
+        let row = sqlx::query("SELECT id, principal_id, kind, verifier, status, disclosure_state, created_at, updated_at FROM governance_credentials WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        row.as_ref().map(credential_row).transpose()
+    }
+
+    async fn get_active_governance_credential_for_principal(
+        &self,
+        principal_id: &str,
+    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
+        let row = sqlx::query("SELECT id, principal_id, kind, verifier, status, disclosure_state, created_at, updated_at FROM governance_credentials WHERE principal_id = $1 AND status = 'active'")
+            .bind(principal_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        row.as_ref().map(credential_row).transpose()
+    }
+
+    async fn get_governance_request(
+        &self,
+        request_id: &str,
+    ) -> Result<Option<GovernanceRequestRecord>, StoreError> {
+        let row = sqlx::query("SELECT request_id, action, fingerprint, operation_id, response_json, created_at FROM governance_requests WHERE request_id = $1")
+            .bind(request_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        row.as_ref().map(request_row).transpose()
+    }
+
+    async fn get_governance_assignment_by_triple(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        role_id: &str,
+    ) -> Result<Option<KeystoneRoleAssignmentRecord>, StoreError> {
+        let row = sqlx::query("SELECT id, user_id, project_id, role_id, created_at FROM keystone_role_assignments WHERE user_id = $1 AND project_id = $2 AND role_id = $3")
+            .bind(user_id)
+            .bind(project_id)
+            .bind(role_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        row.as_ref().map(assignment_row).transpose()
+    }
+    async fn governance_principal_name_exists(&self, name: &str) -> Result<bool, StoreError> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM keystone_users WHERE name = $1")
+            .bind(name)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(StoreError::Database)?;
+        Ok(count > 0)
+    }
+}
+
+#[async_trait]
+impl GovernanceMutationRepository for PostgresStore {
     async fn create_role_assignment_with_audit(
         &self,
         assignment: &KeystoneRoleAssignmentRecord,
@@ -651,42 +715,6 @@ impl GovernanceRepository for PostgresStore {
         Ok(true)
     }
 
-    async fn get_governance_credential(
-        &self,
-        id: &str,
-    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
-        let row = sqlx::query("SELECT id, principal_id, kind, verifier, status, disclosure_state, created_at, updated_at FROM governance_credentials WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(StoreError::Database)?;
-        row.as_ref().map(credential_row).transpose()
-    }
-
-    async fn get_active_governance_credential_for_principal(
-        &self,
-        principal_id: &str,
-    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
-        let row = sqlx::query("SELECT id, principal_id, kind, verifier, status, disclosure_state, created_at, updated_at FROM governance_credentials WHERE principal_id = $1 AND status = 'active'")
-            .bind(principal_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(StoreError::Database)?;
-        row.as_ref().map(credential_row).transpose()
-    }
-
-    async fn get_governance_request(
-        &self,
-        request_id: &str,
-    ) -> Result<Option<GovernanceRequestRecord>, StoreError> {
-        let row = sqlx::query("SELECT request_id, action, fingerprint, operation_id, response_json, created_at FROM governance_requests WHERE request_id = $1")
-            .bind(request_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(StoreError::Database)?;
-        row.as_ref().map(request_row).transpose()
-    }
-
     async fn insert_governance_request(
         &self,
         request: &GovernanceRequestRecord,
@@ -705,22 +733,6 @@ impl GovernanceRepository for PostgresStore {
             return Err(StoreError::IdempotencyConflict);
         }
         Ok(true)
-    }
-
-    async fn get_governance_assignment_by_triple(
-        &self,
-        user_id: &str,
-        project_id: &str,
-        role_id: &str,
-    ) -> Result<Option<KeystoneRoleAssignmentRecord>, StoreError> {
-        let row = sqlx::query("SELECT id, user_id, project_id, role_id, created_at FROM keystone_role_assignments WHERE user_id = $1 AND project_id = $2 AND role_id = $3")
-            .bind(user_id)
-            .bind(project_id)
-            .bind(role_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(StoreError::Database)?;
-        row.as_ref().map(assignment_row).transpose()
     }
 
     async fn create_governance_assignment_with_audit(
@@ -793,15 +805,6 @@ impl GovernanceRepository for PostgresStore {
         insert_required_request(&mut tx, request).await?;
         tx.commit().await.map_err(StoreError::Database)?;
         Ok(())
-    }
-
-    async fn governance_principal_name_exists(&self, name: &str) -> Result<bool, StoreError> {
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM keystone_users WHERE name = $1")
-            .bind(name)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(StoreError::Database)?;
-        Ok(count > 0)
     }
 
     async fn bootstrap_initial_operator(

@@ -1,34 +1,11 @@
 use super::PostgresStore;
+use crate::adapter_common::audit_event_row;
 use crate::{AuditEventRecord, AuditRepository, RepositoryPage, StoreError};
 use async_trait::async_trait;
 use o3k_kernel::AuditQuery;
 use sqlx::Row;
 
-pub(crate) fn row(r: &sqlx::postgres::PgRow) -> Result<AuditEventRecord, StoreError> {
-    Ok(AuditEventRecord {
-        event_id: r.try_get("event_id").map_err(StoreError::Database)?,
-        timestamp: r.try_get("timestamp").map_err(StoreError::Database)?,
-        request_id: r.try_get("request_id").map_err(StoreError::Database)?,
-        audit_id: r.try_get("audit_id").map_err(StoreError::Database)?,
-        principal_id: r.try_get("principal_id").map_err(StoreError::Database)?,
-        principal_kind: r.try_get("principal_kind").map_err(StoreError::Database)?,
-        effective_scope: r.try_get("effective_scope").map_err(StoreError::Database)?,
-        effective_scope_kind: r
-            .try_get("effective_scope_kind")
-            .map_err(StoreError::Database)?,
-        service: r.try_get("service").map_err(StoreError::Database)?,
-        action: r.try_get("action").map_err(StoreError::Database)?,
-        resource_type: r.try_get("resource_type").map_err(StoreError::Database)?,
-        resource_id: r.try_get("resource_id").map_err(StoreError::Database)?,
-        owner_scope: r.try_get("owner_scope").map_err(StoreError::Database)?,
-        owner_scope_kind: r
-            .try_get("owner_scope_kind")
-            .map_err(StoreError::Database)?,
-        operation_id: r.try_get("operation_id").map_err(StoreError::Database)?,
-        outcome: r.try_get("outcome").map_err(StoreError::Database)?,
-        reason_category: r.try_get("reason_category").map_err(StoreError::Database)?,
-    })
-}
+audit_event_row!(sqlx::postgres::PgRow);
 
 /// Inserts one audit row within an existing transaction using the canonical
 /// `audit_events` semantics: `ON CONFLICT(event_id) DO NOTHING`, and when a row

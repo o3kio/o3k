@@ -2,102 +2,14 @@ use async_trait::async_trait;
 use sqlx::Row;
 
 use super::PostgresStore;
+use crate::adapter_common::bootstrap_rows;
 use crate::{
     BootstrapRepository, BootstrapStateRecord, EnrollmentGrantRecord, EnrollmentResultRecord,
     StoreError,
 };
 
-fn state(row: sqlx::postgres::PgRow) -> Result<BootstrapStateRecord, StoreError> {
-    Ok(BootstrapStateRecord {
-        state_id: row.try_get("state_id").map_err(StoreError::Database)?,
-        generation: row
-            .try_get::<i64, _>("generation")
-            .map_err(StoreError::Database)?
-            .try_into()
-            .map_err(|_| StoreError::Corrupt("bootstrap generation overflow".into()))?,
-        phase: row.try_get("phase").map_err(StoreError::Database)?,
-        cloud_identity_id: row
-            .try_get("cloud_identity_id")
-            .map_err(StoreError::Database)?,
-        cloud_profile_id: row
-            .try_get("cloud_profile_id")
-            .map_err(StoreError::Database)?,
-        enrolled_agents: row
-            .try_get("enrolled_agents")
-            .map_err(StoreError::Database)?,
-        enrolled_agent_epochs: row
-            .try_get("enrolled_agent_epochs")
-            .map_err(StoreError::Database)?,
-        revoked_agents: row
-            .try_get("revoked_agents")
-            .map_err(StoreError::Database)?,
-        updated_at: row.try_get("updated_at").map_err(StoreError::Database)?,
-    })
-}
-fn grant(row: sqlx::postgres::PgRow) -> Result<EnrollmentGrantRecord, StoreError> {
-    Ok(EnrollmentGrantRecord {
-        grant_id: row.try_get("grant_id").map_err(StoreError::Database)?,
-        agent_id: row.try_get("agent_id").map_err(StoreError::Database)?,
-        agent_epoch: row.try_get("agent_epoch").map_err(StoreError::Database)?,
-        token_digest: row.try_get("token_digest").map_err(StoreError::Database)?,
-        issued_at_unix_ms: row
-            .try_get::<i64, _>("issued_at_unix_ms")
-            .map_err(StoreError::Database)?
-            .try_into()
-            .map_err(|_| StoreError::Corrupt("grant timestamp overflow".into()))?,
-        expires_at_unix_ms: row
-            .try_get::<i64, _>("expires_at_unix_ms")
-            .map_err(StoreError::Database)?
-            .try_into()
-            .map_err(|_| StoreError::Corrupt("grant timestamp overflow".into()))?,
-        used_at_unix_ms: row
-            .try_get::<Option<i64>, _>("used_at_unix_ms")
-            .map_err(StoreError::Database)?
-            .map(|v| {
-                v.try_into()
-                    .map_err(|_| StoreError::Corrupt("grant timestamp overflow".into()))
-            })
-            .transpose()?,
-    })
-}
-fn enrollment_result(row: sqlx::postgres::PgRow) -> Result<EnrollmentResultRecord, StoreError> {
-    let timestamp = |name| -> Result<u64, StoreError> {
-        row.try_get::<i64, _>(name)
-            .map_err(StoreError::Database)?
-            .try_into()
-            .map_err(|_| StoreError::Corrupt("enrollment result timestamp overflow".into()))
-    };
-    Ok(EnrollmentResultRecord {
-        grant_id: row.try_get("grant_id").map_err(StoreError::Database)?,
-        agent_id: row.try_get("agent_id").map_err(StoreError::Database)?,
-        agent_epoch: row.try_get("agent_epoch").map_err(StoreError::Database)?,
-        token_digest: row.try_get("token_digest").map_err(StoreError::Database)?,
-        csr_sha256: row.try_get("csr_sha256").map_err(StoreError::Database)?,
-        certificate_fingerprint_sha256: row
-            .try_get("certificate_fingerprint_sha256")
-            .map_err(StoreError::Database)?,
-        client_certificate_chain_pem: row
-            .try_get("client_certificate_chain_pem")
-            .map_err(StoreError::Database)?,
-        ca_certificate_pem: row
-            .try_get("ca_certificate_pem")
-            .map_err(StoreError::Database)?,
-        ca_fingerprint_sha256: row
-            .try_get("ca_fingerprint_sha256")
-            .map_err(StoreError::Database)?,
-        certificate_expires_at_unix_ms: timestamp("certificate_expires_at_unix_ms")?,
-        rotation_deadline_unix_ms: timestamp("rotation_deadline_unix_ms")?,
-        issued_at_unix_ms: timestamp("issued_at_unix_ms")?,
-        registered_at_unix_ms: row
-            .try_get::<Option<i64>, _>("registered_at_unix_ms")
-            .map_err(StoreError::Database)?
-            .map(|v| {
-                v.try_into()
-                    .map_err(|_| StoreError::Corrupt("enrollment result timestamp overflow".into()))
-            })
-            .transpose()?,
-    })
-}
+bootstrap_rows!(sqlx::postgres::PgRow);
+
 const STATE_COLUMNS: &str = "state_id,generation,phase,cloud_identity_id,cloud_profile_id,enrolled_agents,enrolled_agent_epochs,revoked_agents,updated_at";
 const GRANT_COLUMNS: &str = "grant_id,agent_id,agent_epoch,token_digest,issued_at_unix_ms,expires_at_unix_ms,used_at_unix_ms";
 const ENROLLMENT_RESULT_COLUMNS: &str = "grant_id,agent_id,agent_epoch,token_digest,csr_sha256,certificate_fingerprint_sha256,client_certificate_chain_pem,ca_certificate_pem,ca_fingerprint_sha256,certificate_expires_at_unix_ms,rotation_deadline_unix_ms,issued_at_unix_ms,registered_at_unix_ms";

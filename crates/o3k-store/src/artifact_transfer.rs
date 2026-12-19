@@ -484,7 +484,10 @@ impl fmt::Display for ArtifactTransferState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DurableStore, OperationRecord, OperationState, ResourceRecord, SqliteStore};
+    use crate::port::durable::ArtifactTransferRepository;
+    use crate::port::durable::OperationRepository;
+    use crate::port::durable::ResourceRepository;
+    use crate::{OperationRecord, OperationState, ResourceRecord, SqliteStore};
 
     fn transfer(operation_id: Uuid, resource_id: Uuid) -> ArtifactTransferRecord {
         transfer_with(

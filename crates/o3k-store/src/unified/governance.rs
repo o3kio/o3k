@@ -4,16 +4,17 @@ use super::O3kStore;
 use crate::governance::{
     BootstrapInitialOperatorOutcome, CreateAssignmentOutcome, CreateGovernanceIdentityOutcome,
     GovernanceAssignmentFilter, GovernancePrincipalRecord, GovernanceReferences,
-    GovernanceRepository, GovernanceRoleGrantRecord,
+    GovernanceRoleGrantRecord,
 };
 use crate::{
-    AuditEventRecord, GovernanceCredentialRecord, GovernanceRequestRecord, KeystoneProjectRecord,
+    AuditEventRecord, GovernanceCredentialRecord, GovernanceMutationRepository,
+    GovernanceReadRepository, GovernanceRequestRecord, KeystoneProjectRecord,
     KeystoneRoleAssignmentRecord, KeystoneRoleRecord, KeystoneUserRecord, OperatorAssignmentRecord,
     RepositoryPage, StoreError,
 };
 
 #[async_trait]
-impl GovernanceRepository for O3kStore {
+impl GovernanceReadRepository for O3kStore {
     async fn list_governance_projects_page(
         &self,
         after_id: Option<&str>,
@@ -177,6 +178,69 @@ impl GovernanceRepository for O3kStore {
         }
     }
 
+    async fn get_governance_credential(
+        &self,
+        id: &str,
+    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.get_governance_credential(id).await,
+            Self::Postgres(s) => s.get_governance_credential(id).await,
+        }
+    }
+
+    async fn get_active_governance_credential_for_principal(
+        &self,
+        principal_id: &str,
+    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.get_active_governance_credential_for_principal(principal_id)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.get_active_governance_credential_for_principal(principal_id)
+                    .await
+            }
+        }
+    }
+
+    async fn get_governance_request(
+        &self,
+        request_id: &str,
+    ) -> Result<Option<GovernanceRequestRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.get_governance_request(request_id).await,
+            Self::Postgres(s) => s.get_governance_request(request_id).await,
+        }
+    }
+
+    async fn get_governance_assignment_by_triple(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        role_id: &str,
+    ) -> Result<Option<KeystoneRoleAssignmentRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.get_governance_assignment_by_triple(user_id, project_id, role_id)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.get_governance_assignment_by_triple(user_id, project_id, role_id)
+                    .await
+            }
+        }
+    }
+    async fn governance_principal_name_exists(&self, name: &str) -> Result<bool, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.governance_principal_name_exists(name).await,
+            Self::Postgres(s) => s.governance_principal_name_exists(name).await,
+        }
+    }
+}
+
+#[async_trait]
+impl GovernanceMutationRepository for O3kStore {
     async fn create_role_assignment_with_audit(
         &self,
         assignment: &KeystoneRoleAssignmentRecord,
@@ -356,42 +420,6 @@ impl GovernanceRepository for O3kStore {
         }
     }
 
-    async fn get_governance_credential(
-        &self,
-        id: &str,
-    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
-        match self {
-            Self::Sqlite(s) => s.get_governance_credential(id).await,
-            Self::Postgres(s) => s.get_governance_credential(id).await,
-        }
-    }
-
-    async fn get_active_governance_credential_for_principal(
-        &self,
-        principal_id: &str,
-    ) -> Result<Option<GovernanceCredentialRecord>, StoreError> {
-        match self {
-            Self::Sqlite(s) => {
-                s.get_active_governance_credential_for_principal(principal_id)
-                    .await
-            }
-            Self::Postgres(s) => {
-                s.get_active_governance_credential_for_principal(principal_id)
-                    .await
-            }
-        }
-    }
-
-    async fn get_governance_request(
-        &self,
-        request_id: &str,
-    ) -> Result<Option<GovernanceRequestRecord>, StoreError> {
-        match self {
-            Self::Sqlite(s) => s.get_governance_request(request_id).await,
-            Self::Postgres(s) => s.get_governance_request(request_id).await,
-        }
-    }
-
     async fn insert_governance_request(
         &self,
         request: &GovernanceRequestRecord,
@@ -399,24 +427,6 @@ impl GovernanceRepository for O3kStore {
         match self {
             Self::Sqlite(s) => s.insert_governance_request(request).await,
             Self::Postgres(s) => s.insert_governance_request(request).await,
-        }
-    }
-
-    async fn get_governance_assignment_by_triple(
-        &self,
-        user_id: &str,
-        project_id: &str,
-        role_id: &str,
-    ) -> Result<Option<KeystoneRoleAssignmentRecord>, StoreError> {
-        match self {
-            Self::Sqlite(s) => {
-                s.get_governance_assignment_by_triple(user_id, project_id, role_id)
-                    .await
-            }
-            Self::Postgres(s) => {
-                s.get_governance_assignment_by_triple(user_id, project_id, role_id)
-                    .await
-            }
         }
     }
 
@@ -464,13 +474,6 @@ impl GovernanceRepository for O3kStore {
         match self {
             Self::Sqlite(s) => s.record_governance_audit_request(audit, request).await,
             Self::Postgres(s) => s.record_governance_audit_request(audit, request).await,
-        }
-    }
-
-    async fn governance_principal_name_exists(&self, name: &str) -> Result<bool, StoreError> {
-        match self {
-            Self::Sqlite(s) => s.governance_principal_name_exists(name).await,
-            Self::Postgres(s) => s.governance_principal_name_exists(name).await,
         }
     }
 

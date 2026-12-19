@@ -8,142 +8,19 @@
 use async_trait::async_trait;
 use o3k_kernel::metering::{MAX_OPEN_INTERVALS, MAX_USAGE_AGGREGATE_ROWS, UsageAccumulator};
 use o3k_kernel::{
-    INGEST_BUCKET_WIDTH_MS, KernelError, MAX_USAGE_SERIES, MeterObservation, MeterUsage,
-    MeterUsageReport, MeteringRepository, UsageBucket, UsageQuery, UsageStatus,
-    bucket_contributions, format_quantity_millis, meter_definition,
+    INGEST_BUCKET_WIDTH_MS, KernelError, MAX_USAGE_SERIES, MeterObservation, MeterUsageReport,
+    MeteringRepository, UsageQuery, bucket_contributions,
 };
 use sqlx::Row;
 use std::collections::HashSet;
 
 use super::PostgresStore;
-
-/// Maps any store/driver failure to a secret-free metering-unavailable error.
-fn store_err(error: impl std::fmt::Display) -> KernelError {
-    KernelError::MeteringUnavailable(error.to_string())
-}
-
-/// Deterministic interval identity so a retried open observation reuses the
-/// same durable row instead of opening a second interval.
-///
-/// Length prefixes make the preimage injective: `scope="p:q", resource="r"`
-/// and `scope="p", resource="q:r"` must not collide.
-fn interval_id(observation: &MeterObservation) -> String {
-    uuid::Uuid::new_v5(
-        &uuid::Uuid::NAMESPACE_URL,
-        format!(
-            "o3k:metering:interval:{}:{}:{}:{}:{}:{}:{}:{}:{}",
-            observation.meter_key.len(),
-            observation.meter_key,
-            observation.scope.kind().as_str().len(),
-            observation.scope.kind().as_str(),
-            observation.scope.id().as_str().len(),
-            observation.scope.id().as_str(),
-            observation.resource_id.len(),
-            observation.resource_id,
-            observation.observed_at_ms
-        )
-        .as_bytes(),
-    )
-    .to_string()
-}
-
-/// Pre-scope-kind deterministic interval identity. Rows written before
-/// migration 0067 retain this id while defaulting to Project scope, so a
-/// replay of an already-closed pre-upgrade Project interval must still match
-/// its legacy row instead of opening a duplicate interval.
-fn legacy_project_interval_id(observation: &MeterObservation) -> Option<String> {
-    if observation.scope.kind() != o3k_kernel::ScopeKind::Project {
-        return None;
-    }
-    Some(
-        uuid::Uuid::new_v5(
-            &uuid::Uuid::NAMESPACE_URL,
-            format!(
-                "o3k:metering:interval:{}:{}:{}:{}:{}:{}:{}",
-                observation.meter_key.len(),
-                observation.meter_key,
-                observation.scope.id().as_str().len(),
-                observation.scope.id().as_str(),
-                observation.resource_id.len(),
-                observation.resource_id,
-                observation.observed_at_ms
-            )
-            .as_bytes(),
-        )
-        .to_string(),
-    )
-}
-
-/// Completeness of the requested period relative to O3K metering authority.
-///
-/// A period that extends beyond `evaluated_at_ms` is never `Complete`: O3K has
-/// no authoritative observation for the not-yet-elapsed future, so the store
-/// reports `Partial` even if authority covers the elapsed remainder.
-fn usage_status(
-    authority_started_at_ms: Option<i64>,
-    start_ms: i64,
-    end_ms: i64,
-    evaluated_at_ms: i64,
-) -> UsageStatus {
-    match authority_started_at_ms {
-        None => UsageStatus::Unavailable,
-        Some(authority) => {
-            if end_ms <= authority {
-                UsageStatus::Unavailable
-            } else if start_ms < authority || end_ms > evaluated_at_ms {
-                UsageStatus::Partial
-            } else {
-                UsageStatus::Complete
-            }
-        }
-    }
-}
-
-/// Assembles one meter's bounded response. `Unavailable` periods report no
-/// usage at all, so no pre-authority consumption can be inferred.
-fn meter_usage(
-    meter_key: String,
-    query: &UsageQuery,
-    status: UsageStatus,
-    accumulator: UsageAccumulator,
-) -> Result<MeterUsage, KernelError> {
-    let unit = meter_definition(&meter_key)
-        .map(|definition| definition.unit)
-        .ok_or_else(|| KernelError::MeteringCorrupt("meter definition disappeared".into()))?;
-    if status == UsageStatus::Unavailable {
-        return Ok(MeterUsage {
-            meter_key,
-            unit,
-            granularity: query.granularity,
-            status,
-            buckets: Vec::new(),
-            total: format_quantity_millis(0),
-        });
-    }
-    let mut total: i128 = 0;
-    let mut buckets = Vec::new();
-    for (bucket_start_ms, value) in accumulator.into_buckets() {
-        if bucket_start_ms < query.start_ms || bucket_start_ms >= query.end_ms {
-            continue;
-        }
-        total = total
-            .checked_add(value)
-            .ok_or_else(|| KernelError::MeteringCorrupt("metering usage overflow".into()))?;
-        buckets.push(UsageBucket {
-            bucket_start_ms,
-            bucket_width_ms: query.granularity.width_ms(),
-            quantity: format_quantity_millis(value),
-        });
-    }
-    Ok(MeterUsage {
-        meter_key,
-        unit,
-        granularity: query.granularity,
-        status,
-        buckets,
-        total: format_quantity_millis(total),
-    })
-}
+use crate::adapter_common::{
+    metering_interval_id as interval_id,
+    metering_legacy_project_interval_id as legacy_project_interval_id,
+    metering_meter_usage as meter_usage, metering_store_err as store_err,
+    metering_usage_status as usage_status,
+};
 
 struct OpenInterval {
     interval_id: String,

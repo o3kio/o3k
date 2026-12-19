@@ -1,7 +1,8 @@
 //! Real PostgreSQL server connection exhaustion for PP.6.5.
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use o3k_store::{DurableStore, PostgresStore, ResourceRecord};
+use o3k_store::ResourceRepository;
+use o3k_store::{PostgresStore, ResourceRecord};
 use sqlx::{Connection, PgConnection, Row};
 use std::{
     net::{TcpListener, TcpStream},

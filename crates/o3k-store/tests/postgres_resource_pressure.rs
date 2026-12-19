@@ -1,8 +1,9 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use o3k_store::ResourceRepository;
 use std::{fs::OpenOptions, io::Write, process::Command, time::Duration};
 
-use o3k_store::{DurableStore, PostgresStore, ResourceRecord, StoreError};
+use o3k_store::{PostgresStore, ResourceRecord, StoreError};
 use serde_json::json;
 use sqlx::{
     Connection, Row,

@@ -1,7 +1,8 @@
+use o3k_store::OperationRepository;
+use o3k_store::ResourceRepository;
 use o3k_store::{
-    CanonicalOperationLifecycleUpdate, CanonicalOperationRecord, DurableStore,
-    IdempotencyReservationRequest, OperationRecord, OperationState, ResourceRecord, SqliteStore,
-    StoreError,
+    CanonicalOperationLifecycleUpdate, CanonicalOperationRecord, IdempotencyReservationRequest,
+    OperationRecord, OperationState, ResourceRecord, SqliteStore, StoreError,
 };
 use serde_json::json;
 use uuid::Uuid;

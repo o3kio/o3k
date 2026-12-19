@@ -3,10 +3,10 @@
 use o3k_store::governance::BootstrapInitialOperatorOutcome;
 use o3k_store::{
     AuditEventRecord, CreateAssignmentOutcome, GovernanceAssignmentFilter,
-    GovernanceCredentialRecord, GovernanceReferences, GovernanceRepository,
-    GovernanceRequestRecord, IdentityRepository, KeystoneDomainRecord, KeystoneProjectRecord,
-    KeystoneRoleAssignmentRecord, KeystoneRoleRecord, KeystoneUserRecord, OperatorAssignmentRecord,
-    PostgresStore, StoreError,
+    GovernanceCredentialRecord, GovernanceMutationRepository, GovernanceReadRepository,
+    GovernanceReferences, GovernanceRequestRecord, IdentityRepository, KeystoneDomainRecord,
+    KeystoneProjectRecord, KeystoneRoleAssignmentRecord, KeystoneRoleRecord, KeystoneUserRecord,
+    OperatorAssignmentRecord, PostgresStore, StoreError,
 };
 use sqlx::postgres::PgPoolOptions;
 

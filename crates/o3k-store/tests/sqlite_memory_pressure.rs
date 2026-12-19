@@ -1,11 +1,13 @@
 #![cfg(target_os = "linux")]
 
+use o3k_store::OperationRepository;
+use o3k_store::ResourceRepository;
 use std::{
     error::Error,
     path::{Path, PathBuf},
 };
 
-use o3k_store::{DurableStore, OperationRecord, OperationState, ResourceRecord, testkit};
+use o3k_store::{OperationRecord, OperationState, ResourceRecord, testkit};
 use uuid::Uuid;
 
 const MODE: &str = "O3K_MEMORY_PRESSURE_MODE";

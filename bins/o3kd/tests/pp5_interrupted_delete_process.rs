@@ -19,6 +19,8 @@
 //! endpoint, and the test fails. The in-process repair invariants this process
 //! exercises end-to-end live in `composition/pp4_endpoint_lifecycle.rs`.
 
+use o3k_store::OperationRepository;
+use o3k_store::ResourceRepository;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -28,7 +30,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use o3k_store::DurableStore;
 use serde_json::{Value, json};
 use uuid::Uuid;
 

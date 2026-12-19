@@ -2148,6 +2148,9 @@ mod tests {
         StorageAttachmentObservation, StorageProviderError, StorageSnapshotObservation,
         StorageSnapshotRequest, StorageVolumeObservation,
     };
+    use o3k_store::AgentCommandRepository;
+    use o3k_store::OperationRepository;
+    use o3k_store::ResourceRepository;
     use o3k_store::testkit::{TestStore, open_memory};
     use o3k_store::{ResourceRecord, VolumeRecord};
     use std::sync::{

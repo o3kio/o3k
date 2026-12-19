@@ -166,8 +166,9 @@ pub(crate) fn bounded_fetch_limit(limit: usize) -> Result<i64, StoreError> {
         .map_err(|_| StoreError::Corrupt("native page limit overflow".to_owned()))
 }
 
+/// Durable network-plan work and realm-fenced command transitions.
 #[async_trait]
-pub trait DurableStore: Send + Sync {
+pub trait NetworkPlanWorkRepository: Send + Sync {
     async fn insert_network_plan_work(
         &self,
         work: &NetworkPlanWorkRecord,
@@ -226,6 +227,11 @@ pub trait DurableStore: Send + Sync {
     async fn list_network_plan_work_history(
         &self,
     ) -> Result<Vec<NetworkPlanWorkRecord>, StoreError>;
+}
+
+/// Durable O3K resource records, lifecycle transitions, and observation updates.
+#[async_trait]
+pub trait ResourceRepository: Send + Sync {
     async fn insert_resource(&self, resource: &ResourceRecord) -> Result<(), StoreError>;
     async fn get_resource(&self, id: Uuid) -> Result<ResourceRecord, StoreError>;
     /// Internal compatibility/domain reader. Native northbound collection
@@ -290,6 +296,40 @@ pub trait DurableStore: Send + Sync {
         id: Uuid,
         update: &ObservationUpdate<'_>,
     ) -> Result<ResourceRecord, StoreError>;
+    async fn insert_resource_and_operation(
+        &self,
+        resource: &ResourceRecord,
+        operation: &OperationRecord,
+        expected_placement_allocation_id: Option<&str>,
+    ) -> Result<(), StoreError>;
+    /// Revives a resource row left in a terminal `DELETED` observed state by a
+    /// completed lifecycle into a fresh create intent, recording the fresh
+    /// lifecycle operation in the same transaction. This is the recreate path
+    /// for a create whose deterministic identity collides with a COMPLETED
+    /// prior lifecycle (the one-line TestLab recreate contract): the row
+    /// update and the operation insert persist atomically, so a crash can
+    /// never strand a pending operation without its resource intent or vice
+    /// versa, and the placement allocation referenced by the revived intent
+    /// must still exist (the ASR-018 ordering invariant, identical to
+    /// `insert_resource_and_operation`). The generation fence rejects a
+    /// concurrent writer that already advanced the row.
+    #[allow(clippy::too_many_arguments)]
+    async fn revive_resource_and_operation(
+        &self,
+        id: Uuid,
+        expected_generation: i64,
+        desired_state: &str,
+        observed_state: &str,
+        observed_generation: i64,
+        provider_id: Option<&str>,
+        operation: &OperationRecord,
+        expected_placement_allocation_id: Option<&str>,
+    ) -> Result<ResourceRecord, StoreError>;
+}
+
+/// Durable operation records, idempotency reservations, and canonical operation reads.
+#[async_trait]
+pub trait OperationRepository: Send + Sync {
     async fn insert_operation(&self, operation: &OperationRecord) -> Result<(), StoreError>;
     async fn reserve_idempotent_operation(
         &self,
@@ -348,12 +388,6 @@ pub trait DurableStore: Send + Sync {
         request: &IdempotencyReservationRequest,
     ) -> Result<CanonicalAcceptanceOutcome, StoreError>;
     async fn get_operation(&self, id: Uuid) -> Result<OperationRecord, StoreError>;
-    /// Permanently closes local database admission and joins connection
-    /// workers after all controller executors and lease cleanup have stopped.
-    /// Implementations without this proof must reject the drain.
-    async fn close_for_controller_drain(&self) -> Result<(), StoreError> {
-        Err(StoreError::WriterDrainUnavailable)
-    }
     /// Lists every durable non-terminal operation in stable order. Shutdown
     /// uses this read after executor drain to preserve unresolved identities
     /// without treating them as active writers or rewriting their states.
@@ -395,6 +429,24 @@ pub trait DurableStore: Send + Sync {
     async fn list_non_terminal_lifecycle_operations(
         &self,
     ) -> Result<Vec<OperationRecord>, StoreError>;
+    async fn increment_operation_retry(&self, operation_id: Uuid) -> Result<u8, StoreError>;
+}
+
+/// Store readiness and controller-drain control surface.
+#[async_trait]
+pub trait StoreControlRepository: Send + Sync {
+    /// Permanently closes local database admission and joins connection
+    /// workers after all controller executors and lease cleanup have stopped.
+    /// Implementations without this proof must reject the drain.
+    async fn close_for_controller_drain(&self) -> Result<(), StoreError> {
+        Err(StoreError::WriterDrainUnavailable)
+    }
+    async fn readiness_check(&self) -> Result<(), StoreError>;
+}
+
+/// O3K resource to provider-reference mapping.
+#[async_trait]
+pub trait ProviderReferenceRepository: Send + Sync {
     async fn attach_provider_reference(
         &self,
         reference: &ProviderReference,
@@ -404,6 +456,11 @@ pub trait DurableStore: Send + Sync {
         resource_id: Uuid,
         provider_name: &str,
     ) -> Result<ProviderReference, StoreError>;
+}
+
+/// Durable agent command records and idempotency lookups.
+#[async_trait]
+pub trait AgentCommandRepository: Send + Sync {
     async fn insert_agent_command(
         &self,
         command: &AgentCommandRecord,
@@ -427,6 +484,11 @@ pub trait DurableStore: Send + Sync {
         provider_resource_id: Option<&str>,
     ) -> Result<AgentCommandRecord, StoreError>;
     async fn list_recoverable_agent_commands(&self) -> Result<Vec<AgentCommandRecord>, StoreError>;
+}
+
+/// Durable artifact transfer records and epoch rebinding.
+#[async_trait]
+pub trait ArtifactTransferRepository: Send + Sync {
     async fn insert_artifact_transfer(
         &self,
         transfer: &ArtifactTransferRecord,
@@ -459,6 +521,11 @@ pub trait DurableStore: Send + Sync {
     /// runs expire nothing, and `committed`/`rejected`/`expired` rows are
     /// never touched.
     async fn expire_transfers_of_terminal_operations(&self) -> Result<u64, StoreError>;
+}
+
+/// Durable image overlay ownership records and reference counts.
+#[async_trait]
+pub trait ImageOverlayRepository: Send + Sync {
     async fn insert_image_overlay(
         &self,
         overlay: &ImageOverlayOwnershipRecord,
@@ -487,37 +554,35 @@ pub trait DurableStore: Send + Sync {
         overlay_id: &str,
         expected_identity: &ImageOverlayIdentity,
     ) -> Result<ImageOverlayOwnershipRecord, StoreError>;
-    async fn increment_operation_retry(&self, operation_id: Uuid) -> Result<u8, StoreError>;
-    async fn insert_resource_and_operation(
-        &self,
-        resource: &ResourceRecord,
-        operation: &OperationRecord,
-        expected_placement_allocation_id: Option<&str>,
-    ) -> Result<(), StoreError>;
-    /// Revives a resource row left in a terminal `DELETED` observed state by a
-    /// completed lifecycle into a fresh create intent, recording the fresh
-    /// lifecycle operation in the same transaction. This is the recreate path
-    /// for a create whose deterministic identity collides with a COMPLETED
-    /// prior lifecycle (the one-line TestLab recreate contract): the row
-    /// update and the operation insert persist atomically, so a crash can
-    /// never strand a pending operation without its resource intent or vice
-    /// versa, and the placement allocation referenced by the revived intent
-    /// must still exist (the ASR-018 ordering invariant, identical to
-    /// `insert_resource_and_operation`). The generation fence rejects a
-    /// concurrent writer that already advanced the row.
-    #[allow(clippy::too_many_arguments)]
-    async fn revive_resource_and_operation(
-        &self,
-        id: Uuid,
-        expected_generation: i64,
-        desired_state: &str,
-        observed_state: &str,
-        observed_generation: i64,
-        provider_id: Option<&str>,
-        operation: &OperationRecord,
-        expected_placement_allocation_id: Option<&str>,
-    ) -> Result<ResourceRecord, StoreError>;
-    async fn readiness_check(&self) -> Result<(), StoreError>;
+}
+
+/// Compatibility aggregate for the durable core repository ports. It declares no methods directly; depend on the narrow sub-trait you need.
+pub trait DurableStore:
+    Send
+    + Sync
+    + NetworkPlanWorkRepository
+    + ResourceRepository
+    + OperationRepository
+    + StoreControlRepository
+    + ProviderReferenceRepository
+    + AgentCommandRepository
+    + ArtifactTransferRepository
+    + ImageOverlayRepository
+{
+}
+
+impl<T> DurableStore for T where
+    T: Send
+        + Sync
+        + NetworkPlanWorkRepository
+        + ResourceRepository
+        + OperationRepository
+        + StoreControlRepository
+        + ProviderReferenceRepository
+        + AgentCommandRepository
+        + ArtifactTransferRepository
+        + ImageOverlayRepository
+{
 }
 
 #[cfg(test)]

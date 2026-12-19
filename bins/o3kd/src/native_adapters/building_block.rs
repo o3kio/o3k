@@ -448,7 +448,8 @@ mod tests {
         AgentAdministrativeState, AgentAvailability, AgentCapabilities, AgentEpochLease,
         AgentEvent, AgentNodeRegistry, AgentNodeSnapshot,
     };
-    use o3k_store::{BootstrapRepository, BootstrapStateRecord, DurableStore, ResourceRecord};
+    use o3k_store::ResourceRepository;
+    use o3k_store::{BootstrapRepository, BootstrapStateRecord, ResourceRecord};
     use std::collections::{BTreeMap, BTreeSet, HashMap};
     use std::sync::Arc;
     use uuid::Uuid;

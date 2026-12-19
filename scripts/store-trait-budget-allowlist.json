@@ -1,0 +1,35 @@
+{
+  "budget": 30,
+  "aggregate_exceptions": {
+    "DurableStore": {
+      "direct_methods": 0,
+      "effective_methods": 57,
+      "reason": "Method-free compatibility aggregate over eight durable leaf traits; existing callers and test fakes use the durable bundle."
+    },
+    "NetworkRepository": {
+      "direct_methods": 0,
+      "effective_methods": 183,
+      "reason": "Method-free compatibility aggregate over the durable, quota, policy, and eight network leaf traits; new code should depend on the narrow network leaf trait it needs."
+    },
+    "GovernanceRepository": {
+      "direct_methods": 0,
+      "effective_methods": 34,
+      "reason": "Method-free compatibility aggregate over the governance read (18) and mutation (16) leaf traits."
+    },
+    "StorageRepository": {
+      "direct_methods": 19,
+      "effective_methods": 76,
+      "reason": "Legacy compatibility aggregate for native volume/snapshot/backend operations that also requires DurableStore; its direct method count stays within budget and new callers should prefer narrower storage traits when added."
+    },
+    "ComputeRepository": {
+      "direct_methods": 1,
+      "effective_methods": 87,
+      "reason": "Legacy compatibility aggregate for compute service bundles (durable, keypair, volume-attachment, quota) with one compute-specific query; keep it bounded and prefer leaf traits for new callers."
+    },
+    "StoreUnderTest": {
+      "direct_methods": 0,
+      "effective_methods": 329,
+      "reason": "Test-support shared conformance harness aggregate over the durable, service, network, storage, compute, governance, quota, placement, and coordination repository ports; it is exported with the conformance module for conformance tests, has no production call sites, and intentionally binds all adapters to one conformance suite."
+    }
+  }
+}

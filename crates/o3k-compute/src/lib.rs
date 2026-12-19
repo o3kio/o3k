@@ -21,6 +21,8 @@
 //!
 //! See also: `o3k-reconciler` for the reconciliation state machine.
 
+#[cfg(test)]
+use o3k_store::OperationRepository;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -1265,6 +1267,7 @@ mod tests {
         AgentNodeSnapshot, AgentObservation, AgentOperationState, AgentOperationUpdate,
         FailureInjection,
     };
+    use o3k_store::ResourceRepository;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -5883,7 +5886,6 @@ mod tests {
     #[tokio::test]
     async fn orphan_repair_pass_is_fenced_by_the_coordination_lease()
     -> Result<(), Box<dyn std::error::Error>> {
-        use o3k_store::DurableStore;
         let database_path = PathBuf::from(format!(
             "/tmp/o3k-sweep-lease-{}.sqlite",
             std::process::id()
@@ -7861,7 +7863,6 @@ mod tests {
     #[tokio::test]
     async fn canonical_native_create_replays_one_compute_operation()
     -> Result<(), Box<dyn std::error::Error>> {
-        use o3k_store::DurableStore;
         let store = Arc::new(o3k_store::testkit::open_memory().await?);
         let provider = Arc::new(FakeComputeProvider::default());
         let service = ComputeService::new_for_test(store.clone(), provider.clone());
@@ -8019,7 +8020,6 @@ mod tests {
     #[tokio::test]
     async fn canonical_native_create_delete_same_key_no_revive()
     -> Result<(), Box<dyn std::error::Error>> {
-        use o3k_store::DurableStore;
         // CANONICAL INVARIANT: a deleted resource must NOT be revived into a
         // new lifecycle when the SAME canonical Idempotency-Key is reused.
         // The original key represents the original accepted mutation; the
@@ -8094,7 +8094,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         // CANONICAL INVARIANT: a NEW Idempotency-Key after delete creates the
         // next lifecycle correctly.
-        use o3k_store::DurableStore;
+
         let store = Arc::new(o3k_store::testkit::open_memory().await?);
         let provider = Arc::new(FakeComputeProvider::default());
         let service = ComputeService::new_for_test(store.clone(), provider.clone());
@@ -8243,7 +8243,7 @@ mod tests {
         // (Accepted), proving the first async delete request returns the
         // non-terminal state instead of ComputeError::Conflict.
         use o3k_provider::FailureInjection;
-        use o3k_store::DurableStore;
+
         let fake = Arc::new(FakeComputeProvider::new());
         let store = Arc::new(o3k_store::testkit::open_memory().await?);
         let service = ComputeService::new_for_test(store.clone(), fake.clone());
@@ -8429,7 +8429,6 @@ mod tests {
     #[tokio::test]
     async fn canonical_operation_attempt_synchronization() -> Result<(), Box<dyn std::error::Error>>
     {
-        use o3k_store::DurableStore;
         let store = Arc::new(o3k_store::testkit::open_memory().await?);
         let resource_id = Uuid::now_v7();
         let operation_id = Uuid::now_v7();
@@ -8513,7 +8512,6 @@ mod tests {
     #[tokio::test]
     async fn legacy_operation_retry_no_canonical_metadata() -> Result<(), Box<dyn std::error::Error>>
     {
-        use o3k_store::DurableStore;
         let store = Arc::new(o3k_store::testkit::open_memory().await?);
         let resource_id = Uuid::now_v7();
         let operation_id = Uuid::now_v7();
@@ -9348,8 +9346,6 @@ mod tests {
     #[tokio::test]
     async fn read_path_repair_skips_idle_and_projects_consuming()
     -> Result<(), Box<dyn std::error::Error>> {
-        use o3k_store::DurableStore as _;
-
         let raw = Arc::new(o3k_store::testkit::open_memory().await?);
         let idle_id = Uuid::now_v7();
         let active_id = Uuid::now_v7();
@@ -9382,8 +9378,6 @@ mod tests {
     #[tokio::test]
     async fn read_path_repair_skips_undecodable_durable_state()
     -> Result<(), Box<dyn std::error::Error>> {
-        use o3k_store::DurableStore as _;
-
         let raw = Arc::new(o3k_store::testkit::open_memory().await?);
         let corrupt_id = Uuid::now_v7();
         raw.insert_resource(&metered_resource(corrupt_id, "NOT_A_SERVER_STATE"))

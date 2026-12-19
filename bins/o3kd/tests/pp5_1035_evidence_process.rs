@@ -6,6 +6,9 @@
 //! companion `scripts/validate_pp5_1035_evidence.py` is the fail-closed
 //! acceptance authority; this process test only records observations.
 
+use o3k_store::NetworkProjectionRepository;
+use o3k_store::OperationRepository;
+use o3k_store::ResourceRepository;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -15,7 +18,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use o3k_store::{CoordinationRepository, DurableStore, IdentityRepository, NetworkRepository};
+use o3k_store::{CoordinationRepository, IdentityRepository};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgPoolOptions;

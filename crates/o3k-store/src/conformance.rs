@@ -2896,6 +2896,13 @@ pub async fn test_network_repository<S: StoreUnderTest>(store: Arc<S>) {
         plan_fingerprint_sha256: Some("abc123".to_owned()),
         status: "requested".to_owned(),
     };
+    let mut invalid_insert_intent = intent.clone();
+    invalid_insert_intent.id = Uuid::now_v7();
+    invalid_insert_intent.status = "invalid-status".to_owned();
+    assert!(matches!(
+        store.insert_network_intent(&invalid_insert_intent).await,
+        Err(StoreError::Corrupt(_))
+    ));
     store
         .insert_network_intent(&intent)
         .await
@@ -3968,6 +3975,9 @@ pub async fn test_coordination_repository<S: StoreUnderTest>(store: Arc<S>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::port::durable::NetworkPlanWorkRepository;
+    use crate::port::durable::OperationRepository;
+    use crate::port::durable::ResourceRepository;
     use crate::{PostgresStore, SqliteStore};
     use sqlx::{Connection, postgres::PgConnection};
 

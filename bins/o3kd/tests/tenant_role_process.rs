@@ -15,6 +15,9 @@
 #![cfg(unix)]
 #![allow(clippy::expect_used, clippy::panic)]
 
+use o3k_store::CanonicalNetworkRepository;
+use o3k_store::CanonicalRealmRepository;
+use o3k_store::ResourceRepository;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -23,9 +26,8 @@ use o3k_kernel::{
     LimitKey, LimitValue, MeterObservation, MeteringRepository, OwnershipScope, ScopeId, ScopeKind,
 };
 use o3k_store::{
-    AuditEventRecord, CanonicalAddressRealmRecord, CanonicalNetworkRecord, DurableStore,
-    IdentityRepository, NetworkRepository, O3kStore, QuotaRepository, ResourceRecord,
-    StorageRepository, VolumeRecord,
+    AuditEventRecord, CanonicalAddressRealmRecord, CanonicalNetworkRecord, IdentityRepository,
+    O3kStore, QuotaRepository, ResourceRecord, StorageRepository, VolumeRecord,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;

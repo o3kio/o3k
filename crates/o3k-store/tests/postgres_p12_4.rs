@@ -1,11 +1,12 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use o3k_store::OperationRepository;
 use o3k_store::ResourceRelationshipRecord;
+use o3k_store::ResourceRepository;
 use o3k_store::{
     CanonicalAcceptanceOutcome, CanonicalOperationLifecycleUpdate, CanonicalOperationRecord,
-    DurableStore, IdempotencyReservation, IdempotencyReservationRequest, OperationRecord,
-    OperationState, PostgresStore, ResourceRecord, StoreError, VolumeAttachmentRecord,
-    VolumeAttachmentRepository,
+    IdempotencyReservation, IdempotencyReservationRequest, OperationRecord, OperationState,
+    PostgresStore, ResourceRecord, StoreError, VolumeAttachmentRecord, VolumeAttachmentRepository,
 };
 use serde_json::json;
 use sqlx::Row;
