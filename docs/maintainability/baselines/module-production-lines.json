@@ -25,14 +25,14 @@
     "crates/o3k-reconciler/src/storage_workflow.rs": 1825,
     "crates/o3k-service-sdk/src/lib.rs": 1871,
     "crates/o3k-storage/src/lib.rs": 2505,
-    "crates/o3k-store/src/conformance.rs": 3585,
-    "crates/o3k-store/src/lib.rs": 2521,
-    "crates/o3k-store/src/postgres/core.rs": 2247,
-    "crates/o3k-store/src/postgres/network.rs": 2649,
+    "crates/o3k-store/src/conformance.rs": 3530,
+    "crates/o3k-store/src/lib.rs": 2512,
+    "crates/o3k-store/src/postgres/core.rs": 2222,
+    "crates/o3k-store/src/postgres/network.rs": 2569,
     "crates/o3k-store/src/postgres/placement.rs": 2096,
     "crates/o3k-store/src/reusable_policy.rs": 2016,
-    "crates/o3k-store/src/sqlite/core.rs": 2828,
-    "crates/o3k-store/src/sqlite/network.rs": 3034,
+    "crates/o3k-store/src/sqlite/core.rs": 2811,
+    "crates/o3k-store/src/sqlite/network.rs": 2955,
     "crates/o3k-store/src/sqlite/placement.rs": 1859
   }
 }

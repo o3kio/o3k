@@ -2,7 +2,7 @@ use super::{
     SqliteStore,
     helpers::{
         agent_command_from_row, ensure_image_overlay_identity, image_overlay_from_row,
-        image_overlay_identity_matches, operation_from_row, parse_uuid, resource_from_row,
+        image_overlay_identity_matches, operation_from_row, resource_from_row,
         validate_base_identity, validate_image_overlay, validate_image_overlay_identity,
         validate_image_overlay_transition,
     },
@@ -30,12 +30,11 @@ use crate::{
     ImageOverlayOwnershipRecord, ImageOverlayRepository, ImageOverlayState, ImageOverlayUpdate,
     LifecycleTerminalization, NetworkPlanWorkRecord, NetworkPlanWorkRepository,
     NetworkPlanWorkState, ObservationUpdate, OperationRecord, OperationRepository, OperationState,
-    ProviderReference, ProviderReferenceRepository, RepositoryPage, ResourceRecord,
-    ResourceRepository, SQLITE_BUSY_MAX_ATTEMPTS, StoreControlRepository, StoreError,
-    VolumeAttachmentRecord, WalCheckpointMode, is_sqlite_busy, restrict_sqlite_sidecars,
-    validate_canonical_idempotent_operation_identity, validate_canonical_lifecycle_update,
-    validate_canonical_operation_read, validate_canonical_resource_acceptance,
-    validate_canonical_scoped_operation_read,
+    RepositoryPage, ResourceRecord, ResourceRepository, SQLITE_BUSY_MAX_ATTEMPTS,
+    StoreControlRepository, StoreError, VolumeAttachmentRecord, WalCheckpointMode, is_sqlite_busy,
+    restrict_sqlite_sidecars, validate_canonical_idempotent_operation_identity,
+    validate_canonical_lifecycle_update, validate_canonical_operation_read,
+    validate_canonical_resource_acceptance, validate_canonical_scoped_operation_read,
 };
 
 pub(super) async fn insert_sqlite_canonical_acceptance(
@@ -2674,47 +2673,6 @@ impl StoreControlRepository for SqliteStore {
             .await
             .map(|_| ())
             .map_err(StoreError::Database)
-    }
-}
-
-#[async_trait]
-impl ProviderReferenceRepository for SqliteStore {
-    async fn attach_provider_reference(
-        &self,
-        reference: &ProviderReference,
-    ) -> Result<(), StoreError> {
-        let result = sqlx::query("INSERT INTO provider_refs (resource_id, provider_name, provider_resource_id) VALUES (?, ?, ?)")
-            .bind(reference.resource_id.to_string())
-            .bind(&reference.provider_name)
-            .bind(&reference.provider_resource_id)
-            .execute(&self.pool)
-            .await;
-        match result {
-            Ok(_) => Ok(()),
-            Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
-                Err(StoreError::ProviderReferenceAlreadyExists)
-            }
-            Err(error) => Err(StoreError::Database(error)),
-        }
-    }
-
-    async fn get_provider_reference(
-        &self,
-        resource_id: Uuid,
-        provider_name: &str,
-    ) -> Result<ProviderReference, StoreError> {
-        let row = sqlx::query("SELECT resource_id, provider_name, provider_resource_id FROM provider_refs WHERE resource_id = ? AND provider_name = ?")
-            .bind(resource_id.to_string())
-            .bind(provider_name)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(StoreError::Database)?
-            .ok_or(StoreError::ProviderReferenceNotFound)?;
-        Ok(ProviderReference {
-            resource_id: parse_uuid(row.get("resource_id"))?,
-            provider_name: row.get("provider_name"),
-            provider_resource_id: row.get("provider_resource_id"),
-        })
     }
 }
 

@@ -44,6 +44,7 @@ pub mod coordination;
 pub mod governance;
 pub mod postgres;
 pub mod quota;
+mod reexports;
 mod reusable_policy;
 mod server_state;
 pub mod state_inventory;
@@ -102,24 +103,11 @@ pub use domain::state::{
     AgentCommandState, CanonicalAcceptanceOutcome, IdempotencyReservation, ImageOverlayState,
     OperationState, WalCheckpointMode,
 };
-pub use port::durable::{
-    AgentCommandRepository, ArtifactTransferRepository, DurableStore, ImageOverlayRepository,
-    NetworkPlanWorkRepository, OperationRepository, ProviderReferenceRepository,
-    RelationshipRepository, RepositoryPage, ResourceRelationshipRecord, ResourceRepository,
-    StoreControlRepository,
-};
 pub(crate) use port::durable::{
     RELATIONSHIP_BOUND, RELATIONSHIP_DELETED, RELATIONSHIP_DELETING, RELATIONSHIP_RESERVED,
     RELATIONSHIP_UNKNOWN, relationship_from_row,
 };
-pub use port::service_repos::{
-    AuditRepository, BootstrapRepository, BuildingBlockRepository, CanonicalEndpointRepository,
-    CanonicalL3GatewayRepository, CanonicalNetworkRepository, CanonicalRealmRepository,
-    CompositionRepository, ComputeRepository, FabricHostIdentityRepository, IdentityRepository,
-    ImageRepository, KeypairRepository, NetworkIntentRepository, NetworkProjectionRepository,
-    NetworkRepository, PlacementRepository, RemoteEnrollmentRepository, SecurityGroupRepository,
-    VolumeAttachmentRepository,
-};
+pub use reexports::*;
 /// Maximum attempts for an observation update contended by a concurrent
 /// SQLite writer. BEGIN IMMEDIATE makes the configured busy_timeout apply, so
 /// retries only absorb contention bursts that outlast it; the update is
@@ -409,11 +397,6 @@ pub(crate) fn canonical_resource_type_for_record(
         .map_err(|e| StoreError::Corrupt(format!("invalid canonical resource type: {e}")))
 }
 
-pub use governance::{
-    CreateAssignmentOutcome, GovernanceAssignmentFilter, GovernanceMutationRepository,
-    GovernancePrincipalRecord, GovernanceReadRepository, GovernanceReferences,
-    GovernanceRepository, GovernanceRoleGrantRecord,
-};
 pub use quota::QuotaRepository;
 
 /// Test-only construction helpers for the SQLite adapter.
