@@ -1,3 +1,4 @@
+use crate::port::service_repos::CanonicalNetworkRepository;
 use std::{str::FromStr, time::Duration};
 
 use sqlx::{
@@ -5,7 +6,7 @@ use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 
-use crate::{DatabaseHealth, NetworkRepository, StoreError};
+use crate::{DatabaseHealth, StoreError};
 
 #[derive(Clone, Debug)]
 pub struct PostgresStore {
@@ -26,7 +27,9 @@ mod image;
 mod live_catalog;
 mod metering;
 mod network;
+mod network_realm;
 mod placement;
+mod provider_reference;
 mod quota;
 mod relationship;
 mod remote_enrollment;

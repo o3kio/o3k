@@ -6,6 +6,8 @@ use o3k_domain::{
     NetworkPlanIntent, NetworkProtocol, PolicyAction, PolicyDefaultIntent, PolicyDirection,
     PolicyIntent, PolicyStatefulMode, PortRange,
 };
+#[cfg(test)]
+use o3k_store::CanonicalEndpointRepository;
 use o3k_store::{
     CanonicalAddressRealmRecord, CanonicalEndpointRecord, CanonicalNetworkPolicyRuleRecord,
     CanonicalPolicyAttachmentRecord, CanonicalPolicyRealizationRecord,

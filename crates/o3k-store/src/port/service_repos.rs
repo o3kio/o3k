@@ -601,18 +601,9 @@ pub trait ImageRepository: Send + Sync + QuotaRepository {
     async fn delete_image(&self, project_id: &str, id: &Uuid) -> Result<(), StoreError>;
 }
 
-/// Durable Neutron-compatible network/subnet/port metadata owned by the
-/// network service: project ownership, addressing and allocation ranges, and
-/// port binding state. This port owns only the metadata; network datapath
-/// behavior stays outside the store.
-///
-/// This is a narrow port around the network use cases, not a generic
-/// persistence surface. Application code depends on this trait instead of on
-/// the concrete `SqliteStore` adapter.
+/// Durable Fabric host transport identities.
 #[async_trait]
-pub trait NetworkRepository:
-    Send + Sync + DurableStore + QuotaRepository + crate::CanonicalPolicyRepository
-{
+pub trait FabricHostIdentityRepository: Send + Sync {
     async fn get_fabric_host_identity(
         &self,
         host_id: &str,
@@ -628,6 +619,11 @@ pub trait NetworkRepository:
         identity: &FabricHostTransportIdentityRecord,
         expected_generation: Option<u64>,
     ) -> Result<FabricHostTransportIdentityRecord, StoreError>;
+}
+
+/// Canonical network records and project ownership checks.
+#[async_trait]
+pub trait CanonicalNetworkRepository: Send + Sync {
     /// Resolves canonical ownership for authorization without exposing an
     /// unscoped public read API. The network service uses this only to build
     /// an authorization target before applying project non-disclosure.
@@ -657,6 +653,103 @@ pub trait NetworkRepository:
         name: &str,
         admin_state_up: bool,
     ) -> Result<CanonicalNetworkRecord, StoreError>;
+    async fn delete_canonical_network(
+        &self,
+        project_id: &str,
+        network_id: &Uuid,
+    ) -> Result<(), StoreError>;
+    async fn backfill_canonical_network_state(&self) -> Result<(), StoreError>;
+}
+
+/// Canonical address realms, bindings, and realm cleanup state.
+#[async_trait]
+pub trait CanonicalRealmRepository: Send + Sync {
+    async fn insert_canonical_realm(
+        &self,
+        realm: &CanonicalAddressRealmRecord,
+    ) -> Result<(), StoreError>;
+    async fn get_canonical_realm(
+        &self,
+        project_id: &str,
+        id: &Uuid,
+    ) -> Result<Option<CanonicalAddressRealmRecord>, StoreError>;
+    async fn list_canonical_realms(
+        &self,
+        project_id: &str,
+        network_id: &Uuid,
+    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError>;
+    /// Enumerates canonical active realms for controller recovery. This is
+    /// derived from the canonical realm table, never from resource mirrors or
+    /// provider observations.
+    async fn list_active_canonical_realms(
+        &self,
+    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError>;
+    /// Enumerates realms durably waiting for provider-aware deletion recovery.
+    async fn list_deleting_canonical_realms(
+        &self,
+    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError>;
+    async fn begin_canonical_realm_deletion(
+        &self,
+        project_id: &str,
+        realm_id: &Uuid,
+        expected_generation: u64,
+    ) -> Result<CanonicalAddressRealmRecord, StoreError>;
+    async fn advance_canonical_realm_generation(
+        &self,
+        project_id: &str,
+        realm_id: &Uuid,
+        expected_generation: u64,
+    ) -> Result<CanonicalAddressRealmRecord, StoreError>;
+    /// Atomically finalizes an accepted canonical Realm cleanup in ONE
+    /// transaction (issue #1047): the guarded realm DELETE, the terminal
+    /// `resources` projection, and the canonical operation's terminal
+    /// lifecycle update. These used to be three separate durable writes with
+    /// `.await` boundaries, and a crash between them stranded the projection
+    /// in `deleting` while the operation went terminal — a state no
+    /// reconciliation pass repairs. The tombstone is conditional on
+    /// projection existence and fenced on `expected_generation`
+    /// (Neutron-compatible Subnets have no projection); a missing projection
+    /// is not an error. The realm DELETE keeps its generation fence and
+    /// dependent checks. Replay after a full commit is an idempotent no-op;
+    /// a conflicting terminal state, a stale projection generation, or
+    /// remaining dependents roll the WHOLE transaction back and commit
+    /// nothing, leaving the cleanup re-drivable.
+    async fn finalize_realm_cleanup(
+        &self,
+        project_id: &str,
+        realm_id: &Uuid,
+        expected_generation: u64,
+        operation_id: Uuid,
+        lifecycle: &CanonicalOperationLifecycleUpdate,
+    ) -> Result<(), StoreError>;
+    async fn list_canonical_realm_bindings(
+        &self,
+        realm_id: &Uuid,
+    ) -> Result<Vec<CanonicalRealmBindingRecord>, StoreError>;
+    async fn insert_canonical_realm_binding(
+        &self,
+        binding: &CanonicalRealmBindingRecord,
+    ) -> Result<(), StoreError>;
+    async fn get_canonical_realm_binding(
+        &self,
+        fabric_domain_id: &str,
+        realm_id: &Uuid,
+    ) -> Result<Option<CanonicalRealmBindingRecord>, StoreError>;
+    async fn delete_canonical_realm_binding(
+        &self,
+        binding: &CanonicalRealmBindingRecord,
+        expected_realm_generation: u64,
+    ) -> Result<(), StoreError>;
+    async fn delete_canonical_realm(
+        &self,
+        project_id: &str,
+        realm_id: &Uuid,
+    ) -> Result<(), StoreError>;
+}
+
+/// Canonical L3 gateways and gateway attachments.
+#[async_trait]
+pub trait CanonicalL3GatewayRepository: Send + Sync {
     async fn insert_canonical_l3_gateway(
         &self,
         gateway: &CanonicalL3GatewayRecord,
@@ -731,30 +824,11 @@ pub trait NetworkRepository:
         id: &Uuid,
         expected_generation: u64,
     ) -> Result<(), StoreError>;
-    async fn insert_canonical_realm(
-        &self,
-        realm: &CanonicalAddressRealmRecord,
-    ) -> Result<(), StoreError>;
-    async fn get_canonical_realm(
-        &self,
-        project_id: &str,
-        id: &Uuid,
-    ) -> Result<Option<CanonicalAddressRealmRecord>, StoreError>;
-    async fn list_canonical_realms(
-        &self,
-        project_id: &str,
-        network_id: &Uuid,
-    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError>;
-    /// Enumerates canonical active realms for controller recovery. This is
-    /// derived from the canonical realm table, never from resource mirrors or
-    /// provider observations.
-    async fn list_active_canonical_realms(
-        &self,
-    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError>;
-    /// Enumerates realms durably waiting for provider-aware deletion recovery.
-    async fn list_deleting_canonical_realms(
-        &self,
-    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError>;
+}
+
+/// Canonical pools, endpoints, endpoint policies, and address allocations.
+#[async_trait]
+pub trait CanonicalEndpointRepository: Send + Sync {
     async fn insert_canonical_pool(
         &self,
         pool: &CanonicalAddressPoolRecord,
@@ -825,69 +899,6 @@ pub trait NetworkRepository:
         project_id: &str,
         policy_id: &Uuid,
     ) -> Result<(), StoreError>;
-    async fn begin_canonical_realm_deletion(
-        &self,
-        project_id: &str,
-        realm_id: &Uuid,
-        expected_generation: u64,
-    ) -> Result<CanonicalAddressRealmRecord, StoreError>;
-    async fn advance_canonical_realm_generation(
-        &self,
-        project_id: &str,
-        realm_id: &Uuid,
-        expected_generation: u64,
-    ) -> Result<CanonicalAddressRealmRecord, StoreError>;
-    /// Atomically finalizes an accepted canonical Realm cleanup in ONE
-    /// transaction (issue #1047): the guarded realm DELETE, the terminal
-    /// `resources` projection, and the canonical operation's terminal
-    /// lifecycle update. These used to be three separate durable writes with
-    /// `.await` boundaries, and a crash between them stranded the projection
-    /// in `deleting` while the operation went terminal — a state no
-    /// reconciliation pass repairs. The tombstone is conditional on
-    /// projection existence and fenced on `expected_generation`
-    /// (Neutron-compatible Subnets have no projection); a missing projection
-    /// is not an error. The realm DELETE keeps its generation fence and
-    /// dependent checks. Replay after a full commit is an idempotent no-op;
-    /// a conflicting terminal state, a stale projection generation, or
-    /// remaining dependents roll the WHOLE transaction back and commit
-    /// nothing, leaving the cleanup re-drivable.
-    async fn finalize_realm_cleanup(
-        &self,
-        project_id: &str,
-        realm_id: &Uuid,
-        expected_generation: u64,
-        operation_id: Uuid,
-        lifecycle: &CanonicalOperationLifecycleUpdate,
-    ) -> Result<(), StoreError>;
-    async fn list_canonical_realm_bindings(
-        &self,
-        realm_id: &Uuid,
-    ) -> Result<Vec<CanonicalRealmBindingRecord>, StoreError>;
-    async fn insert_canonical_realm_binding(
-        &self,
-        binding: &CanonicalRealmBindingRecord,
-    ) -> Result<(), StoreError>;
-    async fn get_canonical_realm_binding(
-        &self,
-        fabric_domain_id: &str,
-        realm_id: &Uuid,
-    ) -> Result<Option<CanonicalRealmBindingRecord>, StoreError>;
-    async fn delete_canonical_realm_binding(
-        &self,
-        binding: &CanonicalRealmBindingRecord,
-        expected_realm_generation: u64,
-    ) -> Result<(), StoreError>;
-    async fn delete_canonical_realm(
-        &self,
-        project_id: &str,
-        realm_id: &Uuid,
-    ) -> Result<(), StoreError>;
-    async fn delete_canonical_network(
-        &self,
-        project_id: &str,
-        network_id: &Uuid,
-    ) -> Result<(), StoreError>;
-    async fn backfill_canonical_network_state(&self) -> Result<(), StoreError>;
     async fn allocate_network_address(
         &self,
         realm_id: &Uuid,
@@ -901,6 +912,11 @@ pub trait NetworkRepository:
         project_id: &str,
         endpoint_id: &Uuid,
     ) -> Result<(), StoreError>;
+}
+
+/// Legacy network intent persistence and lifecycle transitions.
+#[async_trait]
+pub trait NetworkIntentRepository: Send + Sync {
     async fn insert_network_intent(&self, intent: &NetworkIntentRecord) -> Result<(), StoreError>;
     async fn list_network_intents(
         &self,
@@ -920,6 +936,11 @@ pub trait NetworkRepository:
         plan_fingerprint_sha256: Option<&str>,
         status: &str,
     ) -> Result<NetworkIntentRecord, StoreError>;
+}
+
+/// Neutron-compatible network, subnet, and port metadata.
+#[async_trait]
+pub trait NetworkProjectionRepository: Send + Sync {
     async fn insert_network(&self, network: &NetworkRecord) -> Result<(), StoreError>;
     async fn list_networks(&self, project_id: &str) -> Result<Vec<NetworkRecord>, StoreError>;
     async fn get_network(
@@ -975,6 +996,11 @@ pub trait NetworkRepository:
         id: &Uuid,
         name: &str,
     ) -> Result<PortRecord, StoreError>;
+}
+
+/// Security groups, rules, and endpoint bindings.
+#[async_trait]
+pub trait SecurityGroupRepository: Send + Sync {
     async fn insert_security_group(&self, group: &SecurityGroupRecord) -> Result<(), StoreError>;
     async fn list_security_groups(
         &self,
@@ -1023,6 +1049,41 @@ pub trait NetworkRepository:
         endpoint_id: &Uuid,
         group_ids: &[Uuid],
     ) -> Result<(), StoreError>;
+}
+
+/// Compatibility aggregate for the network repository domain ports. It declares no methods directly; prefer the narrow sub-trait a caller needs.
+pub trait NetworkRepository:
+    Send
+    + Sync
+    + DurableStore
+    + QuotaRepository
+    + crate::CanonicalPolicyRepository
+    + FabricHostIdentityRepository
+    + CanonicalNetworkRepository
+    + CanonicalRealmRepository
+    + CanonicalL3GatewayRepository
+    + CanonicalEndpointRepository
+    + NetworkIntentRepository
+    + NetworkProjectionRepository
+    + SecurityGroupRepository
+{
+}
+
+impl<T> NetworkRepository for T where
+    T: Send
+        + Sync
+        + DurableStore
+        + QuotaRepository
+        + crate::CanonicalPolicyRepository
+        + FabricHostIdentityRepository
+        + CanonicalNetworkRepository
+        + CanonicalRealmRepository
+        + CanonicalL3GatewayRepository
+        + CanonicalEndpointRepository
+        + NetworkIntentRepository
+        + NetworkProjectionRepository
+        + SecurityGroupRepository
+{
 }
 
 /// Durable Placement-compatible provider inventory, allocation, and intent

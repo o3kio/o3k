@@ -17,7 +17,7 @@ use o3k_identity::{
     ScopeRequest, Secret, StructuredScope, TokenRequest, TokenService, UserReference,
 };
 use o3k_store::{
-    AuditEventRecord, GovernanceRepository, GovernanceRequestRecord, KeystoneDomainRecord,
+    AuditEventRecord, GovernanceMutationRepository, GovernanceRequestRecord, KeystoneDomainRecord,
     OperatorAssignmentRecord, testkit::TestStore,
 };
 use serde_json::Value;

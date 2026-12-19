@@ -18,12 +18,15 @@ use uuid::Uuid;
 
 use crate::{
     CanonicalAddressPoolRecord, CanonicalAddressRealmRecord, CanonicalEndpointRecord,
-    CanonicalL3GatewayAttachmentRecord, CanonicalL3GatewayRecord, CanonicalNetworkPolicyRecord,
-    CanonicalNetworkRecord, CanonicalOperationLifecycleUpdate, CanonicalRealmBindingRecord,
-    FabricHostTransportIdentityRecord, NetworkAddressAllocationRecord, NetworkIntentRecord,
-    NetworkRecord, NetworkRepository, OperationState, PortRecord, SQLITE_BUSY_MAX_ATTEMPTS,
-    SecurityGroupBindingRecord, SecurityGroupRecord, SecurityGroupRuleRecord, StoreError,
-    SubnetRecord, is_sqlite_busy, legacy_policy_records,
+    CanonicalEndpointRepository, CanonicalL3GatewayAttachmentRecord, CanonicalL3GatewayRecord,
+    CanonicalL3GatewayRepository, CanonicalNetworkPolicyRecord, CanonicalNetworkRecord,
+    CanonicalNetworkRepository, CanonicalOperationLifecycleUpdate, CanonicalRealmBindingRecord,
+    FabricHostIdentityRepository, FabricHostTransportIdentityRecord,
+    NetworkAddressAllocationRecord, NetworkIntentRecord, NetworkIntentRepository,
+    NetworkProjectionRepository, NetworkRecord, OperationState, PortRecord,
+    SQLITE_BUSY_MAX_ATTEMPTS, SecurityGroupBindingRecord, SecurityGroupRecord,
+    SecurityGroupRepository, SecurityGroupRuleRecord, StoreError, SubnetRecord, is_sqlite_busy,
+    legacy_policy_records,
 };
 
 impl SqliteStore {
@@ -2515,7 +2518,7 @@ impl SqliteStore {
 }
 
 #[async_trait]
-impl NetworkRepository for SqliteStore {
+impl FabricHostIdentityRepository for SqliteStore {
     async fn get_fabric_host_identity(
         &self,
         host_id: &str,
@@ -2537,7 +2540,10 @@ impl NetworkRepository for SqliteStore {
         self.write_fabric_host_identity(identity, expected_generation)
             .await
     }
+}
 
+#[async_trait]
+impl CanonicalNetworkRepository for SqliteStore {
     async fn get_canonical_owner(
         &self,
         resource_name: &str,
@@ -2593,6 +2599,20 @@ impl NetworkRepository for SqliteStore {
         self.update_canonical_network(project_id, id, expected_generation, name, admin_state_up)
             .await
     }
+    async fn delete_canonical_network(
+        &self,
+        project_id: &str,
+        network_id: &Uuid,
+    ) -> Result<(), StoreError> {
+        self.delete_canonical_network(project_id, network_id).await
+    }
+    async fn backfill_canonical_network_state(&self) -> Result<(), StoreError> {
+        self.backfill_canonical_network_state().await
+    }
+}
+
+#[async_trait]
+impl CanonicalL3GatewayRepository for SqliteStore {
     async fn insert_canonical_l3_gateway(
         &self,
         g: &CanonicalL3GatewayRecord,
@@ -2697,38 +2717,10 @@ impl NetworkRepository for SqliteStore {
         self.finalize_canonical_l3_gateway_attachment_deletion(p, id, e)
             .await
     }
-    async fn insert_canonical_realm(
-        &self,
-        realm: &CanonicalAddressRealmRecord,
-    ) -> Result<(), StoreError> {
-        self.insert_canonical_realm(realm).await
-    }
-    async fn get_canonical_realm(
-        &self,
-        project_id: &str,
-        id: &Uuid,
-    ) -> Result<Option<CanonicalAddressRealmRecord>, StoreError> {
-        self.get_canonical_realm(project_id, id).await
-    }
-    async fn list_canonical_realms(
-        &self,
-        project_id: &str,
-        network_id: &Uuid,
-    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
-        self.list_canonical_realms(project_id, network_id).await
-    }
+}
 
-    async fn list_active_canonical_realms(
-        &self,
-    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
-        self.list_active_canonical_realms().await
-    }
-
-    async fn list_deleting_canonical_realms(
-        &self,
-    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
-        self.list_deleting_canonical_realms().await
-    }
+#[async_trait]
+impl CanonicalEndpointRepository for SqliteStore {
     async fn insert_canonical_pool(
         &self,
         pool: &CanonicalAddressPoolRecord,
@@ -2831,87 +2823,6 @@ impl NetworkRepository for SqliteStore {
     ) -> Result<(), StoreError> {
         self.delete_canonical_policy(project_id, policy_id).await
     }
-    async fn begin_canonical_realm_deletion(
-        &self,
-        project_id: &str,
-        realm_id: &Uuid,
-        expected_generation: u64,
-    ) -> Result<CanonicalAddressRealmRecord, StoreError> {
-        self.begin_canonical_realm_deletion(project_id, realm_id, expected_generation)
-            .await
-    }
-    async fn advance_canonical_realm_generation(
-        &self,
-        project_id: &str,
-        realm_id: &Uuid,
-        expected_generation: u64,
-    ) -> Result<CanonicalAddressRealmRecord, StoreError> {
-        self.advance_canonical_realm_generation(project_id, realm_id, expected_generation)
-            .await
-    }
-
-    async fn finalize_realm_cleanup(
-        &self,
-        project_id: &str,
-        realm_id: &Uuid,
-        expected_generation: u64,
-        operation_id: Uuid,
-        lifecycle: &CanonicalOperationLifecycleUpdate,
-    ) -> Result<(), StoreError> {
-        self.finalize_realm_cleanup(
-            project_id,
-            realm_id,
-            expected_generation,
-            operation_id,
-            lifecycle,
-        )
-        .await
-    }
-    async fn list_canonical_realm_bindings(
-        &self,
-        realm_id: &Uuid,
-    ) -> Result<Vec<CanonicalRealmBindingRecord>, StoreError> {
-        self.list_canonical_realm_bindings(realm_id).await
-    }
-    async fn insert_canonical_realm_binding(
-        &self,
-        binding: &CanonicalRealmBindingRecord,
-    ) -> Result<(), StoreError> {
-        self.insert_canonical_realm_binding(binding).await
-    }
-    async fn get_canonical_realm_binding(
-        &self,
-        fabric_domain_id: &str,
-        realm_id: &Uuid,
-    ) -> Result<Option<CanonicalRealmBindingRecord>, StoreError> {
-        self.get_canonical_realm_binding(fabric_domain_id, realm_id)
-            .await
-    }
-    async fn delete_canonical_realm_binding(
-        &self,
-        binding: &CanonicalRealmBindingRecord,
-        expected_realm_generation: u64,
-    ) -> Result<(), StoreError> {
-        self.delete_canonical_realm_binding(binding, expected_realm_generation)
-            .await
-    }
-    async fn delete_canonical_realm(
-        &self,
-        project_id: &str,
-        realm_id: &Uuid,
-    ) -> Result<(), StoreError> {
-        self.delete_canonical_realm(project_id, realm_id).await
-    }
-    async fn delete_canonical_network(
-        &self,
-        project_id: &str,
-        network_id: &Uuid,
-    ) -> Result<(), StoreError> {
-        self.delete_canonical_network(project_id, network_id).await
-    }
-    async fn backfill_canonical_network_state(&self) -> Result<(), StoreError> {
-        self.backfill_canonical_network_state().await
-    }
     async fn allocate_network_address(
         &self,
         realm_id: &Uuid,
@@ -2931,7 +2842,10 @@ impl NetworkRepository for SqliteStore {
     ) -> Result<(), StoreError> {
         self.release_network_address(project_id, endpoint_id).await
     }
+}
 
+#[async_trait]
+impl NetworkIntentRepository for SqliteStore {
     async fn insert_network_intent(&self, intent: &NetworkIntentRecord) -> Result<(), StoreError> {
         self.insert_network_intent(intent).await
     }
@@ -2970,7 +2884,10 @@ impl NetworkRepository for SqliteStore {
         )
         .await
     }
+}
 
+#[async_trait]
+impl NetworkProjectionRepository for SqliteStore {
     async fn insert_network(&self, network: &NetworkRecord) -> Result<(), StoreError> {
         self.insert_network(network).await
     }
@@ -3084,7 +3001,10 @@ impl NetworkRepository for SqliteStore {
     ) -> Result<PortRecord, StoreError> {
         self.update_port_name(project_id, id, name).await
     }
+}
 
+#[async_trait]
+impl SecurityGroupRepository for SqliteStore {
     async fn insert_security_group(&self, group: &SecurityGroupRecord) -> Result<(), StoreError> {
         self.insert_security_group(group).await
     }

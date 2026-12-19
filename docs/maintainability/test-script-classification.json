@@ -55,6 +55,10 @@
       "basis": "workflow:.github/workflows/ci.yml"
     },
     {
+      "path": "scripts/check-store-trait-budget.py",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
       "path": "scripts/check-test-script-classification.py",
       "basis": "workflow:.github/workflows/ci.yml"
     },
@@ -305,6 +309,10 @@
     {
       "path": "scripts/store-schema-parity-allowlist.json",
       "basis": "referenced-by:scripts/check-store-schema-parity.py"
+    },
+    {
+      "path": "scripts/store-trait-budget-allowlist.json",
+      "basis": "referenced-by:scripts/check-store-trait-budget.py"
     },
     {
       "path": "scripts/test_pp5_postgres_preflight.py",

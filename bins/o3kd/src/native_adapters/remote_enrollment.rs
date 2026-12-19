@@ -2268,7 +2268,8 @@ mod tests {
     use o3k_kernel::DrainBlockerKind;
     use o3k_kernel::DurableAuditRepository as _;
     use o3k_native_api::building_block::BuildingBlockView;
-    use o3k_store::{BootstrapStateRecord, DurableStore as _};
+    use o3k_store::BootstrapStateRecord;
+    use o3k_store::ResourceRepository;
     use openssl::{
         ec::{EcGroup, EcKey},
         hash::MessageDigest,

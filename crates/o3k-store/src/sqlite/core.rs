@@ -2,7 +2,7 @@ use super::{
     SqliteStore,
     helpers::{
         agent_command_from_row, ensure_image_overlay_identity, image_overlay_from_row,
-        image_overlay_identity_matches, operation_from_row, parse_uuid, resource_from_row,
+        image_overlay_identity_matches, operation_from_row, resource_from_row,
         validate_base_identity, validate_image_overlay, validate_image_overlay_identity,
         validate_image_overlay_transition,
     },
@@ -23,17 +23,18 @@ use uuid::Uuid;
 
 use crate::StoredIdempotencyReservation;
 use crate::{
-    AgentCommandRecord, AgentCommandState, ArtifactTransferRecord, ArtifactTransferUpdate,
-    CanonicalAcceptanceOutcome, CanonicalOperationLifecycleUpdate, CanonicalOperationRecord,
-    ComputeRepository, DatabaseHealth, DurableStore, IdempotencyReservation,
-    IdempotencyReservationRequest, ImageOverlayIdentity, ImageOverlayOwnershipRecord,
-    ImageOverlayState, ImageOverlayUpdate, LifecycleTerminalization, NetworkPlanWorkRecord,
-    NetworkPlanWorkState, ObservationUpdate, OperationRecord, OperationState, ProviderReference,
-    RepositoryPage, ResourceRecord, SQLITE_BUSY_MAX_ATTEMPTS, StoreError, VolumeAttachmentRecord,
-    WalCheckpointMode, is_sqlite_busy, restrict_sqlite_sidecars,
-    validate_canonical_idempotent_operation_identity, validate_canonical_lifecycle_update,
-    validate_canonical_operation_read, validate_canonical_resource_acceptance,
-    validate_canonical_scoped_operation_read,
+    AgentCommandRecord, AgentCommandRepository, AgentCommandState, ArtifactTransferRecord,
+    ArtifactTransferRepository, ArtifactTransferUpdate, CanonicalAcceptanceOutcome,
+    CanonicalOperationLifecycleUpdate, CanonicalOperationRecord, ComputeRepository, DatabaseHealth,
+    IdempotencyReservation, IdempotencyReservationRequest, ImageOverlayIdentity,
+    ImageOverlayOwnershipRecord, ImageOverlayRepository, ImageOverlayState, ImageOverlayUpdate,
+    LifecycleTerminalization, NetworkPlanWorkRecord, NetworkPlanWorkRepository,
+    NetworkPlanWorkState, ObservationUpdate, OperationRecord, OperationRepository, OperationState,
+    RepositoryPage, ResourceRecord, ResourceRepository, SQLITE_BUSY_MAX_ATTEMPTS,
+    StoreControlRepository, StoreError, VolumeAttachmentRecord, WalCheckpointMode, is_sqlite_busy,
+    restrict_sqlite_sidecars, validate_canonical_idempotent_operation_identity,
+    validate_canonical_lifecycle_update, validate_canonical_operation_read,
+    validate_canonical_resource_acceptance, validate_canonical_scoped_operation_read,
 };
 
 pub(super) async fn insert_sqlite_canonical_acceptance(
@@ -1290,46 +1291,7 @@ impl SqliteStore {
 }
 
 #[async_trait]
-impl DurableStore for SqliteStore {
-    async fn close_for_controller_drain(&self) -> Result<(), StoreError> {
-        // Synchronize with connection returns that are still in flight. A
-        // returned connection's slot permit is only released after it is
-        // pushed to the idle queue (sqlx 0.8.6 `PoolInner::release`), so
-        // holding every live slot proves no `return_to_pool` task can
-        // interleave with `Pool::close` and push a connection into an
-        // already-closed pool, which would leak the connection and its
-        // worker (sqlx 0.8.x checks `is_closed` only once, before the
-        // yielding `after_release`/ping steps). This mirrors the
-        // acquire-all-permits ordering of the sqlx 0.9 `close()` rewrite.
-        let live_connections = self.pool.size();
-        let mut held = Vec::with_capacity(live_connections as usize);
-        for _ in 0..live_connections {
-            held.push(self.pool.acquire().await.map_err(StoreError::Database)?);
-        }
-        // Marking the pool closed is eager (it runs when the close future is
-        // created, before any await), so create it first and drop the held
-        // connections right after: every subsequently dropped connection
-        // takes the close path instead of the idle-queue push, and close()
-        // joins those returns. Dropping before marking closed would reopen
-        // the push-into-closed-pool race described above; awaiting close
-        // while still holding would deadlock on our own permits.
-        let close = self.pool.close();
-        drop(held);
-        // SQLx 0.8.x closes each SQLite connection by sending Shutdown through
-        // the connection worker queue and awaiting its acknowledgement, which
-        // also rolls back any transaction abandoned by a cancelled writer.
-        close.await;
-        // `size()` is the authoritative live-connection count and can only
-        // decrease now; join it explicitly as defense in depth against sqlx
-        // 0.8.x pool-close accounting defects (idle connections closed by
-        // `Pool::close` release their semaphore permit twice, so close can
-        // return with connections still closing).
-        while self.pool.size() > 0 {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-        Ok(())
-    }
-
+impl NetworkPlanWorkRepository for SqliteStore {
     async fn insert_network_plan_work(
         &self,
         work: &NetworkPlanWorkRecord,
@@ -1647,6 +1609,10 @@ impl DurableStore for SqliteStore {
         }
         Ok(records)
     }
+}
+
+#[async_trait]
+impl ResourceRepository for SqliteStore {
     async fn insert_resource(&self, resource: &ResourceRecord) -> Result<(), StoreError> {
         let result = sqlx::query(
             "INSERT INTO resources (id, kind, project_id, generation, observed_generation, desired_state, observed_state, provider_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1960,6 +1926,137 @@ impl DurableStore for SqliteStore {
         unreachable!("the loop returns on the final attempt")
     }
 
+    async fn insert_resource_and_operation(
+        &self,
+        resource: &ResourceRecord,
+        operation: &OperationRecord,
+        expected_placement_allocation_id: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let mut transaction = self.pool.begin().await.map_err(StoreError::Database)?;
+        let insert_resource = sqlx::query("INSERT INTO resources (id, kind, project_id, generation, observed_generation, desired_state, observed_state, provider_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+            .bind(resource.id.to_string())
+            .bind(&resource.kind)
+            .bind(&resource.project_id)
+            .bind(resource.generation)
+            .bind(resource.observed_generation)
+            .bind(&resource.desired_state)
+            .bind(&resource.observed_state)
+            .bind(&resource.provider_id)
+            .execute(&mut *transaction)
+            .await;
+        match insert_resource {
+            Ok(_) => {}
+            Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+                return Err(StoreError::ResourceAlreadyExists);
+            }
+            Err(error) => return Err(StoreError::Database(error)),
+        }
+        // ASR-018: the consumer intent must not outlive its placement
+        // allocation. The resource insert succeeded (or already existed), so
+        // the durable create intent is only committed when the allocation it
+        // references is still present. A startup orphan reconciliation may
+        // have deleted it while this create was between allocation commit and
+        // intent persistence; that create must fail closed instead of
+        // persisting a consumer without capacity accounting.
+        if let Some(allocation_id) = expected_placement_allocation_id {
+            let allocation_exists: Option<String> =
+                sqlx::query_scalar("SELECT id FROM placement_allocations WHERE id = ?")
+                    .bind(allocation_id)
+                    .fetch_optional(&mut *transaction)
+                    .await
+                    .map_err(StoreError::Database)?;
+            if allocation_exists.is_none() {
+                return Err(StoreError::PlacementAllocationNotFound);
+            }
+        }
+        sqlx::query("INSERT INTO operations (id, resource_id, state, provider_operation_id, error_category, error_message) VALUES (?, ?, ?, ?, ?, ?)")
+            .bind(operation.id.to_string())
+            .bind(operation.resource_id.to_string())
+            .bind(operation.state.as_str())
+            .bind(&operation.provider_operation_id)
+            .bind(&operation.error_category)
+            .bind(&operation.error_message)
+            .execute(&mut *transaction)
+            .await
+            .map_err(StoreError::Database)?;
+        transaction.commit().await.map_err(StoreError::Database)
+    }
+
+    async fn revive_resource_and_operation(
+        &self,
+        id: Uuid,
+        expected_generation: i64,
+        desired_state: &str,
+        observed_state: &str,
+        observed_generation: i64,
+        provider_id: Option<&str>,
+        operation: &OperationRecord,
+        expected_placement_allocation_id: Option<&str>,
+    ) -> Result<ResourceRecord, StoreError> {
+        let mut transaction = self.pool.begin().await.map_err(StoreError::Database)?;
+        let update = sqlx::query("UPDATE resources SET generation = generation + 1, desired_state = ?, observed_state = ?, observed_generation = ?, provider_id = ? WHERE id = ? AND generation = ?")
+            .bind(desired_state)
+            .bind(observed_state)
+            .bind(observed_generation)
+            .bind(provider_id)
+            .bind(id.to_string())
+            .bind(expected_generation)
+            .execute(&mut *transaction)
+            .await
+            .map_err(StoreError::Database)?;
+        if update.rows_affected() == 0 {
+            // The generation fence must be evaluated on the SAME transaction
+            // connection: the write lock is still held here, and a deferred
+            // read on a second connection would hit SQLITE_BUSY instead of
+            // classifying the fence miss.
+            let exists: Option<String> =
+                sqlx::query_scalar("SELECT id FROM resources WHERE id = ?")
+                    .bind(id.to_string())
+                    .fetch_optional(&mut *transaction)
+                    .await
+                    .map_err(StoreError::Database)?;
+            return if exists.is_some() {
+                Err(StoreError::StaleGeneration)
+            } else {
+                Err(StoreError::ResourceNotFound)
+            };
+        }
+        // ASR-018: the revived consumer intent must not outlive its placement
+        // allocation (identical to the `insert_resource_and_operation` fence).
+        if let Some(allocation_id) = expected_placement_allocation_id {
+            let allocation_exists: Option<String> =
+                sqlx::query_scalar("SELECT id FROM placement_allocations WHERE id = ?")
+                    .bind(allocation_id)
+                    .fetch_optional(&mut *transaction)
+                    .await
+                    .map_err(StoreError::Database)?;
+            if allocation_exists.is_none() {
+                return Err(StoreError::PlacementAllocationNotFound);
+            }
+        }
+        let insert = sqlx::query("INSERT INTO operations (id, resource_id, state, provider_operation_id, error_category, error_message) VALUES (?, ?, ?, ?, ?, ?)")
+            .bind(operation.id.to_string())
+            .bind(operation.resource_id.to_string())
+            .bind(operation.state.as_str())
+            .bind(&operation.provider_operation_id)
+            .bind(&operation.error_category)
+            .bind(&operation.error_message)
+            .execute(&mut *transaction)
+            .await;
+        match insert {
+            Ok(_) => {}
+            Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+                return Err(StoreError::ResourceAlreadyExists);
+            }
+            Err(error) => return Err(StoreError::Database(error)),
+        }
+        transaction.commit().await.map_err(StoreError::Database)?;
+        self.get_resource(id).await
+    }
+}
+
+#[async_trait]
+impl OperationRepository for SqliteStore {
     async fn insert_operation(&self, operation: &OperationRecord) -> Result<(), StoreError> {
         if operation.kind == "lifecycle:delete" {
             let mut connection = self.pool.acquire().await.map_err(StoreError::Database)?;
@@ -2490,44 +2587,97 @@ impl DurableStore for SqliteStore {
         self.get_canonical_operation(id).await
     }
 
-    async fn attach_provider_reference(
-        &self,
-        reference: &ProviderReference,
-    ) -> Result<(), StoreError> {
-        let result = sqlx::query("INSERT INTO provider_refs (resource_id, provider_name, provider_resource_id) VALUES (?, ?, ?)")
-            .bind(reference.resource_id.to_string())
-            .bind(&reference.provider_name)
-            .bind(&reference.provider_resource_id)
-            .execute(&self.pool)
-            .await;
-        match result {
-            Ok(_) => Ok(()),
-            Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
-                Err(StoreError::ProviderReferenceAlreadyExists)
-            }
-            Err(error) => Err(StoreError::Database(error)),
+    async fn increment_operation_retry(&self, operation_id: Uuid) -> Result<u8, StoreError> {
+        let mut transaction = self.pool.begin().await.map_err(StoreError::Database)?;
+        let current: Option<i64> =
+            sqlx::query_scalar("SELECT attempts FROM operation_retry_state WHERE operation_id = ?")
+                .bind(operation_id.to_string())
+                .fetch_optional(&mut *transaction)
+                .await
+                .map_err(StoreError::Database)?;
+        let attempts = current.unwrap_or(0).saturating_add(1);
+        if current.is_some() {
+            sqlx::query("UPDATE operation_retry_state SET attempts = ?, updated_at = CURRENT_TIMESTAMP WHERE operation_id = ?")
+                .bind(attempts)
+                .bind(operation_id.to_string())
+                .execute(&mut *transaction)
+                .await
+                .map_err(StoreError::Database)?;
+        } else {
+            sqlx::query("INSERT INTO operation_retry_state (operation_id, attempts) VALUES (?, ?)")
+                .bind(operation_id.to_string())
+                .bind(attempts)
+                .execute(&mut *transaction)
+                .await
+                .map_err(StoreError::Database)?;
         }
-    }
-
-    async fn get_provider_reference(
-        &self,
-        resource_id: Uuid,
-        provider_name: &str,
-    ) -> Result<ProviderReference, StoreError> {
-        let row = sqlx::query("SELECT resource_id, provider_name, provider_resource_id FROM provider_refs WHERE resource_id = ? AND provider_name = ?")
-            .bind(resource_id.to_string())
-            .bind(provider_name)
-            .fetch_optional(&self.pool)
+        // Synchronise canonical operation attempt when canonical metadata
+        // exists; a no-op for legacy operations without metadata.
+        sqlx::query("UPDATE canonical_operation_metadata SET attempt = ? WHERE operation_id = ?")
+            .bind(attempts)
+            .bind(operation_id.to_string())
+            .execute(&mut *transaction)
             .await
-            .map_err(StoreError::Database)?
-            .ok_or(StoreError::ProviderReferenceNotFound)?;
-        Ok(ProviderReference {
-            resource_id: parse_uuid(row.get("resource_id"))?,
-            provider_name: row.get("provider_name"),
-            provider_resource_id: row.get("provider_resource_id"),
-        })
+            .map_err(StoreError::Database)?;
+
+        transaction.commit().await.map_err(StoreError::Database)?;
+        u8::try_from(attempts)
+            .map_err(|_| StoreError::Corrupt("operation retry count exceeds limit".to_owned()))
+    }
+}
+
+#[async_trait]
+impl StoreControlRepository for SqliteStore {
+    async fn close_for_controller_drain(&self) -> Result<(), StoreError> {
+        // Synchronize with connection returns that are still in flight. A
+        // returned connection's slot permit is only released after it is
+        // pushed to the idle queue (sqlx 0.8.6 `PoolInner::release`), so
+        // holding every live slot proves no `return_to_pool` task can
+        // interleave with `Pool::close` and push a connection into an
+        // already-closed pool, which would leak the connection and its
+        // worker (sqlx 0.8.x checks `is_closed` only once, before the
+        // yielding `after_release`/ping steps). This mirrors the
+        // acquire-all-permits ordering of the sqlx 0.9 `close()` rewrite.
+        let live_connections = self.pool.size();
+        let mut held = Vec::with_capacity(live_connections as usize);
+        for _ in 0..live_connections {
+            held.push(self.pool.acquire().await.map_err(StoreError::Database)?);
+        }
+        // Marking the pool closed is eager (it runs when the close future is
+        // created, before any await), so create it first and drop the held
+        // connections right after: every subsequently dropped connection
+        // takes the close path instead of the idle-queue push, and close()
+        // joins those returns. Dropping before marking closed would reopen
+        // the push-into-closed-pool race described above; awaiting close
+        // while still holding would deadlock on our own permits.
+        let close = self.pool.close();
+        drop(held);
+        // SQLx 0.8.x closes each SQLite connection by sending Shutdown through
+        // the connection worker queue and awaiting its acknowledgement, which
+        // also rolls back any transaction abandoned by a cancelled writer.
+        close.await;
+        // `size()` is the authoritative live-connection count and can only
+        // decrease now; join it explicitly as defense in depth against sqlx
+        // 0.8.x pool-close accounting defects (idle connections closed by
+        // `Pool::close` release their semaphore permit twice, so close can
+        // return with connections still closing).
+        while self.pool.size() > 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        Ok(())
     }
 
+    async fn readiness_check(&self) -> Result<(), StoreError> {
+        sqlx::query("SELECT 1")
+            .execute(&self.pool)
+            .await
+            .map(|_| ())
+            .map_err(StoreError::Database)
+    }
+}
+
+#[async_trait]
+impl AgentCommandRepository for SqliteStore {
     async fn insert_agent_command(
         &self,
         command: &AgentCommandRecord,
@@ -2670,7 +2820,10 @@ impl DurableStore for SqliteStore {
             .map_err(StoreError::Database)?;
         rows.iter().map(agent_command_from_row).collect()
     }
+}
 
+#[async_trait]
+impl ArtifactTransferRepository for SqliteStore {
     async fn insert_artifact_transfer(
         &self,
         transfer: &ArtifactTransferRecord,
@@ -2719,7 +2872,10 @@ impl DurableStore for SqliteStore {
     async fn expire_transfers_of_terminal_operations(&self) -> Result<u64, StoreError> {
         crate::artifact_transfer::expire_transfers_of_terminal_operations(&self.pool).await
     }
+}
 
+#[async_trait]
+impl ImageOverlayRepository for SqliteStore {
     async fn insert_image_overlay(
         &self,
         overlay: &ImageOverlayOwnershipRecord,
@@ -2905,180 +3061,6 @@ impl DurableStore for SqliteStore {
         )
         .await
     }
-
-    async fn increment_operation_retry(&self, operation_id: Uuid) -> Result<u8, StoreError> {
-        let mut transaction = self.pool.begin().await.map_err(StoreError::Database)?;
-        let current: Option<i64> =
-            sqlx::query_scalar("SELECT attempts FROM operation_retry_state WHERE operation_id = ?")
-                .bind(operation_id.to_string())
-                .fetch_optional(&mut *transaction)
-                .await
-                .map_err(StoreError::Database)?;
-        let attempts = current.unwrap_or(0).saturating_add(1);
-        if current.is_some() {
-            sqlx::query("UPDATE operation_retry_state SET attempts = ?, updated_at = CURRENT_TIMESTAMP WHERE operation_id = ?")
-                .bind(attempts)
-                .bind(operation_id.to_string())
-                .execute(&mut *transaction)
-                .await
-                .map_err(StoreError::Database)?;
-        } else {
-            sqlx::query("INSERT INTO operation_retry_state (operation_id, attempts) VALUES (?, ?)")
-                .bind(operation_id.to_string())
-                .bind(attempts)
-                .execute(&mut *transaction)
-                .await
-                .map_err(StoreError::Database)?;
-        }
-        // Synchronise canonical operation attempt when canonical metadata
-        // exists; a no-op for legacy operations without metadata.
-        sqlx::query("UPDATE canonical_operation_metadata SET attempt = ? WHERE operation_id = ?")
-            .bind(attempts)
-            .bind(operation_id.to_string())
-            .execute(&mut *transaction)
-            .await
-            .map_err(StoreError::Database)?;
-
-        transaction.commit().await.map_err(StoreError::Database)?;
-        u8::try_from(attempts)
-            .map_err(|_| StoreError::Corrupt("operation retry count exceeds limit".to_owned()))
-    }
-
-    async fn insert_resource_and_operation(
-        &self,
-        resource: &ResourceRecord,
-        operation: &OperationRecord,
-        expected_placement_allocation_id: Option<&str>,
-    ) -> Result<(), StoreError> {
-        let mut transaction = self.pool.begin().await.map_err(StoreError::Database)?;
-        let insert_resource = sqlx::query("INSERT INTO resources (id, kind, project_id, generation, observed_generation, desired_state, observed_state, provider_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-            .bind(resource.id.to_string())
-            .bind(&resource.kind)
-            .bind(&resource.project_id)
-            .bind(resource.generation)
-            .bind(resource.observed_generation)
-            .bind(&resource.desired_state)
-            .bind(&resource.observed_state)
-            .bind(&resource.provider_id)
-            .execute(&mut *transaction)
-            .await;
-        match insert_resource {
-            Ok(_) => {}
-            Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
-                return Err(StoreError::ResourceAlreadyExists);
-            }
-            Err(error) => return Err(StoreError::Database(error)),
-        }
-        // ASR-018: the consumer intent must not outlive its placement
-        // allocation. The resource insert succeeded (or already existed), so
-        // the durable create intent is only committed when the allocation it
-        // references is still present. A startup orphan reconciliation may
-        // have deleted it while this create was between allocation commit and
-        // intent persistence; that create must fail closed instead of
-        // persisting a consumer without capacity accounting.
-        if let Some(allocation_id) = expected_placement_allocation_id {
-            let allocation_exists: Option<String> =
-                sqlx::query_scalar("SELECT id FROM placement_allocations WHERE id = ?")
-                    .bind(allocation_id)
-                    .fetch_optional(&mut *transaction)
-                    .await
-                    .map_err(StoreError::Database)?;
-            if allocation_exists.is_none() {
-                return Err(StoreError::PlacementAllocationNotFound);
-            }
-        }
-        sqlx::query("INSERT INTO operations (id, resource_id, state, provider_operation_id, error_category, error_message) VALUES (?, ?, ?, ?, ?, ?)")
-            .bind(operation.id.to_string())
-            .bind(operation.resource_id.to_string())
-            .bind(operation.state.as_str())
-            .bind(&operation.provider_operation_id)
-            .bind(&operation.error_category)
-            .bind(&operation.error_message)
-            .execute(&mut *transaction)
-            .await
-            .map_err(StoreError::Database)?;
-        transaction.commit().await.map_err(StoreError::Database)
-    }
-
-    async fn revive_resource_and_operation(
-        &self,
-        id: Uuid,
-        expected_generation: i64,
-        desired_state: &str,
-        observed_state: &str,
-        observed_generation: i64,
-        provider_id: Option<&str>,
-        operation: &OperationRecord,
-        expected_placement_allocation_id: Option<&str>,
-    ) -> Result<ResourceRecord, StoreError> {
-        let mut transaction = self.pool.begin().await.map_err(StoreError::Database)?;
-        let update = sqlx::query("UPDATE resources SET generation = generation + 1, desired_state = ?, observed_state = ?, observed_generation = ?, provider_id = ? WHERE id = ? AND generation = ?")
-            .bind(desired_state)
-            .bind(observed_state)
-            .bind(observed_generation)
-            .bind(provider_id)
-            .bind(id.to_string())
-            .bind(expected_generation)
-            .execute(&mut *transaction)
-            .await
-            .map_err(StoreError::Database)?;
-        if update.rows_affected() == 0 {
-            // The generation fence must be evaluated on the SAME transaction
-            // connection: the write lock is still held here, and a deferred
-            // read on a second connection would hit SQLITE_BUSY instead of
-            // classifying the fence miss.
-            let exists: Option<String> =
-                sqlx::query_scalar("SELECT id FROM resources WHERE id = ?")
-                    .bind(id.to_string())
-                    .fetch_optional(&mut *transaction)
-                    .await
-                    .map_err(StoreError::Database)?;
-            return if exists.is_some() {
-                Err(StoreError::StaleGeneration)
-            } else {
-                Err(StoreError::ResourceNotFound)
-            };
-        }
-        // ASR-018: the revived consumer intent must not outlive its placement
-        // allocation (identical to the `insert_resource_and_operation` fence).
-        if let Some(allocation_id) = expected_placement_allocation_id {
-            let allocation_exists: Option<String> =
-                sqlx::query_scalar("SELECT id FROM placement_allocations WHERE id = ?")
-                    .bind(allocation_id)
-                    .fetch_optional(&mut *transaction)
-                    .await
-                    .map_err(StoreError::Database)?;
-            if allocation_exists.is_none() {
-                return Err(StoreError::PlacementAllocationNotFound);
-            }
-        }
-        let insert = sqlx::query("INSERT INTO operations (id, resource_id, state, provider_operation_id, error_category, error_message) VALUES (?, ?, ?, ?, ?, ?)")
-            .bind(operation.id.to_string())
-            .bind(operation.resource_id.to_string())
-            .bind(operation.state.as_str())
-            .bind(&operation.provider_operation_id)
-            .bind(&operation.error_category)
-            .bind(&operation.error_message)
-            .execute(&mut *transaction)
-            .await;
-        match insert {
-            Ok(_) => {}
-            Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
-                return Err(StoreError::ResourceAlreadyExists);
-            }
-            Err(error) => return Err(StoreError::Database(error)),
-        }
-        transaction.commit().await.map_err(StoreError::Database)?;
-        self.get_resource(id).await
-    }
-
-    async fn readiness_check(&self) -> Result<(), StoreError> {
-        sqlx::query("SELECT 1")
-            .execute(&self.pool)
-            .await
-            .map(|_| ())
-            .map_err(StoreError::Database)
-    }
 }
 
 // The port implementations delegate to the inherent adapter methods, which
@@ -3116,9 +3098,12 @@ mod release_tests {
         BackupWriterExclusion, PrivateBackupStage, cleanup_backup_stage, is_sqlite_busy,
         release_abandoned_transaction,
     };
+    use crate::port::durable::AgentCommandRepository;
+    use crate::port::durable::OperationRepository;
+    use crate::port::durable::ResourceRepository;
     use crate::{
-        AgentCommandRecord, AgentCommandState, DurableStore, OperationRecord, OperationState,
-        ResourceRecord, SqliteStore, StoreError,
+        AgentCommandRecord, AgentCommandState, OperationRecord, OperationState, ResourceRecord,
+        SqliteStore, StoreError,
     };
     use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
     use std::{fs, str::FromStr, time::Duration};

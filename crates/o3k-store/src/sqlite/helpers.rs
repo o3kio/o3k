@@ -4,6 +4,57 @@ use sqlx::{Row, sqlite::SqliteRow};
 use std::net::Ipv4Addr;
 use uuid::Uuid;
 
+pub(super) use crate::adapter_common::{
+    network_allocation_bounds as allocation_bounds, network_parse_ipv4_prefix as parse_ipv4_prefix,
+};
+pub(crate) use crate::adapter_common::{
+    validate_network_intent, validate_network_intent_transition, validate_network_intent_update,
+};
+
+pub(super) fn validate_image_overlay_transition(
+    current: ImageOverlayState,
+    next: ImageOverlayState,
+) -> Result<(), StoreError> {
+    let allowed = match current {
+        ImageOverlayState::Pending => matches!(
+            next,
+            ImageOverlayState::Pending
+                | ImageOverlayState::Materializing
+                | ImageOverlayState::Deleting
+                | ImageOverlayState::Failed
+        ),
+        ImageOverlayState::Materializing => matches!(
+            next,
+            ImageOverlayState::Materializing
+                | ImageOverlayState::Ready
+                | ImageOverlayState::Deleting
+                | ImageOverlayState::Failed
+        ),
+        ImageOverlayState::Ready => {
+            matches!(next, ImageOverlayState::Ready | ImageOverlayState::Deleting)
+        }
+        ImageOverlayState::Deleting => {
+            matches!(
+                next,
+                ImageOverlayState::Deleting | ImageOverlayState::Deleted
+            )
+        }
+        ImageOverlayState::Deleted => next == ImageOverlayState::Deleted,
+        ImageOverlayState::Failed => matches!(
+            next,
+            ImageOverlayState::Failed
+                | ImageOverlayState::Materializing
+                | ImageOverlayState::Deleting
+        ),
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(StoreError::ImageOverlayConflict(format!(
+            "invalid overlay state transition from {current:?} to {next:?}"
+        )))
+    }
+}
 use crate::{
     AgentCommandRecord, AgentCommandState, CanonicalAddressPoolRecord, CanonicalAddressRealmRecord,
     CanonicalEndpointRecord, CanonicalNetworkPolicyRecord, CanonicalNetworkRecord,
@@ -214,89 +265,6 @@ pub(super) fn canonical_policy_from_row(
 
 pub(super) fn parse_port_min(value: i64) -> Result<u16, StoreError> {
     u16::try_from(value).map_err(|_| StoreError::Corrupt("invalid policy port".into()))
-}
-
-pub(super) fn validate_network_intent(intent: &NetworkIntentRecord) -> Result<(), StoreError> {
-    if intent.project_id.is_empty() {
-        return Err(StoreError::Corrupt(
-            "network intent has empty project".to_owned(),
-        ));
-    }
-    validate_network_intent_update(&intent.project_id, &intent.payload, &intent.status)?;
-    if intent.generation == 0 {
-        return Err(StoreError::Corrupt(
-            "network intent generation must be positive".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_network_intent_update(
-    project_id: &str,
-    payload: &str,
-    status: &str,
-) -> Result<(), StoreError> {
-    if project_id.is_empty() || payload.is_empty() {
-        return Err(StoreError::Corrupt(
-            "network intent has empty required field".to_owned(),
-        ));
-    }
-    if !matches!(status, "requested" | "active" | "deleting" | "error") {
-        return Err(StoreError::Corrupt(
-            "network intent has invalid lifecycle status".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_network_intent_transition(
-    current: &str,
-    next: &str,
-) -> Result<(), StoreError> {
-    let valid = current == next
-        || matches!(
-            (current, next),
-            ("requested", "active" | "deleting" | "error")
-                | ("active", "deleting" | "error")
-                | ("deleting", "error")
-        );
-    if valid {
-        Ok(())
-    } else {
-        Err(StoreError::Corrupt(
-            "network intent lifecycle transition is invalid".to_owned(),
-        ))
-    }
-}
-
-pub(super) fn parse_ipv4_prefix(value: &str) -> Result<(u32, u8), StoreError> {
-    let (address, length) = value
-        .split_once('/')
-        .ok_or_else(|| StoreError::Corrupt("network prefix is missing length".to_owned()))?;
-    let address = address
-        .parse::<Ipv4Addr>()
-        .map_err(|_| StoreError::Corrupt("network prefix has invalid address".to_owned()))?;
-    let prefix_len = length
-        .parse::<u8>()
-        .map_err(|_| StoreError::Corrupt("network prefix has invalid length".to_owned()))?;
-    if !(1..=30).contains(&prefix_len) {
-        return Err(StoreError::Corrupt(
-            "network allocation prefix must leave usable addresses".to_owned(),
-        ));
-    }
-    let mask = u32::MAX << (32 - prefix_len);
-    let network = u32::from(address) & mask;
-    if network != u32::from(address) {
-        return Err(StoreError::Corrupt(
-            "network prefix is not canonical".to_owned(),
-        ));
-    }
-    Ok((network, prefix_len))
-}
-
-pub(super) fn allocation_bounds(network: u32, prefix_len: u8) -> (u32, u32) {
-    let size = 1u32 << (32 - prefix_len);
-    (network + 1, network + size - 2)
 }
 
 pub(super) fn network_allocation_from_row(
@@ -741,51 +709,6 @@ pub(super) fn ensure_image_overlay_identity(
         ));
     }
     Ok(())
-}
-
-pub(super) fn validate_image_overlay_transition(
-    current: ImageOverlayState,
-    next: ImageOverlayState,
-) -> Result<(), StoreError> {
-    let allowed = match current {
-        ImageOverlayState::Pending => matches!(
-            next,
-            ImageOverlayState::Pending
-                | ImageOverlayState::Materializing
-                | ImageOverlayState::Deleting
-                | ImageOverlayState::Failed
-        ),
-        ImageOverlayState::Materializing => matches!(
-            next,
-            ImageOverlayState::Materializing
-                | ImageOverlayState::Ready
-                | ImageOverlayState::Deleting
-                | ImageOverlayState::Failed
-        ),
-        ImageOverlayState::Ready => {
-            matches!(next, ImageOverlayState::Ready | ImageOverlayState::Deleting)
-        }
-        ImageOverlayState::Deleting => {
-            matches!(
-                next,
-                ImageOverlayState::Deleting | ImageOverlayState::Deleted
-            )
-        }
-        ImageOverlayState::Deleted => next == ImageOverlayState::Deleted,
-        ImageOverlayState::Failed => matches!(
-            next,
-            ImageOverlayState::Failed
-                | ImageOverlayState::Materializing
-                | ImageOverlayState::Deleting
-        ),
-    };
-    if allowed {
-        Ok(())
-    } else {
-        Err(StoreError::ImageOverlayConflict(format!(
-            "invalid overlay state transition from {current:?} to {next:?}"
-        )))
-    }
 }
 
 pub(super) fn image_overlay_from_row(

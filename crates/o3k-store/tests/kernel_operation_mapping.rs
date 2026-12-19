@@ -1,7 +1,7 @@
 use o3k_kernel::OperationState as KernelOperationState;
-use o3k_store::{
-    DurableStore, OperationRecord, OperationState, ResourceRecord, SqliteStore, StoreError,
-};
+use o3k_store::OperationRepository;
+use o3k_store::ResourceRepository;
+use o3k_store::{OperationRecord, OperationState, ResourceRecord, SqliteStore, StoreError};
 use uuid::Uuid;
 
 #[test]

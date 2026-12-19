@@ -1,10 +1,10 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
+use o3k_store::OperationRepository;
+use o3k_store::ResourceRepository;
 use std::{env, str::FromStr};
 
-use o3k_store::{
-    DurableStore, OperationRecord, OperationState, PostgresStore, ResourceRecord, StoreError,
-};
+use o3k_store::{OperationRecord, OperationState, PostgresStore, ResourceRecord, StoreError};
 use uuid::Uuid;
 
 fn required_uuid(name: &str) -> Uuid {

@@ -9,12 +9,13 @@
 //! inside an open transaction and every other writer fails with
 //! `SQLITE_BUSY`. The fixture is adapted from the #1092 pressure test.
 
+use o3k_store::OperationRepository;
+use o3k_store::ResourceRepository;
 use std::time::Duration;
 
 use o3k_store::{
-    CanonicalOperationLifecycleUpdate, CanonicalOperationRecord, DurableStore,
-    IdempotencyReservationRequest, OperationRecord, OperationState, ResourceRecord, SqliteStore,
-    StoreError,
+    CanonicalOperationLifecycleUpdate, CanonicalOperationRecord, IdempotencyReservationRequest,
+    OperationRecord, OperationState, ResourceRecord, SqliteStore, StoreError,
 };
 use serde_json::json;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};

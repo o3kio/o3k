@@ -3,17 +3,20 @@ use uuid::Uuid;
 
 use crate::{
     CanonicalAddressPoolRecord, CanonicalAddressRealmRecord, CanonicalEndpointRecord,
-    CanonicalL3GatewayAttachmentRecord, CanonicalL3GatewayRecord, CanonicalNetworkPolicyRecord,
-    CanonicalNetworkRecord, CanonicalOperationLifecycleUpdate, CanonicalRealmBindingRecord,
-    FabricHostTransportIdentityRecord, NetworkAddressAllocationRecord, NetworkIntentRecord,
-    NetworkRecord, NetworkRepository, PortRecord, SecurityGroupBindingRecord, SecurityGroupRecord,
-    SecurityGroupRuleRecord, StoreError, SubnetRecord,
+    CanonicalEndpointRepository, CanonicalL3GatewayAttachmentRecord, CanonicalL3GatewayRecord,
+    CanonicalL3GatewayRepository, CanonicalNetworkPolicyRecord, CanonicalNetworkRecord,
+    CanonicalNetworkRepository, CanonicalOperationLifecycleUpdate, CanonicalRealmBindingRecord,
+    CanonicalRealmRepository, FabricHostIdentityRepository, FabricHostTransportIdentityRecord,
+    NetworkAddressAllocationRecord, NetworkIntentRecord, NetworkIntentRepository,
+    NetworkProjectionRepository, NetworkRecord, PortRecord, SecurityGroupBindingRecord,
+    SecurityGroupRecord, SecurityGroupRepository, SecurityGroupRuleRecord, StoreError,
+    SubnetRecord,
 };
 
 use super::O3kStore;
 
 #[async_trait]
-impl NetworkRepository for O3kStore {
+impl FabricHostIdentityRepository for O3kStore {
     async fn get_fabric_host_identity(
         &self,
         host_id: &str,
@@ -51,7 +54,10 @@ impl NetworkRepository for O3kStore {
             }
         }
     }
+}
 
+#[async_trait]
+impl CanonicalNetworkRepository for O3kStore {
     async fn get_canonical_owner(
         &self,
         resource_name: &str,
@@ -121,6 +127,200 @@ impl NetworkRepository for O3kStore {
             }
         }
     }
+    async fn delete_canonical_network(
+        &self,
+        project_id: &str,
+        network_id: &Uuid,
+    ) -> Result<(), StoreError> {
+        match self {
+            Self::Sqlite(s) => s.delete_canonical_network(project_id, network_id).await,
+            Self::Postgres(s) => s.delete_canonical_network(project_id, network_id).await,
+        }
+    }
+    async fn backfill_canonical_network_state(&self) -> Result<(), StoreError> {
+        match self {
+            Self::Sqlite(s) => s.backfill_canonical_network_state().await,
+            Self::Postgres(s) => s.backfill_canonical_network_state().await,
+        }
+    }
+}
+
+#[async_trait]
+impl CanonicalRealmRepository for O3kStore {
+    async fn insert_canonical_realm(
+        &self,
+        realm: &CanonicalAddressRealmRecord,
+    ) -> Result<(), StoreError> {
+        match self {
+            Self::Sqlite(s) => s.insert_canonical_realm(realm).await,
+            Self::Postgres(s) => s.insert_canonical_realm(realm).await,
+        }
+    }
+    async fn get_canonical_realm(
+        &self,
+        project_id: &str,
+        id: &Uuid,
+    ) -> Result<Option<CanonicalAddressRealmRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.get_canonical_realm(project_id, id).await,
+            Self::Postgres(s) => s.get_canonical_realm(project_id, id).await,
+        }
+    }
+    async fn list_canonical_realms(
+        &self,
+        project_id: &str,
+        network_id: &Uuid,
+    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.list_canonical_realms(project_id, network_id).await,
+            Self::Postgres(s) => s.list_canonical_realms(project_id, network_id).await,
+        }
+    }
+    async fn list_active_canonical_realms(
+        &self,
+    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.list_active_canonical_realms().await,
+            Self::Postgres(s) => s.list_active_canonical_realms().await,
+        }
+    }
+    async fn list_deleting_canonical_realms(
+        &self,
+    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.list_deleting_canonical_realms().await,
+            Self::Postgres(s) => s.list_deleting_canonical_realms().await,
+        }
+    }
+    async fn begin_canonical_realm_deletion(
+        &self,
+        project_id: &str,
+        realm_id: &Uuid,
+        expected_generation: u64,
+    ) -> Result<CanonicalAddressRealmRecord, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.begin_canonical_realm_deletion(project_id, realm_id, expected_generation)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.begin_canonical_realm_deletion(project_id, realm_id, expected_generation)
+                    .await
+            }
+        }
+    }
+    async fn advance_canonical_realm_generation(
+        &self,
+        project_id: &str,
+        realm_id: &Uuid,
+        expected_generation: u64,
+    ) -> Result<CanonicalAddressRealmRecord, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.advance_canonical_realm_generation(project_id, realm_id, expected_generation)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.advance_canonical_realm_generation(project_id, realm_id, expected_generation)
+                    .await
+            }
+        }
+    }
+    async fn finalize_realm_cleanup(
+        &self,
+        project_id: &str,
+        realm_id: &Uuid,
+        expected_generation: u64,
+        operation_id: Uuid,
+        lifecycle: &CanonicalOperationLifecycleUpdate,
+    ) -> Result<(), StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.finalize_realm_cleanup(
+                    project_id,
+                    realm_id,
+                    expected_generation,
+                    operation_id,
+                    lifecycle,
+                )
+                .await
+            }
+            Self::Postgres(s) => {
+                s.finalize_realm_cleanup(
+                    project_id,
+                    realm_id,
+                    expected_generation,
+                    operation_id,
+                    lifecycle,
+                )
+                .await
+            }
+        }
+    }
+    async fn list_canonical_realm_bindings(
+        &self,
+        realm_id: &Uuid,
+    ) -> Result<Vec<CanonicalRealmBindingRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.list_canonical_realm_bindings(realm_id).await,
+            Self::Postgres(s) => s.list_canonical_realm_bindings(realm_id).await,
+        }
+    }
+    async fn insert_canonical_realm_binding(
+        &self,
+        binding: &CanonicalRealmBindingRecord,
+    ) -> Result<(), StoreError> {
+        match self {
+            Self::Sqlite(s) => s.insert_canonical_realm_binding(binding).await,
+            Self::Postgres(s) => s.insert_canonical_realm_binding(binding).await,
+        }
+    }
+    async fn get_canonical_realm_binding(
+        &self,
+        fabric_domain_id: &str,
+        realm_id: &Uuid,
+    ) -> Result<Option<CanonicalRealmBindingRecord>, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.get_canonical_realm_binding(fabric_domain_id, realm_id)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.get_canonical_realm_binding(fabric_domain_id, realm_id)
+                    .await
+            }
+        }
+    }
+    async fn delete_canonical_realm_binding(
+        &self,
+        binding: &CanonicalRealmBindingRecord,
+        expected_realm_generation: u64,
+    ) -> Result<(), StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.delete_canonical_realm_binding(binding, expected_realm_generation)
+                    .await
+            }
+            Self::Postgres(s) => {
+                s.delete_canonical_realm_binding(binding, expected_realm_generation)
+                    .await
+            }
+        }
+    }
+    async fn delete_canonical_realm(
+        &self,
+        project_id: &str,
+        realm_id: &Uuid,
+    ) -> Result<(), StoreError> {
+        match self {
+            Self::Sqlite(s) => s.delete_canonical_realm(project_id, realm_id).await,
+            Self::Postgres(s) => s.delete_canonical_realm(project_id, realm_id).await,
+        }
+    }
+}
+
+#[async_trait]
+impl CanonicalL3GatewayRepository for O3kStore {
     async fn insert_canonical_l3_gateway(
         &self,
         g: &CanonicalL3GatewayRecord,
@@ -282,51 +482,10 @@ impl NetworkRepository for O3kStore {
             }
         }
     }
-    async fn insert_canonical_realm(
-        &self,
-        realm: &CanonicalAddressRealmRecord,
-    ) -> Result<(), StoreError> {
-        match self {
-            Self::Sqlite(s) => s.insert_canonical_realm(realm).await,
-            Self::Postgres(s) => s.insert_canonical_realm(realm).await,
-        }
-    }
-    async fn get_canonical_realm(
-        &self,
-        project_id: &str,
-        id: &Uuid,
-    ) -> Result<Option<CanonicalAddressRealmRecord>, StoreError> {
-        match self {
-            Self::Sqlite(s) => s.get_canonical_realm(project_id, id).await,
-            Self::Postgres(s) => s.get_canonical_realm(project_id, id).await,
-        }
-    }
-    async fn list_canonical_realms(
-        &self,
-        project_id: &str,
-        network_id: &Uuid,
-    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
-        match self {
-            Self::Sqlite(s) => s.list_canonical_realms(project_id, network_id).await,
-            Self::Postgres(s) => s.list_canonical_realms(project_id, network_id).await,
-        }
-    }
-    async fn list_active_canonical_realms(
-        &self,
-    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
-        match self {
-            Self::Sqlite(s) => s.list_active_canonical_realms().await,
-            Self::Postgres(s) => s.list_active_canonical_realms().await,
-        }
-    }
-    async fn list_deleting_canonical_realms(
-        &self,
-    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
-        match self {
-            Self::Sqlite(s) => s.list_deleting_canonical_realms().await,
-            Self::Postgres(s) => s.list_deleting_canonical_realms().await,
-        }
-    }
+}
+
+#[async_trait]
+impl CanonicalEndpointRepository for O3kStore {
     async fn insert_canonical_pool(
         &self,
         pool: &CanonicalAddressPoolRecord,
@@ -481,147 +640,6 @@ impl NetworkRepository for O3kStore {
             Self::Postgres(s) => s.delete_canonical_policy(project_id, policy_id).await,
         }
     }
-    async fn begin_canonical_realm_deletion(
-        &self,
-        project_id: &str,
-        realm_id: &Uuid,
-        expected_generation: u64,
-    ) -> Result<CanonicalAddressRealmRecord, StoreError> {
-        match self {
-            Self::Sqlite(s) => {
-                s.begin_canonical_realm_deletion(project_id, realm_id, expected_generation)
-                    .await
-            }
-            Self::Postgres(s) => {
-                s.begin_canonical_realm_deletion(project_id, realm_id, expected_generation)
-                    .await
-            }
-        }
-    }
-    async fn advance_canonical_realm_generation(
-        &self,
-        project_id: &str,
-        realm_id: &Uuid,
-        expected_generation: u64,
-    ) -> Result<CanonicalAddressRealmRecord, StoreError> {
-        match self {
-            Self::Sqlite(s) => {
-                s.advance_canonical_realm_generation(project_id, realm_id, expected_generation)
-                    .await
-            }
-            Self::Postgres(s) => {
-                s.advance_canonical_realm_generation(project_id, realm_id, expected_generation)
-                    .await
-            }
-        }
-    }
-    async fn finalize_realm_cleanup(
-        &self,
-        project_id: &str,
-        realm_id: &Uuid,
-        expected_generation: u64,
-        operation_id: Uuid,
-        lifecycle: &CanonicalOperationLifecycleUpdate,
-    ) -> Result<(), StoreError> {
-        match self {
-            Self::Sqlite(s) => {
-                s.finalize_realm_cleanup(
-                    project_id,
-                    realm_id,
-                    expected_generation,
-                    operation_id,
-                    lifecycle,
-                )
-                .await
-            }
-            Self::Postgres(s) => {
-                s.finalize_realm_cleanup(
-                    project_id,
-                    realm_id,
-                    expected_generation,
-                    operation_id,
-                    lifecycle,
-                )
-                .await
-            }
-        }
-    }
-    async fn list_canonical_realm_bindings(
-        &self,
-        realm_id: &Uuid,
-    ) -> Result<Vec<CanonicalRealmBindingRecord>, StoreError> {
-        match self {
-            Self::Sqlite(s) => s.list_canonical_realm_bindings(realm_id).await,
-            Self::Postgres(s) => s.list_canonical_realm_bindings(realm_id).await,
-        }
-    }
-    async fn insert_canonical_realm_binding(
-        &self,
-        binding: &CanonicalRealmBindingRecord,
-    ) -> Result<(), StoreError> {
-        match self {
-            Self::Sqlite(s) => s.insert_canonical_realm_binding(binding).await,
-            Self::Postgres(s) => s.insert_canonical_realm_binding(binding).await,
-        }
-    }
-    async fn get_canonical_realm_binding(
-        &self,
-        fabric_domain_id: &str,
-        realm_id: &Uuid,
-    ) -> Result<Option<CanonicalRealmBindingRecord>, StoreError> {
-        match self {
-            Self::Sqlite(s) => {
-                s.get_canonical_realm_binding(fabric_domain_id, realm_id)
-                    .await
-            }
-            Self::Postgres(s) => {
-                s.get_canonical_realm_binding(fabric_domain_id, realm_id)
-                    .await
-            }
-        }
-    }
-    async fn delete_canonical_realm_binding(
-        &self,
-        binding: &CanonicalRealmBindingRecord,
-        expected_realm_generation: u64,
-    ) -> Result<(), StoreError> {
-        match self {
-            Self::Sqlite(s) => {
-                s.delete_canonical_realm_binding(binding, expected_realm_generation)
-                    .await
-            }
-            Self::Postgres(s) => {
-                s.delete_canonical_realm_binding(binding, expected_realm_generation)
-                    .await
-            }
-        }
-    }
-    async fn delete_canonical_realm(
-        &self,
-        project_id: &str,
-        realm_id: &Uuid,
-    ) -> Result<(), StoreError> {
-        match self {
-            Self::Sqlite(s) => s.delete_canonical_realm(project_id, realm_id).await,
-            Self::Postgres(s) => s.delete_canonical_realm(project_id, realm_id).await,
-        }
-    }
-    async fn delete_canonical_network(
-        &self,
-        project_id: &str,
-        network_id: &Uuid,
-    ) -> Result<(), StoreError> {
-        match self {
-            Self::Sqlite(s) => s.delete_canonical_network(project_id, network_id).await,
-            Self::Postgres(s) => s.delete_canonical_network(project_id, network_id).await,
-        }
-    }
-    async fn backfill_canonical_network_state(&self) -> Result<(), StoreError> {
-        match self {
-            Self::Sqlite(s) => s.backfill_canonical_network_state().await,
-            Self::Postgres(s) => s.backfill_canonical_network_state().await,
-        }
-    }
     async fn allocate_network_address(
         &self,
         realm_id: &Uuid,
@@ -652,7 +670,10 @@ impl NetworkRepository for O3kStore {
             Self::Postgres(s) => s.release_network_address(project_id, endpoint_id).await,
         }
     }
+}
 
+#[async_trait]
+impl NetworkIntentRepository for O3kStore {
     async fn insert_network_intent(&self, intent: &NetworkIntentRecord) -> Result<(), StoreError> {
         match self {
             Self::Sqlite(s) => s.insert_network_intent(intent).await,
@@ -715,7 +736,10 @@ impl NetworkRepository for O3kStore {
             }
         }
     }
+}
 
+#[async_trait]
+impl NetworkProjectionRepository for O3kStore {
     async fn insert_network(&self, network: &NetworkRecord) -> Result<(), StoreError> {
         match self {
             Self::Sqlite(s) => s.insert_network(network).await,
@@ -902,7 +926,10 @@ impl NetworkRepository for O3kStore {
             Self::Postgres(s) => s.update_port_name(project_id, id, name).await,
         }
     }
+}
 
+#[async_trait]
+impl SecurityGroupRepository for O3kStore {
     async fn insert_security_group(&self, group: &SecurityGroupRecord) -> Result<(), StoreError> {
         match self {
             Self::Sqlite(s) => s.insert_security_group(group).await,

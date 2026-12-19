@@ -13,7 +13,7 @@ use o3k_native_api::{
         ResourceDescriptor, ValidatedCreateRequest, VolumeAttachmentWorkflow,
     },
 };
-use o3k_store::{DurableStore, storage::StorageRepository};
+use o3k_store::{OperationRepository, ResourceRepository, storage::StorageRepository};
 use uuid::Uuid;
 
 /// Test/evidence-only marker opt-in seam. Compiled out in default/release

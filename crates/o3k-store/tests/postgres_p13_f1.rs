@@ -1,5 +1,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use o3k_store::NetworkPlanWorkRepository;
+use o3k_store::NetworkProjectionRepository;
 use std::net::Ipv4Addr;
 use std::{
     borrow::Cow,
@@ -8,11 +10,10 @@ use std::{
 
 use o3k_store::{
     CanonicalAddressPoolRecord, CanonicalAddressRealmRecord, CanonicalEndpointRecord,
-    CanonicalNetworkRecord, CanonicalRealmBindingRecord, DurableStore,
-    FabricHostTransportIdentityRecord, NetworkPlanWorkRecord, NetworkPlanWorkState,
-    NetworkRepository, O3kStore, PlacementProviderMetadata, PlacementProviderRecord,
-    PlacementRepository, PortRecord, PostgresStore, ProviderMutationContext, StoreError,
-    SubnetRecord,
+    CanonicalNetworkRecord, CanonicalRealmBindingRecord, FabricHostTransportIdentityRecord,
+    NetworkPlanWorkRecord, NetworkPlanWorkState, O3kStore, PlacementProviderMetadata,
+    PlacementProviderRecord, PlacementRepository, PortRecord, PostgresStore,
+    ProviderMutationContext, StoreError, SubnetRecord,
 };
 use sqlx::{
     Connection, PgPool, Row,

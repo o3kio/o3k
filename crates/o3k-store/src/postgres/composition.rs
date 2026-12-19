@@ -2,7 +2,10 @@ use async_trait::async_trait;
 use sqlx::Row;
 
 use super::PostgresStore;
+use crate::adapter_common::cloud_profile_row;
 use crate::{CloudProfileRecord, CompositionRepository, StoreError};
+
+cloud_profile_row!(sqlx::postgres::PgRow);
 
 impl PostgresStore {
     pub async fn get_cloud_profile(
@@ -10,38 +13,11 @@ impl PostgresStore {
         id: &str,
     ) -> Result<Option<CloudProfileRecord>, StoreError> {
         let row = sqlx::query("SELECT profile_id,generation,payload,updated_at FROM cloud_profiles WHERE profile_id=$1").bind(id).fetch_optional(&self.pool).await.map_err(StoreError::Database)?;
-        row.map(|r| {
-            Ok(CloudProfileRecord {
-                profile_id: r.try_get("profile_id").map_err(StoreError::Database)?,
-                generation: r
-                    .try_get::<i64, _>("generation")
-                    .map_err(StoreError::Database)?
-                    .try_into()
-                    .map_err(|_| StoreError::Corrupt("invalid cloud profile generation".into()))?,
-                payload: r.try_get("payload").map_err(StoreError::Database)?,
-                updated_at: r.try_get("updated_at").map_err(StoreError::Database)?,
-            })
-        })
-        .transpose()
+        row.map(|r| cloud_profile_record(&r)).transpose()
     }
     pub async fn list_cloud_profiles(&self) -> Result<Vec<CloudProfileRecord>, StoreError> {
         let rows = sqlx::query("SELECT profile_id,generation,payload,updated_at FROM cloud_profiles ORDER BY profile_id").fetch_all(&self.pool).await.map_err(StoreError::Database)?;
-        rows.into_iter()
-            .map(|r| {
-                Ok(CloudProfileRecord {
-                    profile_id: r.try_get("profile_id").map_err(StoreError::Database)?,
-                    generation: r
-                        .try_get::<i64, _>("generation")
-                        .map_err(StoreError::Database)?
-                        .try_into()
-                        .map_err(|_| {
-                            StoreError::Corrupt("invalid cloud profile generation".into())
-                        })?,
-                    payload: r.try_get("payload").map_err(StoreError::Database)?,
-                    updated_at: r.try_get("updated_at").map_err(StoreError::Database)?,
-                })
-            })
-            .collect()
+        rows.into_iter().map(|r| cloud_profile_record(&r)).collect()
     }
     pub async fn upsert_cloud_profile(
         &self,

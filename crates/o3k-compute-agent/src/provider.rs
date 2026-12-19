@@ -13,6 +13,8 @@
 //! composition root; application services depend only on the
 //! `o3k_provider::ComputeProvider` port.
 
+#[cfg(test)]
+use o3k_store::ArtifactTransferRepository;
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -2088,7 +2090,7 @@ mod tests {
         NetworkAttachmentSpec, ResolvedCreateArtifact, ResolvedCreateInputs,
         ResolvedCreateResolver, UnconfiguredResolvedCreateResolver,
     };
-    use o3k_store::DurableStore;
+
     use sha2::Digest;
     use tokio::sync::mpsc;
 

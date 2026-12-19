@@ -1,8 +1,11 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use o3k_store::AgentCommandRepository;
+use o3k_store::OperationRepository;
+use o3k_store::ResourceRepository;
 use o3k_store::{
-    AgentCommandRecord, AgentCommandState, DurableStore, OperationRecord, OperationState,
-    PostgresStore, ResourceRecord, StoreError,
+    AgentCommandRecord, AgentCommandState, OperationRecord, OperationState, PostgresStore,
+    ResourceRecord, StoreError,
 };
 use sqlx::{
     Connection, PgPool,

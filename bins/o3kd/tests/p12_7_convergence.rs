@@ -12,12 +12,12 @@ use o3k_kernel::{
 use o3k_native_api::auth::TokenIssuer;
 use o3k_network::NetworkService;
 use o3k_provider::FakeComputeProvider;
-use o3k_store::DurableStore;
 use o3k_store::IdentityRepository;
 use o3k_store::KeypairRepository;
-use o3k_store::NetworkRepository;
+use o3k_store::NetworkProjectionRepository;
 use o3k_store::PlacementRepository;
 use o3k_store::QuotaRepository;
+use o3k_store::ResourceRepository;
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tower::ServiceExt;

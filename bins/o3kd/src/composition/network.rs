@@ -1,4 +1,6 @@
 use super::unix_time_millis;
+#[cfg(test)]
+use o3k_store::NetworkPlanWorkRepository;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -626,6 +628,11 @@ mod dispatcher_tests {
     use super::*;
     use async_trait::async_trait;
     use o3k_network::NetworkPlanDispatcher as _;
+    use o3k_store::CanonicalEndpointRepository;
+    use o3k_store::CanonicalRealmRepository;
+    use o3k_store::NetworkProjectionRepository;
+    use o3k_store::OperationRepository;
+    use o3k_store::ResourceRepository;
     use o3k_store::{CoordinationRepository, DurableStore};
     use std::collections::BTreeSet;
     use std::sync::Mutex;
@@ -967,7 +974,6 @@ mod dispatcher_tests {
         server_id: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
         use axum::http::{Method, StatusCode};
-        use o3k_store::DurableStore as _;
 
         let mut last_state = String::from("server has not reached ACTIVE");
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -1029,8 +1035,6 @@ mod dispatcher_tests {
         store: &o3k_store::unified::O3kStore,
         expected: HttpFabricBindingExpectation<'_>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        use o3k_store::DurableStore as _;
-
         let network_id = Uuid::parse_str(expected.network_id)?;
         let mut last_state = String::from("Fabric binding has not converged");
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -1268,7 +1272,6 @@ mod dispatcher_tests {
         owned_tasks: &mut TestTaskOwnership,
     ) -> Result<(), Box<dyn std::error::Error>> {
         use axum::http::{Method, StatusCode};
-        use o3k_store::{DurableStore as _, NetworkRepository as _};
 
         let root = std::env::temp_dir().join(format!("o3kd-http-fabric-{}", Uuid::now_v7()));
         std::fs::create_dir_all(&root)?;

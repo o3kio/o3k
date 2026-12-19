@@ -8,155 +8,15 @@
 use async_trait::async_trait;
 use sqlx::Row;
 
+use crate::adapter_common::{REMOTE_GRANT_COLUMNS as GRANT_COLUMNS, remote_enrollment_rows};
+
+remote_enrollment_rows!(sqlx::sqlite::SqliteRow);
+
 use super::SqliteStore;
 use crate::{
     RemoteEnrollmentCredentialRecord, RemoteEnrollmentGrantRecord, RemoteEnrollmentRepository,
     RemoteHostReplacementRecord, StoreError,
 };
-
-fn credential(
-    row: sqlx::sqlite::SqliteRow,
-) -> Result<RemoteEnrollmentCredentialRecord, StoreError> {
-    let created_at_unix_ms: i64 = row
-        .try_get("created_at_unix_ms")
-        .map_err(StoreError::Database)?;
-    let expires_at_unix_ms: i64 = row
-        .try_get("expires_at_unix_ms")
-        .map_err(StoreError::Database)?;
-    let updated_at_unix_ms: i64 = row
-        .try_get("updated_at_unix_ms")
-        .map_err(StoreError::Database)?;
-    Ok(RemoteEnrollmentCredentialRecord {
-        credential_id: row.try_get("credential_id").map_err(StoreError::Database)?,
-        installation_id: row
-            .try_get("installation_id")
-            .map_err(StoreError::Database)?,
-        site_id: row.try_get("site_id").map_err(StoreError::Database)?,
-        verifier: row.try_get("verifier").map_err(StoreError::Database)?,
-        bound_grant_id: row
-            .try_get("bound_grant_id")
-            .map_err(StoreError::Database)?,
-        pinned_agent_id: row
-            .try_get("pinned_agent_id")
-            .map_err(StoreError::Database)?,
-        pinned_agent_epoch: row
-            .try_get("pinned_agent_epoch")
-            .map_err(StoreError::Database)?,
-        pinned_csr_sha256: row
-            .try_get("pinned_csr_sha256")
-            .map_err(StoreError::Database)?,
-        state: row.try_get("state").map_err(StoreError::Database)?,
-        created_at_unix_ms: u64::try_from(created_at_unix_ms)
-            .map_err(|_| StoreError::Corrupt("remote credential timestamp overflow".into()))?,
-        expires_at_unix_ms: u64::try_from(expires_at_unix_ms)
-            .map_err(|_| StoreError::Corrupt("remote credential timestamp overflow".into()))?,
-        updated_at_unix_ms: u64::try_from(updated_at_unix_ms)
-            .map_err(|_| StoreError::Corrupt("remote credential timestamp overflow".into()))?,
-    })
-}
-
-const GRANT_COLUMNS: &str = "grant_id,installation_id,site_id,credential_id,agent_id,agent_epoch,csr_sha256,state,certificate_fingerprint_sha256,certificate_chain_pem,certificate_ca_pem,certificate_expires_at_unix_ms,attempt_id,issuer_error,provider_operation_id,provider_id,provider_result,rejection_reason,created_at_unix_ms,expires_at_unix_ms,updated_at_unix_ms,consumed_at_unix_ms";
-
-fn timestamp(row: &sqlx::sqlite::SqliteRow, name: &str) -> Result<u64, StoreError> {
-    let value: i64 = row.try_get(name).map_err(StoreError::Database)?;
-    u64::try_from(value).map_err(|_| StoreError::Corrupt("remote grant timestamp overflow".into()))
-}
-
-fn optional_timestamp(
-    row: &sqlx::sqlite::SqliteRow,
-    name: &str,
-) -> Result<Option<u64>, StoreError> {
-    let value: Option<i64> = row.try_get(name).map_err(StoreError::Database)?;
-    value
-        .map(|v| {
-            u64::try_from(v)
-                .map_err(|_| StoreError::Corrupt("remote grant timestamp overflow".into()))
-        })
-        .transpose()
-}
-
-fn grant(row: sqlx::sqlite::SqliteRow) -> Result<RemoteEnrollmentGrantRecord, StoreError> {
-    Ok(RemoteEnrollmentGrantRecord {
-        grant_id: row.try_get("grant_id").map_err(StoreError::Database)?,
-        installation_id: row
-            .try_get("installation_id")
-            .map_err(StoreError::Database)?,
-        site_id: row.try_get("site_id").map_err(StoreError::Database)?,
-        credential_id: row.try_get("credential_id").map_err(StoreError::Database)?,
-        agent_id: row.try_get("agent_id").map_err(StoreError::Database)?,
-        agent_epoch: row.try_get("agent_epoch").map_err(StoreError::Database)?,
-        csr_sha256: row.try_get("csr_sha256").map_err(StoreError::Database)?,
-        state: row.try_get("state").map_err(StoreError::Database)?,
-        certificate_fingerprint_sha256: row
-            .try_get("certificate_fingerprint_sha256")
-            .map_err(StoreError::Database)?,
-        certificate_chain_pem: row
-            .try_get("certificate_chain_pem")
-            .map_err(StoreError::Database)?,
-        certificate_ca_pem: row
-            .try_get("certificate_ca_pem")
-            .map_err(StoreError::Database)?,
-        certificate_expires_at_unix_ms: optional_timestamp(&row, "certificate_expires_at_unix_ms")?,
-        attempt_id: row.try_get("attempt_id").map_err(StoreError::Database)?,
-        issuer_error: row.try_get("issuer_error").map_err(StoreError::Database)?,
-        provider_operation_id: row
-            .try_get("provider_operation_id")
-            .map_err(StoreError::Database)?,
-        provider_id: row.try_get("provider_id").map_err(StoreError::Database)?,
-        provider_result: row
-            .try_get("provider_result")
-            .map_err(StoreError::Database)?,
-        rejection_reason: row
-            .try_get("rejection_reason")
-            .map_err(StoreError::Database)?,
-        created_at_unix_ms: timestamp(&row, "created_at_unix_ms")?,
-        expires_at_unix_ms: timestamp(&row, "expires_at_unix_ms")?,
-        updated_at_unix_ms: timestamp(&row, "updated_at_unix_ms")?,
-        consumed_at_unix_ms: optional_timestamp(&row, "consumed_at_unix_ms")?,
-    })
-}
-
-fn replacement(row: sqlx::sqlite::SqliteRow) -> Result<RemoteHostReplacementRecord, StoreError> {
-    let expected_generation: i64 = row
-        .try_get("expected_generation")
-        .map_err(StoreError::Database)?;
-    let fenced: i64 = row
-        .try_get("old_identity_fenced")
-        .map_err(StoreError::Database)?;
-    let revoked: i64 = row
-        .try_get("old_identity_revoked")
-        .map_err(StoreError::Database)?;
-    Ok(RemoteHostReplacementRecord {
-        operation_id: row.try_get("operation_id").map_err(StoreError::Database)?,
-        idempotency_key: row
-            .try_get("idempotency_key")
-            .map_err(StoreError::Database)?,
-        block_id: row.try_get("block_id").map_err(StoreError::Database)?,
-        installation_id: row
-            .try_get("installation_id")
-            .map_err(StoreError::Database)?,
-        site_id: row.try_get("site_id").map_err(StoreError::Database)?,
-        expected_generation: u64::try_from(expected_generation)
-            .map_err(|_| StoreError::Corrupt("replacement generation overflow".into()))?,
-        request_json: row.try_get("request_json").map_err(StoreError::Database)?,
-        phase: row.try_get("phase").map_err(StoreError::Database)?,
-        provider_state: row
-            .try_get("provider_state")
-            .map_err(StoreError::Database)?,
-        old_identity_fenced: fenced == 1,
-        old_identity_revoked: revoked == 1,
-        audit_event_id: row
-            .try_get("audit_event_id")
-            .map_err(StoreError::Database)?,
-        blockers_json: row.try_get("blockers_json").map_err(StoreError::Database)?,
-        created_at_unix_ms: timestamp(&row, "created_at_unix_ms")?,
-        updated_at_unix_ms: timestamp(&row, "updated_at_unix_ms")?,
-    })
-}
-
-fn i64_ms(value: u64, what: &str) -> Result<i64, StoreError> {
-    i64::try_from(value).map_err(|_| StoreError::Corrupt(format!("{what} overflow")))
-}
 
 impl SqliteStore {
     pub async fn get_remote_credential(

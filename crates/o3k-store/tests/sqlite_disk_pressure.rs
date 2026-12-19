@@ -1,5 +1,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use o3k_store::OperationRepository;
+use o3k_store::ResourceRepository;
 use std::{
     error::Error,
     fs,
@@ -8,9 +10,7 @@ use std::{
     time::Instant,
 };
 
-use o3k_store::{
-    DurableStore, OperationRecord, OperationState, ResourceRecord, StoreError, testkit,
-};
+use o3k_store::{OperationRecord, OperationState, ResourceRecord, StoreError, testkit};
 use sqlx::{sqlite::SqliteConnectOptions, sqlite::SqlitePoolOptions};
 use uuid::Uuid;
 

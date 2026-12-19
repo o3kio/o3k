@@ -1,7 +1,7 @@
 //! SPEC-0052 one-time Early Access initial operator bootstrap adapter.
 //!
 //! Owns durable replay resolution, duplicate-name pre-check, and the single
-//! atomic `GovernanceRepository::bootstrap_initial_operator` transaction.
+//! atomic `GovernanceMutationRepository::bootstrap_initial_operator` transaction.
 
 use std::sync::Arc;
 
@@ -13,7 +13,8 @@ use o3k_native_api::operator_bootstrap::{
 };
 use o3k_store::governance::{
     BootstrapInitialOperatorOutcome, GOVERNANCE_CREDENTIAL_KIND_PASSWORD,
-    GOVERNANCE_CREDENTIAL_STATUS_ACTIVE, GOVERNANCE_DISCLOSURE_COMMITTED, GovernanceRepository,
+    GOVERNANCE_CREDENTIAL_STATUS_ACTIVE, GOVERNANCE_DISCLOSURE_COMMITTED,
+    GovernanceMutationRepository, GovernanceReadRepository,
 };
 use o3k_store::{
     AuditEventRecord, GovernanceCredentialRecord, GovernanceRequestRecord, KeystoneUserRecord,

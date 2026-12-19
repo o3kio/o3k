@@ -28,7 +28,10 @@ use o3k_kernel::{
 use o3k_native_api::auth::TokenIssuer;
 use o3k_network::NetworkService;
 use o3k_provider::{FailureInjection, FakeComputeProvider};
-use o3k_store::{DurableStore, KeypairRepository, NetworkRepository, O3kStore, QuotaRepository};
+use o3k_store::NetworkProjectionRepository;
+use o3k_store::OperationRepository;
+use o3k_store::ResourceRepository;
+use o3k_store::{KeypairRepository, O3kStore, QuotaRepository};
 use serde_json::{Value, json};
 use sqlx::postgres::PgPoolOptions;
 use std::{

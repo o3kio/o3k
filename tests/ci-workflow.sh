@@ -113,7 +113,168 @@ def validate_parity_guards(workflow_text: str) -> None:
     )
 
 
+TRAIT_BUDGET_COMMANDS = (
+    "python3 scripts/check-store-trait-budget.py --self-test",
+    "python3 scripts/check-store-trait-budget.py",
+)
+TRAIT_BUDGET_RUN = "\n".join(("set -euo pipefail", *TRAIT_BUDGET_COMMANDS))
+
+
+def normalize_run_scalar(run: str) -> str:
+    return run.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def validate_trait_budget_guards(workflow_text: str) -> None:
+    document = yaml.safe_load(workflow_text)
+    assert isinstance(document, dict), "CI workflow must parse as a YAML mapping"
+    rust_job = document.get("jobs", {}).get("rust")
+    assert isinstance(rust_job, dict), "rust job missing"
+    steps = rust_job.get("steps")
+    assert isinstance(steps, list), "rust job steps must be a list"
+    budget_steps = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and step.get("name") == "Check store repository trait method budget"
+    ]
+    assert len(budget_steps) == 1, (
+        "store repository trait budget step must appear exactly once in rust job"
+    )
+    budget_step = budget_steps[0]
+    for key in ("if", "continue-on-error"):
+        assert key not in budget_step, (
+            "store trait budget step must not be conditionally skipped or allowed "
+            f"to fail: {key}"
+        )
+    unexpected_step_keys = sorted(set(budget_step) - {"name", "run"})
+    assert not unexpected_step_keys, (
+        "store trait budget step must contain only name and run, found: "
+        f"{', '.join(unexpected_step_keys)}"
+    )
+    run_text = budget_step.get("run")
+    assert isinstance(run_text, str), "store trait budget step must use a shell run block"
+    assert normalize_run_scalar(run_text) == TRAIT_BUDGET_RUN, (
+        "store trait budget step run must be exactly set -euo pipefail followed by "
+        "the self-test and live check commands in order, without shell wrapping"
+    )
+
+
 validate_parity_guards(text)
+validate_trait_budget_guards(text)
+
+trait_budget_run_block = (
+    "        run: |\n"
+    "          set -euo pipefail\n"
+    "          python3 scripts/check-store-trait-budget.py --self-test\n"
+    "          python3 scripts/check-store-trait-budget.py\n"
+)
+trait_budget_step_header = (
+    "      - name: Check store repository trait method budget\n"
+)
+assert trait_budget_step_header + trait_budget_run_block in text
+trait_budget_guard_mutations = (
+    (
+        "store trait budget early exit 0",
+        text.replace(
+            trait_budget_run_block,
+            "        run: |\n"
+            "          set -euo pipefail\n"
+            "          exit 0\n"
+            "          python3 scripts/check-store-trait-budget.py --self-test\n"
+            "          python3 scripts/check-store-trait-budget.py\n",
+            1,
+        ),
+    ),
+    (
+        "store trait budget || true",
+        text.replace(
+            trait_budget_run_block,
+            "        run: |\n"
+            "          set -euo pipefail\n"
+            "          python3 scripts/check-store-trait-budget.py --self-test\n"
+            "          python3 scripts/check-store-trait-budget.py || true\n",
+            1,
+        ),
+    ),
+    (
+        "store trait budget if false wrapper",
+        text.replace(
+            trait_budget_run_block,
+            "        run: |\n"
+            "          set -euo pipefail\n"
+            "          if false; then\n"
+            "            python3 scripts/check-store-trait-budget.py --self-test\n"
+            "            python3 scripts/check-store-trait-budget.py\n"
+            "          fi\n",
+            1,
+        ),
+    ),
+    (
+        "store trait budget missing self-test",
+        text.replace(
+            trait_budget_run_block,
+            "        run: |\n"
+            "          set -euo pipefail\n"
+            "          python3 scripts/check-store-trait-budget.py\n",
+            1,
+        ),
+    ),
+    (
+        "store trait budget missing live check",
+        text.replace(
+            trait_budget_run_block,
+            "        run: |\n"
+            "          set -euo pipefail\n"
+            "          python3 scripts/check-store-trait-budget.py --self-test\n",
+            1,
+        ),
+    ),
+    (
+        "store trait budget reversed order",
+        text.replace(
+            trait_budget_run_block,
+            "        run: |\n"
+            "          set -euo pipefail\n"
+            "          python3 scripts/check-store-trait-budget.py\n"
+            "          python3 scripts/check-store-trait-budget.py --self-test\n",
+            1,
+        ),
+    ),
+    (
+        "store trait budget missing set -euo pipefail",
+        text.replace(
+            trait_budget_run_block,
+            "        run: |\n"
+            "          python3 scripts/check-store-trait-budget.py --self-test\n"
+            "          python3 scripts/check-store-trait-budget.py\n",
+            1,
+        ),
+    ),
+    (
+        "store trait budget step shell override",
+        text.replace(
+            trait_budget_step_header,
+            trait_budget_step_header + '        shell: "true {0}"\n',
+            1,
+        ),
+    ),
+    (
+        "store trait budget step working-directory key",
+        text.replace(
+            trait_budget_step_header,
+            trait_budget_step_header + "        working-directory: /tmp\n",
+            1,
+        ),
+    ),
+)
+for label, mutated in trait_budget_guard_mutations:
+    assert mutated != text, f"{label} mutation did not apply"
+    try:
+        validate_trait_budget_guards(mutated)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError(f"{label} mutation unexpectedly passed trait budget guards")
 
 maint_steps = [
     step
@@ -265,9 +426,6 @@ P13_5F_VALIDATOR_COMMANDS = (
 )
 P13_5F_VALIDATOR_RUN = "\n".join(P13_5F_VALIDATOR_COMMANDS)
 EXPECTED_DATABASE_URL = "postgres://o3k:password@127.0.0.1:5432/o3k_workspace_test_ci"
-
-def normalize_run_scalar(run: str) -> str:
-    return run.replace("\r\n", "\n").replace("\r", "\n").strip()
 
 def active_run_lines(run: str) -> list[str]:
     return [

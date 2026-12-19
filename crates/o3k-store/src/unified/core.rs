@@ -2,25 +2,19 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::{
-    AgentCommandRecord, AgentCommandState, ArtifactTransferRecord, ArtifactTransferUpdate,
-    CanonicalOperationLifecycleUpdate, CanonicalOperationRecord, DurableStore,
-    IdempotencyReservation, IdempotencyReservationRequest, ImageOverlayIdentity,
-    ImageOverlayOwnershipRecord, ImageOverlayUpdate, LifecycleTerminalization,
-    NetworkPlanWorkRecord, NetworkPlanWorkState, ObservationUpdate, OperationRecord,
-    OperationState, ProviderReference, RepositoryPage, ResourceRecord, StoreError,
-    StoredIdempotencyReservation,
+    AgentCommandRecord, AgentCommandRepository, AgentCommandState, ArtifactTransferRecord,
+    ArtifactTransferRepository, ArtifactTransferUpdate, CanonicalOperationLifecycleUpdate,
+    CanonicalOperationRecord, IdempotencyReservation, IdempotencyReservationRequest,
+    ImageOverlayIdentity, ImageOverlayOwnershipRecord, ImageOverlayRepository, ImageOverlayUpdate,
+    LifecycleTerminalization, NetworkPlanWorkRecord, NetworkPlanWorkRepository,
+    NetworkPlanWorkState, ObservationUpdate, OperationRecord, OperationRepository, OperationState,
+    ProviderReference, ProviderReferenceRepository, RepositoryPage, ResourceRecord,
+    ResourceRepository, StoreControlRepository, StoreError, StoredIdempotencyReservation,
 };
 
 use super::O3kStore;
 #[async_trait]
-impl DurableStore for O3kStore {
-    async fn close_for_controller_drain(&self) -> Result<(), StoreError> {
-        match self {
-            Self::Sqlite(store) => store.close_for_controller_drain().await,
-            Self::Postgres(store) => store.close_for_controller_drain().await,
-        }
-    }
-
+impl NetworkPlanWorkRepository for O3kStore {
     async fn insert_network_plan_work(
         &self,
         work: &NetworkPlanWorkRecord,
@@ -184,6 +178,10 @@ impl DurableStore for O3kStore {
             Self::Postgres(s) => s.list_network_plan_work_history().await,
         }
     }
+}
+
+#[async_trait]
+impl ResourceRepository for O3kStore {
     async fn insert_resource(&self, resource: &ResourceRecord) -> Result<(), StoreError> {
         match self {
             Self::Sqlite(s) => s.insert_resource(resource).await,
@@ -336,6 +334,76 @@ impl DurableStore for O3kStore {
         }
     }
 
+    async fn insert_resource_and_operation(
+        &self,
+        resource: &ResourceRecord,
+        operation: &OperationRecord,
+        expected_placement_allocation_id: Option<&str>,
+    ) -> Result<(), StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.insert_resource_and_operation(
+                    resource,
+                    operation,
+                    expected_placement_allocation_id,
+                )
+                .await
+            }
+            Self::Postgres(s) => {
+                s.insert_resource_and_operation(
+                    resource,
+                    operation,
+                    expected_placement_allocation_id,
+                )
+                .await
+            }
+        }
+    }
+
+    async fn revive_resource_and_operation(
+        &self,
+        id: Uuid,
+        expected_generation: i64,
+        desired_state: &str,
+        observed_state: &str,
+        observed_generation: i64,
+        provider_id: Option<&str>,
+        operation: &OperationRecord,
+        expected_placement_allocation_id: Option<&str>,
+    ) -> Result<ResourceRecord, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.revive_resource_and_operation(
+                    id,
+                    expected_generation,
+                    desired_state,
+                    observed_state,
+                    observed_generation,
+                    provider_id,
+                    operation,
+                    expected_placement_allocation_id,
+                )
+                .await
+            }
+            Self::Postgres(s) => {
+                s.revive_resource_and_operation(
+                    id,
+                    expected_generation,
+                    desired_state,
+                    observed_state,
+                    observed_generation,
+                    provider_id,
+                    operation,
+                    expected_placement_allocation_id,
+                )
+                .await
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl OperationRepository for O3kStore {
     async fn insert_operation(&self, operation: &OperationRecord) -> Result<(), StoreError> {
         match self {
             Self::Sqlite(s) => s.insert_operation(operation).await,
@@ -576,6 +644,30 @@ impl DurableStore for O3kStore {
         }
     }
 
+    async fn increment_operation_retry(&self, operation_id: Uuid) -> Result<u8, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.increment_operation_retry(operation_id).await,
+            Self::Postgres(s) => s.increment_operation_retry(operation_id).await,
+        }
+    }
+}
+
+#[async_trait]
+impl StoreControlRepository for O3kStore {
+    async fn close_for_controller_drain(&self) -> Result<(), StoreError> {
+        match self {
+            Self::Sqlite(store) => store.close_for_controller_drain().await,
+            Self::Postgres(store) => store.close_for_controller_drain().await,
+        }
+    }
+
+    async fn readiness_check(&self) -> Result<(), StoreError> {
+        self.readiness_check().await
+    }
+}
+
+#[async_trait]
+impl ProviderReferenceRepository for O3kStore {
     async fn attach_provider_reference(
         &self,
         reference: &ProviderReference,
@@ -596,7 +688,10 @@ impl DurableStore for O3kStore {
             Self::Postgres(s) => s.get_provider_reference(resource_id, provider_name).await,
         }
     }
+}
 
+#[async_trait]
+impl AgentCommandRepository for O3kStore {
     async fn insert_agent_command(
         &self,
         command: &AgentCommandRecord,
@@ -681,7 +776,10 @@ impl DurableStore for O3kStore {
             Self::Postgres(s) => s.list_recoverable_agent_commands().await,
         }
     }
+}
 
+#[async_trait]
+impl ArtifactTransferRepository for O3kStore {
     async fn insert_artifact_transfer(
         &self,
         transfer: &ArtifactTransferRecord,
@@ -753,7 +851,10 @@ impl DurableStore for O3kStore {
             Self::Postgres(s) => s.expire_transfers_of_terminal_operations().await,
         }
     }
+}
 
+#[async_trait]
+impl ImageOverlayRepository for O3kStore {
     async fn insert_image_overlay(
         &self,
         overlay: &ImageOverlayOwnershipRecord,
@@ -828,83 +929,5 @@ impl DurableStore for O3kStore {
             Self::Sqlite(s) => s.delete_image_overlay(overlay_id, expected_identity).await,
             Self::Postgres(s) => s.delete_image_overlay(overlay_id, expected_identity).await,
         }
-    }
-
-    async fn increment_operation_retry(&self, operation_id: Uuid) -> Result<u8, StoreError> {
-        match self {
-            Self::Sqlite(s) => s.increment_operation_retry(operation_id).await,
-            Self::Postgres(s) => s.increment_operation_retry(operation_id).await,
-        }
-    }
-
-    async fn insert_resource_and_operation(
-        &self,
-        resource: &ResourceRecord,
-        operation: &OperationRecord,
-        expected_placement_allocation_id: Option<&str>,
-    ) -> Result<(), StoreError> {
-        match self {
-            Self::Sqlite(s) => {
-                s.insert_resource_and_operation(
-                    resource,
-                    operation,
-                    expected_placement_allocation_id,
-                )
-                .await
-            }
-            Self::Postgres(s) => {
-                s.insert_resource_and_operation(
-                    resource,
-                    operation,
-                    expected_placement_allocation_id,
-                )
-                .await
-            }
-        }
-    }
-
-    async fn revive_resource_and_operation(
-        &self,
-        id: Uuid,
-        expected_generation: i64,
-        desired_state: &str,
-        observed_state: &str,
-        observed_generation: i64,
-        provider_id: Option<&str>,
-        operation: &OperationRecord,
-        expected_placement_allocation_id: Option<&str>,
-    ) -> Result<ResourceRecord, StoreError> {
-        match self {
-            Self::Sqlite(s) => {
-                s.revive_resource_and_operation(
-                    id,
-                    expected_generation,
-                    desired_state,
-                    observed_state,
-                    observed_generation,
-                    provider_id,
-                    operation,
-                    expected_placement_allocation_id,
-                )
-                .await
-            }
-            Self::Postgres(s) => {
-                s.revive_resource_and_operation(
-                    id,
-                    expected_generation,
-                    desired_state,
-                    observed_state,
-                    observed_generation,
-                    provider_id,
-                    operation,
-                    expected_placement_allocation_id,
-                )
-                .await
-            }
-        }
-    }
-
-    async fn readiness_check(&self) -> Result<(), StoreError> {
-        self.readiness_check().await
     }
 }

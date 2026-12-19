@@ -33,6 +33,7 @@ use std::os::unix::fs::PermissionsExt;
 
 #[cfg(unix)]
 mod access_lock;
+mod adapter_common;
 mod artifact_transfer;
 #[cfg(target_os = "linux")]
 mod backup_control;
@@ -43,6 +44,7 @@ pub mod coordination;
 pub mod governance;
 pub mod postgres;
 pub mod quota;
+mod reexports;
 mod reusable_policy;
 mod server_state;
 pub mod state_inventory;
@@ -101,18 +103,11 @@ pub use domain::state::{
     AgentCommandState, CanonicalAcceptanceOutcome, IdempotencyReservation, ImageOverlayState,
     OperationState, WalCheckpointMode,
 };
-pub use port::durable::{
-    DurableStore, RelationshipRepository, RepositoryPage, ResourceRelationshipRecord,
-};
 pub(crate) use port::durable::{
     RELATIONSHIP_BOUND, RELATIONSHIP_DELETED, RELATIONSHIP_DELETING, RELATIONSHIP_RESERVED,
     RELATIONSHIP_UNKNOWN, relationship_from_row,
 };
-pub use port::service_repos::{
-    AuditRepository, BootstrapRepository, BuildingBlockRepository, CompositionRepository,
-    ComputeRepository, IdentityRepository, ImageRepository, KeypairRepository, NetworkRepository,
-    PlacementRepository, RemoteEnrollmentRepository, VolumeAttachmentRepository,
-};
+pub use reexports::*;
 /// Maximum attempts for an observation update contended by a concurrent
 /// SQLite writer. BEGIN IMMEDIATE makes the configured busy_timeout apply, so
 /// retries only absorb contention bursts that outlast it; the update is
@@ -402,10 +397,6 @@ pub(crate) fn canonical_resource_type_for_record(
         .map_err(|e| StoreError::Corrupt(format!("invalid canonical resource type: {e}")))
 }
 
-pub use governance::{
-    CreateAssignmentOutcome, GovernanceAssignmentFilter, GovernancePrincipalRecord,
-    GovernanceReferences, GovernanceRepository, GovernanceRoleGrantRecord,
-};
 pub use quota::QuotaRepository;
 
 /// Test-only construction helpers for the SQLite adapter.

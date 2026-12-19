@@ -21,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use o3k_store::DurableStore;
+use o3k_store::ResourceRepository;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
