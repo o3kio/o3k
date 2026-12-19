@@ -59,7 +59,7 @@ def get_branch():
     return stdout.strip()
 
 
-from rust_source_scope import classify_rust_lines, is_dedicated_test_file
+from rust_source_scope import classify_rust_lines, is_non_production_path
 
 def safety_occurrences(path, lines):
     """Return production safety occurrences for one Rust source file."""
@@ -70,7 +70,7 @@ def safety_occurrences(path, lines):
         "production_allow_overrides": [],
     }
     test_lines = classify_rust_lines(
-        lines, dedicated_test=is_dedicated_test_file(path)
+        lines, dedicated_test=is_non_production_path(path)
     )
     for i, (line, is_test) in enumerate(zip(lines, test_lines), 1):
         stripped = line.strip()
@@ -142,7 +142,7 @@ def inventory_workspace():
                     continue
                 test_lines = classify_rust_lines(
                     lines,
-                    dedicated_test=is_dedicated_test_file(
+                    dedicated_test=is_non_production_path(
                         str(path.relative_to(REPO_ROOT))
                     ),
                 )
@@ -328,7 +328,7 @@ def inventory_sql():
             rel_path = str(path.relative_to(REPO_ROOT))
             lines = path.read_text().splitlines()
             test_lines = classify_rust_lines(
-                lines, dedicated_test=is_dedicated_test_file(rel_path)
+                lines, dedicated_test=is_non_production_path(rel_path)
             )
             for i, line in enumerate(lines, 1):
                 for pat in SQL_PATTERNS:
@@ -441,7 +441,7 @@ def inventory_host_commands():
             rel_path = str(path.relative_to(REPO_ROOT))
             lines = path.read_text().splitlines()
             test_lines = classify_rust_lines(
-                lines, dedicated_test=is_dedicated_test_file(rel_path)
+                lines, dedicated_test=is_non_production_path(rel_path)
             )
             for i, line in enumerate(lines, 1):
                 if test_lines[i - 1]:
@@ -1024,13 +1024,30 @@ See `architecture-roles.md` for the full classification.
 """
     for responsibility, totals in responsibilities.items():
         arch_baseline += f"| {responsibility} | {totals['files']} | {totals['production_loc']:,} |\n"
-    arch_baseline += """
+    baseline_file = DOCS_DIR / "baselines" / "module-production-lines.json"
+    baseline_count = 0
+    if baseline_file.is_file():
+        try:
+            baseline_count = len(
+                json.loads(baseline_file.read_text(encoding="utf-8")).get("files", {})
+            )
+        except (OSError, ValueError):
+            baseline_count = 0
+    arch_baseline += f"""
 
 ## Monitoring interpretation
 
 The inventory reports hotspots, application roots, composition roots, SQL and
 host-execution ownership, and dependency cycles for review. It does not enforce
-arbitrary file-size or LOC thresholds.
+arbitrary file-size or LOC thresholds; the explicit 1,500-production-line module
+budget and its frozen shrinking baseline allow-list are enforced by Guard 5 in
+`scripts/check-maintainability-guards.py`. Issue #1357 split
+`bins/o3kd/src/composition/network.rs` (3,521 production lines) and
+`crates/o3k-compute-agent/src/lib.rs` (5,110 production lines) into production
+submodules while preserving tests inline in the original root modules; each
+newly split module is now below that budget. The frozen shrinking baseline in
+`docs/maintainability/baselines/module-production-lines.json` records
+{baseline_count} remaining legacy over-budget modules with exact counts.
 
 ## Integrity
 

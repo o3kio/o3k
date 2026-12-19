@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "budget": 1500,
-  "metric": "production lines: non-blank, non-comment (//) Rust lines outside tests, using scripts/rust_source_scope.py classification",
+  "metric": "production lines: non-blank, non-// line-comment Rust lines outside test-only paths, using scripts/rust_source_scope.py classification",
   "files": {
     "bins/o3k-compute/src/runtime.rs": 1683,
     "bins/o3k/src/backup.rs": 2011,

@@ -241,6 +241,18 @@ def classify_rust_lines(lines, dedicated_test=False):
     return classified
 
 
-def is_dedicated_test_file(path):
+def is_non_production_path(path):
+    """Return whether a Rust path is test-only, an example, or conformance.
+
+    This is the single production/test scope predicate shared by the
+    maintainability inventory and the architecture guards.
+    """
     path = Path(path)
-    return path.name == "tests.rs" or "tests" in path.parts
+    if any(part in ("tests", "examples", "conformance") for part in path.parts):
+        return True
+    return path.name == "tests.rs" or path.name.endswith("_tests.rs")
+
+
+def is_dedicated_test_file(path):
+    """Backward-compatible alias for the shared non-production path predicate."""
+    return is_non_production_path(path)

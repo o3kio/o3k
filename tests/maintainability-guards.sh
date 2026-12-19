@@ -603,60 +603,525 @@ fi
 rm -f -- "$MODULE_TEST_FIXTURE"
 rmdir "$TEST_FIXTURE_DIR" 2>/dev/null || true
 
-echo "Test 34c: module budget baseline ratchet semantics -> PASS"
-MODULE_PROBE="$REPO_ROOT/crates/o3k-kernel/src/z_guard_budget_probe.rs"
-CLEANUP_FILES+=("$MODULE_PROBE")
-python3 - "$GUARD" "$MODULE_PROBE" <<'PY'
+echo "Test 34c: module baseline loader validation and ratchet semantics -> PASS"
+python3 - "$GUARD" "$REPO_ROOT" <<'PY'
+import json
 import runpy
 import sys
+import tempfile
+from pathlib import Path
+from unittest import mock
+
+policy = runpy.run_path(sys.argv[1])
+root = Path(sys.argv[2]).resolve()
+assert policy["REPO_ROOT"] == root
+budget = policy["MODULE_PRODUCTION_LINE_BUDGET"]
+metric = policy["MODULE_LINE_BASELINE_METRIC"]
+ceilings = policy["MODULE_LINE_BASELINE_CEILINGS"]
+
+
+def baseline_doc(**overrides):
+    data = {
+        "schema_version": policy["MODULE_LINE_BASELINE_SCHEMA_VERSION"],
+        "budget": budget,
+        "metric": metric,
+        "files": {},
+    }
+    data.update(overrides)
+    return data
+
+
+def write_json(directory: Path, name: str, value) -> Path:
+    path = directory / name
+    if isinstance(value, bytes):
+        path.write_bytes(value)
+    elif isinstance(value, str):
+        path.write_text(value, encoding="utf-8")
+    else:
+        path.write_text(json.dumps(value), encoding="utf-8")
+    return path
+
+
+def check_error(errors, needle):
+    assert errors, f"expected error containing {needle!r}, got none"
+    assert any(needle in error for error in errors), (needle, errors)
+
+
+with tempfile.TemporaryDirectory() as temporary:
+    temp = Path(temporary)
+
+    check_error(
+        policy["check_module_production_lines"]([], temp / "missing.json"),
+        "missing",
+    )
+
+    check_error(
+        policy["check_module_production_lines"](
+            [], write_json(temp, "malformed.json", "{not-json")
+        ),
+        "cannot read",
+    )
+    check_error(
+        policy["check_module_production_lines"](
+            [], write_json(temp, "bad-utf8.json", b"\xff\xfe")
+        ),
+        "cannot read",
+    )
+    readable = write_json(temp, "readable.json", baseline_doc())
+    with mock.patch.object(Path, "read_text", side_effect=PermissionError("denied")):
+        check_error(
+            policy["check_module_production_lines"]([], readable),
+            "cannot read",
+        )
+
+    for index, raw in enumerate(("[]", "null", json.dumps("baseline"), "true")):
+        check_error(
+            policy["check_module_production_lines"](
+                [], write_json(temp, f"non-dict-{index}.json", raw)
+            ),
+            "must be a JSON object",
+        )
+    duplicate_keys = (
+        '{"schema_version":1,"schema_version":1,"budget":1500,"metric":'
+        + json.dumps(metric)
+        + ',"files":{}}'
+    )
+    check_error(
+        policy["check_module_production_lines"](
+            [], write_json(temp, "duplicate-keys.json", duplicate_keys)
+        ),
+        "duplicate JSON key",
+    )
+
+    for field in ("schema_version", "budget", "metric", "files"):
+        data = baseline_doc()
+        data.pop(field)
+        check_error(
+            policy["check_module_production_lines"](
+                [], write_json(temp, f"missing-{field}.json", data)
+            ),
+            "missing baseline field",
+        )
+    data = baseline_doc()
+    data["unknown_field"] = True
+    check_error(
+        policy["check_module_production_lines"](
+            [], write_json(temp, "unknown-field.json", data)
+        ),
+        "unknown baseline field",
+    )
+
+    for value in (0, 2, True, "1"):
+        check_error(
+            policy["check_module_production_lines"](
+                [],
+                write_json(
+                    temp,
+                    f"schema-{value!r}.json",
+                    baseline_doc(schema_version=value),
+                ),
+            ),
+            "unsupported schema_version",
+        )
+    for value in (1499, 1501, True, "1500"):
+        check_error(
+            policy["check_module_production_lines"](
+                [],
+                write_json(temp, f"budget-{value!r}.json", baseline_doc(budget=value)),
+            ),
+            "does not match enforced budget",
+        )
+    check_error(
+        policy["check_module_production_lines"](
+            [],
+            write_json(temp, "wrong-metric.json", baseline_doc(metric="wrong")),
+        ),
+        "does not match enforced metric",
+    )
+
+    for value in ([], "files", None, True):
+        check_error(
+            policy["check_module_production_lines"](
+                [],
+                write_json(temp, f"files-{value!r}.json", baseline_doc(files=value)),
+            ),
+            "files must be an object",
+        )
+
+    approved = next(iter(ceilings))
+    for value in ("1601", True, 1500, 1499, 1600.0, None):
+        check_error(
+            policy["check_module_production_lines"](
+                [],
+                write_json(
+                    temp,
+                    f"count-{value!r}.json",
+                    baseline_doc(files={approved: value}),
+                ),
+            ),
+            "invalid over-budget count",
+        )
+
+    bad_paths = [
+        "/tmp/absolute.rs",
+        "../escape.rs",
+        "crates\\backslash.rs",
+        "./crates/leading.rs",
+        "crates//double.rs",
+        "crates/./dot.rs",
+        "crates/not-rust.txt",
+        "crates/foo.rs/",
+        "crates/../escape.rs",
+        "",
+    ]
+    for index, bad_path in enumerate(bad_paths):
+        check_error(
+            policy["check_module_production_lines"](
+                [],
+                write_json(
+                    temp,
+                    f"bad-path-{index}.json",
+                    baseline_doc(files={bad_path: 1600}),
+                ),
+            ),
+            "invalid path entry",
+        )
+
+    check_error(
+        policy["check_module_production_lines"](
+            [],
+            write_json(
+                temp,
+                "added-path.json",
+                baseline_doc(files={"crates/o3k-kernel/src/not-approved.rs": 1600}),
+            ),
+        ),
+        "not an approved frozen-baseline path",
+    )
+    check_error(
+        policy["check_module_production_lines"](
+            [],
+            write_json(
+                temp,
+                "raised-count.json",
+                baseline_doc(files={approved: ceilings[approved] + 1}),
+            ),
+        ),
+        "exceeds frozen ceiling",
+    )
+
+    entries, error = policy["_load_module_line_baseline"]()
+    assert error is None, error
+    assert set(entries) <= set(ceilings)
+    for rel, count in entries.items():
+        assert budget < count <= ceilings[rel]
+
+    probe = root / "crates/o3k-kernel/src/z_guard_budget_probe.rs"
+    probe_rel = str(probe.relative_to(root))
+
+    def write_probe(count: int) -> None:
+        probe.write_text(
+            "\n".join(f"pub fn z_line_{i}() {{}}" for i in range(count)) + "\n",
+            encoding="utf-8",
+        )
+        policy["_production_source"].cache_clear()
+
+    try:
+        write_probe(1600)
+        check_error(
+            policy["check_module_production_lines"]([probe]),
+            "MODULE SIZE BUDGET VIOLATION",
+        )
+        check_error(
+            policy["check_module_production_lines"](
+                [probe],
+                write_json(
+                    temp,
+                    "add-probe.json",
+                    baseline_doc(files={probe_rel: 1600}),
+                ),
+            ),
+            "not an approved frozen-baseline path",
+        )
+
+        function_globals = policy["check_module_production_lines"].__globals__
+        original_ceilings = function_globals["MODULE_LINE_BASELINE_CEILINGS"]
+        function_globals["MODULE_LINE_BASELINE_CEILINGS"] = {
+            **ceilings,
+            probe_rel: 1650,
+        }
+        try:
+            approved_probe = write_json(
+                temp,
+                "approved-probe.json",
+                baseline_doc(files={probe_rel: 1600}),
+            )
+            assert policy["check_module_production_lines"]([probe], approved_probe) == []
+
+            write_probe(1601)
+            check_error(
+                policy["check_module_production_lines"]([probe], approved_probe),
+                "MODULE SIZE BUDGET REGRESSION",
+            )
+            check_error(
+                policy["check_module_production_lines"](
+                    [probe],
+                    write_json(
+                        temp,
+                        "raise-probe.json",
+                        baseline_doc(files={probe_rel: 1651}),
+                    ),
+                ),
+                "exceeds frozen ceiling",
+            )
+
+            write_probe(1550)
+            ratcheted = write_json(
+                temp,
+                "ratcheted.json",
+                baseline_doc(files={probe_rel: 1550}),
+            )
+            assert policy["check_module_production_lines"]([probe], ratcheted) == []
+            stale = write_json(
+                temp,
+                "stale.json",
+                baseline_doc(files={probe_rel: 1600}),
+            )
+            check_error(
+                policy["check_module_production_lines"]([probe], stale),
+                "MODULE SIZE BASELINE STALE",
+            )
+
+            write_probe(1500)
+            check_error(
+                policy["check_module_production_lines"]([probe], ratcheted),
+                "within budget",
+            )
+            check_error(
+                policy["check_module_production_lines"]([probe], stale),
+                "within budget",
+            )
+        finally:
+            function_globals["MODULE_LINE_BASELINE_CEILINGS"] = original_ceilings
+    finally:
+        probe.unlink(missing_ok=True)
+print("  PASS: baseline loader rejects invalid input, adds, raises, and stale counts")
+PY
+PASS=$((PASS + 1))
+
+echo "Test 34d: full guard baseline add/raise/ratchet-down behavior -> PASS"
+python3 - "$GUARD" "$REPO_ROOT" <<'PY'
+import contextlib
+import copy
+import io
+import json
+import runpy
+import sys
+import tempfile
 from pathlib import Path
 
 policy = runpy.run_path(sys.argv[1])
-root = policy["REPO_ROOT"]
-probe = Path(sys.argv[2])
-rel = str(probe.relative_to(root))
+root = Path(sys.argv[2]).resolve()
+main_globals = policy["main"].__globals__
+assert main_globals["REPO_ROOT"] == root
+original_baseline = main_globals["MODULE_LINE_BASELINE"]
+original_ceilings = main_globals["MODULE_LINE_BASELINE_CEILINGS"]
+real_document = json.loads(original_baseline.read_text(encoding="utf-8"))
+probe = root / "crates/o3k-kernel/src/z_guard_full_baseline_probe.rs"
+probe_rel = str(probe.relative_to(root))
 
 
-def write_oversized(count: int) -> None:
+def write_probe(count: int) -> None:
     probe.write_text(
-        "\n".join(f"pub fn z_line_{i}() {{}}" for i in range(count)) + "\n",
+        "\n".join(f"pub fn z_full_line_{i}() {{}}" for i in range(count)) + "\n",
         encoding="utf-8",
     )
     policy["_production_source"].cache_clear()
 
 
-def evaluate(count: int, baseline: dict[str, int]) -> list[str]:
-    write_oversized(count)
-    return policy["evaluate_module_production_line_budget"]([probe], baseline)
+def run_main(baseline_path: Path, ceilings: dict[str, int]) -> tuple[int, str]:
+    main_globals["MODULE_LINE_BASELINE"] = baseline_path
+    main_globals["MODULE_LINE_BASELINE_CEILINGS"] = ceilings
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        return policy["main"](), output.getvalue()
 
 
 try:
-    errors = evaluate(1600, {})
-    assert any("MODULE SIZE BUDGET VIOLATION" in error for error in errors), errors
+    with tempfile.TemporaryDirectory() as temporary:
+        temp = Path(temporary)
+        write_probe(1600)
 
-    assert evaluate(1600, {rel: 1600}) == []
+        added = copy.deepcopy(real_document)
+        added["files"][probe_rel] = 1600
+        added_path = temp / "added.json"
+        added_path.write_text(json.dumps(added), encoding="utf-8")
+        rc, output = run_main(added_path, original_ceilings)
+        assert rc == 1, output
+        assert "not an approved frozen-baseline path" in output, output
 
-    errors = evaluate(1601, {rel: 1600})
-    assert any("MODULE SIZE BUDGET REGRESSION" in error for error in errors), errors
+        raised = copy.deepcopy(real_document)
+        existing = next(iter(original_ceilings))
+        raised["files"][existing] = original_ceilings[existing] + 1
+        raised_path = temp / "raised.json"
+        raised_path.write_text(json.dumps(raised), encoding="utf-8")
+        rc, output = run_main(raised_path, original_ceilings)
+        assert rc == 1, output
+        assert "exceeds frozen ceiling" in output, output
 
-    errors = evaluate(1600, {rel: 1601})
-    assert any(
-        "MODULE SIZE BASELINE STALE" in error and "decreased" in error
-        for error in errors
-    ), errors
-    assert evaluate(1600, {rel: 1600}) == []
-
-    errors = evaluate(1500, {rel: 1600})
-    assert any(
-        "MODULE SIZE BASELINE STALE" in error and "within budget" in error
-        for error in errors
-    ), errors
-
-    errors = policy["evaluate_module_production_line_budget"]([], {rel: 1600})
-    assert any("MODULE SIZE BASELINE STALE" in error for error in errors), errors
+        write_probe(1550)
+        ratcheted = copy.deepcopy(real_document)
+        ratcheted["files"][probe_rel] = 1550
+        ratcheted_path = temp / "ratcheted.json"
+        ratcheted_path.write_text(json.dumps(ratcheted), encoding="utf-8")
+        rc, output = run_main(ratcheted_path, {**original_ceilings, probe_rel: 1650})
+        assert rc == 0, output
+        assert "GUARDRAIL CHECK PASSED" in output, output
 finally:
     probe.unlink(missing_ok=True)
-print("  PASS: module budget baseline accept/growth/shrink/stale semantics")
+    main_globals["MODULE_LINE_BASELINE"] = original_baseline
+    main_globals["MODULE_LINE_BASELINE_CEILINGS"] = original_ceilings
+print("  PASS: full guard rejects baseline path add/count raise and accepts valid ratchet-down")
+PY
+PASS=$((PASS + 1))
+
+echo "Test 34e: shared production/test/example scope agreement -> PASS"
+python3 - "$GUARD" "$REPO_ROOT" <<'PY'
+import importlib.util
+import runpy
+import shutil
+import sys
+from pathlib import Path
+
+guard = runpy.run_path(sys.argv[1])
+root = Path(sys.argv[2]).resolve()
+inventory_path = root / "scripts" / "maintainability-inventory.py"
+spec = importlib.util.spec_from_file_location("maintainability_inventory_guard_test", inventory_path)
+inventory = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(inventory)
+
+created_files = []
+created_dirs = []
+
+
+def make_file(relative: str, content: str) -> Path:
+    path = root / relative
+    parent = path.parent
+    if not parent.exists():
+        parent.mkdir(parents=True)
+        created_dirs.append(parent)
+    path.write_text(content, encoding="utf-8")
+    created_files.append(path)
+    return path
+
+
+def oversized(count: int = 1601) -> str:
+    return "\n".join(f"pub fn z_scope_line_{i}() {{}}" for i in range(count)) + "\n"
+
+
+def inventory_prod_count(path: Path) -> int:
+    rel = str(path.relative_to(root))
+    lines = path.read_text(encoding="utf-8").splitlines()
+    test_lines = inventory.classify_rust_lines(
+        lines, inventory.is_non_production_path(rel)
+    )
+    return sum(
+        bool(line.strip()) and not line.strip().startswith("//")
+        for line, is_test in zip(lines, test_lines)
+        if not is_test
+    )
+
+
+def guard_count(path: Path) -> int:
+    return guard["production_line_count"](path)
+
+
+def assert_agree(path: Path, expected: int) -> None:
+    guard_value = guard_count(path)
+    inventory_value = inventory_prod_count(path)
+    assert guard_value == expected, (path, guard_value, expected)
+    assert inventory_value == expected, (path, inventory_value, expected)
+    assert guard_value == inventory_value, (path, guard_value, inventory_value)
+
+
+try:
+    production = make_file("crates/o3k-kernel/src/z_guard_scope_production.rs", oversized())
+    inline_cfg_tests = make_file(
+        "crates/o3k-kernel/src/z_guard_scope_inline_cfg.rs",
+        "pub fn z_scope_production_line() {}\n"
+        "#[cfg(test)]\nmod tests {\n"
+        + "\n".join(f"    fn test_line_{i}() {{}}" for i in range(1601))
+        + "\n}\n",
+    )
+    foo_tests = make_file("crates/o3k-kernel/src/foo_tests.rs", oversized())
+    tests_rs = make_file(
+        "crates/o3k-kernel/src/z_guard_scope_tests/tests.rs", oversized()
+    )
+    example = make_file("examples/z_guard_scope_example.rs", oversized())
+    conformance = make_file(
+        "conformance/z_guard_scope_conformance.rs", oversized()
+    )
+
+    assert_agree(production, 1601)
+    assert_agree(inline_cfg_tests, 1)
+    assert_agree(foo_tests, 0)
+    assert_agree(tests_rs, 0)
+    assert_agree(example, 0)
+    assert_agree(conformance, 0)
+
+    non_production = (foo_tests, tests_rs, example, conformance)
+    for path in non_production:
+        assert guard["production_line_count"](path) == 0
+        assert inventory.is_non_production_path(str(path.relative_to(root)))
+    assert not inventory.is_non_production_path(
+        str(inline_cfg_tests.relative_to(root))
+    )
+
+    all_files = guard["rust_source_files"]()
+    without_production_fixture = [path for path in all_files if path != production]
+    assert guard["check_module_production_lines"](without_production_fixture) == []
+    errors = guard["check_module_production_lines"](all_files)
+    assert any("MODULE SIZE BUDGET VIOLATION" in error for error in errors), errors
+    assert inventory_prod_count(production) > guard["MODULE_PRODUCTION_LINE_BUDGET"]
+finally:
+    for path in reversed(created_files):
+        path.unlink(missing_ok=True)
+    for directory in reversed(created_dirs):
+        shutil.rmtree(directory, ignore_errors=True)
+print(
+    "  PASS: Guard 5 and inventory agree on production, inline cfg(test), "
+    "tests.rs, *_tests.rs, example, and conformance files"
+)
+PY
+PASS=$((PASS + 1))
+
+echo "Test 34f: symlinked source directory rejection -> PASS"
+python3 - "$GUARD" "$REPO_ROOT" <<'PY'
+import contextlib
+import io
+import runpy
+import sys
+from pathlib import Path
+
+policy = runpy.run_path(sys.argv[1])
+root = Path(sys.argv[2]).resolve()
+link = root / "crates/o3k-kernel/src/z_guard_symlink_dir"
+assert not link.is_symlink()
+link.symlink_to(root / "crates/o3k-kernel/src", target_is_directory=True)
+try:
+    try:
+        policy["rust_source_files"]()
+        raise AssertionError("symlinked source directory was not rejected")
+    except RuntimeError as error:
+        assert "SYMLINKED SOURCE DIRECTORY" in str(error), error
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        rc = policy["main"]()
+    assert rc == 1, output.getvalue()
+    assert "SYMLINKED SOURCE DIRECTORY" in output.getvalue(), output.getvalue()
+finally:
+    link.unlink(missing_ok=True)
+print("  PASS: symlinked source directory is rejected with a clear error")
 PY
 PASS=$((PASS + 1))
 

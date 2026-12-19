@@ -27,7 +27,12 @@ from collections import defaultdict
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from rust_source_scope import RustLexState, classify_rust_lines, is_dedicated_test_file, rust_comments
+from rust_source_scope import (
+    RustLexState,
+    classify_rust_lines,
+    is_non_production_path,
+    rust_comments,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -43,33 +48,40 @@ MODULE_LINE_BASELINE = (
 
 
 def is_test_or_example(path: str) -> bool:
-    """True if the file is test-only, an example, or conformance.
+    """Return the shared non-production Rust path classification."""
+    return is_non_production_path(path)
 
-    Uses precise filename/directory matching rather than fragile substring
-    checks to avoid misclassifying production files.
-    """
-    # Dedicated test/example/conformance directories
-    # Handles both "tests/..." (relative root) and ".../tests/..." (nested)
-    if re.search(r"(?:^|/)tests/", path) \
-       or re.search(r"(?:^|/)examples/", path) \
-       or re.search(r"(?:^|/)conformance/", path):
-        return True
-    # Test-only file patterns: tests.rs, *_tests.rs
-    fname = path.rsplit("/", 1)[-1] if "/" in path else path
-    if fname == "tests.rs" or fname.endswith("_tests.rs"):
-        return True
-    return False
+
+class GuardInputError(RuntimeError):
+    """Raised when repository source discovery encounters unsafe input."""
 
 
 def rust_source_files() -> list[Path]:
-    """All .rs files under the repo excluding .git, target, and node_modules."""
+    """All .rs files under the repo excluding .git, target, and node_modules.
+
+    Symlinked source directories are rejected instead of silently skipped or
+    followed, because either behavior could hide production Rust modules from
+    the architecture guards.
+    """
     files = []
-    for root, dirs, _fnames in os.walk(REPO_ROOT):
+    for root, dirs, fnames in os.walk(REPO_ROOT):
         rel = Path(root).relative_to(REPO_ROOT)
         parts = rel.parts
         if any(p in (".git", "target", "node_modules") for p in parts):
+            dirs[:] = []
             continue
-        for fname in _fnames:
+        for dirname in list(dirs):
+            if dirname in (".git", "target", "node_modules"):
+                dirs.remove(dirname)
+                continue
+            candidate = Path(root) / dirname
+            if candidate.is_symlink():
+                raise GuardInputError(
+                    "SYMLINKED SOURCE DIRECTORY: "
+                    f"{candidate.relative_to(REPO_ROOT)} is not allowed"
+                )
+        dirs.sort()
+        for fname in sorted(fnames):
             if fname.endswith(".rs"):
                 files.append(Path(root) / fname)
     return files
@@ -86,7 +98,7 @@ def _production_source(path: Path) -> tuple[tuple[str, ...], str, str]:
     """
     rel = str(path.relative_to(REPO_ROOT))
     lines = path.read_text(encoding="utf-8").splitlines()
-    test_lines = classify_rust_lines(lines, dedicated_test=is_dedicated_test_file(rel))
+    test_lines = classify_rust_lines(lines, dedicated_test=is_non_production_path(rel))
     lexer = RustLexState()
     code_lines = [lexer.code(line) for line in lines]
     production_lines = tuple("" if is_test else line for line, is_test in zip(lines, test_lines))
@@ -1735,14 +1747,98 @@ def check_safety_policy() -> list[str]:
 
 # ─── Guard 5: Module production-line budget ───
 
-# Reviewed production-line budget for a single Rust module. Test-only code,
-# comments, and blank lines do not count; the metric matches the inventory's
-# `prod_loc_approx` definition.
+# Reviewed production-line budget for a single Rust module. The metric matches
+# the inventory's `prod_loc_approx` definition: non-blank lines that do not
+# start with `//` after trimming, ignoring test-only lines classified by
+# scripts/rust_source_scope.py. Block-comment lines are not stripped and count.
 MODULE_PRODUCTION_LINE_BUDGET = 1500
+MODULE_LINE_BASELINE_SCHEMA_VERSION = 1
+MODULE_LINE_BASELINE_METRIC = (
+    "production lines: non-blank, non-// line-comment Rust lines outside "
+    "test-only paths, using scripts/rust_source_scope.py classification"
+)
+MODULE_LINE_BASELINE_FIELDS = frozenset(
+    {"schema_version", "budget", "metric", "files"}
+)
+
+# Frozen policy ceilings for legacy over-budget modules. These ceilings live in
+# reviewed code, independent of the mutable working-tree baseline JSON. The
+# working baseline may name a subset of these paths and may only ratchet counts
+# downward to exact current values; it can never add a path or raise a ceiling.
+MODULE_LINE_BASELINE_CEILINGS = {
+    "bins/o3k-compute/src/runtime.rs": 1683,
+    "bins/o3k/src/backup.rs": 2011,
+    "bins/o3k/src/backup_artifact.rs": 1778,
+    "bins/o3k/src/recovery_installation.rs": 2265,
+    "bins/o3k/src/recovery_migration_publisher.rs": 2412,
+    "bins/o3k/src/recovery_reanchor.rs": 3013,
+    "bins/o3k/src/upgrade/runner.rs": 1702,
+    "bins/o3kd/src/composition/mod.rs": 2105,
+    "bins/o3kd/src/composition/pp4_endpoint_lifecycle.rs": 2200,
+    "bins/o3kd/src/native_adapters/remote_enrollment.rs": 2081,
+    "bins/o3kd/src/native_adapters/resource.rs": 3403,
+    "crates/o3k-api/src/network.rs": 3662,
+    "crates/o3k-compute-agent/src/provider.rs": 1825,
+    "crates/o3k-identity/src/lib.rs": 2830,
+    "crates/o3k-image/src/lib.rs": 2579,
+    "crates/o3k-kernel/src/manifest.rs": 1895,
+    "crates/o3k-libvirt/src/lib.rs": 2235,
+    "crates/o3k-network/src/service/canonical.rs": 2055,
+    "crates/o3k-reconciler/src/lib.rs": 2236,
+    "crates/o3k-reconciler/src/storage_workflow.rs": 1825,
+    "crates/o3k-service-sdk/src/lib.rs": 1871,
+    "crates/o3k-storage/src/lib.rs": 2505,
+    "crates/o3k-store/src/conformance.rs": 3585,
+    "crates/o3k-store/src/lib.rs": 2521,
+    "crates/o3k-store/src/postgres/core.rs": 2247,
+    "crates/o3k-store/src/postgres/network.rs": 2649,
+    "crates/o3k-store/src/postgres/placement.rs": 2096,
+    "crates/o3k-store/src/reusable_policy.rs": 2016,
+    "crates/o3k-store/src/sqlite/core.rs": 2828,
+    "crates/o3k-store/src/sqlite/network.rs": 3034,
+    "crates/o3k-store/src/sqlite/placement.rs": 1859,
+}
+
+
+def _display_repo_path(path: Path) -> str:
+    try:
+        return str(path.relative_to(REPO_ROOT))
+    except ValueError:
+        return str(path)
+
+
+def _reject_duplicate_json_keys(pairs: list[tuple[str, object]]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key {key!r}")
+        result[key] = value
+    return result
+
+
+def _valid_baseline_rel_path(rel: object) -> bool:
+    if not isinstance(rel, str) or not rel:
+        return False
+    if rel.startswith("/") or "\\" in rel:
+        return False
+    path = Path(rel)
+    if path.is_absolute() or path.as_posix() != rel:
+        return False
+    if any(part in ("", ".", "..") for part in path.parts):
+        return False
+    return rel.endswith(".rs")
 
 
 def production_line_count(path: Path) -> int:
-    """Return production lines using the same metric as maintainability inventory."""
+    """Return non-blank, non-`//` line-comment production lines.
+
+    The metric is shared with the inventory: lines are excluded when their
+    path or inline `#[cfg(test)]` scope is test-only. Block-comment lines are
+    not stripped and count as production lines.
+    """
+    rel = str(path.relative_to(REPO_ROOT))
+    if is_non_production_path(rel):
+        return 0
     production_lines, _source, _code = _production_source(path)
     return sum(
         1
@@ -1751,54 +1847,76 @@ def production_line_count(path: Path) -> int:
     )
 
 
-def _load_module_line_baseline() -> tuple[dict[str, int] | None, str | None]:
-    """Load the reviewed module-size baseline, returning (entries, error)."""
-    if not MODULE_LINE_BASELINE.is_file():
-        return None, (
-            "MODULE SIZE BASELINE UNVERIFIABLE: missing "
-            f"{MODULE_LINE_BASELINE.relative_to(REPO_ROOT)}"
-        )
+def _load_module_line_baseline(
+    baseline_path: Path | None = None,
+) -> tuple[dict[str, int] | None, str | None]:
+    """Load and validate the reviewed module-size baseline."""
+    path = baseline_path or MODULE_LINE_BASELINE
+    display = _display_repo_path(path)
+    if not path.is_file():
+        return None, f"MODULE SIZE BASELINE UNVERIFIABLE: missing {display}"
     try:
-        data = json.loads(MODULE_LINE_BASELINE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+        raw = path.read_text(encoding="utf-8")
+        data = json.loads(raw, object_pairs_hook=_reject_duplicate_json_keys)
+    except (OSError, UnicodeError, ValueError) as error:
         return None, (
-            "MODULE SIZE BASELINE UNVERIFIABLE: cannot read "
-            f"{MODULE_LINE_BASELINE.relative_to(REPO_ROOT)}: {error}"
+            f"MODULE SIZE BASELINE UNVERIFIABLE: cannot read {display}: {error}"
         )
     if not isinstance(data, dict):
         return None, "MODULE SIZE BASELINE UNVERIFIABLE: baseline must be a JSON object"
-    if data.get("schema_version") != 1:
+    keys = set(data)
+    missing = MODULE_LINE_BASELINE_FIELDS - keys
+    unknown = keys - MODULE_LINE_BASELINE_FIELDS
+    if missing:
+        return None, (
+            "MODULE SIZE BASELINE UNVERIFIABLE: missing baseline field(s) "
+            + ", ".join(sorted(missing))
+        )
+    if unknown:
+        return None, (
+            "MODULE SIZE BASELINE UNVERIFIABLE: unknown baseline field(s) "
+            + ", ".join(sorted(unknown))
+        )
+    schema_version = data.get("schema_version")
+    if type(schema_version) is not int or schema_version != MODULE_LINE_BASELINE_SCHEMA_VERSION:
         return None, (
             "MODULE SIZE BASELINE UNVERIFIABLE: unsupported schema_version "
-            f"{data.get('schema_version')!r}"
+            f"{schema_version!r}"
         )
     budget = data.get("budget")
-    if budget != MODULE_PRODUCTION_LINE_BUDGET:
+    if type(budget) is not int or budget != MODULE_PRODUCTION_LINE_BUDGET:
         return None, (
             "MODULE SIZE BASELINE UNVERIFIABLE: baseline budget "
             f"{budget!r} does not match enforced budget {MODULE_PRODUCTION_LINE_BUDGET}"
+        )
+    metric = data.get("metric")
+    if metric != MODULE_LINE_BASELINE_METRIC:
+        return None, (
+            "MODULE SIZE BASELINE UNVERIFIABLE: metric "
+            f"{metric!r} does not match enforced metric"
         )
     files = data.get("files")
     if not isinstance(files, dict):
         return None, "MODULE SIZE BASELINE UNVERIFIABLE: baseline files must be an object"
     entries: dict[str, int] = {}
     for rel, count in files.items():
-        if (
-            not isinstance(rel, str)
-            or not rel
-            or rel.startswith("/")
-            or "\\" in rel
-            or ".." in Path(rel).parts
-        ):
+        if not _valid_baseline_rel_path(rel):
             return None, f"MODULE SIZE BASELINE UNVERIFIABLE: invalid path entry {rel!r}"
-        if (
-            isinstance(count, bool)
-            or not isinstance(count, int)
-            or count <= MODULE_PRODUCTION_LINE_BUDGET
-        ):
+        if type(count) is not int or count <= MODULE_PRODUCTION_LINE_BUDGET:
             return None, (
                 "MODULE SIZE BASELINE UNVERIFIABLE: "
                 f"{rel} has invalid over-budget count {count!r}"
+            )
+        ceiling = MODULE_LINE_BASELINE_CEILINGS.get(rel)
+        if ceiling is None:
+            return None, (
+                "MODULE SIZE BASELINE UNVERIFIABLE: "
+                f"{rel} is not an approved frozen-baseline path"
+            )
+        if count > ceiling:
+            return None, (
+                "MODULE SIZE BASELINE UNVERIFIABLE: "
+                f"{rel} count {count} exceeds frozen ceiling {ceiling}"
             )
         entries[rel] = count
     return entries, None
@@ -1863,9 +1981,12 @@ def evaluate_module_production_line_budget(
     return errors
 
 
-def check_module_production_lines(files: list[Path]) -> list[str]:
+def check_module_production_lines(
+    files: list[Path],
+    baseline_path: Path | None = None,
+) -> list[str]:
     """Reject new or growing over-budget production modules."""
-    baseline_entries, error = _load_module_line_baseline()
+    baseline_entries, error = _load_module_line_baseline(baseline_path)
     if error is not None:
         return [error]
     return evaluate_module_production_line_budget(files, baseline_entries or {})
@@ -1887,7 +2008,11 @@ def main() -> int:
         return 1
 
     errors: list[str] = []
-    files = rust_source_files()
+    try:
+        files = rust_source_files()
+    except GuardInputError as error:
+        print(f"\nERROR: {error}")
+        return 1
     prod_files = [f for f in files if not is_test_or_example(str(f.relative_to(REPO_ROOT)))]
 
     # Guard 1: SQL boundary

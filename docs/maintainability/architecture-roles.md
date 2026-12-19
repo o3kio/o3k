@@ -18,10 +18,14 @@ Role mapping for each workspace crate and binary.
 | `o3k-database-example` | example/evidence | Examples, evidence artifacts |
 | `o3k-dhcp` | provider adapter / host execution | Privileged host execution adapters (libvirt, LVM, nftables, etc.) |
 | `o3k-domain` | contracts/kernel/domain | Canonical domain types, lifecycle state machines, invariants |
+| `o3k-enrollment-issuer` | unresolved |  |
+| `o3k-host-command` | unresolved |  |
 | `o3k-identity` | application/service | Application service implementing use cases above domain ports |
 | `o3k-image` | application/service | Application service implementing use cases above domain ports |
 | `o3k-kernel` | contracts/kernel/domain | Canonical domain types, lifecycle state machines, invariants |
 | `o3k-libvirt` | provider adapter / host execution | Privileged host execution adapters (libvirt, LVM, nftables, etc.) |
+| `o3k-metrics` | unresolved |  |
+| `o3k-migration` | unresolved |  |
 | `o3k-native-api` | API / native API | Native O3K resource API |
 | `o3k-network` | application/service | Application service implementing use cases above domain ports |
 | `o3k-network-bin` | Network execution/runtime composition | Network binary startup and execution-runtime composition |
@@ -33,9 +37,14 @@ Role mapping for each workspace crate and binary.
 | `o3k-scheduler` | application/service | Application service implementing use cases above domain ports |
 | `o3k-service-sdk` | protocol / SDK | Shared protocol types, client SDK helpers |
 | `o3k-storage` | provider adapter / host execution | Privileged host execution adapters (libvirt, LVM, nftables, etc.) |
+| `o3k-storage-bin` | unresolved |  |
 | `o3k-store` | persistence ports + SQLite/PostgreSQL adapters | Repository ports, SQLite/PostgreSQL implementations, and unified dispatch |
 | `o3kd` | control-plane composition root | o3kd composition, service wiring, and process lifecycle |
 
 ## Unresolved
 
-None — all crates are classified.
+- `o3k-enrollment-issuer`
+- `o3k-host-command`
+- `o3k-metrics`
+- `o3k-migration`
+- `o3k-storage-bin`

@@ -75,19 +75,25 @@ path is not approved merely because it appeared in the P13.4 baseline.
 ### Module production-line budget
 
 A single production Rust module is budgeted at **1,500 production lines**.
-The metric uses the inventory's `prod_loc_approx` line counting and
-`scripts/rust_source_scope.py` classification: non-blank, non-`//` comment lines
-outside test-only code. Inline `#[cfg(test)]` modules, dedicated test files
-(`tests.rs`, `*_tests.rs`, and paths under `tests/`), examples, and conformance
-paths do not count.
+The metric uses the inventory's `prod_loc_approx` line counting and the shared
+`scripts/rust_source_scope.py` scope predicate: non-blank lines that do not
+start with `//` after trimming, outside non-production paths. Block-comment
+lines are not stripped and count as production lines. Inline `#[cfg(test)]`
+items/modules, `tests.rs`, `*_tests.rs`, and paths under `tests/`, `examples/`,
+or `conformance/` do not count in either the inventory or Guard 5.
 
 The budget is enforced by Guard 5 in `scripts/check-maintainability-guards.py`.
-New over-budget production modules fail unless the reviewed, frozen allow-list
-in `docs/maintainability/baselines/module-production-lines.json` records the
-path at its exact current production-line count. That baseline exists only to
-freeze legacy over-budget files while they are split; it may only shrink:
+New over-budget production modules fail; they cannot be approved by editing the
+working-tree baseline file. The initial legacy ceilings are fixed in reviewed
+guard policy, and the reviewed working baseline in
+`docs/maintainability/baselines/module-production-lines.json` may only name a
+subset of those approved paths with exact current counts at or below their
+frozen ceilings. It exists only to freeze legacy over-budget files while they
+are split; it may only shrink:
 
 - production growth beyond a recorded count is a budget regression violation;
+- a baseline edit that adds a new path or raises a count above its frozen
+  ceiling is rejected;
 - a module split below its recorded count but still over budget requires
   ratcheting the baseline entry down to the new exact count;
 - a baseline entry that is now within budget or no longer exists must be
@@ -100,13 +106,18 @@ separate from the immutable historical P13.4 material. Baseline edits are
 reviewed like policy changes and may only remove entries or ratchet counts
 downward; they must not add paths or raise counts. Guard 5 self-tests in
 `tests/maintainability-guards.sh` cover new oversized production fixtures,
-ignored oversized test-only fixtures, baseline-approved modules, growth,
-ratcheting reductions, and stale entries. Issue #1357 split
+ignored oversized test-only paths (`tests.rs`, `*_tests.rs`, `tests/`,
+`examples/`, `conformance/`), inline `#[cfg(test)]` modules, loader validation
+(missing/malformed/unreadable/duplicate-key JSON, bad schema/budget/metric or
+paths/counts), full-guard rejection of baseline path additions or ceiling
+raises, valid ratchet-down updates, growth and stale entries, inventory/guard
+scope agreement, and symlinked source-directory rejection. Issue #1357 split
 `bins/o3kd/src/composition/network.rs` (3,521 production lines) and
 `crates/o3k-compute-agent/src/lib.rs` (5,110 production lines) into cohesive
-submodules, each now below the 1,500-line budget, while preserving behavior and
-public APIs. The remaining 31 legacy over-budget modules are recorded in the
-reviewed baseline with exact counts.
+production submodules, each newly created module now below the 1,500-line
+budget, while preserving tests inline in the original root modules and
+preserving behavior and public APIs without test logic changes. The remaining 31 legacy over-budget modules
+are recorded in the reviewed baseline with exact counts.
 
 ### SQL ownership
 
