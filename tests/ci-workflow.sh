@@ -234,6 +234,8 @@ for label, mutated in parity_guard_mutations:
         raise AssertionError(f"{label} mutation unexpectedly passed parity guards")
 
 assert "run: bash tests/real-libvirt-harness.sh" in text
+assert "run: bash tests/real-libvirt-guest-abi-guards.sh" in text
+assert "run: bash tests/real-libvirt-guest-abi-selftest.sh" in text
 assert "run: bash tests/p13_1_provider_harness.sh" in text
 assert "run: bash tests/openapi-governance.sh" in text
 assert "run: bash tests/toolchain-evidence.sh" in text
