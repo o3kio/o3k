@@ -34,6 +34,19 @@ store adapters: persistence, stale-write rejection, unknown-outcome retention,
 operation updates, and provider-reference mapping. Additional SQLite tests
 cover duplicate IDs, atomic rollback, file restart, and corrupt database input.
 
+### Migration ledger checksum repair
+
+SQLx records a SHA-384 checksum of each applied migration's SQL bytes in
+`_sqlx_migrations` and fails closed when the recorded checksum differs. The
+SQLite runtime automatically normalizes only one exact legacy version 37
+checksum; it does not rewrite version 57 or any other row. A disposable
+pre-release qualification host that applied the unpublished `b8059d26` 0057
+variant must use the exact guarded PostgreSQL or SQLite ledger-repair
+procedure and hashes in the
+[v0.4.1-rc.2 release notes](releases/v0.4.1-rc.2.md#pre-release-0057-migration-checksum-repair).
+Never edit `_sqlx_migrations` for any other mismatch, failed row, or unknown
+state; fail closed and restore or rebuild instead.
+
 ## Repository ports
 
 Application services depend on narrow repository ports defined in this crate,

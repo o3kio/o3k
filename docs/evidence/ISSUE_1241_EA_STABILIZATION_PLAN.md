@@ -32,16 +32,22 @@ Status: Active execution plan; not qualification evidence. Updated after protect
 ## Residual risks
 
 - **Storage executor device-mapper class grant.** The EA installer grants the
-  storage executor systemd unit `DeviceAllow=block-device-mapper rw` because
-  tenant `o3k-v-*` thin-LV mapper nodes are created only after the unit
-  starts and systemd `DeviceAllow` has no `/dev` path wildcards. The RPC
-  surface provably cannot address foreign storage: the executor validates
-  every provider reference against the dedicated, scope-tagged VG/thin pool
-  before any mutation (compensating control, now backed by the scripted-runner
-  rejection tests in `crates/o3k-storage`). Accepted residual risk: a
-  compromised executor process (root plus `CAP_SYS_ADMIN`) could open any
-  device-mapper node. Follow-up hardening direction: narrow per-device grants
-  regenerated as `o3k-v-*` mapper nodes appear, or a non-root executor.
+  storage executor systemd unit exact PV and thin-pool mapper nodes plus
+  `DeviceAllow=block-device-mapper rw` because tenant `o3k-v-*` thin-LV mapper
+  nodes are created only after the unit starts and systemd `DeviceAllow` has
+  no `/dev` path wildcards. On the RPC/provider surface, the executor validates
+  every provider reference against the dedicated, installation-bound,
+  scope-tagged VG/thin pool and live identity before any mutation; that
+  compensating control is backed by scripted-runner rejection tests in
+  `crates/o3k-storage/src/lib.rs`, including create and delete regressions
+  proving no `lvcreate`/`lvremove` is issued on a rejected foreign-scope or
+  forged-marker path.
+  Accepted residual risk: a compromised root executor process (root plus
+  `CAP_SYS_ADMIN`) could open any device-mapper node directly, bypassing RPC
+  validation. The operator-facing statement is in
+  [`docs/operator/EARLY_ACCESS.md`](../operator/EARLY_ACCESS.md#security-notes-and-residual-risk).
+  Follow-up hardening direction: narrow per-device grants regenerated as
+  `o3k-v-*` mapper nodes appear, or a non-root executor.
 - **Aborted storage stage recovery (campaign finding `ea241127c-dev1`).** The
   install ownership manifest is written only after the storage block, so an
   abort during storage configuration (e.g. the fixed `dmsetup` VG/LV
@@ -53,10 +59,32 @@ Status: Active execution plan; not qualification evidence. Updated after protect
   `/usr/local/share/o3k`, `/usr/local/libexec/o3k-sync-storage-epoch`,
   `/etc/sudoers.d/o3k-sync-storage-epoch`, `/etc/o3k`, `/var/lib/o3k`,
   `/etc/systemd/system/o3k-*.service{,.d}` (then `systemctl daemon-reload`).
-  Related gap: `/etc/o3k/storage` is not in the purge config ledger, so even a
-  manifest-carrying purge preserves it. Follow-up: uninstall/purge support
-  for pre-manifest abort state and the storage config subtree (no uninstall
-  rewrite is part of this fix).
+  The storage config subtree update is now covered: `packaging/uninstall.sh`
+  removes ledger-owned `/etc/o3k/storage` files and exact known
+  `.transaction` records, with symlink/unknown-state fail-closed coverage in
+  `tests/ea-storage-purge.sh`. Remaining follow-up: manifest-independent
+  handling of pre-manifest abort state is still refused and belongs to #1268;
+  no unmanifested uninstall path is claimed here.
+- **Native attachment reconciliation projection (campaign finding
+  `ea241127c-dev9`).** Commit
+  `e267a12b2b355f6894de323d354063d5a7e1954e` (`fix(storage): terminalize
+  attachment reconciliation projection`) updates the generic
+  `native_volume_attachment` projection to `attached`/`attached` on attach
+  finalization and `deleted`/`deleted` with `provider_id = None` on detach
+  finalization in `crates/o3k-reconciler/src/storage_workflow.rs`
+  (`finish_success`, `finish_detached`, `project_attachment_resource_state`).
+  Existing tests `attach_persists_before_side_effect_and_replays_equivalent_request`
+  and `delete_detaches_once_releases_the_volume_and_replays_idempotently` assert
+  those projections, while
+  `server_delete_finalizes_deleted_attachment_with_recoverable_command` and
+  `native_storage_detach_finalizes_deleted_attachment_with_nonterminal_command`
+  cover server-delete and recovery finalization. This fixes forward lifecycle
+  convergence, not retroactive cleanup: an already-`Deleted` canonical
+  attachment with no recoverable command makes `detach_intent_for` return
+  `None`, and terminal command replay does not rewrite the projection. The
+  campaign-cycle-9 rows were projection-only staleness with no active leak;
+  cleaning pre-existing stale rows remains a non-blocking follow-up and is not
+  claimed here.
 
 ## Smallest falsification checks and scope widening
 

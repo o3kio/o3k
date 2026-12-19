@@ -319,6 +319,7 @@ impl StoreAccessLock {
                 "store-lock handoff timeout must be positive",
             ));
         }
+        let deadline = handoff_deadline(timeout)?;
         let descriptors = [self._lock_file.as_fd(), self._data_dir.as_fd()];
         let mut control = [0_u8; rustix::cmsg_space!(ScmRights(2))];
         let mut ancillary = SendAncillaryBuffer::new(&mut control);
@@ -327,9 +328,29 @@ impl StoreAccessLock {
         }
         let payload = [IoSlice::new(HANDOFF_FRAME)];
         let previous_write_timeout = stream.write_timeout()?;
-        stream.set_write_timeout(Some(timeout))?;
-        let send_result = sendmsg(&mut *stream, &payload, &mut ancillary, SendFlags::empty())
-            .map_err(io::Error::from);
+        let send_result = (|| {
+            loop {
+                let remaining =
+                    remaining_until(deadline, "store-lock handoff frame send timed out")?;
+                stream.set_write_timeout(Some(remaining))?;
+                match sendmsg(&mut *stream, &payload, &mut ancillary, SendFlags::empty()) {
+                    Ok(sent) => return Ok(sent),
+                    Err(error) => {
+                        let error = io::Error::from(error);
+                        match classify_handoff_io_error(error.kind(), Instant::now(), deadline) {
+                            HandoffIoAction::Retry => continue,
+                            HandoffIoAction::TimedOut => {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::TimedOut,
+                                    "store-lock handoff frame send timed out",
+                                ));
+                            }
+                            HandoffIoAction::Propagate => return Err(error),
+                        }
+                    }
+                }
+            }
+        })();
         let restore_timeout = stream.set_write_timeout(previous_write_timeout);
         let sent = send_result?;
         restore_timeout?;
@@ -362,7 +383,12 @@ impl StoreAccessLock {
             }
         }
         let mut acknowledgement = [0_u8; HANDOFF_ACK.len()];
-        read_exact_with_timeout(stream, &mut acknowledgement, timeout)?;
+        read_exact_with_deadline(
+            stream,
+            &mut acknowledgement,
+            deadline,
+            "store-lock handoff acknowledgement timed out",
+        )?;
         if &acknowledgement != HANDOFF_ACK {
             return Err(invalid_data(
                 "store-lock handoff acknowledgement is invalid",
@@ -392,30 +418,39 @@ impl StoreAccessLock {
                 "store-lock handoff timeout must be positive",
             ));
         }
+        let deadline = handoff_deadline(timeout)?;
         let previous_timeout = stream.read_timeout()?;
-        stream.set_read_timeout(Some(timeout))?;
         let result = (|| {
             let mut frame = [0_u8; HANDOFF_FRAME.len()];
             let mut payload = [IoSliceMut::new(&mut frame)];
             let mut control = [0_u8; HANDOFF_CONTROL_BUFFER_BYTES];
             let mut ancillary = RecvAncillaryBuffer::new(&mut control);
-            let received = recvmsg(
-                &mut stream,
-                &mut payload,
-                &mut ancillary,
-                RecvFlags::CMSG_CLOEXEC,
-            )
-            .map_err(|error| {
-                let error = io::Error::from(error);
-                if error.kind() == io::ErrorKind::WouldBlock {
-                    io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "store-lock handoff descriptor receive timed out",
-                    )
-                } else {
-                    error
+            let received = loop {
+                let remaining =
+                    remaining_until(deadline, "store-lock handoff descriptor receive timed out")?;
+                stream.set_read_timeout(Some(remaining))?;
+                match recvmsg(
+                    &mut stream,
+                    &mut payload,
+                    &mut ancillary,
+                    RecvFlags::CMSG_CLOEXEC,
+                ) {
+                    Ok(received) => break received,
+                    Err(error) => {
+                        let error = io::Error::from(error);
+                        match classify_handoff_io_error(error.kind(), Instant::now(), deadline) {
+                            HandoffIoAction::Retry => continue,
+                            HandoffIoAction::TimedOut => {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::TimedOut,
+                                    "store-lock handoff descriptor receive timed out",
+                                ));
+                            }
+                            HandoffIoAction::Propagate => return Err(error),
+                        }
+                    }
                 }
-            })?;
+            };
             // Convert every received SCM_RIGHTS entry to owned descriptors
             // before any validation can return. This ensures malformed frames,
             // unexpected control messages and MSG_CTRUNC all close descriptors
@@ -439,7 +474,12 @@ impl StoreAccessLock {
                 return Err(invalid_data("store-lock handoff frame is invalid"));
             }
             if received.bytes < HANDOFF_FRAME.len() {
-                read_exact_with_timeout(&mut stream, &mut frame[received.bytes..], timeout)?;
+                read_exact_with_deadline(
+                    &mut stream,
+                    &mut frame[received.bytes..],
+                    deadline,
+                    "store-lock handoff frame read timed out",
+                )?;
             }
             if &frame != HANDOFF_FRAME {
                 return Err(invalid_data("store-lock handoff frame is invalid"));
@@ -480,7 +520,12 @@ impl StoreAccessLock {
             {
                 std::process::exit(97);
             }
-            write_all_with_timeout(&mut stream, HANDOFF_ACK, timeout)?;
+            write_all_with_deadline(
+                &mut stream,
+                HANDOFF_ACK,
+                deadline,
+                "store-lock handoff acknowledgement write timed out",
+            )?;
             Ok(lock)
         })();
         if result.is_err() {
@@ -555,75 +600,109 @@ fn unsupported_store_access() -> io::Error {
 }
 
 #[cfg(target_os = "linux")]
-fn write_all_with_timeout(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandoffIoAction {
+    Retry,
+    TimedOut,
+    Propagate,
+}
+
+#[cfg(target_os = "linux")]
+fn classify_handoff_io_error(
+    kind: io::ErrorKind,
+    now: Instant,
+    deadline: Instant,
+) -> HandoffIoAction {
+    match kind {
+        io::ErrorKind::Interrupted if now < deadline => HandoffIoAction::Retry,
+        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
+            HandoffIoAction::TimedOut
+        }
+        _ => HandoffIoAction::Propagate,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn handoff_deadline(timeout: Duration) -> io::Result<Instant> {
+    Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "handoff timeout is too large"))
+}
+
+#[cfg(target_os = "linux")]
+fn remaining_until(deadline: Instant, timeout_message: &'static str) -> io::Result<Duration> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        Err(io::Error::new(io::ErrorKind::TimedOut, timeout_message))
+    } else {
+        Ok(remaining)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn write_all_with_deadline(
     stream: &mut UnixStream,
     buffer: &[u8],
-    timeout: Duration,
+    deadline: Instant,
+    timeout_message: &'static str,
 ) -> io::Result<()> {
     let previous_timeout = stream.write_timeout()?;
-    stream.set_write_timeout(Some(timeout))?;
-    let result = stream.write_all(buffer).map_err(|error| {
-        if matches!(
-            error.kind(),
-            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-        ) {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                "store-lock handoff acknowledgement write timed out",
-            )
-        } else {
-            error
+    let mut offset = 0;
+    let result = (|| {
+        while offset < buffer.len() {
+            let remaining = remaining_until(deadline, timeout_message)?;
+            stream.set_write_timeout(Some(remaining))?;
+            match stream.write(&buffer[offset..]) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "store-lock handoff acknowledgement write was incomplete",
+                    ));
+                }
+                Ok(written) => offset += written,
+                Err(error) => {
+                    match classify_handoff_io_error(error.kind(), Instant::now(), deadline) {
+                        HandoffIoAction::Retry => continue,
+                        HandoffIoAction::TimedOut => {
+                            return Err(io::Error::new(io::ErrorKind::TimedOut, timeout_message));
+                        }
+                        HandoffIoAction::Propagate => return Err(error),
+                    }
+                }
+            }
         }
-    });
+        Ok(())
+    })();
     let restore_result = stream.set_write_timeout(previous_timeout);
     result?;
     restore_result
 }
 
 #[cfg(target_os = "linux")]
-fn read_exact_with_timeout(
+fn read_exact_with_deadline(
     stream: &mut UnixStream,
     buffer: &mut [u8],
-    timeout: Duration,
+    deadline: Instant,
+    timeout_message: &'static str,
 ) -> io::Result<()> {
     let previous_timeout = stream.read_timeout()?;
-    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "handoff timeout is too large")
-    })?;
     let mut offset = 0;
     let result = (|| {
         while offset < buffer.len() {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "store-lock handoff acknowledgement timed out",
-                ));
-            }
+            let remaining = remaining_until(deadline, timeout_message)?;
             stream.set_read_timeout(Some(remaining))?;
             match stream.read(&mut buffer[offset..]) {
                 Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
                 Ok(read) => offset += read,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
-                    ) && Instant::now() < deadline =>
-                {
-                    continue;
+                Err(error) => {
+                    match classify_handoff_io_error(error.kind(), Instant::now(), deadline) {
+                        HandoffIoAction::Retry => continue,
+                        HandoffIoAction::TimedOut => {
+                            return Err(io::Error::new(io::ErrorKind::TimedOut, timeout_message));
+                        }
+                        HandoffIoAction::Propagate => return Err(error),
+                    }
                 }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-                    ) =>
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "store-lock handoff acknowledgement timed out",
-                    ));
-                }
-                Err(error) => return Err(error),
             }
         }
         Ok(())
@@ -789,7 +868,10 @@ mod tests {
         time::Instant,
     };
 
-    use super::{LOCK_FILE, StoreAccessLock, serialize_fork_sensitive_lock_test};
+    use super::{
+        HANDOFF_FRAME, HandoffIoAction, LOCK_FILE, StoreAccessLock, classify_handoff_io_error,
+        remaining_until, serialize_fork_sensitive_lock_test,
+    };
     #[cfg(target_os = "linux")]
     use rustix::net::{
         RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
@@ -1276,13 +1358,103 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn handoff_io_error_classification_retries_interrupted_only_before_deadline() -> io::Result<()>
+    {
+        let deadline = Instant::now();
+        let before = deadline
+            .checked_sub(Duration::from_millis(1))
+            .ok_or_else(|| io::Error::other("deadline had no preceding instant"))?;
+        let after = deadline + Duration::from_millis(1);
+
+        assert_eq!(
+            classify_handoff_io_error(io::ErrorKind::Interrupted, before, deadline),
+            HandoffIoAction::Retry
+        );
+        assert_eq!(
+            classify_handoff_io_error(io::ErrorKind::Interrupted, deadline, deadline),
+            HandoffIoAction::TimedOut
+        );
+        assert_eq!(
+            classify_handoff_io_error(io::ErrorKind::Interrupted, after, deadline),
+            HandoffIoAction::TimedOut
+        );
+        assert_eq!(
+            classify_handoff_io_error(io::ErrorKind::WouldBlock, before, deadline),
+            HandoffIoAction::TimedOut
+        );
+        assert_eq!(
+            classify_handoff_io_error(io::ErrorKind::TimedOut, before, deadline),
+            HandoffIoAction::TimedOut
+        );
+        assert_eq!(
+            classify_handoff_io_error(io::ErrorKind::ConnectionReset, before, deadline),
+            HandoffIoAction::Propagate
+        );
+
+        let error = match remaining_until(deadline, "test timeout") {
+            Ok(_) => return Err(io::Error::other("an expired deadline must time out")),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(error.to_string(), "test timeout");
+        assert!(remaining_until(Instant::now() + Duration::from_secs(1), "test timeout").is_ok());
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn handoff_partial_frame_stall_uses_single_deadline() -> io::Result<()> {
+        let _fork_sensitive = serialize_fork_sensitive_lock_test();
+        let root = TestDir::new()?;
+        let data_dir = root.0.join("data");
+        let lock = StoreAccessLock::acquire(&data_dir)?;
+        let (sender, receiver) = UnixStream::pair()?;
+        let mut writer = sender.try_clone()?;
+        let writer = std::thread::spawn(move || -> io::Result<()> {
+            std::thread::sleep(Duration::from_millis(800));
+            writer.write_all(&HANDOFF_FRAME[..4])
+        });
+
+        let started = Instant::now();
+        let error = match StoreAccessLock::receive_handoff(receiver, Duration::from_millis(1_200)) {
+            Ok((received, _)) => {
+                drop(received);
+                return Err(io::Error::other("partial stalled handoff was accepted"));
+            }
+            Err(error) => error,
+        };
+        let elapsed = started.elapsed();
+        writer
+            .join()
+            .map_err(|_| io::Error::other("partial-frame writer panicked"))??;
+        drop(sender);
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(
+            elapsed >= Duration::from_millis(700),
+            "partial-frame timeout fired too early: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(1_600),
+            "partial-frame stall exceeded the single handoff deadline: {elapsed:?}"
+        );
+        assert!(matches!(
+            StoreAccessLock::acquire(&data_dir),
+            Err(ref error) if error.kind() == io::ErrorKind::WouldBlock
+        ));
+        drop(lock);
+        let _reacquired = StoreAccessLock::acquire(&data_dir)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn handoff_receiver_timeout_is_reported_as_timed_out() -> io::Result<()> {
         let _fork_sensitive = serialize_fork_sensitive_lock_test();
         let root = TestDir::new()?;
         let data_dir = root.0.join("data");
         let lock = StoreAccessLock::acquire(&data_dir)?;
         let (_sender, receiver) = UnixStream::pair()?;
-        let error = match StoreAccessLock::receive_handoff(receiver, Duration::from_millis(10)) {
+        let error = match StoreAccessLock::receive_handoff(receiver, Duration::from_millis(100)) {
             Ok((lock, _)) => {
                 drop(lock);
                 return Err(io::Error::other("empty handoff was accepted"));
