@@ -86,20 +86,23 @@ executable contexts:
   repository files;
 - Python AST imports, Python heredoc imports passed to a Python command, and
   explicit Python path/string data references outside message/assertion calls;
-- chained Python `Path(...) / "literal" / "file"` expressions resolved against
-  repository entries, including `spec_from_file_location`/`exec_module`
-  loaders;
+- chained Python `Path(...) / "literal" / "file"` expressions whose left
+  operand is a path expression and whose relative suffix exactly matches a
+  repository entry (including filenames with spaces and
+  `spec_from_file_location`/`exec_module` loaders);
 - simple shell command strings passed directly to Python execution calls such
-  as `subprocess.run(..., shell=True)`, `os.system`, and `os.popen`, parsed
-  with the same shell rules as shell scripts.
+  as `subprocess.run(..., shell=True)`, `os.system`, and `os.popen` (including
+  keyword `args`/`cmd`/`command` and import aliases), parsed with the same
+  shell rules as shell scripts.
 
 The derivation deliberately does not expand:
 
 - bare directory mentions into every file below the directory;
 - comments, inline comments, docstrings, or `echo`/`printf`/`logger`/`print`
   output and `assert`/log messages;
-- `grep`-only content checks, `bash -n` syntax checks, or paths whose concrete
-  filename cannot be resolved statically;
+- `grep`-only content checks, `bash -n` syntax checks, absolute path
+  expressions, non-path `/` expressions, or paths whose concrete filename
+  cannot be resolved statically;
 - prose strings containing whitespace outside explicit Python execution-call
   command arguments.
 
