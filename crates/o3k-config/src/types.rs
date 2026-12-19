@@ -80,6 +80,9 @@ pub struct Config {
     pub cellhv_client_certificate: Option<PathBuf>,
     pub cellhv_client_key: Option<PathBuf>,
     pub compute_control_addr: SocketAddr,
+    /// Dedicated, non-public-by-default Prometheus `/metrics` listener. `None`
+    /// disables the listener; when configured it must bind to loopback.
+    pub metrics_listen_addr: Option<SocketAddr>,
     pub compute_server_certificate: Option<PathBuf>,
     pub compute_server_private_key: Option<PathBuf>,
     pub compute_client_ca: Option<PathBuf>,
@@ -116,6 +119,7 @@ impl fmt::Debug for Config {
             .field("cellhv_client_certificate", &self.cellhv_client_certificate)
             .field("cellhv_client_key", &"<redacted>")
             .field("compute_control_addr", &self.compute_control_addr)
+            .field("metrics_listen_addr", &self.metrics_listen_addr)
             .field(
                 "compute_server_certificate",
                 &self.compute_server_certificate,

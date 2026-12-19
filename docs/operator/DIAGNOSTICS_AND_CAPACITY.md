@@ -152,8 +152,11 @@ The current diagnostics projection does not provide:
 
 - tenant-facing or project-scoped health;
 - mutation, provider administration, shell access, or arbitrary RPC/log access;
-- a Prometheus `/metrics` endpoint, OTLP export, or a claim of complete metrics
-  coverage;
+- a Prometheus `/metrics` endpoint enabled by default, OTLP export, or a claim
+  of complete metrics coverage. A bounded `/metrics` surface proposed in
+  ADR-0199 / SPEC-0053 (pending human approval) is disabled by default,
+  loopback-only when configured via `O3K_METRICS_LISTEN_ADDR` /
+  `--metrics-listen-addr`, and covers only the declared bounded families;
 - a support bundle or unbounded infrastructure scan;
 - backup/restore, PKI lifecycle, upgrade/rollback, or disaster-recovery status;
 - workload, VM, storage, network, Ceph, quota, or external-cloud health claims;

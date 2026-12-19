@@ -27,6 +27,7 @@ o3k-console = { path = "../../crates/o3k-console" }
 o3k-dhcp = { path = "../../crates/o3k-dhcp" }
 o3k-host-command = { path = "../../crates/o3k-host-command" }
 o3k-libvirt = { path = "../../crates/o3k-libvirt" }
+o3k-metrics = { path = "../../crates/o3k-metrics" }
 o3k-network = { path = "../../crates/o3k-network" }
 o3k-provider = { path = "../../crates/o3k-provider" }
 o3k-provider-contract = { path = "../../crates/o3k-provider-contract" }

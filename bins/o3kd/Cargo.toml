@@ -27,6 +27,7 @@ o3k-config = { path = "../../crates/o3k-config" }
 o3k-identity = { path = "../../crates/o3k-identity" }
 o3k-image = { path = "../../crates/o3k-image" }
 o3k-kernel = { path = "../../crates/o3k-kernel" }
+o3k-metrics = { path = "../../crates/o3k-metrics" }
 o3k-native-api = { path = "../../crates/o3k-native-api" }
 o3k-provider = { path = "../../crates/o3k-provider" }
 o3k-reconciler = { path = "../../crates/o3k-reconciler" }

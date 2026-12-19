@@ -67,7 +67,7 @@ pub use coordination::{
 };
 pub use postgres::PostgresStore;
 pub use reusable_policy::CanonicalPolicyRepository;
-pub use unified::O3kStore;
+pub use unified::{O3kStore, StorePoolMetrics};
 
 // Re-exports from domain/ and port/ sub-modules
 pub use domain::error::StoreError;

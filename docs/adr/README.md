@@ -208,6 +208,7 @@ governance decisions require human approval before `Accepted`.
 - [ADR-0196](ADR-0196-owner-directed-ea-security-review-gate-removal.md) (owner-directed removal of the separate EA independent security-review prerequisite; protected review, evidence, and owner release GO remain)
 - [ADR-0197](ADR-0197-libvirt-guest-cpu-and-machine-abi.md) (proposed and non-normative pending acceptance; explicit libvirt guest CPU and versioned q35 machine ABI; real-host boot evidence remains gated)
 - [ADR-0198](ADR-0198-bounded-host-command-baseline-and-network-tool-batching.md) (proposed bounded host-command baseline and network-tool batching decision; local fake-harness evidence only, no netlink implementation or datacenter claim)
+- [ADR-0199](ADR-0199-proposed-bounded-o3kd-process-metrics-surface.md) (proposed bounded O3K process metrics surface; local implementation baseline, non-normative pending human approval)
 
 ## Required audit
 

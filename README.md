@@ -182,7 +182,7 @@ current gaps are:
 | E2D-08 | BLOCKER-to-DC-scale | The historical P11 v2 Linux/Geneve/WireGuard fabric is a bounded edge reference provider, not datacenter-scale fabric evidence; the accepted v3 VXLAN/HER successor is not yet runtime evidence. |
 | E2D-09 | HIGH | Drain exists, but mature workload mobility/relocation/live migration/fenced evacuation and storage movement remain unproven. |
 | E2D-10 | BLOCKER-to-DC-scale | Multi-controller leases/fencing exist, but cells/shards/hierarchical work partitioning and large PostgreSQL/control-plane scale remain unproven. |
-| E2D-11 | HIGH | Operator diagnostics/capacity projection (SPEC-0045), durable audit (SPEC-0042), and metering (SPEC-0046) now exist; `o3kd` still lacks a declared metrics surface (no `/metrics`, no OTLP) and latency/lag/lease telemetry (P17). |
+| E2D-11 | HIGH | Operator diagnostics/capacity projection (SPEC-0045), durable audit (SPEC-0042), and metering (SPEC-0046) now exist. A bounded `o3kd` Prometheus `/metrics` surface is implemented as a proposed contract (ADR-0199/SPEC-0053, pending human approval): disabled by default, loopback-only, with bounded HTTP latency/status, reconciler duration/lag, operation, lease/fencing, database pool/probe, and agent-session signals. No OTLP exporter or complete telemetry model exists. |
 | E2D-12 | HIGH | Tested control-plane backup/restore tooling is incomplete; workload backup/DR is a separate future product profile. |
 | E2D-13 | BLOCKER-to-fast-adoption | Current installer/TestLab is not yet the production `init + select profile + authenticated block join` experience. |
 | E2D-14 | HIGH | mTLS enrollment is strong, but certificate/admin credential rotation/revocation/recovery is not yet fully implemented at fleet scale. |

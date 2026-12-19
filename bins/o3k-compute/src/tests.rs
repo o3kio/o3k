@@ -212,6 +212,21 @@ mod tests {
     }
 
     #[test]
+    fn compute_metrics_reports_ready_gauge_for_both_readiness_states() {
+        let metrics = o3k_metrics::Metrics::with_max_series(4);
+        let ready = render_compute_metrics(&metrics, true);
+        assert!(ready.contains("# HELP o3k_compute_ready "));
+        assert!(ready.contains("# TYPE o3k_compute_ready gauge"));
+        assert!(ready.contains("o3k_compute_ready{service=\"o3k-compute\"} 1"));
+        assert_eq!(metrics.series_count(), 1);
+
+        let not_ready = render_compute_metrics(&metrics, false);
+        assert!(not_ready.contains("o3k_compute_ready{service=\"o3k-compute\"} 0"));
+        assert_eq!(metrics.series_count(), 1);
+        assert_eq!(metrics.dropped_observations(), 0);
+    }
+
+    #[test]
     fn test_fault_pause_guard_accepts_only_positive_numeric_durations() {
         assert_eq!(test_fault_pause_ms_value(None), None);
         assert_eq!(test_fault_pause_ms_value(Some(String::new())), None);
