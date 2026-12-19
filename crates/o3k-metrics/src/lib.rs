@@ -165,13 +165,23 @@ impl Metrics {
         }
     }
 
-    fn normalize_labels(labels: &[(&str, &str)]) -> Labels {
-        let mut normalized: Labels = labels
-            .iter()
-            .map(|(name, value)| (bounded_label_value(name), bounded_label_value(value)))
-            .collect();
+    fn normalize_labels(labels: &[(&str, &str)]) -> Option<Labels> {
+        let mut normalized: Labels = Vec::with_capacity(labels.len());
+        for (name, value) in labels {
+            if !is_valid_label_name(name) {
+                return None;
+            }
+            normalized.push(((*name).to_owned(), bounded_label_value(value)));
+        }
         normalized.sort_by(|left, right| left.0.cmp(&right.0));
-        normalized
+        if normalized.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return None;
+        }
+        Some(normalized)
+    }
+
+    fn reject_invalid_observation(&self) {
+        self.dropped.fetch_add(1, Ordering::Relaxed);
     }
 
     fn ensure_definition(inner: &mut Inner, name: &str, def: FamilyDef) {
@@ -196,7 +206,10 @@ impl Metrics {
     }
 
     fn set_scalar(&self, name: &str, def: FamilyDef, labels: &[(&str, &str)], value: f64) {
-        let labels = Self::normalize_labels(labels);
+        let Some(labels) = Self::normalize_labels(labels) else {
+            self.reject_invalid_observation();
+            return;
+        };
         let mut inner = self.lock_inner();
         Self::ensure_definition(&mut inner, name, def);
         let Some(family) = self.allow_new_series(&mut inner, name, &labels) else {
@@ -218,7 +231,10 @@ impl Metrics {
     }
 
     fn add_counter(&self, name: &str, def: FamilyDef, labels: &[(&str, &str)], delta: f64) {
-        let labels = Self::normalize_labels(labels);
+        let Some(labels) = Self::normalize_labels(labels) else {
+            self.reject_invalid_observation();
+            return;
+        };
         let mut inner = self.lock_inner();
         Self::ensure_definition(&mut inner, name, def);
         let Some(family) = self.allow_new_series(&mut inner, name, &labels) else {
@@ -238,7 +254,10 @@ impl Metrics {
         labels: &[(&str, &str)],
         duration: Duration,
     ) {
-        let labels = Self::normalize_labels(labels);
+        let Some(labels) = Self::normalize_labels(labels) else {
+            self.reject_invalid_observation();
+            return;
+        };
         let mut inner = self.lock_inner();
         Self::ensure_definition(&mut inner, name, def);
         let Some(family) = self.allow_new_series(&mut inner, name, &labels) else {
@@ -306,74 +325,89 @@ impl Metrics {
 
     /// Initializes zero-valued series for a bounded reconciler name so the
     /// scrape exposes the family before the first scheduled pass completes.
+    /// Initialization is one registry critical section and never resets an
+    /// existing counter, histogram, or gauge value.
     pub fn init_reconciler(&self, service: &str, reconciler: &str) {
-        let run_labels = [
+        let Some(success_labels) = Self::normalize_labels(&[
             ("service", service),
             ("reconciler", reconciler),
             ("outcome", "success"),
-        ];
-        self.set_scalar(
-            "o3k_reconciler_runs_total",
-            FamilyDef {
-                help: "Total reconciler loop passes by bounded outcome.",
-                kind: MetricKind::Counter,
-                buckets: &[],
-            },
-            &run_labels,
-            0.0,
-        );
-        let error_labels = [
+        ]) else {
+            self.reject_invalid_observation();
+            return;
+        };
+        let Some(error_labels) = Self::normalize_labels(&[
             ("service", service),
             ("reconciler", reconciler),
             ("outcome", "error"),
-        ];
-        self.set_scalar(
+        ]) else {
+            self.reject_invalid_observation();
+            return;
+        };
+        let Some(loop_labels) =
+            Self::normalize_labels(&[("service", service), ("reconciler", reconciler)])
+        else {
+            self.reject_invalid_observation();
+            return;
+        };
+        let mut inner = self.lock_inner();
+        Self::ensure_definition(
+            &mut inner,
             "o3k_reconciler_runs_total",
             FamilyDef {
                 help: "Total reconciler loop passes by bounded outcome.",
                 kind: MetricKind::Counter,
                 buckets: &[],
             },
-            &error_labels,
-            0.0,
         );
-        let loop_labels = [("service", service), ("reconciler", reconciler)];
-        self.observe_histogram(
+        Self::ensure_definition(
+            &mut inner,
             "o3k_reconciler_duration_seconds",
             FamilyDef {
                 help: "Reconciler loop pass duration in seconds.",
                 kind: MetricKind::Histogram,
                 buckets: RECONCILER_DURATION_BUCKETS,
             },
-            &loop_labels,
-            Duration::ZERO,
         );
-        // Reset the initialization observation so counters/histograms start
-        // at zero; observing zero duration above creates the series and then
-        // this replaces the histogram with a zero sample.
-        {
-            let labels = Self::normalize_labels(&loop_labels);
-            let mut inner = self.lock_inner();
-            if let Some(family) = inner.series.get_mut("o3k_reconciler_duration_seconds")
-                && let Some(SeriesValue::Histogram(histogram)) = family.get_mut(&labels)
-            {
-                for bucket in &mut histogram.buckets {
-                    *bucket = 0;
-                }
-                histogram.sum = 0.0;
-                histogram.count = 0;
-            }
-        }
-        self.set_scalar(
+        Self::ensure_definition(
+            &mut inner,
             "o3k_reconciler_lag_seconds",
             FamilyDef {
                 help: "Last observed reconciler scheduling lag in seconds.",
                 kind: MetricKind::Gauge,
                 buckets: &[],
             },
-            &loop_labels,
-            0.0,
         );
+        if let Some(family) =
+            self.allow_new_series(&mut inner, "o3k_reconciler_runs_total", &success_labels)
+        {
+            family
+                .entry(success_labels)
+                .or_insert(SeriesValue::Counter(0.0));
+        }
+        if let Some(family) =
+            self.allow_new_series(&mut inner, "o3k_reconciler_runs_total", &error_labels)
+        {
+            family
+                .entry(error_labels)
+                .or_insert(SeriesValue::Counter(0.0));
+        }
+        if let Some(family) =
+            self.allow_new_series(&mut inner, "o3k_reconciler_duration_seconds", &loop_labels)
+        {
+            family.entry(loop_labels.clone()).or_insert_with(|| {
+                SeriesValue::Histogram(HistogramValue {
+                    buckets: vec![0; RECONCILER_DURATION_BUCKETS.len()],
+                    sum: 0.0,
+                    count: 0,
+                })
+            });
+        }
+        if let Some(family) =
+            self.allow_new_series(&mut inner, "o3k_reconciler_lag_seconds", &loop_labels)
+        {
+            family.entry(loop_labels).or_insert(SeriesValue::Gauge(0.0));
+        }
     }
 
     /// Records one completed reconciler loop pass.
@@ -472,6 +506,35 @@ impl Metrics {
                 buckets: &[],
             },
             &[("service", service), ("kind", kind), ("reason", reason)],
+        );
+    }
+
+    /// Counts one local workflow-lease guard rejection caused by quiescence,
+    /// contention, lock availability, or uncertain renewal/release state.
+    pub fn record_lease_guard_rejection(&self, service: &str, kind: &str, reason: &str) {
+        self.increment_counter(
+            "o3k_lease_guard_rejections_total",
+            FamilyDef {
+                help: "Total operations rejected locally by a bounded lease guard before mutation.",
+                kind: MetricKind::Counter,
+                buckets: &[],
+            },
+            &[("service", service), ("kind", kind), ("reason", reason)],
+        );
+    }
+
+    /// Counts one bounded metrics sampler failure. Callers retain the last
+    /// successful gauge values instead of overwriting them with fabricated
+    /// zeros when sampling fails.
+    pub fn record_sampler_error(&self, service: &str, sampler: &str) {
+        self.increment_counter(
+            "o3k_metrics_sampler_errors_total",
+            FamilyDef {
+                help: "Total bounded metrics sampler sample failures.",
+                kind: MetricKind::Counter,
+                buckets: &[],
+            },
+            &[("service", service), ("sampler", sampler)],
         );
     }
 
@@ -675,6 +738,17 @@ fn escape_label_value(value: &str) -> String {
     escaped
 }
 
+fn is_valid_label_name(name: &str) -> bool {
+    let mut characters = name.chars();
+    let Some(first) = characters.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
 fn bounded_label_value(value: &str) -> String {
     let mut sanitized = String::new();
     for character in value.chars() {
@@ -792,5 +866,84 @@ mod tests {
         let rendered = metrics.render();
         assert!(rendered.contains("label=\"value\\\"with\\\\escape_and-newline\""));
         assert_eq!(escape_label_value("a\"b\\c\nd"), "a\\\"b\\\\c\\nd");
+    }
+
+    #[test]
+    fn reinitializing_reconciler_preserves_existing_counters_histograms_and_lag() {
+        let metrics = Metrics::new();
+        metrics.init_reconciler("o3k-compute", "attachment");
+        metrics.record_reconciler_run(
+            "o3k-compute",
+            "attachment",
+            "success",
+            Duration::from_millis(50),
+            Duration::from_millis(7),
+        );
+        metrics.init_reconciler("o3k-compute", "attachment");
+        let rendered = metrics.render();
+        assert!(
+            rendered.contains(
+                "o3k_reconciler_runs_total{outcome=\"success\",reconciler=\"attachment\",service=\"o3k-compute\"} 1"
+            ),
+            "re-init reset counter: {rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "o3k_reconciler_duration_seconds_count{reconciler=\"attachment\",service=\"o3k-compute\"} 1"
+            ),
+            "re-init reset histogram: {rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "o3k_reconciler_lag_seconds{reconciler=\"attachment\",service=\"o3k-compute\"} 0.007"
+            ),
+            "re-init reset lag gauge: {rendered}"
+        );
+    }
+
+    #[test]
+    fn malformed_or_duplicate_label_names_are_dropped_and_counted() {
+        let metrics = Metrics::new();
+        metrics.set_gauge(
+            "o3k_test_gauge",
+            "Test gauge.",
+            1.0,
+            &[("valid_name", "kept")],
+        );
+        assert_eq!(metrics.series_count(), 1);
+        assert_eq!(metrics.dropped_observations(), 0);
+
+        for invalid in [
+            &[("bad-name", "x")][..],
+            &[("9starts_with_digit", "x")][..],
+            &[("", "x")][..],
+            &[("has space", "x")][..],
+            &[("duplicate", "a"), ("duplicate", "b")][..],
+        ] {
+            metrics.set_gauge("o3k_test_gauge", "Test gauge.", 2.0, invalid);
+        }
+        assert_eq!(metrics.series_count(), 1);
+        assert_eq!(metrics.dropped_observations(), 5);
+        let rendered = metrics.render();
+        assert!(rendered.contains("valid_name=\"kept\""));
+        assert!(!rendered.contains("bad-name"));
+        assert!(!rendered.contains("duplicate"));
+        assert!(rendered.contains(&format!("{DROPPED_METRIC} 5")));
+    }
+
+    #[test]
+    fn records_lease_guard_rejections_and_sampler_errors() {
+        let metrics = Metrics::new();
+        metrics.record_lease_guard_rejection("o3kd", "storage_workflow", "quiescing");
+        metrics.record_sampler_error("o3kd", "operation_state_counts");
+        let rendered = metrics.render();
+        assert!(rendered.contains("# TYPE o3k_lease_guard_rejections_total counter"));
+        assert!(rendered.contains(
+            "o3k_lease_guard_rejections_total{kind=\"storage_workflow\",reason=\"quiescing\",service=\"o3kd\"} 1"
+        ));
+        assert!(rendered.contains("# TYPE o3k_metrics_sampler_errors_total counter"));
+        assert!(rendered.contains(
+            "o3k_metrics_sampler_errors_total{sampler=\"operation_state_counts\",service=\"o3kd\"} 1"
+        ));
     }
 }

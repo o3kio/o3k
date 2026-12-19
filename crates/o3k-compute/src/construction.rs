@@ -10,6 +10,17 @@ use o3k_store::server_state_to_storage;
 
 const ORPHAN_REPAIR_LEASE_TTL_SECS: u64 = 60;
 
+/// Scheduling lag is measured from the tick's scheduled deadline, not from
+/// when the previous pass ended. A healthy loop whose pass finishes before the
+/// deadline waits until that deadline and reports near-zero lag; a pass that
+/// overruns the deadline reports the accumulated lateness.
+fn scheduling_lag(
+    scheduled_deadline: tokio::time::Instant,
+    observed_at: tokio::time::Instant,
+) -> Duration {
+    observed_at.saturating_duration_since(scheduled_deadline)
+}
+
 impl ComputeService {
     /// Publish mandatory control-plane evidence before acknowledging an
     /// authenticated mutation/action. Legacy synchronous sinks fail closed;
@@ -973,9 +984,8 @@ impl ComputeService {
             let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
             interval.tick().await;
             loop {
-                let wait_started = std::time::Instant::now();
-                interval.tick().await;
-                let lag = wait_started.elapsed();
+                let scheduled_tick = interval.tick().await;
+                let lag = scheduling_lag(scheduled_tick, tokio::time::Instant::now());
                 let pass_started = std::time::Instant::now();
                 let mut success = true;
                 if let Some((coordination, controller_id, controller_epoch)) = &service.coordination
@@ -1061,9 +1071,8 @@ impl ComputeService {
             let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
             interval.tick().await;
             loop {
-                let wait_started = std::time::Instant::now();
-                interval.tick().await;
-                let lag = wait_started.elapsed();
+                let scheduled_tick = interval.tick().await;
+                let lag = scheduling_lag(scheduled_tick, tokio::time::Instant::now());
                 let pass_started = std::time::Instant::now();
                 tracing::debug!("create convergence sweep tick");
                 let success = match service.drive_all_create_convergence().await {
@@ -1181,9 +1190,8 @@ impl ComputeService {
             let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
             interval.tick().await;
             loop {
-                let wait_started = std::time::Instant::now();
-                interval.tick().await;
-                let lag = wait_started.elapsed();
+                let scheduled_tick = interval.tick().await;
+                let lag = scheduling_lag(scheduled_tick, tokio::time::Instant::now());
                 let pass_started = std::time::Instant::now();
                 let success = match service.drive_all_lifecycle_convergence().await {
                     Ok(()) => true,
@@ -1226,9 +1234,8 @@ impl ComputeService {
             // is one complete cadence after the controller is ready.
             interval.tick().await;
             loop {
-                let wait_started = std::time::Instant::now();
-                interval.tick().await;
-                let lag = wait_started.elapsed();
+                let scheduled_tick = interval.tick().await;
+                let lag = scheduling_lag(scheduled_tick, tokio::time::Instant::now());
                 let pass_started = std::time::Instant::now();
                 tracing::debug!(
                     event = "orphan_repair_tick",
@@ -1860,5 +1867,39 @@ impl ComputeService {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod metrics_lag_tests {
+    use super::scheduling_lag;
+    use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn healthy_reconciler_tick_does_not_report_full_interval_lag() {
+        let period = Duration::from_secs(10);
+        let mut interval = tokio::time::interval(period);
+        let first_tick = interval.tick().await;
+        assert!(
+            first_tick <= tokio::time::Instant::now(),
+            "first interval tick must be immediate"
+        );
+
+        tokio::time::advance(period).await;
+        let healthy_deadline = interval.tick().await;
+        let healthy_lag = scheduling_lag(healthy_deadline, tokio::time::Instant::now());
+        assert!(
+            healthy_lag < period,
+            "healthy tick must not report the full cadence as lag: {healthy_lag:?}"
+        );
+        assert_eq!(healthy_lag, Duration::ZERO);
+
+        // Advance 23s past the next deadline (t=20s, now t=33s) to model a
+        // pass overrun. Burst returns the missed scheduled deadline (20s), so
+        // lag reports accumulated lateness (13s), not the 10s cadence.
+        tokio::time::advance(Duration::from_secs(23)).await;
+        let late_deadline = interval.tick().await;
+        let late_lag = scheduling_lag(late_deadline, tokio::time::Instant::now());
+        assert_eq!(late_lag, Duration::from_secs(13));
     }
 }

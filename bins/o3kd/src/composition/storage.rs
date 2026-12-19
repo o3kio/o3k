@@ -716,6 +716,12 @@ impl LocalStorageFence {
             metrics.record_fencing_rejection("o3kd", "storage_workflow", reason);
         }
     }
+
+    fn record_guard_rejection(&self, reason: &'static str) {
+        if let Some(metrics) = &self.metrics {
+            metrics.record_lease_guard_rejection("o3kd", "storage_workflow", reason);
+        }
+    }
 }
 
 #[async_trait]
@@ -731,14 +737,14 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
             );
         }
         if self.quiescing.load(Ordering::Acquire) {
-            self.record_fencing_rejection("quiescing");
+            self.record_guard_rejection("quiescing");
             return Err(
                 o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
             );
         }
         let mut attempt = self.attempt.lock().await;
         if attempt.is_some() || self.quiescing.load(Ordering::Acquire) {
-            self.record_fencing_rejection("attempt_in_use");
+            self.record_guard_rejection("attempt_in_use");
             return Err(
                 o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
             );
@@ -753,11 +759,11 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
             .write(true)
             .open(&self.execution_lock_path)
             .map_err(|_| {
-                self.record_fencing_rejection("execution_lock_unavailable");
+                self.record_guard_rejection("execution_lock_unavailable");
                 o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence
             })?;
         flock(&execution_lock, FlockOperation::NonBlockingLockExclusive).map_err(|_| {
-            self.record_fencing_rejection("execution_lock_unavailable");
+            self.record_guard_rejection("execution_lock_unavailable");
             o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence
         })?;
         *attempt = Some(StorageLeaseAttempt {
@@ -809,7 +815,7 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
         if self.quiescing.load(Ordering::Acquire) {
             // `end` owns the recorded release; no best-effort release can
             // disappear here if quiescence races acquisition.
-            self.record_fencing_rejection("quiescing");
+            self.record_guard_rejection("quiescing");
             return Err(
                 o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
             );
@@ -870,7 +876,7 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
             );
         }
         if self.quiescing.load(Ordering::Acquire) {
-            self.record_fencing_rejection("quiescing");
+            self.record_guard_rejection("quiescing");
             return Err(
                 o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
             );
@@ -880,7 +886,7 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
         // cannot release the lease concurrently with this assertion.
         let attempt = self.attempt.lock().await;
         if self.quiescing.load(Ordering::Acquire) {
-            self.record_fencing_rejection("quiescing");
+            self.record_guard_rejection("quiescing");
             return Err(
                 o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
             );
@@ -911,7 +917,7 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
                     attempt.valid.store(false, Ordering::Release);
                 }
                 self.record_lease_loss("assert_renewal_failed");
-                self.record_fencing_rejection("renewal_failed");
+                self.record_guard_rejection("renewal_failed");
                 Err(o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence)
             }
         }
@@ -930,7 +936,7 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
         let Ok(mut attempt_slot) =
             tokio::time::timeout(STORAGE_RENEWAL_STOP_DEADLINE, self.attempt.lock()).await
         else {
-            self.record_fencing_rejection("attempt_lock_timeout");
+            self.record_guard_rejection("attempt_lock_timeout");
             return Err(
                 o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
             );
@@ -939,7 +945,11 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
             return Ok(());
         };
         if attempt.renewal_failed || attempt.acquisition_pending {
-            self.record_fencing_rejection("renewal_failed");
+            self.record_guard_rejection(if attempt.acquisition_pending {
+                "acquisition_pending"
+            } else {
+                "renewal_failed"
+            });
             return Err(
                 o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
             );
@@ -954,14 +964,14 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
                 Ok(Err(_)) => {
                     attempt.renewal = None;
                     attempt.renewal_failed = true;
-                    self.record_fencing_rejection("renewal_task_failed");
+                    self.record_guard_rejection("renewal_task_failed");
                     return Err(o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence);
                 }
                 Err(_) => {
                     // Keep the join handle in the attempt if this future is
                     // cancelled or times out. Dropping it would detach the
                     // renewal task while releasing the execution lock.
-                    self.record_fencing_rejection("renewal_stop_timeout");
+                    self.record_guard_rejection("renewal_stop_timeout");
                     return Err(
                         o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
                     );
@@ -1016,7 +1026,7 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
                     }
                     Ok(Ok(Some(_))) | Ok(Err(_)) | Err(_) => {
                         self.record_lease_loss("release_unconfirmed");
-                        self.record_fencing_rejection("release_unconfirmed");
+                        self.record_guard_rejection("release_unconfirmed");
                         Err(
                             o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
                         )
@@ -2559,9 +2569,15 @@ mod storage_lease_drain_tests {
         );
         assert!(
             rendered.contains(
-                "o3k_fencing_rejections_total{kind=\"storage_workflow\",reason=\"release_unconfirmed\",service=\"o3kd\"} 1"
+                "o3k_lease_guard_rejections_total{kind=\"storage_workflow\",reason=\"release_unconfirmed\",service=\"o3kd\"} 1"
             ),
-            "missing release-unconfirmed fencing rejection: {rendered}"
+            "missing release-unconfirmed lease guard rejection: {rendered}"
+        );
+        assert!(
+            !rendered.contains(
+                "o3k_fencing_rejections_total{kind=\"storage_workflow\",reason=\"release_unconfirmed\",service=\"o3kd\"}"
+            ),
+            "local release failure must not be counted as a fencing rejection: {rendered}"
         );
 
         sqlx::query("DROP TRIGGER block_storage_lease_release")
@@ -2569,6 +2585,18 @@ mod storage_lease_drain_tests {
             .await?;
         drop(connection);
         fence.end(1).await?;
+        fence
+            .quiesce(Duration::from_secs(1))
+            .await
+            .map_err(|_| "storage fence quiesce timed out")?;
+        assert!(fence.begin(1).await.is_err());
+        let rendered = metrics.render();
+        assert!(
+            rendered.contains(
+                "o3k_lease_guard_rejections_total{kind=\"storage_workflow\",reason=\"quiescing\",service=\"o3kd\"} 1"
+            ),
+            "missing quiescing lease guard rejection: {rendered}"
+        );
         drop(fence);
         std::fs::remove_dir_all(root)?;
         Ok(())

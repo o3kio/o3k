@@ -2522,36 +2522,55 @@ fn spawn_metrics_sampler(
                     .is_ok_and(|result| result.is_ok());
             metrics.record_db_probe("o3kd", backend, probe_success, probe_started.elapsed());
 
-            let mut counts = [
-                ("pending", 0u64),
-                ("running", 0u64),
-                ("retryable", 0u64),
-                ("unknown_outcome", 0u64),
-            ];
-            if let Ok(operations) = store.operation_state_counts().await {
-                for (state, count) in operations {
-                    let label = match state {
-                        o3k_store::OperationState::Pending => "pending",
-                        o3k_store::OperationState::Running => "running",
-                        o3k_store::OperationState::Retryable => "retryable",
-                        o3k_store::OperationState::UnknownOutcome => "unknown_outcome",
-                        o3k_store::OperationState::Succeeded
-                        | o3k_store::OperationState::Failed => continue,
-                    };
-                    if let Some((_, slot)) = counts.iter_mut().find(|(name, _)| *name == label) {
-                        *slot = count;
-                    }
-                }
-            }
-            for (state, count) in counts {
-                metrics.set_operations_state("o3kd", state, count);
-            }
+            apply_operation_state_sample(&metrics, store.operation_state_counts().await);
 
             let sessions = registry.session_counts().await;
             metrics.set_agent_sessions("o3kd", "registered_node", sessions.registered_nodes);
             metrics.set_agent_sessions("o3kd", "active_connection", sessions.active_connections);
         }
     })
+}
+
+/// Applies one bounded operation-state sample. On a store error the gauge
+/// values are left untouched (retaining the last successful sample) and a
+/// bounded failure counter/log records that the gauges are stale; a failed
+/// query must never be reported as zero operations.
+fn apply_operation_state_sample(
+    metrics: &o3k_metrics::Metrics,
+    result: Result<Vec<(o3k_store::OperationState, u64)>, o3k_store::StoreError>,
+) {
+    let operations = match result {
+        Ok(operations) => operations,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "bounded metrics operation-state sample failed; retaining last successful operation gauges"
+            );
+            metrics.record_sampler_error("o3kd", "operation_state_counts");
+            return;
+        }
+    };
+    let mut counts = [
+        ("pending", 0u64),
+        ("running", 0u64),
+        ("retryable", 0u64),
+        ("unknown_outcome", 0u64),
+    ];
+    for (state, count) in operations {
+        let label = match state {
+            o3k_store::OperationState::Pending => "pending",
+            o3k_store::OperationState::Running => "running",
+            o3k_store::OperationState::Retryable => "retryable",
+            o3k_store::OperationState::UnknownOutcome => "unknown_outcome",
+            o3k_store::OperationState::Succeeded | o3k_store::OperationState::Failed => continue,
+        };
+        if let Some((_, slot)) = counts.iter_mut().find(|(name, _)| *name == label) {
+            *slot = count;
+        }
+    }
+    for (state, count) in counts {
+        metrics.set_operations_state("o3kd", state, count);
+    }
 }
 
 /// Spawns the periodic external-controller re-probe task for operator
@@ -2715,6 +2734,38 @@ mod tests {
         bootstrap.enrolled_agent_epochs = "{}".into();
         bootstrap.revoked_agents = r#"{"host-a":false}"#.into();
         assert!(durable_admission_metadata(&bootstrap).is_err());
+    }
+
+    #[test]
+    fn operation_state_sampler_retains_last_values_on_store_error() {
+        let metrics = o3k_metrics::Metrics::new();
+        super::apply_operation_state_sample(
+            &metrics,
+            Ok(vec![
+                (o3k_store::OperationState::Pending, 3),
+                (o3k_store::OperationState::UnknownOutcome, 2),
+            ]),
+        );
+        let first = metrics.render();
+        assert!(first.contains("o3k_operations{service=\"o3kd\",state=\"pending\"} 3"));
+        assert!(first.contains("o3k_operations{service=\"o3kd\",state=\"unknown_outcome\"} 2"));
+
+        super::apply_operation_state_sample(
+            &metrics,
+            Err(o3k_store::StoreError::OperationEnumerationUnavailable),
+        );
+        let after_error = metrics.render();
+        assert!(
+            after_error.contains("o3k_operations{service=\"o3kd\",state=\"pending\"} 3"),
+            "store error fabricated zero pending operations: {after_error}"
+        );
+        assert!(
+            after_error.contains("o3k_operations{service=\"o3kd\",state=\"unknown_outcome\"} 2"),
+            "store error fabricated zero unknown-outcome operations: {after_error}"
+        );
+        assert!(after_error.contains(
+            "o3k_metrics_sampler_errors_total{sampler=\"operation_state_counts\",service=\"o3kd\"} 1"
+        ));
     }
 
     #[derive(Clone, Default)]

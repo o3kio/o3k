@@ -1333,6 +1333,62 @@ mod tests {
     }
 
     #[test]
+    fn metrics_listener_supports_file_and_file_env_cli_precedence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = PathBuf::from(format!(
+            "/tmp/o3k-config-metrics-{}-{}.toml",
+            std::process::id(),
+            1
+        ));
+        fs::write(&path, "metrics_listen_addr = '127.0.0.1:9101'\n")?;
+        let from_file = Config::from_sources(
+            [
+                "o3kd".to_owned(),
+                "--config".to_owned(),
+                path.display().to_string(),
+            ],
+            Vec::new(),
+        )?;
+        assert_eq!(
+            from_file
+                .metrics_listen_addr
+                .map(|address| address.to_string()),
+            Some("127.0.0.1:9101".to_owned())
+        );
+        let env_overrides_file = Config::from_sources(
+            [
+                "o3kd".to_owned(),
+                "--config".to_owned(),
+                path.display().to_string(),
+            ],
+            env(&[("O3K_METRICS_LISTEN_ADDR", "127.0.0.1:9102")]),
+        )?;
+        assert_eq!(
+            env_overrides_file
+                .metrics_listen_addr
+                .map(|address| address.to_string()),
+            Some("127.0.0.1:9102".to_owned())
+        );
+        let cli_overrides_env_and_file = Config::from_sources(
+            [
+                "o3kd".to_owned(),
+                "--config".to_owned(),
+                path.display().to_string(),
+                "--metrics-listen-addr=127.0.0.1:9103".to_owned(),
+            ],
+            env(&[("O3K_METRICS_LISTEN_ADDR", "127.0.0.1:9102")]),
+        )?;
+        assert_eq!(
+            cli_overrides_env_and_file
+                .metrics_listen_addr
+                .map(|address| address.to_string()),
+            Some("127.0.0.1:9103".to_owned())
+        );
+        fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
     fn metrics_listener_rejects_non_loopback_and_invalid_addresses() {
         let non_loopback = Config::from_sources(
             [

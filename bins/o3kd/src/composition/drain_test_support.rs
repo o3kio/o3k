@@ -53,6 +53,7 @@ pub(super) struct ControlledCoordination {
     pub release: CallGate,
     pub session: CallGate,
     pub unknown_release: AtomicBool,
+    pub renew_error: AtomicBool,
 }
 impl ControlledCoordination {
     pub fn new(inner: Arc<dyn CoordinationRepository>) -> Arc<Self> {
@@ -63,6 +64,7 @@ impl ControlledCoordination {
             release: CallGate::default(),
             session: CallGate::default(),
             unknown_release: AtomicBool::new(false),
+            renew_error: AtomicBool::new(false),
         })
     }
 }
@@ -115,6 +117,9 @@ impl CoordinationRepository for ControlledCoordination {
         ttl: Duration,
     ) -> Result<bool, StoreError> {
         let _active = self.renew.enter().await;
+        if self.renew_error.load(Ordering::Acquire) {
+            return Err(StoreError::WriterDrainUnavailable);
+        }
         self.inner
             .renew_work_lease(key, id, epoch, token, ttl)
             .await

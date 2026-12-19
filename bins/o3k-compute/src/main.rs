@@ -125,6 +125,9 @@ struct HealthState {
     capabilities: proto::Capabilities,
     libvirt_ready: bool,
     libvirt_error: Option<String>,
+    /// Long-lived bounded registry; each scrape updates the readiness gauge
+    /// instead of allocating a new registry.
+    metrics: o3k_metrics::Metrics,
 }
 
 #[tokio::main]
@@ -332,6 +335,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         capabilities: config.capabilities.clone(),
         libvirt_ready,
         libvirt_error,
+        metrics: o3k_metrics::Metrics::with_max_series(4),
     };
     let health_server = axum::serve(TcpListener::bind(health_addr).await?, health_router(state));
     tokio::select! {
@@ -428,19 +432,22 @@ async fn readiness(State(state): State<HealthState>) -> impl IntoResponse {
     }
 }
 
-async fn metrics(State(state): State<HealthState>) -> impl IntoResponse {
-    let ready = state.agent.is_ready() && state.libvirt_ready;
-    let metrics = o3k_metrics::Metrics::with_max_series(4);
+fn render_compute_metrics(metrics: &o3k_metrics::Metrics, ready: bool) -> String {
     metrics.set_gauge(
         "o3k_compute_ready",
         "Whether the compute execution runtime is locally ready (1) or not (0).",
         if ready { 1.0 } else { 0.0 },
         &[("service", "o3k-compute")],
     );
+    metrics.render()
+}
+
+async fn metrics(State(state): State<HealthState>) -> impl IntoResponse {
+    let ready = state.agent.is_ready() && state.libvirt_ready;
     (
         StatusCode::OK,
         [(axum::http::header::CONTENT_TYPE, o3k_metrics::CONTENT_TYPE)],
-        metrics.render(),
+        render_compute_metrics(&state.metrics, ready),
     )
 }
 

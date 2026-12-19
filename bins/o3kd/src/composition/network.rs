@@ -708,26 +708,40 @@ impl AgentControlLeaseGuard {
     }
 
     async fn assert_current(&self) -> Result<(), o3k_network::NetworkDispatchError> {
-        if !self.valid.load(std::sync::atomic::Ordering::Acquire)
-            || !self
-                .coordination
-                .renew_work_lease(
-                    &self.work_key,
-                    &self.controller_id,
-                    &self.controller_epoch,
-                    self.fencing_token,
-                    NETWORK_AGENT_CONTROL_TTL,
-                )
-                .await
-                .map_err(|_| o3k_network::NetworkDispatchError::Unavailable)?
-        {
-            self.valid
-                .store(false, std::sync::atomic::Ordering::Release);
+        if !self.valid.load(std::sync::atomic::Ordering::Acquire) {
             self.tasks
                 .record_fencing_rejection("agent_control", "not_current");
             return Err(o3k_network::NetworkDispatchError::Unavailable);
         }
-        Ok(())
+        match self
+            .coordination
+            .renew_work_lease(
+                &self.work_key,
+                &self.controller_id,
+                &self.controller_epoch,
+                self.fencing_token,
+                NETWORK_AGENT_CONTROL_TTL,
+            )
+            .await
+        {
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                self.valid
+                    .store(false, std::sync::atomic::Ordering::Release);
+                self.tasks
+                    .record_fencing_rejection("agent_control", "renewal_rejected");
+                Err(o3k_network::NetworkDispatchError::Unavailable)
+            }
+            Err(_) => {
+                self.valid
+                    .store(false, std::sync::atomic::Ordering::Release);
+                self.tasks
+                    .record_lease_loss("agent_control", "assert_renewal_failed");
+                self.tasks
+                    .record_fencing_rejection("agent_control", "renewal_failed");
+                Err(o3k_network::NetworkDispatchError::Unavailable)
+            }
+        }
     }
 
     async fn close(&mut self) -> Result<(), o3k_network::NetworkDispatchError> {
@@ -891,7 +905,7 @@ impl RealmReconciliationLease {
                 .record_fencing_rejection("fabric_reconciliation", "lease_lost");
             return Err("Fabric realm reconciliation lease was lost".to_owned());
         }
-        let renewed = self
+        let renewed = match self
             .coordination
             .renew_work_lease(
                 &self.work_key,
@@ -901,7 +915,20 @@ impl RealmReconciliationLease {
                 FABRIC_REALM_LEASE_TTL,
             )
             .await
-            .map_err(|error| error.to_string())?;
+        {
+            Ok(renewed) => renewed,
+            Err(error) => {
+                self.valid
+                    .store(false, std::sync::atomic::Ordering::Release);
+                self.tasks
+                    .record_lease_loss("fabric_reconciliation", "assert_renewal_failed");
+                self.tasks
+                    .record_fencing_rejection("fabric_reconciliation", "renewal_failed");
+                return Err(format!(
+                    "Fabric realm reconciliation lease renewal failed: {error}"
+                ));
+            }
+        };
         if !renewed {
             self.valid
                 .store(false, std::sync::atomic::Ordering::Release);
@@ -973,7 +1000,7 @@ impl Drop for RealmReconciliationLease {
 
 #[cfg(test)]
 mod network_lease_drain_tests {
-    use super::{AgentControlLeaseGuard, NetworkLeaseTaskRegistry};
+    use super::{AgentControlLeaseGuard, NetworkLeaseTaskRegistry, RealmReconciliationLease};
     use o3k_store::CoordinationRepository;
     use sqlx::Connection;
     use std::time::Duration;
@@ -987,9 +1014,21 @@ mod network_lease_drain_tests {
         ),
         Box<dyn std::error::Error>,
     > {
+        controlled_guard_with_registry(NetworkLeaseTaskRegistry::default()).await
+    }
+
+    async fn controlled_guard_with_registry(
+        registry: NetworkLeaseTaskRegistry,
+    ) -> Result<
+        (
+            AgentControlLeaseGuard,
+            std::sync::Arc<super::super::drain_test_support::ControlledCoordination>,
+            NetworkLeaseTaskRegistry,
+        ),
+        Box<dyn std::error::Error>,
+    > {
         let store = std::sync::Arc::new(o3k_store::O3kStore::connect_sqlite_memory().await?);
         let coordination = super::super::drain_test_support::ControlledCoordination::new(store);
-        let registry = NetworkLeaseTaskRegistry::default();
         let id = o3k_store::ControllerId::new("controlled-network");
         let epoch = o3k_store::ControllerEpoch::new("epoch-1");
         let admission = registry.admit().map_err(std::io::Error::other)?;
@@ -1015,6 +1054,77 @@ mod network_lease_drain_tests {
             admission,
         );
         Ok((guard, coordination, registry))
+    }
+
+    #[tokio::test]
+    async fn synchronous_renewal_errors_record_lease_loss_and_fencing_metrics()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::Ordering;
+        let metrics = o3k_metrics::Metrics::new();
+        let registry = NetworkLeaseTaskRegistry::default().with_metrics(metrics.clone());
+        let (guard, coordination, registry) = controlled_guard_with_registry(registry).await?;
+        coordination.renew_error.store(true, Ordering::Release);
+        assert!(guard.assert_current().await.is_err());
+        let rendered = metrics.render();
+        assert!(
+            rendered.contains(
+                "o3k_lease_losses_total{kind=\"agent_control\",reason=\"assert_renewal_failed\",service=\"o3kd\"} 1"
+            ),
+            "missing agent-control renewal loss: {rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "o3k_fencing_rejections_total{kind=\"agent_control\",reason=\"renewal_failed\",service=\"o3kd\"} 1"
+            ),
+            "missing agent-control renewal fencing rejection: {rendered}"
+        );
+        drop(coordination);
+        drop(guard);
+        registry
+            .drain(Duration::from_secs(2))
+            .await
+            .map_err(std::io::Error::other)?;
+
+        let store = std::sync::Arc::new(o3k_store::O3kStore::connect_sqlite_memory().await?);
+        let coordination = super::super::drain_test_support::ControlledCoordination::new(store);
+        let realm_metrics = o3k_metrics::Metrics::new();
+        let realm_registry =
+            NetworkLeaseTaskRegistry::default().with_metrics(realm_metrics.clone());
+        let controller = o3k_network::NetworkControllerLease {
+            controller_id: "controlled-realm".into(),
+            controller_epoch: "epoch-1".into(),
+            fencing_token: 1,
+        };
+        let lease = RealmReconciliationLease::acquire(
+            realm_registry.clone(),
+            coordination.clone(),
+            &controller,
+            uuid::Uuid::now_v7(),
+        )
+        .await
+        .map_err(std::io::Error::other)?;
+        coordination.renew_error.store(true, Ordering::Release);
+        assert!(lease.assert_current().await.is_err());
+        let rendered = realm_metrics.render();
+        assert!(
+            rendered.contains(
+                "o3k_lease_losses_total{kind=\"fabric_reconciliation\",reason=\"assert_renewal_failed\",service=\"o3kd\"} 1"
+            ),
+            "missing fabric renewal loss: {rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "o3k_fencing_rejections_total{kind=\"fabric_reconciliation\",reason=\"renewal_failed\",service=\"o3kd\"} 1"
+            ),
+            "missing fabric renewal fencing rejection: {rendered}"
+        );
+        drop(coordination);
+        drop(lease);
+        realm_registry
+            .drain(Duration::from_secs(2))
+            .await
+            .map_err(std::io::Error::other)?;
+        Ok(())
     }
 
     #[tokio::test]

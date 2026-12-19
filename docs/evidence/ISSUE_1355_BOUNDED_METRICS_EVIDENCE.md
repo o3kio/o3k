@@ -29,25 +29,48 @@ All commands were run from the issue worktree on branch
 cargo fmt --all -- --check
 CARGO_BUILD_JOBS=2 cargo clippy -p o3k-metrics -p o3k-config -p o3k-api -p o3k-store -p o3k-compute-agent -p o3k-compute --all-targets --all-features -- -D warnings
 CARGO_BUILD_JOBS=2 cargo clippy -p o3kd -p o3k-compute-bin --all-targets --all-features -- -D warnings
+python3 scripts/validate-adr-index.py
+python3 scripts/check-architecture-boundaries.py
+python3 scripts/validate-current-release-claims.py
 CARGO_BUILD_JOBS=2 cargo test -p o3k-metrics -p o3k-config --all-features
 CARGO_BUILD_JOBS=2 cargo test -p o3k-api --lib --all-features http_metrics
 CARGO_BUILD_JOBS=2 cargo test -p o3k-store --lib operation_state_counts
+CARGO_BUILD_JOBS=2 cargo test -p o3k-compute --lib --all-features metrics_lag
+CARGO_BUILD_JOBS=2 cargo test -p o3k-compute-bin --all-features compute_metrics_reports
 CARGO_BUILD_JOBS=2 cargo test -p o3kd --lib --all-features storage_fence_metrics
+CARGO_BUILD_JOBS=2 cargo test -p o3kd --lib --all-features synchronous_renewal_errors_record
+CARGO_BUILD_JOBS=2 cargo test -p o3kd --lib --all-features operation_state_sampler_retains
 CARGO_BUILD_JOBS=2 cargo test -p o3kd --test bounded_metrics_process
 ```
 
 Observed results:
 
-- `o3k-metrics`: 4 passed; series-cap dropping, Prometheus HELP/TYPE/histogram
-  cumulative buckets, label escaping/scrubbing, and lease/fencing helpers.
-- `o3k-config`: 31 passed; `metrics_listen_addr` is disabled by default, accepts
-  loopback via env/CLI, and rejects non-loopback/invalid addresses.
+- `o3k-metrics`: 7 passed; series-cap dropping, Prometheus HELP/TYPE/histogram
+  cumulative buckets, label escaping/scrubbing, invalid/duplicate label-name
+  dropping, non-resetting reconciler re-initialization, and lease/fencing/guard/
+  sampler helpers.
+- `o3k-config`: 32 passed; `metrics_listen_addr` is disabled by default, accepts
+  loopback via file/env/CLI, enforces file < env < CLI precedence, and rejects
+  non-loopback/invalid addresses.
 - `o3k-api`: route-template/secret-redaction test passed; raw paths and bearer
   secrets are not exported and unmatched requests use the fixed `unmatched`
   label.
 - `o3k-store`: SQLite non-terminal operation-state grouping test passed.
-- `o3kd` storage fence metrics test passed; acquisition, failed-release loss,
-  and stale-epoch/release-unconfirmed fencing rejection labels were observed.
+- `o3k-compute`: paused-time reconciler lag test passed; a healthy tick reports
+  zero lag rather than the full interval, and an overrun tick reports accumulated
+  lateness from the scheduled deadline.
+- `o3k-compute-bin`: readiness metrics test passed; the long-lived bounded
+  registry reports `o3k_compute_ready` 1/0 with HELP/TYPE and one stable series.
+- `o3kd` storage fence metrics test passed; acquisition and stale-epoch fencing
+  rejection labels were observed, while local quiescing/release-unconfirmed
+  causes are counted in `o3k_lease_guard_rejections_total`, not the fencing
+  family.
+- `o3kd` synchronous renewal-error test passed for both agent-control and
+  fabric-reconciliation `assert_current` failure paths, recording lease-loss and
+  fencing-rejection labels.
+- `o3kd` operation-state sampler test passed; a store error retained the last
+  successful operation gauges and incremented
+  `o3k_metrics_sampler_errors_total` instead of fabricating zeros.
 - `bounded_metrics_process`: both tests passed. The real `o3kd` subprocess
   served the dedicated loopback `/metrics` listener with Prometheus text 0.0.4,
   did not expose `/metrics` on the public API router, exercised a fake-provider
@@ -70,19 +93,19 @@ Observed results:
 - Build profile/features: `cargo build` development profile, default features,
   unoptimized with debug information. These binary sizes are debug artifacts and
   are not a release or 50 MB control-plane claim.
-- Binary sizes:
-  - `target/debug/o3kd`: 627,860,960 bytes (599 MiB)
-  - `target/debug/o3k-compute-bin`: 337,651,072 bytes (322 MiB)
+- Binary sizes (after review fixes):
+  - `target/debug/o3kd`: 628,003,768 bytes (599 MiB)
+  - `target/debug/o3k-compute-bin`: 336,997,368 bytes (322 MiB)
 - Runtime method: started `target/debug/o3kd --provider fake` with a temporary
   SQLite data directory and loopback `--metrics-listen-addr`, waited for
   `/readyz`, scraped `/metrics`, waited one 5-second sampler interval, then
   sent SIGTERM and verified exit status 0. RMS was sampled from
   `/proc/<pid>/status` (`VmRSS`/`VmHWM`).
 - Observed `o3kd` process values:
-  - after readiness, before scrape: `VmRSS`/`VmHWM` 109,756 KiB
-  - after one `/metrics` scrape: `VmRSS`/`VmHWM` 110,048 KiB
-  - after one sampler interval and scrape: `VmRSS`/`VmHWM` 112,036 KiB
-  - scrape size 11,577 bytes; 107 non-comment sample lines; exit status 0.
+  - after readiness, before scrape: `VmRSS`/`VmHWM` 110,488 KiB
+  - after one `/metrics` scrape: `VmRSS`/`VmHWM` 110,744 KiB
+  - after one sampler interval and scrape: `VmRSS`/`VmHWM` 111,708 KiB
+  - scrape size 12,005 bytes; 109 non-comment sample lines; exit status 0.
 
 These values are a single local development-build observation. They do not
 establish release footprint, long-running leak freedom, multi-controller scale,
@@ -92,9 +115,11 @@ PostgreSQL memory behavior, or any product-profile claim.
 
 - ADR-0199 and SPEC-0053 are `Proposed` and require human approval before being
   treated as normative.
-- Network/fabric lease instrumentation is wired and compiles, but the targeted
-  tests exercise storage-fence lease/fencing metrics and compute reconciler
-  leases rather than every network lease loss/renewal failure path.
+- Network/fabric lease instrumentation is wired and compiles. Targeted tests
+  exercise storage-fence lease/fencing/guard metrics, compute reconciler lease
+  metrics, and both agent-control and fabric-reconciliation synchronous renewal
+  failure paths; they do not exhaustively force every asynchronous background
+  renewal or drain failure path.
 - PostgreSQL pool/operation-count SQL compiles against the shared trait, but no
   live PostgreSQL metrics process test was run; SQLite was exercised locally.
 - No OTLP/OpenTelemetry exporter, scheduler-decision telemetry, per-tenant

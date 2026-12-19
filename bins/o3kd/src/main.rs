@@ -223,6 +223,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             serve_shutdown_began.notify_one();
         }
     };
+    let metrics_shutdown_observer = metrics_shutdown_rx.clone();
     let mut metrics_task = metrics_listener.map(|listener| {
         let metrics = composition.metrics.clone();
         let mut metrics_shutdown_rx = metrics_shutdown_rx.clone();
@@ -248,15 +249,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = metrics_shutdown_rx.changed().await;
                 }
             };
-            if let Err(error) = axum::serve(listener, router)
+            axum::serve(listener, router)
                 .with_graceful_shutdown(shutdown)
                 .await
-            {
-                tracing::error!(error = %error, "metrics listener stopped");
-            }
         })
     });
-    let _ = &metrics_shutdown_rx;
     let serve = axum::serve(
         listener,
         o3k_api::router_with_state(serve_state)
@@ -284,6 +281,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tracing::error!(error = %error, "remote enrollment listener stopped; shutting down o3kd");
             }
             remote_result
+        },
+        metrics_result = async {
+            let task = match metrics_task.as_mut() {
+                Some(task) => task,
+                None => return std::future::pending::<Result<(), std::io::Error>>().await,
+            };
+            let result = task.await;
+            if *metrics_shutdown_observer.borrow() {
+                return std::future::pending::<Result<(), std::io::Error>>().await;
+            }
+            match result {
+                Ok(Ok(())) => Err(std::io::Error::other(
+                    "metrics listener stopped unexpectedly",
+                )),
+                Ok(Err(error)) => Err(error),
+                Err(error) => Err(std::io::Error::other(format!(
+                    "metrics listener task failed: {error}"
+                ))),
+            }
+        } => {
+            if let Err(error) = &metrics_result {
+                tracing::error!(error = %error, "metrics listener stopped; shutting down o3kd");
+            }
+            metrics_result
         },
         _ = async {
             serve_shutdown_began.notified().await;
