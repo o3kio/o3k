@@ -21,7 +21,7 @@
     "useful-later": "would improve a client journey but no declared workflow requires it yet",
     "intentionally-omitted": "explicit non-goal of an accepted spec; implementation requires the named amendment first"
   },
-  "recommendation": "Improve next: openstack-cli, then openstacksdk, then operator. The bounded p13-iac-compatibility-v1 P13.7 real-host lifecycle journey is verified; Terraform remains limited to that declared profile (see P13_IMPLEMENTATION_PLAN.md). Defer horizon.",
+  "recommendation": "Improve next: openstack-cli, then openstacksdk, then operator. The bounded p13-iac-compatibility-v1 P13.7 real-host lifecycle journey is verified; Terraform remains limited to that declared profile (see docs/archive/notes/P13_IMPLEMENTATION_PLAN.md). Defer horizon.",
   "journeys": [
     {
       "id": "openstack-cli",
@@ -1075,7 +1075,7 @@
           "failure_seen": "not-exercised",
           "priority": "blocks-declared-journey",
           "requires_before_implementation": [
-            "P13 declared journey; see P13_IMPLEMENTATION_PLAN.md and SPEC-0032",
+            "P13 declared journey; see docs/archive/notes/P13_IMPLEMENTATION_PLAN.md and SPEC-0032",
             "black-box test: terraform apply/plan converges on instance create-read-delete"
           ],
           "profiles": [

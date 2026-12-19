@@ -71,6 +71,36 @@ limits. The machine-readable responsibility report is written to
   reason);
 - `historical` (retained provenance record, with an explicit reason).
 
+Active-CI derivation is intentionally limited to explicit references in
+executable contexts:
+
+- file paths in workflow/shell commands, shell assignments, and shell command
+  substitutions (`$(...)`);
+- relative file references from the referencing file (`$(dirname "$0")/name`
+  and `$VAR/name`);
+- true shell `for VAR in ...; do ... "$VAR" ... done` loops where the body
+  invokes the variable, with literal/glob items resolved through the loop's
+  static path prefix (for example `tests/$VAR`);
+- shell globs in invocation contexts (for example `cp tests/project/*.tf dest/`
+  or `for file in tests/*.sh; do bash "$file"; done`), expanded only to matching
+  repository files;
+- Python AST imports, Python heredoc imports passed to a Python command, and
+  explicit Python path/string data references outside message/assertion calls.
+
+The derivation deliberately does not expand:
+
+- bare directory mentions into every file below the directory;
+- comments, inline comments, docstrings, or `echo`/`printf`/`logger`/`print`
+  output and `assert`/log messages;
+- `grep`-only content checks, `bash -n` syntax checks, or paths whose concrete
+  filename cannot be resolved statically.
+
+Entries used only manually, by evidence campaigns, or by static content checks
+must be classified explicitly as `evidence-only` or `historical` with an
+accurate reason. The guard fails when a new `tests/` or `scripts/` entry is
+unclassified, when an explicit entry conflicts with derived active-CI, or when
+the generated active-CI list is stale.
+
 Check it with:
 
 ```bash

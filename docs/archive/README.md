@@ -6,11 +6,26 @@ current implementation, compatibility, deployment, or release claim. Use
 [the documentation map](../README.md) and
 [normative source ownership](../NORMATIVE_SOURCES.md) for current authority.
 
-ADRs, specs, contracts, compatibility manifests, and evidence records were not
-deleted or moved into this archive by the documentation cleanup. Relative links
-inside moved documents were updated to keep local references working; original
-repository paths are recorded below for traceability. Files moved as part of a
-directory keep the same relative path under `archive/`.
+Current normative and governing sources remain outside this archive:
+`docs/adr/`, `docs/specs/`, `contracts/`, `compatibility/`,
+`docs/compatibility/` (including manifests and compatibility evidence JSON),
+`docs/evidence/`, and `docs/decisions/`. The archive instead retains historical
+records that were superseded or completed, including historical notes that
+happened to record evidence or audits; archiving such a note does not mean the
+corresponding current normative record or evidence directory was deleted or
+moved.
+
+Two accepted PP.6 decision records originated under `docs/pp/` and were
+temporarily listed under `docs/archive/pp/` during the initial documentation
+cleanup. Because ADR-0189, SPEC-0050, and repository checks still treat them as
+current accepted technical contract/decision records, they were relocated to
+`docs/decisions/` without changing their normative or provenance content. Their
+original `docs/pp/` paths, temporary archive paths, and current governed
+locations are recorded below. No historical file was deleted by the
+documentation cleanup. Relative links inside moved documents were updated to
+keep local references working; original repository paths are recorded below for
+traceability. Files moved as part of a directory keep the same relative path
+under `archive/`.
 
 ## Contents
 
@@ -18,17 +33,33 @@ directory keep the same relative path under `archive/`.
   closure records (`P9`, `P11`, `NEXT_IMPLEMENTATION_PROMPTS`, and native API
   closure/discovery prompt sets).
 - [Implementation notes and phase reports](notes/) — P12/P13 notes, evidence
-  and audit notes, superseded security remediation records, and per-phase lab
-  reports.
+  and audit notes, historical top-level compatibility, security-review
+  checklist, release-tracker, libvirt packaging and OpenStack CLI testing
+  notes, superseded security remediation records, and per-phase lab reports.
 - [Historical plans](plan/) — superseded release/installer plans, earlier
   phase plans, and the real-Cinder goal record.
-- [PP program records](pp/) — PP.4/PP.5/PP.6 execution plans, decision packets,
-  and contract approvals.
+- [PP program records](pp/) — PP.4/PP.5/PP.6 execution plans, drafts, gap
+  analyses, measurements, proposals, and working records. The accepted PP.6
+  technical contract approval and decision packet are retained under
+  [governed decision records](../decisions/README.md), not in this archive.
 - [PP.0 baseline](pp0/) — historical PP.0 product baseline freeze record.
 - [Reports](reports/) — earlier status and acceptance reports.
 - [Proposals](proposals/) — historical amendment and topology proposals.
 - [Issue notes](issues/) — old internal issue-note records; GitHub issues remain
   the live tracker.
+
+## Governed records relocated out of the archive
+
+These accepted records originated at top-level `docs/pp/` paths, were
+temporarily placed under `docs/archive/pp/`, and then moved to a current
+governed location because ADR/spec/check references treat them as current
+authority for PP.6 decisions. Their original, temporary archive, and current
+governed paths are recorded here for provenance:
+
+| Original path | Temporary archive path | Current governed path |
+| --- | --- | --- |
+| `docs/pp/PP6_TECHNICAL_CONTRACT_APPROVAL.md` | `docs/archive/pp/PP6_TECHNICAL_CONTRACT_APPROVAL.md` | [../decisions/PP6_TECHNICAL_CONTRACT_APPROVAL.md](../decisions/PP6_TECHNICAL_CONTRACT_APPROVAL.md) |
+| `docs/pp/PP6_BACKUP_RESTORE_DECISION_PACKET.md` | `docs/archive/pp/PP6_BACKUP_RESTORE_DECISION_PACKET.md` | [../decisions/PP6_BACKUP_RESTORE_DECISION_PACKET.md](../decisions/PP6_BACKUP_RESTORE_DECISION_PACKET.md) |
 
 ## Original path index
 
@@ -36,6 +67,11 @@ directory keep the same relative path under `archive/`.
 
 | Original path | Archived path |
 | --- | --- |
+| `docs/compatibility.md` | [notes/compatibility.md](notes/compatibility.md) |
+| `docs/openstack-cli-testing.md` | [notes/openstack-cli-testing.md](notes/openstack-cli-testing.md) |
+| `docs/packaging-libvirt.md` | [notes/packaging-libvirt.md](notes/packaging-libvirt.md) |
+| `docs/release-tracker.md` | [notes/release-tracker.md](notes/release-tracker.md) |
+| `docs/security-review-checklist.md` | [notes/security-review-checklist.md](notes/security-review-checklist.md) |
 | `docs/NEXT_IMPLEMENTATION_PROMPTS.md` | [prompts/NEXT_IMPLEMENTATION_PROMPTS.md](prompts/NEXT_IMPLEMENTATION_PROMPTS.md) |
 | `docs/P9_IMPLEMENTATION_PROMPT.md` | [prompts/P9_IMPLEMENTATION_PROMPT.md](prompts/P9_IMPLEMENTATION_PROMPT.md) |
 | `docs/P11_IMPLEMENTATION_PROMPT.md` | [prompts/P11_IMPLEMENTATION_PROMPT.md](prompts/P11_IMPLEMENTATION_PROMPT.md) |

@@ -76,7 +76,7 @@ Current normative text:
   profile, database roles, trust and key handles come only from root-owned
   installation configuration."
 - D12 repeats "Site/profile/key/database config is root-owned"
-  (`docs/archive/pp/PP6_TECHNICAL_CONTRACT_APPROVAL.md:39`).
+  (`docs/decisions/PP6_TECHNICAL_CONTRACT_APPROVAL.md:39`).
 
 Current implementation (this branch):
 
@@ -138,7 +138,7 @@ Current normative text and behavior:
   `o3k backup verify --artifact ABSOLUTE_FILE`
   (`docs/specs/SPEC-0050-pp6-control-plane-backup-restore.md:655-660`).
 - D12 freezes the command set and forbids secrets in arguments/environment
-  (`docs/archive/pp/PP6_TECHNICAL_CONTRACT_APPROVAL.md:39`).
+  (`docs/decisions/PP6_TECHNICAL_CONTRACT_APPROVAL.md:39`).
 - The implemented `o3k backup verify` decrypts every member and therefore
   needs the X25519 recipient private key.
 - The internal publication boundary
@@ -171,9 +171,9 @@ public-only mode is advertised. The capability is covered internally only.
 
 Current normative text:
 
-- `docs/archive/pp/PP6_TECHNICAL_CONTRACT_APPROVAL.md:37` — reserve
+- `docs/decisions/PP6_TECHNICAL_CONTRACT_APPROVAL.md:37` — reserve
   `max(2*S + 1 GiB, 6 GiB)`, "enforce as staging quota", cap 9 GiB.
-- `docs/archive/pp/PP6_BACKUP_RESTORE_DECISION_PACKET.md:88` and `:111` use the same
+- `docs/decisions/PP6_BACKUP_RESTORE_DECISION_PACKET.md:88` and `:111` use the same
   "enforced staging quota" language.
 
 Current implementation: the executor measures the allowlisted source after the
@@ -206,6 +206,6 @@ quota claim.
 | Proposal | Normative files that would change | Applied to normative files? |
 | --- | --- | --- |
 | 1. No-table repository `minItems: 0` | `contracts/control-plane-backup-v1.proposed.schema.json`; validators in `bins/o3k` and `crates/o3k-store` | No |
-| 2. Installed/TestLab trust posture | `docs/specs/SPEC-0050-pp6-control-plane-backup-restore.md`; D12 note in `docs/archive/pp/PP6_TECHNICAL_CONTRACT_APPROVAL.md` | No |
-| 3. `--public-only` verify | `docs/specs/SPEC-0050-pp6-control-plane-backup-restore.md`; D12 in `docs/archive/pp/PP6_TECHNICAL_CONTRACT_APPROVAL.md` | No |
-| 4. D9 mechanism wording | `docs/archive/pp/PP6_TECHNICAL_CONTRACT_APPROVAL.md`; `docs/archive/pp/PP6_BACKUP_RESTORE_DECISION_PACKET.md` | No |
+| 2. Installed/TestLab trust posture | `docs/specs/SPEC-0050-pp6-control-plane-backup-restore.md`; D12 note in `docs/decisions/PP6_TECHNICAL_CONTRACT_APPROVAL.md` | No |
+| 3. `--public-only` verify | `docs/specs/SPEC-0050-pp6-control-plane-backup-restore.md`; D12 in `docs/decisions/PP6_TECHNICAL_CONTRACT_APPROVAL.md` | No |
+| 4. D9 mechanism wording | `docs/decisions/PP6_TECHNICAL_CONTRACT_APPROVAL.md`; `docs/decisions/PP6_BACKUP_RESTORE_DECISION_PACKET.md` | No |

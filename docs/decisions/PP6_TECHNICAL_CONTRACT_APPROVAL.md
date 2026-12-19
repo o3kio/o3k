@@ -47,7 +47,7 @@ contract (`o3k backup create --destination --operation-id`,
 **not** a supported operational-recovery claim. `restore preflight` and
 `restore resume` are **not implemented**. Runtime evidence is limited to the
 SQLite TestLab/portable path and is recorded in
-[`docs/evidence/ISSUE_1084_ARTIFACT_EVIDENCE.md`](../../evidence/ISSUE_1084_ARTIFACT_EVIDENCE.md);
+[`docs/evidence/ISSUE_1084_ARTIFACT_EVIDENCE.md`](../evidence/ISSUE_1084_ARTIFACT_EVIDENCE.md);
 #1084 remains open. This note does not change the accepted D12 text.
 
 ### D7 activation capability by deployment profile
@@ -65,8 +65,8 @@ accepted the exact amendment integrated as
 `b69b6b9b8abe913f1da4639cadb6df29509d4cde`. The amendment adds a signed,
 non-activating branch limited to virtualized PostgreSQL `o3k-small-edge-v1`
 under a release-signed installation policy; see
-[SPEC-0050 §7.1](../../specs/SPEC-0050-pp6-control-plane-backup-restore.md#71-accepted-amendment-a10-isolated-inactive-materialization)
-and the [accepted ADR-0189 amendment](../../adr/ADR-0189-pp6-control-plane-backup-and-restore.md#accepted-amendment-a10-isolated-inactive-materialization).
+[SPEC-0050 §7.1](../specs/SPEC-0050-pp6-control-plane-backup-restore.md#71-accepted-amendment-a10-isolated-inactive-materialization)
+and the [accepted ADR-0189 amendment](../adr/ADR-0189-pp6-control-plane-backup-and-restore.md#accepted-amendment-a10-isolated-inactive-materialization).
 The unchanged `restore resume` command revalidates and observes the same
 target; emptiness is required before first mutation, not after the operation's
 own partial mutation. Fresh D7 evidence remains required for activation
@@ -109,7 +109,7 @@ non-independent decision authorizes implementation/testing only. The amendment
 adds an authenticated installation-policy/trust re-anchor and journal checkpoint
 so an accepted-C1 installation can rotate or recover its installed
 journal/evidence trust roots; see
-[SPEC-0050 §7.3](../../specs/SPEC-0050-pp6-control-plane-backup-restore.md#73-accepted-amendment-c11-authenticated-installation-policytrust-re-anchor-and-journal-checkpoint).
+[SPEC-0050 §7.3](../specs/SPEC-0050-pp6-control-plane-backup-restore.md#73-accepted-amendment-c11-authenticated-installation-policytrust-re-anchor-and-journal-checkpoint).
 Conflict and option: accepted C1 verifies every historical journal/state
 signature under current trust with at most a 30-day signer overlap, so retired
 roots would otherwise stay in the live TCB with unbounded retention/expiry
@@ -204,7 +204,7 @@ is catalog/grant prototype evidence, not production backup, restore or
 concurrent-writer acceptance.
 
 The PostgreSQL 16 size harness evidence is
-[`PP6_POSTGRESQL16_SIZE_AND_POLICY_MEASUREMENT.md`](PP6_POSTGRESQL16_SIZE_AND_POLICY_MEASUREMENT.md), source-bound to its recorded 2026-10-18 commit. It applied the then-current complete migrations: SQLite database 1,175,552 bytes / snapshot 1,171,456; PostgreSQL database 11,156,503 bytes / custom dump 178,898; PostgreSQL server/tool 16.15. These are empty-schema observations and do not certify production artifact size, encrypted output, peak staging, concurrent writer exclusion, restore, or recovery. No such claim is made.
+[`PP6_POSTGRESQL16_SIZE_AND_POLICY_MEASUREMENT.md`](../archive/pp/PP6_POSTGRESQL16_SIZE_AND_POLICY_MEASUREMENT.md), source-bound to its recorded 2026-10-18 commit. It applied the then-current complete migrations: SQLite database 1,175,552 bytes / snapshot 1,171,456; PostgreSQL database 11,156,503 bytes / custom dump 178,898; PostgreSQL server/tool 16.15. These are empty-schema observations and do not certify production artifact size, encrypted output, peak staging, concurrent writer exclusion, restore, or recovery. No such claim is made.
 
 The manifest schema is checked for JSON Schema Draft 2020-12 validity. The
 schema includes exact algorithm IDs, HPKE fields, per-member nonce and
