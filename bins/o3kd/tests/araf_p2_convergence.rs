@@ -31,8 +31,8 @@
 //! real-infra tests.
 #![allow(clippy::expect_used, clippy::panic)]
 
-use o3k_store::DurableStore;
 use o3k_store::IdentityRepository;
+use o3k_store::ResourceRepository;
 use o3k_store::unified::O3kStore;
 use serde_json::{Value, json};
 use std::{

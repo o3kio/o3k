@@ -4,13 +4,16 @@ use uuid::Uuid;
 
 use crate::StoredIdempotencyReservation;
 use crate::{
-    AgentCommandRecord, AgentCommandState, ArtifactTransferRecord, ArtifactTransferState,
-    ArtifactTransferUpdate, CanonicalOperationLifecycleUpdate, CanonicalOperationRecord,
-    DurableStore, IdempotencyReservation, IdempotencyReservationRequest, ImageOverlayIdentity,
-    ImageOverlayOwnershipRecord, ImageOverlayState, ImageOverlayUpdate, LifecycleTerminalization,
-    NetworkPlanWorkRecord, NetworkPlanWorkState, ObservationUpdate, OperationRecord,
-    OperationState, ProviderReference, RepositoryPage, ResourceRecord, StoreError,
-    validate_canonical_idempotent_operation_identity, validate_canonical_lifecycle_update,
+    AgentCommandRecord, AgentCommandRepository, AgentCommandState, ArtifactTransferRecord,
+    ArtifactTransferRepository, ArtifactTransferState, ArtifactTransferUpdate,
+    CanonicalOperationLifecycleUpdate, CanonicalOperationRecord, IdempotencyReservation,
+    IdempotencyReservationRequest, ImageOverlayIdentity, ImageOverlayOwnershipRecord,
+    ImageOverlayRepository, ImageOverlayState, ImageOverlayUpdate, LifecycleTerminalization,
+    NetworkPlanWorkRecord, NetworkPlanWorkRepository, NetworkPlanWorkState, ObservationUpdate,
+    OperationRecord, OperationRepository, OperationState, ProviderReference,
+    ProviderReferenceRepository, RepositoryPage, ResourceRecord, ResourceRepository,
+    StoreControlRepository, StoreError, validate_canonical_idempotent_operation_identity,
+    validate_canonical_lifecycle_update,
 };
 
 use super::{
@@ -24,7 +27,7 @@ use super::{
 };
 
 #[async_trait]
-impl DurableStore for PostgresStore {
+impl NetworkPlanWorkRepository for PostgresStore {
     async fn insert_network_plan_work(
         &self,
         work: &NetworkPlanWorkRecord,
@@ -294,6 +297,10 @@ impl DurableStore for PostgresStore {
         }
         Ok(records)
     }
+}
+
+#[async_trait]
+impl ResourceRepository for PostgresStore {
     async fn insert_resource(&self, resource: &ResourceRecord) -> Result<(), StoreError> {
         let id_str = resource.id.to_string();
         sqlx::query(
@@ -655,6 +662,129 @@ impl DurableStore for PostgresStore {
         self.get_resource(id).await
     }
 
+    async fn insert_resource_and_operation(
+        &self,
+        resource: &ResourceRecord,
+        operation: &OperationRecord,
+        expected_placement_allocation_id: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+
+        if let Some(allocation_id) = expected_placement_allocation_id {
+            let alloc_row = sqlx::query("SELECT 1 FROM placement_allocations WHERE id = $1")
+                .bind(allocation_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(StoreError::Database)?;
+            if alloc_row.is_none() {
+                return Err(StoreError::PlacementAllocationNotFound);
+            }
+        }
+
+        let res_id_str = resource.id.to_string();
+        sqlx::query(
+            "INSERT INTO resources (id, kind, project_id, generation, observed_generation, desired_state, observed_state, provider_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        )
+        .bind(&res_id_str)
+        .bind(&resource.kind)
+        .bind(&resource.project_id)
+        .bind(resource.generation)
+        .bind(resource.observed_generation)
+        .bind(&resource.desired_state)
+        .bind(&resource.observed_state)
+        .bind(&resource.provider_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_pg_error)?;
+
+        let op_id_str = operation.id.to_string();
+        sqlx::query(
+            "INSERT INTO operations (id, resource_id, kind, state, provider_operation_id, error_category, error_message)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(&op_id_str)
+        .bind(&res_id_str)
+        .bind(&operation.kind)
+        .bind(operation.state.as_str())
+        .bind(&operation.provider_operation_id)
+        .bind(&operation.error_category)
+        .bind(&operation.error_message)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_pg_error)?;
+
+        tx.commit().await.map_err(StoreError::Database)?;
+        Ok(())
+    }
+
+    async fn revive_resource_and_operation(
+        &self,
+        id: Uuid,
+        expected_generation: i64,
+        desired_state: &str,
+        observed_state: &str,
+        observed_generation: i64,
+        provider_id: Option<&str>,
+        operation: &OperationRecord,
+        expected_placement_allocation_id: Option<&str>,
+    ) -> Result<ResourceRecord, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+
+        if let Some(allocation_id) = expected_placement_allocation_id {
+            let alloc_row = sqlx::query("SELECT 1 FROM placement_allocations WHERE id = $1")
+                .bind(allocation_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(StoreError::Database)?;
+            if alloc_row.is_none() {
+                return Err(StoreError::PlacementAllocationNotFound);
+            }
+        }
+
+        let id_str = id.to_string();
+        let res = sqlx::query(
+            "UPDATE resources
+             SET desired_state = $1, observed_state = $2, observed_generation = $3, provider_id = $4, generation = generation + 1
+             WHERE id = $5 AND generation = $6",
+        )
+        .bind(desired_state)
+        .bind(observed_state)
+        .bind(observed_generation)
+        .bind(provider_id)
+        .bind(&id_str)
+        .bind(expected_generation)
+        .execute(&mut *tx)
+        .await
+        .map_err(StoreError::Database)?;
+
+        if res.rows_affected() == 0 {
+            return Err(StoreError::StaleGeneration);
+        }
+
+        let op_id_str = operation.id.to_string();
+        sqlx::query(
+            "INSERT INTO operations (id, resource_id, kind, state, provider_operation_id, error_category, error_message)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(&op_id_str)
+        .bind(&id_str)
+        .bind(&operation.kind)
+        .bind(operation.state.as_str())
+        .bind(&operation.provider_operation_id)
+        .bind(&operation.error_category)
+        .bind(&operation.error_message)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_pg_error)?;
+
+        tx.commit().await.map_err(StoreError::Database)?;
+        self.get_resource(id).await
+    }
+}
+
+#[async_trait]
+impl OperationRepository for PostgresStore {
     async fn insert_operation(&self, operation: &OperationRecord) -> Result<(), StoreError> {
         let id_str = operation.id.to_string();
         let resource_id_str = operation.resource_id.to_string();
@@ -1473,30 +1603,6 @@ impl DurableStore for PostgresStore {
         rows.iter().map(row_to_operation).collect()
     }
 
-    async fn attach_provider_reference(
-        &self,
-        reference: &ProviderReference,
-    ) -> Result<(), StoreError> {
-        let resource_id_str = reference.resource_id.to_string();
-        let res = sqlx::query(
-            "INSERT INTO provider_refs (resource_id, provider_name, provider_resource_id)
-             VALUES ($1, $2, $3)",
-        )
-        .bind(&resource_id_str)
-        .bind(&reference.provider_name)
-        .bind(&reference.provider_resource_id)
-        .execute(&self.pool)
-        .await;
-
-        match res {
-            Ok(_) => Ok(()),
-            Err(sqlx::Error::Database(err)) if err.code().as_deref() == Some("23505") => {
-                Err(StoreError::ProviderReferenceAlreadyExists)
-            }
-            Err(err) => Err(StoreError::Database(err)),
-        }
-    }
-
     async fn list_canonical_operations_page(
         &self,
         owner_scope: &str,
@@ -1538,6 +1644,77 @@ impl DurableStore for PostgresStore {
             .collect()
     }
 
+    async fn increment_operation_retry(&self, operation_id: Uuid) -> Result<u8, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
+        let op_id_str = operation_id.to_string();
+        let current: Option<i64> = sqlx::query_scalar(
+            "SELECT attempts FROM operation_retry_state WHERE operation_id = $1",
+        )
+        .bind(&op_id_str)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(StoreError::Database)?;
+        let attempts = current.unwrap_or(0).saturating_add(1);
+        sqlx::query(
+            "INSERT INTO operation_retry_state (operation_id, attempts, updated_at)
+             VALUES ($1, $2, CURRENT_TIMESTAMP)
+             ON CONFLICT (operation_id) DO UPDATE
+             SET attempts = $2, updated_at = CURRENT_TIMESTAMP",
+        )
+        .bind(&op_id_str)
+        .bind(attempts)
+        .execute(&mut *tx)
+        .await
+        .map_err(StoreError::Database)?;
+
+        // Synchronise canonical operation attempt when canonical metadata
+        // exists; a no-op for legacy operations without metadata.
+        sqlx::query("UPDATE canonical_operation_metadata SET attempt = $1 WHERE operation_id = $2")
+            .bind(attempts)
+            .bind(&op_id_str)
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError::Database)?;
+
+        tx.commit().await.map_err(StoreError::Database)?;
+        u8::try_from(attempts)
+            .map_err(|_| StoreError::Corrupt("operation retry count exceeds limit".to_owned()))
+    }
+}
+
+#[async_trait]
+impl StoreControlRepository for PostgresStore {
+    async fn readiness_check(&self) -> Result<(), StoreError> {
+        self.readiness_check().await
+    }
+}
+
+#[async_trait]
+impl ProviderReferenceRepository for PostgresStore {
+    async fn attach_provider_reference(
+        &self,
+        reference: &ProviderReference,
+    ) -> Result<(), StoreError> {
+        let resource_id_str = reference.resource_id.to_string();
+        let res = sqlx::query(
+            "INSERT INTO provider_refs (resource_id, provider_name, provider_resource_id)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(&resource_id_str)
+        .bind(&reference.provider_name)
+        .bind(&reference.provider_resource_id)
+        .execute(&self.pool)
+        .await;
+
+        match res {
+            Ok(_) => Ok(()),
+            Err(sqlx::Error::Database(err)) if err.code().as_deref() == Some("23505") => {
+                Err(StoreError::ProviderReferenceAlreadyExists)
+            }
+            Err(err) => Err(StoreError::Database(err)),
+        }
+    }
+
     async fn get_provider_reference(
         &self,
         resource_id: Uuid,
@@ -1562,7 +1739,10 @@ impl DurableStore for PostgresStore {
             None => Err(StoreError::ProviderReferenceNotFound),
         }
     }
+}
 
+#[async_trait]
+impl AgentCommandRepository for PostgresStore {
     async fn insert_agent_command(
         &self,
         command: &AgentCommandRecord,
@@ -1784,7 +1964,10 @@ impl DurableStore for PostgresStore {
         }
         Ok(commands)
     }
+}
 
+#[async_trait]
+impl ArtifactTransferRepository for PostgresStore {
     async fn insert_artifact_transfer(
         &self,
         transfer: &ArtifactTransferRecord,
@@ -2008,7 +2191,10 @@ impl DurableStore for PostgresStore {
 
         Ok(res.rows_affected())
     }
+}
 
+#[async_trait]
+impl ImageOverlayRepository for PostgresStore {
     async fn insert_image_overlay(
         &self,
         overlay: &ImageOverlayOwnershipRecord,
@@ -2223,166 +2409,5 @@ impl DurableStore for PostgresStore {
             },
         )
         .await
-    }
-
-    async fn increment_operation_retry(&self, operation_id: Uuid) -> Result<u8, StoreError> {
-        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
-        let op_id_str = operation_id.to_string();
-        let current: Option<i64> = sqlx::query_scalar(
-            "SELECT attempts FROM operation_retry_state WHERE operation_id = $1",
-        )
-        .bind(&op_id_str)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(StoreError::Database)?;
-        let attempts = current.unwrap_or(0).saturating_add(1);
-        sqlx::query(
-            "INSERT INTO operation_retry_state (operation_id, attempts, updated_at)
-             VALUES ($1, $2, CURRENT_TIMESTAMP)
-             ON CONFLICT (operation_id) DO UPDATE
-             SET attempts = $2, updated_at = CURRENT_TIMESTAMP",
-        )
-        .bind(&op_id_str)
-        .bind(attempts)
-        .execute(&mut *tx)
-        .await
-        .map_err(StoreError::Database)?;
-
-        // Synchronise canonical operation attempt when canonical metadata
-        // exists; a no-op for legacy operations without metadata.
-        sqlx::query("UPDATE canonical_operation_metadata SET attempt = $1 WHERE operation_id = $2")
-            .bind(attempts)
-            .bind(&op_id_str)
-            .execute(&mut *tx)
-            .await
-            .map_err(StoreError::Database)?;
-
-        tx.commit().await.map_err(StoreError::Database)?;
-        u8::try_from(attempts)
-            .map_err(|_| StoreError::Corrupt("operation retry count exceeds limit".to_owned()))
-    }
-
-    async fn insert_resource_and_operation(
-        &self,
-        resource: &ResourceRecord,
-        operation: &OperationRecord,
-        expected_placement_allocation_id: Option<&str>,
-    ) -> Result<(), StoreError> {
-        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
-
-        if let Some(allocation_id) = expected_placement_allocation_id {
-            let alloc_row = sqlx::query("SELECT 1 FROM placement_allocations WHERE id = $1")
-                .bind(allocation_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(StoreError::Database)?;
-            if alloc_row.is_none() {
-                return Err(StoreError::PlacementAllocationNotFound);
-            }
-        }
-
-        let res_id_str = resource.id.to_string();
-        sqlx::query(
-            "INSERT INTO resources (id, kind, project_id, generation, observed_generation, desired_state, observed_state, provider_id)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-        )
-        .bind(&res_id_str)
-        .bind(&resource.kind)
-        .bind(&resource.project_id)
-        .bind(resource.generation)
-        .bind(resource.observed_generation)
-        .bind(&resource.desired_state)
-        .bind(&resource.observed_state)
-        .bind(&resource.provider_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_pg_error)?;
-
-        let op_id_str = operation.id.to_string();
-        sqlx::query(
-            "INSERT INTO operations (id, resource_id, kind, state, provider_operation_id, error_category, error_message)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
-        )
-        .bind(&op_id_str)
-        .bind(&res_id_str)
-        .bind(&operation.kind)
-        .bind(operation.state.as_str())
-        .bind(&operation.provider_operation_id)
-        .bind(&operation.error_category)
-        .bind(&operation.error_message)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_pg_error)?;
-
-        tx.commit().await.map_err(StoreError::Database)?;
-        Ok(())
-    }
-
-    async fn revive_resource_and_operation(
-        &self,
-        id: Uuid,
-        expected_generation: i64,
-        desired_state: &str,
-        observed_state: &str,
-        observed_generation: i64,
-        provider_id: Option<&str>,
-        operation: &OperationRecord,
-        expected_placement_allocation_id: Option<&str>,
-    ) -> Result<ResourceRecord, StoreError> {
-        let mut tx = self.pool.begin().await.map_err(StoreError::Database)?;
-
-        if let Some(allocation_id) = expected_placement_allocation_id {
-            let alloc_row = sqlx::query("SELECT 1 FROM placement_allocations WHERE id = $1")
-                .bind(allocation_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(StoreError::Database)?;
-            if alloc_row.is_none() {
-                return Err(StoreError::PlacementAllocationNotFound);
-            }
-        }
-
-        let id_str = id.to_string();
-        let res = sqlx::query(
-            "UPDATE resources
-             SET desired_state = $1, observed_state = $2, observed_generation = $3, provider_id = $4, generation = generation + 1
-             WHERE id = $5 AND generation = $6",
-        )
-        .bind(desired_state)
-        .bind(observed_state)
-        .bind(observed_generation)
-        .bind(provider_id)
-        .bind(&id_str)
-        .bind(expected_generation)
-        .execute(&mut *tx)
-        .await
-        .map_err(StoreError::Database)?;
-
-        if res.rows_affected() == 0 {
-            return Err(StoreError::StaleGeneration);
-        }
-
-        let op_id_str = operation.id.to_string();
-        sqlx::query(
-            "INSERT INTO operations (id, resource_id, kind, state, provider_operation_id, error_category, error_message)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
-        )
-        .bind(&op_id_str)
-        .bind(&id_str)
-        .bind(&operation.kind)
-        .bind(operation.state.as_str())
-        .bind(&operation.provider_operation_id)
-        .bind(&operation.error_category)
-        .bind(&operation.error_message)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_pg_error)?;
-
-        tx.commit().await.map_err(StoreError::Database)?;
-        self.get_resource(id).await
-    }
-
-    async fn readiness_check(&self) -> Result<(), StoreError> {
-        self.readiness_check().await
     }
 }

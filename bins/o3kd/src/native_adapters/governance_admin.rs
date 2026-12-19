@@ -18,6 +18,8 @@
 //! storage. An unknown response is never redisclosed; recovery requires an
 //! explicitly authenticated rotation or revocation.
 
+use o3k_store::GovernanceMutationRepository;
+use o3k_store::GovernanceReadRepository;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -33,7 +35,7 @@ use o3k_native_api::governance_admin::{
 use o3k_store::governance::{
     CreateAssignmentOutcome, CreateGovernanceIdentityOutcome, GOVERNANCE_CREDENTIAL_KIND_PASSWORD,
     GOVERNANCE_CREDENTIAL_STATUS_ACTIVE, GOVERNANCE_CREDENTIAL_STATUS_DISABLED,
-    GOVERNANCE_DISCLOSURE_COMMITTED, GovernanceRepository,
+    GOVERNANCE_DISCLOSURE_COMMITTED,
 };
 use o3k_store::{
     GovernanceCredentialRecord, GovernanceRequestRecord, IdentityRepository, KeystoneProjectRecord,

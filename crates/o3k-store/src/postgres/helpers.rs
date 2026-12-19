@@ -4,6 +4,35 @@ use o3k_kernel::{LimitKey, ResourceAmount};
 use sqlx::{Row, postgres::PgRow};
 use uuid::Uuid;
 
+pub(crate) use crate::adapter_common::validate_network_intent;
+pub(super) use crate::adapter_common::{
+    network_allocation_bounds as allocation_bounds,
+    network_parse_ipv4_prefix as parse_pg_ipv4_prefix,
+};
+
+pub(crate) fn validate_image_overlay_transition(
+    current: ImageOverlayState,
+    next: ImageOverlayState,
+) -> Result<(), StoreError> {
+    if current == next {
+        return Ok(());
+    }
+    match (current, next) {
+        (ImageOverlayState::Pending, ImageOverlayState::Materializing) => Ok(()),
+        (ImageOverlayState::Materializing, ImageOverlayState::Ready) => Ok(()),
+        (ImageOverlayState::Ready, ImageOverlayState::Deleting) => Ok(()),
+        (ImageOverlayState::Deleting, ImageOverlayState::Deleted) => Ok(()),
+        (ImageOverlayState::Pending, ImageOverlayState::Failed) => Ok(()),
+        (ImageOverlayState::Materializing, ImageOverlayState::Failed) => Ok(()),
+        (ImageOverlayState::Ready, ImageOverlayState::Failed) => Ok(()),
+        (ImageOverlayState::Deleting, ImageOverlayState::Failed) => Ok(()),
+        (ImageOverlayState::Failed, ImageOverlayState::Deleting) => Ok(()),
+        (ImageOverlayState::Failed, ImageOverlayState::Deleted) => Ok(()),
+        _ => Err(StoreError::ImageOverlayConflict(format!(
+            "invalid image overlay state transition from {current:?} to {next:?}"
+        ))),
+    }
+}
 use crate::{
     AgentCommandRecord, AgentCommandState, CanonicalAddressPoolRecord, CanonicalAddressRealmRecord,
     CanonicalEndpointRecord, CanonicalNetworkPolicyRecord, CanonicalNetworkRecord,
@@ -143,30 +172,6 @@ pub(crate) fn row_to_operation(row: &PgRow) -> Result<OperationRecord, StoreErro
         error_category: row.get("error_category"),
         error_message: row.get("error_message"),
     })
-}
-
-pub(crate) fn validate_image_overlay_transition(
-    current: ImageOverlayState,
-    next: ImageOverlayState,
-) -> Result<(), StoreError> {
-    if current == next {
-        return Ok(());
-    }
-    match (current, next) {
-        (ImageOverlayState::Pending, ImageOverlayState::Materializing) => Ok(()),
-        (ImageOverlayState::Materializing, ImageOverlayState::Ready) => Ok(()),
-        (ImageOverlayState::Ready, ImageOverlayState::Deleting) => Ok(()),
-        (ImageOverlayState::Deleting, ImageOverlayState::Deleted) => Ok(()),
-        (ImageOverlayState::Pending, ImageOverlayState::Failed) => Ok(()),
-        (ImageOverlayState::Materializing, ImageOverlayState::Failed) => Ok(()),
-        (ImageOverlayState::Ready, ImageOverlayState::Failed) => Ok(()),
-        (ImageOverlayState::Deleting, ImageOverlayState::Failed) => Ok(()),
-        (ImageOverlayState::Failed, ImageOverlayState::Deleting) => Ok(()),
-        (ImageOverlayState::Failed, ImageOverlayState::Deleted) => Ok(()),
-        _ => Err(StoreError::ImageOverlayConflict(format!(
-            "invalid image overlay state transition from {current:?} to {next:?}"
-        ))),
-    }
 }
 
 pub(crate) async fn validate_existing_canonical_reservation(
@@ -444,19 +449,6 @@ pub(crate) fn parse_pg_image(row: &PgRow) -> Result<ImageMetadataRecord, StoreEr
         checksum: row.get("checksum"),
     })
 }
-pub(crate) fn validate_network_intent(intent: &NetworkIntentRecord) -> Result<(), StoreError> {
-    if intent.project_id.is_empty() || intent.payload.is_empty() || intent.status.is_empty() {
-        return Err(StoreError::Corrupt(
-            "network intent has empty required field".to_owned(),
-        ));
-    }
-    if intent.generation == 0 {
-        return Err(StoreError::Corrupt(
-            "network intent generation must be positive".to_owned(),
-        ));
-    }
-    Ok(())
-}
 
 pub(crate) fn parse_pg_network_intent(row: &PgRow) -> Result<NetworkIntentRecord, StoreError> {
     let generation: i64 = row.get("generation");
@@ -589,36 +581,6 @@ pub(crate) fn parse_port(value: i32) -> Result<u16, StoreError> {
 
 pub(crate) fn parse_pg_ipv4(value: &str) -> Result<Ipv4Addr, std::net::AddrParseError> {
     value.split('/').next().unwrap_or(value).parse()
-}
-
-pub(crate) fn parse_pg_ipv4_prefix(value: &str) -> Result<(u32, u8), StoreError> {
-    let (address, length) = value
-        .split_once('/')
-        .ok_or_else(|| StoreError::Corrupt("network prefix is missing length".to_owned()))?;
-    let address = address
-        .parse::<std::net::Ipv4Addr>()
-        .map_err(|_| StoreError::Corrupt("network prefix has invalid address".to_owned()))?;
-    let prefix_len = length
-        .parse::<u8>()
-        .map_err(|_| StoreError::Corrupt("network prefix has invalid length".to_owned()))?;
-    if !(1..=30).contains(&prefix_len) {
-        return Err(StoreError::Corrupt(
-            "network allocation prefix must leave usable addresses".to_owned(),
-        ));
-    }
-    let mask = u32::MAX << (32 - prefix_len);
-    let network = u32::from(address) & mask;
-    if network != u32::from(address) {
-        return Err(StoreError::Corrupt(
-            "network prefix is not canonical".to_owned(),
-        ));
-    }
-    Ok((network, prefix_len))
-}
-
-pub(crate) fn allocation_bounds(network: u32, prefix_len: u8) -> (u32, u32) {
-    let size = 1u32 << (32 - prefix_len);
-    (network + 1, network + size - 2)
 }
 
 pub(crate) fn parse_pg_network_allocation(

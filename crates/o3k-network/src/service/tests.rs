@@ -6,7 +6,9 @@ use crate::{
 };
 use o3k_domain::{NetworkPlanIntent, NetworkProtocol, PolicyAction, PolicyDirection, PolicyIntent};
 use o3k_kernel::{AuditOutcome, AuthContext, LimitKey, LimitValue, OwnershipScope, ScopeId};
-use o3k_store::DurableStore;
+use o3k_store::CanonicalRealmRepository;
+use o3k_store::OperationRepository;
+use o3k_store::ResourceRepository;
 use std::{
     collections::HashSet,
     fs,
@@ -3003,10 +3005,10 @@ use o3k_store::{
     IdempotencyReservation, IdempotencyReservationRequest, ImageOverlayIdentity,
     ImageOverlayOwnershipRecord, ImageOverlayUpdate, LifecycleTerminalization,
     NetworkAddressAllocationRecord, NetworkIntentRecord, NetworkPlanWorkRecord,
-    NetworkPlanWorkState, NetworkRecord, NetworkRepository, ObservationUpdate, OperationRecord,
-    OperationState, PortRecord, ProviderReference, RepositoryPage, ResourceRecord,
-    SecurityGroupBindingRecord, SecurityGroupRecord, SecurityGroupRuleRecord, StoreError,
-    StoredIdempotencyReservation, SubnetRecord,
+    NetworkPlanWorkState, NetworkRecord, ObservationUpdate, OperationRecord, OperationState,
+    PortRecord, ProviderReference, RepositoryPage, ResourceRecord, SecurityGroupBindingRecord,
+    SecurityGroupRecord, SecurityGroupRuleRecord, StoreError, StoredIdempotencyReservation,
+    SubnetRecord,
 };
 
 // ── Issue #1047: realm cleanup finalization must be one transaction ──────────
@@ -3053,7 +3055,7 @@ impl RealmCleanupFaultStore {
 }
 
 #[async_trait::async_trait]
-impl o3k_store::DurableStore for RealmCleanupFaultStore {
+impl o3k_store::NetworkPlanWorkRepository for RealmCleanupFaultStore {
     async fn insert_network_plan_work(
         &self,
         work: &NetworkPlanWorkRecord,
@@ -3158,7 +3160,10 @@ impl o3k_store::DurableStore for RealmCleanupFaultStore {
     ) -> Result<Vec<NetworkPlanWorkRecord>, StoreError> {
         self.inner.list_network_plan_work_history().await
     }
+}
 
+#[async_trait::async_trait]
+impl o3k_store::ResourceRepository for RealmCleanupFaultStore {
     async fn insert_resource(&self, resource: &ResourceRecord) -> Result<(), StoreError> {
         self.inner.insert_resource(resource).await
     }
@@ -3257,6 +3262,45 @@ impl o3k_store::DurableStore for RealmCleanupFaultStore {
             .await
     }
 
+    async fn insert_resource_and_operation(
+        &self,
+        resource: &ResourceRecord,
+        operation: &OperationRecord,
+        expected_placement_allocation_id: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.inner
+            .insert_resource_and_operation(resource, operation, expected_placement_allocation_id)
+            .await
+    }
+
+    async fn revive_resource_and_operation(
+        &self,
+        id: Uuid,
+        expected_generation: i64,
+        desired_state: &str,
+        observed_state: &str,
+        observed_generation: i64,
+        provider_id: Option<&str>,
+        operation: &OperationRecord,
+        expected_placement_allocation_id: Option<&str>,
+    ) -> Result<ResourceRecord, StoreError> {
+        self.inner
+            .revive_resource_and_operation(
+                id,
+                expected_generation,
+                desired_state,
+                observed_state,
+                observed_generation,
+                provider_id,
+                operation,
+                expected_placement_allocation_id,
+            )
+            .await
+    }
+}
+
+#[async_trait::async_trait]
+impl o3k_store::OperationRepository for RealmCleanupFaultStore {
     async fn insert_operation(&self, operation: &OperationRecord) -> Result<(), StoreError> {
         self.inner.insert_operation(operation).await
     }
@@ -3398,6 +3442,20 @@ impl o3k_store::DurableStore for RealmCleanupFaultStore {
         self.inner.list_non_terminal_lifecycle_operations().await
     }
 
+    async fn increment_operation_retry(&self, operation_id: Uuid) -> Result<u8, StoreError> {
+        self.inner.increment_operation_retry(operation_id).await
+    }
+}
+
+#[async_trait::async_trait]
+impl o3k_store::StoreControlRepository for RealmCleanupFaultStore {
+    async fn readiness_check(&self) -> Result<(), StoreError> {
+        self.inner.readiness_check().await
+    }
+}
+
+#[async_trait::async_trait]
+impl o3k_store::ProviderReferenceRepository for RealmCleanupFaultStore {
     async fn attach_provider_reference(
         &self,
         reference: &ProviderReference,
@@ -3414,7 +3472,10 @@ impl o3k_store::DurableStore for RealmCleanupFaultStore {
             .get_provider_reference(resource_id, provider_name)
             .await
     }
+}
 
+#[async_trait::async_trait]
+impl o3k_store::AgentCommandRepository for RealmCleanupFaultStore {
     async fn insert_agent_command(
         &self,
         command: &AgentCommandRecord,
@@ -3468,7 +3529,10 @@ impl o3k_store::DurableStore for RealmCleanupFaultStore {
     async fn list_recoverable_agent_commands(&self) -> Result<Vec<AgentCommandRecord>, StoreError> {
         self.inner.list_recoverable_agent_commands().await
     }
+}
 
+#[async_trait::async_trait]
+impl o3k_store::ArtifactTransferRepository for RealmCleanupFaultStore {
     async fn insert_artifact_transfer(
         &self,
         transfer: &ArtifactTransferRecord,
@@ -3514,7 +3578,10 @@ impl o3k_store::DurableStore for RealmCleanupFaultStore {
     async fn expire_transfers_of_terminal_operations(&self) -> Result<u64, StoreError> {
         self.inner.expire_transfers_of_terminal_operations().await
     }
+}
 
+#[async_trait::async_trait]
+impl o3k_store::ImageOverlayRepository for RealmCleanupFaultStore {
     async fn insert_image_overlay(
         &self,
         overlay: &ImageOverlayOwnershipRecord,
@@ -3565,50 +3632,6 @@ impl o3k_store::DurableStore for RealmCleanupFaultStore {
         self.inner
             .delete_image_overlay(overlay_id, expected_identity)
             .await
-    }
-
-    async fn increment_operation_retry(&self, operation_id: Uuid) -> Result<u8, StoreError> {
-        self.inner.increment_operation_retry(operation_id).await
-    }
-
-    async fn insert_resource_and_operation(
-        &self,
-        resource: &ResourceRecord,
-        operation: &OperationRecord,
-        expected_placement_allocation_id: Option<&str>,
-    ) -> Result<(), StoreError> {
-        self.inner
-            .insert_resource_and_operation(resource, operation, expected_placement_allocation_id)
-            .await
-    }
-
-    async fn revive_resource_and_operation(
-        &self,
-        id: Uuid,
-        expected_generation: i64,
-        desired_state: &str,
-        observed_state: &str,
-        observed_generation: i64,
-        provider_id: Option<&str>,
-        operation: &OperationRecord,
-        expected_placement_allocation_id: Option<&str>,
-    ) -> Result<ResourceRecord, StoreError> {
-        self.inner
-            .revive_resource_and_operation(
-                id,
-                expected_generation,
-                desired_state,
-                observed_state,
-                observed_generation,
-                provider_id,
-                operation,
-                expected_placement_allocation_id,
-            )
-            .await
-    }
-
-    async fn readiness_check(&self) -> Result<(), StoreError> {
-        self.inner.readiness_check().await
     }
 }
 
@@ -3952,7 +3975,93 @@ impl o3k_store::CanonicalPolicyRepository for RealmCleanupFaultStore {
 }
 
 #[async_trait::async_trait]
-impl o3k_store::NetworkRepository for RealmCleanupFaultStore {
+impl o3k_store::FabricHostIdentityRepository for RealmCleanupFaultStore {
+    async fn get_fabric_host_identity(
+        &self,
+        host_id: &str,
+    ) -> Result<Option<FabricHostTransportIdentityRecord>, StoreError> {
+        self.inner.get_fabric_host_identity(host_id).await
+    }
+
+    async fn list_fabric_host_identities(
+        &self,
+    ) -> Result<Vec<FabricHostTransportIdentityRecord>, StoreError> {
+        self.inner.list_fabric_host_identities().await
+    }
+
+    async fn upsert_fabric_host_identity(
+        &self,
+        identity: &FabricHostTransportIdentityRecord,
+        expected_generation: Option<u64>,
+    ) -> Result<FabricHostTransportIdentityRecord, StoreError> {
+        self.inner
+            .upsert_fabric_host_identity(identity, expected_generation)
+            .await
+    }
+}
+
+#[async_trait::async_trait]
+impl o3k_store::CanonicalNetworkRepository for RealmCleanupFaultStore {
+    async fn get_canonical_owner(
+        &self,
+        resource_name: &str,
+        id: &Uuid,
+    ) -> Result<Option<String>, StoreError> {
+        self.inner.get_canonical_owner(resource_name, id).await
+    }
+
+    async fn insert_canonical_network(
+        &self,
+        network: &CanonicalNetworkRecord,
+    ) -> Result<(), StoreError> {
+        self.inner.insert_canonical_network(network).await
+    }
+
+    async fn get_canonical_network(
+        &self,
+        project_id: &str,
+        id: &Uuid,
+    ) -> Result<Option<CanonicalNetworkRecord>, StoreError> {
+        self.inner.get_canonical_network(project_id, id).await
+    }
+
+    async fn list_canonical_networks(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<CanonicalNetworkRecord>, StoreError> {
+        self.inner.list_canonical_networks(project_id).await
+    }
+
+    async fn update_canonical_network(
+        &self,
+        project_id: &str,
+        id: &Uuid,
+        expected_generation: u64,
+        name: &str,
+        admin_state_up: bool,
+    ) -> Result<CanonicalNetworkRecord, StoreError> {
+        self.inner
+            .update_canonical_network(project_id, id, expected_generation, name, admin_state_up)
+            .await
+    }
+
+    async fn delete_canonical_network(
+        &self,
+        project_id: &str,
+        network_id: &Uuid,
+    ) -> Result<(), StoreError> {
+        self.inner
+            .delete_canonical_network(project_id, network_id)
+            .await
+    }
+
+    async fn backfill_canonical_network_state(&self) -> Result<(), StoreError> {
+        self.inner.backfill_canonical_network_state().await
+    }
+}
+
+#[async_trait::async_trait]
+impl o3k_store::CanonicalRealmRepository for RealmCleanupFaultStore {
     async fn finalize_realm_cleanup(
         &self,
         project_id: &str,
@@ -4014,72 +4123,113 @@ impl o3k_store::NetworkRepository for RealmCleanupFaultStore {
         }
         Ok(())
     }
-    async fn get_fabric_host_identity(
-        &self,
-        host_id: &str,
-    ) -> Result<Option<FabricHostTransportIdentityRecord>, StoreError> {
-        self.inner.get_fabric_host_identity(host_id).await
-    }
 
-    async fn list_fabric_host_identities(
+    async fn insert_canonical_realm(
         &self,
-    ) -> Result<Vec<FabricHostTransportIdentityRecord>, StoreError> {
-        self.inner.list_fabric_host_identities().await
-    }
-
-    async fn upsert_fabric_host_identity(
-        &self,
-        identity: &FabricHostTransportIdentityRecord,
-        expected_generation: Option<u64>,
-    ) -> Result<FabricHostTransportIdentityRecord, StoreError> {
-        self.inner
-            .upsert_fabric_host_identity(identity, expected_generation)
-            .await
-    }
-
-    async fn get_canonical_owner(
-        &self,
-        resource_name: &str,
-        id: &Uuid,
-    ) -> Result<Option<String>, StoreError> {
-        self.inner.get_canonical_owner(resource_name, id).await
-    }
-
-    async fn insert_canonical_network(
-        &self,
-        network: &CanonicalNetworkRecord,
+        realm: &CanonicalAddressRealmRecord,
     ) -> Result<(), StoreError> {
-        self.inner.insert_canonical_network(network).await
+        self.inner.insert_canonical_realm(realm).await
     }
 
-    async fn get_canonical_network(
+    async fn get_canonical_realm(
         &self,
         project_id: &str,
         id: &Uuid,
-    ) -> Result<Option<CanonicalNetworkRecord>, StoreError> {
-        self.inner.get_canonical_network(project_id, id).await
+    ) -> Result<Option<CanonicalAddressRealmRecord>, StoreError> {
+        self.inner.get_canonical_realm(project_id, id).await
     }
 
-    async fn list_canonical_networks(
+    async fn list_canonical_realms(
         &self,
         project_id: &str,
-    ) -> Result<Vec<CanonicalNetworkRecord>, StoreError> {
-        self.inner.list_canonical_networks(project_id).await
-    }
-
-    async fn update_canonical_network(
-        &self,
-        project_id: &str,
-        id: &Uuid,
-        expected_generation: u64,
-        name: &str,
-        admin_state_up: bool,
-    ) -> Result<CanonicalNetworkRecord, StoreError> {
+        network_id: &Uuid,
+    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
         self.inner
-            .update_canonical_network(project_id, id, expected_generation, name, admin_state_up)
+            .list_canonical_realms(project_id, network_id)
             .await
     }
 
+    async fn list_active_canonical_realms(
+        &self,
+    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
+        self.inner.list_active_canonical_realms().await
+    }
+
+    async fn list_deleting_canonical_realms(
+        &self,
+    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
+        self.inner.list_deleting_canonical_realms().await
+    }
+
+    async fn begin_canonical_realm_deletion(
+        &self,
+        project_id: &str,
+        realm_id: &Uuid,
+        expected_generation: u64,
+    ) -> Result<CanonicalAddressRealmRecord, StoreError> {
+        self.inner
+            .begin_canonical_realm_deletion(project_id, realm_id, expected_generation)
+            .await
+    }
+
+    async fn advance_canonical_realm_generation(
+        &self,
+        project_id: &str,
+        realm_id: &Uuid,
+        expected_generation: u64,
+    ) -> Result<CanonicalAddressRealmRecord, StoreError> {
+        self.inner
+            .advance_canonical_realm_generation(project_id, realm_id, expected_generation)
+            .await
+    }
+
+    async fn list_canonical_realm_bindings(
+        &self,
+        realm_id: &Uuid,
+    ) -> Result<Vec<CanonicalRealmBindingRecord>, StoreError> {
+        self.inner.list_canonical_realm_bindings(realm_id).await
+    }
+
+    async fn insert_canonical_realm_binding(
+        &self,
+        binding: &CanonicalRealmBindingRecord,
+    ) -> Result<(), StoreError> {
+        self.inner.insert_canonical_realm_binding(binding).await
+    }
+
+    async fn get_canonical_realm_binding(
+        &self,
+        fabric_domain_id: &str,
+        realm_id: &Uuid,
+    ) -> Result<Option<CanonicalRealmBindingRecord>, StoreError> {
+        self.inner
+            .get_canonical_realm_binding(fabric_domain_id, realm_id)
+            .await
+    }
+
+    async fn delete_canonical_realm_binding(
+        &self,
+        binding: &CanonicalRealmBindingRecord,
+        expected_realm_generation: u64,
+    ) -> Result<(), StoreError> {
+        self.inner
+            .delete_canonical_realm_binding(binding, expected_realm_generation)
+            .await
+    }
+
+    async fn delete_canonical_realm(
+        &self,
+        project_id: &str,
+        realm_id: &Uuid,
+    ) -> Result<(), StoreError> {
+        self.inner
+            .delete_canonical_realm(project_id, realm_id)
+            .await
+    }
+}
+
+#[async_trait::async_trait]
+impl o3k_store::CanonicalL3GatewayRepository for RealmCleanupFaultStore {
     async fn insert_canonical_l3_gateway(
         &self,
         gateway: &CanonicalL3GatewayRecord,
@@ -4221,44 +4371,10 @@ impl o3k_store::NetworkRepository for RealmCleanupFaultStore {
             .finalize_canonical_l3_gateway_attachment_deletion(project_id, id, expected_generation)
             .await
     }
+}
 
-    async fn insert_canonical_realm(
-        &self,
-        realm: &CanonicalAddressRealmRecord,
-    ) -> Result<(), StoreError> {
-        self.inner.insert_canonical_realm(realm).await
-    }
-
-    async fn get_canonical_realm(
-        &self,
-        project_id: &str,
-        id: &Uuid,
-    ) -> Result<Option<CanonicalAddressRealmRecord>, StoreError> {
-        self.inner.get_canonical_realm(project_id, id).await
-    }
-
-    async fn list_canonical_realms(
-        &self,
-        project_id: &str,
-        network_id: &Uuid,
-    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
-        self.inner
-            .list_canonical_realms(project_id, network_id)
-            .await
-    }
-
-    async fn list_active_canonical_realms(
-        &self,
-    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
-        self.inner.list_active_canonical_realms().await
-    }
-
-    async fn list_deleting_canonical_realms(
-        &self,
-    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
-        self.inner.list_deleting_canonical_realms().await
-    }
-
+#[async_trait::async_trait]
+impl o3k_store::CanonicalEndpointRepository for RealmCleanupFaultStore {
     async fn insert_canonical_pool(
         &self,
         pool: &CanonicalAddressPoolRecord,
@@ -4387,86 +4503,6 @@ impl o3k_store::NetworkRepository for RealmCleanupFaultStore {
             .await
     }
 
-    async fn begin_canonical_realm_deletion(
-        &self,
-        project_id: &str,
-        realm_id: &Uuid,
-        expected_generation: u64,
-    ) -> Result<CanonicalAddressRealmRecord, StoreError> {
-        self.inner
-            .begin_canonical_realm_deletion(project_id, realm_id, expected_generation)
-            .await
-    }
-
-    async fn advance_canonical_realm_generation(
-        &self,
-        project_id: &str,
-        realm_id: &Uuid,
-        expected_generation: u64,
-    ) -> Result<CanonicalAddressRealmRecord, StoreError> {
-        self.inner
-            .advance_canonical_realm_generation(project_id, realm_id, expected_generation)
-            .await
-    }
-
-    async fn list_canonical_realm_bindings(
-        &self,
-        realm_id: &Uuid,
-    ) -> Result<Vec<CanonicalRealmBindingRecord>, StoreError> {
-        self.inner.list_canonical_realm_bindings(realm_id).await
-    }
-
-    async fn insert_canonical_realm_binding(
-        &self,
-        binding: &CanonicalRealmBindingRecord,
-    ) -> Result<(), StoreError> {
-        self.inner.insert_canonical_realm_binding(binding).await
-    }
-
-    async fn get_canonical_realm_binding(
-        &self,
-        fabric_domain_id: &str,
-        realm_id: &Uuid,
-    ) -> Result<Option<CanonicalRealmBindingRecord>, StoreError> {
-        self.inner
-            .get_canonical_realm_binding(fabric_domain_id, realm_id)
-            .await
-    }
-
-    async fn delete_canonical_realm_binding(
-        &self,
-        binding: &CanonicalRealmBindingRecord,
-        expected_realm_generation: u64,
-    ) -> Result<(), StoreError> {
-        self.inner
-            .delete_canonical_realm_binding(binding, expected_realm_generation)
-            .await
-    }
-
-    async fn delete_canonical_realm(
-        &self,
-        project_id: &str,
-        realm_id: &Uuid,
-    ) -> Result<(), StoreError> {
-        self.inner
-            .delete_canonical_realm(project_id, realm_id)
-            .await
-    }
-
-    async fn delete_canonical_network(
-        &self,
-        project_id: &str,
-        network_id: &Uuid,
-    ) -> Result<(), StoreError> {
-        self.inner
-            .delete_canonical_network(project_id, network_id)
-            .await
-    }
-
-    async fn backfill_canonical_network_state(&self) -> Result<(), StoreError> {
-        self.inner.backfill_canonical_network_state().await
-    }
-
     async fn allocate_network_address(
         &self,
         realm_id: &Uuid,
@@ -4489,7 +4525,10 @@ impl o3k_store::NetworkRepository for RealmCleanupFaultStore {
             .release_network_address(project_id, endpoint_id)
             .await
     }
+}
 
+#[async_trait::async_trait]
+impl o3k_store::NetworkIntentRepository for RealmCleanupFaultStore {
     async fn insert_network_intent(&self, intent: &NetworkIntentRecord) -> Result<(), StoreError> {
         self.inner.insert_network_intent(intent).await
     }
@@ -4529,7 +4568,10 @@ impl o3k_store::NetworkRepository for RealmCleanupFaultStore {
             )
             .await
     }
+}
 
+#[async_trait::async_trait]
+impl o3k_store::NetworkProjectionRepository for RealmCleanupFaultStore {
     async fn insert_network(&self, network: &NetworkRecord) -> Result<(), StoreError> {
         self.inner.insert_network(network).await
     }
@@ -4653,7 +4695,10 @@ impl o3k_store::NetworkRepository for RealmCleanupFaultStore {
     ) -> Result<PortRecord, StoreError> {
         self.inner.update_port_name(project_id, id, name).await
     }
+}
 
+#[async_trait::async_trait]
+impl o3k_store::SecurityGroupRepository for RealmCleanupFaultStore {
     async fn insert_security_group(&self, group: &SecurityGroupRecord) -> Result<(), StoreError> {
         self.inner.insert_security_group(group).await
     }

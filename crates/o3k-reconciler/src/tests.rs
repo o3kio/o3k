@@ -5,6 +5,11 @@ mod reconciler_tests {
     use o3k_kernel::MeteringRepository;
     use o3k_provider::{FailureInjection, FakeComputeProvider};
     use o3k_store::testkit::TestStore;
+    use o3k_store::{
+        AgentCommandRepository, ArtifactTransferRepository, ImageOverlayRepository,
+        NetworkPlanWorkRepository, OperationRepository, ProviderReferenceRepository,
+        ResourceRepository, StoreControlRepository,
+    };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 
@@ -4046,7 +4051,7 @@ mod reconciler_tests {
     }
 
     #[async_trait::async_trait]
-    impl DurableStore for StaleObservationStore {
+    impl NetworkPlanWorkRepository for StaleObservationStore {
         async fn insert_network_plan_work(
             &self,
             work: &o3k_store::NetworkPlanWorkRecord,
@@ -4157,23 +4162,15 @@ mod reconciler_tests {
         ) -> Result<Vec<o3k_store::NetworkPlanWorkRecord>, StoreError> {
             self.inner.list_network_plan_work_history().await
         }
+    }
 
+    #[async_trait::async_trait]
+    impl ResourceRepository for StaleObservationStore {
         async fn list_resources_for_reconciliation(
             &self,
             kind: &str,
         ) -> Result<Vec<ResourceRecord>, StoreError> {
             self.inner.list_resources_for_reconciliation(kind).await
-        }
-
-        async fn get_idempotency_reservation(
-            &self,
-            owner_scope: &str,
-            action: &str,
-            key: &str,
-        ) -> Result<Option<o3k_store::StoredIdempotencyReservation>, StoreError> {
-            self.inner
-                .get_idempotency_reservation(owner_scope, action, key)
-                .await
         }
 
         async fn insert_resource(&self, resource: &ResourceRecord) -> Result<(), StoreError> {
@@ -4271,6 +4268,60 @@ mod reconciler_tests {
             terminalization: &o3k_store::LifecycleTerminalization<'_>,
         ) -> Result<(OperationRecord, ResourceRecord), StoreError> {
             self.inner.terminalize_lifecycle(terminalization).await
+        }
+
+        async fn insert_resource_and_operation(
+            &self,
+            resource: &ResourceRecord,
+            operation: &OperationRecord,
+            expected_placement_allocation_id: Option<&str>,
+        ) -> Result<(), StoreError> {
+            self.inner
+                .insert_resource_and_operation(
+                    resource,
+                    operation,
+                    expected_placement_allocation_id,
+                )
+                .await
+        }
+
+        async fn revive_resource_and_operation(
+            &self,
+            id: Uuid,
+            expected_generation: i64,
+            desired_state: &str,
+            observed_state: &str,
+            observed_generation: i64,
+            provider_id: Option<&str>,
+            operation: &OperationRecord,
+            expected_placement_allocation_id: Option<&str>,
+        ) -> Result<ResourceRecord, StoreError> {
+            self.inner
+                .revive_resource_and_operation(
+                    id,
+                    expected_generation,
+                    desired_state,
+                    observed_state,
+                    observed_generation,
+                    provider_id,
+                    operation,
+                    expected_placement_allocation_id,
+                )
+                .await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl OperationRepository for StaleObservationStore {
+        async fn get_idempotency_reservation(
+            &self,
+            owner_scope: &str,
+            action: &str,
+            key: &str,
+        ) -> Result<Option<o3k_store::StoredIdempotencyReservation>, StoreError> {
+            self.inner
+                .get_idempotency_reservation(owner_scope, action, key)
+                .await
         }
 
         async fn insert_operation(&self, operation: &OperationRecord) -> Result<(), StoreError> {
@@ -4403,6 +4454,20 @@ mod reconciler_tests {
             self.inner.list_non_terminal_lifecycle_operations().await
         }
 
+        async fn increment_operation_retry(&self, operation_id: Uuid) -> Result<u8, StoreError> {
+            self.inner.increment_operation_retry(operation_id).await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl StoreControlRepository for StaleObservationStore {
+        async fn readiness_check(&self) -> Result<(), StoreError> {
+            self.inner.readiness_check().await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ProviderReferenceRepository for StaleObservationStore {
         async fn attach_provider_reference(
             &self,
             reference: &ProviderReference,
@@ -4419,7 +4484,10 @@ mod reconciler_tests {
                 .get_provider_reference(resource_id, provider_name)
                 .await
         }
+    }
 
+    #[async_trait::async_trait]
+    impl AgentCommandRepository for StaleObservationStore {
         async fn insert_agent_command(
             &self,
             command: &AgentCommandRecord,
@@ -4478,7 +4546,10 @@ mod reconciler_tests {
         ) -> Result<Vec<AgentCommandRecord>, StoreError> {
             self.inner.list_recoverable_agent_commands().await
         }
+    }
 
+    #[async_trait::async_trait]
+    impl ArtifactTransferRepository for StaleObservationStore {
         async fn insert_artifact_transfer(
             &self,
             transfer: &o3k_store::ArtifactTransferRecord,
@@ -4524,7 +4595,10 @@ mod reconciler_tests {
         async fn expire_transfers_of_terminal_operations(&self) -> Result<u64, StoreError> {
             self.inner.expire_transfers_of_terminal_operations().await
         }
+    }
 
+    #[async_trait::async_trait]
+    impl ImageOverlayRepository for StaleObservationStore {
         async fn insert_image_overlay(
             &self,
             overlay: &o3k_store::ImageOverlayOwnershipRecord,
@@ -4576,54 +4650,6 @@ mod reconciler_tests {
                 .delete_image_overlay(overlay_id, expected_identity)
                 .await
         }
-
-        async fn increment_operation_retry(&self, operation_id: Uuid) -> Result<u8, StoreError> {
-            self.inner.increment_operation_retry(operation_id).await
-        }
-
-        async fn insert_resource_and_operation(
-            &self,
-            resource: &ResourceRecord,
-            operation: &OperationRecord,
-            expected_placement_allocation_id: Option<&str>,
-        ) -> Result<(), StoreError> {
-            self.inner
-                .insert_resource_and_operation(
-                    resource,
-                    operation,
-                    expected_placement_allocation_id,
-                )
-                .await
-        }
-
-        async fn revive_resource_and_operation(
-            &self,
-            id: Uuid,
-            expected_generation: i64,
-            desired_state: &str,
-            observed_state: &str,
-            observed_generation: i64,
-            provider_id: Option<&str>,
-            operation: &OperationRecord,
-            expected_placement_allocation_id: Option<&str>,
-        ) -> Result<ResourceRecord, StoreError> {
-            self.inner
-                .revive_resource_and_operation(
-                    id,
-                    expected_generation,
-                    desired_state,
-                    observed_state,
-                    observed_generation,
-                    provider_id,
-                    operation,
-                    expected_placement_allocation_id,
-                )
-                .await
-        }
-
-        async fn readiness_check(&self) -> Result<(), StoreError> {
-            self.inner.readiness_check().await
-        }
     }
 
     /// Delegating durable store for the issue-#1041 crash boundary. Every
@@ -4668,7 +4694,7 @@ mod reconciler_tests {
     }
 
     #[async_trait::async_trait]
-    impl DurableStore for TerminalizationFaultStore {
+    impl NetworkPlanWorkRepository for TerminalizationFaultStore {
         async fn insert_network_plan_work(
             &self,
             work: &o3k_store::NetworkPlanWorkRecord,
@@ -4779,23 +4805,15 @@ mod reconciler_tests {
         ) -> Result<Vec<o3k_store::NetworkPlanWorkRecord>, StoreError> {
             self.inner.list_network_plan_work_history().await
         }
+    }
 
+    #[async_trait::async_trait]
+    impl ResourceRepository for TerminalizationFaultStore {
         async fn list_resources_for_reconciliation(
             &self,
             kind: &str,
         ) -> Result<Vec<ResourceRecord>, StoreError> {
             self.inner.list_resources_for_reconciliation(kind).await
-        }
-
-        async fn get_idempotency_reservation(
-            &self,
-            owner_scope: &str,
-            action: &str,
-            key: &str,
-        ) -> Result<Option<o3k_store::StoredIdempotencyReservation>, StoreError> {
-            self.inner
-                .get_idempotency_reservation(owner_scope, action, key)
-                .await
         }
 
         async fn insert_resource(&self, resource: &ResourceRecord) -> Result<(), StoreError> {
@@ -4921,6 +4939,60 @@ mod reconciler_tests {
             Ok(outcome)
         }
 
+        async fn insert_resource_and_operation(
+            &self,
+            resource: &ResourceRecord,
+            operation: &OperationRecord,
+            expected_placement_allocation_id: Option<&str>,
+        ) -> Result<(), StoreError> {
+            self.inner
+                .insert_resource_and_operation(
+                    resource,
+                    operation,
+                    expected_placement_allocation_id,
+                )
+                .await
+        }
+
+        async fn revive_resource_and_operation(
+            &self,
+            id: Uuid,
+            expected_generation: i64,
+            desired_state: &str,
+            observed_state: &str,
+            observed_generation: i64,
+            provider_id: Option<&str>,
+            operation: &OperationRecord,
+            expected_placement_allocation_id: Option<&str>,
+        ) -> Result<ResourceRecord, StoreError> {
+            self.inner
+                .revive_resource_and_operation(
+                    id,
+                    expected_generation,
+                    desired_state,
+                    observed_state,
+                    observed_generation,
+                    provider_id,
+                    operation,
+                    expected_placement_allocation_id,
+                )
+                .await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl OperationRepository for TerminalizationFaultStore {
+        async fn get_idempotency_reservation(
+            &self,
+            owner_scope: &str,
+            action: &str,
+            key: &str,
+        ) -> Result<Option<o3k_store::StoredIdempotencyReservation>, StoreError> {
+            self.inner
+                .get_idempotency_reservation(owner_scope, action, key)
+                .await
+        }
+
         async fn insert_operation(&self, operation: &OperationRecord) -> Result<(), StoreError> {
             self.inner.insert_operation(operation).await
         }
@@ -5051,6 +5123,20 @@ mod reconciler_tests {
             self.inner.list_non_terminal_lifecycle_operations().await
         }
 
+        async fn increment_operation_retry(&self, operation_id: Uuid) -> Result<u8, StoreError> {
+            self.inner.increment_operation_retry(operation_id).await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl StoreControlRepository for TerminalizationFaultStore {
+        async fn readiness_check(&self) -> Result<(), StoreError> {
+            self.inner.readiness_check().await
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ProviderReferenceRepository for TerminalizationFaultStore {
         async fn attach_provider_reference(
             &self,
             reference: &ProviderReference,
@@ -5067,7 +5153,10 @@ mod reconciler_tests {
                 .get_provider_reference(resource_id, provider_name)
                 .await
         }
+    }
 
+    #[async_trait::async_trait]
+    impl AgentCommandRepository for TerminalizationFaultStore {
         async fn insert_agent_command(
             &self,
             command: &AgentCommandRecord,
@@ -5126,7 +5215,10 @@ mod reconciler_tests {
         ) -> Result<Vec<AgentCommandRecord>, StoreError> {
             self.inner.list_recoverable_agent_commands().await
         }
+    }
 
+    #[async_trait::async_trait]
+    impl ArtifactTransferRepository for TerminalizationFaultStore {
         async fn insert_artifact_transfer(
             &self,
             transfer: &o3k_store::ArtifactTransferRecord,
@@ -5172,7 +5264,10 @@ mod reconciler_tests {
         async fn expire_transfers_of_terminal_operations(&self) -> Result<u64, StoreError> {
             self.inner.expire_transfers_of_terminal_operations().await
         }
+    }
 
+    #[async_trait::async_trait]
+    impl ImageOverlayRepository for TerminalizationFaultStore {
         async fn insert_image_overlay(
             &self,
             overlay: &o3k_store::ImageOverlayOwnershipRecord,
@@ -5223,54 +5318,6 @@ mod reconciler_tests {
             self.inner
                 .delete_image_overlay(overlay_id, expected_identity)
                 .await
-        }
-
-        async fn increment_operation_retry(&self, operation_id: Uuid) -> Result<u8, StoreError> {
-            self.inner.increment_operation_retry(operation_id).await
-        }
-
-        async fn insert_resource_and_operation(
-            &self,
-            resource: &ResourceRecord,
-            operation: &OperationRecord,
-            expected_placement_allocation_id: Option<&str>,
-        ) -> Result<(), StoreError> {
-            self.inner
-                .insert_resource_and_operation(
-                    resource,
-                    operation,
-                    expected_placement_allocation_id,
-                )
-                .await
-        }
-
-        async fn revive_resource_and_operation(
-            &self,
-            id: Uuid,
-            expected_generation: i64,
-            desired_state: &str,
-            observed_state: &str,
-            observed_generation: i64,
-            provider_id: Option<&str>,
-            operation: &OperationRecord,
-            expected_placement_allocation_id: Option<&str>,
-        ) -> Result<ResourceRecord, StoreError> {
-            self.inner
-                .revive_resource_and_operation(
-                    id,
-                    expected_generation,
-                    desired_state,
-                    observed_state,
-                    observed_generation,
-                    provider_id,
-                    operation,
-                    expected_placement_allocation_id,
-                )
-                .await
-        }
-
-        async fn readiness_check(&self) -> Result<(), StoreError> {
-            self.inner.readiness_check().await
         }
     }
 

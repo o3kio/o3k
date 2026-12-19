@@ -13,23 +13,21 @@
 
 use async_trait::async_trait;
 use o3k_kernel::{
-    AuditEvent, AvailabilityDomain, BindingTargetKind, FailureDomain, FailureDomainClass,
-    KernelError, RegionDeclaration, TopologyBinding, TopologySnapshot, TopologyStore,
+    AuditEvent, AvailabilityDomain, FailureDomain, KernelError, RegionDeclaration, TopologyBinding,
+    TopologySnapshot, TopologyStore,
 };
 use sqlx::Row;
 
 use super::SqliteStore;
+use crate::adapter_common::{
+    topology_audit_error as audit_error, topology_binding_row, topology_class_wire as class_wire,
+    topology_conflict as conflict, topology_generation_i64 as generation_i64,
+    topology_kind_wire as kind_wire, topology_metadata_json as metadata_json,
+    topology_now_ms as now_ms, topology_parse_class as parse_class,
+    topology_parse_kind as parse_kind, topology_store_err as store_err,
+};
 
-/// Maps any store/driver failure to a secret-free topology-unavailable error.
-fn store_err(error: impl std::fmt::Display) -> KernelError {
-    KernelError::TopologyUnavailable(error.to_string())
-}
-
-/// Builds the conflict error used for every durable-topology invariant
-/// violation (FK protection, duplicate identity, stale CAS generation).
-fn conflict(reason: impl Into<String>) -> KernelError {
-    KernelError::TopologyCorrupt(reason.into())
-}
+topology_binding_row!(sqlx::sqlite::SqliteRow);
 
 /// SQLite extended codes for a unique constraint (2067) or primary key
 /// (1555) violation.
@@ -50,53 +48,6 @@ fn is_fk_violation(error: &sqlx::Error) -> bool {
     }
 }
 
-/// Stable kebab-case class name; identical to the serde wire representation.
-fn class_wire(class: FailureDomainClass) -> &'static str {
-    class.as_str()
-}
-
-/// Stable kebab-case target-kind name; identical to the serde wire
-/// representation.
-fn kind_wire(kind: BindingTargetKind) -> &'static str {
-    kind.as_str()
-}
-
-/// Parses a stored class value back through serde so only the kebab-case wire
-/// vocabulary is accepted; anything else fails closed as corruption.
-fn parse_class(raw: &str) -> Result<FailureDomainClass, KernelError> {
-    serde_json::from_value(serde_json::Value::String(raw.to_owned()))
-        .map_err(|_| conflict(format!("unknown failure-domain class '{raw}'")))
-}
-
-/// Parses a stored target-kind value back through serde (see `parse_class`).
-fn parse_kind(raw: &str) -> Result<BindingTargetKind, KernelError> {
-    serde_json::from_value(serde_json::Value::String(raw.to_owned()))
-        .map_err(|_| conflict(format!("unknown binding target kind '{raw}'")))
-}
-
-/// Maps one stored binding row to its canonical representation.
-fn parse_binding_row(row: &sqlx::sqlite::SqliteRow) -> Result<TopologyBinding, KernelError> {
-    let raw_kind: String = row.try_get("target_kind").map_err(store_err)?;
-    Ok(TopologyBinding {
-        failure_domain: row.try_get("failure_domain_id").map_err(store_err)?,
-        target: o3k_kernel::BindingTarget {
-            kind: parse_kind(&raw_kind)?,
-            id: row.try_get("target_id").map_err(store_err)?,
-        },
-    })
-}
-
-/// Maps a *required* audit write failure to a topology-fatal kernel error so
-/// the enclosing mutation transaction aborts and nothing (mutation or audit) is
-/// committed.
-fn audit_error(error: crate::StoreError) -> KernelError {
-    match error {
-        crate::StoreError::AuditEventConflict => KernelError::AuditConflict,
-        crate::StoreError::Database(error) => KernelError::TopologyUnavailable(error.to_string()),
-        other => KernelError::TopologyCorrupt(other.to_string()),
-    }
-}
-
 /// Writes the mutation's mandatory audit event inside the SAME transaction as
 /// the topology mutation. Reuses the canonical audit_store insert + column
 /// mapping (`insert_audit_event_tx`) so the two paths cannot drift. A failure
@@ -109,25 +60,6 @@ async fn insert_topology_audit_tx(
     crate::sqlite::audit_store::insert_audit_event_tx(tx, &record)
         .await
         .map_err(audit_error)
-}
-
-fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
-}
-
-fn generation_i64(generation: u64) -> Result<i64, KernelError> {
-    i64::try_from(generation)
-        .map_err(|_| conflict("failure domain generation exceeds the storable range"))
-}
-
-fn metadata_json(
-    metadata: &std::collections::BTreeMap<String, String>,
-) -> Result<String, KernelError> {
-    serde_json::to_string(metadata).map_err(|error| {
-        conflict(format!(
-            "failure domain metadata is not serializable: {error}"
-        ))
-    })
 }
 
 impl SqliteStore {
@@ -727,6 +659,9 @@ impl TopologyStore for SqliteStore {
         Ok(bindings)
     }
 }
+
+#[cfg(test)]
+use o3k_kernel::{BindingTargetKind, FailureDomainClass};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

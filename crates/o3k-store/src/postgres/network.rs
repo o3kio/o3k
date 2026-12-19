@@ -5,10 +5,13 @@ use uuid::Uuid;
 
 use crate::{
     CanonicalAddressPoolRecord, CanonicalAddressRealmRecord, CanonicalEndpointRecord,
-    CanonicalL3GatewayAttachmentRecord, CanonicalL3GatewayRecord, CanonicalNetworkPolicyRecord,
-    CanonicalNetworkRecord, CanonicalRealmBindingRecord, FabricHostTransportIdentityRecord,
-    NetworkAddressAllocationRecord, NetworkIntentRecord, NetworkRecord, NetworkRepository,
-    OperationState, PortRecord, SecurityGroupBindingRecord, SecurityGroupRecord,
+    CanonicalEndpointRepository, CanonicalL3GatewayAttachmentRecord, CanonicalL3GatewayRecord,
+    CanonicalL3GatewayRepository, CanonicalNetworkPolicyRecord, CanonicalNetworkRecord,
+    CanonicalNetworkRepository, CanonicalRealmBindingRecord, CanonicalRealmRepository,
+    FabricHostIdentityRepository, FabricHostTransportIdentityRecord,
+    NetworkAddressAllocationRecord, NetworkIntentRecord, NetworkIntentRepository,
+    NetworkProjectionRepository, NetworkRecord, OperationState, PortRecord,
+    SecurityGroupBindingRecord, SecurityGroupRecord, SecurityGroupRepository,
     SecurityGroupRuleRecord, StoreError, SubnetRecord,
 };
 
@@ -1504,7 +1507,7 @@ impl PostgresStore {
 }
 
 #[async_trait]
-impl NetworkRepository for PostgresStore {
+impl FabricHostIdentityRepository for PostgresStore {
     async fn get_fabric_host_identity(
         &self,
         host_id: &str,
@@ -1525,7 +1528,10 @@ impl NetworkRepository for PostgresStore {
     ) -> Result<FabricHostTransportIdentityRecord, StoreError> {
         PostgresStore::upsert_fabric_host_identity(self, identity, expected_generation).await
     }
+}
 
+#[async_trait]
+impl CanonicalNetworkRepository for PostgresStore {
     async fn get_canonical_owner(
         &self,
         resource_name: &str,
@@ -1581,6 +1587,126 @@ impl NetworkRepository for PostgresStore {
         self.update_canonical_network(project_id, id, expected_generation, name, admin_state_up)
             .await
     }
+    async fn delete_canonical_network(
+        &self,
+        project_id: &str,
+        network_id: &Uuid,
+    ) -> Result<(), StoreError> {
+        self.delete_canonical_network(project_id, network_id).await
+    }
+    async fn backfill_canonical_network_state(&self) -> Result<(), StoreError> {
+        self.backfill_canonical_network_state().await
+    }
+}
+
+#[async_trait]
+impl CanonicalRealmRepository for PostgresStore {
+    async fn insert_canonical_realm(
+        &self,
+        realm: &CanonicalAddressRealmRecord,
+    ) -> Result<(), StoreError> {
+        self.insert_canonical_realm(realm).await
+    }
+    async fn get_canonical_realm(
+        &self,
+        project_id: &str,
+        id: &Uuid,
+    ) -> Result<Option<CanonicalAddressRealmRecord>, StoreError> {
+        self.get_canonical_realm(project_id, id).await
+    }
+    async fn list_canonical_realms(
+        &self,
+        project_id: &str,
+        network_id: &Uuid,
+    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
+        self.list_canonical_realms(project_id, network_id).await
+    }
+    async fn list_active_canonical_realms(
+        &self,
+    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
+        self.list_active_canonical_realms().await
+    }
+
+    async fn list_deleting_canonical_realms(
+        &self,
+    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
+        self.list_deleting_canonical_realms().await
+    }
+    async fn begin_canonical_realm_deletion(
+        &self,
+        project_id: &str,
+        realm_id: &Uuid,
+        expected_generation: u64,
+    ) -> Result<CanonicalAddressRealmRecord, StoreError> {
+        self.begin_canonical_realm_deletion(project_id, realm_id, expected_generation)
+            .await
+    }
+    async fn advance_canonical_realm_generation(
+        &self,
+        project_id: &str,
+        realm_id: &Uuid,
+        expected_generation: u64,
+    ) -> Result<CanonicalAddressRealmRecord, StoreError> {
+        self.advance_canonical_realm_generation(project_id, realm_id, expected_generation)
+            .await
+    }
+
+    async fn finalize_realm_cleanup(
+        &self,
+        project_id: &str,
+        realm_id: &Uuid,
+        expected_generation: u64,
+        operation_id: Uuid,
+        lifecycle: &crate::CanonicalOperationLifecycleUpdate,
+    ) -> Result<(), StoreError> {
+        self.finalize_realm_cleanup(
+            project_id,
+            realm_id,
+            expected_generation,
+            operation_id,
+            lifecycle,
+        )
+        .await
+    }
+    async fn list_canonical_realm_bindings(
+        &self,
+        realm_id: &Uuid,
+    ) -> Result<Vec<CanonicalRealmBindingRecord>, StoreError> {
+        self.list_canonical_realm_bindings(realm_id).await
+    }
+    async fn insert_canonical_realm_binding(
+        &self,
+        binding: &CanonicalRealmBindingRecord,
+    ) -> Result<(), StoreError> {
+        self.insert_canonical_realm_binding(binding).await
+    }
+    async fn get_canonical_realm_binding(
+        &self,
+        fabric_domain_id: &str,
+        realm_id: &Uuid,
+    ) -> Result<Option<CanonicalRealmBindingRecord>, StoreError> {
+        self.get_canonical_realm_binding(fabric_domain_id, realm_id)
+            .await
+    }
+    async fn delete_canonical_realm_binding(
+        &self,
+        binding: &CanonicalRealmBindingRecord,
+        expected_realm_generation: u64,
+    ) -> Result<(), StoreError> {
+        self.delete_canonical_realm_binding(binding, expected_realm_generation)
+            .await
+    }
+    async fn delete_canonical_realm(
+        &self,
+        project_id: &str,
+        realm_id: &Uuid,
+    ) -> Result<(), StoreError> {
+        self.delete_canonical_realm(project_id, realm_id).await
+    }
+}
+
+#[async_trait]
+impl CanonicalL3GatewayRepository for PostgresStore {
     async fn insert_canonical_l3_gateway(
         &self,
         g: &CanonicalL3GatewayRecord,
@@ -1685,37 +1811,10 @@ impl NetworkRepository for PostgresStore {
         self.finalize_canonical_l3_gateway_attachment_deletion(p, id, e)
             .await
     }
-    async fn insert_canonical_realm(
-        &self,
-        realm: &CanonicalAddressRealmRecord,
-    ) -> Result<(), StoreError> {
-        self.insert_canonical_realm(realm).await
-    }
-    async fn get_canonical_realm(
-        &self,
-        project_id: &str,
-        id: &Uuid,
-    ) -> Result<Option<CanonicalAddressRealmRecord>, StoreError> {
-        self.get_canonical_realm(project_id, id).await
-    }
-    async fn list_canonical_realms(
-        &self,
-        project_id: &str,
-        network_id: &Uuid,
-    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
-        self.list_canonical_realms(project_id, network_id).await
-    }
-    async fn list_active_canonical_realms(
-        &self,
-    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
-        self.list_active_canonical_realms().await
-    }
+}
 
-    async fn list_deleting_canonical_realms(
-        &self,
-    ) -> Result<Vec<CanonicalAddressRealmRecord>, StoreError> {
-        self.list_deleting_canonical_realms().await
-    }
+#[async_trait]
+impl CanonicalEndpointRepository for PostgresStore {
     async fn insert_canonical_pool(
         &self,
         pool: &CanonicalAddressPoolRecord,
@@ -1817,87 +1916,6 @@ impl NetworkRepository for PostgresStore {
         policy_id: &Uuid,
     ) -> Result<(), StoreError> {
         self.delete_canonical_policy(project_id, policy_id).await
-    }
-    async fn begin_canonical_realm_deletion(
-        &self,
-        project_id: &str,
-        realm_id: &Uuid,
-        expected_generation: u64,
-    ) -> Result<CanonicalAddressRealmRecord, StoreError> {
-        self.begin_canonical_realm_deletion(project_id, realm_id, expected_generation)
-            .await
-    }
-    async fn advance_canonical_realm_generation(
-        &self,
-        project_id: &str,
-        realm_id: &Uuid,
-        expected_generation: u64,
-    ) -> Result<CanonicalAddressRealmRecord, StoreError> {
-        self.advance_canonical_realm_generation(project_id, realm_id, expected_generation)
-            .await
-    }
-
-    async fn finalize_realm_cleanup(
-        &self,
-        project_id: &str,
-        realm_id: &Uuid,
-        expected_generation: u64,
-        operation_id: Uuid,
-        lifecycle: &crate::CanonicalOperationLifecycleUpdate,
-    ) -> Result<(), StoreError> {
-        self.finalize_realm_cleanup(
-            project_id,
-            realm_id,
-            expected_generation,
-            operation_id,
-            lifecycle,
-        )
-        .await
-    }
-    async fn list_canonical_realm_bindings(
-        &self,
-        realm_id: &Uuid,
-    ) -> Result<Vec<CanonicalRealmBindingRecord>, StoreError> {
-        self.list_canonical_realm_bindings(realm_id).await
-    }
-    async fn insert_canonical_realm_binding(
-        &self,
-        binding: &CanonicalRealmBindingRecord,
-    ) -> Result<(), StoreError> {
-        self.insert_canonical_realm_binding(binding).await
-    }
-    async fn get_canonical_realm_binding(
-        &self,
-        fabric_domain_id: &str,
-        realm_id: &Uuid,
-    ) -> Result<Option<CanonicalRealmBindingRecord>, StoreError> {
-        self.get_canonical_realm_binding(fabric_domain_id, realm_id)
-            .await
-    }
-    async fn delete_canonical_realm_binding(
-        &self,
-        binding: &CanonicalRealmBindingRecord,
-        expected_realm_generation: u64,
-    ) -> Result<(), StoreError> {
-        self.delete_canonical_realm_binding(binding, expected_realm_generation)
-            .await
-    }
-    async fn delete_canonical_realm(
-        &self,
-        project_id: &str,
-        realm_id: &Uuid,
-    ) -> Result<(), StoreError> {
-        self.delete_canonical_realm(project_id, realm_id).await
-    }
-    async fn delete_canonical_network(
-        &self,
-        project_id: &str,
-        network_id: &Uuid,
-    ) -> Result<(), StoreError> {
-        self.delete_canonical_network(project_id, network_id).await
-    }
-    async fn backfill_canonical_network_state(&self) -> Result<(), StoreError> {
-        self.backfill_canonical_network_state().await
     }
     async fn allocate_network_address(
         &self,
@@ -2010,7 +2028,10 @@ impl NetworkRepository for PostgresStore {
         .map_err(StoreError::Database)?;
         Ok(())
     }
+}
 
+#[async_trait]
+impl NetworkIntentRepository for PostgresStore {
     async fn insert_network_intent(&self, intent: &NetworkIntentRecord) -> Result<(), StoreError> {
         validate_network_intent(intent)?;
         let generation = i64::try_from(intent.generation).map_err(|_| {
@@ -2119,7 +2140,10 @@ impl NetworkRepository for PostgresStore {
                 "updated network intent disappeared".to_owned(),
             ))
     }
+}
 
+#[async_trait]
+impl NetworkProjectionRepository for PostgresStore {
     async fn insert_network(&self, network: &NetworkRecord) -> Result<(), StoreError> {
         let id_str = network.id.to_string();
         sqlx::query(
@@ -2545,7 +2569,10 @@ impl NetworkRepository for PostgresStore {
             .await?
             .ok_or(StoreError::NetworkNotFound)
     }
+}
 
+#[async_trait]
+impl SecurityGroupRepository for PostgresStore {
     async fn insert_security_group(&self, group: &SecurityGroupRecord) -> Result<(), StoreError> {
         self.insert_security_group(group).await
     }

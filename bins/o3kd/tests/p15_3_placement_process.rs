@@ -17,7 +17,7 @@ use std::{
 use o3k_kernel::TopologyStore;
 use o3k_placement::{CandidateRequest, Inventory, PlacementLedger, VCPU};
 use o3k_store::testkit::open_file;
-use o3k_store::{DurableStore, ResourceRecord};
+use o3k_store::{ResourceRecord, ResourceRepository};
 use uuid::Uuid;
 
 fn wait_ready(

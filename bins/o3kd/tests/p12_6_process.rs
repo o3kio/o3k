@@ -13,10 +13,13 @@ use o3k_service_sdk::{
     composition::{CompositionServiceAdapter, GrpcCompositionClient},
 };
 use o3k_store::{
-    CanonicalOperationRecord, DurableStore, IdempotencyReservationRequest, O3kStore,
-    OperationRecord, OperationState, ResourceRecord, ResourceRelationshipRecord,
+    CanonicalOperationRecord, IdempotencyReservationRequest, O3kStore, OperationRecord,
+    OperationState, ResourceRecord, ResourceRelationshipRecord,
 };
-use o3k_store::{NetworkRepository, QuotaRepository, StorageRepository};
+use o3k_store::{
+    NetworkProjectionRepository, OperationRepository, QuotaRepository, ResourceRepository,
+    StorageRepository,
+};
 use std::{collections::HashMap, sync::Arc};
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;

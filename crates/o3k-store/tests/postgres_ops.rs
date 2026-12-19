@@ -8,6 +8,10 @@
 //! destructive-helper stubs; setting `O3K_DATABASE_URL` without the feature
 //! fails explicitly below instead of resetting a database.
 
+use o3k_store::AgentCommandRepository;
+use o3k_store::NetworkProjectionRepository;
+use o3k_store::OperationRepository;
+use o3k_store::ResourceRepository;
 use sqlx::{Connection, postgres::PgConnection};
 use std::env;
 use std::net::Ipv4Addr;
@@ -17,10 +21,10 @@ use uuid::Uuid;
 
 use o3k_kernel::{LimitKey, LimitValue, OwnershipScope, ResourceAmount, ScopeId, ScopeKind};
 use o3k_store::{
-    AgentCommandRecord, AgentCommandState, DurableStore, ImageMetadataRecord, ImageRepository,
-    NetworkRecord, NetworkRepository, OperationRecord, OperationState, PlacementAllocationRecord,
-    PlacementInventoryRecord, PlacementRepository, PlacementResourceRecord, PortRecord,
-    PostgresStore, QuotaRepository, ResourceRecord, StoreError, SubnetRecord,
+    AgentCommandRecord, AgentCommandState, ImageMetadataRecord, ImageRepository, NetworkRecord,
+    OperationRecord, OperationState, PlacementAllocationRecord, PlacementInventoryRecord,
+    PlacementRepository, PlacementResourceRecord, PortRecord, PostgresStore, QuotaRepository,
+    ResourceRecord, StoreError, SubnetRecord,
 };
 
 const SKIP_DETAIL: &str = "O3K_DATABASE_URL is not set (destructive PostgreSQL tests also require --all-features or --features fault-injection)";

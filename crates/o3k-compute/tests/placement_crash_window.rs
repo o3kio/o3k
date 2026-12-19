@@ -18,6 +18,8 @@
 //! live-consumer re-check that protects the reverse interleaving lives in
 //! `SqliteStore::reconcile_consumers`.
 
+use o3k_store::OperationRepository;
+use o3k_store::ResourceRepository;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -27,7 +29,7 @@ use o3k_placement::{DISK_GB, Inventory, MEMORY_MB, PlacementLedger, VCPU};
 use o3k_provider::FakeComputeProvider;
 use o3k_scheduler::Scheduler;
 use o3k_store::{
-    ComputeRepository, DurableStore, OperationRecord, OperationState, PlacementAllocationRecord,
+    ComputeRepository, OperationRecord, OperationState, PlacementAllocationRecord,
     PlacementRepository, PlacementResourceRecord, ResourceRecord, StoreError, testkit,
 };
 use uuid::Uuid;

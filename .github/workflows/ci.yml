@@ -120,6 +120,11 @@ jobs:
           for file in packaging/*.sh tests/*.sh scripts/*.sh scripts/ci/*.sh; do bash -n "$file"; done
           bash tests/ci-apt-provision.sh
           python3 -m compileall -q scripts
+      - name: Check store repository trait method budget
+        run: |
+          set -euo pipefail
+          python3 scripts/check-store-trait-budget.py --self-test
+          python3 scripts/check-store-trait-budget.py
       - name: Check SQLite/PostgreSQL store schema parity
         run: |
           set -euo pipefail

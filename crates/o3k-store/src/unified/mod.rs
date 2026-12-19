@@ -1,12 +1,10 @@
 //! Unified O3K store abstraction supporting both SQLite and PostgreSQL backends.
 
+use crate::port::durable::StoreControlRepository;
 use std::path::Path;
 use uuid::Uuid;
 
-use crate::{
-    DatabaseHealth, DurableStore, PostgresStore, ResourceRelationshipRecord, SqliteStore,
-    StoreError,
-};
+use crate::{DatabaseHealth, PostgresStore, ResourceRelationshipRecord, SqliteStore, StoreError};
 
 mod audit;
 mod bootstrap;

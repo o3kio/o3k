@@ -1,6 +1,8 @@
 //! Production native IAM governance adapter over canonical durable O3K IAM
 //! authority. Every mutation builds its required durable audit event and
 //! commits it in the same store transaction as the domain change.
+use o3k_store::GovernanceMutationRepository;
+use o3k_store::GovernanceReadRepository;
 use std::sync::Arc;
 
 use o3k_kernel::{
@@ -16,7 +18,7 @@ use o3k_native_api::{
 };
 use o3k_store::{
     AuditEventRecord, CreateAssignmentOutcome, GovernanceAssignmentFilter,
-    GovernancePrincipalRecord, GovernanceRepository, IdentityRepository, KeystoneProjectRecord,
+    GovernancePrincipalRecord, IdentityRepository, KeystoneProjectRecord,
     KeystoneRoleAssignmentRecord, KeystoneRoleRecord, OperatorAssignmentRecord,
     RepositoryPage as StorePage, StoreError,
 };

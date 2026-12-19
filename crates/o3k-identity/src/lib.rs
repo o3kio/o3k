@@ -6618,7 +6618,8 @@ mod tests {
     async fn reload_picks_up_credential_disable() -> Result<(), AuthError> {
         use o3k_store::governance::{
             GOVERNANCE_CREDENTIAL_KIND_PASSWORD, GOVERNANCE_CREDENTIAL_STATUS_ACTIVE,
-            GOVERNANCE_DISCLOSURE_COMMITTED, GovernanceRepository,
+            GOVERNANCE_DISCLOSURE_COMMITTED, GovernanceMutationRepository,
+            GovernanceReadRepository,
         };
         let store = Arc::new(
             o3k_store::testkit::open_memory()

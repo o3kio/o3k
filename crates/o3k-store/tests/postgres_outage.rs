@@ -6,7 +6,10 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use o3k_store::{DurableStore, OperationRecord, OperationState, PostgresStore, ResourceRecord};
+use o3k_store::{
+    OperationRecord, OperationRepository, OperationState, PostgresStore, ResourceRecord,
+    ResourceRepository,
+};
 use serde_json::json;
 use std::fs::OpenOptions;
 use std::io::Write;

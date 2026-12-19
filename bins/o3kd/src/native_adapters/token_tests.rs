@@ -25,7 +25,7 @@ mod token_workflow_tests {
         BootstrapOperatorRequest, OperatorBootstrap, OperatorBootstrapError,
     };
     use o3k_store::O3kStore;
-    use o3k_store::governance::GovernanceRepository;
+    use o3k_store::governance::{GovernanceMutationRepository, GovernanceReadRepository};
     use o3k_store::port::service_repos::IdentityRepository;
 
     use crate::native_adapters::{

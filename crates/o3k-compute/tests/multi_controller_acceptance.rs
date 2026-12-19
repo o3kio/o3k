@@ -7,6 +7,9 @@
 //! 4. Stale fence write matrix (fails closed on stale token)
 //! 5. Mutating work source inventory verification
 
+use o3k_store::AgentCommandRepository;
+use o3k_store::OperationRepository;
+use o3k_store::ResourceRepository;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -15,7 +18,7 @@ use uuid::Uuid;
 use o3k_compute_agent::{LifecycleCommand, Message, NodeRegistry, build_lifecycle_command, proto};
 use o3k_store::{
     AgentCommandRecord, AgentCommandState, ControllerEpoch, ControllerId, CoordinationRepository,
-    DurableStore, LeaseAcquireOutcome, O3kStore, OperationRecord, OperationState, ResourceRecord,
+    LeaseAcquireOutcome, O3kStore, OperationRecord, OperationState, ResourceRecord,
 };
 
 fn sample_capabilities() -> proto::Capabilities {

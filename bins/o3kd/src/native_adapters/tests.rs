@@ -1,4 +1,8 @@
 use super::*;
+use o3k_store::CanonicalNetworkRepository;
+use o3k_store::GovernanceReadRepository;
+use o3k_store::OperationRepository;
+use o3k_store::ResourceRepository;
 use std::collections::BTreeMap;
 
 use o3k_native_api::error::ProblemDetails;
@@ -24,9 +28,9 @@ mod native_compute_tests {
         StorageProvider, StorageProviderError, StorageSnapshotObservation, StorageSnapshotRequest,
         StorageVolumeObservation, StorageVolumeRequest,
     };
-    use o3k_store::DurableStore;
+
+    use o3k_store::KeypairRepository;
     use o3k_store::StorageRepository;
-    use o3k_store::{KeypairRepository, NetworkRepository};
     use std::sync::Arc;
     use tower::util::ServiceExt;
     use uuid::Uuid;
@@ -2425,9 +2429,7 @@ mod native_governance_tests {
     use o3k_native_api::auth::{NativeTokenRequestV1, TokenIssuer};
     use o3k_native_api::error::ProblemDetails;
     use o3k_native_api::pagination::CursorConfig;
-    use o3k_store::{
-        AuditRepository, FederatedBindingRecord, GovernanceRepository, IdentityRepository,
-    };
+    use o3k_store::{AuditRepository, FederatedBindingRecord, IdentityRepository};
     use std::sync::Arc;
     use std::time::Duration;
     use tower::ServiceExt;

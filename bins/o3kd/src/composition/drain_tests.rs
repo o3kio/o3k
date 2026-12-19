@@ -1,6 +1,9 @@
 use super::drain_test_support::ControlledCoordination;
 use super::*;
-use o3k_store::{CoordinationRepository, DurableStore};
+use o3k_store::CoordinationRepository;
+use o3k_store::OperationRepository;
+use o3k_store::ResourceRepository;
+use o3k_store::StoreControlRepository;
 use std::os::unix::fs::PermissionsExt;
 
 struct Fixture {

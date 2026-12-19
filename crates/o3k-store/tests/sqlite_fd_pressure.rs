@@ -1,11 +1,11 @@
 #![cfg(target_os = "linux")]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use o3k_store::OperationRepository;
+use o3k_store::ResourceRepository;
 use std::{error::Error, fs::File, path::PathBuf, time::Duration};
 
-use o3k_store::{
-    DurableStore, OperationRecord, OperationState, ResourceRecord, StoreError, testkit,
-};
+use o3k_store::{OperationRecord, OperationState, ResourceRecord, StoreError, testkit};
 use uuid::Uuid;
 
 const CHILD_ENV: &str = "O3K_SQLITE_FD_PRESSURE_CHILD";

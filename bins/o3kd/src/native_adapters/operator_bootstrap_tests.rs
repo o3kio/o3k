@@ -16,7 +16,7 @@ mod bootstrap_adapter_tests {
     };
     use o3k_store::governance::{
         GOVERNANCE_CREDENTIAL_KIND_PASSWORD, GOVERNANCE_CREDENTIAL_STATUS_ACTIVE,
-        GOVERNANCE_DISCLOSURE_COMMITTED, GovernanceRepository,
+        GOVERNANCE_DISCLOSURE_COMMITTED, GovernanceMutationRepository, GovernanceReadRepository,
     };
     use o3k_store::port::service_repos::IdentityRepository;
     use o3k_store::{AuditEventRecord, GovernanceRequestRecord, KeystoneUserRecord, O3kStore};

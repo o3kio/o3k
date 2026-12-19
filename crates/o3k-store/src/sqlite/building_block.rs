@@ -2,35 +2,10 @@ use async_trait::async_trait;
 use sqlx::Row;
 
 use super::SqliteStore;
+use crate::adapter_common::building_block_row;
 use crate::{BuildingBlockRecord, BuildingBlockRepository, StoreError};
 
-fn record(row: &sqlx::sqlite::SqliteRow) -> Result<BuildingBlockRecord, StoreError> {
-    Ok(BuildingBlockRecord {
-        id: row.try_get("block_id").map_err(StoreError::Database)?,
-        generation: row
-            .try_get::<i64, _>("generation")
-            .map_err(StoreError::Database)?
-            .try_into()
-            .map_err(|_| StoreError::Corrupt("invalid building block generation".into()))?,
-        state: row.try_get("state").map_err(StoreError::Database)?,
-        execution_identity: row
-            .try_get("execution_identity")
-            .map_err(StoreError::Database)?,
-        resource_provider_ids: row
-            .try_get("resource_provider_ids")
-            .map_err(StoreError::Database)?,
-        failure_domain_id: row
-            .try_get("failure_domain_id")
-            .map_err(StoreError::Database)?,
-        cloud_profile_id: row
-            .try_get("cloud_profile_id")
-            .map_err(StoreError::Database)?,
-        drain_blockers: row
-            .try_get("drain_blockers")
-            .map_err(StoreError::Database)?,
-        updated_at: row.try_get("updated_at").map_err(StoreError::Database)?,
-    })
-}
+building_block_row!(sqlx::sqlite::SqliteRow);
 
 impl SqliteStore {
     pub async fn get_building_block(

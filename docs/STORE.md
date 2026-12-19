@@ -50,26 +50,233 @@ state; fail closed and restore or rebuild instead.
 ## Repository ports
 
 Application services depend on narrow repository ports defined in this crate,
-not on the concrete `SqliteStore` adapter:
+not on the concrete adapters. `SqliteStore`, `PostgresStore`, and the backend
+dispatching `O3kStore` implement the same ports, and the reusable conformance
+routines exercise the same behavioral contract against each adapter.
 
-- `IdentityRepository` — the Keystone-compatible record surface used by
-  identity bootstrap seeding and snapshot load;
-- `KeypairRepository` and `VolumeAttachmentRepository` — the keypair and
-  attachment-record surfaces used by compute;
-- `ComputeRepository: DurableStore + KeypairRepository + VolumeAttachmentRepository`
-  with recovery listing — the compute use-case surface (the reconciler's
-  `OperationJournal` already consumes `DurableStore`);
-- `DurableStore` — the resource/operation/agent-command/artifact-transfer/
-  image-overlay/provider-reference surface.
+### Method budget and leaf traits
 
-`SqliteStore` implements every port. The composition root (`o3kd`) opens the
-SQLite adapter and injects it through the ports. Each extracted port has an
-adapter-agnostic conformance routine
-(`run_identity_repository_conformance`, `run_keypair_repository_conformance`,
-`run_volume_attachment_repository_conformance`) exercised against the SQLite
-adapter, so a future adapter passes the same behavioral suite. The
-`testkit` module exists so application test code can construct the SQLite
-adapter without naming the concrete type in application sources.
+Repository leaf traits keep at most ~30 direct methods so implementations and
+test fakes stay bounded and composable. `scripts/check-store-trait-budget.py`
+measures both direct and transitive effective method counts from every trait
+declaration under `crates/o3k-store/src` regardless of visibility or name
+(`pub`, `pub(crate)`, `pub(super)`, `pub(in ...)`, or private). The budget is
+fixed at 30 and is not configurable upward; every non-aggregate trait is within
+30 direct and effective methods. Current direct-method counts are all at or
+below 27:
+
+| Port group | Trait | Direct methods |
+| --- | --- | ---: |
+| Durable (`port/durable.rs`) | `NetworkPlanWorkRepository` | 8 |
+| Durable | `ResourceRepository` | 11 |
+| Durable | `OperationRepository` | 16 |
+| Durable | `StoreControlRepository` | 2 |
+| Durable | `ProviderReferenceRepository` | 2 |
+| Durable | `AgentCommandRepository` | 6 |
+| Durable | `ArtifactTransferRepository` | 6 |
+| Durable | `ImageOverlayRepository` | 6 |
+| Durable | `RelationshipRepository` | 6 |
+| Service (`port/service_repos.rs`) | `CompositionRepository` | 5 |
+| Service | `BootstrapRepository` | 8 |
+| Service | `RemoteEnrollmentRepository` | 27 |
+| Service | `BuildingBlockRepository` | 4 |
+| Service | `AuditRepository` | 5 |
+| Service | `IdentityRepository` | 26 |
+| Service | `KeypairRepository` | 7 |
+| Service | `VolumeAttachmentRepository` | 11 |
+| Service | `ImageRepository` | 14 |
+| Service | `FabricHostIdentityRepository` | 3 |
+| Service | `CanonicalNetworkRepository` | 7 |
+| Service | `CanonicalRealmRepository` | 13 |
+| Service | `CanonicalL3GatewayRepository` | 14 |
+| Service | `CanonicalEndpointRepository` | 16 |
+| Service | `NetworkIntentRepository` | 4 |
+| Service | `NetworkProjectionRepository` | 20 |
+| Service | `SecurityGroupRepository` | 11 |
+| Service | `PlacementRepository` | 24 |
+| Governance (`governance.rs`) | `GovernanceReadRepository` | 18 |
+| Governance | `GovernanceMutationRepository` | 16 |
+| Storage/quota/coordination | `StorageRepository` | 19 |
+| Storage/quota/coordination | `QuotaRepository` | 11 |
+| Storage/quota/coordination | `CoordinationRepository` | 10 |
+| Storage/quota/coordination | `CanonicalPolicyRepository` | 27 |
+
+### Compatibility aggregate traits
+
+Broad compatibility aggregates are accepted only with their effective method
+counts documented and pinned in `scripts/store-trait-budget-allowlist.json`.
+The budget checker counts the trait's direct methods plus every transitive
+supertrait's direct methods (each reachable trait once), so inherited surface
+cannot hide behind a low direct count. It requires every non-allow-listed trait
+to stay at or below 30 direct and effective methods. The allow-list schema is
+strict: both top-level `budget` (fixed to `30`) and `aggregate_exceptions` are
+required, unknown top-level or per-entry fields and duplicate JSON keys are
+rejected, every entry must carry strict integer `direct_methods` and
+`effective_methods` counts (booleans rejected) plus a non-empty `reason`, and
+entries must match the exact current direct/effective counts. Stale entries are
+rejected, and a fail-closed `--self-test` exercises parser, budget, and
+allow-list schema fixtures.
+
+The trait-header parser handles nested `<...>`, `(...)`, `[...]`, and `{...}`
+delimiters (including const-generic defaults such as `{ 1 << 2 }`), `where`
+clauses with `Self:` supertrait bounds (parenthesized `Self`, comma-separated
+predicates, lifetimes, and higher-ranked `for<'a> Self: Trait<'a>` bounds),
+parenthesized bound groups such as `where Self: (A + B)`, `for<'...>`
+supertrait bound prefixes, leading-`::` and qualified function-trait bounds
+(`::std::ops::Fn() -> u32`, `Fn`/`FnMut`/`FnOnce`, skipped as non-store
+traits), qualified marker bounds such as `std::marker::Send` and
+`::std::marker::Sync`, and raw identifiers such as `trait r#Hidden`
+(normalized to `Hidden`; `r#trait` is not mistaken for a declaration keyword).
+Macro invocations at trait-body top level (`many!()`, `foo::bar! { ... }`,
+`foo![...]`, or `macro_rules!`) and in supertrait bounds or `where`-predicate
+left sides (for example `where ty!(): A` or `where (ty!()): A`) fail closed
+with a clear error, while `!` in never-type returns and `#[cfg(...)]`
+attributes is accepted. Missing trait bodies, top-level `;`, mismatched header
+delimiters, unparseable supertrait bounds, and unknown supertraits fail closed
+rather than being ignored.
+
+Residual limitations: the checker analyzes literal syntax in scanned source
+only. It cannot see a whole trait generated by an item-level macro invocation,
+proc macro, or `include!` when the trait declaration is not present in scanned
+source; macro-expanded trait predicates or bounds produced outside the literal
+trait header; or trait-body methods generated by attribute proc macros applied
+to the trait or its items. These cases remain manual-review concerns even
+though literal trait-body macro invocations and macro invocations in
+where-predicate left sides or supertrait bounds are rejected fail-closed. The
+current store source has no literal trait-body macro invocations, no macro
+invocations in parsed trait headers or where-predicate left sides, and no known
+whole-trait macro generation; recheck these assumptions when introducing
+generative macros. The self-test documents the residual limitation explicitly.
+
+Three former broad traits are now method-free compatibility aggregates with
+blanket implementations, so existing generic bounds and callers keep working
+without re-implementing a wide surface:
+
+- `DurableStore: Send + Sync + NetworkPlanWorkRepository + ResourceRepository +
+  OperationRepository + StoreControlRepository + ProviderReferenceRepository +
+  AgentCommandRepository + ArtifactTransferRepository + ImageOverlayRepository`
+  — direct 0, effective 57;
+- `NetworkRepository: Send + Sync + DurableStore + QuotaRepository +
+  CanonicalPolicyRepository + FabricHostIdentityRepository +
+  CanonicalNetworkRepository + CanonicalRealmRepository +
+  CanonicalL3GatewayRepository + CanonicalEndpointRepository +
+  NetworkIntentRepository + NetworkProjectionRepository +
+  SecurityGroupRepository` — direct 0, effective 183;
+- `GovernanceRepository: Send + Sync + GovernanceReadRepository +
+  GovernanceMutationRepository` — direct 0, effective 34 (read 18 + mutation
+  16).
+
+Before this split, `DurableStore` and `NetworkRepository` declared 57 and 88
+direct methods respectively. `GovernanceRepository` declared 32 direct methods
+before #1381 added the two governance operations now carried by the read/mutation
+leaf traits. The aggregates are blanket-implemented for any type that implements
+their supertraits. A generic bound over an aggregate resolves supertrait
+methods; importing an aggregate trait alone does not bring leaf methods into
+scope for concrete-type calls, so callers importing compatibility aggregates
+must also import the applicable leaf trait(s).
+
+All accepted aggregate exceptions have exact direct/effective counts pinned in
+the allow-list:
+
+| Trait | Direct | Effective | Disposition |
+| --- | ---: | ---: | --- |
+| `DurableStore` | 0 | 57 | Method-free aggregate over 8 durable leaf traits |
+| `GovernanceRepository` | 0 | 34 | Method-free aggregate over governance read/mutation leaves |
+| `NetworkRepository` | 0 | 183 | Method-free aggregate over durable, quota, policy, and 8 network leaves |
+| `StorageRepository` | 19 | 76 | Accepted legacy aggregate (`19` direct + `DurableStore` `57`) |
+| `ComputeRepository` | 1 | 87 | Accepted legacy aggregate (`list_resources_by_kind` + durable/keypair/volume-attachment/quota `86`) |
+| `StoreUnderTest` | 0 | 329 | Conformance test-support aggregate over all repository ports with no production call sites (`conformance.rs`) |
+
+`StorageRepository` and `ComputeRepository` are retained for existing callers
+and fakes because they combine a small direct surface with compatible durable or
+service supertraits; their effective counts are above budget but explicitly
+accepted, pinned, and justified in the allow-list. They must not be expanded,
+and new code should depend on the narrow leaf trait it needs. `StoreUnderTest`
+is exported with the unconditionally public `conformance` module as test-support
+infrastructure for the shared conformance suite; it is not `cfg(test)`-gated but
+has no production call sites. `ImageRepository` extends `QuotaRepository` but
+remains within budget (14 direct, 25 effective). No new broad repository trait
+should be added without splitting it or adding a reviewed aggregate exception.
+
+CI runs `python3 scripts/check-store-trait-budget.py --self-test` followed by
+`python3 scripts/check-store-trait-budget.py` in the `rust` job;
+`tests/ci-workflow.sh` pins the exact normalized run block (including
+`set -euo pipefail` and command order) and rejects negative mutations such as
+early `exit 0`, `|| true`, or conditional wrapping.
+
+### Pending merge coordination
+
+Unmerged sibling branches #1355 (metrics) and #1357 (module split) overlap this
+change set. Rebase and reconcile these exact spots once they land:
+
+- `crates/o3k-store/src/unified/mod.rs` conflicts with #1355/#1357 on the crate
+  imports: combine this branch's leaf `crate::port::durable::StoreControlRepository`
+  import with #1355's `DurableStore` / `OperationState` imports and keep #1355's
+  pool metrics and operation state-count behavior.
+- `bins/o3kd/src/composition/network.rs` conflicts with #1357 at the top-level
+  imports. #1357 splits production code into
+  `network/{binding,config,dispatcher,fabric,lease}.rs` while keeping tests
+  inline in `network.rs` (`mod network_lease_drain_tests`, `mod dispatcher_tests`,
+  and `mod tests`, at lines 195, 625, and 5775 on #1357 tip `fa011693`), and
+  replaces the root imports with `use super::unix_time_millis;`. Keep #1357's
+  root imports and module declarations, retain this branch's `#[cfg(test)]`
+  `use o3k_store::NetworkPlanWorkRepository;` at the root, and keep the six
+  leaf-trait imports available to inline tests by reapplying
+  `CanonicalEndpointRepository`, `CanonicalRealmRepository`,
+  `NetworkProjectionRepository`, `OperationRepository`, and `ResourceRepository`
+  inside the inline `mod dispatcher_tests` alongside the root-imported
+  `NetworkPlanWorkRepository`.
+
+Other overlapping files auto-merge cleanly in a merge-tree audit.
+
+### Shared adapter logic
+
+Dialect-independent persistence helpers shared by both adapters live in
+`src/adapter_common.rs`; SQL dialect differences (placeholders, upserts,
+locking clauses, transaction/connection types, and driver error-code mapping)
+remain in `src/sqlite/` and `src/postgres/`:
+
+- validation shared across adapters: network-intent validation, update, and
+  lifecycle transitions; canonical IPv4 allocation-prefix parsing and host
+  bounds (network-intent creation now applies the lifecycle status validation
+  on both adapters, matching the validation already used by PostgreSQL
+  updates, and shared conformance asserts an invalid insert-time status returns
+  `StoreError::Corrupt` on both SQLite and PostgreSQL);
+- deterministic metering identity and usage assembly: interval ids
+  (including legacy project-scope ids), usage completeness status, metering
+  store-error mapping, and bounded meter response assembly;
+- topology wire decoding and error helpers: class/kind parsing and wire names,
+  conflict/store/audit error mapping, generation/time/metadata helpers;
+- shared `sqlx::Row` decoding macros for cloud profiles, building blocks,
+  audit events, bootstrap state/grants/enrollment results, remote enrollment
+  credentials/grants/replacements, and topology bindings, plus the shared
+  remote-grant column list. The macros generate one source definition for each
+  concrete SQLx row type while preserving adapter-specific binding and SQL.
+
+Across the two adapter trees (`sqlite/` and `postgres/`) this change set is
+978 insertions and 1961 deletions (983 net fewer lines) alongside the new
+`adapter_common.rs`; this includes deleted duplicate row mappers/helpers and
+mechanical trait-implementation split formatting while keeping the
+backend-specific SQL explicit.
+
+### Remaining duplication and known gaps
+
+- Some small duplicated pieces remain intentionally, mainly thin
+  dialect-specific wrappers and a few minor row/transition helpers in less
+  central modules. They should be consolidated only with behavior-preserving
+  tests, not by forcing SQL-level differences into shared code.
+- `validate_image_overlay_transition` is still adapter-local because the two
+  adapters currently define different transition sets and different error
+  wording. Consolidating it requires an explicit lifecycle-behavior decision;
+  it was not silently broadened or narrowed.
+- The 15 known schema gaps listed below are accepted, allow-listed debt with
+  follow-up entries, not parity claims.
+- Shared conformance routines cover durable persistence/lifecycle, identity,
+  keypair, volume-attachment, image, network, and placement repositories, plus
+  the topology store. Adapter tests additionally cover audit, governance,
+  remote enrollment, metering, quota, and schema/reopen behavior on SQLite and
+  PostgreSQL. PostgreSQL tests that require dedicated CI pressure/outage lanes
+  remain ignored and require their dedicated harnesses.
 
 ## SQLite/PostgreSQL schema parity gate
 
@@ -139,6 +346,26 @@ checks that the mirrored runtime CREATE statements still match the raw SQL in
 CI runs both commands in the `rust` job of `.github/workflows/ci.yml` against
 the configured PostgreSQL 16.4 service before the main test suite. The workflow
 contract is pinned by `tests/ci-workflow.sh`.
+
+### Current parity evidence
+
+For issue #1356 the parity gate is landed and verified as follows:
+
+- CI wiring runs `python3 scripts/check-store-schema-parity.py --self-test` and
+  then the live check; `tests/ci-workflow.sh` pins that order and the exact
+  commands;
+- the no-PostgreSQL fail-closed self-test passes, including
+  `_test_injected_migration_mismatch`, which injects a synthetic migration tree
+  with a changed column and a changed CHECK constraint and proves the checker
+  fails with an empty allow-list and that the production allow-list cannot hide
+  the injected mismatch;
+- the live check against local PostgreSQL passed with:
+  `Store schema parity PASS: SQLite 86 tables/659 columns; PostgreSQL 86
+  tables/661 columns; 3 intended dialect difference(s), 15 known schema gap(s)
+  explicitly allow-listed.`;
+- the allow-list (`scripts/store-schema-parity-allowlist.json`) contains the
+  3 `intended_dialect_difference` entries and 15 `known_schema_gap` entries
+  documented below, and stale entries fail closed.
 
 ### Compared scope and normalization
 
