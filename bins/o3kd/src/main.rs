@@ -151,12 +151,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let native_state = <o3k_native_api::NativeApiState as axum::extract::FromRef<
             o3k_api::AppState,
         >>::from_ref(&composition.state);
-        tokio::spawn(remote_listener::serve(
-            listener,
-            tls,
-            allowlist,
-            o3k_native_api::remote_enrollment::remote_router(native_state),
-        ))
+        let router = o3k_native_api::remote_enrollment::remote_router(native_state);
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let result = remote_listener::serve(listener, tls, allowlist, router).await;
+            let _ = done_tx.send(result);
+        });
+        (task, done_rx)
     });
 
     // Optional authenticated backup handoff control channel (PP.6). A missing
@@ -227,11 +228,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut metrics_task = metrics_listener.map(|listener| {
         let metrics = composition.metrics.clone();
         let mut metrics_shutdown_rx = metrics_shutdown_rx.clone();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         info!(
             address = ?metrics_listen_addr,
             "o3kd bounded metrics listener enabled on loopback"
         );
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let router = axum::Router::new().route(
                 "/metrics",
                 axum::routing::get(move || {
@@ -249,10 +251,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = metrics_shutdown_rx.changed().await;
                 }
             };
-            axum::serve(listener, router)
+            let result = axum::serve(listener, router)
                 .with_graceful_shutdown(shutdown)
-                .await
-        })
+                .await;
+            let _ = done_tx.send(result);
+        });
+        (task, done_rx)
     });
     let serve = axum::serve(
         listener,
@@ -263,18 +267,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let serve_result = tokio::select! {
         result = serve => result,
         remote_result = async {
-            let task = match remote_task.as_mut() {
-                Some(task) => task,
-                None => return std::future::pending::<Result<(), std::io::Error>>().await,
+            let Some((_, done)) = remote_task.as_mut() else {
+                return std::future::pending::<Result<(), std::io::Error>>().await;
             };
-            match task.await {
+            match done.await {
                 Ok(Ok(())) => Err(std::io::Error::other(
                     "remote enrollment listener stopped unexpectedly",
                 )),
                 Ok(Err(error)) => Err(error),
-                Err(error) => Err(std::io::Error::other(format!(
-                    "remote enrollment listener task failed: {error}"
-                ))),
+                Err(_) => Err(std::io::Error::other(
+                    "remote enrollment listener task failed",
+                )),
             }
         } => {
             if let Err(error) = &remote_result {
@@ -283,15 +286,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             remote_result
         },
         metrics_result = async {
-            let task = match metrics_task.as_mut() {
-                Some(task) => task,
-                None => return std::future::pending::<Result<(), std::io::Error>>().await,
+            let Some((_, done)) = metrics_task.as_mut() else {
+                return std::future::pending::<Result<(), std::io::Error>>().await;
             };
-            let exit = match task.await {
+            let exit = match done.await {
                 Ok(result) => result,
-                Err(error) => Err(std::io::Error::other(format!(
-                    "metrics listener task failed: {error}"
-                ))),
+                Err(_) => Err(std::io::Error::other("metrics listener task failed")),
             };
             match metrics_listener_exit_result(exit, *metrics_shutdown_observer.borrow()) {
                 Some(result) => result,
@@ -317,11 +317,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    if let Some(task) = remote_task {
+    if let Some((task, _)) = remote_task {
         task.abort();
         let _ = task.await;
     }
-    if let Some(task) = metrics_task.as_mut() {
+    if let Some((task, _)) = metrics_task {
         task.abort();
         let _ = task.await;
     }

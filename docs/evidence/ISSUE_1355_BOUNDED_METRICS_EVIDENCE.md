@@ -39,6 +39,7 @@ CARGO_BUILD_JOBS=2 cargo test -p o3k-compute --lib --all-features metrics_lag
 CARGO_BUILD_JOBS=2 cargo test -p o3k-compute-bin --all-features compute_metrics_reports
 CARGO_BUILD_JOBS=2 cargo test -p o3kd --bin o3kd metrics_listener
 CARGO_BUILD_JOBS=2 cargo test -p o3kd --lib --all-features storage_fence_metrics
+CARGO_BUILD_JOBS=2 cargo test -p o3kd --lib --all-features storage_synchronous_renewal_rejection_and_error_are_classified_separately
 CARGO_BUILD_JOBS=2 cargo test -p o3kd --lib --all-features synchronous_renewal_errors_record
 CARGO_BUILD_JOBS=2 cargo test -p o3kd --lib --all-features operation_state_sampler_retains
 CARGO_BUILD_JOBS=2 cargo test -p o3kd --test bounded_metrics_process
@@ -72,6 +73,11 @@ Observed results:
   rejection labels were observed, while local quiescing/release-unconfirmed
   causes are counted in `o3k_lease_guard_rejections_total`, not the fencing
   family.
+- `o3kd` storage synchronous renewal classification test passed; a controlled
+  `Ok(false)` renewal recorded `o3k_fencing_rejections_total{reason="renewal_rejected"}`
+  without lease-loss/guard counts, while a controlled renewal transport/store
+  error recorded lease loss plus `o3k_lease_guard_rejections_total{reason="renewal_failed"}`
+  without a fencing-rejection increment.
 - `o3kd` synchronous renewal-error test passed for both agent-control and
   fabric-reconciliation `assert_current` failure paths, recording lease-loss and
   lease-guard rejection labels; transport/store renewal errors are not counted
@@ -79,16 +85,18 @@ Observed results:
 - `o3kd` operation-state sampler test passed; a store error retained the last
   successful operation gauges and incremented
   `o3k_metrics_sampler_errors_total` instead of fabricating zeros.
-- `bounded_metrics_process`: both tests passed. The real `o3kd` subprocess
+- `bounded_metrics_process`: all three tests passed across ten repeated runs of
+  the full test binary without flakes, including ten metrics-enabled SIGTERM
+  iterations per run each exiting with status 0. The real `o3kd` subprocess
   served the dedicated loopback `/metrics` listener with Prometheus text 0.0.4,
   did not expose `/metrics` on the public API router, exercised a fake-provider
-  server create/ACTIVE/delete lifecycle, observed reconciler run/duration/lag
-  and computed lease-acquisition families, collapsed many distinct project and
-  resource identifiers onto route templates, kept rendered samples under the
-  bound, kept dropped observations at zero, and leaked no bearer tokens,
-  bootstrap password, signing key, raw paths, query strings, project IDs, or
-  resource IDs. The non-loopback listener configuration failed startup with a
-  loopback-requirement error.
+  server create/ACTIVE/delete lifecycle, waited for the specific attachment
+  reconciler non-zero run, duration, and lease-acquisition series, collapsed
+  many distinct project and resource identifiers onto route templates, kept
+  rendered samples under the bound, kept dropped observations at zero, and
+  leaked no bearer tokens, bootstrap password, signing key, raw paths, query
+  strings, project IDs, or resource IDs. The non-loopback listener configuration
+  failed startup with a loopback-requirement error.
 
 ## Local footprint measurement (development build only)
 

@@ -912,7 +912,14 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
         .await;
         match renewed {
             Ok(Ok(true)) => Ok(()),
-            Ok(Ok(false)) | Ok(Err(_)) | Err(_) => {
+            Ok(Ok(false)) => {
+                if let Some(attempt) = attempt.as_ref() {
+                    attempt.valid.store(false, Ordering::Release);
+                }
+                self.record_fencing_rejection("renewal_rejected");
+                Err(o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence)
+            }
+            Ok(Err(_)) | Err(_) => {
                 if let Some(attempt) = attempt.as_ref() {
                     attempt.valid.store(false, Ordering::Release);
                 }
@@ -2597,6 +2604,87 @@ mod storage_lease_drain_tests {
             ),
             "missing quiescing lease guard rejection: {rendered}"
         );
+        drop(fence);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn storage_synchronous_renewal_rejection_and_error_are_classified_separately()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use o3k_reconciler::storage_workflow::StorageControllerFence;
+        let root = std::env::temp_dir().join(format!("o3kd-storage-renew-{}", Uuid::now_v7()));
+        std::fs::create_dir(&root)?;
+        let store = Arc::new(o3k_store::unified::O3kStore::connect_sqlite_memory().await?);
+        let coordination = super::super::drain_test_support::ControlledCoordination::new(store);
+        let metrics = o3k_metrics::Metrics::new();
+        let fence = LocalStorageFence {
+            coordination: coordination.clone(),
+            controller_id: o3k_store::ControllerId::new("storage-renew-test"),
+            controller_epoch: o3k_store::ControllerEpoch::new("epoch-1"),
+            intent_epoch: 1,
+            execution_lock_path: root.join("storage.execution.lock"),
+            attempt: Arc::new(tokio::sync::Mutex::new(None)),
+            quiescing: Arc::new(AtomicBool::new(false)),
+            fencing_token: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            metrics: Some(metrics.clone()),
+        };
+
+        fence.begin(1).await?;
+        coordination.renew_rejected.store(true, Ordering::Release);
+        assert!(fence.assert_current(1).await.is_err());
+        let rendered = metrics.render();
+        assert!(
+            rendered.contains(
+                "o3k_fencing_rejections_total{kind=\"storage_workflow\",reason=\"renewal_rejected\",service=\"o3kd\"} 1"
+            ),
+            "missing renewal-rejected fencing rejection: {rendered}"
+        );
+        assert!(
+            !rendered.contains(
+                "o3k_lease_guard_rejections_total{kind=\"storage_workflow\",reason=\"renewal_failed\",service=\"o3kd\"}"
+            ),
+            "proven renewal rejection must not be counted as a local guard failure: {rendered}"
+        );
+        assert!(
+            !rendered.contains(
+                "o3k_lease_losses_total{kind=\"storage_workflow\",reason=\"assert_renewal_failed\",service=\"o3kd\"}"
+            ),
+            "proven renewal rejection must not count as an uncertain renewal loss: {rendered}"
+        );
+        fence.end(1).await?;
+
+        coordination.renew_rejected.store(false, Ordering::Release);
+        fence.begin(1).await?;
+        coordination.renew_error.store(true, Ordering::Release);
+        assert!(fence.assert_current(1).await.is_err());
+        let rendered = metrics.render();
+        assert!(
+            rendered.contains(
+                "o3k_lease_losses_total{kind=\"storage_workflow\",reason=\"assert_renewal_failed\",service=\"o3kd\"} 1"
+            ),
+            "missing renewal-error lease loss: {rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "o3k_lease_guard_rejections_total{kind=\"storage_workflow\",reason=\"renewal_failed\",service=\"o3kd\"} 1"
+            ),
+            "missing renewal-error lease guard rejection: {rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "o3k_fencing_rejections_total{kind=\"storage_workflow\",reason=\"renewal_rejected\",service=\"o3kd\"} 1"
+            ),
+            "renewal-error path must not alter the fencing rejection count: {rendered}"
+        );
+        assert!(
+            !rendered.contains(
+                "o3k_fencing_rejections_total{kind=\"storage_workflow\",reason=\"renewal_failed\",service=\"o3kd\"}"
+            ),
+            "transport/store renewal failure must not be counted as a proven fencing rejection: {rendered}"
+        );
+        coordination.renew_error.store(false, Ordering::Release);
+        fence.end(1).await?;
         drop(fence);
         std::fs::remove_dir_all(root)?;
         Ok(())

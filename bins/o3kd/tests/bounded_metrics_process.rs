@@ -157,6 +157,19 @@ async fn keystone_token(
     token.ok_or_else(|| "missing x-subject-token".into())
 }
 
+fn rendered_sample_value(rendered: &str, series: &str) -> Option<f64> {
+    rendered
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .find_map(|line| {
+            let (name, value) = line.rsplit_once(' ')?;
+            if name != series {
+                return None;
+            }
+            value.trim().parse::<f64>().ok()
+        })
+}
+
 async fn scrape(
     client: &reqwest::Client,
     metrics: &str,
@@ -340,7 +353,15 @@ async fn real_process_metrics_scrape_lifecycle_cardinality_and_redaction()
         raw_secrets.push(secret);
     }
 
-    // The sampler populates database/operation/agent families on first tick.
+    // The sampler populates database/operation/agent families on first tick,
+    // and the attachment reconciler must complete a real pass with a real
+    // lease acquisition. Reconciler series are pre-created at zero, so wait
+    // for the specific attachment series and non-zero parsed samples rather
+    // than family substrings that could be satisfied by another reconciler.
+    let attachment_acquired = "o3k_lease_acquisitions_total{kind=\"attachment_reconcile\",outcome=\"acquired\",service=\"o3k-compute\"}";
+    let attachment_run_success = "o3k_reconciler_runs_total{outcome=\"success\",reconciler=\"attachment\",service=\"o3k-compute\"}";
+    let attachment_duration_count =
+        "o3k_reconciler_duration_seconds_count{reconciler=\"attachment\",service=\"o3k-compute\"}";
     let deadline = Instant::now() + Duration::from_secs(20);
     let rendered = loop {
         let rendered = scrape(&client, &metrics).await?;
@@ -348,8 +369,12 @@ async fn real_process_metrics_scrape_lifecycle_cardinality_and_redaction()
             && rendered.contains("o3k_operations{")
             && rendered.contains("o3k_agent_sessions{")
             && rendered.contains("o3k_reconciler_duration_seconds")
-            && rendered.contains("o3k_lease_acquisitions_total{")
-            && rendered.contains("o3k_reconciler_runs_total{outcome=\"success\"")
+            && rendered_sample_value(&rendered, attachment_acquired)
+                .is_some_and(|value| value >= 1.0)
+            && rendered_sample_value(&rendered, attachment_run_success)
+                .is_some_and(|value| value >= 1.0)
+            && rendered_sample_value(&rendered, attachment_duration_count)
+                .is_some_and(|value| value >= 1.0)
         {
             break rendered;
         }
@@ -380,10 +405,17 @@ async fn real_process_metrics_scrape_lifecycle_cardinality_and_redaction()
     );
     assert!(rendered.contains("route=\"unmatched\""));
     assert!(
-        rendered.contains(
-            "o3k_lease_acquisitions_total{kind=\"attachment_reconcile\",outcome=\"acquired\",service=\"o3k-compute\"}"
-        ),
-        "missing compute reconciler lease acquisition metric:\n{rendered}"
+        rendered_sample_value(&rendered, attachment_acquired).is_some_and(|value| value >= 1.0),
+        "missing/non-positive compute reconciler lease acquisition metric:\n{rendered}"
+    );
+    assert!(
+        rendered_sample_value(&rendered, attachment_run_success).is_some_and(|value| value >= 1.0),
+        "missing/non-positive attachment reconciler success metric:\n{rendered}"
+    );
+    assert!(
+        rendered_sample_value(&rendered, attachment_duration_count)
+            .is_some_and(|value| value >= 1.0),
+        "missing/non-positive attachment reconciler duration observation:\n{rendered}"
     );
 
     // Required bounded families exist with HELP/TYPE metadata.
@@ -446,6 +478,39 @@ async fn real_process_metrics_scrape_lifecycle_cardinality_and_redaction()
 
     guard.stop().await?;
     let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn metrics_enabled_process_exits_cleanly_on_sigterm_repeatedly()
+-> Result<(), Box<dyn std::error::Error>> {
+    let client = reqwest::Client::builder().build()?;
+    for iteration in 0..10 {
+        let root = std::env::temp_dir().join(format!(
+            "o3k-metrics-shutdown-{iteration}-{}",
+            Uuid::now_v7()
+        ));
+        std::fs::create_dir_all(&root)?;
+        #[cfg(unix)]
+        std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+        let iteration_result: Result<(), Box<dyn std::error::Error>> = async {
+            let api_address = free_address()?;
+            let metrics_address = free_address()?;
+            let (guard, _api) =
+                O3kdGuard::spawn(&root, api_address, Some(metrics_address), &client).await?;
+            let rendered = scrape(&client, &format!("http://{metrics_address}")).await?;
+            assert!(rendered.contains("o3k_metrics_dropped_observations_total 0"));
+            guard.stop().await?;
+            Ok(())
+        }
+        .await;
+        let _ = std::fs::remove_dir_all(&root);
+        iteration_result.map_err(|error| {
+            std::io::Error::other(format!(
+                "metrics-enabled shutdown iteration {iteration} failed: {error}"
+            ))
+        })?;
+    }
     Ok(())
 }
 
