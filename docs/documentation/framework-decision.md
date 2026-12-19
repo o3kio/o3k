@@ -27,8 +27,8 @@ have been built or audited as a dependency tree yet.
 
 Scale: 1 (weak/expensive) to 5 (strong/cheap for O3K's needs). Scores are
 qualitative planning judgments for this repository, not vendor benchmarks.
-All candidates must satisfy the hard requirements in §4; the score only
-chooses the smallest suitable implementation.
+All candidates must satisfy the hard requirements in the binding implementation
+constraints below; the score only chooses the smallest suitable implementation.
 
 | Criterion | Docusaurus | MkDocs Material | mdBook | O3K fit notes |
 |---|---:|---:|---:|---|
