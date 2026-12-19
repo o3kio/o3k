@@ -63,19 +63,19 @@ def extract(name, start_marker, end_marker):
 
 extract(
     'release-manifest-block.sh',
-    'if [[ -f "$ROOT_DIR/manifest.json" ]]; then\n  MANIFEST_SOURCE=',
+    'if [[ -f "$ROOT_DIR/manifest.json" ]]; then\n  if [[ "$EA_INSTALL" == 1 ]]; then',
     '\nif [[ -f "$ROOT_DIR/SHA256SUMS" ]]; then',
 )
 extract(
     'installed-manifest-block.sh',
-    'if [[ -L "$INSTALL_MANIFEST" || ( -e "$INSTALL_MANIFEST" && ! -f "$INSTALL_MANIFEST" ) ]]; then\n'
-    '  echo "refusing unsafe installation ownership manifest target',
+    'o3k_require_publication_parent_chain_safe "$INSTALL_MANIFEST" || {\n'
+    '  echo "refusing unsafe installation ownership manifest target parent:',
     '\nENV_FILE="$CONFIG_DIR/o3kd.env"',
 )
 extract(
     'config-ledger-block.sh',
-    'if [[ -L "$CONFIG_FILE_LEDGER" || ( -e "$CONFIG_FILE_LEDGER" && ! -f "$CONFIG_FILE_LEDGER" ) ]]; then\n'
-    '  echo "refusing unsafe configuration ledger target',
+    'o3k_require_publication_parent_chain_safe "$CONFIG_FILE_LEDGER" || {\n'
+    '  echo "refusing unsafe configuration ledger target parent:',
     '\nif [[ $EUID -eq 0 && $SYSTEM_INSTALL -eq 1 ]]; then\n'
     '  chown -R o3k:o3k-compute "$DATA_DIR"',
 )
@@ -363,13 +363,42 @@ INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
 INSTALL_TRANSACTION="$PREFIX/share/o3k/.o3k-install-transaction"
 printf 'agent-pem\n' >"$CONFIG_DIR/tls/agent.pem"
 printf 'agent-pem\n' >"$CONFIG_DIR/storage/controller-client.pem"
+if [[ $EUID -eq 0 ]]; then
+  chown o3k:o3k "$CONFIG_DIR/storage/controller-client.pem"
+fi
 printf 'path=%s\n' "$CONFIG_DIR/storage/controller-client.pem" >"$INSTALL_TRANSACTION"
 EA_INSTALL_STATE=interrupted
+publish_storage_client_credential "$CONFIG_DIR/tls/agent.pem" "$CONFIG_DIR/storage/controller-client.pem"
 publish_storage_client_credential "$CONFIG_DIR/tls/agent.pem" "$CONFIG_DIR/storage/controller-client.pem"
 EOF
   run_success "$case_dir" "$case_dir/run.sh"
   [[ "$(cat "$case_dir/config/storage/controller-client.pem")" == 'agent-pem' ]]
   [[ "$(stat -c '%a' "$case_dir/config/storage/controller-client.pem")" == 640 ]]
+  if [[ $EUID -eq 0 ]]; then
+    [[ "$(stat -c '%U' "$case_dir/config/storage/controller-client.pem")" == o3k ]]
+  fi
+  assert_no_publication_temp "$case_dir/config/storage" controller-client.pem
+fi
+
+if [[ $EUID -eq 0 ]]; then
+  case_dir="$(new_case helper-credential-foreign-target)"
+  cat >"$case_dir/run.sh" <<'EOF'
+source "$WORK/base.sh"
+PREFIX="$CASE/prefix"
+CONFIG_DIR="$CASE/config"
+mkdir -p "$CONFIG_DIR/tls" "$CONFIG_DIR/storage" "$PREFIX/share/o3k"
+INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
+INSTALL_TRANSACTION="$PREFIX/share/o3k/.o3k-install-transaction"
+printf 'agent-pem\n' >"$CONFIG_DIR/tls/agent.pem"
+printf 'agent-pem\n' >"$CONFIG_DIR/storage/controller-client.pem"
+chown 65534:65534 "$CONFIG_DIR/storage/controller-client.pem"
+printf 'path=%s\n' "$CONFIG_DIR/storage/controller-client.pem" >"$INSTALL_TRANSACTION"
+EA_INSTALL_STATE=interrupted
+publish_storage_client_credential "$CONFIG_DIR/tls/agent.pem" "$CONFIG_DIR/storage/controller-client.pem"
+EOF
+  run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe storage client credential target'
+  [[ "$(cat "$case_dir/config/storage/controller-client.pem")" == 'agent-pem' ]]
+  [[ "$(stat -c '%u' "$case_dir/config/storage/controller-client.pem")" == 65534 ]]
   assert_no_publication_temp "$case_dir/config/storage" controller-client.pem
 fi
 
@@ -876,5 +905,390 @@ printf 'not-an-address\n' >"$case_dir/listen-addr"
 run_failure "$case_dir" "$case_dir/run.sh" 'doctor projection listen address must be numeric IPv4/IPv6 with a valid port'
 cmp -s "$case_dir/old-profile" "$case_dir/config/doctor-profile.json"
 assert_no_publication_temp "$case_dir/config" doctor-profile.json
+
+# ---------------------------------------------------------------------------
+# Publication posture hardening: symlinked/writable parents, writable/foreign
+# targets, and targets changed after staging.
+# ---------------------------------------------------------------------------
+case_dir="$(new_case helper-owned-file-world-writable-target)"
+cat >"$case_dir/run.sh" <<'EOF'
+source "$WORK/base.sh"
+PREFIX="$CASE/prefix"
+CONFIG_DIR="$CASE/config"
+mkdir -p "$PREFIX/share/o3k" "$CONFIG_DIR"
+INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
+INSTALL_TRANSACTION="$PREFIX/share/o3k/.o3k-install-transaction"
+printf 'share/o3k/file\n' >"$INSTALL_MANIFEST"
+printf 'source\n' >"$CASE/source"
+printf 'old\n' >"$PREFIX/share/o3k/file"
+chmod 0666 "$PREFIX/share/o3k/file"
+install_owned_file "$CASE/source" "$PREFIX/share/o3k/file" share/o3k/file 0644
+EOF
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe installation target'
+[[ "$(cat "$case_dir/prefix/share/o3k/file")" == 'old' ]]
+[[ "$(stat -c '%a' "$case_dir/prefix/share/o3k/file")" == 666 ]]
+assert_no_publication_temp "$case_dir/prefix/share/o3k" file
+
+case_dir="$(new_case helper-owned-file-post-staging-change)"
+cat >"$case_dir/run.sh" <<'EOF'
+source "$WORK/base.sh"
+PREFIX="$CASE/prefix"
+CONFIG_DIR="$CASE/config"
+mkdir -p "$PREFIX/share/o3k" "$CONFIG_DIR"
+INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
+INSTALL_TRANSACTION="$PREFIX/share/o3k/.o3k-install-transaction"
+printf 'source\n' >"$CASE/source"
+install() {
+  if [[ "${1:-}" == "-d" ]]; then
+    local last="${!#}"
+    mkdir -p -- "$last"
+    return 0
+  fi
+  command install "$@"
+  printf 'intruder\n' >"$PREFIX/share/o3k/file"
+}
+install_owned_file "$CASE/source" "$PREFIX/share/o3k/file" share/o3k/file 0644
+EOF
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe installation target'
+[[ "$(cat "$case_dir/prefix/share/o3k/file")" == 'intruder' ]]
+assert_no_publication_temp "$case_dir/prefix/share/o3k" file
+
+case_dir="$(new_case helper-system-file-symlink-parent)"
+cat >"$case_dir/run.sh" <<'EOF'
+source "$WORK/base.sh"
+printf 'unit\n' >"$CASE/source"
+mkdir -p "$CASE/real-system"
+ln -s "$CASE/real-system" "$CASE/system"
+install_owned_system_file "$CASE/source" "$CASE/system/unit" 0644
+EOF
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe system file parent'
+[[ ! -e "$case_dir/real-system/unit" ]]
+
+case_dir="$(new_case helper-system-file-world-writable-target)"
+cat >"$case_dir/run.sh" <<'EOF'
+source "$WORK/base.sh"
+printf 'unit\n' >"$CASE/source"
+mkdir -p "$CASE/system"
+printf 'unit\n' >"$CASE/system/unit"
+chmod 0666 "$CASE/system/unit"
+install_owned_system_file "$CASE/source" "$CASE/system/unit" 0644
+EOF
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing to overwrite foreign system file'
+[[ "$(stat -c '%a' "$case_dir/system/unit")" == 666 ]]
+assert_no_publication_temp "$case_dir/system" unit
+
+case_dir="$(new_case helper-credential-world-writable-target)"
+cat >"$case_dir/run.sh" <<'EOF'
+source "$WORK/base.sh"
+PREFIX="$CASE/prefix"
+CONFIG_DIR="$CASE/config"
+mkdir -p "$CONFIG_DIR/tls" "$CONFIG_DIR/storage" "$PREFIX/share/o3k"
+INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
+INSTALL_TRANSACTION="$PREFIX/share/o3k/.o3k-install-transaction"
+printf 'agent-pem\n' >"$CONFIG_DIR/tls/agent.pem"
+printf 'agent-pem\n' >"$CONFIG_DIR/storage/controller-client.pem"
+chmod 0666 "$CONFIG_DIR/storage/controller-client.pem"
+printf 'path=%s\n' "$CONFIG_DIR/storage/controller-client.pem" >"$INSTALL_TRANSACTION"
+EA_INSTALL_STATE=interrupted
+publish_storage_client_credential "$CONFIG_DIR/tls/agent.pem" "$CONFIG_DIR/storage/controller-client.pem"
+EOF
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe storage client credential target'
+[[ "$(stat -c '%a' "$case_dir/config/storage/controller-client.pem")" == 666 ]]
+assert_no_publication_temp "$case_dir/config/storage" controller-client.pem
+
+case_dir="$(new_case release-manifest-symlink-parent)"
+cat >"$case_dir/run.sh" <<'EOF'
+source "$WORK/base.sh"
+PREFIX="$CASE/prefix"
+CONFIG_DIR="$CASE/config"
+ROOT_DIR="$CASE/root"
+mkdir -p "$PREFIX/real-share/o3k" "$ROOT_DIR"
+ln -s "$PREFIX/real-share" "$PREFIX/share"
+EA_INSTALL=1
+EA_INSTALL_STATE=fresh
+RELEASE_ARTIFACT_SHA256=
+INSTALL_TRANSACTION="$PREFIX/real-share/o3k/.o3k-install-transaction"
+INSTALL_MANIFEST="$PREFIX/real-share/o3k/.o3k-installed"
+printf '{"profile_id":"o3k-early-access-v1"}\n' >"$ROOT_DIR/manifest.json"
+source "$BLOCKS/release-manifest-block.sh"
+EOF
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe installation target parent'
+[[ ! -e "$case_dir/prefix/real-share/o3k/release-manifest.json" ]]
+
+case_dir="$(new_case release-manifest-world-writable-target)"
+cat >"$case_dir/run.sh" <<'EOF'
+source "$WORK/base.sh"
+PREFIX="$CASE/prefix"
+CONFIG_DIR="$CASE/config"
+ROOT_DIR="$CASE/root"
+mkdir -p "$PREFIX/share/o3k" "$ROOT_DIR"
+EA_INSTALL=1
+EA_INSTALL_STATE=fresh
+RELEASE_ARTIFACT_SHA256=
+INSTALL_TRANSACTION="$PREFIX/share/o3k/.o3k-install-transaction"
+INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
+printf 'share/o3k/release-manifest.json\n' >"$INSTALL_MANIFEST"
+printf '{"profile_id":"o3k-early-access-v1"}\n' >"$ROOT_DIR/manifest.json"
+printf 'old-manifest\n' >"$PREFIX/share/o3k/release-manifest.json"
+chmod 0666 "$PREFIX/share/o3k/release-manifest.json"
+source "$BLOCKS/release-manifest-block.sh"
+EOF
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe release manifest target'
+[[ "$(cat "$case_dir/prefix/share/o3k/release-manifest.json")" == 'old-manifest' ]]
+[[ "$(stat -c '%a' "$case_dir/prefix/share/o3k/release-manifest.json")" == 666 ]]
+assert_no_publication_temp "$case_dir/prefix/share/o3k" release-manifest.json
+
+case_dir="$(new_case release-manifest-post-staging-change)"
+cat >"$case_dir/run.sh" <<'EOF'
+source "$WORK/base.sh"
+PREFIX="$CASE/prefix"
+CONFIG_DIR="$CASE/config"
+ROOT_DIR="$CASE/root"
+mkdir -p "$PREFIX/share/o3k" "$ROOT_DIR"
+EA_INSTALL=1
+EA_INSTALL_STATE=fresh
+RELEASE_ARTIFACT_SHA256=
+INSTALL_TRANSACTION="$PREFIX/share/o3k/.o3k-install-transaction"
+INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
+printf '{"profile_id":"o3k-early-access-v1"}\n' >"$ROOT_DIR/manifest.json"
+o3k_install_fault() {
+  if [[ "${1:-}" == release-manifest-publication-before ]]; then
+    printf 'intruder\n' >"$PREFIX/share/o3k/release-manifest.json"
+  fi
+}
+source "$BLOCKS/release-manifest-block.sh"
+EOF
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe release manifest target'
+[[ "$(cat "$case_dir/prefix/share/o3k/release-manifest.json")" == 'intruder' ]]
+assert_no_publication_temp "$case_dir/prefix/share/o3k" release-manifest.json
+
+case_dir="$(new_case installed-manifest-symlink-parent)"
+cat >"$case_dir/run.sh" <<'EOF'
+source "$WORK/base.sh"
+EA_INSTALL=1
+PREFIX="$CASE/prefix"
+mkdir -p "$PREFIX/real-share/o3k"
+ln -s "$PREFIX/real-share" "$PREFIX/share"
+INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
+INSTALLED_FILES=(bin/o3kd)
+source "$BLOCKS/installed-manifest-block.sh"
+EOF
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe installation ownership manifest target parent'
+[[ ! -e "$case_dir/prefix/real-share/o3k/.o3k-installed" ]]
+
+case_dir="$(new_case installed-manifest-world-writable-target)"
+cat >"$case_dir/run.sh" <<'EOF'
+source "$WORK/base.sh"
+EA_INSTALL=1
+PREFIX="$CASE/prefix"
+mkdir -p "$PREFIX/share/o3k"
+INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
+INSTALLED_FILES=(bin/o3kd)
+printf 'old-manifest\n' >"$INSTALL_MANIFEST"
+chmod 0666 "$INSTALL_MANIFEST"
+source "$BLOCKS/installed-manifest-block.sh"
+EOF
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe installation ownership manifest target'
+[[ "$(cat "$case_dir/prefix/share/o3k/.o3k-installed")" == 'old-manifest' ]]
+[[ "$(stat -c '%a' "$case_dir/prefix/share/o3k/.o3k-installed")" == 666 ]]
+
+case_dir="$(new_case installed-manifest-post-staging-change)"
+cat >"$case_dir/run.sh" <<'EOF'
+source "$WORK/base.sh"
+EA_INSTALL=1
+PREFIX="$CASE/prefix"
+mkdir -p "$PREFIX/share/o3k"
+INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
+INSTALLED_FILES=(bin/o3kd)
+chmod() {
+  command chmod "$@"
+  if [[ "${1:-}" == 0644 && "${2:-}" == *.o3k-installed.tmp-* ]]; then
+    printf 'intruder\n' >"$INSTALL_MANIFEST"
+  fi
+}
+source "$BLOCKS/installed-manifest-block.sh"
+EOF
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe installation ownership manifest target'
+[[ "$(cat "$case_dir/prefix/share/o3k/.o3k-installed")" == 'intruder' ]]
+assert_no_publication_temp "$case_dir/prefix/share/o3k" .o3k-installed
+
+case_dir="$(new_case config-ledger-symlink-parent)"
+ledger_case_script "$case_dir"
+rm -rf -- "$case_dir/config"
+mkdir -p "$case_dir/real-config"
+ln -s "$case_dir/real-config" "$case_dir/config"
+printf 'O3K_DATA_DIR=/var/lib/o3k\n' >"$case_dir/real-config/o3kd.env"
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe configuration ledger target parent'
+[[ ! -e "$case_dir/real-config/.o3k-config-files" ]]
+
+case_dir="$(new_case config-ledger-world-writable-target)"
+ledger_case_script "$case_dir"
+printf 'O3K_DATA_DIR=/var/lib/o3k\n' >"$case_dir/config/o3kd.env"
+printf 'old-ledger\n' >"$case_dir/config/.o3k-config-files"
+chmod 0666 "$case_dir/config/.o3k-config-files"
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe configuration ledger target'
+[[ "$(cat "$case_dir/config/.o3k-config-files")" == 'old-ledger' ]]
+[[ "$(stat -c '%a' "$case_dir/config/.o3k-config-files")" == 666 ]]
+
+case_dir="$(new_case config-ledger-post-staging-change)"
+ledger_case_script "$case_dir"
+printf 'O3K_DATA_DIR=/var/lib/o3k\n' >"$case_dir/config/o3kd.env"
+cat >"$case_dir/run.sh" <<'EOF'
+source "$WORK/base.sh"
+EA_INSTALL=1
+PREFIX="$CASE/prefix"
+CONFIG_DIR="$CASE/config"
+CONFIG_FILE_LEDGER="$CONFIG_DIR/.o3k-config-files"
+mkdir -p "$CONFIG_DIR"
+config_file_specs=(o3kd.env)
+chmod() {
+  command chmod "$@"
+  if [[ "${1:-}" == 0600 && "${2:-}" == *.o3k-config-files.tmp-* ]]; then
+    printf 'intruder\n' >"$CONFIG_FILE_LEDGER"
+  fi
+}
+source "$BLOCKS/config-ledger-block.sh"
+EOF
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe configuration ledger target'
+[[ "$(cat "$case_dir/config/.o3k-config-files")" == 'intruder' ]]
+assert_no_publication_temp "$case_dir/config" .o3k-config-files
+
+case_dir="$(new_case compute-env-symlink-parent)"
+compute_case_script "$case_dir"
+rm -rf -- "$case_dir/config"
+mkdir -p "$case_dir/real-config"
+ln -s "$case_dir/real-config" "$case_dir/config"
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe compute environment target parent'
+[[ ! -e "$case_dir/real-config/o3k-compute.env" ]]
+
+case_dir="$(new_case compute-env-world-writable-target)"
+compute_case_script "$case_dir"
+printf 'old-env\n' >"$case_dir/config/o3k-compute.env"
+chmod 0666 "$case_dir/config/o3k-compute.env"
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe compute environment target'
+[[ "$(cat "$case_dir/config/o3k-compute.env")" == 'old-env' ]]
+[[ "$(stat -c '%a' "$case_dir/config/o3k-compute.env")" == 666 ]]
+
+case_dir="$(new_case client-credentials-symlink-parent)"
+client_case_script "$case_dir"
+rm -rf -- "$case_dir/config"
+mkdir -p "$case_dir/real-config"
+ln -s "$case_dir/real-config" "$case_dir/config"
+run_failure "$case_dir" "$case_dir/run.sh" 'unable to atomically publish client credentials'
+[[ ! -e "$case_dir/real-config/admin-openrc" && ! -e "$case_dir/real-config/clouds.yaml" ]]
+
+case_dir="$(new_case client-credentials-world-writable-target)"
+client_case_script "$case_dir"
+printf 'old-openrc\n' >"$case_dir/config/admin-openrc"
+chmod 0666 "$case_dir/config/admin-openrc"
+printf 'o3k-config-file-v1\tadmin-openrc\t%s\n' \
+  "$(sha256sum "$case_dir/config/admin-openrc" | awk '{print $1}')" \
+  >"$case_dir/config/.o3k-config-files"
+run_failure "$case_dir" "$case_dir/run.sh" 'unable to atomically publish client credentials'
+[[ "$(cat "$case_dir/config/admin-openrc")" == 'old-openrc' ]]
+[[ "$(stat -c '%a' "$case_dir/config/admin-openrc")" == 666 ]]
+
+case_dir="$(new_case compute-client-ca-symlink-parent)"
+ca_case_script "$case_dir"
+rm -rf -- "$case_dir/config/ea"
+mkdir -p "$case_dir/real-ea"
+ln -s "$case_dir/real-ea" "$case_dir/config/ea"
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe compute client CA target parent'
+[[ ! -e "$case_dir/real-ea/compute-client-ca.pem" ]]
+
+case_dir="$(new_case compute-client-ca-world-writable-target)"
+ca_case_script "$case_dir"
+printf 'old-ca\n' >"$case_dir/config/ea/compute-client-ca.pem"
+chmod 0666 "$case_dir/config/ea/compute-client-ca.pem"
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing to overwrite foreign system file or unable to atomically publish compute client CA bundle'
+[[ "$(cat "$case_dir/config/ea/compute-client-ca.pem")" == 'old-ca' ]]
+[[ "$(stat -c '%a' "$case_dir/config/ea/compute-client-ca.pem")" == 666 ]]
+
+case_dir="$(new_case doctor-profile-symlink-parent)"
+doctor_case_script "$case_dir"
+rm -rf -- "$case_dir/config"
+mkdir -p "$case_dir/real-config"
+ln -s "$case_dir/real-config" "$case_dir/config"
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe doctor profile target parent'
+[[ ! -e "$case_dir/real-config/doctor-profile.json" ]]
+
+case_dir="$(new_case doctor-profile-world-writable-target)"
+doctor_case_script "$case_dir"
+printf 'old-profile\n' >"$case_dir/config/doctor-profile.json"
+printf 'o3k-config-file-v1\tdoctor-profile.json\t%s\n' \
+  "$(sha256sum "$case_dir/config/doctor-profile.json" | awk '{print $1}')" \
+  >"$case_dir/config/.o3k-config-files"
+chmod 0666 "$case_dir/config/doctor-profile.json"
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe doctor profile target'
+[[ "$(cat "$case_dir/config/doctor-profile.json")" == 'old-profile' ]]
+[[ "$(stat -c '%a' "$case_dir/config/doctor-profile.json")" == 666 ]]
+
+case_dir="$(new_case doctor-profile-post-staging-change)"
+doctor_case_script "$case_dir"
+cat >"$case_dir/run.sh" <<'EOF'
+source "$WORK/base.sh"
+PREFIX="$CASE/prefix"
+CONFIG_DIR="$CASE/config"
+DATA_DIR="$CASE/data"
+COMPUTE_DATA_DIR="$DATA_DIR/compute"
+ENV_FILE="$CONFIG_DIR/o3kd.env"
+CONFIG_FILE_LEDGER="$CONFIG_DIR/.o3k-config-files"
+INSTALL_TRANSACTION="$PREFIX/share/o3k/.o3k-install-transaction"
+EA_INSTALL=1
+PROFILE=fake
+CLIENT_LISTEN_ADDR=127.0.0.1:8080
+mkdir -p "$CONFIG_DIR" "$DATA_DIR" "$PREFIX/share/o3k"
+cat >"$ENV_FILE" <<ENV
+O3K_DATA_DIR=$DATA_DIR
+O3K_DATABASE_BACKEND=sqlite
+ENV
+python3() {
+  if [[ "${1:-}" == "-" && "${2:-}" == *doctor-profile.json.tmp-* ]]; then
+    printf 'intruder\n' >"$CONFIG_DIR/doctor-profile.json"
+  fi
+  command python3 "$@"
+}
+source "$BLOCKS/doctor-profile-block.sh"
+EOF
+run_failure "$case_dir" "$case_dir/run.sh" 'doctor profile target changed during staging'
+[[ "$(cat "$case_dir/config/doctor-profile.json")" == 'intruder' ]]
+assert_no_publication_temp "$case_dir/config" doctor-profile.json
+
+case_dir="$(new_case helper-owned-file-symlink-parent)"
+cat >"$case_dir/run.sh" <<'EOF'
+source "$WORK/base.sh"
+PREFIX="$CASE/prefix"
+CONFIG_DIR="$CASE/config"
+mkdir -p "$PREFIX/real-share/o3k" "$CONFIG_DIR"
+ln -s "$PREFIX/real-share" "$PREFIX/share"
+INSTALL_MANIFEST="$PREFIX/real-share/o3k/.o3k-installed"
+INSTALL_TRANSACTION="$PREFIX/real-share/o3k/.o3k-install-transaction"
+printf 'share/o3k/file\n' >"$INSTALL_MANIFEST"
+printf 'source\n' >"$CASE/source"
+install_owned_file "$CASE/source" "$PREFIX/share/o3k/file" share/o3k/file 0644
+EOF
+run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe installation target parent'
+[[ ! -e "$case_dir/prefix/real-share/o3k/file" ]]
+
+if [[ $EUID -eq 0 ]]; then
+  case_dir="$(new_case helper-owned-file-foreign-target)"
+  cat >"$case_dir/run.sh" <<'EOF'
+source "$WORK/base.sh"
+PREFIX="$CASE/prefix"
+CONFIG_DIR="$CASE/config"
+mkdir -p "$PREFIX/share/o3k" "$CONFIG_DIR"
+INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
+INSTALL_TRANSACTION="$PREFIX/share/o3k/.o3k-install-transaction"
+printf 'share/o3k/file\n' >"$INSTALL_MANIFEST"
+printf 'source\n' >"$CASE/source"
+printf 'old\n' >"$PREFIX/share/o3k/file"
+chown 65534:65534 "$PREFIX/share/o3k/file"
+install_owned_file "$CASE/source" "$PREFIX/share/o3k/file" share/o3k/file 0644
+EOF
+  run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe installation target'
+  [[ "$(cat "$case_dir/prefix/share/o3k/file")" == 'old' ]]
+  [[ "$(stat -c '%u' "$case_dir/prefix/share/o3k/file")" == 65534 ]]
+  assert_no_publication_temp "$case_dir/prefix/share/o3k" file
+fi
 
 echo 'EA installer publication behavior: PASS'

@@ -620,4 +620,61 @@ ln -s "$publish_dir/link-target" "$publish_dir/symlink-temp"
 ! o3k_publish_verified_rename "$publish_dir/symlink-temp" "$publish_dir/new-final"
 [[ -L "$publish_dir/symlink-temp" && ! -e "$publish_dir/new-final" ]]
 
+# Verified rename and fresh-parent admission reject symlinked, writable, and
+# foreign-owned parents, as well as writable or foreign-owned targets, without
+# replacing or crossing the unsafe boundary.
+ln -s "$publish_dir" "$ROOT/publish-link"
+printf 'trusted-bundle\n' >"$publish_dir/linked-temp"
+! o3k_publish_verified_rename "$ROOT/publish-link/linked-temp" "$ROOT/publish-link/linked-final"
+[[ ! -e "$publish_dir/linked-final" && -f "$publish_dir/linked-temp" ]]
+rm -f -- "$publish_dir/linked-temp"
+
+writable_parent="$ROOT/writable-publish-parent"
+mkdir -p "$writable_parent"
+chmod 0777 "$writable_parent"
+printf 'trusted-bundle\n' >"$writable_parent/temp"
+! o3k_publish_verified_rename "$writable_parent/temp" "$writable_parent/final"
+[[ ! -e "$writable_parent/final" && -f "$writable_parent/temp" ]]
+chmod 0755 "$writable_parent"
+
+printf 'trusted-bundle\n' >"$publish_dir/world-writable"
+chmod 0666 "$publish_dir/world-writable"
+world_inode="$(stat -c '%i' "$publish_dir/world-writable")"
+printf 'trusted-bundle\n' >"$publish_dir/temp"
+! o3k_publish_verified_rename "$publish_dir/temp" "$publish_dir/world-writable"
+[[ "$(stat -c '%i:%a' "$publish_dir/world-writable")" == "$world_inode:666" && -f "$publish_dir/temp" ]]
+
+printf 'trusted-bundle\n' >"$publish_dir/world-writable-temp"
+chmod 0666 "$publish_dir/world-writable-temp"
+! o3k_publish_verified_rename "$publish_dir/world-writable-temp" "$publish_dir/new-writable-temp-final"
+[[ ! -e "$publish_dir/new-writable-temp-final" && -f "$publish_dir/world-writable-temp" ]]
+
+if [[ $EUID -eq 0 ]]; then
+  printf 'trusted-bundle\n' >"$publish_dir/foreign-final"
+  chown 65534:65534 "$publish_dir/foreign-final"
+  printf 'trusted-bundle\n' >"$publish_dir/temp"
+  ! o3k_publish_verified_rename "$publish_dir/temp" "$publish_dir/foreign-final"
+  [[ "$(stat -c '%u' "$publish_dir/foreign-final")" == 65534 && -f "$publish_dir/temp" ]]
+  mkdir "$ROOT/foreign-publish-parent"
+  chown 65534:65534 "$ROOT/foreign-publish-parent"
+  printf 'trusted-bundle\n' >"$ROOT/foreign-publish-parent/temp"
+  ! o3k_publish_verified_rename "$ROOT/foreign-publish-parent/temp" "$ROOT/foreign-publish-parent/final"
+  [[ ! -e "$ROOT/foreign-publish-parent/final" && -f "$ROOT/foreign-publish-parent/temp" ]]
+fi
+
+# Fresh-target parent safety enforces the same parent-chain posture while still
+# permitting not-yet-created descendants under a safe existing ancestor.
+fresh_root="$ROOT/fresh-parent-safety"
+mkdir -p "$fresh_root/real" "$fresh_root/writable"
+chmod 0777 "$fresh_root/writable"
+ln -s "$fresh_root/real" "$fresh_root/link"
+! o3k_fresh_target_parent_safe "$fresh_root/link/child/file"
+! o3k_fresh_target_parent_safe "$fresh_root/writable/child/file"
+o3k_fresh_target_parent_safe "$fresh_root/real/new-child/file"
+if [[ $EUID -eq 0 ]]; then
+  mkdir "$fresh_root/foreign"
+  chown 65534:65534 "$fresh_root/foreign"
+  ! o3k_fresh_target_parent_safe "$fresh_root/foreign/child/file"
+fi
+
 echo 'EA installer transaction fault-injection: PASS'

@@ -316,4 +316,142 @@ fi
 [[ "$(sha256sum "$duplicate_env" | awk '{print $1}')" == "$duplicate_before" ]]
 [[ -z "$(find "$work" -maxdepth 1 -name '*.tmp-*' -print -quit)" ]]
 
+# Publication boundaries reject unsafe parent chains and target posture before
+# and after staging, preserving existing bytes and leaving no temporary.
+publish_safety="$work/publish-safety"
+mkdir -p "$publish_safety/real" "$publish_safety/unsafe-parent" "$publish_safety/upsert-real"
+ln -s "$publish_safety/real" "$publish_safety/link-parent"
+printf 'keep\n' >"$publish_safety/real/through-link"
+ln -s "$publish_safety/real" "$publish_safety/upsert-link"
+printf 'KEY=keep\n' >"$publish_safety/upsert-real/env"
+
+if printf 'new\n' | o3k_publish_stdin_atomic "$publish_safety/link-parent/file" 0600 >/dev/null 2>&1; then
+  echo 'atomic stdin publication accepted a symlinked parent' >&2
+  exit 1
+fi
+[[ ! -e "$publish_safety/real/file" && "$(cat "$publish_safety/real/through-link")" == 'keep' ]]
+
+chmod 0777 "$publish_safety/unsafe-parent"
+if printf 'new\n' | o3k_publish_stdin_atomic "$publish_safety/unsafe-parent/file" 0600 >/dev/null 2>&1; then
+  echo 'atomic stdin publication accepted a world-writable parent' >&2
+  exit 1
+fi
+[[ ! -e "$publish_safety/unsafe-parent/file" ]]
+
+printf 'old\n' >"$publish_safety/world-target"
+chmod 0666 "$publish_safety/world-target"
+if printf 'new\n' | o3k_publish_stdin_atomic "$publish_safety/world-target" 0600 >/dev/null 2>&1; then
+  echo 'atomic stdin publication accepted a world-writable target' >&2
+  exit 1
+fi
+[[ "$(cat "$publish_safety/world-target")" == 'old' && "$(stat -c '%a' "$publish_safety/world-target")" == 666 ]]
+
+if [[ $EUID -eq 0 ]]; then
+  mkdir "$publish_safety/foreign-parent"
+  chown 65534:65534 "$publish_safety/foreign-parent"
+  if printf 'new\n' | o3k_publish_stdin_atomic "$publish_safety/foreign-parent/file" 0600 >/dev/null 2>&1; then
+    echo 'atomic stdin publication accepted a foreign-owned parent' >&2
+    exit 1
+  fi
+  [[ ! -e "$publish_safety/foreign-parent/file" ]]
+  printf 'foreign\n' >"$publish_safety/foreign-target"
+  chown 65534:65534 "$publish_safety/foreign-target"
+  if printf 'new\n' | o3k_publish_stdin_atomic "$publish_safety/foreign-target" 0600 >/dev/null 2>&1; then
+    echo 'atomic stdin publication accepted a foreign-owned target' >&2
+    exit 1
+  fi
+  [[ "$(cat "$publish_safety/foreign-target")" == 'foreign' ]]
+fi
+
+# A target replaced while stdin is still staging must not be overwritten.
+post_target="$publish_safety/post-target"
+printf 'original\n' >"$post_target"
+mkfifo "$publish_safety/target-gate"
+o3k_publish_stdin_atomic "$post_target" 0644 <"$publish_safety/target-gate" \
+  >"$work/post-target.out" 2>&1 &
+publisher_pid=$!
+exec 8>"$publish_safety/target-gate"
+for ((attempt = 0; attempt < 500; attempt++)); do
+  if compgen -G "$post_target.tmp-*" >/dev/null; then
+    break
+  fi
+  sleep 0.01
+done
+compgen -G "$post_target.tmp-*" >/dev/null || {
+  echo 'target-change publication test did not reach staging' >&2
+  exec 8>&-
+  exit 1
+}
+printf 'intruder\n' >"$post_target"
+exec 8>&-
+if wait "$publisher_pid"; then
+  echo 'atomic stdin publication overwrote a target changed during staging' >&2
+  exit 1
+fi
+[[ "$(cat "$post_target")" == 'intruder' ]]
+[[ -z "$(find "$publish_safety" -maxdepth 1 -name 'post-target.tmp-*' -print -quit)" ]]
+
+# Replacing an existing parent directory with a symlink during staging must
+# fail closed and never publish into the relocated directory.
+post_parent="$publish_safety/post-parent"
+mkdir "$post_parent"
+mkfifo "$publish_safety/parent-gate"
+o3k_publish_stdin_atomic "$post_parent/file" 0600 <"$publish_safety/parent-gate" \
+  >"$work/post-parent.out" 2>&1 &
+publisher_pid=$!
+exec 8>"$publish_safety/parent-gate"
+for ((attempt = 0; attempt < 500; attempt++)); do
+  if compgen -G "$post_parent/file.tmp-*" >/dev/null; then
+    break
+  fi
+  sleep 0.01
+done
+compgen -G "$post_parent/file.tmp-*" >/dev/null || {
+  echo 'parent-change publication test did not reach staging' >&2
+  exec 8>&-
+  exit 1
+}
+mv "$post_parent" "$publish_safety/post-parent-real"
+ln -s "$publish_safety/post-parent-real" "$post_parent"
+exec 8>&-
+if wait "$publisher_pid"; then
+  echo 'atomic stdin publication accepted a parent changed to a symlink during staging' >&2
+  exit 1
+fi
+[[ -L "$post_parent" && ! -e "$publish_safety/post-parent-real/file" ]]
+
+if o3k_upsert_env_setting "$publish_safety/upsert-link/env" KEY=updated 2>/dev/null; then
+  echo 'environment upsert accepted a symlinked parent' >&2
+  exit 1
+fi
+[[ "$(cat "$publish_safety/upsert-real/env")" == 'KEY=keep' ]]
+
+mkdir "$publish_safety/upsert-unsafe-parent"
+printf 'KEY=keep\n' >"$publish_safety/upsert-unsafe-parent/env"
+chmod 0777 "$publish_safety/upsert-unsafe-parent"
+if o3k_upsert_env_setting "$publish_safety/upsert-unsafe-parent/env" KEY=updated 2>/dev/null; then
+  echo 'environment upsert accepted a world-writable parent' >&2
+  exit 1
+fi
+[[ "$(cat "$publish_safety/upsert-unsafe-parent/env")" == 'KEY=keep' ]]
+
+printf 'KEY=keep\n' >"$publish_safety/upsert-world.env"
+chmod 0666 "$publish_safety/upsert-world.env"
+if o3k_upsert_env_setting "$publish_safety/upsert-world.env" KEY=updated 2>/dev/null; then
+  echo 'environment upsert accepted a world-writable target' >&2
+  exit 1
+fi
+[[ "$(cat "$publish_safety/upsert-world.env")" == 'KEY=keep' ]]
+
+if [[ $EUID -eq 0 ]]; then
+  printf 'KEY=keep\n' >"$publish_safety/upsert-foreign.env"
+  chown 65534:65534 "$publish_safety/upsert-foreign.env"
+  if o3k_upsert_env_setting "$publish_safety/upsert-foreign.env" KEY=updated 2>/dev/null; then
+    echo 'environment upsert accepted a foreign-owned target' >&2
+    exit 1
+  fi
+  [[ "$(cat "$publish_safety/upsert-foreign.env")" == 'KEY=keep' ]]
+fi
+[[ -z "$(find "$publish_safety" -name '*.tmp-*' -print -quit)" ]]
+
 echo 'Configuration environment migration contract: PASS'

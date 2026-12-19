@@ -33,6 +33,7 @@ o3k_fresh_target_parent_safe() {
         echo "Early Access refuses non-directory installation parent: $current" >&2
         return 1
       }
+      o3k_publication_parent_directory_safe "$current" || return 1
     else
       break
     fi
@@ -380,11 +381,14 @@ PY
 
 o3k_transaction_begin() {
   [[ "$EA_INSTALL" == 1 ]] || return 0
+  o3k_require_publication_parent_chain_safe "$INSTALL_TRANSACTION" || return 1
   if [[ -e "$INSTALL_TRANSACTION" || -L "$INSTALL_TRANSACTION" ]]; then
     o3k_transaction_validate || return 1
     return 0
   fi
-  local temporary
+  local temporary target_before
+  target_before="$(o3k_publication_target_snapshot "$INSTALL_TRANSACTION")" || return 1
+  [[ "$target_before" == absent ]] || return 1
   temporary="$(mktemp "$INSTALL_TRANSACTION.tmp-XXXXXX")" || return 1
   {
     printf 'o3k-install-transaction-v1 prefix=%s\n' "$PREFIX"
@@ -395,8 +399,9 @@ o3k_transaction_begin() {
     printf 'phase=payload\n'
   } >"$temporary" || { rm -f -- "$temporary"; return 1; }
   chmod 0600 "$temporary" || { rm -f -- "$temporary"; return 1; }
-  if [[ ! -f "$temporary" || -L "$temporary" ]] \
-    || [[ -e "$INSTALL_TRANSACTION" || -L "$INSTALL_TRANSACTION" ]]; then
+  if ! o3k_require_publication_parent_chain_safe "$INSTALL_TRANSACTION" \
+    || ! o3k_publication_target_posture_safe "$temporary" \
+    || ! o3k_revalidate_publication_target "$INSTALL_TRANSACTION" "$target_before"; then
     rm -f -- "$temporary"
     return 1
   fi
@@ -405,8 +410,11 @@ o3k_transaction_begin() {
 
 o3k_transaction_record_paths() {
   [[ "$EA_INSTALL" == 1 ]] || return 0
+  o3k_require_publication_parent_chain_safe "$INSTALL_TRANSACTION" || return 1
   o3k_transaction_validate || return 1
-  local temporary
+  local temporary target_before
+  target_before="$(o3k_publication_target_snapshot "$INSTALL_TRANSACTION")" || return 1
+  o3k_publication_target_posture_safe "$INSTALL_TRANSACTION" || return 1
   temporary="$(mktemp "$INSTALL_TRANSACTION.tmp-XXXXXX")" || return 1
   cp --no-dereference --no-preserve=mode,ownership "$INSTALL_TRANSACTION" "$temporary" \
     || { rm -f -- "$temporary"; return 1; }
@@ -415,25 +423,44 @@ o3k_transaction_record_paths() {
   for path in "${O3K_TRANSACTION_ALLOWED_PATHS[@]}"; do
     grep -Fqx "path=$path" "$temporary" || printf 'path=%s\n' "$path" >>"$temporary"
   done
-  # Re-validate both the source marker and the staged copy before replacing
-  # the marker. Any concurrent symlink/non-regular substitution fails closed.
+  # Re-validate the parent chain, source marker, and staged copy immediately
+  # before replacing the marker. Any concurrent symlink/non-regular substitution
+  # or target change fails closed.
+  if ! o3k_require_publication_parent_chain_safe "$INSTALL_TRANSACTION" \
+    || ! o3k_revalidate_publication_target "$INSTALL_TRANSACTION" "$target_before" \
+    || ! o3k_publication_target_posture_safe "$temporary"; then
+    rm -f -- "$temporary"
+    return 1
+  fi
   o3k_transaction_validate || { rm -f -- "$temporary"; return 1; }
   o3k_transaction_validate_marker "$temporary" || { rm -f -- "$temporary"; return 1; }
   mv -fT -- "$temporary" "$INSTALL_TRANSACTION" || { rm -f -- "$temporary"; return 1; }
 }
 
 # Atomically publish a staged same-directory sibling temporary after verifying
-# that the staged file is regular (not a symlink) and that an existing target
-# is a readable regular file with identical bytes. Symlinks (including
-# dangling symlinks) and foreign content fail closed without replacing them.
+# parent-chain and target posture, that the staged file is a safe regular file,
+# and that an existing target is a readable regular file with identical bytes.
+# Symlinks (including dangling symlinks), writable/untrusted targets, changed
+# targets, and foreign content fail closed without replacing them.
 o3k_publish_verified_rename() {
-  local temporary="$1" destination="$2"
+  local temporary="$1" destination="$2" target_before
   [[ -n "$temporary" && -n "$destination" ]] || return 1
+  [[ "$temporary" == /* && "$destination" == /* ]] || return 1
+  [[ "$temporary" != */ && "$destination" != */ ]] || return 1
+  [[ "${temporary%/*}" == "${destination%/*}" ]] || return 1
+  o3k_require_publication_parent_chain_safe "$destination" || return 1
   [[ -f "$temporary" && ! -L "$temporary" ]] || return 1
-  if [[ -e "$destination" || -L "$destination" ]]; then
+  o3k_publication_target_posture_safe "$temporary" || return 1
+  o3k_publication_target_posture_safe "$destination" || return 1
+  target_before="$(o3k_publication_target_snapshot "$destination")" || return 1
+  if [[ "$target_before" != absent ]]; then
     [[ -f "$destination" && ! -L "$destination" && -r "$destination" ]] || return 1
     cmp -s -- "$temporary" "$destination" || return 1
   fi
+  o3k_require_publication_parent_chain_safe "$destination" || return 1
+  o3k_revalidate_publication_target "$destination" "$target_before" || return 1
+  [[ -f "$temporary" && ! -L "$temporary" ]] || return 1
+  o3k_publication_target_posture_safe "$temporary" || return 1
   mv -fT -- "$temporary" "$destination"
 }
 

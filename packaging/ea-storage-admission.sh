@@ -166,14 +166,24 @@ def open_parent(path):
         raise
 
 
-def reopen_parent_matches(path, expected_chain):
+def reopen_parent_matches(path, expected_chain, reason="read"):
     fd, name, chain = open_parent(path)
     try:
         if chain != expected_chain:
-            fail("parent chain changed during read")
+            fail(f"parent chain changed during {reason}")
         return name
     finally:
         os.close(fd)
+
+
+def staged_temp_posture_ok(st, mode):
+    return (
+        stat.S_ISREG(st.st_mode)
+        and not stat.S_ISLNK(st.st_mode)
+        and st.st_nlink == 1
+        and owner_ok(st)
+        and stat.S_IMODE(st.st_mode) == mode
+    )
 
 
 def posture_ok(st, mode, gid):
@@ -278,6 +288,10 @@ def write_exclusive_atomic(path, data, mode=0o600):
         except FileNotFoundError:
             pass
         _write_temp(dir_fd, temporary, data, mode)
+        temp_st = os.stat(temporary, dir_fd=dir_fd, follow_symlinks=False)
+        if not staged_temp_posture_ok(temp_st, mode):
+            fail("staged publication temporary has unsafe posture")
+        reopen_parent_matches(path, chain, "publication")
         try:
             os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
             fail("target appeared during publication")
@@ -285,7 +299,7 @@ def write_exclusive_atomic(path, data, mode=0o600):
             pass
         os.rename(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
         os.fsync(dir_fd)
-        reopen_parent_matches(path, chain)
+        reopen_parent_matches(path, chain, "publication")
     finally:
         try:
             os.stat(temporary, dir_fd=dir_fd, follow_symlinks=False)
@@ -305,12 +319,19 @@ def replace_atomic(path, data, mode=0o600):
             fail("replacement target posture invalid")
         before = snapshot(before_st)
         _write_temp(dir_fd, temporary, data, mode)
+        temp_st = os.stat(temporary, dir_fd=dir_fd, follow_symlinks=False)
+        if not staged_temp_posture_ok(temp_st, mode):
+            fail("staged replacement temporary has unsafe posture")
+        reopen_parent_matches(path, chain, "publication")
         after_st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
         if snapshot(after_st) != before:
             fail("replacement target changed before rename")
+        if (not stat.S_ISREG(after_st.st_mode) or after_st.st_nlink != 1
+                or not owner_ok(after_st) or stat.S_IMODE(after_st.st_mode) != mode):
+            fail("replacement target posture invalid")
         os.replace(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
         os.fsync(dir_fd)
-        reopen_parent_matches(path, chain)
+        reopen_parent_matches(path, chain, "publication")
     finally:
         try:
             os.stat(temporary, dir_fd=dir_fd, follow_symlinks=False)
@@ -1035,6 +1056,11 @@ def cmd_projection_publish(args):
             os.fsync(fd)
         finally:
             os.close(fd)
+        temp_st = os.stat(temporary, dir_fd=dir_fd, follow_symlinks=False)
+        if (not staged_temp_posture_ok(temp_st, 0o640)
+                or not projection_gid_ok(temp_st.st_gid)):
+            fail("staged scope projection has unsafe posture")
+        reopen_parent_matches(scope_path, chain, "publication")
         try:
             os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
             fail("scope projection appeared during publication")
@@ -1042,7 +1068,7 @@ def cmd_projection_publish(args):
             pass
         os.rename(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
         os.fsync(dir_fd)
-        reopen_parent_matches(scope_path, chain)
+        reopen_parent_matches(scope_path, chain, "publication")
     finally:
         try:
             os.stat(temporary, dir_fd=dir_fd, follow_symlinks=False)

@@ -582,8 +582,8 @@ if [[ -f "$INSTALL_MANIFEST" ]] && ! grep -Fqx "o3k-installed-v1 prefix=$PREFIX"
   exit 2
 fi
 install_owned_file() {
-  local source="$1" destination="$2" relative="$3" mode="$4"
-  o3k_fresh_target_parent_safe "$destination" || {
+  local source="$1" destination="$2" relative="$3" mode="$4" temporary target_before
+  o3k_require_publication_parent_chain_safe "$destination" || {
     echo "refusing unsafe installation target parent: $destination" >&2
     exit 2
   }
@@ -600,7 +600,15 @@ install_owned_file() {
       echo "refusing to overwrite foreign installation file: $destination" >&2
       exit 2
     fi
+    o3k_publication_target_posture_safe "$destination" || {
+      echo "refusing unsafe installation target: $destination" >&2
+      exit 2
+    }
   fi
+  target_before="$(o3k_publication_target_snapshot "$destination")" || {
+    echo "refusing unsafe installation target: $destination" >&2
+    exit 2
+  }
   local temporary
   temporary="$(mktemp "$destination.tmp-XXXXXX")" || {
     echo "unable to allocate installation temporary for $destination" >&2
@@ -611,12 +619,17 @@ install_owned_file() {
     echo "unable to stage installation file: $destination" >&2
     exit 2
   fi
-  if ! o3k_fresh_target_parent_safe "$destination"; then
+  if ! o3k_require_publication_parent_chain_safe "$destination"; then
     rm -f -- "$temporary"
     echo "refusing unsafe installation target parent: $destination" >&2
     exit 2
   fi
   if [[ -L "$destination" ]] || { [[ -e "$destination" ]] && [[ ! -f "$destination" || -L "$destination" ]]; }; then
+    rm -f -- "$temporary"
+    echo "refusing unsafe installation target: $destination" >&2
+    exit 2
+  fi
+  if ! o3k_revalidate_publication_target "$destination" "$target_before"; then
     rm -f -- "$temporary"
     echo "refusing unsafe installation target: $destination" >&2
     exit 2
@@ -633,8 +646,8 @@ install_owned_file() {
   fi
 }
 install_owned_system_file() {
-  local source="$1" destination="$2" mode="$3"
-  o3k_fresh_target_parent_safe "$destination" || {
+  local source="$1" destination="$2" mode="$3" temporary target_before
+  o3k_require_publication_parent_chain_safe "$destination" || {
     echo "refusing unsafe system file parent: $destination" >&2
     exit 2
   }
@@ -643,11 +656,19 @@ install_owned_system_file() {
       echo "refusing to overwrite foreign system file: $destination" >&2
       exit 2
     }
+    o3k_publication_target_posture_safe "$destination" || {
+      echo "refusing to overwrite foreign system file: $destination" >&2
+      exit 2
+    }
     cmp -s "$source" "$destination" || {
       echo "refusing to overwrite foreign system file: $destination" >&2
       exit 2
     }
   fi
+  target_before="$(o3k_publication_target_snapshot "$destination")" || {
+    echo "refusing to overwrite foreign system file: $destination" >&2
+    exit 2
+  }
   local temporary
   temporary="$(mktemp "$destination.tmp-XXXXXX")" || {
     echo "unable to allocate system file temporary for $destination" >&2
@@ -658,12 +679,17 @@ install_owned_system_file() {
     echo "unable to stage system file: $destination" >&2
     exit 2
   fi
-  if ! o3k_fresh_target_parent_safe "$destination"; then
+  if ! o3k_require_publication_parent_chain_safe "$destination"; then
     rm -f -- "$temporary"
     echo "refusing unsafe system file target parent: $destination" >&2
     exit 2
   fi
   if [[ -L "$destination" ]] || { [[ -e "$destination" ]] && [[ ! -f "$destination" || -L "$destination" ]]; }; then
+    rm -f -- "$temporary"
+    echo "refusing to overwrite foreign system file: $destination" >&2
+    exit 2
+  fi
+  if ! o3k_revalidate_publication_target "$destination" "$target_before"; then
     rm -f -- "$temporary"
     echo "refusing to overwrite foreign system file: $destination" >&2
     exit 2
@@ -682,8 +708,11 @@ install_owned_system_file() {
   fi
 }
 publish_storage_client_credential() {
-  local source="$1" destination="$2"
-  o3k_fresh_target_parent_safe "$destination" || {
+  local source="$1" destination="$2" temporary target_before credential_owner_uid=""
+  if [[ $EUID -eq 0 ]]; then
+    credential_owner_uid="$(id -u o3k 2>/dev/null || true)"
+  fi
+  o3k_require_publication_parent_chain_safe "$destination" || {
     echo "refusing unsafe storage client credential parent: $destination" >&2
     exit 2
   }
@@ -694,6 +723,10 @@ publish_storage_client_credential() {
   if [[ -e "$destination" || -L "$destination" ]]; then
     [[ -f "$destination" && ! -L "$destination" ]] || {
       echo "refusing non-regular storage client credential: $destination" >&2
+      exit 2
+    }
+    o3k_publication_target_posture_safe "$destination" "$credential_owner_uid" || {
+      echo "refusing unsafe storage client credential target: $destination" >&2
       exit 2
     }
     case "$EA_INSTALL_STATE" in
@@ -722,6 +755,10 @@ publish_storage_client_credential() {
         ;;
     esac
   fi
+  target_before="$(o3k_publication_target_snapshot "$destination")" || {
+    echo "refusing unsafe storage client credential target: $destination" >&2
+    exit 2
+  }
   local temporary
   temporary="$(mktemp "$destination.tmp-XXXXXX")" || {
     echo "unable to allocate storage client credential temporary for $destination" >&2
@@ -733,7 +770,7 @@ publish_storage_client_credential() {
   else
     install -m 0640 "$source" "$temporary" || { rm -f -- "$temporary"; exit 2; }
   fi
-  if ! o3k_fresh_target_parent_safe "$destination"; then
+  if ! o3k_require_publication_parent_chain_safe "$destination"; then
     rm -f -- "$temporary"
     echo "refusing unsafe storage client credential target parent: $destination" >&2
     exit 2
@@ -744,7 +781,17 @@ publish_storage_client_credential() {
     echo "refusing unsafe storage client credential target: $destination" >&2
     exit 2
   fi
+  if ! o3k_revalidate_publication_target "$destination" "$target_before" "$credential_owner_uid"; then
+    rm -f -- "$temporary"
+    echo "refusing unsafe storage client credential target: $destination" >&2
+    exit 2
+  fi
   if [[ -e "$destination" ]]; then
+    o3k_publication_target_posture_safe "$destination" "$credential_owner_uid" || {
+      rm -f -- "$temporary"
+      echo "refusing unsafe storage client credential target: $destination" >&2
+      exit 2
+    }
     case "$EA_INSTALL_STATE" in
       interrupted)
         transaction_owns "$destination" || {
@@ -774,6 +821,7 @@ publish_storage_client_credential() {
   fi
   mv -fT -- "$temporary" "$destination" || { rm -f -- "$temporary"; exit 2; }
 }
+
 COMPUTE_DATA_DIR="$DATA_DIR/compute"
 for path in "$DATA_DIR" "$CONFIG_DIR" "$LOG_DIR"; do mark_owned_dir "$path"; done
 if [[ "$PROFILE" == libvirt ]]; then mark_owned_dir "$COMPUTE_DATA_DIR"; fi
@@ -838,6 +886,12 @@ o3k_install_fault payload-core-complete
 # installs have no release bundle, so the two files are installed and tracked
 # in the ownership manifest only when the bundle sources exist.
 if [[ -f "$ROOT_DIR/manifest.json" ]]; then
+  if [[ "$EA_INSTALL" == 1 ]]; then
+    o3k_require_publication_parent_chain_safe "$PREFIX/share/o3k/release-manifest.json" || {
+      echo "refusing unsafe installation target parent: $PREFIX/share/o3k/release-manifest.json" >&2
+      exit 2
+    }
+  fi
   MANIFEST_SOURCE="$ROOT_DIR/manifest.json"
   if [[ -n "$RELEASE_ARTIFACT_SHA256" ]]; then
     # Keep the temporary manifest inside the root-owned installation prefix
@@ -849,16 +903,29 @@ if [[ -f "$ROOT_DIR/manifest.json" ]]; then
     MANIFEST_SOURCE="$AUGMENTED_MANIFEST"
   fi
   if [[ "$EA_INSTALL" == 1 ]]; then
-    if [[ -L "$PREFIX/share/o3k/release-manifest.json" ]]; then
-      echo "refusing symlink installation target: $PREFIX/share/o3k/release-manifest.json" >&2
+    release_manifest_target="$PREFIX/share/o3k/release-manifest.json"
+    if [[ -L "$release_manifest_target" ]]; then
+      echo "refusing symlink installation target: $release_manifest_target" >&2
       exit 2
     fi
-    if [[ -e "$PREFIX/share/o3k/release-manifest.json" ]] \
+    if [[ -e "$release_manifest_target" && ! -f "$release_manifest_target" ]]; then
+      echo "refusing unsafe release manifest target: $release_manifest_target" >&2
+      exit 2
+    fi
+    if [[ -e "$release_manifest_target" ]] \
       && ! manifest_owns share/o3k/release-manifest.json \
       && ! transaction_owns share/o3k/release-manifest.json; then
-      echo "refusing to overwrite foreign installation file: $PREFIX/share/o3k/release-manifest.json" >&2
+      echo "refusing to overwrite foreign installation file: $release_manifest_target" >&2
       exit 2
     fi
+    o3k_publication_target_posture_safe "$release_manifest_target" || {
+      echo "refusing unsafe release manifest target: $release_manifest_target" >&2
+      exit 2
+    }
+    release_manifest_before="$(o3k_publication_target_snapshot "$release_manifest_target")" || {
+      echo "refusing unsafe release manifest target: $release_manifest_target" >&2
+      exit 2
+    }
     RELEASE_MANIFEST_TEMP="$(mktemp "$PREFIX/share/o3k/release-manifest.json.tmp-XXXXXX")" || {
       echo "unable to allocate release manifest temporary" >&2
       exit 1
@@ -869,21 +936,31 @@ if [[ -f "$ROOT_DIR/manifest.json" ]]; then
       exit 1
     }
     o3k_install_fault release-manifest-publication-before
-    if [[ -L "$PREFIX/share/o3k/release-manifest.json" ]] \
-      || { [[ -e "$PREFIX/share/o3k/release-manifest.json" ]] \
-        && [[ ! -f "$PREFIX/share/o3k/release-manifest.json" || -L "$PREFIX/share/o3k/release-manifest.json" ]]; }; then
+    if ! o3k_require_publication_parent_chain_safe "$release_manifest_target"; then
       rm -f -- "$RELEASE_MANIFEST_TEMP"
-      echo "refusing unsafe release manifest target: $PREFIX/share/o3k/release-manifest.json" >&2
+      echo "refusing unsafe release manifest target parent: $release_manifest_target" >&2
       exit 2
     fi
-    if [[ -e "$PREFIX/share/o3k/release-manifest.json" ]] \
+    if [[ -L "$release_manifest_target" ]] \
+      || { [[ -e "$release_manifest_target" ]] \
+        && [[ ! -f "$release_manifest_target" || -L "$release_manifest_target" ]]; }; then
+      rm -f -- "$RELEASE_MANIFEST_TEMP"
+      echo "refusing unsafe release manifest target: $release_manifest_target" >&2
+      exit 2
+    fi
+    if ! o3k_revalidate_publication_target "$release_manifest_target" "$release_manifest_before"; then
+      rm -f -- "$RELEASE_MANIFEST_TEMP"
+      echo "refusing unsafe release manifest target: $release_manifest_target" >&2
+      exit 2
+    fi
+    if [[ -e "$release_manifest_target" ]] \
       && ! manifest_owns share/o3k/release-manifest.json \
       && ! transaction_owns share/o3k/release-manifest.json; then
       rm -f -- "$RELEASE_MANIFEST_TEMP"
-      echo "refusing to overwrite foreign installation file: $PREFIX/share/o3k/release-manifest.json" >&2
+      echo "refusing to overwrite foreign installation file: $release_manifest_target" >&2
       exit 2
     fi
-    mv -fT -- "$RELEASE_MANIFEST_TEMP" "$PREFIX/share/o3k/release-manifest.json"
+    mv -fT -- "$RELEASE_MANIFEST_TEMP" "$release_manifest_target"
   else
     install_owned_file "$MANIFEST_SOURCE" "$PREFIX/share/o3k/release-manifest.json" \
       share/o3k/release-manifest.json 0644
@@ -1298,10 +1375,22 @@ fi
 # lock on every normal, error, trap, and signal path without masking the
 # original failure. The kernel also releases it on process exit.
 o3k_test_fault_boundary storage
+o3k_require_publication_parent_chain_safe "$INSTALL_MANIFEST" || {
+  echo "refusing unsafe installation ownership manifest target parent: $INSTALL_MANIFEST" >&2
+  exit 2
+}
 if [[ -L "$INSTALL_MANIFEST" || ( -e "$INSTALL_MANIFEST" && ! -f "$INSTALL_MANIFEST" ) ]]; then
   echo "refusing unsafe installation ownership manifest target: $INSTALL_MANIFEST" >&2
   exit 2
 fi
+o3k_publication_target_posture_safe "$INSTALL_MANIFEST" || {
+  echo "refusing unsafe installation ownership manifest target: $INSTALL_MANIFEST" >&2
+  exit 2
+}
+manifest_before="$(o3k_publication_target_snapshot "$INSTALL_MANIFEST")" || {
+  echo "refusing unsafe installation ownership manifest target: $INSTALL_MANIFEST" >&2
+  exit 2
+}
 MANIFEST_TEMP="$(mktemp "$INSTALL_MANIFEST.tmp-XXXXXX")" || {
   echo "unable to allocate installation ownership manifest temporary" >&2
   exit 2
@@ -1311,7 +1400,17 @@ MANIFEST_TEMP="$(mktemp "$INSTALL_MANIFEST.tmp-XXXXXX")" || {
   printf '%s\n' "${INSTALLED_FILES[@]}"
 } >"$MANIFEST_TEMP"
 chmod 0644 "$MANIFEST_TEMP"
+if ! o3k_require_publication_parent_chain_safe "$INSTALL_MANIFEST"; then
+  rm -f -- "$MANIFEST_TEMP"
+  echo "refusing unsafe installation ownership manifest target parent: $INSTALL_MANIFEST" >&2
+  exit 2
+fi
 if [[ -L "$INSTALL_MANIFEST" || ( -e "$INSTALL_MANIFEST" && ! -f "$INSTALL_MANIFEST" ) ]]; then
+  rm -f -- "$MANIFEST_TEMP"
+  echo "refusing unsafe installation ownership manifest target: $INSTALL_MANIFEST" >&2
+  exit 2
+fi
+if ! o3k_revalidate_publication_target "$INSTALL_MANIFEST" "$manifest_before"; then
   rm -f -- "$MANIFEST_TEMP"
   echo "refusing unsafe installation ownership manifest target: $INSTALL_MANIFEST" >&2
   exit 2
@@ -1449,7 +1548,7 @@ if [[ "$PROFILE" == libvirt ]]; then
     done
   fi
   compute_env="$CONFIG_DIR/o3k-compute.env"
-  o3k_fresh_target_parent_safe "$compute_env" || {
+  o3k_require_publication_parent_chain_safe "$compute_env" || {
     echo "refusing unsafe compute environment target parent: $compute_env" >&2
     exit 2
   }
@@ -1457,6 +1556,10 @@ if [[ "$PROFILE" == libvirt ]]; then
     echo "refusing non-regular or symlink compute environment: $compute_env" >&2
     exit 2
   fi
+  o3k_publication_target_posture_safe "$compute_env" || {
+    echo "refusing unsafe compute environment target: $compute_env" >&2
+    exit 2
+  }
   if [[ ! -e "$compute_env" ]]; then
     umask 077
     {
@@ -1495,6 +1598,10 @@ if [[ "$PROFILE" == libvirt ]]; then
       echo "refusing non-regular or symlink compute environment: $compute_env" >&2
       exit 2
     fi
+    o3k_publication_target_posture_safe "$compute_env" || {
+      echo "refusing unsafe compute environment target: $compute_env" >&2
+      exit 2
+    }
     umask 077
     {
       cat -- "$compute_env"
@@ -1540,7 +1647,19 @@ if [[ "$PROFILE" == libvirt ]]; then
     # The public CA bundle is read by the unprivileged o3kd service. Grant
     # directory traversal to its group while keeping the issuer CA subdir
     # itself private (root:root 0700).
+    o3k_require_publication_parent_chain_safe "$CONFIG_DIR/ea" || {
+      echo "refusing unsafe compute client CA target parent: $CONFIG_DIR/ea" >&2
+      exit 2
+    }
+    if [[ -L "$CONFIG_DIR/ea" || ( -e "$CONFIG_DIR/ea" && ! -d "$CONFIG_DIR/ea" ) ]]; then
+      echo "refusing unsafe compute client CA target parent: $CONFIG_DIR/ea" >&2
+      exit 2
+    fi
     install -d -m 0750 -o root -g o3k "$CONFIG_DIR/ea"
+    o3k_require_publication_parent_chain_safe "$CONFIG_DIR/ea/compute-client-ca.pem" || {
+      echo "refusing unsafe compute client CA target parent: $CONFIG_DIR/ea" >&2
+      exit 2
+    }
     issuer_ca="$("$PREFIX/bin/o3k-enrollment-issuer" --export-ca)" || die "cannot initialize EA enrollment CA"
     trust_tmp="$(mktemp "$CONFIG_DIR/ea/compute-client-ca.pem.tmp-XXXXXX")"
     chmod 0600 "$trust_tmp"
@@ -1833,6 +1952,23 @@ if [[ "$PROFILE" == libvirt ]]; then
   doctor_provider=agent
   doctor_compute_data_dir="$COMPUTE_DATA_DIR"
 fi
+doctor_profile_target="$CONFIG_DIR/doctor-profile.json"
+o3k_require_publication_parent_chain_safe "$doctor_profile_target" || {
+  echo "refusing unsafe doctor profile target parent: $doctor_profile_target" >&2
+  exit 2
+}
+if [[ -L "$doctor_profile_target" || ( -e "$doctor_profile_target" && ! -f "$doctor_profile_target" ) ]]; then
+  echo "refusing non-regular or symlink doctor profile: $doctor_profile_target" >&2
+  exit 2
+fi
+o3k_publication_target_posture_safe "$doctor_profile_target" || {
+  echo "refusing unsafe doctor profile target: $doctor_profile_target" >&2
+  exit 2
+}
+doctor_profile_before="$(o3k_publication_target_snapshot "$doctor_profile_target")" || {
+  echo "refusing unsafe doctor profile target: $doctor_profile_target" >&2
+  exit 2
+}
 doctor_profile_tmp="$(mktemp "$CONFIG_DIR/doctor-profile.json.tmp-XXXXXX")"
 # The authorization projection contains only agent IDs and public certificate
 # fingerprints.  It lets the service-account doctor validate the installed
@@ -1841,10 +1977,55 @@ doctor_authorized_agents="${agent_authorization:-}"
 python3 - "$doctor_profile_tmp" "$doctor_backend" "$doctor_database_url" "$DATA_DIR" \
   "$CLIENT_LISTEN_ADDR" "$doctor_provider" "$doctor_compute_data_dir" \
   "$doctor_authorized_agents" \
-  "$doctor_profile_uid" "$doctor_profile_gid" "$doctor_profile_mode" <<'PY'
-import json, os, sys
+  "$doctor_profile_uid" "$doctor_profile_gid" "$doctor_profile_mode" \
+  "$doctor_profile_target" "$doctor_profile_before" <<'PY'
+import json, os, stat, sys
 (path, backend, database_url, data_dir, listen_addr, provider, compute_data_dir,
- authorized_agents, owner_uid, owner_gid, mode) = sys.argv[1:]
+ authorized_agents, owner_uid, owner_gid, mode, target, expected_before) = sys.argv[1:]
+
+
+def fail(message):
+    raise SystemExit(message)
+
+
+def check_parent_chain(target_path):
+    if not target_path.startswith('/') or target_path == '/' or target_path.endswith('/'):
+        fail('unsafe doctor profile target path')
+    parts = target_path.split('/')[1:]
+    if any(part in ('', '.', '..') for part in parts):
+        fail('unsafe doctor profile target path')
+    current = ''
+    for part in parts[:-1]:
+        current += '/' + part
+        try:
+            st = os.lstat(current)
+        except OSError:
+            fail(f'refusing unsafe doctor profile target parent: {current}')
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            fail(f'refusing unsafe doctor profile target parent: {current}')
+        if st.st_uid != 0 and st.st_uid != os.geteuid():
+            fail(f'refusing unsafe doctor profile target parent: {current}')
+        if (st.st_mode & 0o022) and not (st.st_mode & 0o1000):
+            fail(f'refusing unsafe doctor profile target parent: {current}')
+
+
+def target_snapshot(target_path):
+    try:
+        st = os.lstat(target_path)
+    except FileNotFoundError:
+        return 'absent'
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        fail(f'refusing unsafe doctor profile target: {target_path}')
+    if st.st_uid != 0 and st.st_uid != os.geteuid():
+        fail(f'refusing unsafe doctor profile target owner: {target_path}')
+    if st.st_nlink != 1 or (st.st_mode & 0o022):
+        fail(f'refusing unsafe doctor profile target posture: {target_path}')
+    return (f"{st.st_dev}:{st.st_ino}:{st.st_uid}:{st.st_gid}:"
+            f"{format(st.st_mode, 'x')}:{st.st_size}:"
+            f"{st.st_mtime_ns // 1000000000}.{st.st_mtime_ns % 1000000000:09d}:"
+            f"{st.st_ctime_ns // 1000000000}.{st.st_ctime_ns % 1000000000:09d}")
+
+
 try:
     if backend not in ('sqlite', 'postgres'):
         raise SystemExit('unsupported doctor database backend')
@@ -1876,10 +2057,24 @@ try:
     os.chmod(path, int(mode, 8))
     with open(path, 'rb') as stream:
         os.fsync(stream.fileno())
+    staged_st = os.lstat(path)
+    expected_uid = 0 if int(owner_uid) >= 0 else os.geteuid()
+    if (not stat.S_ISREG(staged_st.st_mode) or stat.S_ISLNK(staged_st.st_mode)
+            or staged_st.st_nlink != 1 or staged_st.st_uid != expected_uid
+            or stat.S_IMODE(staged_st.st_mode) != int(mode, 8)):
+        fail('staged doctor profile has unsafe posture')
+    if os.path.dirname(path) != os.path.dirname(target):
+        fail('doctor profile temporary escaped the validated parent')
+    check_parent_chain(target)
+    if target_snapshot(target) != expected_before:
+        fail('doctor profile target changed during staging')
     directory = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY)
     os.fsync(directory)
     os.close(directory)
-    os.replace(path, os.path.join(os.path.dirname(path), 'doctor-profile.json'))
+    check_parent_chain(target)
+    if target_snapshot(target) != expected_before:
+        fail('doctor profile target changed before publication')
+    os.replace(path, target)
     directory = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY)
     os.fsync(directory)
     os.close(directory)
@@ -1951,10 +2146,22 @@ umask 077
 }
 echo "wrote client credentials to $CONFIG_DIR/admin-openrc and $CONFIG_DIR/clouds.yaml"
 
+o3k_require_publication_parent_chain_safe "$CONFIG_FILE_LEDGER" || {
+  echo "refusing unsafe configuration ledger target parent: $CONFIG_FILE_LEDGER" >&2
+  exit 2
+}
 if [[ -L "$CONFIG_FILE_LEDGER" || ( -e "$CONFIG_FILE_LEDGER" && ! -f "$CONFIG_FILE_LEDGER" ) ]]; then
   echo "refusing unsafe configuration ledger target: $CONFIG_FILE_LEDGER" >&2
   exit 2
 fi
+o3k_publication_target_posture_safe "$CONFIG_FILE_LEDGER" || {
+  echo "refusing unsafe configuration ledger target: $CONFIG_FILE_LEDGER" >&2
+  exit 2
+}
+ledger_target_before="$(o3k_publication_target_snapshot "$CONFIG_FILE_LEDGER")" || {
+  echo "refusing unsafe configuration ledger target: $CONFIG_FILE_LEDGER" >&2
+  exit 2
+}
 ledger_tmp="$(mktemp "$CONFIG_FILE_LEDGER.tmp-XXXXXX")" || {
   echo "unable to allocate configuration ledger temporary" >&2
   exit 2
@@ -2023,7 +2230,17 @@ if [[ -f "$CONFIG_FILE_LEDGER" ]]; then
   done <"$CONFIG_FILE_LEDGER"
 fi
 chmod 0600 "$ledger_tmp"
+if ! o3k_require_publication_parent_chain_safe "$CONFIG_FILE_LEDGER"; then
+  rm -f -- "$ledger_tmp"
+  echo "refusing unsafe configuration ledger target parent: $CONFIG_FILE_LEDGER" >&2
+  exit 2
+fi
 if [[ -L "$CONFIG_FILE_LEDGER" || ( -e "$CONFIG_FILE_LEDGER" && ! -f "$CONFIG_FILE_LEDGER" ) ]]; then
+  rm -f -- "$ledger_tmp"
+  echo "refusing unsafe configuration ledger target: $CONFIG_FILE_LEDGER" >&2
+  exit 2
+fi
+if ! o3k_revalidate_publication_target "$CONFIG_FILE_LEDGER" "$ledger_target_before"; then
   rm -f -- "$ledger_tmp"
   echo "refusing unsafe configuration ledger target: $CONFIG_FILE_LEDGER" >&2
   exit 2
