@@ -1,21 +1,23 @@
 # DOCS.0 documentation audit and target information architecture
 
 Status: non-normative DOCS.0 planning baseline for issue
-[#944](https://github.com/o3kio/o3k/issues/944), based on
-`feat/1360-docs-archive-index` at `9e512f2a`. This audit does not amend any
+[#944](https://github.com/o3kio/o3k/issues/944), based on the merged #1360
+archive/map/link-classification work and refreshed on main at `dea18048`
+(which includes #1355, #1384, and #1394). This audit does not amend any
 authority record and is not itself a documentation-system specification. The
 binding product authority order remains [`AGENTS.md`](../../AGENTS.md), and
 source ownership remains [`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md).
 
 ## 1. Baseline snapshot
 
-At the baseline commit (`9e512f2a`), the repository contains **503 Markdown
-files**, of which **471 are under `docs/`**. Counts and observations in this
-table are a baseline snapshot at #1360 `9e512f2a` except the explicitly marked
-`docs/documentation/` post-baseline row; the DOCS.0 branch currently has **507
-Markdown files** repo-wide and **475 under `docs/`** after adding the four
-DOCS.0 planning files. Refresh these counts and observations at rebase if
-#1355, #1264, or other docs branches merge first. The #1360 work already
+At the refreshed baseline commit (`dea18048`), the repository contains **506
+Markdown files**, of which **474 are under `docs/`**. Counts and observations in
+this table use `dea18048` as the baseline except the explicitly marked
+`docs/documentation/` post-baseline row; the DOCS.0 branch has **510 Markdown
+files** repo-wide and **478 under `docs/`** after adding the four DOCS.0
+planning files (the original #1360 audit snapshot at `9e512f2a` had 503/471
+before the later merged branches). Refresh these counts and observations again
+at DOCS.6 if other docs branches merge first. The #1360 work already
 provides the archive provenance index
 ([`docs/archive/README.md`](../archive/README.md)), the collection-oriented map
 ([`docs/README.md`](../README.md)), deterministic Markdown link/anchor
@@ -46,7 +48,7 @@ checks and must not recreate them.
 | `docs/status/` | 1 YAML file | Authoritative machine-checked current-state/claim record | [`docs/status/current-state.yaml`](../status/current-state.yaml) records `claim_reconciliation.status: not-executed`; issue #433 owns mechanical claim cross-validation. |
 | `docs/ci/`, `docs/supply-chain/` | 1 Markdown + 1 YAML | CI tooling notes, advisory exceptions | Utility/supporting records, not architecture authority. |
 | `brand/` | 61 files (2 Markdown) | Visual identity assets and README | Assets used by README/docs; licensing attribution must be preserved when published. |
-| `docs/documentation/` (post-baseline DOCS.0 addition) | 4 Markdown files added by DOCS.0 (not part of the 503/471 baseline counts; DOCS.0 branch total 507/475) | Non-normative DOCS planning baseline | Not product authority; not a site section replacement for `docs/README.md`. |
+| `docs/documentation/` (post-baseline DOCS.0 addition) | 4 Markdown files added by DOCS.0 (not part of the 506/474 baseline counts; DOCS.0 branch total 510/478) | Non-normative DOCS planning baseline | Not product authority; not a site section replacement for `docs/README.md`. |
 
 ### Authority classes used by this audit
 

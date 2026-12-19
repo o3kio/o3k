@@ -33,9 +33,10 @@ Common constraints for every child issue:
   `docs/roadmap/early-access-traceability.md` / SPEC-0052 traceability)
   material as inputs for profile-conditioned guidance only where accepted and
   evidenced; #944 remains the sole documentation-system authority.
-- DOCS.0 inventory counts and observations are a baseline snapshot at #1360
-  `9e512f2a`; refresh them at rebase/DOCS.6 if #1355, #1264, or other docs
-  branches merge first.
+- DOCS.0 inventory counts and observations were captured at #1360 `9e512f2a`
+  and refreshed on main at `dea18048` (including #1355, #1384, and #1394)
+  before merge; refresh them again at DOCS.6 if other docs branches merge
+  first.
 - Any new `tests/` or `scripts/` file must be classified in
   `docs/maintainability/test-script-classification.json`; CI changes must keep
   `tests/ci-workflow.sh` assertions consistent.
