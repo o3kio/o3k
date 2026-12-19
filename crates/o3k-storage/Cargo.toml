@@ -9,18 +9,28 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 async-trait.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
 hmac.workspace = true
 o3k-host-command = { path = "../o3k-host-command" }
 o3k-domain = { path = "../o3k-domain" }
 serde.workspace = true
+serde_jcs.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-rustix = { version = "0.38", features = ["fs"] }
+rustix = { version = "0.38", features = ["fs", "process"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["process", "time"] }
 uuid.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util"] }
+
+[[test]]
+name = "installed_account_scope"
+required-features = ["test-support"]

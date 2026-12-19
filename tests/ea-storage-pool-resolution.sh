@@ -25,7 +25,7 @@ trap 'rm -rf -- "$WORK"' EXIT
 # lvs assignment through the final storage_pool_mapper guard) so this test
 # pins the shipped logic, not a copy.
 resolution_block="$(awk '
-  /storage_pool_path="\$\(lvs / { inblock=1 }
+  /storage_pool_rows="\$\(o3k_lvm_json_rows lv lv_dm_path/ { inblock=1 }
   inblock { print }
   inblock && /\[\[ -n "\$storage_pool_mapper" \]\] [|][|] \{/ { seen=1 }
   inblock && seen && /^    \}$/ { exit }
@@ -55,7 +55,13 @@ mkdir -p "$STUBS"
 cat >"$STUBS/lvs" <<'EOF'
 #!/usr/bin/env bash
 printf 'lvs %s\n' "$*" >>"$LVS_ARGS_FILE"
-cat "$LVS_OUTPUT_FILE"
+value="$(cat "$LVS_OUTPUT_FILE")"
+python3 - "$value" <<'PY'
+import json, sys
+value = sys.argv[1]
+rows = [] if not value else [{"lv_dm_path": value}]
+print(json.dumps({"report": [{"lv": rows}]}, separators=(",", ":")))
+PY
 EOF
 # Emulates stock dmsetup: a relative VG/LV argument is rejected exactly like
 # Ubuntu 24.04's 2:1.02.185 ("Device o3kvg/o3kthin not found"); an absolute
@@ -81,7 +87,8 @@ run_resolution() {
     LVS_ARGS_FILE="$WORK/lvs.args" \
     DMSETUP_ARGS_FILE="$WORK/dmsetup.args" \
     LVS_OUTPUT_FILE="$WORK/lvs.output" \
-    bash -c "$resolution_block"
+    HELPER="$ROOT/packaging/ea-storage-admission.sh" \
+    bash -c 'source "$HELPER"; eval "$1"' _ "$resolution_block"
 }
 
 # Case 1: healthy pool — resolution succeeds and dmsetup gets the device path.
@@ -90,7 +97,7 @@ printf '%s\n' "$pool_dev" >"$WORK/lvs.output"
 : >"$WORK/dmsetup.args"
 run_resolution
 grep -Fq -- '--options lv_dm_path' "$WORK/lvs.args"
-grep -Fq "vg_name='o3kvg' && lv_name='o3kthin'" "$WORK/lvs.args"
+grep -Fq 'vg_name=o3kvg && lv_name=o3kthin' "$WORK/lvs.args"
 [[ "$(grep -Fc 'dmsetup info' "$WORK/dmsetup.args" || true)" -eq 1 ]]
 grep -Fq "$pool_dev" "$WORK/dmsetup.args"
 if grep -Fq 'o3kvg/o3kthin' "$WORK/dmsetup.args"; then

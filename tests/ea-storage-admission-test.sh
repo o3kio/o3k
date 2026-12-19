@@ -10,6 +10,11 @@ grep -Fq 'readlink -f' "$ROOT/packaging/ea-storage-admission.sh"
 grep -Fq 'ID_SERIAL|ID_WWN' "$ROOT/packaging/ea-storage-admission.sh"
 temporary="$(mktemp -d)"
 trap 'rm -rf -- "$temporary"' EXIT
+mkdir -p "$temporary/empty-holders"
+: >"$temporary/swaps"
+o3k_storage_swap_path() { printf '%s' "$temporary/swaps"; }
+o3k_storage_device_holders_path() { printf '%s' "$temporary/empty-holders"; }
+
 empty_probe() { return 0; }
 signature_probe() { printf 'LVM2_member\n'; return 0; }
 failed_probe() { return 7; }
@@ -47,15 +52,70 @@ if o3k_storage_blkid_empty /dev/vdb; then
   exit 1
 fi
 unset -f findmnt blkid empty_probe signature_probe failed_probe
-mkdir -p "$temporary/config/storage"
-chown() { return 0; }
-install() { command install "$@"; }
-transaction="$temporary/config/storage/transaction"
-mkdir -p "$temporary/config/storage/.transaction"
-transaction="$temporary/config/storage/.transaction/o3k-storage-transaction"
-o3k_write_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 "$(printf '%064d' 2)" /dev/vdb 'ID_SERIAL=test-disk' vg-test pool
+
+ARTIFACT="$(printf '%064d' 1)"
+FOREIGN_ARTIFACT="$(printf '%064d' 3)"
+TXID="$(printf '%064d' 2)"
+INSTALL_ID=11111111-1111-4111-8111-111111111111
+FOREIGN_INSTALL_ID=22222222-2222-4222-8222-222222222222
+SITE_ID=33333333-3333-4333-8333-333333333333
+FOREIGN_SITE_ID=44444444-4444-4444-8444-444444444444
+DEVICE=/dev/vdb
+DEV_T=8:16
+SYSFS=/sys/devices/pci0000:00/block/vdb
+DEVICE_IDENTITY='ID_SERIAL=test-disk'
+PV_UUID='pv0001-aaaa-bbbb-cccc-dddd-eeee-ff0001'
+VG_UUID='vg0001-aaaa-bbbb-cccc-dddd-eeee-ff0002'
+POOL_UUID='lp0001-aaaa-bbbb-cccc-dddd-eeee-ff0003'
+
+config="$temporary/config"
+identity="$config/installation-identity.json"
+key="$config/storage/ownership.key"
+txdir="$config/storage/.transaction"
+projection="$config/storage/o3k-storage-scope-v1.json"
+
+write_identity() { # installation_id [site_id] [artifact]
+  python3 "$ROOT/tests/ea_fixture.py" write-identity "$config" "$1" "${2:-$SITE_ID}" "${3:-$ARTIFACT}"
+}
+
+write_key() { # hex char
+  printf '%064d' 0 | tr '0' "$1" >"$key"
+  chmod 0600 "$key"
+}
+
+setup_config() {
+  rm -rf "$config"
+  mkdir -p "$txdir"
+  chmod 0755 "$config" "$config/storage"
+  chmod 0700 "$txdir"
+  write_identity "${1:-$INSTALL_ID}"
+  write_key "${2:-a}"
+}
+
+setup_config "$INSTALL_ID" a
+# The trust anchor is raw binary Ed25519 public key material and must publish
+# byte-for-byte even when it contains NUL bytes.
+binary_anchor="$temporary/binary-anchor"
+python3 -c 'import sys; sys.stdout.buffer.write(bytes(range(32)))' \
+  | o3k_storage_py trust-anchor-publish "$binary_anchor" 0644
+python3 - "$binary_anchor" <<'PY'
+import pathlib, sys
+raw = pathlib.Path(sys.argv[1]).read_bytes()
+if raw != bytes(range(32)):
+    raise SystemExit("binary trust anchor changed during publication")
+PY
+if printf 'short' | o3k_storage_py trust-anchor-publish "$temporary/short-anchor" 0644 2>/dev/null; then
+  echo 'short binary trust anchor payload was accepted' >&2
+  exit 1
+fi
+transaction="$txdir/o3k-storage-transaction"
+o3k_write_storage_transaction "$transaction" "$ARTIFACT" "$INSTALL_ID" "$TXID" "$DEVICE" "$DEVICE_IDENTITY" vg-test pool "$SITE_ID" "$DEV_T" "$SYSFS"
+grep -Fqx 'o3k-storage-transaction-v2' "$transaction"
 grep -Fqx 'phase=disk-selected' "$transaction"
-grep -Fqx "transaction_id=$(printf '%064d' 2)" "$transaction"
+grep -Fqx "transaction_id=$TXID" "$transaction"
+grep -Fqx "site_id=$SITE_ID" "$transaction"
+grep -Fqx "device_dev_t=$DEV_T" "$transaction"
+grep -Fqx "device_sysfs_path=$SYSFS" "$transaction"
 native_lvm_uuid='onFF2w-1fLC-ughJ-D9eB-M7iv-6XqA-dqGeXY'
 [[ "$native_lvm_uuid" =~ ^[A-Za-z0-9!#]{6}(-[A-Za-z0-9!#]{4}){5}-[A-Za-z0-9!#]{6}$ ]]
 o3k_valid_lvm_uuid "$native_lvm_uuid"
@@ -63,7 +123,7 @@ o3k_valid_lvm_uuid 'ABCDEF-1234-abcd-!#89-ZZzz-0a1B-XY#123' || {
   echo 'native LVM base-62 punctuation was rejected' >&2; exit 1;
 }
 for invalid_lvm_uuid in \
-  11111111-1111-1111-1111-111111111111 \
+  11111111-1111-4111-8111-111111111111 \
   onFF2w-1fLC-ughJ-D9eB-M7iv-6XqA-dqGeXY-extra \
   onFF2w-1fLC-ughJ-D9eB-M7iv-6XqA-dqGe@Y \
   onFF2w1fLCughJD9eBM7iv6XqAdqGeXY \
@@ -95,140 +155,482 @@ if lvm_output="$(o3k_lvm_report failing_lvm_report)"; then
   exit 1
 fi
 
-stat() { printf '0:600\n'; }
-sed -i '/^device_identity=/d' "$transaction"
-if o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool; then
+# --- strict transaction/attempt grammar ------------------------------------
+bad_dir="$temporary/bad-config/storage/.transaction"
+mkdir -p "$bad_dir"
+chmod 0700 "$bad_dir"
+bad_tx="$bad_dir/o3k-storage-transaction"
+reset_bad_tx() {
+  rm -f "$bad_dir"/attempt-* "$bad_tx"
+  o3k_write_storage_transaction "$bad_tx" "$ARTIFACT" "$INSTALL_ID" "$TXID" \
+    "$DEVICE" "$DEVICE_IDENTITY" vg-test pool "$SITE_ID" "$DEV_T" "$SYSFS"
+}
+validate_bad_tx() {
+  o3k_validate_storage_transaction "$bad_tx" "$ARTIFACT" "$INSTALL_ID" "$SITE_ID" \
+    "$DEVICE" "$DEV_T" "$SYSFS" "$DEVICE_IDENTITY" vg-test pool
+}
+reset_bad_tx
+validate_bad_tx
+sed -i '/^device_identity=/d' "$bad_tx"
+if validate_bad_tx; then
   echo 'transaction without stable device identity was accepted' >&2
   exit 1
 fi
-printf 'device_identity=ID_SERIAL=test-disk\n' >>"$transaction"
-o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool
-attempt_id="$(o3k_storage_attempt_begin "$temporary/config/storage/.transaction" "$(printf '%064d' 2)" pvcreate /dev/vdb pv-created)"
+# Reordered fields are not canonical.
+reset_bad_tx
+python3 - "$bad_tx" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+lines = p.read_text().splitlines()
+lines.remove("phase=disk-selected")
+lines.insert(1, "phase=disk-selected")
+p.write_text("\n".join(lines) + "\n")
+PY
+if validate_bad_tx; then
+  echo 'transaction with non-canonical field order was accepted' >&2
+  exit 1
+fi
+# Attempt begin requires an intent and transition only through matching
+# observation records.
+reset_bad_tx
+attempt_id="$(o3k_storage_attempt_begin "$bad_dir" "$TXID" pvcreate "$DEVICE" pv-created)"
 [[ "$attempt_id" =~ ^[0-9a-f]{16}$ ]]
-[[ -f "$temporary/config/storage/.transaction/attempt-$attempt_id.intent" ]]
-o3k_update_storage_transaction "$transaction" pv-created "$attempt_id" pv_uuid "$native_lvm_uuid"
-grep -Fqx 'phase=pv-created' "$transaction"
-grep -Fqx "pv_uuid=$native_lvm_uuid" "$transaction"
-[[ "$(grep -c '^phase=' "$transaction")" == 1 ]]
-o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool
-sed -i 's/^pv_uuid=.*/pv_uuid=11111111-1111-1111-1111-111111111111/' "$transaction"
-if o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool; then
+[[ -f "$bad_dir/attempt-$attempt_id.intent" ]]
+if o3k_update_storage_transaction "$bad_tx" pv-created "$attempt_id" pv_uuid "$native_lvm_uuid"; then
+  echo 'transaction advanced without a matching observation record' >&2
+  exit 1
+fi
+if o3k_storage_attempt_record "$bad_dir" "$attempt_id" "$TXID" pv-created vg_uuid "$VG_UUID"; then
+  echo 'attempt record kind did not match the phase' >&2
+  exit 1
+fi
+o3k_storage_attempt_record "$bad_dir" "$attempt_id" "$TXID" pv-created pv_uuid "$native_lvm_uuid"
+o3k_update_storage_transaction "$bad_tx" pv-created "$attempt_id" pv_uuid "$native_lvm_uuid"
+grep -Fqx 'phase=pv-created' "$bad_tx"
+grep -Fqx "pv_uuid=$native_lvm_uuid" "$bad_tx"
+[[ "$(grep -c '^phase=' "$bad_tx")" == 1 ]]
+validate_bad_tx
+sed -i 's/^pv_uuid=.*/pv_uuid=11111111-1111-4111-8111-111111111111/' "$bad_tx"
+if validate_bad_tx; then
   echo 'RFC-4122 UUID accepted as an LVM identifier' >&2
   exit 1
 fi
-sed -i "s/^pv_uuid=.*/pv_uuid=$native_lvm_uuid/" "$transaction"
-transaction_inconsistent="$temporary/config/storage/.transaction/inconsistent"
-o3k_write_storage_transaction "$transaction_inconsistent" "$(printf '%064d' 1)" install-1 "$(printf '%064d' 2)" /dev/vdb 'ID_SERIAL=test-disk' vg-test pool
-printf 'pool_uuid=%s\n' "$native_lvm_uuid" >>"$transaction_inconsistent"
-if o3k_validate_storage_transaction "$transaction_inconsistent" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool; then exit 1; fi
-if o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 2)" install-1 /dev/vdb vg-test pool; then exit 1; fi
-sed -i 's/^phase=pv-created$/phase=bogus/' "$transaction"
-if o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool; then exit 1; fi
-sed -i 's/^phase=bogus$/phase=pv-created\nphase=pv-created/' "$transaction"
-if o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool; then exit 1; fi
-sed -i '/^phase=pv-created$/d' "$transaction"
-printf 'unknown=value\n' >>"$transaction"
-if o3k_validate_storage_transaction "$transaction" "$(printf '%064d' 1)" install-1 /dev/vdb vg-test pool; then exit 1; fi
-unset -f stat
-grep -Fqx 'artifact_sha256=0000000000000000000000000000000000000000000000000000000000000001' "$transaction"
-cat >"$temporary/config/installation-identity.json" <<'JSON'
-{"payload":{"installation_id":"install-test"}}
-JSON
-printf '%064d\n' 0 >"$temporary/config/storage/ownership.key"
-chmod 0600 "$temporary/config/storage/ownership.key"
-LVS_INVENTORY='pool:twi-a-tz--'
-LVS_TAGS=''
-VGS_TAGS=''
-lvs() {
-  case " $* " in
-    *'lv_name,lv_attr'*) printf '%s\n' "$LVS_INVENTORY" ;;
-    *'options tags'*) printf '%s\n' "$LVS_TAGS" ;;
-    *) return 2 ;;
+reset_bad_tx
+printf 'pool_uuid=%s\n' "$native_lvm_uuid" >>"$bad_tx"
+if validate_bad_tx; then exit 1; fi
+if o3k_validate_storage_transaction "$bad_tx" "$FOREIGN_ARTIFACT" "$INSTALL_ID" "$SITE_ID" \
+  "$DEVICE" "$DEV_T" "$SYSFS" "$DEVICE_IDENTITY" vg-test pool; then
+  echo 'transaction with a mismatched artifact digest was accepted' >&2
+  exit 1
+fi
+reset_bad_tx
+sed -i 's/^phase=disk-selected$/phase=bogus/' "$bad_tx"
+if validate_bad_tx; then exit 1; fi
+reset_bad_tx
+sed -i 's/^phase=disk-selected$/phase=disk-selected\nphase=disk-selected/' "$bad_tx"
+if validate_bad_tx; then exit 1; fi
+reset_bad_tx
+sed -i '/^phase=disk-selected$/d' "$bad_tx"
+printf 'unknown=value\n' >>"$bad_tx"
+if validate_bad_tx; then exit 1; fi
+rm -rf "$temporary/bad-config"
+grep -Fqx "artifact_sha256=$ARTIFACT" "$transaction"
+
+# --- strict JSON report grammar and pre-admission live proofs ----------------
+emit_json_report() { # kind fields row1 [row2...]
+  python3 - "$@" <<'PY'
+import json, sys
+kind = sys.argv[1]
+fields = sys.argv[2].split(',')
+rows = []
+for raw in sys.argv[3:]:
+    values = raw.split('\x1f')
+    if len(values) != len(fields):
+        raise SystemExit('bad fixture row')
+    rows.append(dict(zip(fields, values)))
+print(json.dumps({"report": [{kind: rows}]}, separators=(',', ':')))
+PY
+}
+
+US=$'\x1f'
+FAKE_PVS_RC=0 FAKE_VGS_RC=0 FAKE_LVS_RC=0
+PV_PRESENT=1 VG_PRESENT=1 POOL_PRESENT=1
+PV_VG=vg-test VG_PV_COUNT=1 PV_MEMBERS=1
+VG_TAGS='' POOL_TAGS=''
+LV_NAME=pool LV_ATTR='twi-a-tz--'
+LVS_INVENTORY_EXTRA=''
+LVS_POOL_EXTRA=''
+
+pvs() {
+  local opts="" sel="" dev=""
+  while (($#)); do
+    case "$1" in
+      --options) opts=$2; shift 2;;
+      --select) sel=$2; shift 2;;
+      --devices) dev=$2; shift 2;;
+      *) shift;;
+    esac
+  done
+  [[ "$FAKE_PVS_RC" == 0 ]] || return "$FAKE_PVS_RC"
+  [[ "$PV_PRESENT" == 1 ]] || { emit_json_report pv "$opts"; return 0; }
+  if [[ -n "$dev" && "$dev" != "$DEVICE" ]]; then emit_json_report pv "$opts"; return 0; fi
+  case "$opts" in
+    pv_uuid) emit_json_report pv "$opts" "$PV_UUID";;
+    pv_name)
+      if [[ "$PV_MEMBERS" == 2 ]]; then
+        emit_json_report pv "$opts" "$DEVICE" /dev/vdc
+      else
+        emit_json_report pv "$opts" "$DEVICE"
+      fi;;
+    pv_name,vg_name,pv_uuid) emit_json_report pv "$opts" "${DEVICE}${US}${PV_VG}${US}${PV_UUID}";;
+    *) return 2;;
   esac
 }
-vgs() { printf '%s\n' "$VGS_TAGS"; }
-command() { [[ "$1" == -v ]] || return 2; return 0; }
-stat() { builtin command stat "$@"; }
 
-if o3k_check_lvm_pre_admission fresh "$temporary/config" vg-test pool o3k 2>/dev/null; then
+vgs() {
+  local opts="" sel=""
+  while (($#)); do
+    case "$1" in
+      --options) opts=$2; shift 2;;
+      --select) sel=$2; shift 2;;
+      *) shift;;
+    esac
+  done
+  [[ "$FAKE_VGS_RC" == 0 ]] || return "$FAKE_VGS_RC"
+  [[ "$VG_PRESENT" == 1 ]] || { emit_json_report vg "$opts"; return 0; }
+  case "$opts" in
+    vg_uuid) emit_json_report vg "$opts" "$VG_UUID";;
+    vg_uuid,pv_count) emit_json_report vg "$opts" "${VG_UUID}${US}${VG_PV_COUNT}";;
+    vg_tags) emit_json_report vg "$opts" "$VG_TAGS";;
+    *) return 2;;
+  esac
+}
+
+lvs() {
+  local opts="" sel=""
+  while (($#)); do
+    case "$1" in
+      --options) opts=$2; shift 2;;
+      --select) sel=$2; shift 2;;
+      *) shift;;
+    esac
+  done
+  [[ "$FAKE_LVS_RC" == 0 ]] || return "$FAKE_LVS_RC"
+  if [[ -n "$FAKE_LVS_RAW" ]]; then printf '%s' "$FAKE_LVS_RAW"; return 0; fi
+  [[ "$POOL_PRESENT" == 1 ]] || { emit_json_report lv "$opts"; return 0; }
+  case "$opts" in
+    lv_uuid) emit_json_report lv "$opts" "$POOL_UUID";;
+    lv_name) emit_json_report lv "$opts" "$LV_NAME";;
+    lv_name,lv_attr)
+      if [[ -n "$LVS_INVENTORY_EXTRA" ]]; then
+        emit_json_report lv "$opts" "${LV_NAME}${US}${LV_ATTR}" "$LVS_INVENTORY_EXTRA"
+      else
+        emit_json_report lv "$opts" "${LV_NAME}${US}${LV_ATTR}"
+      fi;;
+    lv_name,vg_name,lv_uuid,lv_attr)
+      if [[ -n "$LVS_POOL_EXTRA" ]]; then
+        emit_json_report lv "$opts" "${LV_NAME}${US}vg-test${US}${POOL_UUID}${US}${LV_ATTR}" \
+          "${LVS_POOL_EXTRA}${US}vg-test${US}other-uuid${US}twi-a-tz--"
+      else
+        emit_json_report lv "$opts" "${LV_NAME}${US}vg-test${US}${POOL_UUID}${US}${LV_ATTR}"
+      fi;;
+    lv_tags) emit_json_report lv "$opts" "$POOL_TAGS";;
+    *) return 2;;
+  esac
+}
+
+# Reject malformed/duplicate JSON report keys and failed commands.
+FAKE_LVS_RAW='{"report":[{"lv":[{"lv_name":"pool","lv_name":"other"}]}]}'
+if o3k_lvm_json_rows lv lv_name --select 'vg_name=vg-test' >/dev/null 2>&1; then
+  echo 'duplicate JSON report keys were accepted' >&2
+  exit 1
+fi
+FAKE_LVS_RAW='{"report":[{"lv":[{"lv_name":"pool"}]}],"extra":1}'
+if o3k_lvm_json_rows lv lv_name --select 'vg_name=vg-test' >/dev/null 2>&1; then
+  echo 'unknown LVM JSON report envelope field was accepted' >&2
+  exit 1
+fi
+FAKE_LVS_RAW=''
+FAKE_LVS_RC=7
+if o3k_lvm_json_rows lv lv_name --select 'vg_name=vg-test' >/dev/null 2>&1; then
+  echo 'failed LVM JSON report command was accepted' >&2
+  exit 1
+fi
+FAKE_LVS_RC=0
+
+# Real LVM JSON reports use column-named keys (`vg_tags`, `lv_tags`), not an
+# abstract `tags` field; an abstract key must not satisfy the strict parser.
+(
+  vgs() { printf '{"report":[{"vg":[{"tags":"o3k_storage_forged"}]}]}'; }
+  if o3k_lvm_json_rows vg vg_tags --select 'vg_name=vg-test' >/dev/null 2>&1; then
+    echo 'abstract LVM tags JSON key was accepted' >&2
+    exit 1
+  fi
+  lvs() { printf '{"report":[{"lv":[{"tags":"o3k_pool_forged"}]}]}'; }
+  if o3k_lvm_json_rows lv lv_tags --select 'vg_name=vg-test' >/dev/null 2>&1; then
+    echo 'abstract LVM LV tags JSON key was accepted' >&2
+    exit 1
+  fi
+)
+
+# Device binding helpers for the portable test disk.
+o3k_storage_is_block_device() { [[ "$1" == "$DEVICE" ]]; }
+readlink() {
+  if [[ "${1:-}" == -f || "${1:-}" == -e || "${1:-}" == -m ]]; then
+    printf '%s\n' "${FAKEREADLINK:-${!#}}"
+  else
+    command readlink "$@"
+  fi
+}
+o3k_storage_device_dev_t() { printf '%s' "$DEV_T"; }
+o3k_storage_device_sysfs_path() { printf '%s' "$SYSFS"; }
+o3k_storage_device_identity_value() { printf '%s' "$DEVICE_IDENTITY"; }
+
+# Explicit swap and raw-disk holder rejection before any LVM mutation.
+: >"$temporary/swaps"
+rm -f -- "$temporary/empty-holders"/*
+o3k_check_device_unclaimed "$DEVICE"
+printf 'Filename\tType\tSize\tUsed\tPriority\n/dev/vdb\tpartition\t1024\t0\t-2\n' \
+  >"$temporary/swaps"
+if o3k_check_device_unclaimed "$DEVICE" 2>/dev/null; then
+  echo 'device used by swap was admitted as unclaimed' >&2
+  exit 1
+fi
+: >"$temporary/swaps"
+: >"$temporary/empty-holders/dm-0"
+if o3k_check_device_unclaimed "$DEVICE" 2>/dev/null; then
+  echo 'device with a sysfs holder was admitted as unclaimed' >&2
+  exit 1
+fi
+rm -f -- "$temporary/empty-holders/dm-0"
+: >"$temporary/swaps"
+o3k_check_device_unclaimed "$DEVICE"
+
+# Udev database records may contain spaces in non-identity E-record values.
+udev_identity="$(printf 'S:disk/by-id/test\nE:ID_SERIAL=TESTDISK0001\nE:ID_FS_VERSION=LVM2 001\n' | o3k_storage_py udev-select)"
+[[ "$udev_identity" == 'ID_SERIAL=TESTDISK0001' ]] || {
+  echo "udev record with spaced metadata was rejected: $udev_identity" >&2
+  exit 1
+}
+
+reset_storage_fixture() {
+  setup_config "$INSTALL_ID" a
+  local tx="$txdir/o3k-storage-transaction" a
+  o3k_write_storage_transaction "$tx" "$ARTIFACT" "$INSTALL_ID" "$TXID" \
+    "$DEVICE" "$DEVICE_IDENTITY" vg-test pool "$SITE_ID" "$DEV_T" "$SYSFS"
+  a="$(o3k_storage_attempt_begin "$txdir" "$TXID" pvcreate "$DEVICE" pv-created)"
+  o3k_storage_attempt_record "$txdir" "$a" "$TXID" pv-created pv_uuid "$PV_UUID"
+  o3k_update_storage_transaction "$tx" pv-created "$a" pv_uuid "$PV_UUID"
+  a="$(o3k_storage_attempt_begin "$txdir" "$TXID" vgcreate vg-test vg-created)"
+  o3k_storage_attempt_record "$txdir" "$a" "$TXID" vg-created vg_uuid "$VG_UUID"
+  o3k_update_storage_transaction "$tx" vg-created "$a" vg_uuid "$VG_UUID"
+  a="$(o3k_storage_attempt_begin "$txdir" "$TXID" lvcreate vg-test/pool pool-created)"
+  o3k_storage_attempt_record "$txdir" "$a" "$TXID" pool-created pool_uuid "$POOL_UUID"
+  o3k_update_storage_transaction "$tx" pool-created "$a" pool_uuid "$POOL_UUID"
+  a="$(o3k_storage_attempt_begin "$txdir" "$TXID" scope-handoff vg-test/pool owned)"
+  o3k_storage_attempt_record "$txdir" "$a" "$TXID" owned observed "sole-pv=$DEVICE sole-thin-pool=vg-test/pool"
+  o3k_update_storage_transaction "$tx" owned "$a"
+  local storage_scope pool_scope inst_tag tx_tag
+  storage_scope="o3k_storage_$(o3k_storage_scope_digest "$identity" "$key" o3k storage)"
+  pool_scope="o3k_pool_$(o3k_storage_scope_digest "$identity" "$key" o3k pool)"
+  tx_tag="o3k_tx_$TXID"
+  inst_tag="o3k_inst_$(printf '%s' "$INSTALL_ID" | sha256sum | awk '{print $1}')"
+  VG_TAGS="$tx_tag,$inst_tag,$storage_scope"
+  POOL_TAGS="$tx_tag,$inst_tag,$pool_scope"
+  o3k_storage_scope_projection_publish "$config" "$tx" o3k >/dev/null
+}
+
+reset_state() {
+  PV_PRESENT=1 VG_PRESENT=1 POOL_PRESENT=1 PV_VG=vg-test VG_PV_COUNT=1 PV_MEMBERS=1
+  LV_NAME=pool LV_ATTR='twi-a-tz--' LVS_INVENTORY_EXTRA='' LVS_POOL_EXTRA=''
+  US=$'\x1f'
+  FAKE_PVS_RC=0 FAKE_VGS_RC=0 FAKE_LVS_RC=0
+  unset FAKEREADLINK || true
+  o3k_storage_device_dev_t() { printf '%s' "$DEV_T"; }
+  o3k_storage_device_sysfs_path() { printf '%s' "$SYSFS"; }
+  o3k_storage_device_identity_value() { printf '%s' "$DEVICE_IDENTITY"; }
+}
+
+# Fresh admission never adopts a pre-created untagged thin pool.
+reset_storage_fixture
+reset_state
+VG_TAGS=''
+POOL_TAGS=''
+if o3k_check_lvm_pre_admission fresh "$config" vg-test pool o3k 2>/dev/null; then
   echo 'fresh admission adopted a pre-created untagged thin pool' >&2
   exit 1
 fi
+reset_storage_fixture; reset_state
 
-rm -f "$temporary/config/installation-identity.json" "$temporary/config/storage/ownership.key"
-if o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k 2>/dev/null; then
+# Interrupted/existing admission require identity, key, projection, transaction,
+# live native UUIDs, sole membership, device binding, and exact markers.
+o3k_check_lvm_pre_admission interrupted "$config" vg-test pool o3k
+o3k_check_lvm_pre_admission existing "$config" vg-test pool o3k
+
+rm -f "$identity" "$key"
+if o3k_check_lvm_pre_admission interrupted "$config" vg-test pool o3k 2>/dev/null; then
   echo 'interrupted admission accepted without identity and ownership key' >&2
   exit 1
 fi
-cat >"$temporary/config/installation-identity.json" <<'JSON'
-{"payload":{"installation_id":"install-test"}}
-JSON
-printf '%064d\n' 0 >"$temporary/config/storage/ownership.key"
-chmod 0600 "$temporary/config/storage/ownership.key"
+reset_storage_fixture; reset_state
+rm -f "$projection"
+if o3k_check_lvm_pre_admission existing "$config" vg-test pool o3k 2>/dev/null; then
+  echo 'existing admission accepted without a published scope projection' >&2
+  exit 1
+fi
+reset_storage_fixture; reset_state
 
-LVS_INVENTORY=$'pool:twi-a-tz--\nother:wi-a-----'
-if o3k_check_lvm_pre_admission fresh "$temporary/config" vg-test pool o3k 2>/dev/null; then
+LVS_INVENTORY_EXTRA=$'other\x1fwi-a-----'
+if o3k_check_lvm_pre_admission interrupted "$config" vg-test pool o3k 2>/dev/null; then
   echo 'foreign logical volume was admitted' >&2
   exit 1
 fi
+LVS_INVENTORY_EXTRA=''
 
-LVS_INVENTORY='pool:twi-a-tz--'
-VGS_TAGS='o3k_storage_forged'
-if o3k_check_lvm_pre_admission fresh "$temporary/config" vg-test pool o3k 2>/dev/null; then
-  echo 'forged deterministic ownership tag was admitted without authority' >&2
+VG_TAGS='o3k_storage_forged'
+if o3k_check_lvm_pre_admission interrupted "$config" vg-test pool o3k 2>/dev/null; then
+  echo 'forged deterministic ownership tag was admitted' >&2
   exit 1
 fi
-
-expected_vg="o3k_storage_$(o3k_storage_scope_digest "$temporary/config/installation-identity.json" "$temporary/config/storage/ownership.key" o3k storage)"
-expected_pool="o3k_pool_$(o3k_storage_scope_digest "$temporary/config/installation-identity.json" "$temporary/config/storage/ownership.key" o3k pool)"
-VGS_TAGS=''
-LVS_TAGS="$expected_pool"
-o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k
-VGS_TAGS="$expected_vg"
-LVS_TAGS=''
-o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k
-VGS_TAGS="$expected_vg"
-LVS_TAGS="$expected_pool"
-o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k
-VGS_TAGS=''
-LVS_TAGS=''
-if o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k 2>/dev/null; then
-  echo 'interrupted admission accepted an unclaimed storage scope' >&2
+if o3k_check_lvm_pre_admission existing "$config" vg-test pool o3k 2>/dev/null; then
+  echo 'completed admission repaired a forged ownership scope' >&2
   exit 1
 fi
-if o3k_check_lvm_pre_admission existing "$temporary/config" vg-test pool o3k 2>/dev/null; then
-  echo 'completed admission repaired a partially published ownership scope' >&2
-  exit 1
-fi
+reset_storage_fixture; reset_state
 
-VGS_TAGS="$expected_vg"
-LVS_TAGS="$expected_pool"
-if o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool other-project 2>/dev/null; then
+if o3k_check_lvm_pre_admission interrupted "$config" vg-test pool other-project 2>/dev/null; then
   echo 'continuation admitted with a mismatched project/resource namespace' >&2
   exit 1
 fi
 
-cp "$temporary/config/installation-identity.json" "$temporary/identity.original"
-sed 's/install-test/install-foreign/' "$temporary/identity.original" >"$temporary/config/installation-identity.json"
-if o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k 2>/dev/null; then
+write_identity "$FOREIGN_INSTALL_ID"
+if o3k_check_lvm_pre_admission interrupted "$config" vg-test pool o3k 2>/dev/null; then
   echo 'continuation adopted ownership tags under a different installation identity' >&2
   exit 1
 fi
-cp "$temporary/identity.original" "$temporary/config/installation-identity.json"
+reset_storage_fixture; reset_state
 
-cp "$temporary/config/storage/ownership.key" "$temporary/ownership-key.original"
-printf '%064d\n' 1 >"$temporary/config/storage/ownership.key"
-chmod 0600 "$temporary/config/storage/ownership.key"
-if o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k 2>/dev/null; then
+write_key b
+if o3k_check_lvm_pre_admission interrupted "$config" vg-test pool o3k 2>/dev/null; then
   echo 'continuation adopted ownership tags under a different installation authority' >&2
   exit 1
 fi
-cp "$temporary/ownership-key.original" "$temporary/config/storage/ownership.key"
-chmod 0600 "$temporary/config/storage/ownership.key"
+reset_storage_fixture; reset_state
 
-LVS_TAGS='o3k_pool_wrong'
-if o3k_check_lvm_pre_admission interrupted "$temporary/config" vg-test pool o3k 2>/dev/null; then
+POOL_TAGS='o3k_pool_wrong'
+if o3k_check_lvm_pre_admission interrupted "$config" vg-test pool o3k 2>/dev/null; then
   echo 'conflicting ownership marker was admitted' >&2
+  exit 1
+fi
+reset_storage_fixture; reset_state
+
+PV_MEMBERS=2
+if o3k_check_lvm_pre_admission existing "$config" vg-test pool o3k 2>/dev/null; then
+  echo 'ambiguous PV membership was admitted' >&2
+  exit 1
+fi
+reset_storage_fixture; reset_state
+
+VG_PV_COUNT=2
+if o3k_check_lvm_pre_admission existing "$config" vg-test pool o3k 2>/dev/null; then
+  echo 'VG with multiple PVs was admitted' >&2
+  exit 1
+fi
+reset_storage_fixture; reset_state
+
+LVS_POOL_EXTRA=extra-pool
+if o3k_check_lvm_pre_admission existing "$config" vg-test pool o3k 2>/dev/null; then
+  echo 'VG with multiple thin pools was admitted' >&2
+  exit 1
+fi
+reset_storage_fixture; reset_state
+
+LV_ATTR='wi-a-----'
+if o3k_check_lvm_pre_admission existing "$config" vg-test pool o3k 2>/dev/null; then
+  echo 'non-thin-pool LV type was admitted' >&2
+  exit 1
+fi
+reset_storage_fixture; reset_state
+
+# Live UUID mismatch against the durable transaction.
+saved_pv_uuid="$PV_UUID"
+PV_UUID='pv9999-aaaa-bbbb-cccc-dddd-eeee-ff0009'
+if o3k_check_lvm_pre_admission existing "$config" vg-test pool o3k 2>/dev/null; then
+  echo 'continuation accepted a live PV UUID differing from the transaction' >&2
+  exit 1
+fi
+PV_UUID="$saved_pv_uuid"
+reset_storage_fixture; reset_state
+
+# Device path/dev_t/sysfs/identity changes on continuation fail closed.
+FAKEREADLINK=/dev/vdc
+if o3k_check_lvm_pre_admission existing "$config" vg-test pool o3k 2>/dev/null; then
+  echo 'continuation accepted a replaced device path' >&2
+  exit 1
+fi
+reset_storage_fixture; reset_state
+o3k_storage_device_dev_t() { printf '8:32'; }
+if o3k_check_lvm_pre_admission existing "$config" vg-test pool o3k 2>/dev/null; then
+  echo 'continuation accepted a changed dev_t' >&2
+  exit 1
+fi
+reset_storage_fixture; reset_state
+o3k_storage_device_sysfs_path() { printf '/sys/devices/pci0000:00/block/vdc'; }
+if o3k_check_lvm_pre_admission existing "$config" vg-test pool o3k 2>/dev/null; then
+  echo 'continuation accepted a changed sysfs path' >&2
+  exit 1
+fi
+reset_storage_fixture; reset_state
+o3k_storage_device_identity_value() { printf 'ID_SERIAL=other-disk'; }
+if o3k_check_lvm_pre_admission existing "$config" vg-test pool o3k 2>/dev/null; then
+  echo 'continuation accepted a changed stable device identity' >&2
+  exit 1
+fi
+reset_storage_fixture; reset_state
+
+# Projection content is strict: malformed JSON, duplicate keys, wrong sites,
+# wrong markers, symlink replacement, and writable parent fail closed.
+python3 - "$projection" "$FOREIGN_SITE_ID" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+v = json.loads(p.read_text())
+v['site_id'] = sys.argv[2]
+p.write_text(json.dumps(v, sort_keys=True, separators=(',', ':')))
+PY
+if o3k_check_lvm_pre_admission existing "$config" vg-test pool o3k 2>/dev/null; then
+  echo 'projection with a mismatched site identity was admitted' >&2
+  exit 1
+fi
+reset_storage_fixture; reset_state
+python3 - "$projection" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text().replace('"sole_pv":true', '"sole_pv":true,"sole_pv":true', 1))
+PY
+if o3k_check_lvm_pre_admission existing "$config" vg-test pool o3k 2>/dev/null; then
+  echo 'projection with duplicate JSON keys was admitted' >&2
+  exit 1
+fi
+reset_storage_fixture; reset_state
+cp "$projection" "$temporary/projection.saved"
+rm -f "$projection"
+ln -s "$temporary/projection.saved" "$projection"
+if o3k_check_lvm_pre_admission existing "$config" vg-test pool o3k 2>/dev/null; then
+  echo 'symlinked scope projection was admitted' >&2
+  exit 1
+fi
+reset_storage_fixture; reset_state
+chmod 0660 "$projection"
+if o3k_check_lvm_pre_admission existing "$config" vg-test pool o3k 2>/dev/null; then
+  echo 'group-writable scope projection was admitted' >&2
+  exit 1
+fi
+chmod 0640 "$projection"
+
+# Independent transaction fields cannot be projected without matching authority.
+sed -i "s/^site_id=.*/site_id=$FOREIGN_SITE_ID/" "$txdir/o3k-storage-transaction"
+if o3k_check_lvm_pre_admission existing "$config" vg-test pool o3k 2>/dev/null; then
+  echo 'transaction with a mismatched site identity was admitted' >&2
   exit 1
 fi
 echo 'Read-only LVM pre-admission fixtures: PASS'

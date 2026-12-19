@@ -704,6 +704,10 @@ jobs:
         run: bash tests/pp4-araf-demo-contract.sh
       - name: Test PP.4 Core installer trust contract
         run: bash tests/pp4-core-installer-contract.sh
+      - name: Test EA installation identity and trust-anchor envelope
+        run: bash tests/test-ea-identity-envelope.sh
+      - name: Test EA storage lock lifecycle and trap lock release
+        run: bash tests/ea-storage-lock-lifecycle.sh
       - name: Test EA storage admission LVM mutation fence
         run: bash tests/ea-storage-admission-fence.sh
       - name: Test EA storage transaction negative matrix (ADR-0193 §4)

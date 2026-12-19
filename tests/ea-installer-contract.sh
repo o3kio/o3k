@@ -119,12 +119,12 @@ grep -Fq 'INSTALLED_FILES+=(bin/o3k-storage-bin share/o3k/o3k-storage.service)' 
 grep -Fq 'check-glibc-baseline.sh" "$ROOT_DIR/target/release/o3k-storage-bin' "$ROOT/packaging/make-release.sh"
 grep -Fq 'DevicePolicy=closed' "$ROOT/packaging/o3k-storage.service"
 grep -Fq 'DeviceAllow=/dev/mapper/control rw' "$ROOT/packaging/o3k-storage.service"
-grep -Fq 'pvs --noheadings --options pv_name --select' "$ROOT/packaging/install.sh"
+grep -Fq 'o3k_lvm_json_rows pv pv_name --select "vg_name=${O3K_LVM_VOLUME_GROUP}"' "$ROOT/packaging/install.sh"
 grep -Fq 'DeviceAllow=%s rw' "$ROOT/packaging/install.sh"
 grep -Fq 'DeviceAllow=block-device-mapper rw' "$ROOT/packaging/install.sh"
 # Thin-pool dm resolution must go through lvs (lv_dm_path): stock dmsetup
 # rejects the VG/LV syntax (ea241127c-dev1/10-install root cause).
-grep -Fq 'lvs --noheadings --options lv_dm_path --select' "$ROOT/packaging/install.sh"
+grep -Fq 'o3k_lvm_json_rows lv lv_dm_path --select "vg_name=${O3K_LVM_VOLUME_GROUP} && lv_name=${O3K_LVM_THIN_POOL}"' "$ROOT/packaging/install.sh"
 grep -Fq 'dmsetup info --noheadings --columns --options name "$storage_pool_path"' "$ROOT/packaging/install.sh"
 ! grep -Fq 'dmsetup info --noheadings --columns --options name "$O3K_LVM_VOLUME_GROUP"' "$ROOT/packaging/install.sh"
 bash "$ROOT/tests/ea-storage-pool-resolution.sh"
@@ -134,8 +134,11 @@ grep -Fq 'storage_pool_mapper}_tmeta' "$ROOT/packaging/install.sh"
 # installation-bound HMAC scope tags (scope_marker: key + installation ID).
 grep -Fq 'storage_namespace="o3k"' "$ROOT/packaging/install.sh"
 grep -Fq "hmac.new(secret, installation_id.encode() + b'\\0' + namespace" "$ROOT/packaging/ea-storage-admission.sh"
-grep -Fq 'vgchange --addtag "o3k_storage_${storage_scope_hex}"' "$ROOT/packaging/install.sh"
-grep -Fq 'lvchange --addtag "o3k_pool_${pool_scope_hex}"' "$ROOT/packaging/install.sh"
+! grep -Fq 'vgchange --addtag' "$ROOT/packaging/install.sh"
+! grep -Fq 'lvchange --addtag' "$ROOT/packaging/install.sh"
+grep -Fq 'vgchange --addtag "$storage_scope_tag"' "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq 'lvchange --addtag "$pool_scope_tag"' "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq 'o3k_storage_transaction_apply_scope_tags "$CONFIG_DIR" "$storage_namespace"' "$ROOT/packaging/install.sh"
 grep -Fq 'if [[ -e "$storage_identity_path" || -L "$storage_identity_path" ]]; then' "$ROOT/packaging/install.sh"
 grep -Fq 'source "$(dirname "$0")/ea-storage-admission.sh"' "$ROOT/packaging/install.sh"
 # The tags must be applied before the executor service starts: verify_scope
@@ -151,7 +154,7 @@ assert 'bundle_missing_binary()' in installer
 assert 'storage_agent_id="$(cat "$TLS_DIR/agent-id")"' in installer
 assert 'O3K_STORAGE_AGENT_ID=$storage_agent_id' in installer
 dropin = installer.index('install -d -o root -g root -m 0755 /etc/systemd/system/o3k-storage.service.d')
-dropin_write = installer.index('cat > /etc/systemd/system/o3k-storage.service.d/lvm-devices.conf')
+dropin_write = installer.index('/etc/systemd/system/o3k-storage.service.d/lvm-devices.conf 0644 replace')
 foreign_fence = installer.index('configured VG contains foreign or non-thin-pool logical volume')
 assert foreign_fence < dropin < dropin_write
 PY
@@ -177,7 +180,7 @@ grep -Fq 'O3K_COMPUTE_CLIENT_CA=$COMPUTE_CLIENT_CA' "$ROOT/packaging/install.sh"
 grep -Fq 'O3K_COMPUTE_CONTROL_ENDPOINT=$CONTROLLER_ENDPOINT' "$ROOT/packaging/install.sh"
 grep -Fq 'compute-client-ca.pem' "$ROOT/packaging/install.sh"
 grep -Fq 'install -d -m 0750 -o root -g o3k "$CONFIG_DIR/ea"' "$ROOT/packaging/install.sh"
-grep -Fq 'Some("--export-ca")' "$ROOT/bins/o3k-enrollment-issuer/src/main.rs"
+grep -Fq 'if operation == "--export-ca" {' "$ROOT/bins/o3k-enrollment-issuer/src/main.rs"
 grep -Fq 'o3k_upsert_env_setting' "$ROOT/packaging/install.sh"
 grep -Fq '"O3K_EA_REMOTE_ENROLLMENT=1"' "$ROOT/packaging/install.sh"
 python3 - "$ROOT/packaging/install.sh" <<'PY'
@@ -223,14 +226,16 @@ from pathlib import Path
 import sys
 installer = Path(sys.argv[1]).read_text()
 inventory = installer.index('storage_lv_inventory=')
-vg_tag = installer.index('vgchange --addtag "o3k_storage_${storage_scope_hex}"')
-assert inventory < vg_tag
-assert 'configured VG contains foreign or non-thin-pool logical volume' in installer[inventory:vg_tag]
-assert 'storage_lv_attr" == t*' in installer[inventory:vg_tag]
-config_admission = installer.index('# Publish installation-local storage configuration only after')
-config_publication = installer.index('>"$CONFIG_DIR/storage/o3k-storage.env"', config_admission)
+apply_tags = installer.index('o3k_storage_transaction_apply_scope_tags "$CONFIG_DIR"')
+assert inventory < apply_tags
+assert 'configured VG contains foreign or non-thin-pool logical volume' in installer[inventory:apply_tags]
+assert 'storage_lv_attr" == t*' in installer[inventory:apply_tags]
+config_admission = installer.index('# Publish installation-local storage configuration')
+config_publication = installer.index('file-publish "$CONFIG_DIR/storage/o3k-storage.env" 0600', config_admission)
 ownership_fence = installer.index('existing_pool_tags=', inventory)
-assert inventory < ownership_fence < config_admission < config_publication < vg_tag
+assert inventory < ownership_fence < apply_tags < config_admission < config_publication
+assert installer.index('o3k_storage_transaction_own "$storage_tx_dir"') > config_publication
+assert installer.index('o3k_storage_scope_projection_publish "$CONFIG_DIR"') > config_publication
 early_fence = installer.index('o3k_check_lvm_pre_admission "$storage_admission_mode"')
 first_payload = installer.index('install_owned_file "$BINARY" "$PREFIX/bin/o3kd"')
 first_account_mutation = installer.index('groupadd --system o3k')
@@ -245,7 +250,7 @@ from pathlib import Path
 import sys
 helper = Path(sys.argv[1]).read_text()
 fence = helper[helper.index('o3k_check_lvm_pre_admission()'):]
-assert 'lvs --noheadings --options lv_name,lv_attr' in fence
+assert 'o3k_lvm_json_rows lv lv_name,lv_attr --select' in fence
 assert 'configured storage VG contains foreign or non-thin-pool logical volume' in fence
 assert 'conflicting or unverifiable O3K ownership marker' in fence
 assert 'o3k_storage_scope_digest' in fence
@@ -256,7 +261,10 @@ PY
 grep -Fq '"$config_dir/storage/.transaction"' "$ROOT/packaging/ea-storage-admission.sh"
 grep -Fq '"$tx_dir/o3k-storage-transaction"' "$ROOT/packaging/ea-storage-admission.sh"
 grep -Fq 'o3k-storage-transaction.lock' "$ROOT/packaging/ea-storage-admission.sh"
-grep -Fq 'flock -n 9' "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq 'fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)' "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq 'os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW' "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq 'stat.S_IMODE(st.st_mode) != 0o700' "$ROOT/packaging/ea-storage-admission.sh"
+grep -Fq 'before.st_nlink != 1' "$ROOT/packaging/ea-storage-admission.sh"
 grep -Fq 'o3k_storage_attempt_begin' "$ROOT/packaging/ea-storage-admission.sh"
 grep -Fq 'o3k_storage_attempts_validate' "$ROOT/packaging/ea-storage-admission.sh"
 grep -Fq 'o3k-storage-intent-v1' "$ROOT/packaging/ea-storage-admission.sh"
@@ -273,14 +281,19 @@ import sys
 installer = Path(sys.argv[1]).read_text()
 execute = installer.index('o3k_storage_transaction_execute "$CONFIG_DIR"')
 busy = installer.index('storage transaction is busy with another Early Access installer')
-release = installer.index('o3k_storage_transaction_release')
 own = installer.index('o3k_storage_transaction_own "$storage_tx_dir"')
-assert execute < busy < own < release
+release_cleanup = installer.index('o3k_storage_transaction_release >/dev/null 2>&1 || true')
+assert release_cleanup < execute < busy < own
+assert 'cleanup_install_state()' in installer[:release_cleanup]
+assert "trap cleanup_install_state EXIT" in installer
 # The ownership-tag fence admits the corroborating transaction tags.
 fence = installer.index('existing_vg_tags=')
 assert 'storage_tx_tag' in installer[fence:fence + 700]
 PY
+bash "$ROOT/tests/test-ea-identity-envelope.sh"
+bash "$ROOT/tests/ea-storage-lock-lifecycle.sh"
 bash "$ROOT/tests/ea-storage-admission-test.sh"
+bash "$ROOT/tests/ea-storage-purge.sh"
 # ADR-0193 §4 executable negative matrix: stateful fake at the command
 # boundary (partial effects, termination, unknown outcomes, races).
 bash "$ROOT/tests/ea-storage-transaction-negative.sh"

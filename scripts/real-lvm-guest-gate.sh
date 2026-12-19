@@ -130,10 +130,20 @@ profile_env() {
 
 provider() {
     local action="$1"
+    for required in O3K_LVM_VOLUME_GROUP O3K_LVM_THIN_POOL O3K_LVM_PROVIDER_NAMESPACE \
+        O3K_LVM_OWNERSHIP_SECRET O3K_LVM_INSTALLATION_ID O3K_LVM_SITE_ID \
+        O3K_LVM_RELEASE_ARTIFACT_SHA256 O3K_LVM_SCOPE_FILE; do
+        [[ -n "${!required:-}" ]] || die "missing provider authority input: ${required}"
+    done
     O3K_LVM_PROVIDER_ACTION="${action}" \
     O3K_LVM_VOLUME_GROUP="${O3K_LVM_VOLUME_GROUP}" \
     O3K_LVM_THIN_POOL="${O3K_LVM_THIN_POOL}" \
     O3K_LVM_PROVIDER_NAMESPACE="${O3K_LVM_PROVIDER_NAMESPACE}" \
+    O3K_LVM_OWNERSHIP_SECRET="${O3K_LVM_OWNERSHIP_SECRET}" \
+    O3K_LVM_INSTALLATION_ID="${O3K_LVM_INSTALLATION_ID}" \
+    O3K_LVM_SITE_ID="${O3K_LVM_SITE_ID}" \
+    O3K_LVM_RELEASE_ARTIFACT_SHA256="${O3K_LVM_RELEASE_ARTIFACT_SHA256}" \
+    O3K_LVM_SCOPE_FILE="${O3K_LVM_SCOPE_FILE}" \
     O3K_LVM_VOLUME_ID="${VOLUME_ID}" \
     O3K_LVM_PROJECT_ID="${PROJECT_ID}" \
     O3K_LVM_SNAPSHOT_ID="${SNAPSHOT_ID}" \
@@ -421,6 +431,14 @@ trap on_exit EXIT
 
 require_tools
 require_inputs
+if [[ -z "${O3K_LVM_SCOPE_FILE:-}" ]]; then
+    # Load the disposable profile's published installation identity, ownership
+    # key, and o3k-storage-scope-v1 projection into this root-owned provider
+    # process. The profile remains the sole authority for these values.
+    eval "$(O3K_LVM_RUN_ID="${RUN_ID}" \
+        O3K_LVM_STATE_BASE="${O3K_LVM_STATE_BASE:-/var/lib/o3k-lvm-testlab}" \
+        bash "${ROOT_DIR}/scripts/lvm-testlab-profile.sh" env)"
+fi
 profile_env >/dev/null
 FOREIGN_BEFORE="$(inventory_foreign)"
 create_domain "${DOMAIN}" "${OVERLAY}"

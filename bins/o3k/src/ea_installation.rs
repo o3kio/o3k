@@ -5,28 +5,26 @@
 //! intentionally separate from C1: an EA identity never satisfies or
 //! weakens the recovery-qualified selector.
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::SigningKey;
 use serde::{
-    Deserialize, Serialize,
+    Deserialize,
     de::{MapAccess, Visitor},
 };
 use std::{
     collections::BTreeMap,
     fmt, fs,
-    io::{Read, Write},
+    io::Write,
     os::{fd::AsFd, unix::fs::MetadataExt},
     path::Path,
 };
 
 use rustix::{
     fs::{
-        AtFlags, Mode, OFlags, RenameFlags, fchmod, fstat, open, openat, renameat_with, statat,
-        unlinkat,
+        AtFlags, Mode, OFlags, RenameFlags, fchmod, open, openat, renameat_with, statat, unlinkat,
     },
     process::geteuid,
 };
 
-const MAX_IDENTITY_BYTES: usize = 16 * 1024;
 pub const EA_IDENTITY_PATH: &str = "/etc/o3k/installation-identity.json";
 const EA_KEY_PATH: &str = "/etc/o3k/installation-local.key";
 const C1_POLICY_PATH: &str = "/etc/o3k/installation-policy.json";
@@ -154,32 +152,9 @@ enum Selector {
     EarlyAccess,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct IdentityPayload {
-    format: String,
-    profile: String,
-    authority: String,
-    backend: String,
-    installation_id: String,
-    site_id: String,
-    release_version: String,
-    release_artifact_sha256: String,
-    data_root: String,
-    config_root: String,
-    data_root_device: u64,
-    data_root_inode: u64,
-    config_root_device: u64,
-    config_root_inode: u64,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct IdentityEnvelope {
-    payload: IdentityPayload,
-    verification_key: String,
-    signature: String,
-}
+type IdentityPayload = o3k_storage::InstallationIdentityPayload;
+#[cfg(test)]
+type IdentityEnvelope = o3k_storage::InstallationIdentityEnvelope;
 
 /// Validate authenticated release selection and the durable, root-owned EA
 /// identity before an installed control-plane process opens state or listens.
@@ -218,7 +193,7 @@ pub fn verify_startup(
         }
     }
 
-    let identity = read_identity(Path::new(EA_IDENTITY_PATH))?;
+    let identity = read_identity(Path::new(EA_IDENTITY_PATH), Path::new(EA_KEY_PATH))?;
     verify_private_key_posture()?;
     let payload = &identity.payload;
     if payload.format != "o3k-installation-identity-v1"
@@ -309,68 +284,61 @@ fn selector_from_manifest(
     Ok((object, Selector::EarlyAccess))
 }
 
-fn read_identity(path: &Path) -> Result<IdentityEnvelope, &'static str> {
-    let fd = open(
-        path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-        Mode::empty(),
-    )
-    .map_err(|_| "Early Access installation identity is unavailable")?;
-    let stat = fstat(fd.as_fd()).map_err(|_| "Early Access installation identity is unsafe")?;
-    if stat.st_mode & 0o170000 != 0o100000
-        || stat.st_uid != 0
-        || stat.st_mode & 0o022 != 0
-        || (geteuid().as_raw() != 0 && stat.st_mode & 0o040 == 0)
-        || stat.st_size < 2
-        || stat.st_size as usize > MAX_IDENTITY_BYTES
-    {
-        return Err("Early Access installation identity is unsafe");
+fn map_identity_error(error: o3k_storage::InstallationIdentityError) -> &'static str {
+    match error {
+        o3k_storage::InstallationIdentityError::Unavailable => {
+            "Early Access installation identity is unavailable"
+        }
+        o3k_storage::InstallationIdentityError::Unsafe => {
+            "Early Access installation identity is unsafe"
+        }
+        o3k_storage::InstallationIdentityError::Malformed => {
+            "Early Access installation identity is malformed"
+        }
+        o3k_storage::InstallationIdentityError::SignatureInvalid => {
+            "Early Access installation identity signature is invalid"
+        }
     }
-    let file = fs::File::from(fd);
-    let mut bytes = Vec::with_capacity(stat.st_size as usize);
-    file.take((MAX_IDENTITY_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "Early Access installation identity cannot be read")?;
-    if bytes.len() > MAX_IDENTITY_BYTES || bytes.len() as i64 != stat.st_size {
-        return Err("Early Access installation identity changed while reading");
-    }
-    let envelope: IdentityEnvelope = serde_json::from_slice(&bytes)
-        .map_err(|_| "Early Access installation identity is malformed")?;
-    verify_envelope(&envelope)?;
-    Ok(envelope)
+}
+
+fn read_identity(
+    path: &Path,
+    trust_anchor: &Path,
+) -> Result<o3k_storage::InstallationIdentity, &'static str> {
+    o3k_storage::load_installation_identity(path, trust_anchor).map_err(map_identity_error)
 }
 
 fn verify_private_key_posture() -> Result<(), &'static str> {
-    let metadata = fs::symlink_metadata(EA_KEY_PATH)
-        .map_err(|_| "Early Access installation-local trust key is unavailable")?;
-    if metadata.file_type().is_symlink()
-        || !metadata.is_file()
-        || metadata.uid() != 0
-        || metadata.mode() & 0o7777 != 0o600
-        || metadata.nlink() != 1
-        || metadata.len() != 32
-    {
-        return Err("Early Access installation-local trust key is unsafe");
-    }
-    Ok(())
+    o3k_storage::read_controlled_file(
+        Path::new(EA_KEY_PATH),
+        o3k_storage::TRUST_ANCHOR_POSTURE,
+        32,
+        32,
+    )
+    .map(|_| ())
+    .map_err(|error| match error {
+        o3k_storage::SafeFileError::Unavailable => {
+            "Early Access installation-local trust key is unavailable"
+        }
+        o3k_storage::SafeFileError::Unsafe => "Early Access installation-local trust key is unsafe",
+    })
 }
 
-fn verify_envelope(envelope: &IdentityEnvelope) -> Result<(), &'static str> {
-    let public_bytes: [u8; 32] = hex::decode(&envelope.verification_key)
-        .map_err(|_| "Early Access installation trust is malformed")?
-        .try_into()
-        .map_err(|_| "Early Access installation trust is malformed")?;
-    let signature_bytes: [u8; 64] = hex::decode(&envelope.signature)
-        .map_err(|_| "Early Access installation trust is malformed")?
-        .try_into()
-        .map_err(|_| "Early Access installation trust is malformed")?;
-    let key = VerifyingKey::from_bytes(&public_bytes)
-        .map_err(|_| "Early Access installation trust is malformed")?;
-    let signature = Signature::from_bytes(&signature_bytes);
-    let bytes = serde_jcs::to_vec(&envelope.payload)
-        .map_err(|_| "Early Access installation identity cannot be canonicalized")?;
-    key.verify(&bytes, &signature)
-        .map_err(|_| "Early Access installation identity signature is invalid")
+#[cfg(test)]
+fn verify_envelope(
+    envelope: &IdentityEnvelope,
+    anchor_public_key: &[u8; 32],
+) -> Result<(), &'static str> {
+    o3k_storage::envelope_verification(envelope, anchor_public_key).map_err(|error| match error {
+        o3k_storage::InstallationIdentityError::SignatureInvalid => {
+            "Early Access installation identity signature is invalid"
+        }
+        o3k_storage::InstallationIdentityError::Unavailable
+        | o3k_storage::InstallationIdentityError::Unsafe
+        | o3k_storage::InstallationIdentityError::Malformed => {
+            "Early Access installation identity is malformed"
+        }
+    })
 }
 
 /// Create the signed installation-local identity for an authenticated EA
@@ -451,10 +419,10 @@ pub fn provision(data_root: &Path) -> Result<(), &'static str> {
     let key = SigningKey::from_bytes(&seed);
     seed.fill(0);
     let payload = IdentityPayload {
-        format: "o3k-installation-identity-v1".into(),
-        profile: "early-access-v1".into(),
-        authority: "installation-local".into(),
-        backend: "postgresql".into(),
+        format: o3k_storage::INSTALLATION_IDENTITY_SCHEMA.into(),
+        profile: o3k_storage::INSTALLATION_IDENTITY_PROFILE.into(),
+        authority: o3k_storage::INSTALLATION_IDENTITY_AUTHORITY.into(),
+        backend: o3k_storage::INSTALLATION_IDENTITY_BACKEND.into(),
         installation_id: uuid::Uuid::new_v4().to_string(),
         site_id: uuid::Uuid::new_v4().to_string(),
         release_version: version.into(),
@@ -466,23 +434,20 @@ pub fn provision(data_root: &Path) -> Result<(), &'static str> {
         config_root_device: config.dev(),
         config_root_inode: config.ino(),
     };
-    let signing_bytes = serde_jcs::to_vec(&payload)
+    let envelope = o3k_storage::sign_envelope(payload, &key)
         .map_err(|_| "Early Access installation identity cannot be canonicalized")?;
-    let envelope = IdentityEnvelope {
-        payload,
-        verification_key: hex::encode(key.verifying_key().as_bytes()),
-        signature: hex::encode(key.sign(&signing_bytes).to_bytes()),
-    };
     let serialized = serde_json::to_vec(&envelope)
         .map_err(|_| "Early Access installation identity cannot be serialized")?;
-    let mut signing_key_bytes = key.to_bytes();
+    let public_key_bytes = key.verifying_key().to_bytes();
+    // The trust anchor is the raw 32-byte public verification key; the signing
+    // seed exists only in process memory and is discarded here.
+    drop(key);
     let key_result = publish_new_file(
         &config_directory,
         "installation-local.key",
-        &signing_key_bytes,
-        0o600,
+        &public_key_bytes,
+        0o644,
     );
-    signing_key_bytes.fill(0);
     key_result?;
     let write_result = publish_new_file(
         &config_directory,
@@ -506,6 +471,7 @@ fn is_uuid(value: &str) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -555,10 +521,10 @@ mod tests {
     fn local_identity_signature_authenticates_bound_payload() {
         let key = SigningKey::from_bytes(&[93; 32]);
         let payload = IdentityPayload {
-            format: "o3k-installation-identity-v1".into(),
-            profile: "early-access-v1".into(),
-            authority: "installation-local".into(),
-            backend: "postgresql".into(),
+            format: o3k_storage::INSTALLATION_IDENTITY_SCHEMA.into(),
+            profile: o3k_storage::INSTALLATION_IDENTITY_PROFILE.into(),
+            authority: o3k_storage::INSTALLATION_IDENTITY_AUTHORITY.into(),
+            backend: o3k_storage::INSTALLATION_IDENTITY_BACKEND.into(),
             installation_id: "018f1f6d-7b7a-7cc2-9c1a-529c02c89a43".into(),
             site_id: "018f1f6d-7b7a-7cc2-9c1a-529c02c89a44".into(),
             release_version: "v0.4.1".into(),
@@ -570,19 +536,19 @@ mod tests {
             config_root_device: 1,
             config_root_inode: 3,
         };
-        let bytes = serde_jcs::to_vec(&payload);
-        assert!(bytes.is_ok());
-        let bytes = bytes.unwrap_or_default();
-        let envelope = IdentityEnvelope {
-            payload,
-            verification_key: hex::encode(key.verifying_key().as_bytes()),
-            signature: hex::encode(key.sign(&bytes).to_bytes()),
-        };
-        assert_eq!(verify_envelope(&envelope), Ok(()));
-        let mut changed = envelope;
+        let envelope = o3k_storage::sign_envelope(payload, &key).expect("sign identity");
+        let anchor = *key.verifying_key().as_bytes();
+        assert_eq!(verify_envelope(&envelope, &anchor), Ok(()));
+        let mut changed = envelope.clone();
         changed.payload.site_id = "018f1f6d-7b7a-7cc2-9c1a-529c02c89a45".into();
         assert_eq!(
-            verify_envelope(&changed),
+            verify_envelope(&changed, &anchor),
+            Err("Early Access installation identity signature is invalid")
+        );
+        let mut wrong_anchor = anchor;
+        wrong_anchor[0] ^= 1;
+        assert_eq!(
+            verify_envelope(&envelope, &wrong_anchor),
             Err("Early Access installation identity signature is invalid")
         );
     }

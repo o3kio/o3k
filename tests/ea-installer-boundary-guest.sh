@@ -268,14 +268,47 @@ printf 'artifact_sha256='; sha256sum "$HOME/o3k-ea-1268/artifact" | awk '{print 
 printf 'manifest_sha256='; sha256sum "$HOME/o3k-ea-1268/bundle/manifest.json" 2>/dev/null | awk '{print $1}' || true
 for path in /usr/local/share/o3k/.o3k-install-transaction /usr/local/share/o3k/.o3k-installed \
   /usr/local/share/o3k/release-manifest.json /etc/o3k/installation-identity.json \
-  /etc/o3k/storage/ownership.key /etc/o3k/storage/o3k-storage.env; do
-  if test -f "$path"; then
-    stat -c '%n %F %s %a %U:%G' "$path"
+  /etc/o3k/installation-local.key /etc/o3k/storage/ownership.key /etc/o3k/storage/o3k-storage.env \
+  /etc/o3k/storage/o3k-storage-scope-v1.json /etc/o3k/.o3k-config-files \
+  /etc/o3k/storage/.transaction/o3k-storage-transaction \
+  /etc/o3k/storage/.transaction/o3k-storage-transaction.lock; do
+  if test -f "$path" && ! test -L "$path"; then
+    printf 'posture %s ' "$path"
+    stat -c '%F %s %a %U:%G' "$path"
     sha256sum "$path"
   else
-  printf 'absent %s\n' "$path"
+    printf 'absent %s\n' "$path"
   fi
 done
+if test -d /etc/o3k/storage/.transaction && ! test -L /etc/o3k/storage/.transaction; then
+  printf 'posture_dir %s ' /etc/o3k/storage/.transaction
+  stat -c '%F %s %a %U:%G' /etc/o3k/storage/.transaction
+else
+  printf 'posture_dir %s absent\n' /etc/o3k/storage/.transaction
+fi
+if test -f /etc/o3k/storage/o3k-storage-scope-v1.json && ! test -L /etc/o3k/storage/o3k-storage-scope-v1.json; then
+  printf '%s\n' 'storage_scope_projection_begin'
+  python3 - <<'PY'
+import json
+value = json.load(open('/etc/o3k/storage/o3k-storage-scope-v1.json', encoding='utf-8'))
+print(json.dumps(value, sort_keys=True, separators=(',', ':')))
+PY
+  printf '%s\n' 'storage_scope_projection_end'
+fi
+if test -f /etc/o3k/storage/.transaction/o3k-storage-transaction && ! test -L /etc/o3k/storage/.transaction/o3k-storage-transaction; then
+  printf '%s\n' 'storage_transaction_record_begin'
+  sed -n '1,120p' /etc/o3k/storage/.transaction/o3k-storage-transaction
+  printf '%s\n' 'storage_transaction_record_end'
+fi
+if test -f /etc/o3k/installation-identity.json && ! test -L /etc/o3k/installation-identity.json; then
+  printf '%s\n' 'installation_identity_begin'
+  python3 - <<'PY'
+import json
+value = json.load(open('/etc/o3k/installation-identity.json', encoding='utf-8'))
+print(json.dumps(value, sort_keys=True, separators=(',', ':')))
+PY
+  printf '%s\n' 'installation_identity_end'
+fi
 if test -f /usr/local/share/o3k/.o3k-install-transaction; then
   printf '%s\n' 'transaction_contents_begin'
   sed -n '1,80p' /usr/local/share/o3k/.o3k-install-transaction
@@ -301,12 +334,14 @@ v=json.load(open(p, encoding='utf-8'))
 print('observed_manifest_source_commit=' + str(v.get('source_commit', '')))
 PY
 fi
-if test -f /etc/o3k/installation-identity.json; then
+if test -f /etc/o3k/installation-identity.json && ! test -L /etc/o3k/installation-identity.json; then
   python3 - <<'PY'
 import json
 v=json.load(open('/etc/o3k/installation-identity.json', encoding='utf-8'))
 payload=v.get('payload', {})
 print('observed_installation_id=' + str(payload.get('installation_id', '')))
+print('observed_site_id=' + str(payload.get('site_id', '')))
+print('observed_identity_artifact_sha256=' + str(payload.get('release_artifact_sha256', '')))
 PY
 fi
 pvs --reportformat json -o pv_name,vg_name,pv_attr,pv_size,pv_free 2>&1 || true

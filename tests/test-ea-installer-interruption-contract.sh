@@ -20,19 +20,21 @@ grep -Fq 'export O3K_STORAGE_DEVICE=' "$guest_helper"
 identity_verify_line=$(grep -n 'interrupted Early Access installation-local identity verification failed before payload publication' "$installer" | cut -d: -f1)
 payload_install_line=$(grep -n 'install_owned_file "\$BINARY" "\$PREFIX/bin/o3kd"' "$installer" | cut -d: -f1)
 [[ "$identity_verify_line" -lt "$payload_install_line" ]]
-grep -Fq 'existing_vg_uuid=' "$installer"
-grep -Fq 'existing_pool_uuid=' "$installer"
-grep -Fq 'refusing ambiguous resume' "$installer"
-grep -Fq 'unbound or ambiguous storage state at disk-selected' "$installer"
-grep -Fq 'o3k_check_raw_storage_device "$raw_device"' "$installer"
+grep -Fq 'o3k_storage_transaction_execute "$CONFIG_DIR" "$O3K_STORAGE_DEVICE"' "$installer"
+grep -Fq 'o3k_storage_transaction_own "$storage_tx_dir"' "$installer"
+grep -Fq 'o3k_storage_scope_projection_publish "$CONFIG_DIR" "$storage_transaction" "$storage_namespace"' "$installer"
+grep -Fq 'o3k_check_lvm_pre_admission "$storage_admission_mode"' "$installer"
+grep -Fq 'o3k_check_raw_storage_device "$O3K_STORAGE_DEVICE"' "$installer"
+grep -Fq 'storage transaction failed closed; deterministic clean rebuild is required' "$installer"
 payload_line=$(grep -n 'o3k_install_fault payload-core-complete' "$installer" | cut -d: -f1)
 compute_line=$(grep -n 'o3k_install_fault compute-network-payload-complete' "$installer" | cut -d: -f1)
 storage_line=$(grep -n 'o3k_install_fault storage-binaries-complete' "$installer" | cut -d: -f1)
 storage_config_line=$(grep -n 'o3k_install_fault storage-helper-config-complete' "$installer" | cut -d: -f1)
 storage_ownership_line=$(grep -n 'o3k_install_fault storage-ownership-config-complete' "$installer" | cut -d: -f1)
+storage_projection_line=$(grep -n 'o3k_install_fault storage-scope-projection-publication' "$installer" | cut -d: -f1)
 manifest_line=$(grep -n 'o3k_install_fault manifest' "$installer" | cut -d: -f1)
 service_line=$(grep -n 'o3k_install_fault service-activation-decisions' "$installer" | cut -d: -f1)
-[[ "$payload_line" -lt "$manifest_line" && "$manifest_line" -lt "$compute_line" && "$compute_line" -lt "$storage_line" && "$storage_line" -lt "$storage_config_line" && "$storage_config_line" -lt "$storage_ownership_line" && "$storage_ownership_line" -lt "$service_line" ]]
+[[ "$payload_line" -lt "$manifest_line" && "$manifest_line" -lt "$compute_line" && "$compute_line" -lt "$storage_line" && "$storage_line" -lt "$storage_config_line" && "$storage_config_line" -lt "$storage_ownership_line" && "$storage_ownership_line" -lt "$storage_projection_line" && "$storage_projection_line" -lt "$service_line" ]]
 grep -Fq 'O3K_INSTALL_FAULT_INJECTION' "$installer"
 grep -Fq 'storage_fault_phase() { o3k_install_fault' "$installer"
 grep -Fq 'if [[ "$PROFILE" == libvirt ]]; then' "$installer"

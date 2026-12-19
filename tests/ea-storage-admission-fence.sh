@@ -3,16 +3,18 @@
 # uses disposable files and LVM command stubs: no host LVM metadata is touched.
 set -Eeuo pipefail
 if [[ "$(id -u)" != 0 ]]; then
-  exec sudo -n bash "$0" "$@"
+  exec sudo -n env O3K_TRANSACTION_TESTING=1 bash "$0" "$@"
 fi
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-WORK="$(mktemp -d)"
+export O3K_TRANSACTION_TESTING=1
+WORK="$(mktemp -d -p /run o3k-storage-fence.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
 CONFIG_DIR="$WORK/etc/o3k"
 VG_STATE="$WORK/vg.state"
 export WORK
 printf 'foreign-vg:untagged\nforeign-pool:untagged\n' >"$VG_STATE"
 mkdir -p "$CONFIG_DIR/storage" "$WORK/bin"
+chmod 0755 "$WORK/etc" "$CONFIG_DIR" "$CONFIG_DIR/storage"
 source "$ROOT/packaging/ea-storage-admission.sh"
 printf '0\n' >"$WORK/invocations"
 for command in vgchange lvchange; do
@@ -40,10 +42,12 @@ assert_blocked() {
 
 # Missing identity/key/env/ledger fail before the stubbed mutation boundary.
 for case_name in identity key env ledger; do
-  rm -f "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" \
-    "$CONFIG_DIR/storage/o3k-storage.env" "$CONFIG_DIR/.o3k-config-files"
-  touch "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" \
-    "$CONFIG_DIR/storage/o3k-storage.env" "$CONFIG_DIR/.o3k-config-files"
+  rm -f "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/installation-local.key" \
+    "$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env" \
+    "$CONFIG_DIR/.o3k-config-files"
+  touch "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/installation-local.key" \
+    "$CONFIG_DIR/storage/ownership.key" "$CONFIG_DIR/storage/o3k-storage.env" \
+    "$CONFIG_DIR/.o3k-config-files"
   [[ "$case_name" == identity ]] && rm -f "$CONFIG_DIR/installation-identity.json"
   [[ "$case_name" == key ]] && rm -f "$CONFIG_DIR/storage/ownership.key"
   [[ "$case_name" == env ]] && rm -f "$CONFIG_DIR/storage/o3k-storage.env"
@@ -53,10 +57,28 @@ for case_name in identity key env ledger; do
 done
 
 # Build a complete disposable scope, then exercise replaced/malformed identity
-# and alternate VG/pool bindings. The key posture is root:root 0600.
-printf '{"payload":{"installation_id":"install-1"},"verification_key":"00","signature":"00"}\n' >"$CONFIG_DIR/installation-identity.json"
-printf '%064d\n' 0 | tr '0' 'a' >"$CONFIG_DIR/storage/ownership.key"
-chmod 0600 "$CONFIG_DIR/storage/ownership.key"
+# and alternate VG/pool bindings. Identity and trust anchor are signed and
+# verified; the key posture is root:root 0600 with no trailing newline.
+ARTIFACT="$(printf '%064d' 1)"
+TXID="$(printf '%064d' 2)"
+INSTALL_ID=11111111-1111-4111-8111-111111111111
+FOREIGN_INSTALL_ID=22222222-2222-4222-8222-222222222222
+SITE_ID=33333333-3333-4333-8333-333333333333
+PV_UUID='pv0001-aaaa-bbbb-cccc-dddd-eeee-ff0001'
+VG_UUID='vg0001-aaaa-bbbb-cccc-dddd-eeee-ff0002'
+POOL_UUID='lp0001-aaaa-bbbb-cccc-dddd-eeee-ff0003'
+write_identity() {
+  python3 "$ROOT/tests/ea_fixture.py" write-identity \
+    "$CONFIG_DIR" "${1:-$INSTALL_ID}" "$SITE_ID" "$ARTIFACT"
+}
+write_key() {
+  printf '%064d' 0 | tr '0' "$1" >"$CONFIG_DIR/storage/ownership.key"
+  chmod 0600 "$CONFIG_DIR/storage/ownership.key"
+}
+mkdir -p "$CONFIG_DIR/storage/.transaction"
+chmod 0700 "$CONFIG_DIR/storage/.transaction"
+write_identity "$INSTALL_ID"
+write_key a
 cat >"$CONFIG_DIR/storage/o3k-storage.env" <<EOF
 O3K_STORAGE_VOLUME_GROUP=owned-vg
 O3K_STORAGE_THIN_POOL=owned-pool
@@ -64,14 +86,34 @@ O3K_STORAGE_NAMESPACE=o3k
 O3K_STORAGE_OWNERSHIP_KEY_FILE=$CONFIG_DIR/storage/ownership.key
 O3K_STORAGE_INSTALLATION_ID_FILE=$CONFIG_DIR/installation-identity.json
 EOF
-printf 'ledger\n' >"$CONFIG_DIR/.o3k-config-files"
+txdir="$CONFIG_DIR/storage/.transaction"
+tx="$txdir/o3k-storage-transaction"
+DEVICE=/dev/vdb
+DEV_T=8:16
+SYSFS=/sys/devices/pci0000:00/block/vdb
+DEVICE_IDENTITY='ID_SERIAL=test-disk'
+o3k_write_storage_transaction "$tx" "$ARTIFACT" "$INSTALL_ID" "$TXID" \
+  "$DEVICE" "$DEVICE_IDENTITY" owned-vg owned-pool "$SITE_ID" "$DEV_T" "$SYSFS"
+for spec in \
+  "pvcreate $DEVICE pv-created pv_uuid $PV_UUID" \
+  "vgcreate owned-vg vg-created vg_uuid $VG_UUID" \
+  "lvcreate owned-vg/owned-pool pool-created pool_uuid $POOL_UUID"; do
+  read -r operation target next_phase result_key result_value <<<"$spec"
+  a="$(o3k_storage_attempt_begin "$txdir" "$TXID" "$operation" "$target" "$next_phase")"
+  o3k_storage_attempt_record "$txdir" "$a" "$TXID" "$next_phase" "$result_key" "$result_value"
+  o3k_update_storage_transaction "$tx" "$next_phase" "$a" "$result_key" "$result_value"
+done
+a="$(o3k_storage_attempt_begin "$txdir" "$TXID" scope-handoff owned-vg/owned-pool owned)"
+o3k_storage_attempt_record "$txdir" "$a" "$TXID" owned observed "sole-pv=$DEVICE sole-thin-pool=owned-vg/owned-pool"
+o3k_update_storage_transaction "$tx" owned "$a"
+o3k_storage_scope_projection_publish "$CONFIG_DIR" "$tx" o3k
 write_ledger() {
 python3 - "$CONFIG_DIR" "${1:-v1}" <<'PY'
 import hashlib, pathlib, sys
 r = pathlib.Path(sys.argv[1])
 storage_version = sys.argv[2]
 rows = []
-for rel in ('installation-identity.json', 'storage/ownership.key', 'storage/o3k-storage.env'):
+for rel in ('installation-identity.json', 'storage/ownership.key', 'storage/o3k-storage.env', 'storage/o3k-storage-scope-v1.json'):
     content = (r / rel).read_bytes()
     marker = 'o3k-config-file-v1'
     if rel == 'storage/o3k-storage.env' and storage_version == 'v2':
@@ -100,10 +142,10 @@ sed -i 's/owned-vg/foreign-vg/' "$CONFIG_DIR/storage/o3k-storage.env"
 assert_blocked modified-storage-scope guard
 sed -i 's/foreign-vg/owned-vg/' "$CONFIG_DIR/storage/o3k-storage.env"
 write_ledger v2
-[[ "$(o3k_storage_scope_digest "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" o3k storage)" == 7fee3726251273b2ed428e09c7f7c28658fa557aa75b21f10eaf3cfbfb5ca302 ]] || {
+[[ "$(o3k_storage_scope_digest "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" o3k storage)" == 9a8144580fb0fa3ef4b40dbe8e0692aff35f6b58877ac4e7428a869257ae39fc ]] || {
   echo 'storage scope digest does not match the executor contract' >&2; exit 1;
 }
-[[ "$(o3k_storage_scope_digest "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" o3k pool)" == 65c895adb05d902d5b78b075540467c60ebe5113218c3358ff07f40b560b96ce ]] || {
+[[ "$(o3k_storage_scope_digest "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" o3k pool)" == d71cde49a835ff32d9d7714ff2447ddf6ce56e6e1187f9d5d2e940716817f36c ]] || {
   echo 'thin-pool scope digest does not match the executor contract' >&2; exit 1;
 }
 [[ "$(o3k_storage_scope_digest "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" o3k storage)" != "$(o3k_storage_scope_digest "$CONFIG_DIR/installation-identity.json" "$CONFIG_DIR/storage/ownership.key" o3k pool)" ]] || {
@@ -111,30 +153,60 @@ write_ledger v2
 }
 for case_name in replaced-identity malformed-identity replaced-key stale-ledger alternate-vg alternate-pool; do
   case "$case_name" in
-    replaced-identity) printf '{"payload":{"installation_id":"other"},"verification_key":"00","signature":"00"}\n' >"$CONFIG_DIR/installation-identity.json" ;;
+    replaced-identity) write_identity "$FOREIGN_INSTALL_ID" ;;
     malformed-identity) printf '{not-json}\n' >"$CONFIG_DIR/installation-identity.json" ;;
-    replaced-key) printf '%064d\n' 1 | tr '0' 'b' >"$CONFIG_DIR/storage/ownership.key" ;;
+    replaced-key) write_key b ;;
     stale-ledger) printf 'o3k-config-file-v1\tstorage/ownership.key\tdeadbeef\n' >"$CONFIG_DIR/.o3k-config-files" ;;
     alternate-vg) sed -i 's/owned-vg/foreign-vg/' "$CONFIG_DIR/storage/o3k-storage.env" ;;
     alternate-pool) sed -i 's/owned-pool/foreign-pool/' "$CONFIG_DIR/storage/o3k-storage.env" ;;
   esac
   : >"$WORK/invocations"
   assert_blocked "$case_name" guard
-  printf '{"payload":{"installation_id":"install-1"},"verification_key":"00","signature":"00"}\n' >"$CONFIG_DIR/installation-identity.json"
-  printf '%064d\n' 0 | tr '0' 'a' >"$CONFIG_DIR/storage/ownership.key"
-  chmod 0600 "$CONFIG_DIR/storage/ownership.key"
+  write_identity "$INSTALL_ID"
+  write_key a
   sed -i 's/foreign-vg/owned-vg/; s/foreign-pool/owned-pool/' "$CONFIG_DIR/storage/o3k-storage.env"
   write_ledger
 done
 
-python3 - "$ROOT/packaging/install.sh" <<'PY'
+# Configuration handoff authority: duplicate bindings, malformed or duplicated
+# ledger rows, misplaced v2 epoch markers, and a completed install whose
+# projection is absent from the ledger must all fail closed.
+cp "$CONFIG_DIR/storage/o3k-storage.env" "$WORK/storage.env.saved"
+cp "$CONFIG_DIR/.o3k-config-files" "$WORK/ledger.saved"
+for case_name in duplicate-env malformed-ledger duplicate-ledger v2-projection missing-projection-row; do
+  cp "$WORK/storage.env.saved" "$CONFIG_DIR/storage/o3k-storage.env"
+  cp "$WORK/ledger.saved" "$CONFIG_DIR/.o3k-config-files"
+  case "$case_name" in
+    duplicate-env)
+      printf 'O3K_STORAGE_NAMESPACE=o3k\n' >>"$CONFIG_DIR/storage/o3k-storage.env" ;;
+    malformed-ledger)
+      printf 'not-a-ledger-row\n' >>"$CONFIG_DIR/.o3k-config-files" ;;
+    duplicate-ledger)
+      printf 'o3k-config-file-v1\tstorage/ownership.key\tdeadbeef\n' >>"$CONFIG_DIR/.o3k-config-files" ;;
+    v2-projection)
+      sed -i 's/^o3k-config-file-v1\tstorage\/o3k-storage-scope-v1.json\t/o3k-config-file-v2\tstorage\/o3k-storage-scope-v1.json\t/' "$CONFIG_DIR/.o3k-config-files" ;;
+    missing-projection-row)
+      sed -i '/storage\/o3k-storage-scope-v1.json/{/storage\/o3k-storage-scope-v1.json/d;}' "$CONFIG_DIR/.o3k-config-files" ;;
+  esac
+  : >"$WORK/invocations"
+  assert_blocked "$case_name" guard
+done
+cp "$WORK/storage.env.saved" "$CONFIG_DIR/storage/o3k-storage.env"
+cp "$WORK/ledger.saved" "$CONFIG_DIR/.o3k-config-files"
+guard
+
+python3 - "$ROOT/packaging/install.sh" "$ROOT/packaging/ea-storage-admission.sh" <<'PY'
 from pathlib import Path
 import sys
 s = Path(sys.argv[1]).read_text()
-assert s.index('pre-existing Early Access storage identity transaction blocks fresh admission') < s.index('vgchange --addtag')
+helper = Path(sys.argv[2]).read_text()
+assert s.index('pre-existing Early Access storage identity transaction blocks fresh admission') < s.index('o3k_storage_transaction_apply_scope_tags "$CONFIG_DIR"')
 assert '[[ -e "$storage_identity_path" || -L "$storage_identity_path" ]]' in s
-assert '"o3k_storage_${storage_scope_hex}"' in s
-assert '"o3k_pool_${pool_scope_hex}"' in s
-assert 'lvchange --addtag "o3k_pool_${pool_scope_hex}"' in s
+assert 'o3k_storage_transaction_apply_scope_tags "$CONFIG_DIR" "$storage_namespace"' in s
+assert 'vgchange --addtag' not in s
+assert 'lvchange --addtag' not in s
+assert 'o3k_storage_transaction_own "$storage_tx_dir"' in s
+assert 'vgchange --addtag "$storage_scope_tag"' in helper
+assert 'lvchange --addtag "$pool_scope_tag"' in helper
 PY
 echo 'EA storage admission fence: PASS (zero stubbed LVM mutations; foreign state unchanged)'

@@ -24,6 +24,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         provider_namespace: required("O3K_LVM_PROVIDER_NAMESPACE")?,
         ownership_secret: required("O3K_LVM_OWNERSHIP_SECRET")?,
         installation_id: required("O3K_LVM_INSTALLATION_ID")?,
+        site_id: required("O3K_LVM_SITE_ID")?,
+        release_artifact_sha256: required("O3K_LVM_RELEASE_ARTIFACT_SHA256")?,
+        scope_file: required("O3K_LVM_SCOPE_FILE")?.into(),
     })?;
     let volume = StorageVolumeRequest {
         volume_id,

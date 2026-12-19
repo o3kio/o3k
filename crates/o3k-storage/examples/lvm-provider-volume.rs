@@ -18,6 +18,65 @@ fn uuid(name: &str) -> Result<Uuid, Box<dyn std::error::Error>> {
     Ok(required(name)?.parse()?)
 }
 
+const FALSIFICATION_EXPECTED_CATEGORIES: &[&str] = &["foreign_resource", "conflict", "unavailable"];
+
+fn provider_error_category(error: &o3k_storage::StorageProviderError) -> &'static str {
+    match error {
+        o3k_storage::StorageProviderError::InvalidRequest => "invalid_request",
+        o3k_storage::StorageProviderError::InvalidConfiguration => "invalid_configuration",
+        o3k_storage::StorageProviderError::NotFound => "not_found",
+        o3k_storage::StorageProviderError::ForeignResource => "foreign_resource",
+        o3k_storage::StorageProviderError::Capacity => "capacity",
+        o3k_storage::StorageProviderError::Unavailable => "unavailable",
+        o3k_storage::StorageProviderError::UnknownOutcome => "unknown_outcome",
+        o3k_storage::StorageProviderError::CommandFailed => "command_failed",
+        o3k_storage::StorageProviderError::Conflict => "conflict",
+    }
+}
+
+fn expected_falsification_category() -> Result<&'static str, Box<dyn std::error::Error>> {
+    let expected = required("O3K_LVM_EXPECTED_CATEGORY")?;
+    FALSIFICATION_EXPECTED_CATEGORIES
+        .iter()
+        .copied()
+        .find(|category| *category == expected)
+        .ok_or_else(|| format!("unsupported O3K_LVM_EXPECTED_CATEGORY: {expected}").into())
+}
+
+fn validate_falsification_category(
+    actual: &'static str,
+    expected: &'static str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if !FALSIFICATION_EXPECTED_CATEGORIES.contains(&actual) {
+        return Err(format!("foreign falsification returned disallowed category: {actual}").into());
+    }
+    if actual != expected {
+        return Err(format!(
+            "foreign falsification category mismatch: expected {expected}, observed {actual}"
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn emit_result(artifact: serde_json::Value) -> Result<(), Box<dyn std::error::Error>> {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "artifact_type": "lvm-provider-volume",
+            "schema_version": 1,
+            "redacted": true,
+            "provider": "lvm",
+            "owned_backend_leaks": 0,
+            "owned_attachment_leaks": 0,
+            "owned_inconsistencies": 0,
+            "foreign_mutations": 0,
+            "result": artifact,
+        }))?
+    );
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let action = required("O3K_LVM_PROVIDER_ACTION")?;
@@ -30,13 +89,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         size_bytes: 64 * 1024 * 1024,
         generation,
     };
-    let provider = LvmStorageProvider::new(LvmConfig {
+    let config = LvmConfig {
         volume_group: required("O3K_LVM_VOLUME_GROUP")?,
         thin_pool: required("O3K_LVM_THIN_POOL")?,
         provider_namespace: required("O3K_LVM_PROVIDER_NAMESPACE")?,
         ownership_secret: required("O3K_LVM_OWNERSHIP_SECRET")?,
         installation_id: required("O3K_LVM_INSTALLATION_ID")?,
-    })?;
+        site_id: required("O3K_LVM_SITE_ID")?,
+        release_artifact_sha256: required("O3K_LVM_RELEASE_ARTIFACT_SHA256")?,
+        scope_file: required("O3K_LVM_SCOPE_FILE")?.into(),
+    };
+    let expected_category = if action == "inspect-foreign" {
+        Some(expected_falsification_category()?)
+    } else {
+        None
+    };
+    let provider = match LvmStorageProvider::new(config) {
+        Ok(provider) => provider,
+        Err(error) if action == "inspect-foreign" => {
+            let category = provider_error_category(&error);
+            let expected = expected_category.ok_or("missing expected falsification category")?;
+            validate_falsification_category(category, expected)?;
+            return emit_result(json!({
+                "action": "inspect-foreign",
+                "status": "passed",
+                "rejected": true,
+                "category": category,
+            }));
+        }
+        Err(error) => return Err(error.into()),
+    };
 
     let artifact = match action.as_str() {
         "inspect" => {
@@ -46,20 +128,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             json!({"action": "inspect", "status": "passed"})
         }
-        "inspect-foreign" => {
-            let outcome = provider.inspect_volume(&volume).await;
-            match outcome {
-                Err(o3k_storage::StorageProviderError::NotFound)
-                | Err(o3k_storage::StorageProviderError::ForeignResource)
-                | Err(o3k_storage::StorageProviderError::Conflict) => {
-                    json!({"action": "inspect-foreign", "status": "passed", "rejected": true})
-                }
-                Ok(_) => return Err("provider accepted a foreign volume identity".into()),
-                Err(error) => {
-                    return Err(format!("unexpected foreign inspection result: {error}").into());
-                }
+        "inspect-foreign" => match provider.inspect_volume(&volume).await {
+            Err(error) => {
+                let category = provider_error_category(&error);
+                let expected =
+                    expected_category.ok_or("missing expected falsification category")?;
+                validate_falsification_category(category, expected)?;
+                json!({
+                    "action": "inspect-foreign",
+                    "status": "passed",
+                    "rejected": true,
+                    "category": category,
+                })
             }
-        }
+            Ok(_) => return Err("provider accepted a foreign volume identity".into()),
+        },
         "create" => {
             let created = provider.create_volume(&volume).await?;
             let inspected = provider.inspect_volume(&volume).await?;
@@ -107,19 +190,5 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("unsupported provider action".into()),
     };
 
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&json!({
-            "artifact_type": "lvm-provider-volume",
-            "schema_version": 1,
-            "redacted": true,
-            "provider": "lvm",
-            "owned_backend_leaks": 0,
-            "owned_attachment_leaks": 0,
-            "owned_inconsistencies": 0,
-            "foreign_mutations": 0,
-            "result": artifact,
-        }))?
-    );
-    Ok(())
+    emit_result(artifact)
 }
