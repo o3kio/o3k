@@ -58,7 +58,9 @@ The gate:
 4. boots the guest, waits for strict SSH host-key plus authentication, and
    requires `/proc/cpuinfo` to expose the host-model feature subset selected
    from the host CPU flags;
-5. requires the run-scoped config-drive marker in the guest and a marker
+5. requires the run-scoped config-drive marker in the guest (polled with a
+   bounded retry budget because SSH may become ready before cloud-init runcmd
+   writes it, retaining the last SSH output in diagnostics) and a marker
    written to `/dev/ttyS0` in the host serial log;
 6. writes a redacted JSON result with `artifact_type: "libvirt-guest-abi"`,
    full `run_id`, `run_attempt`, `tested_source_sha`, exact booleans for each
@@ -138,9 +140,10 @@ bash tests/real-libvirt-guest-abi-selftest.sh
 
 Those self-tests exercise the gate logic with fake `virsh`/SSH commands,
 including production-helper XML verification, Ubuntu cloud-config parsing for
-a key containing YAML metacharacters, stale/incomplete artifact removal and
-invalidation, malformed/non-derived/symlinked path rejection, unowned domain
-and TAP cleanup refusal, missing serial marker, and define/start failures.
+a key containing YAML metacharacters, config-drive marker retry and bounded
+persistent-failure cases, stale/incomplete artifact removal and invalidation,
+malformed/non-derived/symlinked path rejection, unowned domain and TAP cleanup
+refusal, missing serial marker, and define/start failures.
 They are **not real-host evidence**. Real-host q35/CPU/config-drive/console
 execution remains `NOT_RUN` until run on a qualified protected host (Wave 3);
 do not report a self-test pass as guest-boot evidence. This work makes no live

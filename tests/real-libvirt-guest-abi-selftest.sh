@@ -251,6 +251,23 @@ args="$*"
 if [[ "${args}" == *"/proc/cpuinfo"* ]]; then
   cat "${O3K_FAKE_GUEST_CPUINFO:?}"
 elif [[ "${args}" == *"o3k-config-drive-marker"* ]]; then
+  if [[ -n "${O3K_FAKE_CONFIG_MARKER_COUNTER:-}" ]]; then
+    count=0
+    if [[ -f "${O3K_FAKE_CONFIG_MARKER_COUNTER}" ]]; then
+      count="$(cat "${O3K_FAKE_CONFIG_MARKER_COUNTER}")"
+    fi
+    count=$((count + 1))
+    printf '%s\n' "${count}" >"${O3K_FAKE_CONFIG_MARKER_COUNTER}"
+    if [[ -n "${O3K_FAKE_CONFIG_MARKER_AVAILABLE_ON:-}" ]] \
+        && (( count < O3K_FAKE_CONFIG_MARKER_AVAILABLE_ON )); then
+      if (( count % 2 == 1 )); then
+        echo "ssh: connect to host 192.0.2.10 port 22: Connection refused" >&2
+        exit 255
+      fi
+      echo "cat: /tmp/o3k-config-drive-marker: No such file or directory" >&2
+      exit 1
+    fi
+  fi
   cat "${O3K_FAKE_GUEST_CONFIG_MARKER_FILE:?}"
 elif [[ "${args}" == *"/dev/ttyS0"* ]]; then
   if [[ "${O3K_FAKE_SSH_SKIP_SERIAL:-false}" == true ]]; then
@@ -330,6 +347,8 @@ run_gate() {
         O3K_LIBVIRT_ABI_QEMU_GROUP="${SELFTEST_QEMU_GROUP}" \
         O3K_LIBVIRT_ABI_WAIT_ATTEMPTS=2 \
         O3K_LIBVIRT_ABI_WAIT_INTERVAL=0 \
+        O3K_LIBVIRT_ABI_CONFIG_DRIVE_ATTEMPTS=2 \
+        O3K_LIBVIRT_ABI_CONFIG_DRIVE_INTERVAL=0 \
         O3K_FAKE_VIRSH_STATE="${root}/fake" \
         O3K_FAKE_VIRSH_LOG="${root}/fake/virsh.log" \
         O3K_FAKE_IP_STATE="${root}/fake/ip" \
@@ -555,16 +574,62 @@ assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
 test ! -e "${root}/statebase/runcpu/cirros"
 test ! -e "${root}/fake/domain.xml"
 
-# Fail closed when config-drive user-data did not reach the guest.
+# The config-drive marker may appear only after bounded retries (Ubuntu SSH can
+# become ready before cloud-init runcmd finishes, with transient SSH/read
+# errors). The first two attempts fail, then the exact marker is observed.
+root="${WORK_DIR}/config-drive-retry"
+run_id="runconfigretry"
+prepare_happy_case "${root}" "${run_id}" ubuntu
+marker_counter="${root}/config-marker-count"
+if ! run_gate "${root}" "${run_id}" ubuntu ubuntu \
+    O3K_LIBVIRT_ABI_CONFIG_DRIVE_ATTEMPTS=4 \
+    O3K_FAKE_CONFIG_MARKER_COUNTER="${marker_counter}" \
+    O3K_FAKE_CONFIG_MARKER_AVAILABLE_ON=3; then
+    echo "gate failed when config-drive marker appeared after retry" >&2
+    exit 1
+fi
+test "$(cat "${marker_counter}")" = "3"
+assert_result "${root}/artifacts/libvirt-abi-ubuntu-result.json" passed passed \
+    ubuntu "${run_id}" "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}"
+
+# Fail closed when config-drive user-data did not reach the guest, and retain
+# the last SSH output in the diagnostic after exhausting the bounded retries.
 root="${WORK_DIR}/fail-config-drive"
 prepare_case "${root}"
 printf 'wrong-marker\n' >"${root}/config-marker.txt"
-if run_gate "${root}" runconfig cirros cirros; then
+marker_counter="${root}/config-marker-count"
+if run_gate "${root}" runconfig cirros cirros \
+    O3K_FAKE_CONFIG_MARKER_COUNTER="${marker_counter}" \
+    >"${root}/gate.log" 2>&1; then
     echo "gate accepted missing config-drive marker" >&2
     exit 1
 fi
+test "$(cat "${marker_counter}")" = "2"
 assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
     config_drive_marker_mismatch cirros runconfig "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}"
+grep -Fq 'config-drive marker verification failed after 2 attempts' "${root}/gate.log"
+grep -Fq 'wrong-marker' "${root}/gate.log"
+test ! -e "${root}/fake/domain.xml"
+
+# Persistent transient SSH failures must also fail after the bound even when
+# the marker file itself is correct, preserving the last SSH error.
+root="${WORK_DIR}/fail-config-drive-ssh"
+run_id="runconfigssh"
+prepare_happy_case "${root}" "${run_id}" cirros
+marker_counter="${root}/config-marker-count"
+if run_gate "${root}" "${run_id}" cirros cirros \
+    O3K_LIBVIRT_ABI_CONFIG_DRIVE_ATTEMPTS=3 \
+    O3K_FAKE_CONFIG_MARKER_COUNTER="${marker_counter}" \
+    O3K_FAKE_CONFIG_MARKER_AVAILABLE_ON=999 \
+    >"${root}/gate.log" 2>&1; then
+    echo "gate accepted persistent config-drive SSH failures" >&2
+    exit 1
+fi
+test "$(cat "${marker_counter}")" = "3"
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    config_drive_marker_mismatch cirros "${run_id}" "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}"
+grep -Fq 'config-drive marker verification failed after 3 attempts (last ssh status 255)' "${root}/gate.log"
+grep -Fq 'Connection refused' "${root}/gate.log"
 test ! -e "${root}/fake/domain.xml"
 
 # Fail closed when the serial marker never reaches the host console log.

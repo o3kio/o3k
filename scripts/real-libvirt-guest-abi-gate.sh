@@ -73,6 +73,8 @@ esac
 SSH_USER="${O3K_LIBVIRT_ABI_SSH_USER:-${DEFAULT_SSH_USER}}"
 WAIT_ATTEMPTS="${O3K_LIBVIRT_ABI_WAIT_ATTEMPTS:-120}"
 WAIT_INTERVAL="${O3K_LIBVIRT_ABI_WAIT_INTERVAL:-2}"
+CONFIG_DRIVE_ATTEMPTS="${O3K_LIBVIRT_ABI_CONFIG_DRIVE_ATTEMPTS:-60}"
+CONFIG_DRIVE_INTERVAL="${O3K_LIBVIRT_ABI_CONFIG_DRIVE_INTERVAL:-2}"
 SERIAL_ATTEMPTS="${O3K_LIBVIRT_ABI_SERIAL_ATTEMPTS:-20}"
 ACTIVE_SSH_HOST=""
 RESULT_STATUS=failed
@@ -251,6 +253,8 @@ require_inputs() {
     [[ "${NETWORK}" =~ ^[A-Za-z0-9_.-]+$ ]] || die invalid_network_name
     [[ "${WAIT_ATTEMPTS}" =~ ^[1-9][0-9]*$ ]] || die invalid_wait_attempts
     [[ "${WAIT_INTERVAL}" =~ ^[0-9]+$ ]] || die invalid_wait_interval
+    [[ "${CONFIG_DRIVE_ATTEMPTS}" =~ ^[1-9][0-9]*$ ]] || die invalid_config_drive_attempts
+    [[ "${CONFIG_DRIVE_INTERVAL}" =~ ^[0-9]+$ ]] || die invalid_config_drive_interval
     [[ "${SERIAL_ATTEMPTS}" =~ ^[1-9][0-9]*$ ]] || die invalid_serial_attempts
     id "${QEMU_USER}" >/dev/null 2>&1 || die libvirt_qemu_account_unavailable
     [[ "${QEMU_GROUP}" =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]] \
@@ -735,11 +739,35 @@ PY
 
 verify_config_drive() {
     local expected_marker="o3k-abi-config-${RUN_SLUG}-${IMAGE_KIND}"
-    local observed_marker
-    observed_marker="$(guest sudo -n cat /tmp/o3k-config-drive-marker 2>/dev/null || true)"
-    observed_marker="$(printf '%s' "${observed_marker}" | tr -d '\r\n')"
-    [[ "${observed_marker}" == "${expected_marker}" ]] || die config_drive_marker_mismatch
-    CONFIG_DRIVE_VERIFIED=true
+    local attempt observed_marker ssh_output ssh_status=0
+    local last_ssh_output="" last_ssh_status=""
+    # SSH can become ready before cloud-init has finished writing the marker
+    # (particularly on Ubuntu), and the guest may still return transient SSH or
+    # file errors. Poll with a bounded budget and retain the final SSH output
+    # for diagnostics; never treat an absent/unverified marker as success.
+    for ((attempt = 1; attempt <= CONFIG_DRIVE_ATTEMPTS; attempt++)); do
+        ssh_output=""
+        ssh_status=0
+        ssh_output="$(guest sudo -n cat /tmp/o3k-config-drive-marker 2>&1)" \
+            || ssh_status=$?
+        last_ssh_output="${ssh_output}"
+        last_ssh_status="${ssh_status}"
+        if ((ssh_status == 0)); then
+            observed_marker="$(printf '%s' "${ssh_output}" | tr -d '\r\n')"
+            if [[ "${observed_marker}" == "${expected_marker}" ]]; then
+                CONFIG_DRIVE_VERIFIED=true
+                return 0
+            fi
+        fi
+        if ((attempt < CONFIG_DRIVE_ATTEMPTS)); then
+            sleep "${CONFIG_DRIVE_INTERVAL}"
+        fi
+    done
+    printf 'config-drive marker verification failed after %s attempts (last ssh status %s)\n' \
+        "${CONFIG_DRIVE_ATTEMPTS}" "${last_ssh_status}" >&2
+    printf '%s\n' "${last_ssh_output}" | tail -c 512 >&2
+    printf '\n' >&2
+    die config_drive_marker_mismatch
 }
 
 verify_serial_console() {

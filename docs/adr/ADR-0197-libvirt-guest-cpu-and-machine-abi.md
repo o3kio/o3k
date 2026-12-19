@@ -188,8 +188,10 @@ interface, and serial/console devices, boots the guest, and requires guest
 serial-console markers. Cleanup uses the same path validation and refuses
 unowned/non-matching domains or TAPs. Mock-command self-tests cover happy-path
 CirrOS/Ubuntu branches (including cloud-config YAML parsing for a
-representative quoted SSH key) and negative capability/CPU/config-drive/serial
-marker/define/start, stale-artifact, malformed/non-derived/symlinked path, and
+representative quoted SSH key and bounded config-drive marker retry with
+persistent-failure diagnostics) and negative
+capability/CPU/config-drive/serial marker/define/start, stale-artifact,
+malformed/non-derived/symlinked path, and
 unowned-domain/TAP cleanup refusal cases; those self-tests are **not**
 real-host evidence. The exact invocation, Ubuntu image pin, and cleanup
 contract are documented in `docs/real-libvirt-testing.md`.
