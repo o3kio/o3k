@@ -1853,6 +1853,7 @@ dependencies = [
  "o3k-identity",
  "o3k-image",
  "o3k-kernel",
+ "o3k-metrics",
  "o3k-native-api",
  "o3k-network",
  "o3k-placement",
@@ -1921,6 +1922,7 @@ dependencies = [
  "o3k-config-drive",
  "o3k-domain",
  "o3k-kernel",
+ "o3k-metrics",
  "o3k-placement",
  "o3k-provider",
  "o3k-reconciler",
@@ -1980,6 +1982,7 @@ dependencies = [
  "o3k-dhcp",
  "o3k-host-command",
  "o3k-libvirt",
+ "o3k-metrics",
  "o3k-network",
  "o3k-provider",
  "o3k-provider-contract",
@@ -1997,6 +2000,7 @@ name = "o3k-config"
 version = "0.4.1-rc.2"
 dependencies = [
  "serde",
+ "tempfile",
  "thiserror",
  "toml",
 ]
@@ -2163,6 +2167,10 @@ dependencies = [
  "uuid",
  "virt",
 ]
+
+[[package]]
+name = "o3k-metrics"
+version = "0.4.1-rc.2"
 
 [[package]]
 name = "o3k-migration"
@@ -2451,6 +2459,7 @@ dependencies = [
  "o3k-identity",
  "o3k-image",
  "o3k-kernel",
+ "o3k-metrics",
  "o3k-native-api",
  "o3k-network",
  "o3k-network-bin",

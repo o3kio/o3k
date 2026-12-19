@@ -336,15 +336,18 @@ Rules:
   (`/o3k/v1/operations`); operator diagnostics (SPEC-0045,
   `crates/o3k-api/src/lib.rs:631-647`); metering (SPEC-0046); quota
   (SPEC-0043); governance (SPEC-0044); `o3k-compute` agent `/metrics`,
-  `/healthz`, `/readyz` (`bins/o3k-compute/src/main.rs:304`); `o3kd` exposes
-  `/healthz` and `/readyz` only (`crates/o3k-api/src/lib.rs:379-380`).
-  Missing: `o3kd` has no `/metrics` (grep-verified negative), no OTLP/OTel
-  exporter, and no API-latency, reconciliation-lag, work-lease,
-  scheduler-decision, or DB-health telemetry.
-- **Evidence:** route tests for the existing read surfaces; the missing
-  surfaces are absence findings.
-- **Remaining delta:** the observability contract, an `o3kd` metrics surface,
-  and exporter adapters.
+  `/healthz`, `/readyz` (`bins/o3k-compute/src/main.rs`). A bounded `o3kd`
+  `/metrics` surface is implemented under proposed ADR-0199/SPEC-0053 (pending
+  human approval): disabled by default, dedicated loopback listener, bounded
+  HTTP request latency/status, reconciler duration/lag, operation, lease/
+  fencing, database pool/probe, and agent-session families.
+  Missing: OTLP/OTel exporter, scheduler-decision telemetry, and complete
+  observability coverage; the proposals are not accepted governance.
+- **Evidence:** route tests and process tests for the existing read surfaces
+  and the bounded proposed metrics surface; absence findings for the remaining
+  features.
+- **Remaining delta:** accepted governance for ADR-0199/SPEC-0053, broader
+  declared telemetry where future issues require it, and exporter adapters.
 - **Dependency:** none hard; service-catalog readiness state comes from the
   `ManifestRegistry`.
 - **Claim impact:** HIGH.

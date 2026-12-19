@@ -36,6 +36,29 @@ mod volume_attachment;
 pub(crate) use live_catalog::live_catalog_objects;
 
 impl PostgresStore {
+    /// Counts non-terminal durable operations grouped by bounded state.
+    pub async fn operation_state_counts(
+        &self,
+    ) -> Result<Vec<(crate::OperationState, u64)>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT state, COUNT(*) FROM operations WHERE state NOT IN ('succeeded', 'failed') GROUP BY state ORDER BY state",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(StoreError::Database)?;
+        let mut counts = Vec::with_capacity(rows.len());
+        for row in rows {
+            use sqlx::Row as _;
+            let state: String = row.try_get(0).map_err(StoreError::Database)?;
+            let count: i64 = row.try_get(1).map_err(StoreError::Database)?;
+            counts.push((
+                crate::OperationState::parse(&state)?,
+                u64::try_from(count).unwrap_or(0),
+            ));
+        }
+        Ok(counts)
+    }
+
     pub async fn connect(database_url: &str) -> Result<Self, StoreError> {
         let options = PgConnectOptions::from_str(database_url).map_err(StoreError::Database)?;
         let pool = PgPoolOptions::new()

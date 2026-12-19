@@ -35,6 +35,7 @@ members = [
     "crates/o3k-service-sdk",
     "crates/o3k-storage",
     "crates/o3k-migration",
+    "crates/o3k-metrics",
 ]
 resolver = "2"
 

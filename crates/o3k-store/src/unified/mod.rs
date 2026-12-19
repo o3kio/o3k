@@ -4,9 +4,17 @@ use std::path::Path;
 use uuid::Uuid;
 
 use crate::{
-    DatabaseHealth, DurableStore, PostgresStore, ResourceRelationshipRecord, SqliteStore,
-    StoreError,
+    DatabaseHealth, DurableStore, OperationState, PostgresStore, ResourceRelationshipRecord,
+    SqliteStore, StoreError,
 };
+
+/// Bounded database connection-pool snapshot used by process metrics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorePoolMetrics {
+    pub backend: &'static str,
+    pub total: u32,
+    pub idle: u32,
+}
 
 mod audit;
 mod bootstrap;
@@ -70,6 +78,37 @@ impl O3kStore {
         match self {
             Self::Sqlite(s) => s.readiness_check().await,
             Self::Postgres(s) => s.readiness_check().await,
+        }
+    }
+
+    /// Returns the current bounded pool connection counts without exposing
+    /// connection strings or database identities.
+    #[must_use]
+    pub fn pool_metrics(&self) -> StorePoolMetrics {
+        let (backend, total, idle) = match self {
+            Self::Sqlite(s) => (
+                "sqlite",
+                s.pool.size(),
+                u32::try_from(s.pool.num_idle()).unwrap_or(u32::MAX),
+            ),
+            Self::Postgres(s) => (
+                "postgresql",
+                s.pool.size(),
+                u32::try_from(s.pool.num_idle()).unwrap_or(u32::MAX),
+            ),
+        };
+        StorePoolMetrics {
+            backend,
+            total,
+            idle: idle.min(total),
+        }
+    }
+
+    /// Counts non-terminal durable operations grouped by bounded state.
+    pub async fn operation_state_counts(&self) -> Result<Vec<(OperationState, u64)>, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.operation_state_counts().await,
+            Self::Postgres(s) => s.operation_state_counts().await,
         }
     }
 

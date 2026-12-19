@@ -302,6 +302,9 @@ mod drain_tests;
 
 pub struct Composition {
     pub state: o3k_api::AppState,
+    /// Shared bounded process-metrics registry exposed by the optional
+    /// dedicated loopback `/metrics` listener.
+    pub metrics: Arc<o3k_metrics::Metrics>,
     controller_id: o3k_store::ControllerId,
     controller_epoch: o3k_store::ControllerEpoch,
     coordination_store: Arc<dyn o3k_store::CoordinationRepository>,
@@ -324,6 +327,7 @@ pub struct Composition {
     control_task: Option<tokio::task::JoinHandle<()>>,
     inspect_probe_task: Option<tokio::task::JoinHandle<()>>,
     diagnostics_probe_task: tokio::task::JoinHandle<()>,
+    metrics_sampler_task: tokio::task::JoinHandle<()>,
     external_cinder_probe_task: Option<tokio::task::JoinHandle<()>>,
     // Declared last so it is released after the daemon's owned task handles.
     _store_access_lock: Option<o3k_store::StoreAccessLock>,
@@ -340,6 +344,7 @@ impl Composition {
             &mut self.lifecycle_convergence_reconciler,
             &mut self.orphan_endpoint_reconciler,
             &mut self.diagnostics_probe_task,
+            &mut self.metrics_sampler_task,
         ];
         tasks.extend(
             [
@@ -1108,6 +1113,7 @@ pub async fn build_composition_with_guard_and_installation(
         }
         None => o3k_native_api::installation::InstallationContext::NotEarlyAccess,
     };
+    let metrics = Arc::new(o3k_metrics::Metrics::new());
     // This must precede every store open and all readiness/worker/session work.
     // The lock is local to this data directory and does not fence remote
     // PostgreSQL writers or a controller on another host.
@@ -1347,7 +1353,8 @@ pub async fn build_composition_with_guard_and_installation(
     }
     let scheduler = o3k_scheduler::Scheduler::new(placement.clone());
     let durable_store: Arc<dyn o3k_store::DurableStore> = store.clone();
-    let network_lease_tasks = network::NetworkLeaseTaskRegistry::default();
+    let network_lease_tasks =
+        network::NetworkLeaseTaskRegistry::default().with_metrics((*metrics).clone());
     let network_dispatcher = network_dispatcher_from_env(
         coordination_store.clone(),
         durable_store.clone(),
@@ -1516,6 +1523,7 @@ pub async fn build_composition_with_guard_and_installation(
         controller_epoch.clone(),
     );
     compute_service = compute_service.with_required_audit_publisher(audit_sink.clone());
+    compute_service = compute_service.with_metrics((*metrics).clone());
     if agent_control_enabled {
         compute_service = compute_service
             .with_scheduler(scheduler)
@@ -1958,6 +1966,7 @@ pub async fn build_composition_with_guard_and_installation(
                 attempt: Arc::new(tokio::sync::Mutex::new(None)),
                 quiescing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 fencing_token: storage_fencing_token.clone(),
+                metrics: Some((*metrics).clone()),
             };
             storage_fence_for_drain = Some(storage_fence.clone());
             let workflow = o3k_reconciler::storage_workflow::StorageAttachmentWorkflow::new(
@@ -2129,6 +2138,7 @@ pub async fn build_composition_with_guard_and_installation(
             .with_volume_attachments_enabled(volume_attachments_enabled)
             .with_compute(compute_service)
     };
+    state = state.with_metrics(metrics.clone());
     if let Some(reconciler) = &fabric_reconciler {
         state = state.with_realm_deletion_workflow(
             reconciler.clone() as Arc<dyn o3k_api::RealmDeletionWorkflow>
@@ -2260,6 +2270,8 @@ pub async fn build_composition_with_guard_and_installation(
         probe_external_controllers,
         diagnostics_adapter.observations(),
     );
+    let metrics_sampler_task =
+        spawn_metrics_sampler(metrics.clone(), store.clone(), registry.clone());
     let native_state = native_state.with_diagnostics_reader(diagnostics_adapter);
     // Bounded read projection of the same canonical metering authority the
     // lifecycle observer writes to.
@@ -2457,6 +2469,7 @@ pub async fn build_composition_with_guard_and_installation(
 
     Ok(Composition {
         state,
+        metrics: metrics.clone(),
         _store_access_lock: startup_locks.store_lock.take(),
         controller_id,
         controller_epoch,
@@ -2480,8 +2493,84 @@ pub async fn build_composition_with_guard_and_installation(
         control_task,
         inspect_probe_task,
         diagnostics_probe_task,
+        metrics_sampler_task,
         external_cinder_probe_task,
     })
+}
+
+/// Periodically samples bounded process-level state: durable non-terminal
+/// operations, database pool connections and readiness probe latency, and
+/// compute-agent session counts. Only fixed state vocabularies are exported.
+fn spawn_metrics_sampler(
+    metrics: Arc<o3k_metrics::Metrics>,
+    store: Arc<o3k_store::O3kStore>,
+    registry: o3k_compute_agent::NodeRegistry,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let backend = store.pool_metrics().backend;
+        let mut interval = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            interval.tick().await;
+            let pool = store.pool_metrics();
+            metrics.set_db_pool_connections("o3kd", backend, "total", pool.total);
+            metrics.set_db_pool_connections("o3kd", backend, "idle", pool.idle);
+
+            let probe_started = std::time::Instant::now();
+            let probe_success =
+                tokio::time::timeout(Duration::from_secs(5), store.readiness_check())
+                    .await
+                    .is_ok_and(|result| result.is_ok());
+            metrics.record_db_probe("o3kd", backend, probe_success, probe_started.elapsed());
+
+            apply_operation_state_sample(&metrics, store.operation_state_counts().await);
+
+            let sessions = registry.session_counts().await;
+            metrics.set_agent_sessions("o3kd", "registered_node", sessions.registered_nodes);
+            metrics.set_agent_sessions("o3kd", "active_connection", sessions.active_connections);
+        }
+    })
+}
+
+/// Applies one bounded operation-state sample. On a store error the gauge
+/// values are left untouched (retaining the last successful sample) and a
+/// bounded failure counter/log records that the gauges are stale; a failed
+/// query must never be reported as zero operations.
+fn apply_operation_state_sample(
+    metrics: &o3k_metrics::Metrics,
+    result: Result<Vec<(o3k_store::OperationState, u64)>, o3k_store::StoreError>,
+) {
+    let operations = match result {
+        Ok(operations) => operations,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "bounded metrics operation-state sample failed; retaining last successful operation gauges"
+            );
+            metrics.record_sampler_error("o3kd", "operation_state_counts");
+            return;
+        }
+    };
+    let mut counts = [
+        ("pending", 0u64),
+        ("running", 0u64),
+        ("retryable", 0u64),
+        ("unknown_outcome", 0u64),
+    ];
+    for (state, count) in operations {
+        let label = match state {
+            o3k_store::OperationState::Pending => "pending",
+            o3k_store::OperationState::Running => "running",
+            o3k_store::OperationState::Retryable => "retryable",
+            o3k_store::OperationState::UnknownOutcome => "unknown_outcome",
+            o3k_store::OperationState::Succeeded | o3k_store::OperationState::Failed => continue,
+        };
+        if let Some((_, slot)) = counts.iter_mut().find(|(name, _)| *name == label) {
+            *slot = count;
+        }
+    }
+    for (state, count) in counts {
+        metrics.set_operations_state("o3kd", state, count);
+    }
 }
 
 /// Spawns the periodic external-controller re-probe task for operator
@@ -2645,6 +2734,38 @@ mod tests {
         bootstrap.enrolled_agent_epochs = "{}".into();
         bootstrap.revoked_agents = r#"{"host-a":false}"#.into();
         assert!(durable_admission_metadata(&bootstrap).is_err());
+    }
+
+    #[test]
+    fn operation_state_sampler_retains_last_values_on_store_error() {
+        let metrics = o3k_metrics::Metrics::new();
+        super::apply_operation_state_sample(
+            &metrics,
+            Ok(vec![
+                (o3k_store::OperationState::Pending, 3),
+                (o3k_store::OperationState::UnknownOutcome, 2),
+            ]),
+        );
+        let first = metrics.render();
+        assert!(first.contains("o3k_operations{service=\"o3kd\",state=\"pending\"} 3"));
+        assert!(first.contains("o3k_operations{service=\"o3kd\",state=\"unknown_outcome\"} 2"));
+
+        super::apply_operation_state_sample(
+            &metrics,
+            Err(o3k_store::StoreError::OperationEnumerationUnavailable),
+        );
+        let after_error = metrics.render();
+        assert!(
+            after_error.contains("o3k_operations{service=\"o3kd\",state=\"pending\"} 3"),
+            "store error fabricated zero pending operations: {after_error}"
+        );
+        assert!(
+            after_error.contains("o3k_operations{service=\"o3kd\",state=\"unknown_outcome\"} 2"),
+            "store error fabricated zero unknown-outcome operations: {after_error}"
+        );
+        assert!(after_error.contains(
+            "o3k_metrics_sampler_errors_total{sampler=\"operation_state_counts\",service=\"o3kd\"} 1"
+        ));
     }
 
     #[derive(Clone, Default)]

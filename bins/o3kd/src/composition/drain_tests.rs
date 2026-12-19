@@ -37,6 +37,7 @@ async fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
         .await?;
     let composition = Composition {
         state: o3k_api::AppState::new(),
+        metrics: Arc::new(o3k_metrics::Metrics::new()),
         controller_id: id,
         controller_epoch: epoch,
         coordination_store: coordination.clone(),
@@ -53,6 +54,7 @@ async fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
         lifecycle_convergence_reconciler: tokio::spawn(async {}),
         orphan_endpoint_reconciler: tokio::spawn(async {}),
         diagnostics_probe_task: tokio::spawn(async {}),
+        metrics_sampler_task: tokio::spawn(async {}),
         fabric_recovery_task: None,
         inventory_task: None,
         composition_task: None,
