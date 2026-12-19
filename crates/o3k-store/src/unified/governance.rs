@@ -2,9 +2,9 @@ use async_trait::async_trait;
 
 use super::O3kStore;
 use crate::governance::{
-    CreateAssignmentOutcome, CreateGovernanceIdentityOutcome, GovernanceAssignmentFilter,
-    GovernancePrincipalRecord, GovernanceReferences, GovernanceRepository,
-    GovernanceRoleGrantRecord,
+    BootstrapInitialOperatorOutcome, CreateAssignmentOutcome, CreateGovernanceIdentityOutcome,
+    GovernanceAssignmentFilter, GovernancePrincipalRecord, GovernanceReferences,
+    GovernanceRepository, GovernanceRoleGrantRecord,
 };
 use crate::{
     AuditEventRecord, GovernanceCredentialRecord, GovernanceRequestRecord, KeystoneProjectRecord,
@@ -464,6 +464,54 @@ impl GovernanceRepository for O3kStore {
         match self {
             Self::Sqlite(s) => s.record_governance_audit_request(audit, request).await,
             Self::Postgres(s) => s.record_governance_audit_request(audit, request).await,
+        }
+    }
+
+    async fn governance_principal_name_exists(&self, name: &str) -> Result<bool, StoreError> {
+        match self {
+            Self::Sqlite(s) => s.governance_principal_name_exists(name).await,
+            Self::Postgres(s) => s.governance_principal_name_exists(name).await,
+        }
+    }
+
+    async fn bootstrap_initial_operator(
+        &self,
+        installation_id: &str,
+        site_id: &str,
+        consumed_at: &str,
+        user: &KeystoneUserRecord,
+        credential: &GovernanceCredentialRecord,
+        assignment: &OperatorAssignmentRecord,
+        audit: &AuditEventRecord,
+        request: &GovernanceRequestRecord,
+    ) -> Result<BootstrapInitialOperatorOutcome, StoreError> {
+        match self {
+            Self::Sqlite(s) => {
+                s.bootstrap_initial_operator(
+                    installation_id,
+                    site_id,
+                    consumed_at,
+                    user,
+                    credential,
+                    assignment,
+                    audit,
+                    request,
+                )
+                .await
+            }
+            Self::Postgres(s) => {
+                s.bootstrap_initial_operator(
+                    installation_id,
+                    site_id,
+                    consumed_at,
+                    user,
+                    credential,
+                    assignment,
+                    audit,
+                    request,
+                )
+                .await
+            }
         }
     }
 }

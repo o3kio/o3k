@@ -142,7 +142,7 @@ pub(crate) async fn download_image(
     headers: axum::http::HeaderMap,
     Path(id): Path<uuid::Uuid>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(auth) => auth,
         Err(response) => return response,
     };
@@ -188,7 +188,7 @@ pub(crate) async fn create_image(
     headers: axum::http::HeaderMap,
     request: Result<Json<CreateImageRequest>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(auth) => auth,
         Err(response) => return response,
     };
@@ -225,7 +225,7 @@ pub(crate) async fn list_images(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(auth) => auth,
         Err(response) => return response,
     };
@@ -250,7 +250,7 @@ pub(crate) async fn show_image(
     headers: axum::http::HeaderMap,
     Path(id): Path<uuid::Uuid>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(auth) => auth,
         Err(response) => return response,
     };
@@ -273,7 +273,7 @@ pub(crate) async fn upload_image(
     Path(id): Path<uuid::Uuid>,
     body: Body,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(auth) => auth,
         Err(response) => return response,
     };
@@ -368,7 +368,7 @@ pub(crate) async fn delete_image(
     headers: axum::http::HeaderMap,
     Path(id): Path<uuid::Uuid>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(auth) => auth,
         Err(response) => return response,
     };

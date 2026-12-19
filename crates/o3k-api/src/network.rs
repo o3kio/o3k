@@ -200,7 +200,7 @@ pub(crate) async fn list_routers(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -232,7 +232,7 @@ pub(crate) async fn create_router(
     headers: axum::http::HeaderMap,
     request: Result<Json<RouterRequestBody>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -307,7 +307,7 @@ pub(crate) async fn show_router(
     headers: axum::http::HeaderMap,
     Path(id): Path<Uuid>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -334,7 +334,7 @@ pub(crate) async fn update_router(
     Path(id): Path<Uuid>,
     request: Result<Json<RouterRequestBody>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -420,7 +420,7 @@ pub(crate) async fn delete_router(
     headers: axum::http::HeaderMap,
     Path(id): Path<Uuid>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -515,7 +515,7 @@ pub(crate) async fn add_router_interface(
     Path(id): Path<Uuid>,
     request: Result<Json<RouterInterfaceRequestBody>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -668,7 +668,7 @@ pub(crate) async fn remove_router_interface(
     Path(id): Path<Uuid>,
     request: Result<Json<RouterInterfaceRequestBody>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -1650,7 +1650,7 @@ pub(crate) async fn list_security_groups(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -1681,7 +1681,7 @@ pub(crate) async fn create_security_group(
     headers: axum::http::HeaderMap,
     request: Result<Json<SecurityGroupRequestBody>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -1730,7 +1730,7 @@ pub(crate) async fn show_security_group(
     headers: axum::http::HeaderMap,
     Path(id): Path<Uuid>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -1758,7 +1758,7 @@ pub(crate) async fn update_security_group(
     Path(id): Path<Uuid>,
     request: Result<Json<SecurityGroupRequestBody>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -1807,7 +1807,7 @@ pub(crate) async fn delete_security_group(
     headers: axum::http::HeaderMap,
     Path(id): Path<Uuid>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -1829,7 +1829,7 @@ pub(crate) async fn list_security_group_rules(
     headers: axum::http::HeaderMap,
     Query(query): Query<SecurityGroupRuleQuery>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -1865,7 +1865,7 @@ pub(crate) async fn create_security_group_rule(
     headers: axum::http::HeaderMap,
     request: Result<Json<SecurityGroupRuleRequestBody>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -1924,7 +1924,7 @@ pub(crate) async fn show_security_group_rule(
     headers: axum::http::HeaderMap,
     Path(id): Path<Uuid>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -1949,7 +1949,7 @@ pub(crate) async fn delete_security_group_rule(
     headers: axum::http::HeaderMap,
     Path(id): Path<Uuid>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -2014,7 +2014,7 @@ pub(crate) async fn list_network_policies(
     headers: axum::http::HeaderMap,
     Query(query): Query<NetworkPolicyQuery>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -2042,7 +2042,7 @@ pub(crate) async fn create_network_policy(
     headers: axum::http::HeaderMap,
     request: Result<Json<NetworkPolicyRequestBody>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -2115,7 +2115,7 @@ pub(crate) async fn show_network_policy(
     Path(id): Path<Uuid>,
     Query(query): Query<NetworkPolicyQuery>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -2144,7 +2144,7 @@ pub(crate) async fn update_network_policy(
     Path(id): Path<Uuid>,
     request: Result<Json<NetworkPolicyRequestBody>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -2195,7 +2195,7 @@ pub(crate) async fn delete_network_policy(
     Path(id): Path<Uuid>,
     Query(query): Query<NetworkPolicyQuery>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -2965,7 +2965,7 @@ pub(crate) async fn list_floating_ips(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -2993,7 +2993,7 @@ pub(crate) async fn create_floating_ip(
     headers: axum::http::HeaderMap,
     request: Result<Json<FloatingIpRequestBody>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3075,7 +3075,7 @@ pub(crate) async fn show_floating_ip(
     headers: axum::http::HeaderMap,
     Path(id): Path<uuid::Uuid>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3101,7 +3101,7 @@ pub(crate) async fn update_floating_ip(
     Path(id): Path<uuid::Uuid>,
     request: Result<Json<FloatingIpRequestBody>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3173,7 +3173,7 @@ pub(crate) async fn delete_floating_ip(
     headers: axum::http::HeaderMap,
     Path(id): Path<uuid::Uuid>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3224,7 +3224,7 @@ pub(crate) async fn list_extensions(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    if let Err(response) = require_project_auth_context(&state, &headers) {
+    if let Err(response) = require_project_auth_context(&state, &headers).await {
         return response;
     }
     if let Err(response) = network_service(&state) {
@@ -3238,7 +3238,7 @@ pub(crate) async fn create_network(
     headers: axum::http::HeaderMap,
     request: Result<Json<NetworkRequestBody>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3268,7 +3268,7 @@ pub(crate) async fn list_networks(
     Query(query): Query<NetworkQuery>,
     request_uri: axum::http::Uri,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3306,7 +3306,7 @@ pub(crate) async fn show_network(
     headers: axum::http::HeaderMap,
     Path(id): Path<uuid::Uuid>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3329,7 +3329,7 @@ pub(crate) async fn update_network(
     Path(id): Path<uuid::Uuid>,
     request: Result<Json<UpdateNetworkRequestBody>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3361,7 +3361,7 @@ pub(crate) async fn delete_network(
     headers: axum::http::HeaderMap,
     Path(id): Path<uuid::Uuid>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3380,7 +3380,7 @@ pub(crate) async fn create_subnet(
     headers: axum::http::HeaderMap,
     request: Result<Json<SubnetRequestBody>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3466,7 +3466,7 @@ pub(crate) async fn update_subnet(
     Path(id): Path<uuid::Uuid>,
     request: Result<Json<UpdateSubnetRequestBody>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3506,7 +3506,7 @@ pub(crate) async fn list_subnets(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3528,7 +3528,7 @@ pub(crate) async fn show_subnet(
     headers: axum::http::HeaderMap,
     Path(id): Path<uuid::Uuid>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3550,7 +3550,7 @@ pub(crate) async fn delete_subnet(
     headers: axum::http::HeaderMap,
     Path(id): Path<uuid::Uuid>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3587,7 +3587,7 @@ pub(crate) async fn create_port(
     headers: axum::http::HeaderMap,
     request: Result<Json<PortRequestBody>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3670,7 +3670,7 @@ pub(crate) async fn list_ports(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3709,7 +3709,7 @@ pub(crate) async fn show_port(
     headers: axum::http::HeaderMap,
     Path(id): Path<uuid::Uuid>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3752,7 +3752,7 @@ pub(crate) async fn update_port(
     Path(id): Path<uuid::Uuid>,
     request: Result<Json<UpdatePortRequestBody>, JsonRejection>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3819,7 +3819,7 @@ pub(crate) async fn delete_port(
     headers: axum::http::HeaderMap,
     Path(id): Path<uuid::Uuid>,
 ) -> axum::response::Response {
-    let auth = match require_project_auth_context(&state, &headers) {
+    let auth = match require_project_auth_context(&state, &headers).await {
         Ok(value) => value,
         Err(response) => return response,
     };

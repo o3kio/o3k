@@ -543,7 +543,7 @@ mod governance_admin_workflow_tests {
         // Simulate a lost response after disclosure commitment. The
         // credential and secret-free request pin survive; startup does not
         // classify an issuance as abandoned.
-        let secret = o3k_identity::generate_credential_secret();
+        let secret = o3k_identity::generate_credential_secret().expect("credential secret");
         let verifier =
             o3k_identity::PasswordHash::derive(secret.expose()).expect("derive verifier");
         let timestamp = "2026-01-01T00:00:00Z".to_owned();

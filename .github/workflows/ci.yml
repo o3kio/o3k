@@ -578,6 +578,83 @@ jobs:
             target/testlab-artifacts/result.json
             target/testlab-artifacts/sbom.spdx.json
             target/testlab-artifacts/SHA256SUMS
+  # SPEC-0052 §8 check-12 protected evidence lane. The verified-EA runtime is
+  # PostgreSQL-only, so the real-process operator bootstrap suite (including the
+  # concurrent first-operator race and rollback windows) runs against the
+  # pinned PostgreSQL 16 service under root with Linux mount namespace support.
+  # The shared store conformance suite separately proves the SQLite and
+  # PostgreSQL transaction semantics for the atomic bootstrap latch.
+  ea-check12-operator-bootstrap:
+    name: SPEC-0052 check-12 EA operator bootstrap evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16.4
+        env:
+          POSTGRES_USER: o3k
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: o3k_workspace_test_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U o3k -d o3k_workspace_test_ci"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      O3K_DATABASE_URL: postgres://o3k:password@127.0.0.1:5432/o3k_workspace_test_ci
+      O3K_TEST_DATABASE_PURPOSE: workspace
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # pinned action; reads rust-toolchain.toml
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          save-if: ${{ github.event_name != 'merge_group' }}
+      - name: Install EA operator bootstrap test prerequisites
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          scripts/ci/apt-provision.sh install \
+            protobuf-compiler libvirt-dev pkg-config python3-yaml qemu-utils sqlite3 tgt
+      - name: Refresh cached libvirt bindings
+        run: cargo clean -p virt-sys
+      - name: Verify root mount namespace capability
+        run: sudo unshare --mount true
+      - name: Build bootstrap CLI binary
+        run: cargo build -p o3k --bin o3k --all-features
+      - name: Prebuild EA real-process test binary
+        run: cargo test -p o3kd --test check12_ea_operator_bootstrap_process --all-features --no-run
+      - name: Run shared bootstrap SQLite and PostgreSQL 16 concurrency conformance
+        run: |
+          set -euo pipefail
+          cargo test -p o3k-store --lib --all-features \
+            concurrent_sqlite_bootstrap_has_exactly_one_winner -- --nocapture
+          cargo test -p o3k-store --test postgres_governance --all-features \
+            postgres_bootstrap_initial_operator_concurrency_and_rollback -- --nocapture
+          cargo test -p o3k-store --test postgres_governance --all-features \
+            postgres_bootstrap_distinct_installation_ids_are_globally_serialized -- --nocapture
+      - name: Run root bootstrap CLI secret-output unit tests
+        run: |
+          set -euo pipefail
+          sudo -E env \
+            "HOME=${HOME}" \
+            "PATH=${PATH}:/root/.cargo/bin:/home/ubuntu/.cargo/bin" \
+            "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+            "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" \
+            cargo test -p o3k --lib --all-features bootstrap_cli -- --nocapture
+      - name: Run SPEC-0052 check-12 EA real-process suite (PostgreSQL 16)
+        run: |
+          set -euo pipefail
+          sudo -E env \
+            "HOME=${HOME}" \
+            "PATH=${PATH}:/root/.cargo/bin:/home/ubuntu/.cargo/bin" \
+            "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+            "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" \
+            "O3K_DATABASE_URL=${O3K_DATABASE_URL}" \
+            "O3K_TEST_DATABASE_PURPOSE=${O3K_TEST_DATABASE_PURPOSE}" \
+            cargo test -p o3kd --test check12_ea_operator_bootstrap_process \
+            --all-features -- --ignored --nocapture
   # Non-Linux portability check (issue #1359): the workspace must type-check on
   # macOS; production StoreAccessLock acquisition/handoff and other Linux-only
   # security/operator boundaries fail closed on non-Linux.

@@ -61,5 +61,6 @@ Status: Active execution plan; not qualification evidence. Updated after protect
 ## Smallest falsification checks and scope widening
 
 - Current source checks: `bash tests/ea-installer-contract.sh`; `cargo test -p o3k-store --all-features deleted_executable_identity_fails_closed`; `cargo test -p o3k-image --all-features`.
+- Check-12 accepted amendment repository/real-process evidence (not installed-host qualification) is recorded in [`ISSUE_1241_CHECK12_OPERATOR_BOOTSTRAP.md`](ISSUE_1241_CHECK12_OPERATOR_BOOTSTRAP.md), including PostgreSQL 16 verified-EA race/fencing coverage, SQLite/PostgreSQL store conformance, the `ea-check12-operator-bootstrap` protected CI lane, and the completed `0068` migration renumber after merged #1352 (`0066`/`0067`).
 - Expand code scope only when a concrete failing test, review finding, contract mismatch, protected CI failure, or real-host acceptance failure identifies the affected boundary. Do not serialize or disable tests to conceal a concurrency issue.
 - Provisioning and campaign evidence are kept separate from release evidence until the exact signed candidate is installed and verified.

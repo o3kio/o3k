@@ -238,6 +238,7 @@ impl Harness {
             Arc::new(crate::native_adapters::TokenIssuerAdapter {
                 service: Arc::new(identity.clone()),
                 oidc_validator: None,
+                installation: Default::default(),
             });
         let native = o3k_native_api::NativeApiState::new(
             Some(manifests),

@@ -792,7 +792,7 @@ pub async fn issue_project_token(
     }
     let body = serde_json::to_value(&request).unwrap_or(serde_json::Value::Null);
     match workflow.issue_project_token(&auth.0, &request, &body).await {
-        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
+        Ok(value) => secret_bearing_response(value),
         Err(error) => error.problem(auth.0.request_id()),
     }
 }
@@ -1179,7 +1179,9 @@ mod tests {
         }
 
         // A system-scoped caller WITHOUT the durable operator role (no enabled
-        // operator-console assignment) is denied every governance action.
+        // operator-console assignment) is denied every governance action,
+        // proving handler-level defense in depth independent of token
+        // verification.
         let no_role_bodies = [
             (
                 "/operator/governance/projects",
@@ -1194,6 +1196,14 @@ mod tests {
                 serde_json::json!({"request_id": "nr-3", "principal_id": "user-1"}),
             ),
             (
+                "/operator/governance/credentials/cred-1/actions/rotate",
+                serde_json::json!({"request_id": "nr-3b"}),
+            ),
+            (
+                "/operator/governance/credentials/cred-1/actions/disable",
+                serde_json::json!({"request_id": "nr-3c"}),
+            ),
+            (
                 "/operator/governance/tokens",
                 serde_json::json!({"request_id": "nr-4", "principal_id": "user-1", "project_id": "proj-1"}),
             ),
@@ -1205,6 +1215,10 @@ mod tests {
                 "/operator/governance/memberships",
                 serde_json::json!({"request_id": "nr-6", "principal_id": "user-1", "project_id": "proj-1", "role_id": "member"}),
             ),
+            (
+                "/operator/governance/memberships/actions/remove",
+                serde_json::json!({"request_id": "nr-7", "principal_id": "user-1", "project_id": "proj-1", "role_id": "member"}),
+            ),
         ];
         for (uri, body) in no_role_bodies {
             let (status, _) = post(
@@ -1215,6 +1229,12 @@ mod tests {
             .await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
         }
+        let (status, _) = get(
+            app_for_context(system_context_without_operator_role()),
+            "/operator/governance/credentials/cred-1",
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]

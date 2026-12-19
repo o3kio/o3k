@@ -275,7 +275,7 @@ pub(crate) async fn attach_volume(
     Path((project_id, server_id)): Path<(String, String)>,
     Json(request): Json<VolumeAttachmentRequest>,
 ) -> impl IntoResponse {
-    let auth = match project_auth_context(&state, &headers, &project_id) {
+    let auth = match project_auth_context(&state, &headers, &project_id).await {
         Ok(auth) => auth,
         Err(response) => return response,
     };
@@ -342,7 +342,7 @@ pub(crate) async fn list_volume_attachments(
     headers: axum::http::HeaderMap,
     Path((project_id, server_id)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    let auth = match project_auth_context(&state, &headers, &project_id) {
+    let auth = match project_auth_context(&state, &headers, &project_id).await {
         Ok(auth) => auth,
         Err(response) => return response,
     };
@@ -408,7 +408,7 @@ pub(crate) async fn show_volume_attachment(
     headers: axum::http::HeaderMap,
     Path((project_id, server_id, attachment_id)): Path<(String, String, String)>,
 ) -> impl IntoResponse {
-    let auth = match project_auth_context(&state, &headers, &project_id) {
+    let auth = match project_auth_context(&state, &headers, &project_id).await {
         Ok(auth) => auth,
         Err(response) => return response,
     };
@@ -479,7 +479,7 @@ pub(crate) async fn delete_volume_attachment(
     headers: axum::http::HeaderMap,
     Path((project_id, server_id, attachment_id)): Path<(String, String, String)>,
 ) -> impl IntoResponse {
-    let auth = match project_auth_context(&state, &headers, &project_id) {
+    let auth = match project_auth_context(&state, &headers, &project_id).await {
         Ok(auth) => auth,
         Err(response) => return response,
     };

@@ -33,14 +33,27 @@ fn tls_configurations_from_environment() -> Result<TlsConfigurations, Box<dyn st
 fn verify_startup_authority(
     data_dir: &std::path::Path,
     backend: o3k_config::DatabaseBackend,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Option<o3k_native_api::installation::EarlyAccessInstallation>, Box<dyn std::error::Error>>
+{
     let backend = match backend {
         o3k_config::DatabaseBackend::Postgres => "postgresql",
         o3k_config::DatabaseBackend::Sqlite => "sqlite",
     };
-    o3k::recovery_installation::deny_control_plane_startup_access_for_backend(data_dir, backend)
-        .map_err(std::io::Error::other)?;
-    Ok(())
+    Ok(
+        o3k::recovery_installation::verify_control_plane_startup_identity(data_dir, backend)
+            .map_err(std::io::Error::other)?
+            .map(
+                |installation| o3k_native_api::installation::EarlyAccessInstallation {
+                    format: installation.format,
+                    profile: installation.profile,
+                    authority: installation.authority,
+                    installation_id: installation.installation_id,
+                    site_id: installation.site_id,
+                    release_version: installation.release_version,
+                    release_artifact_sha256: installation.release_artifact_sha256,
+                },
+            ),
+    )
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -58,7 +71,8 @@ fn non_linux_startup_refusal() -> std::io::Error {
 fn verify_startup_authority(
     _data_dir: &std::path::Path,
     _backend: o3k_config::DatabaseBackend,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Option<o3k_native_api::installation::EarlyAccessInstallation>, Box<dyn std::error::Error>>
+{
     Err(non_linux_startup_refusal().into())
 }
 
@@ -74,7 +88,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // the API listener, or opening canonical state. A custom TestLab data
     // directory remains accepted only when no installed release authority
     // claims this host.
-    verify_startup_authority(&config.data_dir, config.database_backend)?;
+    let verified_installation =
+        verify_startup_authority(&config.data_dir, config.database_backend)?;
     let subscriber =
         tracing_subscriber::fmt().with_env_filter(EnvFilter::try_new(&config.log_filter)?);
     match config.log_format {
@@ -117,7 +132,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Bind before composition starts workers or opens canonical storage, so a
     // bind failure cannot leave detached background tasks behind the lock.
     let listener = TcpListener::bind(listen_addr).await?;
-    let composition = composition::build_composition_with_guard(config, startup_guard).await?;
+    let composition = composition::build_composition_with_guard_and_installation(
+        config,
+        startup_guard,
+        verified_installation,
+    )
+    .await?;
 
     let mut remote_task = remote_listener.map(|(listener, tls, allowlist)| {
         let native_state = <o3k_native_api::NativeApiState as axum::extract::FromRef<

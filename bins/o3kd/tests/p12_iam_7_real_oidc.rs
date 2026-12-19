@@ -14,16 +14,17 @@ fn required(name: &str) -> String {
 }
 
 fn federated_request(token: &str, project_id: Option<&str>, system: bool) -> NativeTokenRequestV1 {
+    let credentials = NativeFederatedCredentials {
+        access_token: token.to_owned(),
+    };
     NativeTokenRequestV1 {
-        auth: NativeAuth {
-            method: "federated".to_owned(),
-            password: None,
-            token: None,
-            project_id: project_id.map(str::to_owned),
-            federated: Some(NativeFederatedCredentials {
-                access_token: token.to_owned(),
-                scope: system.then_some(o3k_native_api::auth::NativeFederatedScope::System),
-            }),
+        auth: if system {
+            NativeAuth::FederatedSystem { credentials }
+        } else {
+            NativeAuth::FederatedProject {
+                project_id: project_id.unwrap_or_default().to_owned(),
+                credentials,
+            }
         },
     }
 }
@@ -156,6 +157,7 @@ async fn p12_iam_7_real_federation_evidence() -> Result<(), Box<dyn std::error::
     let adapter = o3kd::native_adapters::TokenIssuerAdapter {
         service: identity.clone(),
         oidc_validator: Some(validator()?),
+        installation: Default::default(),
     };
 
     let (alice_native, _) = o3k_native_api::auth::TokenIssuer::issue_native(
@@ -274,6 +276,7 @@ async fn p12_iam_7_real_federation_evidence() -> Result<(), Box<dyn std::error::
     let reloaded_adapter = o3kd::native_adapters::TokenIssuerAdapter {
         service: reloaded,
         oidc_validator: Some(validator()?),
+        installation: Default::default(),
     };
     assert!(
         o3k_native_api::auth::TokenIssuer::issue_native(
@@ -306,6 +309,7 @@ async fn p12_iam_7_real_federation_evidence() -> Result<(), Box<dyn std::error::
     let assignment_removed_adapter = o3kd::native_adapters::TokenIssuerAdapter {
         service: Arc::new(assignment_removed),
         oidc_validator: Some(validator()?),
+        installation: Default::default(),
     };
     assert!(
         o3k_native_api::auth::TokenIssuer::issue_native(
@@ -330,6 +334,7 @@ async fn p12_iam_7_real_federation_evidence() -> Result<(), Box<dyn std::error::
     let disabled_adapter = o3kd::native_adapters::TokenIssuerAdapter {
         service: Arc::new(disabled_binding),
         oidc_validator: Some(validator()?),
+        installation: Default::default(),
     };
     assert!(
         o3k_native_api::auth::TokenIssuer::issue_native(

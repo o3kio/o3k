@@ -222,6 +222,12 @@ enum Commands {
         #[arg(long, default_value_t = 0)]
         disk_gb: u64,
     },
+    /// One-time Early Access initial operator bootstrap (root-only, local)
+    #[cfg(target_os = "linux")]
+    Bootstrap {
+        #[command(subcommand)]
+        action: BootstrapAction,
+    },
     /// ADR-0194 remote enrollment credential authority (root-only, local).
     EnrollmentCredential {
         #[command(subcommand)]
@@ -266,6 +272,26 @@ enum Commands {
     Restore {
         #[command(subcommand)]
         command: RestoreCommand,
+    },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Subcommand)]
+enum BootstrapAction {
+    /// Bootstrap the one-time Early Access installation operator
+    Operator {
+        /// Display name for the new dedicated operator principal
+        #[arg(long)]
+        operator_name: String,
+        /// Explicit idempotency key retained across unknown-outcome retries
+        #[arg(long)]
+        request_id: String,
+        /// New root-owned mode-0600 file that receives the disclosed password
+        #[arg(long)]
+        secret_out: std::path::PathBuf,
+        /// Native API base URL (default: O3K_API_URL or loopback default)
+        #[arg(long)]
+        api_url: Option<String>,
     },
 }
 
@@ -833,6 +859,20 @@ fn dispatch(cli: Cli) -> ExitCode {
                 disk_gb,
             )
         })()),
+        #[cfg(target_os = "linux")]
+        Commands::Bootstrap { action } => match action {
+            BootstrapAction::Operator {
+                operator_name,
+                request_id,
+                secret_out,
+                api_url,
+            } => handle_result(o3k::bootstrap_cli::bootstrap_operator(
+                &operator_name,
+                &request_id,
+                &secret_out,
+                api_url.as_deref(),
+            )),
+        },
         Commands::EnrollmentCredential { action } => match action {
             EnrollmentCredentialAction::Create {
                 agent_id,
