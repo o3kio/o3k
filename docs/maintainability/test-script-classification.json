@@ -111,6 +111,10 @@
       "basis": "workflow:.github/workflows/real-host-validation.yml"
     },
     {
+      "path": "scripts/maintainability-inventory.py",
+      "basis": "referenced-by:tests/maintainability-inventory.py"
+    },
+    {
       "path": "scripts/microceph-testlab-profile.sh",
       "basis": "workflow:.github/workflows/real-ceph-rbd-guest.yml"
     },
@@ -1191,10 +1195,6 @@
     "scripts/fabric_v3_acceptance_status.py": {
       "classification": "evidence-only",
       "reason": "Retained evidence/campaign validation helper; not referenced by active CI."
-    },
-    "scripts/maintainability-inventory.py": {
-      "classification": "evidence-only",
-      "reason": "Manual maintainability inventory/report generator documented in docs/maintainability; not directly invoked by an active CI workflow (the guard only prints its invocation hint, and CI runs the regression wrapper tests/maintainability-inventory.py)."
     },
     "scripts/p11-geneve-overlap-prototype.sh": {
       "classification": "historical",

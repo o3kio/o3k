@@ -44,12 +44,6 @@ BLOCKQUOTE_PREFIX_RE = re.compile(r"^(?:[ \t]{0,3}>[ \t]?)+")
 FENCE_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
 HEADING_RE = re.compile(r"^[ ]{0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
 DEFINITION_RE = re.compile(r"^[ ]{0,3}\[([^\]]+)\]:[ \t]*(.*)$")
-HTML_TAG_RE = re.compile(r"<[A-Za-z][^>]*>")
-HTML_ATTR_RE = re.compile(
-    r"""([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*"""
-    r"""(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"""
-)
-HTML_COMMENT_RE = re.compile(r"<!--.*?-->")
 
 
 def strip_blockquote_prefix(line: str) -> str:
@@ -92,21 +86,93 @@ def blank_inline_code(line: str) -> str:
     return INLINE_CODE_RE.sub(lambda match: " " * len(match.group(0)), line)
 
 
-def iter_html_attributes(line: str):
-    """Yield ``(attribute_name, value)`` for attributes inside HTML tags."""
-    visible = HTML_COMMENT_RE.sub(
-        lambda match: " " * len(match.group(0)), line
-    )
-    for tag_match in HTML_TAG_RE.finditer(visible):
-        tag = tag_match.group(0)
-        for attr_match in HTML_ATTR_RE.finditer(tag):
-            name = attr_match.group(1).lower()
-            value = next(
-                group
-                for group in attr_match.groups()[1:]
-                if group is not None
-            )
+def iter_html_tags(text: str):
+    """Yield ``(start_index, tag)`` for HTML tags, quote-aware."""
+    index = 0
+    length = len(text)
+    while index < length:
+        if text.startswith("<!--", index):
+            end = text.find("-->", index + 4)
+            if end == -1:
+                return
+            index = end + 3
+            continue
+        if (
+            text[index] == "<"
+            and index + 1 < length
+            and text[index + 1].isascii()
+            and text[index + 1].isalpha()
+        ):
+            quote: str | None = None
+            cursor = index + 1
+            while cursor < length:
+                char = text[cursor]
+                if quote is not None:
+                    if char == quote:
+                        quote = None
+                    cursor += 1
+                    continue
+                if char in {'"', "'"}:
+                    quote = char
+                    cursor += 1
+                    continue
+                if char == ">":
+                    yield index, text[index:cursor + 1]
+                    index = cursor + 1
+                    break
+                cursor += 1
+            else:
+                return
+            continue
+        index += 1
+
+
+def iter_tag_attributes(tag: str):
+    """Yield ``(attribute_name, value)`` from a single HTML tag."""
+    index = 1
+    length = len(tag)
+    while index < length and tag[index] not in " \t\r\n/>":
+        index += 1
+    while index < length - 1:
+        while index < length and tag[index] in " \t\r\n/":
+            index += 1
+        if index >= length - 1 or tag[index] == ">":
+            return
+        name_start = index
+        while index < length and tag[index] not in " \t\r\n=/>":
+            index += 1
+        name = tag[name_start:index].lower()
+        while index < length and tag[index] in " \t\r\n":
+            index += 1
+        if index >= length or tag[index] != "=":
+            continue
+        index += 1
+        while index < length and tag[index] in " \t\r\n":
+            index += 1
+        if index < length and tag[index] in {'"', "'"}:
+            quote = tag[index]
+            index += 1
+            value_start = index
+            while index < length and tag[index] != quote:
+                index += 1
+            value = tag[value_start:index]
+            if index < length:
+                index += 1
+        else:
+            value_start = index
+            while index < length and tag[index] not in " \t\r\n>":
+                index += 1
+            value = tag[value_start:index]
+        if name:
             yield name, value
+
+
+def iter_html_attributes(text: str):
+    """Yield ``(line_number, attribute_name, value)`` for HTML tags."""
+    for start, tag in iter_html_tags(text):
+        line_number = text.count("\n", 0, start) + 1
+        for name, value in iter_tag_attributes(tag):
+            yield line_number, name, value
 
 
 def heading_plain_text(raw: str) -> str:
@@ -116,8 +182,7 @@ def heading_plain_text(raw: str) -> str:
         lambda match: match.group(2).strip(),
         text,
     )
-    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"!?\[([^\]]*)\]\[[^\]]*\]", r"\1", text)
+    text = simplify_markdown_links(text)
     text = re.sub(r"<[^>]+>", "", text)
     text = html.unescape(text)
     text = re.sub(r"~~(.*?)~~", r"\1", text)
@@ -143,12 +208,17 @@ def markdown_anchors(path: pathlib.Path) -> set[str]:
     anchors: set[str] = set()
     heading_slugs: set[str] = set()
     slug_counts: dict[str, int] = {}
-    for _, line, in_fence in iter_visible_lines(text):
+    lines = list(iter_visible_lines(text))
+    visible_text = "\n".join(
+        "" if in_fence else blank_inline_code(line)
+        for _, line, in_fence in lines
+    )
+    for _, attribute, value in iter_html_attributes(visible_text):
+        if attribute in {"id", "name"} and value:
+            anchors.add(value)
+    for _, line, in_fence in lines:
         if in_fence:
             continue
-        for attribute, value in iter_html_attributes(line):
-            if attribute in {"id", "name"} and value:
-                anchors.add(value)
         heading = HEADING_RE.match(line)
         if not heading:
             continue
@@ -337,41 +407,97 @@ def parse_inline_destination(
     return None
 
 
+def simplify_markdown_links(text: str) -> str:
+    """Replace Markdown links/images with their display labels."""
+    output: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char == "\\" and index + 1 < length:
+            output.append(text[index + 1])
+            index += 2
+            continue
+        if char == "!" and index + 1 < length and text[index + 1] == "[":
+            open_index = index + 1
+        elif char == "[":
+            open_index = index
+        else:
+            output.append(char)
+            index += 1
+            continue
+        close_index = find_matching_bracket(text, open_index)
+        if close_index is None:
+            output.append(char)
+            index += 1
+            continue
+        after = close_index + 1
+        label = simplify_markdown_links(text[open_index + 1:close_index])
+        if after < length and text[after] == "(":
+            parsed = parse_inline_destination(text, after + 1)
+            if parsed is not None:
+                _, end_index = parsed
+                output.append(label)
+                index = end_index
+                continue
+        if after < length and text[after] == "[":
+            second_close = find_matching_bracket(text, after)
+            if second_close is not None:
+                output.append(label)
+                index = second_close + 1
+                continue
+        output.append(char)
+        index += 1
+    return "".join(output)
+
+
 def find_inline_destinations(line: str) -> list[str]:
     """Return destinations of inline Markdown links/images on a line."""
     destinations: list[str] = []
     index = 0
-    while index < len(line):
-        if (
-            line[index] == "!"
-            and index + 1 < len(line)
-            and line[index + 1] == "["
-        ):
+    length = len(line)
+    while index < length:
+        char = line[index]
+        if char == "\\" and index + 1 < length:
+            index += 2
+            continue
+        if char == "!" and index + 1 < length and line[index + 1] == "[":
             open_index = index + 1
-        elif line[index] == "[":
+        elif char == "[":
             open_index = index
         else:
             index += 1
             continue
         close_index = find_matching_bracket(line, open_index)
         if close_index is None:
-            index += 1
+            index = open_index + 1
             continue
         after = close_index + 1
-        if after < len(line) and line[after] == "(":
+        if after < length and line[after] == "(":
             parsed = parse_inline_destination(line, after + 1)
             if parsed is not None:
                 destination, end_index = parsed
                 destinations.append(destination)
+                destinations.extend(
+                    find_inline_destinations(line[open_index + 1:close_index])
+                )
                 index = end_index
                 continue
-            index = close_index + 1
+            index = open_index + 1
             continue
-        if after < len(line) and line[after] == "[":
+        if after < length and line[after] == "[":
             second_close = find_matching_bracket(line, after)
             if second_close is not None:
+                destinations.extend(
+                    find_inline_destinations(line[open_index + 1:close_index])
+                )
                 index = second_close + 1
                 continue
+            index = open_index + 1
+            continue
+        destinations.extend(
+            find_inline_destinations(line[open_index + 1:close_index])
+        )
         index = close_index + 1
     return destinations
 
@@ -379,7 +505,8 @@ def find_inline_destinations(line: str) -> list[str]:
 def iter_markdown_files(root: pathlib.Path) -> list[pathlib.Path]:
     files: list[pathlib.Path] = []
     for path in root.rglob("*.md"):
-        if any(part in EXCLUDED_DIRS for part in path.parts):
+        relative = path.relative_to(root)
+        if any(part in EXCLUDED_DIRS for part in relative.parts):
             continue
         if path.is_file():
             files.append(path)
@@ -464,6 +591,9 @@ def check_repository(root: pathlib.Path) -> list[str]:
             definition = DEFINITION_RE.match(line)
             if not definition:
                 continue
+            if definition.group(1).startswith("^"):
+                # Footnote definition, not a Markdown link reference definition.
+                continue
             destination = parse_definition_destination(
                 definition.group(2)
             )
@@ -491,16 +621,20 @@ def check_repository(root: pathlib.Path) -> list[str]:
                     anchor_cache,
                     errors,
                 )
-            for attribute, value in iter_html_attributes(visible):
-                if attribute in {"href", "src"}:
-                    check_destination(
-                        root,
-                        md_file,
-                        line_number,
-                        value,
-                        anchor_cache,
-                        errors,
-                    )
+        visible_text = "\n".join(
+            "" if in_fence else blank_inline_code(line)
+            for _, line, in_fence in lines
+        )
+        for line_number, attribute, value in iter_html_attributes(visible_text):
+            if attribute in {"href", "src"}:
+                check_destination(
+                    root,
+                    md_file,
+                    line_number,
+                    value,
+                    anchor_cache,
+                    errors,
+                )
     return errors
 
 
@@ -516,6 +650,7 @@ def run_self_test() -> None:
             "## Duplicate\n\n"
             "## Duplicate\n\n"
             "## API: `Foo` & Bar\n\n"
+            "## See [link](path(1).md)\n\n"
             "<a id=\"explicit-anchor\"></a>\n",
             encoding="utf-8",
         )
@@ -548,14 +683,21 @@ def run_self_test() -> None:
             "[Github duplicate](spec.md#duplicate-1)\n"
             "[Github punctuation](spec.md#api-foo--bar)\n"
             "[Github underscore](spec.md#foo_bar)\n"
+            "[Balanced heading link](spec.md#see-link)\n"
+            "[![Nested valid image](nested/image.md)](spec.md)\n"
+            "\\[Escaped bracket is not a link](missing-escaped.md)\n"
             "<a href=\"spec.md#a-section\">HTML anchor</a>\n"
-            "<img src=\"nested/image.md\" alt=\"HTML image\">\n\n"
+            "<img src=\"nested/image.md\" alt=\"HTML image\">\n"
+            "<a title=\"x > y\" href=\"spec.md#a-section\">HTML title greater-than</a>\n"
+            "<a\n href=\"spec.md#a-section\">HTML multiline</a>\n\n"
             "[ref-label]: spec.md#a-section\n"
             "[collapsed]: nested/image.md \"Collapsed title\"\n"
             "[shortcut]: <nested dir/space.md> 'Space title'\n"
             "[img-ref]: nested/image.md\n"
             "[unused-ref]: spec.md#explicit-anchor\n"
-            "[Literal][undefined-label] is not a defined reference.\n\n"
+            "[Literal][undefined-label] is not a defined reference.\n"
+            "Footnote reference.[^footnote]\n\n"
+            "[^footnote]: This is a footnote.\n\n"
             "```md\n[Ignored](missing.md)\n```\n\n"
             "> ```md\n> [Ignored blockquote](missing-blockquote.md)\n> ```\n\n"
             "Inline `[Ignored](missing-inline.md)` and "
@@ -601,6 +743,15 @@ def run_self_test() -> None:
             "non-GitHub case-insensitive anchor": (
                 "[Case](spec.md#A-Section)\n"
             ),
+            "nested image link missing inner destination": (
+                "[![alt](missing-nested.png)](spec.md)\n"
+            ),
+            "HTML href after quoted greater-than": (
+                "<a title=\"x > y\" href=\"missing-html-after-gt.md\">Broken</a>\n"
+            ),
+            "multiline HTML href": (
+                "<a\n href=\"missing-html-multiline.md\">Broken</a>\n"
+            ),
         }
         for label, body in cases.items():
             (root / "docs" / "broken.md").write_text(
@@ -609,6 +760,22 @@ def run_self_test() -> None:
             errors = check_repository(root)
             assert errors, f"self-test failed to reject {label}"
         (root / "docs" / "broken.md").unlink()
+
+        # A repository root nested below an excluded directory name must still
+        # be scanned; only paths relative to the root are excluded.
+        for excluded_parent in ("target", ".worktrees"):
+            nested_root = root / excluded_parent / "nested-repo"
+            (nested_root / "docs").mkdir(parents=True)
+            (nested_root / "docs" / "broken.md").write_text(
+                "# Broken\n\n[Missing](missing.md)\n", encoding="utf-8"
+            )
+            nested_files = iter_markdown_files(nested_root)
+            assert nested_files, (
+                f"nested root under {excluded_parent} produced no Markdown files"
+            )
+            assert check_repository(nested_root), (
+                f"nested root under {excluded_parent} failed to detect broken link"
+            )
     print("Markdown link checker self-test passed.")
 
 
