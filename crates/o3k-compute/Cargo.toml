@@ -15,6 +15,7 @@ chrono.workspace = true
 o3k-config-drive = { path = "../o3k-config-drive" }
 o3k-domain = { path = "../o3k-domain" }
 o3k-kernel = { path = "../o3k-kernel" }
+o3k-metrics = { path = "../o3k-metrics" }
 o3k-provider = { path = "../o3k-provider" }
 o3k-placement = { path = "../o3k-placement" }
 o3k-scheduler = { path = "../o3k-scheduler" }

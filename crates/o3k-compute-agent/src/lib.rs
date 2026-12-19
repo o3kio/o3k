@@ -173,6 +173,13 @@ pub struct NodeRegistry {
     owned_tasks_drain_failed: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// Bounded compute-agent session counts exposed as process metrics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentSessionCounts {
+    pub registered_nodes: usize,
+    pub active_connections: usize,
+}
+
 struct NodeEpochLease {
     _epoch: tokio::sync::OwnedRwLockReadGuard<()>,
 }
@@ -348,6 +355,17 @@ impl NodeRegistry {
 
     pub async fn all(&self) -> Vec<NodeSnapshot> {
         self.nodes.read().await.values().cloned().collect()
+    }
+
+    /// Returns bounded counts of registered agent nodes and active control
+    /// connections for process metrics. Agent identities are never exposed.
+    pub async fn session_counts(&self) -> AgentSessionCounts {
+        let registered_nodes = self.nodes.read().await.len();
+        let active_connections = self.connections.read().await.len();
+        AgentSessionCounts {
+            registered_nodes,
+            active_connections,
+        }
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<ProviderAgentEvent> {

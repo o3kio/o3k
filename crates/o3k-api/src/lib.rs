@@ -156,6 +156,9 @@ pub struct AppState {
     /// the same allocation interval instead of leaking an open one.
     metering_observer: Option<Arc<dyn o3k_kernel::LifecycleMeteringObserver>>,
     backup_admission: backup_admission::BackupAdmission,
+    /// Optional bounded process metrics registry. When `None`, HTTP metrics
+    /// are not recorded and requests behave identically to before.
+    metrics: Option<Arc<o3k_metrics::Metrics>>,
 }
 
 impl Default for AppState {
@@ -187,6 +190,7 @@ impl Default for AppState {
             native_api: None,
             metering_observer: None,
             backup_admission: backup_admission::BackupAdmission::default(),
+            metrics: None,
         }
     }
 }
@@ -498,6 +502,14 @@ impl AppState {
         observer: Arc<dyn o3k_kernel::LifecycleMeteringObserver>,
     ) -> Self {
         self.metering_observer = Some(observer);
+        self
+    }
+
+    /// Installs the shared bounded process metrics registry used by the HTTP
+    /// request middleware.
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: Arc<o3k_metrics::Metrics>) -> Self {
+        self.metrics = Some(metrics);
         self
     }
 
@@ -864,6 +876,7 @@ pub fn router_with_state(state: AppState) -> Router {
             post(o3k_native_api::resource::action),
         );
     }
+    let metrics_state = state.clone();
     router
         .layer(axum::middleware::from_fn_with_state(
             admission_state,
@@ -871,7 +884,48 @@ pub fn router_with_state(state: AppState) -> Router {
         ))
         .layer(axum::middleware::from_fn(compatibility_trace_middleware))
         .layer(axum::middleware::from_fn(microversion_middleware))
+        .layer(axum::middleware::from_fn_with_state(
+            metrics_state,
+            http_metrics_middleware,
+        ))
         .with_state(state)
+}
+
+fn bounded_method(method: &axum::http::Method) -> &'static str {
+    match *method {
+        axum::http::Method::GET => "GET",
+        axum::http::Method::POST => "POST",
+        axum::http::Method::PUT => "PUT",
+        axum::http::Method::DELETE => "DELETE",
+        axum::http::Method::HEAD => "HEAD",
+        axum::http::Method::PATCH => "PATCH",
+        axum::http::Method::OPTIONS => "OPTIONS",
+        _ => "OTHER",
+    }
+}
+
+/// Records bounded HTTP request count and duration using only the matched
+/// route template, fixed method vocabulary, and numeric status code. Raw URI
+/// paths, query strings, headers, project IDs, and resource IDs never become
+/// labels.
+async fn http_metrics_middleware(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(metrics) = state.metrics.clone() else {
+        return next.run(request).await;
+    };
+    let method = bounded_method(request.method());
+    let route = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map_or_else(|| "unmatched".to_owned(), |path| path.as_str().to_owned());
+    let started = std::time::Instant::now();
+    let response = next.run(request).await;
+    let status = response.status().as_u16().to_string();
+    metrics.record_http_request("o3kd", method, &route, &status, started.elapsed());
+    response
 }
 
 async fn backup_admission_middleware(
@@ -1052,6 +1106,57 @@ mod backup_admission_tests {
                 .await
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn http_metrics_use_route_templates_and_never_raw_paths_or_secrets() {
+        let metrics = std::sync::Arc::new(o3k_metrics::Metrics::new());
+        let state = AppState::new().with_metrics(metrics.clone());
+        let router = router_with_state(state);
+        let secret = "super-secret-token-value";
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/healthz")
+                    .header("authorization", format!("Bearer {secret}"))
+                    .body(Body::empty())
+                    .expect("build request"),
+            )
+            .await
+            .expect("serve health request");
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+
+        let raw_path = format!("/not-a-route/project-secret-123/{secret}");
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .uri(&raw_path)
+                    .header("authorization", format!("Bearer {secret}"))
+                    .body(Body::empty())
+                    .expect("build request"),
+            )
+            .await
+            .expect("serve unmatched request");
+        assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+
+        let rendered = metrics.render();
+        assert!(
+            rendered.contains(
+                "o3k_http_requests_total{method=\"GET\",route=\"/healthz\",service=\"o3kd\",status=\"200\"} 1"
+            ),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "o3k_http_requests_total{method=\"GET\",route=\"unmatched\",service=\"o3kd\",status=\"404\"} 1"
+            ),
+            "{rendered}"
+        );
+        assert!(!rendered.contains(secret));
+        assert!(!rendered.contains("project-secret-123"));
+        assert!(!rendered.contains("/not-a-route/project-secret-123"));
     }
 
     #[tokio::test]

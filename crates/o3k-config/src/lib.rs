@@ -91,6 +91,10 @@ pub enum ConfigError {
     InvalidListenAddress,
     #[error("compute control address is invalid")]
     InvalidComputeControlAddress,
+    #[error("metrics listen address is invalid")]
+    InvalidMetricsListenAddress,
+    #[error("metrics listen address must bind to loopback")]
+    MetricsListenAddressMustBeLoopback,
     #[error("compute TLS requires server certificate, private key, and client CA together")]
     IncompleteComputeTls,
     #[error("compute TLS requires at least one authorized agent fingerprint")]
@@ -161,6 +165,7 @@ struct PartialConfig {
     token_signing_key: Option<String>,
     token_verification_keys: Option<Vec<String>>,
     compute_control_addr: Option<String>,
+    metrics_listen_addr: Option<String>,
     compute_server_certificate: Option<String>,
     compute_server_private_key: Option<String>,
     compute_client_ca: Option<String>,
@@ -190,6 +195,7 @@ struct FileConfig {
     token_signing_key: Option<String>,
     token_verification_keys: Option<Vec<String>>,
     compute_control_addr: Option<String>,
+    metrics_listen_addr: Option<String>,
     compute_server_certificate: Option<String>,
     compute_server_private_key: Option<String>,
     compute_client_ca: Option<String>,
@@ -219,6 +225,7 @@ impl From<FileConfig> for PartialConfig {
             token_signing_key: file.token_signing_key,
             token_verification_keys: file.token_verification_keys,
             compute_control_addr: file.compute_control_addr,
+            metrics_listen_addr: file.metrics_listen_addr,
             compute_server_certificate: file.compute_server_certificate,
             compute_server_private_key: file.compute_server_private_key,
             compute_client_ca: file.compute_client_ca,
@@ -296,6 +303,9 @@ impl PartialConfig {
         if other.compute_control_addr.is_some() {
             self.compute_control_addr = other.compute_control_addr;
         }
+        if other.metrics_listen_addr.is_some() {
+            self.metrics_listen_addr = other.metrics_listen_addr;
+        }
         if other.compute_server_certificate.is_some() {
             self.compute_server_certificate = other.compute_server_certificate;
         }
@@ -337,6 +347,7 @@ impl PartialConfig {
             token_signing_key: value_from_env(environment, "O3K_TOKEN_SIGNING_KEY"),
             token_verification_keys: list_from_env(environment, "O3K_TOKEN_VERIFICATION_KEYS"),
             compute_control_addr: value_from_env(environment, "O3K_COMPUTE_CONTROL_ADDR"),
+            metrics_listen_addr: value_from_env(environment, "O3K_METRICS_LISTEN_ADDR"),
             compute_server_certificate: value_from_env(
                 environment,
                 "O3K_COMPUTE_SERVER_CERTIFICATE",
@@ -424,6 +435,9 @@ impl PartialConfig {
                 "--compute-control-addr" => {
                     result.compute_control_addr = Some(value("--compute-control-addr")?)
                 }
+                "--metrics-listen-addr" => {
+                    result.metrics_listen_addr = Some(value("--metrics-listen-addr")?)
+                }
                 "--compute-server-certificate" => {
                     result.compute_server_certificate = Some(value("--compute-server-certificate")?)
                 }
@@ -462,6 +476,18 @@ impl PartialConfig {
             .unwrap_or_else(|| DEFAULT_COMPUTE_CONTROL_ADDR.to_owned())
             .parse()
             .map_err(|_| ConfigError::InvalidComputeControlAddress)?;
+        let metrics_listen_addr = self
+            .metrics_listen_addr
+            .as_deref()
+            .map(|value| {
+                value
+                    .parse::<std::net::SocketAddr>()
+                    .map_err(|_| ConfigError::InvalidMetricsListenAddress)
+            })
+            .transpose()?;
+        if metrics_listen_addr.is_some_and(|address| !address.ip().is_loopback()) {
+            return Err(ConfigError::MetricsListenAddressMustBeLoopback);
+        }
         let data_dir = PathBuf::from(self.data_dir.unwrap_or_else(|| DEFAULT_DATA_DIR.to_owned()));
         if data_dir.as_os_str().is_empty() || data_dir == Path::new("/") {
             return Err(ConfigError::InvalidDataDirectory);
@@ -668,6 +694,7 @@ impl PartialConfig {
             cellhv_client_certificate: self.cellhv_client_certificate.map(PathBuf::from),
             cellhv_client_key: self.cellhv_client_key.map(PathBuf::from),
             compute_control_addr,
+            metrics_listen_addr,
             compute_server_certificate: self.compute_server_certificate.map(PathBuf::from),
             compute_server_private_key: self.compute_server_private_key.map(PathBuf::from),
             compute_client_ca: self.compute_client_ca.map(PathBuf::from),
@@ -1266,6 +1293,65 @@ mod tests {
         assert!(matches!(
             result,
             Err(ConfigError::InvalidTestlabBootstrapFlavors)
+        ));
+    }
+
+    #[test]
+    fn metrics_listener_is_disabled_by_default() -> Result<(), Box<dyn std::error::Error>> {
+        let config = Config::from_sources(["o3kd".to_owned()], Vec::new())?;
+        assert!(config.metrics_listen_addr.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn metrics_listener_accepts_loopback_from_env_and_cli() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let from_env = Config::from_sources(
+            ["o3kd".to_owned()],
+            env(&[("O3K_METRICS_LISTEN_ADDR", "127.0.0.1:9095")]),
+        )?;
+        assert_eq!(
+            from_env
+                .metrics_listen_addr
+                .map(|address| address.to_string()),
+            Some("127.0.0.1:9095".to_owned())
+        );
+        let from_cli = Config::from_sources(
+            [
+                "o3kd".to_owned(),
+                "--metrics-listen-addr=[::1]:9096".to_owned(),
+            ],
+            Vec::new(),
+        )?;
+        assert_eq!(
+            from_cli
+                .metrics_listen_addr
+                .map(|address| address.to_string()),
+            Some("[::1]:9096".to_owned())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn metrics_listener_rejects_non_loopback_and_invalid_addresses() {
+        let non_loopback = Config::from_sources(
+            [
+                "o3kd".to_owned(),
+                "--metrics-listen-addr=0.0.0.0:9095".to_owned(),
+            ],
+            Vec::new(),
+        );
+        assert!(matches!(
+            non_loopback,
+            Err(ConfigError::MetricsListenAddressMustBeLoopback)
+        ));
+        let invalid = Config::from_sources(
+            ["o3kd".to_owned()],
+            env(&[("O3K_METRICS_LISTEN_ADDR", "not-an-address")]),
+        );
+        assert!(matches!(
+            invalid,
+            Err(ConfigError::InvalidMetricsListenAddress)
         ));
     }
 }

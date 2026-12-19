@@ -53,6 +53,46 @@ impl ComputeService {
             bootstrap_flavors: Vec::new(),
             metering: None,
             coordination: None,
+            metrics: None,
+        }
+    }
+
+    /// Installs the bounded process-metrics registry used to observe
+    /// reconciler loop passes and work-lease outcomes.
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: o3k_metrics::Metrics) -> Self {
+        self.metrics = Some(metrics);
+        self
+    }
+
+    fn record_lease_acquire(&self, kind: &'static str, outcome: &'static str) {
+        if let Some(metrics) = &self.metrics {
+            metrics.record_lease_acquisition("o3k-compute", kind, outcome);
+        }
+    }
+
+    fn record_lease_loss(&self, kind: &'static str, reason: &'static str) {
+        if let Some(metrics) = &self.metrics {
+            metrics.record_lease_loss("o3k-compute", kind, reason);
+        }
+    }
+
+    async fn release_coordination_lease(
+        &self,
+        coordination: &Arc<dyn o3k_store::CoordinationRepository>,
+        work_key: &str,
+        controller_id: &o3k_store::ControllerId,
+        controller_epoch: &o3k_store::ControllerEpoch,
+        fencing_token: o3k_store::FencingToken,
+        kind: &'static str,
+    ) {
+        match coordination
+            .release_work_lease(work_key, controller_id, controller_epoch, fencing_token)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => self.record_lease_loss(kind, "release_not_held"),
+            Err(_) => self.record_lease_loss(kind, "release_error"),
         }
     }
 
@@ -926,11 +966,18 @@ impl ComputeService {
     /// production caller for `AttachmentOrchestrator::reconcile`.
     pub fn spawn_attachment_reconciler(&self, interval_secs: u64) -> tokio::task::JoinHandle<()> {
         let service = self.clone();
+        if let Some(metrics) = &service.metrics {
+            metrics.init_reconciler("o3k-compute", "attachment");
+        }
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
             interval.tick().await;
             loop {
+                let wait_started = std::time::Instant::now();
                 interval.tick().await;
+                let lag = wait_started.elapsed();
+                let pass_started = std::time::Instant::now();
+                let mut success = true;
                 if let Some((coordination, controller_id, controller_epoch)) = &service.coordination
                 {
                     let work_key = "reconcile:volume_attachments";
@@ -945,30 +992,47 @@ impl ComputeService {
                         .await
                     {
                         Ok(o3k_store::LeaseAcquireOutcome::Acquired { lease }) => {
+                            service.record_lease_acquire("attachment_reconcile", "acquired");
                             if let Err(error) = service.attachment_orchestrator().reconcile().await
                             {
+                                success = false;
                                 tracing::warn!(%error, "attachment reconcile pass failed");
                             }
-                            let _ = coordination
-                                .release_work_lease(
+                            service
+                                .release_coordination_lease(
+                                    coordination,
                                     work_key,
                                     controller_id,
                                     controller_epoch,
                                     lease.fencing_token,
+                                    "attachment_reconcile",
                                 )
                                 .await;
                         }
                         Ok(o3k_store::LeaseAcquireOutcome::Busy { .. }) => {
+                            service.record_lease_acquire("attachment_reconcile", "busy");
                             tracing::debug!(
                                 "attachment reconcile is currently leased by another controller; skipping"
                             );
                         }
                         Err(error) => {
+                            success = false;
+                            service.record_lease_acquire("attachment_reconcile", "error");
                             tracing::warn!(%error, "failed to acquire attachment reconcile lease");
                         }
                     }
                 } else if let Err(error) = service.attachment_orchestrator().reconcile().await {
+                    success = false;
                     tracing::warn!(%error, "attachment reconcile pass failed");
+                }
+                if let Some(metrics) = &service.metrics {
+                    metrics.record_reconciler_run(
+                        "o3k-compute",
+                        "attachment",
+                        if success { "success" } else { "error" },
+                        pass_started.elapsed(),
+                        lag,
+                    );
                 }
             }
         })
@@ -990,14 +1054,33 @@ impl ComputeService {
         interval_secs: u64,
     ) -> tokio::task::JoinHandle<()> {
         let service = self.clone();
+        if let Some(metrics) = &service.metrics {
+            metrics.init_reconciler("o3k-compute", "create_convergence");
+        }
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
             interval.tick().await;
             loop {
+                let wait_started = std::time::Instant::now();
                 interval.tick().await;
+                let lag = wait_started.elapsed();
+                let pass_started = std::time::Instant::now();
                 tracing::debug!("create convergence sweep tick");
-                if let Err(error) = service.drive_all_create_convergence().await {
-                    tracing::warn!(%error, "create convergence reconcile pass failed");
+                let success = match service.drive_all_create_convergence().await {
+                    Ok(()) => true,
+                    Err(error) => {
+                        tracing::warn!(%error, "create convergence reconcile pass failed");
+                        false
+                    }
+                };
+                if let Some(metrics) = &service.metrics {
+                    metrics.record_reconciler_run(
+                        "o3k-compute",
+                        "create_convergence",
+                        if success { "success" } else { "error" },
+                        pass_started.elapsed(),
+                        lag,
+                    );
                 }
             }
         })
@@ -1027,23 +1110,27 @@ impl ComputeService {
                     .await
                 {
                     Ok(o3k_store::LeaseAcquireOutcome::Acquired { lease }) => {
+                        self.record_lease_acquire("create_convergence", "acquired");
                         self.drive_create_convergence(&resource).await;
-                        let _ = coordination
-                            .release_work_lease(
-                                &work_key,
-                                controller_id,
-                                controller_epoch,
-                                lease.fencing_token,
-                            )
-                            .await;
+                        self.release_coordination_lease(
+                            coordination,
+                            &work_key,
+                            controller_id,
+                            controller_epoch,
+                            lease.fencing_token,
+                            "create_convergence",
+                        )
+                        .await;
                     }
                     Ok(o3k_store::LeaseAcquireOutcome::Busy { .. }) => {
+                        self.record_lease_acquire("create_convergence", "busy");
                         tracing::debug!(
                             resource_id = %resource.id,
                             "create convergence is currently leased by another controller; skipping"
                         );
                     }
                     Err(error) => {
+                        self.record_lease_acquire("create_convergence", "error");
                         tracing::warn!(
                             resource_id = %resource.id,
                             %error,
@@ -1087,13 +1174,32 @@ impl ComputeService {
         interval_secs: u64,
     ) -> tokio::task::JoinHandle<()> {
         let service = self.clone();
+        if let Some(metrics) = &service.metrics {
+            metrics.init_reconciler("o3k-compute", "lifecycle_convergence");
+        }
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
             interval.tick().await;
             loop {
+                let wait_started = std::time::Instant::now();
                 interval.tick().await;
-                if let Err(error) = service.drive_all_lifecycle_convergence().await {
-                    tracing::warn!(%error, "lifecycle convergence reconcile pass failed");
+                let lag = wait_started.elapsed();
+                let pass_started = std::time::Instant::now();
+                let success = match service.drive_all_lifecycle_convergence().await {
+                    Ok(()) => true,
+                    Err(error) => {
+                        tracing::warn!(%error, "lifecycle convergence reconcile pass failed");
+                        false
+                    }
+                };
+                if let Some(metrics) = &service.metrics {
+                    metrics.record_reconciler_run(
+                        "o3k-compute",
+                        "lifecycle_convergence",
+                        if success { "success" } else { "error" },
+                        pass_started.elapsed(),
+                        lag,
+                    );
                 }
             }
         })
@@ -1111,13 +1217,19 @@ impl ComputeService {
     ) -> tokio::task::JoinHandle<()> {
         let service = self.clone();
         let interval_secs = interval_secs.max(1);
+        if let Some(metrics) = &service.metrics {
+            metrics.init_reconciler("o3k-compute", "orphan_endpoint");
+        }
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
             // Do not run synchronously during startup; the first opportunity
             // is one complete cadence after the controller is ready.
             interval.tick().await;
             loop {
+                let wait_started = std::time::Instant::now();
                 interval.tick().await;
+                let lag = wait_started.elapsed();
+                let pass_started = std::time::Instant::now();
                 tracing::debug!(
                     event = "orphan_repair_tick",
                     work_key = "server-endpoint-orphan-repair",
@@ -1125,11 +1237,24 @@ impl ComputeService {
                     lease_ttl_secs = ORPHAN_REPAIR_LEASE_TTL_SECS,
                     "orphan endpoint repair scheduler tick"
                 );
-                if let Err(error) = service.run_orphan_repair_pass().await {
-                    tracing::warn!(
-                        event = "orphan_repair_pass_failed",
-                        error = %error,
-                        "server-owned endpoint orphan repair pass failed"
+                let success = match service.run_orphan_repair_pass().await {
+                    Ok(()) => true,
+                    Err(error) => {
+                        tracing::warn!(
+                            event = "orphan_repair_pass_failed",
+                            error = %error,
+                            "server-owned endpoint orphan repair pass failed"
+                        );
+                        false
+                    }
+                };
+                if let Some(metrics) = &service.metrics {
+                    metrics.record_reconciler_run(
+                        "o3k-compute",
+                        "orphan_endpoint",
+                        if success { "success" } else { "error" },
+                        pass_started.elapsed(),
+                        lag,
                     );
                 }
             }
@@ -1175,6 +1300,7 @@ impl ComputeService {
                     .await
                 {
                     Ok(o3k_store::LeaseAcquireOutcome::Acquired { lease }) => {
+                        self.record_lease_acquire("lifecycle_operation", "acquired");
                         if let Err(error) =
                             self.journal.reconcile_lifecycle_once(operation.id).await
                         {
@@ -1185,22 +1311,25 @@ impl ComputeService {
                                 "server lifecycle convergence pass failed; server state is unchanged"
                             );
                         }
-                        let _ = coordination
-                            .release_work_lease(
-                                &work_key,
-                                controller_id,
-                                controller_epoch,
-                                lease.fencing_token,
-                            )
-                            .await;
+                        self.release_coordination_lease(
+                            coordination,
+                            &work_key,
+                            controller_id,
+                            controller_epoch,
+                            lease.fencing_token,
+                            "lifecycle_operation",
+                        )
+                        .await;
                     }
                     Ok(o3k_store::LeaseAcquireOutcome::Busy { .. }) => {
+                        self.record_lease_acquire("lifecycle_operation", "busy");
                         tracing::debug!(
                             operation_id = %operation.id,
                             "lifecycle operation is currently leased by another controller; skipping"
                         );
                     }
                     Err(error) => {
+                        self.record_lease_acquire("lifecycle_operation", "error");
                         tracing::warn!(
                             operation_id = %operation.id,
                             %error,
@@ -1258,6 +1387,7 @@ impl ComputeService {
                 .await
             {
                 Ok(o3k_store::LeaseAcquireOutcome::Acquired { lease }) => {
+                    self.record_lease_acquire("orphan_repair", "acquired");
                     tracing::info!(
                         event = "orphan_repair_lease_acquired",
                         work_key,
@@ -1282,6 +1412,11 @@ impl ComputeService {
                             lease.fencing_token,
                         )
                         .await;
+                    match &released {
+                        Ok(true) => {}
+                        Ok(false) => self.record_lease_loss("orphan_repair", "release_not_held"),
+                        Err(_) => self.record_lease_loss("orphan_repair", "release_error"),
+                    }
                     tracing::debug!(
                         event = "orphan_repair_lease_released",
                         work_key,
@@ -1297,6 +1432,7 @@ impl ComputeService {
                     lease_created_at,
                     lease_until,
                 }) => {
+                    self.record_lease_acquire("orphan_repair", "busy");
                     tracing::info!(
                         event = "orphan_repair_lease_busy",
                         work_key,
@@ -1310,6 +1446,7 @@ impl ComputeService {
                     Ok(())
                 }
                 Err(error) => {
+                    self.record_lease_acquire("orphan_repair", "error");
                     tracing::warn!(
                         event = "orphan_repair_lease_error",
                         work_key,

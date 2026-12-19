@@ -410,6 +410,7 @@ pub(crate) struct NetworkLeaseTaskRegistry {
     admission_closed: Arc<Mutex<bool>>,
     active_leases: Arc<std::sync::atomic::AtomicUsize>,
     drain_lock: Arc<tokio::sync::Mutex<()>>,
+    metrics: Option<o3k_metrics::Metrics>,
 }
 
 struct NetworkLeaseAdmission {
@@ -485,6 +486,29 @@ impl Drop for NetworkDrainVerdict<'_> {
 }
 
 impl NetworkLeaseTaskRegistry {
+    pub(crate) fn with_metrics(mut self, metrics: o3k_metrics::Metrics) -> Self {
+        self.metrics = Some(metrics);
+        self
+    }
+
+    fn record_lease_acquire(&self, kind: &'static str, outcome: &'static str) {
+        if let Some(metrics) = &self.metrics {
+            metrics.record_lease_acquisition("o3kd", kind, outcome);
+        }
+    }
+
+    fn record_lease_loss(&self, kind: &'static str, reason: &'static str) {
+        if let Some(metrics) = &self.metrics {
+            metrics.record_lease_loss("o3kd", kind, reason);
+        }
+    }
+
+    fn record_fencing_rejection(&self, kind: &'static str, reason: &'static str) {
+        if let Some(metrics) = &self.metrics {
+            metrics.record_fencing_rejection("o3kd", kind, reason);
+        }
+    }
+
     fn admit(&self) -> Result<NetworkLeaseAdmission, String> {
         let closed = self
             .admission_closed
@@ -632,6 +656,7 @@ impl AgentControlLeaseGuard {
             let controller_id = controller_id.clone();
             let controller_epoch = controller_epoch.clone();
             let valid = valid.clone();
+            let renewal_metrics = tasks.metrics.clone();
             tokio::spawn(async move {
                 let mut interval = tokio::time::interval(NETWORK_AGENT_CONTROL_TTL / 3);
                 interval.tick().await;
@@ -652,6 +677,13 @@ impl AgentControlLeaseGuard {
                                 Ok(true) => {}
                                 Ok(false) | Err(_) => {
                                     valid.store(false, std::sync::atomic::Ordering::Release);
+                                    if let Some(metrics) = &renewal_metrics {
+                                        metrics.record_lease_loss(
+                                            "o3kd",
+                                            "agent_control",
+                                            "renewal_failed",
+                                        );
+                                    }
                                     break;
                                 }
                             }
@@ -691,6 +723,8 @@ impl AgentControlLeaseGuard {
         {
             self.valid
                 .store(false, std::sync::atomic::Ordering::Release);
+            self.tasks
+                .record_fencing_rejection("agent_control", "not_current");
             return Err(o3k_network::NetworkDispatchError::Unavailable);
         }
         Ok(())
@@ -701,6 +735,8 @@ impl AgentControlLeaseGuard {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         if self.renewal.stop_and_join(deadline).await.is_err() {
             self.tasks.mark_cleanup_failed();
+            self.tasks
+                .record_lease_loss("agent_control", "renewal_stop_failed");
             return Err(o3k_network::NetworkDispatchError::Unavailable);
         }
         let release = PendingNetworkLeaseRelease {
@@ -723,6 +759,8 @@ impl AgentControlLeaseGuard {
             }
             Err(_) => {
                 self.tasks.mark_cleanup_failed();
+                self.tasks
+                    .record_lease_loss("agent_control", "relinquish_failed");
                 Err(o3k_network::NetworkDispatchError::Unavailable)
             }
         }
@@ -769,14 +807,21 @@ impl RealmReconciliationLease {
                 FABRIC_REALM_LEASE_TTL,
             )
             .await
-            .map_err(|error| error.to_string())?
         {
-            o3k_store::LeaseAcquireOutcome::Acquired { lease } => lease,
-            o3k_store::LeaseAcquireOutcome::Busy { .. } => {
+            Ok(o3k_store::LeaseAcquireOutcome::Acquired { lease }) => {
+                tasks.record_lease_acquire("fabric_reconciliation", "acquired");
+                lease
+            }
+            Ok(o3k_store::LeaseAcquireOutcome::Busy { .. }) => {
+                tasks.record_lease_acquire("fabric_reconciliation", "busy");
                 admission.resolved = true;
                 return Err(format!(
                     "realm {realm_id} reconciliation is owned by another controller"
                 ));
+            }
+            Err(error) => {
+                tasks.record_lease_acquire("fabric_reconciliation", "error");
+                return Err(error.to_string());
             }
         };
         let valid = Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -788,6 +833,7 @@ impl RealmReconciliationLease {
             let work_key = work_key.clone();
             let valid = valid.clone();
             let token = lease.fencing_token;
+            let renewal_metrics = tasks.metrics.clone();
             tokio::spawn(async move {
                 let mut interval = tokio::time::interval(FABRIC_REALM_LEASE_RENEWAL);
                 interval.tick().await;
@@ -808,6 +854,13 @@ impl RealmReconciliationLease {
                                 Ok(true) => {}
                                 Ok(false) | Err(_) => {
                                     valid.store(false, std::sync::atomic::Ordering::Release);
+                                    if let Some(metrics) = &renewal_metrics {
+                                        metrics.record_lease_loss(
+                                            "o3kd",
+                                            "fabric_reconciliation",
+                                            "renewal_failed",
+                                        );
+                                    }
                                     break;
                                 }
                             }
@@ -834,6 +887,8 @@ impl RealmReconciliationLease {
 
     async fn assert_current(&self) -> Result<(), String> {
         if !self.valid.load(std::sync::atomic::Ordering::Acquire) {
+            self.tasks
+                .record_fencing_rejection("fabric_reconciliation", "lease_lost");
             return Err("Fabric realm reconciliation lease was lost".to_owned());
         }
         let renewed = self
@@ -850,6 +905,8 @@ impl RealmReconciliationLease {
         if !renewed {
             self.valid
                 .store(false, std::sync::atomic::Ordering::Release);
+            self.tasks
+                .record_fencing_rejection("fabric_reconciliation", "renewal_rejected");
             return Err("Fabric realm reconciliation lease was fenced".to_owned());
         }
         Ok(())
@@ -864,6 +921,8 @@ impl RealmReconciliationLease {
             .await
             .inspect_err(|_error| {
                 self.tasks.mark_cleanup_failed();
+                self.tasks
+                    .record_lease_loss("fabric_reconciliation", "renewal_stop_failed");
             })?;
         let release = PendingNetworkLeaseRelease {
             coordination: self.coordination.clone(),
@@ -885,6 +944,8 @@ impl RealmReconciliationLease {
             }
             Err(error) => {
                 self.tasks.mark_cleanup_failed();
+                self.tasks
+                    .record_lease_loss("fabric_reconciliation", "relinquish_failed");
                 Err(error)
             }
         }

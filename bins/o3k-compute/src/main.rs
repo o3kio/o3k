@@ -429,8 +429,19 @@ async fn readiness(State(state): State<HealthState>) -> impl IntoResponse {
 }
 
 async fn metrics(State(state): State<HealthState>) -> impl IntoResponse {
-    let ready = u8::from(state.agent.is_ready() && state.libvirt_ready);
-    (StatusCode::OK, format!("o3k_compute_ready {ready}\n"))
+    let ready = state.agent.is_ready() && state.libvirt_ready;
+    let metrics = o3k_metrics::Metrics::with_max_series(4);
+    metrics.set_gauge(
+        "o3k_compute_ready",
+        "Whether the compute execution runtime is locally ready (1) or not (0).",
+        if ready { 1.0 } else { 0.0 },
+        &[("service", "o3k-compute")],
+    );
+    (
+        StatusCode::OK,
+        [(axum::http::header::CONTENT_TYPE, o3k_metrics::CONTENT_TYPE)],
+        metrics.render(),
+    )
 }
 
 async fn shutdown_signal() {

@@ -654,6 +654,7 @@ pub(crate) struct LocalStorageFence {
     pub(crate) attempt: Arc<tokio::sync::Mutex<Option<StorageLeaseAttempt>>>,
     pub(crate) quiescing: Arc<AtomicBool>,
     pub(crate) fencing_token: Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) metrics: Option<o3k_metrics::Metrics>,
 }
 
 pub(crate) struct StorageLeaseAttempt {
@@ -697,6 +698,24 @@ impl LocalStorageFence {
         };
         Ok(())
     }
+
+    fn record_lease_acquire(&self, outcome: &'static str) {
+        if let Some(metrics) = &self.metrics {
+            metrics.record_lease_acquisition("o3kd", "storage_workflow", outcome);
+        }
+    }
+
+    fn record_lease_loss(&self, reason: &'static str) {
+        if let Some(metrics) = &self.metrics {
+            metrics.record_lease_loss("o3kd", "storage_workflow", reason);
+        }
+    }
+
+    fn record_fencing_rejection(&self, reason: &'static str) {
+        if let Some(metrics) = &self.metrics {
+            metrics.record_fencing_rejection("o3kd", "storage_workflow", reason);
+        }
+    }
 }
 
 #[async_trait]
@@ -706,17 +725,20 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
         controller_epoch: u64,
     ) -> Result<(), o3k_reconciler::storage_workflow::StorageWorkflowError> {
         if controller_epoch == 0 || controller_epoch != self.intent_epoch {
+            self.record_fencing_rejection("stale_epoch");
             return Err(
                 o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
             );
         }
         if self.quiescing.load(Ordering::Acquire) {
+            self.record_fencing_rejection("quiescing");
             return Err(
                 o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
             );
         }
         let mut attempt = self.attempt.lock().await;
         if attempt.is_some() || self.quiescing.load(Ordering::Acquire) {
+            self.record_fencing_rejection("attempt_in_use");
             return Err(
                 o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
             );
@@ -731,9 +753,11 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
             .write(true)
             .open(&self.execution_lock_path)
             .map_err(|_| {
+                self.record_fencing_rejection("execution_lock_unavailable");
                 o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence
             })?;
         flock(&execution_lock, FlockOperation::NonBlockingLockExclusive).map_err(|_| {
+            self.record_fencing_rejection("execution_lock_unavailable");
             o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence
         })?;
         *attempt = Some(StorageLeaseAttempt {
@@ -757,10 +781,15 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
             )
             .await
             .map_err(|_| {
+                self.record_lease_acquire("error");
                 o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence
             })? {
-            o3k_store::LeaseAcquireOutcome::Acquired { lease } => lease,
+            o3k_store::LeaseAcquireOutcome::Acquired { lease } => {
+                self.record_lease_acquire("acquired");
+                lease
+            }
             o3k_store::LeaseAcquireOutcome::Busy { .. } => {
+                self.record_lease_acquire("busy");
                 if let Some(current) = attempt.as_mut() {
                     current.release_confirmed = true;
                 }
@@ -780,6 +809,7 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
         if self.quiescing.load(Ordering::Acquire) {
             // `end` owns the recorded release; no best-effort release can
             // disappear here if quiescence races acquisition.
+            self.record_fencing_rejection("quiescing");
             return Err(
                 o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
             );
@@ -791,6 +821,7 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
         let controller_epoch_value = self.controller_epoch.clone();
         let fencing_token = lease.fencing_token;
         let renewal_valid = valid.clone();
+        let renewal_metrics = self.metrics.clone();
         let renewal = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(5));
             interval.tick().await;
@@ -808,6 +839,13 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
                             Ok(true) => {}
                             Ok(false) | Err(_) => {
                                 renewal_valid.store(false, Ordering::Release);
+                                if let Some(metrics) = &renewal_metrics {
+                                    metrics.record_lease_loss(
+                                        "o3kd",
+                                        "storage_workflow",
+                                        "renewal_failed",
+                                    );
+                                }
                                 break;
                             }
                         }
@@ -826,11 +864,13 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
         controller_epoch: u64,
     ) -> Result<(), o3k_reconciler::storage_workflow::StorageWorkflowError> {
         if controller_epoch == 0 || controller_epoch != self.intent_epoch {
+            self.record_fencing_rejection("stale_epoch");
             return Err(
                 o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
             );
         }
         if self.quiescing.load(Ordering::Acquire) {
+            self.record_fencing_rejection("quiescing");
             return Err(
                 o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
             );
@@ -840,6 +880,7 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
         // cannot release the lease concurrently with this assertion.
         let attempt = self.attempt.lock().await;
         if self.quiescing.load(Ordering::Acquire) {
+            self.record_fencing_rejection("quiescing");
             return Err(
                 o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
             );
@@ -848,7 +889,10 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
             .as_ref()
             .filter(|attempt| attempt.valid.load(Ordering::Acquire) && attempt.stop.is_some())
             .map(|attempt| attempt.fencing_token)
-            .ok_or(o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence)?;
+            .ok_or_else(|| {
+                self.record_fencing_rejection("not_current");
+                o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence
+            })?;
         let renewed = tokio::time::timeout(
             STORAGE_RENEWAL_STOP_DEADLINE,
             self.coordination.renew_work_lease(
@@ -866,6 +910,8 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
                 if let Some(attempt) = attempt.as_ref() {
                     attempt.valid.store(false, Ordering::Release);
                 }
+                self.record_lease_loss("assert_renewal_failed");
+                self.record_fencing_rejection("renewal_failed");
                 Err(o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence)
             }
         }
@@ -876,6 +922,7 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
         controller_epoch: u64,
     ) -> Result<(), o3k_reconciler::storage_workflow::StorageWorkflowError> {
         if controller_epoch != self.intent_epoch {
+            self.record_fencing_rejection("stale_epoch");
             return Err(
                 o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
             );
@@ -883,6 +930,7 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
         let Ok(mut attempt_slot) =
             tokio::time::timeout(STORAGE_RENEWAL_STOP_DEADLINE, self.attempt.lock()).await
         else {
+            self.record_fencing_rejection("attempt_lock_timeout");
             return Err(
                 o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
             );
@@ -891,6 +939,7 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
             return Ok(());
         };
         if attempt.renewal_failed || attempt.acquisition_pending {
+            self.record_fencing_rejection("renewal_failed");
             return Err(
                 o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
             );
@@ -905,12 +954,14 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
                 Ok(Err(_)) => {
                     attempt.renewal = None;
                     attempt.renewal_failed = true;
+                    self.record_fencing_rejection("renewal_task_failed");
                     return Err(o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence);
                 }
                 Err(_) => {
                     // Keep the join handle in the attempt if this future is
                     // cancelled or times out. Dropping it would detach the
                     // renewal task while releasing the execution lock.
+                    self.record_fencing_rejection("renewal_stop_timeout");
                     return Err(
                         o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
                     );
@@ -963,9 +1014,13 @@ impl o3k_reconciler::storage_workflow::StorageControllerFence for LocalStorageFe
                         self.fencing_token.store(0, Ordering::Release);
                         Ok(())
                     }
-                    Ok(Ok(Some(_))) | Ok(Err(_)) | Err(_) => Err(
-                        o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
-                    ),
+                    Ok(Ok(Some(_))) | Ok(Err(_)) | Err(_) => {
+                        self.record_lease_loss("release_unconfirmed");
+                        self.record_fencing_rejection("release_unconfirmed");
+                        Err(
+                            o3k_reconciler::storage_workflow::StorageWorkflowError::StaleControllerFence,
+                        )
+                    }
                 }
             }
         }
@@ -2220,6 +2275,7 @@ mod storage_lease_drain_tests {
             attempt: Arc::new(tokio::sync::Mutex::new(None)),
             quiescing: Arc::new(AtomicBool::new(false)),
             fencing_token: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            metrics: None,
         };
         o3k_reconciler::storage_workflow::StorageControllerFence::begin(&fence, 1).await?;
         Ok((fence, coordination, root))
@@ -2367,6 +2423,7 @@ mod storage_lease_drain_tests {
             attempt: Arc::new(tokio::sync::Mutex::new(None)),
             quiescing: Arc::new(AtomicBool::new(false)),
             fencing_token: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            metrics: None,
         };
         let mut begin =
             Box::pin(o3k_reconciler::storage_workflow::StorageControllerFence::begin(&fence, 1));
@@ -2413,6 +2470,7 @@ mod storage_lease_drain_tests {
             attempt: Arc::new(tokio::sync::Mutex::new(None)),
             quiescing: Arc::new(AtomicBool::new(false)),
             fencing_token: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            metrics: None,
         };
 
         o3k_reconciler::storage_workflow::StorageControllerFence::begin(&fence, 1).await?;
@@ -2448,6 +2506,75 @@ mod storage_lease_drain_tests {
     }
 
     #[tokio::test]
+    async fn storage_fence_metrics_record_acquisition_loss_and_fencing_rejection()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use o3k_reconciler::storage_workflow::StorageControllerFence;
+        let root = std::env::temp_dir().join(format!("o3kd-storage-metrics-{}", Uuid::now_v7()));
+        std::fs::create_dir(&root)?;
+        let database_path = root.join("state.sqlite");
+        let store =
+            Arc::new(o3k_store::unified::O3kStore::connect_sqlite_file(&database_path).await?);
+        let coordination: Arc<dyn o3k_store::CoordinationRepository> = store;
+        let metrics = o3k_metrics::Metrics::new();
+        let fence = LocalStorageFence {
+            coordination,
+            controller_id: o3k_store::ControllerId::new("storage-metrics-test"),
+            controller_epoch: o3k_store::ControllerEpoch::new("epoch-1"),
+            intent_epoch: 1,
+            execution_lock_path: root.join("storage.execution.lock"),
+            attempt: Arc::new(tokio::sync::Mutex::new(None)),
+            quiescing: Arc::new(AtomicBool::new(false)),
+            fencing_token: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            metrics: Some(metrics.clone()),
+        };
+        assert!(fence.begin(0).await.is_err());
+        assert!(fence.assert_current(0).await.is_err());
+        fence.begin(1).await?;
+
+        let mut connection =
+            sqlx::SqliteConnection::connect(&format!("sqlite://{}", database_path.display()))
+                .await?;
+        sqlx::query("CREATE TRIGGER block_storage_lease_release BEFORE DELETE ON work_leases WHEN OLD.work_key = 'o3k-native-storage-controller' BEGIN SELECT RAISE(ABORT, 'controlled release failure'); END")
+            .execute(&mut connection)
+            .await?;
+        assert!(fence.end(1).await.is_err());
+        let rendered = metrics.render();
+        assert!(
+            rendered.contains(
+                "o3k_lease_acquisitions_total{kind=\"storage_workflow\",outcome=\"acquired\",service=\"o3kd\"} 1"
+            ),
+            "missing lease acquisition: {rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "o3k_lease_losses_total{kind=\"storage_workflow\",reason=\"release_unconfirmed\",service=\"o3kd\"} 1"
+            ),
+            "missing lease loss: {rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "o3k_fencing_rejections_total{kind=\"storage_workflow\",reason=\"stale_epoch\",service=\"o3kd\"} 2"
+            ),
+            "missing stale-epoch fencing rejections: {rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "o3k_fencing_rejections_total{kind=\"storage_workflow\",reason=\"release_unconfirmed\",service=\"o3kd\"} 1"
+            ),
+            "missing release-unconfirmed fencing rejection: {rendered}"
+        );
+
+        sqlx::query("DROP TRIGGER block_storage_lease_release")
+            .execute(&mut connection)
+            .await?;
+        drop(connection);
+        fence.end(1).await?;
+        drop(fence);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn unknown_release_keeps_the_execution_lock_until_observed_safe()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("o3kd-storage-release-{}", Uuid::now_v7()));
@@ -2466,6 +2593,7 @@ mod storage_lease_drain_tests {
             attempt: Arc::new(tokio::sync::Mutex::new(None)),
             quiescing: Arc::new(AtomicBool::new(false)),
             fencing_token: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            metrics: None,
         };
         o3k_reconciler::storage_workflow::StorageControllerFence::begin(&fence, 1).await?;
 
@@ -4416,6 +4544,7 @@ mod releaser_tests {
             attempt: Arc::new(tokio::sync::Mutex::new(None)),
             quiescing: Arc::new(AtomicBool::new(false)),
             fencing_token: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            metrics: None,
         };
         let compute_store: Arc<dyn o3k_store::ComputeRepository> = store.clone();
         let compute_service = Arc::new(o3k_compute::ComputeService::new_for_test(
@@ -4716,6 +4845,7 @@ mod releaser_tests {
             attempt: Arc::new(tokio::sync::Mutex::new(None)),
             quiescing: Arc::new(AtomicBool::new(false)),
             fencing_token: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            metrics: None,
         };
         let compute_store: Arc<dyn o3k_store::ComputeRepository> = store.clone();
         let compute_service = Arc::new(o3k_compute::ComputeService::new_for_test(

@@ -39,3 +39,28 @@ pub struct SqliteStore {
     pub(crate) pool: SqlitePool,
     agent_command_projection_lock: Arc<tokio::sync::Mutex<()>>,
 }
+
+impl SqliteStore {
+    /// Counts non-terminal durable operations grouped by bounded state.
+    pub async fn operation_state_counts(
+        &self,
+    ) -> Result<Vec<(crate::OperationState, u64)>, crate::StoreError> {
+        let rows = sqlx::query(
+            "SELECT state, COUNT(*) FROM operations WHERE state NOT IN ('succeeded', 'failed') GROUP BY state ORDER BY state",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(crate::StoreError::Database)?;
+        let mut counts = Vec::with_capacity(rows.len());
+        for row in rows {
+            use sqlx::Row as _;
+            let state: String = row.try_get(0).map_err(crate::StoreError::Database)?;
+            let count: i64 = row.try_get(1).map_err(crate::StoreError::Database)?;
+            counts.push((
+                crate::OperationState::parse(&state)?,
+                u64::try_from(count).unwrap_or(0),
+            ));
+        }
+        Ok(counts)
+    }
+}

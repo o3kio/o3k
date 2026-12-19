@@ -98,6 +98,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let listen_addr = config.listen_addr;
+    let metrics_listen_addr = config.metrics_listen_addr;
     let data_dir = config.data_dir.clone();
     let provider = config.provider;
     // Acquire the lifetime store guard and reject restore quarantine before
@@ -132,6 +133,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Bind before composition starts workers or opens canonical storage, so a
     // bind failure cannot leave detached background tasks behind the lock.
     let listener = TcpListener::bind(listen_addr).await?;
+    // The optional dedicated metrics listener is disabled by default, loopback
+    // only (validated by configuration), and separate from the public API and
+    // readiness listeners. Bind it before composition for the same reason.
+    let metrics_listener = match metrics_listen_addr {
+        Some(address) => Some(TcpListener::bind(address).await?),
+        None => None,
+    };
     let composition = composition::build_composition_with_guard_and_installation(
         config,
         startup_guard,
@@ -206,13 +214,49 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // (axum 0.8 detaches connection tasks, so stalled handlers run until
     // process exit), and the bounded writer drain below begins either way.
     let serve_shutdown_began = std::sync::Arc::new(tokio::sync::Notify::new());
+    let (metrics_shutdown_tx, metrics_shutdown_rx) = tokio::sync::watch::channel(false);
     let serve_graceful_shutdown = {
         let serve_shutdown_began = std::sync::Arc::clone(&serve_shutdown_began);
         async move {
             graceful_shutdown.await;
+            let _ = metrics_shutdown_tx.send(true);
             serve_shutdown_began.notify_one();
         }
     };
+    let mut metrics_task = metrics_listener.map(|listener| {
+        let metrics = composition.metrics.clone();
+        let mut metrics_shutdown_rx = metrics_shutdown_rx.clone();
+        info!(
+            address = ?metrics_listen_addr,
+            "o3kd bounded metrics listener enabled on loopback"
+        );
+        tokio::spawn(async move {
+            let router = axum::Router::new().route(
+                "/metrics",
+                axum::routing::get(move || {
+                    let metrics = metrics.clone();
+                    async move {
+                        (
+                            [(axum::http::header::CONTENT_TYPE, o3k_metrics::CONTENT_TYPE)],
+                            metrics.render(),
+                        )
+                    }
+                }),
+            );
+            let shutdown = async move {
+                if !*metrics_shutdown_rx.borrow() {
+                    let _ = metrics_shutdown_rx.changed().await;
+                }
+            };
+            if let Err(error) = axum::serve(listener, router)
+                .with_graceful_shutdown(shutdown)
+                .await
+            {
+                tracing::error!(error = %error, "metrics listener stopped");
+            }
+        })
+    });
+    let _ = &metrics_shutdown_rx;
     let serve = axum::serve(
         listener,
         o3k_api::router_with_state(serve_state)
@@ -256,6 +300,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     if let Some(task) = remote_task {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Some(task) = metrics_task.as_mut() {
         task.abort();
         let _ = task.await;
     }
