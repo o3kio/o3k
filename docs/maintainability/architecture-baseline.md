@@ -49,7 +49,13 @@ See `architecture-roles.md` for the full classification.
 
 The inventory reports hotspots, application roots, composition roots, SQL and
 host-execution ownership, and dependency cycles for review. It does not enforce
-arbitrary file-size or LOC thresholds.
+arbitrary file-size or LOC thresholds; the explicit 1,500-production-line module
+budget and its shrinking legacy allow-list are instead enforced by Guard 5 in
+`scripts/check-maintainability-guards.py`. Issue #1357 split
+`bins/o3kd/src/composition/network.rs` (3,521 production lines) and
+`crates/o3k-compute-agent/src/lib.rs` (5,110 production lines) below that
+budget, with the remaining 31 legacy over-budget modules frozen at exact counts
+in `docs/maintainability/baselines/module-production-lines.json`.
 
 ## Integrity
 

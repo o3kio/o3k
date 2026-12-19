@@ -55,8 +55,9 @@ python3 tests/maintainability-inventory.py
 
 The generated report includes production LOC by responsibility, application
 and composition roots, hotspots, SQL ownership, host-execution ownership, and
-dependency cycles. These are review signals, not arbitrary file-size or LOC
-limits. The machine-readable responsibility report is written to
+dependency cycles. These inventory signals are review aids; they do not replace
+the explicit production-line module budget enforced by Guard 5 below. The
+machine-readable responsibility report is written to
 `target/generated-maintainability/responsibility-inventory.json`.
 
 ## Immutable historical baseline
@@ -70,6 +71,42 @@ limits. The machine-readable responsibility report is written to
 The executable policy is `scripts/check-maintainability-guards.py`, and its
 regression matrix is `tests/maintainability-guards.sh`. A newly introduced
 path is not approved merely because it appeared in the P13.4 baseline.
+
+### Module production-line budget
+
+A single production Rust module is budgeted at **1,500 production lines**.
+The metric uses the inventory's `prod_loc_approx` line counting and
+`scripts/rust_source_scope.py` classification: non-blank, non-`//` comment lines
+outside test-only code. Inline `#[cfg(test)]` modules, dedicated test files
+(`tests.rs`, `*_tests.rs`, and paths under `tests/`), examples, and conformance
+paths do not count.
+
+The budget is enforced by Guard 5 in `scripts/check-maintainability-guards.py`.
+New over-budget production modules fail unless the reviewed, frozen allow-list
+in `docs/maintainability/baselines/module-production-lines.json` records the
+path at its exact current production-line count. That baseline exists only to
+freeze legacy over-budget files while they are split; it may only shrink:
+
+- production growth beyond a recorded count is a budget regression violation;
+- a module split below its recorded count but still over budget requires
+  ratcheting the baseline entry down to the new exact count;
+- a baseline entry that is now within budget or no longer exists must be
+  removed from the allow-list;
+- new over-budget modules are split or reduced rather than added to the
+  allow-list.
+
+The baseline is a normal reviewed file under `docs/maintainability/baselines/`,
+separate from the immutable historical P13.4 material. Baseline edits are
+reviewed like policy changes and may only remove entries or ratchet counts
+downward; they must not add paths or raise counts. Guard 5 self-tests in
+`tests/maintainability-guards.sh` cover new oversized production fixtures,
+ignored oversized test-only fixtures, baseline-approved modules, growth,
+ratcheting reductions, and stale entries. Issue #1357 split
+`bins/o3kd/src/composition/network.rs` (3,521 production lines) and
+`crates/o3k-compute-agent/src/lib.rs` (5,110 production lines) into cohesive
+submodules, each now below the 1,500-line budget, while preserving behavior and
+public APIs. The remaining 31 legacy over-budget modules are recorded in the
+reviewed baseline with exact counts.
 
 ### SQL ownership
 
@@ -121,9 +158,10 @@ directory.
 - `o3k-image`: Image application/cache service; `execution.rs` owns the
   bounded qemu-img execution adapter.
 
-The generated inventory identifies larger cohesive modules for review. A large
-module is not a structural violation by itself; a new split requires a real
-ownership or change-isolation problem.
+The generated inventory identifies larger cohesive modules for review. Guard 5
+applies the explicit 1,500-production-line budget; a new split below that
+budget still requires a real ownership or change-isolation reason, and splitting
+a baseline module must ratchet or remove its baseline entry.
 
 The focused R2b, Network, and Compute boundary scripts provide local evidence;
 the permanent Python guard is the authoritative repository-wide policy and is

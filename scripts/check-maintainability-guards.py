@@ -5,8 +5,10 @@ Guard 1: SQL architecture boundary
 Guard 2: Host-execution architecture boundary
 Guard 3: Dependency regression against the immutable P13.4 baseline
 Guard 4: Safety policy — workspace Cargo.toml policy not weakened
+Guard 5: Module-size budget — production-line budget with a frozen,
+         shrinking baseline allow-list
 
-The immutable baseline lives under docs/maintainability/baselines/p13-4/ and
+The immutable dependency baseline lives under docs/maintainability/baselines/p13-4/ and
 was generated from edb464ec43b1d12207faae903ea14b7824123f39 (P13.4).  It is
 never regenerated from the current HEAD.  A new baseline commit must be
 reviewed separately before the guard can be pointed at it.
@@ -33,6 +35,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # from current HEAD.
 BASELINE_DIR = REPO_ROOT / "docs" / "maintainability" / "baselines" / "p13-4"
 BASELINE_SHA = "edb464ec43b1d12207faae903ea14b7824123f39"
+MODULE_LINE_BASELINE = (
+    REPO_ROOT / "docs" / "maintainability" / "baselines" / "module-production-lines.json"
+)
 
 # ─── Helpers ───
 
@@ -1728,6 +1733,144 @@ def check_safety_policy() -> list[str]:
     return errors
 
 
+# ─── Guard 5: Module production-line budget ───
+
+# Reviewed production-line budget for a single Rust module. Test-only code,
+# comments, and blank lines do not count; the metric matches the inventory's
+# `prod_loc_approx` definition.
+MODULE_PRODUCTION_LINE_BUDGET = 1500
+
+
+def production_line_count(path: Path) -> int:
+    """Return production lines using the same metric as maintainability inventory."""
+    production_lines, _source, _code = _production_source(path)
+    return sum(
+        1
+        for line in production_lines
+        if line.strip() and not line.strip().startswith("//")
+    )
+
+
+def _load_module_line_baseline() -> tuple[dict[str, int] | None, str | None]:
+    """Load the reviewed module-size baseline, returning (entries, error)."""
+    if not MODULE_LINE_BASELINE.is_file():
+        return None, (
+            "MODULE SIZE BASELINE UNVERIFIABLE: missing "
+            f"{MODULE_LINE_BASELINE.relative_to(REPO_ROOT)}"
+        )
+    try:
+        data = json.loads(MODULE_LINE_BASELINE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        return None, (
+            "MODULE SIZE BASELINE UNVERIFIABLE: cannot read "
+            f"{MODULE_LINE_BASELINE.relative_to(REPO_ROOT)}: {error}"
+        )
+    if not isinstance(data, dict):
+        return None, "MODULE SIZE BASELINE UNVERIFIABLE: baseline must be a JSON object"
+    if data.get("schema_version") != 1:
+        return None, (
+            "MODULE SIZE BASELINE UNVERIFIABLE: unsupported schema_version "
+            f"{data.get('schema_version')!r}"
+        )
+    budget = data.get("budget")
+    if budget != MODULE_PRODUCTION_LINE_BUDGET:
+        return None, (
+            "MODULE SIZE BASELINE UNVERIFIABLE: baseline budget "
+            f"{budget!r} does not match enforced budget {MODULE_PRODUCTION_LINE_BUDGET}"
+        )
+    files = data.get("files")
+    if not isinstance(files, dict):
+        return None, "MODULE SIZE BASELINE UNVERIFIABLE: baseline files must be an object"
+    entries: dict[str, int] = {}
+    for rel, count in files.items():
+        if (
+            not isinstance(rel, str)
+            or not rel
+            or rel.startswith("/")
+            or "\\" in rel
+            or ".." in Path(rel).parts
+        ):
+            return None, f"MODULE SIZE BASELINE UNVERIFIABLE: invalid path entry {rel!r}"
+        if (
+            isinstance(count, bool)
+            or not isinstance(count, int)
+            or count <= MODULE_PRODUCTION_LINE_BUDGET
+        ):
+            return None, (
+                "MODULE SIZE BASELINE UNVERIFIABLE: "
+                f"{rel} has invalid over-budget count {count!r}"
+            )
+        entries[rel] = count
+    return entries, None
+
+
+def evaluate_module_production_line_budget(
+    files: list[Path],
+    baseline_entries: dict[str, int],
+    budget: int = MODULE_PRODUCTION_LINE_BUDGET,
+) -> list[str]:
+    """Check production-line counts against the reviewed shrinking baseline."""
+    errors: list[str] = []
+    counts: dict[str, int] = {}
+    for path in files:
+        rel = str(path.relative_to(REPO_ROOT))
+        if is_test_or_example(rel):
+            continue
+        counts[rel] = production_line_count(path)
+
+    for rel, count in sorted(counts.items()):
+        if count <= budget:
+            continue
+        if rel not in baseline_entries:
+            errors.append(
+                f"MODULE SIZE BUDGET VIOLATION: {rel}: {count} production lines "
+                f"exceeds budget {budget}\n"
+                "  Split the module into cohesive submodules or reduce its production "
+                "surface; new over-budget modules are not added to the baseline."
+            )
+            continue
+        approved = baseline_entries[rel]
+        if count > approved:
+            errors.append(
+                f"MODULE SIZE BUDGET REGRESSION: {rel}: production lines grew from "
+                f"baseline {approved} to {count} (budget {budget})\n"
+                "  The module-size baseline may only shrink. Split or reduce the "
+                "module; do not raise its baseline count."
+            )
+        elif count < approved:
+            errors.append(
+                f"MODULE SIZE BASELINE STALE: {rel}: production lines decreased from "
+                f"{approved} to {count}\n"
+                "  Ratchet the frozen baseline down to the current exact count."
+            )
+
+    for rel, approved in sorted(baseline_entries.items()):
+        if rel not in counts:
+            errors.append(
+                f"MODULE SIZE BASELINE STALE: {rel}: baseline entry has no production "
+                "source file\n"
+                "  Remove the stale baseline entry."
+            )
+            continue
+        count = counts[rel]
+        if count <= budget:
+            errors.append(
+                f"MODULE SIZE BASELINE STALE: {rel}: production lines are now {count}, "
+                f"within budget {budget}, but baseline still records {approved}\n"
+                "  Remove the entry from the frozen baseline allow-list."
+            )
+
+    return errors
+
+
+def check_module_production_lines(files: list[Path]) -> list[str]:
+    """Reject new or growing over-budget production modules."""
+    baseline_entries, error = _load_module_line_baseline()
+    if error is not None:
+        return [error]
+    return evaluate_module_production_line_budget(files, baseline_entries or {})
+
+
 # ─── Main ───
 
 def main() -> int:
@@ -1748,7 +1891,7 @@ def main() -> int:
     prod_files = [f for f in files if not is_test_or_example(str(f.relative_to(REPO_ROOT)))]
 
     # Guard 1: SQL boundary
-    print("\n[1/4] SQL boundary guard...")
+    print("\n[1/5] SQL boundary guard...")
     sql_errors = check_sql_boundary(prod_files)
     if sql_errors:
         print(f"  FAILED: {len(sql_errors)} SQL architecture violations")
@@ -1757,7 +1900,7 @@ def main() -> int:
         print("  PASS")
 
     # Guard 2: Host-command boundary
-    print("\n[2/4] Host-command boundary guard...")
+    print("\n[2/5] Host-command boundary guard...")
     cmd_errors = check_host_command_boundary(prod_files)
     if cmd_errors:
         print(f"  FAILED: {len(cmd_errors)} host-execution architecture violations")
@@ -1766,7 +1909,7 @@ def main() -> int:
         print("  PASS")
 
     # Guard 3: Dependency regression
-    print("\n[3/4] Dependency regression guard...")
+    print("\n[3/5] Dependency regression guard...")
     dep_errors = check_dependency_regression()
     if dep_errors:
         print(f"  FAILED: {len(dep_errors)} dependency issues")
@@ -1775,11 +1918,20 @@ def main() -> int:
         print("  PASS")
 
     # Guard 4: Safety policy
-    print("\n[4/4] Safety policy guard...")
+    print("\n[4/5] Safety policy guard...")
     safety_errors = check_safety_policy()
     if safety_errors:
         print(f"  FAILED: {len(safety_errors)} safety policy issues")
         errors.extend(safety_errors)
+    else:
+        print("  PASS")
+
+    # Guard 5: Module production-line budget
+    print("\n[5/5] Module production-line budget guard...")
+    module_errors = check_module_production_lines(prod_files)
+    if module_errors:
+        print(f"  FAILED: {len(module_errors)} module-size budget issues")
+        errors.extend(module_errors)
     else:
         print("  PASS")
 

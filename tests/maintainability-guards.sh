@@ -575,6 +575,91 @@ fi
 rm -f -- "$TEST_FIXTURE"
 rmdir "$TEST_FIXTURE_DIR" 2>/dev/null || true
 
+echo "Test 34a: new oversized production module -> FAIL"
+OVERSIZED_FIXTURE="$(python3 - <<'PY'
+print("\n".join(f"pub fn z_line_{i:04d}() {{}}" for i in range(1501)))
+PY
+)"
+check_fixture "new oversized production module" 1 "MODULE SIZE BUDGET VIOLATION" \
+    "$OVERSIZED_FIXTURE" "crates/o3k-kernel/src" "z_guard_oversized_fixture.rs"
+
+echo "Test 34b: oversized test-only file -> ACCEPT"
+TEST_FIXTURE_DIR="$REPO_ROOT/tests/z_guard_fixtures"
+mkdir -p "$TEST_FIXTURE_DIR"
+MODULE_TEST_FIXTURE="$TEST_FIXTURE_DIR/oversized_production_noise.rs"
+CLEANUP_FILES+=("$MODULE_TEST_FIXTURE")
+printf '%s\n' "$OVERSIZED_FIXTURE" > "$MODULE_TEST_FIXTURE"
+rc=0
+output=$(python3 "$GUARD" 2>&1) || rc=$?
+if [ "$rc" -eq 0 ]; then
+    echo "  PASS: oversized test-only file ignored"
+    PASS=$((PASS + 1))
+else
+    echo "  FAIL: oversized test-only file caused violation"
+    echo "    guard output: $(echo "$output" | tail -5)"
+    FAIL=$((FAIL + 1))
+    ERRORS+="  - oversized test-only file: unexpected violation\n"
+fi
+rm -f -- "$MODULE_TEST_FIXTURE"
+rmdir "$TEST_FIXTURE_DIR" 2>/dev/null || true
+
+echo "Test 34c: module budget baseline ratchet semantics -> PASS"
+MODULE_PROBE="$REPO_ROOT/crates/o3k-kernel/src/z_guard_budget_probe.rs"
+CLEANUP_FILES+=("$MODULE_PROBE")
+python3 - "$GUARD" "$MODULE_PROBE" <<'PY'
+import runpy
+import sys
+from pathlib import Path
+
+policy = runpy.run_path(sys.argv[1])
+root = policy["REPO_ROOT"]
+probe = Path(sys.argv[2])
+rel = str(probe.relative_to(root))
+
+
+def write_oversized(count: int) -> None:
+    probe.write_text(
+        "\n".join(f"pub fn z_line_{i}() {{}}" for i in range(count)) + "\n",
+        encoding="utf-8",
+    )
+    policy["_production_source"].cache_clear()
+
+
+def evaluate(count: int, baseline: dict[str, int]) -> list[str]:
+    write_oversized(count)
+    return policy["evaluate_module_production_line_budget"]([probe], baseline)
+
+
+try:
+    errors = evaluate(1600, {})
+    assert any("MODULE SIZE BUDGET VIOLATION" in error for error in errors), errors
+
+    assert evaluate(1600, {rel: 1600}) == []
+
+    errors = evaluate(1601, {rel: 1600})
+    assert any("MODULE SIZE BUDGET REGRESSION" in error for error in errors), errors
+
+    errors = evaluate(1600, {rel: 1601})
+    assert any(
+        "MODULE SIZE BASELINE STALE" in error and "decreased" in error
+        for error in errors
+    ), errors
+    assert evaluate(1600, {rel: 1600}) == []
+
+    errors = evaluate(1500, {rel: 1600})
+    assert any(
+        "MODULE SIZE BASELINE STALE" in error and "within budget" in error
+        for error in errors
+    ), errors
+
+    errors = policy["evaluate_module_production_line_budget"]([], {rel: 1600})
+    assert any("MODULE SIZE BASELINE STALE" in error for error in errors), errors
+finally:
+    probe.unlink(missing_ok=True)
+print("  PASS: module budget baseline accept/growth/shrink/stale semantics")
+PY
+PASS=$((PASS + 1))
+
 echo "Test 35: dependency cycle -> SKIP (requires isolated Cargo.toml fixture)"
 echo "Test 36: weakened safety policy -> SKIP (requires isolated Cargo.toml fixture)"
 echo
