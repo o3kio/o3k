@@ -159,8 +159,123 @@ def validate_trait_budget_guards(workflow_text: str) -> None:
     )
 
 
+DOCS_SITE_APT_RUN = "\n".join(
+    (
+        "set -euo pipefail",
+        "scripts/ci/apt-provision.sh install python3-pip python3-venv",
+    )
+)
+DOCS_SITE_PIP_RUN = "\n".join(
+    (
+        "set -euo pipefail",
+        'venv="${RUNNER_TEMP}/o3k-docs-venv"',
+        'python3 -m venv "$venv"',
+        '"$venv/bin/python" -m pip install --disable-pip-version-check \\',
+        "  --require-hashes --no-deps \\",
+        "  -r docs/documentation/requirements-site.txt",
+        'echo "O3K_DOCS_PYTHON=${venv}/bin/python" >> "$GITHUB_ENV"',
+    )
+)
+DOCS_SITE_MARKDOWN_RUN = "\n".join(
+    (
+        "set -euo pipefail",
+        "python3 scripts/check-markdown-links.py --self-test",
+        "python3 scripts/check-markdown-links.py",
+    )
+)
+DOCS_SITE_CLASSIFICATION_RUN = "\n".join(
+    (
+        "set -euo pipefail",
+        "python3 scripts/check-test-script-classification.py --self-test",
+        "python3 scripts/check-test-script-classification.py",
+    )
+)
+DOCS_SITE_TEST_RUN = "bash tests/docs-site.sh"
+
+
+def validate_docs_site_guards(workflow_text: str) -> None:
+    document = yaml.safe_load(workflow_text)
+    assert isinstance(document, dict), "CI workflow must parse as a YAML mapping"
+    jobs = document.get("jobs")
+    assert isinstance(jobs, dict), "CI workflow jobs mapping missing"
+    job = jobs.get("docs-site")
+    assert isinstance(job, dict), "docs-site job missing"
+    for key in ("if", "continue-on-error"):
+        assert key not in job, f"docs-site job must not set {key}"
+    assert job.get("runs-on") == "ubuntu-24.04", (
+        "docs-site job must run on pinned ubuntu-24.04"
+    )
+    assert job.get("timeout-minutes") == 15, (
+        "docs-site job must keep its bounded timeout-minutes"
+    )
+    steps = job.get("steps")
+    assert isinstance(steps, list) and steps, "docs-site job steps missing"
+    for step in steps:
+        assert isinstance(step, dict), "docs-site job step must be a mapping"
+        for key in ("if", "continue-on-error", "shell", "working-directory"):
+            assert key not in step, f"docs-site job step must not set {key}"
+    expected_steps = (
+        (
+            "Install documentation-site Python prerequisites",
+            DOCS_SITE_APT_RUN,
+            {"name", "timeout-minutes", "run"},
+            10,
+        ),
+        (
+            "Install pinned documentation-site dependencies",
+            DOCS_SITE_PIP_RUN,
+            {"name", "run"},
+            None,
+        ),
+        (
+            "Check intra-repository Markdown links",
+            DOCS_SITE_MARKDOWN_RUN,
+            {"name", "run"},
+            None,
+        ),
+        (
+            "Check tests/scripts classification inventory",
+            DOCS_SITE_CLASSIFICATION_RUN,
+            {"name", "run"},
+            None,
+        ),
+        (
+            "Test deterministic offline documentation site",
+            DOCS_SITE_TEST_RUN,
+            {"name", "run"},
+            None,
+        ),
+    )
+    for name, expected_run, allowed_keys, timeout in expected_steps:
+        matching = [
+            step
+            for step in steps
+            if isinstance(step, dict) and step.get("name") == name
+        ]
+        assert len(matching) == 1, (
+            f"docs-site job must contain exactly one {name!r} step"
+        )
+        step = matching[0]
+        assert set(step) == allowed_keys, (
+            f"docs-site step {name!r} has unexpected keys: "
+            f"{sorted(set(step) ^ allowed_keys)}"
+        )
+        if timeout is not None:
+            assert step.get("timeout-minutes") == timeout, (
+                f"docs-site step {name!r} timeout-minutes changed"
+            )
+        run_text = step.get("run")
+        assert isinstance(run_text, str), (
+            f"docs-site step {name!r} must use a shell run block"
+        )
+        assert normalize_run_scalar(run_text) == expected_run, (
+            f"docs-site step {name!r} run changed from the fail-closed command block"
+        )
+
+
 validate_parity_guards(text)
 validate_trait_budget_guards(text)
+validate_docs_site_guards(text)
 
 trait_budget_run_block = (
     "        run: |\n"
@@ -275,6 +390,170 @@ for label, mutated in trait_budget_guard_mutations:
         pass
     else:
         raise AssertionError(f"{label} mutation unexpectedly passed trait budget guards")
+
+
+def assert_docs_site_mutation_rejected(label: str, mutate) -> None:
+    candidate = copy.deepcopy(workflow)
+    mutate(candidate["jobs"]["docs-site"])
+    dumped = yaml.safe_dump(candidate, sort_keys=False)
+    try:
+        validate_docs_site_guards(dumped)
+    except AssertionError:
+        return
+    raise AssertionError(f"docs-site mutation unexpectedly passed guards: {label}")
+
+
+def docs_site_step(job: dict, name: str) -> dict:
+    matches = [
+        step
+        for step in job["steps"]
+        if isinstance(step, dict) and step.get("name") == name
+    ]
+    assert len(matches) == 1, name
+    return matches[0]
+
+
+assert_docs_site_mutation_rejected(
+    "docs-site job-level if", lambda job: job.__setitem__("if", False)
+)
+assert_docs_site_mutation_rejected(
+    "docs-site job-level continue-on-error",
+    lambda job: job.__setitem__("continue-on-error", True),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site unpinned runner",
+    lambda job: job.__setitem__("runs-on", "ubuntu-latest"),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site missing timeout",
+    lambda job: job.pop("timeout-minutes", None),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site test step if",
+    lambda job: docs_site_step(job, "Test deterministic offline documentation site").__setitem__(
+        "if", False
+    ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site test step continue-on-error",
+    lambda job: docs_site_step(job, "Test deterministic offline documentation site").__setitem__(
+        "continue-on-error", True
+    ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site test step shell override",
+    lambda job: docs_site_step(job, "Test deterministic offline documentation site").__setitem__(
+        "shell", "true {0}"
+    ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site test step working-directory override",
+    lambda job: docs_site_step(job, "Test deterministic offline documentation site").__setitem__(
+        "working-directory", "/tmp"
+    ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site test command || true",
+    lambda job: docs_site_step(job, "Test deterministic offline documentation site").__setitem__(
+        "run", "bash tests/docs-site.sh || true"
+    ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site test command replaced",
+    lambda job: docs_site_step(job, "Test deterministic offline documentation site").__setitem__(
+        "run", "true"
+    ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site test step missing",
+    lambda job: job.__setitem__(
+        "steps",
+        [
+            step
+            for step in job["steps"]
+            if step.get("name") != "Test deterministic offline documentation site"
+        ],
+    ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site apt step if",
+    lambda job: docs_site_step(job, "Install documentation-site Python prerequisites").__setitem__(
+        "if", False
+    ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site apt missing python3-venv",
+    lambda job: docs_site_step(job, "Install documentation-site Python prerequisites").__setitem__(
+        "run",
+        "set -euo pipefail\nscripts/ci/apt-provision.sh install python3-pip",
+    ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site pip missing --require-hashes",
+    lambda job: docs_site_step(job, "Install pinned documentation-site dependencies").__setitem__(
+        "run",
+        DOCS_SITE_PIP_RUN.replace("--require-hashes --no-deps", "--no-deps"),
+    ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site pip missing --no-deps",
+    lambda job: docs_site_step(job, "Install pinned documentation-site dependencies").__setitem__(
+        "run",
+        DOCS_SITE_PIP_RUN.replace("--require-hashes --no-deps", "--require-hashes"),
+    ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site pip missing requirements lock",
+    lambda job: docs_site_step(job, "Install pinned documentation-site dependencies").__setitem__(
+        "run",
+        DOCS_SITE_PIP_RUN.replace(
+            "  -r docs/documentation/requirements-site.txt\n", ""
+        ),
+    ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site Markdown missing self-test",
+    lambda job: docs_site_step(job, "Check intra-repository Markdown links").__setitem__(
+        "run",
+        "\n".join(
+            (
+                "set -euo pipefail",
+                "python3 scripts/check-markdown-links.py",
+            )
+        ),
+    ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site Markdown reversed order",
+    lambda job: docs_site_step(job, "Check intra-repository Markdown links").__setitem__(
+        "run",
+        "\n".join(
+            (
+                "set -euo pipefail",
+                "python3 scripts/check-markdown-links.py",
+                "python3 scripts/check-markdown-links.py --self-test",
+            )
+        ),
+    ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site classification missing live check",
+    lambda job: docs_site_step(job, "Check tests/scripts classification inventory").__setitem__(
+        "run",
+        "\n".join(
+            (
+                "set -euo pipefail",
+                "python3 scripts/check-test-script-classification.py --self-test",
+            )
+        ),
+    ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site classification step if",
+    lambda job: docs_site_step(job, "Check tests/scripts classification inventory").__setitem__(
+        "if", False
+    ),
+)
 
 maint_steps = [
     step

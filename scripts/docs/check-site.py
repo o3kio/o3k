@@ -1,0 +1,1026 @@
+#!/usr/bin/env python3
+"""Check the built O3K documentation site for links, offline policy, and a11y.
+
+This is a minimal, dependency-free built-site smoke checker using only the
+Python standard library. It checks:
+
+- local HTML links/assets exist and local fragments resolve to built anchors;
+- generated HTML/CSS has no remote resource-loading references (remote
+  images/scripts/styles/fonts/CSS URLs) or known SaaS/analytics remote hosts;
+- minimal accessibility/mobile requirements: document language, responsive
+  viewport, skip link with a working target and focus style, main/header/nav
+  landmarks, page heading, image alt attributes, no positive tabindex,
+  responsive navigation drawer + CSS breakpoint, focus CSS, and default
+  light-theme foreground/background/link contrast >= 4.5:1;
+- the site home links the six persona journeys and authority pointers, and the
+  required persona labels/authority legend are present.
+
+Usage:
+    python3 scripts/docs/check-site.py --site target/docs-site [--base-path /]
+    python3 scripts/docs/check-site.py --self-test
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import html.parser
+import pathlib
+import re
+import shutil
+import sys
+import tempfile
+import urllib.parse
+
+REQUIRED_JOURNEYS = {
+    "docs/documentation/journeys/operate/index.html",
+    "docs/documentation/journeys/use-o3k/index.html",
+    "docs/documentation/journeys/contribute/index.html",
+    "docs/documentation/journeys/build-service/index.html",
+    "docs/documentation/journeys/review/index.html",
+    "docs/documentation/journeys/agent/index.html",
+}
+AUTHORITY_TARGETS = {"AGENTS/index.html", "docs/NORMATIVE_SOURCES/index.html"}
+HOME_MAP_TARGET = "docs/index.html"
+REQUIRED_PERSONAS = (
+    "operator / admin",
+    "deployer / sre",
+    "tenant / cloud user",
+    "api / terraform / openstack compatibility",
+    "contributor",
+    "service developer",
+    "architect / security reviewer",
+    "agent / llm",
+)
+REQUIRED_LEGEND = ("normative", "governance/process", "explanatory", "evidence", "historical")
+FORBIDDEN_REMOTE_HOSTS = (
+    "fonts.googleapis.com",
+    "fonts.gstatic.com",
+    "google-analytics.com",
+    "googletagmanager.com",
+    "googletagservices.com",
+    "cdn.jsdelivr.net",
+    "unpkg.com",
+    "cdnjs.cloudflare.com",
+    "algolia.net",
+    "algolianet.com",
+)
+RESOURCE_ATTRS = {
+    "script": ("src",),
+    "img": ("src", "srcset"),
+    "source": ("src", "srcset"),
+    "iframe": ("src",),
+    "video": ("src", "poster"),
+    "audio": ("src",),
+    "track": ("src",),
+    "embed": ("src",),
+    "object": ("data",),
+    "input": ("src",),
+    "image": ("href", "xlink:href"),
+    "use": ("href", "xlink:href"),
+}
+EXTERNAL_SCHEMES = {"http", "https", "mailto", "tel", "ftp", "ftps", "data", "javascript"}
+FOCUS_RE = re.compile(r":focus(?:-visible|-within)?\b")
+SKIP_FOCUS_RE = re.compile(r"\.md-skip[^{}]*:focus(?:-visible)?")
+RESPONSIVE_RE = re.compile(r"@media[^{}]*max-width\s*:\s*[^;{}]+")
+CSS_URL_RE = re.compile(r"url\(\s*(['\"]?)([^'\")]+)\1\s*\)", re.IGNORECASE)
+CSS_IMPORT_RE = re.compile(
+    r"@import\s+(?:url\(\s*)?(['\"]?)([^'\");\s]+)\1", re.IGNORECASE
+)
+SCHEME_SELECTOR_RE = re.compile(
+    r"(?:\[data-md-color-scheme=['\"]?default['\"]?\]|:root)\s*\{([^{}]*)\}",
+    re.DOTALL,
+)
+VAR_RE = re.compile(r"--([A-Za-z0-9_-]+)\s*:\s*([^;{}]+)")
+HEX_RE = re.compile(r"^#([0-9a-fA-F]{3,8})$")
+RGB_RE = re.compile(r"^rgba?\(([^)]+)\)$", re.IGNORECASE)
+
+
+@dataclasses.dataclass
+class Anchor:
+    href: str | None
+    classes: tuple[str, ...]
+    text: str = ""
+
+
+@dataclasses.dataclass
+class LinkRef:
+    tag: str
+    attr: str
+    value: str
+
+
+@dataclasses.dataclass
+class ResourceRef:
+    tag: str
+    attr: str
+    value: str
+
+
+@dataclasses.dataclass
+class Page:
+    path: pathlib.Path
+    rel: str
+    html_attrs: dict[str, str]
+    ids: set[str]
+    tag_names: set[str]
+    roles: set[str]
+    anchors_list: list[Anchor]
+    links: list[LinkRef]
+    resources: list[ResourceRef]
+    images: list[dict[str, str]]
+    h1_count: int
+    text: str
+    title: str
+    viewport: str | None
+    style_text: str
+    inline_style_attrs: list[str]
+    tabindex_values: list[str]
+    input_ids: set[str]
+    label_fors: set[str]
+
+
+class PageParser(html.parser.HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.html_attrs: dict[str, str] = {}
+        self.ids: set[str] = set()
+        self.tag_names: set[str] = set()
+        self.roles: set[str] = set()
+        self.anchors_list: list[Anchor] = []
+        self.links: list[LinkRef] = []
+        self.resources: list[ResourceRef] = []
+        self.images: list[dict[str, str]] = []
+        self.h1_count = 0
+        self.text_parts: list[str] = []
+        self.title_parts: list[str] = []
+        self.in_title = False
+        self.viewport: str | None = None
+        self.style_parts: list[str] = []
+        self.in_style = False
+        self.inline_style_attrs: list[str] = []
+        self.tabindex_values: list[str] = []
+        self.input_ids: set[str] = set()
+        self.label_fors: set[str] = set()
+        self.open_anchors: list[Anchor] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._handle_open(tag, attrs, self_closing=False)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._handle_open(tag, attrs, self_closing=True)
+
+    def _handle_open(
+        self, tag: str, attrs: list[tuple[str, str | None]], *, self_closing: bool
+    ) -> None:
+        tag = tag.lower()
+        attrs_map = {key.lower(): (value if value is not None else "") for key, value in attrs}
+        self.tag_names.add(tag)
+        if tag == "html":
+            self.html_attrs = attrs_map
+        if attrs_map.get("id"):
+            self.ids.add(attrs_map["id"])
+        if tag == "a" and attrs_map.get("name"):
+            self.ids.add(attrs_map["name"])
+        if attrs_map.get("role"):
+            for role in attrs_map["role"].split():
+                self.roles.add(role.lower())
+        if "style" in attrs_map:
+            self.inline_style_attrs.append(attrs_map["style"])
+        if "tabindex" in attrs_map:
+            self.tabindex_values.append(attrs_map["tabindex"])
+        if tag == "h1":
+            self.h1_count += 1
+        if tag == "title" and not self_closing:
+            self.in_title = True
+        if tag == "style" and not self_closing:
+            self.in_style = True
+        if tag == "meta" and attrs_map.get("name", "").lower() == "viewport":
+            self.viewport = attrs_map.get("content", "")
+        if tag == "img":
+            self.images.append(attrs_map)
+        if tag == "input" and attrs_map.get("id"):
+            self.input_ids.add(attrs_map["id"])
+        if tag == "label" and attrs_map.get("for"):
+            self.label_fors.add(attrs_map["for"])
+        if tag == "a":
+            anchor = Anchor(
+                href=attrs_map.get("href"),
+                classes=tuple(attrs_map.get("class", "").split()),
+            )
+            self.anchors_list.append(anchor)
+            if not self_closing:
+                self.open_anchors.append(anchor)
+        if tag in {"a", "area"} and attrs_map.get("href") is not None:
+            if tag != "a":
+                self.links.append(LinkRef(tag, "href", attrs_map["href"]))
+        if tag == "link":
+            rel_tokens = set(attrs_map.get("rel", "").lower().split())
+            href = attrs_map.get("href")
+            if href is not None and "canonical" not in rel_tokens:
+                self.resources.append(ResourceRef(tag, "href", href))
+        for attr in RESOURCE_ATTRS.get(tag, ()):
+            if attrs_map.get(attr) is not None:
+                if tag == "use" and attrs_map[attr].strip().startswith("#"):
+                    continue
+                self.resources.append(ResourceRef(tag, attr, attrs_map[attr]))
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag == "title":
+            self.in_title = False
+        if tag == "style":
+            self.in_style = False
+        if tag == "a" and self.open_anchors:
+            self.open_anchors.pop()
+
+    def handle_data(self, data: str) -> None:
+        self.text_parts.append(data)
+        if self.in_title:
+            self.title_parts.append(data)
+        if self.in_style:
+            self.style_parts.append(data)
+        for anchor in self.open_anchors:
+            anchor.text += data
+
+
+def parse_page(site_root: pathlib.Path, path: pathlib.Path) -> Page:
+    parser = PageParser()
+    parser.feed(path.read_text(encoding="utf-8", errors="replace"))
+    parser.close()
+    rel = path.relative_to(site_root).as_posix()
+    links = [
+        LinkRef("a", "href", anchor.href)
+        for anchor in parser.anchors_list
+        if anchor.href is not None
+    ]
+    links.extend(parser.links)
+    return Page(
+        path=path,
+        rel=rel,
+        html_attrs=parser.html_attrs,
+        ids=parser.ids,
+        tag_names=parser.tag_names,
+        roles=parser.roles,
+        anchors_list=parser.anchors_list,
+        links=links,
+        resources=parser.resources,
+        images=parser.images,
+        h1_count=parser.h1_count,
+        text=" ".join(parser.text_parts),
+        title=" ".join(parser.title_parts).strip(),
+        viewport=parser.viewport,
+        style_text="\n".join(parser.style_parts),
+        inline_style_attrs=parser.inline_style_attrs,
+        tabindex_values=parser.tabindex_values,
+        input_ids=parser.input_ids,
+        label_fors=parser.label_fors,
+    )
+
+
+def is_remote_url(raw: str) -> bool:
+    lowered = raw.strip().lower()
+    if not lowered:
+        return False
+    if lowered.startswith("//"):
+        return True
+    parsed = urllib.parse.urlsplit(raw.strip())
+    return parsed.scheme.lower() in {"http", "https"} or bool(parsed.netloc)
+
+
+def is_external_link(raw: str) -> bool:
+    lowered = raw.strip().lower()
+    if lowered.startswith("//"):
+        return True
+    parsed = urllib.parse.urlsplit(raw.strip())
+    return parsed.scheme.lower() in EXTERNAL_SCHEMES or bool(parsed.netloc)
+
+
+def resolve_local_path(
+    site_root: pathlib.Path,
+    source_file: pathlib.Path,
+    raw: str,
+    base_path: str = "/",
+) -> tuple[pathlib.Path | None, str, str | None]:
+    """Resolve a local destination to a built file.
+
+    Returns ``(resolved_path_or_none, fragment, error)``. External URLs return
+    ``(None, "", None)``.
+    """
+    raw = raw.strip()
+    if raw.startswith("#"):
+        return source_file.resolve(), urllib.parse.unquote(raw[1:]), None
+    if is_external_link(raw):
+        return None, "", None
+    parsed = urllib.parse.urlsplit(raw)
+    path_part = urllib.parse.unquote(parsed.path)
+    fragment = urllib.parse.unquote(parsed.fragment)
+    root = site_root.resolve()
+    if not path_part:
+        candidate = source_file.resolve()
+    elif path_part.startswith("/"):
+        raw_path = path_part
+        normalized_base = "/" + base_path.strip("/") + "/" if base_path.strip("/") else "/"
+        if normalized_base != "/" and raw_path.startswith(normalized_base):
+            raw_path = "/" + raw_path[len(normalized_base):]
+        candidate = (root / raw_path.lstrip("/")).resolve()
+    else:
+        candidate = (source_file.parent / path_part).resolve()
+    try:
+        relative = candidate.relative_to(root)
+    except ValueError:
+        return None, fragment, f"escapes site root: {raw}"
+    if candidate.is_dir():
+        candidate = candidate / "index.html"
+    if not candidate.is_file():
+        return None, fragment, f"missing local target: {raw} (resolved {relative.as_posix()})"
+    return candidate, fragment, None
+
+
+def parse_srcset(raw: str) -> list[str]:
+    if raw.strip().lower().startswith("data:"):
+        return []
+    urls: list[str] = []
+    for candidate in raw.split(","):
+        candidate = candidate.strip()
+        if not candidate:
+            continue
+        urls.append(candidate.split()[0])
+    return urls
+
+
+def parse_css_colors(css_text: str) -> dict[str, str]:
+    variables: dict[str, str] = {}
+    for match in SCHEME_SELECTOR_RE.finditer(css_text):
+        for var_match in VAR_RE.finditer(match.group(1)):
+            variables[var_match.group(1).strip()] = var_match.group(2).strip()
+    return variables
+
+
+def resolve_css_var(value: str, variables: dict[str, str], depth: int = 0) -> str:
+    value = value.strip()
+    if depth > 12:
+        return value
+    var_match = re.fullmatch(r"var\(\s*--([A-Za-z0-9_-]+)\s*(?:,\s*([^)]+))?\)", value)
+    if not var_match:
+        return value
+    name, fallback = var_match.group(1), var_match.group(2)
+    if name in variables:
+        return resolve_css_var(variables[name], variables, depth + 1)
+    if fallback is not None:
+        return resolve_css_var(fallback, variables, depth + 1)
+    return value
+
+
+def parse_color(raw: str) -> tuple[int, int, int, float] | None:
+    value = raw.strip().lower()
+    if value in {"white", "transparent"}:
+        return (255, 255, 255, 1.0) if value == "white" else (0, 0, 0, 0.0)
+    if value == "black":
+        return (0, 0, 0, 1.0)
+    hex_match = HEX_RE.match(value)
+    if hex_match:
+        digits = hex_match.group(1)
+        if len(digits) in (3, 4):
+            digits = "".join(char * 2 for char in digits)
+        if len(digits) == 6:
+            digits += "ff"
+        if len(digits) != 8:
+            return None
+        return (
+            int(digits[0:2], 16),
+            int(digits[2:4], 16),
+            int(digits[4:6], 16),
+            int(digits[6:8], 16) / 255.0,
+        )
+    rgb_match = RGB_RE.match(value)
+    if rgb_match:
+        parts = [part.strip() for part in rgb_match.group(1).split(",")]
+        if len(parts) not in (3, 4):
+            return None
+        try:
+            channels = [int(part.rstrip("%")) * 255 // 100 if part.endswith("%") else int(part) for part in parts[:3]]
+            alpha = float(parts[3]) if len(parts) == 4 else 1.0
+        except ValueError:
+            return None
+        if any(channel < 0 or channel > 255 for channel in channels):
+            return None
+        return (channels[0], channels[1], channels[2], alpha)
+    return None
+
+
+def blend_over(fg: tuple[int, int, int, float], bg: tuple[int, int, int]) -> tuple[int, int, int]:
+    alpha = fg[3]
+    return (
+        round(fg[0] * alpha + bg[0] * (1.0 - alpha)),
+        round(fg[1] * alpha + bg[1] * (1.0 - alpha)),
+        round(fg[2] * alpha + bg[2] * (1.0 - alpha)),
+    )
+
+
+def relative_luminance(color: tuple[int, int, int]) -> float:
+    channels = []
+    for channel in color:
+        value = channel / 255.0
+        channels.append(value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+
+def contrast_ratio(
+    foreground: tuple[int, int, int, float], background: tuple[int, int, int, float]
+) -> float:
+    if background[3] < 1.0:
+        background = (*background[:3], 1.0)
+    bg_rgb = (background[0], background[1], background[2])
+    fg_rgb = blend_over(foreground, bg_rgb)
+    lum_fg = relative_luminance(fg_rgb)
+    lum_bg = relative_luminance(bg_rgb)
+    lighter, darker = max(lum_fg, lum_bg), min(lum_fg, lum_bg)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def check_css(site_root: pathlib.Path, pages: list[Page]) -> tuple[list[str], str]:
+    errors: list[str] = []
+    css_parts: list[str] = []
+    css_files = sorted(site_root.rglob("*.css"), key=lambda p: p.relative_to(site_root).as_posix())
+    for css_file in css_files:
+        rel = css_file.relative_to(site_root).as_posix()
+        text = css_file.read_text(encoding="utf-8", errors="replace")
+        css_parts.append(text)
+        for host in FORBIDDEN_REMOTE_HOSTS:
+            if host in text.lower():
+                errors.append(f"{rel}: forbidden remote/SaaS host '{host}' in CSS")
+        for match in CSS_URL_RE.finditer(text):
+            url = match.group(2).strip()
+            if not url or url.startswith(("data:", "#")):
+                continue
+            if is_remote_url(url):
+                errors.append(f"{rel}: remote CSS resource url({url})")
+                continue
+            path_only = urllib.parse.urlsplit(url).path
+            if not path_only:
+                continue
+            target = (css_file.parent / urllib.parse.unquote(path_only)).resolve()
+            if target != site_root.resolve() and site_root.resolve() not in target.parents:
+                errors.append(f"{rel}: CSS resource escapes site root: {url}")
+            elif not target.is_file():
+                errors.append(f"{rel}: missing local CSS resource: {url}")
+        for match in CSS_IMPORT_RE.finditer(text):
+            url = match.group(2).strip()
+            if is_remote_url(url):
+                errors.append(f"{rel}: remote CSS @import {url}")
+            elif not url.startswith("data:"):
+                path_only = urllib.parse.urlsplit(url).path
+                if path_only:
+                    target = (css_file.parent / urllib.parse.unquote(path_only)).resolve()
+                    if not target.is_file():
+                        errors.append(f"{rel}: missing local CSS @import target: {url}")
+    for page in pages:
+        if page.style_text:
+            for host in FORBIDDEN_REMOTE_HOSTS:
+                if host in page.style_text.lower():
+                    errors.append(f"{page.rel}: forbidden remote/SaaS host '{host}' in inline style")
+            for match in CSS_URL_RE.finditer(page.style_text):
+                url = match.group(2).strip()
+                if url and not url.startswith(("data:", "#")) and is_remote_url(url):
+                    errors.append(f"{page.rel}: remote inline-style resource url({url})")
+        for style_attr in page.inline_style_attrs:
+            for match in CSS_URL_RE.finditer(style_attr):
+                url = match.group(2).strip()
+                if url and not url.startswith(("data:", "#")) and is_remote_url(url):
+                    errors.append(f"{page.rel}: remote style-attribute resource url({url})")
+    combined = "\n".join(css_parts)
+    if not css_files:
+        errors.append("built site has no CSS files")
+    else:
+        if not FOCUS_RE.search(combined):
+            errors.append("CSS has no :focus/:focus-visible keyboard focus styling")
+        if not SKIP_FOCUS_RE.search(combined):
+            errors.append("CSS has no .md-skip:focus skip-link focus styling")
+        if not RESPONSIVE_RE.search(combined):
+            errors.append("CSS has no responsive max-width media query for mobile navigation")
+        if ".md-nav" not in combined:
+            errors.append("CSS has no .md-nav responsive navigation rule")
+        variables = parse_css_colors(combined)
+        required_vars = (
+            "md-default-fg-color",
+            "md-default-bg-color",
+            "md-primary-fg-color",
+            "md-primary-bg-color",
+        )
+        missing_vars = [name for name in required_vars if name not in variables]
+        if missing_vars:
+            errors.append(
+                "CSS missing default color scheme variables: " + ", ".join(missing_vars)
+            )
+        else:
+            fg = parse_color(resolve_css_var(variables["md-default-fg-color"], variables))
+            bg = parse_color(resolve_css_var(variables["md-default-bg-color"], variables))
+            primary_fg = parse_color(resolve_css_var(variables["md-primary-fg-color"], variables))
+            primary_bg = parse_color(resolve_css_var(variables["md-primary-bg-color"], variables))
+            link_raw = variables.get("md-typeset-a-color", "var(--md-primary-fg-color)")
+            link_color = parse_color(resolve_css_var(link_raw, variables))
+            pairs = (
+                ("default foreground/background", fg, bg),
+                ("primary header foreground/background", primary_bg, primary_fg),
+                ("link/default background", link_color or primary_fg, bg),
+            )
+            for label, foreground, background in pairs:
+                if foreground is None or background is None:
+                    errors.append(f"CSS contrast check could not parse colors for {label}")
+                    continue
+                ratio = contrast_ratio(foreground, background)
+                if ratio < 4.5:
+                    errors.append(
+                        f"CSS contrast for {label} is {ratio:.2f}:1, below 4.5:1"
+                    )
+    return errors, combined
+
+
+def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
+    site_root = site_root.resolve()
+    if not site_root.is_dir():
+        return [f"built site directory not found: {site_root}"]
+    html_files = sorted(site_root.rglob("*.html"), key=lambda p: p.relative_to(site_root).as_posix())
+    if not html_files:
+        return ["built site has no HTML files"]
+    pages = [parse_page(site_root, path) for path in html_files]
+    pages_by_rel = {page.rel: page for page in pages}
+    errors, _css = check_css(site_root, pages)
+    if not (site_root / "search" / "search_index.json").is_file():
+        errors.append(
+            "built site missing offline search index search/search_index.json"
+        )
+
+    for page in pages:
+        for link in page.links:
+            value = link.value.strip()
+            if not value:
+                continue
+            if value.startswith("#"):
+                fragment = urllib.parse.unquote(value[1:])
+                if fragment and fragment not in page.ids:
+                    errors.append(f"{page.rel}: broken same-page anchor '{value}'")
+                continue
+            if is_external_link(value):
+                parsed = urllib.parse.urlsplit(value)
+                if parsed.scheme.lower() == "javascript":
+                    errors.append(f"{page.rel}: javascript: link is not allowed: {value}")
+                continue
+            target, fragment, error = resolve_local_path(site_root, page.path, value, base_path)
+            if error:
+                errors.append(f"{page.rel}: broken local link '{value}': {error}")
+                continue
+            if target is not None and fragment and target.suffix == ".html":
+                target_rel = target.relative_to(site_root).as_posix()
+                target_page = pages_by_rel.get(target_rel)
+                if target_page is None:
+                    target_page = parse_page(site_root, target)
+                    pages_by_rel[target_rel] = target_page
+                if fragment not in target_page.ids:
+                    errors.append(
+                        f"{page.rel}: broken anchor '{value}' in {target_rel}"
+                    )
+        for resource in page.resources:
+            values = [resource.value]
+            if resource.attr == "srcset":
+                values = parse_srcset(resource.value)
+            for value in values:
+                value = value.strip()
+                if not value or value.startswith(("data:", "#")):
+                    continue
+                if is_remote_url(value):
+                    errors.append(
+                        f"{page.rel}: remote resource reference in <{resource.tag} {resource.attr}>: {value}"
+                    )
+                    continue
+                parsed = urllib.parse.urlsplit(value)
+                if parsed.scheme and parsed.scheme.lower() not in EXTERNAL_SCHEMES:
+                    errors.append(
+                        f"{page.rel}: unsupported resource scheme in <{resource.tag} {resource.attr}>: {value}"
+                    )
+                    continue
+                target, _fragment, error = resolve_local_path(
+                    site_root, page.path, value, base_path
+                )
+                if error:
+                    errors.append(
+                        f"{page.rel}: broken local resource in <{resource.tag} {resource.attr}> '{value}': {error}"
+                    )
+        for host in FORBIDDEN_REMOTE_HOSTS:
+            if host in page.path.read_text(encoding="utf-8", errors="replace").lower():
+                errors.append(f"{page.rel}: forbidden remote/SaaS host '{host}' in HTML")
+
+        lang = page.html_attrs.get("lang", "").strip()
+        if not lang:
+            errors.append(f"{page.rel}: missing <html lang>")
+        viewport = page.viewport or ""
+        if "width=device-width" not in viewport.replace(" ", "").lower():
+            errors.append(f"{page.rel}: missing responsive viewport meta (width=device-width)")
+        if "initial-scale" not in viewport.lower():
+            errors.append(f"{page.rel}: viewport meta missing initial-scale")
+        if not page.title:
+            errors.append(f"{page.rel}: missing/empty <title>")
+        if page.h1_count < 1:
+            errors.append(f"{page.rel}: missing page h1 heading")
+
+        has_main = "main" in page.tag_names or "main" in page.roles
+        has_nav = "nav" in page.tag_names or "navigation" in page.roles
+        has_header = "header" in page.tag_names or "banner" in page.roles
+        if not has_main:
+            errors.append(f"{page.rel}: missing main landmark")
+        if not has_nav:
+            errors.append(f"{page.rel}: missing navigation landmark")
+        if not has_header:
+            errors.append(f"{page.rel}: missing header/banner landmark")
+
+        skip_anchors = [
+            anchor
+            for anchor in page.anchors_list
+            if anchor.href
+            and (
+                "md-skip" in anchor.classes
+                or ("skip" in anchor.text.lower() and anchor.href.startswith("#"))
+            )
+        ]
+        # Material's generated 404 page has no table-of-contents anchor, so the
+        # theme omits its skip link there. All content pages still require one.
+        if not skip_anchors and page.rel != "404.html":
+            errors.append(f"{page.rel}: missing keyboard skip link")
+        elif skip_anchors:
+            valid_skip = False
+            for anchor in skip_anchors:
+                href = (anchor.href or "").strip()
+                if href.startswith("#") and len(href) > 1:
+                    if urllib.parse.unquote(href[1:]) in page.ids:
+                        valid_skip = True
+            if not valid_skip:
+                errors.append(f"{page.rel}: skip link target does not exist")
+
+        for image in page.images:
+            if "alt" not in image:
+                errors.append(f"{page.rel}: <img> missing alt attribute")
+        for tabindex in page.tabindex_values:
+            value = tabindex.strip()
+            if not value:
+                # Material emits an empty tabindex on collapsible nav labels.
+                continue
+            try:
+                if int(value) > 0:
+                    errors.append(f"{page.rel}: positive tabindex '{value}' breaks keyboard order")
+            except ValueError:
+                errors.append(f"{page.rel}: invalid tabindex '{value}'")
+        if "__drawer" not in page.input_ids or "__drawer" not in page.label_fors:
+            errors.append(f"{page.rel}: missing responsive navigation drawer control")
+
+    home = pages_by_rel.get("index.html")
+    if home is None:
+        errors.append("built site missing home index.html")
+        return errors
+
+    home_targets: set[str] = set()
+    for link in home.links:
+        value = link.value.strip()
+        if not value or value.startswith("#") or is_external_link(value):
+            continue
+        target, _fragment, error = resolve_local_path(site_root, home.path, value, base_path)
+        if error or target is None:
+            continue
+        home_targets.add(target.relative_to(site_root).as_posix())
+    for journey in sorted(REQUIRED_JOURNEYS):
+        if journey not in home_targets:
+            errors.append(f"site home missing persona journey link to {journey}")
+    for authority in sorted(AUTHORITY_TARGETS):
+        if authority not in home_targets:
+            errors.append(f"site home missing authority pointer link to {authority}")
+    if HOME_MAP_TARGET not in home_targets:
+        errors.append(f"site home missing repository documentation map link to {HOME_MAP_TARGET}")
+    home_text = re.sub(r"\s+", " ", home.text).lower()
+    for marker in REQUIRED_PERSONAS:
+        if marker not in home_text:
+            errors.append(f"site home missing persona label '{marker}'")
+    for marker in REQUIRED_LEGEND:
+        if marker not in home_text:
+            errors.append(f"site home missing authority legend marker '{marker}'")
+    for journey_rel in sorted(REQUIRED_JOURNEYS):
+        journey_page = pages_by_rel.get(journey_rel)
+        if journey_page is None:
+            errors.append(f"missing persona journey page {journey_rel}")
+            continue
+        journey_targets: set[str] = set()
+        for link in journey_page.links:
+            value = link.value.strip()
+            if not value or value.startswith("#") or is_external_link(value):
+                continue
+            target, _fragment, error = resolve_local_path(
+                site_root, journey_page.path, value, base_path
+            )
+            if error or target is None:
+                continue
+            journey_targets.add(target.relative_to(site_root).as_posix())
+        if not journey_targets.intersection(AUTHORITY_TARGETS):
+            errors.append(
+                f"persona journey {journey_rel} does not link AGENTS.md or docs/NORMATIVE_SOURCES.md"
+            )
+    if HOME_MAP_TARGET not in pages_by_rel:
+        errors.append(f"repository documentation map page missing: {HOME_MAP_TARGET}")
+    return errors
+
+
+def write_fixture(root: pathlib.Path) -> None:
+    assets = root / "assets"
+    assets.mkdir(parents=True, exist_ok=True)
+    (assets / "main.css").write_text(
+        """
+:root, [data-md-color-scheme=default] {
+  --md-default-fg-color: #000000de;
+  --md-default-bg-color: #ffffff;
+  --md-primary-fg-color: #4051b5;
+  --md-primary-bg-color: #ffffff;
+  --md-typeset-a-color: var(--md-primary-fg-color);
+}
+:focus-visible { outline: 2px solid #4051b5; }
+.md-skip:focus { position: static; }
+@media screen and (max-width: 76em) { .md-nav { display: none; } }
+""".lstrip(),
+        encoding="utf-8",
+    )
+    (assets / "pixel.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>\n',
+        encoding="utf-8",
+    )
+    search_dir = root / "search"
+    search_dir.mkdir(parents=True, exist_ok=True)
+    (search_dir / "search_index.json").write_text(
+        '{"config":{},"docs":[],"index":{}}\n', encoding="utf-8"
+    )
+
+    journey_pages = {
+        "docs/documentation/journeys/operate/index.html": "Operate",
+        "docs/documentation/journeys/use-o3k/index.html": "Use O3K",
+        "docs/documentation/journeys/contribute/index.html": "Contribute",
+        "docs/documentation/journeys/build-service/index.html": "Build a service",
+        "docs/documentation/journeys/review/index.html": "Review authority",
+        "docs/documentation/journeys/agent/index.html": "Agent / LLM",
+    }
+
+    def page_html(title: str, content: str, depth: int, rel_prefix: str) -> str:
+        prefix = "../" * depth
+        return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title}</title>
+<link rel="stylesheet" href="{prefix}assets/main.css">
+</head>
+<body>
+<a class="md-skip" href="#main">Skip to content</a>
+<header><nav class="md-nav" aria-label="Primary"><a href="{prefix}index.html">Home</a></nav></header>
+<input type="checkbox" id="__drawer" class="md-toggle" aria-label="Toggle navigation">
+<label for="__drawer">Menu</label>
+<main id="main"><h1>{title}</h1>{content}</main>
+<footer><p>Non-normative projection.</p></footer>
+</body>
+</html>
+"""
+
+    required_personas_text = (
+        "Operator / admin, Deployer / SRE, Tenant / cloud user, "
+        "API / Terraform / OpenStack compatibility user, Contributor, "
+        "Service developer, Architect / security reviewer, Agent / LLM"
+    )
+    legend_text = "Normative Governance/process Explanatory Evidence Historical"
+    links_text = " ".join(
+        f'<a href="{target}">{target}</a>' for target in sorted(REQUIRED_JOURNEYS)
+    )
+    home_content = (
+        f'<p>{required_personas_text}</p><p>{legend_text}</p>'
+        f'<img src="assets/pixel.svg" alt="O3K">'
+        f'{links_text}'
+        '<a href="AGENTS/">AGENTS.md</a>'
+        '<a href="docs/NORMATIVE_SOURCES/">docs/NORMATIVE_SOURCES.md</a>'
+        '<a href="docs/">docs/README.md</a>'
+    )
+    (root / "index.html").write_text(
+        page_html("O3K documentation", home_content, 0, ""), encoding="utf-8"
+    )
+    for rel, title in journey_pages.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        depth = len(pathlib.PurePosixPath(rel).parts) - 1
+        content = (
+            f'<a href="{"../" * depth}AGENTS/">AGENTS.md</a>'
+            f'<a href="{"../" * depth}docs/NORMATIVE_SOURCES/">docs/NORMATIVE_SOURCES.md</a>'
+        )
+        path.write_text(page_html(title, content, depth, ""), encoding="utf-8")
+    for rel, title in {
+        "AGENTS/index.html": "AGENTS",
+        "docs/NORMATIVE_SOURCES/index.html": "NORMATIVE_SOURCES",
+        "docs/index.html": "README",
+    }.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        depth = len(pathlib.PurePosixPath(rel).parts) - 1
+        path.write_text(page_html(title, "", depth, ""), encoding="utf-8")
+
+
+def run_self_test() -> int:
+    with tempfile.TemporaryDirectory(prefix="o3k-check-site-") as tmp:
+        base = pathlib.Path(tmp) / "fixture"
+        write_fixture(base)
+        errors = collect_errors(base)
+        if errors:
+            print("self-test fixture unexpectedly failed:", file=sys.stderr)
+            for error in errors:
+                print(f"  {error}", file=sys.stderr)
+            return 1
+
+        def assert_mutation_fails(label: str, mutation, expected_fragment: str) -> None:
+            mutated = pathlib.Path(tmp) / f"mutated-{label}"
+            shutil.copytree(base, mutated)
+            mutation(mutated)
+            result = collect_errors(mutated)
+            if not result:
+                raise AssertionError(f"mutation did not fail: {label}")
+            if not any(expected_fragment in error for error in result):
+                raise AssertionError(
+                    f"mutation {label} failed without expected message {expected_fragment!r}: {result[:5]}"
+                )
+
+        index = pathlib.Path("index.html")
+
+        def replace_in(path: pathlib.Path, old: str, new: str) -> None:
+            text = path.read_text(encoding="utf-8")
+            assert old in text, (path, old)
+            path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+        assert_mutation_fails(
+            "broken-link",
+            lambda root: replace_in(
+                root / index, "</main>", '<a href="missing-page.html">broken</a></main>'
+            ),
+            "broken local link",
+        )
+        assert_mutation_fails(
+            "broken-anchor",
+            lambda root: replace_in(
+                root / index, "</main>", '<a href="#missing-anchor">broken</a></main>'
+            ),
+            "broken same-page anchor",
+        )
+        assert_mutation_fails(
+            "missing-alt",
+            lambda root: replace_in(
+                root / index, ' alt="O3K"', ""
+            ),
+            "missing alt",
+        )
+        assert_mutation_fails(
+            "missing-skip-link",
+            lambda root: replace_in(
+                root / index,
+                '<a class="md-skip" href="#main">Skip to content</a>',
+                "",
+            ),
+            "missing keyboard skip link",
+        )
+        assert_mutation_fails(
+            "missing-main-landmark",
+            lambda root: (
+                replace_in(root / index, '<main id="main">', '<div id="main">'),
+                replace_in(root / index, "</main>", "</div>"),
+            ),
+            "missing main landmark",
+        )
+        assert_mutation_fails(
+            "missing-viewport",
+            lambda root: replace_in(
+                root / index,
+                '<meta name="viewport" content="width=device-width,initial-scale=1">',
+                "",
+            ),
+            "missing responsive viewport",
+        )
+        assert_mutation_fails(
+            "low-contrast",
+            lambda root: replace_in(
+                root / "assets/main.css",
+                "--md-default-fg-color: #000000de;",
+                "--md-default-fg-color: #ffffff;",
+            ),
+            "below 4.5:1",
+        )
+        assert_mutation_fails(
+            "remote-resource",
+            lambda root: replace_in(
+                root / index,
+                "</main>",
+                '<script src="https://example.com/remote.js"></script></main>',
+            ),
+            "remote resource reference",
+        )
+        assert_mutation_fails(
+            "remote-css-resource",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                "\n.x { background: url(https://example.com/bg.png); }\n"
+            ),
+            "remote CSS resource",
+        )
+        assert_mutation_fails(
+            "missing-journey-link",
+            lambda root: replace_in(
+                root / index,
+                'href="docs/documentation/journeys/operate/index.html"',
+                'href="docs/documentation/journeys/contribute/index.html"',
+            ),
+            "missing persona journey link",
+        )
+        assert_mutation_fails(
+            "missing-persona-label",
+            lambda root: replace_in(
+                root / index, "Deployer / SRE", "Deployers"
+            ),
+            "missing persona label",
+        )
+        assert_mutation_fails(
+            "missing-authority-pointer",
+            lambda root: replace_in(
+                root / index, 'href="AGENTS/"', 'href="docs/NORMATIVE_SOURCES/"'
+            ),
+            "missing authority pointer",
+        )
+        assert_mutation_fails(
+            "missing-responsive-css",
+            lambda root: replace_in(
+                root / "assets/main.css",
+                "@media screen and (max-width: 76em) { .md-nav { display: none; } }",
+                "",
+            ),
+            "no responsive max-width media query",
+        )
+        assert_mutation_fails(
+            "missing-focus-css",
+            lambda root: (
+                replace_in(
+                    root / "assets/main.css",
+                    ":focus-visible { outline: 2px solid #4051b5; }",
+                    "",
+                ),
+                replace_in(
+                    root / "assets/main.css",
+                    ".md-skip:focus { position: static; }",
+                    "",
+                ),
+            ),
+            "keyboard focus styling",
+        )
+        assert_mutation_fails(
+            "missing-search-index",
+            lambda root: (root / "search" / "search_index.json").unlink(),
+            "missing offline search index",
+        )
+
+    print("check-site.py self-test passed")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--site",
+        default="target/docs-site",
+        help="Built site directory to check (default: target/docs-site)",
+    )
+    parser.add_argument(
+        "--base-path",
+        default="/",
+        help="Configured static-hosting base path for root-relative link checks",
+    )
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Run positive/negative fixture self-tests and exit",
+    )
+    args = parser.parse_args()
+    if args.self_test:
+        return run_self_test()
+    site = pathlib.Path(args.site)
+    if not site.is_absolute():
+        site = pathlib.Path.cwd() / site
+    errors = collect_errors(site, args.base_path)
+    if errors:
+        print(f"Built-site check failed with {len(errors)} error(s):", file=sys.stderr)
+        for error in errors:
+            print(f"  {error}", file=sys.stderr)
+        return 1
+    html_count = sum(1 for _ in site.rglob("*.html"))
+    css_count = sum(1 for _ in site.rglob("*.css"))
+    print(
+        "Built-site link/offline/a11y/mobile checks passed: "
+        f"{html_count} HTML files, {css_count} CSS files"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

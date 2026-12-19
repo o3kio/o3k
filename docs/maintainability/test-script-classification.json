@@ -83,6 +83,14 @@
       "basis": "workflow:.github/workflows/component-cinder-mock.yml"
     },
     {
+      "path": "scripts/docs/build-site.py",
+      "basis": "referenced-by:tests/docs-site.sh"
+    },
+    {
+      "path": "scripts/docs/check-site.py",
+      "basis": "referenced-by:tests/docs-site.sh"
+    },
+    {
       "path": "scripts/emit-build-manifest.py",
       "basis": "workflow:.github/workflows/ci.yml"
     },
@@ -444,6 +452,10 @@
     },
     {
       "path": "tests/compatibility-target.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/docs-site.sh",
       "basis": "workflow:.github/workflows/ci.yml"
     },
     {

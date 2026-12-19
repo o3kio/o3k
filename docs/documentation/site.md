@@ -1,0 +1,196 @@
+# Documentation site scaffold and checks
+
+Status: non-normative publication tooling description for issue
+[#1387](https://github.com/o3kio/o3k/issues/1387) (DOCS.1). This describes a
+derived static-site projection of the repository Markdown sources. It is not a
+deployed site, a public support claim, or a second authority hierarchy.
+[`AGENTS.md`](../../AGENTS.md), [`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md),
+accepted ADRs/specs/contracts, and governed profile/claim records remain the
+only authority sources. [`docs/README.md`](../README.md) remains the repository
+documentation map.
+
+## What is built
+
+The selected framework is MkDocs Material as decided in
+[framework-decision.md](framework-decision.md). The build is configured by the
+root [`mkdocs.yml`](../../mkdocs.yml) and orchestrated by
+[`scripts/docs/build-site.py`](../../scripts/docs/build-site.py).
+
+`build-site.py` does not create a second editable docs tree or move accepted
+sources. For each build it:
+
+- stages a temporary source mirror from the existing `docs/`, `contracts/`,
+  `proto/`, `compatibility/`, and `brand/` trees plus the root contract/notice
+  files;
+- maps the dedicated non-normative home page
+  [`docs/documentation/site-home.md`](site-home.md) to the site root
+  `index.md`, while staging the repository `README.md` as
+  `repository-README.md` so its content stays reachable without becoming the
+  site home;
+- follows local links from staged Markdown to include referenced files outside
+  those trees (for example scripts, tests, deployment manifests, and workflow
+  files needed by existing source links) without modifying their repository
+  paths;
+- generates temporary, clearly marked directory index pages for collection
+  directories that are linked and have neither `README.md` nor `index.md`;
+- rewrites only the staged copy's mapped/re-based links and directory-form
+  links to its staged index/README pages, and replaces remote image embeds in
+  staged Markdown with deterministic text placeholders (for example the
+  repository README badges) so the offline build makes no remote media
+  request;
+- runs `mkdocs build --strict --clean --quiet` with deterministic `TZ=UTC`,
+  `LC_ALL=C.UTF-8`, and `PYTHONHASHSEED=0`, then copies explicitly staged
+  dot-path files (such as linked workflow files) that MkDocs excludes from
+  normal page processing.
+
+Build output goes under `target/` by default and is not committed. No
+accepted ADR, SPEC, contract, compatibility manifest, or claim record is
+rewritten or moved.
+
+## Persona navigation and authority legend
+
+The site home starts from the six bounded journeys in
+[the documentation audit](audit.md), mapping every required functional
+persona: tenants and API/Terraform/OpenStack compatibility users in
+[Use O3K](journeys/use-o3k.md); operators/admins and deployers/SREs in
+[Operate](journeys/operate.md); contributors in
+[Contribute](journeys/contribute.md); service developers in
+[Build a service](journeys/build-service.md); architects/security reviewers
+in [Review authority](journeys/review.md) (also the contract-review fallback
+for compatibility users); and LLM/coding agents in
+[Agent / LLM](journeys/agent.md).
+
+These journey pages are DOCS.1 scaffold navigation routes. They link to
+existing authority sources and explicitly mark placeholders; content
+convergence belongs to DOCS.2–DOCS.6. The home page also carries the
+normative/governance/explanatory/evidence/historical source legend and links
+directly to [`AGENTS.md`](../../AGENTS.md) and
+[`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md). Navigation never
+promotes an explanatory page or generated projection to authority.
+
+## Dependencies and offline policy
+
+Exact build dependencies and transitive hashes are pinned in
+[`requirements-site.txt`](requirements-site.txt); licenses, notices, selected
+versions, and supply-chain review inputs are recorded in
+[site-dependencies.md](site-dependencies.md). Install into an isolated
+environment with:
+
+```bash
+python3 -m venv /tmp/o3k-docs-venv
+/tmp/o3k-docs-venv/bin/python -m pip install \
+  --require-hashes --no-deps -r docs/documentation/requirements-site.txt
+```
+
+The site configuration disables remote fonts (`font: false`), uses MkDocs
+Material's built-in offline client-side search, and configures no analytics,
+comments, feedback service, remote search service, or paid Insiders features.
+Existing diagrams stay local SVG files. Mermaid is not enabled, so no Mermaid
+runtime or remote CDN asset is loaded. The external versioning companion
+`mike` is not used because versioned deployment is not enabled by DOCS.1.
+External hyperlinks remain ordinary links; they are not fetched at build or
+browse time. Generated HTML/CSS is checked for remote resource-loading
+references.
+
+## Build, base path, and reproducibility
+
+Build locally (after installing the pinned requirements into the active Python
+environment):
+
+```bash
+python3 scripts/docs/build-site.py \
+  --output target/docs-site \
+  --digest-manifest target/docs-site.sha256
+```
+
+For a GitHub Pages-style project subpath, set any base path such as `/o3k/`:
+
+```bash
+python3 scripts/docs/build-site.py \
+  --base-path /o3k/ \
+  --site-origin https://example.invalid \
+  --output target/docs-site-o3k \
+  --digest-manifest target/docs-site-o3k.sha256
+```
+
+`--base-path`/`--site-origin` (or the `O3K_DOCS_SITE_URL` environment
+variable) set MkDocs `site_url` including the subpath; MkDocs emits relative
+asset/navigation links so the same static tree is suitable for GitHub Pages or
+another static host at that configured base path. Publishing or deployment is
+not wired in DOCS.1 and remains a separate reviewed step.
+
+The digest manifest is a sorted `sha256sum`-compatible listing of every built
+file using output-relative paths. The CI test
+([`tests/docs-site.sh`](../../tests/docs-site.sh)) performs two clean builds
+and compares both the full built trees and digest manifests for determinism.
+Locally, activate the pinned virtual environment or pass
+`O3K_DOCS_PYTHON=/tmp/o3k-docs-venv/bin/python bash tests/docs-site.sh`.
+
+## Built-site checks
+
+[`scripts/docs/check-site.py`](../../scripts/docs/check-site.py) validates a
+built site:
+
+- every local `href`/`src` (including directory/index and asset targets) and
+  every local fragment/anchor resolves in the built tree;
+- no remote resource-loading references appear in generated HTML/CSS, no
+  analytics/remote-font URLs are configured, all required assets are local, and
+  the built-in offline search index (`search/search_index.json`) is present;
+- the a11y/mobile smoke checks find a page language, responsive viewport meta,
+  a working skip link and focus styling, main/header/navigation landmarks,
+  a page heading, image alt attributes, responsive navigation toggle and CSS
+  breakpoint rules, and default light-theme foreground/background/link color
+  contrast of at least 4.5:1;
+- the site home links the six persona journeys, all required functional
+  persona labels are present, the authority legend is present, and the links
+  to `AGENTS.md` and `docs/NORMATIVE_SOURCES.md` exist and resolve.
+
+The checker has a `--self-test` with negative fixtures for a seeded broken
+link, broken anchor, missing alt/skip-link/landmark/viewport, insufficient
+contrast, remote resource, and missing persona journey link. `tests/docs-site.sh`
+also seeds a broken link into a real built site and proves the live checker
+fails.
+
+Source Markdown checking remains
+[`scripts/check-markdown-links.py`](../../scripts/check-markdown-links.py); it
+is reused rather than duplicated by the site build and is run by CI together
+with its self-test.
+
+## CI wiring
+
+The `docs-site` job in [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)
+runs on the pinned Ubuntu 24.04 Python 3.12 runner, installs
+`python3-venv`/`python3-pip` through the hardened
+[`scripts/ci/apt-provision.sh`](../../scripts/ci/apt-provision.sh) helper,
+installs the hashed lockfile, and runs:
+
+```bash
+bash tests/docs-site.sh
+```
+
+That test runs the build/link/a11y/determinism/base-path/DOCS.5-hook checks
+and negative tests. The job also runs the existing source Markdown link
+checker and test-script classification self-tests/live checks; the existing
+rust job likewise keeps them mandatory. Any failure in build, link,
+a11y/mobile, or unclassified script/test fails CI. The job produces the built
+static site under `target/` for validation only; it does not upload, deploy,
+or publish the site.
+
+## DOCS.5 generated-output staging hook
+
+DOCS.1 does not generate `/docs-index.json`, `/llms.txt`, or
+`/llms-full.txt`. It provides only a deterministic pre-publication hook:
+
+- DOCS.5 generators write allowlisted outputs to a staging directory
+  (default `target/docs-generated/` or an explicit `--generated-dir`).
+- `build-site.py` accepts only regular files named `docs-index.json`,
+  `llms.txt`, or `llms-full.txt` (no symlinks or unexpected names) and copies
+  them byte-for-byte to the static-site root after the MkDocs build.
+- If the directory is absent, the hook is a no-op. If it contains unsupported
+  entries, the build fails closed.
+- Any future generated output must carry the DOCS.5 rules from
+  [`audit.md`](audit.md) (generated-projection warning, canonical source
+  paths, authority/lifecycle metadata, no prompts/chain-of-thought/secrets/raw
+  evidence, and deterministic sorting/bytes).
+
+The hook is not a claim that these generated files exist today.

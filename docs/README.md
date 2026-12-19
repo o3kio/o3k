@@ -48,6 +48,10 @@ override accepted ADRs, specs, contracts, or compatibility manifests.
 - [Documentation system planning (DOCS.0)](documentation/README.md) —
   non-normative audit, framework decision, and proposed DOCS.1–DOCS.6 drafts
   for issue [#944](https://github.com/o3kio/o3k/issues/944).
+- [Documentation site scaffold and checks](documentation/site.md) — DOCS.1
+  deterministic offline MkDocs Material projection, persona journeys,
+  dependency review, and CI checks for
+  [#1387](https://github.com/o3kio/o3k/issues/1387).
 - [Active authority prompt sets](prompts/) — P12-IAM, P14, and P15 sources
   referenced by the normative authority map.
 - [CI tooling notes](ci/) and the

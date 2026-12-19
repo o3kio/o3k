@@ -51,6 +51,38 @@ jobs:
           path: |
             target/pp6/postgres-wal-pressure-evidence.json
             target/pp6/postgres-wal-pressure-evidence.envelope.json
+  docs-site:
+    name: DOCS.1 deterministic offline documentation site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install documentation-site Python prerequisites
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          scripts/ci/apt-provision.sh install python3-pip python3-venv
+      - name: Install pinned documentation-site dependencies
+        run: |
+          set -euo pipefail
+          venv="${RUNNER_TEMP}/o3k-docs-venv"
+          python3 -m venv "$venv"
+          "$venv/bin/python" -m pip install --disable-pip-version-check \
+            --require-hashes --no-deps \
+            -r docs/documentation/requirements-site.txt
+          echo "O3K_DOCS_PYTHON=${venv}/bin/python" >> "$GITHUB_ENV"
+      - name: Check intra-repository Markdown links
+        run: |
+          set -euo pipefail
+          python3 scripts/check-markdown-links.py --self-test
+          python3 scripts/check-markdown-links.py
+      - name: Check tests/scripts classification inventory
+        run: |
+          set -euo pipefail
+          python3 scripts/check-test-script-classification.py --self-test
+          python3 scripts/check-test-script-classification.py
+      - name: Test deterministic offline documentation site
+        run: bash tests/docs-site.sh
   rust:
     runs-on: ubuntu-latest
     timeout-minutes: 90
