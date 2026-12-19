@@ -1,0 +1,61 @@
+# Documentation system planning (DOCS.0)
+
+This directory records the reviewed planning baseline for the O3K
+documentation system tracked by issue
+[#944](https://github.com/o3kio/o3k/issues/944). It is **non-normative
+planning material**: it does not amend an ADR, SPEC, contract, compatibility
+manifest, product profile, or claim record, and it is not a second source of
+architectural or product truth. The authority order remains
+[`AGENTS.md`](../../AGENTS.md) and
+[`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md).
+
+The repository-wide documentation map remains
+[`docs/README.md`](../README.md). Linking this directory from that map makes
+the DOCS.0 audit discoverable without creating another top-level hierarchy.
+
+## Contents
+
+- [DOCS.0 audit and target information architecture](audit.md) — inventory and
+  classification of current documentation sources, contradictions/duplicates/
+  drift/gaps, target persona navigation, LLM-surface rules, and binding
+  projection/authority rules.
+- [Documentation framework decision](framework-decision.md) — bounded
+  comparison of Docusaurus, MkDocs Material, and mdBook against issue #944
+  criteria, with the selected framework and implementation constraints.
+- [DOCS.1–DOCS.6 child-issue records](child-issues.md) — exact issue titles
+  and bodies, dependencies, acceptance criteria, and epic update recorded in
+  issues [#1387](https://github.com/o3kio/o3k/issues/1387),
+  [#1388](https://github.com/o3kio/o3k/issues/1388),
+  [#1389](https://github.com/o3kio/o3k/issues/1389),
+  [#1390](https://github.com/o3kio/o3k/issues/1390),
+  [#1391](https://github.com/o3kio/o3k/issues/1391), and
+  [#1392](https://github.com/o3kio/o3k/issues/1392).
+
+## Status and boundaries
+
+- **Status:** DOCS.0 baseline ready for review/merge. The framework decision
+  selects MkDocs Material for DOCS.1 implementation; no site, dependency, or
+  CI behavior is implemented by DOCS.0.
+- **Base:** `feat/944-docs-system-baseline`, rebased onto main at `dea18048`
+  (including merged #1360 archive/map/link-classification work, #1355, #1384,
+  and #1394). Audit inventory counts and observations use `dea18048` as the
+  refreshed baseline (506 Markdown files repo-wide and 474 under `docs/`); the
+  DOCS.0 branch totals 510/478 after adding the four planning files. Refresh
+  them again at DOCS.6 if later docs branches merge first.
+- **Already delivered by #1360 (do not duplicate):**
+  - historical relocation and provenance index in
+    [`docs/archive/README.md`](../archive/README.md);
+  - collection-oriented documentation map in [`docs/README.md`](../README.md);
+  - deterministic Markdown link/anchor checker
+    (`scripts/check-markdown-links.py`) wired into CI;
+  - tests/scripts classification manifest and guard
+    (`docs/maintainability/test-script-classification.json`,
+    `scripts/check-test-script-classification.py`).
+- **Not changed by DOCS.0:** no accepted ADR/SPEC is rewritten, no existing
+  file is moved, no framework dependency or site is added, no `llms.txt` or
+  `docs-index.json` is generated, and no CI workflow is modified. DOCS.0
+  creates only the six planning child issues listed above and updates epic
+  #944; it does not start their implementation.
+- **Later phases:** DOCS.1–DOCS.6 remain future child issues. The wording in
+  this directory must not be cited as evidence that those phases, the
+  documentation site, or the LLM export exist.
