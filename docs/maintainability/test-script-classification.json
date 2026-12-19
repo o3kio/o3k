@@ -1,0 +1,2016 @@
+{
+  "schema": "o3k.test-script-classification.v1",
+  "description": "Generated active-CI entries are derived from .github/workflows references and transitive references/imports. Evidence-only and historical entries are explicit and must include a reason. Run scripts/check-test-script-classification.py --write to refresh generated active-CI entries after manifest edits.",
+  "generated_active_ci": [
+    {
+      "path": "scripts/assert_disposable_postgres_test_database.py",
+      "basis": "referenced-by:tests/postgres_test_database_guards.sh"
+    },
+    {
+      "path": "scripts/bootstrap-disposable-testlab.sh",
+      "basis": "workflow:.github/workflows/p15-7-diagnostic-fast-lane.yml"
+    },
+    {
+      "path": "scripts/build-release-binaries-debian12.sh",
+      "basis": "workflow:.github/workflows/release.yml"
+    },
+    {
+      "path": "scripts/capture-p15-7-capacity-diagnostics.py",
+      "basis": "referenced-by:scripts/p15-7-real-host-journey.sh"
+    },
+    {
+      "path": "scripts/capture-p15-7-contender-evidence.py",
+      "basis": "referenced-by:scripts/p15-7-real-host-journey.sh"
+    },
+    {
+      "path": "scripts/capture-p15-7-maintenance-diagnostics.py",
+      "basis": "referenced-by:scripts/p15-7-harness-qualification.sh"
+    },
+    {
+      "path": "scripts/capture-p15-7-maintenance-observation.py",
+      "basis": "referenced-by:scripts/p15-7-real-host-journey.sh"
+    },
+    {
+      "path": "scripts/capture-p15-7-provision-diagnostics.py",
+      "basis": "referenced-by:scripts/p15-7-real-host-journey.sh"
+    },
+    {
+      "path": "scripts/capture-p15-7-workload-diagnostics.py",
+      "basis": "referenced-by:scripts/p15-7-real-host-journey.sh"
+    },
+    {
+      "path": "scripts/check-architecture-boundaries.py",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "scripts/check-maintainability-guards.py",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "scripts/check-markdown-links.py",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "scripts/check-store-schema-parity.py",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "scripts/check-test-script-classification.py",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "scripts/ci/apt-provision.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "scripts/cleanup-disposable-testlab.sh",
+      "basis": "workflow:.github/workflows/p15-7-diagnostic-fast-lane.yml"
+    },
+    {
+      "path": "scripts/cleanup-owned-postgres.sh",
+      "basis": "workflow:.github/workflows/p15-7-diagnostic-fast-lane.yml"
+    },
+    {
+      "path": "scripts/cleanup-stale-testlab-processes.sh",
+      "basis": "workflow:.github/workflows/p15-7-diagnostic-fast-lane.yml"
+    },
+    {
+      "path": "scripts/component-cinder-mock.sh",
+      "basis": "workflow:.github/workflows/component-cinder-mock.yml"
+    },
+    {
+      "path": "scripts/emit-build-manifest.py",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "scripts/generate-capability-inventory.py",
+      "basis": "referenced-by:tests/capability-inventory.sh"
+    },
+    {
+      "path": "scripts/generate-passwords.sh",
+      "basis": "referenced-by:tests/packaging-account-refusal.sh"
+    },
+    {
+      "path": "scripts/install-pp5-signed-artifact.sh",
+      "basis": "referenced-by:scripts/bootstrap-disposable-testlab.sh"
+    },
+    {
+      "path": "scripts/lib/rootfs-cleanup.sh",
+      "basis": "referenced-by:scripts/build-release-binaries-debian12.sh"
+    },
+    {
+      "path": "scripts/lvm-foreign-category-gate.sh",
+      "basis": "workflow:.github/workflows/real-lvm-provider.yml"
+    },
+    {
+      "path": "scripts/lvm-provider-gate.sh",
+      "basis": "workflow:.github/workflows/real-lvm-provider.yml"
+    },
+    {
+      "path": "scripts/lvm-testlab-profile.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "scripts/maintainability-inventory.py",
+      "basis": "referenced-by:tests/maintainability-inventory.py"
+    },
+    {
+      "path": "scripts/microceph-testlab-profile.sh",
+      "basis": "workflow:.github/workflows/real-ceph-rbd-guest.yml"
+    },
+    {
+      "path": "scripts/p13_2_provider_tools.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "scripts/p13_5e_fault_proxy.py",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "scripts/p13_baseline_gate_manifest.py",
+      "basis": "referenced-by:scripts/validate_p13_6a_contract.py"
+    },
+    {
+      "path": "scripts/p13_prepare_toolchain.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "scripts/p13_provider_contract.py",
+      "basis": "referenced-by:scripts/p13_prepare_toolchain.sh"
+    },
+    {
+      "path": "scripts/p15-7-campaign-lock.py",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "scripts/p15-7-checkpoint-path-diagnostic.sh",
+      "basis": "referenced-by:scripts/p15-7-real-host-journey.sh"
+    },
+    {
+      "path": "scripts/p15-7-crash-evidence-state.sh",
+      "basis": "referenced-by:scripts/p15-7-real-host-journey.sh"
+    },
+    {
+      "path": "scripts/p15-7-crash-evidence.py",
+      "basis": "referenced-by:scripts/p15-7-harness-qualification.sh"
+    },
+    {
+      "path": "scripts/p15-7-diagnostic-preflight.sh",
+      "basis": "workflow:.github/workflows/p15-7-diagnostic-fast-lane.yml"
+    },
+    {
+      "path": "scripts/p15-7-harness-qualification.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "scripts/p15-7-keycloak-authority.sh",
+      "basis": "workflow:.github/workflows/p15-7-diagnostic-fast-lane.yml"
+    },
+    {
+      "path": "scripts/p15-7-legacy-pool-sanitation.sh",
+      "basis": "workflow:.github/workflows/p15-7-legacy-sanitation.yml"
+    },
+    {
+      "path": "scripts/p15-7-libvirt-storage-pool.sh",
+      "basis": "workflow:.github/workflows/p15-7-diagnostic-fast-lane.yml"
+    },
+    {
+      "path": "scripts/p15-7-protected-dispatch-guard.sh",
+      "basis": "workflow:.github/workflows/p15-7-protected-dispatch.yml"
+    },
+    {
+      "path": "scripts/p15-7-protected-preflight.sh",
+      "basis": "workflow:.github/workflows/p15-7-protected-preflight.yml"
+    },
+    {
+      "path": "scripts/p15-7-real-host-journey.sh",
+      "basis": "workflow:.github/workflows/p15-7-diagnostic-fast-lane.yml"
+    },
+    {
+      "path": "scripts/p15-7-refresh-operator-authority.sh",
+      "basis": "referenced-by:scripts/p15-7-real-host-journey.sh"
+    },
+    {
+      "path": "scripts/p15-7-stale-postgres-sanitation.sh",
+      "basis": "workflow:.github/workflows/p15-7-stale-postgres-sanitation.yml"
+    },
+    {
+      "path": "scripts/p15-7-vm-address.sh",
+      "basis": "referenced-by:scripts/p15-7-real-host-journey.sh"
+    },
+    {
+      "path": "scripts/p15-7-workload-image-marker.sh",
+      "basis": "referenced-by:scripts/p15-7-real-host-journey.sh"
+    },
+    {
+      "path": "scripts/p15_7_scale_semantics.py",
+      "basis": "referenced-by:scripts/p15-7-real-host-journey.sh"
+    },
+    {
+      "path": "scripts/pp5-bind-campaign-postgres.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "scripts/pp5-fast-gate.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "scripts/pp5-protected-harness-microgate.py",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "scripts/pp5-protected-state-observer.py",
+      "basis": "referenced-by:scripts/bootstrap-disposable-testlab.sh"
+    },
+    {
+      "path": "scripts/pp5-runner-prerequisite.py",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "scripts/pp5-testlab-epoch-guard.py",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "scripts/pp5-testlab-epoch-guard.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "scripts/prepare-p15-7-foreign-project-fixture.sh",
+      "basis": "workflow:.github/workflows/p15-7-diagnostic-fast-lane.yml"
+    },
+    {
+      "path": "scripts/provision_pp5_postgres.py",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "scripts/real-ceph-rbd-guest-gate.sh",
+      "basis": "workflow:.github/workflows/real-ceph-rbd-guest.yml"
+    },
+    {
+      "path": "scripts/real-cinder-post-run-guard.sh",
+      "basis": "workflow:.github/workflows/real-cinder-testbed.yml"
+    },
+    {
+      "path": "scripts/real-cinder-pre-run-guard.sh",
+      "basis": "workflow:.github/workflows/real-cinder-testbed.yml"
+    },
+    {
+      "path": "scripts/real-cinder-stale-state-guard.sh",
+      "basis": "referenced-by:scripts/real-cinder-pre-run-guard.sh"
+    },
+    {
+      "path": "scripts/real-cinder-testbed-runner.sh",
+      "basis": "workflow:.github/workflows/real-cinder-testbed.yml"
+    },
+    {
+      "path": "scripts/real-host-capability-probe.sh",
+      "basis": "workflow:.github/workflows/p15-7-diagnostic-fast-lane.yml"
+    },
+    {
+      "path": "scripts/real-host-leak-verifier.py",
+      "basis": "referenced-by:tests/real-host-leak-verifier.sh"
+    },
+    {
+      "path": "scripts/real-host-owned-inventory.py",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "scripts/real-host-owned-inventory.sh",
+      "basis": "workflow:.github/workflows/p15-7-diagnostic-fast-lane.yml"
+    },
+    {
+      "path": "scripts/real-host-post-run-guard.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "scripts/real-host-pre-run-guard.sh",
+      "basis": "workflow:.github/workflows/p15-7-diagnostic-fast-lane.yml"
+    },
+    {
+      "path": "scripts/real-libvirt-guest-abi-gate.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "scripts/real-lvm-guest-gate.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "scripts/resolve-p15-7-placement-block.py",
+      "basis": "referenced-by:scripts/p15-7-real-host-journey.sh"
+    },
+    {
+      "path": "scripts/rust_source_scope.py",
+      "basis": "referenced-by:scripts/check-maintainability-guards.py"
+    },
+    {
+      "path": "scripts/store-schema-parity-allowlist.json",
+      "basis": "referenced-by:scripts/check-store-schema-parity.py"
+    },
+    {
+      "path": "scripts/test_pp5_postgres_preflight.py",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "scripts/test_pp5_runner_prerequisite.py",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "scripts/validate-adr-index.py",
+      "basis": "referenced-by:tests/adr-governance.sh"
+    },
+    {
+      "path": "scripts/validate-current-release-claims.py",
+      "basis": "referenced-by:tests/release-claims.sh"
+    },
+    {
+      "path": "scripts/validate-kernel-actions.py",
+      "basis": "referenced-by:tests/architecture-boundaries.sh"
+    },
+    {
+      "path": "scripts/validate-profile-state.py",
+      "basis": "referenced-by:tests/profile-state.sh"
+    },
+    {
+      "path": "scripts/validate-release-e2e-evidence.py",
+      "basis": "referenced-by:tests/release-e2e-evidence.sh"
+    },
+    {
+      "path": "scripts/validate-workflows.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "scripts/validate_p13_5b_evidence.py",
+      "basis": "referenced-by:tests/p13_5b_refresh_import.sh"
+    },
+    {
+      "path": "scripts/validate_p13_5c_evidence.py",
+      "basis": "referenced-by:tests/p13_5c_canonical_out_of_band_drift.sh"
+    },
+    {
+      "path": "scripts/validate_p13_5f_evidence.py",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "scripts/validate_p13_5f_postgres_provider_parity.py",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "scripts/validate_p13_6_evidence.py",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "scripts/validate_p13_6a_contract.py",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "scripts/validate_p15_7_evidence.py",
+      "basis": "referenced-by:scripts/p15-7-harness-qualification.sh"
+    },
+    {
+      "path": "scripts/validate_postgres_wal_pressure_evidence.py",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "scripts/validate_pp5_evidence.py",
+      "basis": "workflow:.github/workflows/pp5-evidence-certify.yml"
+    },
+    {
+      "path": "scripts/validate_pp6_evidence.py",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "scripts/write_p15_7-failure-artifact.py",
+      "basis": "referenced-by:scripts/p15-7-harness-qualification.sh"
+    },
+    {
+      "path": "scripts/write_pp5_phase_results.py",
+      "basis": "referenced-by:tests/p15_7_scale_composition.sh"
+    },
+    {
+      "path": "tests/a10-production-publisher-disabled.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/a10-publisher-key-drift.sh",
+      "basis": "referenced-by:tests/a10-production-publisher-disabled.sh"
+    },
+    {
+      "path": "tests/adr-governance.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/araf-p2-convergence.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/architecture-boundaries.sh",
+      "basis": "referenced-by:tests/adr-governance.sh"
+    },
+    {
+      "path": "tests/capability-inventory.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/ci-apt-provision.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/ci-workflow.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/cinder-chap-compute-gate.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/compatibility-backlog.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/compatibility-harness.py",
+      "basis": "referenced-by:tests/compatibility-harness.sh"
+    },
+    {
+      "path": "tests/compatibility-harness.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/compatibility-target.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/doctor-process.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/ea-qualification/check-network-cidr.py",
+      "basis": "referenced-by:tests/ea-qualification/test-network-cidr-allocator.sh"
+    },
+    {
+      "path": "tests/ea-qualification/data-disk-serial.sh",
+      "basis": "referenced-by:tests/ea-qualification/ea-testlab.sh"
+    },
+    {
+      "path": "tests/ea-qualification/ea-testlab.sh",
+      "basis": "referenced-by:tests/ea-qualification/test-network-cidr-allocator.sh"
+    },
+    {
+      "path": "tests/ea-qualification/test-network-cidr-allocator.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/ea-qualification/test-pool-reuse-contract.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/ea-storage-admission-fence.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/ea-storage-lock-lifecycle.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/ea-storage-transaction-negative.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/ea_fixture.py",
+      "basis": "referenced-by:tests/ea-storage-admission-fence.sh"
+    },
+    {
+      "path": "tests/fabric-v3-agent-readiness-regression.py",
+      "basis": "referenced-by:tests/fabric-v3-harness-regressions.sh"
+    },
+    {
+      "path": "tests/fabric-v3-agent-readiness.py",
+      "basis": "referenced-by:tests/fabric-v3-agent-readiness-regression.py"
+    },
+    {
+      "path": "tests/fabric-v3-build-probe-image.sh",
+      "basis": "referenced-by:tests/fabric-v3-guest-control-regression.py"
+    },
+    {
+      "path": "tests/fabric-v3-campaign-result-test.py",
+      "basis": "referenced-by:tests/fabric-v3-harness-regressions.sh"
+    },
+    {
+      "path": "tests/fabric-v3-canonical-endpoint-retention-evidence-test.py",
+      "basis": "referenced-by:tests/fabric-v3-harness-regressions.sh"
+    },
+    {
+      "path": "tests/fabric-v3-canonical-endpoint-retention-evidence.py",
+      "basis": "referenced-by:tests/fabric-v3-o3k-three-host-campaign.sh"
+    },
+    {
+      "path": "tests/fabric-v3-controller-restart-readiness.py",
+      "basis": "referenced-by:tests/fabric-v3-guest-control-regression.py"
+    },
+    {
+      "path": "tests/fabric-v3-delete-operation-evidence-test.py",
+      "basis": "referenced-by:tests/fabric-v3-harness-regressions.sh"
+    },
+    {
+      "path": "tests/fabric-v3-delete-operation-evidence.py",
+      "basis": "referenced-by:tests/fabric-v3-guest-control-regression.py"
+    },
+    {
+      "path": "tests/fabric-v3-dhcp-discover.py",
+      "basis": "referenced-by:tests/fabric-v3-three-host-gate.sh"
+    },
+    {
+      "path": "tests/fabric-v3-dhcp-teardown-evidence-test.py",
+      "basis": "referenced-by:tests/fabric-v3-harness-regressions.sh"
+    },
+    {
+      "path": "tests/fabric-v3-foreign-fdb-test.py",
+      "basis": "referenced-by:tests/fabric-v3-harness-regressions.sh"
+    },
+    {
+      "path": "tests/fabric-v3-foreign-fdb.py",
+      "basis": "referenced-by:tests/fabric-v3-retirement-microgate.sh"
+    },
+    {
+      "path": "tests/fabric-v3-guest-control-regression.py",
+      "basis": "referenced-by:tests/fabric-v3-harness-regressions.sh"
+    },
+    {
+      "path": "tests/fabric-v3-guest-control.py",
+      "basis": "referenced-by:tests/fabric-v3-guest-control-regression.py"
+    },
+    {
+      "path": "tests/fabric-v3-harness-regressions.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/fabric-v3-host-preflight-test.py",
+      "basis": "referenced-by:tests/fabric-v3-harness-regressions.sh"
+    },
+    {
+      "path": "tests/fabric-v3-host-preflight.py",
+      "basis": "referenced-by:tests/fabric-v3-o3k-three-host-campaign.sh"
+    },
+    {
+      "path": "tests/fabric-v3-install-agent-host.sh",
+      "basis": "referenced-by:tests/fabric-v3-guest-control-regression.py"
+    },
+    {
+      "path": "tests/fabric-v3-o3k-three-host-campaign.sh",
+      "basis": "referenced-by:tests/fabric-v3-agent-readiness-regression.py"
+    },
+    {
+      "path": "tests/fabric-v3-owned-domain-storage-test.py",
+      "basis": "referenced-by:tests/fabric-v3-harness-regressions.sh"
+    },
+    {
+      "path": "tests/fabric-v3-owned-domain-storage.py",
+      "basis": "referenced-by:tests/fabric-v3-o3k-three-host-campaign.sh"
+    },
+    {
+      "path": "tests/fabric-v3-port-detach-evidence-test.py",
+      "basis": "referenced-by:tests/fabric-v3-harness-regressions.sh"
+    },
+    {
+      "path": "tests/fabric-v3-port-detach-evidence.py",
+      "basis": "referenced-by:tests/fabric-v3-o3k-three-host-campaign.sh"
+    },
+    {
+      "path": "tests/fabric-v3-qemu-storage-preflight.sh",
+      "basis": "referenced-by:tests/fabric-v3-o3k-three-host-campaign.sh"
+    },
+    {
+      "path": "tests/fabric-v3-remote-dhcp-boundary-capture-regression.py",
+      "basis": "referenced-by:tests/fabric-v3-harness-regressions.sh"
+    },
+    {
+      "path": "tests/fabric-v3-remote-dhcp-boundary-capture.py",
+      "basis": "referenced-by:tests/fabric-v3-wireguard-key-root-regression.sh"
+    },
+    {
+      "path": "tests/fabric-v3-restart-dhcp-regression.py",
+      "basis": "referenced-by:tests/fabric-v3-harness-regressions.sh"
+    },
+    {
+      "path": "tests/fabric-v3-retirement-evidence-test.py",
+      "basis": "referenced-by:tests/fabric-v3-harness-regressions.sh"
+    },
+    {
+      "path": "tests/fabric-v3-retirement-evidence.py",
+      "basis": "referenced-by:tests/fabric-v3-guest-control-regression.py"
+    },
+    {
+      "path": "tests/fabric-v3-retirement-microgate.sh",
+      "basis": "referenced-by:tests/fabric-v3-guest-control-regression.py"
+    },
+    {
+      "path": "tests/fabric-v3-shared-fabric-namespace-test.py",
+      "basis": "referenced-by:tests/fabric-v3-harness-regressions.sh"
+    },
+    {
+      "path": "tests/fabric-v3-shared-fabric-namespace.py",
+      "basis": "referenced-by:tests/fabric-v3-o3k-three-host-campaign.sh"
+    },
+    {
+      "path": "tests/fabric-v3-spoof-guest.c",
+      "basis": "referenced-by:tests/fabric-v3-o3k-three-host-campaign.sh"
+    },
+    {
+      "path": "tests/fabric-v3-three-host-gate-regression.py",
+      "basis": "referenced-by:tests/fabric-v3-harness-regressions.sh"
+    },
+    {
+      "path": "tests/fabric-v3-three-host-gate.sh",
+      "basis": "referenced-by:tests/fabric-v3-three-host-gate-regression.py"
+    },
+    {
+      "path": "tests/fabric-v3-vxlan-inject.py",
+      "basis": "referenced-by:tests/fabric-v3-three-host-gate.sh"
+    },
+    {
+      "path": "tests/fabric-v3-wireguard-identity.py",
+      "basis": "referenced-by:tests/fabric-v3-three-host-gate-regression.py"
+    },
+    {
+      "path": "tests/fabric-v3-wireguard-key-root-regression.sh",
+      "basis": "referenced-by:tests/fabric-v3-harness-regressions.sh"
+    },
+    {
+      "path": "tests/fabric_v3_campaign_result.py",
+      "basis": "referenced-by:tests/fabric-v3-campaign-result-test.py"
+    },
+    {
+      "path": "tests/fabric_v3_dhcp_teardown_evidence.py",
+      "basis": "referenced-by:tests/fabric-v3-dhcp-teardown-evidence-test.py"
+    },
+    {
+      "path": "tests/helm-lint-and-template.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/human-review-package.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/installer-negative.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/kubernetes-version-consistency.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/lvm-foreign-falsification.sh",
+      "basis": "referenced-by:scripts/lvm-foreign-category-gate.sh"
+    },
+    {
+      "path": "tests/lvm-provider-workflow-guards.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/lvm-testlab-profile.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/maintainability-guards.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/maintainability-inventory.py",
+      "basis": "referenced-by:tests/maintainability-guards.sh"
+    },
+    {
+      "path": "tests/measure-auth.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/measure-process-ownership.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/measure-testlab.sh",
+      "basis": "referenced-by:tests/measure-auth.sh"
+    },
+    {
+      "path": "tests/native-iam-contract.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/openapi-governance.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/openstack-cli-cleanup.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/openstack-cli-libvirt.sh",
+      "basis": "referenced-by:tests/openstack-cli-cleanup.sh"
+    },
+    {
+      "path": "tests/openstack_cli_smoke.py",
+      "basis": "referenced-by:scripts/bootstrap-disposable-testlab.sh"
+    },
+    {
+      "path": "tests/operational-outcomes.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/p12-iam-7-real-idp.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/p13_1/provider-managed-resource-source-evidence.md",
+      "basis": "referenced-by:scripts/p13_provider_contract.py"
+    },
+    {
+      "path": "tests/p13_1_provider_harness.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/p13_2_core_lifecycle.sh",
+      "basis": "referenced-by:scripts/p13_baseline_gate_manifest.py"
+    },
+    {
+      "path": "tests/p13_2b_subnet_lifecycle.sh",
+      "basis": "referenced-by:scripts/p13_baseline_gate_manifest.py"
+    },
+    {
+      "path": "tests/p13_2c_port_lifecycle.sh",
+      "basis": "referenced-by:scripts/p13_baseline_gate_manifest.py"
+    },
+    {
+      "path": "tests/p13_2d_server_lifecycle.sh",
+      "basis": "referenced-by:scripts/p13_baseline_gate_manifest.py"
+    },
+    {
+      "path": "tests/p13_3_floating_ip_provider.sh",
+      "basis": "referenced-by:scripts/p13_baseline_gate_manifest.py"
+    },
+    {
+      "path": "tests/p13_3_router_provider.sh",
+      "basis": "referenced-by:scripts/p13_baseline_gate_manifest.py"
+    },
+    {
+      "path": "tests/p13_3_security_group_port_provider.sh",
+      "basis": "referenced-by:scripts/p13_baseline_gate_manifest.py"
+    },
+    {
+      "path": "tests/p13_3_security_group_provider.sh",
+      "basis": "referenced-by:scripts/p13_baseline_gate_manifest.py"
+    },
+    {
+      "path": "tests/p13_4_provider_volume_attachment_smoke.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "tests/p13_4_provider_volume_smoke.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "tests/p13_4_storage_lifecycle.sh",
+      "basis": "referenced-by:scripts/p13_baseline_gate_manifest.py"
+    },
+    {
+      "path": "tests/p13_5b_refresh_import.sh",
+      "basis": "referenced-by:tests/p13_5f_postgres_provider_parity.sh"
+    },
+    {
+      "path": "tests/p13_5c_canonical_out_of_band_drift.sh",
+      "basis": "referenced-by:tests/p13_5f_postgres_provider_parity.sh"
+    },
+    {
+      "path": "tests/p13_5d_replacement_relationships.sh",
+      "basis": "referenced-by:tests/p13_5f_postgres_provider_parity.sh"
+    },
+    {
+      "path": "tests/p13_5e_real_provider_fault_proxy.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/p13_5f_postgres_provider_parity.sh",
+      "basis": "referenced-by:scripts/validate_p13_5f_postgres_provider_parity.py"
+    },
+    {
+      "path": "tests/p13_6_multiproject_security.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/p15_7_api_read_retry_guards.sh",
+      "basis": "referenced-by:scripts/p15-7-harness-qualification.sh"
+    },
+    {
+      "path": "tests/p15_7_campaign_lock_guards.sh",
+      "basis": "referenced-by:scripts/p15-7-harness-qualification.sh"
+    },
+    {
+      "path": "tests/p15_7_capacity_diagnostic_guards.sh",
+      "basis": "referenced-by:scripts/p15-7-harness-qualification.sh"
+    },
+    {
+      "path": "tests/p15_7_checkout_recovery.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/p15_7_contention_cleanup_guards.sh",
+      "basis": "referenced-by:scripts/p15-7-harness-qualification.sh"
+    },
+    {
+      "path": "tests/p15_7_crash_state_machine.sh",
+      "basis": "referenced-by:scripts/p15-7-harness-qualification.sh"
+    },
+    {
+      "path": "tests/p15_7_dispatch_guard.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/p15_7_failure_artifact_guards.sh",
+      "basis": "referenced-by:scripts/p15-7-harness-qualification.sh"
+    },
+    {
+      "path": "tests/p15_7_keycloak_authority_guards.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/p15_7_libvirt_pool_cleanup.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/p15_7_postgres_cleanup.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/p15_7_protected_preflight.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/p15_7_restart_environment_guards.sh",
+      "basis": "referenced-by:scripts/p15-7-harness-qualification.sh"
+    },
+    {
+      "path": "tests/p15_7_scale_composition.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "tests/p15_7_scale_composition_guards.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/p15_7_ssh_readiness_bounds.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/p15_7_testlab_agent_path.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/p15_7_testlab_epoch_identity.sh",
+      "basis": "referenced-by:scripts/p15-7-harness-qualification.sh"
+    },
+    {
+      "path": "tests/p15_7_vm_address.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/p15_7_workload_image_marker.sh",
+      "basis": "referenced-by:scripts/p15-7-harness-qualification.sh"
+    },
+    {
+      "path": "tests/packaging-account-refusal.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/packaging-bundle.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/packaging-safety.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/packaging-sbom.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/portable-service-testbed-gate.sh",
+      "basis": "referenced-by:tests/compatibility-target.sh"
+    },
+    {
+      "path": "tests/postgres-wal-pressure.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/postgres_test_database_guards.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/pp0-contracts.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/pp2-installer-contract.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/pp4-araf-demo-contract.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/pp4-campaign/oci-identity-smoke.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/pp4-core-installer-contract.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/pp5-fast-gate-guards.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/pp5-small-edge-campaign-ownership.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/pp5-small-edge-campaign/teardown-hosts.sh",
+      "basis": "referenced-by:tests/pp5-small-edge-campaign-ownership.sh"
+    },
+    {
+      "path": "tests/pp5_1035_crash_recovery.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "tests/pp5_evidence_validation.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/pp5_focused_lane_guards.sh",
+      "basis": "referenced-by:scripts/p15-7-harness-qualification.sh"
+    },
+    {
+      "path": "tests/pp5_host_maintenance.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "tests/pp5_s1_boundary_smoke.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "tests/pp5_s2_boundary_smoke.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "tests/pp5_s5_scale.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "tests/pp5_testlab_epoch_guard.py",
+      "basis": "referenced-by:tests/real-host-workflow-guards.sh"
+    },
+    {
+      "path": "tests/pp6_pg_size_measurement.sh",
+      "basis": "referenced-by:tests/pp6_pg_size_measurement_cleanup_regression.sh"
+    },
+    {
+      "path": "tests/pp6_pg_size_measurement_cleanup_regression.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/profile-state.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/program-tracker.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/real-cinder-attach-status-diagnostics.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/real-cinder-evidence-artifacts.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/real-cinder-tgt-config.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/real-cinder-workflow-guards.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/real-compute-agent-mtls.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "tests/real-compute-agent-process-mtls.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "tests/real-host-capability-probe.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/real-host-leak-verifier.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/real-host-workflow-guards.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/real-libvirt-guest-abi-guards.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/real-libvirt-guest-abi-selftest.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/real-libvirt-harness.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/real-lvm-guest-workflow-guards.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/release-bundle-integrity.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/release-claims.sh",
+      "basis": "referenced-by:tests/adr-governance.sh"
+    },
+    {
+      "path": "tests/release-consumer-trust.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/release-e2e-evidence.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/release-evidence-manifest.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/release-extracted-bundle.sh",
+      "basis": "workflow:.github/workflows/release.yml"
+    },
+    {
+      "path": "tests/release-fault-injection-disabled.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/release-gate.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/release-signing-migration.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/review-diff-package.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/rootfs-cleanup.sh",
+      "basis": "referenced-by:tests/packaging-safety.sh"
+    },
+    {
+      "path": "tests/sqlite-disk-pressure.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/sqlite-memory-pressure.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/supply-chain-governance-regression.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/supply-chain-governance.sh",
+      "basis": "referenced-by:tests/supply-chain-governance-regression.sh"
+    },
+    {
+      "path": "tests/tempest-cinder-subset.sh",
+      "basis": "referenced-by:scripts/real-cinder-testbed-runner.sh"
+    },
+    {
+      "path": "tests/tempest-evidence/tempest-allowlist.txt",
+      "basis": "referenced-by:tests/tempest-preflight.sh"
+    },
+    {
+      "path": "tests/tempest-evidence/tempest-status.yaml",
+      "basis": "referenced-by:scripts/real-cinder-testbed-runner.sh"
+    },
+    {
+      "path": "tests/tempest-preflight-test.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/tempest-preflight.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/tempest-runner-isolation.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/tempest-summary-generator.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/tempest-summary.py",
+      "basis": "referenced-by:tests/tempest-preflight.sh"
+    },
+    {
+      "path": "tests/test-ea-identity-envelope.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/test_p15_7_maintenance_diagnostics.py",
+      "basis": "referenced-by:scripts/p15-7-harness-qualification.sh"
+    },
+    {
+      "path": "tests/test_pp5_protected_state_observer.py",
+      "basis": "referenced-by:scripts/p15-7-harness-qualification.sh"
+    },
+    {
+      "path": "tests/testlab-api-baseline.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/testlab-libvirt.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
+      "path": "tests/testlab.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/toolchain-evidence.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/traceability.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/upgrade-process.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/workflow-validation.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    }
+  ],
+  "explicit": {
+    "scripts/edge-fabric-cleanup-inventory.sh": {
+      "classification": "historical",
+      "reason": "P11 v2 edge-fabric lab/prototype script; superseded by stretched-L2 v3 fabric and not referenced by active CI."
+    },
+    "scripts/edge-fabric-deploy-binaries.sh": {
+      "classification": "historical",
+      "reason": "P11 v2 edge-fabric lab/prototype script; superseded by stretched-L2 v3 fabric and not referenced by active CI."
+    },
+    "scripts/edge-fabric-domain-helper.sh": {
+      "classification": "historical",
+      "reason": "P11 v2 edge-fabric lab/prototype script; superseded by stretched-L2 v3 fabric and not referenced by active CI."
+    },
+    "scripts/edge-fabric-failure-matrix.sh": {
+      "classification": "historical",
+      "reason": "P11 v2 edge-fabric lab/prototype script; superseded by stretched-L2 v3 fabric and not referenced by active CI."
+    },
+    "scripts/edge-fabric-fake-hosts.sh": {
+      "classification": "historical",
+      "reason": "P11 v2 edge-fabric lab/prototype script; superseded by stretched-L2 v3 fabric and not referenced by active CI."
+    },
+    "scripts/edge-fabric-gate.sh": {
+      "classification": "historical",
+      "reason": "P11 v2 edge-fabric lab/prototype script; superseded by stretched-L2 v3 fabric and not referenced by active CI."
+    },
+    "scripts/edge-fabric-provision-hosts.sh": {
+      "classification": "historical",
+      "reason": "P11 v2 edge-fabric lab/prototype script; superseded by stretched-L2 v3 fabric and not referenced by active CI."
+    },
+    "scripts/edge-fabric-storage-evidence.sh": {
+      "classification": "historical",
+      "reason": "P11 v2 edge-fabric lab/prototype script; superseded by stretched-L2 v3 fabric and not referenced by active CI."
+    },
+    "scripts/edge-fabric-wg-geneve-overlap.sh": {
+      "classification": "historical",
+      "reason": "P11 v2 edge-fabric lab/prototype script; superseded by stretched-L2 v3 fabric and not referenced by active CI."
+    },
+    "scripts/fabric_v3_acceptance_status.py": {
+      "classification": "evidence-only",
+      "reason": "Retained evidence/campaign validation helper; not referenced by active CI."
+    },
+    "scripts/p11-geneve-overlap-prototype.sh": {
+      "classification": "historical",
+      "reason": "P11 v2 edge-fabric lab/prototype script; superseded by stretched-L2 v3 fabric and not referenced by active CI."
+    },
+    "scripts/p14_9c_destination_smoke.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained evidence/campaign validation helper; not referenced by active CI."
+    },
+    "scripts/p14_9c_openstack_source.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained evidence/campaign validation helper; not referenced by active CI."
+    },
+    "scripts/p14_9c_openstack_workload.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained evidence/campaign validation helper; not referenced by active CI."
+    },
+    "scripts/real-host-bootstrap.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained evidence/campaign validation helper; not referenced by active CI."
+    },
+    "scripts/run_pp5_1035_focus.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.5 focused/full evidence or protected-harness test retained outside active CI."
+    },
+    "scripts/serve-installer-endpoint.py": {
+      "classification": "evidence-only",
+      "reason": "Retained evidence/campaign validation helper; not referenced by active CI."
+    },
+    "scripts/test-postgres-audit.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained evidence/campaign validation helper; not referenced by active CI."
+    },
+    "scripts/test_pp5_phase_results.py": {
+      "classification": "evidence-only",
+      "reason": "PP.5 focused/full evidence or protected-harness test retained outside active CI."
+    },
+    "scripts/test_validate_pp5_1035_evidence.py": {
+      "classification": "evidence-only",
+      "reason": "PP.5 focused/full evidence or protected-harness test retained outside active CI."
+    },
+    "scripts/validate-p13-3a-discovery.py": {
+      "classification": "evidence-only",
+      "reason": "Retained evidence/campaign validation helper; not referenced by active CI."
+    },
+    "scripts/validate_p13_5d_evidence.py": {
+      "classification": "evidence-only",
+      "reason": "Retained evidence/campaign validation helper; not referenced by active CI."
+    },
+    "scripts/validate_p13_6f_aggregate.py": {
+      "classification": "evidence-only",
+      "reason": "Retained evidence/campaign validation helper; not referenced by active CI."
+    },
+    "scripts/validate_p13_7_evidence.py": {
+      "classification": "evidence-only",
+      "reason": "Retained evidence/campaign validation helper; not referenced by active CI."
+    },
+    "scripts/validate_p14_9a_evidence.py": {
+      "classification": "evidence-only",
+      "reason": "Retained evidence/campaign validation helper; not referenced by active CI."
+    },
+    "scripts/validate_pp5_1035_evidence.py": {
+      "classification": "evidence-only",
+      "reason": "PP.5 focused/full evidence or protected-harness test retained outside active CI."
+    },
+    "scripts/verify-a0-query-foundation.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained A/B phase source-and-evidence verifier; not a CI gate."
+    },
+    "scripts/verify-a1-native-read-runtime.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained A/B phase source-and-evidence verifier; not a CI gate."
+    },
+    "scripts/verify-a2-native-mutation-runtime.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained A/B phase source-and-evidence verifier; not a CI gate."
+    },
+    "scripts/verify-b0-audit-api.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained A/B phase source-and-evidence verifier; not a CI gate."
+    },
+    "scripts/verify-b0-audit-repository.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained A/B phase source-and-evidence verifier; not a CI gate."
+    },
+    "scripts/verify-b0-audit-sink.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained A/B phase source-and-evidence verifier; not a CI gate."
+    },
+    "tests/EA-GUEST-FAILURE-CLEANUP.md": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/FABRIC-V3-CAMPAIGN.md": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/ceph-rbd-workflow-guards.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/compare-foreign-state-test.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/compare-foreign-state.py": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/compute-host-command-boundary.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/config-env.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/deep-evidence-workflow.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/derive-ea-migration-digest-test.py": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/derive-ea-migration-digest.py": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/disposable-testlab-bootstrap.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/ea-installer-binutils-order.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/ea-installer-boundary-driver-contract.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/ea-installer-boundary-guest.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/ea-installer-boundary-pool-target-test.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/ea-installer-clean-guest-test.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/ea-installer-clean-guest.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/ea-installer-contract.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/ea-installer-guest-lifecycle-test.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/ea-installer-guest-lifecycle.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/ea-installer-guest-primitives-test.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/ea-installer-guest-primitives.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/ea-installer-interruption-prereq.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/ea-installer-pool-state-test.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/ea-installer-pool-target.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/ea-installer-transaction.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/ea-qualification/README.md": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/THREE-HOST-PLAN.md": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/acceptance-matrix.json": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/dev-package-guest-install-test.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/dev-package-guest-install.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/ea-config.env.example": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/ea-three-host-campaign.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/ea-three-host-qualification.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/ea-workload.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/probes/guest-network.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/probes/storage-locality.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/test-capacity-admission.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/test-config-validation.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/test-credential-identity-contract.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/test-data-disk-serial.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/test-dev-package-guest-install-contract.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/test-domain-uuid-plan.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/test-ea-workload-contract.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/test-libvirt-socket-readiness.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/test-partial-cleanup.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/test-three-host-campaign.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/test-three-host-qualification-contract.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/test-three-host-qualification.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/test-topology-probes.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/test-verify-campaign-storage-device.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/test-verify-ea-admission.py": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-qualification/verify-campaign-storage-device.sh": {
+      "classification": "evidence-only",
+      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
+    },
+    "tests/ea-storage-admission-test.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/ea-storage-epoch-helper.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/ea-storage-pool-resolution.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/ea-storage-purge.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/edge-fabric-regression.sh": {
+      "classification": "historical",
+      "reason": "P11 v2 edge-fabric lab/prototype script; superseded by stretched-L2 v3 fabric and not referenced by active CI."
+    },
+    "tests/enrollment-signer-selection.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/fabric-v3-bridge-gate.sh": {
+      "classification": "evidence-only",
+      "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
+    },
+    "tests/fabric_v3_acceptance_status_test.py": {
+      "classification": "evidence-only",
+      "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
+    },
+    "tests/generate-passwords.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/install_pp5_signed_artifact_contract.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.5 focused/full evidence or protected-harness test retained outside active CI."
+    },
+    "tests/installer-doctor-peer.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/measure-host-commands.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/network-host-command-boundary.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/one-line-campaign/host-run.sh": {
+      "classification": "historical",
+      "reason": "Historical one-line installer/doctor/upgrade campaign harness (issues #613/#617/#626); not referenced by active CI."
+    },
+    "tests/one-line-campaign/in-vm-doctor.sh": {
+      "classification": "historical",
+      "reason": "Historical one-line installer/doctor/upgrade campaign harness (issues #613/#617/#626); not referenced by active CI."
+    },
+    "tests/one-line-campaign/in-vm-phase1.sh": {
+      "classification": "historical",
+      "reason": "Historical one-line installer/doctor/upgrade campaign harness (issues #613/#617/#626); not referenced by active CI."
+    },
+    "tests/one-line-campaign/in-vm-phase2.sh": {
+      "classification": "historical",
+      "reason": "Historical one-line installer/doctor/upgrade campaign harness (issues #613/#617/#626); not referenced by active CI."
+    },
+    "tests/one-line-campaign/in-vm-upgrade.sh": {
+      "classification": "historical",
+      "reason": "Historical one-line installer/doctor/upgrade campaign harness (issues #613/#617/#626); not referenced by active CI."
+    },
+    "tests/p12-iam-8-real-araf-process.sh": {
+      "classification": "evidence-only",
+      "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
+    },
+    "tests/p13_1/README.md": {
+      "classification": "evidence-only",
+      "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
+    },
+    "tests/p13_1/provider-source-evidence.md": {
+      "classification": "evidence-only",
+      "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
+    },
+    "tests/p13_1/real-project/README.md": {
+      "classification": "evidence-only",
+      "reason": "Documentation for the manual P13.1B real-provider OpenTofu probe fixture; not invoked by active CI."
+    },
+    "tests/p13_1/real-project/main.tf": {
+      "classification": "evidence-only",
+      "reason": "OpenTofu fixture copied by the manual P13.1B real-provider qualification harness; not executed directly by active CI."
+    },
+    "tests/p13_1/real-project/variables.tf": {
+      "classification": "evidence-only",
+      "reason": "OpenTofu fixture copied by the manual P13.1B real-provider qualification harness; not executed directly by active CI."
+    },
+    "tests/p13_1b_provider_harness.sh": {
+      "classification": "evidence-only",
+      "reason": "Manual P13.1B real-provider qualification harness; active P13.1A CI only syntax-checks it with bash -n and does not execute it."
+    },
+    "tests/p13_1c_provider_harness.sh": {
+      "classification": "evidence-only",
+      "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
+    },
+    "tests/p13_2d_evidence_validation.py": {
+      "classification": "evidence-only",
+      "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
+    },
+    "tests/p13_5_state_convergence.sh": {
+      "classification": "evidence-only",
+      "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
+    },
+    "tests/p13_5c_native_drift.sh": {
+      "classification": "evidence-only",
+      "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
+    },
+    "tests/p13_6f_privileged_security_supplement.sh": {
+      "classification": "evidence-only",
+      "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
+    },
+    "tests/p13_7_real_host_iac_acceptance.sh": {
+      "classification": "evidence-only",
+      "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
+    },
+    "tests/p14_9a_real_two_cloud_acceptance.sh": {
+      "classification": "evidence-only",
+      "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
+    },
+    "tests/p15_7_checkpoint_path_diagnostic.sh": {
+      "classification": "evidence-only",
+      "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
+    },
+    "tests/p15_7_contender_evidence.sh": {
+      "classification": "evidence-only",
+      "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
+    },
+    "tests/p15_7_legacy_pool_sanitation.sh": {
+      "classification": "evidence-only",
+      "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
+    },
+    "tests/p15_7_stale_postgres_sanitation.sh": {
+      "classification": "evidence-only",
+      "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
+    },
+    "tests/p9-isolated-packet-path.sh": {
+      "classification": "historical",
+      "reason": "P9 network-agent packet-path/failure evidence test; retained for provenance and not referenced by active CI."
+    },
+    "tests/p9-network-agent-process.sh": {
+      "classification": "historical",
+      "reason": "P9 network-agent packet-path/failure evidence test; retained for provenance and not referenced by active CI."
+    },
+    "tests/p9-network-agent-provider-process.sh": {
+      "classification": "historical",
+      "reason": "P9 network-agent packet-path/failure evidence test; retained for provenance and not referenced by active CI."
+    },
+    "tests/p9-public-api-network-agent-process.sh": {
+      "classification": "historical",
+      "reason": "P9 network-agent packet-path/failure evidence test; retained for provenance and not referenced by active CI."
+    },
+    "tests/p9-real-qemu-agent-packet-path.sh": {
+      "classification": "historical",
+      "reason": "P9 network-agent packet-path/failure evidence test; retained for provenance and not referenced by active CI."
+    },
+    "tests/p9-real-qemu-guest-init": {
+      "classification": "historical",
+      "reason": "P9 network-agent packet-path/failure evidence test; retained for provenance and not referenced by active CI."
+    },
+    "tests/p9-real-qemu-packet-path.sh": {
+      "classification": "historical",
+      "reason": "P9 network-agent packet-path/failure evidence test; retained for provenance and not referenced by active CI."
+    },
+    "tests/p9-spec-0026-failure-matrix.sh": {
+      "classification": "historical",
+      "reason": "P9 network-agent packet-path/failure evidence test; retained for provenance and not referenced by active CI."
+    },
+    "tests/p9-test-dnsmasq": {
+      "classification": "historical",
+      "reason": "P9 network-agent packet-path/failure evidence test; retained for provenance and not referenced by active CI."
+    },
+    "tests/portable-kubernetes-testlab.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/portable-multi-controller-testlab.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/pp3-araf-demo-contract.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/pp4-browser-e2e/.gitignore": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-browser-e2e/README.md": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-browser-e2e/lib/bff.ts": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-browser-e2e/lib/console.ts": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-browser-e2e/lib/env.ts": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-browser-e2e/lib/login.ts": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-browser-e2e/package-lock.json": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-browser-e2e/package.json": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-browser-e2e/playwright.config.ts": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-browser-e2e/specs/operator.spec.ts": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-browser-e2e/specs/relogin.spec.ts": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-browser-e2e/specs/tenant.spec.ts": {
+      "classification": "evidence-only",
+      "reason": "Manual PP.4 browser campaign Playwright spec; the active PP.4 contract test only greps its contents and CI does not execute it."
+    },
+    "tests/pp4-browser-e2e/tsconfig.json": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-campaign/README.md": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-campaign/horizon-witness.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-campaign/host-run.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-campaign/in-vm-browser.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-campaign/in-vm-lib.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-campaign/in-vm-phase1a.sh": {
+      "classification": "evidence-only",
+      "reason": "Manual PP.4 demo/browser campaign phase script; the active PP.4 contract test only greps its contents and CI does not execute it."
+    },
+    "tests/pp4-campaign/in-vm-phase1b.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-campaign/in-vm-phase2.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-campaign/make-manifest.py": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-campaign/public-artifact-smoke.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-campaign/tofu/main.tf": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-campaign/tofu/variables.tf": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-core-campaign/README.md": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-core-campaign/generate_core_manifest.py": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-core-campaign/horizon-witness.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-core-campaign/host-run.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-core-campaign/in-vm-core-acceptance.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-core-campaign/in-vm-core-post.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-core-campaign/in-vm-native-smoke.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-core-campaign/native_client.py": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-core-campaign/test_core_manifest.py": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-core-campaign/test_native_client.py": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-core-campaign/verify_manifest.py": {
+      "classification": "evidence-only",
+      "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp5-small-edge-campaign/README.md": {
+      "classification": "evidence-only",
+      "reason": "Documentation for the manual PP.5 Small Edge nested-KVM host provisioning/teardown evidence campaign; not invoked by active CI."
+    },
+    "tests/pp5-small-edge-campaign/provision-hosts.sh": {
+      "classification": "evidence-only",
+      "reason": "Manual PP.5 Small Edge nested-KVM host provisioning evidence script; operator-invoked only and not referenced by active CI."
+    },
+    "tests/pp5-test-isolation.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.5 focused/full evidence or protected-harness test retained outside active CI."
+    },
+    "tests/pp6-c1-ceremony/README.md": {
+      "classification": "evidence-only",
+      "reason": "PP.6 backup/restore/C1 qualification harness or evidence test; not referenced by active CI."
+    },
+    "tests/pp6-c1-ceremony/evidence-finalizer-test.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.6 backup/restore/C1 qualification harness or evidence test; not referenced by active CI."
+    },
+    "tests/pp6-c1-ceremony/finalize-evidence.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.6 backup/restore/C1 qualification harness or evidence test; not referenced by active CI."
+    },
+    "tests/pp6-c1-ceremony/run-guest-ceremony.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.6 backup/restore/C1 qualification harness or evidence test; not referenced by active CI."
+    },
+    "tests/pp6-c1-ceremony/sign.py": {
+      "classification": "evidence-only",
+      "reason": "PP.6 backup/restore/C1 qualification harness or evidence test; not referenced by active CI."
+    },
+    "tests/pp6-qualification/README.md": {
+      "classification": "evidence-only",
+      "reason": "PP.6 backup/restore/C1 qualification harness or evidence test; not referenced by active CI."
+    },
+    "tests/pp6-qualification/host-env.py": {
+      "classification": "evidence-only",
+      "reason": "PP.6 backup/restore/C1 qualification harness or evidence test; not referenced by active CI."
+    },
+    "tests/pp6-qualification/test_host_env.py": {
+      "classification": "evidence-only",
+      "reason": "PP.6 backup/restore/C1 qualification harness or evidence test; not referenced by active CI."
+    },
+    "tests/pp6-qualification/test_rc27_installer_guard.py": {
+      "classification": "evidence-only",
+      "reason": "PP.6 backup/restore/C1 qualification harness or evidence test; not referenced by active CI."
+    },
+    "tests/pp6_backup_artifact.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.6 backup/restore/C1 qualification harness or evidence test; not referenced by active CI."
+    },
+    "tests/pp6_backup_handoff.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.6 backup/restore/C1 qualification harness or evidence test; not referenced by active CI."
+    },
+    "tests/pp6_c1_install_journey.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.6 backup/restore/C1 qualification harness or evidence test; not referenced by active CI."
+    },
+    "tests/pp6_contract_decisions.py": {
+      "classification": "evidence-only",
+      "reason": "PP.6 backup/restore/C1 qualification harness or evidence test; not referenced by active CI."
+    },
+    "tests/pp6_pg16_backup.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.6 backup/restore/C1 qualification harness or evidence test; not referenced by active CI."
+    },
+    "tests/pp6_pg16_catalog_policy.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.6 backup/restore/C1 qualification harness or evidence test; not referenced by active CI."
+    },
+    "tests/pp6_restore_preflight.sh": {
+      "classification": "evidence-only",
+      "reason": "PP.6 backup/restore/C1 qualification harness or evidence test; not referenced by active CI."
+    },
+    "tests/r2b-store-boundary.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/real-cinder-evidence/cinder-attachment-golden-transcript.yaml": {
+      "classification": "evidence-only",
+      "reason": "Retained real-Cinder evidence artifact; not an executable CI input."
+    },
+    "tests/real-cinder-evidence/real-compute-path/README.md": {
+      "classification": "evidence-only",
+      "reason": "Retained real-Cinder evidence artifact; not an executable CI input."
+    },
+    "tests/real-cinder-evidence/real-compute-path/compute-agent-mtls-result.json": {
+      "classification": "evidence-only",
+      "reason": "Retained real-Cinder evidence artifact; not an executable CI input."
+    },
+    "tests/real-cinder-evidence/real-compute-path/console-result.json": {
+      "classification": "evidence-only",
+      "reason": "Retained real-Cinder evidence artifact; not an executable CI input."
+    },
+    "tests/real-cinder-evidence/real-compute-path/libvirt-result.json": {
+      "classification": "evidence-only",
+      "reason": "Retained real-Cinder evidence artifact; not an executable CI input."
+    },
+    "tests/real-cinder-evidence/real-compute-path/openstack-cli-result.json": {
+      "classification": "evidence-only",
+      "reason": "Retained real-Cinder evidence artifact; not an executable CI input."
+    },
+    "tests/real-host-bootstrap.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/real-kubernetes-kvm-acceptance.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/release-glibc-baseline.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/stale-cleanup-safety.sh": {
+      "classification": "evidence-only",
+      "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/tempest-evidence/tempest-test-audit.yaml": {
+      "classification": "evidence-only",
+      "reason": "Static Tempest fixture/API dependency audit record for the external-Cinder evidence profile; not read or executed by active CI."
+    },
+    "tests/test-ea-installer-interruption-contract.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/test_fabric_v3_remote_dhcp_boundary_capture.py": {
+      "classification": "evidence-only",
+      "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
+    },
+    "tests/test_pp5_protected_harness_microgate.py": {
+      "classification": "evidence-only",
+      "reason": "PP.5 focused/full evidence or protected-harness test retained outside active CI."
+    },
+    "tests/test_real_host_owned_inventory_postgres.py": {
+      "classification": "evidence-only",
+      "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
+    },
+    "tests/validate-boundary-evidence-test.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/validate-boundary-evidence.py": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/validate-clean-install-evidence-test.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/validate-clean-install-evidence.py": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/validate_storage_ownership_evidence.py": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/verify-ea-admission-test.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
+    "tests/verify-ea-admission.py": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    }
+  }
+}

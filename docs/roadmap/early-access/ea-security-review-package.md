@@ -170,7 +170,7 @@ acceptance; Low = should be recorded; Info = editorial/hygiene.
 
 ### SF-11 (Info) Historical proposal diverges from ADR-0194 and is not marked superseded
 
-- **Contract section:** `docs/proposals/ADR-0191-remote-ea-enrollment-amendment.md`
+- **Contract section:** `docs/archive/proposals/ADR-0191-remote-ea-enrollment-amendment.md`
   (`554ba005…`) vs ADR-0194.
 - **Finding:** three divergences: (i) the proposal stores "the opaque grant
   value … as a salted digest" while ADR-0194 makes `grant_id` a non-secret

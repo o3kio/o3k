@@ -16,6 +16,7 @@ arbitrary modules.
 | `architecture-baseline.md` | Current snapshot of architecture metrics (not the immutable baseline) |
 | `architecture-roles.md` | Current architectural role classification for every crate and binary |
 | `refactor-contract.md` | Checklist for verifying refactoring PRs preserve behavior |
+| `test-script-classification.json` | Checked classification of `tests/` and `scripts/` entries as active-CI, evidence-only, or historical |
 
 ## Generated Outputs
 
@@ -58,6 +59,72 @@ and composition roots, hotspots, SQL ownership, host-execution ownership, and
 dependency cycles. These are review signals, not arbitrary file-size or LOC
 limits. The machine-readable responsibility report is written to
 `target/generated-maintainability/responsibility-inventory.json`.
+
+## Test/script classification inventory
+
+`test-script-classification.json` classifies every file under `tests/` and
+`scripts/` as one of:
+
+- `active-CI` (generated from `.github/workflows` references and transitive
+  references/imports);
+- `evidence-only` (retained manual/qualification evidence, with an explicit
+  reason);
+- `historical` (retained provenance record, with an explicit reason).
+
+Active-CI derivation is intentionally limited to explicit references in
+executable contexts:
+
+- file paths in workflow/shell commands, shell assignments, and shell command
+  substitutions (`$(...)`);
+- relative file references from the referencing file (`$(dirname "$0")/name`
+  and `$VAR/name`);
+- true shell `for VAR in ...; do ... "$VAR" ... done` loops where the body
+  invokes the variable, with literal/glob items resolved through the loop's
+  static path prefix (for example `tests/$VAR`);
+- shell globs in invocation contexts (for example `cp tests/project/*.tf dest/`
+  or `for file in tests/*.sh; do bash "$file"; done`), expanded only to matching
+  repository files;
+- Python AST imports, Python heredoc imports passed to a Python command, and
+  explicit Python path/string data references outside message/assertion calls;
+- chained Python `Path(...) / "literal" / "file"` expressions whose left
+  operand is a path expression and whose relative suffix exactly matches a
+  repository entry (including filenames with spaces and
+  `spec_from_file_location`/`exec_module` loaders);
+- simple shell command strings passed directly to Python execution calls such
+  as `subprocess.run(..., shell=True)`, `os.system`, and `os.popen` (including
+  keyword `args`/`cmd`/`command` and import aliases), parsed with the same
+  shell rules as shell scripts.
+
+The derivation deliberately does not expand:
+
+- bare directory mentions into every file below the directory;
+- comments, inline comments, docstrings, or `echo`/`printf`/`logger`/`print`
+  output and `assert`/log messages;
+- `grep`-only content checks, `bash -n` syntax checks, absolute path
+  expressions, non-path `/` expressions, or paths whose concrete filename
+  cannot be resolved statically;
+- prose strings containing whitespace outside explicit Python execution-call
+  command arguments.
+
+Entries used only manually, by evidence campaigns, or by static content checks
+must be classified explicitly as `evidence-only` or `historical` with an
+accurate reason. The guard fails when a new `tests/` or `scripts/` entry is
+unclassified, when an explicit entry conflicts with derived active-CI, or when
+the generated active-CI list is stale.
+
+Check it with:
+
+```bash
+python3 scripts/check-test-script-classification.py --self-test
+python3 scripts/check-test-script-classification.py
+```
+
+After adding or removing a workflow reference, refresh the generated
+active-CI list (explicit classifications and reasons are preserved):
+
+```bash
+python3 scripts/check-test-script-classification.py --write
+```
 
 ## Immutable historical baseline
 

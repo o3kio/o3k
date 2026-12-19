@@ -565,8 +565,8 @@ Historical alpha framing applied to the installer itself as much as to
 `v0.2.0-alpha.2`: the real-VM campaigns (fresh Ubuntu 24.04 and Debian 12
 installs, reboot recovery, re-run, uninstall/reinstall/purge) and the live
 `get.o3k.io` publication were release-gated evidence steps recorded in
-[`docs/plan/alpha-2-release.md`](plan/alpha-2-release.md) (the release-model
-changes) and [`docs/plan/one-line-installer.md`](plan/one-line-installer.md)
+[`docs/archive/plan/alpha-2-release.md`](archive/plan/alpha-2-release.md) (the release-model
+changes) and [`docs/archive/plan/one-line-installer.md`](archive/plan/one-line-installer.md)
 (the original one-line installer milestone record). Current release status
 is the gated Early Access objective in
 [`operator/EARLY_ACCESS.md`](operator/EARLY_ACCESS.md).

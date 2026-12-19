@@ -186,7 +186,7 @@ pub const STATE_INVENTORY_FORMAT: &str = "o3k-state-inventory-v1";
 /// PostgreSQL server major bound into the committed baseline (D10).
 ///
 /// Source: SPEC-0050 §3 "PostgreSQL profile" requires PostgreSQL 16, and
-/// `docs/pp/PP6_TECHNICAL_CONTRACT_APPROVAL.md` D10 accepts "PostgreSQL 16
+/// `docs/decisions/PP6_TECHNICAL_CONTRACT_APPROVAL.md` D10 accepts "PostgreSQL 16
 /// only". The baseline must be regenerated if that policy moves.
 pub const POSTGRES_MAJOR: u16 = 16;
 

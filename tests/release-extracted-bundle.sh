@@ -107,7 +107,7 @@ expect_fail "malformed SHA256SUMS" "$MALFORMED" "$WORK_DIR/malformed.log" "malfo
 
 CHANGED="$WORK_DIR/changed-content"
 clone_bundle "$CHANGED"
-printf '\nchanged without digest update\n' >>"$CHANGED/docs/compatibility.md"
+printf '\nchanged without digest update\n' >>"$CHANGED/docs/cirros-walkthrough.md"
 expect_fail "changed bundle file without matching digest" "$CHANGED" "$WORK_DIR/changed.log" "FAILED"
 
 DEBUG="$WORK_DIR/debug-marker"

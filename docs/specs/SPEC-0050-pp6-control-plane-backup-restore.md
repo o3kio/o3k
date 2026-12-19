@@ -14,7 +14,7 @@ runtime acceptance evidence.
 
 Proposed amendments A1–A9 (2026-10-16), as further amended below for the
 profile-specific signing mode, are listed in
-[the decision packet](../pp/PP6_BACKUP_RESTORE_DECISION_PACKET.md#proposed-amendments-2026-10-16).
+[the decision packet](../decisions/PP6_BACKUP_RESTORE_DECISION_PACKET.md#proposed-amendments-2026-10-16).
 The refinements below incorporate the recommendations in
 [review comment 6239123579](https://github.com/o3kio/o3k/issues/975#issuecomment-6239123579).
 That review comment expressly records neither required role decision.
@@ -67,7 +67,7 @@ does not mark PP.6 work implemented, executed or passed.
 
 The consolidated D2/D4/D7/D8/D9/D10/D12/D13 decision request and
 exact-revision record are in
-[`PP6_TECHNICAL_CONTRACT_APPROVAL.md`](../pp/PP6_TECHNICAL_CONTRACT_APPROVAL.md).
+[`PP6_TECHNICAL_CONTRACT_APPROVAL.md`](../decisions/PP6_TECHNICAL_CONTRACT_APPROVAL.md).
 
 ## 1. Goals and exclusions
 
@@ -573,7 +573,7 @@ implied.
 
 **Historical conflict resolution (A10 accepted).** This
 paragraph and the D7 profile table in
-[`PP6_TECHNICAL_CONTRACT_APPROVAL.md`](../pp/PP6_TECHNICAL_CONTRACT_APPROVAL.md#d7-activation-capability-by-deployment-profile)
+[`PP6_TECHNICAL_CONTRACT_APPROVAL.md`](../decisions/PP6_TECHNICAL_CONTRACT_APPROVAL.md#d7-activation-capability-by-deployment-profile)
 differ on whether a virtualized profile without independent BMC capability may
 materialize an inactive target. Accepted amendment A10 (§7.1, owner decision
 [6423776117](https://github.com/o3kio/o3k/issues/1086#issuecomment-6423776117))
@@ -2069,7 +2069,7 @@ classification, and repository inventory drift. Its tests deliberately model
 policy predicates only: they do not implement cryptography, locks, Redfish,
 PostgreSQL tooling or backup/restore runtime. PostgreSQL size measurements
 remain as recorded in
-[`PP6_POSTGRESQL16_SIZE_AND_POLICY_MEASUREMENT.md`](../pp/PP6_POSTGRESQL16_SIZE_AND_POLICY_MEASUREMENT.md):
+[`PP6_POSTGRESQL16_SIZE_AND_POLICY_MEASUREMENT.md`](../archive/pp/PP6_POSTGRESQL16_SIZE_AND_POLICY_MEASUREMENT.md):
 the current empty migration fixtures were 1,175,552 bytes SQLite and
 11,156,503 bytes PostgreSQL, with a 1,171,456-byte SQLite snapshot and
 178,898-byte PostgreSQL custom dump. Those observations support the tool and
@@ -2122,4 +2122,4 @@ does not authorize persistent workloads, production deployment, or a PP.5,
 PP.6, or PP.7 certification claim. The authority must be rotated and a separate
 production custody model established before any production or persistent use.
 
-See `docs/pp/PP6_GAP_ANALYSIS.md` for the ordered executable matrix.
+See `docs/archive/pp/PP6_GAP_ANALYSIS.md` for the ordered executable matrix.

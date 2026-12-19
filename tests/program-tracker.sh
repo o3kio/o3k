@@ -6,9 +6,9 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/o3k-program-tracker.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 bash "${ROOT_DIR}/packaging/validate-program-tracker.sh" \
-  --input "${ROOT_DIR}/docs/release-tracker.md"
+  --input "${ROOT_DIR}/docs/archive/notes/release-tracker.md"
 
-python3 - "${ROOT_DIR}/docs/release-tracker.md" "${WORK_DIR}/ready.md" "${WORK_DIR}/claimed.md" "${WORK_DIR}/release-ready.md" "${WORK_DIR}/missing-row.md" "${WORK_DIR}/missing-marker.md" "${WORK_DIR}/row-claim.md" <<'PY'
+python3 - "${ROOT_DIR}/docs/archive/notes/release-tracker.md" "${WORK_DIR}/ready.md" "${WORK_DIR}/claimed.md" "${WORK_DIR}/release-ready.md" "${WORK_DIR}/missing-row.md" "${WORK_DIR}/missing-marker.md" "${WORK_DIR}/row-claim.md" <<'PY'
 import pathlib
 import sys
 

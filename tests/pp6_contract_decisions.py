@@ -1075,7 +1075,7 @@ class A10PublicationOrderContractTests(unittest.TestCase):
 
     def test_pp6_status_projections_match_the_recorded_a10_decision(self):
         root = Path(__file__).resolve().parents[1]
-        approval = (root / "docs/pp/PP6_TECHNICAL_CONTRACT_APPROVAL.md").read_text()
+        approval = (root / "docs/decisions/PP6_TECHNICAL_CONTRACT_APPROVAL.md").read_text()
         failure_matrix = (root / "docs/evidence/ISSUE_1089_PP6_FAILURE_MATRIX.md").read_text()
         completion_matrix = (root / "docs/evidence/PP6_COMPLETION_MATRIX.md").read_text()
         self.assertIn("A10.1 policy amendment — exact-head decision recorded", approval)

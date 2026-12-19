@@ -437,7 +437,8 @@ async fn test_stale_fence_write_matrix_fails_closed() -> Result<(), Box<dyn std:
 
 #[test]
 fn test_mutating_work_inventory_matrix_consistency() -> Result<(), Box<dyn std::error::Error>> {
-    let inventory_doc = include_str!("../../../docs/reports/P7_MUTATING_WORK_SOURCE_INVENTORY.md");
+    let inventory_doc =
+        include_str!("../../../docs/archive/reports/P7_MUTATING_WORK_SOURCE_INVENTORY.md");
 
     // Verify all mutating work paths are documented and classified
     let required_entries = [

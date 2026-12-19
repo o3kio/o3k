@@ -8,7 +8,7 @@ set -euo pipefail
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root_dir"
 
-inventory="$root_dir/docs/audit-publication-inventory.md"
+inventory="$root_dir/docs/archive/notes/audit-publication-inventory.md"
 test -s "$inventory"
 if rg -n -i 'unclassified|legacy mandatory remaining' "$inventory"; then
   echo "FAIL: Audit publication inventory contains unclassified production work" >&2

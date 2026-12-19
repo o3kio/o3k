@@ -1,6 +1,6 @@
 # Plan: o3k doctor — first operator diagnostic CLI
 
-Issue: [#617](../../../issues/617)
+Issue: [#617](https://github.com/o3kio/o3k/issues/617)
 
 ## Design
 
