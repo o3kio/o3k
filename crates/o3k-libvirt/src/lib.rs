@@ -2772,14 +2772,13 @@ mod tests {
             network_interfaces: Vec::new(),
             hardware,
         };
-        let xml = build_domain_xml(&spec)?.xml;
-        assert!(xml.contains("<os><type machine=\"pc-q35-8.2\">hvm</type></os>"));
-        assert!(xml.contains(
-            "<cpu mode=\"custom\" match=\"exact\"><model fallback=\"forbid\">Skylake-Server</model></cpu>"
-        ));
-        assert!(xml.contains(
-            "<rng model=\"virtio\"><backend model=\"random\">/dev/urandom</backend></rng>"
-        ));
+        let built = build_domain_xml(&spec)?;
+        let name = stable_domain_name(&spec.metadata.server_id);
+        assert_eq!(built.name, name);
+        let expected = format!(
+            "<domain type=\"kvm\"><name>{name}</name><memory unit=\"MiB\">128</memory><currentMemory unit=\"MiB\">128</currentMemory><vcpu>1</vcpu><metadata><o3k:domain xmlns:o3k=\"urn:o3k:compute:domain\" server_id=\"explicit-server\" project_id=\"project-1\" generation=\"3\" operation_id=\"operation-3\" managed_by=\"o3k-compute\" /></metadata><os><type machine=\"pc-q35-8.2\">hvm</type></os><cpu mode=\"custom\" match=\"exact\"><model fallback=\"forbid\">Skylake-Server</model></cpu><devices><controller type=\"scsi\" index=\"0\" model=\"virtio-scsi\" /><controller type=\"pci\" index=\"0\" model=\"pcie-root\" /><controller type=\"pci\" index=\"1\" model=\"pcie-root-port\"><address type=\"pci\" domain=\"0x0000\" bus=\"0x00\" slot=\"0x01\" function=\"0x0\" /></controller><controller type=\"pci\" index=\"2\" model=\"pcie-to-pci-bridge\"><address type=\"pci\" domain=\"0x0000\" bus=\"0x01\" slot=\"0x00\" function=\"0x0\" /></controller><serial type=\"file\"><source path=\"/var/lib/o3k/console/{name}.log\" append=\"on\" /><target type=\"isa-serial\" port=\"0\" /></serial><console type=\"file\"><source path=\"/var/lib/o3k/console/{name}.log\" append=\"on\" /><target type=\"serial\" port=\"0\" /></console><disk type=\"file\" device=\"disk\"><driver name=\"qemu\" type=\"qcow2\" /><source file=\"/var/lib/o3k/images/explicit/disk.qcow2\" /><target dev=\"vda\" bus=\"virtio\" /></disk><rng model=\"virtio\"><backend model=\"random\">/dev/urandom</backend></rng></devices></domain>"
+        );
+        assert_eq!(built.xml, expected);
 
         let passthrough = build_domain_xml(&DomainSpec {
             hardware: GuestHardware {
@@ -2787,10 +2786,199 @@ mod tests {
                 machine_type: "pc-q35-8.2".to_owned(),
             },
             ..spec
-        })?
-        .xml;
-        assert!(passthrough.contains("<cpu mode=\"host-passthrough\" check=\"none\" />"));
+        })?;
+        let expected_passthrough = expected.replace(
+            "<cpu mode=\"custom\" match=\"exact\"><model fallback=\"forbid\">Skylake-Server</model></cpu>",
+            "<cpu mode=\"host-passthrough\" check=\"none\" />",
+        );
+        assert_eq!(passthrough.xml, expected_passthrough);
         Ok(())
+    }
+
+    #[test]
+    fn domain_xml_golden_with_config_drive_network_and_full_escaping()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let config_drive_path = std::env::temp_dir().join(format!(
+            "o3k-config-drive-{}-{}-&<>\"'.iso",
+            std::process::id(),
+            uuid::Uuid::now_v7()
+        ));
+        let config_drive_bytes = b"config-drive-seed";
+        fs::write(&config_drive_path, config_drive_bytes)?;
+        let config_drive_text = config_drive_path.to_string_lossy().into_owned();
+        let metadata = DomainMetadata {
+            server_id: "server-&<>\"'".to_owned(),
+            project_id: "project-&<>\"'".to_owned(),
+            generation: 9,
+            operation_id: "operation-&<>\"'".to_owned(),
+            managed_by: "o3k-compute".to_owned(),
+        };
+        // Keep XML metacharacters in the surviving state-root component as
+        // well as the filename so the derived console path itself exercises
+        // XML escaping and parser recovery, not only the image source.
+        let image_id = "/var/lib/o3k-&<>\"'/images/server/disk.qcow2".to_owned();
+        let spec = DomainSpec {
+            metadata: metadata.clone(),
+            vcpus: 2,
+            memory_mib: 1024,
+            image_id: image_id.clone(),
+            config_drive_image: Some(ConfigDriveImage {
+                path: config_drive_text.clone(),
+                sha256: sha256_hex(config_drive_bytes),
+            }),
+            hardware: test_hardware(),
+            network_interfaces: vec![DomainNetworkInterface {
+                tap_name: "o3k-t-abcd1234".to_owned(),
+                mac_address: "fa:16:3e:12:34:56".to_owned(),
+            }],
+        };
+        let built = build_domain_xml(&spec)?;
+        let console_path = console_log_path(&image_id, &built.name)?;
+        assert!(
+            console_path.contains("-&<>\"'"),
+            "derived console path must retain metacharacters: {console_path}"
+        );
+        let escaped_console = xml_escape(&console_path);
+        assert!(escaped_console.contains("/var/lib/o3k-&amp;&lt;&gt;&quot;&apos;/console/"));
+        assert_eq!(
+            built
+                .xml
+                .matches(format!("<source file=\"{}\" />", xml_escape(&image_id)).as_str())
+                .count(),
+            1
+        );
+        assert_eq!(
+            built
+                .xml
+                .matches(format!("<source path=\"{}\" append=\"on\" />", escaped_console).as_str())
+                .count(),
+            2
+        );
+        assert!(built.xml.contains(&format!(
+            "<disk type=\"file\" device=\"cdrom\"><driver name=\"qemu\" type=\"raw\" /><source file=\"{}\" /><target dev=\"sda\" bus=\"sata\" /><readonly /></disk>",
+            xml_escape(&config_drive_text)
+        )));
+        assert!(built.xml.contains(
+            "<interface type=\"ethernet\"><mac address=\"fa:16:3e:12:34:56\" /><target dev=\"o3k-t-abcd1234\" managed=\"no\" /><model type=\"virtio\" /></interface>"
+        ));
+        assert!(
+            built
+                .xml
+                .contains("server_id=\"server-&amp;&lt;&gt;&quot;&apos;\"")
+        );
+        assert!(
+            built
+                .xml
+                .contains("project_id=\"project-&amp;&lt;&gt;&quot;&apos;\"")
+        );
+        assert!(
+            built
+                .xml
+                .contains("operation_id=\"operation-&amp;&lt;&gt;&quot;&apos;\"")
+        );
+        assert!(
+            built
+                .xml
+                .contains("<os><type machine=\"pc-q35-8.2\">hvm</type></os>")
+        );
+        assert!(built.xml.contains("<cpu mode=\"host-model\" />"));
+        assert!(built.xml.contains(
+            "<rng model=\"virtio\"><backend model=\"random\">/dev/urandom</backend></rng>"
+        ));
+        assert_eq!(
+            discover_domain_xml(&built.name, &built.xml),
+            DiscoveryResult::Owned {
+                name: built.name.clone(),
+                metadata,
+            }
+        );
+        let observed_console = console_file_path_from_xml(&built.xml, &built.name)?;
+        assert_eq!(observed_console.as_path(), Path::new(&console_path));
+        fs::remove_file(config_drive_path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn guest_hardware_config_rejects_malformed_selections() {
+        for model in [
+            "",
+            " ",
+            "-leading",
+            ".leading",
+            "_leading",
+            "bad model",
+            "bad/model",
+            "bad\"model",
+            "bad<model",
+            "bad;model",
+            "bad\nmodel",
+            "bad\u{00e9}",
+        ] {
+            assert!(
+                GuestCpuMode::from_config(Some("custom"), Some(model)).is_err(),
+                "malformed custom CPU model {model:?} was accepted"
+            );
+        }
+        assert!(
+            GuestCpuMode::from_config(Some("custom"), Some(&"a".repeat(65))).is_err(),
+            "overlong custom CPU model was accepted"
+        );
+        assert!(GuestCpuMode::from_config(Some("bogus"), None).is_err());
+        assert!(GuestCpuMode::from_config(Some("host-passthrough"), Some("Broadwell")).is_err());
+        assert!(GuestCpuMode::from_config(None, Some("Broadwell")).is_err());
+        assert_eq!(
+            GuestCpuMode::from_config(Some(" host-model "), None),
+            Ok(GuestCpuMode::HostModel)
+        );
+
+        for machine in [
+            "pc",
+            "q35",
+            "pc-i440fx-8.2",
+            "pc-q35",
+            "pc-q35-",
+            "pc-q35-.2",
+            "pc-q35-8.",
+            "pc-q35-v8.2",
+            "pc-q35-8.2/evil",
+            "pc-q35-8.2&",
+            "pc-q35-18446744073709551616",
+            "PC-Q35-8.2",
+            "q35-8.2",
+            "pc-q35- 8.2",
+        ] {
+            assert!(
+                MachineTypePolicy::from_config(Some(machine)).is_err(),
+                "malformed machine type {machine:?} was accepted"
+            );
+        }
+        assert_eq!(
+            MachineTypePolicy::from_config(Some(" latest-q35 ")),
+            Ok(MachineTypePolicy::LatestQ35)
+        );
+        assert_eq!(
+            MachineTypePolicy::from_config(Some("pc-q35-8.2")),
+            Ok(MachineTypePolicy::Pinned("pc-q35-8.2".to_owned()))
+        );
+
+        for hardware in [
+            GuestHardware {
+                cpu_mode: GuestCpuMode::CustomModel("bad model".to_owned()),
+                machine_type: "pc-q35-8.2".to_owned(),
+            },
+            GuestHardware {
+                cpu_mode: GuestCpuMode::HostModel,
+                machine_type: "pc-q35-8.2 ".to_owned(),
+            },
+        ] {
+            assert!(matches!(
+                validate_guest_hardware(&hardware),
+                Err(LibvirtError {
+                    category: ErrorCategory::InvalidRequest,
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]

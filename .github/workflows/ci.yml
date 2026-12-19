@@ -277,6 +277,10 @@ jobs:
         run: bash tests/operational-outcomes.sh
       - name: Test real-libvirt harness contract
         run: bash tests/real-libvirt-harness.sh
+      - name: Test real-libvirt guest ABI gate guards
+        run: bash tests/real-libvirt-guest-abi-guards.sh
+      - name: Test real-libvirt guest ABI gate self-test
+        run: bash tests/real-libvirt-guest-abi-selftest.sh
       - name: Test packaging safety
         run: bash tests/packaging-safety.sh
       - name: Test packaging SBOM
