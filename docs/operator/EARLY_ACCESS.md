@@ -58,8 +58,11 @@ files, then invokes canonical initialization and authenticated host join. It
 does not compile O3K on the target. The signed manifest explicitly selects
 `o3k-early-access-v1` / `early-access-v1` / `installation-local`; missing or
 ambiguous selection fails closed. A rerun on the same installation preserves
-its identity and credentials. Do not copy its trust or identity files to
-another host.
+its identity and credentials. Storage controller credentials are not silently
+rotated on a rerun: changing the bootstrap agent TLS source requires an
+explicit rotation procedure. A no-storage selection omits storage-only payload,
+configuration, credentials, and ledger rows. Do not copy trust or identity
+files to another host.
 
 ## Hardware and prerequisites
 
@@ -242,10 +245,32 @@ Before a destructive rebuild:
 2. Back up guest disks and external storage using their supported procedures.
 3. Verify those backups independently and retain access to required images,
    networks, and credentials.
-4. Use the [installer's destructive purge procedure](../INSTALLER.md#uninstall-reset-purge)
+4. If an interrupted EA installation has native-storage transaction state that
+   cannot resume, use the separate root-only operator action
+   `packaging/o3k-storage-disposable-rebuild.sh --payload FILE` from the
+   extracted release bundle only on a disposable host/disk whose complete
+   transaction ownership can be proved. It requires a root-owned mode-0600
+   typed JSON payload file with exact fields `operation`
+   (`o3k-disposable-rebuild-v1`), canonical `config_root`, `device` (`path`,
+   `dev_t`, `sysfs_path`, `identity_kind` of `ID_SERIAL` or `ID_WWN`, and
+   `identity_value`), 64-hex `transaction_id`, native LVM `pv_uuid`, `vg_uuid`,
+   and `pool_uuid`, `reason`, and unexpired `expiry_unix`. After fresh
+   read-only proof it requires retyping the exact canonical JSON payload as
+   confirmation, re-checks ownership and expiry under the exclusive lock, and
+   writes `0600` exclusive no-replace `rebuild-audit-*.json` records (schema
+   `o3k-disposable-rebuild-audit-v1`) with the payload digest, actor, timestamp,
+   result and phase, transaction and device identity, object UUIDs, reason, and
+   expiry. It removes only fully proven transaction-owned LVM objects, never
+   erases a whole disk, and rejects foreign, ambiguous, mismatched, expired,
+   wildcard, name-only, or force requests. The ordinary installer has no
+   rebuild path. If ownership cannot be proved, preserve the device and prepare
+   a clean disposable disk or host.
+5. To abandon an installed O3K host, use the
+   [installer's destructive purge procedure](../INSTALLER.md#uninstall-reset-purge)
    only after confirming the old O3K state is intentionally being abandoned.
-5. Install on a genuinely clean host, initialize a new cloud, and reconcile
-   external data only through supported O3K authority and lifecycle APIs.
+   Then install on a genuinely clean host, initialize a new cloud, and
+   reconcile external data only through supported O3K authority and lifecycle
+   APIs.
 
 Never delete foreign PostgreSQL clusters, networks, storage, or workload data
 to make installation succeed. Missing, corrupt, copied, or mismatched local

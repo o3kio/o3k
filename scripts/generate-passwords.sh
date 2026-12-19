@@ -23,21 +23,96 @@ done
 die() { printf 'password generation failed: %s\n' "$1" >&2; exit 2; }
 [[ "$OUTPUT_FILE" = /* && "$KOLLA_PASSWORD_FILE" = /* ]] || die "paths must be absolute"
 
+check_parent_dir() {
+  local directory="$1" info parent_uid parent_mode
+  [[ -d "$directory" && ! -L "$directory" ]] || die "output parent is missing or symlinked"
+  info="$(stat -c '%u %a' -- "$directory" 2>/dev/null)" || die "cannot inspect output parent"
+  read -r parent_uid parent_mode <<<"$info"
+  [[ "$parent_uid" =~ ^[0-9]+$ && "$parent_mode" =~ ^[0-7]+$ ]] || die "invalid output parent metadata"
+  [[ "$parent_uid" == "$EUID" || "$parent_uid" == 0 ]] || die "output parent has untrusted owner"
+  if (( (8#$parent_mode & 8#022) != 0 && (8#$parent_mode & 8#1000) == 0 )); then
+    die "output parent is group- or world-writable"
+  fi
+}
+
+check_parent_chain() {
+  local target="$1" remainder component current=""
+  [[ -n "$target" && "$target" == /* && "$target" != / && "$target" != */ ]] || die "unsafe output target path"
+  remainder="${target#/}"
+  while [[ "$remainder" == */* ]]; do
+    component="${remainder%%/*}"
+    remainder="${remainder#*/}"
+    [[ -n "$component" && "$component" != . && "$component" != .. ]] || die "output parent must not contain symlink or dot components"
+    current="${current:-}/$component"
+    check_parent_dir "$current"
+  done
+  [[ -n "$remainder" && "$remainder" != . && "$remainder" != .. ]] || die "unsafe output target path"
+}
+
+target_snapshot() {
+  local target="$1"
+  if [[ -L "$target" ]]; then
+    return 1
+  fi
+  if [[ -e "$target" ]]; then
+    stat -c '%d:%i:%u:%g:%f:%s:%.9Y:%.9Z' -- "$target"
+  else
+    printf 'absent'
+  fi
+}
+
+check_target_posture() {
+  local target="$1" info target_uid target_mode target_links
+  [[ ! -L "$target" ]] || die "output is not a regular file"
+  [[ -e "$target" ]] || return 0
+  [[ -f "$target" ]] || die "output is not a regular file"
+  info="$(stat -c '%u %a %h' -- "$target" 2>/dev/null)" || die "cannot inspect output file"
+  read -r target_uid target_mode target_links <<<"$info"
+  [[ "$target_uid" =~ ^[0-9]+$ && "$target_mode" =~ ^[0-7]+$ && "$target_links" =~ ^[0-9]+$ ]] \
+    || die "invalid output metadata"
+  [[ "$target_uid" == "$EUID" || "$target_uid" == 0 ]] || die "output is not owned by the invoking account"
+  [[ "$target_links" == 1 ]] || die "output has multiple hard links"
+  if (( (8#$target_mode & 8#022) != 0 )); then
+    die "output is group- or world-writable"
+  fi
+}
+
+check_staged_posture() {
+  local path="$1" expected_mode="$2" info staged_uid staged_mode staged_links
+  [[ ! -L "$path" ]] || die "staged output is a symlink"
+  [[ -f "$path" ]] || die "staged output is not a regular file"
+  info="$(stat -c '%u %a %h' -- "$path" 2>/dev/null)" || die "cannot inspect staged output"
+  read -r staged_uid staged_mode staged_links <<<"$info"
+  [[ "$staged_uid" =~ ^[0-9]+$ && "$staged_mode" =~ ^[0-7]+$ && "$staged_links" =~ ^[0-9]+$ ]] \
+    || die "invalid staged output metadata"
+  [[ "$staged_uid" == "$EUID" || "$staged_uid" == 0 ]] || die "staged output has untrusted owner"
+  [[ "$staged_links" == 1 ]] || die "staged output has multiple hard links"
+  [[ "$staged_mode" == "$expected_mode" ]] || die "staged output has unsafe posture"
+}
+
+check_parent_chain "$OUTPUT_FILE"
 parent="${OUTPUT_FILE%/*}"
-[[ -n "$parent" && -d "$parent" && ! -L "$parent" ]] || die "output parent is missing or symlinked"
-canonical_parent="$(realpath -e -- "$parent")" || die "cannot resolve output parent"
-[[ "$canonical_parent" == "$parent" ]] || die "output parent must not contain symlink or dot components"
 [[ -w "$parent" ]] || die "output parent is not writable"
-if [[ -e "$OUTPUT_FILE" || -L "$OUTPUT_FILE" ]]; then
-  [[ -f "$OUTPUT_FILE" && ! -L "$OUTPUT_FILE" ]] || die "output is not a regular file"
-  owner="$(stat -c '%u' -- "$OUTPUT_FILE")"
-  [[ "$owner" == "$EUID" || ( "$EUID" == 0 && "$owner" == 0 ) ]] || die "output is not owned by the invoking account"
-fi
+check_target_posture "$OUTPUT_FILE"
+target_before="$(target_snapshot "$OUTPUT_FILE")" || die "output is not a regular file"
 
 lock_file="${OUTPUT_FILE}.lock"
+if [[ -e "$lock_file" || -L "$lock_file" ]]; then
+  [[ -f "$lock_file" && ! -L "$lock_file" ]] || die "output lock is not a regular file"
+  lock_info="$(stat -c '%u %a %h' -- "$lock_file" 2>/dev/null)" || die "cannot inspect output lock"
+  read -r lock_uid lock_mode lock_links <<<"$lock_info"
+  [[ "$lock_uid" == "$EUID" || "$lock_uid" == 0 ]] || die "output lock has untrusted owner"
+  [[ "$lock_links" == 1 ]] || die "output lock has multiple hard links"
+  if (( (8#$lock_mode & 8#022) != 0 )); then
+    die "output lock is group- or world-writable"
+  fi
+fi
 umask 077
 exec 9>"$lock_file"
 flock -n 9 || die "another password generation is in progress"
+check_parent_chain "$OUTPUT_FILE"
+check_target_posture "$OUTPUT_FILE"
+[[ "$(target_snapshot "$OUTPUT_FILE")" == "$target_before" ]] || die "output changed while acquiring lock"
 
 normalize_scalar() {
   python3 -c '
@@ -100,8 +175,24 @@ if [[ -z "$bootstrap_secret" ]]; then bootstrap_secret="$(openssl rand -hex 32)"
 [[ "$signing_key" =~ ^[[:xdigit:]]{64,}$ ]] || die "token signing key must be at least 32 bytes of hex"
 [[ "$bootstrap_secret" =~ ^[[:xdigit:]]{64}$ ]] || die "bootstrap secret must be 32 bytes of hex"
 
-tmp="${OUTPUT_FILE}.tmp.$$"
-trap 'rm -f -- "$tmp"' EXIT
+tmp=""
+cleanup_tmp() {
+  if [[ -n "$tmp" && "$tmp" == "$OUTPUT_FILE".tmp-* ]]; then
+    rm -rf -- "$tmp"
+  fi
+}
+trap cleanup_tmp EXIT
+# Revalidate the publication boundary immediately before creating a fresh,
+# exclusive random temporary. mktemp never reuses or truncates a pre-existing
+# path, and the staged temporary is checked before any secret is written.
+check_parent_chain "$OUTPUT_FILE"
+check_target_posture "$OUTPUT_FILE"
+[[ "$(target_snapshot "$OUTPUT_FILE")" == "$target_before" ]] || die "output changed before staging"
+tmp="$(mktemp "$OUTPUT_FILE.tmp-XXXXXX")" || die "cannot create staged output"
+check_parent_chain "$OUTPUT_FILE"
+check_target_posture "$OUTPUT_FILE"
+[[ "$(target_snapshot "$OUTPUT_FILE")" == "$target_before" ]] || die "output changed during staging"
+check_staged_posture "$tmp" 600
 {
   # Preserve the original line order and every unrelated line byte-for-byte:
   # the two generated keys are replaced in place, so regeneration is
@@ -138,6 +229,11 @@ trap 'rm -f -- "$tmp"' EXIT
   [[ $bootstrap_secret_written -eq 1 ]] || printf 'O3K_BOOTSTRAP_SECRET=%q\n' "$bootstrap_secret"
 } >"$tmp"
 chmod 0600 "$tmp"
-mv -f -- "$tmp" "$OUTPUT_FILE"
+check_staged_posture "$tmp" 600
+check_parent_chain "$OUTPUT_FILE"
+check_target_posture "$OUTPUT_FILE"
+[[ "$(target_snapshot "$OUTPUT_FILE")" == "$target_before" ]] || die "output changed during staging"
+mv -fT -- "$tmp" "$OUTPUT_FILE"
+tmp=""
 trap - EXIT
 printf 'generated O3K credentials at %s\n' "$OUTPUT_FILE"

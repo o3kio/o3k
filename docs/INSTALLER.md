@@ -371,16 +371,80 @@ prefix, authenticated artifact digest, profile, authority, and selected
 native-storage VG/thin-pool (including an explicit no-storage selection) match
 exactly. A completed install's `.o3k-installed` ownership rows must match the
 exact file set derived from that same artifact and profile before the installer
-can replace a file. The storage ownership key, storage environment, installed
-file manifest, and configuration ledger use same-directory temporary files
-with final permissions set before atomic publication. An orphan publication
-temporary fails closed and requires the documented clean rebuild. Malformed,
-altered, or mismatched markers fail closed; the
-installer never treats a partial footprint as a fresh target or removes
-foreign state. The marker is retained after `.o3k-installed` publication until service activation,
-readiness, ownership-ledger publication, and the completion boundary finish;
-this makes an interruption in any later phase an exact-transaction retry rather
-than an ambiguous completed install.
+can replace a file. Every installer-managed file publication stages a
+same-directory temporary named `<final>.tmp-<nonce>` with final permissions
+before renaming it into place. This per-file replacement covers the install transaction marker,
+installed-file manifest, release manifest and config ledger, installation
+identity/key, storage ownership key, storage environment, storage controller
+client credentials, storage scope projection, storage transaction and attempt
+records, daemon/compute/network environment files, doctor profile,
+compute-client CA bundle, and the systemd `lvm-devices.conf` drop-in. It is not
+a single multi-file transaction. Publication boundaries validate the target
+and the existing parent path components before staging and recheck them
+immediately before the final rename, rejecting unsafe parents (symlinked or
+non-directory) and unsafe target posture (symlinked, non-regular,
+foreign-owned, multiply-linked, or group-/world-writable targets) without
+overwriting them. The shell publication helpers check each existing
+parent path component's current attributes (non-symlink directory, trusted
+owner, and not group-/world-writable except for a trusted sticky directory
+owned by root or the invoking account) and revalidate the target snapshot and
+posture; they do not maintain a descriptor-relative device/inode identity for
+the parent chain, and sticky-directory tolerance is their explicit exception.
+Staged-temporary posture is independently checked after writing by the
+descriptor-relative Python publication helpers (`o3k_upsert_env_setting` and
+the storage-admission helper), the transaction marker writers,
+`o3k_publish_verified_rename`, `scripts/generate-passwords.sh`, and the
+doctor-profile stager; the remaining shell staging paths recheck parent and
+target boundaries but do not independently assert staged-temporary posture.
+The descriptor-relative storage helpers traverse the full parent chain through
+directory descriptors with `O_NOFOLLOW`, compare the complete
+device/inode/owner/group/mode chain on reopen, validate the staged temporary's
+regular single-link owner/mode posture, and permit a sticky group-/world-writable
+parent only under the isolated `O3K_TRANSACTION_TESTING=1` test seam. All
+publication helpers reject symlinked, non-regular, foreign-owned,
+multiply-linked, or group-/world-writable targets without overwriting them.
+Foreign-content rejection is separate and applies where the publication
+contract requires exact authenticated or recorded bytes, including installer
+ownership-ledger/admission validation and byte-comparing publication helpers.
+Intentional setting updaters (`o3k_upsert_env_setting`,
+`scripts/generate-passwords.sh`, and the storage-epoch helper) update existing
+safe-owned targets while preserving unrelated lines. The Rust installation
+identity publisher validates its opened `/etc/o3k` directory descriptor,
+stages with `O_NOFOLLOW`/`O_EXCL`, uses a no-replace rename for absent targets,
+and verifies the published inode. Ancestors above the validated installation
+roots remain host-root-owned system directories rather than package-controlled
+state.
+Before any fresh,
+interrupted-resume, or completed-existing admission branch mutates state, the
+read-only admission rejects an orphan `<final>.tmp-*` for every one of those
+targets, as well as exact recognized legacy helper temporary forms in their
+target locations (`.o3k-tmp-<24hex>`, `.o3k-replace-<24hex>`,
+`.o3k-scope-tmp-<24hex>`, and the former Rust UUID, `mktemp`, config-env,
+password-generator, and epoch helper names). Malformed or unrelated similarly
+named files are not treated as O3K publication state, and transaction-directory
+readers continue to reject any unexpected entry. An orphan publication temporary
+fails closed and requires the documented clean rebuild. Malformed, altered, or
+mismatched markers fail closed; the installer never treats a partial footprint
+as a fresh target or removes foreign state. The marker is retained after
+`.o3k-installed` publication until service activation, readiness,
+ownership-ledger publication, and the completion boundary finish; this makes an
+interruption in any later phase an exact-transaction retry rather than an
+ambiguous completed install.
+
+When the operator selects no native storage, the installer omits storage-only
+payload files, systemd/LVM drop-in and epoch helper installation, storage
+configuration, storage credential publication, storage ownership keys/scope
+projection, and storage-only configuration-ledger rows. Fresh and completed
+no-storage admissions validate the common installation identity,
+configuration ownership ledger, and common configuration files (plus the
+bootstrap TLS tree for the libvirt profile) without requiring or invoking
+native-storage admission; storage-enabled installs add
+the exact storage scope, credentials, and storage admission checks. The
+published storage controller client credentials are byte-for-byte copies of the
+current bootstrap `tls/agent.pem` and `tls/agent-key.pem`. If either TLS source
+changes after installation, a retry fails closed as a credential rotation;
+rotation is not an ordinary retry and requires an explicit rotation procedure
+rather than silently overwriting the recorded credentials.
 
 The supported Early Access installer states are deliberately explicit:
 
@@ -396,15 +460,39 @@ The supported Early Access installer states are deliberately explicit:
   installation authority. A missing or unsafe ownership ledger is never
   treated as proof of completion.
 * A completed install may be invoked again only with the exact installed
-  artifact and valid installation-local identity, ownership ledger, and storage
-  scope. The invocation converges idempotently; it does not adopt state by
-  name.
-* Foreign, ambiguous, malformed, unreadable, corrupt, or mismatched state is
-  rejected before mutation. There is no numeric `EA_EXISTING` operator mode
-  and no implicit existing-state adoption.
-* Destructive rebuild is an explicit operator procedure outside ordinary
-  installer retry. It preserves only data that the documented provider and
-  operator procedure explicitly protects; it is not controller-state restore.
+  artifact and valid installation-local identity, common configuration
+  ownership ledger, and bootstrap TLS/configuration files. Storage-enabled
+  installations additionally require their exact storage scope, ownership key,
+  and storage client credentials. The invocation converges idempotently; it
+  does not adopt state by name.
+* Admission is read-only: foreign, ambiguous, malformed, unreadable, corrupt,
+  or mismatched state is rejected before any host mutation. Publication
+  boundaries re-check target and existing parent path-component safety before
+  replacing a file, within the exact shell-attribute and descriptor-relative
+  boundary guarantees described above; the Rust installation-identity
+  publisher uses its opened directory descriptor and no-replace rename for
+  absent targets. There is no numeric `EA_EXISTING` operator mode and no
+  implicit existing-state adoption.
+* Destructive rebuild is a separate, explicit root-only operator action
+  (`packaging/o3k-storage-disposable-rebuild.sh --payload FILE` with literal
+  operation `o3k-disposable-rebuild-v1`), outside ordinary installer retry and
+  with no call path from `install.sh`. It accepts only a root-owned mode-0600
+  typed JSON payload with exact fields: `operation`, canonical `config_root`,
+  `device` (`path`, `dev_t`, `sysfs_path`, `identity_kind` of `ID_SERIAL` or
+  `ID_WWN`, and `identity_value`), 64-hex `transaction_id`, native LVM
+  `pv_uuid`, `vg_uuid`, and `pool_uuid`, `reason`, and `expiry_unix`. After a
+  fresh read-only proof of complete transaction ownership it requires retyping
+  the exact canonical JSON payload as confirmation, then re-proves ownership
+  and expiry under the exclusive transaction lock before any destructive
+  command. It writes `0600` exclusive no-replace `rebuild-audit-*.json`
+  records (schema `o3k-disposable-rebuild-audit-v1`) containing the payload
+  digest, actor, timestamp, result and phase, transaction and device identity,
+  object UUIDs, reason, and expiry. It destroys only fully proven
+  transaction-owned LVM objects with exact `lvremove`, `vgremove`, and
+  `pvremove` targets, never erases a whole disk, rejects foreign/ambiguous/
+  mismatched/expired/wildcard/name-only/force requests, and never deletes
+  foreign PostgreSQL state, installation identity, or operator workload data.
+  It is not controller-state restore.
 
 The publication boundaries are therefore either exact-transaction continuation
 (payload, identity, ownership, storage, manifest, activation, and completion)

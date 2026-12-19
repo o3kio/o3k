@@ -233,6 +233,31 @@ reset_bad_tx
 sed -i '/^phase=disk-selected$/d' "$bad_tx"
 printf 'unknown=value\n' >>"$bad_tx"
 if validate_bad_tx; then exit 1; fi
+# Atomic-publication helper temporaries left inside the transaction directory
+# remain fail-closed for readers: only exact final records are listed.
+for leftover_temp in \
+  o3k-storage-transaction.tmp-0123456789abcdef01234567 \
+  attempt-0123456789abcdef.intent.tmp-0123456789abcdef01234567 \
+  attempt-0123456789abcdef.record.tmp-0123456789abcdef01234567 \
+  .o3k-tmp-0123456789abcdef01234567 \
+  .o3k-replace-0123456789abcdef01234567 \
+  .o3k-scope-tmp-0123456789abcdef01234567 \
+  .o3k-tmp-nothex; do
+  reset_bad_tx
+  printf 'partial-publication\n' >"$bad_dir/$leftover_temp"
+  if validate_bad_tx 2>/dev/null; then
+    echo "transaction reader accepted leftover helper temp: $leftover_temp" >&2
+    exit 1
+  fi
+  [[ -f "$bad_dir/$leftover_temp" ]]
+  rm -- "$bad_dir/$leftover_temp"
+done
+# The intentionally ignored rebuild-audit temporary remains readable so purge
+# and interrupted rebuild recovery can classify it without adopting it.
+reset_bad_tx
+printf '{"result":"started"}\n' >"$bad_dir/.o3k-rebuild-audit-tmp-0123456789abcdef01234567"
+validate_bad_tx
+rm -- "$bad_dir/.o3k-rebuild-audit-tmp-0123456789abcdef01234567"
 rm -rf "$temporary/bad-config"
 grep -Fqx "artifact_sha256=$ARTIFACT" "$transaction"
 
@@ -633,4 +658,315 @@ if o3k_check_lvm_pre_admission existing "$config" vg-test pool o3k 2>/dev/null; 
   echo 'transaction with a mismatched site identity was admitted' >&2
   exit 1
 fi
+# Atomic storage publication helpers reject symlinked or group-/world-writable
+# parents and foreign or writable targets without replacing state or leaving a
+# staged temporary behind.
+publication_root="$temporary/publication-safety"
+mkdir -p "$publication_root/real" "$publication_root/writable"
+ln -s "$publication_root/real" "$publication_root/linked"
+anchor_payload="$(printf '%032d' 0)"
+if printf '%s' "$anchor_payload" | \
+  o3k_storage_py trust-anchor-publish "$publication_root/linked/anchor" 0644 2>/dev/null; then
+  echo 'trust anchor publication accepted a symlinked parent' >&2
+  exit 1
+fi
+[[ ! -e "$publication_root/real/anchor" ]]
+chmod 0777 "$publication_root/writable"
+if printf '%s' "$anchor_payload" | \
+  o3k_storage_py trust-anchor-publish "$publication_root/writable/anchor" 0644 2>/dev/null; then
+  echo 'trust anchor publication accepted a world-writable parent' >&2
+  exit 1
+fi
+[[ ! -e "$publication_root/writable/anchor" ]]
+chmod 0755 "$publication_root/writable"
+
+printf 'old-anchor' >"$publication_root/existing-anchor"
+chmod 0666 "$publication_root/existing-anchor"
+old_inode="$(stat -c '%i:%a' "$publication_root/existing-anchor")"
+if printf '%s' "$anchor_payload" | \
+  o3k_storage_py trust-anchor-publish "$publication_root/existing-anchor" 0644 2>/dev/null; then
+  echo 'trust anchor publication accepted an existing writable target' >&2
+  exit 1
+fi
+[[ "$(stat -c '%i:%a' "$publication_root/existing-anchor")" == "$old_inode" ]]
+[[ "$(cat "$publication_root/existing-anchor")" == 'old-anchor' ]]
+
+printf 'old-env\n' >"$publication_root/env"
+chmod 0666 "$publication_root/env"
+env_inode="$(stat -c '%i:%a' "$publication_root/env")"
+if printf 'new-env\n' | \
+  o3k_storage_py file-publish "$publication_root/env" 0600 replace 2>/dev/null; then
+  echo 'storage file publication accepted a world-writable replacement target' >&2
+  exit 1
+fi
+[[ "$(stat -c '%i:%a' "$publication_root/env")" == "$env_inode" ]]
+[[ "$(cat "$publication_root/env")" == 'old-env' ]]
+
+printf 'old-env\n' >"$publication_root/hardlink-env"
+ln "$publication_root/hardlink-env" "$publication_root/hardlink-env-alias"
+if printf 'new-env\n' | \
+  o3k_storage_py file-publish "$publication_root/hardlink-env" 0600 replace 2>/dev/null; then
+  echo 'storage file publication accepted a multiply-linked replacement target' >&2
+  exit 1
+fi
+[[ "$(cat "$publication_root/hardlink-env")" == 'old-env' ]]
+[[ "$(cat "$publication_root/hardlink-env-alias")" == 'old-env' ]]
+[[ "$(stat -c '%h' "$publication_root/hardlink-env")" == 2 ]]
+
+if printf 'new-env\n' | \
+  o3k_storage_py file-publish "$publication_root/linked/env" 0600 replace 2>/dev/null; then
+  echo 'storage file publication accepted a symlinked parent' >&2
+  exit 1
+fi
+[[ ! -e "$publication_root/real/env" ]]
+
+if [[ $EUID -eq 0 ]]; then
+  mkdir "$publication_root/foreign-parent"
+  chown 65534:65534 "$publication_root/foreign-parent"
+  if printf '%s' "$anchor_payload" | \
+    o3k_storage_py trust-anchor-publish "$publication_root/foreign-parent/anchor" 0644 2>/dev/null; then
+    echo 'trust anchor publication accepted a foreign-owned parent' >&2
+    exit 1
+  fi
+  [[ ! -e "$publication_root/foreign-parent/anchor" ]]
+  printf 'foreign-env\n' >"$publication_root/foreign-env"
+  chmod 0600 "$publication_root/foreign-env"
+  chown 65534:65534 "$publication_root/foreign-env"
+  if printf 'new-env\n' | \
+    o3k_storage_py file-publish "$publication_root/foreign-env" 0600 replace 2>/dev/null; then
+    echo 'storage file publication accepted a foreign-owned replacement target' >&2
+    exit 1
+  fi
+  [[ "$(cat "$publication_root/foreign-env")" == 'foreign-env' ]]
+fi
+[[ -z "$(find "$publication_root" -name '*.tmp-*' -print -quit)" ]]
+
+# Exercise the embedded publication functions directly to prove staged
+# temporary posture, target change, and parent change fail closed before
+# rename.
+python3 - "$ROOT/packaging/ea-storage-admission.sh" "$publication_root" <<'PY'
+from pathlib import Path
+import json
+import os
+import sys
+
+source = Path(sys.argv[1]).read_text()
+start_marker = "O3K_STORAGE_PY_MODULE=\"$(cat <<'PY'\n"
+start = source.index(start_marker) + len(start_marker)
+end = source.index("\nPY\n", start)
+module_text = source[start:end].rsplit("COMMANDS = {", 1)[0]
+namespace = {"__name__": "o3k_storage_admission_test"}
+exec(compile(module_text, "o3k-storage-admission", "exec"), namespace)
+root = Path(sys.argv[2]) / "staged-race"
+root.mkdir(mode=0o755)
+orig_write_temp = namespace["_write_temp"]
+
+
+def expect_failure(action, label):
+    try:
+        action()
+    except SystemExit as error:
+        if error.code != 2:
+            raise SystemExit(f"{label}: unexpected exit {error.code}")
+    else:
+        raise SystemExit(f"{label}: unsafe publication was accepted")
+
+
+def no_temps(directory):
+    leftovers = list(directory.glob("*.tmp-*"))
+    if leftovers:
+        raise SystemExit(f"staged temporary left behind: {leftovers}")
+
+
+# A staged temporary that changes posture after write is rejected.
+bad_temp = root / "bad-temp"
+def chmod_temp(dir_fd, temporary, data, mode):
+    orig_write_temp(dir_fd, temporary, data, mode)
+    os.chmod(root / temporary, 0o666)
+namespace["_write_temp"] = chmod_temp
+expect_failure(
+    lambda: namespace["write_exclusive_atomic"](str(bad_temp), b"new\n", 0o600),
+    "staged temporary posture",
+)
+if bad_temp.exists():
+    raise SystemExit("staged temporary posture failure published target")
+no_temps(root)
+namespace["_write_temp"] = orig_write_temp
+
+# A target appearing after staging is rejected for exclusive publication.
+exclusive_target = root / "exclusive"
+def create_target_after_stage(dir_fd, temporary, data, mode):
+    orig_write_temp(dir_fd, temporary, data, mode)
+    exclusive_target.write_text("intruder\n", encoding="utf-8")
+namespace["_write_temp"] = create_target_after_stage
+expect_failure(
+    lambda: namespace["write_exclusive_atomic"](str(exclusive_target), b"new\n", 0o600),
+    "exclusive target appeared during staging",
+)
+if exclusive_target.read_text(encoding="utf-8") != "intruder\n":
+    raise SystemExit("exclusive publication replaced a target that appeared")
+no_temps(root)
+namespace["_write_temp"] = orig_write_temp
+
+# A replacement target changed after staging is rejected and preserved.
+replace_target = root / "replace"
+replace_target.write_text("old\n", encoding="utf-8")
+replace_target.chmod(0o600)
+def change_target_after_stage(dir_fd, temporary, data, mode):
+    orig_write_temp(dir_fd, temporary, data, mode)
+    replace_target.write_text("intruder\n", encoding="utf-8")
+namespace["_write_temp"] = change_target_after_stage
+expect_failure(
+    lambda: namespace["replace_atomic"](str(replace_target), b"new\n", 0o600),
+    "replacement target changed during staging",
+)
+if replace_target.read_text(encoding="utf-8") != "intruder\n":
+    raise SystemExit("replacement publication overwrote a changed target")
+no_temps(root)
+namespace["_write_temp"] = orig_write_temp
+
+# Replacing the parent with a symlink after staging is rejected.
+parent = root / "parent"
+parent.mkdir(mode=0o755)
+parent_moved = root / "parent-moved"
+parent_target = parent / "file"
+def swap_parent_after_stage(dir_fd, temporary, data, mode):
+    orig_write_temp(dir_fd, temporary, data, mode)
+    parent.rename(parent_moved)
+    parent.symlink_to(parent_moved, target_is_directory=True)
+namespace["_write_temp"] = swap_parent_after_stage
+expect_failure(
+    lambda: namespace["write_exclusive_atomic"](str(parent_target), b"new\n", 0o600),
+    "parent changed to symlink during staging",
+)
+if not parent.is_symlink() or (parent_moved / "file").exists():
+    raise SystemExit("publication followed a parent changed during staging")
+no_temps(parent_moved)
+namespace["_write_temp"] = orig_write_temp
+
+# Rebuild-audit publication rejects a staged temporary whose posture changes
+# after write, before any audit hook or no-replace rename, and leaves no state.
+audit_tx = root / "audit-tx"
+audit_tx.mkdir(mode=0o700)
+transaction_id = "a" * 64
+audit_name = f"rebuild-audit-{transaction_id}-1-1-1.json"
+audit_record = {
+    "schema": "o3k-disposable-rebuild-audit-v1",
+    "payload_digest": "b" * 64,
+    "actor": "root",
+    "timestamp": "2026-01-01T00:00:00Z",
+    "result": "started",
+    "phase": "proof-verified",
+    "operation": "o3k-disposable-rebuild-v1",
+    "transaction_id": transaction_id,
+    "device": {
+        "path": "/dev/vdb",
+        "dev_t": "8:16",
+        "sysfs_path": "/sys/devices/pci0000:00/block/vdb",
+        "identity_kind": "ID_SERIAL",
+        "identity_value": "test-disk",
+    },
+    "pv_uuid": "pv0001-aaaa-bbbb-cccc-dddd-eeee-ff0001",
+    "vg_uuid": "vg0001-aaaa-bbbb-cccc-dddd-eeee-ff0002",
+    "pool_uuid": "lp0001-aaaa-bbbb-cccc-dddd-eeee-ff0003",
+    "volume_group": "vg-test",
+    "thin_pool": "pool",
+    "reason": "staged temporary posture test",
+    "expiry_unix": 4102444800,
+}
+def chmod_audit_temp(dir_fd, temporary, data, mode):
+    orig_write_temp(dir_fd, temporary, data, mode)
+    os.chmod(audit_tx / temporary, 0o666)
+namespace["_write_temp"] = chmod_audit_temp
+expect_failure(
+    lambda: namespace["cmd_rebuild_audit"](
+        [str(audit_tx), audit_name, json.dumps(audit_record)]
+    ),
+    "staged rebuild audit temporary posture",
+)
+if (audit_tx / audit_name).exists():
+    raise SystemExit("unsafe rebuild audit temporary was published")
+leftovers = list(audit_tx.iterdir())
+if leftovers:
+    raise SystemExit(f"rebuild audit staged temporary left behind: {leftovers}")
+namespace["_write_temp"] = orig_write_temp
+
+# Directory and link substitutions of the staged audit temporary fail closed.
+# Empty replacement directories are removed via dir_fd rmdir, non-empty
+# attacker content is never recursively deleted, and symlink/hardlink cleanup
+# removes only the staged name without touching the victim.
+def run_audit_with_temp_tamper(tamper, label):
+    def tampered_write(dir_fd, temporary, data, mode):
+        orig_write_temp(dir_fd, temporary, data, mode)
+        os.unlink(audit_tx / temporary)
+        tamper(audit_tx / temporary)
+    namespace["_write_temp"] = tampered_write
+    try:
+        expect_failure(
+            lambda: namespace["cmd_rebuild_audit"](
+                [str(audit_tx), audit_name, json.dumps(audit_record)]
+            ),
+            label,
+        )
+    finally:
+        namespace["_write_temp"] = orig_write_temp
+    if (audit_tx / audit_name).exists():
+        raise SystemExit(f"{label}: unsafe audit temporary was published")
+
+run_audit_with_temp_tamper(
+    lambda temporary: temporary.mkdir(mode=0o700),
+    "empty directory audit temporary",
+)
+if list(audit_tx.iterdir()):
+    raise SystemExit("empty directory audit temporary left an orphan")
+
+audit_symlink_victim = root / "audit-symlink-victim"
+audit_symlink_victim.write_text("victim\n", encoding="utf-8")
+run_audit_with_temp_tamper(
+    lambda temporary: os.symlink(audit_symlink_victim, temporary),
+    "symlink audit temporary",
+)
+if audit_symlink_victim.read_text(encoding="utf-8") != "victim\n":
+    raise SystemExit("symlink audit temporary cleanup modified its victim")
+if list(audit_tx.iterdir()):
+    raise SystemExit("symlink audit temporary left an orphan")
+
+audit_hardlink_victim = root / "audit-hardlink-victim"
+audit_hardlink_victim.write_text("victim\n", encoding="utf-8")
+run_audit_with_temp_tamper(
+    lambda temporary: os.link(audit_hardlink_victim, temporary),
+    "hardlink audit temporary",
+)
+if audit_hardlink_victim.read_text(encoding="utf-8") != "victim\n":
+    raise SystemExit("hardlink audit temporary cleanup modified its victim")
+if audit_hardlink_victim.stat().st_nlink != 1:
+    raise SystemExit("hardlink audit temporary cleanup left the victim linked")
+if list(audit_tx.iterdir()):
+    raise SystemExit("hardlink audit temporary left an orphan")
+
+def make_nonempty_audit_temp(temporary):
+    temporary.mkdir(mode=0o700)
+    (temporary / "victim").write_text("attacker\n", encoding="utf-8")
+
+run_audit_with_temp_tamper(
+    make_nonempty_audit_temp,
+    "non-empty directory audit temporary",
+)
+audit_entries = list(audit_tx.iterdir())
+if len(audit_entries) != 1 or not audit_entries[0].is_dir():
+    raise SystemExit(
+        f"non-empty audit temporary was not preserved safely: {audit_entries}"
+    )
+attacker_dir = audit_entries[0]
+if not attacker_dir.name.startswith(".o3k-rebuild-audit-tmp-"):
+    raise SystemExit(f"unexpected non-empty audit temporary: {attacker_dir.name}")
+if (attacker_dir / "victim").read_text(encoding="utf-8") != "attacker\n":
+    raise SystemExit("non-empty audit temporary cleanup modified attacker content")
+(attacker_dir / "victim").unlink()
+attacker_dir.rmdir()
+if list(audit_tx.iterdir()):
+    raise SystemExit("non-empty audit temporary test cleanup failed")
+print("storage publication staging races: PASS")
+PY
+
 echo 'Read-only LVM pre-admission fixtures: PASS'

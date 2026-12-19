@@ -6,12 +6,109 @@ epoch=$1
 case "$epoch" in ''|*[!A-Za-z0-9_-]*) exit 2;; esac
 root=/etc/o3k
 if [ "${O3K_EPOCH_HELPER_TEST:-0}" = 1 ]; then root=${O3K_EPOCH_HELPER_ROOT:?}; fi
+
+fail() {
+  printf 'o3k-sync-storage-epoch: %s\n' "$*" >&2
+  exit 2
+}
+
+check_parent_dir() {
+  _epoch_dir=$1
+  [ -d "$_epoch_dir" ] && [ ! -L "$_epoch_dir" ] || fail "unsafe parent directory: $_epoch_dir"
+  _epoch_info=$(stat -c '%u %a' -- "$_epoch_dir") || fail "unreadable parent directory: $_epoch_dir"
+  set -- $_epoch_info
+  [ "$#" -eq 2 ] || fail "malformed parent directory metadata: $_epoch_dir"
+  case "$1" in ''|*[!0-9]*) fail "malformed parent directory owner: $_epoch_dir";; esac
+  case "$2" in ''|*[!0-7]*) fail "malformed parent directory mode: $_epoch_dir";; esac
+  [ "$1" -eq 0 ] || fail "parent directory has untrusted owner: $_epoch_dir"
+  if [ "$((0$2 & 0022))" -ne 0 ] && [ "$((0$2 & 01000))" -eq 0 ]; then
+    fail "group- or world-writable parent directory: $_epoch_dir"
+  fi
+}
+
+check_parent_chain() {
+  _epoch_target=$1
+  case "$_epoch_target" in /*) ;; *) fail "target is not absolute: $_epoch_target";; esac
+  [ "$_epoch_target" != / ] && [ "${_epoch_target%/}" = "$_epoch_target" ] \
+    || fail "unsafe target path: $_epoch_target"
+  _epoch_rest=${_epoch_target#/}
+  _epoch_current=
+  while [ "${_epoch_rest#*/}" != "$_epoch_rest" ]; do
+    _epoch_component=${_epoch_rest%%/*}
+    _epoch_rest=${_epoch_rest#*/}
+    case "$_epoch_component" in ''|.|..) fail "unsafe target path: $_epoch_target";; esac
+    if [ -z "$_epoch_current" ]; then
+      _epoch_current="/$_epoch_component"
+    else
+      _epoch_current="$_epoch_current/$_epoch_component"
+    fi
+    check_parent_dir "$_epoch_current"
+  done
+  case "$_epoch_rest" in ''|.|..) fail "unsafe target path: $_epoch_target";; esac
+}
+
+check_target_posture() {
+  _epoch_file=$1
+  [ -L "$_epoch_file" ] && fail "refusing symlink target: $_epoch_file"
+  [ -e "$_epoch_file" ] || fail "target is missing: $_epoch_file"
+  [ -f "$_epoch_file" ] || fail "target is not a regular file: $_epoch_file"
+  _epoch_info=$(stat -c '%u %a %h' -- "$_epoch_file") || fail "unreadable target: $_epoch_file"
+  set -- $_epoch_info
+  [ "$#" -eq 3 ] || fail "malformed target metadata: $_epoch_file"
+  case "$1" in ''|*[!0-9]*) fail "malformed target owner: $_epoch_file";; esac
+  case "$2" in ''|*[!0-7]*) fail "malformed target mode: $_epoch_file";; esac
+  case "$3" in ''|*[!0-9]*) fail "malformed target link count: $_epoch_file";; esac
+  [ "$1" -eq 0 ] || fail "target has untrusted owner: $_epoch_file"
+  [ "$3" -eq 1 ] || fail "target has multiple links: $_epoch_file"
+  if [ "$((0$2 & 0022))" -ne 0 ]; then
+    fail "target is group- or world-writable: $_epoch_file"
+  fi
+}
+
+target_snapshot() {
+  _epoch_file=$1
+  if [ -L "$_epoch_file" ]; then
+    return 1
+  fi
+  if [ -e "$_epoch_file" ]; then
+    stat -c '%d:%i:%u:%g:%f:%s:%.9Y:%.9Z' -- "$_epoch_file"
+  else
+    printf 'absent'
+  fi
+}
+
+require_publish_ready() {
+  _epoch_file=$1
+  _epoch_expected=$2
+  check_parent_chain "$_epoch_file"
+  check_target_posture "$_epoch_file"
+  _epoch_now=$(target_snapshot "$_epoch_file") || fail "target cannot be snapshotted: $_epoch_file"
+  [ "$_epoch_now" = "$_epoch_expected" ] \
+    || fail "target changed during staging: $_epoch_file"
+}
+
 storage=$root/storage/o3k-storage.env
 daemon=$root/o3kd.env
 compute=$root/o3k-compute.env
-[ -f "$storage" ] && [ -f "$daemon" ] || exit 0
-tmpdir=$root/storage
-tmp=$(mktemp "$tmpdir/.epoch.XXXXXX")
+if [ ! -e "$storage" ] && [ ! -L "$storage" ]; then exit 0; fi
+if [ ! -e "$daemon" ] && [ ! -L "$daemon" ]; then exit 0; fi
+check_parent_chain "$storage"
+check_parent_chain "$daemon"
+check_target_posture "$storage"
+check_target_posture "$daemon"
+compute_present=0
+if [ -e "$compute" ] || [ -L "$compute" ]; then
+  check_parent_chain "$compute"
+  check_target_posture "$compute"
+  compute_present=1
+fi
+storage_before=$(target_snapshot "$storage")
+daemon_before=$(target_snapshot "$daemon")
+compute_before=absent
+if [ "$compute_present" -eq 1 ]; then
+  compute_before=$(target_snapshot "$compute")
+fi
+tmp=$(mktemp "$storage.tmp-XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 sed "s/^O3K_STORAGE_AGENT_EPOCH=.*/O3K_STORAGE_AGENT_EPOCH=$epoch/" "$storage" >"$tmp"
 if ! grep -q '^O3K_STORAGE_AGENT_EPOCH=' "$tmp"; then
@@ -20,7 +117,7 @@ fi
 chmod --reference="$storage" "$tmp"
 chown --reference="$storage" "$tmp"
 sync -f "$tmp"
-tmp2=$(mktemp "$root/.epoch.XXXXXX")
+tmp2=$(mktemp "$daemon.tmp-XXXXXX")
 trap 'rm -f "$tmp" "$tmp2"' EXIT
 sed "s/^O3K_STORAGE_AGENT_EPOCH=.*/O3K_STORAGE_AGENT_EPOCH=$epoch/" "$daemon" >"$tmp2"
 if ! grep -q '^O3K_STORAGE_AGENT_EPOCH=' "$tmp2"; then
@@ -29,8 +126,8 @@ fi
 chmod --reference="$daemon" "$tmp2"
 chown --reference="$daemon" "$tmp2"
 sync -f "$tmp2"
-if [ -f "$compute" ]; then
-  tmp3=$(mktemp "$root/.epoch.XXXXXX")
+if [ "$compute_present" -eq 1 ]; then
+  tmp3=$(mktemp "$compute.tmp-XXXXXX")
   trap 'rm -f "$tmp" "$tmp2" "$tmp3"' EXIT
   if grep -q '^O3K_COMPUTE_AGENT_EPOCH=' "$compute"; then
     sed "s/^O3K_COMPUTE_AGENT_EPOCH=.*/O3K_COMPUTE_AGENT_EPOCH=$epoch/" "$compute" >"$tmp3"
@@ -46,11 +143,14 @@ fi
 # replaced. A failure between replacements leaves complete old/new files and
 # is safely converged by the next invocation; this is not a power-loss
 # atomicity guarantee across filesystems.
+require_publish_ready "$storage" "$storage_before"
 mv -f "$tmp" "$storage"
+require_publish_ready "$daemon" "$daemon_before"
 mv -f "$tmp2" "$daemon"
 sync -f "$root/storage"
 sync -f "$root"
-if [ -f "$compute" ]; then
+if [ "$compute_present" -eq 1 ]; then
+  require_publish_ready "$compute" "$compute_before"
   mv -f "$tmp3" "$compute"
   sync -f "$root"
 fi

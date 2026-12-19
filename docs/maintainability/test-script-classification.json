@@ -1396,6 +1396,10 @@
       "classification": "evidence-only",
       "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
     },
+    "tests/ea-installer-publication-behavior.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
     "tests/ea-installer-transaction.sh": {
       "classification": "evidence-only",
       "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."

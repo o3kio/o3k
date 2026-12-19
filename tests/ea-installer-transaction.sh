@@ -50,40 +50,267 @@ set +e
 status=$?
 set -e
 [[ "$status" == 2 ]] || { echo "unguarded seam status=$status" >&2; exit 1; }
-set +e
-(O3K_INSTALLER_TEST_MODE=1 O3K_TRANSACTION_TESTING=1 \
-  O3K_INSTALLER_FAULT_BOUNDARY=payload O3K_INSTALLER_FAULT_EVIDENCE_DIR="$ROOT/evidence" \
-  o3k_test_fault_boundary payload)
-status=$?
-set -e
-[[ "$status" == 97 ]] || { echo "unexpected seam status=$status" >&2; exit 1; }
-[[ -s "$ROOT/evidence/interrupted" ]]
-CONFIG_LEDGER="$ROOT/config/.o3k-config-files"
-OWNERSHIP_KEY="$ROOT/config/storage/ownership.key"
-STORAGE_ENV="$ROOT/config/storage/o3k-storage.env"
-mkdir -p "$(dirname "$CONFIG_LEDGER")" "$(dirname "$OWNERSHIP_KEY")"
-PUBLICATIONS=("$MARKER" "$MANIFEST" "$CONFIG_LEDGER" "$OWNERSHIP_KEY" "$STORAGE_ENV")
-for publication in "${PUBLICATIONS[@]}"; do
-  temporary="$publication.tmp-fault-injection"
-  printf 'foreign-temp-bytes\n' >"$temporary"
-  if o3k_transaction_reject_publication_temps "${PUBLICATIONS[@]}"; then
-    echo "orphan publication temp was treated as fresh state: $temporary" >&2
+CONFIG_DIR="$ROOT/config"
+CONFIG_LEDGER="$CONFIG_DIR/.o3k-config-files"
+OWNERSHIP_KEY="$CONFIG_DIR/storage/ownership.key"
+STORAGE_ENV="$CONFIG_DIR/storage/o3k-storage.env"
+PROJECTION="$CONFIG_DIR/storage/o3k-storage-scope-v1.json"
+TX_DIR="$CONFIG_DIR/storage/.transaction"
+TX_FILE="$TX_DIR/o3k-storage-transaction"
+IDENTITY="$CONFIG_DIR/installation-identity.json"
+IDENTITY_KEY="$CONFIG_DIR/installation-local.key"
+O3KD_ENV="$CONFIG_DIR/o3kd.env"
+COMPUTE_ENV="$CONFIG_DIR/o3k-compute.env"
+NETWORK_ENV="$CONFIG_DIR/o3k-network.env"
+DOCTOR_PROFILE="$CONFIG_DIR/doctor-profile.json"
+COMPUTE_CA="$CONFIG_DIR/ea/compute-client-ca.pem"
+LVM_DIR="$ROOT/o3k-storage.service.d"
+LVM_DROPIN="$LVM_DIR/lvm-devices.conf"
+RELEASE_MANIFEST="$PREFIX/share/o3k/release-manifest.json"
+mkdir -p "$ROOT/config/storage/.transaction" "$CONFIG_DIR/ea" "$LVM_DIR" \
+  "$PREFIX/share/o3k"
+# Every guarded fault boundary exits 97 and records its boundary identity only
+# when both explicit test guards are armed.
+for boundary in payload identity storage manifest ownership activation completion; do
+  evidence="$ROOT/evidence-$boundary"
+  set +e
+  (O3K_INSTALLER_TEST_MODE=1 O3K_TRANSACTION_TESTING=1 \
+    O3K_INSTALLER_FAULT_BOUNDARY="$boundary" O3K_INSTALLER_FAULT_EVIDENCE_DIR="$evidence" \
+    o3k_test_fault_boundary "$boundary")
+  status=$?
+  set -e
+  [[ "$status" == 97 ]] || { echo "unexpected seam status=$status for $boundary" >&2; exit 1; }
+  grep -Fqx "boundary=$boundary" "$evidence/interrupted"
+done
+reject_installer_temps() {
+  o3k_transaction_reject_installer_publication_temps "$PREFIX" "$CONFIG_DIR" "$LVM_DROPIN"
+}
+assert_clean_installer_temps() {
+  if ! reject_installer_temps 2>/dev/null; then
+    echo 'clean installation state was rejected by the publication-temp guard' >&2
     exit 1
   fi
+}
+assert_temp_rejected() { # label path
+  local label="$1" temporary="$2" output
+  mkdir -p -- "$(dirname -- "$temporary")"
+  printf 'foreign-temp-bytes\n' >"$temporary"
+  if output="$(reject_installer_temps 2>&1)"; then
+    echo "$label was treated as fresh state: $temporary" >&2
+    exit 1
+  fi
+  grep -Fq "$temporary" <<<"$output" || {
+    echo "$label rejection did not identify the temporary: $temporary" >&2
+    exit 1
+  }
   [[ "$(cat "$temporary")" == 'foreign-temp-bytes' ]]
   [[ "$(cat "$FOREIGN")" == 'foreign-bytes' ]]
   rm -- "$temporary"
+}
+assert_temp_accepted() { # label path
+  local label="$1" temporary="$2"
+  mkdir -p -- "$(dirname -- "$temporary")"
+  printf 'unrelated-operator-file\n' >"$temporary"
+  if ! reject_installer_temps 2>/dev/null; then
+    echo "$label falsely blocked admission: $temporary" >&2
+    exit 1
+  fi
+  rm -- "$temporary"
+}
+
+assert_clean_installer_temps
+# Every guarded publication target shares the canonical <final>.tmp-* naming
+# used by the actual helper writers (transaction PID temps, atomic-rename
+# nonce temps, Rust UUID temps, and mktemp random temp names).
+PUBLICATION_TEMPS=(
+  "$MARKER.tmp-$$"
+  "$MANIFEST.tmp-$$"
+  "$RELEASE_MANIFEST.tmp-$$"
+  "$PREFIX/share/o3k/release-manifest.json.tmp-Ab12Cd"
+  "$CONFIG_LEDGER.tmp-$$"
+  "$IDENTITY.tmp-11111111-1111-4111-8111-111111111111"
+  "$IDENTITY_KEY.tmp-22222222-2222-4222-8222-222222222222"
+  "$OWNERSHIP_KEY.tmp-0123456789abcdef01234567"
+  "$STORAGE_ENV.tmp-0123456789abcdef01234567"
+  "$PROJECTION.tmp-0123456789abcdef01234567"
+  "$TX_DIR.tmp-0123456789abcdef01234567"
+  "$TX_FILE.tmp-0123456789abcdef01234567"
+  "$TX_DIR/attempt-0123456789abcdef.intent.tmp-0123456789abcdef01234567"
+  "$TX_DIR/attempt-0123456789abcdef.record.tmp-0123456789abcdef01234567"
+  "$O3KD_ENV.tmp-$$"
+  "$O3KD_ENV.tmp-a1b2c3d4"
+  "$COMPUTE_ENV.tmp-Ab12Cd"
+  "$NETWORK_ENV.tmp-Ab12Cd"
+  "$DOCTOR_PROFILE.tmp-Ab12Cd"
+  "$COMPUTE_CA.tmp-Ab12Cd"
+  "$LVM_DROPIN.tmp-0123456789abcdef01234567"
+)
+for temporary in "${PUBLICATION_TEMPS[@]}"; do
+  assert_temp_rejected 'orphan canonical publication temp' "$temporary"
 done
 
-# Failure before manifest publication leaves a resumable marker.
+# Existing installer artifacts from before naming convergence used helper-specific
+# temporary names. Exact O3K helper forms remain rejected at their real locations.
+LEGACY_PUBLICATION_TEMPS=(
+  "$CONFIG_DIR/storage/.o3k-tmp-0123456789abcdef01234567"
+  "$CONFIG_DIR/storage/o3k-storage.env.tmp.12345"
+  "$CONFIG_DIR/.o3kd.env.abcdefgh"
+  "$CONFIG_DIR/o3kd.env.tmp.12345"
+  "$CONFIG_DIR/storage/.o3k-scope-tmp-0123456789abcdef01234567"
+  "$CONFIG_DIR/storage/.o3k-replace-0123456789abcdef01234567"
+  "$LVM_DIR/.o3k-replace-0123456789abcdef01234567"
+  "$TX_DIR/.o3k-tmp-0123456789abcdef01234567"
+  "$TX_DIR/.o3k-replace-0123456789abcdef01234567"
+  "$CONFIG_DIR/.installation-identity.json.11111111-1111-4111-8111-111111111111.tmp"
+  "$CONFIG_DIR/.installation-local.key.22222222-2222-4222-8222-222222222222.tmp"
+  "$CONFIG_DIR/.doctor-profile.Ab12Cd"
+  "$CONFIG_DIR/ea/.compute-client-ca.Ab12Cd"
+  "$CONFIG_DIR/storage/.epoch.Ab12Cd"
+  "$CONFIG_DIR/.epoch.Ab12Cd"
+  "$PREFIX/share/o3k/.o3k-release-manifest.Ab12Cd"
+)
+for temporary in "${LEGACY_PUBLICATION_TEMPS[@]}"; do
+  assert_temp_rejected 'legacy helper publication temp' "$temporary"
+done
+# Target-local legacy write_exclusive_atomic temps for both ownership key and
+# storage environment are rejected even when the guard is given one target.
+for target in "$OWNERSHIP_KEY" "$STORAGE_ENV"; do
+  temporary="$CONFIG_DIR/storage/.o3k-tmp-0123456789abcdef01234567"
+  printf 'foreign-temp-bytes\n' >"$temporary"
+  if o3k_transaction_reject_publication_temps "$target" 2>/dev/null; then
+    echo "legacy helper temp was accepted for $target" >&2
+    exit 1
+  fi
+  rm -- "$temporary"
+done
+
+# Malformed legacy names and similarly named files for unrelated targets are
+# not O3K helper temporaries and must not block admission.
+NON_PUBLICATION_TEMPS=(
+  "$CONFIG_DIR/storage/.o3k-tmp-nothex"
+  "$CONFIG_DIR/storage/.o3k-tmp-0123456789abcdef0123456"
+  "$CONFIG_DIR/storage/.o3k-tmp-0123456789ABCDEF01234567"
+  "$CONFIG_DIR/storage/.o3k-replace-short"
+  "$CONFIG_DIR/storage/other.key.tmp-0123456789abcdef01234567"
+  "$CONFIG_DIR/.installation-identity.json.not-a-uuid.tmp"
+  "$CONFIG_DIR/.installation-identity.json.11111111-1111-1111-8111-111111111111.tmp"
+  "$CONFIG_DIR/.doctor-profile.short"
+  "$CONFIG_DIR/.doctor-profile.Ab12CdX"
+  "$CONFIG_DIR/ea/.compute-client-ca.Ab12C"
+  "$CONFIG_DIR/.o3kd.env.short"
+  "$CONFIG_DIR/o3kd.env.tmp.notdigits"
+  "$CONFIG_DIR/.epoch.Ab12C"
+  "$PREFIX/share/o3k/.o3k-release-manifest.short"
+  "$CONFIG_DIR/unrelated.txt.tmp-anything"
+)
+for temporary in "${NON_PUBLICATION_TEMPS[@]}"; do
+  assert_temp_accepted 'malformed or unrelated publication-like temp' "$temporary"
+done
+assert_clean_installer_temps
+
+# Symlinked publication temporaries fail closed without touching the link or
+# its foreign target.
+ln -s "$FOREIGN" "$OWNERSHIP_KEY.tmp-0123456789abcdef01234567"
+if ! reject_installer_temps 2>/dev/null; then
+  :
+else
+  echo 'symlinked publication temp was treated as fresh state' >&2
+  exit 1
+fi
+[[ -L "$OWNERSHIP_KEY.tmp-0123456789abcdef01234567" ]]
+[[ "$(cat "$FOREIGN")" == 'foreign-bytes' ]]
+rm -- "$OWNERSHIP_KEY.tmp-0123456789abcdef01234567"
+
+# Fresh, interrupted-resume, and completed-existing admission layouts must all
+# block the same orphan helper temporaries before any installer mutation.
+ADMISSION_STATES="$ROOT/admission-states"
+assert_state_temps_rejected() { # state prefix config lvm
+  local state="$1" state_prefix="$2" state_config="$3" state_lvm="$4"
+  local state_dropin="$state_lvm/lvm-devices.conf"
+  local state_release="$state_prefix/share/o3k/release-manifest.json"
+  local state_marker="$state_prefix/share/o3k/.o3k-install-transaction"
+  local state_ledger="$state_prefix/share/o3k/.o3k-installed"
+  local sentinel="$state_config/storage/o3k-storage-scope-v1.json"
+  local temp output before
+  local -a state_temps=(
+    "$state_config/storage/.o3k-tmp-0123456789abcdef01234567"
+    "$state_config/storage/ownership.key.tmp-0123456789abcdef01234567"
+    "$state_config/storage/o3k-storage.env.tmp-0123456789abcdef01234567"
+    "$state_config/storage/o3k-storage-scope-v1.json.tmp-0123456789abcdef01234567"
+    "$state_lvm/.o3k-replace-0123456789abcdef01234567"
+    "$state_lvm/lvm-devices.conf.tmp-0123456789abcdef01234567"
+    "$state_config/installation-identity.json.tmp-11111111-1111-4111-8111-111111111111"
+    "$state_config/installation-local.key.tmp-22222222-2222-4222-8222-222222222222"
+    "$state_prefix/share/o3k/.o3k-release-manifest.Ab12Cd"
+  )
+  before="$(sha256sum "$sentinel" "$state_marker" "$state_release" "$state_ledger" 2>/dev/null || true)"
+  for temp in "${state_temps[@]}"; do
+    printf 'orphan-publication-temp\n' >"$temp"
+    if output="$(o3k_transaction_reject_installer_publication_temps \
+      "$state_prefix" "$state_config" "$state_dropin" 2>&1)"; then
+      echo "$state admission treated orphan temp as fresh: $temp" >&2
+      exit 1
+    fi
+    grep -Fq "$temp" <<<"$output" || {
+      echo "$state admission did not report orphan temp: $temp" >&2
+      exit 1
+    }
+    [[ -f "$temp" ]]
+    rm -- "$temp"
+  done
+  [[ "$(sha256sum "$sentinel" "$state_marker" "$state_release" "$state_ledger" 2>/dev/null || true)" == "$before" ]]
+}
+for state in fresh interrupted completed; do
+  state_root="$ADMISSION_STATES/$state"
+  state_prefix="$state_root/prefix"
+  state_config="$state_root/config"
+  state_lvm="$state_root/systemd"
+  mkdir -p "$state_prefix/share/o3k" "$state_config/storage/.transaction" \
+    "$state_config/ea" "$state_lvm"
+  printf '{"state":"%s"}\n' "$state" >"$state_config/storage/o3k-storage-scope-v1.json"
+  if [[ "$state" != fresh ]]; then
+    printf '{"profile_id":"o3k-early-access-v1","installation_security_profile":"early-access-v1","installation_authority":"installation-local","release_artifact_sha256":"%s"}\n' \
+      "$RELEASE_ARTIFACT_SHA256" >"$state_prefix/share/o3k/release-manifest.json"
+  fi
+  if [[ "$state" == interrupted ]]; then
+    printf 'o3k-install-transaction-v1 prefix=%s\nartifact_sha256=%s\n' \
+      "$state_prefix" "$RELEASE_ARTIFACT_SHA256" \
+      >"$state_prefix/share/o3k/.o3k-install-transaction"
+  fi
+  if [[ "$state" == completed ]]; then
+    printf 'o3k-installed-v1 prefix=%s\nbin/o3k\n' "$state_prefix" \
+      >"$state_prefix/share/o3k/.o3k-installed"
+  fi
+  ( assert_state_temps_rejected "$state" "$state_prefix" "$state_config" "$state_lvm" )
+done
+rm -rf -- "$ADMISSION_STATES"
+
+# Failure before manifest publication leaves a resumable marker and no final
+# ownership record; a staged-but-unrenamed sibling temporary blocks retry.
 begin "$RELEASE_ARTIFACT_SHA256"
 install -m 0755 /bin/true "$PREFIX/bin/o3kd"
 resume "$RELEASE_ARTIFACT_SHA256"
 [[ ! -e "$MANIFEST" ]]
+printf 'o3k-installed-v1 prefix=%s\nbin/o3kd\n' "$PREFIX" >"$MANIFEST.tmp-before-publication"
+chmod 0644 "$MANIFEST.tmp-before-publication"
+if o3k_transaction_reject_publication_temps "$MANIFEST" 2>/dev/null; then
+  echo 'ownership-record temporary before publication was treated as fresh' >&2
+  exit 1
+fi
+[[ ! -e "$MANIFEST" ]]
+rm -- "$MANIFEST.tmp-before-publication"
 
 # The payload boundary publishes release-manifest.json before the installed
 # ownership ledger. An exact transaction must be resumable in that state.
-RELEASE_MANIFEST="$PREFIX/share/o3k/release-manifest.json"
+cat >"$RELEASE_MANIFEST.tmp-before-publication" <<JSON
+{"profile_id":"o3k-early-access-v1","installation_security_profile":"early-access-v1","installation_authority":"installation-local","release_artifact_sha256":"$RELEASE_ARTIFACT_SHA256"}
+JSON
+chmod 0644 "$RELEASE_MANIFEST.tmp-before-publication"
+if o3k_transaction_reject_publication_temps "$RELEASE_MANIFEST" 2>/dev/null; then
+  echo 'release-manifest temporary before publication was treated as fresh' >&2
+  exit 1
+fi
+mv -f -- "$RELEASE_MANIFEST.tmp-before-publication" "$RELEASE_MANIFEST"
 cat >"$RELEASE_MANIFEST" <<JSON
 {"profile_id":"o3k-early-access-v1","installation_security_profile":"early-access-v1","installation_authority":"installation-local","release_artifact_sha256":"$RELEASE_ARTIFACT_SHA256"}
 JSON
@@ -232,5 +459,254 @@ O3K_LVM_THIN_POOL=other-pool
 O3K_LVM_THIN_POOL=ea-owned-pool
 o3k_transaction_validate
 rm -f -- "$MARKER"
+
+
+# Dangling symlinks are present installation state and must never be replaced
+# as though the path were fresh. The marker itself, release manifest, and
+# installed ledger are all checked without following links.
+rm -f -- "$MARKER" "$RELEASE_MANIFEST" "$MANIFEST"
+O3K_TRANSACTION_ALLOWED_PATHS=(bin/o3kd share/o3k/release-manifest.json "$CONFIG_DIR/storage/ownership.key")
+unset O3K_LVM_VOLUME_GROUP O3K_LVM_THIN_POOL || true
+o3k_transaction_begin
+o3k_transaction_record_paths
+o3k_transaction_validate
+cat >"$RELEASE_MANIFEST" <<JSON
+{"profile_id":"o3k-early-access-v1","installation_security_profile":"early-access-v1","installation_authority":"installation-local","release_artifact_sha256":"$RELEASE_ARTIFACT_SHA256"}
+JSON
+o3k_transaction_resume_admission "$RELEASE_MANIFEST" "$MANIFEST"
+mv -- "$MARKER" "$ROOT/valid-transaction-marker"
+ln -s "$ROOT/does-not-exist" "$MARKER"
+! o3k_transaction_resume_admission "$RELEASE_MANIFEST" "$MANIFEST"
+[[ -L "$MARKER" && ! -e "$MARKER" ]]
+! o3k_transaction_begin
+[[ -L "$MARKER" && ! -e "$MARKER" ]]
+rm -- "$MARKER"
+mv -- "$ROOT/valid-transaction-marker" "$MARKER"
+ln -s "$ROOT/does-not-exist" "$RELEASE_MANIFEST.foreign"
+mv -fT -- "$RELEASE_MANIFEST.foreign" "$RELEASE_MANIFEST"
+! o3k_transaction_resume_admission "$RELEASE_MANIFEST" "$MANIFEST"
+[[ -L "$RELEASE_MANIFEST" && ! -e "$RELEASE_MANIFEST" ]]
+rm -- "$RELEASE_MANIFEST"
+cat >"$RELEASE_MANIFEST" <<JSON
+{"profile_id":"o3k-early-access-v1","installation_security_profile":"early-access-v1","installation_authority":"installation-local","release_artifact_sha256":"$RELEASE_ARTIFACT_SHA256"}
+JSON
+ln -s "$ROOT/does-not-exist" "$MANIFEST"
+! o3k_transaction_resume_admission "$RELEASE_MANIFEST" "$MANIFEST"
+[[ -L "$MANIFEST" && ! -e "$MANIFEST" ]]
+rm -- "$MANIFEST"
+rm -f -- "$MARKER" "$RELEASE_MANIFEST"
+
+# A metadata-only marker is valid resumable metadata and begin must return it
+# unchanged; after record_paths the complete allowed path list must match the
+# canonical order exactly. Foreign, duplicate, missing, reordered, unknown,
+# and malformed records all fail closed.
+o3k_transaction_begin
+cp -- "$MARKER" "$ROOT/metadata-marker"
+marker_hash_before="$(sha256sum "$MARKER")"
+marker_inode_before="$(stat -c '%i:%Y' "$MARKER")"
+o3k_transaction_begin
+[[ "$(sha256sum "$MARKER")" == "$marker_hash_before" ]]
+[[ "$(stat -c '%i:%Y' "$MARKER")" == "$marker_inode_before" ]]
+o3k_transaction_validate
+printf 'path=bin/o3kd\n' >>"$MARKER"
+! o3k_transaction_validate
+cp -- "$ROOT/metadata-marker" "$MARKER"
+o3k_transaction_record_paths
+o3k_transaction_validate
+cp -- "$MARKER" "$ROOT/canonical-marker"
+assert_marker_corrupt() { # label
+  local label="$1"
+  if o3k_transaction_validate 2>/dev/null; then
+    echo "corrupt transaction marker accepted: $label" >&2
+    exit 1
+  fi
+  cp -- "$ROOT/canonical-marker" "$MARKER"
+}
+python3 - "$MARKER" "$CONFIG_DIR/storage/ownership.key" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1]); key = Path(sys.argv[2])
+t = p.read_text()
+p.write_text(t.replace(f"path={key}", f"path={key}.foreign", 1))
+PY
+assert_marker_corrupt 'foreign path'
+python3 - "$MARKER" "$CONFIG_DIR/storage/ownership.key" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1]); key = Path(sys.argv[2])
+t = p.read_text()
+p.write_text(t.replace(f"path={key}", 'path=share/o3k/release-manifest.json', 1))
+PY
+assert_marker_corrupt 'duplicate path'
+python3 - "$MARKER" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+lines = p.read_text().splitlines()
+path_indexes = [i for i, line in enumerate(lines) if line.startswith('path=')]
+lines[path_indexes[-1]], lines[path_indexes[-2]] = lines[path_indexes[-2]], lines[path_indexes[-1]]
+p.write_text('\n'.join(lines) + '\n')
+PY
+assert_marker_corrupt 'reordered paths'
+sed -i '/^path=share\/o3k\/release-manifest.json$/d' "$MARKER"
+assert_marker_corrupt 'partial paths'
+printf 'path=bin/o3kd\n' >>"$MARKER"
+assert_marker_corrupt 'extra path'
+printf 'unexpected=record\n' >>"$MARKER"
+assert_marker_corrupt 'unknown record'
+printf 'path=\n' >>"$MARKER"
+assert_marker_corrupt 'empty path'
+sed -i '/^phase=payload$/d' "$MARKER"
+assert_marker_corrupt 'missing required metadata'
+printf 'phase=payload\n' >>"$MARKER"
+assert_marker_corrupt 'duplicate metadata'
+python3 - "$MARKER" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+lines = p.read_text().splitlines()
+lines[0], lines[1] = lines[1], lines[0]
+p.write_text('\n'.join(lines) + '\n')
+PY
+assert_marker_corrupt 'reordered metadata'
+printf '\n' >>"$MARKER"
+assert_marker_corrupt 'extra blank line'
+cp -- "$ROOT/canonical-marker" "$MARKER"
+
+# Installed-file manifest validation enforces the exact ordered file set and
+# the real installed modes: executables under bin/ and packaged shell helpers
+# under share/o3k/ are 0755, while data/units are 0644.
+mkdir -p "$PREFIX/share/o3k"
+printf '#!/bin/sh\nexit 0\n' >"$PREFIX/bin/o3kd"
+printf '#!/bin/sh\nexit 0\n' >"$PREFIX/share/o3k/reset.sh"
+chmod 0755 "$PREFIX/bin/o3kd" "$PREFIX/share/o3k/reset.sh"
+printf 'o3k-installed-v1 prefix=%s\nbin/o3kd\nshare/o3k/reset.sh\n' "$PREFIX" >"$MANIFEST"
+chmod 0644 "$MANIFEST"
+o3k_install_manifest_validate "$MANIFEST" "$PREFIX" bin/o3kd share/o3k/reset.sh
+chmod 0644 "$PREFIX/share/o3k/reset.sh"
+! o3k_install_manifest_validate "$MANIFEST" "$PREFIX" bin/o3kd share/o3k/reset.sh
+chmod 0755 "$PREFIX/share/o3k/reset.sh"
+printf 'o3k-installed-v1 prefix=%s\nshare/o3k/reset.sh\nbin/o3kd\n' "$PREFIX" >"$MANIFEST"
+! o3k_install_manifest_validate "$MANIFEST" "$PREFIX" bin/o3kd share/o3k/reset.sh
+printf 'o3k-installed-v1 prefix=%s\nbin/o3kd\nshare/o3k/reset.sh\nshare/o3k/foreign\n' "$PREFIX" >"$MANIFEST"
+! o3k_install_manifest_validate "$MANIFEST" "$PREFIX" bin/o3kd share/o3k/reset.sh
+
+# Verified atomic publication rejects symlink targets (including dangling
+# links) and foreign content without touching either side.
+publish_dir="$ROOT/publish"
+mkdir -p "$publish_dir"
+printf 'trusted-bundle\n' >"$publish_dir/temp"
+o3k_publish_verified_rename "$publish_dir/temp" "$publish_dir/final"
+[[ ! -e "$publish_dir/temp" && "$(cat "$publish_dir/final")" == 'trusted-bundle' ]]
+printf 'trusted-bundle\n' >"$publish_dir/temp"
+o3k_publish_verified_rename "$publish_dir/temp" "$publish_dir/final"
+[[ ! -e "$publish_dir/temp" && "$(cat "$publish_dir/final")" == 'trusted-bundle' ]]
+printf 'foreign-content\n' >"$publish_dir/final"
+printf 'trusted-bundle\n' >"$publish_dir/temp"
+final_inode="$(stat -c '%i' "$publish_dir/final")"
+! o3k_publish_verified_rename "$publish_dir/temp" "$publish_dir/final"
+[[ -f "$publish_dir/temp" && "$(cat "$publish_dir/final")" == 'foreign-content' ]]
+[[ "$(stat -c '%i' "$publish_dir/final")" == "$final_inode" ]]
+printf 'trusted-bundle\n' >"$publish_dir/link-target"
+ln -s "$publish_dir/link-target" "$publish_dir/symlink-final"
+printf 'trusted-bundle\n' >"$publish_dir/temp"
+! o3k_publish_verified_rename "$publish_dir/temp" "$publish_dir/symlink-final"
+[[ -L "$publish_dir/symlink-final" && -f "$publish_dir/temp" ]]
+ln -s "$publish_dir/missing-target" "$publish_dir/dangling-final"
+printf 'trusted-bundle\n' >"$publish_dir/temp"
+! o3k_publish_verified_rename "$publish_dir/temp" "$publish_dir/dangling-final"
+[[ -L "$publish_dir/dangling-final" && ! -e "$publish_dir/dangling-final" && -f "$publish_dir/temp" ]]
+ln -s "$publish_dir/link-target" "$publish_dir/symlink-temp"
+! o3k_publish_verified_rename "$publish_dir/symlink-temp" "$publish_dir/new-final"
+[[ -L "$publish_dir/symlink-temp" && ! -e "$publish_dir/new-final" ]]
+
+# Verified rename and fresh-parent admission reject symlinked, writable, and
+# foreign-owned parents, as well as writable or foreign-owned targets, without
+# replacing or crossing the unsafe boundary.
+ln -s "$publish_dir" "$ROOT/publish-link"
+printf 'trusted-bundle\n' >"$publish_dir/linked-temp"
+! o3k_publish_verified_rename "$ROOT/publish-link/linked-temp" "$ROOT/publish-link/linked-final"
+[[ ! -e "$publish_dir/linked-final" && -f "$publish_dir/linked-temp" ]]
+rm -f -- "$publish_dir/linked-temp"
+
+writable_parent="$ROOT/writable-publish-parent"
+mkdir -p "$writable_parent"
+chmod 0777 "$writable_parent"
+printf 'trusted-bundle\n' >"$writable_parent/temp"
+! o3k_publish_verified_rename "$writable_parent/temp" "$writable_parent/final"
+[[ ! -e "$writable_parent/final" && -f "$writable_parent/temp" ]]
+chmod 0755 "$writable_parent"
+
+printf 'trusted-bundle\n' >"$publish_dir/world-writable"
+chmod 0666 "$publish_dir/world-writable"
+world_inode="$(stat -c '%i' "$publish_dir/world-writable")"
+printf 'trusted-bundle\n' >"$publish_dir/temp"
+! o3k_publish_verified_rename "$publish_dir/temp" "$publish_dir/world-writable"
+[[ "$(stat -c '%i:%a' "$publish_dir/world-writable")" == "$world_inode:666" && -f "$publish_dir/temp" ]]
+
+printf 'trusted-bundle\n' >"$publish_dir/world-writable-temp"
+chmod 0666 "$publish_dir/world-writable-temp"
+! o3k_publish_verified_rename "$publish_dir/world-writable-temp" "$publish_dir/new-writable-temp-final"
+[[ ! -e "$publish_dir/new-writable-temp-final" && -f "$publish_dir/world-writable-temp" ]]
+
+printf 'trusted-bundle\n' >"$publish_dir/hardlink-final"
+ln "$publish_dir/hardlink-final" "$publish_dir/hardlink-alias"
+printf 'trusted-bundle\n' >"$publish_dir/hardlink-temp"
+if hardlink_target_error="$(
+  o3k_publish_verified_rename "$publish_dir/hardlink-temp" \
+    "$publish_dir/hardlink-final" 2>&1
+)"; then
+  echo 'verified rename accepted a multiply-linked target' >&2
+  exit 1
+fi
+grep -Fq "refusing publication target with multiple links: $publish_dir/hardlink-final" \
+  <<<"$hardlink_target_error"
+[[ "$(cat "$publish_dir/hardlink-final")" == 'trusted-bundle' ]]
+[[ "$(cat "$publish_dir/hardlink-alias")" == 'trusted-bundle' ]]
+[[ "$(stat -c '%h' "$publish_dir/hardlink-final")" == 2 && -f "$publish_dir/hardlink-temp" ]]
+
+printf 'trusted-bundle\n' >"$publish_dir/hardlink-staged-temp"
+ln "$publish_dir/hardlink-staged-temp" "$publish_dir/hardlink-staged-alias"
+if hardlink_temp_error="$(
+  o3k_publish_verified_rename "$publish_dir/hardlink-staged-temp" \
+    "$publish_dir/hardlink-new-final" 2>&1
+)"; then
+  echo 'verified rename accepted a multiply-linked staged temporary' >&2
+  exit 1
+fi
+grep -Fq "refusing publication target with multiple links: $publish_dir/hardlink-staged-temp" \
+  <<<"$hardlink_temp_error"
+[[ ! -e "$publish_dir/hardlink-new-final" ]]
+[[ "$(cat "$publish_dir/hardlink-staged-temp")" == 'trusted-bundle' ]]
+[[ "$(cat "$publish_dir/hardlink-staged-alias")" == 'trusted-bundle' ]]
+[[ "$(stat -c '%h' "$publish_dir/hardlink-staged-temp")" == 2 ]]
+
+if [[ $EUID -eq 0 ]]; then
+  printf 'trusted-bundle\n' >"$publish_dir/foreign-final"
+  chown 65534:65534 "$publish_dir/foreign-final"
+  printf 'trusted-bundle\n' >"$publish_dir/temp"
+  ! o3k_publish_verified_rename "$publish_dir/temp" "$publish_dir/foreign-final"
+  [[ "$(stat -c '%u' "$publish_dir/foreign-final")" == 65534 && -f "$publish_dir/temp" ]]
+  mkdir "$ROOT/foreign-publish-parent"
+  chown 65534:65534 "$ROOT/foreign-publish-parent"
+  printf 'trusted-bundle\n' >"$ROOT/foreign-publish-parent/temp"
+  ! o3k_publish_verified_rename "$ROOT/foreign-publish-parent/temp" "$ROOT/foreign-publish-parent/final"
+  [[ ! -e "$ROOT/foreign-publish-parent/final" && -f "$ROOT/foreign-publish-parent/temp" ]]
+fi
+
+# Fresh-target parent safety enforces the same parent-chain posture while still
+# permitting not-yet-created descendants under a safe existing ancestor.
+fresh_root="$ROOT/fresh-parent-safety"
+mkdir -p "$fresh_root/real" "$fresh_root/writable"
+chmod 0777 "$fresh_root/writable"
+ln -s "$fresh_root/real" "$fresh_root/link"
+! o3k_fresh_target_parent_safe "$fresh_root/link/child/file"
+! o3k_fresh_target_parent_safe "$fresh_root/writable/child/file"
+o3k_fresh_target_parent_safe "$fresh_root/real/new-child/file"
+if [[ $EUID -eq 0 ]]; then
+  mkdir "$fresh_root/foreign"
+  chown 65534:65534 "$fresh_root/foreign"
+  ! o3k_fresh_target_parent_safe "$fresh_root/foreign/child/file"
+fi
 
 echo 'EA installer transaction fault-injection: PASS'
