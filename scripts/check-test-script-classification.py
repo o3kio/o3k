@@ -21,14 +21,20 @@ Supported active-CI derivation mechanisms:
   (``tests/$VAR`` or ``scripts/$VAR``) or referencing directory;
 - shell globs in real command/loop contexts (for example ``tests/*.sh`` or
   ``cp tests/dir/*.tf dest/``), expanded only to matching repository files;
-- Python imports and AST-visible path joins/file references.
+- Python imports and AST-visible path joins/file references, including chained
+  ``Path(...) / "literal" / "file"`` expressions resolved against repository
+  entries (for example ``spec_from_file_location``/``exec_module`` loaders);
+- simple shell command strings passed directly to Python execution calls such
+  as ``subprocess.run(..., shell=True)``, ``os.system``, and ``os.popen``,
+  parsed with the same shell rules as shell scripts.
 
 Unsupported or intentionally ignored forms:
 
 - bare directory tokens are never expanded into all files below the directory;
 - comments (whole-line or inline), docstrings, and printed/logged/asserted
   message strings are ignored;
-- prose strings containing whitespace are not treated as file references;
+- prose strings containing whitespace outside those explicit execution
+  contexts are not treated as file references;
 - dynamic paths whose concrete file name cannot be resolved are ignored and
   must be classified explicitly instead.
 
@@ -153,6 +159,26 @@ PYTHON_IGNORED_CALLS = {
     "fail",
     "die",
     "skipTest",
+}
+PYTHON_PATH_CONSTRUCTORS = {"Path", "PurePath", "PosixPath", "PurePosixPath"}
+PYTHON_PATH_CHAIN_ATTRIBUTES = {
+    "absolute",
+    "expanduser",
+    "parent",
+    "parents",
+    "resolve",
+}
+PYTHON_SHELL_EXEC_CALLS = {
+    "asyncio.create_subprocess_shell",
+    "os.popen",
+    "os.system",
+    "subprocess.Popen",
+    "subprocess.call",
+    "subprocess.check_call",
+    "subprocess.check_output",
+    "subprocess.getoutput",
+    "subprocess.getstatusoutput",
+    "subprocess.run",
 }
 
 
@@ -764,6 +790,145 @@ def _is_ignored_python_call(node: ast.Call) -> bool:
     return False
 
 
+def _python_dotted_name(node: ast.AST) -> str | None:
+    parts: list[str] = []
+    current = node
+    while isinstance(current, ast.Attribute):
+        parts.append(current.attr)
+        current = current.value
+    if not isinstance(current, ast.Name):
+        return None
+    parts.append(current.id)
+    parts.reverse()
+    return ".".join(parts)
+
+
+def _python_path_suffix(
+    node: ast.AST, variables: dict[str, str]
+) -> str | None:
+    """Reconstruct a static suffix from Path/literal ``/`` expressions."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name):
+        return variables.get(node.id)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        left = _python_path_suffix(node.left, variables)
+        right = _python_path_suffix(node.right, variables)
+        if left is None or right is None:
+            return None
+        if not left:
+            return right
+        if not right:
+            return left
+        return f"{left.rstrip('/')}/{right.lstrip('/')}"
+    if isinstance(node, ast.Call):
+        dotted = _python_dotted_name(node.func)
+        name = dotted.rsplit(".", 1)[-1] if dotted else ""
+        if name in PYTHON_PATH_CONSTRUCTORS:
+            parts: list[str] = []
+            for arg in node.args:
+                if isinstance(arg, ast.Name) and arg.id == "__file__":
+                    continue
+                suffix = _python_path_suffix(arg, variables)
+                if suffix is None:
+                    return None
+                if suffix:
+                    parts.append(suffix)
+            return "/".join(parts)
+        return None
+    if isinstance(node, ast.Attribute):
+        if node.attr in PYTHON_PATH_CHAIN_ATTRIBUTES:
+            return ""
+        return None
+    if isinstance(node, ast.Subscript):
+        return _python_path_suffix(node.value, variables)
+    return None
+
+
+def _python_path_variables(tree: ast.AST) -> dict[str, str]:
+    assignments: list[tuple[str, ast.AST]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    assignments.append((target.id, node.value))
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.value is not None
+        ):
+            assignments.append((node.target.id, node.value))
+    variables: dict[str, str] = {}
+    for _ in range(len(assignments) + 1):
+        updated = dict(variables)
+        for name, value in assignments:
+            suffix = _python_path_suffix(value, variables)
+            if suffix is not None:
+                updated[name] = suffix
+        if updated == variables:
+            break
+        variables = updated
+    return variables
+
+
+def resolve_python_path_suffix(
+    all_entries: set[str], owner: str, suffix: str
+) -> set[str]:
+    candidates: set[str] = set()
+    if (
+        not suffix
+        or suffix.startswith("/")
+        or any(char.isspace() for char in suffix)
+    ):
+        return candidates
+    normalized = os.path.normpath(suffix).replace("\\", "/")
+    if normalized in all_entries:
+        candidates.add(normalized)
+    relative = os.path.normpath(
+        (pathlib.PurePosixPath(owner).parent / suffix).as_posix()
+    ).replace("\\", "/")
+    if relative in all_entries:
+        candidates.add(relative)
+    return candidates
+
+
+def _python_execution_call(
+    func: ast.AST, aliases: dict[str, str]
+) -> str | None:
+    if isinstance(func, ast.Name):
+        return aliases.get(func.id)
+    dotted = _python_dotted_name(func)
+    if dotted is None:
+        return None
+    root, _, rest = dotted.partition(".")
+    if root in aliases:
+        mapped = aliases[root]
+        return f"{mapped}.{rest}" if rest else mapped
+    return dotted
+
+
+def _python_shell_command_arg(
+    node: ast.Call, resolved: str
+) -> ast.AST | None:
+    if resolved in {
+        "asyncio.create_subprocess_shell",
+        "os.popen",
+        "os.system",
+    }:
+        if node.args:
+            return node.args[0]
+        for keyword in node.keywords:
+            if keyword.arg in {"cmd", "command"}:
+                return keyword.value
+        return None
+    if node.args:
+        return node.args[0]
+    for keyword in node.keywords:
+        if keyword.arg == "args":
+            return keyword.value
+    return None
+
+
 def extract_python_references(
     root: pathlib.Path,
     all_entries: set[str],
@@ -777,6 +942,8 @@ def extract_python_references(
         return candidates
 
     docstrings: set[int] = set()
+    execution_aliases: dict[str, str] = {}
+    path_variables = _python_path_variables(tree)
     for node in ast.walk(tree):
         if isinstance(
             node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
@@ -797,18 +964,26 @@ def extract_python_references(
                 candidates |= _resolve_python_module(
                     owner, all_entries, module
                 )
+                if module in {"asyncio", "os", "subprocess"}:
+                    local = alias.asname or module
+                    execution_aliases[local] = module
         elif isinstance(node, ast.ImportFrom):
             if node.module:
                 module = node.module.split(".")[0]
                 candidates |= _resolve_python_module(
                     owner, all_entries, module
                 )
+                if module in {"asyncio", "os", "subprocess"}:
+                    for alias in node.names:
+                        if alias.name == "*":
+                            continue
+                        local = alias.asname or alias.name
+                        execution_aliases[local] = f"{module}.{alias.name}"
         elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-            if isinstance(node.right, ast.Constant) and isinstance(
-                node.right.value, str
-            ):
-                candidates |= resolve_relative_reference(
-                    root, all_entries, owner, node.right.value
+            suffix = _python_path_suffix(node, path_variables)
+            if suffix:
+                candidates |= resolve_python_path_suffix(
+                    all_entries, owner, suffix
                 )
         elif isinstance(node, ast.Call):
             func = node.func
@@ -830,17 +1005,12 @@ def extract_python_references(
                         candidates |= resolve_reference(
                             root, all_entries, arg.value
                         )
-            if name in {"Path", "PurePath", "PosixPath"}:
-                for arg in node.args:
-                    if isinstance(arg, ast.Constant) and isinstance(
-                        arg.value, str
-                    ):
-                        candidates |= resolve_relative_reference(
-                            root, all_entries, owner, arg.value
-                        )
-                        candidates |= resolve_reference(
-                            root, all_entries, arg.value
-                        )
+            if name in PYTHON_PATH_CONSTRUCTORS:
+                suffix = _python_path_suffix(node, path_variables)
+                if suffix:
+                    candidates |= resolve_python_path_suffix(
+                        all_entries, owner, suffix
+                    )
 
     # Collect explicitly referenced path strings, excluding docstrings and
     # message/assertion/print calls.
@@ -851,6 +1021,17 @@ def extract_python_references(
         def visit_Call(self, node: ast.Call) -> None:
             ignored = _is_ignored_python_call(node)
             self.visit(node.func)
+            resolved = _python_execution_call(node.func, execution_aliases)
+            if resolved in PYTHON_SHELL_EXEC_CALLS:
+                command = _python_shell_command_arg(node, resolved)
+                if isinstance(command, ast.Constant) and isinstance(
+                    command.value, str
+                ):
+                    candidates.update(
+                        extract_shell_references(
+                            root, all_entries, owner, command.value
+                        )
+                    )
             if ignored:
                 self.suppressed += 1
             for arg in node.args:
@@ -1197,6 +1378,7 @@ def run_self_test() -> None:
             "  # workflow comment mentions tests/commented.sh\n"
             "  - run: bash tests/active.sh\n"
             "  - run: python3 scripts/helper.py\n"
+            "  - run: python3 tests/dynamic_loader.py\n"
             "  - run: |\n"
             "      # block comment mentions tests/commented-inline.sh\n"
             "      bash tests/active.sh  # tests/commented-inline.sh\n"
@@ -1251,6 +1433,32 @@ def run_self_test() -> None:
             encoding="utf-8",
         )
         (root / "scripts" / "localmod.py").write_text("value = 1\n", encoding="utf-8")
+        (root / "tests" / "dynamic_loader.py").write_text(
+            "import importlib.util\n"
+            "import subprocess\n"
+            "from pathlib import Path\n"
+            "SCRIPT = (Path(__file__).resolve().parents[1] / \"scripts\"\n"
+            "          / \"dynamic-target.py\")\n"
+            "SPEC = importlib.util.spec_from_file_location(\"dynamic_target\", SCRIPT)\n"
+            "MODULE = importlib.util.module_from_spec(SPEC)\n"
+            "SPEC.loader.exec_module(MODULE)\n"
+            "subprocess.run(\"bash tests/shell-command.sh\", shell=True)\n"
+            "print(\"bash tests/printed-command.sh\")\n"
+            "assert \"bash tests/assert-command.sh\" in \"source\"\n",
+            encoding="utf-8",
+        )
+        (root / "scripts" / "dynamic-target.py").write_text(
+            "value = 1\n", encoding="utf-8"
+        )
+        (root / "tests" / "shell-command.sh").write_text(
+            "#!/bin/sh\n", encoding="utf-8"
+        )
+        (root / "tests" / "printed-command.sh").write_text(
+            "#!/bin/sh\n", encoding="utf-8"
+        )
+        (root / "tests" / "assert-command.sh").write_text(
+            "#!/bin/sh\n", encoding="utf-8"
+        )
         (root / "tests" / "loop-one.sh").write_text("#!/bin/sh\n", encoding="utf-8")
         (root / "tests" / "loop-two.sh").write_text("#!/bin/sh\n", encoding="utf-8")
         (root / "tests" / "glob-one.sh").write_text("#!/bin/sh\n", encoding="utf-8")
@@ -1290,6 +1498,14 @@ def run_self_test() -> None:
             "tests/printed.py": {
                 "classification": "evidence-only",
                 "reason": "self-test Python print-string reference",
+            },
+            "tests/printed-command.sh": {
+                "classification": "evidence-only",
+                "reason": "self-test Python print shell-command message false positive",
+            },
+            "tests/assert-command.sh": {
+                "classification": "evidence-only",
+                "reason": "self-test Python assert shell-command message false positive",
             },
             "tests/historical.sh": {
                 "classification": "historical",
@@ -1343,12 +1559,26 @@ def run_self_test() -> None:
             "scripts/assigned.py",
             "scripts/substituted.sh",
             "scripts/heredoc_helper.py",
+            "scripts/dynamic-target.py",
+            "tests/shell-command.sh",
         } <= active_paths, active_paths
+        active_bases = {
+            entry["path"]: entry["basis"]
+            for entry in document["generated_active_ci"]
+        }
+        assert active_bases["scripts/dynamic-target.py"] == (
+            "referenced-by:tests/dynamic_loader.py"
+        ), active_bases
+        assert active_bases["tests/shell-command.sh"] == (
+            "referenced-by:tests/dynamic_loader.py"
+        ), active_bases
         assert {
             "tests/commented.sh",
             "tests/commented-inline.sh",
             "tests/printed.sh",
             "tests/printed.py",
+            "tests/printed-command.sh",
+            "tests/assert-command.sh",
             inventory_fixture,
             "tests/campaign/provision.sh",
             config_env_fixture,
@@ -1371,6 +1601,7 @@ def run_self_test() -> None:
             "steps:\n"
             "  - run: bash tests/active.sh\n"
             "  - run: python3 scripts/helper.py\n"
+            "  - run: python3 tests/dynamic_loader.py\n"
             "  - run: bash tests/new-active.sh\n"
             "  - run: |\n"
             "      for file in tests/glob-*.sh; do bash \"$file\"; done\n",

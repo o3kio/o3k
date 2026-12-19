@@ -85,7 +85,13 @@ executable contexts:
   or `for file in tests/*.sh; do bash "$file"; done`), expanded only to matching
   repository files;
 - Python AST imports, Python heredoc imports passed to a Python command, and
-  explicit Python path/string data references outside message/assertion calls.
+  explicit Python path/string data references outside message/assertion calls;
+- chained Python `Path(...) / "literal" / "file"` expressions resolved against
+  repository entries, including `spec_from_file_location`/`exec_module`
+  loaders;
+- simple shell command strings passed directly to Python execution calls such
+  as `subprocess.run(..., shell=True)`, `os.system`, and `os.popen`, parsed
+  with the same shell rules as shell scripts.
 
 The derivation deliberately does not expand:
 
@@ -93,7 +99,9 @@ The derivation deliberately does not expand:
 - comments, inline comments, docstrings, or `echo`/`printf`/`logger`/`print`
   output and `assert`/log messages;
 - `grep`-only content checks, `bash -n` syntax checks, or paths whose concrete
-  filename cannot be resolved statically.
+  filename cannot be resolved statically;
+- prose strings containing whitespace outside explicit Python execution-call
+  command arguments.
 
 Entries used only manually, by evidence campaigns, or by static content checks
 must be classified explicitly as `evidence-only` or `historical` with an
