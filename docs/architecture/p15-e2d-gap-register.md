@@ -495,7 +495,7 @@ Rules:
   passed|failed|not-executed|not-proven);
   `scripts/validate-profile-state.py` (profile-set match, field contract,
   evidence vocabulary, native-alpha isolation, source-commit resolvability,
-  consistency with `docs/release-tracker.md`, and a conservative
+  consistency with `docs/archive/notes/release-tracker.md`, and a conservative
   `claim_reconciliation` cross-check for the README, roadmap, compatibility
   matrix, and E2D register public inputs);
   `tests/profile-state.sh` mutation-rejection CI harness (six mutations must be

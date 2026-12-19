@@ -9,6 +9,29 @@ The manifest classifies every repository entry under ``tests/`` and
 - ``evidence-only`` and ``historical`` entries are explicit in the manifest and
   must include a reason. They must not also be active-CI.
 
+Supported active-CI derivation mechanisms:
+
+- explicit repository-root path references to an existing file (for example
+  ``tests/foo.sh`` or ``scripts/bar.py``) in executable workflow/shell
+  commands, shell assignments, and explicit Python file data references;
+- relative references to an existing file from the referencing file, including
+  ``$(dirname "$0")/name`` and ``$VAR/name`` forms;
+- shell ``for VAR in ...; do ... "$VAR" ... done`` loops when the body invokes
+  the variable, with literal items resolved relative to the loop prefix
+  (``tests/$VAR`` or ``scripts/$VAR``) or referencing directory;
+- shell globs in real command/loop contexts (for example ``tests/*.sh`` or
+  ``cp tests/dir/*.tf dest/``), expanded only to matching repository files;
+- Python imports and AST-visible path joins/file references.
+
+Unsupported or intentionally ignored forms:
+
+- bare directory tokens are never expanded into all files below the directory;
+- comments (whole-line or inline), docstrings, and printed/logged/asserted
+  message strings are ignored;
+- prose strings containing whitespace are not treated as file references;
+- dynamic paths whose concrete file name cannot be resolved are ignored and
+  must be classified explicitly instead.
+
 Usage:
     python3 scripts/check-test-script-classification.py [--root REPO_ROOT]
     python3 scripts/check-test-script-classification.py --write
@@ -18,12 +41,15 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ast
+import glob
 import json
 import os
 import pathlib
 import re
 import sys
 import tempfile
+from typing import NamedTuple
 
 MANIFEST_RELATIVE_PATH = pathlib.Path(
     "docs/maintainability/test-script-classification.json"
@@ -31,16 +57,14 @@ MANIFEST_RELATIVE_PATH = pathlib.Path(
 SCHEMA = "o3k.test-script-classification.v1"
 ALLOWED_EXPLICIT = {"evidence-only", "historical"}
 EXCLUDED_DIRS = {".git", "__pycache__", ".pytest_cache", "node_modules", "target"}
-PATH_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_.-])((?:tests|scripts)/[A-Za-z0-9_.\-/]+)")
+TOKEN_SUFFIX_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])((?:tests|scripts)/[A-Za-z0-9_.*?\-/]+)"
+)
 RELATIVE_PATH_RE = re.compile(
     r"(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|"
     r"dirname\s+[^)\n]*\))"
     r"\s*/\s*([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*"
     r"\.(?:sh|py|md|json|txt|yaml|yml|js|mjs|ts|tf|c|rs))"
-)
-PYTHON_PATH_JOIN_RE = re.compile(
-    r"/\s*[\"']([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*"
-    r"\.(?:sh|py|md|json|txt|yaml|yml|js|mjs|ts|tf|c|rs))[\"']"
 )
 IMPORT_RE = re.compile(
     r"^\s*(?:from|import)\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE
@@ -49,6 +73,87 @@ SHELL_FOR_RE = re.compile(
     r"\bfor\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+(.*?);\s*do\b(.*?)\bdone\b",
     re.DOTALL,
 )
+SHELL_FOR_HEADER_RE = re.compile(
+    r"\bfor\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+.*?;\s*do\b",
+    re.DOTALL,
+)
+HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+SHELL_SEPARATORS = {";", "&&", "||", "|", "&"}
+IGNORED_MESSAGE_COMMANDS = {"echo", "printf", "logger"}
+SHELL_IGNORED_COMMANDS = IGNORED_MESSAGE_COMMANDS | {
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "sed",
+    "awk",
+    "test",
+    "[",
+    "[[",
+    "case",
+    ":",
+    "true",
+    "false",
+}
+SHELL_GLOB_COMMANDS = {
+    "bash",
+    "sh",
+    "zsh",
+    "dash",
+    "python",
+    "python3",
+    "source",
+    ".",
+    "cp",
+    "mv",
+    "install",
+    "cat",
+    "head",
+    "tail",
+    "chmod",
+    "rm",
+    "ln",
+    "readlink",
+    "realpath",
+    "tar",
+    "rsync",
+}
+SHELL_CONTROL_WORDS = {
+    "!",
+    "if",
+    "then",
+    "elif",
+    "else",
+    "fi",
+    "for",
+    "while",
+    "until",
+    "do",
+    "done",
+    "case",
+    "esac",
+    "time",
+    "exec",
+    "command",
+    "{",
+    "}",
+    "(",
+    ")",
+}
+SHELL_WRAPPERS = {"env", "sudo", "timeout", "nice", "nohup", "stdbuf"}
+PYTHON_IGNORED_CALLS = {
+    "print",
+    "debug",
+    "info",
+    "warning",
+    "error",
+    "exception",
+    "critical",
+    "log",
+    "fail",
+    "die",
+    "skipTest",
+}
 
 
 def repository_entries(root: pathlib.Path) -> list[str]:
@@ -68,18 +173,50 @@ def repository_entries(root: pathlib.Path) -> list[str]:
     return sorted(entries)
 
 
+def clean_token(raw_token: str) -> str:
+    return raw_token.rstrip(".,;:'\"`)]}")
+
+
+def resolve_glob_reference(
+    root: pathlib.Path, all_entries: set[str], raw_token: str
+) -> set[str]:
+    """Resolve an explicit shell glob in a true loop/invocation context."""
+    token = clean_token(raw_token)
+    if (
+        not token
+        or "*" not in token
+        or "**" in token
+        or token.startswith("!")
+        or ".." in token
+    ):
+        return set()
+    matches = glob.glob(str(root / token), recursive=False)
+    resolved: set[str] = set()
+    for match in matches:
+        candidate = pathlib.Path(match).resolve()
+        try:
+            relative = candidate.relative_to(root.resolve()).as_posix()
+        except ValueError:
+            continue
+        if candidate.is_file() and relative in all_entries:
+            resolved.add(relative)
+    return resolved
+
+
 def resolve_reference(
     root: pathlib.Path, all_entries: set[str], raw_token: str
 ) -> set[str]:
-    if ".." in raw_token or "*" in raw_token or "?" in raw_token:
+    """Resolve an explicit repository file reference.
+
+    Bare directories and wildcard patterns are deliberately not expanded here.
+    """
+    token = clean_token(raw_token)
+    if not token:
         return set()
-    token = raw_token.rstrip(".,;:'\"`)]}")
+    if any(char in token for char in "*?[]") or ".." in token:
+        return set()
     if token in all_entries:
         return {token}
-    token_path = root / token
-    if token_path.is_dir():
-        prefix = token.rstrip("/") + "/"
-        return {entry for entry in all_entries if entry.startswith(prefix)}
     return set()
 
 
@@ -89,8 +226,8 @@ def resolve_relative_reference(
     owner: str,
     raw_token: str,
 ) -> set[str]:
-    token = raw_token.rstrip(".,;:'\"`)]}")
-    if not token or ".." in token or "*" in token or "?" in token:
+    token = clean_token(raw_token)
+    if not token or ".." in token or any(char in token for char in "*?[]"):
         return set()
     candidates: set[str] = set()
     if token in all_entries:
@@ -103,60 +240,750 @@ def resolve_relative_reference(
     return candidates
 
 
-def extract_active_references(
+def strip_shell_comments_and_heredocs(text: str) -> str:
+    """Remove shell comments and heredoc bodies before token analysis."""
+    output: list[str] = []
+    heredoc: tuple[str, bool] | None = None
+    for line in text.splitlines():
+        if heredoc is not None:
+            delimiter, strip_tabs = heredoc
+            candidate = line.lstrip("\t") if strip_tabs else line
+            if candidate.strip() == delimiter:
+                heredoc = None
+            output.append("")
+            continue
+        chars: list[str] = []
+        quote: str | None = None
+        index = 0
+        while index < len(line):
+            char = line[index]
+            if quote is not None:
+                chars.append(char)
+                if char == "\\" and quote == '"' and index + 1 < len(line):
+                    chars.append(line[index + 1])
+                    index += 2
+                    continue
+                if char == quote:
+                    quote = None
+                index += 1
+                continue
+            if char in {"'", '"'}:
+                quote = char
+                chars.append(char)
+                index += 1
+                continue
+            if char == "\\" and index + 1 < len(line):
+                chars.append(char)
+                chars.append(line[index + 1])
+                index += 2
+                continue
+            if char == "#" and (
+                index == 0 or line[index - 1] in " \t;|&(){}"
+            ):
+                break
+            chars.append(char)
+            index += 1
+        cleaned = "".join(chars)
+        output.append(cleaned)
+        match = HEREDOC_RE.search(cleaned)
+        if match:
+            strip_tabs = "<<-" in match.group(0)
+            heredoc = (match.group(2), strip_tabs)
+    return "\n".join(output)
+
+
+def logical_shell_lines(text: str) -> list[str]:
+    joined: list[str] = []
+    buffer = ""
+    for line in text.splitlines():
+        stripped = line.rstrip()
+        if stripped.endswith("\\"):
+            buffer += stripped[:-1] + " "
+            continue
+        buffer += line
+        joined.append(buffer)
+        buffer = ""
+    if buffer:
+        joined.append(buffer)
+    return joined
+
+
+class ShellWord(NamedTuple):
+    text: str
+    unquoted_glob: bool = False
+
+
+def tokenize_shell_line(line: str) -> list[ShellWord]:
+    """Split a shell line into words, preserving quoted contents."""
+    tokens: list[ShellWord] = []
+    current: list[str] = []
+    unquoted_glob = False
+    quote: str | None = None
+
+    def flush() -> None:
+        nonlocal current, unquoted_glob
+        if current:
+            tokens.append(ShellWord("".join(current), unquoted_glob))
+            current = []
+            unquoted_glob = False
+
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if quote is not None:
+            if char == "\\" and quote == '"' and index + 1 < len(line):
+                current.append(line[index + 1])
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+                index += 1
+                continue
+            current.append(char)
+            index += 1
+            continue
+        if char in {"'", '"'}:
+            quote = char
+            index += 1
+            continue
+        if char == "\\" and index + 1 < len(line):
+            current.append(line[index + 1])
+            index += 2
+            continue
+        if char.isspace():
+            flush()
+            index += 1
+            continue
+        if char in ";|&":
+            flush()
+            if index + 1 < len(line) and line[index:index + 2] in {"&&", "||"}:
+                tokens.append(ShellWord(line[index:index + 2]))
+                index += 2
+            else:
+                tokens.append(ShellWord(char))
+                index += 1
+            continue
+        if char in "*?[":
+            unquoted_glob = True
+        current.append(char)
+        index += 1
+    flush()
+    return tokens
+
+
+def split_simple_commands(tokens: list[ShellWord]) -> list[list[ShellWord]]:
+    commands: list[list[ShellWord]] = []
+    current: list[ShellWord] = []
+    for token in tokens:
+        if token.text in SHELL_SEPARATORS:
+            if current:
+                commands.append(current)
+                current = []
+        else:
+            current.append(token)
+    if current:
+        commands.append(current)
+    return commands
+
+
+def extract_command_substitutions(text: str) -> list[str]:
+    """Return command text inside shell ``$(...)`` substitutions."""
+    results: list[str] = []
+    quote: str | None = None
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote == "'":
+            if char == "'":
+                quote = None
+            index += 1
+            continue
+        if char == "\\" and quote != "'" and index + 1 < len(text):
+            index += 2
+            continue
+        if char == "'" and quote is None:
+            quote = "'"
+            index += 1
+            continue
+        if char == '"' and quote == '"':
+            quote = None
+            index += 1
+            continue
+        if char == '"' and quote is None:
+            quote = '"'
+            index += 1
+            continue
+        if char == "$" and index + 1 < len(text) and text[index + 1] == "(":
+            if index + 2 < len(text) and text[index + 2] == "(":
+                index += 2
+                continue
+            start = index + 2
+            depth = 1
+            cursor = start
+            inner_quote: str | None = None
+            while cursor < len(text):
+                current = text[cursor]
+                if inner_quote is not None:
+                    if current == "\\" and inner_quote == '"' and cursor + 1 < len(text):
+                        cursor += 2
+                        continue
+                    if current == inner_quote:
+                        inner_quote = None
+                    cursor += 1
+                    continue
+                if current in {"'", '"'}:
+                    inner_quote = current
+                    cursor += 1
+                    continue
+                if current == "\\" and cursor + 1 < len(text):
+                    cursor += 2
+                    continue
+                if current == "$" and cursor + 1 < len(text) and text[cursor + 1] == "(":
+                    depth += 1
+                    cursor += 2
+                    continue
+                if current == ")":
+                    depth -= 1
+                    if depth == 0:
+                        results.append(text[start:cursor])
+                        index = cursor + 1
+                        break
+                cursor += 1
+            else:
+                break
+            continue
+        index += 1
+    return results
+
+
+def resolve_path_in_token(
+    root: pathlib.Path,
+    all_entries: set[str],
+    owner: str,
+    word: ShellWord,
+    *,
+    allow_glob: bool = False,
+) -> set[str]:
+    resolved: set[str] = set()
+    token = word.text
+    if not any(char.isspace() for char in token):
+        for match in TOKEN_SUFFIX_RE.finditer(token):
+            candidate = match.group(1)
+            if any(char in candidate for char in "*?[]"):
+                if word.unquoted_glob and allow_glob:
+                    resolved |= resolve_glob_reference(
+                        root, all_entries, candidate
+                    )
+            else:
+                resolved |= resolve_reference(
+                    root, all_entries, candidate
+                )
+    for match in RELATIVE_PATH_RE.finditer(token):
+        resolved |= resolve_relative_reference(
+            root, all_entries, owner, match.group(1)
+        )
+    return resolved
+
+
+def shell_command_start(
+    command: list[ShellWord],
+) -> tuple[int | None, str | None]:
+    """Return the executable token index and basename for a simple command."""
+    index = 0
+    while index < len(command):
+        text = command[index].text
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", text):
+            index += 1
+            continue
+        if text in SHELL_CONTROL_WORDS:
+            index += 1
+            continue
+        if text in SHELL_WRAPPERS:
+            wrapper = text
+            index += 1
+            if (
+                wrapper == "timeout"
+                and index < len(command)
+                and re.fullmatch(
+                    r"[0-9]+(?:\.[0-9]+)?[smhd]?", command[index].text
+                )
+            ):
+                index += 1
+            while index < len(command) and command[index].text.startswith("-"):
+                index += 1
+            continue
+        break
+    if index >= len(command):
+        return None, None
+    return index, command[index].text.rsplit("/", 1)[-1]
+
+
+def loop_body_item_prefix(body: str, variable: str) -> str | None:
+    """Return the static directory prefix applied to ``$variable`` in a body.
+
+    ``None`` means the variable is combined with a dynamic/unresolvable path
+    prefix, so loop items must not be guessed relative to the referencing file.
+    An empty string means the variable is used without any path prefix.
+    """
+    variable_pattern = re.escape(variable)
+    pattern = re.compile(
+        rf"([A-Za-z0-9_.${{}}/\"'\\-]*/)\$\{{?{variable_pattern}\}}?"
+        rf"(?![A-Za-z0-9_])"
+    )
+    saw_dynamic = False
+    for match in pattern.finditer(body):
+        raw = match.group(1).strip("\"'")
+        parts = [part for part in raw.split("/") if part]
+        static: list[str] = []
+        for part in reversed(parts):
+            if "$" in part or part in {".", ".."}:
+                break
+            static.insert(0, part)
+        if static:
+            return "/".join(static)
+        saw_dynamic = True
+    if saw_dynamic:
+        return None
+    return ""
+
+
+def loop_body_invokes_variable(body: str, variable: str) -> bool:
+    variable_re = re.compile(rf"\$\{{?{re.escape(variable)}\b")
+    for line in logical_shell_lines(body):
+        for command in split_simple_commands(tokenize_shell_line(line)):
+            if not any(variable_re.search(word.text) for word in command):
+                continue
+            index, executable = shell_command_start(command)
+            if index is None or executable is None:
+                continue
+            if executable in SHELL_IGNORED_COMMANDS:
+                continue
+            if executable in {"bash", "sh", "zsh"} and "-n" in [
+                word.text for word in command[index + 1:]
+            ]:
+                continue
+            return True
+    return False
+
+
+def extract_shell_heredoc_references(
+    root: pathlib.Path,
+    all_entries: set[str],
+    owner: str,
+    text: str,
+) -> set[str]:
+    """Parse Python heredoc bodies passed directly to a Python command."""
+    candidates: set[str] = set()
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        match = HEREDOC_RE.search(line)
+        if not match:
+            index += 1
+            continue
+        delimiter = match.group(2)
+        strip_tabs = "<<-" in match.group(0)
+        invokes_python = False
+        cleaned_header = strip_shell_comments_and_heredocs(line)
+        for command in split_simple_commands(tokenize_shell_line(cleaned_header)):
+            _, executable = shell_command_start(command)
+            if executable in {"python", "python3"}:
+                invokes_python = True
+                break
+        body: list[str] = []
+        index += 1
+        while index < len(lines):
+            candidate = lines[index].lstrip("\t") if strip_tabs else lines[index]
+            if candidate.strip() == delimiter:
+                index += 1
+                break
+            body.append(candidate)
+            index += 1
+        if invokes_python:
+            candidates |= extract_python_references(
+                root, all_entries, owner, "\n".join(body)
+            )
+    return candidates
+
+
+def extract_shell_references(
     root: pathlib.Path,
     all_entries: set[str],
     owner: str,
     text: str,
 ) -> set[str]:
     candidates: set[str] = set()
-    for match in PATH_TOKEN_RE.finditer(text):
-        candidates |= resolve_reference(root, all_entries, match.group(1))
-    for match in RELATIVE_PATH_RE.finditer(text):
-        candidates |= resolve_relative_reference(
-            root, all_entries, owner, match.group(1)
+    candidates |= extract_shell_heredoc_references(
+        root, all_entries, owner, text
+    )
+    cleaned = strip_shell_comments_and_heredocs(text)
+    for substitution in extract_command_substitutions(cleaned):
+        candidates |= extract_shell_references(
+            root, all_entries, owner, substitution
         )
-    for match in SHELL_FOR_RE.finditer(text):
+
+    # True shell for/do/done loops: resolve literal/glob items only when the
+    # loop body invokes the loop variable.
+    for match in SHELL_FOR_RE.finditer(cleaned):
         variable = match.group(1)
-        items_text = match.group(2).replace("\\\n", " ").replace("\\", " ")
+        items_text = match.group(2).replace("\\\n", " ")
         body = match.group(3)
-        if not re.search(
-            rf"(?:tests|scripts)/\$\{{?{re.escape(variable)}\}}?",
-            body,
-        ):
+        if not loop_body_invokes_variable(body, variable):
             continue
-        for item in re.split(r"\s+", items_text):
-            item = item.strip().strip("\"'")
-            if not item or item.startswith("#"):
+        prefix = loop_body_item_prefix(body, variable)
+        for item_word in tokenize_shell_line(items_text):
+            item = item_word.text.strip().strip("\"'")
+            if (
+                not item
+                or item.startswith("$(")
+                or item.startswith("${")
+                or item.startswith("#")
+            ):
                 continue
-            candidates |= resolve_relative_reference(
-                root, all_entries, owner, item
+            if prefix:
+                relative_item = f"{prefix}/{item.lstrip('./')}"
+                if any(char in relative_item for char in "*?["):
+                    if item_word.unquoted_glob:
+                        candidates |= resolve_glob_reference(
+                            root, all_entries, relative_item
+                        )
+                else:
+                    candidates |= resolve_reference(
+                        root, all_entries, relative_item
+                    )
+            elif prefix is None:
+                # Dynamic prefix: only explicitly rooted items are resolvable.
+                if item.startswith(("tests/", "scripts/")):
+                    if any(char in item for char in "*?["):
+                        if item_word.unquoted_glob:
+                            candidates |= resolve_glob_reference(
+                                root, all_entries, item
+                            )
+                    else:
+                        candidates |= resolve_reference(
+                            root, all_entries, item
+                        )
+            elif any(char in item for char in "*?["):
+                if item_word.unquoted_glob:
+                    if item.startswith(("tests/", "scripts/")):
+                        candidates |= resolve_glob_reference(
+                            root, all_entries, item
+                        )
+                    else:
+                        base = pathlib.PurePosixPath(owner).parent.as_posix()
+                        pattern = (
+                            f"{base}/{item}"
+                            if base not in ("", ".")
+                            else item
+                        )
+                        candidates |= resolve_glob_reference(
+                            root, all_entries, pattern
+                        )
+            else:
+                candidates |= resolve_relative_reference(
+                    root, all_entries, owner, item
+                )
+
+    regular_scan = SHELL_FOR_HEADER_RE.sub(r"for \1 in ...; do", cleaned)
+    for line in logical_shell_lines(regular_scan):
+        for command in split_simple_commands(tokenize_shell_line(line)):
+            if not command:
+                continue
+            index, executable = shell_command_start(command)
+            # Shell assignments hold explicit file references; directories are
+            # still not expanded because resolve_reference only accepts files.
+            assignment_words = (
+                command[:index] if index is not None else command
             )
-    if owner.endswith(".py"):
-        for match in PYTHON_PATH_JOIN_RE.finditer(text):
-            candidates |= resolve_relative_reference(
-                root, all_entries, owner, match.group(1)
-            )
-    for match in IMPORT_RE.finditer(text):
-        module = match.group(1)
-        for candidate in (
-            f"scripts/{module}.py",
-            f"tests/{module}.py",
-            (
-                pathlib.PurePosixPath(owner).parent / f"{module}.py"
-            ).as_posix(),
-        ):
-            if candidate in all_entries:
-                candidates.add(candidate)
+            for word in assignment_words:
+                name, _, value = word.text.partition("=")
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) and value:
+                    candidates |= resolve_path_in_token(
+                        root,
+                        all_entries,
+                        owner,
+                        ShellWord(value, word.unquoted_glob),
+                        allow_glob=False,
+                    )
+            if index is None or executable is None:
+                continue
+            if executable in SHELL_IGNORED_COMMANDS:
+                continue
+            if executable in {"bash", "sh", "zsh"} and "-n" in [
+                word.text for word in command[index + 1:]
+            ]:
+                continue
+            if executable in {"bash", "sh", "zsh"}:
+                for arg_index in range(index + 1, len(command) - 1):
+                    if command[arg_index].text == "-c":
+                        candidates |= extract_shell_references(
+                            root,
+                            all_entries,
+                            owner,
+                            command[arg_index + 1].text,
+                        )
+                        break
+            if executable in {"python", "python3"}:
+                for arg_index in range(index + 1, len(command) - 1):
+                    if command[arg_index].text == "-c":
+                        candidates |= extract_python_references(
+                            root,
+                            all_entries,
+                            owner,
+                            command[arg_index + 1].text,
+                        )
+                        break
+            for offset, token in enumerate(command[index:], start=index):
+                is_executable = offset == index
+                allow_glob = token.unquoted_glob and (
+                    is_executable or executable in SHELL_GLOB_COMMANDS
+                )
+                candidates |= resolve_path_in_token(
+                    root,
+                    all_entries,
+                    owner,
+                    token,
+                    allow_glob=allow_glob,
+                )
     return candidates
 
 
-def strip_comment_lines(path: pathlib.Path, text: str) -> str:
-    if path.suffix not in {".sh", ".py", ".yml", ".yaml"}:
-        return text
-    return "\n".join(
-        line for line in text.splitlines() if not line.lstrip().startswith("#")
-    )
+def _is_ignored_python_call(node: ast.Call) -> bool:
+    func = node.func
+    if isinstance(func, ast.Name):
+        name = func.id
+    elif isinstance(func, ast.Attribute):
+        name = func.attr
+    else:
+        return False
+    if name in PYTHON_IGNORED_CALLS:
+        return True
+    if name.startswith("assert"):
+        return True
+    return False
+
+
+def extract_python_references(
+    root: pathlib.Path,
+    all_entries: set[str],
+    owner: str,
+    text: str,
+) -> set[str]:
+    candidates: set[str] = set()
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return candidates
+
+    docstrings: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(
+            node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+        ):
+            body = getattr(node, "body", [])
+            if (
+                body
+                and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)
+            ):
+                docstrings.add(id(body[0].value))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                module = alias.name.split(".")[0]
+                candidates |= _resolve_python_module(
+                    owner, all_entries, module
+                )
+        elif isinstance(node, ast.ImportFrom):
+            if node.module:
+                module = node.module.split(".")[0]
+                candidates |= _resolve_python_module(
+                    owner, all_entries, module
+                )
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            if isinstance(node.right, ast.Constant) and isinstance(
+                node.right.value, str
+            ):
+                candidates |= resolve_relative_reference(
+                    root, all_entries, owner, node.right.value
+                )
+        elif isinstance(node, ast.Call):
+            func = node.func
+            name = (
+                func.id
+                if isinstance(func, ast.Name)
+                else func.attr
+                if isinstance(func, ast.Attribute)
+                else ""
+            )
+            if name == "join" and isinstance(func, ast.Attribute):
+                for arg in node.args:
+                    if isinstance(arg, ast.Constant) and isinstance(
+                        arg.value, str
+                    ):
+                        candidates |= resolve_relative_reference(
+                            root, all_entries, owner, arg.value
+                        )
+                        candidates |= resolve_reference(
+                            root, all_entries, arg.value
+                        )
+            if name in {"Path", "PurePath", "PosixPath"}:
+                for arg in node.args:
+                    if isinstance(arg, ast.Constant) and isinstance(
+                        arg.value, str
+                    ):
+                        candidates |= resolve_relative_reference(
+                            root, all_entries, owner, arg.value
+                        )
+                        candidates |= resolve_reference(
+                            root, all_entries, arg.value
+                        )
+
+    # Collect explicitly referenced path strings, excluding docstrings and
+    # message/assertion/print calls.
+    class StringCollector(ast.NodeVisitor):
+        def __init__(self) -> None:
+            self.suppressed = 0
+
+        def visit_Call(self, node: ast.Call) -> None:
+            ignored = _is_ignored_python_call(node)
+            self.visit(node.func)
+            if ignored:
+                self.suppressed += 1
+            for arg in node.args:
+                self.visit(arg)
+            for keyword in node.keywords:
+                self.visit(keyword.value)
+            if ignored:
+                self.suppressed -= 1
+
+        def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
+            return
+
+        def visit_Assert(self, node: ast.Assert) -> None:
+            self.suppressed += 1
+            if node.test is not None:
+                self.visit(node.test)
+            if node.msg is not None:
+                self.visit(node.msg)
+            self.suppressed -= 1
+
+        def visit_Constant(self, node: ast.Constant) -> None:
+            if self.suppressed or id(node) in docstrings:
+                return
+            if not isinstance(node.value, str):
+                return
+            if any(char.isspace() for char in node.value):
+                return
+            for match in TOKEN_SUFFIX_RE.finditer(node.value):
+                candidates.update(
+                    resolve_reference(root, all_entries, match.group(1))
+                )
+
+    StringCollector().visit(tree)
+    return candidates
+
+
+def _resolve_python_module(
+    owner: str, all_entries: set[str], module: str
+) -> set[str]:
+    candidates: set[str] = set()
+    for candidate in (
+        f"scripts/{module}.py",
+        f"tests/{module}.py",
+        (
+            pathlib.PurePosixPath(owner).parent / f"{module}.py"
+        ).as_posix(),
+    ):
+        if candidate in all_entries:
+            candidates.add(candidate)
+    return candidates
+
+
+def extract_workflow_commands(text: str) -> list[str]:
+    """Extract executable workflow command and env scalar values."""
+    lines = text.splitlines()
+    commands: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        stripped = line.lstrip()
+        if stripped.startswith("#"):
+            index += 1
+            continue
+        run_match = re.match(r"^(\s*)(?:-\s+)?run:\s*(.*)$", line)
+        if run_match:
+            indent = len(run_match.group(1))
+            value = run_match.group(2).strip()
+            if value and not value.startswith(("|", ">")):
+                commands.append(value)
+                index += 1
+                continue
+            if value.startswith(("|", ">")):
+                index += 1
+                block: list[str] = []
+                while index < len(lines):
+                    candidate = lines[index]
+                    if candidate.strip() and (
+                        len(candidate) - len(candidate.lstrip())
+                    ) <= indent:
+                        break
+                    block.append(candidate)
+                    index += 1
+                non_empty = [item for item in block if item.strip()]
+                if non_empty:
+                    minimum = min(
+                        len(item) - len(item.lstrip()) for item in non_empty
+                    )
+                    commands.append(
+                        "\n".join(
+                            item[minimum:] if len(item) >= minimum else ""
+                            for item in block
+                        )
+                    )
+                continue
+        env_match = re.match(r"^(\s*)env:\s*$", line)
+        if env_match:
+            indent = len(env_match.group(1))
+            index += 1
+            while index < len(lines):
+                candidate = lines[index]
+                if candidate.strip() and (
+                    len(candidate) - len(candidate.lstrip())
+                ) <= indent:
+                    break
+                env_value = re.match(r"^\s*[A-Za-z_][A-Za-z0-9_]*:\s*(.+?)\s*$", candidate)
+                if env_value:
+                    value = env_value.group(1)
+                    if not value.startswith("#"):
+                        commands.append(value)
+                index += 1
+            continue
+        index += 1
+    return commands
+
+
+def extract_active_references(
+    root: pathlib.Path,
+    all_entries: set[str],
+    owner: str,
+    text: str,
+) -> set[str]:
+    if owner.endswith((".yml", ".yaml")):
+        candidates: set[str] = set()
+        for command in extract_workflow_commands(text):
+            candidates |= extract_shell_references(
+                root, all_entries, owner, command
+            )
+        return candidates
+    if owner.endswith(".sh"):
+        return extract_shell_references(root, all_entries, owner, text)
+    if owner.endswith(".py"):
+        return extract_python_references(root, all_entries, owner, text)
+    return set()
 
 
 def derive_active_ci(root: pathlib.Path, all_entries: set[str]) -> dict[str, str]:
@@ -168,9 +995,7 @@ def derive_active_ci(root: pathlib.Path, all_entries: set[str]) -> dict[str, str
     ) if workflow_dir.exists() else []
     for workflow in workflows:
         rel_workflow = workflow.relative_to(root).as_posix()
-        text = strip_comment_lines(
-            workflow, workflow.read_text(encoding="utf-8", errors="replace")
-        )
+        text = workflow.read_text(encoding="utf-8", errors="replace")
         for entry in sorted(
             extract_active_references(root, all_entries, rel_workflow, text)
         ):
@@ -181,10 +1006,10 @@ def derive_active_ci(root: pathlib.Path, all_entries: set[str]) -> dict[str, str
         changed = False
         for entry in sorted(list(active)):
             path = root / entry
+            if path.suffix not in {".sh", ".py", ".yml", ".yaml"}:
+                continue
             try:
-                text = strip_comment_lines(
-                    path, path.read_text(encoding="utf-8", errors="replace")
-                )
+                text = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
             candidates = extract_active_references(
@@ -363,38 +1188,108 @@ def run_self_test() -> None:
         (root / ".github" / "workflows").mkdir(parents=True)
         (root / "tests").mkdir()
         (root / "scripts").mkdir()
+        (root / "tests" / "campaign").mkdir()
+        (root / "scripts" / "fixtures").mkdir()
         (root / ".github" / "workflows" / "ci.yml").write_text(
+            "env:\n"
+            "  HELPER_SCRIPT: scripts/helper.py\n"
             "steps:\n"
+            "  # workflow comment mentions tests/commented.sh\n"
             "  - run: bash tests/active.sh\n"
-            "  - run: python3 scripts/helper.py\n",
+            "  - run: python3 scripts/helper.py\n"
+            "  - run: |\n"
+            "      # block comment mentions tests/commented-inline.sh\n"
+            "      bash tests/active.sh  # tests/commented-inline.sh\n"
+            "      for file in tests/glob-*.sh; do bash \"$file\"; done\n",
             encoding="utf-8",
         )
         (root / "tests" / "active.sh").write_text(
             "#!/usr/bin/env bash\n"
             "bash scripts/nested.sh\n"
             "# bash tests/commented.sh\n"
+            "echo \"bash tests/printed.sh\"\n"
+            "printf '%s\\n' 'tests/printed.sh'\n"
+            "CAMPAIGN_DIR=\"$REPO_ROOT/tests/campaign\"\n"
             "for helper in loop-one.sh loop-two.sh; do\n"
             "  bash \"tests/$helper\"\n"
             "done\n"
-            "source \"$(dirname \"$0\")/sibling.sh\"\n",
+            "source \"$(dirname \"$0\")/sibling.sh\"\n"
+            "validator=\"$REPO_ROOT/scripts/assigned.py\"\n"
+            "python3 \"$validator\"\n"
+            "substituted=\"$(bash \"$REPO_ROOT/scripts/substituted.sh\")\"\n"
+            "python3 - <<'PY'\n"
+            "from heredoc_helper import value\n"
+            "print(value)\n"
+            "PY\n"
+            "for artifact in config-env.sh; do\n"
+            "  cp \"$ROOT_DIR/packaging/$artifact\" \"$DEST/\"\n"
+            "done\n"
+            "cp \"$REPO_ROOT/scripts/fixtures\"/*.json \"$DEST/\"\n"
+            "bash tests/active.sh  # tests/commented-inline.sh\n",
             encoding="utf-8",
         )
         (root / "scripts" / "nested.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        (root / "scripts" / "assigned.py").write_text(
+            "#!/usr/bin/env python3\n", encoding="utf-8"
+        )
+        (root / "scripts" / "substituted.sh").write_text(
+            "#!/bin/sh\n", encoding="utf-8"
+        )
+        (root / "scripts" / "heredoc_helper.py").write_text(
+            "value = 1\n", encoding="utf-8"
+        )
+        (root / "tests" / "config-env.sh").write_text(
+            "#!/bin/sh\n", encoding="utf-8"
+        )
         (root / "scripts" / "helper.py").write_text(
-            "from localmod import value\nprint(value)\n", encoding="utf-8"
+            "from localmod import value\n"
+            "print('python3 scripts/maintainability-inventory.py')\n"
+            "print(\"tests/printed.py\")\n"
+            "assert 'tests/commented.sh' in 'source'\n"
+            "DATA = ['tests/manifest-entry.json']\n"
+            "print(value)\n",
+            encoding="utf-8",
         )
         (root / "scripts" / "localmod.py").write_text("value = 1\n", encoding="utf-8")
         (root / "tests" / "loop-one.sh").write_text("#!/bin/sh\n", encoding="utf-8")
         (root / "tests" / "loop-two.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        (root / "tests" / "glob-one.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        (root / "tests" / "glob-two.sh").write_text("#!/bin/sh\n", encoding="utf-8")
         (root / "tests" / "sibling.sh").write_text("#!/bin/sh\n", encoding="utf-8")
         (root / "tests" / "commented.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        (root / "tests" / "commented-inline.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        (root / "tests" / "printed.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        (root / "tests" / "printed.py").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+        (root / "tests" / "manifest-entry.json").write_text("{}\n", encoding="utf-8")
         (root / "tests" / "historical.sh").write_text("#!/bin/sh\n", encoding="utf-8")
         (root / "scripts" / "evidence.py").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+        (root / "scripts" / ("maintainability-" + "inventory.py")).write_text(
+            "#!/usr/bin/env python3\n", encoding="utf-8"
+        )
         (root / "tests" / "fixture.json").write_text("{}\n", encoding="utf-8")
+        (root / "scripts" / "fixtures" / "one.json").write_text("{}\n", encoding="utf-8")
+        (root / "scripts" / "fixtures" / "two.json").write_text("{}\n", encoding="utf-8")
+        (root / "tests" / "campaign" / "provision.sh").write_text(
+            "#!/bin/sh\n", encoding="utf-8"
+        )
+        inventory_fixture = "scripts/" + "maintainability-inventory.py"
+        config_env_fixture = "tests/" + "config-env.sh"
         explicit = {
             "tests/commented.sh": {
                 "classification": "historical",
                 "reason": "self-test comment-only reference",
+            },
+            "tests/commented-inline.sh": {
+                "classification": "historical",
+                "reason": "self-test inline-comment reference",
+            },
+            "tests/printed.sh": {
+                "classification": "evidence-only",
+                "reason": "self-test shell print-string reference",
+            },
+            "tests/printed.py": {
+                "classification": "evidence-only",
+                "reason": "self-test Python print-string reference",
             },
             "tests/historical.sh": {
                 "classification": "historical",
@@ -404,9 +1299,21 @@ def run_self_test() -> None:
                 "classification": "evidence-only",
                 "reason": "self-test evidence validator",
             },
+            inventory_fixture: {
+                "classification": "evidence-only",
+                "reason": "self-test printed-message false positive",
+            },
             "tests/fixture.json": {
                 "classification": "evidence-only",
                 "reason": "self-test fixture",
+            },
+            config_env_fixture: {
+                "classification": "evidence-only",
+                "reason": "self-test loop-prefix collision must not expand",
+            },
+            "tests/campaign/provision.sh": {
+                "classification": "evidence-only",
+                "reason": "self-test bare-directory mention must not expand",
             },
         }
         # Initial write fails until explicit entries exist in the manifest.
@@ -425,8 +1332,27 @@ def run_self_test() -> None:
         assert {
             "tests/loop-one.sh",
             "tests/loop-two.sh",
+            "tests/glob-one.sh",
+            "tests/glob-two.sh",
             "tests/sibling.sh",
+            "tests/manifest-entry.json",
+            "scripts/fixtures/one.json",
+            "scripts/fixtures/two.json",
+            "scripts/localmod.py",
+            "scripts/nested.sh",
+            "scripts/assigned.py",
+            "scripts/substituted.sh",
+            "scripts/heredoc_helper.py",
         } <= active_paths, active_paths
+        assert {
+            "tests/commented.sh",
+            "tests/commented-inline.sh",
+            "tests/printed.sh",
+            "tests/printed.py",
+            inventory_fixture,
+            "tests/campaign/provision.sh",
+            config_env_fixture,
+        }.isdisjoint(active_paths), active_paths
 
         # A new unclassified entry must fail both check and write.
         (root / "tests" / "new-unclassified.sh").write_text("#!/bin/sh\n", encoding="utf-8")
@@ -445,7 +1371,9 @@ def run_self_test() -> None:
             "steps:\n"
             "  - run: bash tests/active.sh\n"
             "  - run: python3 scripts/helper.py\n"
-            "  - run: bash tests/new-active.sh\n",
+            "  - run: bash tests/new-active.sh\n"
+            "  - run: |\n"
+            "      for file in tests/glob-*.sh; do bash \"$file\"; done\n",
             encoding="utf-8",
         )
         assert check_manifest(root), "new workflow reference was not detected"

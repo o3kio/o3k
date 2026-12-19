@@ -76,7 +76,7 @@ release_context: >-
   explicit owner release GO; ADR-0196 removes the separate independent
   security-review prerequisite. The historical v0.2.0-alpha.1 libvirt TestLab
   candidate at 952dcf9c4a1ae958996e4ae9444763e5524eddc5 remains rejected and
-  ineligible for release. docs/release-tracker.md remains the historical
+  ineligible for release. docs/archive/notes/release-tracker.md remains the historical
   alpha.1 tracker contract, blocked and pending; it is not a current Early
   Access publication record.
 
@@ -191,7 +191,7 @@ vertical_lifecycle:
 # registry, the per-profile field contract, the evidence vocabulary, native
 # alpha isolation (no Cinder/Tempest evidence under native-rust-testlab),
 # source-commit resolvability in this repository's git history, and
-# consistency with docs/release-tracker.md (native full-profile evidence
+# consistency with docs/archive/notes/release-tracker.md (native full-profile evidence
 # cannot be `passed` and release relevance cannot claim readiness while the
 # tracker remains blocked).
 
@@ -357,7 +357,7 @@ profiles:
       Historical native TestLab alpha gate (v0.2.0-alpha.1); superseded as
       current maturity and release objective by the ADR-0191/SPEC-0052
       v0.4.1 Early Access profile. The historical release gate stays blocked
-      until the full-profile evidence above exists; docs/release-tracker.md
+      until the full-profile evidence above exists; docs/archive/notes/release-tracker.md
       remains the blocked and pending historical tracker.
     blockers:
       - full native vertical-slice evidence at the current commit (protected workflow or accepted run-bound equivalent)
@@ -432,7 +432,7 @@ profiles:
       readiness.
     blockers:
       - guest-level consumption proof (issue #435)
-      - live-run inspection of foreign systemd Cinder scheduler/volume interactions (external-cinder-goal-reconciliation.md)
+      - live-run inspection of foreign systemd Cinder scheduler/volume interactions (docs/archive/notes/external-cinder-goal-reconciliation.md)
       - next protected verification run at the exact current commit
     next_evidence_action: >-
       Next protected verification run: Gate B real-Cinder lifecycle plus
@@ -742,7 +742,7 @@ profiles:
     release_relevance: >-
       Contract-frozen vehicle for the next release. Not itself a release
       claim: publication still requires the release gate
-      (docs/release-tracker.md, issues #93/#94) and PP.1-PP.2 evidence.
+      (docs/archive/notes/release-tracker.md, issues #93/#94) and PP.1-PP.2 evidence.
     blockers:
       - >-
         successor release candidate carrying the bounded Keystone Horizon

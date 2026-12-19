@@ -70,7 +70,7 @@ power-loss work behind their separate acceptance/authorization gates.
   API. Existing D8 protected-directory and target reservation primitives remain
   the filesystem/lock authority.
 - Contracts consulted: ADR-0189 A10/C1/C1.1, ADR-0190, SPEC-0050 §§7.1–7.3,
-  §8, and `docs/archive/pp/PP6_TECHNICAL_CONTRACT_APPROVAL.md`.
+  §8, and `docs/decisions/PP6_TECHNICAL_CONTRACT_APPROVAL.md`.
 - Exact source baseline: `107ded898df4b2da6ca6c4d3c5672cc2a7afd453`.
 - Bounded Phase B files: `bins/o3k/src/restore_journal_v2.rs`, module export in
   `bins/o3k/src/lib.rs`, and this evidence plan.

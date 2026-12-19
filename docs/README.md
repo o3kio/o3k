@@ -23,6 +23,9 @@ override accepted ADRs, specs, contracts, or compatibility manifests.
   profile/release state.
 - [Maintainability governance](maintainability/README.md) — architecture
   baselines, refactor contract, and guard policy.
+- [Governed decision records](decisions/README.md) — accepted PP.6 technical
+  contract approval and architecture/decision packet retained outside the
+  historical archive because ADRs, specs, and checks still cite them.
 
 ## Operator and contributor entrypoints
 
@@ -33,6 +36,8 @@ override accepted ADRs, specs, contracts, or compatibility manifests.
   [C1 offline signing ceremony](operator/C1_OFFLINE_SIGNING_CEREMONY.md).
 - [Installer](INSTALLER.md), [configuration](CONFIGURATION.md),
   [release](RELEASE.md), and [TestLab](TESTLAB.md).
+- [Real-libvirt testing](real-libvirt-testing.md) — current active guidance for
+  explicit real-libvirt TestLab runs (retained at the top level, not archived).
 - [Project charter](PROJECT_CHARTER.md), [architecture](ARCHITECTURE.md),
   [product requirements](PRODUCT_REQUIREMENTS.md), and [roadmap](ROADMAP.md).
 - [Clean implementation](CLEAN_IMPLEMENTATION.md),
@@ -51,13 +56,23 @@ override accepted ADRs, specs, contracts, or compatibility manifests.
 - [Release notes](releases/) — preserved per-release records and limitations.
 - [Evidence records](evidence/) — preserved issue/host/qualification evidence;
   committed evidence does not by itself prove current candidate claims.
+- [Human review schema](human-review-schema.md) and
+  [release evidence schema](release-evidence-schema.md) — governance schemas
+  consumed by repository checks.
 - [Historical archive](archive/README.md) — superseded prompts, implementation
-  notes, per-phase plans/reports, proposals, PP.0/PP.4/PP.5/PP.6 program
+  notes, historical top-level notes (compatibility notes, security-review
+  checklist, release tracker, libvirt packaging and OpenStack CLI testing
+  notes), per-phase plans/reports, proposals, PP.0/PP.4/PP.5/PP.6 working
   records, and old issue notes. Archived documents preserve provenance and are
   not current authority.
-- [Release tracker](release-tracker.md) and
-  [human review schema](human-review-schema.md) /
-  [release evidence schema](release-evidence-schema.md) — governance records
-  consumed by repository checks.
-- [Current plans](plan/) and [driver/fabric plans](plans/) — active design and
-  implementation plans that have not been superseded.
+- [Historical release tracker](archive/notes/release-tracker.md) — the
+  blocked/pending v0.2.0-alpha.1 tracker contract retained as a historical
+  record; repository profile-state checks still cross-check its contract block.
+- [Active design and implementation plans](plan/) — non-normative design plans
+  for `o3k doctor`, `o3k upgrade`, and P12-IAM production federation
+  ([o3k-doctor.md](plan/o3k-doctor.md), [o3k-upgrade.md](plan/o3k-upgrade.md),
+  [p12-iam-production-federation-plan.md](plan/p12-iam-production-federation-plan.md)).
+- [Early Access roadmap-reset implementation record](plan/early-access-roadmap-reset.md) —
+  historical initial EA adoption plan, superseded by ADR-0191 and SPEC-0052.
+- [Issue-scoped implementation plans](plans/) — in-progress, non-normative
+  `#1241` EA compute-role and fabric-v3 lifecycle integration plans.

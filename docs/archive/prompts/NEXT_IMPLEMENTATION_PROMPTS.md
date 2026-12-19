@@ -654,7 +654,7 @@ Acceptance:
 > claims nothing. `scripts/validate-profile-state.py` enforces the profile
 > set, field contract, evidence vocabulary, native alpha isolation, source
 > commit resolvability in git history, and consistency with
-> `docs/release-tracker.md` (native full-profile evidence cannot be `passed`
+> `docs/archive/notes/release-tracker.md` (native full-profile evidence cannot be `passed`
 > while the tracker remains blocked); `tests/profile-state.sh` runs it in
 > normal CI. The prompt below is retained for historical reference.
 
@@ -666,7 +666,7 @@ with native-rust-testlab release readiness.
 This is documentation/status governance only. Do not change runtime
 behavior.
 
-Inspect docs/status/current-state.yaml, docs/release-tracker.md,
+Inspect docs/status/current-state.yaml, docs/archive/notes/release-tracker.md,
 compatibility/product-profiles.yaml, SPEC-0022/0023/0024/0025, issue #93,
 issue #94, and the latest merged commits implementing SPEC-0025 prompts
 1-10.

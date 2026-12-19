@@ -88,7 +88,7 @@
     },
     {
       "path": "scripts/generate-passwords.sh",
-      "basis": "referenced-by:tests/operational-outcomes.sh"
+      "basis": "referenced-by:tests/packaging-account-refusal.sh"
     },
     {
       "path": "scripts/install-pp5-signed-artifact.sh",
@@ -109,10 +109,6 @@
     {
       "path": "scripts/lvm-testlab-profile.sh",
       "basis": "workflow:.github/workflows/real-host-validation.yml"
-    },
-    {
-      "path": "scripts/maintainability-inventory.py",
-      "basis": "referenced-by:scripts/check-maintainability-guards.py"
     },
     {
       "path": "scripts/microceph-testlab-profile.sh",
@@ -200,7 +196,7 @@
     },
     {
       "path": "scripts/p15-7-workload-image-marker.sh",
-      "basis": "referenced-by:scripts/p15-7-harness-qualification.sh"
+      "basis": "referenced-by:scripts/p15-7-real-host-journey.sh"
     },
     {
       "path": "scripts/p15_7_scale_semantics.py",
@@ -496,7 +492,7 @@
     },
     {
       "path": "tests/fabric-v3-canonical-endpoint-retention-evidence.py",
-      "basis": "referenced-by:tests/fabric-v3-guest-control-regression.py"
+      "basis": "referenced-by:tests/fabric-v3-o3k-three-host-campaign.sh"
     },
     {
       "path": "tests/fabric-v3-controller-restart-readiness.py",
@@ -608,7 +604,7 @@
     },
     {
       "path": "tests/fabric-v3-spoof-guest.c",
-      "basis": "referenced-by:tests/fabric-v3-three-host-gate-regression.py"
+      "basis": "referenced-by:tests/fabric-v3-o3k-three-host-campaign.sh"
     },
     {
       "path": "tests/fabric-v3-three-host-gate-regression.py",
@@ -719,24 +715,8 @@
       "basis": "referenced-by:scripts/p13_provider_contract.py"
     },
     {
-      "path": "tests/p13_1/real-project/README.md",
-      "basis": "referenced-by:tests/p13_1b_provider_harness.sh"
-    },
-    {
-      "path": "tests/p13_1/real-project/main.tf",
-      "basis": "referenced-by:tests/p13_1b_provider_harness.sh"
-    },
-    {
-      "path": "tests/p13_1/real-project/variables.tf",
-      "basis": "referenced-by:tests/p13_1b_provider_harness.sh"
-    },
-    {
       "path": "tests/p13_1_provider_harness.sh",
       "basis": "workflow:.github/workflows/ci.yml"
-    },
-    {
-      "path": "tests/p13_1b_provider_harness.sh",
-      "basis": "referenced-by:tests/p13_1_provider_harness.sh"
     },
     {
       "path": "tests/p13_2_core_lifecycle.sh",
@@ -927,14 +907,6 @@
       "basis": "workflow:.github/workflows/ci.yml"
     },
     {
-      "path": "tests/pp4-browser-e2e/specs/tenant.spec.ts",
-      "basis": "referenced-by:tests/pp4-araf-demo-contract.sh"
-    },
-    {
-      "path": "tests/pp4-campaign/in-vm-phase1a.sh",
-      "basis": "referenced-by:tests/pp4-araf-demo-contract.sh"
-    },
-    {
       "path": "tests/pp4-campaign/oci-identity-smoke.sh",
       "basis": "workflow:.github/workflows/ci.yml"
     },
@@ -949,14 +921,6 @@
     {
       "path": "tests/pp5-small-edge-campaign-ownership.sh",
       "basis": "workflow:.github/workflows/ci.yml"
-    },
-    {
-      "path": "tests/pp5-small-edge-campaign/README.md",
-      "basis": "referenced-by:tests/pp5-small-edge-campaign/teardown-hosts.sh"
-    },
-    {
-      "path": "tests/pp5-small-edge-campaign/provision-hosts.sh",
-      "basis": "referenced-by:tests/pp5-small-edge-campaign/teardown-hosts.sh"
     },
     {
       "path": "tests/pp5-small-edge-campaign/teardown-hosts.sh",
@@ -1127,10 +1091,6 @@
       "basis": "referenced-by:scripts/real-cinder-testbed-runner.sh"
     },
     {
-      "path": "tests/tempest-evidence/tempest-test-audit.yaml",
-      "basis": "referenced-by:tests/tempest-cinder-subset.sh"
-    },
-    {
       "path": "tests/tempest-preflight-test.sh",
       "basis": "workflow:.github/workflows/ci.yml"
     },
@@ -1231,6 +1191,10 @@
     "scripts/fabric_v3_acceptance_status.py": {
       "classification": "evidence-only",
       "reason": "Retained evidence/campaign validation helper; not referenced by active CI."
+    },
+    "scripts/maintainability-inventory.py": {
+      "classification": "evidence-only",
+      "reason": "Manual maintainability inventory/report generator documented in docs/maintainability; not directly invoked by an active CI workflow (the guard only prints its invocation hint, and CI runs the regression wrapper tests/maintainability-inventory.py)."
     },
     "scripts/p11-geneve-overlap-prototype.sh": {
       "classification": "historical",
@@ -1616,6 +1580,22 @@
       "classification": "evidence-only",
       "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
     },
+    "tests/p13_1/real-project/README.md": {
+      "classification": "evidence-only",
+      "reason": "Documentation for the manual P13.1B real-provider OpenTofu probe fixture; not invoked by active CI."
+    },
+    "tests/p13_1/real-project/main.tf": {
+      "classification": "evidence-only",
+      "reason": "OpenTofu fixture copied by the manual P13.1B real-provider qualification harness; not executed directly by active CI."
+    },
+    "tests/p13_1/real-project/variables.tf": {
+      "classification": "evidence-only",
+      "reason": "OpenTofu fixture copied by the manual P13.1B real-provider qualification harness; not executed directly by active CI."
+    },
+    "tests/p13_1b_provider_harness.sh": {
+      "classification": "evidence-only",
+      "reason": "Manual P13.1B real-provider qualification harness; active P13.1A CI only syntax-checks it with bash -n and does not execute it."
+    },
     "tests/p13_1c_provider_harness.sh": {
       "classification": "evidence-only",
       "reason": "Manual phase/real-host evidence harness or regression; not referenced by active CI."
@@ -1752,6 +1732,10 @@
       "classification": "evidence-only",
       "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
     },
+    "tests/pp4-browser-e2e/specs/tenant.spec.ts": {
+      "classification": "evidence-only",
+      "reason": "Manual PP.4 browser campaign Playwright spec; the active PP.4 contract test only greps its contents and CI does not execute it."
+    },
     "tests/pp4-browser-e2e/tsconfig.json": {
       "classification": "evidence-only",
       "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
@@ -1775,6 +1759,10 @@
     "tests/pp4-campaign/in-vm-lib.sh": {
       "classification": "evidence-only",
       "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp4-campaign/in-vm-phase1a.sh": {
+      "classification": "evidence-only",
+      "reason": "Manual PP.4 demo/browser campaign phase script; the active PP.4 contract test only greps its contents and CI does not execute it."
     },
     "tests/pp4-campaign/in-vm-phase1b.sh": {
       "classification": "evidence-only",
@@ -1843,6 +1831,14 @@
     "tests/pp4-core-campaign/verify_manifest.py": {
       "classification": "evidence-only",
       "reason": "PP.4 demo/browser campaign harness or evidence configuration; manual campaign evidence only and not referenced by CI."
+    },
+    "tests/pp5-small-edge-campaign/README.md": {
+      "classification": "evidence-only",
+      "reason": "Documentation for the manual PP.5 Small Edge nested-KVM host provisioning/teardown evidence campaign; not invoked by active CI."
+    },
+    "tests/pp5-small-edge-campaign/provision-hosts.sh": {
+      "classification": "evidence-only",
+      "reason": "Manual PP.5 Small Edge nested-KVM host provisioning evidence script; operator-invoked only and not referenced by active CI."
     },
     "tests/pp5-test-isolation.sh": {
       "classification": "evidence-only",
@@ -1955,6 +1951,10 @@
     "tests/stale-cleanup-safety.sh": {
       "classification": "evidence-only",
       "reason": "Retained manual/evidence regression or documentation check not referenced by an active CI workflow."
+    },
+    "tests/tempest-evidence/tempest-test-audit.yaml": {
+      "classification": "evidence-only",
+      "reason": "Static Tempest fixture/API dependency audit record for the external-Cinder evidence profile; not read or executed by active CI."
     },
     "tests/test-ea-installer-interruption-contract.sh": {
       "classification": "evidence-only",

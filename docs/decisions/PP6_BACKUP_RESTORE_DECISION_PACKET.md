@@ -62,7 +62,7 @@ SPEC-0051's technical decisions remain separate and PENDING.
 The authorized human accepted the interim review arrangement and selected
 PostgreSQL Option B and SQLite Option A (where supported) against ADR-0190
 revision `d62853bed83b7d5e1b63118a2d17bd48dac2e2aa`; see the [decision
-record](../../adr/ADR-0190-pp6-interim-single-maintainer-review-gate.md#human-decision-recorded-2026-10-18).
+record](../adr/ADR-0190-pp6-interim-single-maintainer-review-gate.md#human-decision-recorded-2026-10-18).
 For PostgreSQL, online signing is limited to authenticated backup artifacts
 for the configured site/profile and cannot authorize restore, fencing,
 restore-journal transitions, or controller activation. Offline recovery and

@@ -38,7 +38,7 @@ fail-closed behavior, and test/evidence reference.
 ## Evidence contract
 
 The machine-readable package is described in
-[`human-review-schema.md`](human-review-schema.md) and checked by
+[`human-review-schema.md`](../../human-review-schema.md) and checked by
 `packaging/validate-human-review.sh`. A pending artifact is useful for
 tracking preparation. Only an artifact that passes with
 `--require-approved`, contains an independent human identity, and links the
