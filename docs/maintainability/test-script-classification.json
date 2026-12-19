@@ -287,6 +287,10 @@
       "basis": "workflow:.github/workflows/p15-7-diagnostic-fast-lane.yml"
     },
     {
+      "path": "scripts/real-libvirt-guest-abi-gate.sh",
+      "basis": "workflow:.github/workflows/real-host-validation.yml"
+    },
+    {
       "path": "scripts/real-lvm-guest-gate.sh",
       "basis": "workflow:.github/workflows/real-host-validation.yml"
     },
@@ -1012,6 +1016,14 @@
     },
     {
       "path": "tests/real-host-workflow-guards.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/real-libvirt-guest-abi-guards.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/real-libvirt-guest-abi-selftest.sh",
       "basis": "workflow:.github/workflows/ci.yml"
     },
     {
