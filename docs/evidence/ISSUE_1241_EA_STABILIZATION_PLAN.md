@@ -65,6 +65,26 @@ Status: Active execution plan; not qualification evidence. Updated after protect
   `tests/ea-storage-purge.sh`. Remaining follow-up: manifest-independent
   handling of pre-manifest abort state is still refused and belongs to #1268;
   no unmanifested uninstall path is claimed here.
+- **Native attachment reconciliation projection (campaign finding
+  `ea241127c-dev9`).** Commit
+  `e267a12b2b355f6894de323d354063d5a7e1954e` (`fix(storage): terminalize
+  attachment reconciliation projection`) updates the generic
+  `native_volume_attachment` projection to `attached`/`attached` on attach
+  finalization and `deleted`/`deleted` with `provider_id = None` on detach
+  finalization in `crates/o3k-reconciler/src/storage_workflow.rs`
+  (`finish_success`, `finish_detached`, `project_attachment_resource_state`).
+  Existing tests `attach_persists_before_side_effect_and_replays_equivalent_request`
+  and `delete_detaches_once_releases_the_volume_and_replays_idempotently` assert
+  those projections, while
+  `server_delete_finalizes_deleted_attachment_with_recoverable_command` and
+  `native_storage_detach_finalizes_deleted_attachment_with_nonterminal_command`
+  cover server-delete and recovery finalization. This fixes forward lifecycle
+  convergence, not retroactive cleanup: an already-`Deleted` canonical
+  attachment with no recoverable command makes `detach_intent_for` return
+  `None`, and terminal command replay does not rewrite the projection. The
+  campaign-cycle-9 rows were projection-only staleness with no active leak;
+  cleaning pre-existing stale rows remains a non-blocking follow-up and is not
+  claimed here.
 
 ## Smallest falsification checks and scope widening
 
