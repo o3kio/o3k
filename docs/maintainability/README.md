@@ -14,7 +14,7 @@ arbitrary modules.
 |------|-------------|
 | `README.md` | This file |
 | `architecture-baseline.md` | Current snapshot of architecture metrics (not the immutable baseline) |
-| `architecture-roles.md` | Current architectural role classification for every crate and binary |
+| `architecture-roles.md` | Current architectural role classification for every crate and binary; unresolved entries are reported intentionally as inventory classification follow-up, not guard failures |
 | `refactor-contract.md` | Checklist for verifying refactoring PRs preserve behavior |
 | `test-script-classification.json` | Checked classification of `tests/` and `scripts/` entries as active-CI, evidence-only, or historical |
 
@@ -56,8 +56,9 @@ python3 tests/maintainability-inventory.py
 
 The generated report includes production LOC by responsibility, application
 and composition roots, hotspots, SQL ownership, host-execution ownership, and
-dependency cycles. These are review signals, not arbitrary file-size or LOC
-limits. The machine-readable responsibility report is written to
+dependency cycles. These inventory signals are review aids; they do not replace
+the explicit production-line module budget enforced by Guard 5 below. The
+machine-readable responsibility report is written to
 `target/generated-maintainability/responsibility-inventory.json`.
 
 ## Test/script classification inventory
@@ -138,6 +139,67 @@ The executable policy is `scripts/check-maintainability-guards.py`, and its
 regression matrix is `tests/maintainability-guards.sh`. A newly introduced
 path is not approved merely because it appeared in the P13.4 baseline.
 
+### Module production-line budget
+
+A single production Rust module is budgeted at **1,500 production lines**.
+The metric uses the inventory's `prod_loc_approx` line counting and the shared
+`scripts/rust_source_scope.py` scope predicate: non-blank lines that do not
+start with `//` after trimming, outside non-production paths. Block-comment
+lines are not stripped and count as production lines. Inline `#[cfg(test)]`
+items/modules, `tests.rs`, `*_tests.rs`, and paths under `tests/`, `examples/`,
+or `conformance/` do not count in either the inventory or Guard 5.
+
+The budget is enforced by Guard 5 in `scripts/check-maintainability-guards.py`.
+New over-budget production modules fail; they cannot be approved by editing the
+working-tree baseline file. The initial legacy ceilings are fixed in reviewed
+guard policy, and the reviewed working baseline in
+`docs/maintainability/baselines/module-production-lines.json` may only name a
+subset of those approved paths with exact current counts at or below their
+frozen ceilings. It exists only to freeze legacy over-budget files while they
+are split; it may only shrink:
+
+- production growth beyond a recorded count is a budget regression violation;
+- a baseline edit that adds a new path or raises a count above its frozen
+  ceiling is rejected;
+- a module split below its recorded count but still over budget requires
+  ratcheting the baseline entry down to the new exact count;
+- a baseline entry that is now within budget or no longer exists must be
+  removed from the allow-list;
+- new over-budget modules are split or reduced rather than added to the
+  allow-list.
+
+The baseline is a normal reviewed file under `docs/maintainability/baselines/`,
+separate from the immutable historical P13.4 material. Frozen ceilings alone
+cannot prevent a later edit from re-raising a previously ratcheted count or
+re-adding a removed path, so Guard 5 also enforces monotonicity against the base
+revision: it loads the baseline at the base revision and rejects any path added
+or count raised relative to that revision, while allowing decreases and entry
+removals. CI supplies the protected base revision through
+`O3K_MAINTAINABILITY_BASELINE_BASE` (`pull_request.base.sha`,
+`merge_group.base_sha`, or `before` for pushes). Locally, when that variable is
+unset, Guard 5 uses the merge-base with `origin/main` when available and
+otherwise `HEAD^`; if the baseline file did not exist at the base revision
+(such as its initial reviewed introduction), initial entries are allowed. Git
+or base-revision failures, including malformed previous baselines, fail closed.
+
+Baseline edits are reviewed like policy changes and may only remove entries or
+ratchet counts downward; they must not add paths or raise counts relative to the
+base revision. Guard 5 self-tests in `tests/maintainability-guards.sh` cover new
+oversized production fixtures, ignored oversized test-only paths (`tests.rs`,
+`*_tests.rs`, `tests/`, `examples/`, `conformance/`), inline `#[cfg(test)]`
+modules, loader validation (missing/malformed/unreadable/duplicate-key JSON,
+bad schema/budget/metric or paths/counts), full-guard rejection of baseline path
+additions or ceiling raises, base-revision monotonic rejection of re-raised
+counts and re-added paths, valid decreases and removals, unverifiable/malformed
+base handling, growth and stale entries, inventory/guard scope agreement, and
+symlinked source-directory rejection. Issue #1357 split
+`bins/o3kd/src/composition/network.rs` (3,521 production lines) and
+`crates/o3k-compute-agent/src/lib.rs` (5,110 production lines) into cohesive
+production submodules, each newly created module now below the 1,500-line
+budget, while preserving tests inline in the original root modules and
+preserving behavior and public APIs without test logic changes. The remaining 31 legacy over-budget modules
+are recorded in the reviewed baseline with exact counts.
+
 ### SQL ownership
 
 Production SQL is allowed only in explicit persistence implementations and
@@ -188,9 +250,10 @@ directory.
 - `o3k-image`: Image application/cache service; `execution.rs` owns the
   bounded qemu-img execution adapter.
 
-The generated inventory identifies larger cohesive modules for review. A large
-module is not a structural violation by itself; a new split requires a real
-ownership or change-isolation problem.
+The generated inventory identifies larger cohesive modules for review. Guard 5
+applies the explicit 1,500-production-line budget; a new split below that
+budget still requires a real ownership or change-isolation reason, and splitting
+a baseline module must ratchet or remove its baseline entry.
 
 The focused R2b, Network, and Compute boundary scripts provide local evidence;
 the permanent Python guard is the authoritative repository-wide policy and is

@@ -13,7 +13,7 @@ SPEC.loader.exec_module(INVENTORY)
 
 def assert_scope(source, expected, path="crates/example/src/lib.rs"):
     lines = source.splitlines()
-    actual = INVENTORY.classify_rust_lines(lines, INVENTORY.is_dedicated_test_file(path))
+    actual = INVENTORY.classify_rust_lines(lines, INVENTORY.is_non_production_path(path))
     assert actual == expected, f"scope mismatch: {actual!r} != {expected!r}"
 
 
@@ -83,5 +83,24 @@ assert not mixed["production_panic"]
 
 # Dedicated test files are test-only regardless of inline brace shape.
 assert all(INVENTORY.classify_rust_lines(["fn test() { panic!(); }"] , True))
+
+# One shared scope predicate governs guards and inventory: tests.rs, *_tests.rs,
+# tests/ directories, examples/, and conformance/ are non-production paths.
+for non_production_path in [
+    "crates/example/src/tests.rs",
+    "crates/example/src/foo_tests.rs",
+    "crates/example/tests/helper.rs",
+    "examples/demo.rs",
+    "crates/example/examples/demo.rs",
+    "conformance/scenario.rs",
+]:
+    assert INVENTORY.is_non_production_path(non_production_path), non_production_path
+    assert all(
+        INVENTORY.classify_rust_lines(
+            ["fn production() {}"], INVENTORY.is_non_production_path(non_production_path)
+        )
+    )
+assert not INVENTORY.is_non_production_path("crates/example/src/lib.rs")
+assert not INVENTORY.is_non_production_path("crates/example/src/restore_journal_v2_realfs_tests_support.rs")
 
 print("maintainability inventory cfg(test) regression tests passed")

@@ -115,6 +115,19 @@ def validate_parity_guards(workflow_text: str) -> None:
 
 validate_parity_guards(text)
 
+maint_steps = [
+    step
+    for step in workflow["jobs"]["rust"]["steps"]
+    if isinstance(step, dict)
+    and step.get("name") == "Maintainability architecture guardrails"
+]
+assert len(maint_steps) == 1, "maintainability guardrail step must appear exactly once"
+maint_env = maint_steps[0].get("env")
+assert isinstance(maint_env, dict), "maintainability guardrail step env missing"
+assert maint_env.get("O3K_MAINTAINABILITY_BASELINE_BASE") == (
+    "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}"
+), "maintainability baseline base env must select the protected base revision"
+
 parity_step_header = "      - name: Check SQLite/PostgreSQL store schema parity\n"
 rust_job_header = "  rust:\n"
 job_url_line = (
