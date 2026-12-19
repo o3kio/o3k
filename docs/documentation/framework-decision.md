@@ -17,7 +17,9 @@ have been built or audited as a dependency tree yet.
 2. **MkDocs Material** — Markdown-first Python static-site generator (MkDocs
    with the Material for MkDocs theme; core themes/tools under permissive
    licenses) with built-in offline client-side search and a small configuration
-   surface. The paid/private Insiders features are out of scope.
+   surface. It lacks native multi-version support; versioned deployment relies
+   on a pinned external companion such as `mike`. The paid/private Insiders
+   features are out of scope.
 3. **mdBook** — MPL-2.0 Rust documentation generator producing a self-contained
    static book with built-in search and minimal dependencies.
 
@@ -25,15 +27,15 @@ have been built or audited as a dependency tree yet.
 
 Scale: 1 (weak/expensive) to 5 (strong/cheap for O3K's needs). Scores are
 qualitative planning judgments for this repository, not vendor benchmarks.
-All candidates must satisfy the hard requirements in §4; the weighted result
-only chooses the smallest suitable implementation.
+All candidates must satisfy the hard requirements in §4; the score only
+chooses the smallest suitable implementation.
 
 | Criterion | Docusaurus | MkDocs Material | mdBook | O3K fit notes |
 |---|---:|---:|---:|---|
 | Markdown / MDX | 5 | 4 | 4 | O3K needs structured Markdown, tables, code, and existing SVGs; React/MDX is not required. |
-| Versioned / static builds | 5 | 4 | 2 | Docusaurus has native versioning; MkDocs Material uses pinned `mike`-style version deployment; mdBook needs custom version-switcher glue. |
+| Versioned / static builds | 5 | 3 | 2 | Docusaurus has native versioning; MkDocs Material also lacks native multi-versioning and relies on a pinned external companion (`mike` or equivalent) for versioned deployment; mdBook needs custom version-switcher glue. |
 | Navigation / search | 4 | 5 | 3 | MkDocs Material has configurable nav and built-in offline search; Docusaurus local search needs an extra plugin; mdBook nav is book-shaped. |
-| Diagrams | 5 | 4 | 3 | Existing O3K SVGs work everywhere; Mermaid is built-in/plugin-supported in Docusaurus/Material, extra tooling for mdBook. |
+| Diagrams | 5 | 4 | 3 | Existing O3K SVGs work everywhere; Mermaid is built-in/plugin-supported in Docusaurus/Material (Material must vendor/pin runtime assets offline if used), extra tooling for mdBook. |
 | Code highlighting | 4 | 5 | 4 | All support highlighted code blocks; Material's build-time highlighting avoids a client-side highlighting dependency. |
 | Generated-reference integration | 5 | 4 | 3 | Deterministic pre-build Markdown generation fits all; MDX components help Docusaurus, while mdBook needs preprocessors/custom glue for richer reference pages. |
 | Deterministic CI / offline / no SaaS | 2 | 4 | 5 | Docusaurus brings a large Node dependency tree and default Algolia is SaaS (a local plugin is required); Material needs fonts/analytics disabled and Python versions pinned; mdBook is one small binary with built-in offline search. |
@@ -42,7 +44,7 @@ only chooses the smallest suitable implementation.
 | GitHub Pages / static hosting | 5 | 5 | 4 | All emit static files; mdBook needs care with base paths/site layout. |
 | Maintenance / supply-chain cost | 2 | 4 | 5 | Docusaurus has the largest runtime/dependency churn (Node/React/webpack/plugins); Material is moderate Python; mdBook is minimal Rust. |
 | Apache-2.0-compatible usage / licensing | 5 | 5 | 4 | MIT/BSD-style core usage is straightforward with notices preserved; MPL-2.0 mdBook is usable as a separate build tool but adds file-level notice/review overhead if modified or vendored. |
-| **Total (unweighted)** | **51** | **53** | **44** | Material leads narrowly on fit; mdBook loses on versioned builds/extension/accessibility. |
+| **Total (unweighted)** | **51** | **52** | **44** | Material leads narrowly (52 vs 51) on fit; mdBook loses on versioned builds/extension/accessibility. |
 
 ## Decision
 
@@ -55,9 +57,11 @@ Rationale:
   components.
 - Material is the smallest candidate that still meets the complete must-have
   set: offline client-side search, configurable persona-oriented navigation,
-  built-in code highlighting, static builds with versioned deployment via a
-  pinned companion tool, and straightforward Python pre-build generation for
-  references and LLM projections.
+  built-in code highlighting, static builds, straightforward Python pre-build
+  generation for references and LLM projections, and a well-established pinned
+  external companion (`mike` or equivalent) if versioned deployment is needed.
+  Material also lacks native multi-versioning; DOCS.1 must record the
+  companion's exact version and license if it is used.
 - It avoids the larger Node/React dependency and upgrade surface of Docusaurus,
   while mdBook lacks native versioned documentation and would require custom
   navigation/versioning/accessibility work that exceeds the tool's savings.
@@ -82,24 +86,29 @@ an explicit amendment/ADR discussion rather than silently switching frameworks.
 1. **Source of truth unchanged.** Build from the repository Markdown sources and
    existing authority collections. Do not copy normative text into a second
    editable docs tree, and do not move accepted ADR/SPEC/contract files.
-2. **Minimal pinned stack.** Use MkDocs plus Material core and an explicitly
-   pinned versioning tool if needed. Commit a lockfile with exact versions
-   (and hashes where supported), review licenses/notices, and avoid plugins
-   that duplicate existing link/classification checks. Do not use Insiders or
-   paid plugins.
+2. **Minimal pinned stack.** Use MkDocs plus Material core; if versioned
+   deployment is required, use an explicitly pinned external versioning
+   companion (for example `mike`) and record its exact version and license in
+   the lockfile/notice review. Commit a lockfile with exact versions (and
+   hashes where supported), review licenses/notices, and avoid plugins that
+   duplicate existing link/classification checks. Do not use Insiders or paid
+   plugins.
 3. **No SaaS / no remote runtime fetches.** Disable analytics, external comment
    systems, remote font/CDN loading (`font: false` or equivalent), and any
    remote search service. Search and navigation must work offline from the
-   static build. Build must succeed without network access once locked
-   dependencies are present.
+   static build. If Material Mermaid diagram support is enabled, vendor or pin
+   the Mermaid runtime and assets into the static build with no CDN/remote
+   fetch, or use pre-rendered SVG; diagrams must work offline. Build must
+   succeed without network access once locked dependencies are present.
 4. **Deterministic offline CI.** Pin the build runtime/dependencies, set a
    deterministic timezone/locale where relevant, use `mkdocs build --strict`,
    and verify two clean builds produce identical output or a deterministic
    digest manifest. Exclude build output from commits unless DOCS.5 explicitly
    commits a generated projection.
 5. **Persona navigation.** Configure the home/nav around the six journeys in
-   [audit.md](audit.md) and keep `docs/README.md` as the repository map. The
-   site must not become a second authority hierarchy.
+   [audit.md](audit.md) covering all required functional personas through the
+   explicit mappings there, and keep `docs/README.md` as the repository map.
+   The site must not become a second authority hierarchy.
 6. **Link and quality gates.** Keep
    `scripts/check-markdown-links.py` as the source-level check. Add a
    built-site link/anchor check and a11y/mobile smoke check (keyboard

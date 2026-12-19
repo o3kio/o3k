@@ -32,7 +32,10 @@ the DOCS.0 audit discoverable without creating another top-level hierarchy.
   selects MkDocs Material for DOCS.1 implementation; no site, dependency, or
   CI behavior is implemented by DOCS.0.
 - **Base:** `feat/944-docs-system-baseline`, based on the approved #1360
-  archive/map/link-classification work (`9e512f2a`).
+  archive/map/link-classification work (`9e512f2a`). Audit inventory counts and
+  observations are a baseline snapshot at `9e512f2a` (the DOCS.0 branch
+  currently totals 507/475 Markdown files repo-wide/under `docs/`) and will be
+  refreshed at rebase if #1355, #1264, or other docs branches merge first.
 - **Already delivered by #1360 (do not duplicate):**
   - historical relocation and provenance index in
     [`docs/archive/README.md`](../archive/README.md);
