@@ -9,7 +9,9 @@ Affected-services: compute, placement, governance
 > **Status note:** This ADR is Proposed and non-normative pending acceptance
 > through the repository ADR governance process. It does not amend
 > `contracts/execution-boundaries.md`, any accepted ADR, or any spec until
-> accepted.
+> accepted. Issue #1358 implementation and test work does not self-accept this
+> ADR; a human maintainer decision recorded through ADR-0154 and the ADR index
+> is still required before changing `Status:` to `Accepted`.
 
 Related: [ADR-0052](ADR-0052-libvirt-capability-resource-reporting.md),
 [ADR-0057](ADR-0057-libvirt-tap-interface-attachment.md),
@@ -147,20 +149,45 @@ definitions.
 
 ## Evidence and open gates
 
-Unit tests cover golden XML for default and explicit configuration, mode-scoped
-domain-capability parsing (including unusable/unknown models and unsupported
-modes), domain-capability fetch failure and scoped query arguments,
-start/executor fail-closed behavior, filtered capability advertisement, legacy
-and current PCI bridge bus derivation, multi-bridge capacity selection,
+Unit tests cover full golden domain XML for the default `host-model` plus
+latest versioned `pc-q35-*` selection and for explicit custom-model/pinned-q35
+and `host-passthrough` selections, mode-scoped domain-capability parsing
+(including unusable/unknown models and unsupported modes), domain-capability
+fetch failure and scoped query arguments, start/executor fail-closed behavior
+(including unsupported custom model), filtered capability advertisement,
+legacy and current PCI bridge bus derivation, multi-bridge capacity selection,
 single-quoted canonical XML slot scanning, quote-aware attribute tokenization
 and entity decoding with comment/CDATA/processing-instruction and
 spoof/malformed-XML rejection, malformed comments/PIs/declarations and tag
-spacing rejection, malformed PCI address and duplicate bridge rejection, and
-negative unsupported CPU-mode/model/machine-type cases. This ADR
-does **not** claim real-host guest-boot evidence. The issue remains open for
-the protected real-host gate: boot existing images (for example CirrOS and
-Ubuntu) on versioned q35, verify guest `/proc/cpuinfo` exposes host-model
-features, and confirm config-drive and serial console still work.
+spacing rejection, malformed PCI address and duplicate bridge rejection,
+full-field XML escaping/recovery for metadata, image/config-drive/console paths,
+and negative unsupported CPU-mode/model/machine-type cases.
+
+The protected real-libvirt gate is implemented as
+`scripts/real-libvirt-guest-abi-gate.sh` and wired into the existing
+protected workflow `.github/workflows/real-host-validation.yml` after the
+P13.4 disposable CirrOS inputs are prepared. It fails closed when tools or
+libvirt capabilities are missing, verifies `virsh dumpxml` for explicit
+`host-model` CPU, versioned `pc-q35-*` machine, `virtio-rng`, config-drive and
+serial/console devices, boots the guest, and requires guest `/proc/cpuinfo`
+host-model feature evidence plus config-drive and serial-console markers. Its
+mock-command self-tests cover happy-path CirrOS/Ubuntu branches and negative
+capability/CPU/config-drive/input failures; those self-tests are **not**
+real-host evidence. The exact invocation and cleanup contract are documented in
+`docs/real-libvirt-testing.md`.
+
+State of evidence:
+
+- Unit/golden/negative/self-test evidence: implemented and run in CI.
+- Real-host guest boot on versioned q35, guest `/proc/cpuinfo` host-model
+  features, config-drive, and serial console: **NOT_RUN** (the protected
+  workflow run and Wave 3 real-host execution have not happened in this
+  change; no result is fabricated).
+- ADR acceptance: **blocked on human maintainer governance decision**
+  (ADR-0154 / `docs/adr/README.md`); remain `Proposed` and non-normative.
+
+This ADR does **not** claim real-host guest-boot evidence, live migration,
+NUMA pinning, hugepages, or PCI/GPU passthrough.
 
 ## Sources
 

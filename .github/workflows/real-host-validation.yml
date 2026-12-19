@@ -108,6 +108,7 @@ jobs:
             "$workspace/target" \
             "$workspace/target/real-host-workflow-artifacts" \
             "$workspace/target/lvm-real-guest-artifacts" \
+            "$workspace/target/libvirt-abi-guest-artifacts" \
             "$workspace/target/debug" \
             "$workspace/target/release"; do
             repair_tree "$checkout_path"
@@ -477,6 +478,23 @@ jobs:
           --preserve-env=PATH,CARGO_HOME,GITHUB_WORKSPACE,GITHUB_RUN_ID,O3K_LVM_RUN_ID,O3K_LVM_STATE_BASE,O3K_LVM_VOLUME_GROUP,O3K_LVM_THIN_POOL,O3K_LVM_PROVIDER_NAMESPACE,O3K_LVM_GUEST_IMAGE_PATH,O3K_LVM_GUEST_SSH_PRIVATE_KEY,O3K_LVM_GUEST_SSH_USER
           bash scripts/real-lvm-guest-gate.sh
 
+      - name: Run real-libvirt guest CPU and q35 ABI gate
+        id: libvirt_abi_guest
+        if: steps.storage_guest_inputs.outcome == 'success'
+        env:
+          O3K_LIBVIRT_ABI_RUN_ID: ${{ github.run_id }}
+          O3K_LIBVIRT_ABI_IMAGE_KIND: cirros
+          O3K_LIBVIRT_ABI_STATE_BASE: /var/lib/o3k-libvirt-abi-testlab
+          O3K_LIBVIRT_ABI_ARTIFACT_DIR: target/libvirt-abi-guest-artifacts
+        run: >-
+          sudo -n
+          --preserve-env=PATH,CARGO_HOME,GITHUB_WORKSPACE,GITHUB_RUN_ID,O3K_LIBVIRT_ABI_RUN_ID,O3K_LIBVIRT_ABI_IMAGE_KIND,O3K_LIBVIRT_ABI_STATE_BASE,O3K_LIBVIRT_ABI_ARTIFACT_DIR
+          env
+          O3K_LIBVIRT_ABI_IMAGE_PATH="${O3K_LVM_GUEST_IMAGE_PATH}"
+          O3K_LIBVIRT_ABI_SSH_PRIVATE_KEY="${O3K_LVM_GUEST_SSH_PRIVATE_KEY}"
+          O3K_LIBVIRT_ABI_SSH_USER="${O3K_LVM_GUEST_SSH_USER}"
+          bash scripts/real-libvirt-guest-abi-gate.sh
+
       - name: Verify all P13.4 protected storage gates ran
         if: always() && env.PP5_LANE != 'harness-microgate'
         env:
@@ -536,6 +554,18 @@ jobs:
           O3K_LVM_RUN_ID: ${{ github.run_id }}
           O3K_LVM_STATE_BASE: /var/lib/o3k-lvm-testlab
         run: sudo -n --preserve-env=GITHUB_WORKSPACE,GITHUB_RUN_ID,O3K_LVM_RUN_ID,O3K_LVM_STATE_BASE bash scripts/real-lvm-guest-gate.sh cleanup
+
+      - name: Clean up real-libvirt guest ABI state
+        if: always() && steps.storage_guest_inputs.outcome == 'success'
+        env:
+          O3K_LIBVIRT_ABI_RUN_ID: ${{ github.run_id }}
+          O3K_LIBVIRT_ABI_IMAGE_KIND: cirros
+          O3K_LIBVIRT_ABI_STATE_BASE: /var/lib/o3k-libvirt-abi-testlab
+          O3K_LIBVIRT_ABI_ARTIFACT_DIR: target/libvirt-abi-guest-artifacts
+        run: >-
+          sudo -n
+          --preserve-env=GITHUB_WORKSPACE,GITHUB_RUN_ID,O3K_LIBVIRT_ABI_RUN_ID,O3K_LIBVIRT_ABI_IMAGE_KIND,O3K_LIBVIRT_ABI_STATE_BASE,O3K_LIBVIRT_ABI_ARTIFACT_DIR
+          bash scripts/real-libvirt-guest-abi-gate.sh cleanup
 
       - name: Tear down disposable P13.4 LVM profile
         if: always() && env.PP5_LANE != 'harness-microgate'
@@ -1144,6 +1174,7 @@ jobs:
             target/real-host-workflow-artifacts/p13-4-volume-trace.jsonl
             target/real-host-workflow-artifacts/p13-4-storage-evidence.json
             target/lvm-real-guest-artifacts/lvm-real-guest-result.json
+            target/libvirt-abi-guest-artifacts/libvirt-abi-cirros-result.json
             target/real-host-workflow-artifacts/agent-inspect-resource-id
             target/real-host-workflow-artifacts/create-diagnostics.log
             target/real-host-workflow-artifacts/console-boundary-diagnostics.log
