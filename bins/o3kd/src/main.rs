@@ -287,18 +287,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Some(task) => task,
                 None => return std::future::pending::<Result<(), std::io::Error>>().await,
             };
-            let result = task.await;
-            if *metrics_shutdown_observer.borrow() {
-                return std::future::pending::<Result<(), std::io::Error>>().await;
-            }
-            match result {
-                Ok(Ok(())) => Err(std::io::Error::other(
-                    "metrics listener stopped unexpectedly",
-                )),
-                Ok(Err(error)) => Err(error),
+            let exit = match task.await {
+                Ok(result) => result,
                 Err(error) => Err(std::io::Error::other(format!(
                     "metrics listener task failed: {error}"
                 ))),
+            };
+            match metrics_listener_exit_result(exit, *metrics_shutdown_observer.borrow()) {
+                Some(result) => result,
+                None => std::future::pending::<Result<(), std::io::Error>>().await,
             }
         } => {
             if let Err(error) = &metrics_result {
@@ -465,6 +462,25 @@ fn plaintext_listener_requires_loopback(
     api_tls_enabled || remote_enrollment_enabled
 }
 
+/// Classifies the metrics listener task outcome. A clean or errored stop after
+/// daemon shutdown was requested is expected and waits for the serve branch;
+/// any early return or listener failure before shutdown ends `o3kd` with an
+/// error and is logged by the select branch.
+fn metrics_listener_exit_result(
+    exit: Result<(), std::io::Error>,
+    shutdown_observed: bool,
+) -> Option<Result<(), std::io::Error>> {
+    if shutdown_observed {
+        return None;
+    }
+    Some(match exit {
+        Ok(()) => Err(std::io::Error::other(
+            "metrics listener stopped unexpectedly",
+        )),
+        Err(error) => Err(error),
+    })
+}
+
 /// Ordinary daemon exit must remain available for adapters that cannot prove
 /// backup quiescence. The drain API itself still returns an error and never
 /// supplies a proof for them; its failed-drain guard retains exclusion until
@@ -489,7 +505,7 @@ fn drain_result_for_normal_exit(
 
 #[cfg(test)]
 mod tests {
-    use super::{api_tls, drain_result_for_normal_exit};
+    use super::{api_tls, drain_result_for_normal_exit, metrics_listener_exit_result};
 
     #[test]
     fn remote_enrollment_requires_loopback_plaintext_api_without_api_tls()
@@ -571,6 +587,41 @@ mod tests {
                 Err(std::io::Error::other("writer remains active").into())
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn metrics_listener_early_stop_or_error_before_shutdown_fails_daemon() {
+        let early_stop = metrics_listener_exit_result(Ok(()), false)
+            .and_then(Result::err)
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(
+            early_stop.contains("metrics listener stopped unexpectedly"),
+            "early metrics listener return must fail the daemon: {early_stop}"
+        );
+        assert!(
+            metrics_listener_exit_result(
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "listener failed"
+                )),
+                false,
+            )
+            .is_some_and(|result| result
+                .is_err_and(|error| { error.kind() == std::io::ErrorKind::BrokenPipe }))
+        );
+    }
+
+    #[test]
+    fn metrics_listener_stop_after_shutdown_is_not_a_daemon_failure() {
+        assert!(metrics_listener_exit_result(Ok(()), true).is_none());
+        assert!(
+            metrics_listener_exit_result(
+                Err(std::io::Error::other("listener closed during shutdown")),
+                true,
+            )
+            .is_none()
         );
     }
 }

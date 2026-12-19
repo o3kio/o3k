@@ -23,7 +23,7 @@ datacenter, SLO, or release-footprint evidence.
 
 All commands were run from the issue worktree on branch
 `feat/1355-o3kd-metrics`, based on commit
-`ba6726a5920280a06aebe46bebf586ede3d4475c`:
+`125527a2348ad629cda40e546a9498f1cbc91780`:
 
 ```bash
 cargo fmt --all -- --check
@@ -37,6 +37,7 @@ CARGO_BUILD_JOBS=2 cargo test -p o3k-api --lib --all-features http_metrics
 CARGO_BUILD_JOBS=2 cargo test -p o3k-store --lib operation_state_counts
 CARGO_BUILD_JOBS=2 cargo test -p o3k-compute --lib --all-features metrics_lag
 CARGO_BUILD_JOBS=2 cargo test -p o3k-compute-bin --all-features compute_metrics_reports
+CARGO_BUILD_JOBS=2 cargo test -p o3kd --bin o3kd metrics_listener
 CARGO_BUILD_JOBS=2 cargo test -p o3kd --lib --all-features storage_fence_metrics
 CARGO_BUILD_JOBS=2 cargo test -p o3kd --lib --all-features synchronous_renewal_errors_record
 CARGO_BUILD_JOBS=2 cargo test -p o3kd --lib --all-features operation_state_sampler_retains
@@ -45,12 +46,14 @@ CARGO_BUILD_JOBS=2 cargo test -p o3kd --test bounded_metrics_process
 
 Observed results:
 
-- `o3k-metrics`: 7 passed; series-cap dropping, Prometheus HELP/TYPE/histogram
+- `o3k-metrics`: 8 passed; series-cap dropping, Prometheus HELP/TYPE/histogram
   cumulative buckets, label escaping/scrubbing, invalid/duplicate label-name
-  dropping, non-resetting reconciler re-initialization, and lease/fencing/guard/
-  sampler helpers.
+  dropping, non-resetting reconciler re-initialization, lease/fencing/guard/
+  sampler helpers, and a concurrent test proving `set_gauge_and_render` returns
+  a rendered snapshot matching its own single-lock update.
 - `o3k-config`: 32 passed; `metrics_listen_addr` is disabled by default, accepts
-  loopback via file/env/CLI, enforces file < env < CLI precedence, and rejects
+  loopback via file/env/CLI using a unique temporary directory with automatic
+  cleanup, enforces file < env < CLI precedence, and rejects
   non-loopback/invalid addresses.
 - `o3k-api`: route-template/secret-redaction test passed; raw paths and bearer
   secrets are not exported and unmatched requests use the fixed `unmatched`
@@ -60,14 +63,19 @@ Observed results:
   zero lag rather than the full interval, and an overrun tick reports accumulated
   lateness from the scheduled deadline.
 - `o3k-compute-bin`: readiness metrics test passed; the long-lived bounded
-  registry reports `o3k_compute_ready` 1/0 with HELP/TYPE and one stable series.
+  registry reports `o3k_compute_ready` 1/0 with HELP/TYPE and one stable series
+  using the single-lock update-and-render helper.
+- `o3kd` main unit tests passed for metrics-listener exit classification: an
+  early clean return or listener error before shutdown is a daemon error, while
+  a stop after shutdown is ignored.
 - `o3kd` storage fence metrics test passed; acquisition and stale-epoch fencing
   rejection labels were observed, while local quiescing/release-unconfirmed
   causes are counted in `o3k_lease_guard_rejections_total`, not the fencing
   family.
 - `o3kd` synchronous renewal-error test passed for both agent-control and
   fabric-reconciliation `assert_current` failure paths, recording lease-loss and
-  fencing-rejection labels.
+  lease-guard rejection labels; transport/store renewal errors are not counted
+  as proven fencing rejections.
 - `o3kd` operation-state sampler test passed; a store error retained the last
   successful operation gauges and incremented
   `o3k_metrics_sampler_errors_total` instead of fabricating zeros.
@@ -84,7 +92,7 @@ Observed results:
 
 ## Local footprint measurement (development build only)
 
-- Source base: `ba6726a5920280a06aebe46bebf586ede3d4475c` plus this issue
+- Source base: `125527a2348ad629cda40e546a9498f1cbc91780` plus this issue
   worktree.
 - Toolchain: `rustc 1.97.1 (8bab26f4f 2026-07-14)` / `cargo 1.97.1
   (c980f4866 2026-06-30)`.

@@ -1335,11 +1335,8 @@ mod tests {
     #[test]
     fn metrics_listener_supports_file_and_file_env_cli_precedence()
     -> Result<(), Box<dyn std::error::Error>> {
-        let path = PathBuf::from(format!(
-            "/tmp/o3k-config-metrics-{}-{}.toml",
-            std::process::id(),
-            1
-        ));
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("metrics.toml");
         fs::write(&path, "metrics_listen_addr = '127.0.0.1:9101'\n")?;
         let from_file = Config::from_sources(
             [
@@ -1384,7 +1381,6 @@ mod tests {
                 .map(|address| address.to_string()),
             Some("127.0.0.1:9103".to_owned())
         );
-        fs::remove_file(path)?;
         Ok(())
     }
 

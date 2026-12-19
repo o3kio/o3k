@@ -61,7 +61,7 @@ All labels are exact; no additional labels are permitted.
 | `o3k_lease_acquisitions_total` | counter | `service`, `kind`, `outcome` | Work-lease acquisition attempts; `outcome` is `acquired`, `busy`, or `error` |
 | `o3k_lease_losses_total` | counter | `service`, `kind`, `reason` | Observed lease loss, failed renewal, or failed/unconfirmed release; fixed bounded reason tokens |
 | `o3k_fencing_rejections_total` | counter | `service`, `kind`, `reason` | Operations rejected because the controller/workflow fence was not current (for example stale epoch, leasing conflict, renewal rejection); fixed bounded reason tokens |
-| `o3k_lease_guard_rejections_total` | counter | `service`, `kind`, `reason` | Operations rejected locally by a bounded lease guard before mutation for non-fence causes such as quiescence, in-use attempt, unavailable execution lock, renewal task failure, or unconfirmed release; fixed bounded reason tokens |
+| `o3k_lease_guard_rejections_total` | counter | `service`, `kind`, `reason` | Operations rejected locally by a bounded lease guard before mutation for non-fence causes such as quiescence, in-use attempt, unavailable execution lock, renewal task failure, synchronous renewal transport/store failure, or unconfirmed release; fixed bounded reason tokens |
 | `o3k_metrics_sampler_errors_total` | counter | `service`, `sampler` | Failed bounded metrics samples; on failure the sampler retains the last successful gauge values instead of exporting fabricated zeros |
 | `o3k_db_pool_connections` | gauge | `service`, `backend`, `state` | Connection-pool connections; `backend` is `sqlite` or `postgresql`; `state` is `total` or `idle` |
 | `o3k_db_probe_duration_seconds` | histogram | `service`, `backend` | Bounded database readiness probe duration using fixed buckets `0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5` |
@@ -102,8 +102,12 @@ Buckets are cumulative Prometheus histogram buckets with `_bucket{le=...}`,
    counters cover stale fence/epoch or rejected renewal conditions; local
    non-fence guard causes (quiescence, in-use attempt, lock unavailability,
    renewal-task failure, unconfirmed release) use the lease-guard family
-   instead. Instrumentation is best-effort and bounded; an absent observation
-   means no instrumented event occurred, not proof of absence of an event.
+   instead. A synchronous renewal answering `Ok(false)` reports a proven fence
+   rejection (`renewal_rejected`), while a transport/store `Err` is an uncertain
+   lease loss recorded in `o3k_lease_losses_total` plus the lease-guard family
+   (`renewal_failed`), not a proven fencing rejection. Instrumentation is
+   best-effort and bounded; an absent observation means no instrumented event
+   occurred, not proof of absence of an event.
 5. Database pool counts and a bounded readiness probe duration/failure count
    sampled by `o3kd` using the durable store readiness check. Pool counts never
    include connection strings or database identity.

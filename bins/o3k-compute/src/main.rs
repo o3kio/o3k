@@ -433,13 +433,12 @@ async fn readiness(State(state): State<HealthState>) -> impl IntoResponse {
 }
 
 fn render_compute_metrics(metrics: &o3k_metrics::Metrics, ready: bool) -> String {
-    metrics.set_gauge(
+    metrics.set_gauge_and_render(
         "o3k_compute_ready",
         "Whether the compute execution runtime is locally ready (1) or not (0).",
         if ready { 1.0 } else { 0.0 },
         &[("service", "o3k-compute")],
-    );
-    metrics.render()
+    )
 }
 
 async fn metrics(State(state): State<HealthState>) -> impl IntoResponse {

@@ -509,6 +509,12 @@ impl NetworkLeaseTaskRegistry {
         }
     }
 
+    fn record_lease_guard_rejection(&self, kind: &'static str, reason: &'static str) {
+        if let Some(metrics) = &self.metrics {
+            metrics.record_lease_guard_rejection("o3kd", kind, reason);
+        }
+    }
+
     fn admit(&self) -> Result<NetworkLeaseAdmission, String> {
         let closed = self
             .admission_closed
@@ -738,7 +744,7 @@ impl AgentControlLeaseGuard {
                 self.tasks
                     .record_lease_loss("agent_control", "assert_renewal_failed");
                 self.tasks
-                    .record_fencing_rejection("agent_control", "renewal_failed");
+                    .record_lease_guard_rejection("agent_control", "renewal_failed");
                 Err(o3k_network::NetworkDispatchError::Unavailable)
             }
         }
@@ -923,7 +929,7 @@ impl RealmReconciliationLease {
                 self.tasks
                     .record_lease_loss("fabric_reconciliation", "assert_renewal_failed");
                 self.tasks
-                    .record_fencing_rejection("fabric_reconciliation", "renewal_failed");
+                    .record_lease_guard_rejection("fabric_reconciliation", "renewal_failed");
                 return Err(format!(
                     "Fabric realm reconciliation lease renewal failed: {error}"
                 ));
@@ -1057,7 +1063,7 @@ mod network_lease_drain_tests {
     }
 
     #[tokio::test]
-    async fn synchronous_renewal_errors_record_lease_loss_and_fencing_metrics()
+    async fn synchronous_renewal_errors_record_lease_loss_and_guard_metrics()
     -> Result<(), Box<dyn std::error::Error>> {
         use std::sync::atomic::Ordering;
         let metrics = o3k_metrics::Metrics::new();
@@ -1074,9 +1080,15 @@ mod network_lease_drain_tests {
         );
         assert!(
             rendered.contains(
-                "o3k_fencing_rejections_total{kind=\"agent_control\",reason=\"renewal_failed\",service=\"o3kd\"} 1"
+                "o3k_lease_guard_rejections_total{kind=\"agent_control\",reason=\"renewal_failed\",service=\"o3kd\"} 1"
             ),
-            "missing agent-control renewal fencing rejection: {rendered}"
+            "missing agent-control renewal guard rejection: {rendered}"
+        );
+        assert!(
+            !rendered.contains(
+                "o3k_fencing_rejections_total{kind=\"agent_control\",reason=\"renewal_failed\",service=\"o3kd\"}"
+            ),
+            "transport/store renewal failure must not be counted as a proven fence rejection: {rendered}"
         );
         drop(coordination);
         drop(guard);
@@ -1114,9 +1126,15 @@ mod network_lease_drain_tests {
         );
         assert!(
             rendered.contains(
-                "o3k_fencing_rejections_total{kind=\"fabric_reconciliation\",reason=\"renewal_failed\",service=\"o3kd\"} 1"
+                "o3k_lease_guard_rejections_total{kind=\"fabric_reconciliation\",reason=\"renewal_failed\",service=\"o3kd\"} 1"
             ),
-            "missing fabric renewal fencing rejection: {rendered}"
+            "missing fabric renewal guard rejection: {rendered}"
+        );
+        assert!(
+            !rendered.contains(
+                "o3k_fencing_rejections_total{kind=\"fabric_reconciliation\",reason=\"renewal_failed\",service=\"o3kd\"}"
+            ),
+            "transport/store renewal failure must not be counted as a proven fence rejection: {rendered}"
         );
         drop(coordination);
         drop(lease);

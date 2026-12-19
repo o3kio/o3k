@@ -612,10 +612,44 @@ impl Metrics {
         );
     }
 
+    /// Sets a gauge and renders the registry in one lock critical section so
+    /// concurrent scrapes cannot observe a different value than this update.
+    /// Invalid labels still drop the observation and render the existing state.
+    #[must_use]
+    pub fn set_gauge_and_render(
+        &self,
+        name: &'static str,
+        help: &'static str,
+        value: f64,
+        labels: &[(&'static str, &str)],
+    ) -> String {
+        let normalized = Self::normalize_labels(labels);
+        let mut inner = self.lock_inner();
+        let Some(labels) = normalized else {
+            self.reject_invalid_observation();
+            return self.render_inner(&inner);
+        };
+        let def = FamilyDef {
+            help,
+            kind: MetricKind::Gauge,
+            buckets: &[],
+        };
+        Self::ensure_definition(&mut inner, name, def);
+        if let Some(family) = self.allow_new_series(&mut inner, name, &labels) {
+            let value = if value.is_finite() { value } else { 0.0 };
+            family.insert(labels, SeriesValue::Gauge(value));
+        }
+        self.render_inner(&inner)
+    }
+
     /// Renders deterministic Prometheus text exposition format 0.0.4.
     #[must_use]
     pub fn render(&self) -> String {
         let inner = self.lock_inner();
+        self.render_inner(&inner)
+    }
+
+    fn render_inner(&self, inner: &Inner) -> String {
         let mut output = String::new();
         for (name, def) in &inner.defs {
             if name == DROPPED_METRIC {
@@ -929,6 +963,33 @@ mod tests {
         assert!(!rendered.contains("bad-name"));
         assert!(!rendered.contains("duplicate"));
         assert!(rendered.contains(&format!("{DROPPED_METRIC} 5")));
+    }
+
+    #[test]
+    fn set_gauge_and_render_returns_matching_snapshot_under_concurrency() {
+        let metrics = Metrics::with_max_series(4);
+        std::thread::scope(|scope| {
+            for writer in 0..4 {
+                let metrics = &metrics;
+                scope.spawn(move || {
+                    for tick in 0..64 {
+                        let value = (writer * 1000 + tick + 1) as f64;
+                        let rendered = metrics.set_gauge_and_render(
+                            "o3k_test_gauge",
+                            "Test gauge.",
+                            value,
+                            &[("service", "o3k-compute")],
+                        );
+                        let expected = format!("o3k_test_gauge{{service=\"o3k-compute\"}} {value}");
+                        assert!(
+                            rendered.contains(&expected),
+                            "rendered readiness value did not match its snapshot: {rendered}"
+                        );
+                    }
+                });
+            }
+        });
+        assert_eq!(metrics.series_count(), 1);
     }
 
     #[test]
