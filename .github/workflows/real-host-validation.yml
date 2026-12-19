@@ -108,6 +108,7 @@ jobs:
             "$workspace/target" \
             "$workspace/target/real-host-workflow-artifacts" \
             "$workspace/target/lvm-real-guest-artifacts" \
+            "$workspace/target/libvirt-abi-guest-artifacts" \
             "$workspace/target/debug" \
             "$workspace/target/release"; do
             repair_tree "$checkout_path"
@@ -325,6 +326,8 @@ jobs:
           test "$(sha256sum "${O3K_P13_PROVIDER_BINARY}" | awk '{print $1}')" = \
             "2840ef5e25598f85591cf984825a8a19b9de498782cfe253e6d3e78740fbd5dc"
           cargo build --locked --bin o3kd
+          cargo build --locked -p o3k-libvirt --example guest-abi-domain
+          test -x target/debug/examples/guest-abi-domain
 
       - name: Pre-run host and trust guard
         id: guard
@@ -445,20 +448,31 @@ jobs:
         env:
           CIRROS_IMAGE_URL: https://download.cirros-cloud.net/0.6.3/cirros-0.6.3-x86_64-disk.img
           CIRROS_IMAGE_SHA256: 7d6355852aeb6dbcd191bcda7cd74f1536cfe5cbf8a10495a7283a8396e4b75b
+          UBUNTU_IMAGE_URL: https://cloud-images.ubuntu.com/releases/releases/noble/release-20260911/ubuntu-24.04-server-cloudimg-amd64.img
+          UBUNTU_IMAGE_SHA256: 612b2c0cc1bc413a6cb8c38fd611794caf0f2b436c50013d8b3794db12ad7354
         run: |
           set -euo pipefail
           slug="$(printf '%s' "${GITHUB_RUN_ID}" | tr -cd '[:alnum:]' | head -c 16)"
           image="${RUNNER_TEMP}/o3k-p13-4-cirros-${slug}.img"
+          ubuntu_image="${RUNNER_TEMP}/o3k-p13-4-ubuntu-${slug}.img"
           key="${RUNNER_TEMP}/o3k-p13-4-guest-${slug}.key"
+          test ! -e "${image}" && test ! -L "${image}"
+          test ! -e "${ubuntu_image}" && test ! -L "${ubuntu_image}"
+          test ! -e "${key}" && test ! -L "${key}"
           curl --fail --location --retry 3 --connect-timeout 15 --max-time 300 \
             --proto '=https' --tlsv1.2 --output "${image}" "${CIRROS_IMAGE_URL}"
           printf '%s  %s\n' "${CIRROS_IMAGE_SHA256}" "${image}" \
             | sha256sum --check --strict --status
+          curl --fail --location --retry 3 --connect-timeout 15 --max-time 900 \
+            --proto '=https' --tlsv1.2 --output "${ubuntu_image}" "${UBUNTU_IMAGE_URL}"
+          printf '%s  %s\n' "${UBUNTU_IMAGE_SHA256}" "${ubuntu_image}" \
+            | sha256sum --check --strict --status
           ssh-keygen -q -t ed25519 -N '' -f "${key}"
-          chmod 0644 "${image}"
+          chmod 0644 "${image}" "${ubuntu_image}"
           chmod 0600 "${key}"
           {
             printf 'O3K_LVM_GUEST_IMAGE_PATH=%s\n' "${image}"
+            printf 'O3K_LIBVIRT_ABI_UBUNTU_IMAGE_PATH=%s\n' "${ubuntu_image}"
             printf 'O3K_LVM_GUEST_SSH_PRIVATE_KEY=%s\n' "${key}"
             printf 'O3K_LVM_GUEST_SSH_USER=cirros\n'
           } >>"${GITHUB_ENV}"
@@ -477,6 +491,50 @@ jobs:
           --preserve-env=PATH,CARGO_HOME,GITHUB_WORKSPACE,GITHUB_RUN_ID,O3K_LVM_RUN_ID,O3K_LVM_STATE_BASE,O3K_LVM_VOLUME_GROUP,O3K_LVM_THIN_POOL,O3K_LVM_PROVIDER_NAMESPACE,O3K_LVM_GUEST_IMAGE_PATH,O3K_LVM_GUEST_SSH_PRIVATE_KEY,O3K_LVM_GUEST_SSH_USER
           bash scripts/real-lvm-guest-gate.sh
 
+      - name: Run real-libvirt guest CPU and q35 ABI gate
+        id: libvirt_abi_guest
+        if: steps.storage_guest_inputs.outcome == 'success' && steps.storage_tools.outcome == 'success'
+        env:
+          O3K_LIBVIRT_ABI_RUN_ID: ${{ github.run_id }}
+          O3K_LIBVIRT_ABI_RUN_ATTEMPT: ${{ github.run_attempt }}
+          O3K_LIBVIRT_ABI_SOURCE_SHA: ${{ inputs.target_sha || github.sha }}
+          O3K_LIBVIRT_ABI_IMAGE_KIND: cirros
+          O3K_LIBVIRT_ABI_STATE_BASE: /var/lib/o3k-libvirt-abi-testlab
+          O3K_LIBVIRT_ABI_ARTIFACT_DIR: target/libvirt-abi-guest-artifacts
+        run: >-
+          sudo -n
+          --preserve-env=PATH,CARGO_HOME,GITHUB_WORKSPACE,GITHUB_RUN_ID,O3K_LIBVIRT_ABI_RUN_ID,O3K_LIBVIRT_ABI_IMAGE_KIND,O3K_LIBVIRT_ABI_STATE_BASE,O3K_LIBVIRT_ABI_ARTIFACT_DIR
+          env
+          O3K_LIBVIRT_ABI_RUN_ATTEMPT="${O3K_LIBVIRT_ABI_RUN_ATTEMPT}"
+          O3K_LIBVIRT_ABI_SOURCE_SHA="${O3K_LIBVIRT_ABI_SOURCE_SHA}"
+          O3K_LIBVIRT_ABI_DOMAIN_HELPER="${GITHUB_WORKSPACE}/target/debug/examples/guest-abi-domain"
+          O3K_LIBVIRT_ABI_IMAGE_PATH="${O3K_LVM_GUEST_IMAGE_PATH}"
+          O3K_LIBVIRT_ABI_SSH_PRIVATE_KEY="${O3K_LVM_GUEST_SSH_PRIVATE_KEY}"
+          O3K_LIBVIRT_ABI_SSH_USER="${O3K_LVM_GUEST_SSH_USER}"
+          bash scripts/real-libvirt-guest-abi-gate.sh
+
+      - name: Run real-libvirt Ubuntu q35 guest ABI gate
+        id: libvirt_abi_guest_ubuntu
+        if: steps.storage_guest_inputs.outcome == 'success' && steps.storage_tools.outcome == 'success'
+        env:
+          O3K_LIBVIRT_ABI_RUN_ID: ${{ github.run_id }}
+          O3K_LIBVIRT_ABI_RUN_ATTEMPT: ${{ github.run_attempt }}
+          O3K_LIBVIRT_ABI_SOURCE_SHA: ${{ inputs.target_sha || github.sha }}
+          O3K_LIBVIRT_ABI_IMAGE_KIND: ubuntu
+          O3K_LIBVIRT_ABI_STATE_BASE: /var/lib/o3k-libvirt-abi-testlab
+          O3K_LIBVIRT_ABI_ARTIFACT_DIR: target/libvirt-abi-guest-artifacts
+        run: >-
+          sudo -n
+          --preserve-env=PATH,CARGO_HOME,GITHUB_WORKSPACE,GITHUB_RUN_ID,O3K_LIBVIRT_ABI_RUN_ID,O3K_LIBVIRT_ABI_IMAGE_KIND,O3K_LIBVIRT_ABI_STATE_BASE,O3K_LIBVIRT_ABI_ARTIFACT_DIR
+          env
+          O3K_LIBVIRT_ABI_RUN_ATTEMPT="${O3K_LIBVIRT_ABI_RUN_ATTEMPT}"
+          O3K_LIBVIRT_ABI_SOURCE_SHA="${O3K_LIBVIRT_ABI_SOURCE_SHA}"
+          O3K_LIBVIRT_ABI_DOMAIN_HELPER="${GITHUB_WORKSPACE}/target/debug/examples/guest-abi-domain"
+          O3K_LIBVIRT_ABI_IMAGE_PATH="${O3K_LIBVIRT_ABI_UBUNTU_IMAGE_PATH}"
+          O3K_LIBVIRT_ABI_SSH_PRIVATE_KEY="${O3K_LVM_GUEST_SSH_PRIVATE_KEY}"
+          O3K_LIBVIRT_ABI_SSH_USER=ubuntu
+          bash scripts/real-libvirt-guest-abi-gate.sh
+
       - name: Verify all P13.4 protected storage gates ran
         if: always() && env.PP5_LANE != 'harness-microgate'
         env:
@@ -488,12 +546,14 @@ jobs:
           RECOVERY_OUTCOME: ${{ steps.storage_recovery.outcome }}
           POSTGRES_OUTCOME: ${{ steps.storage_postgres.outcome }}
           GUEST_OUTCOME: ${{ steps.storage_guest.outcome }}
+          LIBVIRT_ABI_OUTCOME: ${{ steps.libvirt_abi_guest.outcome }}
+          LIBVIRT_ABI_UBUNTU_OUTCOME: ${{ steps.libvirt_abi_guest_ubuntu.outcome }}
         run: |
           set -euo pipefail
           test "${GUARD_OUTCOME}" = success
           for outcome in "${TOOLS_OUTCOME}" "${LVM_OUTCOME}" "${VOLUME_OUTCOME}" \
             "${ATTACHMENT_OUTCOME}" "${RECOVERY_OUTCOME}" "${POSTGRES_OUTCOME}" \
-            "${GUEST_OUTCOME}"; do
+            "${GUEST_OUTCOME}" "${LIBVIRT_ABI_OUTCOME}" "${LIBVIRT_ABI_UBUNTU_OUTCOME}"; do
             test "${outcome}" = success
           done
 
@@ -506,6 +566,8 @@ jobs:
           RECOVERY_OUTCOME: ${{ steps.storage_recovery.outcome || 'skipped' }}
           POSTGRES_OUTCOME: ${{ steps.storage_postgres.outcome || 'skipped' }}
           GUEST_OUTCOME: ${{ steps.storage_guest.outcome || 'skipped' }}
+          LIBVIRT_ABI_OUTCOME: ${{ steps.libvirt_abi_guest.outcome || 'skipped' }}
+          LIBVIRT_ABI_UBUNTU_OUTCOME: ${{ steps.libvirt_abi_guest_ubuntu.outcome || 'skipped' }}
         run: |
           set -euo pipefail
           mkdir -p target/real-host-workflow-artifacts
@@ -525,6 +587,8 @@ jobs:
               "storage_recovery_fencing": os.environ["RECOVERY_OUTCOME"],
               "postgresql": os.environ["POSTGRES_OUTCOME"],
               "real_lvm_libvirt_guest": os.environ["GUEST_OUTCOME"],
+              "real_libvirt_guest_abi": os.environ["LIBVIRT_ABI_OUTCOME"],
+              "real_libvirt_ubuntu_guest_abi": os.environ["LIBVIRT_ABI_UBUNTU_OUTCOME"],
               "leak_check": "covered-by-real-host-post-run-guard",
           }
           pathlib.Path(sys.argv[1]).write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -536,6 +600,102 @@ jobs:
           O3K_LVM_RUN_ID: ${{ github.run_id }}
           O3K_LVM_STATE_BASE: /var/lib/o3k-lvm-testlab
         run: sudo -n --preserve-env=GITHUB_WORKSPACE,GITHUB_RUN_ID,O3K_LVM_RUN_ID,O3K_LVM_STATE_BASE bash scripts/real-lvm-guest-gate.sh cleanup
+
+      - name: Clean up real-libvirt guest ABI state
+        if: always() && steps.storage_guest_inputs.outcome == 'success'
+        env:
+          O3K_LIBVIRT_ABI_RUN_ID: ${{ github.run_id }}
+          O3K_LIBVIRT_ABI_RUN_ATTEMPT: ${{ github.run_attempt }}
+          O3K_LIBVIRT_ABI_SOURCE_SHA: ${{ inputs.target_sha || github.sha }}
+          O3K_LIBVIRT_ABI_IMAGE_KIND: cirros
+          O3K_LIBVIRT_ABI_STATE_BASE: /var/lib/o3k-libvirt-abi-testlab
+          O3K_LIBVIRT_ABI_ARTIFACT_DIR: target/libvirt-abi-guest-artifacts
+        run: >-
+          sudo -n
+          --preserve-env=GITHUB_WORKSPACE,GITHUB_RUN_ID,O3K_LIBVIRT_ABI_RUN_ID,O3K_LIBVIRT_ABI_IMAGE_KIND,O3K_LIBVIRT_ABI_STATE_BASE,O3K_LIBVIRT_ABI_ARTIFACT_DIR
+          env
+          O3K_LIBVIRT_ABI_RUN_ATTEMPT="${O3K_LIBVIRT_ABI_RUN_ATTEMPT}"
+          O3K_LIBVIRT_ABI_SOURCE_SHA="${O3K_LIBVIRT_ABI_SOURCE_SHA}"
+          O3K_LIBVIRT_ABI_DOMAIN_HELPER="${GITHUB_WORKSPACE}/target/debug/examples/guest-abi-domain"
+          bash scripts/real-libvirt-guest-abi-gate.sh cleanup
+
+      - name: Clean up real-libvirt Ubuntu guest ABI state
+        if: always() && steps.storage_guest_inputs.outcome == 'success'
+        env:
+          O3K_LIBVIRT_ABI_RUN_ID: ${{ github.run_id }}
+          O3K_LIBVIRT_ABI_RUN_ATTEMPT: ${{ github.run_attempt }}
+          O3K_LIBVIRT_ABI_SOURCE_SHA: ${{ inputs.target_sha || github.sha }}
+          O3K_LIBVIRT_ABI_IMAGE_KIND: ubuntu
+          O3K_LIBVIRT_ABI_STATE_BASE: /var/lib/o3k-libvirt-abi-testlab
+          O3K_LIBVIRT_ABI_ARTIFACT_DIR: target/libvirt-abi-guest-artifacts
+        run: >-
+          sudo -n
+          --preserve-env=GITHUB_WORKSPACE,GITHUB_RUN_ID,O3K_LIBVIRT_ABI_RUN_ID,O3K_LIBVIRT_ABI_IMAGE_KIND,O3K_LIBVIRT_ABI_STATE_BASE,O3K_LIBVIRT_ABI_ARTIFACT_DIR
+          env
+          O3K_LIBVIRT_ABI_RUN_ATTEMPT="${O3K_LIBVIRT_ABI_RUN_ATTEMPT}"
+          O3K_LIBVIRT_ABI_SOURCE_SHA="${O3K_LIBVIRT_ABI_SOURCE_SHA}"
+          O3K_LIBVIRT_ABI_DOMAIN_HELPER="${GITHUB_WORKSPACE}/target/debug/examples/guest-abi-domain"
+          bash scripts/real-libvirt-guest-abi-gate.sh cleanup
+
+      - name: Validate real-libvirt guest ABI evidence artifacts
+        id: libvirt_abi_evidence
+        if: always() && env.PP5_LANE != 'harness-microgate' && steps.storage_guest_inputs.outcome == 'success'
+        env:
+          EXPECTED_RUN_ID: ${{ github.run_id }}
+          EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}
+          EXPECTED_SOURCE_SHA: ${{ inputs.target_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import stat
+
+          expected_run_id = os.environ["EXPECTED_RUN_ID"]
+          expected_run_attempt = os.environ["EXPECTED_RUN_ATTEMPT"]
+          expected_source_sha = os.environ["EXPECTED_SOURCE_SHA"]
+          for kind in ("cirros", "ubuntu"):
+              path = pathlib.Path(
+                  f"target/libvirt-abi-guest-artifacts/libvirt-abi-{kind}-result.json"
+              )
+              assert path.is_file() and not path.is_symlink(), (
+                  f"missing or unsafe real-libvirt ABI artifact: {path}"
+              )
+              assert stat.S_ISREG(path.lstat().st_mode), f"not a regular file: {path}"
+              value = json.loads(path.read_text(encoding="utf-8"))
+              assert value.get("artifact_type") == "libvirt-guest-abi", (kind, value)
+              assert value.get("schema_version") == 1, (kind, value)
+              assert value.get("redacted") is True, (kind, value)
+              assert value.get("status") == "passed", (kind, value)
+              assert value.get("reason") == "passed", (kind, value)
+              assert value.get("image_kind") == kind, (kind, value)
+              assert value.get("run_id") == expected_run_id, (kind, value)
+              assert value.get("run_attempt") == expected_run_attempt, (kind, value)
+              assert value.get("tested_source_sha") == expected_source_sha, (kind, value)
+              assert str(value.get("machine_type") or "").startswith("pc-q35-"), (kind, value)
+              assert value.get("cpu_mode") == "host-model", (kind, value)
+              for field in (
+                  "domain_xml_abi_verified",
+                  "virtio_rng_verified",
+                  "guest_booted",
+                  "guest_cpuinfo_verified",
+                  "config_drive_verified",
+                  "serial_console_verified",
+              ):
+                  assert value.get(field) is True, (kind, field, value)
+              assert isinstance(value.get("serial_console_bytes"), int), (kind, value)
+              assert value["serial_console_bytes"] > 0, (kind, value)
+              required = value.get("host_model_features_required")
+              observed = value.get("host_model_features_observed")
+              assert isinstance(required, list) and required, (kind, value)
+              assert isinstance(observed, list), (kind, value)
+              assert set(required) <= set(observed), (kind, value)
+              cleanup = value.get("cleanup")
+              assert isinstance(cleanup, dict), (kind, value)
+              assert cleanup.get("status") == "passed", (kind, value)
+          print("validated real-libvirt guest ABI evidence artifacts")
+          PY
 
       - name: Tear down disposable P13.4 LVM profile
         if: always() && env.PP5_LANE != 'harness-microgate'
@@ -551,6 +711,7 @@ jobs:
           set -euo pipefail
           slug="$(printf '%s' "${GITHUB_RUN_ID}" | tr -cd '[:alnum:]' | head -c 16)"
           rm -f -- "${RUNNER_TEMP}/o3k-p13-4-cirros-${slug}.img" \
+            "${RUNNER_TEMP}/o3k-p13-4-ubuntu-${slug}.img" \
             "${RUNNER_TEMP}/o3k-p13-4-guest-${slug}.key" \
             "${RUNNER_TEMP}/o3k-p13-4-guest-${slug}.key.pub"
 
@@ -1072,6 +1233,17 @@ jobs:
           O3K_REAL_HOST_PP5_MICROGATE_STEP_STATUS: ${{ steps.pp5_harness_microgate.outcome || 'skipped' }}
         run: bash scripts/real-host-post-run-guard.sh
 
+      - name: Upload real-libvirt guest ABI artifacts
+        if: steps.libvirt_abi_evidence.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: real-libvirt-guest-abi-artifacts
+          path: |
+            target/libvirt-abi-guest-artifacts/libvirt-abi-cirros-result.json
+            target/libvirt-abi-guest-artifacts/libvirt-abi-ubuntu-result.json
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Upload redacted real-host artifacts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -1148,7 +1320,7 @@ jobs:
             target/real-host-workflow-artifacts/create-diagnostics.log
             target/real-host-workflow-artifacts/console-boundary-diagnostics.log
             target/tested-source-sha.txt
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
 
       - name: Release protected campaign lock

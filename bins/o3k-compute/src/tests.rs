@@ -85,9 +85,42 @@ mod tests {
         );
 
         assert!(libvirt_config_values(Some("custom"), None, None).is_err());
+        assert!(libvirt_config_values(Some("custom"), Some("bad model"), None).is_err());
+        assert!(libvirt_config_values(Some("host-model"), Some("Skylake-Server"), None).is_err());
         assert!(libvirt_config_values(None, Some("Skylake-Server"), None).is_err());
         assert!(libvirt_config_values(None, None, Some("pc")).is_err());
         assert!(libvirt_config_values(None, None, Some("q35")).is_err());
+        assert!(libvirt_config_values(None, None, Some("pc-q35-8.2/evil")).is_err());
+    }
+
+    #[test]
+    fn startup_libvirt_resolution_fails_closed_for_unsupported_custom_model() {
+        let capabilities = o3k_libvirt::LibvirtCapabilities {
+            machine_types: vec!["pc-q35-8.2".to_owned()],
+            domain_cpu: Some(o3k_libvirt::DomainCpuCapabilities {
+                host_model_supported: true,
+                host_passthrough_supported: true,
+                custom_supported: true,
+                custom_models: vec!["Broadwell".to_owned()],
+            }),
+            ..Default::default()
+        };
+        let resolution = resolve_startup_libvirt(
+            Ok(capabilities),
+            &o3k_libvirt::LibvirtConfig {
+                cpu_mode: o3k_libvirt::GuestCpuMode::CustomModel("Skylake-Server".to_owned()),
+                ..Default::default()
+            },
+        );
+        assert!(!resolution.libvirt_ready);
+        assert!(resolution.guest_hardware.is_none());
+        assert!(resolution.projected_capabilities.is_none());
+        assert!(
+            resolution
+                .libvirt_error
+                .as_deref()
+                .is_some_and(|message| message.contains("CPU model"))
+        );
     }
 
     #[test]
