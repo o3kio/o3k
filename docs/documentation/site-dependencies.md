@@ -21,7 +21,12 @@ workspace policy in `deny.toml` or the advisory exception registry.
   absent. If a later issue enables versioned publication, pin its exact
   version/hash and add its license/notice review before use.
 - **Mermaid:** not enabled. Diagrams remain repository SVG assets, so no
-  Mermaid runtime is vendored or loaded from a CDN.
+  Mermaid runtime is vendored or requested from a CDN. MkDocs Material's
+  bundled JavaScript may contain dormant Mermaid CDN fallback strings, but they
+  are not activated because Mermaid configuration is absent; the built-site
+  checker scans emitted HTML/CSS for remote resource-loading references. A
+  future issue enabling Mermaid must vendor/pin the runtime offline and extend
+  that check before enabling it.
 - **Excluded:** paid/private MkDocs Material Insiders, analytics, comments,
   feedback services, remote font/CDN loading (`font: false`), and SaaS search.
   Built-in local search assets are emitted inside the static site.

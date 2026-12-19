@@ -30,7 +30,7 @@ sources. For each build it:
 - follows local links from staged Markdown to include referenced files outside
   those trees (for example scripts, tests, deployment manifests, and workflow
   files needed by existing source links) without modifying their repository
-  paths;
+  paths, and fails closed if staging encounters a symlinked source path;
 - generates temporary, clearly marked directory index pages for collection
   directories that are linked and have neither `README.md` nor `index.md`;
 - rewrites only the staged copy's mapped/re-based links and directory-form
@@ -43,9 +43,16 @@ sources. For each build it:
   dot-path files (such as linked workflow files) that MkDocs excludes from
   normal page processing.
 
-Build output goes under `target/` by default and is not committed. No
-accepted ADR, SPEC, contract, compatibility manifest, or claim record is
-rewritten or moved.
+Build output goes under `target/` by default and is not committed. The build
+script refuses symlinked output/manifest paths, refuses output or digest
+manifest paths outside the repository `target/` tree or an explicitly safe
+temporary directory, refuses digest manifests inside the output site, and
+refuses to delete non-empty external temporary directories. Only
+repository-`target/` outputs are replaced recursively; an existing empty
+external temporary output directory may be removed before the build. Digest
+manifests must also be regular files under an allowed location and cannot
+overwrite repository sources. No accepted ADR, SPEC, contract, compatibility
+manifest, or claim record is rewritten or moved.
 
 ## Persona navigation and authority legend
 
@@ -86,11 +93,16 @@ The site configuration disables remote fonts (`font: false`), uses MkDocs
 Material's built-in offline client-side search, and configures no analytics,
 comments, feedback service, remote search service, or paid Insiders features.
 Existing diagrams stay local SVG files. Mermaid is not enabled, so no Mermaid
-runtime or remote CDN asset is loaded. The external versioning companion
-`mike` is not used because versioned deployment is not enabled by DOCS.1.
-External hyperlinks remain ordinary links; they are not fetched at build or
-browse time. Generated HTML/CSS is checked for remote resource-loading
-references.
+runtime or remote CDN asset is requested. Bundled MkDocs Material JavaScript
+contains dormant Mermaid CDN fallback strings that are not loaded for this
+site; the built-site checker scans generated HTML/CSS (including inline
+styles) for remote resource-loading references and does not treat dormant
+JavaScript fallback strings as enabled features. If a later issue enables
+Mermaid, it must vendor/pin the runtime assets offline and extend the
+built-site checker to guard the emitted JavaScript/runtime references before
+enabling it. The external versioning companion `mike` is not used because
+versioned deployment is not enabled by DOCS.1. External hyperlinks remain
+ordinary links; they are not fetched at build or browse time.
 
 ## Build, base path, and reproducibility
 
@@ -147,9 +159,9 @@ built site:
 
 The checker has a `--self-test` with negative fixtures for a seeded broken
 link, broken anchor, missing alt/skip-link/landmark/viewport, insufficient
-contrast, remote resource, and missing persona journey link. `tests/docs-site.sh`
-also seeds a broken link into a real built site and proves the live checker
-fails.
+contrast, remote resource/CSS URL, CSS `@import`/URL root escape, and missing
+persona journey link. `tests/docs-site.sh` also seeds a broken link into a real
+built site and proves the live checker fails.
 
 Source Markdown checking remains
 [`scripts/check-markdown-links.py`](../../scripts/check-markdown-links.py); it
@@ -169,12 +181,16 @@ bash tests/docs-site.sh
 ```
 
 That test runs the build/link/a11y/determinism/base-path/DOCS.5-hook checks
-and negative tests. The job also runs the existing source Markdown link
-checker and test-script classification self-tests/live checks; the existing
-rust job likewise keeps them mandatory. Any failure in build, link,
-a11y/mobile, or unclassified script/test fails CI. The job produces the built
-static site under `target/` for validation only; it does not upload, deploy,
-or publish the site.
+and negative tests, including refusal of unsafe output/manifest paths,
+symlinked outputs, non-empty external output directories, and source symlinks.
+The job also runs the existing source Markdown link checker and test-script
+classification self-tests/live checks; the existing rust job likewise keeps
+them mandatory. `tests/ci-workflow.sh` structurally guards the exact ordered
+`docs-site` step set, pinned checkout action, read-only workflow permissions,
+and absence of publish/upload steps or extra step keys. Any failure in build,
+link, a11y/mobile, or unclassified script/test fails CI. The job produces the
+built static site under `target/` for validation only; it does not upload,
+deploy, or publish the site.
 
 ## DOCS.5 generated-output staging hook
 

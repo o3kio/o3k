@@ -7,7 +7,16 @@ cd "$ROOT_DIR"
 
 PYTHON_BIN="${O3K_DOCS_PYTHON:-python3}"
 TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/o3k-docs-site-test.XXXXXX")
-trap 'rm -rf "$TMP_DIR"' EXIT
+SOURCE_SYMLINK_PROBE="docs/DOCS1_SYMLINK_PROBE.md"
+SIBLING_VICTIM=""
+cleanup() {
+  rm -f "$SOURCE_SYMLINK_PROBE"
+  if [[ -n "$SIBLING_VICTIM" ]]; then
+    rm -rf "$SIBLING_VICTIM"
+  fi
+  rm -rf "$TMP_DIR"
+}
+trap cleanup EXIT
 
 fail() {
   echo "docs-site test failed: $*" >&2
@@ -18,8 +27,10 @@ fail() {
 
 rm -rf target/docs-site target/docs-site-repro target/docs-site-base \
   target/docs-site-hook target/docs-site-negative-link \
-  target/docs-site-negative-a11y target/docs-generated-test \
-  target/docs-generated-invalid target/docs-generated-symlink
+  target/docs-site-negative-a11y target/docs-site-negative-symlink \
+  target/docs-site-path-guard target/docs-site-symlink \
+  target/docs-generated-test target/docs-generated-invalid \
+  target/docs-generated-symlink
 rm -f target/docs-site.sha256 target/docs-site-repro.sha256 \
   target/docs-site-base.sha256 target/docs-site-hook.sha256
 
@@ -157,4 +168,109 @@ fi
 grep -q "missing responsive viewport" "$TMP_DIR/negative-a11y.log" \
   || fail "seeded a11y/mobile failure did not identify the missing viewport"
 
-echo "Documentation site build, deterministic, link, a11y/mobile, base-path, and hook tests passed"
+# Negative test: output outside target/ or a temp dir must be refused without
+# deleting an existing sibling victim directory.
+SIBLING_VICTIM=$(mktemp -d "${ROOT_DIR}/../o3k-docs-site-victim.XXXXXX")
+printf 'do not delete\n' > "$SIBLING_VICTIM/important.txt"
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output "../$(basename "$SIBLING_VICTIM")" >"$TMP_DIR/sibling-victim.log" 2>&1; then
+  fail "build-site.py accepted an output path outside target/ and temp dirs"
+fi
+grep -q "Refusing site output outside repository target/ or temporary directory" \
+  "$TMP_DIR/sibling-victim.log" \
+  || fail "sibling victim output refusal did not explain the rejected path"
+[[ "$(cat "$SIBLING_VICTIM/important.txt")" == "do not delete" ]] \
+  || fail "sibling victim path was modified or deleted"
+
+# Negative test: digest manifest must not overwrite repository source files.
+readme_before=$(sha256sum README.md | cut -d' ' -f1)
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-path-guard \
+  --digest-manifest README.md >"$TMP_DIR/readme-manifest.log" 2>&1; then
+  fail "build-site.py accepted a source file as the digest manifest"
+fi
+grep -q "Refusing digest manifest outside repository target/ or temporary directory" \
+  "$TMP_DIR/readme-manifest.log" \
+  || fail "README digest-manifest refusal did not explain the rejected path"
+readme_after=$(sha256sum README.md | cut -d' ' -f1)
+[[ "$readme_before" == "$readme_after" ]] \
+  || fail "README.md was modified by a rejected digest-manifest path"
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-path-guard \
+  --digest-manifest target/docs-site-path-guard/index.html \
+  >"$TMP_DIR/output-manifest.log" 2>&1; then
+  fail "build-site.py accepted a digest manifest inside the output site"
+fi
+grep -q "Refusing digest manifest inside the built site output directory" \
+  "$TMP_DIR/output-manifest.log" \
+  || fail "in-output digest-manifest refusal did not explain the rejected path"
+
+# Negative test: symlinked output paths must be rejected without following or
+# deleting their targets.
+mkdir -p "$TMP_DIR/symlink-target"
+printf 'keep\n' > "$TMP_DIR/symlink-target/keep.txt"
+ln -s "$TMP_DIR/symlink-target" target/docs-site-symlink
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-symlink >"$TMP_DIR/symlink-output.log" 2>&1; then
+  fail "build-site.py accepted a symlinked output directory"
+fi
+grep -q "Refusing site output with symlinked path" "$TMP_DIR/symlink-output.log" \
+  || fail "symlink output refusal did not explain the rejected path"
+[[ -f "$TMP_DIR/symlink-target/keep.txt" ]] \
+  || fail "symlinked output target was modified or deleted"
+[[ -L target/docs-site-symlink ]] \
+  || fail "symlinked output path was removed instead of refused"
+rm -f target/docs-site-symlink
+
+# External temp-directory outputs are allowed, summarize safely, and refuse
+# deletion when non-empty. Existing empty temp directories are safe to replace.
+external_site="$TMP_DIR/external-site"
+"$PYTHON_BIN" scripts/docs/build-site.py \
+  --output "$external_site" >"$TMP_DIR/external-build.log" 2>&1
+grep -Fq "Built offline documentation site: ${external_site} " \
+  "$TMP_DIR/external-build.log" \
+  || fail "external temp output summary did not print the absolute path"
+"$PYTHON_BIN" scripts/docs/check-site.py --site "$external_site"
+external_index_hash=$(sha256sum "$external_site/index.html" | cut -d' ' -f1)
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output "$external_site" >"$TMP_DIR/external-rerun.log" 2>&1; then
+  fail "build-site.py replaced a non-empty external temp output directory"
+fi
+grep -q "Refusing to delete non-empty external site output directory" \
+  "$TMP_DIR/external-rerun.log" \
+  || fail "non-empty external output refusal did not explain the rejected path"
+[[ "$(sha256sum "$external_site/index.html" | cut -d' ' -f1)" == "$external_index_hash" ]] \
+  || fail "non-empty external output directory was modified after refusal"
+
+mkdir -p "$TMP_DIR/external-empty"
+"$PYTHON_BIN" scripts/docs/build-site.py \
+  --output "$TMP_DIR/external-empty" >"$TMP_DIR/external-empty-build.log" 2>&1
+"$PYTHON_BIN" scripts/docs/check-site.py --site "$TMP_DIR/external-empty"
+
+mkdir -p "$TMP_DIR/external-victim"
+printf 'keep\n' > "$TMP_DIR/external-victim/important.txt"
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output "$TMP_DIR/external-victim" >"$TMP_DIR/external-victim.log" 2>&1; then
+  fail "build-site.py accepted a non-empty external victim directory"
+fi
+[[ "$(cat "$TMP_DIR/external-victim/important.txt")" == "keep" ]] \
+  || fail "non-empty external victim file was modified or deleted"
+
+# Negative test: a source symlink under docs/ pointing outside the repository
+# must fail staging and must not leak external content into the built site.
+printf 'OUTSIDE_REPOSITORY_SECRET_MARKER\n' > "$TMP_DIR/outside-secret.txt"
+ln -s "$TMP_DIR/outside-secret.txt" "$SOURCE_SYMLINK_PROBE"
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-negative-symlink \
+  >"$TMP_DIR/source-symlink.log" 2>&1; then
+  fail "build-site.py accepted a source symlink escaping the repository"
+fi
+grep -q "Refusing to stage source symlink: ${SOURCE_SYMLINK_PROBE}" \
+  "$TMP_DIR/source-symlink.log" \
+  || fail "source symlink refusal did not explain the rejected symlink"
+if grep -Rq "OUTSIDE_REPOSITORY_SECRET_MARKER" target/docs-site-negative-symlink 2>/dev/null; then
+  fail "external source symlink content leaked into the built site"
+fi
+rm -f "$SOURCE_SYMLINK_PROBE"
+
+echo "Documentation site build, deterministic, link, a11y/mobile, base-path, hook, and path/symlink safety tests passed"

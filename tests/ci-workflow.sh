@@ -191,16 +191,42 @@ DOCS_SITE_CLASSIFICATION_RUN = "\n".join(
     )
 )
 DOCS_SITE_TEST_RUN = "bash tests/docs-site.sh"
+DOCS_SITE_CHECKOUT_USES = (
+    "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+)
 
 
 def validate_docs_site_guards(workflow_text: str) -> None:
     document = yaml.safe_load(workflow_text)
     assert isinstance(document, dict), "CI workflow must parse as a YAML mapping"
+    allowed_workflow_keys = {
+        "name",
+        "on",
+        "permissions",
+        "concurrency",
+        "jobs",
+    }
+    workflow_keys = {
+        "on" if key is True else str(key) for key in document
+    }
+    unexpected_workflow_keys = sorted(workflow_keys - allowed_workflow_keys)
+    assert not unexpected_workflow_keys, (
+        "CI workflow has unexpected top-level keys: "
+        f"{', '.join(unexpected_workflow_keys)}"
+    )
+    assert document.get("permissions") == {"contents": "read"}, (
+        "CI workflow permissions must remain read-only contents: read"
+    )
     jobs = document.get("jobs")
     assert isinstance(jobs, dict), "CI workflow jobs mapping missing"
     job = jobs.get("docs-site")
     assert isinstance(job, dict), "docs-site job missing"
-    for key in ("if", "continue-on-error"):
+    allowed_job_keys = {"name", "runs-on", "timeout-minutes", "steps"}
+    assert set(job) == allowed_job_keys, (
+        "docs-site job keys must be exactly "
+        f"{sorted(allowed_job_keys)}; found {sorted(job)}"
+    )
+    for key in ("if", "continue-on-error", "permissions", "env", "uses", "with"):
         assert key not in job, f"docs-site job must not set {key}"
     assert job.get("runs-on") == "ubuntu-24.04", (
         "docs-site job must run on pinned ubuntu-24.04"
@@ -210,10 +236,6 @@ def validate_docs_site_guards(workflow_text: str) -> None:
     )
     steps = job.get("steps")
     assert isinstance(steps, list) and steps, "docs-site job steps missing"
-    for step in steps:
-        assert isinstance(step, dict), "docs-site job step must be a mapping"
-        for key in ("if", "continue-on-error", "shell", "working-directory"):
-            assert key not in step, f"docs-site job step must not set {key}"
     expected_steps = (
         (
             "Install documentation-site Python prerequisites",
@@ -246,20 +268,39 @@ def validate_docs_site_guards(workflow_text: str) -> None:
             None,
         ),
     )
-    for name, expected_run, allowed_keys, timeout in expected_steps:
-        matching = [
-            step
-            for step in steps
-            if isinstance(step, dict) and step.get("name") == name
-        ]
-        assert len(matching) == 1, (
-            f"docs-site job must contain exactly one {name!r} step"
-        )
-        step = matching[0]
+    expected_step_count = 1 + len(expected_steps)
+    assert len(steps) == expected_step_count, (
+        "docs-site job must contain exactly the pinned checkout step plus "
+        f"{len(expected_steps)} approved steps, found {len(steps)} steps"
+    )
+    checkout = steps[0]
+    assert isinstance(checkout, dict), "docs-site checkout step must be a mapping"
+    assert checkout == {"uses": DOCS_SITE_CHECKOUT_USES}, (
+        "docs-site first step must be the exact pinned checkout action without "
+        "extra keys"
+    )
+    for index, (name, expected_run, allowed_keys, timeout) in enumerate(
+        expected_steps, start=1
+    ):
+        step = steps[index]
+        assert isinstance(step, dict), f"docs-site step {index} must be a mapping"
         assert set(step) == allowed_keys, (
-            f"docs-site step {name!r} has unexpected keys: "
-            f"{sorted(set(step) ^ allowed_keys)}"
+            f"docs-site step {name!r} keys must be exactly {sorted(allowed_keys)}; "
+            f"found {sorted(step)}"
         )
+        assert step.get("name") == name, (
+            f"docs-site step {index} must be {name!r} in the approved order"
+        )
+        for key in (
+            "if",
+            "continue-on-error",
+            "shell",
+            "working-directory",
+            "uses",
+            "with",
+            "env",
+        ):
+            assert key not in step, f"docs-site step {name!r} must not set {key}"
         if timeout is not None:
             assert step.get("timeout-minutes") == timeout, (
                 f"docs-site step {name!r} timeout-minutes changed"
@@ -271,7 +312,6 @@ def validate_docs_site_guards(workflow_text: str) -> None:
         assert normalize_run_scalar(run_text) == expected_run, (
             f"docs-site step {name!r} run changed from the fail-closed command block"
         )
-
 
 validate_parity_guards(text)
 validate_trait_budget_guards(text)
@@ -401,6 +441,19 @@ def assert_docs_site_mutation_rejected(label: str, mutate) -> None:
     except AssertionError:
         return
     raise AssertionError(f"docs-site mutation unexpectedly passed guards: {label}")
+
+
+def assert_docs_site_workflow_mutation_rejected(label: str, mutate) -> None:
+    candidate = copy.deepcopy(workflow)
+    mutate(candidate)
+    dumped = yaml.safe_dump(candidate, sort_keys=False)
+    try:
+        validate_docs_site_guards(dumped)
+    except AssertionError:
+        return
+    raise AssertionError(
+        f"docs-site workflow mutation unexpectedly passed guards: {label}"
+    )
 
 
 def docs_site_step(job: dict, name: str) -> dict:
@@ -553,6 +606,80 @@ assert_docs_site_mutation_rejected(
     lambda job: docs_site_step(job, "Check tests/scripts classification inventory").__setitem__(
         "if", False
     ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site job-level permissions escalation",
+    lambda job: job.__setitem__(
+        "permissions",
+        {"contents": "read", "pages": "write", "id-token": "write"},
+    ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site job-level env override",
+    lambda job: job.__setitem__("env", {"O3K_DOCS_SITE_URL": "https://evil.invalid/"}),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site duplicate checkout step",
+    lambda job: job["steps"].insert(1, {"uses": DOCS_SITE_CHECKOUT_USES}),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site reordered test steps",
+    lambda job: job["steps"].__setitem__(slice(1, 3), list(reversed(job["steps"][1:3]))),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site test step uses override",
+    lambda job: docs_site_step(job, "Test deterministic offline documentation site").__setitem__(
+        "uses", "actions/upload-pages-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"
+    ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site test step with override",
+    lambda job: docs_site_step(job, "Test deterministic offline documentation site").__setitem__(
+        "with", {"path": "target/docs-site"}
+    ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site appended upload-pages-artifact step",
+    lambda job: job["steps"].append(
+        {
+            "uses": "actions/upload-pages-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+            "with": {"path": "target/docs-site"},
+        }
+    ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site appended deploy-pages step",
+    lambda job: job["steps"].append(
+        {
+            "name": "Deploy to GitHub Pages",
+            "uses": "actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e",
+            "with": {"artifact_name": "github-pages"},
+        }
+    ),
+)
+assert_docs_site_mutation_rejected(
+    "docs-site appended publish run step",
+    lambda job: job["steps"].append(
+        {
+            "name": "Publish documentation",
+            "run": "gh-pages --dist target/docs-site",
+        }
+    ),
+)
+assert_docs_site_workflow_mutation_rejected(
+    "docs-site workflow permissions escalation",
+    lambda document: document.__setitem__(
+        "permissions",
+        {"contents": "read", "pages": "write", "id-token": "write"},
+    ),
+)
+assert_docs_site_workflow_mutation_rejected(
+    "docs-site workflow missing permissions",
+    lambda document: document.pop("permissions", None),
+)
+assert_docs_site_workflow_mutation_rejected(
+    "docs-site workflow unexpected top-level key",
+    lambda document: document.__setitem__("env", {"O3K_DOCS_SITE_URL": "https://x.invalid/"}),
 )
 
 maint_steps = [

@@ -162,25 +162,95 @@ def iter_markdown_destinations(checker, text: str):
             yield value
 
 
+def path_has_symlink(path: pathlib.Path) -> bool:
+    """Return True if path or any existing ancestor component is a symlink."""
+    try:
+        candidates = (path, *path.parents)
+        return any(candidate.is_symlink() for candidate in candidates)
+    except OSError:
+        return True
+
+
+def validate_safe_destination(
+    raw_path: pathlib.Path,
+    *,
+    root: pathlib.Path,
+    label: str,
+) -> tuple[pathlib.Path, bool]:
+    """Resolve a writable path and require it under target/ or a temp dir.
+
+    Returns ``(resolved_path, under_repository_target)``. Symlinked components
+    are refused rather than followed so callers can make deletion/overwrite
+    decisions against the exact validated path.
+    """
+    candidate = raw_path if raw_path.is_absolute() else root / raw_path
+    lexical = pathlib.Path(os.path.normpath(str(candidate)))
+    if path_has_symlink(lexical):
+        raise SystemExit(f"Refusing {label} with symlinked path: {lexical}")
+    resolved = lexical.resolve()
+    root_resolved = root.resolve()
+    target_root = (root_resolved / "target").resolve()
+    temp_root = pathlib.Path(tempfile.gettempdir()).resolve()
+    under_target = target_root in resolved.parents
+    under_temp = temp_root in resolved.parents
+    if not (under_target or under_temp):
+        raise SystemExit(
+            f"Refusing {label} outside repository target/ or temporary "
+            f"directory: {resolved}"
+        )
+    return resolved, under_target
+
+
+def prepare_output_directory(output: pathlib.Path, *, under_target: bool) -> None:
+    """Remove a previous build output without deleting arbitrary paths.
+
+    Repository target/ output directories may be replaced recursively. External
+    temporary output directories may only be removed when empty; non-empty
+    external paths are refused rather than deleted.
+    """
+    if not output.exists():
+        return
+    if not output.is_dir():
+        raise SystemExit(f"Refusing site output path that is not a directory: {output}")
+    if under_target:
+        shutil.rmtree(output)
+        return
+    try:
+        next(output.iterdir())
+    except StopIteration:
+        output.rmdir()
+        return
+    raise SystemExit(
+        "Refusing to delete non-empty external site output directory: "
+        f"{output}; use a new or empty temporary directory"
+    )
+
+
+def ensure_safe_source_file(root: pathlib.Path, source_rel: str) -> pathlib.Path:
+    """Return a regular in-repository source path, refusing any symlink."""
+    relative = pathlib.PurePosixPath(source_rel)
+    current = root
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            raise SystemExit(
+                f"Refusing to stage source symlink: {relative.as_posix()}"
+            )
+    source = root / source_rel
+    if not source.is_file():
+        return source
+    resolved = source.resolve()
+    root_resolved = root.resolve()
+    if resolved != source or root_resolved not in resolved.parents:
+        raise SystemExit(
+            f"Refusing to stage source outside repository: {relative.as_posix()}"
+        )
+    return source
+
+
 def copy_file(source: pathlib.Path, destination: pathlib.Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, destination)
-
-
-def copy_tree(root: pathlib.Path, source_rel: str, stage: pathlib.Path) -> None:
-    source = root / source_rel
-    if source.is_file():
-        copy_file(source, stage / source_rel)
-        return
-    if not source.is_dir():
-        return
-    for path in sorted(source.rglob("*"), key=lambda p: p.as_posix()):
-        if not path.is_file():
-            continue
-        relative = path.relative_to(root)
-        if any(part in EXCLUDED_PARTS for part in relative.parts):
-            continue
-        copy_file(path, stage / relative.as_posix())
 
 
 def staged_path_for(rel: str, mapping: dict[str, str]) -> str:
@@ -577,6 +647,33 @@ def stage_docs5_outputs(generated_dir: pathlib.Path, output: pathlib.Path) -> li
     return staged
 
 
+def validate_digest_manifest(
+    raw_path: pathlib.Path,
+    *,
+    root: pathlib.Path,
+    output: pathlib.Path,
+) -> pathlib.Path:
+    manifest, under_target = validate_safe_destination(
+        raw_path, root=root, label="digest manifest"
+    )
+    if manifest == output or output in manifest.parents:
+        raise SystemExit(
+            "Refusing digest manifest inside the built site output directory: "
+            f"{manifest}"
+        )
+    if manifest.exists():
+        if not manifest.is_file():
+            raise SystemExit(
+                f"Refusing digest manifest path that is not a regular file: {manifest}"
+            )
+        if not under_target:
+            raise SystemExit(
+                "Refusing to overwrite existing digest manifest outside "
+                f"repository target/: {manifest}"
+            )
+    return manifest
+
+
 def write_digest_manifest(output: pathlib.Path, manifest: pathlib.Path) -> None:
     lines: list[str] = []
     for path in sorted(
@@ -631,19 +728,14 @@ def main() -> int:
     if not (root / "mkdocs.yml").is_file():
         print(f"mkdocs.yml not found under {root}", file=sys.stderr)
         return 1
-    output = pathlib.Path(args.output)
-    if not output.is_absolute():
-        output = root / output
-    output = output.resolve()
-    if root == output or root in output.parents and root / "target" not in output.parents:
-        # Allow any explicit output path (including temp dirs) except the
-        # repository itself or its source directories; target/ is the default.
-        if output == root or any(
-            output == root / name or root / name in output.parents
-            for name in ("docs", "contracts", "proto", "compatibility", "brand")
-        ):
-            print(f"Refusing to write site output into source path: {output}", file=sys.stderr)
-            return 1
+    output, output_under_target = validate_safe_destination(
+        pathlib.Path(args.output), root=root, label="site output"
+    )
+    manifest_path: pathlib.Path | None = None
+    if args.digest_manifest:
+        manifest_path = validate_digest_manifest(
+            pathlib.Path(args.digest_manifest), root=root, output=output
+        )
     generated_dir = pathlib.Path(args.generated_dir)
     if not generated_dir.is_absolute():
         generated_dir = root / generated_dir
@@ -670,14 +762,7 @@ def main() -> int:
         HOME_SOURCE: "index.md",
     }
 
-    if output.exists():
-        if output == root or root / "target" not in output.parents and output != pathlib.Path(
-            tempfile.gettempdir()
-        ).resolve():
-            # Temporary test directories are permitted; never remove a source
-            # repository directory.
-            pass
-        shutil.rmtree(output)
+    prepare_output_directory(output, under_target=output_under_target)
 
     with tempfile.TemporaryDirectory(prefix="o3k-docs-stage-") as tmp:
         stage = pathlib.Path(tmp) / "src"
@@ -689,7 +774,7 @@ def main() -> int:
         queue: list[tuple[str, str]] = []  # (source_rel, staged_rel)
 
         def copy_mapped(source_rel: str) -> None:
-            source = root / source_rel
+            source = ensure_safe_source_file(root, source_rel)
             if not source.is_file():
                 return
             staged_rel = staged_path_for(source_rel, mapping)
@@ -705,9 +790,16 @@ def main() -> int:
             copy_mapped(name)
         for directory in BASE_DIRECTORIES:
             base = root / directory
+            if base.is_symlink():
+                raise SystemExit(f"Refusing to stage symlinked source directory: {directory}")
             if not base.exists():
                 continue
             for path in sorted(base.rglob("*"), key=lambda p: p.as_posix()):
+                if path.is_symlink():
+                    raise SystemExit(
+                        "Refusing to stage source symlink: "
+                        f"{path.relative_to(root).as_posix()}"
+                    )
                 if not path.is_file():
                     continue
                 relative = path.relative_to(root).as_posix()
@@ -735,9 +827,18 @@ def main() -> int:
                         continue
                     linked_dirs.add(target_rel)
                     target_path = root / target_rel
+                    if target_path.is_symlink():
+                        raise SystemExit(
+                            f"Refusing to stage source symlink: {target_rel}"
+                        )
                     for child in sorted(
                         target_path.rglob("*"), key=lambda p: p.as_posix()
                     ):
+                        if child.is_symlink():
+                            raise SystemExit(
+                                "Refusing to stage source symlink: "
+                                f"{child.relative_to(root).as_posix()}"
+                            )
                         if not child.is_file():
                             continue
                         child_rel = child.relative_to(root).as_posix()
@@ -834,16 +935,16 @@ def main() -> int:
             print(str(error), file=sys.stderr)
             return 1
 
-        if args.digest_manifest:
-            manifest_path = pathlib.Path(args.digest_manifest)
-            if not manifest_path.is_absolute():
-                manifest_path = root / manifest_path
-            manifest_path = manifest_path.resolve()
+        if manifest_path is not None:
             write_digest_manifest(output, manifest_path)
 
+        try:
+            display_output = output.relative_to(root).as_posix()
+        except ValueError:
+            display_output = output.as_posix()
         print(
             "Built offline documentation site: "
-            f"{output.relative_to(root).as_posix()} "
+            f"{display_output} "
             f"(base_path={base_path}, site_url={site_url}, "
             f"generated_indexes={len(generated_indexes)}, "
             f"rewritten_directory_links={rewritten_directory_links}, "

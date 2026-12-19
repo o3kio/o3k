@@ -442,6 +442,7 @@ def contrast_ratio(
 def check_css(site_root: pathlib.Path, pages: list[Page]) -> tuple[list[str], str]:
     errors: list[str] = []
     css_parts: list[str] = []
+    site_resolved = site_root.resolve()
     css_files = sorted(site_root.rglob("*.css"), key=lambda p: p.relative_to(site_root).as_posix())
     for css_file in css_files:
         rel = css_file.relative_to(site_root).as_posix()
@@ -461,7 +462,7 @@ def check_css(site_root: pathlib.Path, pages: list[Page]) -> tuple[list[str], st
             if not path_only:
                 continue
             target = (css_file.parent / urllib.parse.unquote(path_only)).resolve()
-            if target != site_root.resolve() and site_root.resolve() not in target.parents:
+            if target != site_resolved and site_resolved not in target.parents:
                 errors.append(f"{rel}: CSS resource escapes site root: {url}")
             elif not target.is_file():
                 errors.append(f"{rel}: missing local CSS resource: {url}")
@@ -473,7 +474,9 @@ def check_css(site_root: pathlib.Path, pages: list[Page]) -> tuple[list[str], st
                 path_only = urllib.parse.urlsplit(url).path
                 if path_only:
                     target = (css_file.parent / urllib.parse.unquote(path_only)).resolve()
-                    if not target.is_file():
+                    if target != site_resolved and site_resolved not in target.parents:
+                        errors.append(f"{rel}: CSS @import escapes site root: {url}")
+                    elif not target.is_file():
                         errors.append(f"{rel}: missing local CSS @import target: {url}")
     for page in pages:
         if page.style_text:
@@ -973,6 +976,28 @@ def run_self_test() -> int:
                 ),
             ),
             "keyboard focus styling",
+        )
+        assert_mutation_fails(
+            "css-import-escape",
+            lambda root: (
+                (root.parent / "outside.css").write_text(
+                    "@import \"../../outside.css\";\n", encoding="utf-8"
+                ),
+                (root / "assets/main.css").open("a", encoding="utf-8").write(
+                    '\n@import "../../outside.css";\n'
+                ),
+            ),
+            "CSS @import escapes site root",
+        )
+        assert_mutation_fails(
+            "css-url-escape",
+            lambda root: (
+                (root.parent / "outside.png").write_bytes(b"not-a-png"),
+                (root / "assets/main.css").open("a", encoding="utf-8").write(
+                    '\n.x { background: url("../../outside.png"); }\n'
+                ),
+            ),
+            "CSS resource escapes site root",
         )
         assert_mutation_fails(
             "missing-search-index",
