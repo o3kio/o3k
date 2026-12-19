@@ -98,6 +98,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let listen_addr = config.listen_addr;
+    let metrics_listen_addr = config.metrics_listen_addr;
     let data_dir = config.data_dir.clone();
     let provider = config.provider;
     // Acquire the lifetime store guard and reject restore quarantine before
@@ -132,6 +133,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Bind before composition starts workers or opens canonical storage, so a
     // bind failure cannot leave detached background tasks behind the lock.
     let listener = TcpListener::bind(listen_addr).await?;
+    // The optional dedicated metrics listener is disabled by default, loopback
+    // only (validated by configuration), and separate from the public API and
+    // readiness listeners. Bind it before composition for the same reason.
+    let metrics_listener = match metrics_listen_addr {
+        Some(address) => Some(TcpListener::bind(address).await?),
+        None => None,
+    };
     let composition = composition::build_composition_with_guard_and_installation(
         config,
         startup_guard,
@@ -143,12 +151,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let native_state = <o3k_native_api::NativeApiState as axum::extract::FromRef<
             o3k_api::AppState,
         >>::from_ref(&composition.state);
-        tokio::spawn(remote_listener::serve(
-            listener,
-            tls,
-            allowlist,
-            o3k_native_api::remote_enrollment::remote_router(native_state),
-        ))
+        let router = o3k_native_api::remote_enrollment::remote_router(native_state);
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let result = remote_listener::serve(listener, tls, allowlist, router).await;
+            let _ = done_tx.send(result);
+        });
+        (task, done_rx)
     });
 
     // Optional authenticated backup handoff control channel (PP.6). A missing
@@ -206,13 +215,49 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // (axum 0.8 detaches connection tasks, so stalled handlers run until
     // process exit), and the bounded writer drain below begins either way.
     let serve_shutdown_began = std::sync::Arc::new(tokio::sync::Notify::new());
+    let (metrics_shutdown_tx, metrics_shutdown_rx) = tokio::sync::watch::channel(false);
     let serve_graceful_shutdown = {
         let serve_shutdown_began = std::sync::Arc::clone(&serve_shutdown_began);
         async move {
             graceful_shutdown.await;
+            let _ = metrics_shutdown_tx.send(true);
             serve_shutdown_began.notify_one();
         }
     };
+    let metrics_shutdown_observer = metrics_shutdown_rx.clone();
+    let mut metrics_task = metrics_listener.map(|listener| {
+        let metrics = composition.metrics.clone();
+        let mut metrics_shutdown_rx = metrics_shutdown_rx.clone();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        info!(
+            address = ?metrics_listen_addr,
+            "o3kd bounded metrics listener enabled on loopback"
+        );
+        let task = tokio::spawn(async move {
+            let router = axum::Router::new().route(
+                "/metrics",
+                axum::routing::get(move || {
+                    let metrics = metrics.clone();
+                    async move {
+                        (
+                            [(axum::http::header::CONTENT_TYPE, o3k_metrics::CONTENT_TYPE)],
+                            metrics.render(),
+                        )
+                    }
+                }),
+            );
+            let shutdown = async move {
+                if !*metrics_shutdown_rx.borrow() {
+                    let _ = metrics_shutdown_rx.changed().await;
+                }
+            };
+            let result = axum::serve(listener, router)
+                .with_graceful_shutdown(shutdown)
+                .await;
+            let _ = done_tx.send(result);
+        });
+        (task, done_rx)
+    });
     let serve = axum::serve(
         listener,
         o3k_api::router_with_state(serve_state)
@@ -222,24 +267,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let serve_result = tokio::select! {
         result = serve => result,
         remote_result = async {
-            let task = match remote_task.as_mut() {
-                Some(task) => task,
-                None => return std::future::pending::<Result<(), std::io::Error>>().await,
+            let Some((_, done)) = remote_task.as_mut() else {
+                return std::future::pending::<Result<(), std::io::Error>>().await;
             };
-            match task.await {
+            match done.await {
                 Ok(Ok(())) => Err(std::io::Error::other(
                     "remote enrollment listener stopped unexpectedly",
                 )),
                 Ok(Err(error)) => Err(error),
-                Err(error) => Err(std::io::Error::other(format!(
-                    "remote enrollment listener task failed: {error}"
-                ))),
+                Err(_) => Err(std::io::Error::other(
+                    "remote enrollment listener task failed",
+                )),
             }
         } => {
             if let Err(error) = &remote_result {
                 tracing::error!(error = %error, "remote enrollment listener stopped; shutting down o3kd");
             }
             remote_result
+        },
+        metrics_result = async {
+            let Some((_, done)) = metrics_task.as_mut() else {
+                return std::future::pending::<Result<(), std::io::Error>>().await;
+            };
+            let exit = match done.await {
+                Ok(result) => result,
+                Err(_) => Err(std::io::Error::other("metrics listener task failed")),
+            };
+            match metrics_listener_exit_result(exit, *metrics_shutdown_observer.borrow()) {
+                Some(result) => result,
+                None => std::future::pending::<Result<(), std::io::Error>>().await,
+            }
+        } => {
+            if let Err(error) = &metrics_result {
+                tracing::error!(error = %error, "metrics listener stopped; shutting down o3kd");
+            }
+            metrics_result
         },
         _ = async {
             serve_shutdown_began.notified().await;
@@ -255,7 +317,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    if let Some(task) = remote_task {
+    if let Some((task, _)) = remote_task {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Some((task, _)) = metrics_task {
         task.abort();
         let _ = task.await;
     }
@@ -396,6 +462,25 @@ fn plaintext_listener_requires_loopback(
     api_tls_enabled || remote_enrollment_enabled
 }
 
+/// Classifies the metrics listener task outcome. A clean or errored stop after
+/// daemon shutdown was requested is expected and waits for the serve branch;
+/// any early return or listener failure before shutdown ends `o3kd` with an
+/// error and is logged by the select branch.
+fn metrics_listener_exit_result(
+    exit: Result<(), std::io::Error>,
+    shutdown_observed: bool,
+) -> Option<Result<(), std::io::Error>> {
+    if shutdown_observed {
+        return None;
+    }
+    Some(match exit {
+        Ok(()) => Err(std::io::Error::other(
+            "metrics listener stopped unexpectedly",
+        )),
+        Err(error) => Err(error),
+    })
+}
+
 /// Ordinary daemon exit must remain available for adapters that cannot prove
 /// backup quiescence. The drain API itself still returns an error and never
 /// supplies a proof for them; its failed-drain guard retains exclusion until
@@ -420,7 +505,7 @@ fn drain_result_for_normal_exit(
 
 #[cfg(test)]
 mod tests {
-    use super::{api_tls, drain_result_for_normal_exit};
+    use super::{api_tls, drain_result_for_normal_exit, metrics_listener_exit_result};
 
     #[test]
     fn remote_enrollment_requires_loopback_plaintext_api_without_api_tls()
@@ -502,6 +587,41 @@ mod tests {
                 Err(std::io::Error::other("writer remains active").into())
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn metrics_listener_early_stop_or_error_before_shutdown_fails_daemon() {
+        let early_stop = metrics_listener_exit_result(Ok(()), false)
+            .and_then(Result::err)
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(
+            early_stop.contains("metrics listener stopped unexpectedly"),
+            "early metrics listener return must fail the daemon: {early_stop}"
+        );
+        assert!(
+            metrics_listener_exit_result(
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "listener failed"
+                )),
+                false,
+            )
+            .is_some_and(|result| result
+                .is_err_and(|error| { error.kind() == std::io::ErrorKind::BrokenPipe }))
+        );
+    }
+
+    #[test]
+    fn metrics_listener_stop_after_shutdown_is_not_a_daemon_failure() {
+        assert!(metrics_listener_exit_result(Ok(()), true).is_none());
+        assert!(
+            metrics_listener_exit_result(
+                Err(std::io::Error::other("listener closed during shutdown")),
+                true,
+            )
+            .is_none()
         );
     }
 }

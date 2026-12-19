@@ -17,11 +17,20 @@ The `--config` flag takes precedence over `O3K_CONFIG` for selecting the file.
 Unknown TOML keys and command-line options are rejected. Errors identify the
 problem without printing secret values.
 
+`metrics_listen_addr` is disabled by default (`None`). When configured through
+TOML, `O3K_METRICS_LISTEN_ADDR`, or `--metrics-listen-addr`, it must parse as a
+socket address with a loopback IP (`127.0.0.0/8` or `::1`); non-loopback and
+invalid addresses are rejected before startup. The dedicated loopback-only
+`/metrics` listener is separate from the public API and `/healthz`/`/readyz`
+listeners. See the proposed ADR-0199 / SPEC-0053 contract (pending human
+approval) for the bounded metric families and redaction rules.
+
 ## Fields
 
 | Setting | TOML key | Environment | CLI flag | Default |
 | --- | --- | --- | --- | --- |
 | Listen address | `listen_addr` | `O3K_LISTEN_ADDR` | `--listen-addr` | `127.0.0.1:8080` |
+| Metrics listen address | `metrics_listen_addr` | `O3K_METRICS_LISTEN_ADDR` | `--metrics-listen-addr` | disabled (`None`) |
 | Data directory | `data_dir` | `O3K_DATA_DIR` | `--data-dir` | `./data` |
 | Log format | `log_format` | `O3K_LOG_FORMAT` | `--log-format` | `json` |
 | Log filter | `log_filter` | `O3K_LOG_FILTER` | `--log-filter` | `info` |

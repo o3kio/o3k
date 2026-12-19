@@ -96,6 +96,16 @@ advanced by, not amended by, ADR-0184 — and the gap register
 | Post-#928 current-state audit and E2D gap register | `docs/architecture/p15-0-post-araf-current-state-audit.md`, `docs/architecture/p15-e2d-gap-register.md` |
 | P15 implementation prompts | `docs/prompts/p15/` |
 
+## Proposed sources — non-normative until human approval
+
+The following documents are proposed architecture/contracts for issue work and
+are not normative authority until accepted. They are recorded here so summary
+documents do not silently outrun their status.
+
+| Subject | Proposed source |
+|---|---|
+| Bounded O3K process metrics surface and listener/redaction rules | `docs/adr/ADR-0199-proposed-bounded-o3kd-process-metrics-surface.md` and `docs/specs/SPEC-0053-bounded-o3kd-process-metrics-v1.md` (Proposed; local implementation/process evidence only, pending human approval) |
+
 ## Core rules
 
 - O3K owns public identity, ownership, desired state, scheduling, operations,

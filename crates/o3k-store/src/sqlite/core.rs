@@ -3190,6 +3190,58 @@ mod release_tests {
         );
     }
 
+    #[tokio::test]
+    async fn operation_state_counts_include_only_non_terminal_states() {
+        let store = SqliteStore::connect("sqlite::memory:")
+            .await
+            .expect("store");
+        let resource_id = uuid::Uuid::now_v7();
+        store
+            .insert_resource(&ResourceRecord {
+                id: resource_id,
+                kind: "compute_instance".to_owned(),
+                project_id: "project-a".to_owned(),
+                generation: 1,
+                observed_generation: 0,
+                desired_state: "active".to_owned(),
+                observed_state: "building".to_owned(),
+                provider_id: None,
+            })
+            .await
+            .expect("resource");
+        for state in [
+            OperationState::Pending,
+            OperationState::Running,
+            OperationState::Retryable,
+            OperationState::UnknownOutcome,
+            OperationState::Succeeded,
+            OperationState::Failed,
+        ] {
+            store
+                .insert_operation(&OperationRecord {
+                    id: uuid::Uuid::now_v7(),
+                    resource_id,
+                    kind: "lifecycle:create".to_owned(),
+                    state,
+                    provider_operation_id: None,
+                    error_category: None,
+                    error_message: None,
+                })
+                .await
+                .expect("operation");
+        }
+        let counts = store.operation_state_counts().await.expect("counts");
+        assert_eq!(
+            counts,
+            vec![
+                (OperationState::Pending, 1),
+                (OperationState::Retryable, 1),
+                (OperationState::Running, 1),
+                (OperationState::UnknownOutcome, 1),
+            ]
+        );
+    }
+
     impl TestDirectory {
         fn new() -> Self {
             let path =

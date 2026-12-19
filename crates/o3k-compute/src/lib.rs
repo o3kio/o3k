@@ -904,6 +904,9 @@ pub struct ComputeService {
         o3k_store::ControllerId,
         o3k_store::ControllerEpoch,
     )>,
+    /// Optional bounded process-metrics registry for reconciler and lease
+    /// instrumentation at the compute authority boundary.
+    metrics: Option<o3k_metrics::Metrics>,
 }
 
 #[derive(Clone)]
