@@ -12,7 +12,7 @@ ADR-0189 and SPEC-0050 have an accepted architecture proposal from senolcolak.
 Their D2/D4/D7/D8/D9/D10/D12/D13 technical contract was subsequently accepted
 at exact revision `9ce23ff81218e8e35d917ef6ee4478ae69e8f28e`, under this
 interim route; see
-[`PP6_TECHNICAL_CONTRACT_APPROVAL.md`](../pp/PP6_TECHNICAL_CONTRACT_APPROVAL.md).
+[`PP6_TECHNICAL_CONTRACT_APPROVAL.md`](../archive/pp/PP6_TECHNICAL_CONTRACT_APPROVAL.md).
 Implementation and evidence conditions remain. SPEC-0051's technical
 architecture/security decisions remain Proposed/PENDING.
 No independent security reviewer is assigned; the bounded
@@ -170,7 +170,7 @@ D13 inventory, and all failure and real-backend evidence remain mandatory.
 - [ADR-0189](ADR-0189-pp6-control-plane-backup-and-restore.md) and
   [SPEC-0050](../specs/SPEC-0050-pp6-control-plane-backup-restore.md)
 - [SPEC-0051](../specs/SPEC-0051-pp6-bounded-support-bundle-v1.md)
-- [PP6_BACKUP_RESTORE_DECISION_PACKET.md](../pp/PP6_BACKUP_RESTORE_DECISION_PACKET.md)
+- [PP6_BACKUP_RESTORE_DECISION_PACKET.md](../archive/pp/PP6_BACKUP_RESTORE_DECISION_PACKET.md)
 - [ADR-0099](ADR-0099-human-review-evidence-package.md) human-review evidence package
 - [ADR-0154](ADR-0154-engineering-governance-lifecycle.md) governance proposal,
   consulted as proposed guidance and not treated as an accepted authority

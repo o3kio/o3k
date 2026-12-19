@@ -243,6 +243,16 @@ jobs:
         run: bash tests/compatibility-backlog.sh
       - name: Test ADR governance metadata
         run: bash tests/adr-governance.sh
+      - name: Check intra-repository Markdown links
+        run: |
+          set -euo pipefail
+          python3 scripts/check-markdown-links.py --self-test
+          python3 scripts/check-markdown-links.py
+      - name: Check tests/scripts classification inventory
+        run: |
+          set -euo pipefail
+          python3 scripts/check-test-script-classification.py --self-test
+          python3 scripts/check-test-script-classification.py
       - name: Test reproducible toolchain evidence
         run: bash tests/toolchain-evidence.sh
       - name: Test real-host capability probe

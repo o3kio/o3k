@@ -23,7 +23,7 @@ operator-health evidence from the supported Early Access deployment:
 
 This proposal adopts the status vocabulary, component semantics, aggregate
 precedence, and machine-readable behavior specified by
-`docs/proposals/SPEC-0045-online-health-amendment.md`: component statuses are
+`docs/archive/proposals/SPEC-0045-online-health-amendment.md`: component statuses are
 `healthy`, `degraded`, `unavailable`, `stale`, or `unknown`, with bounded
 reasons; the aggregate is the documented worst component status. In
 particular, unauthorized authentication is represented in JSON as an

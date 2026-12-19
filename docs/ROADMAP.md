@@ -603,7 +603,7 @@ PP.4 Core was complete; PP.5 (#974) and PP.6 (#975) acceptance remained
 pending; PP.7 (#976) was not authorized. No unexecuted test is promoted to
 PASS. PP issue status and evidence are preserved and reclassified in
 [the EA traceability matrix](roadmap/early-access-traceability.md). The
-historical [PP execution strategy](pp/PRODUCTION_FIRST_SEQUENCE.md) remains
+historical [PP execution strategy](archive/pp/PRODUCTION_FIRST_SEQUENCE.md) remains
 reference for PP evidence but no longer defines the EA release gate.
 
 P15 is complete: the protected certification run 35365369016 passed the P15.7
@@ -615,7 +615,7 @@ product baseline:
   `o3k-small-edge-v1`, the release bundle, installer/lifecycle/upgrade
   semantics, and the Araf compatibility boundary
   ([SPEC-0048](specs/SPEC-0048-pp0-demo-and-small-edge-baseline-freeze.md),
-  [baseline summary](pp0/PP0_PRODUCT_BASELINE.md)).
+  [baseline summary](archive/pp0/PP0_PRODUCT_BASELINE.md)).
 - **PP.1 (#970)** — build and publish the exact release artifact: shipped
   as v0.4.0-rc.1 (signed digests/provenance; `o3k-network` binary + unit
   shipped installed-but-never-enabled in the libvirt bundle).

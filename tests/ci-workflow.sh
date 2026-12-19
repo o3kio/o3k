@@ -634,6 +634,22 @@ assert "run: bash tests/ea-storage-lock-lifecycle.sh" in text
 assert "run: bash tests/ea-storage-admission-fence.sh" in text
 assert "run: bash tests/ea-storage-transaction-negative.sh" in text
 assert "run: bash tests/release-consumer-trust.sh" in text
+assert "run: bash tests/adr-governance.sh" in text
+for self_test, live_check in (
+    (
+        "python3 scripts/check-markdown-links.py --self-test",
+        "python3 scripts/check-markdown-links.py\n",
+    ),
+    (
+        "python3 scripts/check-test-script-classification.py --self-test",
+        "python3 scripts/check-test-script-classification.py\n",
+    ),
+):
+    assert self_test in text, self_test
+    assert live_check in text, live_check
+    assert text.index(self_test) < text.index(live_check), (
+        f"{self_test} must precede its live check"
+    )
 # The installer-negative matrix skip is vacuous on any non-24.04 runner:
 # the dedicated job must stay pinned to ubuntu-24.04.
 assert re.search(r"^  installer-negative:\s*\n\s+runs-on: ubuntu-24\.04", text, re.MULTILINE) is not None

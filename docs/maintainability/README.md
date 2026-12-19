@@ -16,6 +16,7 @@ arbitrary modules.
 | `architecture-baseline.md` | Current snapshot of architecture metrics (not the immutable baseline) |
 | `architecture-roles.md` | Current architectural role classification for every crate and binary |
 | `refactor-contract.md` | Checklist for verifying refactoring PRs preserve behavior |
+| `test-script-classification.json` | Checked classification of `tests/` and `scripts/` entries as active-CI, evidence-only, or historical |
 
 ## Generated Outputs
 
@@ -58,6 +59,31 @@ and composition roots, hotspots, SQL ownership, host-execution ownership, and
 dependency cycles. These are review signals, not arbitrary file-size or LOC
 limits. The machine-readable responsibility report is written to
 `target/generated-maintainability/responsibility-inventory.json`.
+
+## Test/script classification inventory
+
+`test-script-classification.json` classifies every file under `tests/` and
+`scripts/` as one of:
+
+- `active-CI` (generated from `.github/workflows` references and transitive
+  references/imports);
+- `evidence-only` (retained manual/qualification evidence, with an explicit
+  reason);
+- `historical` (retained provenance record, with an explicit reason).
+
+Check it with:
+
+```bash
+python3 scripts/check-test-script-classification.py --self-test
+python3 scripts/check-test-script-classification.py
+```
+
+After adding or removing a workflow reference, refresh the generated
+active-CI list (explicit classifications and reasons are preserved):
+
+```bash
+python3 scripts/check-test-script-classification.py --write
+```
 
 ## Immutable historical baseline
 
