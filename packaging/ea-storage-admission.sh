@@ -263,6 +263,20 @@ def read_text_controlled(path, mode, min_len, max_len, gid=0):
         fail("controlled record is not UTF-8")
 
 
+def _remove_staged_temp(dir_fd, temporary):
+    try:
+        st = os.stat(temporary, dir_fd=dir_fd, follow_symlinks=False)
+    except OSError:
+        return
+    try:
+        if stat.S_ISDIR(st.st_mode):
+            os.rmdir(temporary, dir_fd=dir_fd)
+        else:
+            os.unlink(temporary, dir_fd=dir_fd)
+    except OSError:
+        pass
+
+
 def _write_temp(dir_fd, temporary, data, mode):
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
     fd = os.open(temporary, flags, 0o600, dir_fd=dir_fd)
@@ -301,11 +315,7 @@ def write_exclusive_atomic(path, data, mode=0o600):
         os.fsync(dir_fd)
         reopen_parent_matches(path, chain, "publication")
     finally:
-        try:
-            os.stat(temporary, dir_fd=dir_fd, follow_symlinks=False)
-            os.unlink(temporary, dir_fd=dir_fd)
-        except OSError:
-            pass
+        _remove_staged_temp(dir_fd, temporary)
         os.close(dir_fd)
 
 
@@ -333,11 +343,7 @@ def replace_atomic(path, data, mode=0o600):
         os.fsync(dir_fd)
         reopen_parent_matches(path, chain, "publication")
     finally:
-        try:
-            os.stat(temporary, dir_fd=dir_fd, follow_symlinks=False)
-            os.unlink(temporary, dir_fd=dir_fd)
-        except OSError:
-            pass
+        _remove_staged_temp(dir_fd, temporary)
         os.close(dir_fd)
 
 
@@ -1070,11 +1076,7 @@ def cmd_projection_publish(args):
         os.fsync(dir_fd)
         reopen_parent_matches(scope_path, chain, "publication")
     finally:
-        try:
-            os.stat(temporary, dir_fd=dir_fd, follow_symlinks=False)
-            os.unlink(temporary, dir_fd=dir_fd)
-        except OSError:
-            pass
+        _remove_staged_temp(dir_fd, temporary)
         os.close(dir_fd)
 
 
@@ -1482,10 +1484,7 @@ def cmd_rebuild_audit(args):
             fail("transaction directory changed during audit write")
         read_controlled(os.path.join(tx_dir, name), 0o600, 2, 16384)
     finally:
-        try:
-            os.unlink(temporary, dir_fd=dir_fd)
-        except OSError:
-            pass
+        _remove_staged_temp(dir_fd, temporary)
         os.close(dir_fd)
     return 0
 

@@ -381,9 +381,10 @@ records, daemon/compute/network environment files, doctor profile,
 compute-client CA bundle, and the systemd `lvm-devices.conf` drop-in. It is not
 a single multi-file transaction. Publication boundaries validate the target
 and the existing parent path components before staging and recheck them
-immediately before the final rename, rejecting symlinked or non-directory
-parents, foreign-owned or group-/world-writable targets, and foreign content
-without overwriting them. The shell publication helpers check each existing
+immediately before the final rename, rejecting unsafe parents (symlinked or
+non-directory) and unsafe target posture (symlinked, non-regular,
+foreign-owned, multiply-linked, or group-/world-writable targets) without
+overwriting them. The shell publication helpers check each existing
 parent path component's current attributes (non-symlink directory, trusted
 owner, and not group-/world-writable except for a trusted sticky directory
 owned by root or the invoking account) and revalidate the target snapshot and
@@ -400,8 +401,14 @@ directory descriptors with `O_NOFOLLOW`, compare the complete
 device/inode/owner/group/mode chain on reopen, validate the staged temporary's
 regular single-link owner/mode posture, and permit a sticky group-/world-writable
 parent only under the isolated `O3K_TRANSACTION_TESTING=1` test seam. All
-helpers reject symlinked, foreign-owned, multiply-linked, or group-/world-writable
-targets and foreign content without overwriting them. The Rust installation
+publication helpers reject symlinked, non-regular, foreign-owned,
+multiply-linked, or group-/world-writable targets without overwriting them.
+Foreign-content rejection is separate and applies where the publication
+contract requires exact authenticated or recorded bytes, including installer
+ownership-ledger/admission validation and byte-comparing publication helpers.
+Intentional setting updaters (`o3k_upsert_env_setting`,
+`scripts/generate-passwords.sh`, and the storage-epoch helper) update existing
+safe-owned targets while preserving unrelated lines. The Rust installation
 identity publisher validates its opened `/etc/o3k` directory descriptor,
 stages with `O_NOFOLLOW`/`O_EXCL`, uses a no-replace rename for absent targets,
 and verifies the published inode. Ancestors above the validated installation

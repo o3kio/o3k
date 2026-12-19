@@ -649,13 +649,37 @@ chmod 0666 "$publish_dir/world-writable-temp"
 ! o3k_publish_verified_rename "$publish_dir/world-writable-temp" "$publish_dir/new-writable-temp-final"
 [[ ! -e "$publish_dir/new-writable-temp-final" && -f "$publish_dir/world-writable-temp" ]]
 
-printf 'foreign-content\n' >"$publish_dir/hardlink-final"
+printf 'trusted-bundle\n' >"$publish_dir/hardlink-final"
 ln "$publish_dir/hardlink-final" "$publish_dir/hardlink-alias"
 printf 'trusted-bundle\n' >"$publish_dir/hardlink-temp"
-! o3k_publish_verified_rename "$publish_dir/hardlink-temp" "$publish_dir/hardlink-final"
-[[ "$(cat "$publish_dir/hardlink-final")" == 'foreign-content' ]]
-[[ "$(cat "$publish_dir/hardlink-alias")" == 'foreign-content' ]]
+if hardlink_target_error="$(
+  o3k_publish_verified_rename "$publish_dir/hardlink-temp" \
+    "$publish_dir/hardlink-final" 2>&1
+)"; then
+  echo 'verified rename accepted a multiply-linked target' >&2
+  exit 1
+fi
+grep -Fq "refusing publication target with multiple links: $publish_dir/hardlink-final" \
+  <<<"$hardlink_target_error"
+[[ "$(cat "$publish_dir/hardlink-final")" == 'trusted-bundle' ]]
+[[ "$(cat "$publish_dir/hardlink-alias")" == 'trusted-bundle' ]]
 [[ "$(stat -c '%h' "$publish_dir/hardlink-final")" == 2 && -f "$publish_dir/hardlink-temp" ]]
+
+printf 'trusted-bundle\n' >"$publish_dir/hardlink-staged-temp"
+ln "$publish_dir/hardlink-staged-temp" "$publish_dir/hardlink-staged-alias"
+if hardlink_temp_error="$(
+  o3k_publish_verified_rename "$publish_dir/hardlink-staged-temp" \
+    "$publish_dir/hardlink-new-final" 2>&1
+)"; then
+  echo 'verified rename accepted a multiply-linked staged temporary' >&2
+  exit 1
+fi
+grep -Fq "refusing publication target with multiple links: $publish_dir/hardlink-staged-temp" \
+  <<<"$hardlink_temp_error"
+[[ ! -e "$publish_dir/hardlink-new-final" ]]
+[[ "$(cat "$publish_dir/hardlink-staged-temp")" == 'trusted-bundle' ]]
+[[ "$(cat "$publish_dir/hardlink-staged-alias")" == 'trusted-bundle' ]]
+[[ "$(stat -c '%h' "$publish_dir/hardlink-staged-temp")" == 2 ]]
 
 if [[ $EUID -eq 0 ]]; then
   printf 'trusted-bundle\n' >"$publish_dir/foreign-final"

@@ -890,6 +890,82 @@ leftovers = list(audit_tx.iterdir())
 if leftovers:
     raise SystemExit(f"rebuild audit staged temporary left behind: {leftovers}")
 namespace["_write_temp"] = orig_write_temp
+
+# Directory and link substitutions of the staged audit temporary fail closed.
+# Empty replacement directories are removed via dir_fd rmdir, non-empty
+# attacker content is never recursively deleted, and symlink/hardlink cleanup
+# removes only the staged name without touching the victim.
+def run_audit_with_temp_tamper(tamper, label):
+    def tampered_write(dir_fd, temporary, data, mode):
+        orig_write_temp(dir_fd, temporary, data, mode)
+        os.unlink(audit_tx / temporary)
+        tamper(audit_tx / temporary)
+    namespace["_write_temp"] = tampered_write
+    try:
+        expect_failure(
+            lambda: namespace["cmd_rebuild_audit"](
+                [str(audit_tx), audit_name, json.dumps(audit_record)]
+            ),
+            label,
+        )
+    finally:
+        namespace["_write_temp"] = orig_write_temp
+    if (audit_tx / audit_name).exists():
+        raise SystemExit(f"{label}: unsafe audit temporary was published")
+
+run_audit_with_temp_tamper(
+    lambda temporary: temporary.mkdir(mode=0o700),
+    "empty directory audit temporary",
+)
+if list(audit_tx.iterdir()):
+    raise SystemExit("empty directory audit temporary left an orphan")
+
+audit_symlink_victim = root / "audit-symlink-victim"
+audit_symlink_victim.write_text("victim\n", encoding="utf-8")
+run_audit_with_temp_tamper(
+    lambda temporary: os.symlink(audit_symlink_victim, temporary),
+    "symlink audit temporary",
+)
+if audit_symlink_victim.read_text(encoding="utf-8") != "victim\n":
+    raise SystemExit("symlink audit temporary cleanup modified its victim")
+if list(audit_tx.iterdir()):
+    raise SystemExit("symlink audit temporary left an orphan")
+
+audit_hardlink_victim = root / "audit-hardlink-victim"
+audit_hardlink_victim.write_text("victim\n", encoding="utf-8")
+run_audit_with_temp_tamper(
+    lambda temporary: os.link(audit_hardlink_victim, temporary),
+    "hardlink audit temporary",
+)
+if audit_hardlink_victim.read_text(encoding="utf-8") != "victim\n":
+    raise SystemExit("hardlink audit temporary cleanup modified its victim")
+if audit_hardlink_victim.stat().st_nlink != 1:
+    raise SystemExit("hardlink audit temporary cleanup left the victim linked")
+if list(audit_tx.iterdir()):
+    raise SystemExit("hardlink audit temporary left an orphan")
+
+def make_nonempty_audit_temp(temporary):
+    temporary.mkdir(mode=0o700)
+    (temporary / "victim").write_text("attacker\n", encoding="utf-8")
+
+run_audit_with_temp_tamper(
+    make_nonempty_audit_temp,
+    "non-empty directory audit temporary",
+)
+audit_entries = list(audit_tx.iterdir())
+if len(audit_entries) != 1 or not audit_entries[0].is_dir():
+    raise SystemExit(
+        f"non-empty audit temporary was not preserved safely: {audit_entries}"
+    )
+attacker_dir = audit_entries[0]
+if not attacker_dir.name.startswith(".o3k-rebuild-audit-tmp-"):
+    raise SystemExit(f"unexpected non-empty audit temporary: {attacker_dir.name}")
+if (attacker_dir / "victim").read_text(encoding="utf-8") != "attacker\n":
+    raise SystemExit("non-empty audit temporary cleanup modified attacker content")
+(attacker_dir / "victim").unlink()
+attacker_dir.rmdir()
+if list(audit_tx.iterdir()):
+    raise SystemExit("non-empty audit temporary test cleanup failed")
 print("storage publication staging races: PASS")
 PY
 
