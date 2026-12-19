@@ -40,7 +40,7 @@ All content reviewed is exactly the git blob at baseline `d6a2d7b`
 | SPEC-0044 (EA qualification extension) | `docs/specs/SPEC-0044-native-iam-governance-v1.md` | `2a8efad24196f6570b8ca8dbbcc3c198e39ebbe4` |
 | remote-enrollment OpenAPI | `contracts/openapi/remote-enrollment.yaml` | `99aceeae68b549635b04bf6742a2a71b3fa7595d` |
 | PR #1304 handoff | `docs/roadmap/early-access/adr-0193-acceptance-amendment-handoff.md` | `f4ae689b58a85cf9d0380525769c11ba5eec4d07` |
-| Remote-enrollment proposal (historical) | `docs/proposals/ADR-0191-remote-ea-enrollment-amendment.md` | `554ba005b00bf23e52833fda88c54b2656860056` |
+| Remote-enrollment proposal (historical) | `docs/archive/proposals/ADR-0191-remote-ea-enrollment-amendment.md` | `554ba005b00bf23e52833fda88c54b2656860056` |
 | ADR-0191 / ADR-0190 (governance) | `docs/adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md` / `docs/adr/ADR-0190-pp6-interim-single-maintainer-review-gate.md` | `33845b01cd77be697cf4f905116f7dd39895a5b5` / `f2cd5b040ac5ad7f32496095e404e34f75b68d90` |
 | ADR-0165 / ADR-0167 / ADR-0169 / ADR-0188 | under `docs/adr/` | `e40409edc6d113be8135e579b0ba2a47551fa7d` / `165bd4d8bde8a7f272a249a558dd7aa37a059218` / `033c87e7208d92a7c85adbc94908fe86d4f13d0c` / `df8dc0bf1ad52db21661c762a8e499a6a0ae79e6` |
 | SPEC-0020 / SPEC-0021 / SPEC-0024 / SPEC-0027 | under `docs/specs/` | `55d81be57c1c0d5aa4d70794e0d29524b9afe058` / `ec53659f64118dcd0429993fe37a4a7602ec7719` / `e03b1d75dea6d258317266cc634b6c3bd6cd03e6` / `ca3fe1c39fbb3ef7fc3f1a64955ac229cf722b42` |

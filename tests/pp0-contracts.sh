@@ -167,7 +167,7 @@ for profile_id in ("o3k-demo-v1", "o3k-small-edge-v1"):
 
 # Normative documents must exist.
 for doc in ("docs/specs/SPEC-0048-pp0-demo-and-small-edge-baseline-freeze.md",
-            "docs/pp0/PP0_PRODUCT_BASELINE.md"):
+            "docs/archive/pp0/PP0_PRODUCT_BASELINE.md"):
     check((root / doc).is_file(), f"missing {doc}")
 
 if failures:

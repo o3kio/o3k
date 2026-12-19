@@ -328,7 +328,7 @@ After #928, Araf P2.2–P2.8 have no known missing O3K contract.
   (`crates/o3k-store/src/conformance.rs`) and `postgres_*` parity tests.
 - Multi-controller correctness: durable work leases and controller fencing are
   proven (`crates/o3k-compute/tests/multi_controller_acceptance.rs`; evidence in
-  `docs/reports/P7_MULTI_CONTROLLER_ACCEPTANCE_EVIDENCE.md`; controller
+  `docs/archive/reports/P7_MULTI_CONTROLLER_ACCEPTANCE_EVIDENCE.md`; controller
   sessions and heartbeat at `bins/o3kd/src/composition/mod.rs:255-302`).
 - Kubernetes: `deployments/helm/o3k` chart v0.1.0; PostgreSQL is strictly
   required (SQLite rejected); `replicaCount > 1` requires
