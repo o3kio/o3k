@@ -1,0 +1,51 @@
+# Documentation system planning (DOCS.0)
+
+This directory records the reviewed planning baseline for the O3K
+documentation system tracked by issue
+[#944](https://github.com/o3kio/o3k/issues/944). It is **non-normative
+planning material**: it does not amend an ADR, SPEC, contract, compatibility
+manifest, product profile, or claim record, and it is not a second source of
+architectural or product truth. The authority order remains
+[`AGENTS.md`](../../AGENTS.md) and
+[`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md).
+
+The repository-wide documentation map remains
+[`docs/README.md`](../README.md). Linking this directory from that map makes
+the DOCS.0 audit discoverable without creating another top-level hierarchy.
+
+## Contents
+
+- [DOCS.0 audit and target information architecture](audit.md) — inventory and
+  classification of current documentation sources, contradictions/duplicates/
+  drift/gaps, target persona navigation, LLM-surface rules, and binding
+  projection/authority rules.
+- [Documentation framework decision](framework-decision.md) — bounded
+  comparison of Docusaurus, MkDocs Material, and mdBook against issue #944
+  criteria, with the selected framework and implementation constraints.
+- [DOCS.1–DOCS.6 child-issue drafts](child-issues.md) — exact proposed issue
+  titles and bodies, dependencies, acceptance criteria, and suggested epic
+  update for review. No GitHub issue is created or modified by DOCS.0.
+
+## Status and boundaries
+
+- **Status:** DOCS.0 baseline ready for review/merge. The framework decision
+  selects MkDocs Material for DOCS.1 implementation; no site, dependency, or
+  CI behavior is implemented by DOCS.0.
+- **Base:** `feat/944-docs-system-baseline`, based on the approved #1360
+  archive/map/link-classification work (`9e512f2a`).
+- **Already delivered by #1360 (do not duplicate):**
+  - historical relocation and provenance index in
+    [`docs/archive/README.md`](../archive/README.md);
+  - collection-oriented documentation map in [`docs/README.md`](../README.md);
+  - deterministic Markdown link/anchor checker
+    (`scripts/check-markdown-links.py`) wired into CI;
+  - tests/scripts classification manifest and guard
+    (`docs/maintainability/test-script-classification.json`,
+    `scripts/check-test-script-classification.py`).
+- **Not changed by DOCS.0:** no accepted ADR/SPEC is rewritten, no existing
+  file is moved, no framework dependency or site is added, no `llms.txt` or
+  `docs-index.json` is generated, and no CI workflow or GitHub issue is
+  modified.
+- **Later phases:** DOCS.1–DOCS.6 remain future child issues. The wording in
+  this directory must not be cited as evidence that those phases, the
+  documentation site, or the LLM export exist.

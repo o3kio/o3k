@@ -45,6 +45,9 @@ override accepted ADRs, specs, contracts, or compatibility manifests.
   [packaging](PACKAGING.md), and [dependencies](DEPENDENCIES.md).
 - [LLM development guidance](LLM_DEVELOPMENT.md) and the repository
   [agent contract](../AGENTS.md).
+- [Documentation system planning (DOCS.0)](documentation/README.md) —
+  non-normative audit, framework decision, and proposed DOCS.1–DOCS.6 drafts
+  for issue [#944](https://github.com/o3kio/o3k/issues/944).
 - [Active authority prompt sets](prompts/) — P12-IAM, P14, and P15 sources
   referenced by the normative authority map.
 - [CI tooling notes](ci/) and the
