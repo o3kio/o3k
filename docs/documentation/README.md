@@ -22,9 +22,14 @@ the DOCS.0 audit discoverable without creating another top-level hierarchy.
 - [Documentation framework decision](framework-decision.md) — bounded
   comparison of Docusaurus, MkDocs Material, and mdBook against issue #944
   criteria, with the selected framework and implementation constraints.
-- [DOCS.1–DOCS.6 child-issue drafts](child-issues.md) — exact proposed issue
-  titles and bodies, dependencies, acceptance criteria, and suggested epic
-  update for review. No GitHub issue is created or modified by DOCS.0.
+- [DOCS.1–DOCS.6 child-issue records](child-issues.md) — exact issue titles
+  and bodies, dependencies, acceptance criteria, and epic update recorded in
+  issues [#1387](https://github.com/o3kio/o3k/issues/1387),
+  [#1388](https://github.com/o3kio/o3k/issues/1388),
+  [#1389](https://github.com/o3kio/o3k/issues/1389),
+  [#1390](https://github.com/o3kio/o3k/issues/1390),
+  [#1391](https://github.com/o3kio/o3k/issues/1391), and
+  [#1392](https://github.com/o3kio/o3k/issues/1392).
 
 ## Status and boundaries
 
@@ -47,8 +52,9 @@ the DOCS.0 audit discoverable without creating another top-level hierarchy.
     `scripts/check-test-script-classification.py`).
 - **Not changed by DOCS.0:** no accepted ADR/SPEC is rewritten, no existing
   file is moved, no framework dependency or site is added, no `llms.txt` or
-  `docs-index.json` is generated, and no CI workflow or GitHub issue is
-  modified.
+  `docs-index.json` is generated, and no CI workflow is modified. DOCS.0
+  creates only the six planning child issues listed above and updates epic
+  #944; it does not start their implementation.
 - **Later phases:** DOCS.1–DOCS.6 remain future child issues. The wording in
   this directory must not be cited as evidence that those phases, the
   documentation site, or the LLM export exist.

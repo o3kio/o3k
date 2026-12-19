@@ -1,11 +1,19 @@
 # Proposed DOCS.1–DOCS.6 child issues
 
-Status: non-normative planning drafts for review. **No GitHub issue was
-created, edited, or closed by DOCS.0.** The parent epic is
-[#944](https://github.com/o3kio/o3k/issues/944); it remains the epic for the
-later phases. Each draft below is intended to become one coherent child issue
-unless a reviewer splits/merges it explicitly. DOCS.1–DOCS.5 must not close
-the epic; DOCS.6 proposes the final convergence review.
+Status: non-normative child-issue records. DOCS.0 created the six child issues
+from the reviewed drafts; the parent epic is
+[#944](https://github.com/o3kio/o3k/issues/944). Each child is one coherent
+issue unless a reviewer splits/merges it explicitly. DOCS.1–DOCS.5 must not
+close the epic; DOCS.6 proposes the final convergence review.
+
+Created child issues:
+
+- DOCS.1: [#1387](https://github.com/o3kio/o3k/issues/1387) — `DOCS.1: Add deterministic offline documentation site scaffold and CI gates`
+- DOCS.2: [#1388](https://github.com/o3kio/o3k/issues/1388) — `DOCS.2: Converge human concepts and architecture guidance with current-vs-target labeling`
+- DOCS.3: [#1389](https://github.com/o3kio/o3k/issues/1389) — `DOCS.3: Add profile-scoped operator and tenant guides and fix stale runbook claims`
+- DOCS.4: [#1390](https://github.com/o3kio/o3k/issues/1390) — `DOCS.4: Add contributor and service-developer journeys with canonical agent/authority pointers`
+- DOCS.5: [#1391](https://github.com/o3kio/o3k/issues/1391) — `DOCS.5: Generate deterministic docs-index, llms.txt, and bounded reference exports`
+- DOCS.6: [#1392](https://github.com/o3kio/o3k/issues/1392) — `DOCS.6: Converge documentation journeys, reconcile dead/duplicate material, and pass final claim review`
 
 Common constraints for every child issue:
 
@@ -39,6 +47,7 @@ Common constraints for every child issue:
 ## DOCS.1 — Documentation site scaffold, deterministic build, and CI gates
 
 **Proposed title:** `DOCS.1: Add deterministic offline documentation site scaffold and CI gates`
+**Tracking issue:** [#1387](https://github.com/o3kio/o3k/issues/1387)
 
 **Depends on:** DOCS.0 baseline (this directory) merged; #1360 delivered and
 used as the existing link/classification baseline. No new ADR unless review
@@ -112,6 +121,7 @@ generated LLM/reference output (DOCS.5), moving archive/plan/historical files
 ## DOCS.2 — Human concepts and architecture documentation convergence
 
 **Proposed title:** `DOCS.2: Converge human concepts and architecture guidance with current-vs-target labeling`
+**Tracking issue:** [#1388](https://github.com/o3kio/o3k/issues/1388)
 
 **Depends on:** DOCS.0 baseline; DOCS.1 site scaffold/nav interface (content
 work may start after DOCS.0, merge after DOCS.1). Coordinate claims with #433
@@ -187,6 +197,7 @@ service-development guides (DOCS.4), or creating generated LLM exports
 ## DOCS.3 — Operator and tenant guides scoped by product profile and evidence
 
 **Proposed title:** `DOCS.3: Add profile-scoped operator and tenant guides and fix stale runbook claims`
+**Tracking issue:** [#1389](https://github.com/o3kio/o3k/issues/1389)
 
 **Depends on:** DOCS.0 baseline; DOCS.1 site scaffold; DOCS.2 concepts/labels.
 Coordinate with #433 claim validation, #1264 (`docs/INSTALLER.md`,
@@ -265,6 +276,7 @@ contributor/service-developer docs (DOCS.4), or LLM export generation
 ## DOCS.4 — Contributor and service-developer documentation
 
 **Proposed title:** `DOCS.4: Add contributor and service-developer journeys with canonical agent/authority pointers`
+**Tracking issue:** [#1390](https://github.com/o3kio/o3k/issues/1390)
 
 **Depends on:** DOCS.0 baseline; DOCS.1 site scaffold; DOCS.2 concepts/labels.
 Coordinate #1357 (maintainability wording), #1355 (`NORMATIVE_SOURCES.md`),
@@ -327,6 +339,7 @@ DOCS.1.
 ## DOCS.5 — Generated reference and bounded LLM documentation surface
 
 **Proposed title:** `DOCS.5: Generate deterministic docs-index, llms.txt, and bounded reference exports`
+**Tracking issue:** [#1391](https://github.com/o3kio/o3k/issues/1391)
 
 **Depends on:** DOCS.0 baseline; DOCS.1 scaffold/build hook; DOCS.2, DOCS.3,
 and DOCS.4 metadata/lifecycle convergence. Reuse #1360 checkers; coordinate
@@ -412,6 +425,7 @@ internal reasoning, or unbounded whole-repository dumps.
 ## DOCS.6 — Documentation convergence, persona journey acceptance, and release-claim review
 
 **Proposed title:** `DOCS.6: Converge documentation journeys, reconcile dead/duplicate material, and pass final claim review`
+**Tracking issue:** [#1392](https://github.com/o3kio/o3k/issues/1392)
 
 **Depends on:** DOCS.1, DOCS.2, DOCS.3, DOCS.4, and DOCS.5 complete; #1360
 baseline unchanged; coordinate #433 claim validation and contended surfaces
@@ -510,14 +524,14 @@ amendment.
 
 ---
 
-## Suggested epic update (for maintainers)
+## Epic update (for maintainers)
 
-Do not mutate #944 during DOCS.0. When reviewing these drafts, the maintainer
-may update the epic with the child links and dependency order:
+Epic #944 was updated with the child links and dependency order:
 
 `DOCS.0 (baseline) -> DOCS.1 -> DOCS.2 -> DOCS.3/DOCS.4 -> DOCS.5 -> DOCS.6`
 
 with #433 coordinated for claim validation, #1264/#1355 (and any other active
 docs branches) coordinated for shared file ownership, and #1360 retained as
-the delivered archive/map/check baseline. Record that DOCS.1–DOCS.5 do not
-close the epic.
+the delivered archive/map/check baseline. DOCS.1–DOCS.5 do not close the epic.
+
+Created issues: #1387 (DOCS.1), #1388 (DOCS.2), #1389 (DOCS.3), #1390 (DOCS.4), #1391 (DOCS.5), #1392 (DOCS.6).
