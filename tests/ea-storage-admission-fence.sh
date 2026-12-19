@@ -191,17 +191,146 @@ for case_name in duplicate-env malformed-ledger duplicate-ledger v2-projection m
   : >"$WORK/invocations"
   assert_blocked "$case_name" guard
 done
-cp "$WORK/storage.env.saved" "$CONFIG_DIR/storage/o3k-storage.env"
-cp "$WORK/ledger.saved" "$CONFIG_DIR/.o3k-config-files"
+cp "$CONFIG_DIR/installation-local.key" "$WORK/installation-local.key.saved"
+restore_storage_fixture() {
+  cp "$WORK/storage.env.saved" "$CONFIG_DIR/storage/o3k-storage.env"
+  cp "$WORK/ledger.saved" "$CONFIG_DIR/.o3k-config-files"
+  cp "$WORK/installation-local.key.saved" "$CONFIG_DIR/installation-local.key"
+}
+restore_storage_fixture
 guard
 
-python3 - "$ROOT/packaging/install.sh" "$ROOT/packaging/ea-storage-admission.sh" <<'PY'
+# Complete strict-ledger matrix through the real storage admission boundary.
+# Every malformed, non-contained, stale, symlinked, or absent-target ledger must
+# fail closed before the stubbed LVM mutation boundary.
+:
+for case_name in malformed-row unknown-marker extra-column malformed-digest \
+  absolute-path traversal-path dot-path backslash-path absent-target \
+  operator-edit missing-required-row symlink-target symlink-parent \
+  symlink-ledger symlink-root nonregular-ledger; do
+  restore_storage_fixture
+  case "$case_name" in
+    malformed-row)
+      printf 'not-a-ledger-row\n' >>"$CONFIG_DIR/.o3k-config-files" ;;
+    unknown-marker)
+      printf 'o3k-config-file-v3\tstorage/ownership.key\t%s\n' "$(printf '%064d' 0)" \
+        >>"$CONFIG_DIR/.o3k-config-files" ;;
+    extra-column)
+      printf 'o3k-config-file-v1\tstorage/ownership.key\t%s\textra\n' "$(printf '%064d' 0)" \
+        >>"$CONFIG_DIR/.o3k-config-files" ;;
+    malformed-digest)
+      printf 'o3k-config-file-v1\tstorage/ownership.key\tABCDEF\n' \
+        >>"$CONFIG_DIR/.o3k-config-files" ;;
+    absolute-path)
+      printf 'o3k-config-file-v1\t/etc/passwd\t%s\n' "$(printf '%064d' 0)" \
+        >>"$CONFIG_DIR/.o3k-config-files" ;;
+    traversal-path)
+      printf 'o3k-config-file-v1\t../outside\t%s\n' "$(printf '%064d' 0)" \
+        >>"$CONFIG_DIR/.o3k-config-files" ;;
+    dot-path)
+      printf 'o3k-config-file-v1\t./o3kd.env\t%s\n' "$(printf '%064d' 0)" \
+        >>"$CONFIG_DIR/.o3k-config-files" ;;
+    backslash-path)
+      printf 'o3k-config-file-v1\tstorage\\o3k-storage.env\t%s\n' "$(printf '%064d' 0)" \
+        >>"$CONFIG_DIR/.o3k-config-files" ;;
+    absent-target)
+      printf 'o3k-config-file-v1\tstorage/absent.env\t%s\n' "$(printf '%064d' 0)" \
+        >>"$CONFIG_DIR/.o3k-config-files" ;;
+    operator-edit)
+      printf '# operator edit\n' >>"$CONFIG_DIR/storage/o3k-storage.env" ;;
+    missing-required-row)
+      sed -i '/^o3k-config-file-v1\tinstallation-identity.json\t/d' "$CONFIG_DIR/.o3k-config-files" ;;
+    symlink-target)
+      mv "$CONFIG_DIR/storage/o3k-storage.env" "$WORK/storage.env.target"
+      ln -s "$WORK/storage.env.target" "$CONFIG_DIR/storage/o3k-storage.env" ;;
+    symlink-parent)
+      mv "$CONFIG_DIR/storage" "$WORK/storage-dir.target"
+      ln -s "$WORK/storage-dir.target" "$CONFIG_DIR/storage" ;;
+    symlink-ledger)
+      mv "$CONFIG_DIR/.o3k-config-files" "$WORK/ledger.target"
+      ln -s "$WORK/ledger.target" "$CONFIG_DIR/.o3k-config-files" ;;
+    symlink-root)
+      rm -f "$WORK/etc/o3k-link"
+      ln -s "$CONFIG_DIR" "$WORK/etc/o3k-link" ;;
+    nonregular-ledger)
+      rm -f "$CONFIG_DIR/.o3k-config-files"
+      mkdir "$CONFIG_DIR/.o3k-config-files" ;;
+  esac
+  : >"$WORK/invocations"
+  if [[ "$case_name" == symlink-root ]]; then
+    assert_blocked "$case_name" \
+      o3k_check_storage_admission existing "$WORK/etc/o3k-link" owned-vg owned-pool o3k
+  else
+    assert_blocked "$case_name" guard
+  fi
+  case "$case_name" in
+    symlink-target)
+      rm -f "$CONFIG_DIR/storage/o3k-storage.env"
+      mv "$WORK/storage.env.target" "$CONFIG_DIR/storage/o3k-storage.env" ;;
+    symlink-parent)
+      rm -f "$CONFIG_DIR/storage"
+      mv "$WORK/storage-dir.target" "$CONFIG_DIR/storage" ;;
+    symlink-ledger)
+      rm -f "$CONFIG_DIR/.o3k-config-files"
+      mv "$WORK/ledger.target" "$CONFIG_DIR/.o3k-config-files" ;;
+    nonregular-ledger)
+      rmdir "$CONFIG_DIR/.o3k-config-files" ;;
+  esac
+done
+restore_storage_fixture
+
+# Interrupted admission allows state that has not been published yet, but any
+# state that is present must be complete, transaction-valid, and strictly
+# ledger-bound. Missing or partial projected state must not be adopted.
+guard_interrupted() {
+  o3k_check_storage_admission interrupted "$CONFIG_DIR" owned-vg owned-pool o3k
+}
+guard_interrupted
+[[ ! -s "$WORK/invocations" ]] || { echo 'valid interrupted admission invoked LVM' >&2; exit 1; }
+
+restore_storage_fixture
+rm -- "$CONFIG_DIR/.o3k-config-files"
+: >"$WORK/invocations"
+guard_interrupted
+[[ ! -s "$WORK/invocations" ]] || { echo 'interrupted admission without ledger invoked LVM' >&2; exit 1; }
+
+restore_storage_fixture
+printf 'not-a-ledger-row\n' >>"$CONFIG_DIR/.o3k-config-files"
+: >"$WORK/invocations"
+assert_blocked interrupted-malformed-ledger guard_interrupted
+
+restore_storage_fixture
+sed -i '/^o3k-config-file-v1\tstorage\/ownership.key\t/d' "$CONFIG_DIR/.o3k-config-files"
+: >"$WORK/invocations"
+assert_blocked interrupted-missing-required-row guard_interrupted
+
+restore_storage_fixture
+rm -- "$CONFIG_DIR/installation-local.key"
+: >"$WORK/invocations"
+assert_blocked interrupted-partial-identity guard_interrupted
+
+restore_storage_fixture
+mv "$CONFIG_DIR/.o3k-config-files" "$WORK/ledger.target"
+ln -s "$WORK/ledger.target" "$CONFIG_DIR/.o3k-config-files"
+: >"$WORK/invocations"
+assert_blocked interrupted-symlink-ledger guard_interrupted
+rm -- "$CONFIG_DIR/.o3k-config-files"
+mv "$WORK/ledger.target" "$CONFIG_DIR/.o3k-config-files"
+restore_storage_fixture
+guard
+
+python3 - "$ROOT/packaging/install.sh" "$ROOT/packaging/ea-storage-admission.sh" \
+  "$ROOT/packaging/installer-transaction.sh" <<'PY'
 from pathlib import Path
 import sys
 s = Path(sys.argv[1]).read_text()
 helper = Path(sys.argv[2]).read_text()
-assert s.index('pre-existing Early Access storage identity transaction blocks fresh admission') < s.index('o3k_storage_transaction_apply_scope_tags "$CONFIG_DIR"')
-assert '[[ -e "$storage_identity_path" || -L "$storage_identity_path" ]]' in s
+transaction = Path(sys.argv[3]).read_text()
+assert 'pre-existing Early Access storage identity transaction blocks fresh admission' in transaction
+assert '[[ -e "$storage_identity_path" || -L "$storage_identity_path" ]]' in transaction
+admission_call = s.index('  o3k_ea_install_admission_state\n')
+apply_tags = s.index('o3k_storage_transaction_apply_scope_tags "$CONFIG_DIR" "$storage_namespace"')
+assert admission_call < apply_tags
 assert 'o3k_storage_transaction_apply_scope_tags "$CONFIG_DIR" "$storage_namespace"' in s
 assert 'vgchange --addtag' not in s
 assert 'lvchange --addtag' not in s

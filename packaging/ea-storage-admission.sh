@@ -2,6 +2,16 @@
 # Sourced by install.sh; this is the authoritative pre-LVM storage admission
 # boundary. Arguments: mode config-dir selected-vg selected-pool namespace.
 
+# This file is sourced directly by install.sh, the isolated fence tests, and
+# standalone helpers. Load the shared strict configuration-ledger validator so
+# every entry point uses one parser and containment model.
+_o3k_storage_admission_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if ! declare -F o3k_verify_config_ledger >/dev/null 2>&1; then
+  # shellcheck source=packaging/config-env.sh
+  source "$_o3k_storage_admission_dir/config-env.sh"
+fi
+unset _o3k_storage_admission_dir
+
 # One embedded strict Python implementation shared by all shell entry points.
 # It uses directory-relative descriptor reads (never following symlinks),
 # checks complete parent chains and pre/post/path snapshots, verifies the
@@ -2695,6 +2705,18 @@ o3k_check_storage_admission() {
       require_ledger=0
     fi
   fi
+  if [[ "$require_ledger" == 1 ]]; then
+    o3k_verify_config_ledger "$root" || return 2
+    for path in installation-identity.json storage/ownership.key \
+      storage/o3k-storage.env storage/o3k-storage-scope-v1.json; do
+      if [[ "$mode" == existing || -e "$root/$path" || -L "$root/$path" ]]; then
+        o3k_config_ledger_has_entry "$root" "$path" || {
+          echo "configuration ownership ledger is missing required storage entry: $path" >&2
+          return 2
+        }
+      fi
+    done
+  fi
   local identity_output identity_values=() installation_id site_id artifact
   if [[ -e "$identity" || -L "$identity" || -e "$key" || -L "$key" ]]; then
     [[ -f "$identity" && ! -L "$identity" && -f "$key" && ! -L "$key" ]] || return 2
@@ -2724,13 +2746,11 @@ o3k_check_storage_admission() {
     [[ -f "$transaction" && ! -L "$transaction" ]] || return 2
     transaction_arg="$transaction"
   fi
-  python3 - "$identity" "$ledger" "$root" "$vg" "$pool" "$namespace" "$mode" "$require_ledger" <<'PY' || return 2
-import hashlib, json, pathlib, re, sys
+  python3 - "$identity" "$root" "$vg" "$pool" "$namespace" <<'PY' || return 2
+import json, pathlib, re, sys
 identity = pathlib.Path(sys.argv[1])
-ledger = pathlib.Path(sys.argv[2])
-root = pathlib.Path(sys.argv[3])
-vg, pool, namespace, mode = sys.argv[4:8]
-require_ledger = sys.argv[8] == '1'
+root = pathlib.Path(sys.argv[2])
+vg, pool, namespace = sys.argv[3:6]
 def unique_object(pairs):
     result = {}
     for key, item in pairs:
@@ -2767,58 +2787,6 @@ if env_path.exists():
     for key, expected_value in expected.items():
         if env_values.get(key) != expected_value:
             raise SystemExit(f'storage binding mismatch: {key}')
-if require_ledger:
-    rows = {}
-    for line in ledger.read_text().splitlines():
-        parts = line.split('\t')
-        if (len(parts) != 3 or parts[0] not in ('o3k-config-file-v1', 'o3k-config-file-v2')
-                or not re.fullmatch(r'[A-Za-z0-9._/-]+', parts[1])
-                or parts[1].startswith('/') or parts[1].endswith('/')
-                or any(component in ('', '.', '..') for component in parts[1].split('/'))
-                or not re.fullmatch(r'[0-9a-f]{64}', parts[2])):
-            raise SystemExit('malformed configuration ownership ledger')
-        if parts[0] == 'o3k-config-file-v2' and parts[1] not in (
-                'storage/o3k-storage.env', 'o3kd.env', 'o3k-compute.env'):
-            raise SystemExit('v2 ledger entry is not an epoch configuration')
-        if parts[1] in rows:
-            raise SystemExit(f'duplicate ledger entry: {parts[1]}')
-        rows[parts[1]] = (parts[0], parts[2])
-    projection_rel = 'storage/o3k-storage-scope-v1.json'
-    required = ['installation-identity.json', 'storage/ownership.key', 'storage/o3k-storage.env']
-    if mode == 'existing' or (root / projection_rel).exists():
-        required.append(projection_rel)
-    if mode == 'interrupted':
-        required = [rel for rel in required if (root / rel).exists()]
-    for rel in required:
-        record = rows.get(rel)
-        if record is None:
-            raise SystemExit(f'ledger mismatch: {rel}')
-        marker, expected_digest = record
-        content = (root / rel).read_bytes()
-        if marker == 'o3k-config-file-v2' and rel == 'storage/o3k-storage.env':
-            key = b'O3K_STORAGE_AGENT_EPOCH='
-            lines = []
-            matches = 0
-            for line in content.splitlines(keepends=True):
-                if line.rstrip(b'\r\n').startswith(key):
-                    value = line.rstrip(b'\r\n')[len(key):].decode('ascii', 'strict')
-                    if not re.fullmatch(r'[A-Za-z0-9_-]+', value):
-                        raise SystemExit(f'malformed storage epoch: {rel}')
-                    matches += 1
-                    line = key + b'<epoch>\n'
-                lines.append(line)
-            if matches != 1:
-                raise SystemExit(f'malformed storage epoch configuration: {rel}')
-            content = b''.join(lines)
-        if hashlib.sha256(content).hexdigest() != expected_digest:
-            raise SystemExit(f'ledger mismatch: {rel}')
-    for rel in rows:
-        if rel in required:
-            continue
-        if rel in ('installation-identity.json', 'storage/ownership.key', 'storage/o3k-storage.env', projection_rel):
-            if (root / rel).exists():
-                continue
-            raise SystemExit(f'ledger mismatch: {rel}')
 PY
   if [[ -n "$transaction_arg" || -e "$projection" || -L "$projection" ]]; then
     o3k_storage_scope_projection_validate "$projection" \

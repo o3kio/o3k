@@ -100,16 +100,38 @@ assert 'install -o o3k -g o3k -m 0640 "$TLS_DIR/agent.pem" "$CONFIG_DIR/storage/
 assert 'install -o o3k -g o3k -m 0640 "$TLS_DIR/agent-key.pem" "$CONFIG_DIR/storage/controller-client-key.pem"' not in installer
 assert 'mktemp "$destination.tmp-XXXXXX"' in installer
 assert 'mv -fT -- "$temporary" "$destination"' in installer
+# Storage-only payload, system helper, credential, config, ledger, systemd,
+# and service-activation outputs stay inside STORAGE_ENABLED guards so an
+# explicit no-storage EA selection publishes none of them.
+storage_payload_start = installer.index(
+    'if [[ "$STORAGE_ENABLED" == 1 ]]; then\n  # This is needed both when the storage environment'
+)
+storage_payload_end = installer.index('\n# The EXIT/INT/TERM/HUP cleanup trap', storage_payload_start)
+storage_payload = installer[storage_payload_start:storage_payload_end]
+for snippet in (
+    'install_owned_file "$STORAGE_BINARY" "$PREFIX/bin/o3k-storage-bin"',
+    'install_owned_file "$ROOT_DIR/packaging/o3k-storage.service"',
+    'install_owned_system_file "$ROOT_DIR/packaging/o3k-sync-storage-epoch"',
+    'publish_storage_client_credential "$TLS_DIR/agent.pem"',
+    'storage/o3k-storage.env',
+    'lvm-devices.conf',
+):
+    assert snippet in storage_payload, snippet
+assert 'if [[ "$STORAGE_ENABLED" == 1 ]]; then\n  config_file_specs+=(storage/ownership.key' in installer
+assert 'if [[ "$STORAGE_ENABLED" == 1 ]]; then\n    for setting in \\\n      "O3K_STORAGE_ENDPOINT=' in installer
+assert 'if [[ "$STORAGE_ENABLED" == 1 ]]; then\n    install_owned_system_file "$ROOT_DIR/packaging/o3k-storage.service"' in installer
+assert 'if [[ "$STORAGE_ENABLED" == 1 && "$C1_PREPARE_ONLY" != 1 ]]; then\n    systemctl enable --now o3k-storage.service' in installer
 PY
 grep -Fq 'source "$(dirname "$0")/ea-storage-admission.sh"' "$installer"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/o3k-interruption-admission.XXXXXX")"
 trap 'rm -rf -- "$WORK"' EXIT
 source "$transaction_helper"
+source "$storage_admission"
 
 EA_INSTALL=1
 PROFILE=libvirt
-O3K_TRANSACTION_TESTING=1
+export O3K_TRANSACTION_TESTING=1
 RELEASE_ARTIFACT_SHA256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 storage_calls="$WORK/storage-calls"
 verifier_calls="$WORK/verifier-calls"
@@ -178,15 +200,21 @@ assert_admission_accepted_read_only() { # label case_dir
 
 setup_case() { # case_dir storage_enabled
   local case_dir="$1" storage_enabled="${2:-0}"
-  mkdir -p "$case_dir/prefix/share/o3k" "$case_dir/config" "$case_dir/data"
+  mkdir -p "$case_dir/prefix/share/o3k" "$case_dir/config" "$case_dir/data" "$case_dir/log"
   PREFIX="$case_dir/prefix"
   CONFIG_DIR="$case_dir/config"
   DATA_DIR="$case_dir/data"
+  LOG_DIR="$case_dir/log"
   EA_INSTALL=1
   PROFILE=libvirt
   STORAGE_ENABLED="$storage_enabled"
-  O3K_TRANSACTION_TESTING=1
+  export O3K_TRANSACTION_TESTING=1
+  O3K_INSTALLER_TEST_SYSTEM_PREFIX="$case_dir/system"
   unset O3K_LVM_VOLUME_GROUP O3K_LVM_THIN_POOL || true
+  if [[ "$storage_enabled" == 1 ]]; then
+    O3K_LVM_VOLUME_GROUP=vg-a
+    O3K_LVM_THIN_POOL=pool-a
+  fi
   INSTALL_TRANSACTION="$PREFIX/share/o3k/.o3k-install-transaction"
   INSTALLED_RELEASE="$PREFIX/share/o3k/release-manifest.json"
   INSTALLED_LEDGER="$PREFIX/share/o3k/.o3k-installed"
@@ -194,6 +222,34 @@ setup_case() { # case_dir storage_enabled
   CONFIG_FILE_LEDGER="$CONFIG_DIR/.o3k-config-files"
   o3k_install_derive_file_sets
   : >"$storage_calls"
+}
+
+write_bootstrap_tls_files() { # config_dir
+  local config_dir="$1" file
+  mkdir -p "$config_dir/tls"
+  chmod 0750 "$config_dir/tls"
+  for file in ca.pem server.pem server-key.pem agent.pem agent-key.pem agent-id agent-fingerprint; do
+    printf 'bootstrap-%s\n' "$file" >"$config_dir/tls/$file"
+    chmod 0644 "$config_dir/tls/$file"
+  done
+}
+
+write_bootstrap_config_root() { # config_dir
+  local config_dir="$1"
+  mkdir -p "$config_dir"
+  chmod 0750 "$config_dir"
+  printf 'o3k-owned-v1 path=%s\n' "$config_dir" >"$config_dir/.o3k-owned"
+  chmod 0640 "$config_dir/.o3k-owned"
+  write_bootstrap_tls_files "$config_dir"
+}
+
+write_optional_bootstrap_agent() { # config_dir agent_id
+  local config_dir="$1" agent_id="$2" file
+  mkdir -p "$config_dir/tls/agents/$agent_id"
+  chmod 0700 "$config_dir/tls/agents"
+  for file in agent.pem agent-key.pem agent-id agent-fingerprint; do
+    printf 'bootstrap-agent-%s\n' "$file" >"$config_dir/tls/agents/$agent_id/$file"
+  done
 }
 
 write_valid_release_manifest() {
@@ -242,22 +298,266 @@ write_manifest_variant() { # variant
   chmod 0644 "$INSTALLED_LEDGER"
 }
 
+# Finding 1 (fresh bootstrap admission): a fresh Early Access configuration
+# root must be the exact bootstrap output: ownership marker plus complete TLS
+# identity tree (and optional per-agent bootstrap directories). Accepted fresh
+# states are read-only and never invoke storage admission for no-storage.
+for storage_mode in 0 1; do
+  case_dir="$WORK/fresh-accepted-storage-$storage_mode"
+  setup_case "$case_dir" "$storage_mode"
+  write_bootstrap_config_root "$CONFIG_DIR"
+  write_optional_bootstrap_agent "$CONFIG_DIR" compute-02
+  assert_admission_accepted_read_only "fresh bootstrap root storage=$storage_mode" "$case_dir"
+  if [[ "$storage_mode" == 0 ]]; then
+    [[ ! -s "$storage_calls" ]] \
+      || fail "no-storage fresh admission invoked storage admission"
+  else
+    grep -qx 'storage-admission fresh' "$storage_calls" \
+      || fail "storage-enabled fresh admission did not reach storage admission"
+  fi
+  [[ ! -e "$INSTALL_TRANSACTION" ]] \
+    || fail "accepted read-only admission created a transaction marker"
+done
+
+bootstrap_reject_case() { # label mutate-function
+  local label="$1" mutation="$2"
+  local case_dir="$WORK/bootstrap-$(printf '%s' "$label" | tr ' /' '__')"
+  setup_case "$case_dir" 0
+  write_bootstrap_config_root "$CONFIG_DIR"
+  "mutate_$mutation" "$case_dir"
+  assert_admission_rejected "fresh bootstrap $label" "$case_dir"
+}
+
+mutate_missing_marker() { rm -- "$CONFIG_DIR/.o3k-owned"; }
+bootstrap_reject_case missing-marker missing_marker
+grep -Fq 'requires a bootstrap ownership marker' "$WORK/admission-error" \
+  || fail "missing bootstrap marker failed for the wrong reason"
+
+mutate_wrong_marker() { printf 'foreign-marker\n' >"$CONFIG_DIR/.o3k-owned"; }
+bootstrap_reject_case wrong-marker wrong_marker
+grep -Fq 'refuses unrecognized bootstrap ownership marker' "$WORK/admission-error" \
+  || fail "wrong bootstrap marker failed for the wrong reason"
+
+mutate_marker_symlink() {
+  printf 'outside\n' >"$CONFIG_DIR/outside-marker"
+  rm -- "$CONFIG_DIR/.o3k-owned"
+  ln -s outside-marker "$CONFIG_DIR/.o3k-owned"
+}
+bootstrap_reject_case marker-symlink marker_symlink
+[[ -L "$CONFIG_DIR/.o3k-owned" && "$(cat "$CONFIG_DIR/outside-marker")" == 'outside' ]] \
+  || fail "bootstrap marker symlink was replaced"
+
+mutate_unknown_entry() { printf 'foreign\n' >"$CONFIG_DIR/foreign.txt"; }
+bootstrap_reject_case unknown-config-entry unknown_entry
+grep -Fq 'unexpected pre-existing configuration entry' "$WORK/admission-error" \
+  || fail "unknown bootstrap config entry failed for the wrong reason"
+
+mutate_incomplete_tls() { rm -- "$CONFIG_DIR/tls/agent-id"; }
+bootstrap_reject_case incomplete-tls incomplete_tls
+grep -Fq 'bootstrap TLS input is missing or unsafe' "$WORK/admission-error" \
+  || fail "incomplete bootstrap TLS failed for the wrong reason"
+
+mutate_empty_tls() { : >"$CONFIG_DIR/tls/server-key.pem"; }
+bootstrap_reject_case empty-tls empty_tls
+grep -Fq 'bootstrap TLS input is missing or unsafe' "$WORK/admission-error" \
+  || fail "empty bootstrap TLS failed for the wrong reason"
+
+mutate_tls_symlink() {
+  printf 'outside\n' >"$CONFIG_DIR/outside-ca"
+  rm -- "$CONFIG_DIR/tls/ca.pem"
+  ln -s ../outside-ca "$CONFIG_DIR/tls/ca.pem"
+}
+bootstrap_reject_case tls-symlink tls_symlink
+[[ -L "$CONFIG_DIR/tls/ca.pem" && "$(cat "$CONFIG_DIR/outside-ca")" == 'outside' ]] \
+  || fail "bootstrap TLS symlink was replaced"
+
+mutate_tls_extra() { printf 'extra\n' >"$CONFIG_DIR/tls/extra.pem"; }
+bootstrap_reject_case tls-extra-entry tls_extra
+grep -Fq 'unexpected entry under bootstrap TLS directory' "$WORK/admission-error" \
+  || fail "extra bootstrap TLS entry failed for the wrong reason"
+
+mutate_tls_dir_symlink() {
+  mv "$CONFIG_DIR/tls" "$CONFIG_DIR/real-tls"
+  ln -s real-tls "$CONFIG_DIR/tls"
+}
+bootstrap_reject_case tls-dir-symlink tls_dir_symlink
+[[ -L "$CONFIG_DIR/tls" ]] || fail "bootstrap TLS directory symlink was replaced"
+
+mutate_agent_missing_file() {
+  write_optional_bootstrap_agent "$CONFIG_DIR" compute-02
+  rm -- "$CONFIG_DIR/tls/agents/compute-02/agent-fingerprint"
+}
+bootstrap_reject_case agent-missing-file agent_missing_file
+grep -Fq 'bootstrap agent TLS input is missing or unsafe' "$WORK/admission-error" \
+  || fail "incomplete bootstrap agent failed for the wrong reason"
+
+mutate_agent_invalid_id() {
+  mkdir -p "$CONFIG_DIR/tls/agents/bad id"
+  local file
+  for file in agent.pem agent-key.pem agent-id agent-fingerprint; do
+    printf 'bad\n' >"$CONFIG_DIR/tls/agents/bad id/$file"
+  done
+}
+bootstrap_reject_case agent-invalid-id agent_invalid_id
+grep -Fq 'unexpected bootstrap agent identity directory' "$WORK/admission-error" \
+  || fail "invalid bootstrap agent identity dir failed for the wrong reason"
+
+mutate_agent_extra_entry() {
+  write_optional_bootstrap_agent "$CONFIG_DIR" compute-02
+  printf 'extra\n' >"$CONFIG_DIR/tls/agents/compute-02/foreign"
+}
+bootstrap_reject_case agent-extra-entry agent_extra_entry
+grep -Fq 'unexpected entry under bootstrap agent directory' "$WORK/admission-error" \
+  || fail "extra bootstrap agent entry failed for the wrong reason"
+
+case_dir="$WORK/bootstrap-config-root-symlink"
+setup_case "$case_dir" 0
+mkdir -p "$case_dir/bootstrap-real"
+write_bootstrap_config_root "$case_dir/bootstrap-real"
+rm -rf -- "$CONFIG_DIR"
+ln -s bootstrap-real "$CONFIG_DIR"
+assert_admission_rejected "fresh config-root symlink" "$case_dir"
+[[ -L "$CONFIG_DIR" ]] || fail "fresh config-root symlink was replaced"
+grep -Fq 'requires a bootstrap-owned configuration root' "$WORK/admission-error" \
+  || fail "fresh config-root symlink failed for the wrong reason"
+
+# LOG_DIR and DATA_DIR must be safe and empty before any host mutation.
+case_dir="$WORK/fresh-log-nonempty"
+setup_case "$case_dir" 0
+write_bootstrap_config_root "$CONFIG_DIR"
+printf 'foreign-log\n' >"$LOG_DIR/foreign.log"
+assert_admission_rejected "fresh nonempty log dir" "$case_dir"
+grep -Fq 'requires an empty fresh log directory' "$WORK/admission-error" \
+  || fail "nonempty log dir failed for the wrong reason"
+
+case_dir="$WORK/fresh-log-symlink"
+setup_case "$case_dir" 0
+write_bootstrap_config_root "$CONFIG_DIR"
+rm -rf -- "$LOG_DIR"
+mkdir -p "$case_dir/real-log"
+ln -s real-log "$LOG_DIR"
+assert_admission_rejected "fresh symlink log dir" "$case_dir"
+grep -Fq 'requires a safe fresh log directory' "$WORK/admission-error" \
+  || fail "symlink log dir failed for the wrong reason"
+
+case_dir="$WORK/fresh-data-nonempty"
+setup_case "$case_dir" 0
+write_bootstrap_config_root "$CONFIG_DIR"
+printf 'foreign-data\n' >"$DATA_DIR/foreign.state"
+assert_admission_rejected "fresh nonempty data dir" "$case_dir"
+grep -Fq 'requires an empty fresh state directory' "$WORK/admission-error" \
+  || fail "nonempty data dir failed for the wrong reason"
+
+case_dir="$WORK/fresh-data-symlink"
+setup_case "$case_dir" 0
+write_bootstrap_config_root "$CONFIG_DIR"
+rm -rf -- "$DATA_DIR"
+mkdir -p "$case_dir/real-data"
+ln -s real-data "$DATA_DIR"
+assert_admission_rejected "fresh symlink data dir" "$case_dir"
+grep -Fq 'requires a safe fresh state directory' "$WORK/admission-error" \
+  || fail "symlink data dir failed for the wrong reason"
+
 # Finding 1: dangling symlinks are present state. Fresh admission must reject
 # each critical installation path without replacing or removing the link.
 for relative in \
   prefix/share/o3k/.o3k-install-transaction \
   prefix/share/o3k/release-manifest.json \
-  prefix/share/o3k/.o3k-installed \
-  config/storage/controller-client.pem \
-  config/storage/controller-client-key.pem; do
+  prefix/share/o3k/.o3k-installed; do
   case_dir="$WORK/dangling-$(printf '%s' "$relative" | tr '/' '_')"
   setup_case "$case_dir" 0
+  write_bootstrap_config_root "$CONFIG_DIR"
   case_target="$case_dir/$relative"
   mkdir -p "$(dirname -- "$case_target")"
   ln -s "$case_dir/missing-target" "$case_target"
   assert_admission_rejected "fresh dangling symlink at $relative" "$case_dir"
   [[ -L "$case_target" && ! -e "$case_target" ]] \
     || fail "dangling symlink was replaced: $case_target"
+done
+
+for relative in \
+  prefix/bin/o3k \
+  prefix/share/o3k/o3kd.service \
+  prefix/bin/o3k-network; do
+  case_dir="$WORK/fresh-target-$(printf '%s' "$relative" | tr '/' '_')"
+  setup_case "$case_dir" 0
+  write_bootstrap_config_root "$CONFIG_DIR"
+  case_target="$case_dir/$relative"
+  mkdir -p "$(dirname -- "$case_target")"
+  printf 'foreign\n' >"$case_target"
+  assert_admission_rejected "fresh existing target $relative" "$case_dir"
+  grep -Fq 'requires a fresh target' "$WORK/admission-error" \
+    || fail "existing fresh target failed for the wrong reason: $relative"
+  [[ "$(cat "$case_target")" == 'foreign' ]] \
+    || fail "fresh target content was replaced: $case_target"
+done
+
+case_dir="$WORK/fresh-storage-target"
+setup_case "$case_dir" 1
+write_bootstrap_config_root "$CONFIG_DIR"
+case_target="$PREFIX/bin/o3k-storage-bin"
+mkdir -p "$(dirname -- "$case_target")"
+ln -s "$case_dir/missing-target" "$case_target"
+assert_admission_rejected "fresh storage binary target" "$case_dir"
+grep -Fq 'requires a fresh target' "$WORK/admission-error" \
+  || fail "fresh storage target failed for the wrong reason"
+[[ -L "$case_target" && ! -e "$case_target" ]] \
+  || fail "fresh storage target symlink was replaced"
+
+case_dir="$WORK/fresh-config-storage-target"
+setup_case "$case_dir" 1
+write_bootstrap_config_root "$CONFIG_DIR"
+mkdir -p "$CONFIG_DIR/storage"
+ln -s "$case_dir/missing-target" "$CONFIG_DIR/storage/controller-client.pem"
+assert_admission_rejected "fresh config storage target" "$case_dir"
+grep -Fq 'unexpected pre-existing configuration entry' "$WORK/admission-error" \
+  || fail "fresh config storage target failed for the wrong reason"
+[[ -L "$CONFIG_DIR/storage/controller-client.pem" ]] \
+  || fail "fresh config storage symlink was replaced"
+
+# Parent safety rejects symlinked parents and non-directory components, and
+# absence checks treat dangling symlinks as present state.
+mkdir -p "$WORK/safety/real-dir"
+ln -s real-dir "$WORK/safety/link-dir"
+if o3k_fresh_target_parent_safe "$WORK/safety/link-dir/file" 2>/dev/null; then
+  fail "fresh parent safety accepted a symlinked parent"
+fi
+if o3k_require_fresh_absent_target "$WORK/safety/real-dir" 2>/dev/null; then
+  fail "fresh absence check accepted an existing directory target"
+fi
+ln -s missing "$WORK/safety/dangling"
+if o3k_require_fresh_absent_target "$WORK/safety/dangling" 2>/dev/null; then
+  fail "fresh absence check accepted a dangling symlink target"
+fi
+
+# No-storage file sets and transaction authority omit every storage-only path.
+setup_case "$WORK/derive-no-storage" 0
+o3k_install_derive_file_sets
+for storage_path in bin/o3k-storage-bin share/o3k/o3k-storage.service; do
+  [[ " ${INSTALLED_FILES[*]} " != *" $storage_path "* ]] \
+    || fail "no-storage file set included $storage_path"
+done
+for storage_path in "$CONFIG_DIR/storage/ownership.key" \
+  "$CONFIG_DIR/storage/o3k-storage.env" \
+  "$CONFIG_DIR/storage/o3k-storage-scope-v1.json" \
+  "$CONFIG_DIR/storage/controller-client.pem" \
+  "$CONFIG_DIR/storage/controller-client-key.pem"; do
+  [[ " ${O3K_TRANSACTION_ALLOWED_PATHS[*]} " != *" $storage_path "* ]] \
+    || fail "no-storage transaction allowlist included $storage_path"
+done
+setup_case "$WORK/derive-storage" 1
+o3k_install_derive_file_sets
+for storage_path in bin/o3k-storage-bin share/o3k/o3k-storage.service; do
+  [[ " ${INSTALLED_FILES[*]} " == *" $storage_path "* ]] \
+    || fail "storage-enabled file set omitted $storage_path"
+done
+for storage_path in "$CONFIG_DIR/storage/ownership.key" \
+  "$CONFIG_DIR/storage/o3k-storage.env" \
+  "$CONFIG_DIR/storage/o3k-storage-scope-v1.json" \
+  "$CONFIG_DIR/storage/controller-client.pem" \
+  "$CONFIG_DIR/storage/controller-client-key.pem"; do
+  [[ " ${O3K_TRANSACTION_ALLOWED_PATHS[*]} " == *" $storage_path "* ]] \
+    || fail "storage-enabled transaction allowlist omitted $storage_path"
 done
 
 # Finding 7 + dangling markers: a dangling transaction marker is rejected by
@@ -393,8 +693,8 @@ setup_completed_credentials_state() {
   done
   write_valid_release_manifest
   write_manifest_variant valid
-  printf 'client-pem\n' >"$CONFIG_DIR/storage/controller-client.pem"
-  printf 'client-key\n' >"$CONFIG_DIR/storage/controller-client-key.pem"
+  printf 'agent-pem\n' >"$CONFIG_DIR/storage/controller-client.pem"
+  printf 'agent-key\n' >"$CONFIG_DIR/storage/controller-client-key.pem"
   chmod 0640 "$CONFIG_DIR/storage/controller-client.pem" "$CONFIG_DIR/storage/controller-client-key.pem"
   write_config_ledger_for_credentials
 }
@@ -488,17 +788,230 @@ if o3k_ea_validate_storage_client_credentials interrupted 2>/dev/null; then
 fi
 write_config_ledger_for_credentials
 o3k_ea_validate_storage_client_credentials completed
-printf 'foreign\n' >"$CONFIG_DIR/storage/controller-client-key.pem"
-if o3k_ea_validate_storage_client_credentials completed 2>/dev/null; then
+
+# Rotation of the bootstrap TLS identity is not an ordinary retry: the
+# completed validator must reject a changed TLS source read-only even when the
+# published credential bytes still match their ledger row.
+printf 'rotated-agent-pem\n' >"$CONFIG_DIR/tls/agent.pem"
+if o3k_ea_validate_storage_client_credentials completed 2>"$WORK/rotation-error"; then
+  fail "completed validator accepted a rotated agent certificate"
+fi
+grep -Fq 'rotation requires an explicit rotation procedure' "$WORK/rotation-error" \
+  || fail "rotated agent certificate failed for the wrong reason"
+[[ "$(cat "$CONFIG_DIR/storage/controller-client.pem")" == 'agent-pem' ]] \
+  || fail "rotated agent certificate validation mutated the published credential"
+printf 'agent-pem\n' >"$CONFIG_DIR/tls/agent.pem"
+printf 'rotated-agent-key\n' >"$CONFIG_DIR/tls/agent-key.pem"
+if o3k_ea_validate_storage_client_credentials completed 2>"$WORK/rotation-error"; then
+  fail "completed validator accepted a rotated agent private key"
+fi
+grep -Fq 'rotation requires an explicit rotation procedure' "$WORK/rotation-error" \
+  || fail "rotated agent key failed for the wrong reason"
+printf 'agent-key\n' >"$CONFIG_DIR/tls/agent-key.pem"
+
+# Ledger digest divergence still fails closed when the source bytes match.
+printf 'o3k-config-file-v1\tstorage/controller-client.pem\t%s\no3k-config-file-v1\tstorage/controller-client-key.pem\t%s\n' \
+  "$(printf '%064d' 0)" "$(printf '%064d' 0)" >"$CONFIG_FILE_LEDGER"
+if o3k_ea_validate_storage_client_credentials completed 2>"$WORK/ledger-error"; then
   fail "completed validator accepted ledger-divergent controller client key"
 fi
-printf 'client-key\n' >"$CONFIG_DIR/storage/controller-client-key.pem"
+grep -Fq 'match configuration ownership ledger' "$WORK/ledger-error" \
+  || fail "ledger-divergent credential failed for the wrong reason"
+printf 'foreign\n' >"$CONFIG_DIR/storage/controller-client-key.pem"
+write_config_ledger_for_credentials
+if o3k_ea_validate_storage_client_credentials completed 2>"$WORK/rotation-error"; then
+  fail "completed validator accepted a foreign controller client key"
+fi
+grep -Fq 'rotation requires an explicit rotation procedure' "$WORK/rotation-error" \
+  || fail "foreign controller client key failed for the wrong reason"
+printf 'agent-key\n' >"$CONFIG_DIR/storage/controller-client-key.pem"
 write_config_ledger_for_credentials
 rm -- "$CONFIG_DIR/storage/controller-client.pem"
 ln -s "$CONFIG_DIR/tls/agent.pem" "$CONFIG_DIR/storage/controller-client.pem"
 if o3k_ea_validate_storage_client_credentials completed 2>/dev/null; then
   fail "completed validator accepted a symlinked controller client certificate"
 fi
+
+# Admission must reject a rotated TLS source before storage admission reads any
+# state, and must not overwrite the published credential.
+for rotated in agent.pem agent-key.pem; do
+  case_dir="$WORK/completed-rotation-$rotated"
+  setup_completed_credentials_state "$case_dir"
+  printf 'rotated\n' >>"$CONFIG_DIR/tls/$rotated"
+  assert_admission_rejected "completed rotated TLS source $rotated" "$case_dir"
+  grep -Fq 'rotation requires an explicit rotation procedure' "$WORK/admission-error" \
+    || fail "completed rotated $rotated failed for the wrong reason"
+  [[ ! -s "$storage_calls" ]] \
+    || fail "storage admission ran before rejecting rotated $rotated"
+done
+
+# Completed Early Access convergence is read-only and validates the common
+# ownership ledger, identity, TLS tree, and configuration set for both
+# no-storage and storage-enabled installs. Storage-only state is never required
+# or consulted for a no-storage completed install.
+write_completed_installed_files() {
+  local row
+  for row in "${INSTALLED_FILES[@]}"; do
+    mkdir -p "$(dirname -- "$PREFIX/$row")"
+    case "$row" in
+      share/o3k/release-manifest.json) ;;
+      bin/*) printf '#!/bin/sh\nexit 0\n' >"$PREFIX/$row" ;;
+      share/o3k/*.sh) printf '#!/bin/sh\nexit 0\n' >"$PREFIX/$row" ;;
+      *) printf 'installed\n' >"$PREFIX/$row" ;;
+    esac
+  done
+  write_valid_release_manifest
+  for row in "${INSTALLED_FILES[@]}"; do
+    case "$row" in
+      bin/*|share/o3k/*.sh) chmod 0755 "$PREFIX/$row" ;;
+      *) chmod 0644 "$PREFIX/$row" ;;
+    esac
+  done
+  write_manifest_variant valid
+}
+
+write_completed_ledger() {
+  local relative digest
+  : >"$CONFIG_FILE_LEDGER"
+  for relative in "$@"; do
+    digest="$(sha256sum "$CONFIG_DIR/$relative" | awk '{print $1}')"
+    printf 'o3k-config-file-v1\t%s\t%s\n' "$relative" "$digest" >>"$CONFIG_FILE_LEDGER"
+  done
+  chmod 0600 "$CONFIG_FILE_LEDGER"
+}
+
+setup_completed_state() { # case_dir storage_enabled
+  local case_dir="$1" storage_enabled="$2" relative
+  setup_case "$case_dir" "$storage_enabled"
+  write_completed_installed_files
+  local -a config_relatives=(
+    installation-identity.json installation-local.key o3kd.env
+    doctor-profile.json admin-openrc clouds.yaml o3k-compute.env
+    tls/ca.pem tls/server.pem tls/server-key.pem tls/agent.pem
+    tls/agent-key.pem tls/agent-id tls/agent-fingerprint
+  )
+  for relative in "${config_relatives[@]}"; do
+    mkdir -p "$(dirname -- "$CONFIG_DIR/$relative")"
+    printf 'completed-%s\n' "$relative" >"$CONFIG_DIR/$relative"
+  done
+  if [[ "$storage_enabled" == 1 ]]; then
+    mkdir -p "$CONFIG_DIR/storage"
+    printf '%064d' 0 | tr '0' a >"$CONFIG_DIR/storage/ownership.key"
+    chmod 0600 "$CONFIG_DIR/storage/ownership.key"
+    cat >"$CONFIG_DIR/storage/o3k-storage.env" <<EOF
+O3K_STORAGE_VOLUME_GROUP=vg-a
+O3K_STORAGE_THIN_POOL=pool-a
+O3K_STORAGE_NAMESPACE=o3k
+O3K_STORAGE_OWNERSHIP_KEY_FILE=$CONFIG_DIR/storage/ownership.key
+O3K_STORAGE_INSTALLATION_ID_FILE=$CONFIG_DIR/installation-identity.json
+EOF
+    printf '{"format":"o3k-storage-scope-v1"}\n' \
+      >"$CONFIG_DIR/storage/o3k-storage-scope-v1.json"
+    cp "$CONFIG_DIR/tls/agent.pem" "$CONFIG_DIR/storage/controller-client.pem"
+    cp "$CONFIG_DIR/tls/agent-key.pem" "$CONFIG_DIR/storage/controller-client-key.pem"
+    chmod 0640 "$CONFIG_DIR/storage/controller-client.pem" \
+      "$CONFIG_DIR/storage/controller-client-key.pem"
+    config_relatives+=(
+      storage/ownership.key storage/o3k-storage.env
+      storage/o3k-storage-scope-v1.json
+      storage/controller-client.pem storage/controller-client-key.pem
+    )
+  fi
+  write_completed_ledger "${config_relatives[@]}"
+  : >"$storage_calls"
+}
+
+rewrite_completed_ledger_digest() { # relative digest
+  local relative="$1" digest="$2" temporary="$WORK/ledger-rewrite"
+  awk -F '\t' -v relative="$relative" -v digest="$digest" '
+    BEGIN { OFS = "\t" }
+    $2 == relative { $3 = digest }
+    { print }
+  ' "$CONFIG_FILE_LEDGER" >"$temporary"
+  mv -fT -- "$temporary" "$CONFIG_FILE_LEDGER"
+  chmod 0600 "$CONFIG_FILE_LEDGER"
+}
+
+completed_no_storage_case="$WORK/completed-no-storage"
+setup_completed_state "$completed_no_storage_case" 0
+assert_admission_accepted_read_only "completed no-storage installation" \
+  "$completed_no_storage_case"
+[[ ! -s "$storage_calls" ]] \
+  || fail "completed no-storage admission invoked storage admission"
+[[ ! -e "$CONFIG_DIR/storage" ]] \
+  || fail "completed no-storage fixture unexpectedly has storage state"
+[[ ! -e "$PREFIX/bin/o3k-storage-bin" ]] \
+  || fail "completed no-storage fixture unexpectedly has storage payload"
+if grep -Fq $'\tstorage/' "$CONFIG_FILE_LEDGER"; then
+  fail "completed no-storage fixture unexpectedly has storage ledger rows"
+fi
+
+# Common-state corruption in a completed no-storage install is rejected without
+# mutation and without ever reaching storage admission.
+corrupt_completed_no_storage() { # label mutation
+  local label="$1" mutation="$2"
+  local case_dir="$WORK/completed-no-storage-$label"
+  setup_completed_state "$case_dir" 0
+  "$mutation"
+  assert_admission_rejected "completed no-storage $label" "$case_dir"
+  [[ ! -s "$storage_calls" ]] \
+    || fail "completed no-storage $label invoked storage admission"
+}
+
+mutate_ledger_operator_edit() { printf '# operator edit\n' >>"$CONFIG_DIR/clouds.yaml"; }
+corrupt_completed_no_storage ledger-operator-edit mutate_ledger_operator_edit
+grep -Fq 'operator-modified configuration file' "$WORK/admission-error" \
+  || fail "completed no-storage operator edit failed for the wrong reason"
+
+mutate_ledger_missing_row() {
+  sed -i '/^o3k-config-file-v1\tclouds.yaml\t/d' "$CONFIG_FILE_LEDGER"
+}
+corrupt_completed_no_storage ledger-missing-row mutate_ledger_missing_row
+grep -Fq 'missing: clouds.yaml' "$WORK/admission-error" \
+  || fail "completed no-storage missing row failed for the wrong reason"
+
+mutate_ledger_storage_only_row() {
+  printf 'o3k-config-file-v1\tstorage/ownership.key\t%s\n' "$(printf '%064d' 0)" \
+    >>"$CONFIG_FILE_LEDGER"
+}
+corrupt_completed_no_storage ledger-storage-only-row mutate_ledger_storage_only_row
+grep -Fq 'missing configuration file recorded in ledger' "$WORK/admission-error" \
+  || fail "completed no-storage absent storage row failed for the wrong reason"
+
+mutate_tls_empty() {
+  : >"$CONFIG_DIR/tls/server-key.pem"
+  rewrite_completed_ledger_digest tls/server-key.pem \
+    "$(sha256sum "$CONFIG_DIR/tls/server-key.pem" | awk '{print $1}')"
+}
+corrupt_completed_no_storage empty-tls mutate_tls_empty
+grep -Fq 'incomplete bootstrap TLS configuration' "$WORK/admission-error" \
+  || fail "completed no-storage empty TLS failed for the wrong reason"
+
+mutate_tls_symlink() {
+  mv "$CONFIG_DIR/tls/ca.pem" "$CONFIG_DIR/tls/ca-real.pem"
+  ln -s ca-real.pem "$CONFIG_DIR/tls/ca.pem"
+}
+corrupt_completed_no_storage symlink-tls mutate_tls_symlink
+[[ -L "$CONFIG_DIR/tls/ca.pem" ]] \
+  || fail "completed no-storage TLS symlink was replaced"
+
+# Storage-enabled completed convergence validates the same common state plus
+# exact storage credentials/scope and reaches storage admission read-only.
+completed_storage_case="$WORK/completed-storage"
+setup_completed_state "$completed_storage_case" 1
+assert_admission_accepted_read_only "completed storage-enabled installation" \
+  "$completed_storage_case"
+grep -qx 'storage-admission existing' "$storage_calls" \
+  || fail "completed storage-enabled admission did not reach storage admission"
+[[ ! -e "$INSTALL_TRANSACTION" ]] \
+  || fail "completed storage admission created a transaction marker"
+
+case_dir="$WORK/completed-storage-common-edit"
+setup_completed_state "$case_dir" 1
+printf '# operator edit\n' >>"$CONFIG_DIR/clouds.yaml"
+assert_admission_rejected "completed storage common edit" "$case_dir"
+[[ ! -s "$storage_calls" ]] \
+  || fail "completed storage common edit ran storage admission before rejecting"
 
 # Finding 5: the compute-client CA publication helper is atomic and rejects
 # symlink targets and foreign content without changing either side.

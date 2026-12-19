@@ -7,37 +7,75 @@ from pathlib import Path
 import hashlib
 import os
 import re
+import stat
 import sys
 
 root = Path(sys.argv[1])
 ledger = root / ".o3k-config-files"
-if not ledger.exists():
+try:
+    root_stat = os.lstat(root)
+except FileNotFoundError:
     raise SystemExit(0)
-if ledger.is_symlink() or not ledger.is_file():
+except OSError as error:
+    raise SystemExit(f"refusing invalid configuration directory: {root}: {error}")
+if stat.S_ISLNK(root_stat.st_mode) or not stat.S_ISDIR(root_stat.st_mode):
+    raise SystemExit(f"refusing invalid configuration directory: {root}")
+try:
+    ledger_stat = os.lstat(ledger)
+except FileNotFoundError:
+    raise SystemExit(0)
+except OSError as error:
+    raise SystemExit(f"refusing invalid configuration ownership ledger: {ledger}: {error}")
+if not stat.S_ISREG(ledger_stat.st_mode):
     raise SystemExit(f"refusing invalid configuration ownership ledger: {ledger}")
+try:
+    ledger_text = ledger.read_text(encoding="utf-8")
+except (OSError, UnicodeError) as error:
+    raise SystemExit(f"refusing unreadable configuration ownership ledger: {ledger}: {error}")
 seen = set()
 volatile = {
     "storage/o3k-storage.env": "O3K_STORAGE_AGENT_EPOCH",
     "o3kd.env": "O3K_STORAGE_AGENT_EPOCH",
     "o3k-compute.env": "O3K_COMPUTE_AGENT_EPOCH",
 }
-for line in ledger.read_text().splitlines():
+for line in ledger_text.splitlines():
     fields = line.split("\t")
     if len(fields) != 3:
         raise SystemExit(f"refusing malformed configuration ownership ledger: {ledger}")
     marker, relative, digest = fields
-    path = Path(relative)
-    if (marker not in ("o3k-config-file-v1", "o3k-config-file-v2") or path.is_absolute()
-            or ".." in path.parts or len(digest) != 64
-            or any(ch not in "0123456789abcdef" for ch in digest)):
+    if marker not in ("o3k-config-file-v1", "o3k-config-file-v2"):
+        raise SystemExit(f"refusing malformed configuration ownership ledger: {ledger}")
+    if not relative or relative.startswith("/") or "\\" in relative or any(
+            component in ("", ".", "..") for component in relative.split("/")):
+        raise SystemExit(f"refusing malformed configuration ownership ledger: {ledger}")
+    if not re.fullmatch(r"[A-Za-z0-9._@+/-]+", relative):
+        raise SystemExit(f"refusing malformed configuration ownership ledger: {ledger}")
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise SystemExit(f"refusing malformed configuration ownership ledger: {ledger}")
+    if marker == "o3k-config-file-v2" and relative not in volatile:
         raise SystemExit(f"refusing malformed configuration ownership ledger: {ledger}")
     if relative in seen:
         raise SystemExit(f"refusing duplicate configuration ownership ledger entry: {relative}")
     seen.add(relative)
-    target = root / path
-    if target.is_symlink() or not target.is_file():
-        raise SystemExit(f"refusing missing configuration file recorded in ledger: {relative}")
-    content = target.read_bytes()
+    current = root
+    components = relative.split("/")
+    for index, component in enumerate(components):
+        current = current / component
+        try:
+            target_stat = os.lstat(current)
+        except FileNotFoundError:
+            raise SystemExit(f"refusing missing configuration file recorded in ledger: {relative}")
+        except OSError as error:
+            raise SystemExit(f"refusing unreadable configuration file recorded in ledger: {relative}: {error}")
+        if index < len(components) - 1:
+            if stat.S_ISLNK(target_stat.st_mode) or not stat.S_ISDIR(target_stat.st_mode):
+                raise SystemExit(f"refusing unsafe configuration path recorded in ledger: {relative}")
+        elif stat.S_ISLNK(target_stat.st_mode) or not stat.S_ISREG(target_stat.st_mode):
+            raise SystemExit(f"refusing missing configuration file recorded in ledger: {relative}")
+    try:
+        content = current.read_bytes()
+    except OSError as error:
+        raise SystemExit(f"refusing unreadable configuration file recorded in ledger: {relative}: {error}")
     if marker == "o3k-config-file-v2" and relative in volatile:
         key = volatile[relative].encode() + b"="
         lines = []
@@ -59,6 +97,55 @@ for line in ledger.read_text().splitlines():
     if actual != digest:
         raise SystemExit(f"refusing to overwrite operator-modified configuration file: {relative}")
 PY
+}
+
+# Read-only existence check for a configuration-ledger row. Callers must run
+# o3k_verify_config_ledger first; that validator has already rejected malformed,
+# duplicate, non-contained, missing-target, and digest-divergent rows.
+o3k_config_ledger_has_entry() {
+  local config_dir="$1" relative="$2" ledger="$1/.o3k-config-files"
+  [[ -n "$relative" && "$relative" != *$'\n'* && "$relative" != *$'\t'* ]] || return 1
+  [[ -f "$ledger" && ! -L "$ledger" ]] || return 1
+  awk -F '\t' -v relative="$relative" '$2 == relative { found = 1 } END { exit !found }' "$ledger"
+}
+
+# Atomically publish stdin as a regular, non-symlink file using a same-directory
+# sibling temporary and rename. Existing non-regular or symlink targets fail
+# closed before any temporary is created and are re-checked before rename.
+o3k_publish_stdin_atomic() {
+  local destination="$1" mode="$2" temporary
+  [[ -n "$destination" && "$destination" == /* && -n "$mode" ]] || {
+    echo "invalid atomic publication target or mode: $destination" >&2
+    return 2
+  }
+  [[ ! -L "$destination" ]] || {
+    echo "refusing symlink publication target: $destination" >&2
+    return 2
+  }
+  if [[ -e "$destination" ]]; then
+    [[ -f "$destination" && ! -L "$destination" ]] || {
+      echo "refusing non-regular publication target: $destination" >&2
+      return 2
+    }
+  fi
+  temporary="$(mktemp "$destination.tmp-XXXXXX")" || return 1
+  if ! cat >"$temporary"; then
+    rm -f -- "$temporary"
+    return 1
+  fi
+  if ! chmod "$mode" "$temporary"; then
+    rm -f -- "$temporary"
+    return 1
+  fi
+  if [[ -L "$destination" ]] || { [[ -e "$destination" ]] && [[ ! -f "$destination" || -L "$destination" ]]; }; then
+    rm -f -- "$temporary"
+    echo "refusing unsafe publication target: $destination" >&2
+    return 2
+  fi
+  if ! mv -fT -- "$temporary" "$destination"; then
+    rm -f -- "$temporary"
+    return 1
+  fi
 }
 
 o3k_upsert_env_setting() {

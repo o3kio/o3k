@@ -58,8 +58,11 @@ files, then invokes canonical initialization and authenticated host join. It
 does not compile O3K on the target. The signed manifest explicitly selects
 `o3k-early-access-v1` / `early-access-v1` / `installation-local`; missing or
 ambiguous selection fails closed. A rerun on the same installation preserves
-its identity and credentials. Do not copy its trust or identity files to
-another host.
+its identity and credentials. Storage controller credentials are not silently
+rotated on a rerun: changing the bootstrap agent TLS source requires an
+explicit rotation procedure. A no-storage selection omits storage-only payload,
+configuration, credentials, and ledger rows. Do not copy trust or identity
+files to another host.
 
 ## Hardware and prerequisites
 
