@@ -107,4 +107,4 @@ generate those files or claim they exist. Generated outputs, when DOCS.5 adds
 them, must carry an explicit generated-projection warning and canonical source
 pointers and must exclude `docs/prompts/**` bodies, evidence logs, secrets, and
 unsafe payloads. See
-[site scaffold and checks](../site.md#docs5-generated-output-staging-hook).
+[site scaffold and checks](../site.md#docs5-generated-exports-and-staging-hook).

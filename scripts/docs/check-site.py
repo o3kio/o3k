@@ -35,7 +35,10 @@ Python standard library. It checks:
   published; the repository map and maintainability README expose required
   discoverability links; home/journey/concept/page content assertions are
   scoped to the built `<article>` element and table cells, so global theme
-  navigation or sibling content cannot satisfy them.
+  navigation or sibling content cannot satisfy them;
+- generated DOCS.5 exports, when present at the site root, are validated
+  against the deterministic export schema/warning/pointer/controlled-vocabulary
+  rules and forbidden-content exclusions shared with the generator.
 
 Usage:
     python3 scripts/docs/check-site.py --site target/docs-site [--base-path /]
@@ -1765,6 +1768,42 @@ def check_css(
     return errors, combined
 
 
+def check_generated_exports(site_root: pathlib.Path) -> list[str]:
+    names = ("docs-index.json", "llms.txt", "llms-full.txt")
+    payloads: dict[str, bytes] = {}
+    errors: list[str] = []
+    for name in names:
+        path = site_root / name
+        if not path.exists() and not path.is_symlink():
+            continue
+        if path.is_symlink() or not path.is_file():
+            errors.append(f"generated DOCS.5 export is not a regular file: {name}")
+            continue
+        try:
+            payloads[name] = path.read_bytes()
+        except OSError as error:
+            errors.append(f"cannot read generated DOCS.5 export {name}: {error}")
+    if not payloads:
+        return errors
+    if errors:
+        return errors
+    try:
+        import importlib.util
+
+        module_path = pathlib.Path(__file__).resolve().with_name("generate-exports.py")
+        spec = importlib.util.spec_from_file_location(
+            "o3k_generate_exports", module_path
+        )
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"cannot load {module_path}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.validate_generated_outputs(payloads)
+    except (OSError, RuntimeError, ValueError) as error:
+        errors.append(f"invalid generated DOCS.5 export: {error}")
+    return errors
+
+
 def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
     try:
         base_path = normalize_base_path(base_path)
@@ -2377,6 +2416,7 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
                 )
     if HOME_MAP_TARGET not in pages_by_rel:
         errors.append(f"repository documentation map page missing: {HOME_MAP_TARGET}")
+    errors.extend(check_generated_exports(site_root))
     return errors
 
 
@@ -2750,6 +2790,62 @@ def write_fixture(root: pathlib.Path) -> None:
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("fixture: true\n", encoding="utf-8")
+
+    generated_warning = (
+        "Generated projection of fixture sources. It is not normative authority. "
+        "Canonical pointers: AGENTS.md and docs/NORMATIVE_SOURCES.md."
+    )
+    generated_index = {
+        "schema": "o3k.docs-index.v1",
+        "generated_projection": True,
+        "warning": generated_warning,
+        "source_of_truth": {
+            "agent_contract": "AGENTS.md",
+            "normative_sources": "docs/NORMATIVE_SOURCES.md",
+        },
+        "entry_count": 1,
+        "entries": [
+            {
+                "title": "Fixture generated page",
+                "canonical_path": "docs/concepts/fixture.md",
+                "source_path": "docs/concepts/fixture.md",
+                "audience": ["agent/LLM"],
+                "type": "concept",
+                "authority": "explanatory",
+                "lifecycle": "current",
+                "claim_scope": "current",
+                "domain": ["governance"],
+                "service": ["cloud-kernel"],
+                "related_adrs": [],
+                "related_specs": [],
+                "related_contracts": [],
+                "profile": "fixture",
+                "provenance": {
+                    "metadata_source": "exports-manifest",
+                    "classification_basis": "fixture",
+                    "source_status": None,
+                    "authority_map_listing": "not-listed",
+                    "source_kind": "markdown",
+                },
+            }
+        ],
+    }
+    (root / "docs-index.json").write_text(
+        json.dumps(generated_index, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    (root / "llms.txt").write_text(
+        "# Fixture documentation index\n\n"
+        f"> {generated_warning}\n\n"
+        "- AGENTS.md\n- docs/NORMATIVE_SOURCES.md\n",
+        encoding="utf-8",
+    )
+    (root / "llms-full.txt").write_text(
+        "# Fixture bounded documentation projection\n\n"
+        f"> {generated_warning}\n\n"
+        "Fixture explanatory body.\n",
+        encoding="utf-8",
+    )
 
 
 def run_self_test() -> int:
@@ -4149,6 +4245,48 @@ def run_self_test() -> int:
             "missing-search-index",
             lambda root: (root / "search" / "search_index.json").unlink(),
             "missing offline search index",
+        )
+        def drop_generated_index_field(root: pathlib.Path) -> None:
+            path = root / "docs-index.json"
+            index_data = json.loads(path.read_text(encoding="utf-8"))
+            del index_data["entries"][0]["profile"]
+            path.write_text(
+                json.dumps(index_data, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+
+        assert_mutation_fails(
+            "generated-export-missing-field",
+            drop_generated_index_field,
+            "invalid generated DOCS.5 export",
+        )
+
+        def seed_forbidden_generated_secret(root: pathlib.Path) -> None:
+            path = root / "llms-full.txt"
+            path.write_text(
+                path.read_text(encoding="utf-8")
+                + "\n-----BEGIN PRIVATE KEY-----\nfixture\n",
+                encoding="utf-8",
+            )
+
+        assert_mutation_fails(
+            "generated-export-forbidden-secret",
+            seed_forbidden_generated_secret,
+            "invalid generated DOCS.5 export",
+        )
+
+        def seed_forbidden_generated_prompt(root: pathlib.Path) -> None:
+            path = root / "llms.txt"
+            path.write_text(
+                path.read_text(encoding="utf-8")
+                + "\n- docs/prompts/p14/body.md\n",
+                encoding="utf-8",
+            )
+
+        assert_mutation_fails(
+            "generated-export-forbidden-prompt-path",
+            seed_forbidden_generated_prompt,
+            "invalid generated DOCS.5 export",
         )
 
     print("check-site.py self-test passed")

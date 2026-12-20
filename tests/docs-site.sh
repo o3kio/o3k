@@ -39,6 +39,7 @@ fail() {
 }
 
 "$PYTHON_BIN" scripts/docs/check-site.py --self-test
+"$PYTHON_BIN" scripts/docs/generate-exports.py --self-test
 
 rm -rf target/docs-site target/docs-site-repro target/docs-site-base \
   target/docs-site-base-encoded target/docs-site-base-encoded-utf8 \
@@ -52,17 +53,45 @@ rm -rf target/docs-site target/docs-site-repro target/docs-site-base \
   target/docs-site-negative-diagnostics-banner \
   target/docs-site-negative-diagnostics-claim \
   target/docs-site-negative-prompt-body target/docs-site-negative-prompt-search \
+  target/docs-site-negative-generated-export \
   target/docs-site-path-guard target/docs-site-symlink \
   target/docs-site-temp-overlap target/docs-site-genlink-out \
-  target/docs-generated-test target/docs-generated-invalid \
-  target/docs-generated-symlink
+  target/docs-generated target/docs-generated-test \
+  target/docs-generated-invalid target/docs-generated-symlink
 rm -f target/docs-site.sha256 target/docs-site-repro.sha256 \
   target/docs-site-base.sha256 target/docs-site-base-encoded.sha256 \
   target/docs-site-base-encoded-utf8.sha256 target/docs-site-hook.sha256
 
+# DOCS.5: regenerate to a temporary directory, compare against the committed
+# reviewed projection, and fail on stale bytes.
+GENERATED_FRESH="$TMP_DIR/docs-generated-fresh"
+"$PYTHON_BIN" scripts/docs/generate-exports.py \
+  --output-dir "$GENERATED_FRESH"
+for generated in docs-index.json llms.txt llms-full.txt; do
+  cmp "$GENERATED_FRESH/${generated}" "docs/generated/${generated}" \
+    || fail "committed DOCS.5 generated export is stale: ${generated}"
+done
+"$PYTHON_BIN" scripts/docs/generate-exports.py --check
+"$PYTHON_BIN" scripts/docs/generate-exports.py \
+  --output-dir target/docs-generated
+for generated in docs-index.json llms.txt llms-full.txt; do
+  cmp "$GENERATED_FRESH/${generated}" "target/docs-generated/${generated}" \
+    || fail "DOCS.5 generation is not deterministic across runs: ${generated}"
+done
+cp -a "$GENERATED_FRESH" "$TMP_DIR/docs-generated-stale"
+printf '\nstale\n' >> "$TMP_DIR/docs-generated-stale/llms.txt"
+if "$PYTHON_BIN" scripts/docs/generate-exports.py \
+  --check --compare-dir "$TMP_DIR/docs-generated-stale" \
+  >"$TMP_DIR/stale-generated.log" 2>&1; then
+  fail "DOCS.5 checker accepted stale generated output"
+fi
+grep -q "stale generated output llms.txt" "$TMP_DIR/stale-generated.log" \
+  || fail "DOCS.5 stale-generation failure did not identify llms.txt"
+
 # Two clean builds must be byte-for-byte deterministic.
 "$PYTHON_BIN" scripts/docs/build-site.py \
   --output target/docs-site \
+  --generated-dir target/docs-generated \
   --digest-manifest target/docs-site.sha256
 "$PYTHON_BIN" scripts/docs/check-site.py --site target/docs-site
 
@@ -124,12 +153,87 @@ fi
 grep -Eq '^[0-9a-f]{64}  [^/]' target/docs-site.sha256 \
   || fail "digest manifest is not in relative sha256sum format"
 
-# No DOCS.5 generated outputs exist until DOCS.5 provides them.
+# DOCS.5 generated outputs are published at the static-site root through the
+# DOCS.1 hook and preserve their projection/classification contract.
 for generated in docs-index.json llms.txt llms-full.txt; do
-  if [[ -e "target/docs-site/${generated}" ]]; then
-    fail "unexpected DOCS.5 output present in baseline site: ${generated}"
-  fi
+  cmp "target/docs-generated/${generated}" "target/docs-site/${generated}" \
+    || fail "DOCS.5 generated output was not published byte-for-byte: ${generated}"
 done
+"$PYTHON_BIN" - <<'PY'
+import json
+import pathlib
+
+site = pathlib.Path("target/docs-site")
+index = json.loads((site / "docs-index.json").read_text(encoding="utf-8"))
+if index.get("generated_projection") is not True:
+    raise SystemExit("docs-index.json does not declare a generated projection")
+warning = index.get("warning", "").lower()
+if "generated projection" not in warning or "not normative authority" not in warning:
+    raise SystemExit("docs-index.json lacks generated-projection warning")
+required_fields = {
+    "title",
+    "canonical_path",
+    "audience",
+    "type",
+    "authority",
+    "lifecycle",
+    "related_adrs",
+    "related_specs",
+    "related_contracts",
+    "service",
+    "domain",
+    "claim_scope",
+    "provenance",
+}
+entries = index["entries"]
+for entry in entries:
+    missing = required_fields - set(entry)
+    if missing:
+        raise SystemExit(
+            f"docs-index.json entry missing fields: {sorted(missing)}"
+        )
+    if "audience_type" in entry:
+        raise SystemExit("docs-index.json emits deprecated audience_type alias")
+by_path = {entry["canonical_path"]: entry for entry in entries}
+for rel in (
+    "docs/adr/ADR-0197-libvirt-guest-cpu-and-machine-abi.md",
+    "docs/adr/ADR-0199-proposed-bounded-o3kd-process-metrics-surface.md",
+    "docs/specs/SPEC-0053-bounded-o3kd-process-metrics-v1.md",
+    "docs/specs/SPEC-0021-cross-service-workflows-and-compensation.md",
+    "contracts/execution-boundaries.md",
+):
+    entry = by_path.get(rel)
+    if entry is None:
+        raise SystemExit(f"docs-index.json missing proposed source entry: {rel}")
+    if (
+        entry["authority"] != "explanatory"
+        or entry["lifecycle"] != "proposed"
+        or entry["claim_scope"] != "future"
+    ):
+        raise SystemExit(f"proposed source was promoted: {rel} -> {entry}")
+for rel, entry in by_path.items():
+    if entry["authority"] == "normative" and not (
+        rel.startswith("docs/adr/ADR-")
+        or rel.startswith("docs/specs/SPEC-")
+        or rel.startswith("contracts/")
+    ):
+        raise SystemExit(f"non-authority-record marked normative: {rel}")
+llms = (site / "llms.txt").read_text(encoding="utf-8")
+for pointer in ("AGENTS.md", "docs/NORMATIVE_SOURCES.md"):
+    if pointer not in llms:
+        raise SystemExit(f"llms.txt missing canonical pointer: {pointer}")
+if "generated projection" not in llms.lower():
+    raise SystemExit("llms.txt missing generated-projection warning")
+full = (site / "llms-full.txt").read_text(encoding="utf-8")
+for pointer in ("AGENTS.md", "docs/NORMATIVE_SOURCES.md"):
+    if pointer not in full:
+        raise SystemExit(f"llms-full.txt missing canonical pointer: {pointer}")
+if "not normative authority" not in full.lower():
+    raise SystemExit("llms-full.txt missing non-authority warning")
+for forbidden in ("docs/prompts/p14/README.md", "docs/prompts/README.md"):
+    if forbidden in full:
+        raise SystemExit(f"llms-full.txt exported prompt landing path: {forbidden}")
+PY
 
 # Configurable GitHub Pages-style base path.
 "$PYTHON_BIN" scripts/docs/build-site.py \
@@ -217,9 +321,9 @@ grep -q "invalid base path" "$TMP_DIR/invalid-base-path-check.log" \
 
 # DOCS.5 staging hook accepts only allowlisted regular files.
 mkdir -p target/docs-generated-test
-printf '{"schema":"test-fixture"}\n' > target/docs-generated-test/docs-index.json
-printf 'fixture llms pointer\n' > target/docs-generated-test/llms.txt
-printf 'fixture bounded full export\n' > target/docs-generated-test/llms-full.txt
+cp docs/generated/docs-index.json target/docs-generated-test/docs-index.json
+cp docs/generated/llms.txt target/docs-generated-test/llms.txt
+cp docs/generated/llms-full.txt target/docs-generated-test/llms-full.txt
 "$PYTHON_BIN" scripts/docs/build-site.py \
   --output target/docs-site-hook \
   --generated-dir target/docs-generated-test \
@@ -532,6 +636,20 @@ grep -q "offline search index exposes prompt body location: docs/prompts/p14/P14
   "$TMP_DIR/negative-prompt-search.log" \
   || fail "seeded prompt search-index failure did not identify the prompt location"
 
+# Negative test: a seeded forbidden secret in a built generated export must
+# fail closed through the reused generator exclusion rules.
+cp -a target/docs-site target/docs-site-negative-generated-export
+printf '\n-----BEGIN PRIVATE KEY-----\nseeded\n' \
+  >> target/docs-site-negative-generated-export/llms-full.txt
+if "$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-negative-generated-export \
+  >"$TMP_DIR/negative-generated-export.log" 2>&1; then
+  fail "built-site checker accepted a seeded secret in generated exports"
+fi
+grep -q "invalid generated DOCS.5 export" \
+  "$TMP_DIR/negative-generated-export.log" \
+  || fail "seeded generated-export secret failure did not identify invalid export"
+
 # Negative test: output outside target/ or a temp dir must be refused without
 # deleting an existing sibling victim directory.
 SIBLING_VICTIM=$(mktemp -d "${ROOT_DIR}/../o3k-docs-site-victim.XXXXXX")
@@ -753,4 +871,4 @@ grep -Fq "Refusing to stage source symlink: scripts/DOCS1_LINKED_DIR_ALIAS" \
   || fail "linked dotdot symlink refusal did not identify scripts/DOCS1_LINKED_DIR_ALIAS"
 rm -f docs/DOCS1_LINKED_PAGE.md
 
-echo "Documentation site build, deterministic, link, a11y/mobile, base-path, hook, prompt-exclusion, repository-tree, generated-dir, and linked-symlink safety tests passed"
+echo "Documentation site build, deterministic, link, a11y/mobile, base-path, DOCS.5 generated exports, hook, prompt-exclusion, repository-tree, generated-dir, and linked-symlink safety tests passed"

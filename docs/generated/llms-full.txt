@@ -1,0 +1,1352 @@
+# O3K bounded documentation projection
+
+> Generated projection of repository Markdown sources for discovery and bounded LLM use. It is not normative authority and must not be hand-edited. Canonical pointers: AGENTS.md (mandatory agent contract) and docs/NORMATIVE_SOURCES.md (normative source ownership). Regenerate with scripts/docs/generate-exports.py.
+
+This bounded export contains only explicitly allowlisted public
+explanatory pages. It links to and never replaces accepted ADRs,
+specifications, contracts, or governed claim records.
+
+==============================================================================
+SOURCE: docs/LLM_DEVELOPMENT.md
+TITLE: LLM-First Development Process
+AUTHORITY: explanatory; LIFECYCLE: current; CLAIM_SCOPE: current; TYPE: guide
+==============================================================================
+
+# LLM-First Development Process
+
+!!! note "Explanatory guidance — canonical rules live elsewhere"
+    [`AGENTS.md`](../AGENTS.md) is the canonical mandatory agent contract,
+    authority order, required agent plan, evidence/check requirement, and PR
+    response format; [`docs/NORMATIVE_SOURCES.md`](NORMATIVE_SOURCES.md) maps
+    subject authority. This page is explanatory process guidance and defers to
+    those canonical sources, accepted ADRs/specs/contracts, and governed
+    profile/claim records. If wording here differs, the canonical sources
+    prevail; this page adds no mandatory rule.
+
+## Principle
+
+LLM agents are implementation workers operating inside explicit engineering controls. They may draft code, tests, docs, and issue plans. Humans retain responsibility for product scope, architecture, security, licensing, public contracts, releases, and acceptance.
+
+## Agent roles
+
+### Spec agent
+
+- converts an approved product requirement into a normative spec;
+- identifies public sources and uncertainties;
+- records any public Go O3K paths and pinned commit used as a non-normative reference;
+- writes acceptance criteria and negative cases;
+- does not implement code in the same step.
+
+### Implementation agent
+
+- works from one approved issue and spec;
+- adds failing tests;
+- implements the smallest change;
+- reports deviations and uncertainties.
+
+### Test agent
+
+- designs black-box, failure, property, and regression tests;
+- avoids tests that merely mirror implementation structure;
+- maintains compatibility evidence.
+
+### Review agent
+
+- checks issue scope, source provenance, contracts, state transitions, security, error handling, and tests;
+- cannot approve its own implementation without human review for high-risk areas.
+
+### Documentation agent
+
+- updates user/operator documentation from accepted behavior and test evidence;
+- never upgrades claims beyond measured results.
+
+## Required issue fields
+
+Every implementation issue must contain:
+
+- context and user outcome;
+- normative spec links;
+- public source links;
+- normative OpenStack sources and any non-normative reference inputs;
+- in-scope and out-of-scope behavior;
+- acceptance criteria;
+- expected tests;
+- observability requirements;
+- security and recovery considerations;
+- provenance constraints.
+
+## Prompt discipline
+
+Active prompt sets under [`docs/prompts/`](prompts/README.md) are
+process/implementation inputs, not public standalone architecture, normative
+authority, or LLM export payloads. Use them only as task inputs under
+[`AGENTS.md`](../AGENTS.md) and link to accepted ADRs/specs/contracts instead
+of treating prompt text as public documentation or an architecture source.
+
+A coding prompt should include only:
+
+- repository and issue;
+- relevant committed specs/contracts;
+- relevant public sources;
+- exact acceptance criteria;
+- commands to validate.
+
+Do not paste private code or internal documents. Do not ask an agent to “implement OpenStack behavior” without naming the operation, version, fields, and tests.
+
+## Context minimization
+
+Agents should read the minimum necessary code after mandatory project documents. Large-context ingestion increases accidental coupling and weakens review. Prefer named files, interfaces, and tests.
+
+The public Apache-2.0 Go O3K repository may be used for route inventory,
+requirements mining, field discovery, failure/cleanup scenarios, operational
+lessons, and black-box comparison. It is not normative. Agents must not
+mechanically translate Go source, copy its architecture, or resolve a conflict
+with an official OpenStack specification in favor of Go behavior. Any reused
+code, test, or fixture requires pinned-commit provenance and Apache-2.0
+copyright/NOTICE attribution.
+
+## Evidence record
+
+PRs must record:
+
+- AI system/model when known;
+- material prompts or task instructions;
+- public sources used;
+- public Go O3K commit and inspected paths, when applicable;
+- copied/adapted artifact attribution, or an explicit statement that none was reused;
+- tests executed;
+- human reviewer decisions for architecture or security.
+
+Do not store secrets or private content in prompt logs.
+
+## Agent quality gates
+
+An agent task is rejected when it:
+
+- changes behavior without a spec/test;
+- invents compatibility claims;
+- copies non-public implementation details;
+- adds a dependency without review;
+- hides an error with retries or broad exception handling;
+- uses `unwrap`, panic, or placeholder success in a production path;
+- creates a fake provider that cannot model failure states;
+- changes unrelated files;
+- leaves undocumented generated artifacts.
+
+## Recommended development loop
+
+1. human approves issue and scope;
+2. spec agent drafts or refines spec;
+3. human accepts spec;
+4. test agent adds executable expectations;
+5. implementation agent makes them pass;
+6. review agent checks architecture and failure behavior;
+7. human reviews high-risk areas;
+8. CI produces evidence;
+9. documentation/compatibility matrix is updated;
+10. PR merges.
+
+## Related canonical sources
+
+- [Repository agent contract](../AGENTS.md) — canonical mandatory contract
+- [Normative source ownership](NORMATIVE_SOURCES.md) — subject authority map
+- [Repository documentation map](README.md) — collection map and known follow-ups
+- [Contributor journey](documentation/journeys/contribute.md) and
+  [Service-developer journey](documentation/journeys/build-service.md) —
+  task-oriented routes that also defer to canonical sources
+- [Clean implementation](CLEAN_IMPLEMENTATION.md), [provenance](PROVENANCE.md),
+  and [test strategy](TEST_STRATEGY.md)
+
+## Governance policies
+
+The following proposed policies define the controls for work that changes
+public contracts, engineering decisions, toolchains, or evidence. They are
+deliberately non-claiming: a policy requirement is not proof that its
+automation or evidence artifact exists.
+
+- [ADR-0154 — Engineering governance lifecycle](adr/ADR-0154-engineering-governance-lifecycle.md)
+  defines decision status, supersession, fitness functions, and the human
+  authority boundary.
+- [SPEC-0017 — OpenAPI contract governance](specs/SPEC-0017-openapi-contract-governance.md)
+  defines contract-first changes, OpenAPI 3.1.2 migration policy, semantic
+  validation, and compatibility-diff gates.
+- [SPEC-0018 — Toolchain and test-evidence governance](specs/SPEC-0018-toolchain-and-test-evidence-governance.md)
+  defines reproducible toolchain records, evidence states, and fast/deep/
+  protected/release tiers.
+
+Agents must not describe a proposed policy as an accepted decision, or a
+passing portable check as protected-host, measured, human-approved, or release
+evidence. When a required artifact is absent, record `missing` and identify
+the next executable acceptance check.
+
+==============================================================================
+SOURCE: docs/README.md
+TITLE: O3K documentation map
+AUTHORITY: explanatory; LIFECYCLE: current; CLAIM_SCOPE: current; TYPE: index/projection
+==============================================================================
+
+# O3K documentation map
+
+!!! info "Page metadata"
+    - title: O3K documentation map
+    - canonical_path: docs/README.md
+    - authority: explanatory
+    - lifecycle: current
+    - claim_scope: current
+    - audience: tenant, operator/admin, deployer/SRE, contributor, service-developer, architect/security-reviewer, api-terraform-openstack-compatibility-user, agent/LLM
+    - type: index/projection
+    - domain: governance, cloud-kernel, deployment, compatibility
+    - service: cloud-kernel
+    - related_adrs: ADR-0154, ADR-0163, ADR-0165, ADR-0166, ADR-0182
+    - related_specs: SPEC-0020, SPEC-0022, SPEC-0024, SPEC-0039, SPEC-0052
+    - related_contracts: contracts/execution-boundaries.md, contracts/core-architecture-boundaries.toml
+    - profile: all profiles; governed claims remain compatibility/product-profiles.yaml and docs/status/current-state.yaml
+
+Use this map to find the authoritative source for a question before reading
+broad historical material. Summary documents explain intent; they do not
+override accepted ADRs, specs, contracts, or compatibility manifests.
+
+## Human concepts and architecture journey
+
+For current-versus-target orientation without creating another authority
+hierarchy, start at the
+[Human concepts and architecture journey](concepts/README.md). It explains
+Cloud OS / Cloud Kernel, the IAM/Keystone compatibility boundary, authority
+modes, profiles and evidence posture, service catalog/composability, and
+Cloud Kernel reuse invariants, with links to owning accepted sources and
+governed claim state.
+
+## Current normative and architecture authority
+
+- [Normative source ownership](NORMATIVE_SOURCES.md) — start here for which
+  ADR/spec/contract owns a subject.
+- [Architecture decision records](adr/README.md) — accepted, proposed, and
+  superseded decision history.
+- [Specification collection index](specs/index.md) — discoverability index of
+  all specifications with declared source statuses (non-normative projection);
+  the linked specification files remain authoritative.
+- [Repository contracts](../contracts/) and
+  [contract governance](contracts/README.md) — public schemas, protocols, and
+  execution boundaries.
+- [Compatibility profiles and manifests](compatibility/) — advertised
+  compatibility and profile status; claim inputs live here and in
+  [product profiles](../compatibility/product-profiles.yaml) and
+  [compatibility target manifest](../compatibility/openstack-targets.yaml).
+- [Architecture summaries](architecture/) — Cloud OS overview, diagrams, and
+  current-state/gap records; summaries are non-normative:
+  - [O3K Cloud OS architecture summary](architecture/O3K_CLOUD_OS_SUMMARY.md) —
+    labeled current-versus-target overview with diagram source links;
+  - [P15.0 post-Araf current-state audit](architecture/p15-0-post-araf-current-state-audit.md)
+    and [P15 E2D gap register](architecture/p15-e2d-gap-register.md) —
+    explicitly historical snapshots at their stated baseline, not current claim
+    authority.
+- [Current state and claim records](status/current-state.yaml) — machine-checked
+  profile/release state.
+- [Maintainability governance](maintainability/README.md) — architecture
+  baselines, refactor contract, and guard policy, plus
+  [governance](maintainability/governance.md),
+  [architecture roles](maintainability/architecture-roles.md),
+  [refactor contract](maintainability/refactor-contract.md), the
+  [architecture baseline snapshot](maintainability/architecture-baseline.md)
+  (historical generated snapshot, not current claim state), the
+  [module production-line baseline](maintainability/baselines/module-production-lines.json),
+  and the immutable [P13.4 baseline](maintainability/baselines/p13-4/baseline.json).
+- [Governed decision records](decisions/README.md) — accepted PP.6 technical
+  contract approval and architecture/decision packet retained outside the
+  historical archive because ADRs, specs, and checks still cite them.
+
+## Operator and contributor entrypoints
+
+- **Operator and tenant journeys:** [Operate journey](documentation/journeys/operate.md)
+  (operator/admin + deployer/SRE) and [Use O3K journey](documentation/journeys/use-o3k.md)
+  (tenant/cloud user + API/Terraform/OpenStack compatibility), with explicit
+  profile, lifecycle, and evidence scope. Governed claims remain in
+  [product profiles](../compatibility/product-profiles.yaml) and
+  [current state](status/current-state.yaml).
+- [Early Access operator guide](operator/EARLY_ACCESS.md) — bounded EA
+  qualification installation, operation, and limitations.
+- [Installation and health](operator/INSTALLATION_AND_HEALTH.md),
+  [diagnostics and capacity](operator/DIAGNOSTICS_AND_CAPACITY.md), and
+  [C1 offline signing ceremony](operator/C1_OFFLINE_SIGNING_CEREMONY.md).
+- [Installer](INSTALLER.md), [configuration](CONFIGURATION.md),
+  [release](RELEASE.md), and [TestLab](TESTLAB.md).
+- [PP.5 planned host maintenance](operations/pp5-host-maintenance.md) —
+  conditioned guidance for the frozen `o3k-small-edge-v1` hardening target,
+  not a proven 1–20 hypervisor support claim.
+- [Real-libvirt testing](real-libvirt-testing.md) — current active guidance for
+  explicit real-libvirt TestLab runs (retained at the top level, not archived).
+- [Project charter](PROJECT_CHARTER.md), [architecture](ARCHITECTURE.md),
+  [product requirements](PRODUCT_REQUIREMENTS.md), and [roadmap](ROADMAP.md).
+- [Kubernetes single-controller deployment](kubernetes-deployment.md) —
+  ADR-0167/SPEC-0024 deployment guidance; verify profile and claim scope.
+- [Measurements](measurements.md) — recorded measurements; confirm profile,
+  environment, and evidence scope before using them as a claim input.
+- [CirrOS walkthrough](cirros-walkthrough.md) — public-API walkthrough with
+  explicit historical TestLab/current qualification scope labels; verify the
+  selected profile and advertised operations before relying on it.
+- [Clean implementation](CLEAN_IMPLEMENTATION.md) —
+  clean-implementation/provenance policy required by `AGENTS.md`.
+- [Provenance record format](PROVENANCE.md) — metadata-only provenance record
+  format and required `secrets_included: false` assertion.
+- [Test strategy](TEST_STRATEGY.md), [store](STORE.md),
+  [packaging](PACKAGING.md), and [dependencies](DEPENDENCIES.md).
+- [LLM development guidance](LLM_DEVELOPMENT.md) (explanatory; defers to the
+  canonical repository [agent contract](../AGENTS.md) and
+  [normative source ownership](NORMATIVE_SOURCES.md)).
+- [Documentation system planning (DOCS.0)](documentation/README.md) —
+  non-normative audit, framework decision, and proposed DOCS.1–DOCS.6 drafts
+  for issue [#944](https://github.com/o3kio/o3k/issues/944).
+- [Documentation site scaffold and checks](documentation/site.md) — DOCS.1
+  deterministic offline MkDocs Material projection, persona journeys,
+  dependency review, and CI checks for
+  [#1387](https://github.com/o3kio/o3k/issues/1387).
+- [Active prompt sets — process/implementation inputs](prompts/README.md) —
+  P12-IAM, P14, and P15 sources referenced by the normative authority map.
+  These are process/implementation inputs, not public standalone architecture
+  or LLM export payloads. The static-site projection publishes only their
+  labeled directory landing pages; prompt body pages are excluded from the
+  built site and search index.
+- [CI tooling notes](ci/) and the
+  [tests/scripts classification inventory](maintainability/test-script-classification.json).
+- [Operator-facing runbooks and inventories](operations/).
+
+## Release, evidence, and historical records
+
+- [Release notes](releases/) — preserved per-release records and limitations.
+- [Evidence records](evidence/) — preserved issue/host/qualification evidence;
+  committed evidence does not by itself prove current candidate claims.
+- [Human review schema](human-review-schema.md) and
+  [release evidence schema](release-evidence-schema.md) — governance schemas
+  consumed by repository checks.
+- [Historical archive](archive/README.md) — superseded prompts, implementation
+  notes, historical top-level notes (compatibility notes, security-review
+  checklist, release tracker, libvirt packaging and OpenStack CLI testing
+  notes), per-phase plans/reports, proposals, PP.0/PP.4/PP.5/PP.6 working
+  records, and old issue notes. Archived documents preserve provenance and are
+  not current authority.
+- [Historical release tracker](archive/notes/release-tracker.md) — the
+  blocked/pending v0.2.0-alpha.1 tracker contract retained as a historical
+  record; repository profile-state checks still cross-check its contract block.
+- [Active design and implementation plans](plan/) — non-normative design plans
+  for `o3k doctor`, `o3k upgrade`, and P12-IAM production federation
+  ([o3k-doctor.md](plan/o3k-doctor.md), [o3k-upgrade.md](plan/o3k-upgrade.md),
+  [p12-iam-production-federation-plan.md](plan/p12-iam-production-federation-plan.md)).
+- [Early Access roadmap-reset implementation record](plan/early-access-roadmap-reset.md) —
+  historical initial EA adoption plan, superseded by ADR-0191 and SPEC-0052.
+- [Issue-scoped implementation plans](plans/) — in-progress, non-normative
+  `#1241` EA compute-role and fabric-v3 lifecycle integration plans.
+
+## Known documentation follow-ups
+
+- **Authority-map discoverability gap (D10):**
+  [`docs/NORMATIVE_SOURCES.md`](NORMATIVE_SOURCES.md) currently omits
+  [`docs/CLEAN_IMPLEMENTATION.md`](CLEAN_IMPLEMENTATION.md) (mandatory reading
+  in `AGENTS.md`) and [`docs/PROVENANCE.md`](PROVENANCE.md) from its authority
+  map. This map links both for discoverability, but no authority relationship
+  has been silently changed. A reviewer-confirmed wording amendment to
+  `docs/NORMATIVE_SOURCES.md` remains an explicit follow-up owned by
+  [DOCS.6 / issue #1392](https://github.com/o3kio/o3k/issues/1392), which owns
+  final documentation convergence and consistency of that authority map; it is
+  not part of this discoverability-only fix.
+- **Authority-map/status-header inconsistency:** [`docs/NORMATIVE_SOURCES.md`](NORMATIVE_SOURCES.md)
+  currently lists sources such as [`SPEC-0021`](specs/SPEC-0021-cross-service-workflows-and-compensation.md),
+  [`SPEC-0022`](specs/SPEC-0022-service-api-baseline-and-evidence-gates.md), and
+  [`contracts/execution-boundaries.md`](../contracts/execution-boundaries.md) in its
+  authority map even though their own headers declare `Status: Proposed`. This
+  is a pre-existing authority-status conflict: no authority wording or source
+  status is changed here. The [Build a service journey](documentation/journeys/build-service.md)
+  therefore labels these as related proposed sources instead of accepted
+  sources, and records `SPEC-0043` plus `contracts/native-quota-v1.schema.json`
+  as status-unconfirmed. Reconciling the authority map with source status
+  headers remains an explicit bounded follow-up owned by
+  [DOCS.6 / issue #1392](https://github.com/o3kio/o3k/issues/1392); it must not
+  be silently resolved by claiming acceptance.
+- **Missing specification status metadata (D8):**
+  [`SPEC-0040`](specs/SPEC-0040-native-resource-action-schemas.md) and
+  [`SPEC-0043`](specs/SPEC-0043-native-quota-v1.md) lack a declared `Status:`
+  field. The [specification collection index](specs/index.md) marks them as
+  undeclared and does not infer acceptance status. Declaring their
+  lifecycle/status is a bounded specification-governance follow-up; broad spec
+  status normalization and a spec metadata validator belong to DOCS.6.
+- **Claim reconciliation:** `docs/status/current-state.yaml` records
+  `claim_reconciliation.status: not-executed`; mechanical claim cross-check
+  remains owned by issue [#433](https://github.com/o3kio/o3k/issues/433). No
+  page in this map replaces that governed state record.
+
+==============================================================================
+SOURCE: docs/concepts/README.md
+TITLE: Human concepts and architecture journey
+AUTHORITY: explanatory; LIFECYCLE: current; CLAIM_SCOPE: current; TYPE: index/projection
+==============================================================================
+
+# Human concepts and architecture journey
+
+!!! info "Page metadata"
+    - title: Human concepts and architecture journey
+    - canonical_path: docs/concepts/README.md
+    - authority: explanatory
+    - lifecycle: current
+    - claim_scope: current
+    - audience: architect/security-reviewer, contributor, service-developer, operator/admin, deployer/SRE, tenant, api-terraform-openstack-compatibility-user, agent/LLM
+    - type: index/projection
+    - domain: governance
+    - service: cloud-kernel
+    - related_adrs: ADR-0165, ADR-0166, ADR-0163, ADR-0182
+    - related_specs: SPEC-0020, SPEC-0024, SPEC-0039, SPEC-0052
+    - related_contracts: contracts/execution-boundaries.md, contracts/core-architecture-boundaries.toml
+    - profile: all profiles; current governed claims live in compatibility/product-profiles.yaml and docs/status/current-state.yaml
+
+This section is a **non-normative explanatory journey** for readers who need to
+understand O3K before changing, reviewing, operating, or building on it. It
+explains the accepted architecture and separates **current implementation and
+governed claim state** from **accepted architecture direction and future
+targets**. It does not amend an ADR, specification, contract, compatibility
+manifest, profile registry, or claim record.
+
+Start with authority when the question is "what is binding?":
+
+- [Normative source ownership](../NORMATIVE_SOURCES.md) — subject-to-authority
+  map.
+- [Repository documentation map](../README.md) — all documentation
+  collections.
+- [ADR index](../adr/README.md) and [specification index](../specs/index.md) —
+  lifecycle and status records.
+- [Contract governance](../contracts/README.md) — public contracts and
+  execution boundaries.
+- [Compatibility profiles and manifests](../compatibility/README.md),
+  [product profiles](../../compatibility/product-profiles.yaml), and
+  [current state and claim records](../status/current-state.yaml) — governed
+  profile, compatibility, and claim state.
+
+## Concepts topics
+
+| Topic | What it explains |
+|---|---|
+| [Cloud OS and Cloud Kernel](cloud-os-and-cloud-kernel.md) | Why O3K is a Cloud Operating System rather than a historical OpenStack service topology, and what the shared kernel layer owns. |
+| [IAM and Keystone compatibility boundary](iam-and-keystone-boundary.md) | How canonical O3K IAM/AuthContext relates to the Keystone-compatible northbound adapter and catalog projection. |
+| [Authority modes](authority-modes.md) | The difference between O3K-implemented services, external-hosted services, execution providers, and future delegated/federated connectors. |
+| [Profiles and evidence posture](profiles-and-evidence.md) | How one product identity supports profile-scoped deployment, compatibility, and evidence claims without cross-profile promotion. |
+| [Service catalog and composability](service-catalog-and-composability.md) | How catalog entries declare ownership modes and how deployment profiles compose services without turning registration into implementation. |
+| [Cloud Kernel reuse invariants](cloud-kernel-reuse-invariants.md) | The shared contracts a new first-class service must reuse instead of creating a parallel cloud framework. |
+
+## Reader routes
+
+- **Architect / security reviewer** — start at
+  [Normative source ownership](../NORMATIVE_SOURCES.md), use the topic pages
+  as orientation, then inspect the owning ADR/SPEC/contract and the governed
+  claim state in
+  [current-state.yaml](../status/current-state.yaml) and
+  [product-profiles.yaml](../../compatibility/product-profiles.yaml). The
+  [Review authority journey](../documentation/journeys/review.md) is the site
+  entry point.
+- **API / Terraform / OpenStack compatibility user** — keep the
+  [Use O3K journey](../documentation/journeys/use-o3k.md) as the primary
+  compatibility entry, then consult
+  [compatibility profiles and manifests](../compatibility/README.md),
+  [compatibility target manifest](../../compatibility/openstack-targets.yaml),
+  [product profiles](../../compatibility/product-profiles.yaml), and the
+  [IaC compatibility contract](../../contracts/iac-openstack-profile-v1.yaml)
+  instead of copying advertised-operation lists into explanatory pages.
+- **Contributor / service developer** — treat the topic pages as orientation
+  and return to [`AGENTS.md`](../../AGENTS.md), the relevant accepted ADR/SPEC,
+  and the [reuse invariants](cloud-kernel-reuse-invariants.md) before
+  designing or reviewing a change.
+
+## Current-versus-target discipline
+
+Every concept page labels the accepted architecture separately from current
+implementation and profile-specific support. Key diagrams are explanatory
+sources under [`docs/architecture/`](../architecture/O3K_CLOUD_OS_SUMMARY.md);
+their alt text, SVG titles/descriptions, and source links are retained, and
+they never replace accepted authority. A conceptual boundary is **not** a
+claim that every component is already an independent daemon, that every
+profile is verified, or that a future feature is supported.
+
+==============================================================================
+SOURCE: docs/concepts/profiles-and-evidence.md
+TITLE: Profiles and evidence posture
+AUTHORITY: explanatory; LIFECYCLE: current; CLAIM_SCOPE: current; TYPE: concept
+==============================================================================
+
+# Profiles and evidence posture
+
+!!! info "Page metadata"
+    - title: Profiles and evidence posture
+    - canonical_path: docs/concepts/profiles-and-evidence.md
+    - authority: explanatory
+    - lifecycle: current
+    - claim_scope: current
+    - audience: architect/security-reviewer, operator/admin, deployer/SRE, tenant, api-terraform-openstack-compatibility-user, contributor
+    - type: concept
+    - domain: governance, deployment, compatibility
+    - service: cloud-kernel
+    - related_adrs: ADR-0163, ADR-0182, ADR-0191, ADR-0196, ADR-0184
+    - related_specs: SPEC-0024, SPEC-0022, SPEC-0052, SPEC-0039, SPEC-0047, SPEC-0048
+    - related_contracts: contracts/iac-openstack-profile-v1.yaml, contracts/execution-boundaries.md
+    - profile: governed by compatibility/product-profiles.yaml and docs/status/current-state.yaml
+
+!!! note "Explanatory page — governed claim state wins"
+    This page explains how to read profiles and evidence. It intentionally
+    links rather than copies mutable claim tables. The registry is
+    [`compatibility/product-profiles.yaml`](../../compatibility/product-profiles.yaml),
+    the current state record is
+    [`docs/status/current-state.yaml`](../status/current-state.yaml), and the
+    compatibility advertisement is
+    [`docs/compatibility/matrix.yaml`](../compatibility/matrix.yaml) with
+    [`compatibility/openstack-targets.yaml`](../../compatibility/openstack-targets.yaml).
+
+## One product, many profiles
+
+O3K has one product identity (**O3K Cloud OS**) and separate deployment,
+compatibility, and evidence profiles because a single-node TestLab, an
+external-service testbed, a bounded Early Access installation, and larger edge
+or datacenter profiles have different dependencies, databases, maturity, and
+evidence requirements. Profiles share the Cloud Kernel model where selected,
+but **evidence in one profile does not automatically prove another**.
+
+The accepted framing and profile rules are in
+[ADR-0163](../adr/ADR-0163-product-profiles-and-deployment-posture.md),
+[SPEC-0024](../specs/SPEC-0024-product-profiles-and-claims.md), and
+[ADR-0182](../adr/ADR-0182-edge-to-datacenter-building-block-cloud-os.md) /
+[SPEC-0039](../specs/SPEC-0039-edge-to-datacenter-building-block-cloud.md).
+Profile IDs, parents, database/execution selections, and limitations are
+recorded in
+[`compatibility/product-profiles.yaml`](../../compatibility/product-profiles.yaml).
+
+## How to read a claim
+
+Use this order instead of prose summaries:
+
+1. **Identify the profile ID** in
+   [`compatibility/product-profiles.yaml`](../../compatibility/product-profiles.yaml).
+2. **Inspect compatibility advertisement** in
+   [`docs/compatibility/README.md`](../compatibility/README.md),
+   [`matrix.yaml`](../compatibility/matrix.yaml), and
+   [`compatibility/openstack-targets.yaml`](../../compatibility/openstack-targets.yaml).
+   Only verified operations for the selected profile may be presented as
+   supported; route existence is not advertisement.
+3. **Inspect governed state** in
+   [`docs/status/current-state.yaml`](../status/current-state.yaml) for the
+   recorded evidence state, explicit unproven claims, blockers, and claim
+   reconciliation status. The record currently marks
+   `claim_reconciliation.status` as `not-executed`; mechanical cross-check is
+   owned by issue #433, not by this page.
+4. **Inspect evidence scope and lifecycle** before relying on an artifact.
+   [Evidence records](../evidence/) are historical observations, not current
+   claim authority by themselves.
+5. **Inspect the owning ADR/SPEC/contract** for the rule being claimed. See
+   [ADR index](../adr/README.md), [specification index](../specs/index.md),
+   and [contract governance](../contracts/README.md).
+
+## Evidence posture and current boundaries
+
+- **Early Access objective:** the current owner-directed objective is O3K
+  v0.4.1 Early Access for the bounded Ubuntu 24.04 / PostgreSQL 16 /
+  one-active-controller / 1–3-hypervisor profile under
+  [ADR-0191](../adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md),
+  [ADR-0196](../adr/ADR-0196-owner-directed-ea-security-review-gate-removal.md),
+  and
+  [SPEC-0052](../specs/SPEC-0052-early-access-profile-and-acceptance.md). The
+  governed status record states that implementation/review is in progress,
+  no exact-artifact host gate has passed, and customer deployment remains
+  prohibited until the acceptance gate and owner release GO.
+- **Historical release context:** the older `v0.2.0-alpha.1` TestLab release
+  gate is historical context, not the current release objective; see
+  [current-state.yaml](../status/current-state.yaml) and
+  [SPEC-0024](../specs/SPEC-0024-product-profiles-and-claims.md).
+- **Footprint target:** approximately 50 MB is an unmeasured target, not a
+  guarantee. Profile-specific measurement is required before any footprint
+  claim; see [ADR-0163](../adr/ADR-0163-product-profiles-and-deployment-posture.md),
+  [SPEC-0024](../specs/SPEC-0024-product-profiles-and-claims.md), and the
+  `claim_rules` in
+  [`compatibility/product-profiles.yaml`](../../compatibility/product-profiles.yaml).
+- **Open architecture gaps:** the P15 gap register and governed E2D status
+  record a bounded set of remaining gaps. E2D-18 (mechanically singular
+  repository truth) remains `PARTIAL`; see
+  [current-state.yaml](../status/current-state.yaml) and the explicitly
+  historical snapshot [P15 E2D gap register](../architecture/p15-e2d-gap-register.md).
+- **No unsupported expansion:** architecture summaries and concept pages do
+  not create support for production HA, PostgreSQL/Kubernetes HA, native
+  storage boot-from-volume, broad federation, complete OpenStack parity, or
+  larger host/scale envelopes beyond their accepted and evidenced profiles.
+
+## Compatibility and contract boundaries
+
+API/Terraform/OpenStack compatibility users should use the
+[Use O3K journey](../documentation/journeys/use-o3k.md) as their primary entry
+and inspect the manifests above. The Terraform/OpenTofu boundary is jointly
+defined by
+[SPEC-0032](../specs/SPEC-0032-openstack-terraform-opentofu-compatibility-profile-v1.md)
+and
+[`contracts/iac-openstack-profile-v1.yaml`](../../contracts/iac-openstack-profile-v1.yaml);
+general service API evidence gates are in
+[SPEC-0022](../specs/SPEC-0022-service-api-baseline-and-evidence-gates.md).
+Contract-review questions route through the
+[Review authority journey](../documentation/journeys/review.md).
+
+## Provenance and historical records
+
+- Snapshot labels: [P15.0 audit](../architecture/p15-0-post-araf-current-state-audit.md)
+  and [P15 E2D gap register](../architecture/p15-e2d-gap-register.md) describe
+  the repository at their stated baseline SHA; they are historical snapshots
+  and point to current claim state rather than superseding it.
+- Provenance and evidence handling:
+  [`docs/PROVENANCE.md`](../PROVENANCE.md) and
+  [`docs/CLEAN_IMPLEMENTATION.md`](../CLEAN_IMPLEMENTATION.md).
+- Source ownership map:
+  [`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md).
+
+==============================================================================
+SOURCE: docs/documentation/journeys/agent.md
+TITLE: Agent / LLM — Coding-agent pointer journey
+AUTHORITY: explanatory; LIFECYCLE: current; CLAIM_SCOPE: current; TYPE: guide
+==============================================================================
+
+# Agent / LLM / coding agent
+
+!!! info "Page metadata"
+    - title: Agent / LLM — Coding-agent pointer journey
+    - canonical_path: docs/documentation/journeys/agent.md
+    - authority: explanatory
+    - lifecycle: current
+    - claim_scope: current
+    - audience: agent/LLM, contributor
+    - type: guide
+    - domain: governance, cloud-kernel
+    - service: cloud-kernel
+    - related_adrs: ADR-0154, ADR-0160, ADR-0165, ADR-0166, ADR-0167
+    - related_specs: SPEC-0020, SPEC-0021, SPEC-0022, SPEC-0024, SPEC-0025
+    - related_contracts: contracts/execution-boundaries.md, contracts/core-architecture-boundaries.toml
+    - profile: all profiles; governed claims remain compatibility/product-profiles.yaml and docs/status/current-state.yaml
+
+!!! note "Pointer journey — canonical contract stays in AGENTS.md"
+    This site page is a bounded navigation route for LLM / coding agents, not a
+    second agent contract. [`AGENTS.md`](../../../AGENTS.md) is the canonical
+    mandatory agent contract and authority order;
+    [`docs/NORMATIVE_SOURCES.md`](../../NORMATIVE_SOURCES.md) maps subject
+    ownership. [`docs/LLM_DEVELOPMENT.md`](../../LLM_DEVELOPMENT.md) is
+    explanatory and defers to them. Accepted ADRs/specs/contracts and governed
+    profile/claim records remain the only normative truth.
+
+## Persona and bounded path
+
+LLM / coding agent. Start at the docs home, enter this journey, read the
+canonical agent contract and source-ownership map, load only the bounded
+project documents for the assigned issue, then follow source-linked pages and
+required checks. Never treat this site projection, a summary, prompts, model
+reasoning, secrets, or raw evidence as authority or public export content.
+Return to the [repository documentation map](../../README.md) or the
+[documentation site home](../site-home.md) for another route.
+
+## 1. Start with canonical pointers
+
+- [Repository agent contract — `AGENTS.md`](../../../AGENTS.md) — canonical
+  mandatory rules, mandatory reading order, required agent plan, implementation
+  rules, evidence ladder, required checks, PR response format, and definition
+  of done.
+- [Normative source ownership](../../NORMATIVE_SOURCES.md) — which ADR, spec,
+  contract, compatibility record, or profile owns a subject.
+- [LLM development guidance](../../LLM_DEVELOPMENT.md) — explanatory process
+  explanation only; explicitly defers to `AGENTS.md` and
+  `docs/NORMATIVE_SOURCES.md`.
+- [Contributing](../../../CONTRIBUTING.md) — toolchain, platform expectations,
+  PR, license, and required-check entrypoint.
+- [Repository documentation map](../../README.md) — collection map and known
+  documentation follow-ups.
+- [Clean implementation](../../CLEAN_IMPLEMENTATION.md) and
+  [provenance record format](../../PROVENANCE.md) — clean-input and
+  metadata-only provenance obligations required by `AGENTS.md`.
+- [Test strategy](../../TEST_STRATEGY.md) — evidence ladder and test layers.
+- [ADR index](../../adr/README.md), [specification index](../../specs/index.md),
+  and [contract governance](../../contracts/README.md) — load the owning
+  decision/spec/contract only after establishing subject ownership.
+
+## 2. Task sequence within the bound
+
+1. Confirm the single issue, acceptance criteria, non-goals, selected
+   product/deployment profile, authority mode, and evidence tier.
+2. Complete the mandatory reading order in
+   [`AGENTS.md`](../../../AGENTS.md) and record the required agent plan before
+   editing code. For owner-directed Early Access work, also read the additional
+   ADR-0191, ADR-0196, and SPEC-0052 sources named there.
+3. Resolve conflicts using the canonical authority order in
+   [`AGENTS.md`](../../../AGENTS.md); do not silently resolve a conflict, and
+   do not use superseded ADR-0161.
+4. Implement only the bounded issue, prove behavior with tests from the
+   [test strategy](../../TEST_STRATEGY.md), and run the required completion
+   checks from [`AGENTS.md`](../../../AGENTS.md):
+   `cargo fmt --all -- --check`,
+   `cargo clippy --workspace --all-targets --all-features -- -D warnings`, and
+   `cargo test --workspace --all-features`, plus issue-specific checks.
+5. Update owning contracts/traceability/evidence when behavior or claims
+   change, and report the PR response fields, clean-implementation/provenance
+   record, and exact evidence required by
+   [`AGENTS.md`](../../../AGENTS.md). Use
+   [maintainability governance](../../maintainability/README.md) and
+   [governance/branch protection](../../maintainability/governance.md) when
+   changing governance-sensitive areas; do not claim more than the evidence.
+
+## 3. Prompt inputs and export boundaries
+
+- [Active prompt sets](../../prompts/README.md) under `docs/prompts/` are
+  process/implementation inputs, not public standalone architecture or LLM
+  export payloads. Their prompt bodies are not normative authority and must
+  not be exported as LLM documentation bodies or treated as public docs. In the
+  static-site projection only the labeled prompt-set directory landing pages
+  are published; prompt body pages are excluded from the staged site, built
+  HTML, and search index.
+- Accepted architecture and rules live only in accepted ADRs, normative specs,
+  public contracts/protos, governed compatibility/product profiles, and
+  machine-checked state records; link those sources instead of copying prompt
+  text or summaries into authority.
+- Do not expose secrets, tokens, private keys, connection information,
+  user-data, unredacted provider payloads, chain-of-thought, or raw evidence in
+  documentation, PRs, prompts, or artifacts.
+
+## 4. Generated surfaces deferred to DOCS.5
+
+The static site scaffold provides only a deterministic staging hook for
+`/docs-index.json`, `/llms.txt`, and optional `/llms-full.txt`; it does not
+generate those files or claim they exist. Generated outputs, when DOCS.5 adds
+them, must carry an explicit generated-projection warning and canonical source
+pointers and must exclude `docs/prompts/**` bodies, evidence logs, secrets, and
+unsafe payloads. See
+[site scaffold and checks](../site.md#docs5-generated-exports-and-staging-hook).
+
+==============================================================================
+SOURCE: docs/documentation/journeys/operate.md
+TITLE: Operate — Operator and deployer journey
+AUTHORITY: explanatory; LIFECYCLE: current; CLAIM_SCOPE: current; TYPE: guide
+==============================================================================
+
+# Operate: Operator / admin + Deployer / SRE
+
+!!! info "Page metadata"
+    - title: Operate — Operator and deployer journey
+    - canonical_path: docs/documentation/journeys/operate.md
+    - authority: explanatory
+    - lifecycle: current
+    - claim_scope: current
+    - audience: operator/admin, deployer/SRE
+    - type: guide
+    - domain: governance, deployment
+    - service: cloud-kernel
+    - related_adrs: ADR-0163, ADR-0182, ADR-0191, ADR-0196, ADR-0193, ADR-0194
+    - related_specs: SPEC-0024, SPEC-0045, SPEC-0048, SPEC-0052
+    - related_contracts: contracts/execution-boundaries.md, contracts/o3k-doctor-output.schema.json, contracts/installer-v1.yaml
+    - profile: selected per task; governed claims remain compatibility/product-profiles.yaml and docs/status/current-state.yaml
+
+!!! warning "Profile, lifecycle, and evidence scope"
+    - **Current qualification candidate — `o3k-early-access-v1`**
+      (parent `o3k-small-edge-v1`): maturity
+      `accepted-contract-evidence-pending`, evidence state `not-run`.
+      `v0.4.1-rc.2` is a qualification-only candidate; customer deployment is
+      prohibited until the exact-artifact SPEC-0052 gate, protected
+      review/CI, and owner release GO pass. There is no current supported
+      public release.
+    - **Historical TestLab / `v0.2.0` material:** the `v0.2.0-alpha.2`
+      prerelease is superseded and test-use-only; historical alpha/TestLab
+      instructions and the `v0.4.0-rc.5` `o3k-demo-v1` single-host fresh-install
+      evidence are historical observations, not current Early Access claims.
+    - **Small-edge profile — `o3k-small-edge-v1`:** frozen contract (PP.0)
+      and hardening target; its 1–20 hypervisor target envelope is unproven
+      and is not a support claim. Early Access initially targets one to three
+      hypervisors with one active controller and local-host enrollment only.
+    - **Evidence posture:** evidence is profile-scoped; one profile does not
+      prove another. Governed profile and claim truth live in
+      [compatibility/product-profiles.yaml](../../../compatibility/product-profiles.yaml)
+      and [docs/status/current-state.yaml](../../status/current-state.yaml);
+      this page explains and links, and does not copy mutable claims.
+
+!!! note "Task-oriented operator and deployer journey"
+    This is the published "Operate" entry for operator/admin and deployer/SRE
+    readers. It routes each task to the owning profile-scoped guide and
+    governed claim source rather than restating them. If this page and an
+    owning ADR, SPEC, contract, profile registry, or status record differ, the
+    owning source prevails. This page is explanatory and invents no product,
+    release, or support claim.
+
+## Persona and outcome
+
+Operator / admin and Deployer / SRE. Starting from the published docs home,
+choose the exact product profile and release lifecycle, verify the exact
+artifact/release identity, install and check health, inspect diagnostics and
+capacity, perform planned maintenance only where the selected profile accepts
+it, use backup/recovery only within documented boundaries, and clean up
+without mutating foreign state. Return to the
+[repository documentation map](../../README.md) or the
+[documentation site home](../site-home.md) for another route.
+
+## 1. Choose the profile, lifecycle, and release
+
+Do not infer support from a document, branch, issue, binary presence, or
+evidence artifact. Read the selected profile in
+[product profiles](../../../compatibility/product-profiles.yaml) and
+[current state](../../status/current-state.yaml), then confirm the owning
+accepted ADR/SPEC. The current guided paths are:
+
+| Profile / lifecycle | Bounded use and status | Start here |
+|---|---|---|
+| `o3k-early-access-v1` — current qualification candidate | Ubuntu 24.04 LTS x86_64, one active controller, PostgreSQL 16, KVM/libvirt, initial one-to-three-hypervisor target with local-host enrollment only. Maturity `accepted-contract-evidence-pending`; `v0.4.1-rc.2` is qualification-only and customer deployment is prohibited. No supported public release exists. | [Early Access operator guide](../../operator/EARLY_ACCESS.md), [SPEC-0052](../../specs/SPEC-0052-early-access-profile-and-acceptance.md), [ADR-0191](../../adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md), [ADR-0196](../../adr/ADR-0196-owner-directed-ea-security-review-gate-removal.md) |
+| Historical TestLab / `v0.2.0` / `o3k-demo-v1` | `v0.2.0-alpha.2` is superseded and test-use-only; the `v0.4.0-rc.5` `o3k-demo-v1` single-host fresh-install campaign is historical evidence, not a current Early Access claim. Historical `get.o3k.io` and Debian 12 material is retained only as labeled history. | [Installer](../../INSTALLER.md), [Installation and health](../../operator/INSTALLATION_AND_HEALTH.md), [current state](../../status/current-state.yaml) |
+| `o3k-small-edge-v1` — frozen/hardening target | PP.0 frozen contract and hardening target; the 1–20 hypervisor envelope is unproven and is not a support claim. [PP.5 host maintenance](../../operations/pp5-host-maintenance.md) is conditioned contract guidance, not proof that the envelope is supported. | [product profiles](../../../compatibility/product-profiles.yaml), [current state](../../status/current-state.yaml), [SPEC-0048](../../specs/SPEC-0048-pp0-demo-and-small-edge-baseline-freeze.md) |
+| Other registered profiles | `p13-iac-compatibility-v1`, `p14-openstack-cold-migration-v1`, `openstack-service-testbed`, `native-rust-testlab`, and parent profiles have separate scope and evidence; they are not implied by Early Access. | [product profiles](../../../compatibility/product-profiles.yaml), [compatibility profiles and manifests](../../compatibility/README.md), [current state](../../status/current-state.yaml) |
+
+Owner-directed Early Access work follows
+[ADR-0191](../../adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md),
+[ADR-0196](../../adr/ADR-0196-owner-directed-ea-security-review-gate-removal.md),
+[SPEC-0052](../../specs/SPEC-0052-early-access-profile-and-acceptance.md), and
+the [Early Access roadmap traceability](../../roadmap/early-access-traceability.md).
+PP.6 ([#975](https://github.com/o3kio/o3k/issues/975)) and owner-directed
+Early Access ([#1241](https://github.com/o3kio/o3k/issues/1241)) material is
+conditioned guidance only where accepted and evidenced; #944 remains the sole
+documentation-system authority.
+
+## 2. Verify the exact artifact and release identity
+
+1. Use the exact authenticated `v0.4.1-rc.N` tag you intend to qualify. The
+   release-specific verification block in the
+   [Early Access guide](../../operator/EARLY_ACCESS.md#release-status-and-installation)
+   verifies the signed digest manifest, the GitHub Actions identity and Sigstore
+   bundle, and the installer, archive, and provenance hashes. Treat any
+   verification error as a hard failure and do not run the installer.
+2. Confirm that the authenticated manifest explicitly selects the expected
+   profile and installation trust mode (`o3k-early-access-v1` /
+   `early-access-v1` / `installation-local` for the Early Access candidate).
+   Missing or ambiguous selection fails closed.
+3. Record the exact release tag, source commit, artifact digest/manifest,
+   selected profile, and the installed release identity reported by the
+   installed CLI. Do not use a moving `latest` channel or a source checkout as a
+   substitute for an exact artifact; the installer is pinned to one release and
+   never auto-upgrades.
+4. Keep generated credentials private. Source credential files only in the
+   shell that needs them; never paste `admin-openrc` or `clouds.yaml`
+   contents, tokens, private keys, database URLs, or environment files into
+   logs, tickets, support reports, or evidence.
+
+See the [installer guide](../../INSTALLER.md) for shared packaging and
+verification boundaries, and verify the current claim scope in
+[product profiles](../../../compatibility/product-profiles.yaml) and
+[current state](../../status/current-state.yaml).
+
+## 3. Install and check health
+
+- For the current Early Access qualification candidate, follow the
+  [Early Access operator guide](../../operator/EARLY_ACCESS.md) and
+  [SPEC-0052](../../specs/SPEC-0052-early-access-profile-and-acceptance.md).
+  The target host must be fresh; do not provide an existing PostgreSQL cluster
+  or copied installation-local trust. Current installation enrolls only the
+  local compute agent; remote enrollment remains a future gate.
+- For read-only health checks, use the
+  [Installation and health runbook](../../operator/INSTALLATION_AND_HEALTH.md)
+  and its Early Access section: verify service readiness, PostgreSQL 16
+  readiness where selected, `/healthz` and `/readyz`, and offline
+  `o3k doctor` as the `o3k` service account rather than root. The command does
+  not repair or mutate state.
+- Online Early Access health is the separate read-only `o3k health --json`
+  projection described in the same runbook. It does not replace `o3k doctor`,
+  does not acquire the offline store lock, and never prints credentials,
+  tokens, or API response bodies.
+- Historical TestLab one-line installation (`get.o3k.io`) and Debian 12
+  material is labeled historical in the
+  [Installation and health runbook](../../operator/INSTALLATION_AND_HEALTH.md)
+  and [installer guide](../../INSTALLER.md); it is not the current Early Access
+  installation procedure.
+- Collect only bounded, redacted observations. Review `systemctl status`,
+  journal output, and diagnostic files for secrets or provider payloads before
+  sharing; remove temporary diagnostic files after sharing a redacted result.
+
+## 4. Diagnostics and capacity
+
+Follow the [diagnostics and capacity runbook](../../operator/DIAGNOSTICS_AND_CAPACITY.md)
+and its owning [SPEC-0045](../../specs/SPEC-0045-native-operator-diagnostics-v1.md)
+contract. The routes are read-only and require a System-scoped operator identity
+with the `operator:ReadDiagnostics` action and `operator` role; a project-scoped
+caller is denied. Send your own `X-Request-Id` and record it with the response.
+
+- Treat `healthy`, `degraded`, `unavailable`, `stale`, and `unknown` exactly as
+  defined by the runbook; `unknown` is never healthy, and a partial fleet cannot
+  be hidden by one healthy member.
+- Capacity comes only from the bounded Placement aggregate for `VCPU`,
+  `MEMORY_MB`, and `DISK_GB`. Storage, network, Ceph, quota, tenant health, and
+  provider-specific telemetry are not capacity claims here.
+- After a controller restart or source loss, expect `unknown`/`stale` until
+  fresh observations arrive. Do not retry a mutation merely because a read was
+  stale; preserve request IDs and bounded redacted evidence.
+- The projection does not provide tenant-facing health, mutation/provider
+  administration, a default Prometheus endpoint, OTLP export, support bundles,
+  backup/restore or PKI lifecycle status, or HA/scale certification. Bounded
+  metrics proposed by ADR-0199/SPEC-0053 remain pending approval and disabled
+  by default.
+
+## 5. Planned maintenance and upgrades
+
+- Planned host maintenance guidance in
+  [PP.5 host maintenance](../../operations/pp5-host-maintenance.md) is
+  conditioned on the `o3k-small-edge-v1` frozen/hardening target and its
+  pending verification. It explicitly claims no HA, availability SLA, live
+  migration, automatic evacuation, or survival of workloads across an unplanned
+  hypervisor reboot, and it does not prove the 1–20 hypervisor envelope.
+- For the current Early Access profile, do not treat PP.5/PP.6 work as a
+  promoted EA support claim. Follow the selected profile's governed state and
+  only accepted/evidenced procedures.
+- The installer's
+  [upgrade and rollback](../../INSTALLER.md#upgrade-and-rollback) interfaces
+  are engineering interfaces under validation until the required
+  exact-published-artifact, fresh-host, and interrupted real-host evidence is
+  accepted. They are not a certified production upgrade/rollback or disaster
+  recovery procedure. Do not treat a warning or unhealthy `doctor` result as
+  proof that an upgrade or rollback completed.
+
+## 6. Backup, recovery, and restore where supported
+
+- Use only the documented boundary in
+  [backup and recovery](../../INSTALLER.md#backup-and-recovery-boundary):
+  authenticated `o3k backup create` and `o3k backup verify` operate on O3K-owned
+  paths and retain a bounded result with the exact installed release identity
+  and backend. Published artifact evidence is bounded SQLite/TestLab evidence,
+  not PostgreSQL restore or production recovery evidence.
+- `o3k restore preflight` is non-mutating validation only. `restore resume`,
+  target restoration, and controller activation are not implemented or
+  supported by this profile. Never improvise a restore by copying live database
+  files, editing recovery markers, deleting `restore.json`, starting restored
+  binaries directly, or reusing an artifact on a non-empty target.
+- Early Access clean rebuild guidance in the
+  [Early Access guide](../../operator/EARLY_ACCESS.md#workload-data-and-clean-rebuild)
+  makes clear that a clean rebuild creates a new installation identity and does
+  not restore controller state or workloads. Protect guest disks and external
+  storage with their own backend procedures before onboarding workloads.
+- PostgreSQL backup/restore, restore activation/fencing, fresh-host recovery,
+  HA, and tenant workload disaster recovery remain outside the supported profile
+  until their exact contracts and real-process evidence gates pass. PP.6
+  recovery material does not become an Early Access claim merely by appearing in
+  a runbook.
+
+## 7. Cleanup and removal
+
+- Delete workloads and owned resources through the public API/CLI and verify
+  that network ports, storage attachments, and owned resources are removed;
+  follow the lifecycle check in the
+  [Early Access guide](../../operator/EARLY_ACCESS.md#first-vm-networking-and-storage).
+  Do not delete foreign state to make cleanup appear complete.
+- Shared installer removal boundaries are in
+  [uninstall, reset, purge](../../INSTALLER.md#uninstall-reset-purge):
+  uninstall preserves state by default; reset preserves credentials and removes
+  only marked O3K-owned data/log contents; purge requires explicit flags and
+  fails closed if ownership manifests, live domains/networks/DHCP processes, or
+  foreign state violate its preconditions. Foreign files and foreign state are
+  always preserved.
+- The separate root-only disposable storage rebuild action is not ordinary
+  installer retry and requires proof of complete transaction ownership; it is
+  not controller-state restore. Record the exact profile, release identity,
+  operation result, and redacted evidence when completing cleanup.
+
+## 8. Unsupported and out-of-scope boundaries
+
+- No supported public release exists; customer deployment remains prohibited
+  until the exact-artifact SPEC-0052 section 8 acceptance gate, protected
+  review/CI, and explicit owner release GO. `v0.4.1-rc.2` is a qualification
+  candidate only.
+- No HA, availability SLA, live migration, automatic evacuation, general
+  disaster recovery, PostgreSQL restore, restore activation, enterprise SLA,
+  broad OpenStack parity, Kubernetes HA, multi-region/cells/sharding, arbitrary
+  host count, or proven 1–20 hypervisor support is claimed. Approximately
+  50 MB remains an unmeasured footprint target, not a guarantee; E2D-18 remains
+  `PARTIAL` in the governed claim record; no exact-candidate guest/real-host
+  evidence is claimed here.
+- Historical TestLab/`v0.2.0`/Debian 12/`get.o3k.io` procedures are not current
+  Early Access commands or a current support path. Do not present a historical
+  or qualification artifact as a current supported release.
+- Do not publish credentials, tokens, `admin-openrc`/`clouds.yaml` contents,
+  private keys, connection strings, user-data, or unredacted logs/provider
+  payloads in examples, issues, or evidence links.
+- PP.5/PP.6 (#974/#975) and owner-directed Early Access (#1241) material is
+  conditioned guidance only where accepted and evidenced; #944 remains the sole
+  documentation-system authority.
+
+## Authority, profile, and evidence links
+
+- [Product profiles](../../../compatibility/product-profiles.yaml) and
+  [product-profile claims](../../specs/SPEC-0024-product-profiles-and-claims.md)
+- [Current state and claim records](../../status/current-state.yaml)
+- [Early Access profile and acceptance](../../specs/SPEC-0052-early-access-profile-and-acceptance.md)
+- [Early Access roadmap traceability](../../roadmap/early-access-traceability.md)
+- [ADR-0191](../../adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md)
+  and [ADR-0196](../../adr/ADR-0196-owner-directed-ea-security-review-gate-removal.md)
+- [Normative source ownership](../../NORMATIVE_SOURCES.md)
+- [Repository agent contract](../../../AGENTS.md)
+- [Repository documentation map](../../README.md)
+- [Early Access operator guide](../../operator/EARLY_ACCESS.md)
+- [Installer](../../INSTALLER.md),
+  [installation and health](../../operator/INSTALLATION_AND_HEALTH.md), and
+  [diagnostics and capacity](../../operator/DIAGNOSTICS_AND_CAPACITY.md)
+- [PP.5 planned host maintenance](../../operations/pp5-host-maintenance.md)
+- [Compatibility profiles and manifests](../../compatibility/README.md)
+- [Human concepts and architecture journey](../../concepts/README.md) — optional
+  orientation, never independent authority
+
+==============================================================================
+SOURCE: docs/documentation/journeys/review.md
+TITLE: Review authority — Architect / security reviewer
+AUTHORITY: explanatory; LIFECYCLE: current; CLAIM_SCOPE: current; TYPE: index/projection
+==============================================================================
+
+# Review authority: Architect / security reviewer
+
+!!! info "Page metadata"
+    - title: Review authority — Architect / security reviewer
+    - canonical_path: docs/documentation/journeys/review.md
+    - authority: explanatory
+    - lifecycle: current
+    - claim_scope: current
+    - audience: architect/security-reviewer, api-terraform-openstack-compatibility-user
+    - type: index/projection
+    - domain: governance, cloud-kernel, compatibility
+    - service: cloud-kernel
+    - related_adrs: ADR-0154, ADR-0163, ADR-0165, ADR-0166, ADR-0175
+    - related_specs: SPEC-0020, SPEC-0022, SPEC-0024, SPEC-0032, SPEC-0039, SPEC-0052
+    - related_contracts: contracts/execution-boundaries.md, contracts/iac-openstack-profile-v1.yaml
+    - profile: all profiles; governed claims remain compatibility/product-profiles.yaml and docs/status/current-state.yaml
+
+!!! note "DOCS.1/DOCS.2 bounded journey"
+    This is a bounded navigation landing page for the Reviewer / architect /
+    security reviewer journey and the contract-review fallback for
+    API/Terraform/OpenStack compatibility users. The DOCS.2 concepts and
+    architecture orientation is available at the
+    [concepts and architecture journey](../../concepts/README.md); final
+    documentation convergence belongs to DOCS.6
+    ([#1392](https://github.com/o3kio/o3k/issues/1392)). This page routes to
+    existing sources and invents no claim.
+
+## Persona
+
+Architect / security reviewer. Start from subject ownership, then inspect the
+owning ADR/spec/contract, the governed claim/profile, and the evidence
+boundary. Summaries, site pages, and indexes are explanatory and never
+override accepted normative sources.
+
+## Bounded path: authority to claim state
+
+1. Establish subject ownership in
+   [Normative source ownership](../../NORMATIVE_SOURCES.md) and the
+   [repository documentation map](../../README.md).
+2. Inspect lifecycle in the [ADR index](../../adr/README.md) and
+   [specification index](../../specs/index.md); confirm proposed vs accepted
+   vs superseded status and do not infer status for specs with undeclared
+   metadata.
+3. Read the owning ADR/SPEC/contract via
+   [contract governance](../../contracts/README.md) and
+   [repository contracts](../../../contracts/).
+4. Check governed profile and claim state in
+   [product profiles](../../../compatibility/product-profiles.yaml),
+   [compatibility profiles and manifests](../../compatibility/README.md), and
+   [current state and claim records](../../status/current-state.yaml).
+5. Check evidence scope and lifecycle in [evidence records](../../evidence/) —
+   historical observations, not current claim authority.
+
+Use the [Human concepts and architecture journey](../../concepts/README.md) for
+orientation only: it explains Cloud OS / Cloud Kernel, IAM and Keystone
+compatibility boundary, authority modes, profiles and evidence posture,
+service catalog/composability, and Cloud Kernel reuse invariants while
+deferring to owning accepted sources and governed state.
+
+## Start with existing sources
+
+- [Normative source ownership](../../NORMATIVE_SOURCES.md)
+- [ADR index](../../adr/README.md) — proposed vs accepted and superseded history
+- [Specification collection index](../../specs/index.md) — spec lifecycle and
+  declared source statuses
+- [Contract governance](../../contracts/README.md) and
+  [repository contracts](../../../contracts/)
+- [Compatibility profiles and manifests](../../compatibility/README.md)
+- [Product profiles](../../../compatibility/product-profiles.yaml)
+- [Current state and claim records](../../status/current-state.yaml)
+- [Architecture summaries](../../architecture/O3K_CLOUD_OS_SUMMARY.md) —
+  non-normative labeled current-versus-target summary
+- [P15.0 audit snapshot](../../architecture/p15-0-post-araf-current-state-audit.md)
+  and [P15 E2D gap register snapshot](../../architecture/p15-e2d-gap-register.md)
+  — historical records, not current claim authority
+- [Evidence records](../../evidence/) — historical observations, not current
+  claim authority
+- [Repository agent contract](../../../AGENTS.md) and
+  [repository documentation map](../../README.md)
+
+## Contract-review fallback
+
+API / Terraform / OpenStack compatibility users who need to review the
+contract boundary can return to the [Use O3K journey](use-o3k.md) or continue
+with the [compatibility target manifest](../../../compatibility/openstack-targets.yaml),
+[product profiles](../../../compatibility/product-profiles.yaml),
+[IaC compatibility contract](../../../contracts/iac-openstack-profile-v1.yaml),
+[contract governance](../../contracts/README.md), and the
+[public contracts](../../../contracts/).
+
+==============================================================================
+SOURCE: docs/documentation/site-home.md
+TITLE: O3K documentation
+AUTHORITY: explanatory; LIFECYCLE: current; CLAIM_SCOPE: current; TYPE: index/projection
+==============================================================================
+
+# O3K documentation
+
+!!! info "Page metadata"
+    - title: O3K documentation
+    - canonical_path: docs/documentation/site-home.md
+    - authority: explanatory
+    - lifecycle: current
+    - claim_scope: current
+    - audience: tenant, operator/admin, deployer/SRE, contributor, service-developer, architect/security-reviewer, api-terraform-openstack-compatibility-user, agent/LLM
+    - type: index/projection
+    - domain: governance, cloud-kernel, identity, deployment, compatibility
+    - service: cloud-kernel
+    - related_adrs: ADR-0154, ADR-0163, ADR-0165, ADR-0166, ADR-0182
+    - related_specs: SPEC-0020, SPEC-0022, SPEC-0024, SPEC-0039, SPEC-0052
+    - related_contracts: contracts/execution-boundaries.md, contracts/iac-openstack-profile-v1.yaml
+    - profile: all profiles; governed claims remain compatibility/product-profiles.yaml and docs/status/current-state.yaml
+
+This is a deterministic, offline static-site publication projection of the
+repository Markdown sources. It is not a second authority hierarchy, a
+deployed public site, or a support claim. The repository documentation map
+remains [`docs/README.md`](../README.md), and the mandatory agent contract
+remains [`AGENTS.md`](../../AGENTS.md).
+
+## Source authority legend
+
+- **Normative** — accepted ADRs, normative specs, public contracts/protos,
+  compatibility/product profiles, and machine-checked status/claim records.
+  Only the sources allowed by [`AGENTS.md`](../../AGENTS.md) and
+  [`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md) carry this class.
+- **Governance/process** — the agent contract, contributor and maintainability
+  policy, review schemas, and active prompt sets. Binding for how work is done,
+  not a substitute for product authority.
+- **Explanatory** — maps, architecture summaries, diagrams, roadmaps, plans,
+  and guides. They must link to and defer to normative sources.
+- **Evidence** — immutable run/qualification artifacts. They are historical
+  observations, not current claim authority.
+- **Historical** — archived or superseded material retained for provenance,
+  not current authority.
+
+Start subject ownership questions at
+[`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md). The documentation
+system planning baseline, including the target information architecture, is
+described in [DOCS.0 planning](README.md).
+
+## Persona journeys
+
+The six bounded journeys below are the site navigation entrypoints. They cover
+all required functional personas mapped in the
+[documentation audit](audit.md) and route to existing authority or bounded
+journey pages. The [concepts and architecture journey](../concepts/README.md)
+supplies the DOCS.2 human concepts route; [Operate](journeys/operate.md) and
+[Use O3K](journeys/use-o3k.md) are task-oriented, profile/lifecycle-scoped
+operator and tenant/compatibility journeys under DOCS.3; contributor,
+service-developer, and agent/LLM pointer journeys are task-oriented in DOCS.4.
+Final convergence and generated LLM exports remain DOCS.5–DOCS.6.
+
+| Persona journey | Functional personas | Start here |
+|---|---|---|
+| **Operate** | Operator / admin, Deployer / SRE | [Operate journey](journeys/operate.md) |
+| **Use O3K** | Tenant / cloud user, API / Terraform / OpenStack compatibility user | [Use O3K journey](journeys/use-o3k.md) |
+| **Contribute** | Contributor | [Contribute journey](journeys/contribute.md) |
+| **Build a service** | Service developer | [Build a service journey](journeys/build-service.md) |
+| **Review authority** | Architect / security reviewer; contract-review fallback for compatibility users | [Review authority journey](journeys/review.md) |
+| **Agent / LLM** | LLM / coding agent | [Agent / LLM journey](journeys/agent.md) |
+
+## Concepts and architecture journey
+
+Start at [Human concepts and architecture journey](../concepts/README.md) for
+explanatory current-versus-target orientation. Its pages link to the owning
+accepted ADR/SPEC/contract and governed state rather than defining independent
+authority:
+
+- [Cloud OS and Cloud Kernel](../concepts/cloud-os-and-cloud-kernel.md)
+- [IAM and Keystone compatibility boundary](../concepts/iam-and-keystone-boundary.md)
+- [Authority modes](../concepts/authority-modes.md)
+- [Profiles and evidence posture](../concepts/profiles-and-evidence.md)
+- [Service catalog and composability](../concepts/service-catalog-and-composability.md)
+- [Cloud Kernel reuse invariants](../concepts/cloud-kernel-reuse-invariants.md)
+
+## Bounded authority and compatibility routes
+
+- **Operator / admin + Deployer / SRE:** docs home ->
+  [Operate journey](journeys/operate.md) -> choose profile/lifecycle/release,
+  verify exact artifact/release identity, install/health, diagnostics/capacity,
+  planned maintenance, backup/recovery where supported, and cleanup, with
+  governed claim state in [product profiles](../../compatibility/product-profiles.yaml)
+  and [current state](../status/current-state.yaml). Start with the
+  [Early Access operator guide](../operator/EARLY_ACCESS.md) for the current
+  qualification candidate; historical TestLab and small-edge material is
+  visibly labeled in the journey and linked runbooks.
+- **Architect / security reviewer:** docs home ->
+  [Review authority journey](journeys/review.md) -> [Normative source ownership](../NORMATIVE_SOURCES.md)
+  and [specification index](../specs/index.md) -> owning ADR/SPEC/contract ->
+  governed claim state in [product profiles](../../compatibility/product-profiles.yaml)
+  and [current state](../status/current-state.yaml). The
+  [concepts landing](../concepts/README.md) is optional orientation and never
+  replaces an owning source.
+- **Tenant / cloud user + API / Terraform / OpenStack compatibility user:**
+  docs home -> [Use O3K journey](journeys/use-o3k.md) -> authenticate without
+  exposing credentials, check the catalog and advertised compatibility
+  profile, run a public-API/Terraform/OpenStack workflow only for advertised
+  operations, then clean up, with explicit unsupported boundaries. Start from
+  [compatibility profiles and manifests](../compatibility/README.md),
+  [compatibility target manifest](../../compatibility/openstack-targets.yaml),
+  [product profiles](../../compatibility/product-profiles.yaml),
+  [current state](../status/current-state.yaml), and
+  [IaC compatibility contract](../../contracts/iac-openstack-profile-v1.yaml).
+  Contract-review questions use the [Review authority journey](journeys/review.md)
+  and [contract governance](../contracts/README.md).
+- **Contributor:** docs home -> [Contribute journey](journeys/contribute.md) ->
+  mandatory reading and authority order in [`AGENTS.md`](../../AGENTS.md) and
+  [normative source ownership](../NORMATIVE_SOURCES.md) -> owning ADR/SPEC/contract,
+  test strategy, required checks, provenance/clean-implementation obligations,
+  and the local TestLab/SQLite versus EA/PostgreSQL guidance and existing
+  operator runbooks.
+- **Service developer:** docs home -> [Build a service journey](journeys/build-service.md)
+  -> [Cloud Kernel reuse invariants](../concepts/cloud-kernel-reuse-invariants.md)
+  and the accepted/normative/governed kernel sources
+  ([ADR-0165](../adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel.md),
+  [ADR-0166](../adr/ADR-0166-o3k-iam-and-keystone-compatibility-boundary.md),
+  [ADR-0167](../adr/ADR-0167-kubernetes-native-control-plane-deployment.md),
+  [ADR-0160](../adr/ADR-0160-service-topology-and-execution-boundaries.md))
+  and public contracts/specs -> per-row separated accepted/normative/governed versus
+  related proposed/status-unconfirmed sources, profile evidence, required
+  checks, and local TestLab/SQLite versus EA/PostgreSQL path.
+- **Agent / LLM / coding agent:** docs home -> [Agent / LLM journey](journeys/agent.md)
+  -> canonical [`AGENTS.md`](../../AGENTS.md) and
+  [normative source ownership](../NORMATIVE_SOURCES.md) -> explanatory
+  [LLM development guidance](../LLM_DEVELOPMENT.md) (defers to canonical
+  sources) -> owning sources and required checks. Active
+  [prompt sets](../prompts/README.md) are process/implementation inputs, not
+  public standalone architecture or LLM export payloads; only their labeled
+  directory landing pages are published in the static site, while prompt
+  bodies are excluded from the built site and search index.
+
+## Repository and site references
+
+- [Repository documentation map](../README.md)
+- [Normative source ownership](../NORMATIVE_SOURCES.md)
+- [Repository agent contract](../../AGENTS.md)
+- [Specification collection index](../specs/index.md)
+- [Current state and claim records](../status/current-state.yaml)
+- [Product profiles](../../compatibility/product-profiles.yaml)
+- [Kubernetes single-controller deployment guide](../kubernetes-deployment.md)
+- [Recorded TestLab measurements](../measurements.md)
+- [Early Access operator guide](../operator/EARLY_ACCESS.md)
+- [Installation and health](../operator/INSTALLATION_AND_HEALTH.md)
+- [Diagnostics and capacity](../operator/DIAGNOSTICS_AND_CAPACITY.md)
+- [PP.5 planned host maintenance](../operations/pp5-host-maintenance.md)
+- [CirrOS public-API walkthrough](../cirros-walkthrough.md)
+- [Provenance record format](../PROVENANCE.md)
+- [Maintainability governance](../maintainability/README.md)
+- [Site scaffold, build, and CI checks](site.md)
+- [Site dependency and supply-chain review](site-dependencies.md)
+- [Documentation framework decision](framework-decision.md)
+
+==============================================================================
+SOURCE: docs/specs/index.md
+TITLE: Specification collection index
+AUTHORITY: explanatory; LIFECYCLE: current; CLAIM_SCOPE: current; TYPE: index/projection
+==============================================================================
+
+# Specification collection index
+
+!!! info "Page metadata"
+    - title: Specification collection index
+    - canonical_path: docs/specs/index.md
+    - authority: explanatory
+    - lifecycle: current
+    - claim_scope: current
+    - audience: architect/security-reviewer, contributor, service-developer, api-terraform-openstack-compatibility-user
+    - type: index/projection
+    - domain: governance, cloud-kernel
+    - service: cloud-kernel
+    - related_adrs: ADR-0154, ADR-0163, ADR-0165, ADR-0166, ADR-0167, ADR-0182
+    - related_specs: SPEC-0016, SPEC-0017, SPEC-0018, SPEC-0020, SPEC-0022, SPEC-0024, SPEC-0025, SPEC-0030, SPEC-0031, SPEC-0032, SPEC-0039, SPEC-0052
+    - related_contracts: contracts/execution-boundaries.md, contracts/core-architecture-boundaries.toml, docs/specs/testlab-api-baseline.json
+    - profile: all profiles; governed claim state is in compatibility/product-profiles.yaml and docs/status/current-state.yaml
+
+!!! note "Non-normative index projection"
+    This page is a discoverability index, not a specification and not a new
+    authority source. The `Status:` field in each linked specification file
+    remains the declared source record; this index copies that text without
+    changing its meaning and does not promote a draft, proposed, implemented
+    subset, or profile-specific specification into blanket support. Accepted
+    ADRs and specifications remain governed by
+    [ADR-0154](../adr/ADR-0154-engineering-governance-lifecycle.md) and
+    [Normative source ownership](../NORMATIVE_SOURCES.md). The machine-readable
+    TestLab compatibility baseline is listed separately in the
+    [TestLab API compatibility baseline](TESTLAB_API_BASELINE.md) lifecycle/scope
+    note.
+
+## Specifications
+
+| Specification | Title | Declared `Status:` in source |
+|---|---|---|
+| [SPEC-0001-testlab-alpha.md](SPEC-0001-testlab-alpha.md) | SPEC-0001 — TestLab Alpha Vertical Slice | Draft |
+| [SPEC-0002-resource-state.md](SPEC-0002-resource-state.md) | SPEC-0002 — Resource and Operation State | Draft |
+| [SPEC-0003-provider-contract.md](SPEC-0003-provider-contract.md) | SPEC-0003 — Provider Boundary | Implemented compute subset |
+| [SPEC-0004-keystone-bootstrap.md](SPEC-0004-keystone-bootstrap.md) | SPEC-0004 — Keystone v3 bootstrap token flow | Implemented subset |
+| [SPEC-0005-glance-local-images.md](SPEC-0005-glance-local-images.md) | SPEC-0005 — Glance v2 local image subset | Implemented subset |
+| [SPEC-0006-flat-network.md](SPEC-0006-flat-network.md) | SPEC-0006 — Flat network, subnet, and port subset | Implemented subset |
+| [SPEC-0008-operation-journal.md](SPEC-0008-operation-journal.md) | SPEC-0008 — Operation journal and reconciliation | Implemented initial subset |
+| [SPEC-0009-nova-subset.md](SPEC-0009-nova-subset.md) | SPEC-0009 — Nova TestLab lifecycle subset | Implemented subset |
+| [SPEC-0011-cellhv-adapter.md](SPEC-0011-cellhv-adapter.md) | SPEC-0011 — CellHV provider adapter | Implemented adapter boundary; live environment pending |
+| [SPEC-0015-compute-agent.md](SPEC-0015-compute-agent.md) | SPEC-0015 — `o3k-compute` agent and control-plane protocol | Accepted contract; artifact-transfer runtime is implemented in part, with full protected-host lifecycle evidence still pending |
+| [SPEC-0016-static-compatibility-target.md](SPEC-0016-static-compatibility-target.md) | SPEC-0016 — Static Rust and OpenStack compatibility target | Normative |
+| [SPEC-0017-openapi-contract-governance.md](SPEC-0017-openapi-contract-governance.md) | SPEC-0017 — OpenAPI contract governance | Proposed. This specification becomes normative only after human acceptance through the ADR lifecycle in [ADR-0154](../adr/ADR-0154-engineering-governance-lifecycle.md). |
+| [SPEC-0018-toolchain-and-test-evidence-governance.md](SPEC-0018-toolchain-and-test-evidence-governance.md) | SPEC-0018 — Toolchain and test-evidence governance | Proposed. This specification becomes normative only after human acceptance through [ADR-0154](../adr/ADR-0154-engineering-governance-lifecycle.md). |
+| [SPEC-0020-keystone-trust-catalog-and-auth-context.md](SPEC-0020-keystone-trust-catalog-and-auth-context.md) | SPEC-0020 — O3K IAM, Keystone compatibility, catalog, and authorization context | Accepted |
+| [SPEC-0021-cross-service-workflows-and-compensation.md](SPEC-0021-cross-service-workflows-and-compensation.md) | SPEC-0021 — Cross-service workflows and compensation | Proposed |
+| [SPEC-0022-service-api-baseline-and-evidence-gates.md](SPEC-0022-service-api-baseline-and-evidence-gates.md) | SPEC-0022 — Service API baseline and evidence gates | Proposed |
+| [SPEC-0023-external-cinder-service-under-test.md](SPEC-0023-external-cinder-service-under-test.md) | SPEC-0023 — External Cinder service-under-test profile | Proposed |
+| [SPEC-0024-product-profiles-and-claims.md](SPEC-0024-product-profiles-and-claims.md) | SPEC-0024 — Product profiles and claims | Accepted; profile and release-maturity claims amended by owner-directed ADR-0191 and SPEC-0052 |
+| [SPEC-0025-rust-rewrite-and-architecture-convergence.md](SPEC-0025-rust-rewrite-and-architecture-convergence.md) | SPEC-0025 — Rust rewrite and architecture convergence | Accepted |
+| [SPEC-0026-o3k-routed-fabric-v1.md](SPEC-0026-o3k-routed-fabric-v1.md) | SPEC-0026 — O3K Routed Fabric v1 | Accepted |
+| [SPEC-0027-native-persistent-storage-v1.md](SPEC-0027-native-persistent-storage-v1.md) | SPEC-0027 — Native persistent storage v1 | Accepted |
+| [SPEC-0028-namespaced-routed-edge-fabric-v1.md](SPEC-0028-namespaced-routed-edge-fabric-v1.md) | SPEC-0028 — Namespaced Routed Edge Fabric v1 | Accepted |
+| [SPEC-0029-addressrealm-encapsulated-edge-fabric-v2.md](SPEC-0029-addressrealm-encapsulated-edge-fabric-v2.md) | SPEC-0029 — AddressRealm-encapsulated Edge Fabric v2 | Accepted |
+| [SPEC-0030-native-o3k-resource-api-v1.md](SPEC-0030-native-o3k-resource-api-v1.md) | SPEC-0030 — Native O3K Resource API v1 | Accepted |
+| [SPEC-0031-service-extension-controller-v1.md](SPEC-0031-service-extension-controller-v1.md) | SPEC-0031 — O3K Service Extension and Controller v1 | Accepted |
+| [SPEC-0032-openstack-terraform-opentofu-compatibility-profile-v1.md](SPEC-0032-openstack-terraform-opentofu-compatibility-profile-v1.md) | SPEC-0032 — OpenStack Terraform/OpenTofu Compatibility Profile v1 | Accepted |
+| [SPEC-0033-canonical-network-addressrealm-lifecycle-v1.md](SPEC-0033-canonical-network-addressrealm-lifecycle-v1.md) | SPEC-0033 — Canonical Network / AddressRealm lifecycle v1 | Accepted |
+| [SPEC-0034-canonical-networkpolicy-lifecycle-v1.md](SPEC-0034-canonical-networkpolicy-lifecycle-v1.md) | SPEC-0034 — Canonical NetworkPolicy / PolicyRule / PolicyAttachment lifecycle v1 | Accepted |
+| [SPEC-0035-canonical-l3-gateway-lifecycle-v1.md](SPEC-0035-canonical-l3-gateway-lifecycle-v1.md) | SPEC-0035 — Canonical L3 gateway lifecycle v1 | Accepted |
+| [SPEC-0036-federated-identity-ingress-v1.md](SPEC-0036-federated-identity-ingress-v1.md) | SPEC-0036 — Federated identity ingress v1 | Accepted |
+| [SPEC-0037-openstack-cold-migration-v1.md](SPEC-0037-openstack-cold-migration-v1.md) | SPEC-0037 — OpenStack Cold Migration v1 | Normative after ADR-0180 acceptance |
+| [SPEC-0038-canonical-location-discovery-v1.md](SPEC-0038-canonical-location-discovery-v1.md) | SPEC-0038 — Canonical location discovery v1 | Accepted |
+| [SPEC-0039-edge-to-datacenter-building-block-cloud.md](SPEC-0039-edge-to-datacenter-building-block-cloud.md) | SPEC-0039 — Edge-to-datacenter building-block cloud | Normative |
+| [SPEC-0040-native-resource-action-schemas.md](SPEC-0040-native-resource-action-schemas.md) | SPEC-0040 — Native resource and action schemas | Not declared — bounded metadata follow-up (see note below) |
+| [SPEC-0042-durable-audit-v1.md](SPEC-0042-durable-audit-v1.md) | SPEC-0042 — Durable Cloud Kernel Audit v1 | accepted implementation contract for the B0 native northbound closure. |
+| [SPEC-0043-native-quota-v1.md](SPEC-0043-native-quota-v1.md) | SPEC-0043 — Native quota contract v1 | Not declared — bounded metadata follow-up (see note below) |
+| [SPEC-0044-native-iam-governance-v1.md](SPEC-0044-native-iam-governance-v1.md) | SPEC-0044 — Native IAM governance v1 | accepted target contract for #901 (implementation in progress). |
+| [SPEC-0045-native-operator-diagnostics-v1.md](SPEC-0045-native-operator-diagnostics-v1.md) | SPEC-0045 — Native Operator diagnostics v1 | Accepted |
+| [SPEC-0046-native-metering-v1.md](SPEC-0046-native-metering-v1.md) | SPEC-0046 — Native Metering Definitions and Bounded Usage Aggregation v1 | Accepted |
+| [SPEC-0047-p15-scale-and-composition-foundation.md](SPEC-0047-p15-scale-and-composition-foundation.md) | SPEC-0047 — P15 Scale and Composition Foundation | Accepted (human architecture approval for ADR-0184/SPEC-0047 recorded on 2026-09-12 in the PR #938 review) |
+| [SPEC-0048-pp0-demo-and-small-edge-baseline-freeze.md](SPEC-0048-pp0-demo-and-small-edge-baseline-freeze.md) | SPEC-0048 — PP.0 Demo and Small-Edge v1 Baseline Freeze | Accepted with PP.0 (issue #969; contract-freeze definitions, no new support claims; human approval recorded in the PP.0 PR review) |
+| [SPEC-0049-stretched-l2-edge-fabric-v3.md](SPEC-0049-stretched-l2-edge-fabric-v3.md) | SPEC-0049 — Stretched-L2 Edge Fabric v3 | Accepted |
+| [SPEC-0050-pp6-control-plane-backup-restore.md](SPEC-0050-pp6-control-plane-backup-restore.md) | SPEC-0050 — PP.6 control-plane backup and restore | Accepted technical contract for recovery-qualified installs, amended by ADR-0191 for the separate Early Access trust profile; implementation and release evidence remain gated |
+| [SPEC-0051-pp6-bounded-support-bundle-v1.md](SPEC-0051-pp6-bounded-support-bundle-v1.md) | SPEC-0051 — PP.6 bounded redacted support bundle v1 | Proposed |
+| [SPEC-0052-early-access-profile-and-acceptance.md](SPEC-0052-early-access-profile-and-acceptance.md) | SPEC-0052 — O3K Early Access profile and acceptance | Accepted owner-directed profile contract; implementation and release evidence remain gated (independent-review prerequisite removed by ADR-0196) |
+| [SPEC-0053-bounded-o3kd-process-metrics-v1.md](SPEC-0053-bounded-o3kd-process-metrics-v1.md) | SPEC-0053 — Bounded O3K process metrics v1 | Proposed — not normative until human approval |
+
+## Known metadata follow-ups
+
+- **Missing declared status (no acceptance inferred):** `SPEC-0040` and
+  `SPEC-0043` have no `Status:` field in their source files as of this index.
+  This page records them as **Not declared — bounded metadata follow-up** and
+  does not invent an acceptance status. Declaring their lifecycle/status belongs
+  to normal specification governance; a spec metadata validator is a separate
+  DOCS.6 follow-up.
+- **Status vocabulary normalization:** the `Status:` values above retain the
+  varied accepted/draft/implemented-subset/normative wording declared by each
+  source file. Normalizing that vocabulary without changing meaning is a
+  bounded follow-up; see the
+  [documentation audit](../documentation/audit.md) finding D8.
+- **Current claim state:** specification status and compatibility/product
+  support are not the same thing. Consult
+  [`compatibility/product-profiles.yaml`](../../compatibility/product-profiles.yaml),
+  [`docs/compatibility/README.md`](../compatibility/README.md), and
+  [`docs/status/current-state.yaml`](../status/current-state.yaml) before making
+  a profile or support claim. Claim reconciliation remains `not-executed` in
+  that record; issue #433 owns mechanical claim cross-validation.

@@ -18,8 +18,9 @@
 Status: non-normative publication tooling description for issues
 [#1387](https://github.com/o3kio/o3k/issues/1387) (DOCS.1),
 [#1388](https://github.com/o3kio/o3k/issues/1388) (DOCS.2),
-[#1389](https://github.com/o3kio/o3k/issues/1389) (DOCS.3), and
-[#1390](https://github.com/o3kio/o3k/issues/1390) (DOCS.4). This describes a
+[#1389](https://github.com/o3kio/o3k/issues/1389) (DOCS.3),
+[#1390](https://github.com/o3kio/o3k/issues/1390) (DOCS.4), and
+[#1391](https://github.com/o3kio/o3k/issues/1391) (DOCS.5). This describes a
 derived static-site projection of the repository Markdown sources. It is not a
 deployed site, a public support claim, or a second authority hierarchy.
 [`AGENTS.md`](../../AGENTS.md), [`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md),
@@ -374,23 +375,80 @@ Any failure in build, link, a11y/mobile, or unclassified script/test fails CI.
 The job produces the built static site under `target/` for validation only; it
 does not upload, deploy, or publish the site.
 
-## DOCS.5 generated-output staging hook
+## DOCS.5 generated exports and staging hook
 
-DOCS.1 does not generate `/docs-index.json`, `/llms.txt`, or
-`/llms-full.txt`. It provides only a deterministic pre-publication hook:
+DOCS.5 provides deterministic generated projections of existing repository
+Markdown sources and publishes them at the static-site root through the
+DOCS.1 staging hook:
 
-- DOCS.5 generators write allowlisted outputs to a staging directory
-  (default `target/docs-generated/` or an explicit `--generated-dir`); the
-  generated directory itself must be under repository `target/` or a safe
-  temporary directory and must not traverse a symlinked path component.
-- `build-site.py` accepts only regular files named `docs-index.json`,
-  `llms.txt`, or `llms-full.txt` (no symlinks or unexpected names) and copies
-  them byte-for-byte to the static-site root after the MkDocs build.
-- If the directory is absent, the hook is a no-op. If it contains unsupported
-  entries, the build fails closed.
-- Any future generated output must carry the DOCS.5 rules from
-  [`audit.md`](audit.md) (generated-projection warning, canonical source
-  paths, authority/lifecycle metadata, no prompts/chain-of-thought/secrets/raw
-  evidence, and deterministic sorting/bytes).
+- [`scripts/docs/generate-exports.py`](../../scripts/docs/generate-exports.py)
+  reads the explicit Page metadata blocks in source Markdown plus the
+  checked-in allowlist
+  [`scripts/docs/exports-manifest.json`](../../scripts/docs/exports-manifest.json)
+  and emits `docs-index.json`, `llms.txt`, and optional bounded
+  `llms-full.txt`. It uses only the Python standard library and never fetches
+  network resources or calls an external SaaS, model, or embedding service.
+- `docs-index.json` is a sorted, source-linked metadata projection. Every
+  entry carries `title`, `canonical_path`, controlled `audience` values from
+  [`audit.md`](audit.md) §1, canonical `type` (no `audience_type` alias),
+  `authority`, `lifecycle`, `claim_scope` (`current`/`future`/`evidence`),
+  `related_adrs`, `related_specs`, `related_contracts` (all resolving in the
+  repository), `domain`, `service`, profile scope where applicable, and
+  provenance fields. Proposed ADRs/specs such as ADR-0197, ADR-0199,
+  SPEC-0053, SPEC-0021, and the proposed `contracts/execution-boundaries.md`
+  are classified `explanatory`/`proposed`/`future`; only sources whose own
+  accepted status authorizes them may be marked `normative`. Missing or
+  unknown metadata, unlisted Page metadata pages, invalid normative promotion,
+  and unresolved related paths fail closed.
+- `llms.txt` is a concise curated index with explicit pointers to
+  `AGENTS.md` and `docs/NORMATIVE_SOURCES.md`, a generated-projection warning,
+  and a hard byte/entry budget.
+- `llms-full.txt` is optional and enabled by the manifest. When enabled it is
+  a hard-budgeted concatenation of explicitly allowlisted public stable
+  (`explanatory`, `current` lifecycle/claim scope) pages only, with the same
+  warning/pointers; ADR/spec/evidence/release/archive bodies, prompt paths,
+  and proposed pages are link-only or excluded. Setting `enabled: false`
+  requires an empty allowlist, suppresses the output and any stale file, and
+  fails closed if entries are left configured.
+- All outputs are checked for forbidden content classes: prompt bodies under
+  `docs/prompts/**` (only the four labeled landing pages may be indexed, never
+  concatenated), chain-of-thought/reasoning traces, credentials/tokens/private
+  keys/admin-openrc/clouds.yaml content, absolute local paths, private
+  hostnames/loopback addresses, personal data, and raw evidence/provider-log
+  dumps. Raw evidence/release/archive paths are not exportable bodies.
+- The reviewed projection is committed under `docs/generated/` so stale
+  generation is detectable. It is generated output and must not be hand-edited
+  or treated as authority. `docs/documentation/audit.md`, `AGENTS.md`,
+  `docs/NORMATIVE_SOURCES.md`, and accepted authority records remain
+  authoritative; #944 remains the sole documentation-system authority, and the
+  pre-existing authority-map/status discrepancy for proposed SPEC-0021 and
+  `contracts/execution-boundaries.md` remains an unchanged follow-up.
 
-The hook is not a claim that these generated files exist today.
+Regenerate and review locally:
+
+```bash
+python3 scripts/docs/generate-exports.py --output-dir target/docs-generated
+python3 scripts/docs/generate-exports.py --output-dir docs/generated
+python3 scripts/docs/generate-exports.py --check
+python3 scripts/docs/generate-exports.py --self-test
+```
+
+When source Markdown metadata or the manifest allowlists change, run the
+generator to update `docs/generated/`, review the byte diff for unintended
+classification/exclusion changes, and commit the regenerated files with the
+source change. Do not edit `docs/generated/` by hand. `tests/docs-site.sh`
+runs the generator self-tests, regenerates to a temporary directory and fails
+on any diff from the committed projection, builds the site with
+`--generated-dir`, and runs built-site checks that fail closed on stale,
+malformed, or forbidden generated outputs.
+
+The staging hook accepts generated files from a staging directory (default
+`target/docs-generated/` or an explicit `--generated-dir`); the generated
+directory itself must be under repository `target/` or a safe temporary
+directory and must not traverse a symlinked path component. `build-site.py`
+accepts only regular files named `docs-index.json`, `llms.txt`, or
+`llms-full.txt` (no symlinks or unexpected names) and copies them byte-for-byte
+to the static-site root after the MkDocs build. If the directory is absent, the
+hook is a no-op; unsupported entries fail closed. `check-site.py` validates
+generated exports when present in a built site using the same schema, warning,
+pointer, and forbidden-content rules as the generator.
