@@ -2,6 +2,7 @@
   "schema_version": 1,
   "status": "normative",
   "release": "v0.2.0-alpha.1",
+  "lifecycle_scope_note": "Frozen normative TestLab v0.2.0-alpha.1 OpenStack-compatibility baseline retained for legacy operation classification and repository tooling/tests; it is not the current release objective, a current customer-support claim, or general Early Access compatibility. Current governed profile, compatibility advertisement, and claim state remain compatibility/product-profiles.yaml, docs/compatibility/README.md, docs/compatibility/matrix.yaml, and docs/status/current-state.yaml. See docs/specs/TESTLAB_API_BASELINE.md.",
   "openstack_compatibility": {
     "series": "2026.1",
     "codename": "Gazpacho",

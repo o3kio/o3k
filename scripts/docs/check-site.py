@@ -12,8 +12,11 @@ Python standard library. It checks:
   landmarks, page heading, image alt attributes, no positive tabindex,
   responsive navigation drawer + CSS breakpoint, focus CSS, and default
   light-theme foreground/background/link contrast >= 4.5:1;
-- the site home links the six persona journeys and authority pointers, and the
-  required persona labels/authority legend are present.
+- the site home links the six persona journeys, the concepts/architecture
+  landing, authority pointers, specification index, and the required persona
+  labels/authority legend are present;
+- the concepts pages and reviewer/use-O3K journeys provide bounded links to
+  authority, governed claim state, and compatibility/contract boundaries.
 
 Usage:
     python3 scripts/docs/check-site.py --site target/docs-site [--base-path /]
@@ -42,7 +45,30 @@ REQUIRED_JOURNEYS = {
     "docs/documentation/journeys/review/index.html",
     "docs/documentation/journeys/agent/index.html",
 }
+REQUIRED_CONCEPTS = {
+    "docs/concepts/index.html",
+    "docs/concepts/cloud-os-and-cloud-kernel/index.html",
+    "docs/concepts/iam-and-keystone-boundary/index.html",
+    "docs/concepts/authority-modes/index.html",
+    "docs/concepts/profiles-and-evidence/index.html",
+    "docs/concepts/service-catalog-and-composability/index.html",
+    "docs/concepts/cloud-kernel-reuse-invariants/index.html",
+}
+CONCEPTS_LANDING_TARGET = "docs/concepts/index.html"
+REVIEW_JOURNEY_TARGET = "docs/documentation/journeys/review/index.html"
+USE_O3K_JOURNEY_TARGET = "docs/documentation/journeys/use-o3k/index.html"
 AUTHORITY_TARGETS = {"AGENTS/index.html", "docs/NORMATIVE_SOURCES/index.html"}
+CLAIM_STATE_TARGETS = {
+    "docs/status/current-state.yaml",
+    "compatibility/product-profiles.yaml",
+}
+COMPATIBILITY_TARGETS = {
+    "docs/compatibility/index.html",
+    "docs/contracts/index.html",
+    "compatibility/openstack-targets.yaml",
+    "contracts/iac-openstack-profile-v1.yaml",
+}
+SPEC_INDEX_TARGET = "docs/specs/index.html"
 HOME_MAP_TARGET = "docs/index.html"
 REQUIRED_PERSONAS = (
     "operator / admin",
@@ -1454,15 +1480,21 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
         errors.append("built site missing home index.html")
         return errors
 
-    home_targets: set[str] = set()
-    for link in home.links:
-        value = link.value.strip()
-        if not value or value.startswith("#") or is_external_link(value):
-            continue
-        target, _fragment, error = resolve_local_path(site_root, home.path, value, base_path)
-        if error or target is None:
-            continue
-        home_targets.add(target.relative_to(site_root).as_posix())
+    def resolved_targets(page: Page) -> set[str]:
+        targets: set[str] = set()
+        for link in page.links:
+            value = link.value.strip()
+            if not value or value.startswith("#") or is_external_link(value):
+                continue
+            target, _fragment, error = resolve_local_path(
+                site_root, page.path, value, base_path
+            )
+            if error or target is None:
+                continue
+            targets.add(target.relative_to(site_root).as_posix())
+        return targets
+
+    home_targets = resolved_targets(home)
     for journey in sorted(REQUIRED_JOURNEYS):
         if journey not in home_targets:
             errors.append(f"site home missing persona journey link to {journey}")
@@ -1471,6 +1503,12 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
             errors.append(f"site home missing authority pointer link to {authority}")
     if HOME_MAP_TARGET not in home_targets:
         errors.append(f"site home missing repository documentation map link to {HOME_MAP_TARGET}")
+    if CONCEPTS_LANDING_TARGET not in home_targets:
+        errors.append(
+            f"site home missing concepts/architecture journey link to {CONCEPTS_LANDING_TARGET}"
+        )
+    if SPEC_INDEX_TARGET not in home_targets:
+        errors.append(f"site home missing specification index link to {SPEC_INDEX_TARGET}")
     home_text = re.sub(r"\s+", " ", home.text).lower()
     for marker in REQUIRED_PERSONAS:
         if marker not in home_text:
@@ -1483,21 +1521,77 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
         if journey_page is None:
             errors.append(f"missing persona journey page {journey_rel}")
             continue
-        journey_targets: set[str] = set()
-        for link in journey_page.links:
-            value = link.value.strip()
-            if not value or value.startswith("#") or is_external_link(value):
-                continue
-            target, _fragment, error = resolve_local_path(
-                site_root, journey_page.path, value, base_path
-            )
-            if error or target is None:
-                continue
-            journey_targets.add(target.relative_to(site_root).as_posix())
+        journey_targets = resolved_targets(journey_page)
         if not journey_targets.intersection(AUTHORITY_TARGETS):
             errors.append(
                 f"persona journey {journey_rel} does not link AGENTS.md or docs/NORMATIVE_SOURCES.md"
             )
+        if journey_rel == REVIEW_JOURNEY_TARGET:
+            if not journey_targets.intersection(CLAIM_STATE_TARGETS) or not CLAIM_STATE_TARGETS.issubset(journey_targets):
+                errors.append(
+                    "reviewer journey missing governed claim-state link to both "
+                    + " and ".join(sorted(CLAIM_STATE_TARGETS))
+                )
+            if SPEC_INDEX_TARGET not in journey_targets:
+                errors.append(
+                    f"reviewer journey missing specification index link to {SPEC_INDEX_TARGET}"
+                )
+            if CONCEPTS_LANDING_TARGET not in journey_targets:
+                errors.append(
+                    f"reviewer journey missing concepts landing link to {CONCEPTS_LANDING_TARGET}"
+                )
+        if journey_rel == USE_O3K_JOURNEY_TARGET:
+            if REVIEW_JOURNEY_TARGET not in journey_targets:
+                errors.append(
+                    f"use-o3k journey missing Reviewer/contracts fallback link to {REVIEW_JOURNEY_TARGET}"
+                )
+            missing_compat = sorted(COMPATIBILITY_TARGETS - journey_targets)
+            if missing_compat:
+                errors.append(
+                    "use-o3k journey missing compatibility/contract target(s): "
+                    + ", ".join(missing_compat)
+                )
+            if not CLAIM_STATE_TARGETS.issubset(journey_targets):
+                errors.append(
+                    "use-o3k journey missing governed claim-state link(s): "
+                    + ", ".join(sorted(CLAIM_STATE_TARGETS - journey_targets))
+                )
+    for concept_rel in sorted(REQUIRED_CONCEPTS):
+        concept_page = pages_by_rel.get(concept_rel)
+        if concept_page is None:
+            errors.append(f"missing concepts/architecture page {concept_rel}")
+            continue
+        concept_targets = resolved_targets(concept_page)
+        if concept_rel == CONCEPTS_LANDING_TARGET:
+            if not concept_targets.intersection(AUTHORITY_TARGETS):
+                errors.append(
+                    "concepts landing page does not link AGENTS.md or docs/NORMATIVE_SOURCES.md"
+                )
+            if not CLAIM_STATE_TARGETS.issubset(concept_targets):
+                errors.append(
+                    "concepts landing page missing governed claim-state link(s): "
+                    + ", ".join(sorted(CLAIM_STATE_TARGETS - concept_targets))
+                )
+            missing_concepts = sorted(REQUIRED_CONCEPTS - {CONCEPTS_LANDING_TARGET} - concept_targets)
+            if missing_concepts:
+                errors.append(
+                    "concepts landing page missing concept links: "
+                    + ", ".join(missing_concepts)
+                )
+        else:
+            authority_record = any(
+                target in AUTHORITY_TARGETS
+                or target in CLAIM_STATE_TARGETS
+                or target in {SPEC_INDEX_TARGET, "docs/adr/index.html", "docs/contracts/index.html", "docs/compatibility/index.html"}
+                or target.startswith("docs/adr/ADR-")
+                or target.startswith("docs/specs/SPEC-")
+                or target.startswith("contracts/")
+                for target in concept_targets
+            )
+            if not authority_record:
+                errors.append(
+                    f"concepts page {concept_rel} has no link to an accepted authority or governed claim-state record"
+                )
     if HOME_MAP_TARGET not in pages_by_rel:
         errors.append(f"repository documentation map page missing: {HOME_MAP_TARGET}")
     return errors
@@ -1539,6 +1633,15 @@ def write_fixture(root: pathlib.Path) -> None:
         "docs/documentation/journeys/review/index.html": "Review authority",
         "docs/documentation/journeys/agent/index.html": "Agent / LLM",
     }
+    concept_pages = {
+        "docs/concepts/index.html": "Concepts and architecture",
+        "docs/concepts/cloud-os-and-cloud-kernel/index.html": "Cloud OS and Cloud Kernel",
+        "docs/concepts/iam-and-keystone-boundary/index.html": "IAM and Keystone compatibility boundary",
+        "docs/concepts/authority-modes/index.html": "Authority modes",
+        "docs/concepts/profiles-and-evidence/index.html": "Profiles and evidence posture",
+        "docs/concepts/service-catalog-and-composability/index.html": "Service catalog and composability",
+        "docs/concepts/cloud-kernel-reuse-invariants/index.html": "Cloud Kernel reuse invariants",
+    }
 
     def page_html(title: str, content: str, depth: int, rel_prefix: str) -> str:
         prefix = "../" * depth
@@ -1576,6 +1679,8 @@ def write_fixture(root: pathlib.Path) -> None:
         '<a href="AGENTS/">AGENTS.md</a>'
         '<a href="docs/NORMATIVE_SOURCES/">docs/NORMATIVE_SOURCES.md</a>'
         '<a href="docs/">docs/README.md</a>'
+        '<a href="docs/concepts/">docs/concepts/README.md</a>'
+        '<a href="docs/specs/">docs/specs/index.md</a>'
     )
     (root / "index.html").write_text(
         page_html("O3K documentation", home_content, 0, ""), encoding="utf-8"
@@ -1591,16 +1696,65 @@ def write_fixture(root: pathlib.Path) -> None:
             f'<a href="{prefix}AGENTS/">AGENTS.md</a>'
             f'<a href="{prefix}docs/NORMATIVE_SOURCES/">docs/NORMATIVE_SOURCES.md</a>'
         )
+        if rel == REVIEW_JOURNEY_TARGET:
+            content += (
+                f'<a href="{prefix}docs/status/current-state.yaml">current-state</a>'
+                f'<a href="{prefix}compatibility/product-profiles.yaml">product-profiles</a>'
+                f'<a href="{prefix}docs/specs/">specs</a>'
+                f'<a href="{prefix}docs/concepts/">concepts</a>'
+            )
+        elif rel == USE_O3K_JOURNEY_TARGET:
+            content += (
+                f'<a href="{prefix}docs/documentation/journeys/review/">review</a>'
+                f'<a href="{prefix}docs/compatibility/">compatibility</a>'
+                f'<a href="{prefix}docs/contracts/">contracts</a>'
+                f'<a href="{prefix}docs/status/current-state.yaml">current-state</a>'
+                f'<a href="{prefix}compatibility/product-profiles.yaml">product-profiles</a>'
+                f'<a href="{prefix}compatibility/openstack-targets.yaml">targets</a>'
+                f'<a href="{prefix}contracts/iac-openstack-profile-v1.yaml">iac</a>'
+            )
+        path.write_text(page_html(title, content, depth, ""), encoding="utf-8")
+    for rel, title in concept_pages.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        depth = len(pathlib.PurePosixPath(rel).parts) - 1
+        prefix = "../" * depth
+        if rel == CONCEPTS_LANDING_TARGET:
+            links = "".join(
+                f'<a href="{prefix}{concept_rel}">{concept_title}</a>'
+                for concept_rel, concept_title in sorted(concept_pages.items())
+                if concept_rel != CONCEPTS_LANDING_TARGET
+            )
+            content = (
+                f'<a href="{prefix}docs/NORMATIVE_SOURCES/">NORMATIVE_SOURCES</a>'
+                f'<a href="{prefix}docs/status/current-state.yaml">current-state</a>'
+                f'<a href="{prefix}compatibility/product-profiles.yaml">product-profiles</a>'
+                f'{links}'
+            )
+        else:
+            content = f'<a href="{prefix}docs/NORMATIVE_SOURCES/">NORMATIVE_SOURCES</a>'
         path.write_text(page_html(title, content, depth, ""), encoding="utf-8")
     for rel, title in {
         "AGENTS/index.html": "AGENTS",
         "docs/NORMATIVE_SOURCES/index.html": "NORMATIVE_SOURCES",
         "docs/index.html": "README",
+        "docs/specs/index.html": "Specification collection index",
+        "docs/contracts/index.html": "Contract governance",
+        "docs/compatibility/index.html": "Compatibility profiles",
     }.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         depth = len(pathlib.PurePosixPath(rel).parts) - 1
         path.write_text(page_html(title, "", depth, ""), encoding="utf-8")
+    for rel in (
+        "docs/status/current-state.yaml",
+        "compatibility/product-profiles.yaml",
+        "compatibility/openstack-targets.yaml",
+        "contracts/iac-openstack-profile-v1.yaml",
+    ):
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture: true\n", encoding="utf-8")
 
 
 def run_self_test() -> int:
@@ -1884,6 +2038,63 @@ def run_self_test() -> int:
                 'href="docs/documentation/journeys/contribute/index.html"',
             ),
             "missing persona journey link",
+        )
+        assert_mutation_fails(
+            "missing-concepts-home-link",
+            lambda root: replace_in(
+                root / index, 'href="docs/concepts/"', 'href="docs/"'
+            ),
+            "site home missing concepts/architecture journey link",
+        )
+        assert_mutation_fails(
+            "missing-spec-index-home-link",
+            lambda root: replace_in(
+                root / index, 'href="docs/specs/"', 'href="docs/"'
+            ),
+            "site home missing specification index link",
+        )
+        assert_mutation_fails(
+            "missing-concept-page",
+            lambda root: (
+                root / "docs/concepts/authority-modes/index.html"
+            ).unlink(),
+            "missing concepts/architecture page",
+        )
+        assert_mutation_fails(
+            "missing-reviewer-claim-state",
+            lambda root: replace_in(
+                root / "docs/documentation/journeys/review/index.html",
+                'href="../../../../docs/status/current-state.yaml"',
+                'href="../../../../compatibility/product-profiles.yaml"',
+            ),
+            "reviewer journey missing governed claim-state link",
+        )
+        assert_mutation_fails(
+            "missing-use-o3k-review-fallback",
+            lambda root: replace_in(
+                root / "docs/documentation/journeys/use-o3k/index.html",
+                'href="../../../../docs/documentation/journeys/review/"',
+                'href="../../../../AGENTS/"',
+            ),
+            "use-o3k journey missing Reviewer/contracts fallback link",
+        )
+        assert_mutation_fails(
+            "missing-use-o3k-compat-target",
+            lambda root: replace_in(
+                root / "docs/documentation/journeys/use-o3k/index.html",
+                'href="../../../../compatibility/openstack-targets.yaml"',
+                'href="../../../../docs/compatibility/"',
+            ),
+            "use-o3k journey missing compatibility/contract target(s)",
+        )
+        assert_mutation_fails(
+            "concepts-page-without-authority",
+            lambda root: replace_in(
+                root / "docs/concepts/cloud-os-and-cloud-kernel/index.html",
+                'href="../../../docs/NORMATIVE_SOURCES/"',
+                'href="../../../docs/concepts/"',
+            ),
+            "has no link to an accepted authority or governed claim-state record",
         )
         assert_mutation_fails(
             "missing-persona-label",

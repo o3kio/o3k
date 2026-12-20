@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="930" viewBox="0 0 1600 930" role="img" aria-labelledby="title desc">
-  <title id="title">O3K current runtime topology</title>
-  <desc id="desc">Current alpha runtime topology showing clients, o3kd integrated control plane, SQLite durable state, direct libvirt execution, and remote o3k-compute execution over gRPC with mTLS.</desc>
+  <title id="title">O3K bounded alpha/TestLab runtime topology</title>
+  <desc id="desc">Bounded alpha TestLab runtime topology snapshot showing clients, o3kd integrated control plane, SQLite durable state, direct libvirt execution, and remote o3k-compute execution over gRPC with mTLS. It is not an exhaustive process topology or a profile support claim; governed state remains product profiles and current state.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#08111f"/><stop offset="1" stop-color="#101827"/></linearGradient>
     <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#67e8f9"/></marker>
@@ -67,7 +67,7 @@
   <text x="1182" y="474" class="h3">Default durable store</text>
   <text x="1182" y="502" class="mono">SQLite</text>
   <text x="1182" y="531" class="small">minimal/TestLab profile today</text>
-  <text x="1182" y="556" class="small">PostgreSQL: future support target</text>
+  <text x="1182" y="556" class="small">PostgreSQL: accepted production/EA profile target</text>
 
   <path d="M810 352 H835" class="soft"/>
   <path d="M1135 352 H1160" class="soft"/>
@@ -91,5 +91,5 @@
   <text x="927" y="800" class="body">Host-local executor using o3k-compute-agent and provider contracts.</text>
   <text x="927" y="830" class="mono">compute-agent -&gt; libvirt/QEMU/KVM · host networking · cache</text>
 
-  <text x="80" y="902" class="small">Not shown as current claims: HA control plane, PostgreSQL support, native persistent volume service, or separate network/storage daemons.</text>
+  <text x="80" y="902" class="small">Bounded alpha/TestLab composition snapshot: profile-scoped o3k-network/o3k-storage components and claims are governed by product profiles and current state; HA is not claimed.</text>
 </svg>
