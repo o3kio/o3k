@@ -1,0 +1,510 @@
+#!/usr/bin/env bash
+# DOCS.1 deterministic offline documentation site build and negative tests.
+set -euo pipefail
+
+ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$ROOT_DIR"
+
+PYTHON_BIN="${O3K_DOCS_PYTHON:-python3}"
+TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/o3k-docs-site-test.XXXXXX")
+SOURCE_SYMLINK_PROBE="docs/DOCS1_SYMLINK_PROBE.md"
+SIBLING_VICTIM=""
+PROBE_PATHS=(
+  "$SOURCE_SYMLINK_PROBE"
+  "docs/DOCS1_LINKED_PAGE.md"
+  "docs/DOCS1_EMPTY_OUTPUT_PROBE"
+  "docs/DOCS1_NEW_MANIFEST_PROBE.txt"
+  "scripts/DOCS1_LINKED_FILE_EXT.md"
+  "scripts/DOCS1_LINKED_ALIAS.md"
+  "scripts/DOCS1_LINKED_DIR_EXT"
+  "scripts/DOCS1_LINKED_DIR_ALIAS"
+  "scripts/DOCS1_LINKED_REAL_DIR"
+  "target/docs-site-symlink"
+  "target/docs-site-genlink"
+)
+cleanup() {
+  for path in "${PROBE_PATHS[@]}"; do
+    rm -rf -- "$path"
+  done
+  if [[ -n "$SIBLING_VICTIM" ]]; then
+    rm -rf "$SIBLING_VICTIM"
+  fi
+  rm -rf "$TMP_DIR"
+}
+trap cleanup EXIT
+
+fail() {
+  echo "docs-site test failed: $*" >&2
+  exit 1
+}
+
+"$PYTHON_BIN" scripts/docs/check-site.py --self-test
+
+rm -rf target/docs-site target/docs-site-repro target/docs-site-base \
+  target/docs-site-base-encoded target/docs-site-base-encoded-utf8 \
+  target/docs-site-base-env-encoded target/docs-site-base-env-semicolon \
+  target/docs-site-base-env-semicolon-slash \
+  target/docs-site-hook target/docs-site-negative-link \
+  target/docs-site-negative-a11y target/docs-site-negative-symlink \
+  target/docs-site-path-guard target/docs-site-symlink \
+  target/docs-site-temp-overlap target/docs-site-genlink-out \
+  target/docs-generated-test target/docs-generated-invalid \
+  target/docs-generated-symlink
+rm -f target/docs-site.sha256 target/docs-site-repro.sha256 \
+  target/docs-site-base.sha256 target/docs-site-base-encoded.sha256 \
+  target/docs-site-base-encoded-utf8.sha256 target/docs-site-hook.sha256
+
+# Two clean builds must be byte-for-byte deterministic.
+"$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site \
+  --digest-manifest target/docs-site.sha256
+"$PYTHON_BIN" scripts/docs/check-site.py --site target/docs-site
+
+"$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-repro \
+  --digest-manifest target/docs-site-repro.sha256
+"$PYTHON_BIN" scripts/docs/check-site.py --site target/docs-site-repro
+
+if ! diff -qr target/docs-site target/docs-site-repro >/dev/null; then
+  diff -qr target/docs-site target/docs-site-repro >&2 || true
+  fail "two clean site builds differ"
+fi
+cmp target/docs-site.sha256 target/docs-site-repro.sha256 \
+  || fail "digest manifests differ between clean builds"
+if grep -Fq "$ROOT_DIR" target/docs-site.sha256; then
+  fail "digest manifest contains an absolute host path"
+fi
+grep -Eq '^[0-9a-f]{64}  [^/]' target/docs-site.sha256 \
+  || fail "digest manifest is not in relative sha256sum format"
+
+# No DOCS.5 generated outputs exist until DOCS.5 provides them.
+for generated in docs-index.json llms.txt llms-full.txt; do
+  if [[ -e "target/docs-site/${generated}" ]]; then
+    fail "unexpected DOCS.5 output present in baseline site: ${generated}"
+  fi
+done
+
+# Configurable GitHub Pages-style base path.
+"$PYTHON_BIN" scripts/docs/build-site.py \
+  --base-path /docs-test/ \
+  --site-origin https://docs.example.invalid \
+  --output target/docs-site-base \
+  --digest-manifest target/docs-site-base.sha256
+"$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-base --base-path /docs-test/
+if grep -RIl 'https://docs.example.invalid/docs-test/' target/docs-site-base >/dev/null; then
+  :
+else
+  fail "base-path build did not emit configured site_url/base path"
+fi
+# Percent-encoded base paths are canonicalized consistently for site_url and
+# decoded containment checks against MkDocs-generated links.
+"$PYTHON_BIN" scripts/docs/build-site.py \
+  --base-path /docs%2Dtest/ \
+  --site-origin https://docs.example.invalid \
+  --output target/docs-site-base-encoded \
+  --digest-manifest target/docs-site-base-encoded.sha256
+"$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-base-encoded --base-path /docs%2Dtest/
+grep -RIl 'https://docs.example.invalid/docs-test/' target/docs-site-base-encoded >/dev/null \
+  || fail "percent-encoded base path was not canonicalized in site_url"
+"$PYTHON_BIN" scripts/docs/build-site.py \
+  --base-path /docs/%C3%A9/ \
+  --site-origin https://docs.example.invalid \
+  --output target/docs-site-base-encoded-utf8 \
+  --digest-manifest target/docs-site-base-encoded-utf8.sha256
+"$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-base-encoded-utf8 --base-path /docs/%C3%A9/
+grep -RIl 'https://docs.example.invalid/docs/%C3%A9/' target/docs-site-base-encoded-utf8 >/dev/null \
+  || fail "encoded UTF-8 base path was not preserved in site_url"
+O3K_DOCS_SITE_URL='https://docs.example.invalid/docs%2Dtest/' \
+  "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-base-env-encoded
+"$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-base-env-encoded --base-path /docs%2Dtest/
+grep -RIl --include='*.html' 'https://docs.example.invalid/docs-test/' target/docs-site-base-env-encoded >/dev/null \
+  || fail "environment site URL percent-encoded base path was not canonicalized"
+if grep -RIl --include='*.html' 'https://docs.example.invalid/docs%2Dtest/' target/docs-site-base-env-encoded >/dev/null; then
+  fail "environment site URL emitted uncanonicalized percent-encoded base path"
+fi
+# Semicolon path segments must stay in the path (not urllib params) and
+# normalize identically with or without a trailing slash.
+O3K_DOCS_SITE_URL='https://docs.example.invalid/docs;foo' \
+  "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-base-env-semicolon \
+  >"$TMP_DIR/env-semicolon.log" 2>&1
+grep -Fq 'base_path=/docs%3Bfoo/, site_url=https://docs.example.invalid/docs%3Bfoo/' \
+  "$TMP_DIR/env-semicolon.log" \
+  || fail "environment site URL without trailing slash did not normalize semicolon path segment consistently"
+"$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-base-env-semicolon --base-path '/docs;foo/'
+grep -RIl --include='*.html' 'https://docs.example.invalid/docs%3Bfoo/' \
+  target/docs-site-base-env-semicolon >/dev/null \
+  || fail "environment site URL semicolon segment was not canonicalized in emitted site URL"
+O3K_DOCS_SITE_URL='https://docs.example.invalid/docs;foo/' \
+  "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-base-env-semicolon-slash \
+  >"$TMP_DIR/env-semicolon-slash.log" 2>&1
+grep -Fq 'base_path=/docs%3Bfoo/, site_url=https://docs.example.invalid/docs%3Bfoo/' \
+  "$TMP_DIR/env-semicolon-slash.log" \
+  || fail "environment site URL with trailing slash did not normalize semicolon path segment consistently"
+"$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-base-env-semicolon-slash --base-path '/docs;foo/'
+grep -RIl --include='*.html' 'https://docs.example.invalid/docs%3Bfoo/' \
+  target/docs-site-base-env-semicolon-slash >/dev/null \
+  || fail "environment site URL with trailing slash semicolon segment was not canonicalized"
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --base-path /../ \
+  --output target/docs-site-base >"$TMP_DIR/invalid-base-path-build.log" 2>&1; then
+  fail "build-site.py accepted malformed --base-path /../"
+fi
+grep -q "Invalid documentation site base path" \
+  "$TMP_DIR/invalid-base-path-build.log" \
+  || fail "build-site.py malformed base-path rejection did not explain the rejected path"
+if "$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site --base-path /../ >"$TMP_DIR/invalid-base-path-check.log" 2>&1; then
+  fail "check-site.py accepted malformed --base-path /../"
+fi
+grep -q "invalid base path" "$TMP_DIR/invalid-base-path-check.log" \
+  || fail "check-site.py malformed base-path rejection did not explain the rejected path"
+
+# DOCS.5 staging hook accepts only allowlisted regular files.
+mkdir -p target/docs-generated-test
+printf '{"schema":"test-fixture"}\n' > target/docs-generated-test/docs-index.json
+printf 'fixture llms pointer\n' > target/docs-generated-test/llms.txt
+printf 'fixture bounded full export\n' > target/docs-generated-test/llms-full.txt
+"$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-hook \
+  --generated-dir target/docs-generated-test \
+  --digest-manifest target/docs-site-hook.sha256
+for generated in docs-index.json llms.txt llms-full.txt; do
+  cmp "target/docs-generated-test/${generated}" \
+    "target/docs-site-hook/${generated}" \
+    || fail "DOCS.5 hook did not copy allowlisted output byte-for-byte: ${generated}"
+done
+"$PYTHON_BIN" scripts/docs/check-site.py --site target/docs-site-hook
+
+mkdir -p target/docs-generated-invalid
+printf 'not allowed\n' > target/docs-generated-invalid/unexpected.txt
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-hook \
+  --generated-dir target/docs-generated-invalid >"$TMP_DIR/invalid-hook.log" 2>&1; then
+  fail "DOCS.5 hook accepted an unexpected generated filename"
+fi
+grep -q "rejected unexpected file 'unexpected.txt'" "$TMP_DIR/invalid-hook.log" \
+  || fail "DOCS.5 hook rejection did not explain the rejected file"
+if [[ -e target/docs-site-hook/unexpected.txt ]]; then
+  fail "DOCS.5 hook copied a rejected file"
+fi
+
+mkdir -p target/docs-generated-symlink
+ln -s /etc/hostname target/docs-generated-symlink/llms.txt
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-hook \
+  --generated-dir target/docs-generated-symlink >"$TMP_DIR/symlink-hook.log" 2>&1; then
+  fail "DOCS.5 hook accepted a symlink"
+fi
+grep -q "accepts regular files only" "$TMP_DIR/symlink-hook.log" \
+  || fail "DOCS.5 hook symlink rejection did not explain the rejected file"
+if [[ -e target/docs-site-hook/llms.txt ]]; then
+  fail "DOCS.5 hook copied a symlink"
+fi
+
+# Negative test: the generated-dir path itself must not traverse a symlink.
+mkdir -p "$TMP_DIR/external-generated"
+printf '{"schema":"external-generated"}\n' > "$TMP_DIR/external-generated/docs-index.json"
+ln -s "$TMP_DIR/external-generated" target/docs-site-genlink
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-genlink-out \
+  --generated-dir target/docs-site-genlink >"$TMP_DIR/genlink.log" 2>&1; then
+  fail "DOCS.5 hook accepted a symlinked generated-dir path"
+fi
+grep -q "Refusing DOCS.5 generated-output directory with symlinked path" \
+  "$TMP_DIR/genlink.log" \
+  || fail "symlinked generated-dir refusal did not explain the rejected path"
+if [[ -e target/docs-site-genlink-out/docs-index.json ]]; then
+  fail "DOCS.5 hook copied output from a symlinked generated-dir"
+fi
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-genlink-out \
+  --generated-dir target/docs-site-genlink/nested >"$TMP_DIR/genlink-component.log" 2>&1; then
+  fail "DOCS.5 hook accepted a symlinked generated-dir parent component"
+fi
+grep -q "Refusing DOCS.5 generated-output directory with symlinked path" \
+  "$TMP_DIR/genlink-component.log" \
+  || fail "symlinked generated-dir component refusal did not explain the rejected path"
+if [[ -e target/docs-site-genlink-out/docs-index.json ]]; then
+  fail "DOCS.5 hook copied output through a symlinked generated-dir component"
+fi
+rm -f target/docs-site-genlink
+
+# Negative test: a seeded broken link in a real built site must fail.
+cp -a target/docs-site target/docs-site-negative-link
+"$PYTHON_BIN" - "$ROOT_DIR/target/docs-site-negative-link/index.html" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+needle = "</main>"
+assert needle in text
+path.write_text(
+    text.replace(needle, '<a href="seeded-missing-page.html">seeded broken</a></main>', 1),
+    encoding="utf-8",
+)
+PY
+if "$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-negative-link >"$TMP_DIR/negative-link.log" 2>&1; then
+  fail "built-site checker accepted a seeded broken local link"
+fi
+grep -q "broken local link" "$TMP_DIR/negative-link.log" \
+  || fail "seeded broken-link failure did not identify the broken local link"
+
+# Negative test: a seeded mobile/a11y regression must fail.
+cp -a target/docs-site target/docs-site-negative-a11y
+"$PYTHON_BIN" - "$ROOT_DIR/target/docs-site-negative-a11y/index.html" <<'PY'
+import pathlib
+import re
+import sys
+
+path = pathlib.Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+text, count = re.subn(
+    r'<meta\s+name="viewport"[^>]*>\s*',
+    "",
+    text,
+    count=1,
+    flags=re.IGNORECASE,
+)
+assert count == 1
+path.write_text(text, encoding="utf-8")
+PY
+if "$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-negative-a11y >"$TMP_DIR/negative-a11y.log" 2>&1; then
+  fail "built-site checker accepted a seeded missing-viewport regression"
+fi
+grep -q "missing responsive viewport" "$TMP_DIR/negative-a11y.log" \
+  || fail "seeded a11y/mobile failure did not identify the missing viewport"
+
+# Negative test: output outside target/ or a temp dir must be refused without
+# deleting an existing sibling victim directory.
+SIBLING_VICTIM=$(mktemp -d "${ROOT_DIR}/../o3k-docs-site-victim.XXXXXX")
+printf 'do not delete\n' > "$SIBLING_VICTIM/important.txt"
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output "../$(basename "$SIBLING_VICTIM")" >"$TMP_DIR/sibling-victim.log" 2>&1; then
+  fail "build-site.py accepted an output path outside target/ and temp dirs"
+fi
+sibling_in_temp=$("$PYTHON_BIN" - "$SIBLING_VICTIM" <<'PY'
+import pathlib
+import sys
+import tempfile
+
+victim = pathlib.Path(sys.argv[1]).resolve()
+temp = pathlib.Path(tempfile.gettempdir()).resolve()
+print("1" if temp in victim.parents else "0")
+PY
+)
+if [[ "$sibling_in_temp" == "1" ]]; then
+  sibling_expected="Refusing to delete non-empty external site output directory"
+else
+  sibling_expected="Refusing site output outside repository target/ or temporary directory"
+fi
+grep -q "$sibling_expected" "$TMP_DIR/sibling-victim.log" \
+  || fail "sibling victim output refusal did not explain the rejected path"
+[[ "$(cat "$SIBLING_VICTIM/important.txt")" == "do not delete" ]] \
+  || fail "sibling victim path was modified or deleted"
+
+# Negative test: TMPDIR overlapping the repository must not make source paths
+# eligible as temporary output or manifest locations.
+mkdir -p docs/DOCS1_EMPTY_OUTPUT_PROBE
+if TMPDIR="$ROOT_DIR" "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output docs/DOCS1_EMPTY_OUTPUT_PROBE >"$TMP_DIR/temp-overlap-output.log" 2>&1; then
+  fail "build-site.py accepted an empty source directory as output when TMPDIR overlaps repo"
+fi
+grep -q "Refusing site output inside repository tree outside target/" \
+  "$TMP_DIR/temp-overlap-output.log" \
+  || fail "TMPDIR-overlap output refusal did not explain the repository-tree path"
+[[ -d docs/DOCS1_EMPTY_OUTPUT_PROBE ]] \
+  || fail "TMPDIR-overlap refusal removed an existing source directory"
+rmdir docs/DOCS1_EMPTY_OUTPUT_PROBE
+
+if TMPDIR="$ROOT_DIR" "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-temp-overlap \
+  --digest-manifest docs/DOCS1_NEW_MANIFEST_PROBE.txt \
+  >"$TMP_DIR/temp-overlap-manifest.log" 2>&1; then
+  fail "build-site.py wrote a new manifest into repository sources when TMPDIR overlaps repo"
+fi
+grep -q "Refusing digest manifest inside repository tree outside target/" \
+  "$TMP_DIR/temp-overlap-manifest.log" \
+  || fail "TMPDIR-overlap manifest refusal did not explain the repository-tree path"
+if [[ -e docs/DOCS1_NEW_MANIFEST_PROBE.txt ]]; then
+  fail "TMPDIR-overlap refusal created a manifest inside repository sources"
+fi
+
+if TMPDIR="$ROOT_DIR" "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-temp-overlap \
+  --generated-dir docs \
+  >"$TMP_DIR/temp-overlap-generated.log" 2>&1; then
+  fail "build-site.py accepted a generated-dir inside repository sources when TMPDIR overlaps repo"
+fi
+grep -q "Refusing DOCS.5 generated-output directory inside repository tree outside target/" \
+  "$TMP_DIR/temp-overlap-generated.log" \
+  || fail "TMPDIR-overlap generated-dir refusal did not explain the repository-tree path"
+
+# Negative test: digest manifest must not overwrite repository source files.
+readme_before=$(sha256sum README.md | cut -d' ' -f1)
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-path-guard \
+  --digest-manifest README.md >"$TMP_DIR/readme-manifest.log" 2>&1; then
+  fail "build-site.py accepted a source file as the digest manifest"
+fi
+grep -q "Refusing digest manifest inside repository tree outside target/" \
+  "$TMP_DIR/readme-manifest.log" \
+  || fail "README digest-manifest refusal did not explain the rejected path"
+readme_after=$(sha256sum README.md | cut -d' ' -f1)
+[[ "$readme_before" == "$readme_after" ]] \
+  || fail "README.md was modified by a rejected digest-manifest path"
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-path-guard \
+  --digest-manifest target/docs-site-path-guard/index.html \
+  >"$TMP_DIR/output-manifest.log" 2>&1; then
+  fail "build-site.py accepted a digest manifest inside the output site"
+fi
+grep -q "Refusing digest manifest inside the built site output directory" \
+  "$TMP_DIR/output-manifest.log" \
+  || fail "in-output digest-manifest refusal did not explain the rejected path"
+
+# Negative test: symlinked output paths must be rejected without following or
+# deleting their targets.
+mkdir -p "$TMP_DIR/symlink-target"
+printf 'keep\n' > "$TMP_DIR/symlink-target/keep.txt"
+ln -s "$TMP_DIR/symlink-target" target/docs-site-symlink
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-symlink >"$TMP_DIR/symlink-output.log" 2>&1; then
+  fail "build-site.py accepted a symlinked output directory"
+fi
+grep -q "Refusing site output with symlinked path" "$TMP_DIR/symlink-output.log" \
+  || fail "symlink output refusal did not explain the rejected path"
+[[ -f "$TMP_DIR/symlink-target/keep.txt" ]] \
+  || fail "symlinked output target was modified or deleted"
+[[ -L target/docs-site-symlink ]] \
+  || fail "symlinked output path was removed instead of refused"
+rm -f target/docs-site-symlink
+
+# External temp-directory outputs are allowed, summarize safely, and refuse
+# deletion when non-empty. Existing empty temp directories are safe to replace.
+external_site="$TMP_DIR/external-site"
+"$PYTHON_BIN" scripts/docs/build-site.py \
+  --output "$external_site" >"$TMP_DIR/external-build.log" 2>&1
+grep -Fq "Built offline documentation site: ${external_site} " \
+  "$TMP_DIR/external-build.log" \
+  || fail "external temp output summary did not print the absolute path"
+"$PYTHON_BIN" scripts/docs/check-site.py --site "$external_site"
+external_index_hash=$(sha256sum "$external_site/index.html" | cut -d' ' -f1)
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output "$external_site" >"$TMP_DIR/external-rerun.log" 2>&1; then
+  fail "build-site.py replaced a non-empty external temp output directory"
+fi
+grep -q "Refusing to delete non-empty external site output directory" \
+  "$TMP_DIR/external-rerun.log" \
+  || fail "non-empty external output refusal did not explain the rejected path"
+[[ "$(sha256sum "$external_site/index.html" | cut -d' ' -f1)" == "$external_index_hash" ]] \
+  || fail "non-empty external output directory was modified after refusal"
+
+mkdir -p "$TMP_DIR/external-empty"
+"$PYTHON_BIN" scripts/docs/build-site.py \
+  --output "$TMP_DIR/external-empty" >"$TMP_DIR/external-empty-build.log" 2>&1
+"$PYTHON_BIN" scripts/docs/check-site.py --site "$TMP_DIR/external-empty"
+
+mkdir -p "$TMP_DIR/external-victim"
+printf 'keep\n' > "$TMP_DIR/external-victim/important.txt"
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output "$TMP_DIR/external-victim" >"$TMP_DIR/external-victim.log" 2>&1; then
+  fail "build-site.py accepted a non-empty external victim directory"
+fi
+[[ "$(cat "$TMP_DIR/external-victim/important.txt")" == "keep" ]] \
+  || fail "non-empty external victim file was modified or deleted"
+
+# Negative test: a source symlink under docs/ pointing outside the repository
+# must fail staging and must not leak external content into the built site.
+printf 'OUTSIDE_REPOSITORY_SECRET_MARKER\n' > "$TMP_DIR/outside-secret.txt"
+ln -s "$TMP_DIR/outside-secret.txt" "$SOURCE_SYMLINK_PROBE"
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-negative-symlink \
+  >"$TMP_DIR/source-symlink.log" 2>&1; then
+  fail "build-site.py accepted a source symlink escaping the repository"
+fi
+grep -q "Refusing to stage source symlink: ${SOURCE_SYMLINK_PROBE}" \
+  "$TMP_DIR/source-symlink.log" \
+  || fail "source symlink refusal did not explain the rejected symlink"
+if grep -Rq "OUTSIDE_REPOSITORY_SECRET_MARKER" target/docs-site-negative-symlink 2>/dev/null; then
+  fail "external source symlink content leaked into the built site"
+fi
+rm -f "$SOURCE_SYMLINK_PROBE"
+
+# Negative test: Markdown-linked file and directory symlinks, both external
+# and in-repository aliases, must be refused before dereferencing/staging.
+mkdir -p "$TMP_DIR/linked-external-dir" scripts/DOCS1_LINKED_REAL_DIR
+printf 'OUTSIDE_LINKED_DIR_SECRET_MARKER\n' > "$TMP_DIR/linked-external-dir/leak.md"
+printf 'OUTSIDE_LINKED_FILE_SECRET_MARKER\n' > "$TMP_DIR/linked-external-file.md"
+printf '# linked real\n' > scripts/DOCS1_LINKED_REAL_DIR/real.md
+ln -s "$TMP_DIR/linked-external-file.md" scripts/DOCS1_LINKED_FILE_EXT.md
+ln -s ../README.md scripts/DOCS1_LINKED_ALIAS.md
+ln -s "$TMP_DIR/linked-external-dir" scripts/DOCS1_LINKED_DIR_EXT
+ln -s DOCS1_LINKED_REAL_DIR scripts/DOCS1_LINKED_DIR_ALIAS
+
+check_linked_symlink_rejected() {
+  local label="$1"
+  local destination="$2"
+  local expected="$3"
+  local marker="${4:-}"
+  printf '# linked source symlink probe\n\n[probe](%s)\n' "$destination" \
+    > docs/DOCS1_LINKED_PAGE.md
+  if "$PYTHON_BIN" scripts/docs/build-site.py \
+    --output target/docs-site-negative-symlink \
+    >"$TMP_DIR/linked-${label}.log" 2>&1; then
+    fail "build-site.py accepted linked ${label} source symlink"
+  fi
+  grep -Fq "Refusing to stage source symlink: ${expected}" \
+    "$TMP_DIR/linked-${label}.log" \
+    || fail "linked ${label} symlink refusal did not identify ${expected}"
+  if [[ -n "$marker" ]] && grep -Rq "$marker" target/docs-site-negative-symlink 2>/dev/null; then
+    fail "linked ${label} external content leaked into the built site"
+  fi
+  rm -f docs/DOCS1_LINKED_PAGE.md
+}
+
+check_linked_symlink_rejected \
+  "file-external" \
+  "../scripts/DOCS1_LINKED_FILE_EXT.md" \
+  "scripts/DOCS1_LINKED_FILE_EXT.md" \
+  "OUTSIDE_LINKED_FILE_SECRET_MARKER"
+check_linked_symlink_rejected \
+  "file-inrepo" \
+  "../scripts/DOCS1_LINKED_ALIAS.md" \
+  "scripts/DOCS1_LINKED_ALIAS.md"
+check_linked_symlink_rejected \
+  "dir-external" \
+  "../scripts/DOCS1_LINKED_DIR_EXT/leak.md" \
+  "scripts/DOCS1_LINKED_DIR_EXT" \
+  "OUTSIDE_LINKED_DIR_SECRET_MARKER"
+check_linked_symlink_rejected \
+  "dir-inrepo" \
+  "../scripts/DOCS1_LINKED_DIR_ALIAS/real.md" \
+  "scripts/DOCS1_LINKED_DIR_ALIAS"
+
+# A symlink component remains rejected even when followed by `..` in the
+# lexical link destination.
+printf '# linked source symlink traversal probe\n\n[probe](../scripts/DOCS1_LINKED_DIR_ALIAS/../DOCS1_LINKED_ALIAS.md)\n' \
+  > docs/DOCS1_LINKED_PAGE.md
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-negative-symlink \
+  >"$TMP_DIR/linked-dotdot.log" 2>&1; then
+  fail "build-site.py accepted a linked symlink component followed by .."
+fi
+grep -Fq "Refusing to stage source symlink: scripts/DOCS1_LINKED_DIR_ALIAS" \
+  "$TMP_DIR/linked-dotdot.log" \
+  || fail "linked dotdot symlink refusal did not identify scripts/DOCS1_LINKED_DIR_ALIAS"
+rm -f docs/DOCS1_LINKED_PAGE.md
+
+echo "Documentation site build, deterministic, link, a11y/mobile, base-path, hook, repository-tree, generated-dir, and linked-symlink safety tests passed"

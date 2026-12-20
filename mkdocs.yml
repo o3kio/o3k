@@ -1,0 +1,72 @@
+# Deterministic offline documentation publication configuration for O3K.
+# Build through scripts/docs/build-site.py; it stages existing repository
+# Markdown sources and sets O3K_DOCS_STAGE_DIR / O3K_DOCS_SITE_DIR.
+# This is a non-normative static-site projection, not a second authority source.
+site_name: O3K Documentation
+site_description: Non-normative offline publication projection of the O3K repository documentation.
+site_url: !ENV [O3K_DOCS_SITE_URL, "https://docs.o3k.invalid/"]
+docs_dir: !ENV [O3K_DOCS_STAGE_DIR, "target/docs-site-stage"]
+site_dir: !ENV [O3K_DOCS_SITE_DIR, "target/docs-site"]
+use_directory_urls: true
+strict: true
+
+theme:
+  name: material
+  language: en
+  # Disable remote Google Font loading; all assets are served from the static
+  # site. Analytics, feedback, comments, and SaaS search are not configured.
+  font: false
+  features:
+    - navigation.sections
+    - navigation.top
+  palette:
+    scheme: default
+    primary: indigo
+    accent: indigo
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+
+validation:
+  links:
+    not_found: warn
+    anchors: warn
+    absolute_links: warn
+    unrecognized_links: warn
+
+extra:
+  generator: false
+
+nav:
+  - Home: index.md
+  - Persona journeys:
+      - Operate (Operator / admin + Deployer / SRE): docs/documentation/journeys/operate.md
+      - Use O3K (Tenant + API / Terraform / OpenStack compatibility): docs/documentation/journeys/use-o3k.md
+      - Contribute: docs/documentation/journeys/contribute.md
+      - Build a service: docs/documentation/journeys/build-service.md
+      - Review authority: docs/documentation/journeys/review.md
+      - Agent / LLM: docs/documentation/journeys/agent.md
+  - Authority and repository map:
+      - Repository documentation map: docs/README.md
+      - Normative source ownership: docs/NORMATIVE_SOURCES.md
+      - Agent contract: AGENTS.md
+      - ADR index: docs/adr/README.md
+      - Specification collection: docs/specs/index.md
+      - Contract governance: docs/contracts/README.md
+      - Compatibility profiles: docs/compatibility/README.md
+      - Architecture summaries: docs/architecture/O3K_CLOUD_OS_SUMMARY.md
+      - Maintainability governance: docs/maintainability/README.md
+  - Documentation system:
+      - Documentation system planning (DOCS.0): docs/documentation/README.md
+      - Site scaffold and checks: docs/documentation/site.md
+      - Site dependency review: docs/documentation/site-dependencies.md
+      - Documentation audit and target IA: docs/documentation/audit.md
+      - Framework decision: docs/documentation/framework-decision.md

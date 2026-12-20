@@ -1,0 +1,2628 @@
+#!/usr/bin/env python3
+"""Check the built O3K documentation site for links, offline policy, and a11y.
+
+This is a minimal, dependency-free built-site smoke checker using only the
+Python standard library. It checks:
+
+- local HTML links/assets exist and local fragments resolve to built anchors;
+- generated HTML/CSS has no remote resource-loading references (remote
+  images/scripts/styles/fonts/CSS URLs) or known SaaS/analytics remote hosts;
+- minimal accessibility/mobile requirements: document language, responsive
+  viewport, skip link with a working target and focus style, main/header/nav
+  landmarks, page heading, image alt attributes, no positive tabindex,
+  responsive navigation drawer + CSS breakpoint, focus CSS, and default
+  light-theme foreground/background/link contrast >= 4.5:1;
+- the site home links the six persona journeys and authority pointers, and the
+  required persona labels/authority legend are present.
+
+Usage:
+    python3 scripts/docs/check-site.py --site target/docs-site [--base-path /]
+    python3 scripts/docs/check-site.py --self-test
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import html.parser
+import pathlib
+import re
+import shutil
+import sys
+import tempfile
+import urllib.parse
+
+from site_paths import normalize_base_path, root_relative_site_path
+
+REQUIRED_JOURNEYS = {
+    "docs/documentation/journeys/operate/index.html",
+    "docs/documentation/journeys/use-o3k/index.html",
+    "docs/documentation/journeys/contribute/index.html",
+    "docs/documentation/journeys/build-service/index.html",
+    "docs/documentation/journeys/review/index.html",
+    "docs/documentation/journeys/agent/index.html",
+}
+AUTHORITY_TARGETS = {"AGENTS/index.html", "docs/NORMATIVE_SOURCES/index.html"}
+HOME_MAP_TARGET = "docs/index.html"
+REQUIRED_PERSONAS = (
+    "operator / admin",
+    "deployer / sre",
+    "tenant / cloud user",
+    "api / terraform / openstack compatibility",
+    "contributor",
+    "service developer",
+    "architect / security reviewer",
+    "agent / llm",
+)
+REQUIRED_LEGEND = ("normative", "governance/process", "explanatory", "evidence", "historical")
+FORBIDDEN_REMOTE_HOSTS = (
+    "fonts.googleapis.com",
+    "fonts.gstatic.com",
+    "google-analytics.com",
+    "googletagmanager.com",
+    "googletagservices.com",
+    "cdn.jsdelivr.net",
+    "unpkg.com",
+    "cdnjs.cloudflare.com",
+    "algolia.net",
+    "algolianet.com",
+)
+RESOURCE_ATTRS = {
+    "script": ("src", "href", "xlink:href"),
+    "link": ("imagesrcset",),
+    "img": ("src", "srcset"),
+    "source": ("src", "srcset"),
+    "iframe": ("src",),
+    "frame": ("src",),
+    "body": ("background",),
+    "table": ("background",),
+    "thead": ("background",),
+    "tbody": ("background",),
+    "tfoot": ("background",),
+    "tr": ("background",),
+    "td": ("background",),
+    "th": ("background",),
+    "video": ("src", "poster"),
+    "audio": ("src",),
+    "track": ("src",),
+    "embed": ("src",),
+    "object": ("data",),
+    "input": ("src", "formaction"),
+    "button": ("formaction",),
+    "form": ("action",),
+    "image": ("href", "xlink:href"),
+    "use": ("href", "xlink:href"),
+    "feimage": ("href", "xlink:href"),
+    "lineargradient": ("href", "xlink:href"),
+    "radialgradient": ("href", "xlink:href"),
+    "pattern": ("href", "xlink:href"),
+    "filter": ("href", "xlink:href"),
+    "textpath": ("href", "xlink:href"),
+    "mpath": ("href", "xlink:href"),
+    "animate": ("href", "xlink:href"),
+    "animatecolor": ("href", "xlink:href"),
+    "animatemotion": ("href", "xlink:href"),
+    "animatetransform": ("href", "xlink:href"),
+    "set": ("href", "xlink:href"),
+    "discard": ("href", "xlink:href"),
+    "cursor": ("href", "xlink:href"),
+    "color-profile": ("href", "xlink:href"),
+    "font-face-uri": ("href", "xlink:href"),
+    "glyphref": ("href", "xlink:href"),
+    "tref": ("href", "xlink:href"),
+    "altglyph": ("href", "xlink:href"),
+    "html": ("manifest",),
+}
+SVG_URL_ATTRS = frozenset(
+    (
+        "fill",
+        "stroke",
+        "filter",
+        "clip-path",
+        "mask",
+        "marker",
+        "marker-start",
+        "marker-mid",
+        "marker-end",
+        "cursor",
+        "color-profile",
+        "shape-inside",
+        "shape-subtract",
+    )
+)
+EXTERNAL_SCHEMES = {"http", "https", "mailto", "tel", "ftp", "ftps", "data", "javascript"}
+FOCUS_RE = re.compile(r":focus(?:-visible|-within)?\b")
+SKIP_FOCUS_RE = re.compile(r"\.md-skip[^{}]*:focus(?:-visible)?")
+RESPONSIVE_RE = re.compile(r"@media[^{}]*max-width\s*:\s*[^;{}]+")
+SCHEME_SELECTOR_RE = re.compile(
+    r"(?:\[data-md-color-scheme=['\"]?default['\"]?\]|:root)\s*\{([^{}]*)\}",
+    re.DOTALL,
+)
+VAR_RE = re.compile(r"--([A-Za-z0-9_-]+)\s*:\s*([^;{}]+)")
+HEX_RE = re.compile(r"^#([0-9a-fA-F]{3,8})$")
+RGB_RE = re.compile(r"^rgba?\(([^)]+)\)$", re.IGNORECASE)
+
+
+@dataclasses.dataclass
+class Anchor:
+    href: str | None
+    classes: tuple[str, ...]
+    text: str = ""
+
+
+@dataclasses.dataclass
+class LinkRef:
+    tag: str
+    attr: str
+    value: str
+
+
+@dataclasses.dataclass
+class ResourceRef:
+    tag: str
+    attr: str
+    value: str
+
+
+@dataclasses.dataclass
+class Page:
+    path: pathlib.Path
+    rel: str
+    html_attrs: dict[str, str]
+    ids: set[str]
+    tag_names: set[str]
+    roles: set[str]
+    anchors_list: list[Anchor]
+    links: list[LinkRef]
+    resources: list[ResourceRef]
+    images: list[dict[str, str]]
+    h1_count: int
+    text: str
+    title: str
+    viewport: str | None
+    style_text: str
+    inline_style_attrs: list[str]
+    tabindex_values: list[str]
+    input_ids: set[str]
+    label_fors: set[str]
+    parse_errors: list[str]
+    svg_url_attrs: list[ResourceRef]
+
+
+class PageParser(html.parser.HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.html_attrs: dict[str, str] = {}
+        self.ids: set[str] = set()
+        self.tag_names: set[str] = set()
+        self.roles: set[str] = set()
+        self.anchors_list: list[Anchor] = []
+        self.links: list[LinkRef] = []
+        self.resources: list[ResourceRef] = []
+        self.images: list[dict[str, str]] = []
+        self.h1_count = 0
+        self.text_parts: list[str] = []
+        self.title_parts: list[str] = []
+        self.in_title = False
+        self.viewport: str | None = None
+        self.style_parts: list[str] = []
+        self.in_style = False
+        self.inline_style_attrs: list[str] = []
+        self.tabindex_values: list[str] = []
+        self.input_ids: set[str] = set()
+        self.label_fors: set[str] = set()
+        self.parse_errors: list[str] = []
+        self.svg_url_attrs: list[ResourceRef] = []
+        self.open_anchors: list[Anchor] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._handle_open(tag, attrs, self_closing=False)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._handle_open(tag, attrs, self_closing=True)
+
+    def _handle_open(
+        self, tag: str, attrs: list[tuple[str, str | None]], *, self_closing: bool
+    ) -> None:
+        tag = tag.lower()
+        attrs_map: dict[str, str] = {}
+        for key, value in attrs:
+            lowered_key = key.lower()
+            if lowered_key in attrs_map:
+                self.parse_errors.append(
+                    f"duplicate HTML attribute '{lowered_key}' on <{tag}>"
+                )
+                continue
+            attrs_map[lowered_key] = value if value is not None else ""
+        self.tag_names.add(tag)
+        for svg_attr in SVG_URL_ATTRS:
+            if svg_attr in attrs_map and attrs_map[svg_attr].strip():
+                self.svg_url_attrs.append(
+                    ResourceRef(tag, svg_attr, attrs_map[svg_attr])
+                )
+        if tag == "html":
+            self.html_attrs = attrs_map
+        if attrs_map.get("id"):
+            self.ids.add(attrs_map["id"])
+        if tag == "a" and attrs_map.get("name"):
+            self.ids.add(attrs_map["name"])
+        if attrs_map.get("role"):
+            for role in attrs_map["role"].split():
+                self.roles.add(role.lower())
+        if "style" in attrs_map:
+            self.inline_style_attrs.append(attrs_map["style"])
+        if "tabindex" in attrs_map:
+            self.tabindex_values.append(attrs_map["tabindex"])
+        if tag == "h1":
+            self.h1_count += 1
+        if tag == "title" and not self_closing:
+            self.in_title = True
+        if tag == "style" and not self_closing:
+            self.in_style = True
+        if tag == "meta" and attrs_map.get("name", "").lower() == "viewport":
+            self.viewport = attrs_map.get("content", "")
+        if (
+            tag == "meta"
+            and attrs_map.get("http-equiv", "").strip().lower() == "refresh"
+        ):
+            self.parse_errors.append("HTML meta refresh is not allowed")
+        if tag == "base" and "href" in attrs_map:
+            self.parse_errors.append("HTML <base href> is not allowed")
+        if tag == "iframe" and attrs_map.get("srcdoc", "").strip():
+            self.parse_errors.append("HTML <iframe srcdoc> is not allowed")
+        if "ping" in attrs_map and attrs_map["ping"].strip():
+            self.parse_errors.append("HTML ping attribute is not allowed")
+        if tag == "img":
+            self.images.append(attrs_map)
+        if tag == "input" and attrs_map.get("id"):
+            self.input_ids.add(attrs_map["id"])
+        if tag == "label" and attrs_map.get("for"):
+            self.label_fors.add(attrs_map["for"])
+        if tag == "a":
+            anchor = Anchor(
+                href=attrs_map.get("href"),
+                classes=tuple(attrs_map.get("class", "").split()),
+            )
+            self.anchors_list.append(anchor)
+            if not self_closing:
+                self.open_anchors.append(anchor)
+        if tag in {"a", "area"} and attrs_map.get("href") is not None:
+            if tag != "a":
+                self.links.append(LinkRef(tag, "href", attrs_map["href"]))
+        if tag == "link":
+            rel_tokens = set(attrs_map.get("rel", "").lower().split())
+            href = attrs_map.get("href")
+            if href is not None and rel_tokens != {"canonical"}:
+                self.resources.append(ResourceRef(tag, "href", href))
+        for attr in RESOURCE_ATTRS.get(tag, ()):
+            if attrs_map.get(attr) is not None:
+                if tag == "use" and attrs_map[attr].strip().startswith("#"):
+                    continue
+                self.resources.append(ResourceRef(tag, attr, attrs_map[attr]))
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag == "title":
+            self.in_title = False
+        if tag == "style":
+            self.in_style = False
+        if tag == "a" and self.open_anchors:
+            self.open_anchors.pop()
+
+    def handle_data(self, data: str) -> None:
+        self.text_parts.append(data)
+        if self.in_title:
+            self.title_parts.append(data)
+        if self.in_style:
+            self.style_parts.append(data)
+        for anchor in self.open_anchors:
+            anchor.text += data
+
+
+def parse_page(site_root: pathlib.Path, path: pathlib.Path) -> Page:
+    parser = PageParser()
+    parser.feed(path.read_text(encoding="utf-8", errors="replace"))
+    parser.close()
+    rel = path.relative_to(site_root).as_posix()
+    links = [
+        LinkRef("a", "href", anchor.href)
+        for anchor in parser.anchors_list
+        if anchor.href is not None
+    ]
+    links.extend(parser.links)
+    return Page(
+        path=path,
+        rel=rel,
+        html_attrs=parser.html_attrs,
+        ids=parser.ids,
+        tag_names=parser.tag_names,
+        roles=parser.roles,
+        anchors_list=parser.anchors_list,
+        links=links,
+        resources=parser.resources,
+        images=parser.images,
+        h1_count=parser.h1_count,
+        text=" ".join(parser.text_parts),
+        title=" ".join(parser.title_parts).strip(),
+        viewport=parser.viewport,
+        style_text="\n".join(parser.style_parts),
+        inline_style_attrs=parser.inline_style_attrs,
+        tabindex_values=parser.tabindex_values,
+        input_ids=parser.input_ids,
+        label_fors=parser.label_fors,
+        parse_errors=parser.parse_errors,
+        svg_url_attrs=parser.svg_url_attrs,
+    )
+
+
+def is_remote_url(raw: str) -> bool:
+    lowered = raw.strip().lower()
+    if not lowered:
+        return False
+    if lowered.startswith("//"):
+        return True
+    parsed = urllib.parse.urlsplit(raw.strip())
+    return parsed.scheme.lower() in {"http", "https"} or bool(parsed.netloc)
+
+
+def is_external_link(raw: str) -> bool:
+    lowered = raw.strip().lower()
+    if lowered.startswith("//"):
+        return True
+    parsed = urllib.parse.urlsplit(raw.strip())
+    return parsed.scheme.lower() in EXTERNAL_SCHEMES or bool(parsed.netloc)
+
+
+def resolve_local_path(
+    site_root: pathlib.Path,
+    source_file: pathlib.Path,
+    raw: str,
+    base_path: str = "/",
+) -> tuple[pathlib.Path | None, str, str | None]:
+    """Resolve a local destination to a built file.
+
+    Returns ``(resolved_path_or_none, fragment, error)``. External URLs return
+    ``(None, "", None)``.
+    """
+    raw = raw.strip()
+    if raw.startswith("#"):
+        return source_file.resolve(), urllib.parse.unquote(raw[1:]), None
+    if is_external_link(raw):
+        return None, "", None
+    parsed = urllib.parse.urlsplit(raw)
+    path_part = urllib.parse.unquote(parsed.path)
+    fragment = urllib.parse.unquote(parsed.fragment)
+    root = site_root.resolve()
+    if not path_part:
+        candidate = source_file.resolve()
+    elif path_part.startswith("/"):
+        relative_path = root_relative_site_path(path_part, base_path)
+        if relative_path is None:
+            return None, fragment, f"outside configured base path: {raw}"
+        candidate = (root / relative_path).resolve()
+    else:
+        candidate = (source_file.parent / path_part).resolve()
+    try:
+        relative = candidate.relative_to(root)
+    except ValueError:
+        return None, fragment, f"escapes site root: {raw}"
+    if candidate.is_dir():
+        candidate = candidate / "index.html"
+    if not candidate.is_file():
+        return None, fragment, f"missing local target: {raw} (resolved {relative.as_posix()})"
+    return candidate, fragment, None
+
+
+def parse_srcset(raw: str) -> list[str]:
+    """Extract every srcset candidate URL, including commas inside data URLs."""
+    urls: list[str] = []
+    index = 0
+    length = len(raw)
+    while index < length:
+        while index < length and (raw[index].isspace() or raw[index] == ","):
+            index += 1
+        if index >= length:
+            break
+        start = index
+        while index < length and not raw[index].isspace():
+            index += 1
+        url = raw[start:index]
+        if url.endswith(","):
+            url = url.rstrip(",")
+            if url:
+                urls.append(url)
+            continue
+        if url:
+            urls.append(url)
+        paren_depth = 0
+        while index < length:
+            char = raw[index]
+            if char == "(":
+                paren_depth += 1
+            elif char == ")" and paren_depth:
+                paren_depth -= 1
+            elif char == "," and paren_depth == 0:
+                index += 1
+                break
+            index += 1
+    return urls
+
+
+def parse_css_colors(css_text: str) -> dict[str, str]:
+    variables: dict[str, str] = {}
+    for match in SCHEME_SELECTOR_RE.finditer(css_text):
+        for var_match in VAR_RE.finditer(match.group(1)):
+            variables[var_match.group(1).strip()] = var_match.group(2).strip()
+    return variables
+
+
+def resolve_css_var(value: str, variables: dict[str, str], depth: int = 0) -> str:
+    value = value.strip()
+    if depth > 12:
+        return value
+    var_match = re.fullmatch(r"var\(\s*--([A-Za-z0-9_-]+)\s*(?:,\s*([^)]+))?\)", value)
+    if not var_match:
+        return value
+    name, fallback = var_match.group(1), var_match.group(2)
+    if name in variables:
+        return resolve_css_var(variables[name], variables, depth + 1)
+    if fallback is not None:
+        return resolve_css_var(fallback, variables, depth + 1)
+    return value
+
+
+def parse_color(raw: str) -> tuple[int, int, int, float] | None:
+    value = raw.strip().lower()
+    if value in {"white", "transparent"}:
+        return (255, 255, 255, 1.0) if value == "white" else (0, 0, 0, 0.0)
+    if value == "black":
+        return (0, 0, 0, 1.0)
+    hex_match = HEX_RE.match(value)
+    if hex_match:
+        digits = hex_match.group(1)
+        if len(digits) in (3, 4):
+            digits = "".join(char * 2 for char in digits)
+        if len(digits) == 6:
+            digits += "ff"
+        if len(digits) != 8:
+            return None
+        return (
+            int(digits[0:2], 16),
+            int(digits[2:4], 16),
+            int(digits[4:6], 16),
+            int(digits[6:8], 16) / 255.0,
+        )
+    rgb_match = RGB_RE.match(value)
+    if rgb_match:
+        parts = [part.strip() for part in rgb_match.group(1).split(",")]
+        if len(parts) not in (3, 4):
+            return None
+        try:
+            channels = [int(part.rstrip("%")) * 255 // 100 if part.endswith("%") else int(part) for part in parts[:3]]
+            alpha = float(parts[3]) if len(parts) == 4 else 1.0
+        except ValueError:
+            return None
+        if any(channel < 0 or channel > 255 for channel in channels):
+            return None
+        return (channels[0], channels[1], channels[2], alpha)
+    return None
+
+
+def blend_over(fg: tuple[int, int, int, float], bg: tuple[int, int, int]) -> tuple[int, int, int]:
+    alpha = fg[3]
+    return (
+        round(fg[0] * alpha + bg[0] * (1.0 - alpha)),
+        round(fg[1] * alpha + bg[1] * (1.0 - alpha)),
+        round(fg[2] * alpha + bg[2] * (1.0 - alpha)),
+    )
+
+
+def relative_luminance(color: tuple[int, int, int]) -> float:
+    channels = []
+    for channel in color:
+        value = channel / 255.0
+        channels.append(value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+
+def contrast_ratio(
+    foreground: tuple[int, int, int, float], background: tuple[int, int, int, float]
+) -> float:
+    if background[3] < 1.0:
+        background = (*background[:3], 1.0)
+    bg_rgb = (background[0], background[1], background[2])
+    fg_rgb = blend_over(foreground, bg_rgb)
+    lum_fg = relative_luminance(fg_rgb)
+    lum_bg = relative_luminance(bg_rgb)
+    lighter, darker = max(lum_fg, lum_bg), min(lum_fg, lum_bg)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+CSS_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+CSS_WHITESPACE = " \t\r\n\f"
+RESOURCE_STRING_FUNCTIONS = frozenset(
+    (
+        "image",
+        "image-set",
+        "-webkit-image-set",
+        "cross-fade",
+        "-webkit-cross-fade",
+    )
+)
+RESOURCE_CONTEXT_INHERIT_FUNCTIONS = frozenset(("var",))
+
+
+def is_css_name_char(char: str) -> bool:
+    return char.isalnum() or char in "_-" or ord(char) >= 0x80
+
+
+def read_css_escape(text: str, start: int) -> tuple[str | None, int, bool]:
+    """Read one CSS escape sequence starting at a backslash."""
+    if start + 1 >= len(text):
+        return None, len(text), False
+    index = start + 1
+    char = text[index]
+    if char in "\r\n\f":
+        return None, index + 1, False
+    if char not in CSS_HEX_DIGITS:
+        return char, index + 1, True
+    end = index
+    while end < len(text) and end - index < 6 and text[end] in CSS_HEX_DIGITS:
+        end += 1
+    codepoint = int(text[index:end], 16)
+    if end < len(text) and text[end] in CSS_WHITESPACE:
+        if (
+            text[end] == "\r"
+            and end + 1 < len(text)
+            and text[end + 1] == "\n"
+        ):
+            end += 2
+        else:
+            end += 1
+    if (
+        codepoint == 0
+        or codepoint > 0x10FFFF
+        or 0xD800 <= codepoint <= 0xDFFF
+    ):
+        decoded = "\ufffd"
+    else:
+        decoded = chr(codepoint)
+    return decoded, end, True
+
+
+def read_css_ident(text: str, start: int) -> tuple[str, int, bool]:
+    """Read a CSS identifier, decoding escapes in its name."""
+    parts: list[str] = []
+    index = start
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            decoded, end, valid = read_css_escape(text, index)
+            if not valid:
+                return "".join(parts), max(end, index + 1), False
+            parts.append(decoded or "")
+            index = end
+            continue
+        if is_css_name_char(char):
+            parts.append(char)
+            index += 1
+            continue
+        break
+    return "".join(parts), index, True
+
+
+def decode_css_escapes(raw: str) -> str:
+    """Decode CSS escapes inside a string or unquoted URL token."""
+    result: list[str] = []
+    index = 0
+    while index < len(raw):
+        char = raw[index]
+        if char != "\\":
+            result.append(char)
+            index += 1
+            continue
+        index += 1
+        if index >= len(raw):
+            break
+        escaped = raw[index]
+        if escaped == "\r":
+            index += 1
+            if index < len(raw) and raw[index] == "\n":
+                index += 1
+            continue
+        if escaped in "\n\f":
+            index += 1
+            continue
+        if escaped in CSS_HEX_DIGITS:
+            end = index
+            while (
+                end < len(raw)
+                and end - index < 6
+                and raw[end] in CSS_HEX_DIGITS
+            ):
+                end += 1
+            codepoint = int(raw[index:end], 16)
+            if end < len(raw) and raw[end] in " \t\r\n\f":
+                if (
+                    raw[end] == "\r"
+                    and end + 1 < len(raw)
+                    and raw[end + 1] == "\n"
+                ):
+                    end += 2
+                else:
+                    end += 1
+            if (
+                codepoint == 0
+                or codepoint > 0x10FFFF
+                or 0xD800 <= codepoint <= 0xDFFF
+            ):
+                result.append("\ufffd")
+            else:
+                result.append(chr(codepoint))
+            index = end
+            continue
+        result.append(escaped)
+        index += 1
+    return "".join(result)
+
+
+def read_css_string(text: str, start: int) -> tuple[str | None, int, bool]:
+    """Read a quoted CSS string, honoring escaped quotes and continuations."""
+    quote = text[start]
+    parts: list[str] = []
+    index = start + 1
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            if index + 1 >= len(text):
+                return None, len(text), False
+            if (
+                text[index + 1] == "\r"
+                and index + 2 < len(text)
+                and text[index + 2] == "\n"
+            ):
+                parts.append(text[index : index + 3])
+                index += 3
+                continue
+            parts.append(text[index : index + 2])
+            index += 2
+            continue
+        if char == quote:
+            return decode_css_escapes("".join(parts)), index + 1, True
+        if char in "\r\n\f":
+            return None, index, False
+        parts.append(char)
+        index += 1
+    return None, len(text), False
+
+
+def skip_css_ws_comments(text: str, index: int) -> tuple[int, bool]:
+    """Skip CSS whitespace/comments, returning (index, malformed_comment)."""
+    while index < len(text):
+        if text[index].isspace():
+            index += 1
+            continue
+        if text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            if end == -1:
+                return len(text), True
+            index = end + 2
+            continue
+        break
+    return index, False
+
+
+def read_css_url_function(
+    text: str, open_paren: int
+) -> tuple[str | None, int, bool]:
+    """Read a CSS url(...) function and return (value, end_index, valid)."""
+    index, malformed_comment = skip_css_ws_comments(text, open_paren + 1)
+    if malformed_comment or index >= len(text):
+        return None, len(text), False
+    if text[index] in ("'", '"'):
+        value, end, valid = read_css_string(text, index)
+        if not valid:
+            return None, max(end, index + 1), False
+        index, malformed_comment = skip_css_ws_comments(text, end)
+        if malformed_comment or index >= len(text) or text[index] != ")":
+            return None, max(index, end), False
+        return (value or "").strip(), index + 1, True
+    parts: list[str] = []
+    pending_whitespace = False
+    while index < len(text):
+        char = text[index]
+        if char == ")":
+            return decode_css_escapes("".join(parts)).strip(), index + 1, True
+        if char == "\\":
+            _decoded, end, valid = read_css_escape(text, index)
+            if not valid:
+                return None, max(end, index + 1), False
+            if pending_whitespace:
+                return None, index, False
+            parts.append(text[index:end])
+            index = end
+            continue
+        if char in CSS_WHITESPACE:
+            pending_whitespace = True
+            parts.append(char)
+            index += 1
+            continue
+        if char in "'\"" or text.startswith("/*", index):
+            return None, max(index, open_paren + 1), False
+        if pending_whitespace:
+            return None, index, False
+        parts.append(char)
+        index += 1
+    return None, len(text), False
+
+
+def validate_css_target(
+    errors: list[str],
+    *,
+    label: str,
+    prefix: str,
+    kind: str,
+    url: str,
+    base_dir: pathlib.Path,
+    site_resolved: pathlib.Path,
+    base_path: str,
+) -> None:
+    url = url.strip()
+    if not url:
+        return
+    if kind == "resource" and url.startswith("#"):
+        return
+    parsed_url = urllib.parse.urlsplit(url)
+    if parsed_url.scheme.lower() == "data":
+        return
+    if is_remote_url(url):
+        if kind == "resource":
+            errors.append(f"{label}: remote {prefix} resource url({url})")
+        else:
+            errors.append(f"{label}: remote {prefix} @import {url}")
+        return
+    path_only = parsed_url.path
+    if not path_only:
+        return
+    decoded_path = urllib.parse.unquote(path_only)
+    outside_base = False
+    if decoded_path.startswith("/"):
+        relative_path = root_relative_site_path(decoded_path, base_path)
+        if relative_path is None:
+            outside_base = True
+            target = site_resolved
+        else:
+            target = (site_resolved / relative_path).resolve()
+    else:
+        target = (base_dir / decoded_path).resolve()
+    if outside_base or (
+        target != site_resolved and site_resolved not in target.parents
+    ):
+        if kind == "resource":
+            errors.append(f"{label}: {prefix} resource escapes site root: {url}")
+        else:
+            errors.append(f"{label}: {prefix} @import escapes site root: {url}")
+    elif not target.is_file():
+        if kind == "resource":
+            errors.append(f"{label}: missing local {prefix} resource: {url}")
+        else:
+            errors.append(f"{label}: missing local {prefix} @import target: {url}")
+
+
+def collect_css_custom_property_values(text: str) -> dict[str, list[str]]:
+    """Collect every raw CSS custom-property declaration value fail-closed."""
+    properties: dict[str, list[str]] = {}
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char.isspace() or char in "{};":
+            index += 1
+            continue
+        if text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            if end == -1:
+                break
+            index = end + 2
+            continue
+        if char in ("'", '"'):
+            _value, end, _valid = read_css_string(text, index)
+            index = max(end, index + 1)
+            continue
+        if char == "@":
+            _name, end, _valid = read_css_ident(text, index + 1)
+            index = max(end, index + 2)
+            continue
+        name, ident_end, valid = read_css_ident(text, index)
+        if not valid:
+            index = max(ident_end, index + 1)
+            continue
+        if name.startswith("--"):
+            colon, malformed_comment = skip_css_ws_comments(text, ident_end)
+            if not malformed_comment and colon < length and text[colon] == ":":
+                value_start = colon + 1
+                cursor = value_start
+                parens = 0
+                brackets = 0
+                braces = 0
+                while cursor < length:
+                    current = text[cursor]
+                    if text.startswith("/*", cursor):
+                        close = text.find("*/", cursor + 2)
+                        if close == -1:
+                            cursor = length
+                            break
+                        cursor = close + 2
+                        continue
+                    if current in ("'", '"'):
+                        _value, end, _valid = read_css_string(text, cursor)
+                        cursor = max(end, cursor + 1)
+                        continue
+                    if current == "(":
+                        parens += 1
+                    elif current == ")":
+                        parens = max(0, parens - 1)
+                    elif current == "[":
+                        brackets += 1
+                    elif current == "]":
+                        brackets = max(0, brackets - 1)
+                    elif current == "{":
+                        braces += 1
+                    elif current == "}":
+                        if parens == 0 and brackets == 0 and braces == 0:
+                            break
+                        braces = max(0, braces - 1)
+                    elif (
+                        current == ";"
+                        and parens == 0
+                        and brackets == 0
+                        and braces == 0
+                    ):
+                        break
+                    cursor += 1
+                properties.setdefault(name, []).append(text[value_start:cursor])
+                index = max(cursor + 1, ident_end)
+                continue
+        index = max(ident_end, index + 1)
+    return properties
+
+
+def merge_css_custom_properties(
+    definitions: dict[str, list[tuple[str, pathlib.Path]]],
+    text: str,
+    base_dir: pathlib.Path,
+) -> None:
+    for name, values in collect_css_custom_property_values(text).items():
+        bucket = definitions.setdefault(name, [])
+        for value in values:
+            bucket.append((value, base_dir))
+
+
+def css_value_has_tokens(value: str) -> bool:
+    """Return whether a custom-property value has non-whitespace/comment tokens."""
+    index = 0
+    length = len(value)
+    while index < length:
+        char = value[index]
+        if char.isspace():
+            index += 1
+            continue
+        if value.startswith("/*", index):
+            end = value.find("*/", index + 2)
+            if end == -1:
+                # Leave malformed comments to the fail-closed CSS scanner.
+                return True
+            index = end + 2
+            continue
+        return True
+    return False
+
+
+def validate_css_references(
+    errors: list[str],
+    *,
+    label: str,
+    prefix: str,
+    text: str,
+    base_dir: pathlib.Path,
+    site_resolved: pathlib.Path,
+    base_path: str,
+    _resource_context: bool = False,
+    _custom_properties: dict[str, list[tuple[str, pathlib.Path]]] | None = None,
+    _active_custom_properties: set[str] | None = None,
+    _depth: int = 0,
+) -> None:
+    length = len(text)
+    if _custom_properties is None:
+        custom_properties: dict[str, list[tuple[str, pathlib.Path]]] = {}
+        merge_css_custom_properties(custom_properties, text, base_dir)
+    else:
+        custom_properties = _custom_properties
+    active_custom_properties = (
+        set() if _active_custom_properties is None else _active_custom_properties
+    )
+
+    def scan(
+        index: int,
+        *,
+        stop_at_closing_paren: bool,
+        resource_strings: bool,
+    ) -> tuple[int, bool]:
+        while index < length:
+            char = text[index]
+            if char.isspace():
+                index += 1
+                continue
+            if text.startswith("/*", index):
+                end = text.find("*/", index + 2)
+                if end == -1:
+                    errors.append(f"{label}: malformed CSS comment")
+                    return length, not stop_at_closing_paren
+                index = end + 2
+                continue
+            if char in ("'", '"'):
+                value, end, valid = read_css_string(text, index)
+                if not valid:
+                    errors.append(f"{label}: malformed CSS string literal")
+                    index = max(end, index + 1)
+                    continue
+                if resource_strings:
+                    validate_css_target(
+                        errors,
+                        label=label,
+                        prefix=prefix,
+                        kind="resource",
+                        url=value or "",
+                        base_dir=base_dir,
+                        site_resolved=site_resolved,
+                        base_path=base_path,
+                    )
+                index = end
+                continue
+            if char == ")":
+                if stop_at_closing_paren:
+                    return index + 1, True
+                index += 1
+                continue
+            if char == "(":
+                next_index, closed = scan(
+                    index + 1,
+                    stop_at_closing_paren=True,
+                    resource_strings=resource_strings,
+                )
+                if not closed:
+                    errors.append(f"{label}: malformed CSS parenthesized value")
+                    return length, False
+                index = next_index
+                continue
+            if char == "@":
+                at_name, at_end, at_valid = read_css_ident(text, index + 1)
+                if not at_valid:
+                    errors.append(f"{label}: malformed CSS at-rule")
+                    index = max(at_end, index + 2)
+                    continue
+                if at_name.lower() != "import":
+                    index = max(at_end, index + 1)
+                    continue
+                target_index, malformed_comment = skip_css_ws_comments(
+                    text, at_end
+                )
+                if malformed_comment:
+                    errors.append(f"{label}: malformed CSS @import")
+                    index = length
+                    continue
+                if target_index < length and text[target_index] in ("'", '"'):
+                    url, end, valid = read_css_string(text, target_index)
+                    if not valid:
+                        errors.append(f"{label}: malformed CSS @import")
+                        index = max(end, target_index + 1)
+                        continue
+                    validate_css_target(
+                        errors,
+                        label=label,
+                        prefix=prefix,
+                        kind="import",
+                        url=url or "",
+                        base_dir=base_dir,
+                        site_resolved=site_resolved,
+                        base_path=base_path,
+                    )
+                    index = end
+                    continue
+                url_name, url_name_end, url_name_valid = read_css_ident(
+                    text, target_index
+                )
+                if not url_name_valid:
+                    errors.append(f"{label}: malformed CSS @import")
+                    index = max(url_name_end, target_index + 1)
+                    continue
+                if (
+                    url_name.lower() == "url"
+                    and url_name_end < length
+                    and text[url_name_end] == "("
+                ):
+                    url, end, valid = read_css_url_function(
+                        text, url_name_end
+                    )
+                    if not valid:
+                        errors.append(f"{label}: malformed CSS @import")
+                        index = max(end, url_name_end + 1)
+                        continue
+                    validate_css_target(
+                        errors,
+                        label=label,
+                        prefix=prefix,
+                        kind="import",
+                        url=url or "",
+                        base_dir=base_dir,
+                        site_resolved=site_resolved,
+                        base_path=base_path,
+                    )
+                    index = end
+                    continue
+                errors.append(f"{label}: malformed CSS @import")
+                index = max(target_index, index + 1)
+                continue
+            ident_name, ident_end, ident_valid = read_css_ident(text, index)
+            if not ident_valid:
+                index = max(ident_end, index + 1)
+                continue
+            if ident_end < length and text[ident_end] == "(":
+                lowered = ident_name.lower()
+                if lowered == "url":
+                    url, end, valid = read_css_url_function(text, ident_end)
+                    if not valid:
+                        errors.append(f"{label}: malformed CSS url(...)")
+                        index = max(end, ident_end + 1)
+                        continue
+                    validate_css_target(
+                        errors,
+                        label=label,
+                        prefix=prefix,
+                        kind="resource",
+                        url=url or "",
+                        base_dir=base_dir,
+                        site_resolved=site_resolved,
+                        base_path=base_path,
+                    )
+                    index = end
+                    continue
+                if lowered == "var" and resource_strings:
+                    var_index, malformed_var_comment = skip_css_ws_comments(
+                        text, ident_end + 1
+                    )
+                    if malformed_var_comment:
+                        errors.append(
+                            f"{label}: malformed CSS var(...) in {prefix} resource context"
+                        )
+                    else:
+                        var_name, _var_end, var_valid = read_css_ident(
+                            text, var_index
+                        )
+                        if not var_valid or not var_name.startswith("--"):
+                            errors.append(
+                                f"{label}: malformed CSS var(...) in {prefix} resource context"
+                            )
+                        else:
+                            definitions = custom_properties.get(var_name)
+                            if not definitions:
+                                errors.append(
+                                    f"{label}: unresolved CSS custom property var({var_name}) in {prefix} resource context"
+                                )
+                            elif var_name in active_custom_properties:
+                                errors.append(
+                                    f"{label}: cyclic CSS custom property var({var_name}) in {prefix} resource context"
+                                )
+                            elif _depth >= 64:
+                                errors.append(
+                                    f"{label}: CSS custom property nesting limit exceeded resolving var({var_name}) in {prefix} resource context"
+                                )
+                            else:
+                                active_custom_properties.add(var_name)
+                                try:
+                                    for (
+                                        custom_value,
+                                        definition_base_dir,
+                                    ) in definitions:
+                                        if not css_value_has_tokens(custom_value):
+                                            errors.append(
+                                                f"{label}: empty CSS custom property var({var_name}) in {prefix} resource context"
+                                            )
+                                            continue
+                                        validate_css_references(
+                                            errors,
+                                            label=label,
+                                            prefix=prefix,
+                                            text=custom_value,
+                                            base_dir=definition_base_dir,
+                                            site_resolved=site_resolved,
+                                            base_path=base_path,
+                                            _resource_context=True,
+                                            _custom_properties=custom_properties,
+                                            _active_custom_properties=active_custom_properties,
+                                            _depth=_depth + 1,
+                                        )
+                                finally:
+                                    active_custom_properties.remove(var_name)
+                child_resource_strings = (
+                    lowered in RESOURCE_STRING_FUNCTIONS
+                    or (
+                        resource_strings
+                        and lowered in RESOURCE_CONTEXT_INHERIT_FUNCTIONS
+                    )
+                )
+                next_index, closed = scan(
+                    ident_end + 1,
+                    stop_at_closing_paren=True,
+                    resource_strings=child_resource_strings,
+                )
+                if not closed:
+                    errors.append(
+                        f"{label}: malformed CSS {ident_name}(...) function"
+                    )
+                    return length, False
+                index = next_index
+                continue
+            index = max(ident_end, index + 1)
+        return index, not stop_at_closing_paren
+
+    _end, closed = scan(
+        0,
+        stop_at_closing_paren=False,
+        resource_strings=_resource_context,
+    )
+    if not closed:
+        errors.append(f"{label}: malformed CSS block")
+
+
+def check_css(
+    site_root: pathlib.Path, pages: list[Page], base_path: str = "/"
+) -> tuple[list[str], str]:
+    errors: list[str] = []
+    css_parts: list[str] = []
+    site_resolved = site_root.resolve()
+    css_files = sorted(site_root.rglob("*.css"), key=lambda p: p.relative_to(site_root).as_posix())
+    custom_properties: dict[str, list[tuple[str, pathlib.Path]]] = {}
+    css_texts: list[tuple[pathlib.Path, str]] = []
+    for css_file in css_files:
+        rel = css_file.relative_to(site_root).as_posix()
+        text = css_file.read_text(encoding="utf-8", errors="replace")
+        css_parts.append(text)
+        css_texts.append((css_file, text))
+        merge_css_custom_properties(custom_properties, text, css_file.parent)
+        for host in FORBIDDEN_REMOTE_HOSTS:
+            if host in text.lower():
+                errors.append(f"{rel}: forbidden remote/SaaS host '{host}' in CSS")
+    for page in pages:
+        if page.style_text:
+            merge_css_custom_properties(
+                custom_properties, page.style_text, page.path.parent
+            )
+        for style_attr in page.inline_style_attrs:
+            merge_css_custom_properties(
+                custom_properties, style_attr, page.path.parent
+            )
+    for css_file, text in css_texts:
+        rel = css_file.relative_to(site_root).as_posix()
+        validate_css_references(
+            errors,
+            label=rel,
+            prefix="CSS",
+            text=text,
+            base_dir=css_file.parent,
+            site_resolved=site_resolved,
+            base_path=base_path,
+            _custom_properties=custom_properties,
+        )
+    for page in pages:
+        if page.style_text:
+            for host in FORBIDDEN_REMOTE_HOSTS:
+                if host in page.style_text.lower():
+                    errors.append(f"{page.rel}: forbidden remote/SaaS host '{host}' in inline style")
+            validate_css_references(
+                errors,
+                label=page.rel,
+                prefix="inline-style",
+                text=page.style_text,
+                base_dir=page.path.parent,
+                site_resolved=site_resolved,
+                base_path=base_path,
+                _custom_properties=custom_properties,
+            )
+        for style_attr in page.inline_style_attrs:
+            for host in FORBIDDEN_REMOTE_HOSTS:
+                if host in style_attr.lower():
+                    errors.append(
+                        f"{page.rel}: forbidden remote/SaaS host '{host}' in style attribute"
+                    )
+            validate_css_references(
+                errors,
+                label=page.rel,
+                prefix="style-attribute",
+                text=style_attr,
+                base_dir=page.path.parent,
+                site_resolved=site_resolved,
+                base_path=base_path,
+                _custom_properties=custom_properties,
+            )
+        for svg_attr in page.svg_url_attrs:
+            validate_css_references(
+                errors,
+                label=page.rel,
+                prefix=f"SVG {svg_attr.attr}",
+                text=svg_attr.value,
+                base_dir=page.path.parent,
+                site_resolved=site_resolved,
+                base_path=base_path,
+                _custom_properties=custom_properties,
+            )
+    combined = "\n".join(css_parts)
+    if not css_files:
+        errors.append("built site has no CSS files")
+    else:
+        if not FOCUS_RE.search(combined):
+            errors.append("CSS has no :focus/:focus-visible keyboard focus styling")
+        if not SKIP_FOCUS_RE.search(combined):
+            errors.append("CSS has no .md-skip:focus skip-link focus styling")
+        if not RESPONSIVE_RE.search(combined):
+            errors.append("CSS has no responsive max-width media query for mobile navigation")
+        if ".md-nav" not in combined:
+            errors.append("CSS has no .md-nav responsive navigation rule")
+        variables = parse_css_colors(combined)
+        required_vars = (
+            "md-default-fg-color",
+            "md-default-bg-color",
+            "md-primary-fg-color",
+            "md-primary-bg-color",
+        )
+        missing_vars = [name for name in required_vars if name not in variables]
+        if missing_vars:
+            errors.append(
+                "CSS missing default color scheme variables: " + ", ".join(missing_vars)
+            )
+        else:
+            fg = parse_color(resolve_css_var(variables["md-default-fg-color"], variables))
+            bg = parse_color(resolve_css_var(variables["md-default-bg-color"], variables))
+            primary_fg = parse_color(resolve_css_var(variables["md-primary-fg-color"], variables))
+            primary_bg = parse_color(resolve_css_var(variables["md-primary-bg-color"], variables))
+            link_raw = variables.get("md-typeset-a-color", "var(--md-primary-fg-color)")
+            link_color = parse_color(resolve_css_var(link_raw, variables))
+            pairs = (
+                ("default foreground/background", fg, bg),
+                ("primary header foreground/background", primary_bg, primary_fg),
+                ("link/default background", link_color or primary_fg, bg),
+            )
+            for label, foreground, background in pairs:
+                if foreground is None or background is None:
+                    errors.append(f"CSS contrast check could not parse colors for {label}")
+                    continue
+                ratio = contrast_ratio(foreground, background)
+                if ratio < 4.5:
+                    errors.append(
+                        f"CSS contrast for {label} is {ratio:.2f}:1, below 4.5:1"
+                    )
+    return errors, combined
+
+
+def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
+    try:
+        base_path = normalize_base_path(base_path)
+    except ValueError as error:
+        return [f"invalid base path: {error}"]
+    site_root = site_root.resolve()
+    if not site_root.is_dir():
+        return [f"built site directory not found: {site_root}"]
+    html_files = sorted(site_root.rglob("*.html"), key=lambda p: p.relative_to(site_root).as_posix())
+    if not html_files:
+        return ["built site has no HTML files"]
+    pages = [parse_page(site_root, path) for path in html_files]
+    pages_by_rel = {page.rel: page for page in pages}
+    errors, _css = check_css(site_root, pages, base_path)
+    for page in pages:
+        for parse_error in page.parse_errors:
+            errors.append(f"{page.rel}: {parse_error}")
+    if not (site_root / "search" / "search_index.json").is_file():
+        errors.append(
+            "built site missing offline search index search/search_index.json"
+        )
+
+    for page in pages:
+        for link in page.links:
+            value = link.value.strip()
+            if not value:
+                continue
+            if value.startswith("#"):
+                fragment = urllib.parse.unquote(value[1:])
+                if fragment and fragment not in page.ids:
+                    errors.append(f"{page.rel}: broken same-page anchor '{value}'")
+                continue
+            if is_external_link(value):
+                parsed = urllib.parse.urlsplit(value)
+                if parsed.scheme.lower() == "javascript":
+                    errors.append(f"{page.rel}: javascript: link is not allowed: {value}")
+                continue
+            target, fragment, error = resolve_local_path(site_root, page.path, value, base_path)
+            if error:
+                errors.append(f"{page.rel}: broken local link '{value}': {error}")
+                continue
+            if target is not None and fragment and target.suffix == ".html":
+                target_rel = target.relative_to(site_root).as_posix()
+                target_page = pages_by_rel.get(target_rel)
+                if target_page is None:
+                    target_page = parse_page(site_root, target)
+                    pages_by_rel[target_rel] = target_page
+                if fragment not in target_page.ids:
+                    errors.append(
+                        f"{page.rel}: broken anchor '{value}' in {target_rel}"
+                    )
+        for resource in page.resources:
+            values = [resource.value]
+            if resource.attr in {"srcset", "imagesrcset"}:
+                values = parse_srcset(resource.value)
+            for value in values:
+                value = value.strip()
+                if not value or value.startswith("#"):
+                    continue
+                parsed = urllib.parse.urlsplit(value)
+                if parsed.scheme.lower() == "data":
+                    continue
+                if is_remote_url(value):
+                    errors.append(
+                        f"{page.rel}: remote resource reference in <{resource.tag} {resource.attr}>: {value}"
+                    )
+                    continue
+                if parsed.scheme and parsed.scheme.lower() not in EXTERNAL_SCHEMES:
+                    errors.append(
+                        f"{page.rel}: unsupported resource scheme in <{resource.tag} {resource.attr}>: {value}"
+                    )
+                    continue
+                target, _fragment, error = resolve_local_path(
+                    site_root, page.path, value, base_path
+                )
+                if error:
+                    errors.append(
+                        f"{page.rel}: broken local resource in <{resource.tag} {resource.attr}> '{value}': {error}"
+                    )
+        for host in FORBIDDEN_REMOTE_HOSTS:
+            if host in page.path.read_text(encoding="utf-8", errors="replace").lower():
+                errors.append(f"{page.rel}: forbidden remote/SaaS host '{host}' in HTML")
+
+        lang = page.html_attrs.get("lang", "").strip()
+        if not lang:
+            errors.append(f"{page.rel}: missing <html lang>")
+        viewport = page.viewport or ""
+        if "width=device-width" not in viewport.replace(" ", "").lower():
+            errors.append(f"{page.rel}: missing responsive viewport meta (width=device-width)")
+        if "initial-scale" not in viewport.lower():
+            errors.append(f"{page.rel}: viewport meta missing initial-scale")
+        if not page.title:
+            errors.append(f"{page.rel}: missing/empty <title>")
+        if page.h1_count < 1:
+            errors.append(f"{page.rel}: missing page h1 heading")
+
+        has_main = "main" in page.tag_names or "main" in page.roles
+        has_nav = "nav" in page.tag_names or "navigation" in page.roles
+        has_header = "header" in page.tag_names or "banner" in page.roles
+        if not has_main:
+            errors.append(f"{page.rel}: missing main landmark")
+        if not has_nav:
+            errors.append(f"{page.rel}: missing navigation landmark")
+        if not has_header:
+            errors.append(f"{page.rel}: missing header/banner landmark")
+
+        skip_anchors = [
+            anchor
+            for anchor in page.anchors_list
+            if anchor.href
+            and (
+                "md-skip" in anchor.classes
+                or ("skip" in anchor.text.lower() and anchor.href.startswith("#"))
+            )
+        ]
+        # Material's generated 404 page has no table-of-contents anchor, so the
+        # theme omits its skip link there. All content pages still require one.
+        if not skip_anchors and page.rel != "404.html":
+            errors.append(f"{page.rel}: missing keyboard skip link")
+        elif skip_anchors:
+            valid_skip = False
+            for anchor in skip_anchors:
+                href = (anchor.href or "").strip()
+                if href.startswith("#") and len(href) > 1:
+                    if urllib.parse.unquote(href[1:]) in page.ids:
+                        valid_skip = True
+            if not valid_skip:
+                errors.append(f"{page.rel}: skip link target does not exist")
+
+        for image in page.images:
+            if "alt" not in image:
+                errors.append(f"{page.rel}: <img> missing alt attribute")
+        for tabindex in page.tabindex_values:
+            value = tabindex.strip()
+            if not value:
+                # Material emits an empty tabindex on collapsible nav labels.
+                continue
+            try:
+                if int(value) > 0:
+                    errors.append(f"{page.rel}: positive tabindex '{value}' breaks keyboard order")
+            except ValueError:
+                errors.append(f"{page.rel}: invalid tabindex '{value}'")
+        if "__drawer" not in page.input_ids or "__drawer" not in page.label_fors:
+            errors.append(f"{page.rel}: missing responsive navigation drawer control")
+
+    home = pages_by_rel.get("index.html")
+    if home is None:
+        errors.append("built site missing home index.html")
+        return errors
+
+    home_targets: set[str] = set()
+    for link in home.links:
+        value = link.value.strip()
+        if not value or value.startswith("#") or is_external_link(value):
+            continue
+        target, _fragment, error = resolve_local_path(site_root, home.path, value, base_path)
+        if error or target is None:
+            continue
+        home_targets.add(target.relative_to(site_root).as_posix())
+    for journey in sorted(REQUIRED_JOURNEYS):
+        if journey not in home_targets:
+            errors.append(f"site home missing persona journey link to {journey}")
+    for authority in sorted(AUTHORITY_TARGETS):
+        if authority not in home_targets:
+            errors.append(f"site home missing authority pointer link to {authority}")
+    if HOME_MAP_TARGET not in home_targets:
+        errors.append(f"site home missing repository documentation map link to {HOME_MAP_TARGET}")
+    home_text = re.sub(r"\s+", " ", home.text).lower()
+    for marker in REQUIRED_PERSONAS:
+        if marker not in home_text:
+            errors.append(f"site home missing persona label '{marker}'")
+    for marker in REQUIRED_LEGEND:
+        if marker not in home_text:
+            errors.append(f"site home missing authority legend marker '{marker}'")
+    for journey_rel in sorted(REQUIRED_JOURNEYS):
+        journey_page = pages_by_rel.get(journey_rel)
+        if journey_page is None:
+            errors.append(f"missing persona journey page {journey_rel}")
+            continue
+        journey_targets: set[str] = set()
+        for link in journey_page.links:
+            value = link.value.strip()
+            if not value or value.startswith("#") or is_external_link(value):
+                continue
+            target, _fragment, error = resolve_local_path(
+                site_root, journey_page.path, value, base_path
+            )
+            if error or target is None:
+                continue
+            journey_targets.add(target.relative_to(site_root).as_posix())
+        if not journey_targets.intersection(AUTHORITY_TARGETS):
+            errors.append(
+                f"persona journey {journey_rel} does not link AGENTS.md or docs/NORMATIVE_SOURCES.md"
+            )
+    if HOME_MAP_TARGET not in pages_by_rel:
+        errors.append(f"repository documentation map page missing: {HOME_MAP_TARGET}")
+    return errors
+
+
+def write_fixture(root: pathlib.Path) -> None:
+    assets = root / "assets"
+    assets.mkdir(parents=True, exist_ok=True)
+    (assets / "main.css").write_text(
+        """
+:root, [data-md-color-scheme=default] {
+  --md-default-fg-color: #000000de;
+  --md-default-bg-color: #ffffff;
+  --md-primary-fg-color: #4051b5;
+  --md-primary-bg-color: #ffffff;
+  --md-typeset-a-color: var(--md-primary-fg-color);
+}
+:focus-visible { outline: 2px solid #4051b5; }
+.md-skip:focus { position: static; }
+@media screen and (max-width: 76em) { .md-nav { display: none; } }
+""".lstrip(),
+        encoding="utf-8",
+    )
+    (assets / "pixel.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>\n',
+        encoding="utf-8",
+    )
+    search_dir = root / "search"
+    search_dir.mkdir(parents=True, exist_ok=True)
+    (search_dir / "search_index.json").write_text(
+        '{"config":{},"docs":[],"index":{}}\n', encoding="utf-8"
+    )
+
+    journey_pages = {
+        "docs/documentation/journeys/operate/index.html": "Operate",
+        "docs/documentation/journeys/use-o3k/index.html": "Use O3K",
+        "docs/documentation/journeys/contribute/index.html": "Contribute",
+        "docs/documentation/journeys/build-service/index.html": "Build a service",
+        "docs/documentation/journeys/review/index.html": "Review authority",
+        "docs/documentation/journeys/agent/index.html": "Agent / LLM",
+    }
+
+    def page_html(title: str, content: str, depth: int, rel_prefix: str) -> str:
+        prefix = "../" * depth
+        return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title}</title>
+<link rel="stylesheet" href="{prefix}assets/main.css">
+</head>
+<body>
+<a class="md-skip" href="#main">Skip to content</a>
+<header><nav class="md-nav" aria-label="Primary"><a href="{prefix}index.html">Home</a></nav></header>
+<input type="checkbox" id="__drawer" class="md-toggle" aria-label="Toggle navigation">
+<label for="__drawer">Menu</label>
+<main id="main"><h1>{title}</h1>{content}</main>
+<footer><p>Non-normative projection.</p></footer>
+</body>
+</html>
+"""
+
+    required_personas_text = (
+        "Operator / admin, Deployer / SRE, Tenant / cloud user, "
+        "API / Terraform / OpenStack compatibility user, Contributor, "
+        "Service developer, Architect / security reviewer, Agent / LLM"
+    )
+    legend_text = "Normative Governance/process Explanatory Evidence Historical"
+    links_text = " ".join(
+        f'<a href="{target}">{target}</a>' for target in sorted(REQUIRED_JOURNEYS)
+    )
+    home_content = (
+        f'<p>{required_personas_text}</p><p>{legend_text}</p>'
+        f'<img src="assets/pixel.svg" alt="O3K">'
+        f'{links_text}'
+        '<a href="AGENTS/">AGENTS.md</a>'
+        '<a href="docs/NORMATIVE_SOURCES/">docs/NORMATIVE_SOURCES.md</a>'
+        '<a href="docs/">docs/README.md</a>'
+    )
+    (root / "index.html").write_text(
+        page_html("O3K documentation", home_content, 0, ""), encoding="utf-8"
+    )
+    for rel, title in journey_pages.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        depth = len(pathlib.PurePosixPath(rel).parts) - 1
+        prefix = "../" * depth
+        content = (
+            f'<style>.inline-probe {{ background: url("{prefix}assets/pixel.svg"); }}</style>'
+            f'<div style="background: url(\'{prefix}assets/pixel.svg\')"></div>'
+            f'<a href="{prefix}AGENTS/">AGENTS.md</a>'
+            f'<a href="{prefix}docs/NORMATIVE_SOURCES/">docs/NORMATIVE_SOURCES.md</a>'
+        )
+        path.write_text(page_html(title, content, depth, ""), encoding="utf-8")
+    for rel, title in {
+        "AGENTS/index.html": "AGENTS",
+        "docs/NORMATIVE_SOURCES/index.html": "NORMATIVE_SOURCES",
+        "docs/index.html": "README",
+    }.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        depth = len(pathlib.PurePosixPath(rel).parts) - 1
+        path.write_text(page_html(title, "", depth, ""), encoding="utf-8")
+
+
+def run_self_test() -> int:
+    with tempfile.TemporaryDirectory(prefix="o3k-check-site-") as tmp:
+        base = pathlib.Path(tmp) / "fixture"
+        write_fixture(base)
+        errors = collect_errors(base)
+        if errors:
+            print("self-test fixture unexpectedly failed:", file=sys.stderr)
+            for error in errors:
+                print(f"  {error}", file=sys.stderr)
+            return 1
+
+        def assert_mutation_fails(label: str, mutation, expected_fragment: str) -> None:
+            mutated = pathlib.Path(tmp) / f"mutated-{label}"
+            shutil.copytree(base, mutated)
+            mutation(mutated)
+            result = collect_errors(mutated)
+            if not result:
+                raise AssertionError(f"mutation did not fail: {label}")
+            if not any(expected_fragment in error for error in result):
+                raise AssertionError(
+                    f"mutation {label} failed without expected message {expected_fragment!r}: {result[:5]}"
+                )
+
+        index = pathlib.Path("index.html")
+
+        def replace_in(path: pathlib.Path, old: str, new: str) -> None:
+            text = path.read_text(encoding="utf-8")
+            assert old in text, (path, old)
+            path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+        root_relative_valid = pathlib.Path(tmp) / "root-relative-valid"
+        shutil.copytree(base, root_relative_valid)
+        (root_relative_valid / "assets/imported.css").write_text(
+            ".imported { color: inherit; }\n", encoding="utf-8"
+        )
+        (root_relative_valid / "assets/space pixel.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>\n',
+            encoding="utf-8",
+        )
+        (root_relative_valid / "assets/main.css").open(
+            "a", encoding="utf-8"
+        ).write(
+            '\n@import "/assets/imported.css";\n'
+            '\n@import "DATA:text/css,.imported { color: inherit; }";\n'
+            '\n@import "data:text/css,.imported-lower { color: inherit; }";\n'
+            '\n.root-probe { background: url("/assets/pixel.svg"); }\n'
+            '\n.escaped-space { background: url(space\\ pixel.svg); }\n'
+            '\n.data-probe { background: url("DATA:image/png;base64,AAAA"); }\n'
+            '\n.data-probe-lower { background: url("data:image/png;base64,AAAA"); }\n'
+            '\n.data-image-set { background-image: image-set("DATA:image/png;base64,AAAA" 1x); }\n'
+            '\n.local-image-set { background-image: image-set("pixel.svg" 1x); }\n'
+            '\n.local-var-image-set { --img: image-set("pixel.svg" 1x); '
+            'background-image: image-set(var(--img, "pixel.svg") 1x); }\n'
+            '\n.local-custom-prop-image-set { --asset: "pixel.svg"; --alias: var(--asset); '
+            'background-image: image-set(var(--alias) 1x); }\n'
+            '\n.local-comment-token-image-set { --asset: /* comment */ "pixel.svg"; '
+            'background-image: image-set(var(--asset) 1x); }\n'
+            '\n.local-cross-fade { background-image: '
+            'cross-fade("pixel.svg" 50%, url(pixel.svg) 50%); }\n'
+        )
+        replace_in(
+            root_relative_valid / index,
+            "</head>",
+            '<style>.root-inline { background: url("/assets/pixel.svg"); }</style></head>',
+        )
+        replace_in(
+            root_relative_valid / index,
+            "</main>",
+            '<div style="background:url(\'/assets/pixel.svg\')"></div>'
+            '<img src="assets/pixel.svg" '
+            'srcset="DATA:image/png;base64,AAAA 1x, assets/pixel.svg 2x" '
+            'alt="mixed srcset">'
+            '<svg aria-hidden="true"><defs><linearGradient id="g">'
+            '</linearGradient></defs><rect width="1" height="1" '
+            'fill="currentColor" stroke="url(#g)" '
+            'filter="url(assets/pixel.svg#f)"></rect></svg></main>',
+        )
+        errors = collect_errors(root_relative_valid)
+        if errors:
+            raise AssertionError(
+                f"root-relative local CSS references unexpectedly failed: {errors[:5]}"
+            )
+
+        cross_file_valid = pathlib.Path(tmp) / "cross-file-valid"
+        shutil.copytree(base, cross_file_valid)
+        (cross_file_valid / "assets/main.css").open("a", encoding="utf-8").write(
+            '\n:root { --cross-file-asset: "pixel.svg"; }\n'
+        )
+        replace_in(
+            cross_file_valid / index,
+            "</main>",
+            '<div style="background-image: image-set(var(--cross-file-asset) 1x)"></div></main>',
+        )
+        errors = collect_errors(cross_file_valid)
+        if errors:
+            raise AssertionError(
+                f"cross-file local CSS custom-property reference unexpectedly failed: {errors[:5]}"
+            )
+
+        base_path_valid = pathlib.Path(tmp) / "base-path-valid"
+        shutil.copytree(base, base_path_valid)
+        (base_path_valid / "assets/imported.css").write_text(
+            ".imported { color: inherit; }\n", encoding="utf-8"
+        )
+        (base_path_valid / "assets/main.css").open("a", encoding="utf-8").write(
+            '\n@import "/docs-test/assets/imported.css";\n'
+            '\n.base-path-probe { background: url("/docs-test/assets/pixel.svg"); }\n'
+        )
+        replace_in(
+            base_path_valid / index,
+            "</head>",
+            '<style>.base-path-inline { background: url("/docs-test/assets/pixel.svg"); }</style></head>',
+        )
+        replace_in(
+            base_path_valid / index,
+            "</main>",
+            '<a href="/docs-test/AGENTS/index.html">agents</a>'
+            '<img src="/docs-test/assets/pixel.svg" alt="root">'
+            '<div style="background:url(\'/docs-test/assets/pixel.svg\')"></div></main>',
+        )
+        errors = collect_errors(base_path_valid, "/docs-test/")
+        if errors:
+            raise AssertionError(
+                f"base-path root-relative CSS/HTML references unexpectedly failed: {errors[:5]}"
+            )
+        errors = collect_errors(base_path_valid, "/docs%2Dtest/")
+        if errors:
+            raise AssertionError(
+                f"percent-encoded base-path containment unexpectedly failed: {errors[:5]}"
+            )
+
+        encoded_utf8_base = pathlib.Path(tmp) / "base-path-encoded-utf8"
+        shutil.copytree(base, encoded_utf8_base)
+        (encoded_utf8_base / "assets/main.css").open("a", encoding="utf-8").write(
+            '\n.encoded-utf8 { background: url("/docs/%C3%A9/assets/pixel.svg"); }\n'
+        )
+        replace_in(
+            encoded_utf8_base / index,
+            "</main>",
+            '<img src="/docs/%C3%A9/assets/pixel.svg" alt="encoded utf8 base"></main>',
+        )
+        errors = collect_errors(encoded_utf8_base, "/docs/%C3%A9/")
+        if errors:
+            raise AssertionError(
+                f"encoded UTF-8 base-path containment unexpectedly failed: {errors[:5]}"
+            )
+
+        base_path_outside = pathlib.Path(tmp) / "base-path-outside"
+        shutil.copytree(base, base_path_outside)
+        (base_path_outside / "assets/main.css").open(
+            "a", encoding="utf-8"
+        ).write('\n.outside-base { background: url("/assets/pixel.svg"); }\n')
+        errors = collect_errors(base_path_outside, "/docs-test/")
+        if not any("CSS resource escapes site root" in error for error in errors):
+            raise AssertionError(
+                "root-relative CSS reference outside configured base path did not fail: "
+                f"{errors[:5]}"
+            )
+
+        for label, snippet, fragment in (
+            (
+                "link",
+                '<a href="/AGENTS/index.html">outside-base</a>',
+                "broken local link",
+            ),
+            (
+                "resource",
+                '<img src="/assets/pixel.svg" alt="outside-base">',
+                "broken local resource",
+            ),
+        ):
+            outside_html = pathlib.Path(tmp) / f"base-path-outside-html-{label}"
+            shutil.copytree(base, outside_html)
+            replace_in(outside_html / index, "</main>", snippet + "</main>")
+            errors = collect_errors(outside_html, "/docs-test/")
+            if not any("outside configured base path" in error for error in errors):
+                raise AssertionError(
+                    f"root-relative HTML {label} outside configured base path did not fail: "
+                    f"{errors[:5]}"
+                )
+            if not any(fragment in error for error in errors):
+                raise AssertionError(
+                    f"root-relative HTML {label} rejection lacked {fragment!r}: {errors[:5]}"
+                )
+
+        for invalid_base_path in (
+            "/../",
+            "/docs?x=1/",
+            "/docs#fragment/",
+            "/docs\\evil/",
+            "//docs//",
+            "/./",
+            "/docs/%2e%2e/",
+            "/docs/%ZZ/",
+        ):
+            errors = collect_errors(base, invalid_base_path)
+            if not any("invalid base path" in error for error in errors):
+                raise AssertionError(
+                    f"invalid base path {invalid_base_path!r} was not rejected: {errors[:5]}"
+                )
+
+        assert_mutation_fails(
+            "broken-link",
+            lambda root: replace_in(
+                root / index, "</main>", '<a href="missing-page.html">broken</a></main>'
+            ),
+            "broken local link",
+        )
+        assert_mutation_fails(
+            "broken-anchor",
+            lambda root: replace_in(
+                root / index, "</main>", '<a href="#missing-anchor">broken</a></main>'
+            ),
+            "broken same-page anchor",
+        )
+        assert_mutation_fails(
+            "missing-alt",
+            lambda root: replace_in(
+                root / index, ' alt="O3K"', ""
+            ),
+            "missing alt",
+        )
+        assert_mutation_fails(
+            "missing-skip-link",
+            lambda root: replace_in(
+                root / index,
+                '<a class="md-skip" href="#main">Skip to content</a>',
+                "",
+            ),
+            "missing keyboard skip link",
+        )
+        assert_mutation_fails(
+            "missing-main-landmark",
+            lambda root: (
+                replace_in(root / index, '<main id="main">', '<div id="main">'),
+                replace_in(root / index, "</main>", "</div>"),
+            ),
+            "missing main landmark",
+        )
+        assert_mutation_fails(
+            "missing-viewport",
+            lambda root: replace_in(
+                root / index,
+                '<meta name="viewport" content="width=device-width,initial-scale=1">',
+                "",
+            ),
+            "missing responsive viewport",
+        )
+        assert_mutation_fails(
+            "low-contrast",
+            lambda root: replace_in(
+                root / "assets/main.css",
+                "--md-default-fg-color: #000000de;",
+                "--md-default-fg-color: #ffffff;",
+            ),
+            "below 4.5:1",
+        )
+        assert_mutation_fails(
+            "remote-resource",
+            lambda root: replace_in(
+                root / index,
+                "</main>",
+                '<script src="https://example.com/remote.js"></script></main>',
+            ),
+            "remote resource reference",
+        )
+        assert_mutation_fails(
+            "remote-css-resource",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                "\n.x { background: url(https://example.com/bg.png); }\n"
+            ),
+            "remote CSS resource",
+        )
+        assert_mutation_fails(
+            "missing-journey-link",
+            lambda root: replace_in(
+                root / index,
+                'href="docs/documentation/journeys/operate/index.html"',
+                'href="docs/documentation/journeys/contribute/index.html"',
+            ),
+            "missing persona journey link",
+        )
+        assert_mutation_fails(
+            "missing-persona-label",
+            lambda root: replace_in(
+                root / index, "Deployer / SRE", "Deployers"
+            ),
+            "missing persona label",
+        )
+        assert_mutation_fails(
+            "missing-authority-pointer",
+            lambda root: replace_in(
+                root / index, 'href="AGENTS/"', 'href="docs/NORMATIVE_SOURCES/"'
+            ),
+            "missing authority pointer",
+        )
+        assert_mutation_fails(
+            "missing-responsive-css",
+            lambda root: replace_in(
+                root / "assets/main.css",
+                "@media screen and (max-width: 76em) { .md-nav { display: none; } }",
+                "",
+            ),
+            "no responsive max-width media query",
+        )
+        assert_mutation_fails(
+            "missing-focus-css",
+            lambda root: (
+                replace_in(
+                    root / "assets/main.css",
+                    ":focus-visible { outline: 2px solid #4051b5; }",
+                    "",
+                ),
+                replace_in(
+                    root / "assets/main.css",
+                    ".md-skip:focus { position: static; }",
+                    "",
+                ),
+            ),
+            "keyboard focus styling",
+        )
+        assert_mutation_fails(
+            "css-import-escape",
+            lambda root: (
+                (root.parent / "outside.css").write_text(
+                    "@import \"../../outside.css\";\n", encoding="utf-8"
+                ),
+                (root / "assets/main.css").open("a", encoding="utf-8").write(
+                    '\n@import "../../outside.css";\n'
+                ),
+            ),
+            "CSS @import escapes site root",
+        )
+        assert_mutation_fails(
+            "css-url-escape",
+            lambda root: (
+                (root.parent / "outside.png").write_bytes(b"not-a-png"),
+                (root / "assets/main.css").open("a", encoding="utf-8").write(
+                    '\n.x { background: url("../../outside.png"); }\n'
+                ),
+            ),
+            "CSS resource escapes site root",
+        )
+        assert_mutation_fails(
+            "css-import-quoted-whitespace-escape",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                '\n@import " ../../outside-quoted.css";\n'
+            ),
+            "CSS @import escapes site root",
+        )
+        assert_mutation_fails(
+            "inline-style-remote-import",
+            lambda root: replace_in(
+                root / index,
+                "</head>",
+                '<style>@import "https://example.com/x.css";</style></head>',
+            ),
+            "remote inline-style @import",
+        )
+        assert_mutation_fails(
+            "inline-style-url-escape",
+            lambda root: replace_in(
+                root / index,
+                "</head>",
+                '<style>.x { background: url("../../outside-inline.png"); }</style></head>',
+            ),
+            "inline-style resource escapes site root",
+        )
+        assert_mutation_fails(
+            "inline-style-import-escape",
+            lambda root: replace_in(
+                root / index,
+                "</head>",
+                '<style>@import " ../../outside-inline.css";</style></head>',
+            ),
+            "inline-style @import escapes site root",
+        )
+        assert_mutation_fails(
+            "nested-inline-style-import-escape",
+            lambda root: replace_in(
+                root
+                / "docs/documentation/journeys/operate/index.html",
+                "</head>",
+                '<style>@import " ../../../../../../outside-nested.css";</style></head>',
+            ),
+            "inline-style @import escapes site root",
+        )
+        assert_mutation_fails(
+            "style-attribute-url-escape",
+            lambda root: replace_in(
+                root / index,
+                "</main>",
+                '<div style="background:url(../../outside-attribute.png)"></div></main>',
+            ),
+            "style-attribute resource escapes site root",
+        )
+        assert_mutation_fails(
+            "style-attribute-remote-import",
+            lambda root: replace_in(
+                root / index,
+                "</main>",
+                '<div style="@import \'https://example.com/x.css\';"></div></main>',
+            ),
+            "remote style-attribute @import",
+        )
+        for label, snippet, expected in (
+            (
+                "css-image-set-remote",
+                '\n.x { background-image: image-set("https://example.com/x.png" 1x); }\n',
+                "remote CSS resource",
+            ),
+            (
+                "css-image-set-uppercase-remote",
+                '\n.x { background-image: IMAGE-SET("https://example.com/x.png" 1x); }\n',
+                "remote CSS resource",
+            ),
+            (
+                "css-webkit-image-set-remote",
+                '\n.x { background-image: -webkit-image-set("https://example.com/x.png" 1x); }\n',
+                "remote CSS resource",
+            ),
+            (
+                "css-cross-fade-remote",
+                '\n.x { background-image: cross-fade("https://example.com/x.png" 50%, url(pixel.svg) 50%); }\n',
+                "remote CSS resource",
+            ),
+            (
+                "css-image-set-missing-local",
+                '\n.x { background-image: image-set("missing.png" 1x); }\n',
+                "missing local CSS resource",
+            ),
+            (
+                "css-image-set-custom-property-missing-local",
+                '\n.x { --img: image-set("missing.png" 1x); background-image: var(--img); }\n',
+                "missing local CSS resource",
+            ),
+            (
+                "css-image-set-var-fallback-remote",
+                '\n.x { background-image: image-set(var(--unused, "https://example.com/nested.png") 1x); }\n',
+                "remote CSS resource",
+            ),
+            (
+                "css-image-set-custom-property-string-remote",
+                '\n.x { --asset: "https://example.com/x.png"; background-image: image-set(var(--asset) 1x); }\n',
+                "remote CSS resource",
+            ),
+            (
+                "css-image-set-custom-property-string-missing-local",
+                '\n.x { --asset: "missing.png"; background-image: image-set(var(--asset) 1x); }\n',
+                "missing local CSS resource",
+            ),
+            (
+                "css-image-set-nested-custom-property-string-remote",
+                '\n.x { --asset: "https://example.com/nested.png"; --alias: var(--asset); background-image: image-set(var(--alias) 1x); }\n',
+                "remote CSS resource",
+            ),
+            (
+                "css-cross-fade-nested-image-remote",
+                '\n.x { background-image: cross-fade(image("https://example.com/nested.png") 50%, url(pixel.svg) 50%); }\n',
+                "remote CSS resource",
+            ),
+            (
+                "css-custom-property-duplicate-selector-remote",
+                '\n.a { --asset: "https://example.com/x.png"; background-image: image-set(var(--asset) 1x); }\n'
+                '.b { --asset: "pixel.svg"; }\n',
+                "remote CSS resource",
+            ),
+            (
+                "css-custom-property-long-chain-remote",
+                '\n.chain { --a0: var(--a1); --a1: var(--a2); --a2: var(--a3); '
+                '--a3: var(--a4); --a4: var(--a5); --a5: var(--a6); '
+                '--a6: var(--a7); --a7: var(--a8); --a8: var(--a9); '
+                '--a9: "https://example.com/x.png"; '
+                'background-image: image-set(var(--a0) 1x); }\n',
+                "remote CSS resource",
+            ),
+            (
+                "css-custom-property-cycle",
+                '\n.cycle { --a: var(--b); --b: var(--a); '
+                'background-image: image-set(var(--a) 1x); }\n',
+                "cyclic CSS custom property",
+            ),
+            (
+                "css-custom-property-unresolved",
+                '\n.missing { background-image: image-set(var(--missing) 1x); }\n',
+                "unresolved CSS custom property",
+            ),
+            (
+                "css-custom-property-comment-only",
+                '\n.x { --a: /**/; background-image: image-set(var(--a) 1x); }\n',
+                "empty CSS custom property",
+            ),
+        ):
+            assert_mutation_fails(
+                label,
+                lambda root, snippet=snippet: (root / "assets/main.css").open(
+                    "a", encoding="utf-8"
+                ).write(snippet),
+                expected,
+            )
+        assert_mutation_fails(
+            "cross-file-custom-property-inline-style-remote",
+            lambda root: (
+                (root / "assets/main.css").open("a", encoding="utf-8").write(
+                    '\n:root { --asset: "https://example.com/x.png"; }\n'
+                ),
+                replace_in(
+                    root / index,
+                    "</main>",
+                    '<div style="background-image: image-set(var(--asset) 1x)"></div></main>',
+                ),
+            ),
+            "remote style-attribute resource",
+        )
+        assert_mutation_fails(
+            "css-custom-property-nesting-limit",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                "\n.limit { "
+                + " ".join(
+                    f"--p{index}: var(--p{index + 1});" for index in range(70)
+                )
+                + ' --p70: "https://example.com/x.png"; '
+                "background-image: image-set(var(--p0) 1x); }\n"
+            ),
+            "CSS custom property nesting limit exceeded",
+        )
+        for srcset_label, data_scheme in (
+            ("mixed-srcset-uppercase-data-remote", "DATA:"),
+            ("mixed-srcset-lowercase-data-remote", "data:"),
+        ):
+            assert_mutation_fails(
+                srcset_label,
+                lambda root, data_scheme=data_scheme: replace_in(
+                    root / index,
+                    'src="assets/pixel.svg"',
+                    'src="assets/pixel.svg" srcset="'
+                    f'{data_scheme}image/png;base64,AAAA 1x, https://example.com/x.png 2x"',
+                ),
+                "remote resource reference in <img srcset>",
+            )
+        resource_surface_mutations = (
+            (
+                "link-canonical-stylesheet-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</head>",
+                    '<link rel="canonical stylesheet" '
+                    'href="https://example.com/evil.css"></head>',
+                ),
+                "remote resource reference in <link href>",
+            ),
+            (
+                "link-canonical-preload-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</head>",
+                    '<link rel="canonical preload" as="image" '
+                    'href="https://example.com/evil.png"></head>',
+                ),
+                "remote resource reference in <link href>",
+            ),
+            (
+                "base-href-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</head>",
+                    '<base href="https://example.com/"></head>',
+                ),
+                "HTML <base href> is not allowed",
+            ),
+            (
+                "link-imagesrcset-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</head>",
+                    '<link rel="preload" as="image" '
+                    'imagesrcset="https://example.com/evil.png 1x" '
+                    'imagesizes="100vw"></head>',
+                ),
+                "remote resource reference in <link imagesrcset>",
+            ),
+            (
+                "iframe-srcdoc-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<iframe srcdoc="&lt;img src=&quot;https://example.com/evil.png&quot;&gt;">'
+                    "</iframe></main>",
+                ),
+                "HTML <iframe srcdoc> is not allowed",
+            ),
+            (
+                "meta-refresh-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</head>",
+                    '<meta http-equiv="refresh" content="0;url=https://example.com/evil">'
+                    "</head>",
+                ),
+                "HTML meta refresh is not allowed",
+            ),
+            (
+                "form-action-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<form action="https://example.com/submit"></form></main>',
+                ),
+                "remote resource reference in <form action>",
+            ),
+            (
+                "button-formaction-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<button formaction="https://example.com/submit">go</button></main>',
+                ),
+                "remote resource reference in <button formaction>",
+            ),
+            (
+                "input-formaction-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<input type="submit" formaction="https://example.com/submit"></main>',
+                ),
+                "remote resource reference in <input formaction>",
+            ),
+            (
+                "object-data-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<object data="https://example.com/evil.swf"></object></main>',
+                ),
+                "remote resource reference in <object data>",
+            ),
+            (
+                "embed-src-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<embed src="https://example.com/evil.swf"></main>',
+                ),
+                "remote resource reference in <embed src>",
+            ),
+            (
+                "video-poster-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<video poster="https://example.com/evil.png"></video></main>',
+                ),
+                "remote resource reference in <video poster>",
+            ),
+            (
+                "anchor-ping-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<a href="AGENTS/" ping="https://example.com/ping">agents</a></main>',
+                ),
+                "HTML ping attribute is not allowed",
+            ),
+            (
+                "body-background-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "<body>",
+                    '<body background="https://example.com/evil.png">',
+                ),
+                "remote resource reference in <body background>",
+            ),
+            (
+                "thead-background-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<table><thead background="https://example.com/evil.png">'
+                    "</thead></table></main>",
+                ),
+                "remote resource reference in <thead background>",
+            ),
+            (
+                "tbody-background-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<table><tbody background="https://example.com/evil.png">'
+                    "</tbody></table></main>",
+                ),
+                "remote resource reference in <tbody background>",
+            ),
+            (
+                "tfoot-background-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<table><tfoot background="https://example.com/evil.png">'
+                    "</tfoot></table></main>",
+                ),
+                "remote resource reference in <tfoot background>",
+            ),
+            (
+                "svg-linear-gradient-href-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<svg><linearGradient id="g" '
+                    'href="https://example.com/paint.svg#g2">'
+                    "</linearGradient></svg></main>",
+                ),
+                "remote resource reference in <lineargradient href>",
+            ),
+            (
+                "svg-pattern-xlink-href-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<svg><pattern id="p" '
+                    'xlink:href="https://example.com/paint.svg#p2">'
+                    "</pattern></svg></main>",
+                ),
+                "remote resource reference in <pattern xlink:href>",
+            ),
+            (
+                "svg-animatecolor-href-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<svg><animateColor href="https://example.com/x.svg#g">'
+                    "</animateColor></svg></main>",
+                ),
+                "remote resource reference in <animatecolor href>",
+            ),
+            (
+                "svg-animatecolor-xlink-href-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<svg><animateColor xlink:href="https://example.com/x.svg#g">'
+                    "</animateColor></svg></main>",
+                ),
+                "remote resource reference in <animatecolor xlink:href>",
+            ),
+        )
+        for label, mutation, expected in resource_surface_mutations:
+            assert_mutation_fails(label, mutation, expected)
+        for svg_attr in (
+            "fill",
+            "stroke",
+            "filter",
+            "clip-path",
+            "mask",
+            "marker-start",
+            "marker-mid",
+            "marker-end",
+            "cursor",
+        ):
+            assert_mutation_fails(
+                f"svg-{svg_attr}-remote",
+                lambda root, svg_attr=svg_attr: replace_in(
+                    root / index,
+                    "</main>",
+                    f'<svg><rect width="1" height="1" '
+                    f'{svg_attr}="url(https://example.com/paint.svg#g)">'
+                    "</rect></svg></main>",
+                ),
+                f"remote SVG {svg_attr} resource",
+            )
+        duplicate_attribute_mutations = (
+            (
+                "duplicate-src-attribute",
+                lambda root: replace_in(
+                    root / index,
+                    'src="assets/pixel.svg"',
+                    'src="https://example.com/x.png" src="assets/pixel.svg"',
+                ),
+            ),
+            (
+                "duplicate-srcset-attribute",
+                lambda root: replace_in(
+                    root / index,
+                    'src="assets/pixel.svg"',
+                    'src="assets/pixel.svg" '
+                    'srcset="https://example.com/x.png 1x" srcset="assets/pixel.svg 1x"',
+                ),
+            ),
+            (
+                "duplicate-link-href-attribute",
+                lambda root: replace_in(
+                    root / index,
+                    "</head>",
+                    '<link rel="stylesheet" '
+                    'href="https://example.com/x.css" href="assets/main.css"></head>',
+                ),
+            ),
+            (
+                "duplicate-style-attribute-remote-url",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<div style="background: url(https://example.com/x.png)" '
+                    'style="background: url(assets/pixel.svg)"></div></main>',
+                ),
+            ),
+            (
+                "duplicate-style-attribute-custom-property",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    "<div style=\"--asset: 'https://example.com/x.png'; "
+                    "background-image: image-set(var(--asset) 1x)\" "
+                    "style=\"--asset: 'assets/pixel.svg'; "
+                    'background-image: image-set(var(--asset) 1x)"></div></main>',
+                ),
+            ),
+            (
+                "duplicate-style-attribute-case-insensitive",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<div STYLE="background: url(https://example.com/x.png)" '
+                    'style="background: url(assets/pixel.svg)"></div></main>',
+                ),
+            ),
+        )
+        for label, mutation in duplicate_attribute_mutations:
+            assert_mutation_fails(
+                label,
+                mutation,
+                "duplicate HTML attribute",
+            )
+        assert_mutation_fails(
+            "inline-style-image-set-remote",
+            lambda root: replace_in(
+                root / index,
+                "</head>",
+                '<style>.p { background-image: image-set("https://example.com/x.png" 1x); }</style></head>',
+            ),
+            "remote inline-style resource",
+        )
+        assert_mutation_fails(
+            "inline-style-image-set-missing-local",
+            lambda root: replace_in(
+                root / index,
+                "</head>",
+                '<style>.p { background-image: image-set("missing.png" 1x); }</style></head>',
+            ),
+            "missing local inline-style resource",
+        )
+        assert_mutation_fails(
+            "style-attribute-image-set-remote",
+            lambda root: replace_in(
+                root / index,
+                "</main>",
+                "<div style=\"background-image: image-set('https://example.com/x.png' 1x)\"></div></main>",
+            ),
+            "remote style-attribute resource",
+        )
+        assert_mutation_fails(
+            "style-attribute-image-set-missing-local",
+            lambda root: replace_in(
+                root / index,
+                "</main>",
+                "<div style=\"background-image: image-set('missing.png' 1x)\"></div></main>",
+            ),
+            "missing local style-attribute resource",
+        )
+        assert_mutation_fails(
+            "css-import-remote-apostrophe",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                '\n@import "https://example.com/it\'s.css";\n'
+            ),
+            "remote CSS @import",
+        )
+        assert_mutation_fails(
+            "css-import-remote-double-quote",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                "\n@import 'https://example.com/it\"s.css';\n"
+            ),
+            "remote CSS @import",
+        )
+        assert_mutation_fails(
+            "css-url-remote-apostrophe",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                '\n.x { background: url("https://example.com/it\'s.png"); }\n'
+            ),
+            "remote CSS resource url",
+        )
+        assert_mutation_fails(
+            "css-url-remote-escaped-quote",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                '\n.x { background: url("https://example.com/a\\"b.png"); }\n'
+            ),
+            "remote CSS resource url",
+        )
+        assert_mutation_fails(
+            "inline-style-url-remote-apostrophe",
+            lambda root: replace_in(
+                root / index,
+                "</head>",
+                '<style>.p { background: url("https://example.com/it\'s.png"); }</style></head>',
+            ),
+            "remote inline-style resource url",
+        )
+        assert_mutation_fails(
+            "css-import-no-space-remote",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                '\n@import"https://example.com/x.css";\n'
+            ),
+            "remote CSS @import",
+        )
+        assert_mutation_fails(
+            "css-import-comment-remote",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                '\n@import/*x*/"https://example.com/x.css";\n'
+            ),
+            "remote CSS @import",
+        )
+        assert_mutation_fails(
+            "inline-style-import-comment-remote",
+            lambda root: replace_in(
+                root / index,
+                "</head>",
+                '<style>@import/*x*/"https://example.com/x.css";</style></head>',
+            ),
+            "remote inline-style @import",
+        )
+        assert_mutation_fails(
+            "css-escaped-import-name-remote",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                '\n@\\69 mport "https://example.com/x.css";\n'
+            ),
+            "remote CSS @import",
+        )
+        assert_mutation_fails(
+            "css-escaped-url-name-remote",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                '\n.x { background: \\75 rl("https://example.com/x.png"); }\n'
+            ),
+            "remote CSS resource url",
+        )
+        assert_mutation_fails(
+            "inline-style-escaped-url-name-remote",
+            lambda root: replace_in(
+                root / index,
+                "</head>",
+                '<style>.p { background: \\75 rl("https://example.com/x.png"); }</style></head>',
+            ),
+            "remote inline-style resource url",
+        )
+        assert_mutation_fails(
+            "css-import-malformed-unclosed-url",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                '\n@import url("https://example.com/x.css";\n'
+            ),
+            "malformed CSS @import",
+        )
+        assert_mutation_fails(
+            "css-import-missing-target",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                "\n@import ;\n"
+            ),
+            "malformed CSS @import",
+        )
+        assert_mutation_fails(
+            "css-url-malformed-unclosed",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                '\n.x { background: url("https://example.com/x.png"; }\n'
+            ),
+            "malformed CSS url(...)",
+        )
+        assert_mutation_fails(
+            "missing-search-index",
+            lambda root: (root / "search" / "search_index.json").unlink(),
+            "missing offline search index",
+        )
+
+    print("check-site.py self-test passed")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--site",
+        default="target/docs-site",
+        help="Built site directory to check (default: target/docs-site)",
+    )
+    parser.add_argument(
+        "--base-path",
+        default="/",
+        help="Configured static-hosting base path for root-relative link checks",
+    )
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Run positive/negative fixture self-tests and exit",
+    )
+    args = parser.parse_args()
+    if args.self_test:
+        return run_self_test()
+    site = pathlib.Path(args.site)
+    if not site.is_absolute():
+        site = pathlib.Path.cwd() / site
+    errors = collect_errors(site, args.base_path)
+    if errors:
+        print(f"Built-site check failed with {len(errors)} error(s):", file=sys.stderr)
+        for error in errors:
+            print(f"  {error}", file=sys.stderr)
+        return 1
+    html_count = sum(1 for _ in site.rglob("*.html"))
+    css_count = sum(1 for _ in site.rglob("*.css"))
+    print(
+        "Built-site link/offline/a11y/mobile checks passed: "
+        f"{html_count} HTML files, {css_count} CSS files"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
