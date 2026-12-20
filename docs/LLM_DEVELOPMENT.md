@@ -1,5 +1,14 @@
 # LLM-First Development Process
 
+!!! note "Explanatory guidance — canonical rules live elsewhere"
+    [`AGENTS.md`](../AGENTS.md) is the canonical mandatory agent contract,
+    authority order, required agent plan, evidence/check requirement, and PR
+    response format; [`docs/NORMATIVE_SOURCES.md`](NORMATIVE_SOURCES.md) maps
+    subject authority. This page is explanatory process guidance and defers to
+    those canonical sources, accepted ADRs/specs/contracts, and governed
+    profile/claim records. If wording here differs, the canonical sources
+    prevail; this page adds no mandatory rule.
+
 ## Principle
 
 LLM agents are implementation workers operating inside explicit engineering controls. They may draft code, tests, docs, and issue plans. Humans retain responsibility for product scope, architecture, security, licensing, public contracts, releases, and acceptance.
@@ -53,6 +62,12 @@ Every implementation issue must contain:
 - provenance constraints.
 
 ## Prompt discipline
+
+Active prompt sets under [`docs/prompts/`](prompts/README.md) are
+process/implementation inputs, not public standalone architecture, normative
+authority, or LLM export payloads. Use them only as task inputs under
+[`AGENTS.md`](../AGENTS.md) and link to accepted ADRs/specs/contracts instead
+of treating prompt text as public documentation or an architecture source.
 
 A coding prompt should include only:
 
@@ -116,6 +131,17 @@ An agent task is rejected when it:
 8. CI produces evidence;
 9. documentation/compatibility matrix is updated;
 10. PR merges.
+
+## Related canonical sources
+
+- [Repository agent contract](../AGENTS.md) — canonical mandatory contract
+- [Normative source ownership](NORMATIVE_SOURCES.md) — subject authority map
+- [Repository documentation map](README.md) — collection map and known follow-ups
+- [Contributor journey](documentation/journeys/contribute.md) and
+  [Service-developer journey](documentation/journeys/build-service.md) —
+  task-oriented routes that also defer to canonical sources
+- [Clean implementation](CLEAN_IMPLEMENTATION.md), [provenance](PROVENANCE.md),
+  and [test strategy](TEST_STRATEGY.md)
 
 ## Governance policies
 

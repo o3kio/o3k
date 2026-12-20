@@ -17,8 +17,19 @@ Python standard library. It checks:
   labels/authority legend are present;
 - the concepts pages and reviewer/use-O3K journeys provide bounded links to
   authority, governed claim state, and compatibility/contract boundaries;
-  home/journey/concept content assertions are scoped to the built `<article>`
-  element so global theme navigation cannot satisfy them.
+- contributor, service-developer, and agent journeys link their canonical
+  rules/checks/contracts; the service-developer checklist table header and
+  each invariant row independently link the expected accepted/normative/
+  governed sources and related proposed/status-unconfirmed sources, with no
+  source from another row or the accepted/proposed columns satisfying it;
+  LLM development guidance explicitly defers to
+  AGENTS.md/NORMATIVE_SOURCES.md; prompt directory pages are labeled
+  process/implementation inputs excluding LLM export and link both canonical
+  pointers; no prompt body HTML page or offline search-index location is
+  published; the repository map and maintainability README expose required
+  discoverability links; home/journey/concept/page content assertions are
+  scoped to the built `<article>` element and table cells, so global theme
+  navigation or sibling content cannot satisfy them.
 
 Usage:
     python3 scripts/docs/check-site.py --site target/docs-site [--base-path /]
@@ -30,6 +41,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import html.parser
+import json
 import pathlib
 import re
 import shutil
@@ -59,6 +71,9 @@ REQUIRED_CONCEPTS = {
 CONCEPTS_LANDING_TARGET = "docs/concepts/index.html"
 REVIEW_JOURNEY_TARGET = "docs/documentation/journeys/review/index.html"
 USE_O3K_JOURNEY_TARGET = "docs/documentation/journeys/use-o3k/index.html"
+CONTRIBUTE_JOURNEY_TARGET = "docs/documentation/journeys/contribute/index.html"
+BUILD_SERVICE_JOURNEY_TARGET = "docs/documentation/journeys/build-service/index.html"
+AGENT_JOURNEY_TARGET = "docs/documentation/journeys/agent/index.html"
 AUTHORITY_TARGETS = {"AGENTS/index.html", "docs/NORMATIVE_SOURCES/index.html"}
 CLAIM_STATE_TARGETS = {
     "docs/status/current-state.yaml",
@@ -72,6 +87,218 @@ COMPATIBILITY_TARGETS = {
 }
 SPEC_INDEX_TARGET = "docs/specs/index.html"
 HOME_MAP_TARGET = "docs/index.html"
+LLM_DEVELOPMENT_TARGET = "docs/LLM_DEVELOPMENT/index.html"
+MAINTAINABILITY_README_TARGET = "docs/maintainability/index.html"
+MAINTAINABILITY_GOVERNANCE_TARGET = "docs/maintainability/governance/index.html"
+PROMPT_DIRECTORY_TARGETS = {
+    "docs/prompts/index.html",
+    "docs/prompts/p12-iam/index.html",
+    "docs/prompts/p14/index.html",
+    "docs/prompts/p15/index.html",
+}
+CONTRIBUTOR_REQUIRED_TARGETS = {
+    "AGENTS/index.html",
+    "docs/NORMATIVE_SOURCES/index.html",
+    "docs/PROJECT_CHARTER/index.html",
+    "docs/ARCHITECTURE/index.html",
+    "docs/CLEAN_IMPLEMENTATION/index.html",
+    "docs/TEST_STRATEGY/index.html",
+    "docs/PROVENANCE/index.html",
+    "CONTRIBUTING/index.html",
+    "docs/adr/index.html",
+    "docs/specs/index.html",
+    "docs/contracts/index.html",
+    "docs/maintainability/index.html",
+    "docs/maintainability/governance/index.html",
+    "docs/maintainability/baselines/module-production-lines.json",
+    "docs/maintainability/baselines/p13-4/baseline.json",
+    "docs/maintainability/test-script-classification.json",
+    "docs/TESTLAB/index.html",
+    "docs/STORE/index.html",
+    "docs/operator/EARLY_ACCESS/index.html",
+    "docs/operator/INSTALLATION_AND_HEALTH/index.html",
+    "docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html",
+    "docs/operations/index.html",
+    "docs/operations/pp5-host-maintenance/index.html",
+    "docs/kubernetes-deployment/index.html",
+    "docs/measurements/index.html",
+    "docs/decisions/index.html",
+}
+SERVICE_DEVELOPER_REQUIRED_TARGETS = {
+    "AGENTS/index.html",
+    "docs/NORMATIVE_SOURCES/index.html",
+    "docs/adr/index.html",
+    "docs/specs/index.html",
+    "docs/contracts/index.html",
+    "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel/index.html",
+    "docs/adr/ADR-0166-o3k-iam-and-keystone-compatibility-boundary/index.html",
+    "docs/adr/ADR-0167-kubernetes-native-control-plane-deployment/index.html",
+    "docs/adr/ADR-0160-service-topology-and-execution-boundaries/index.html",
+    "contracts/core-architecture-boundaries.toml",
+    "contracts/execution-boundaries/index.html",
+    "contracts/cloud-kernel-actions.yaml",
+    "contracts/service-manifest-v1.schema.json",
+    "contracts/cloud-kernel-services.yaml",
+    "docs/concepts/cloud-kernel-reuse-invariants/index.html",
+    "docs/TEST_STRATEGY/index.html",
+    "docs/CLEAN_IMPLEMENTATION/index.html",
+    "docs/PROVENANCE/index.html",
+    "docs/TESTLAB/index.html",
+    "docs/STORE/index.html",
+    "docs/operator/EARLY_ACCESS/index.html",
+    "docs/operator/INSTALLATION_AND_HEALTH/index.html",
+    "docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html",
+    "docs/operations/index.html",
+    "docs/kubernetes-deployment/index.html",
+    "docs/maintainability/test-script-classification.json",
+}
+SERVICE_DEVELOPER_TABLE_HEADERS = (
+    "Invariant",
+    "Check against the owning source",
+    "Owning accepted, normative, or governed source(s)",
+    "Related proposed or status-unconfirmed source(s)",
+)
+SERVICE_DEVELOPER_INVARIANTS = {
+    "IAM / auth context": (
+        (
+            "docs/adr/ADR-0166-o3k-iam-and-keystone-compatibility-boundary/index.html",
+            "docs/specs/SPEC-0020-keystone-trust-catalog-and-auth-context/index.html",
+        ),
+        (),
+    ),
+    "Authorization": (
+        (
+            "docs/adr/ADR-0166-o3k-iam-and-keystone-compatibility-boundary/index.html",
+            "contracts/cloud-kernel-actions.yaml",
+        ),
+        (),
+    ),
+    "Ownership": (
+        (
+            "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel/index.html",
+            "docs/adr/ADR-0173-native-o3k-resource-api-and-resource-model/index.html",
+            "docs/specs/SPEC-0030-native-o3k-resource-api-v1/index.html",
+        ),
+        (),
+    ),
+    "Operations / idempotency": (
+        (
+            "docs/adr/ADR-0160-service-topology-and-execution-boundaries/index.html",
+            "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel/index.html",
+            "docs/specs/SPEC-0030-native-o3k-resource-api-v1/index.html",
+        ),
+        (
+            "docs/specs/SPEC-0021-cross-service-workflows-and-compensation/index.html",
+            "contracts/execution-boundaries/index.html",
+        ),
+    ),
+    "Compensation / reconciliation": (
+        (
+            "docs/adr/ADR-0160-service-topology-and-execution-boundaries/index.html",
+            "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel/index.html",
+        ),
+        (
+            "docs/specs/SPEC-0021-cross-service-workflows-and-compensation/index.html",
+        ),
+    ),
+    "Quota / limit": (
+        (
+            "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel/index.html",
+        ),
+        (
+            "docs/specs/SPEC-0043-native-quota-v1/index.html",
+            "contracts/native-quota-v1.schema.json",
+        ),
+    ),
+    "Audit / event": (
+        (
+            "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel/index.html",
+            "docs/specs/SPEC-0042-durable-audit-v1/index.html",
+        ),
+        (),
+    ),
+    "Service registry": (
+        (
+            "docs/adr/ADR-0174-service-manifest-and-resource-provider-controller/index.html",
+            "docs/specs/SPEC-0031-service-extension-controller-v1/index.html",
+            "contracts/service-manifest-v1.schema.json",
+            "contracts/controller-protocol-v1/index.html",
+            "contracts/cloud-kernel-services.yaml",
+        ),
+        (),
+    ),
+    "Metering / usage": (
+        (
+            "docs/adr/ADR-0183-authoritative-metering-and-bounded-usage-aggregation/index.html",
+            "docs/specs/SPEC-0046-native-metering-v1/index.html",
+            "contracts/native-metering-v1.schema.json",
+        ),
+        (),
+    ),
+    "Location / region / AZ": (
+        (
+            "docs/adr/ADR-0181-canonical-location-identity/index.html",
+            "docs/specs/SPEC-0038-canonical-location-discovery-v1/index.html",
+            "docs/specs/SPEC-0039-edge-to-datacenter-building-block-cloud/index.html",
+            "contracts/native-location-discovery-v1.schema.json",
+        ),
+        (),
+    ),
+    "Contract-first provider boundary": (
+        (
+            "docs/adr/ADR-0160-service-topology-and-execution-boundaries/index.html",
+            "docs/specs/SPEC-0025-rust-rewrite-and-architecture-convergence/index.html",
+            "contracts/core-architecture-boundaries.toml",
+        ),
+        (
+            "contracts/execution-boundaries/index.html",
+        ),
+    ),
+    "Profile / evidence discipline": (
+        (
+            "docs/adr/ADR-0163-product-profiles-and-deployment-posture/index.html",
+            "docs/specs/SPEC-0024-product-profiles-and-claims/index.html",
+            "compatibility/product-profiles.yaml",
+            "docs/status/current-state.yaml",
+        ),
+        (),
+    ),
+}
+PROMPT_LANDING_SEARCH_BASES = {
+    "docs/prompts/",
+    "docs/prompts/p12-iam/",
+    "docs/prompts/p14/",
+    "docs/prompts/p15/",
+}
+AGENT_REQUIRED_TARGETS = {
+    "AGENTS/index.html",
+    "docs/NORMATIVE_SOURCES/index.html",
+    "docs/LLM_DEVELOPMENT/index.html",
+    "CONTRIBUTING/index.html",
+    "docs/index.html",
+    "docs/TEST_STRATEGY/index.html",
+    "docs/CLEAN_IMPLEMENTATION/index.html",
+    "docs/PROVENANCE/index.html",
+    "docs/adr/index.html",
+    "docs/specs/index.html",
+    "docs/contracts/index.html",
+    "docs/maintainability/index.html",
+    "docs/maintainability/governance/index.html",
+    "docs/prompts/index.html",
+    "docs/documentation/site/index.html",
+}
+REPOSITORY_MAP_REQUIRED_TARGETS = {
+    "docs/PROVENANCE/index.html",
+    "docs/kubernetes-deployment/index.html",
+    "docs/measurements/index.html",
+    "docs/maintainability/index.html",
+    "docs/maintainability/governance/index.html",
+    "docs/maintainability/architecture-baseline/index.html",
+    "docs/maintainability/baselines/module-production-lines.json",
+    "docs/maintainability/baselines/p13-4/baseline.json",
+    "docs/decisions/index.html",
+    "docs/prompts/index.html",
+}
 REQUIRED_PERSONAS = (
     "operator / admin",
     "deployer / sre",
@@ -193,6 +420,13 @@ class ResourceRef:
 
 
 @dataclasses.dataclass
+class TableCell:
+    tag: str
+    text: str
+    hrefs: list[str]
+
+
+@dataclasses.dataclass
 class Page:
     path: pathlib.Path
     rel: str
@@ -217,6 +451,7 @@ class Page:
     label_fors: set[str]
     parse_errors: list[str]
     svg_url_attrs: list[ResourceRef]
+    content_rows: list[list[TableCell]]
 
 
 class PageParser(html.parser.HTMLParser):
@@ -247,6 +482,12 @@ class PageParser(html.parser.HTMLParser):
         self.parse_errors: list[str] = []
         self.svg_url_attrs: list[ResourceRef] = []
         self.open_anchors: list[Anchor] = []
+        self.table_depth = 0
+        self.content_rows: list[list[TableCell]] = []
+        self._row_cells: list[TableCell] | None = None
+        self._cell_tag: str | None = None
+        self._cell_text_parts: list[str] | None = None
+        self._cell_links: list[str] | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self._handle_open(tag, attrs, self_closing=False)
@@ -290,6 +531,26 @@ class PageParser(html.parser.HTMLParser):
             self.tabindex_values.append(attrs_map["tabindex"])
         if tag == "h1":
             self.h1_count += 1
+        if tag == "table" and not self_closing and self.article_depth > 0:
+            self.table_depth += 1
+        if self.table_depth > 0:
+            if tag == "tr" and not self_closing:
+                self._row_cells = []
+            elif (
+                tag in {"td", "th"}
+                and not self_closing
+                and self._row_cells is not None
+            ):
+                self._cell_tag = tag
+                self._cell_text_parts = []
+                self._cell_links = []
+            elif (
+                tag == "a"
+                and self._cell_text_parts is not None
+                and attrs_map.get("href") is not None
+            ):
+                assert self._cell_links is not None
+                self._cell_links.append(attrs_map["href"])
         if tag == "title" and not self_closing:
             self.in_title = True
         if tag == "style" and not self_closing:
@@ -340,6 +601,26 @@ class PageParser(html.parser.HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         tag = tag.lower()
+        if self.table_depth > 0:
+            if tag in {"td", "th"} and self._cell_text_parts is not None:
+                assert self._row_cells is not None
+                assert self._cell_tag is not None
+                assert self._cell_links is not None
+                self._row_cells.append(
+                    TableCell(
+                        self._cell_tag,
+                        "".join(self._cell_text_parts),
+                        list(self._cell_links),
+                    )
+                )
+                self._cell_tag = None
+                self._cell_text_parts = None
+                self._cell_links = None
+            elif tag == "tr" and self._row_cells is not None:
+                self.content_rows.append(self._row_cells)
+                self._row_cells = None
+            elif tag == "table":
+                self.table_depth -= 1
         if tag == "article" and self.article_depth > 0:
             self.article_depth -= 1
         if tag == "title":
@@ -353,6 +634,8 @@ class PageParser(html.parser.HTMLParser):
         self.text_parts.append(data)
         if self.article_depth > 0:
             self.content_text_parts.append(data)
+        if self._cell_text_parts is not None:
+            self._cell_text_parts.append(data)
         if self.in_title:
             self.title_parts.append(data)
         if self.in_style:
@@ -396,6 +679,7 @@ def parse_page(site_root: pathlib.Path, path: pathlib.Path) -> Page:
         label_fors=parser.label_fors,
         parse_errors=parser.parse_errors,
         svg_url_attrs=parser.svg_url_attrs,
+        content_rows=parser.content_rows,
     )
 
 
@@ -1365,10 +1649,56 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
     for page in pages:
         for parse_error in page.parse_errors:
             errors.append(f"{page.rel}: {parse_error}")
-    if not (site_root / "search" / "search_index.json").is_file():
+    search_index_path = site_root / "search" / "search_index.json"
+    if not search_index_path.is_file():
         errors.append(
             "built site missing offline search index search/search_index.json"
         )
+    else:
+        try:
+            search_index = json.loads(
+                search_index_path.read_text(encoding="utf-8", errors="replace")
+            )
+        except (json.JSONDecodeError, OSError) as error:
+            errors.append(
+                f"invalid offline search index search/search_index.json: {error}"
+            )
+        else:
+            search_docs = (
+                search_index.get("docs")
+                if isinstance(search_index, dict)
+                else None
+            )
+            if not isinstance(search_docs, list):
+                errors.append(
+                    "invalid offline search index search/search_index.json: "
+                    "missing docs list"
+                )
+            else:
+                for entry in search_docs:
+                    location = (
+                        entry.get("location") if isinstance(entry, dict) else None
+                    )
+                    if not isinstance(location, str):
+                        errors.append(
+                            "invalid offline search index search/search_index.json: "
+                            "entry missing string location"
+                        )
+                        continue
+                    if not location.startswith("docs/prompts/"):
+                        continue
+                    base_location = location.split("#", 1)[0]
+                    if base_location not in PROMPT_LANDING_SEARCH_BASES:
+                        errors.append(
+                            "offline search index exposes prompt body location: "
+                            + location
+                        )
+    for rel in sorted(pages_by_rel):
+        if not rel.startswith("docs/prompts/"):
+            continue
+        if rel in PROMPT_DIRECTORY_TARGETS:
+            continue
+        errors.append(f"unexpected prompt body page published: {rel}")
 
     for page in pages:
         for link in page.links:
@@ -1498,11 +1828,11 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
         errors.append("built site missing home index.html")
         return errors
 
-    def resolved_content_targets(page: Page) -> set[str]:
-        """Resolve links from article content only, excluding global navigation."""
+    def resolved_href_targets(page: Page, raw_hrefs) -> set[str]:
+        """Resolve local hrefs from a page-relative list without global nav."""
         targets: set[str] = set()
-        for link in page.content_links:
-            value = link.value.strip()
+        for value in raw_hrefs:
+            value = value.strip()
             if not value or value.startswith("#") or is_external_link(value):
                 continue
             target, _fragment, error = resolve_local_path(
@@ -1512,6 +1842,10 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
                 continue
             targets.add(target.relative_to(site_root).as_posix())
         return targets
+
+    def resolved_content_targets(page: Page) -> set[str]:
+        """Resolve links from article content only, excluding global navigation."""
+        return resolved_href_targets(page, [link.value for link in page.content_links])
 
     home_targets = resolved_content_targets(home)
     for journey in sorted(REQUIRED_JOURNEYS):
@@ -1575,6 +1909,193 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
                     "use-o3k journey missing governed claim-state link(s): "
                     + ", ".join(sorted(CLAIM_STATE_TARGETS - journey_targets))
                 )
+        if journey_rel == CONTRIBUTE_JOURNEY_TARGET:
+            missing = sorted(CONTRIBUTOR_REQUIRED_TARGETS - journey_targets)
+            if missing:
+                errors.append(
+                    "contributor journey missing canonical rules/checks/contracts target(s): "
+                    + ", ".join(missing)
+                )
+        if journey_rel == BUILD_SERVICE_JOURNEY_TARGET:
+            missing = sorted(SERVICE_DEVELOPER_REQUIRED_TARGETS - journey_targets)
+            if missing:
+                errors.append(
+                    "service-developer journey missing canonical rules/checks/contracts target(s): "
+                    + ", ".join(missing)
+                )
+            journey_text = re.sub(r"\s+", " ", journey_page.content_text).lower()
+            table_rows = [
+                row for row in journey_page.content_rows if row
+            ]
+            header_cells = [
+                re.sub(r"\s+", " ", cell.text).strip()
+                for row in table_rows
+                if len(row) == len(SERVICE_DEVELOPER_TABLE_HEADERS)
+                and all(cell.tag == "th" for cell in row)
+                for cell in row
+            ]
+            if header_cells != list(SERVICE_DEVELOPER_TABLE_HEADERS):
+                errors.append(
+                    "service-developer checklist table header missing or unexpected; "
+                    "expected columns: "
+                    + " | ".join(SERVICE_DEVELOPER_TABLE_HEADERS)
+                )
+            accepted_source_universe = {
+                source
+                for accepted_sources, _related_sources in SERVICE_DEVELOPER_INVARIANTS.values()
+                for source in accepted_sources
+            }
+            related_source_universe = {
+                source
+                for _accepted_sources, related_sources in SERVICE_DEVELOPER_INVARIANTS.values()
+                for source in related_sources
+            }
+            for invariant, (accepted_sources, related_sources) in sorted(
+                SERVICE_DEVELOPER_INVARIANTS.items()
+            ):
+                if invariant.lower() not in journey_text:
+                    errors.append(
+                        f"service-developer journey missing reusable kernel invariant label '{invariant}'"
+                    )
+                matching_rows = [
+                    row
+                    for row in table_rows
+                    if len(row) == len(SERVICE_DEVELOPER_TABLE_HEADERS)
+                    and re.sub(r"\s+", " ", row[0].text).strip() == invariant
+                ]
+                if not matching_rows:
+                    errors.append(
+                        "service-developer checklist missing table row for invariant "
+                        f"'{invariant}'"
+                    )
+                    continue
+                if len(matching_rows) > 1:
+                    errors.append(
+                        "service-developer checklist has duplicate table rows for invariant "
+                        f"'{invariant}'"
+                    )
+                    continue
+                row = matching_rows[0]
+                accepted_targets = resolved_href_targets(
+                    journey_page, row[2].hrefs
+                )
+                related_targets = resolved_href_targets(
+                    journey_page, row[3].hrefs
+                )
+                missing_accepted = sorted(
+                    set(accepted_sources) - accepted_targets
+                )
+                if missing_accepted:
+                    errors.append(
+                        f"service-developer checklist invariant '{invariant}' missing accepted source link(s) in its own row: "
+                        + ", ".join(missing_accepted)
+                    )
+                missing_related = sorted(
+                    set(related_sources) - related_targets
+                )
+                if missing_related:
+                    errors.append(
+                        f"service-developer checklist invariant '{invariant}' missing related proposed/status-unconfirmed source link(s) in its own row: "
+                        + ", ".join(missing_related)
+                    )
+                misclassified = sorted(
+                    (related_source_universe & accepted_targets)
+                )
+                if misclassified:
+                    errors.append(
+                        f"service-developer checklist invariant '{invariant}' places proposed/status-unconfirmed source(s) in accepted column: "
+                        + ", ".join(misclassified)
+                    )
+                reversed_misclassified = sorted(
+                    (accepted_source_universe & related_targets)
+                )
+                if reversed_misclassified:
+                    errors.append(
+                        f"service-developer checklist invariant '{invariant}' places accepted source(s) in related proposed/status-unconfirmed column: "
+                        + ", ".join(reversed_misclassified)
+                    )
+                unexpected_accepted = sorted(
+                    accepted_targets - set(accepted_sources)
+                )
+                unexpected_related = sorted(
+                    related_targets - set(related_sources)
+                )
+                if unexpected_accepted:
+                    errors.append(
+                        f"service-developer checklist invariant '{invariant}' has unexpected accepted-column source link(s) in its own row: "
+                        + ", ".join(unexpected_accepted)
+                    )
+                if unexpected_related:
+                    errors.append(
+                        f"service-developer checklist invariant '{invariant}' has unexpected related-column source link(s) in its own row: "
+                        + ", ".join(unexpected_related)
+                    )
+        if journey_rel == AGENT_JOURNEY_TARGET:
+            missing = sorted(AGENT_REQUIRED_TARGETS - journey_targets)
+            if missing:
+                errors.append(
+                    "agent journey missing canonical pointer/check/contract target(s): "
+                    + ", ".join(missing)
+                )
+    llm_page = pages_by_rel.get(LLM_DEVELOPMENT_TARGET)
+    if llm_page is None:
+        errors.append(f"missing LLM development guidance page {LLM_DEVELOPMENT_TARGET}")
+    else:
+        llm_targets = resolved_content_targets(llm_page)
+        missing_authority = sorted(AUTHORITY_TARGETS - llm_targets)
+        if missing_authority:
+            errors.append(
+                "LLM_DEVELOPMENT page missing canonical deference link(s): "
+                + ", ".join(missing_authority)
+            )
+        llm_text = re.sub(r"\s+", " ", llm_page.content_text).lower()
+        for marker in ("canonical mandatory agent contract", "defers to"):
+            if marker not in llm_text:
+                errors.append(
+                    f"LLM_DEVELOPMENT page missing deference marker '{marker}'"
+                )
+    for prompt_rel in sorted(PROMPT_DIRECTORY_TARGETS):
+        prompt_page = pages_by_rel.get(prompt_rel)
+        if prompt_page is None:
+            errors.append(f"missing prompt input page {prompt_rel}")
+            continue
+        prompt_targets = resolved_content_targets(prompt_page)
+        prompt_text = re.sub(r"\s+", " ", prompt_page.content_text).lower()
+        if "process/implementation input" not in prompt_text:
+            errors.append(
+                f"prompt input page {prompt_rel} missing process/implementation input label"
+            )
+        if "llm export" not in prompt_text:
+            errors.append(
+                f"prompt input page {prompt_rel} missing LLM export exclusion label"
+            )
+        missing_prompt_authority = sorted(AUTHORITY_TARGETS - prompt_targets)
+        if missing_prompt_authority:
+            errors.append(
+                f"prompt input page {prompt_rel} missing canonical pointer link(s): "
+                + ", ".join(missing_prompt_authority)
+            )
+    repository_map_page = pages_by_rel.get(HOME_MAP_TARGET)
+    if repository_map_page is not None:
+        map_targets = resolved_content_targets(repository_map_page)
+        missing_map_targets = sorted(REPOSITORY_MAP_REQUIRED_TARGETS - map_targets)
+        if missing_map_targets:
+            errors.append(
+                "repository documentation map missing discoverability target(s): "
+                + ", ".join(missing_map_targets)
+            )
+    maintainability_page = pages_by_rel.get(MAINTAINABILITY_README_TARGET)
+    if maintainability_page is None:
+        errors.append(
+            f"missing maintainability README page {MAINTAINABILITY_README_TARGET}"
+        )
+    elif MAINTAINABILITY_GOVERNANCE_TARGET not in resolved_content_targets(
+        maintainability_page
+    ):
+        errors.append(
+            "maintainability README page missing contents link to "
+            + MAINTAINABILITY_GOVERNANCE_TARGET
+        )
     for concept_rel in sorted(REQUIRED_CONCEPTS):
         concept_page = pages_by_rel.get(concept_rel)
         if concept_page is None:
@@ -1749,6 +2270,44 @@ def write_fixture(root: pathlib.Path) -> None:
                 f'<a href="{prefix}compatibility/openstack-targets.yaml">targets</a>'
                 f'<a href="{prefix}contracts/iac-openstack-profile-v1.yaml">iac</a>'
             )
+        elif rel == CONTRIBUTE_JOURNEY_TARGET:
+            content += "".join(
+                f'<a href="{prefix}{target}">{target}</a>'
+                for target in sorted(CONTRIBUTOR_REQUIRED_TARGETS)
+            )
+        elif rel == BUILD_SERVICE_JOURNEY_TARGET:
+            service_targets = set(SERVICE_DEVELOPER_REQUIRED_TARGETS)
+            for accepted_sources, related_sources in SERVICE_DEVELOPER_INVARIANTS.values():
+                service_targets.update(accepted_sources)
+                service_targets.update(related_sources)
+            content += "".join(
+                f'<a href="{prefix}{target}">{target}</a>'
+                for target in sorted(service_targets)
+            )
+            content += "<table><thead><tr>" + "".join(
+                f"<th>{header}</th>" for header in SERVICE_DEVELOPER_TABLE_HEADERS
+            ) + "</tr></thead><tbody>"
+            for invariant, (accepted_sources, related_sources) in sorted(
+                SERVICE_DEVELOPER_INVARIANTS.items()
+            ):
+                accepted_html = " ".join(
+                    f'<a href="{prefix}{target}">{target}</a>'
+                    for target in accepted_sources
+                )
+                related_html = " ".join(
+                    f'<a href="{prefix}{target}">{target}</a>'
+                    for target in related_sources
+                ) or "—"
+                content += (
+                    f"<tr><td>{invariant}</td><td>Check against the owning source</td>"
+                    f"<td>{accepted_html}</td><td>{related_html}</td></tr>"
+                )
+            content += "</tbody></table>"
+        elif rel == AGENT_JOURNEY_TARGET:
+            content += "".join(
+                f'<a href="{prefix}{target}">{target}</a>'
+                for target in sorted(AGENT_REQUIRED_TARGETS)
+            )
         path.write_text(page_html(title, content, depth, ""), encoding="utf-8")
     for rel, title in concept_pages.items():
         path = root / rel
@@ -1770,24 +2329,116 @@ def write_fixture(root: pathlib.Path) -> None:
         else:
             content = f'<a href="{prefix}docs/NORMATIVE_SOURCES/">NORMATIVE_SOURCES</a>'
         path.write_text(page_html(title, content, depth, ""), encoding="utf-8")
+
+    def write_page(rel: str, title: str, content: str = "") -> None:
+        depth = len(pathlib.PurePosixPath(rel).parts) - 1
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(page_html(title, content, depth, ""), encoding="utf-8")
+
     for rel, title in {
         "AGENTS/index.html": "AGENTS",
         "docs/NORMATIVE_SOURCES/index.html": "NORMATIVE_SOURCES",
-        "docs/index.html": "README",
         "docs/adr/index.html": "ADR index",
         "docs/specs/index.html": "Specification collection index",
         "docs/contracts/index.html": "Contract governance",
         "docs/compatibility/index.html": "Compatibility profiles",
+        "CONTRIBUTING/index.html": "Contributing",
+        "docs/PROJECT_CHARTER/index.html": "Project charter",
+        "docs/ARCHITECTURE/index.html": "Architecture",
+        "docs/CLEAN_IMPLEMENTATION/index.html": "Clean implementation",
+        "docs/TEST_STRATEGY/index.html": "Test strategy",
+        "docs/PROVENANCE/index.html": "Provenance",
+        "docs/TESTLAB/index.html": "TestLab",
+        "docs/STORE/index.html": "Durable store",
+        "docs/kubernetes-deployment/index.html": "Kubernetes deployment",
+        "docs/measurements/index.html": "Measurements",
+        "docs/operator/EARLY_ACCESS/index.html": "Early Access",
+        "docs/operator/INSTALLATION_AND_HEALTH/index.html": "Installation and health",
+        "docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html": "Diagnostics and capacity",
+        "docs/operations/index.html": "Operations",
+        "docs/operations/pp5-host-maintenance/index.html": "PP.5 host maintenance",
+        "docs/maintainability/architecture-baseline/index.html": "Architecture baseline",
+        "docs/maintainability/governance/index.html": "Governance",
+        "docs/decisions/index.html": "Governed decisions",
+        "docs/documentation/site/index.html": "Site scaffold and checks",
+        "contracts/execution-boundaries/index.html": "Execution boundaries",
+        "contracts/controller-protocol-v1/index.html": "Controller protocol",
+        "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel/index.html": "ADR-0165",
+        "docs/adr/ADR-0166-o3k-iam-and-keystone-compatibility-boundary/index.html": "ADR-0166",
+        "docs/adr/ADR-0167-kubernetes-native-control-plane-deployment/index.html": "ADR-0167",
+        "docs/adr/ADR-0160-service-topology-and-execution-boundaries/index.html": "ADR-0160",
+        "docs/adr/ADR-0173-native-o3k-resource-api-and-resource-model/index.html": "ADR-0173",
+        "docs/adr/ADR-0174-service-manifest-and-resource-provider-controller/index.html": "ADR-0174",
+        "docs/adr/ADR-0181-canonical-location-identity/index.html": "ADR-0181",
+        "docs/adr/ADR-0183-authoritative-metering-and-bounded-usage-aggregation/index.html": "ADR-0183",
+        "docs/adr/ADR-0163-product-profiles-and-deployment-posture/index.html": "ADR-0163",
+        "docs/specs/SPEC-0020-keystone-trust-catalog-and-auth-context/index.html": "SPEC-0020",
+        "docs/specs/SPEC-0021-cross-service-workflows-and-compensation/index.html": "SPEC-0021",
+        "docs/specs/SPEC-0024-product-profiles-and-claims/index.html": "SPEC-0024",
+        "docs/specs/SPEC-0025-rust-rewrite-and-architecture-convergence/index.html": "SPEC-0025",
+        "docs/specs/SPEC-0030-native-o3k-resource-api-v1/index.html": "SPEC-0030",
+        "docs/specs/SPEC-0031-service-extension-controller-v1/index.html": "SPEC-0031",
+        "docs/specs/SPEC-0038-canonical-location-discovery-v1/index.html": "SPEC-0038",
+        "docs/specs/SPEC-0039-edge-to-datacenter-building-block-cloud/index.html": "SPEC-0039",
+        "docs/specs/SPEC-0042-durable-audit-v1/index.html": "SPEC-0042",
+        "docs/specs/SPEC-0043-native-quota-v1/index.html": "SPEC-0043",
+        "docs/specs/SPEC-0046-native-metering-v1/index.html": "SPEC-0046",
     }.items():
-        path = root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
+        write_page(rel, title)
+
+    write_page(
+        HOME_MAP_TARGET,
+        "README",
+        "".join(
+            f'<a href="../{target}">{target}</a>'
+            for target in sorted(REPOSITORY_MAP_REQUIRED_TARGETS)
+        ),
+    )
+    write_page(
+        LLM_DEVELOPMENT_TARGET,
+        "LLM development",
+        '<a href="../../AGENTS/">AGENTS.md</a>'
+        '<a href="../../docs/NORMATIVE_SOURCES/">docs/NORMATIVE_SOURCES.md</a>'
+        "<p>This page is explanatory and defers to the canonical mandatory "
+        "agent contract in AGENTS.md.</p>",
+    )
+    write_page(
+        MAINTAINABILITY_README_TARGET,
+        "Maintainability",
+        '<a href="governance/index.html">governance.md</a>',
+    )
+    for rel, title in {
+        "docs/prompts/index.html": "Prompt inputs",
+        "docs/prompts/p12-iam/index.html": "P12-IAM prompt inputs",
+        "docs/prompts/p14/index.html": "P14 prompt inputs",
+        "docs/prompts/p15/index.html": "P15 prompt inputs",
+    }.items():
         depth = len(pathlib.PurePosixPath(rel).parts) - 1
-        path.write_text(page_html(title, "", depth, ""), encoding="utf-8")
+        prefix = "../" * depth
+        write_page(
+            rel,
+            title,
+            f'<a href="{prefix}AGENTS/">AGENTS.md</a>'
+            f'<a href="{prefix}docs/NORMATIVE_SOURCES/">docs/NORMATIVE_SOURCES.md</a>'
+            "<p>Process/implementation input only; not public standalone "
+            "architecture or LLM export payloads.</p>",
+        )
     for rel in (
         "docs/status/current-state.yaml",
         "compatibility/product-profiles.yaml",
         "compatibility/openstack-targets.yaml",
         "contracts/iac-openstack-profile-v1.yaml",
+        "contracts/core-architecture-boundaries.toml",
+        "contracts/cloud-kernel-actions.yaml",
+        "contracts/service-manifest-v1.schema.json",
+        "contracts/cloud-kernel-services.yaml",
+        "contracts/native-quota-v1.schema.json",
+        "contracts/native-location-discovery-v1.schema.json",
+        "contracts/native-metering-v1.schema.json",
+        "docs/maintainability/baselines/module-production-lines.json",
+        "docs/maintainability/baselines/p13-4/baseline.json",
+        "docs/maintainability/test-script-classification.json",
     ):
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1834,6 +2485,28 @@ def run_self_test() -> int:
             assert old in article, (path, old)
             path.write_text(
                 text[:start] + article.replace(old, new, 1) + text[end:],
+                encoding="utf-8",
+            )
+
+        def mutate_service_row(
+            path: pathlib.Path, label: str, mutator
+        ) -> None:
+            text = path.read_text(encoding="utf-8")
+            row_pattern = re.compile(r"<tr>(.*?)</tr>", re.DOTALL)
+            matches = [
+                match
+                for match in row_pattern.finditer(text)
+                if f"<td>{label}</td>" in match.group(1)
+            ]
+            assert len(matches) == 1, (path, label, len(matches))
+            match = matches[0]
+            cells = re.findall(r"<td>(.*?)</td>", match.group(1), re.DOTALL)
+            assert len(cells) == 4, (path, label, cells)
+            cells = mutator(cells)
+            assert isinstance(cells, list) and len(cells) == 4
+            new_row = "<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>"
+            path.write_text(
+                text[: match.start()] + new_row + text[match.end() :],
                 encoding="utf-8",
             )
 
@@ -2154,6 +2827,208 @@ def run_self_test() -> int:
                 'href="../../../../docs/compatibility/"',
             ),
             "use-o3k journey missing compatibility/contract target(s)",
+        )
+        assert_mutation_fails(
+            "missing-contributor-canonical-target",
+            lambda root: replace_in_article(
+                root / "docs/documentation/journeys/contribute/index.html",
+                'href="../../../../docs/PROJECT_CHARTER/index.html"',
+                'href="../../../../AGENTS/index.html"',
+            ),
+            "contributor journey missing canonical rules/checks/contracts target(s): docs/PROJECT_CHARTER/index.html",
+        )
+        def remove_anchor_from_cell(
+            cells: list[str], cell_index: int, fragment: str
+        ) -> list[str]:
+            pattern = re.compile(
+                r'<a\b[^>]*href="[^"]*'
+                + re.escape(fragment)
+                + r'[^"]*"[^>]*>.*?</a>'
+            )
+            replaced = 0
+            for _ in range(len(pattern.findall(cells[cell_index]))):
+                cells[cell_index], count = pattern.subn("", cells[cell_index], count=1)
+                replaced += count
+            assert replaced >= 1, (cells, cell_index, fragment)
+            return cells
+
+        assert_mutation_fails(
+            "missing-service-developer-invariant-source",
+            lambda root: mutate_service_row(
+                root / "docs/documentation/journeys/build-service/index.html",
+                "Metering / usage",
+                lambda cells: remove_anchor_from_cell(
+                    cells, 2, "contracts/native-metering-v1.schema.json"
+                ),
+            ),
+            "service-developer checklist invariant 'Metering / usage' missing accepted source link(s) in its own row: contracts/native-metering-v1.schema.json",
+        )
+        assert_mutation_fails(
+            "strip-all-source-links-from-service-row",
+            lambda root: mutate_service_row(
+                root / "docs/documentation/journeys/build-service/index.html",
+                "Compensation / reconciliation",
+                lambda cells: [
+                    re.sub(r"<a\b[^>]*>.*?</a>", "", cell, flags=re.DOTALL)
+                    for cell in cells
+                ],
+            ),
+            "service-developer checklist invariant 'Compensation / reconciliation' missing accepted source link(s) in its own row",
+        )
+        assert_mutation_fails(
+            "missing-service-developer-related-source",
+            lambda root: mutate_service_row(
+                root / "docs/documentation/journeys/build-service/index.html",
+                "Compensation / reconciliation",
+                lambda cells: remove_anchor_from_cell(
+                    cells, 3, "SPEC-0021-cross-service-workflows-and-compensation"
+                ),
+            ),
+            "service-developer checklist invariant 'Compensation / reconciliation' missing related proposed/status-unconfirmed source link(s) in its own row",
+        )
+        assert_mutation_fails(
+            "proposed-source-in-service-accepted-column",
+            lambda root: mutate_service_row(
+                root / "docs/documentation/journeys/build-service/index.html",
+                "Operations / idempotency",
+                lambda cells: (
+                    cells[:2]
+                    + [
+                        cells[2]
+                        + " "
+                        + re.search(
+                            r'<a\b[^>]*href="[^"]*SPEC-0021-cross-service-workflows-and-compensation[^"]*"[^>]*>.*?</a>',
+                            cells[3],
+                            re.DOTALL,
+                        ).group(0)
+                    ]
+                    + cells[3:]
+                ),
+            ),
+            "service-developer checklist invariant 'Operations / idempotency' places proposed/status-unconfirmed source(s) in accepted column",
+        )
+        assert_mutation_fails(
+            "missing-service-developer-invariant-label",
+            lambda root: replace_in_article(
+                root / "docs/documentation/journeys/build-service/index.html",
+                "Metering / usage",
+                "Usage only",
+            ),
+            "service-developer journey missing reusable kernel invariant label 'Metering / usage'",
+        )
+        assert_mutation_fails(
+            "service-developer-table-header-mismatch",
+            lambda root: replace_in_article(
+                root / "docs/documentation/journeys/build-service/index.html",
+                "Related proposed or status-unconfirmed source(s)",
+                "Related sources",
+            ),
+            "service-developer checklist table header missing or unexpected",
+        )
+        assert_mutation_fails(
+            "missing-agent-canonical-pointer",
+            lambda root: (
+                replace_in_article(
+                    root / "docs/documentation/journeys/agent/index.html",
+                    'href="../../../../AGENTS/index.html"',
+                    'href="../../../../docs/NORMATIVE_SOURCES/index.html"',
+                ),
+                replace_in_article(
+                    root / "docs/documentation/journeys/agent/index.html",
+                    'href="../../../../AGENTS/"',
+                    'href="../../../../docs/NORMATIVE_SOURCES/"',
+                ),
+            ),
+            "agent journey missing canonical pointer/check/contract target(s): AGENTS/index.html",
+        )
+        assert_mutation_fails(
+            "missing-llm-development-deference-link",
+            lambda root: replace_in_article(
+                root / LLM_DEVELOPMENT_TARGET,
+                'href="../../AGENTS/"',
+                'href="../../docs/NORMATIVE_SOURCES/"',
+            ),
+            "LLM_DEVELOPMENT page missing canonical deference link(s): AGENTS/index.html",
+        )
+        assert_mutation_fails(
+            "missing-llm-development-deference-marker",
+            lambda root: replace_in_article(
+                root / LLM_DEVELOPMENT_TARGET,
+                "defers to",
+                "summarizes",
+            ),
+            "LLM_DEVELOPMENT page missing deference marker 'defers to'",
+        )
+        assert_mutation_fails(
+            "missing-prompt-input-label",
+            lambda root: replace_in_article(
+                root / "docs/prompts/p14/index.html",
+                "Process/implementation input",
+                "Implementation guidance",
+            ),
+            "prompt input page docs/prompts/p14/index.html missing process/implementation input label",
+        )
+        assert_mutation_fails(
+            "missing-prompt-agents-pointer",
+            lambda root: replace_in_article(
+                root / "docs/prompts/p14/index.html",
+                'href="../../../AGENTS/"',
+                'href="../../../docs/NORMATIVE_SOURCES/"',
+            ),
+            "prompt input page docs/prompts/p14/index.html missing canonical pointer link(s): AGENTS/index.html",
+        )
+        assert_mutation_fails(
+            "missing-prompt-normative-sources-pointer",
+            lambda root: replace_in_article(
+                root / "docs/prompts/p14/index.html",
+                'href="../../../docs/NORMATIVE_SOURCES/"',
+                'href="../../../AGENTS/"',
+            ),
+            "prompt input page docs/prompts/p14/index.html missing canonical pointer link(s): docs/NORMATIVE_SOURCES/index.html",
+        )
+        assert_mutation_fails(
+            "published-prompt-body-page",
+            lambda root: (
+                (root / "docs/prompts/p14/P14_0_ARCHITECTURE").mkdir(parents=True),
+                shutil.copyfile(
+                    root / "docs/prompts/p14/index.html",
+                    root / "docs/prompts/p14/P14_0_ARCHITECTURE/index.html",
+                ),
+            ),
+            "unexpected prompt body page published: docs/prompts/p14/P14_0_ARCHITECTURE/index.html",
+        )
+        assert_mutation_fails(
+            "search-index-prompt-body-location",
+            lambda root: (root / "search" / "search_index.json").write_text(
+                '{"config":{},"docs":[{"location":"docs/prompts/p14/P14_0_ARCHITECTURE/","title":"prompt","text":"body"}],"index":{}}\n',
+                encoding="utf-8",
+            ),
+            "offline search index exposes prompt body location: docs/prompts/p14/P14_0_ARCHITECTURE/",
+        )
+        assert_mutation_fails(
+            "invalid-search-index-json",
+            lambda root: (root / "search" / "search_index.json").write_text(
+                "{not-json\n", encoding="utf-8"
+            ),
+            "invalid offline search index",
+        )
+        assert_mutation_fails(
+            "missing-repository-map-discoverability",
+            lambda root: replace_in_article(
+                root / "docs/index.html",
+                'href="../docs/PROVENANCE/index.html"',
+                'href="../docs/NORMATIVE_SOURCES/index.html"',
+            ),
+            "repository documentation map missing discoverability target(s): docs/PROVENANCE/index.html",
+        )
+        assert_mutation_fails(
+            "missing-maintainability-governance-link",
+            lambda root: replace_in_article(
+                root / MAINTAINABILITY_README_TARGET,
+                'href="governance/index.html"',
+                'href="index.html"',
+            ),
+            "maintainability README page missing contents link to docs/maintainability/governance/index.html",
         )
         assert_mutation_fails(
             "concepts-page-without-authority",

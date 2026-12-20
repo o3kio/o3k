@@ -72,6 +72,9 @@ nav:
       - Compatibility profiles: docs/compatibility/README.md
       - Architecture summaries: docs/architecture/O3K_CLOUD_OS_SUMMARY.md
       - Maintainability governance: docs/maintainability/README.md
+      - Provenance record format: docs/PROVENANCE.md
+      - Governed decision records: docs/decisions/README.md
+      - Prompt inputs (process only): docs/prompts/README.md
   - Documentation system:
       - Documentation system planning (DOCS.0): docs/documentation/README.md
       - Site scaffold and checks: docs/documentation/site.md

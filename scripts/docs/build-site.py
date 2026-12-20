@@ -52,6 +52,7 @@ ROOT_FILES = (
     "NOTICE",
 )
 BASE_DIRECTORIES = ("docs", "contracts", "proto", "compatibility", "brand")
+PROMPT_ROOT = "docs/prompts"
 HOME_SOURCE = "docs/documentation/site-home.md"
 ROOT_README = "README.md"
 ROOT_README_STAGED = "repository-README.md"
@@ -299,6 +300,48 @@ def staged_path_for(rel: str, mapping: dict[str, str]) -> str:
     return mapping.get(rel, rel)
 
 
+def is_prompt_landing_source(rel: str) -> bool:
+    """Return True for labeled prompt-set directory landing pages only."""
+    parts = pathlib.PurePosixPath(rel).parts
+    if len(parts) == 3 and parts[:2] == ("docs", "prompts"):
+        return parts[2] == "README.md"
+    if len(parts) == 4 and parts[:2] == ("docs", "prompts"):
+        return parts[3] == "README.md"
+    return False
+
+
+def is_prompt_body_source(rel: str) -> bool:
+    """Return True for Markdown prompt bodies excluded from the static site."""
+    parts = pathlib.PurePosixPath(rel).parts
+    if len(parts) < 3 or parts[:2] != ("docs", "prompts"):
+        return False
+    if not parts[-1].endswith(".md"):
+        return False
+    return not is_prompt_landing_source(rel)
+
+
+def prompt_landing_source_rel(root: pathlib.Path, source_rel: str) -> str:
+    """Map an excluded prompt body to its labeled prompt-set landing page."""
+    parts = pathlib.PurePosixPath(source_rel).parts
+    candidates: list[str] = []
+    if len(parts) >= 4:
+        candidates.append(
+            pathlib.PurePosixPath(*parts[:3], "README.md").as_posix()
+        )
+    candidates.append(f"{PROMPT_ROOT}/README.md")
+    root_resolved = root.resolve()
+    for candidate in candidates:
+        relative = pathlib.PurePosixPath(candidate)
+        symlink_rel = find_symlink_component(root_resolved, relative)
+        if symlink_rel is not None:
+            raise SystemExit(f"Refusing to stage source symlink: {symlink_rel}")
+        if (root_resolved / candidate).is_file():
+            return candidate
+    raise SystemExit(
+        f"Refusing prompt body without labeled landing page: {source_rel}"
+    )
+
+
 def replace_destination(line: str, old: str, new: str) -> str:
     if old == new or old not in line:
         return line
@@ -335,9 +378,14 @@ def rewrite_markdown(
         if resolved is None:
             return None
         target_rel, is_dir = resolved
-        if not rebase_all and target_rel not in mapping:
+        prompt_body = is_prompt_body_source(target_rel)
+        if not rebase_all and target_rel not in mapping and not prompt_body:
             return None
-        staged_target = staged_path_for(target_rel, mapping)
+        staged_target = (
+            prompt_landing_source_rel(root, target_rel)
+            if prompt_body
+            else staged_path_for(target_rel, mapping)
+        )
         has_fragment = "#" in destination
         path_part, hash_mark, fragment = destination.partition("#")
         query_mark = "?"
@@ -828,6 +876,9 @@ def main() -> int:
         def copy_mapped(source_rel: str) -> None:
             source = ensure_safe_source_file(root, source_rel)
             if not source.is_file():
+                return
+            if is_prompt_body_source(source_rel):
+                prompt_landing_source_rel(root, source_rel)
                 return
             staged_rel = staged_path_for(source_rel, mapping)
             if source_rel in copied:

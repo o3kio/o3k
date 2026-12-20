@@ -59,9 +59,11 @@ governed claim state.
   baselines, refactor contract, and guard policy, plus
   [governance](maintainability/governance.md),
   [architecture roles](maintainability/architecture-roles.md),
-  [refactor contract](maintainability/refactor-contract.md), and the
+  [refactor contract](maintainability/refactor-contract.md), the
   [architecture baseline snapshot](maintainability/architecture-baseline.md)
-  (historical generated snapshot, not current claim state).
+  (historical generated snapshot, not current claim state), the
+  [module production-line baseline](maintainability/baselines/module-production-lines.json),
+  and the immutable [P13.4 baseline](maintainability/baselines/p13-4/baseline.json).
 - [Governed decision records](decisions/README.md) — accepted PP.6 technical
   contract approval and architecture/decision packet retained outside the
   historical archive because ADRs, specs, and checks still cite them.
@@ -91,8 +93,9 @@ governed claim state.
   format and required `secrets_included: false` assertion.
 - [Test strategy](TEST_STRATEGY.md), [store](STORE.md),
   [packaging](PACKAGING.md), and [dependencies](DEPENDENCIES.md).
-- [LLM development guidance](LLM_DEVELOPMENT.md) and the repository
-  [agent contract](../AGENTS.md).
+- [LLM development guidance](LLM_DEVELOPMENT.md) (explanatory; defers to the
+  canonical repository [agent contract](../AGENTS.md) and
+  [normative source ownership](NORMATIVE_SOURCES.md)).
 - [Documentation system planning (DOCS.0)](documentation/README.md) —
   non-normative audit, framework decision, and proposed DOCS.1–DOCS.6 drafts
   for issue [#944](https://github.com/o3kio/o3k/issues/944).
@@ -100,8 +103,12 @@ governed claim state.
   deterministic offline MkDocs Material projection, persona journeys,
   dependency review, and CI checks for
   [#1387](https://github.com/o3kio/o3k/issues/1387).
-- [Active authority prompt sets](prompts/) — P12-IAM, P14, and P15 sources
-  referenced by the normative authority map.
+- [Active prompt sets — process/implementation inputs](prompts/README.md) —
+  P12-IAM, P14, and P15 sources referenced by the normative authority map.
+  These are process/implementation inputs, not public standalone architecture
+  or LLM export payloads. The static-site projection publishes only their
+  labeled directory landing pages; prompt body pages are excluded from the
+  built site and search index.
 - [CI tooling notes](ci/) and the
   [tests/scripts classification inventory](maintainability/test-script-classification.json).
 - [Operator-facing runbooks and inventories](operations/).
@@ -144,6 +151,19 @@ governed claim state.
   [DOCS.6 / issue #1392](https://github.com/o3kio/o3k/issues/1392), which owns
   final documentation convergence and consistency of that authority map; it is
   not part of this discoverability-only fix.
+- **Authority-map/status-header inconsistency:** [`docs/NORMATIVE_SOURCES.md`](NORMATIVE_SOURCES.md)
+  currently lists sources such as [`SPEC-0021`](specs/SPEC-0021-cross-service-workflows-and-compensation.md),
+  [`SPEC-0022`](specs/SPEC-0022-service-api-baseline-and-evidence-gates.md), and
+  [`contracts/execution-boundaries.md`](../contracts/execution-boundaries.md) in its
+  authority map even though their own headers declare `Status: Proposed`. This
+  is a pre-existing authority-status conflict: no authority wording or source
+  status is changed here. The [Build a service journey](documentation/journeys/build-service.md)
+  therefore labels these as related proposed sources instead of accepted
+  sources, and records `SPEC-0043` plus `contracts/native-quota-v1.schema.json`
+  as status-unconfirmed. Reconciling the authority map with source status
+  headers remains an explicit bounded follow-up owned by
+  [DOCS.6 / issue #1392](https://github.com/o3kio/o3k/issues/1392); it must not
+  be silently resolved by claiming acceptance.
 - **Missing specification status metadata (D8):**
   [`SPEC-0040`](specs/SPEC-0040-native-resource-action-schemas.md) and
   [`SPEC-0043`](specs/SPEC-0043-native-quota-v1.md) lack a declared `Status:`

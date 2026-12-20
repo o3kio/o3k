@@ -15,6 +15,7 @@ arbitrary modules.
 | `README.md` | This file |
 | `architecture-baseline.md` | Current snapshot of architecture metrics (not the immutable baseline) |
 | `architecture-roles.md` | Current architectural role classification for every crate and binary; unresolved entries are reported intentionally as inventory classification follow-up, not guard failures |
+| [`governance.md`](governance.md) | Governance and branch protection requirements |
 | `refactor-contract.md` | Checklist for verifying refactoring PRs preserve behavior |
 | `test-script-classification.json` | Checked classification of `tests/` and `scripts/` entries as active-CI, evidence-only, or historical |
 

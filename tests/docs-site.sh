@@ -46,6 +46,7 @@ rm -rf target/docs-site target/docs-site-repro target/docs-site-base \
   target/docs-site-base-env-semicolon-slash \
   target/docs-site-hook target/docs-site-negative-link \
   target/docs-site-negative-a11y target/docs-site-negative-symlink \
+  target/docs-site-negative-prompt-body target/docs-site-negative-prompt-search \
   target/docs-site-path-guard target/docs-site-symlink \
   target/docs-site-temp-overlap target/docs-site-genlink-out \
   target/docs-generated-test target/docs-generated-invalid \
@@ -59,6 +60,47 @@ rm -f target/docs-site.sha256 target/docs-site-repro.sha256 \
   --output target/docs-site \
   --digest-manifest target/docs-site.sha256
 "$PYTHON_BIN" scripts/docs/check-site.py --site target/docs-site
+
+# Prompt body pages must be excluded from built HTML and the offline search
+# index, while the four labeled prompt-set directory landing pages remain.
+"$PYTHON_BIN" - <<'PY'
+import json
+import pathlib
+
+site = pathlib.Path("target/docs-site")
+allowed_pages = {
+    "docs/prompts/index.html",
+    "docs/prompts/p12-iam/index.html",
+    "docs/prompts/p14/index.html",
+    "docs/prompts/p15/index.html",
+}
+prompt_pages = {
+    path.relative_to(site).as_posix()
+    for path in (site / "docs" / "prompts").rglob("*.html")
+}
+if prompt_pages != allowed_pages:
+    raise SystemExit(
+        "unexpected built prompt HTML pages: "
+        + ", ".join(sorted(prompt_pages ^ allowed_pages))
+    )
+allowed_bases = {
+    "docs/prompts/",
+    "docs/prompts/p12-iam/",
+    "docs/prompts/p14/",
+    "docs/prompts/p15/",
+}
+search = json.loads((site / "search" / "search_index.json").read_text(encoding="utf-8"))
+locations = {
+    entry.get("location", "").split("#", 1)[0]
+    for entry in search.get("docs", [])
+    if entry.get("location", "").startswith("docs/prompts/")
+}
+if not locations or not locations <= allowed_bases:
+    raise SystemExit(
+        "offline search index exposes unexpected prompt locations: "
+        + ", ".join(sorted(locations - allowed_bases))
+    )
+PY
 
 "$PYTHON_BIN" scripts/docs/build-site.py \
   --output target/docs-site-repro \
@@ -286,6 +328,48 @@ fi
 grep -q "missing responsive viewport" "$TMP_DIR/negative-a11y.log" \
   || fail "seeded a11y/mobile failure did not identify the missing viewport"
 
+# Negative test: a seeded prompt body page in a real built site must fail.
+cp -a target/docs-site target/docs-site-negative-prompt-body
+mkdir -p target/docs-site-negative-prompt-body/docs/prompts/p14/P14_0_ARCHITECTURE
+cp target/docs-site/docs/prompts/p14/index.html \
+  target/docs-site-negative-prompt-body/docs/prompts/p14/P14_0_ARCHITECTURE/index.html
+if "$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-negative-prompt-body \
+  >"$TMP_DIR/negative-prompt-body.log" 2>&1; then
+  fail "built-site checker accepted a seeded prompt body page"
+fi
+grep -q "unexpected prompt body page published: docs/prompts/p14/P14_0_ARCHITECTURE/index.html" \
+  "$TMP_DIR/negative-prompt-body.log" \
+  || fail "seeded prompt body page failure did not identify the prompt page"
+
+# Negative test: a seeded prompt body location in the real offline search
+# index must fail.
+cp -a target/docs-site target/docs-site-negative-prompt-search
+"$PYTHON_BIN" - "$ROOT_DIR/target/docs-site-negative-prompt-search/search/search_index.json" <<'PY'
+import json
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+search = json.loads(path.read_text(encoding="utf-8"))
+search["docs"].append(
+    {
+        "location": "docs/prompts/p14/P14_0_ARCHITECTURE/",
+        "title": "P14 prompt body",
+        "text": "seeded prompt body",
+    }
+)
+path.write_text(json.dumps(search, sort_keys=True), encoding="utf-8")
+PY
+if "$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-negative-prompt-search \
+  >"$TMP_DIR/negative-prompt-search.log" 2>&1; then
+  fail "built-site checker accepted a seeded prompt body search-index location"
+fi
+grep -q "offline search index exposes prompt body location: docs/prompts/p14/P14_0_ARCHITECTURE/" \
+  "$TMP_DIR/negative-prompt-search.log" \
+  || fail "seeded prompt search-index failure did not identify the prompt location"
+
 # Negative test: output outside target/ or a temp dir must be refused without
 # deleting an existing sibling victim directory.
 SIBLING_VICTIM=$(mktemp -d "${ROOT_DIR}/../o3k-docs-site-victim.XXXXXX")
@@ -507,4 +591,4 @@ grep -Fq "Refusing to stage source symlink: scripts/DOCS1_LINKED_DIR_ALIAS" \
   || fail "linked dotdot symlink refusal did not identify scripts/DOCS1_LINKED_DIR_ALIAS"
 rm -f docs/DOCS1_LINKED_PAGE.md
 
-echo "Documentation site build, deterministic, link, a11y/mobile, base-path, hook, repository-tree, generated-dir, and linked-symlink safety tests passed"
+echo "Documentation site build, deterministic, link, a11y/mobile, base-path, hook, prompt-exclusion, repository-tree, generated-dir, and linked-symlink safety tests passed"
