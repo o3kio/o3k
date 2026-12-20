@@ -68,18 +68,29 @@ FORBIDDEN_REMOTE_HOSTS = (
     "algolianet.com",
 )
 RESOURCE_ATTRS = {
-    "script": ("src",),
+    "script": ("src", "href", "xlink:href"),
+    "link": ("imagesrcset",),
     "img": ("src", "srcset"),
     "source": ("src", "srcset"),
     "iframe": ("src",),
+    "frame": ("src",),
+    "body": ("background",),
+    "table": ("background",),
+    "tr": ("background",),
+    "td": ("background",),
+    "th": ("background",),
     "video": ("src", "poster"),
     "audio": ("src",),
     "track": ("src",),
     "embed": ("src",),
     "object": ("data",),
-    "input": ("src",),
+    "input": ("src", "formaction"),
+    "button": ("formaction",),
+    "form": ("action",),
     "image": ("href", "xlink:href"),
     "use": ("href", "xlink:href"),
+    "feimage": ("href", "xlink:href"),
+    "html": ("manifest",),
 }
 EXTERNAL_SCHEMES = {"http", "https", "mailto", "tel", "ftp", "ftps", "data", "javascript"}
 FOCUS_RE = re.compile(r":focus(?:-visible|-within)?\b")
@@ -205,6 +216,17 @@ class PageParser(html.parser.HTMLParser):
             self.in_style = True
         if tag == "meta" and attrs_map.get("name", "").lower() == "viewport":
             self.viewport = attrs_map.get("content", "")
+        if (
+            tag == "meta"
+            and attrs_map.get("http-equiv", "").strip().lower() == "refresh"
+        ):
+            self.parse_errors.append("HTML meta refresh is not allowed")
+        if tag == "base" and "href" in attrs_map:
+            self.parse_errors.append("HTML <base href> is not allowed")
+        if tag == "iframe" and attrs_map.get("srcdoc", "").strip():
+            self.parse_errors.append("HTML <iframe srcdoc> is not allowed")
+        if "ping" in attrs_map and attrs_map["ping"].strip():
+            self.parse_errors.append("HTML ping attribute is not allowed")
         if tag == "img":
             self.images.append(attrs_map)
         if tag == "input" and attrs_map.get("id"):
@@ -225,7 +247,7 @@ class PageParser(html.parser.HTMLParser):
         if tag == "link":
             rel_tokens = set(attrs_map.get("rel", "").lower().split())
             href = attrs_map.get("href")
-            if href is not None and "canonical" not in rel_tokens:
+            if href is not None and rel_tokens != {"canonical"}:
                 self.resources.append(ResourceRef(tag, "href", href))
         for attr in RESOURCE_ATTRS.get(tag, ()):
             if attrs_map.get(attr) is not None:
@@ -1278,7 +1300,7 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
                     )
         for resource in page.resources:
             values = [resource.value]
-            if resource.attr == "srcset":
+            if resource.attr in {"srcset", "imagesrcset"}:
                 values = parse_srcset(resource.value)
             for value in values:
                 value = value.strip()
@@ -2060,6 +2082,142 @@ def run_self_test() -> int:
                 ),
                 "remote resource reference in <img srcset>",
             )
+        resource_surface_mutations = (
+            (
+                "link-canonical-stylesheet-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</head>",
+                    '<link rel="canonical stylesheet" '
+                    'href="https://example.com/evil.css"></head>',
+                ),
+                "remote resource reference in <link href>",
+            ),
+            (
+                "link-canonical-preload-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</head>",
+                    '<link rel="canonical preload" as="image" '
+                    'href="https://example.com/evil.png"></head>',
+                ),
+                "remote resource reference in <link href>",
+            ),
+            (
+                "base-href-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</head>",
+                    '<base href="https://example.com/"></head>',
+                ),
+                "HTML <base href> is not allowed",
+            ),
+            (
+                "link-imagesrcset-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</head>",
+                    '<link rel="preload" as="image" '
+                    'imagesrcset="https://example.com/evil.png 1x" '
+                    'imagesizes="100vw"></head>',
+                ),
+                "remote resource reference in <link imagesrcset>",
+            ),
+            (
+                "iframe-srcdoc-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<iframe srcdoc="&lt;img src=&quot;https://example.com/evil.png&quot;&gt;">'
+                    "</iframe></main>",
+                ),
+                "HTML <iframe srcdoc> is not allowed",
+            ),
+            (
+                "meta-refresh-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</head>",
+                    '<meta http-equiv="refresh" content="0;url=https://example.com/evil">'
+                    "</head>",
+                ),
+                "HTML meta refresh is not allowed",
+            ),
+            (
+                "form-action-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<form action="https://example.com/submit"></form></main>',
+                ),
+                "remote resource reference in <form action>",
+            ),
+            (
+                "button-formaction-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<button formaction="https://example.com/submit">go</button></main>',
+                ),
+                "remote resource reference in <button formaction>",
+            ),
+            (
+                "input-formaction-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<input type="submit" formaction="https://example.com/submit"></main>',
+                ),
+                "remote resource reference in <input formaction>",
+            ),
+            (
+                "object-data-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<object data="https://example.com/evil.swf"></object></main>',
+                ),
+                "remote resource reference in <object data>",
+            ),
+            (
+                "embed-src-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<embed src="https://example.com/evil.swf"></main>',
+                ),
+                "remote resource reference in <embed src>",
+            ),
+            (
+                "video-poster-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<video poster="https://example.com/evil.png"></video></main>',
+                ),
+                "remote resource reference in <video poster>",
+            ),
+            (
+                "anchor-ping-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<a href="AGENTS/" ping="https://example.com/ping">agents</a></main>',
+                ),
+                "HTML ping attribute is not allowed",
+            ),
+            (
+                "body-background-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "<body>",
+                    '<body background="https://example.com/evil.png">',
+                ),
+                "remote resource reference in <body background>",
+            ),
+        )
+        for label, mutation, expected in resource_surface_mutations:
+            assert_mutation_fails(label, mutation, expected)
         duplicate_attribute_mutations = (
             (
                 "duplicate-src-attribute",
