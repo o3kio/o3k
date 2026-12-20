@@ -1,5 +1,11 @@
 # P12-IAM Prompt Set
 
+> **Process/implementation inputs only:** these prompts are
+> process/implementation inputs, not public standalone architecture or LLM
+> export payloads. Canonical authority remains [`AGENTS.md`](../../../AGENTS.md)
+> and [`docs/NORMATIVE_SOURCES.md`](../../NORMATIVE_SOURCES.md); accepted
+> ADRs, specs, and contracts own architecture rules.
+
 This directory is the implementation source for the **P12-IAM — Production IAM, OIDC Federation & Console Identity** convergence round.
 
 ## Execution prerequisite

@@ -87,18 +87,26 @@ in [Review authority](journeys/review.md) (also the contract-review fallback
 for compatibility users); and LLM/coding agents in
 [Agent / LLM](journeys/agent.md).
 
-These journey pages are DOCS.1 scaffold navigation routes. They link to
-existing authority sources and explicitly mark placeholders; content
-convergence belongs to DOCS.2–DOCS.6. DOCS.2 adds the explanatory
+These journey pages are bounded navigation and task-pointer routes. They link
+to existing authority sources and explicitly mark remaining placeholders;
+content convergence belongs to DOCS.2–DOCS.6. DOCS.2 adds the explanatory
 [concepts and architecture journey](../concepts/README.md) to site navigation,
 the site home, the repository map, and the Reviewer journey, together with the
-non-normative [specification index](../specs/index.md). The Reviewer journey
-reaches authority and governed claim state in bounded steps, while API/
-Terraform/OpenStack compatibility users retain the [Use O3K](journeys/use-o3k.md)
-primary entry and can reach the Reviewer/contracts path and compatibility
-manifests without duplication. The home page also carries the
-normative/governance/explanatory/evidence/historical source legend and links
-directly to [`AGENTS.md`](../../AGENTS.md) and
+non-normative [specification index](../specs/index.md). DOCS.4 makes
+[Contribute](journeys/contribute.md) and
+[Build a service](journeys/build-service.md) task-oriented pointer journeys
+and makes [Agent / LLM](journeys/agent.md) a canonical-pointer route to
+[`AGENTS.md`](../../AGENTS.md) and
+[`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md), while
+[`docs/LLM_DEVELOPMENT.md`](../LLM_DEVELOPMENT.md) remains explanatory and
+defers to them. Active [prompt sets](../prompts/README.md) are labeled
+process/implementation inputs rather than public standalone architecture or
+LLM export payloads. The Reviewer journey reaches authority and governed claim
+state in bounded steps, while API/Terraform/OpenStack compatibility users
+retain the [Use O3K](journeys/use-o3k.md) primary entry and can reach the
+Reviewer/contracts path and compatibility manifests without duplication. The
+home page also carries the normative/governance/explanatory/evidence/historical
+source legend and links directly to [`AGENTS.md`](../../AGENTS.md) and
 [`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md). Navigation never
 promotes an explanatory page or generated projection to authority.
 
@@ -219,9 +227,21 @@ built site:
   the Reviewer journey links authority, specification index, concepts, and
   governed claim state (product profiles and current state), and the Use O3K
   journey links the Reviewer fallback, compatibility/contract boundaries, and
-  governed claim state. These home/journey/concept content assertions are
-  scoped to the built `<article>` element, so links in the global theme
-  navigation cannot satisfy them.
+  governed claim state;
+- the Contributor journey links canonical mandatory-reading, authority,
+  test/check, maintainability/tests-classification, provenance, and local
+  TestLab/SQLite versus EA/PostgreSQL runbook targets; the Service-developer
+  journey links accepted ADR-0165/0166/0167/0160 sources, contracts/specs, and
+  every reusable kernel invariant to its accepted source; the Agent / LLM
+  journey links canonical agent/authority pointers and required checks;
+  `docs/LLM_DEVELOPMENT` links and explicitly defers to
+  `AGENTS.md`/`docs/NORMATIVE_SOURCES.md`; prompt directory pages carry the
+  process/implementation-input and no-LLM-export labels with canonical
+  pointers; and the repository map plus maintainability README expose the
+  required provenance, deployment, measurements, governance/baseline, prompt,
+  decision, and `governance.md` links. These home/journey/concept/page content
+  assertions are scoped to the built `<article>` element, so links in the
+  global theme navigation cannot satisfy them.
 
 The checker has a `--self-test` with negative fixtures for a seeded broken
 link, broken anchor, missing alt/skip-link/landmark/viewport, insufficient
@@ -239,7 +259,11 @@ legacy `thead`/`tbody`/`tfoot` background attributes, SVG presentation URL
 attributes and gradient/pattern `href` references, malformed base paths,
 missing persona journey/links, missing concepts/specification-index home
 links, missing concepts pages, missing reviewer claim-state or use-O3K
-compatibility/reviewer links, and concepts pages without authority/claim-state
+compatibility/reviewer links, missing contributor/service-developer/agent
+journey canonical targets or service-developer invariant source/label links,
+missing LLM-development deference link/marker, missing prompt-input label or
+canonical pointer, missing repository-map discoverability or maintainability
+`governance.md` links, and concepts pages without authority/claim-state
 links; positive self-tests cover root-relative local CSS
 URLs/imports, uppercase/lowercase `data:` URLs, HTML root-relative links inside
 the configured base path, cross-file local custom properties, comment-delimited

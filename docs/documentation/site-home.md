@@ -46,10 +46,11 @@ described in [DOCS.0 planning](README.md).
 
 The six bounded journeys below are the site navigation entrypoints. They cover
 all required functional personas mapped in the
-[documentation audit](audit.md) and route to existing authority or clearly
-marked scaffold placeholders. The [concepts and architecture journey](../concepts/README.md)
-below supplies the DOCS.2 human concepts route; remaining task content
-convergence belongs to DOCS.3–DOCS.6.
+[documentation audit](audit.md) and route to existing authority or bounded
+journey pages. The [concepts and architecture journey](../concepts/README.md)
+below supplies the DOCS.2 human concepts route; contributor,
+service-developer, and agent/LLM pointer journeys are task-oriented in DOCS.4,
+while operator/tenant task content and final convergence remain DOCS.3–DOCS.6.
 
 | Persona journey | Functional personas | Start here |
 |---|---|---|
@@ -90,6 +91,28 @@ authority:
   [IaC compatibility contract](../../contracts/iac-openstack-profile-v1.yaml).
   Contract-review questions use the [Review authority journey](journeys/review.md)
   and [contract governance](../contracts/README.md).
+- **Contributor:** docs home -> [Contribute journey](journeys/contribute.md) ->
+  mandatory reading and authority order in [`AGENTS.md`](../../AGENTS.md) and
+  [normative source ownership](../NORMATIVE_SOURCES.md) -> owning ADR/SPEC/contract,
+  test strategy, required checks, provenance/clean-implementation obligations,
+  and the local TestLab/SQLite versus EA/PostgreSQL guidance and existing
+  operator runbooks.
+- **Service developer:** docs home -> [Build a service journey](journeys/build-service.md)
+  -> [Cloud Kernel reuse invariants](../concepts/cloud-kernel-reuse-invariants.md)
+  and the accepted kernel sources
+  ([ADR-0165](../adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel.md),
+  [ADR-0166](../adr/ADR-0166-o3k-iam-and-keystone-compatibility-boundary.md),
+  [ADR-0167](../adr/ADR-0167-kubernetes-native-control-plane-deployment.md),
+  [ADR-0160](../adr/ADR-0160-service-topology-and-execution-boundaries.md))
+  and public contracts/specs -> profile evidence, required checks, and
+  local TestLab/SQLite versus EA/PostgreSQL path.
+- **Agent / LLM / coding agent:** docs home -> [Agent / LLM journey](journeys/agent.md)
+  -> canonical [`AGENTS.md`](../../AGENTS.md) and
+  [normative source ownership](../NORMATIVE_SOURCES.md) -> explanatory
+  [LLM development guidance](../LLM_DEVELOPMENT.md) (defers to canonical
+  sources) -> owning sources and required checks. Active
+  [prompt sets](../prompts/README.md) are process/implementation inputs, not
+  public standalone architecture or LLM export payloads.
 
 ## Repository and site references
 
@@ -99,6 +122,10 @@ authority:
 - [Specification collection index](../specs/index.md)
 - [Current state and claim records](../status/current-state.yaml)
 - [Product profiles](../../compatibility/product-profiles.yaml)
+- [Kubernetes single-controller deployment guide](../kubernetes-deployment.md)
+- [Recorded TestLab measurements](../measurements.md)
+- [Provenance record format](../PROVENANCE.md)
+- [Maintainability governance](../maintainability/README.md)
 - [Site scaffold, build, and CI checks](site.md)
 - [Site dependency and supply-chain review](site-dependencies.md)
 - [Documentation framework decision](framework-decision.md)

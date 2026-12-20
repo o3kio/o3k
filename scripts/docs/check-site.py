@@ -17,8 +17,14 @@ Python standard library. It checks:
   labels/authority legend are present;
 - the concepts pages and reviewer/use-O3K journeys provide bounded links to
   authority, governed claim state, and compatibility/contract boundaries;
-  home/journey/concept content assertions are scoped to the built `<article>`
-  element so global theme navigation cannot satisfy them.
+- contributor, service-developer, and agent journeys link their canonical
+  rules/checks/contracts; every service-developer reuse invariant has its
+  accepted source links; LLM development guidance explicitly defers to
+  AGENTS.md/NORMATIVE_SOURCES.md; prompt directory pages are labeled
+  process/implementation inputs excluding LLM export; the repository map and
+  maintainability README expose required discoverability links;
+  home/journey/concept/page content assertions are scoped to the built
+  `<article>` element so global theme navigation cannot satisfy them.
 
 Usage:
     python3 scripts/docs/check-site.py --site target/docs-site [--base-path /]
@@ -59,6 +65,9 @@ REQUIRED_CONCEPTS = {
 CONCEPTS_LANDING_TARGET = "docs/concepts/index.html"
 REVIEW_JOURNEY_TARGET = "docs/documentation/journeys/review/index.html"
 USE_O3K_JOURNEY_TARGET = "docs/documentation/journeys/use-o3k/index.html"
+CONTRIBUTE_JOURNEY_TARGET = "docs/documentation/journeys/contribute/index.html"
+BUILD_SERVICE_JOURNEY_TARGET = "docs/documentation/journeys/build-service/index.html"
+AGENT_JOURNEY_TARGET = "docs/documentation/journeys/agent/index.html"
 AUTHORITY_TARGETS = {"AGENTS/index.html", "docs/NORMATIVE_SOURCES/index.html"}
 CLAIM_STATE_TARGETS = {
     "docs/status/current-state.yaml",
@@ -72,6 +81,165 @@ COMPATIBILITY_TARGETS = {
 }
 SPEC_INDEX_TARGET = "docs/specs/index.html"
 HOME_MAP_TARGET = "docs/index.html"
+LLM_DEVELOPMENT_TARGET = "docs/LLM_DEVELOPMENT/index.html"
+MAINTAINABILITY_README_TARGET = "docs/maintainability/index.html"
+MAINTAINABILITY_GOVERNANCE_TARGET = "docs/maintainability/governance/index.html"
+PROMPT_DIRECTORY_TARGETS = {
+    "docs/prompts/index.html",
+    "docs/prompts/p12-iam/index.html",
+    "docs/prompts/p14/index.html",
+    "docs/prompts/p15/index.html",
+}
+CONTRIBUTOR_REQUIRED_TARGETS = {
+    "AGENTS/index.html",
+    "docs/NORMATIVE_SOURCES/index.html",
+    "docs/PROJECT_CHARTER/index.html",
+    "docs/ARCHITECTURE/index.html",
+    "docs/CLEAN_IMPLEMENTATION/index.html",
+    "docs/TEST_STRATEGY/index.html",
+    "docs/PROVENANCE/index.html",
+    "CONTRIBUTING/index.html",
+    "docs/adr/index.html",
+    "docs/specs/index.html",
+    "docs/contracts/index.html",
+    "docs/maintainability/index.html",
+    "docs/maintainability/governance/index.html",
+    "docs/maintainability/baselines/module-production-lines.json",
+    "docs/maintainability/baselines/p13-4/baseline.json",
+    "docs/maintainability/test-script-classification.json",
+    "docs/TESTLAB/index.html",
+    "docs/STORE/index.html",
+    "docs/operator/EARLY_ACCESS/index.html",
+    "docs/operator/INSTALLATION_AND_HEALTH/index.html",
+    "docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html",
+    "docs/operations/index.html",
+    "docs/operations/pp5-host-maintenance/index.html",
+    "docs/kubernetes-deployment/index.html",
+    "docs/measurements/index.html",
+    "docs/decisions/index.html",
+}
+SERVICE_DEVELOPER_REQUIRED_TARGETS = {
+    "AGENTS/index.html",
+    "docs/NORMATIVE_SOURCES/index.html",
+    "docs/adr/index.html",
+    "docs/specs/index.html",
+    "docs/contracts/index.html",
+    "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel/index.html",
+    "docs/adr/ADR-0166-o3k-iam-and-keystone-compatibility-boundary/index.html",
+    "docs/adr/ADR-0167-kubernetes-native-control-plane-deployment/index.html",
+    "docs/adr/ADR-0160-service-topology-and-execution-boundaries/index.html",
+    "contracts/core-architecture-boundaries.toml",
+    "contracts/execution-boundaries/index.html",
+    "contracts/cloud-kernel-actions.yaml",
+    "contracts/service-manifest-v1.schema.json",
+    "contracts/cloud-kernel-services.yaml",
+    "docs/concepts/cloud-kernel-reuse-invariants/index.html",
+    "docs/TEST_STRATEGY/index.html",
+    "docs/CLEAN_IMPLEMENTATION/index.html",
+    "docs/PROVENANCE/index.html",
+    "docs/TESTLAB/index.html",
+    "docs/STORE/index.html",
+    "docs/operator/EARLY_ACCESS/index.html",
+    "docs/operator/INSTALLATION_AND_HEALTH/index.html",
+    "docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html",
+    "docs/operations/index.html",
+    "docs/kubernetes-deployment/index.html",
+    "docs/maintainability/test-script-classification.json",
+}
+SERVICE_DEVELOPER_INVARIANTS = {
+    "IAM / auth context": (
+        "docs/adr/ADR-0166-o3k-iam-and-keystone-compatibility-boundary/index.html",
+        "docs/specs/SPEC-0020-keystone-trust-catalog-and-auth-context/index.html",
+    ),
+    "Authorization": (
+        "docs/adr/ADR-0166-o3k-iam-and-keystone-compatibility-boundary/index.html",
+        "contracts/cloud-kernel-actions.yaml",
+    ),
+    "Ownership": (
+        "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel/index.html",
+        "docs/adr/ADR-0173-native-o3k-resource-api-and-resource-model/index.html",
+        "docs/specs/SPEC-0030-native-o3k-resource-api-v1/index.html",
+    ),
+    "Operations / idempotency": (
+        "docs/adr/ADR-0160-service-topology-and-execution-boundaries/index.html",
+        "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel/index.html",
+        "docs/specs/SPEC-0021-cross-service-workflows-and-compensation/index.html",
+        "contracts/execution-boundaries/index.html",
+    ),
+    "Compensation / reconciliation": (
+        "docs/adr/ADR-0160-service-topology-and-execution-boundaries/index.html",
+        "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel/index.html",
+        "docs/specs/SPEC-0021-cross-service-workflows-and-compensation/index.html",
+    ),
+    "Quota / limit": (
+        "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel/index.html",
+        "docs/specs/SPEC-0043-native-quota-v1/index.html",
+        "contracts/native-quota-v1.schema.json",
+    ),
+    "Audit / event": (
+        "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel/index.html",
+        "docs/specs/SPEC-0042-durable-audit-v1/index.html",
+    ),
+    "Service registry": (
+        "docs/adr/ADR-0174-service-manifest-and-resource-provider-controller/index.html",
+        "docs/specs/SPEC-0031-service-extension-controller-v1/index.html",
+        "contracts/service-manifest-v1.schema.json",
+        "contracts/controller-protocol-v1/index.html",
+        "contracts/cloud-kernel-services.yaml",
+    ),
+    "Metering / usage": (
+        "docs/adr/ADR-0183-authoritative-metering-and-bounded-usage-aggregation/index.html",
+        "docs/specs/SPEC-0046-native-metering-v1/index.html",
+        "contracts/native-metering-v1.schema.json",
+    ),
+    "Location / region / AZ": (
+        "docs/adr/ADR-0181-canonical-location-identity/index.html",
+        "docs/specs/SPEC-0038-canonical-location-discovery-v1/index.html",
+        "docs/specs/SPEC-0039-edge-to-datacenter-building-block-cloud/index.html",
+        "contracts/native-location-discovery-v1.schema.json",
+    ),
+    "Contract-first provider boundary": (
+        "docs/adr/ADR-0160-service-topology-and-execution-boundaries/index.html",
+        "docs/specs/SPEC-0025-rust-rewrite-and-architecture-convergence/index.html",
+        "contracts/execution-boundaries/index.html",
+        "contracts/core-architecture-boundaries.toml",
+    ),
+    "Profile / evidence discipline": (
+        "docs/adr/ADR-0163-product-profiles-and-deployment-posture/index.html",
+        "docs/specs/SPEC-0024-product-profiles-and-claims/index.html",
+        "compatibility/product-profiles.yaml",
+        "docs/status/current-state.yaml",
+    ),
+}
+AGENT_REQUIRED_TARGETS = {
+    "AGENTS/index.html",
+    "docs/NORMATIVE_SOURCES/index.html",
+    "docs/LLM_DEVELOPMENT/index.html",
+    "CONTRIBUTING/index.html",
+    "docs/index.html",
+    "docs/TEST_STRATEGY/index.html",
+    "docs/CLEAN_IMPLEMENTATION/index.html",
+    "docs/PROVENANCE/index.html",
+    "docs/adr/index.html",
+    "docs/specs/index.html",
+    "docs/contracts/index.html",
+    "docs/maintainability/index.html",
+    "docs/maintainability/governance/index.html",
+    "docs/prompts/index.html",
+    "docs/documentation/site/index.html",
+}
+REPOSITORY_MAP_REQUIRED_TARGETS = {
+    "docs/PROVENANCE/index.html",
+    "docs/kubernetes-deployment/index.html",
+    "docs/measurements/index.html",
+    "docs/maintainability/index.html",
+    "docs/maintainability/governance/index.html",
+    "docs/maintainability/architecture-baseline/index.html",
+    "docs/maintainability/baselines/module-production-lines.json",
+    "docs/maintainability/baselines/p13-4/baseline.json",
+    "docs/decisions/index.html",
+    "docs/prompts/index.html",
+}
 REQUIRED_PERSONAS = (
     "operator / admin",
     "deployer / sre",
@@ -1575,6 +1743,96 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
                     "use-o3k journey missing governed claim-state link(s): "
                     + ", ".join(sorted(CLAIM_STATE_TARGETS - journey_targets))
                 )
+        if journey_rel == CONTRIBUTE_JOURNEY_TARGET:
+            missing = sorted(CONTRIBUTOR_REQUIRED_TARGETS - journey_targets)
+            if missing:
+                errors.append(
+                    "contributor journey missing canonical rules/checks/contracts target(s): "
+                    + ", ".join(missing)
+                )
+        if journey_rel == BUILD_SERVICE_JOURNEY_TARGET:
+            missing = sorted(SERVICE_DEVELOPER_REQUIRED_TARGETS - journey_targets)
+            if missing:
+                errors.append(
+                    "service-developer journey missing canonical rules/checks/contracts target(s): "
+                    + ", ".join(missing)
+                )
+            journey_text = re.sub(r"\s+", " ", journey_page.content_text).lower()
+            for invariant, sources in sorted(SERVICE_DEVELOPER_INVARIANTS.items()):
+                if invariant.lower() not in journey_text:
+                    errors.append(
+                        f"service-developer journey missing reusable kernel invariant label '{invariant}'"
+                    )
+                missing_sources = sorted(set(sources) - journey_targets)
+                if missing_sources:
+                    errors.append(
+                        f"service-developer checklist invariant '{invariant}' missing accepted source link(s): "
+                        + ", ".join(missing_sources)
+                    )
+        if journey_rel == AGENT_JOURNEY_TARGET:
+            missing = sorted(AGENT_REQUIRED_TARGETS - journey_targets)
+            if missing:
+                errors.append(
+                    "agent journey missing canonical pointer/check/contract target(s): "
+                    + ", ".join(missing)
+                )
+    llm_page = pages_by_rel.get(LLM_DEVELOPMENT_TARGET)
+    if llm_page is None:
+        errors.append(f"missing LLM development guidance page {LLM_DEVELOPMENT_TARGET}")
+    else:
+        llm_targets = resolved_content_targets(llm_page)
+        missing_authority = sorted(AUTHORITY_TARGETS - llm_targets)
+        if missing_authority:
+            errors.append(
+                "LLM_DEVELOPMENT page missing canonical deference link(s): "
+                + ", ".join(missing_authority)
+            )
+        llm_text = re.sub(r"\s+", " ", llm_page.content_text).lower()
+        for marker in ("canonical mandatory agent contract", "defers to"):
+            if marker not in llm_text:
+                errors.append(
+                    f"LLM_DEVELOPMENT page missing deference marker '{marker}'"
+                )
+    for prompt_rel in sorted(PROMPT_DIRECTORY_TARGETS):
+        prompt_page = pages_by_rel.get(prompt_rel)
+        if prompt_page is None:
+            errors.append(f"missing prompt input page {prompt_rel}")
+            continue
+        prompt_targets = resolved_content_targets(prompt_page)
+        prompt_text = re.sub(r"\s+", " ", prompt_page.content_text).lower()
+        if "process/implementation input" not in prompt_text:
+            errors.append(
+                f"prompt input page {prompt_rel} missing process/implementation input label"
+            )
+        if "llm export" not in prompt_text:
+            errors.append(
+                f"prompt input page {prompt_rel} missing LLM export exclusion label"
+            )
+        if not prompt_targets.intersection(AUTHORITY_TARGETS):
+            errors.append(
+                f"prompt input page {prompt_rel} missing canonical AGENTS/NORMATIVE_SOURCES pointer"
+            )
+    repository_map_page = pages_by_rel.get(HOME_MAP_TARGET)
+    if repository_map_page is not None:
+        map_targets = resolved_content_targets(repository_map_page)
+        missing_map_targets = sorted(REPOSITORY_MAP_REQUIRED_TARGETS - map_targets)
+        if missing_map_targets:
+            errors.append(
+                "repository documentation map missing discoverability target(s): "
+                + ", ".join(missing_map_targets)
+            )
+    maintainability_page = pages_by_rel.get(MAINTAINABILITY_README_TARGET)
+    if maintainability_page is None:
+        errors.append(
+            f"missing maintainability README page {MAINTAINABILITY_README_TARGET}"
+        )
+    elif MAINTAINABILITY_GOVERNANCE_TARGET not in resolved_content_targets(
+        maintainability_page
+    ):
+        errors.append(
+            "maintainability README page missing contents link to "
+            + MAINTAINABILITY_GOVERNANCE_TARGET
+        )
     for concept_rel in sorted(REQUIRED_CONCEPTS):
         concept_page = pages_by_rel.get(concept_rel)
         if concept_page is None:
@@ -1749,6 +2007,25 @@ def write_fixture(root: pathlib.Path) -> None:
                 f'<a href="{prefix}compatibility/openstack-targets.yaml">targets</a>'
                 f'<a href="{prefix}contracts/iac-openstack-profile-v1.yaml">iac</a>'
             )
+        elif rel == CONTRIBUTE_JOURNEY_TARGET:
+            content += "".join(
+                f'<a href="{prefix}{target}">{target}</a>'
+                for target in sorted(CONTRIBUTOR_REQUIRED_TARGETS)
+            )
+        elif rel == BUILD_SERVICE_JOURNEY_TARGET:
+            service_targets = set(SERVICE_DEVELOPER_REQUIRED_TARGETS)
+            for sources in SERVICE_DEVELOPER_INVARIANTS.values():
+                service_targets.update(sources)
+            content += "".join(
+                f'<a href="{prefix}{target}">{target}</a>'
+                for target in sorted(service_targets)
+            )
+            content += "<p>" + "; ".join(SERVICE_DEVELOPER_INVARIANTS) + "</p>"
+        elif rel == AGENT_JOURNEY_TARGET:
+            content += "".join(
+                f'<a href="{prefix}{target}">{target}</a>'
+                for target in sorted(AGENT_REQUIRED_TARGETS)
+            )
         path.write_text(page_html(title, content, depth, ""), encoding="utf-8")
     for rel, title in concept_pages.items():
         path = root / rel
@@ -1770,24 +2047,116 @@ def write_fixture(root: pathlib.Path) -> None:
         else:
             content = f'<a href="{prefix}docs/NORMATIVE_SOURCES/">NORMATIVE_SOURCES</a>'
         path.write_text(page_html(title, content, depth, ""), encoding="utf-8")
+
+    def write_page(rel: str, title: str, content: str = "") -> None:
+        depth = len(pathlib.PurePosixPath(rel).parts) - 1
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(page_html(title, content, depth, ""), encoding="utf-8")
+
     for rel, title in {
         "AGENTS/index.html": "AGENTS",
         "docs/NORMATIVE_SOURCES/index.html": "NORMATIVE_SOURCES",
-        "docs/index.html": "README",
         "docs/adr/index.html": "ADR index",
         "docs/specs/index.html": "Specification collection index",
         "docs/contracts/index.html": "Contract governance",
         "docs/compatibility/index.html": "Compatibility profiles",
+        "CONTRIBUTING/index.html": "Contributing",
+        "docs/PROJECT_CHARTER/index.html": "Project charter",
+        "docs/ARCHITECTURE/index.html": "Architecture",
+        "docs/CLEAN_IMPLEMENTATION/index.html": "Clean implementation",
+        "docs/TEST_STRATEGY/index.html": "Test strategy",
+        "docs/PROVENANCE/index.html": "Provenance",
+        "docs/TESTLAB/index.html": "TestLab",
+        "docs/STORE/index.html": "Durable store",
+        "docs/kubernetes-deployment/index.html": "Kubernetes deployment",
+        "docs/measurements/index.html": "Measurements",
+        "docs/operator/EARLY_ACCESS/index.html": "Early Access",
+        "docs/operator/INSTALLATION_AND_HEALTH/index.html": "Installation and health",
+        "docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html": "Diagnostics and capacity",
+        "docs/operations/index.html": "Operations",
+        "docs/operations/pp5-host-maintenance/index.html": "PP.5 host maintenance",
+        "docs/maintainability/architecture-baseline/index.html": "Architecture baseline",
+        "docs/maintainability/governance/index.html": "Governance",
+        "docs/decisions/index.html": "Governed decisions",
+        "docs/documentation/site/index.html": "Site scaffold and checks",
+        "contracts/execution-boundaries/index.html": "Execution boundaries",
+        "contracts/controller-protocol-v1/index.html": "Controller protocol",
+        "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel/index.html": "ADR-0165",
+        "docs/adr/ADR-0166-o3k-iam-and-keystone-compatibility-boundary/index.html": "ADR-0166",
+        "docs/adr/ADR-0167-kubernetes-native-control-plane-deployment/index.html": "ADR-0167",
+        "docs/adr/ADR-0160-service-topology-and-execution-boundaries/index.html": "ADR-0160",
+        "docs/adr/ADR-0173-native-o3k-resource-api-and-resource-model/index.html": "ADR-0173",
+        "docs/adr/ADR-0174-service-manifest-and-resource-provider-controller/index.html": "ADR-0174",
+        "docs/adr/ADR-0181-canonical-location-identity/index.html": "ADR-0181",
+        "docs/adr/ADR-0183-authoritative-metering-and-bounded-usage-aggregation/index.html": "ADR-0183",
+        "docs/adr/ADR-0163-product-profiles-and-deployment-posture/index.html": "ADR-0163",
+        "docs/specs/SPEC-0020-keystone-trust-catalog-and-auth-context/index.html": "SPEC-0020",
+        "docs/specs/SPEC-0021-cross-service-workflows-and-compensation/index.html": "SPEC-0021",
+        "docs/specs/SPEC-0024-product-profiles-and-claims/index.html": "SPEC-0024",
+        "docs/specs/SPEC-0025-rust-rewrite-and-architecture-convergence/index.html": "SPEC-0025",
+        "docs/specs/SPEC-0030-native-o3k-resource-api-v1/index.html": "SPEC-0030",
+        "docs/specs/SPEC-0031-service-extension-controller-v1/index.html": "SPEC-0031",
+        "docs/specs/SPEC-0038-canonical-location-discovery-v1/index.html": "SPEC-0038",
+        "docs/specs/SPEC-0039-edge-to-datacenter-building-block-cloud/index.html": "SPEC-0039",
+        "docs/specs/SPEC-0042-durable-audit-v1/index.html": "SPEC-0042",
+        "docs/specs/SPEC-0043-native-quota-v1/index.html": "SPEC-0043",
+        "docs/specs/SPEC-0046-native-metering-v1/index.html": "SPEC-0046",
     }.items():
-        path = root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
+        write_page(rel, title)
+
+    write_page(
+        HOME_MAP_TARGET,
+        "README",
+        "".join(
+            f'<a href="../{target}">{target}</a>'
+            for target in sorted(REPOSITORY_MAP_REQUIRED_TARGETS)
+        ),
+    )
+    write_page(
+        LLM_DEVELOPMENT_TARGET,
+        "LLM development",
+        '<a href="../../AGENTS/">AGENTS.md</a>'
+        '<a href="../../docs/NORMATIVE_SOURCES/">docs/NORMATIVE_SOURCES.md</a>'
+        "<p>This page is explanatory and defers to the canonical mandatory "
+        "agent contract in AGENTS.md.</p>",
+    )
+    write_page(
+        MAINTAINABILITY_README_TARGET,
+        "Maintainability",
+        '<a href="governance/index.html">governance.md</a>',
+    )
+    for rel, title in {
+        "docs/prompts/index.html": "Prompt inputs",
+        "docs/prompts/p12-iam/index.html": "P12-IAM prompt inputs",
+        "docs/prompts/p14/index.html": "P14 prompt inputs",
+        "docs/prompts/p15/index.html": "P15 prompt inputs",
+    }.items():
         depth = len(pathlib.PurePosixPath(rel).parts) - 1
-        path.write_text(page_html(title, "", depth, ""), encoding="utf-8")
+        prefix = "../" * depth
+        write_page(
+            rel,
+            title,
+            f'<a href="{prefix}AGENTS/">AGENTS.md</a>'
+            f'<a href="{prefix}docs/NORMATIVE_SOURCES/">docs/NORMATIVE_SOURCES.md</a>'
+            "<p>Process/implementation input only; not public standalone "
+            "architecture or LLM export payloads.</p>",
+        )
     for rel in (
         "docs/status/current-state.yaml",
         "compatibility/product-profiles.yaml",
         "compatibility/openstack-targets.yaml",
         "contracts/iac-openstack-profile-v1.yaml",
+        "contracts/core-architecture-boundaries.toml",
+        "contracts/cloud-kernel-actions.yaml",
+        "contracts/service-manifest-v1.schema.json",
+        "contracts/cloud-kernel-services.yaml",
+        "contracts/native-quota-v1.schema.json",
+        "contracts/native-location-discovery-v1.schema.json",
+        "contracts/native-metering-v1.schema.json",
+        "docs/maintainability/baselines/module-production-lines.json",
+        "docs/maintainability/baselines/p13-4/baseline.json",
+        "docs/maintainability/test-script-classification.json",
     ):
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -2154,6 +2523,110 @@ def run_self_test() -> int:
                 'href="../../../../docs/compatibility/"',
             ),
             "use-o3k journey missing compatibility/contract target(s)",
+        )
+        assert_mutation_fails(
+            "missing-contributor-canonical-target",
+            lambda root: replace_in_article(
+                root / "docs/documentation/journeys/contribute/index.html",
+                'href="../../../../docs/PROJECT_CHARTER/index.html"',
+                'href="../../../../AGENTS/index.html"',
+            ),
+            "contributor journey missing canonical rules/checks/contracts target(s): docs/PROJECT_CHARTER/index.html",
+        )
+        assert_mutation_fails(
+            "missing-service-developer-invariant-source",
+            lambda root: replace_in_article(
+                root / "docs/documentation/journeys/build-service/index.html",
+                'href="../../../../contracts/native-metering-v1.schema.json"',
+                'href="../../../../AGENTS/index.html"',
+            ),
+            "service-developer checklist invariant 'Metering / usage' missing accepted source link(s): contracts/native-metering-v1.schema.json",
+        )
+        assert_mutation_fails(
+            "missing-service-developer-invariant-label",
+            lambda root: replace_in_article(
+                root / "docs/documentation/journeys/build-service/index.html",
+                "Metering / usage",
+                "Usage only",
+            ),
+            "service-developer journey missing reusable kernel invariant label 'Metering / usage'",
+        )
+        assert_mutation_fails(
+            "missing-agent-canonical-pointer",
+            lambda root: (
+                replace_in_article(
+                    root / "docs/documentation/journeys/agent/index.html",
+                    'href="../../../../AGENTS/index.html"',
+                    'href="../../../../docs/NORMATIVE_SOURCES/index.html"',
+                ),
+                replace_in_article(
+                    root / "docs/documentation/journeys/agent/index.html",
+                    'href="../../../../AGENTS/"',
+                    'href="../../../../docs/NORMATIVE_SOURCES/"',
+                ),
+            ),
+            "agent journey missing canonical pointer/check/contract target(s): AGENTS/index.html",
+        )
+        assert_mutation_fails(
+            "missing-llm-development-deference-link",
+            lambda root: replace_in_article(
+                root / LLM_DEVELOPMENT_TARGET,
+                'href="../../AGENTS/"',
+                'href="../../docs/NORMATIVE_SOURCES/"',
+            ),
+            "LLM_DEVELOPMENT page missing canonical deference link(s): AGENTS/index.html",
+        )
+        assert_mutation_fails(
+            "missing-llm-development-deference-marker",
+            lambda root: replace_in_article(
+                root / LLM_DEVELOPMENT_TARGET,
+                "defers to",
+                "summarizes",
+            ),
+            "LLM_DEVELOPMENT page missing deference marker 'defers to'",
+        )
+        assert_mutation_fails(
+            "missing-prompt-input-label",
+            lambda root: replace_in_article(
+                root / "docs/prompts/p14/index.html",
+                "Process/implementation input",
+                "Implementation guidance",
+            ),
+            "prompt input page docs/prompts/p14/index.html missing process/implementation input label",
+        )
+        assert_mutation_fails(
+            "missing-prompt-canonical-pointer",
+            lambda root: (
+                replace_in_article(
+                    root / "docs/prompts/p14/index.html",
+                    'href="../../../AGENTS/"',
+                    'href="../../../docs/prompts/"',
+                ),
+                replace_in_article(
+                    root / "docs/prompts/p14/index.html",
+                    'href="../../../docs/NORMATIVE_SOURCES/"',
+                    'href="../../../docs/prompts/"',
+                ),
+            ),
+            "prompt input page docs/prompts/p14/index.html missing canonical AGENTS/NORMATIVE_SOURCES pointer",
+        )
+        assert_mutation_fails(
+            "missing-repository-map-discoverability",
+            lambda root: replace_in_article(
+                root / "docs/index.html",
+                'href="../docs/PROVENANCE/index.html"',
+                'href="../docs/NORMATIVE_SOURCES/index.html"',
+            ),
+            "repository documentation map missing discoverability target(s): docs/PROVENANCE/index.html",
+        )
+        assert_mutation_fails(
+            "missing-maintainability-governance-link",
+            lambda root: replace_in_article(
+                root / MAINTAINABILITY_README_TARGET,
+                'href="governance/index.html"',
+                'href="index.html"',
+            ),
+            "maintainability README page missing contents link to docs/maintainability/governance/index.html",
         )
         assert_mutation_fails(
             "concepts-page-without-authority",
