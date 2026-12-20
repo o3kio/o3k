@@ -17,6 +17,11 @@ Python standard library. It checks:
   labels/authority legend are present;
 - the concepts pages and reviewer/use-O3K journeys provide bounded links to
   authority, governed claim state, and compatibility/contract boundaries;
+- the Operate and Use O3K journeys carry fail-closed article-scoped
+  profile/lifecycle/evidence scope markers, task markers, and links to their
+  required profile-scoped operator/tenant guides, and the scoped operator
+  guide pages carry the same claim-state links and profile/lifecycle/evidence
+  scope markers, with negative self-tests for an unscoped profile banner;
 - contributor, service-developer, and agent journeys link their canonical
   rules/checks/contracts; the service-developer checklist table header and
   each invariant row independently link the expected accepted/normative/
@@ -71,6 +76,7 @@ REQUIRED_CONCEPTS = {
 CONCEPTS_LANDING_TARGET = "docs/concepts/index.html"
 REVIEW_JOURNEY_TARGET = "docs/documentation/journeys/review/index.html"
 USE_O3K_JOURNEY_TARGET = "docs/documentation/journeys/use-o3k/index.html"
+OPERATE_JOURNEY_TARGET = "docs/documentation/journeys/operate/index.html"
 CONTRIBUTE_JOURNEY_TARGET = "docs/documentation/journeys/contribute/index.html"
 BUILD_SERVICE_JOURNEY_TARGET = "docs/documentation/journeys/build-service/index.html"
 AGENT_JOURNEY_TARGET = "docs/documentation/journeys/agent/index.html"
@@ -95,6 +101,53 @@ PROMPT_DIRECTORY_TARGETS = {
     "docs/prompts/p12-iam/index.html",
     "docs/prompts/p14/index.html",
     "docs/prompts/p15/index.html",
+}
+OPERATE_REQUIRED_TARGETS = {
+    "docs/operator/EARLY_ACCESS/index.html",
+    "docs/INSTALLER/index.html",
+    "docs/operator/INSTALLATION_AND_HEALTH/index.html",
+    "docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html",
+    "docs/operations/pp5-host-maintenance/index.html",
+    "docs/specs/SPEC-0052-early-access-profile-and-acceptance/index.html",
+}
+USE_O3K_REQUIRED_TARGETS = {
+    "docs/operator/EARLY_ACCESS/index.html",
+    "docs/cirros-walkthrough/index.html",
+}
+SCOPED_OPERATOR_GUIDE_TARGETS = {
+    "docs/INSTALLER/index.html",
+    "docs/operator/INSTALLATION_AND_HEALTH/index.html",
+    "docs/operations/pp5-host-maintenance/index.html",
+    "docs/cirros-walkthrough/index.html",
+}
+PROFILE_LIFECYCLE_SCOPE_MARKERS = (
+    "o3k-early-access-v1",
+    "o3k-small-edge-v1",
+    "v0.4.1-rc.2",
+    "qualification-only",
+    "accepted-contract-evidence-pending",
+    "not-run",
+    "customer deployment is prohibited",
+    "profile, lifecycle, and evidence scope",
+)
+JOURNEY_TASK_MARKERS = {
+    OPERATE_JOURNEY_TARGET: (
+        "verify the exact artifact",
+        "diagnostics and capacity",
+        "planned maintenance",
+        "backup, recovery",
+        "cleanup",
+        "unsupported and out-of-scope boundaries",
+    ),
+    USE_O3K_JOURNEY_TARGET: (
+        "authenticate",
+        "advertised compatibility profile",
+        "public api",
+        "terraform",
+        "openstack",
+        "operate and clean up",
+        "unsupported and out-of-scope boundaries",
+    ),
 }
 CONTRIBUTOR_REQUIRED_TARGETS = {
     "AGENTS/index.html",
@@ -1893,6 +1946,18 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
                 errors.append(
                     f"reviewer journey missing concepts landing link to {CONCEPTS_LANDING_TARGET}"
                 )
+        if journey_rel == OPERATE_JOURNEY_TARGET:
+            if not CLAIM_STATE_TARGETS.issubset(journey_targets):
+                errors.append(
+                    "operate journey missing governed claim-state link(s): "
+                    + ", ".join(sorted(CLAIM_STATE_TARGETS - journey_targets))
+                )
+            missing_operator = sorted(OPERATE_REQUIRED_TARGETS - journey_targets)
+            if missing_operator:
+                errors.append(
+                    "operate journey missing required operator guide target(s): "
+                    + ", ".join(missing_operator)
+                )
         if journey_rel == USE_O3K_JOURNEY_TARGET:
             if REVIEW_JOURNEY_TARGET not in journey_targets:
                 errors.append(
@@ -1909,6 +1974,24 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
                     "use-o3k journey missing governed claim-state link(s): "
                     + ", ".join(sorted(CLAIM_STATE_TARGETS - journey_targets))
                 )
+            missing_tenant = sorted(USE_O3K_REQUIRED_TARGETS - journey_targets)
+            if missing_tenant:
+                errors.append(
+                    "use-o3k journey missing required tenant/compatibility guide target(s): "
+                    + ", ".join(missing_tenant)
+                )
+        if journey_rel in (OPERATE_JOURNEY_TARGET, USE_O3K_JOURNEY_TARGET):
+            journey_text = re.sub(r"\s+", " ", journey_page.content_text).lower()
+            for marker in PROFILE_LIFECYCLE_SCOPE_MARKERS:
+                if marker not in journey_text:
+                    errors.append(
+                        f"journey {journey_rel} missing profile/lifecycle/evidence scope marker '{marker}'"
+                    )
+            for marker in JOURNEY_TASK_MARKERS[journey_rel]:
+                if marker not in journey_text:
+                    errors.append(
+                        f"journey {journey_rel} missing required task marker '{marker}'"
+                    )
         if journey_rel == CONTRIBUTE_JOURNEY_TARGET:
             missing = sorted(CONTRIBUTOR_REQUIRED_TARGETS - journey_targets)
             if missing:
@@ -2036,6 +2119,24 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
                 errors.append(
                     "agent journey missing canonical pointer/check/contract target(s): "
                     + ", ".join(missing)
+                )
+    for guide_rel in sorted(SCOPED_OPERATOR_GUIDE_TARGETS):
+        guide_page = pages_by_rel.get(guide_rel)
+        if guide_page is None:
+            errors.append(f"missing profile-scoped operator guide page {guide_rel}")
+            continue
+        guide_targets = resolved_content_targets(guide_page)
+        missing_claim_state = sorted(CLAIM_STATE_TARGETS - guide_targets)
+        if missing_claim_state:
+            errors.append(
+                f"operator guide {guide_rel} missing governed claim-state link(s): "
+                + ", ".join(missing_claim_state)
+            )
+        guide_text = re.sub(r"\s+", " ", guide_page.content_text).lower()
+        for marker in PROFILE_LIFECYCLE_SCOPE_MARKERS:
+            if marker not in guide_text:
+                errors.append(
+                    f"operator guide {guide_rel} missing profile/lifecycle/evidence scope marker '{marker}'"
                 )
     llm_page = pages_by_rel.get(LLM_DEVELOPMENT_TARGET)
     if llm_page is None:
@@ -2260,6 +2361,20 @@ def write_fixture(root: pathlib.Path) -> None:
                 f'<a href="{prefix}docs/specs/">specs</a>'
                 f'<a href="{prefix}docs/concepts/">concepts</a>'
             )
+        elif rel == OPERATE_JOURNEY_TARGET:
+            content += (
+                "<p>Profile, lifecycle, and evidence scope: o3k-early-access-v1 "
+                "has maturity accepted-contract-evidence-pending and evidence state "
+                "not-run; v0.4.1-rc.2 is qualification-only and customer deployment "
+                "is prohibited. o3k-small-edge-v1 is a frozen hardening target. "
+                "Verify the exact artifact, diagnostics and capacity, planned "
+                "maintenance, backup, recovery, cleanup, unsupported and "
+                "out-of-scope boundaries.</p>"
+            )
+            content += "".join(
+                f'<a href="{prefix}{target}">{target}</a>'
+                for target in sorted(OPERATE_REQUIRED_TARGETS | CLAIM_STATE_TARGETS)
+            )
         elif rel == USE_O3K_JOURNEY_TARGET:
             content += (
                 f'<a href="{prefix}docs/documentation/journeys/review/">review</a>'
@@ -2269,6 +2384,15 @@ def write_fixture(root: pathlib.Path) -> None:
                 f'<a href="{prefix}compatibility/product-profiles.yaml">product-profiles</a>'
                 f'<a href="{prefix}compatibility/openstack-targets.yaml">targets</a>'
                 f'<a href="{prefix}contracts/iac-openstack-profile-v1.yaml">iac</a>'
+                f'<a href="{prefix}docs/operator/EARLY_ACCESS/index.html">early-access</a>'
+                f'<a href="{prefix}docs/cirros-walkthrough/index.html">cirros</a>'
+                "<p>Profile, lifecycle, and evidence scope: o3k-early-access-v1 "
+                "has maturity accepted-contract-evidence-pending and evidence state "
+                "not-run; v0.4.1-rc.2 is qualification-only and customer deployment "
+                "is prohibited. o3k-small-edge-v1 is a frozen hardening target. "
+                "Authenticate, check the advertised compatibility profile, public "
+                "API, Terraform, OpenStack, operate and clean up, unsupported and "
+                "out-of-scope boundaries.</p>"
             )
         elif rel == CONTRIBUTE_JOURNEY_TARGET:
             content += "".join(
@@ -2354,6 +2478,8 @@ def write_fixture(root: pathlib.Path) -> None:
         "docs/kubernetes-deployment/index.html": "Kubernetes deployment",
         "docs/measurements/index.html": "Measurements",
         "docs/operator/EARLY_ACCESS/index.html": "Early Access",
+        "docs/INSTALLER/index.html": "Installer and packaging",
+        "docs/cirros-walkthrough/index.html": "CirrOS public-API walkthrough",
         "docs/operator/INSTALLATION_AND_HEALTH/index.html": "Installation and health",
         "docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html": "Diagnostics and capacity",
         "docs/operations/index.html": "Operations",
@@ -2384,8 +2510,22 @@ def write_fixture(root: pathlib.Path) -> None:
         "docs/specs/SPEC-0042-durable-audit-v1/index.html": "SPEC-0042",
         "docs/specs/SPEC-0043-native-quota-v1/index.html": "SPEC-0043",
         "docs/specs/SPEC-0046-native-metering-v1/index.html": "SPEC-0046",
+        "docs/specs/SPEC-0052-early-access-profile-and-acceptance/index.html": "SPEC-0052",
     }.items():
-        write_page(rel, title)
+        if rel in SCOPED_OPERATOR_GUIDE_TARGETS:
+            depth = len(pathlib.PurePosixPath(rel).parts) - 1
+            prefix = "../" * depth
+            content = (
+                "<p>Profile, lifecycle, and evidence scope: o3k-early-access-v1 "
+                "has maturity accepted-contract-evidence-pending and evidence state "
+                "not-run; v0.4.1-rc.2 is qualification-only and customer deployment "
+                "is prohibited. o3k-small-edge-v1 is a frozen hardening target.</p>"
+                f'<a href="{prefix}docs/status/current-state.yaml">current-state</a>'
+                f'<a href="{prefix}compatibility/product-profiles.yaml">product-profiles</a>'
+            )
+            write_page(rel, title, content)
+        else:
+            write_page(rel, title)
 
     write_page(
         HOME_MAP_TARGET,
@@ -2827,6 +2967,69 @@ def run_self_test() -> int:
                 'href="../../../../docs/compatibility/"',
             ),
             "use-o3k journey missing compatibility/contract target(s)",
+        )
+        assert_mutation_fails(
+            "missing-operate-claim-state",
+            lambda root: replace_in_article(
+                root / "docs/documentation/journeys/operate/index.html",
+                'href="../../../../docs/status/current-state.yaml"',
+                'href="../../../../compatibility/product-profiles.yaml"',
+            ),
+            "operate journey missing governed claim-state link(s): docs/status/current-state.yaml",
+        )
+        assert_mutation_fails(
+            "missing-operate-guide-target",
+            lambda root: replace_in_article(
+                root / "docs/documentation/journeys/operate/index.html",
+                'href="../../../../docs/operator/EARLY_ACCESS/index.html"',
+                'href="../../../../docs/operations/pp5-host-maintenance/index.html"',
+            ),
+            "operate journey missing required operator guide target(s): docs/operator/EARLY_ACCESS/index.html",
+        )
+        assert_mutation_fails(
+            "unscoped-operate-profile-banner",
+            lambda root: replace_in_article(
+                root / "docs/documentation/journeys/operate/index.html",
+                "qualification-only",
+                "qualification candidate",
+            ),
+            "journey docs/documentation/journeys/operate/index.html missing profile/lifecycle/evidence scope marker 'qualification-only'",
+        )
+        assert_mutation_fails(
+            "unscoped-operator-guide-banner",
+            lambda root: replace_in_article(
+                root / "docs/operator/INSTALLATION_AND_HEALTH/index.html",
+                "customer deployment is prohibited",
+                "customer deployment is limited",
+            ),
+            "operator guide docs/operator/INSTALLATION_AND_HEALTH/index.html missing profile/lifecycle/evidence scope marker 'customer deployment is prohibited'",
+        )
+        assert_mutation_fails(
+            "missing-operator-guide-claim-state",
+            lambda root: replace_in_article(
+                root / "docs/INSTALLER/index.html",
+                'href="../../docs/status/current-state.yaml"',
+                'href="../../compatibility/product-profiles.yaml"',
+            ),
+            "operator guide docs/INSTALLER/index.html missing governed claim-state link(s): docs/status/current-state.yaml",
+        )
+        assert_mutation_fails(
+            "missing-use-o3k-tenant-guide-target",
+            lambda root: replace_in_article(
+                root / "docs/documentation/journeys/use-o3k/index.html",
+                'href="../../../../docs/cirros-walkthrough/index.html"',
+                'href="../../../../docs/operator/EARLY_ACCESS/index.html"',
+            ),
+            "use-o3k journey missing required tenant/compatibility guide target(s): docs/cirros-walkthrough/index.html",
+        )
+        assert_mutation_fails(
+            "unscoped-use-o3k-profile-banner",
+            lambda root: replace_in_article(
+                root / "docs/documentation/journeys/use-o3k/index.html",
+                "customer deployment is prohibited",
+                "customer deployment is limited",
+            ),
+            "journey docs/documentation/journeys/use-o3k/index.html missing profile/lifecycle/evidence scope marker 'customer deployment is prohibited'",
         )
         assert_mutation_fails(
             "missing-contributor-canonical-target",

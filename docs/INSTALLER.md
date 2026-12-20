@@ -1,5 +1,27 @@
 # O3K installer and packaging guide
 
+!!! warning "Profile, lifecycle, and evidence scope"
+    - **Current qualification candidate — `o3k-early-access-v1`** (parent
+      `o3k-small-edge-v1`): maturity `accepted-contract-evidence-pending`,
+      evidence state `not-run`. `v0.4.1-rc.2` is qualification-only; customer
+      deployment is prohibited until the exact-artifact SPEC-0052 gate,
+      protected review/CI, and owner release GO pass. There is no current
+      supported public release.
+    - **Historical TestLab / `v0.2.0` / `o3k-demo-v1` scope:** the
+      `v0.2.0-alpha.2` prerelease is superseded and test-use-only; `v0.4.0`
+      remains immutable and test-use-only; historical TestLab `get.o3k.io`
+      and Debian 12 material is retained only as labeled history. The PP.2
+      `o3k-demo-v1` fresh-host evidence on `v0.4.0-rc.5` is historical, not a
+      current Early Access claim.
+    - **Small-edge target:** `o3k-small-edge-v1` is a frozen contract and
+      hardening target; its 1–20 hypervisor envelope is unproven and is not a
+      support claim. Early Access initially targets one to three hypervisors
+      with one active controller and local-host enrollment only.
+    - **Governed claim sources:** [product
+      profiles](../compatibility/product-profiles.yaml) and
+      [current state](status/current-state.yaml). This guide is explanatory
+      and does not amend installer behavior or support claims.
+
 > **Release status:** The current gated installation path is the owner-directed
 > Early Access profile under ADR-0191 (as amended by ADR-0196) and SPEC-0052.
 > There is no current supported public release and no Early Access (`v0.4.1`)
@@ -15,10 +37,29 @@
 > Do not use the TestLab/C1 installer or the historical alpha installer below
 > as a substitute for the Early Access profile.
 >
+> The profile and claim truth remain
+> [`compatibility/product-profiles.yaml`](../compatibility/product-profiles.yaml)
+> and [`docs/status/current-state.yaml`](status/current-state.yaml). This is
+> explanatory guide material and does not amend installer behavior or support
+> claims.
+>
 > Sections below retained from the TestLab/v0.4.0 one-line installer are
 > historical/test-use context unless they explicitly describe an Early Access
 > contract. When this document and the Early Access operator guide differ for
 > installation, the Early Access guide and SPEC-0052 govern.
+>
+> **Guided navigation and DOCS.6 archive-with-provenance candidates
+> (retained in place here to preserve links):**
+> [historical TestLab alpha installer](#historical-testlab-alpha-installer-superseded-not-current),
+> [historical alpha supported platforms](#historical-alpha-supported-platforms-superseded),
+> [historical alpha wrapper behavior](#historical-alpha-wrapper-behavior-superseded),
+> [pinned versions and overrides](#pinned-versions-and-overrides),
+> [historical alpha verification chain](#historical-alpha-verification-chain-superseded-for-current-early-access),
+> [running it again (historical TestLab alpha idempotency)](#running-it-again-historical-testlab-alpha-idempotency),
+> [troubleshooting (historical TestLab alpha installer)](#troubleshooting-historical-testlab-alpha-installer),
+> and [historical alpha not claimed](#historical-alpha-not-claimed).
+> These historical sections are candidates for later archival with provenance
+> in DOCS.6; no installer behavior or link target is changed here.
 
 ## Historical TestLab alpha installer (superseded; not current)
 

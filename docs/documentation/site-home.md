@@ -48,9 +48,11 @@ The six bounded journeys below are the site navigation entrypoints. They cover
 all required functional personas mapped in the
 [documentation audit](audit.md) and route to existing authority or bounded
 journey pages. The [concepts and architecture journey](../concepts/README.md)
-below supplies the DOCS.2 human concepts route; contributor,
-service-developer, and agent/LLM pointer journeys are task-oriented in DOCS.4,
-while operator/tenant task content and final convergence remain DOCS.3–DOCS.6.
+supplies the DOCS.2 human concepts route; [Operate](journeys/operate.md) and
+[Use O3K](journeys/use-o3k.md) are task-oriented, profile/lifecycle-scoped
+operator and tenant/compatibility journeys under DOCS.3; contributor,
+service-developer, and agent/LLM pointer journeys are task-oriented in DOCS.4.
+Final convergence and generated LLM exports remain DOCS.5–DOCS.6.
 
 | Persona journey | Functional personas | Start here |
 |---|---|---|
@@ -77,6 +79,15 @@ authority:
 
 ## Bounded authority and compatibility routes
 
+- **Operator / admin + Deployer / SRE:** docs home ->
+  [Operate journey](journeys/operate.md) -> choose profile/lifecycle/release,
+  verify exact artifact/release identity, install/health, diagnostics/capacity,
+  planned maintenance, backup/recovery where supported, and cleanup, with
+  governed claim state in [product profiles](../../compatibility/product-profiles.yaml)
+  and [current state](../status/current-state.yaml). Start with the
+  [Early Access operator guide](../operator/EARLY_ACCESS.md) for the current
+  qualification candidate; historical TestLab and small-edge material is
+  visibly labeled in the journey and linked runbooks.
 - **Architect / security reviewer:** docs home ->
   [Review authority journey](journeys/review.md) -> [Normative source ownership](../NORMATIVE_SOURCES.md)
   and [specification index](../specs/index.md) -> owning ADR/SPEC/contract ->
@@ -84,10 +95,15 @@ authority:
   and [current state](../status/current-state.yaml). The
   [concepts landing](../concepts/README.md) is optional orientation and never
   replaces an owning source.
-- **API / Terraform / OpenStack compatibility user:** docs home ->
-  [Use O3K journey](journeys/use-o3k.md) -> [compatibility profiles and manifests](../compatibility/README.md)
-  with the [compatibility target manifest](../../compatibility/openstack-targets.yaml),
-  [product profiles](../../compatibility/product-profiles.yaml), and
+- **Tenant / cloud user + API / Terraform / OpenStack compatibility user:**
+  docs home -> [Use O3K journey](journeys/use-o3k.md) -> authenticate without
+  exposing credentials, check the catalog and advertised compatibility
+  profile, run a public-API/Terraform/OpenStack workflow only for advertised
+  operations, then clean up, with explicit unsupported boundaries. Start from
+  [compatibility profiles and manifests](../compatibility/README.md),
+  [compatibility target manifest](../../compatibility/openstack-targets.yaml),
+  [product profiles](../../compatibility/product-profiles.yaml),
+  [current state](../status/current-state.yaml), and
   [IaC compatibility contract](../../contracts/iac-openstack-profile-v1.yaml).
   Contract-review questions use the [Review authority journey](journeys/review.md)
   and [contract governance](../contracts/README.md).
@@ -127,6 +143,11 @@ authority:
 - [Product profiles](../../compatibility/product-profiles.yaml)
 - [Kubernetes single-controller deployment guide](../kubernetes-deployment.md)
 - [Recorded TestLab measurements](../measurements.md)
+- [Early Access operator guide](../operator/EARLY_ACCESS.md)
+- [Installation and health](../operator/INSTALLATION_AND_HEALTH.md)
+- [Diagnostics and capacity](../operator/DIAGNOSTICS_AND_CAPACITY.md)
+- [PP.5 planned host maintenance](../operations/pp5-host-maintenance.md)
+- [CirrOS public-API walkthrough](../cirros-walkthrough.md)
 - [Provenance record format](../PROVENANCE.md)
 - [Maintainability governance](../maintainability/README.md)
 - [Site scaffold, build, and CI checks](site.md)

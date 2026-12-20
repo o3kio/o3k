@@ -46,6 +46,7 @@ rm -rf target/docs-site target/docs-site-repro target/docs-site-base \
   target/docs-site-base-env-semicolon-slash \
   target/docs-site-hook target/docs-site-negative-link \
   target/docs-site-negative-a11y target/docs-site-negative-symlink \
+  target/docs-site-negative-journey-scope \
   target/docs-site-negative-prompt-body target/docs-site-negative-prompt-search \
   target/docs-site-path-guard target/docs-site-symlink \
   target/docs-site-temp-overlap target/docs-site-genlink-out \
@@ -327,6 +328,31 @@ if "$PYTHON_BIN" scripts/docs/check-site.py \
 fi
 grep -q "missing responsive viewport" "$TMP_DIR/negative-a11y.log" \
   || fail "seeded a11y/mobile failure did not identify the missing viewport"
+
+# Negative test: an unscoped Operate journey profile banner in a real built
+# site must fail closed.
+cp -a target/docs-site target/docs-site-negative-journey-scope
+"$PYTHON_BIN" - "$ROOT_DIR/target/docs-site-negative-journey-scope/docs/documentation/journeys/operate/index.html" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+start = text.index("<article")
+end = text.index("</article>", start)
+article = text[start:end]
+assert "qualification-only" in article
+text = text[:start] + article.replace("qualification-only", "qualification candidate") + text[end:]
+path.write_text(text, encoding="utf-8")
+PY
+if "$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-negative-journey-scope \
+  >"$TMP_DIR/negative-journey-scope.log" 2>&1; then
+  fail "built-site checker accepted an unscoped Operate journey profile banner"
+fi
+grep -q "journey docs/documentation/journeys/operate/index.html missing profile/lifecycle/evidence scope marker 'qualification-only'" \
+  "$TMP_DIR/negative-journey-scope.log" \
+  || fail "unscoped Operate journey profile banner failure did not identify the scope marker"
 
 # Negative test: a seeded prompt body page in a real built site must fail.
 cp -a target/docs-site target/docs-site-negative-prompt-body

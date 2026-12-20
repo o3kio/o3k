@@ -1,14 +1,46 @@
 # PP.5 Small Edge planned host maintenance
 
-Status: accepted operational contract for the `o3k-small-edge-v1` profile
-(issue #1033). This document states what O3K supports for **planned** host
-maintenance. It is an operations contract, not a resilience claim.
+Status: PP.5 operational-contract definition for the `o3k-small-edge-v1`
+frozen/hardening-target profile (issue #1033). This document states the
+conditioned contract guidance for **planned** host maintenance. It is not a
+current support claim, a resilience claim, or proof of the 1–20 hypervisor
+envelope.
+
+!!! warning "Profile, lifecycle, and evidence scope"
+    - **Frozen/hardening target — `o3k-small-edge-v1`:** maturity
+      `frozen-contract`; the governed current state records the 1–20
+      hypervisor envelope as an unproven hardening target, not a proven
+      support claim. This page's contract wording does not amend SPEC-0048 or
+      promote that envelope.
+    - **Current qualification candidate — `o3k-early-access-v1`** (parent
+      `o3k-small-edge-v1`): maturity
+      `accepted-contract-evidence-pending`, evidence state `not-run`.
+      `v0.4.1-rc.2` is a qualification-only candidate; customer deployment is
+      prohibited until the exact-artifact SPEC-0052 gate, protected
+      review/CI, and owner release GO pass. Early Access initially targets one
+      to three hypervisors with one active controller and local-host
+      enrollment only.
+    - **Conditioned guidance:** PP.5/PP.6 (#974/#975) were superseded as
+      release prerequisites by owner-directed Early Access
+      ([ADR-0191](../adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md),
+      [ADR-0196](../adr/ADR-0196-owner-directed-ea-security-review-gate-removal.md),
+      [SPEC-0052](../specs/SPEC-0052-early-access-profile-and-acceptance.md),
+      and [roadmap traceability](../roadmap/early-access-traceability.md)).
+      Treat this material as conditioned guidance only where accepted and
+      evidenced; #944 remains the sole documentation-system authority.
+    - **Governed sources:** [product
+      profiles](../../compatibility/product-profiles.yaml) and
+      [current state](../status/current-state.yaml). This page links rather
+      than replaces them.
 
 ## Scope
 
-Applies to the bounded single-site Small Edge profile (1–20 hypervisors,
-SPEC-0048). It covers a **planned** reboot or maintenance window on a
-hypervisor that is already enrolled as a BuildingBlock.
+Applies to the bounded single-site Small Edge frozen/hardening target
+(1–20 hypervisors target envelope, [SPEC-0048](../specs/SPEC-0048-pp0-demo-and-small-edge-baseline-freeze.md)).
+It covers a **planned** reboot or maintenance window on a hypervisor that is
+already enrolled as a BuildingBlock. It is subject to the claim boundary
+above and does not establish supported scale, host count, or general
+availability.
 
 It does not cover unplanned host loss. That is issue #1038.
 
@@ -32,7 +64,7 @@ Provided:
 O3K does not move tenant workloads during a drain. It reports them. The
 operator resolves them.
 
-## The supported sequence
+## The conditioned planned-maintenance sequence
 
 ```text
 Ready

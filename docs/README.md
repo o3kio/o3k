@@ -70,13 +70,22 @@ governed claim state.
 
 ## Operator and contributor entrypoints
 
+- **Operator and tenant journeys:** [Operate journey](documentation/journeys/operate.md)
+  (operator/admin + deployer/SRE) and [Use O3K journey](documentation/journeys/use-o3k.md)
+  (tenant/cloud user + API/Terraform/OpenStack compatibility), with explicit
+  profile, lifecycle, and evidence scope. Governed claims remain in
+  [product profiles](../compatibility/product-profiles.yaml) and
+  [current state](status/current-state.yaml).
 - [Early Access operator guide](operator/EARLY_ACCESS.md) — bounded EA
-  installation, operation, and limitations.
+  qualification installation, operation, and limitations.
 - [Installation and health](operator/INSTALLATION_AND_HEALTH.md),
   [diagnostics and capacity](operator/DIAGNOSTICS_AND_CAPACITY.md), and
   [C1 offline signing ceremony](operator/C1_OFFLINE_SIGNING_CEREMONY.md).
 - [Installer](INSTALLER.md), [configuration](CONFIGURATION.md),
   [release](RELEASE.md), and [TestLab](TESTLAB.md).
+- [PP.5 planned host maintenance](operations/pp5-host-maintenance.md) —
+  conditioned guidance for the frozen `o3k-small-edge-v1` hardening target,
+  not a proven 1–20 hypervisor support claim.
 - [Real-libvirt testing](real-libvirt-testing.md) — current active guidance for
   explicit real-libvirt TestLab runs (retained at the top level, not archived).
 - [Project charter](PROJECT_CHARTER.md), [architecture](ARCHITECTURE.md),
@@ -85,8 +94,9 @@ governed claim state.
   ADR-0167/SPEC-0024 deployment guidance; verify profile and claim scope.
 - [Measurements](measurements.md) — recorded measurements; confirm profile,
   environment, and evidence scope before using them as a claim input.
-- [CirrOS walkthrough](cirros-walkthrough.md) — public-API walkthrough; verify
-  current profile/evidence scope and DOCS.3 labeling before relying on it.
+- [CirrOS walkthrough](cirros-walkthrough.md) — public-API walkthrough with
+  explicit historical TestLab/current qualification scope labels; verify the
+  selected profile and advertised operations before relying on it.
 - [Clean implementation](CLEAN_IMPLEMENTATION.md) —
   clean-implementation/provenance policy required by `AGENTS.md`.
 - [Provenance record format](PROVENANCE.md) — metadata-only provenance record
