@@ -42,7 +42,8 @@ fail() {
 
 rm -rf target/docs-site target/docs-site-repro target/docs-site-base \
   target/docs-site-base-encoded target/docs-site-base-encoded-utf8 \
-  target/docs-site-base-env-encoded \
+  target/docs-site-base-env-encoded target/docs-site-base-env-semicolon \
+  target/docs-site-base-env-semicolon-slash \
   target/docs-site-hook target/docs-site-negative-link \
   target/docs-site-negative-a11y target/docs-site-negative-symlink \
   target/docs-site-path-guard target/docs-site-symlink \
@@ -126,6 +127,32 @@ grep -RIl --include='*.html' 'https://docs.example.invalid/docs-test/' target/do
 if grep -RIl --include='*.html' 'https://docs.example.invalid/docs%2Dtest/' target/docs-site-base-env-encoded >/dev/null; then
   fail "environment site URL emitted uncanonicalized percent-encoded base path"
 fi
+# Semicolon path segments must stay in the path (not urllib params) and
+# normalize identically with or without a trailing slash.
+O3K_DOCS_SITE_URL='https://docs.example.invalid/docs;foo' \
+  "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-base-env-semicolon \
+  >"$TMP_DIR/env-semicolon.log" 2>&1
+grep -Fq 'base_path=/docs%3Bfoo/, site_url=https://docs.example.invalid/docs%3Bfoo/' \
+  "$TMP_DIR/env-semicolon.log" \
+  || fail "environment site URL without trailing slash did not normalize semicolon path segment consistently"
+"$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-base-env-semicolon --base-path '/docs;foo/'
+grep -RIl --include='*.html' 'https://docs.example.invalid/docs%3Bfoo/' \
+  target/docs-site-base-env-semicolon >/dev/null \
+  || fail "environment site URL semicolon segment was not canonicalized in emitted site URL"
+O3K_DOCS_SITE_URL='https://docs.example.invalid/docs;foo/' \
+  "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-base-env-semicolon-slash \
+  >"$TMP_DIR/env-semicolon-slash.log" 2>&1
+grep -Fq 'base_path=/docs%3Bfoo/, site_url=https://docs.example.invalid/docs%3Bfoo/' \
+  "$TMP_DIR/env-semicolon-slash.log" \
+  || fail "environment site URL with trailing slash did not normalize semicolon path segment consistently"
+"$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-base-env-semicolon-slash --base-path '/docs;foo/'
+grep -RIl --include='*.html' 'https://docs.example.invalid/docs%3Bfoo/' \
+  target/docs-site-base-env-semicolon-slash >/dev/null \
+  || fail "environment site URL with trailing slash semicolon segment was not canonicalized"
 if "$PYTHON_BIN" scripts/docs/build-site.py \
   --base-path /../ \
   --output target/docs-site-base >"$TMP_DIR/invalid-base-path-build.log" 2>&1; then
