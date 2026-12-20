@@ -1768,7 +1768,112 @@ def check_css(
     return errors, combined
 
 
-def check_generated_exports(site_root: pathlib.Path) -> list[str]:
+def load_generated_export_module() -> object:
+    import importlib.util
+
+    module_path = pathlib.Path(__file__).resolve().with_name("generate-exports.py")
+    spec = importlib.util.spec_from_file_location(
+        "o3k_generate_exports_check_site", module_path
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def check_generated_export_targets(
+    site_root: pathlib.Path,
+    payloads: dict[str, bytes],
+    base_path: str,
+    module,
+) -> list[str]:
+    errors: list[str] = []
+    root = site_root.resolve()
+
+    def check_prompt_target(target_rel: str) -> None:
+        if target_rel.startswith("docs/prompts/") and target_rel not in PROMPT_DIRECTORY_TARGETS:
+            errors.append(
+                "invalid generated DOCS.5 export: link targets forbidden prompt "
+                f"body page: {target_rel}"
+            )
+
+    try:
+        index = json.loads(payloads["docs-index.json"].decode("utf-8"))
+    except (KeyError, UnicodeDecodeError, json.JSONDecodeError):
+        index = None
+    if isinstance(index, dict) and isinstance(index.get("entries"), list):
+        for position, entry in enumerate(index["entries"]):
+            if not isinstance(entry, dict):
+                continue
+            site_path = entry.get("canonical_site_path")
+            if not isinstance(site_path, str):
+                continue
+            current = root
+            symlink = False
+            for part in pathlib.PurePosixPath(site_path).parts:
+                current = current / part
+                if current.is_symlink():
+                    symlink = True
+                    break
+            if symlink or not current.is_file():
+                errors.append(
+                    "invalid generated DOCS.5 export: docs-index.json "
+                    f"entries[{position}].canonical_site_path does not resolve "
+                    f"to a built file: {site_path}"
+                )
+                continue
+            check_prompt_target(site_path)
+
+    page_cache: dict[str, Page] = {}
+    for name in ("llms.txt", "llms-full.txt"):
+        if name not in payloads:
+            continue
+        try:
+            text = payloads[name].decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        for destination in module.iter_markdown_link_destinations(text):
+            stripped = module.strip_angle_destination(destination)
+            if not stripped or module.is_external_destination(stripped):
+                continue
+            if stripped.startswith("#"):
+                errors.append(
+                    "invalid generated DOCS.5 export: "
+                    f"{name} contains unresolved same-document link {stripped!r}"
+                )
+                continue
+            target, fragment, error = resolve_local_path(
+                root, root / name, stripped, base_path
+            )
+            if error:
+                errors.append(
+                    "invalid generated DOCS.5 export: "
+                    f"{name} broken local link '{stripped}': {error}"
+                )
+                continue
+            if target is None:
+                continue
+            target_rel = target.relative_to(root).as_posix()
+            check_prompt_target(target_rel)
+            if fragment and target.suffix == ".html":
+                target_page = page_cache.get(target_rel)
+                if target_page is None:
+                    target_page = parse_page(root, target)
+                    page_cache[target_rel] = target_page
+                if fragment not in target_page.ids:
+                    errors.append(
+                        "invalid generated DOCS.5 export: "
+                        f"{name} broken anchor '{stripped}' in {target_rel}"
+                    )
+    return errors
+
+
+def check_generated_exports(
+    site_root: pathlib.Path,
+    base_path: str = "/",
+    repo_root: pathlib.Path | None = None,
+) -> list[str]:
     names = ("docs-index.json", "llms.txt", "llms-full.txt")
     payloads: dict[str, bytes] = {}
     errors: list[str] = []
@@ -1787,22 +1892,26 @@ def check_generated_exports(site_root: pathlib.Path) -> list[str]:
         return errors
     if errors:
         return errors
+    if repo_root is None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
     try:
-        import importlib.util
-
-        module_path = pathlib.Path(__file__).resolve().with_name("generate-exports.py")
-        spec = importlib.util.spec_from_file_location(
-            "o3k_generate_exports", module_path
+        module = load_generated_export_module()
+        manifest = module.load_manifest(
+            repo_root, repo_root / module.MANIFEST_REL
         )
-        if spec is None or spec.loader is None:
-            raise RuntimeError(f"cannot load {module_path}")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        module.validate_generated_outputs(payloads)
+        module.validate_generated_outputs(
+            payloads,
+            limits=manifest["limits"],
+            root=repo_root,
+            llms_full_enabled=manifest["llms_full"]["enabled"],
+            link_layout="published",
+        )
+        errors.extend(
+            check_generated_export_targets(site_root, payloads, base_path, module)
+        )
     except (OSError, RuntimeError, ValueError) as error:
         errors.append(f"invalid generated DOCS.5 export: {error}")
     return errors
-
 
 def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
     try:
@@ -2416,7 +2525,7 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
                 )
     if HOME_MAP_TARGET not in pages_by_rel:
         errors.append(f"repository documentation map page missing: {HOME_MAP_TARGET}")
-    errors.extend(check_generated_exports(site_root))
+    errors.extend(check_generated_exports(site_root, base_path))
     return errors
 
 
@@ -2660,6 +2769,13 @@ def write_fixture(root: pathlib.Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(page_html(title, content, depth, ""), encoding="utf-8")
 
+    write_page(
+        "docs/concepts/fixture/index.html",
+        "Fixture generated page",
+        '<a href="../../../AGENTS/">AGENTS.md</a>'
+        '<a href="../../NORMATIVE_SOURCES/">docs/NORMATIVE_SOURCES.md</a>',
+    )
+
     for rel, title in {
         "AGENTS/index.html": "AGENTS",
         "docs/NORMATIVE_SOURCES/index.html": "NORMATIVE_SOURCES",
@@ -2803,12 +2919,15 @@ def write_fixture(root: pathlib.Path) -> None:
             "agent_contract": "AGENTS.md",
             "normative_sources": "docs/NORMATIVE_SOURCES.md",
         },
+        "generator": "scripts/docs/generate-exports.py",
+        "manifest": "scripts/docs/exports-manifest.json",
         "entry_count": 1,
         "entries": [
             {
                 "title": "Fixture generated page",
                 "canonical_path": "docs/concepts/fixture.md",
                 "source_path": "docs/concepts/fixture.md",
+                "canonical_site_path": "docs/concepts/fixture/index.html",
                 "audience": ["agent/LLM"],
                 "type": "concept",
                 "authority": "explanatory",
@@ -2822,7 +2941,7 @@ def write_fixture(root: pathlib.Path) -> None:
                 "profile": "fixture",
                 "provenance": {
                     "metadata_source": "exports-manifest",
-                    "classification_basis": "fixture",
+                    "classification_basis": "manifest-explicit",
                     "source_status": None,
                     "authority_map_listing": "not-listed",
                     "source_kind": "markdown",
@@ -2837,13 +2956,18 @@ def write_fixture(root: pathlib.Path) -> None:
     (root / "llms.txt").write_text(
         "# Fixture documentation index\n\n"
         f"> {generated_warning}\n\n"
-        "- AGENTS.md\n- docs/NORMATIVE_SOURCES.md\n",
+        "## Canonical pointers\n\n"
+        "- `AGENTS.md` — mandatory fixture agent contract\n"
+        "- `docs/NORMATIVE_SOURCES.md` — fixture normative sources\n\n"
+        "## Curated documentation index\n\n"
+        "- [Fixture generated page](docs/concepts/fixture/index.html) — fixture\n",
         encoding="utf-8",
     )
     (root / "llms-full.txt").write_text(
         "# Fixture bounded documentation projection\n\n"
         f"> {generated_warning}\n\n"
-        "Fixture explanatory body.\n",
+        "Fixture explanatory body with "
+        "[fixture page](docs/concepts/fixture/index.html).\n",
         encoding="utf-8",
     )
 
@@ -4287,6 +4411,107 @@ def run_self_test() -> int:
             "generated-export-forbidden-prompt-path",
             seed_forbidden_generated_prompt,
             "invalid generated DOCS.5 export",
+        )
+
+        def mutate_generated_index(label: str, mutation) -> None:
+            def apply(root: pathlib.Path) -> None:
+                path = root / "docs-index.json"
+                index_data = json.loads(path.read_text(encoding="utf-8"))
+                mutation(index_data)
+                path.write_text(
+                    json.dumps(index_data, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8",
+                )
+            assert_mutation_fails(
+                label, apply, "invalid generated DOCS.5 export"
+            )
+
+        mutate_generated_index(
+            "generated-export-unknown-top-level-field",
+            lambda data: data.__setitem__("unexpected_top_level", True),
+        )
+        mutate_generated_index(
+            "generated-export-unknown-entry-field",
+            lambda data: data["entries"][0].__setitem__(
+                "unexpected_entry_field", "value"
+            ),
+        )
+        mutate_generated_index(
+            "generated-export-unknown-provenance-field",
+            lambda data: data["entries"][0]["provenance"].__setitem__(
+                "unexpected_provenance_field", "value"
+            ),
+        )
+        mutate_generated_index(
+            "generated-export-unresolved-contract",
+            lambda data: data["entries"][0].__setitem__(
+                "related_contracts", ["contracts/nope.md"]
+            ),
+        )
+        mutate_generated_index(
+            "generated-export-unresolved-adr",
+            lambda data: data["entries"][0].__setitem__(
+                "related_adrs", ["ADR-9999"]
+            ),
+        )
+        mutate_generated_index(
+            "generated-export-malformed-adr-token",
+            lambda data: data["entries"][0].__setitem__(
+                "related_adrs", ["ADR-99"]
+            ),
+        )
+        mutate_generated_index(
+            "generated-export-unnormalized-contract",
+            lambda data: data["entries"][0].__setitem__(
+                "related_contracts", ["contracts/../AGENTS.md"]
+            ),
+        )
+
+        def leave_llms_full_only(root: pathlib.Path) -> None:
+            (root / "docs-index.json").unlink()
+            (root / "llms.txt").unlink()
+
+        assert_mutation_fails(
+            "generated-export-llms-full-alone",
+            leave_llms_full_only,
+            "invalid generated DOCS.5 export: generated outputs must include both docs-index.json and llms.txt",
+        )
+
+        def oversize_llms_full(root: pathlib.Path) -> None:
+            path = root / "llms-full.txt"
+            path.write_text(
+                path.read_text(encoding="utf-8")
+                + ("over-budget filler line\n" * 6000),
+                encoding="utf-8",
+            )
+
+        assert_mutation_fails(
+            "generated-export-oversized-llms-full",
+            oversize_llms_full,
+            "invalid generated DOCS.5 export: llms-full.txt exceeds hard byte budget",
+        )
+
+        def seed_broken_generated_link(root: pathlib.Path) -> None:
+            path = root / "llms.txt"
+            path.write_text(
+                path.read_text(encoding="utf-8")
+                + "- [Broken](docs/concepts/missing/index.html)\n",
+                encoding="utf-8",
+            )
+
+        assert_mutation_fails(
+            "generated-export-broken-link",
+            seed_broken_generated_link,
+            "invalid generated DOCS.5 export: llms.txt broken local link",
+        )
+
+        def remove_generated_canonical_target(root: pathlib.Path) -> None:
+            (root / "docs/concepts/fixture/index.html").unlink()
+
+        assert_mutation_fails(
+            "generated-export-missing-canonical-target",
+            remove_generated_canonical_target,
+            "canonical_site_path does not resolve to a built file",
         )
 
     print("check-site.py self-test passed")

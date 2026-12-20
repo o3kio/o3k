@@ -24,13 +24,22 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import html
+import importlib.util
 import json
 import pathlib
 import re
 import shutil
 import sys
 import tempfile
+import unicodedata
+import urllib.parse
 from typing import Any, NoReturn
+
+from site_paths import (
+    published_site_path_for_directory,
+    published_site_path_for_source,
+)
 
 SCHEMA = "o3k.docs-exports-manifest.v1"
 INDEX_SCHEMA = "o3k.docs-index.v1"
@@ -125,6 +134,57 @@ LLMS_FULL_FORBIDDEN_PREFIXES = (
     "compatibility/",
 )
 REQUIRED_POINTER_PATHS = ("AGENTS.md", "docs/NORMATIVE_SOURCES.md")
+INDEX_TOP_LEVEL_FIELDS = frozenset(
+    {
+        "schema",
+        "generated_projection",
+        "warning",
+        "source_of_truth",
+        "generator",
+        "manifest",
+        "entry_count",
+        "entries",
+    }
+)
+INDEX_ENTRY_FIELDS = frozenset(
+    {
+        "title",
+        "canonical_path",
+        "source_path",
+        "canonical_site_path",
+        "audience",
+        "type",
+        "authority",
+        "lifecycle",
+        "claim_scope",
+        "domain",
+        "service",
+        "related_adrs",
+        "related_specs",
+        "related_contracts",
+        "profile",
+        "provenance",
+    }
+)
+PROVENANCE_FIELDS = frozenset(
+    {
+        "metadata_source",
+        "classification_basis",
+        "source_status",
+        "authority_map_listing",
+        "source_kind",
+    }
+)
+CLASSIFICATION_BASES = frozenset(
+    {
+        "accepted-authority-record",
+        "source-status-proposed-not-normative",
+        "source-status-superseded-not-current",
+        "historical-or-evidence-class",
+        "page-metadata",
+        "manifest-explicit",
+    }
+)
 METADATA_REQUIRED_FIELDS = (
     "title",
     "canonical_path",
@@ -173,47 +233,87 @@ CHINESE_COLON = "\uff1a"
 FORBIDDEN_CONTENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "private key marker",
-        re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
+        re.compile(
+            r"-----BEGIN[A-Z0-9 -]*PRIVATE KEY(?: BLOCK)?-----",
+            re.IGNORECASE,
+        ),
     ),
     (
         "OpenStack credential assignment",
-        re.compile(r"(?m)^\s*(?:export\s+)?OS_[A-Z0-9_]+=\S+"),
+        re.compile(
+            r"(?<![A-Za-z0-9_])OS_[A-Z0-9_]+\s*=\s*\S+",
+            re.IGNORECASE,
+        ),
     ),
     (
         "credential file content marker",
-        re.compile(r"(?m)^\s*clouds:\s*$"),
+        re.compile(r"\bclouds\s*:", re.IGNORECASE),
     ),
     (
         "credential assignment",
         re.compile(
-            r"(?im)^\s*(?:password|secret|token|private[_-]?key|auth_token)"
-            r"\s*[:=]\s*[\"']?[A-Za-z0-9+/=_.-]{8,}"
+            r"\b(?:password|passwd|secret|token|private[_-]?key|auth[_-]?token|"
+            r"api[_-]?key|access[_-]?key)\s*[:=]\s*[\"']?[^\s]{3,}",
+            re.IGNORECASE,
         ),
     ),
     (
         "access token marker",
         re.compile(
             r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|"
-            r"xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9]{20,})\b"
+            r"xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9]{20,})\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "authorization bearer marker",
+        re.compile(
+            r"\bauthorization\s*:\s*(?:bearer|basic)\s+\S+",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "bearer token marker",
+        re.compile(
+            r"\bbearer\s+(?=[A-Za-z0-9._~+/=-]{20,}\b)"
+            r"(?=[A-Za-z0-9._~+/=-]*[0-9._~+/=-])"
+            r"[A-Za-z0-9._~+/=-]+",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "JWT token marker",
+        re.compile(
+            r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",
+            re.IGNORECASE,
         ),
     ),
     (
         "absolute host path",
         re.compile(
-            r"(?:^|[^A-Za-z0-9_])/(?:home|Users|root|tmp|etc|var|run|opt|srv|"
-            r"mnt|proc|sys|dev)/[A-Za-z0-9._-]+"
+            r"(?:^|[^A-Za-z0-9_])/(?:home|users|root|tmp|etc|var|run|opt|srv|"
+            r"mnt|proc|sys|dev|usr|workspace|private)/[A-Za-z0-9._-]+",
+            re.IGNORECASE,
         ),
     ),
     (
         "absolute Windows host path",
-        re.compile(r"\b[A-Za-z]:\\(?:Users|Documents and Settings)\\", re.IGNORECASE),
+        re.compile(
+            r"\b[A-Za-z]:\\(?:Users|Documents and Settings|Windows)\\[^\\\s]+",
+            re.IGNORECASE,
+        ),
     ),
     (
         "private or loopback address",
         re.compile(
-            r"\b(?:localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
+            r"\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0|169\.254\.\d{1,3}\.\d{1,3}|"
+            r"10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
             r"192\.168\.\d{1,3}\.\d{1,3}|"
-            r"172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b",
+            r"172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b"
+            r"|(?<![0-9a-f:])::1(?![0-9a-f])"
+            r"|\b0(?::0){6}:1\b"
+            r"|\b(?:fc|fd)[0-9a-f]{2}:[0-9a-f:]*\b"
+            r"|\bfe80:[0-9a-f:]*\b",
             re.IGNORECASE,
         ),
     ),
@@ -221,41 +321,130 @@ FORBIDDEN_CONTENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "private hostname",
         re.compile(
             r"\b[A-Za-z0-9-]+\.(?:internal|local|localdomain|lan|corp|home|"
-            r"intranet)\b",
+            r"home\.arpa|intranet)\b",
             re.IGNORECASE,
         ),
     ),
     (
         "personal email address",
-        re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
+        re.compile(
+            r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+            re.IGNORECASE,
+        ),
     ),
     (
         "prompt body path",
         re.compile(
-            r"docs/prompts/(?!README\.md(?:[`)\s\"']|$))"
-            r"(?![A-Za-z0-9_.-]+/README\.md(?:[`)\s\"']|$))"
-            r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.md\b"
+            r"docs/prompts/(?!README\.md(?![A-Za-z0-9_.-]))"
+            r"(?![A-Za-z0-9_.-]+/README\.md(?![A-Za-z0-9_.-]))"
+            r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:md|txt|json|ya?ml)\b",
+            re.IGNORECASE,
         ),
     ),
     (
         "chain-of-thought or reasoning trace marker",
         re.compile(
-            r"(?im)(?:^|\n)\s*(?:chain[- ]of[- ]thought|reasoning[_ -]?trace|"
-            r"internal[_ ]reasoning|model[_ ]reasoning|scratchpad)\s*[:"
+            r"\b(?:chain[- ]of[- ]thought|reasoning[_ -]?trace|"
+            r"internal[_ ]reasoning|model[_ ]reasoning|scratchpad)\b\s*[:"
             + CHINESE_COLON
-            + r"-]"
+            + r"\-]",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "chain-of-thought heading",
+        re.compile(
+            r"(?m)^[ \t]{0,3}#{1,6}[ \t]+.*\b(?:chain[-_ ]of[-_ ]thought|"
+            r"reasoning[_ -]?trace|internal[_ ]reasoning|"
+            r"model[_ ]reasoning|scratchpad)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "chain-of-thought standalone label",
+        re.compile(
+            r"(?m)^[ \t]*(?:chain[-_ ]of[-_ ]thought|reasoning[_ -]?trace|"
+            r"internal[_ ]reasoning|model[_ ]reasoning|scratchpad)"
+            r"[ \t]*(?:[:：" + CHINESE_COLON + r"\-]|$)",
+            re.IGNORECASE,
         ),
     ),
     (
         "reasoning tag marker",
-        re.compile(r"(?i)<\s*/?\s*(?:think|thinking|reasoning)\b[^>]*>"),
+        re.compile(
+            r"<\s*/?\s*(?:think|thinking|reasoning)\b[^>]*>",
+            re.IGNORECASE,
+        ),
     ),
     (
         "raw evidence or provider payload marker",
         re.compile(
-            r"(?im)(?:^|\n)\s*(?:raw[_ -]?evidence|unredacted[_ -]?provider[_ -]?"
+            r"\b(?:raw[_ -]?evidence|unredacted[_ -]?provider[_ -]?"
             r"payload|provider[_ -]?payload[_ -]?dump|journal[_ -]?output[_ -]?dump)"
-            r"\s*:\s*\S"
+            r"\b\s*[:=]\s*\S",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "raw log line",
+        re.compile(
+            r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?"
+            r"(?:Z|[+-]\d{2}:?\d{2})?\s+"
+            r"(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|INFO|WARN|WARNING|"
+            r"ERROR|DEBUG|FATAL|TRACE)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "raw HTTP request/response log line",
+        re.compile(
+            r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+/[^\s]*\s+"
+            r"HTTP/\d(?:\.\d)?\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+# Additional high-risk variants that remain risky after Markdown/URL
+# normalization (for example truncated key headers, spaced credential keys,
+# IPv6 private ranges, and shell home paths).
+FORBIDDEN_CONTENT_PATTERNS += (
+    (
+        "private key marker variant",
+        re.compile(r"-----[ \t]*begin[a-z0-9 -]*private[ \t]+key", re.IGNORECASE),
+    ),
+    (
+        "OpenStack credential variable variant",
+        re.compile(
+            r"(?<![a-z0-9])os[\s_-]+(?:user|username|password|passwd|project|"
+            r"tenant|auth|token|secret|region|endpoint|identity|domain|"
+            r"interface|cloud)[a-z0-9_]*\s*[:=]\s*\S+",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "absolute home path",
+        re.compile(r"(?:^|[\s`\"'(])~/[A-Za-z0-9._-]+"),
+    ),
+    (
+        "private IPv6 range",
+        re.compile(r"(?<![0-9a-f:])(?:fc|fd)[0-9a-f]{2}:[0-9a-f:]+", re.IGNORECASE),
+    ),
+    (
+        "prompt body path variant",
+        re.compile(
+            r"docs[ \t]*/[ \t]*prompts/(?!README\.md(?![A-Za-z0-9_.-]))"
+            r"(?![A-Za-z0-9_.-]+/README\.md(?![A-Za-z0-9_.-]))"
+            r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:md|txt|json|ya?ml)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "private key marker markdown variant",
+        re.compile(
+            r"begin[\s_-]*(?:rsa|ec|dsa|openssh|encrypted)?[\s_-]*"
+            r"private[\s_-]*key",
+            re.IGNORECASE,
         ),
     ),
 )
@@ -611,29 +800,35 @@ def validate_authority_classification(
     return raw_status, status_class, basis
 
 
-def validate_related_paths(root: pathlib.Path, metadata: dict[str, Any]) -> None:
+def validate_related_paths(
+    root: pathlib.Path | None,
+    metadata: dict[str, Any],
+) -> None:
     rel = metadata["canonical_path"]
     for adr in metadata["related_adrs"]:
         if not ADR_TOKEN_RE.fullmatch(adr):
             fail(f"{rel}: related_adrs contains invalid ADR id {adr!r}")
-        matches = sorted((root / "docs" / "adr").glob(f"{adr}-*.md"))
-        if len(matches) != 1:
-            fail(
-                f"{rel}: related_adrs path does not resolve uniquely: {adr} "
-                f"({len(matches)} matches)"
-            )
+        if root is not None:
+            matches = sorted((root / "docs" / "adr").glob(f"{adr}-*.md"))
+            if len(matches) != 1:
+                fail(
+                    f"{rel}: related_adrs path does not resolve uniquely: {adr} "
+                    f"({len(matches)} matches)"
+                )
     for spec in metadata["related_specs"]:
         if not SPEC_TOKEN_RE.fullmatch(spec):
             fail(f"{rel}: related_specs contains invalid SPEC id {spec!r}")
-        matches = sorted((root / "docs" / "specs").glob(f"{spec}-*.md"))
-        if len(matches) != 1:
-            fail(
-                f"{rel}: related_specs path does not resolve uniquely: {spec} "
-                f"({len(matches)} matches)"
-            )
+        if root is not None:
+            matches = sorted((root / "docs" / "specs").glob(f"{spec}-*.md"))
+            if len(matches) != 1:
+                fail(
+                    f"{rel}: related_specs path does not resolve uniquely: {spec} "
+                    f"({len(matches)} matches)"
+                )
     for contract in metadata["related_contracts"]:
         normalized = normalize_rel_path(contract, f"{rel}.related_contracts")
-        ensure_source_file(root, normalized, f"{rel}.related_contracts")
+        if root is not None:
+            ensure_source_file(root, normalized, f"{rel}.related_contracts")
 
 
 def build_entry(
@@ -664,6 +859,7 @@ def build_entry(
         "title": metadata["title"],
         "canonical_path": rel,
         "source_path": rel,
+        "canonical_site_path": published_site_path_for_source(rel),
         "audience": metadata["audience"],
         "type": metadata["type"],
         "authority": metadata["authority"],
@@ -790,14 +986,502 @@ def load_manifest(root: pathlib.Path, manifest_path: pathlib.Path) -> dict[str, 
     return manifest
 
 
-def scan_forbidden_content(name: str, text: str) -> None:
-    for label, pattern in FORBIDDEN_CONTENT_PATTERNS:
-        match = pattern.search(text)
-        if match:
+EXTERNAL_LINK_PREFIXES = (
+    "http://",
+    "https://",
+    "mailto:",
+    "ftp://",
+    "ftps://",
+    "tel:",
+    "data:",
+    "javascript:",
+)
+_MARKDOWN_CHECKER: Any = None
+GENERATED_SOURCE_LINK_PREFIX = "../"
+
+
+def load_markdown_checker():
+    global _MARKDOWN_CHECKER
+    if _MARKDOWN_CHECKER is not None:
+        return _MARKDOWN_CHECKER
+    checker_path = (
+        pathlib.Path(__file__).resolve().parent.parent / "check-markdown-links.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "o3k_generate_exports_markdown_links", checker_path
+    )
+    if spec is None or spec.loader is None:
+        fail(f"cannot load Markdown link parser: {checker_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    _MARKDOWN_CHECKER = module
+    return module
+
+
+def is_external_destination(destination: str) -> bool:
+    stripped = destination.strip()
+    if not stripped:
+        return False
+    if stripped.startswith("//"):
+        return True
+    return stripped.lower().startswith(EXTERNAL_LINK_PREFIXES)
+
+
+def strip_angle_destination(destination: str) -> str:
+    stripped = destination.strip()
+    if stripped.startswith("<") and stripped.endswith(">"):
+        return stripped[1:-1].strip()
+    return stripped
+
+
+def split_link_destination(destination: str) -> tuple[str, str, str, str, str]:
+    """Split a destination into path, query marker, query, hash marker, fragment."""
+    raw = strip_angle_destination(destination)
+    path_part, hash_mark, fragment = raw.partition("#")
+    path_part, query_mark, query = path_part.partition("?")
+    return path_part, query_mark, query, hash_mark, fragment
+
+
+def normalize_scan_text(text: str) -> tuple[str, str]:
+    """Return lower-cased Markdown/URL-normalized variants for scanning.
+
+    Normalization decodes percent/HTML encodings, applies Unicode NFKC, removes
+    zero-width/format characters, unifies backslashes, strips common Markdown
+    emphasis/code/heading syntax while preserving line boundaries, collapses
+    repeated slashes and horizontal whitespace, and produces an aggressive
+    variant that treats underscores as spaces so underscore-obfuscated words
+    still match. Raw text is scanned separately so patterns that rely on
+    original syntax remain effective.
+    """
+    value = text
+    for _ in range(3):
+        decoded = html.unescape(urllib.parse.unquote(value))
+        if decoded == value:
+            break
+        value = decoded
+    value = unicodedata.normalize("NFKC", value)
+    value = "".join(
+        char for char in value if unicodedata.category(char) != "Cf"
+    )
+    value = value.replace("\\", "/")
+
+    def normalize_line(line: str) -> str:
+        stripped = line.lstrip()
+        if re.match(r"^(?:`{3,}|~{3,})", stripped):
+            return ""
+        line = re.sub(r"^[ \t]*(?:>[ \t]?)+", "", line)
+        line = re.sub(r"^[ \t]*(?:[-+*]|\d+\.)[ \t]+", "", line)
+        line = line.casefold()
+        line = re.sub(r"<[^<>\n]+>", " ", line)
+        line = line.replace("`", "").replace("*", "").replace("~", "")
+        line = re.sub(r"[ \t]+", " ", line)
+        line = re.sub(r"/{2,}", "/", line)
+        return line.strip()
+
+    normalized_lines = [normalize_line(line) for line in value.splitlines()]
+    normalized = "\n".join(normalized_lines)
+    aggressive = "\n".join(
+        re.sub(r"[ \t]+", " ", line.replace("_", " ")).strip()
+        for line in normalized_lines
+    )
+    return normalized, aggressive
+
+def scan_forbidden_variants(name: str, text: str) -> None:
+    variants = (text, *normalize_scan_text(text))
+    for candidate in variants:
+        for label, pattern in FORBIDDEN_CONTENT_PATTERNS:
+            match = pattern.search(candidate)
+            if match:
+                fail(
+                    f"{name} contains forbidden content ({label}): "
+                    f"{match.group(0).strip()[:80]!r}"
+                )
+
+
+def resolve_repository_link(
+    root: pathlib.Path,
+    source_rel: str,
+    destination: str,
+) -> tuple[str, bool, str, str, str, str]:
+    path_part, query_mark, query, hash_mark, fragment = split_link_destination(
+        destination
+    )
+    decoded_path = urllib.parse.unquote(path_part)
+    root_resolved = root.resolve()
+    stack: list[str] = []
+    if not decoded_path:
+        target_rel = source_rel
+        stack = list(pathlib.PurePosixPath(source_rel).parts)
+    else:
+        if decoded_path.startswith("/"):
+            raw_parts = decoded_path.lstrip("/").split("/")
+        else:
+            stack = [
+                part
+                for part in pathlib.PurePosixPath(source_rel).parent.parts
+                if part not in ("", ".")
+            ]
+            raw_parts = decoded_path.split("/")
+        for part in raw_parts:
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if not stack:
+                    fail(
+                        f"{source_rel}: local link escapes repository: "
+                        f"{destination!r}"
+                    )
+                stack.pop()
+                continue
+            stack.append(part)
+        target_rel = "/".join(stack)
+    current = root_resolved
+    if target_rel:
+        for part in pathlib.PurePosixPath(target_rel).parts:
+            current = current / part
+            if current.is_symlink():
+                fail(
+                    f"{source_rel}: local link traverses symlink: "
+                    f"{destination!r}"
+                )
+    target = current
+    if not target.exists():
+        fail(
+            f"{source_rel}: local link target does not resolve in repository: "
+            f"{destination!r}"
+        )
+    if target.is_dir():
+        is_dir = True
+    elif target.is_file():
+        is_dir = False
+    else:
+        fail(
+            f"{source_rel}: local link target is not a regular file or "
+            f"directory: {destination!r}"
+        )
+    return target_rel, is_dir, query_mark, query, hash_mark, fragment
+
+
+def validate_link_target_not_prompt_body(
+    source_rel: str,
+    target_rel: str,
+    is_dir: bool,
+    destination: str,
+) -> None:
+    if not target_rel.startswith("docs/prompts/"):
+        return
+    if is_dir:
+        if f"{target_rel.rstrip('/')}/README.md" not in PROMPT_LANDING_PAGES:
             fail(
-                f"{name} contains forbidden content ({label}): "
-                f"{match.group(0).strip()[:80]!r}"
+                f"{source_rel}: link targets forbidden prompt body directory: "
+                f"{destination!r}"
             )
+        return
+    if target_rel not in PROMPT_LANDING_PAGES:
+        fail(
+            f"{source_rel}: link targets forbidden prompt body: "
+            f"{destination!r}"
+        )
+
+
+def canonical_source_link_target(
+    source_rel: str,
+    target_rel: str,
+    is_dir: bool,
+    destination: str,
+) -> str:
+    if is_dir:
+        if not target_rel:
+            fail(
+                f"{source_rel}: local link targets repository root directory: "
+                f"{destination!r}"
+            )
+        return target_rel.rstrip("/") + "/"
+    pure = pathlib.PurePosixPath(target_rel)
+    if target_rel != "README.md" and (
+        pure.name.lower() == "readme.md" or pure.name == "index.md"
+    ):
+        parent = pure.parent.as_posix()
+        if parent != ".":
+            return parent + "/"
+    return target_rel
+
+
+def normalize_source_link_destination(
+    root: pathlib.Path,
+    source_rel: str,
+    destination: str,
+) -> str | None:
+    stripped = destination.strip()
+    if not stripped or is_external_destination(stripped):
+        return None
+    (
+        target_rel,
+        is_dir,
+        query_mark,
+        query,
+        hash_mark,
+        fragment,
+    ) = resolve_repository_link(root, source_rel, stripped)
+    validate_link_target_not_prompt_body(
+        source_rel, target_rel, is_dir, stripped
+    )
+    canonical = canonical_source_link_target(
+        source_rel, target_rel, is_dir, stripped
+    )
+    return (
+        f"{GENERATED_SOURCE_LINK_PREFIX}{canonical}"
+        f"{query_mark}{query}{hash_mark}{fragment}"
+    )
+
+
+def committed_source_link_for_entry(rel: str) -> str:
+    return f"{GENERATED_SOURCE_LINK_PREFIX}{canonical_source_link_target(rel, rel, False, rel)}"
+
+
+def replace_markdown_destination(line: str, old: str, new: str) -> str:
+    if old == new or old not in line:
+        return line
+    replacements = (
+        (f"({old})", f"({new})"),
+        (f"(<{old}>)", f"(<{new}>)"),
+        (f'href="{old}"', f'href="{new}"'),
+        (f"href='{old}'", f"href='{new}'"),
+        (f'src="{old}"', f'src="{new}"'),
+        (f"src='{old}'", f"src='{new}'"),
+        (f"]: {old}", f"]: {new}"),
+        (f"]:{old}", f"]:{new}"),
+    )
+    for before, after in replacements:
+        line = line.replace(before, after)
+    return line
+
+
+def rewrite_markdown_destinations(text: str, transform) -> str:
+    checker = load_markdown_checker()
+    output: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+    for raw_line in text.splitlines(keepends=True):
+        newline = ""
+        if raw_line.endswith("\r\n"):
+            line, newline = raw_line[:-2], "\r\n"
+        elif raw_line.endswith("\n"):
+            line, newline = raw_line[:-1], "\n"
+        else:
+            line = raw_line
+        stripped = line.lstrip()
+        fence = checker.FENCE_RE.match(stripped)
+        if fence:
+            marker = fence.group(1)
+            rest = fence.group(2)
+            if fence_char is None:
+                if not (marker[0] == "`" and "`" in rest):
+                    fence_char = marker[0]
+                    fence_len = len(marker)
+            elif (
+                marker[0] == fence_char
+                and len(marker) >= fence_len
+                and rest.strip() == ""
+            ):
+                fence_char = None
+                fence_len = 0
+            output.append(line + newline)
+            continue
+        if fence_char is not None:
+            output.append(line + newline)
+            continue
+        destinations: list[str] = []
+        definition = checker.DEFINITION_RE.match(line)
+        if definition and not definition.group(1).startswith("^"):
+            parsed = checker.parse_definition_destination(definition.group(2))
+            if parsed:
+                destinations.append(parsed)
+        visible = checker.blank_inline_code(line)
+        destinations.extend(checker.find_inline_destinations(visible))
+        for _, attribute, value in checker.iter_html_attributes(visible):
+            if attribute in {"href", "src"}:
+                destinations.append(value)
+        for destination in dict.fromkeys(destinations):
+            new = transform(destination)
+            if new is not None and new != destination:
+                line = replace_markdown_destination(line, destination, new)
+        output.append(line + newline)
+    return "".join(output)
+
+
+def published_site_destination(destination: str) -> str | None:
+    """Rewrite a generated source-relative link to its published site path."""
+    stripped = strip_angle_destination(destination)
+    if not stripped or is_external_destination(stripped) or stripped.startswith("#"):
+        return None
+    path_part, query_mark, query, hash_mark, fragment = split_link_destination(
+        stripped
+    )
+    decoded_path = urllib.parse.unquote(path_part)
+    if not decoded_path.startswith(GENERATED_SOURCE_LINK_PREFIX):
+        fail(
+            "generated export local link is not a docs/generated "
+            f"source-relative link: {stripped!r}"
+        )
+    rel_part = decoded_path[len(GENERATED_SOURCE_LINK_PREFIX) :]
+    if not rel_part:
+        fail(
+            "generated export local link targets repository root directory: "
+            f"{stripped!r}"
+        )
+    is_dir = rel_part.endswith("/")
+    normalized = rel_part.rstrip("/")
+    parts = normalized.split("/")
+    if (
+        not normalized
+        or normalized.startswith("/")
+        or any(part in ("", ".", "..") for part in parts)
+    ):
+        fail(f"generated export local link path is not normalized: {stripped!r}")
+    if is_dir:
+        published = published_site_path_for_directory(normalized)
+    else:
+        published = published_site_path_for_source(normalized)
+    return (
+        f"{published}{query_mark}{query}{hash_mark}{fragment}"
+    )
+
+
+def rewrite_generated_export_for_published_site(name: str, payload: bytes) -> bytes:
+    """Return the staged published bytes for a generated DOCS.5 export.
+
+    ``docs-index.json`` already carries canonical site paths and is copied
+    unchanged. Markdown/text exports keep source-valid links in the committed
+    ``docs/generated/`` projection; the build-site staging hook rewrites those
+    links to site-root-relative published paths for both root and base-path
+    builds.
+    """
+    if name not in OUTPUT_NAMES:
+        fail(f"unexpected generated output file: {name}")
+    if name == "docs-index.json":
+        return payload
+    try:
+        text = payload.decode("utf-8")
+    except UnicodeDecodeError as error:
+        fail(f"{name} is not valid UTF-8: {error}")
+    rewritten = rewrite_markdown_destinations(text, published_site_destination)
+    return rewritten.encode("utf-8")
+
+
+def iter_markdown_link_destinations(text: str):
+    checker = load_markdown_checker()
+    lines = list(checker.iter_visible_lines(text))
+    definition_lines: set[int] = set()
+    for line_number, line, in_fence in lines:
+        if in_fence:
+            continue
+        definition = checker.DEFINITION_RE.match(line)
+        if not definition or definition.group(1).startswith("^"):
+            continue
+        destination = checker.parse_definition_destination(definition.group(2))
+        if destination is None:
+            continue
+        definition_lines.add(line_number)
+        yield destination
+    for line_number, line, in_fence in lines:
+        if in_fence or line_number in definition_lines:
+            continue
+        visible = checker.blank_inline_code(line)
+        for destination in checker.find_inline_destinations(visible):
+            yield destination
+    visible_text = "\n".join(
+        "" if in_fence else checker.blank_inline_code(line)
+        for _, line, in_fence in lines
+    )
+    for _line_number, attribute, value in checker.iter_html_attributes(
+        visible_text
+    ):
+        if attribute in {"href", "src"}:
+            yield value
+
+
+def validate_source_export_links(
+    outputs: dict[str, bytes],
+    root: pathlib.Path,
+) -> None:
+    root_resolved = root.resolve()
+    for name in ("llms.txt", "llms-full.txt"):
+        if name not in outputs:
+            continue
+        text = outputs[name].decode("utf-8")
+        for destination in iter_markdown_link_destinations(text):
+            stripped = strip_angle_destination(destination)
+            if not stripped or is_external_destination(stripped):
+                continue
+            if stripped.startswith("#"):
+                fail(
+                    f"{name} contains unresolved same-document link: "
+                    f"{stripped!r}"
+                )
+            (
+                path_part,
+                _query_mark,
+                _query,
+                _hash_mark,
+                _fragment,
+            ) = split_link_destination(stripped)
+            if not path_part.startswith(GENERATED_SOURCE_LINK_PREFIX):
+                fail(
+                    f"{name} local link is not a docs/generated "
+                    f"source-relative link: {stripped!r}"
+                )
+            rel_part = urllib.parse.unquote(
+                path_part[len(GENERATED_SOURCE_LINK_PREFIX):]
+            )
+            if not rel_part:
+                fail(
+                    f"{name} local link targets repository root directory: "
+                    f"{stripped!r}"
+                )
+            is_dir = rel_part.endswith("/")
+            normalized = rel_part.rstrip("/")
+            if any(
+                part in ("", ".", "..") for part in normalized.split("/")
+            ) or normalized.startswith("/"):
+                fail(
+                    f"{name} local link path is not normalized: {stripped!r}"
+                )
+            target = root_resolved / normalized
+            current = root_resolved
+            for part in pathlib.PurePosixPath(normalized).parts:
+                current = current / part
+                if current.is_symlink():
+                    fail(
+                        f"{name} local link traverses symlink: {stripped!r}"
+                    )
+            if is_dir:
+                if not target.is_dir():
+                    fail(
+                        f"{name} local link directory does not resolve: "
+                        f"{stripped!r}"
+                    )
+            else:
+                if not target.is_file():
+                    fail(
+                        f"{name} local link file does not resolve: "
+                        f"{stripped!r}"
+                    )
+                if normalized.startswith("docs/prompts/") and normalized not in PROMPT_LANDING_PAGES:
+                    fail(
+                        f"{name} links to forbidden prompt body: "
+                        f"{stripped!r}"
+                    )
+            if is_dir and normalized.startswith("docs/prompts/"):
+                if f"{normalized}/README.md" not in PROMPT_LANDING_PAGES:
+                    fail(
+                        f"{name} links to forbidden prompt body directory: "
+                        f"{stripped!r}"
+                    )
+
+
+def scan_forbidden_content(name: str, text: str) -> None:
+    scan_forbidden_variants(name, text)
 
 
 def build_outputs(
@@ -819,7 +1503,6 @@ def build_outputs(
         if rel in entries_by_path or rel in metadata_page_paths:
             fail(f"manifest.index contains duplicate entry: {rel}")
         validate_export_path(rel, context="manifest.index.metadata_pages")
-        validate_export_path(rel, context="manifest.index.metadata_pages", for_llms_full=False)
         source = ensure_source_file(root, rel, "indexed metadata page")
         text = source.read_text(encoding="utf-8")
         raw_metadata = parse_page_metadata_lines(text, rel)
@@ -969,7 +1652,8 @@ def build_outputs(
     for rel in sorted(llms_txt_paths):
         entry = entries_by_path[rel]
         llms_lines.append(
-            f"- [{entry['title']}]({rel}) — authority={entry['authority']}; "
+            f"- [{entry['title']}]({committed_source_link_for_entry(rel)}) — "
+            f"authority={entry['authority']}; "
             f"lifecycle={entry['lifecycle']}; claim_scope={entry['claim_scope']}; "
             f"type={entry['type']}; audience={','.join(entry['audience'])}"
         )
@@ -1007,6 +1691,12 @@ def build_outputs(
             source = (root / rel).read_text(encoding="utf-8")
             if "\r" in source:
                 source = source.replace("\r\n", "\n").replace("\r", "\n")
+            source = rewrite_markdown_destinations(
+                source,
+                lambda destination, source_rel=rel: normalize_source_link_destination(
+                    root, source_rel, destination
+                ),
+            )
             if not source.endswith("\n"):
                 source += "\n"
             full_lines.extend(
@@ -1044,24 +1734,85 @@ def build_outputs(
             f"{len(outputs['llms-full.txt'])} > {limits['llms_full_max_bytes']}"
         )
 
-    validate_generated_outputs(outputs)
+    validate_generated_outputs(
+        outputs,
+        limits=limits,
+        root=root,
+        llms_full_enabled=llms_full_enabled,
+    )
     return outputs
 
 
-def validate_generated_outputs(payloads: dict[str, bytes]) -> None:
+def _validate_generated_limits(limits: Any) -> dict[str, int]:
+    if not isinstance(limits, dict):
+        fail("generated export limits must be an object")
+    if set(limits) != LIMIT_FIELDS:
+        fail(
+            f"generated export limits must contain exactly {sorted(LIMIT_FIELDS)}"
+        )
+    for key in sorted(LIMIT_FIELDS):
+        value = limits[key]
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            fail(f"generated export limits.{key} must be a positive integer")
+    return limits
+
+
+def _count_llms_txt_entries(text: str) -> int:
+    count = 0
+    for line in text.splitlines():
+        if line.startswith("- ["):
+            count += 1
+        elif re.match(r"^- `(?:AGENTS\.md|docs/NORMATIVE_SOURCES\.md)` ", line):
+            count += 1
+    return count
+
+
+def _expected_source_kind(canonical_path: str) -> str:
+    if canonical_path.startswith("docs/adr/ADR-") and canonical_path.endswith(".md"):
+        return "adr"
+    if canonical_path.startswith("docs/specs/SPEC-") and canonical_path.endswith(".md"):
+        return "spec"
+    if canonical_path.startswith("contracts/"):
+        return "contract"
+    return "markdown"
+
+
+def validate_generated_outputs(
+    payloads: dict[str, bytes],
+    *,
+    limits: dict[str, int] | None = None,
+    root: pathlib.Path | None = None,
+    llms_full_enabled: bool | None = None,
+    link_layout: str = "source",
+) -> None:
     """Validate generated output files independently of repository sources.
 
     This is shared with the built-site checker so a generated projection that
     is seeded, truncated, hand-edited, or publishes forbidden content fails
-    closed in both source generation and the built static site.
+    closed in both source generation and the built static site. In ``source``
+    link layout (the committed ``docs/generated/`` projection), local export
+    links must be repository-source-relative; built-site checks use
+    ``published`` layout and resolve rewritten site paths against the built
+    site separately.
     """
+    if link_layout not in {"source", "published"}:
+        fail(f"unknown generated export link layout: {link_layout}")
     unknown = sorted(set(payloads) - set(OUTPUT_NAMES))
     if unknown:
         fail(f"generated outputs contain unexpected file(s): {', '.join(unknown)}")
-    if ("docs-index.json" in payloads) != ("llms.txt" in payloads):
-        fail("generated outputs must include both docs-index.json and llms.txt")
     if not payloads:
         fail("no generated DOCS.5 outputs to validate")
+    missing_core = [
+        name for name in ("docs-index.json", "llms.txt") if name not in payloads
+    ]
+    if missing_core:
+        fail(
+            "generated outputs must include both docs-index.json and llms.txt"
+        )
+    if llms_full_enabled is True and "llms-full.txt" not in payloads:
+        fail("llms-full is enabled but llms-full.txt is missing")
+    if llms_full_enabled is False and "llms-full.txt" in payloads:
+        fail("llms-full.txt is present but llms-full is disabled")
 
     decoded: dict[str, str] = {}
     for name in sorted(payloads):
@@ -1076,6 +1827,29 @@ def validate_generated_outputs(payloads: dict[str, bytes]) -> None:
         scan_forbidden_content(name, text)
         decoded[name] = text
 
+    if limits is not None:
+        checked_limits = _validate_generated_limits(limits)
+        if len(payloads["llms.txt"]) > checked_limits["llms_txt_max_bytes"]:
+            fail(
+                "llms.txt exceeds hard byte budget: "
+                f"{len(payloads['llms.txt'])} > "
+                f"{checked_limits['llms_txt_max_bytes']}"
+            )
+        llms_entries = _count_llms_txt_entries(decoded["llms.txt"])
+        if llms_entries > checked_limits["llms_txt_max_entries"]:
+            fail(
+                "llms.txt exceeds maximum entry count: "
+                f"{llms_entries} > {checked_limits['llms_txt_max_entries']}"
+            )
+        if "llms-full.txt" in payloads and len(payloads["llms-full.txt"]) > checked_limits[
+            "llms_full_max_bytes"
+        ]:
+            fail(
+                "llms-full.txt exceeds hard byte budget: "
+                f"{len(payloads['llms-full.txt'])} > "
+                f"{checked_limits['llms_full_max_bytes']}"
+            )
+
     if "docs-index.json" in decoded:
         try:
             index = json.loads(decoded["docs-index.json"])
@@ -1083,10 +1857,26 @@ def validate_generated_outputs(payloads: dict[str, bytes]) -> None:
             fail(f"docs-index.json is not valid JSON: {error}")
         if not isinstance(index, dict):
             fail("docs-index.json must be a JSON object")
+        unknown_fields = sorted(set(index) - INDEX_TOP_LEVEL_FIELDS)
+        if unknown_fields:
+            fail(
+                "docs-index.json contains unknown top-level field(s): "
+                + ", ".join(unknown_fields)
+            )
+        missing_fields = sorted(INDEX_TOP_LEVEL_FIELDS - set(index))
+        if missing_fields:
+            fail(
+                "docs-index.json missing required top-level field(s): "
+                + ", ".join(missing_fields)
+            )
         if index.get("schema") != INDEX_SCHEMA:
             fail(f"docs-index.json schema must be {INDEX_SCHEMA!r}")
         if index.get("generated_projection") is not True:
             fail("docs-index.json must set generated_projection=true")
+        if index.get("generator") != GENERATOR_REL:
+            fail(f"docs-index.json generator must be {GENERATOR_REL!r}")
+        if index.get("manifest") != MANIFEST_REL:
+            fail(f"docs-index.json manifest must be {MANIFEST_REL!r}")
         warning = index.get("warning")
         if not isinstance(warning, str):
             fail("docs-index.json warning must be a string")
@@ -1113,28 +1903,20 @@ def validate_generated_outputs(payloads: dict[str, bytes]) -> None:
             label = f"docs-index.json entries[{position}]"
             if not isinstance(entry, dict):
                 fail(f"{label} must be an object")
-            required_fields = {
-                "title",
-                "canonical_path",
-                "source_path",
-                "audience",
-                "type",
-                "authority",
-                "lifecycle",
-                "claim_scope",
-                "domain",
-                "service",
-                "related_adrs",
-                "related_specs",
-                "related_contracts",
-                "profile",
-                "provenance",
-            }
-            missing = sorted(required_fields - set(entry))
-            if missing:
-                fail(f"{label} missing required field(s): {', '.join(missing)}")
             if "audience_type" in entry:
                 fail(f"{label} must not emit audience_type alias")
+            unknown_fields = sorted(set(entry) - INDEX_ENTRY_FIELDS)
+            if unknown_fields:
+                fail(
+                    f"{label} contains unknown field(s): "
+                    + ", ".join(unknown_fields)
+                )
+            missing_fields = sorted(INDEX_ENTRY_FIELDS - set(entry))
+            if missing_fields:
+                fail(
+                    f"{label} missing required field(s): "
+                    + ", ".join(missing_fields)
+                )
 
             def checked_list(field: str, *, allowed: frozenset[str] | None = None) -> list[str]:
                 value = entry[field]
@@ -1158,6 +1940,15 @@ def validate_generated_outputs(payloads: dict[str, bytes]) -> None:
             source_path = normalize_rel_path(entry["source_path"], f"{label}.source_path")
             if canonical != source_path:
                 fail(f"{label}: source_path must equal canonical_path")
+            canonical_site_path = normalize_rel_path(
+                entry["canonical_site_path"], f"{label}.canonical_site_path"
+            )
+            expected_site_path = published_site_path_for_source(canonical)
+            if canonical_site_path != expected_site_path:
+                fail(
+                    f"{label}.canonical_site_path {canonical_site_path!r} does not "
+                    f"match published site path {expected_site_path!r}"
+                )
             validate_export_path(canonical, context=label)
             audiences = checked_list("audience", allowed=AUDIENCES)
             if not audiences:
@@ -1178,22 +1969,55 @@ def validate_generated_outputs(payloads: dict[str, bytes]) -> None:
             services = checked_list("service", allowed=SERVICES)
             if not domains or not services:
                 fail(f"{label}.domain and .service must not be empty")
-            checked_list("related_adrs")
-            checked_list("related_specs")
-            checked_list("related_contracts")
-            if entry["profile"] is not None and (
-                not isinstance(entry["profile"], str) or not entry["profile"].strip()
-            ):
-                fail(f"{label}.profile must be null or a non-empty string")
+            related_adrs = checked_list("related_adrs")
+            related_specs = checked_list("related_specs")
+            related_contracts = checked_list("related_contracts")
+            validate_related_paths(
+                root,
+                {
+                    "canonical_path": canonical,
+                    "related_adrs": related_adrs,
+                    "related_specs": related_specs,
+                    "related_contracts": related_contracts,
+                },
+            )
+            if entry["profile"] is not None:
+                if not isinstance(entry["profile"], str) or not entry["profile"].strip():
+                    fail(f"{label}.profile must be null or a non-empty string")
+                ensure_text(entry["profile"], f"{label}.profile")
             provenance = entry["provenance"]
             if not isinstance(provenance, dict):
                 fail(f"{label}.provenance must be an object")
-            if provenance.get("metadata_source") not in {"page-metadata", "exports-manifest"}:
+            unknown_provenance = sorted(set(provenance) - PROVENANCE_FIELDS)
+            if unknown_provenance:
+                fail(
+                    f"{label}.provenance contains unknown field(s): "
+                    + ", ".join(unknown_provenance)
+                )
+            missing_provenance = sorted(PROVENANCE_FIELDS - set(provenance))
+            if missing_provenance:
+                fail(
+                    f"{label}.provenance missing required field(s): "
+                    + ", ".join(missing_provenance)
+                )
+            if provenance["metadata_source"] not in {"page-metadata", "exports-manifest"}:
                 fail(f"{label}.provenance.metadata_source is invalid")
-            if not isinstance(provenance.get("classification_basis"), str):
-                fail(f"{label}.provenance.classification_basis missing")
-            if provenance.get("source_kind") not in {"adr", "spec", "contract", "markdown"}:
-                fail(f"{label}.provenance.source_kind is invalid")
+            if provenance["classification_basis"] not in CLASSIFICATION_BASES:
+                fail(
+                    f"{label}.provenance.classification_basis is invalid: "
+                    f"{provenance['classification_basis']!r}"
+                )
+            source_status_value = provenance["source_status"]
+            if source_status_value is not None:
+                ensure_text(source_status_value, f"{label}.provenance.source_status")
+            if provenance["authority_map_listing"] not in {"listed", "not-listed"}:
+                fail(f"{label}.provenance.authority_map_listing is invalid")
+            expected_source_kind = _expected_source_kind(canonical)
+            if provenance["source_kind"] != expected_source_kind:
+                fail(
+                    f"{label}.provenance.source_kind must be "
+                    f"{expected_source_kind!r} for {canonical}"
+                )
             if authority == "normative" and entry_type not in {
                 "decision-record",
                 "spec",
@@ -1221,6 +2045,8 @@ def validate_generated_outputs(payloads: dict[str, bytes]) -> None:
             if pointer not in text:
                 fail(f"{name} must include required pointer {pointer}")
 
+    if link_layout == "source" and root is not None:
+        validate_source_export_links(payloads, root)
 
 def write_outputs(
     output_dir: pathlib.Path,
@@ -1317,7 +2143,7 @@ def write_fixture(root: pathlib.Path, *, llms_full_enabled: bool = True, max_ful
             "    - related_specs: SPEC-0001\n"
             "    - related_contracts: contracts/example.md\n"
             "    - profile: all profiles\n\n"
-            "Safe concept body.\n"
+            "Safe concept body with [AGENTS](../../AGENTS.md).\n"
         ),
         "docs/evidence/raw.md": "# Raw evidence\n\nRAW_EVIDENCE_LOG_DUMP\n",
         "docs/archive/old.md": "# Archived page\n\nOld body.\n",
@@ -1449,6 +2275,26 @@ def run_self_test() -> int:
         assert "AGENTS.md" in first["llms.txt"].decode("utf-8")
         assert "docs/NORMATIVE_SOURCES.md" in first["llms.txt"].decode("utf-8")
         assert all("audience_type" not in entry for entry in index["entries"])
+        assert all("canonical_site_path" in entry for entry in index["entries"])
+        by_path = {entry["canonical_path"]: entry for entry in index["entries"]}
+        assert by_path["docs/concepts/safe.md"]["canonical_site_path"] == (
+            "docs/concepts/safe/index.html"
+        )
+        assert "(../AGENTS.md)" in first["llms.txt"].decode("utf-8")
+        assert "(../AGENTS.md)" in first["llms-full.txt"].decode("utf-8")
+        published_llms = rewrite_generated_export_for_published_site(
+            "llms.txt", first["llms.txt"]
+        )
+        published_full = rewrite_generated_export_for_published_site(
+            "llms-full.txt", first["llms-full.txt"]
+        )
+        assert "(AGENTS/index.html)" in published_llms.decode("utf-8")
+        assert "(AGENTS/index.html)" in published_full.decode("utf-8")
+        assert "](../" not in published_llms.decode("utf-8")
+        assert "](../" not in published_full.decode("utf-8")
+        assert rewrite_generated_export_for_published_site(
+            "docs-index.json", first["docs-index.json"]
+        ) == first["docs-index.json"]
         proposed = {
             entry["canonical_path"]: entry for entry in index["entries"]
         }["docs/specs/SPEC-0002-proposed.md"]
@@ -1598,6 +2444,44 @@ def run_self_test() -> int:
 
         mutate_manifest("personal data content inclusion", email_content)
 
+        forbidden_variants = (
+            ("rsa key lowercase", "-----begin rsa private key-----"),
+            ("inline os password", "Run `OS_PASSWORD=fixture-secret` now."),
+            (
+                "clouds inline comment password",
+                "clouds: # production\n  password: fixture-secret",
+            ),
+            ("bold cot", "**Chain-of-thought:** hidden reasoning"),
+            ("underscored cot heading", "## Chain_of_thought"),
+            ("double slash prompt path", "docs//prompts/p14/body.md"),
+            ("encoded prompt path", "docs/%70rompts/p14/body.md"),
+            ("workspace absolute path", "/workspace/project/private"),
+            ("usr local absolute path", "/usr/local/bin/o3k"),
+            ("ipv6 loopback url", "http://[::1]:5000/v3"),
+            ("bearer header", "Authorization: Bearer fixture-token-value"),
+            (
+                "raw log line",
+                "2026-01-02T03:04:05Z INFO request completed",
+            ),
+        )
+        for variant_label, variant_text in forbidden_variants:
+            def forbidden_variant(
+                manifest,
+                root,
+                *,
+                suffix=variant_text,
+            ):
+                page = root / "docs/concepts/safe.md"
+                page.write_text(
+                    page.read_text(encoding="utf-8") + "\n" + suffix + "\n",
+                    encoding="utf-8",
+                )
+
+            mutate_manifest(
+                f"forbidden content variant: {variant_label}",
+                forbidden_variant,
+            )
+
         def missing_page_metadata(manifest, root):
             page = root / "docs/concepts/safe.md"
             page.write_text("# Safe concept\n\nNo metadata here.\n", encoding="utf-8")
@@ -1640,6 +2524,132 @@ def run_self_test() -> int:
             )
 
         mutate_manifest("unlisted metadata page", unlisted_metadata_page)
+
+        fixture_limits = {
+            "llms_txt_max_bytes": 20000,
+            "llms_txt_max_entries": 30,
+            "llms_full_max_bytes": 20000,
+        }
+
+        def expect_payload_failure(label: str, mutate) -> None:
+            payloads = dict(first)
+            mutate(payloads)
+            expect_failure(
+                label,
+                lambda: validate_generated_outputs(
+                    payloads,
+                    limits=fixture_limits,
+                    root=enabled_root,
+                    llms_full_enabled=True,
+                ),
+            )
+
+        def mutate_index_payload(mutate) -> None:
+            def apply(payloads):
+                index_data = json.loads(
+                    payloads["docs-index.json"].decode("utf-8")
+                )
+                mutate(index_data)
+                payloads["docs-index.json"] = (
+                    json.dumps(
+                        index_data,
+                        indent=2,
+                        sort_keys=True,
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                ).encode("utf-8")
+
+            return apply
+
+        expect_payload_failure(
+            "validator unknown top-level field",
+            mutate_index_payload(
+                lambda data: data.__setitem__("unexpected_top_level", True)
+            ),
+        )
+        expect_payload_failure(
+            "validator unknown entry field",
+            mutate_index_payload(
+                lambda data: data["entries"][0].__setitem__(
+                    "unexpected_entry_field", "value"
+                )
+            ),
+        )
+        expect_payload_failure(
+            "validator unknown provenance field",
+            mutate_index_payload(
+                lambda data: data["entries"][0]["provenance"].__setitem__(
+                    "unexpected_provenance_field", "value"
+                )
+            ),
+        )
+        expect_payload_failure(
+            "validator unresolved contract",
+            mutate_index_payload(
+                lambda data: data["entries"][0].__setitem__(
+                    "related_contracts", ["contracts/nope.md"]
+                )
+            ),
+        )
+        expect_payload_failure(
+            "validator unresolved adr",
+            mutate_index_payload(
+                lambda data: data["entries"][0].__setitem__(
+                    "related_adrs", ["ADR-9999"]
+                )
+            ),
+        )
+        expect_payload_failure(
+            "validator malformed adr token",
+            mutate_index_payload(
+                lambda data: data["entries"][0].__setitem__(
+                    "related_adrs", ["ADR-99"]
+                )
+            ),
+        )
+        expect_payload_failure(
+            "validator unnormalized contract",
+            mutate_index_payload(
+                lambda data: data["entries"][0].__setitem__(
+                    "related_contracts", ["contracts/../AGENTS.md"]
+                )
+            ),
+        )
+        expect_payload_failure(
+            "validator bad canonical site path",
+            mutate_index_payload(
+                lambda data: data["entries"][0].__setitem__(
+                    "canonical_site_path", "docs/concepts/other/index.html"
+                )
+            ),
+        )
+
+        def llms_full_alone(payloads):
+            payloads.pop("docs-index.json", None)
+            payloads.pop("llms.txt", None)
+
+        expect_payload_failure("validator llms-full alone", llms_full_alone)
+
+        def oversized_full_payload(payloads):
+            payloads["llms-full.txt"] = (
+                payloads["llms-full.txt"]
+                + b"over-budget filler line\n" * 1000
+            )
+
+        expect_payload_failure(
+            "validator oversized llms-full", oversized_full_payload
+        )
+
+        def broken_source_link(payloads):
+            payloads["llms.txt"] = (
+                payloads["llms.txt"]
+                + b"- [Broken](../docs/concepts/missing.md)\n"
+            )
+
+        expect_payload_failure(
+            "validator broken source link", broken_source_link
+        )
 
     print("generate-exports.py self-test passed")
     return 0

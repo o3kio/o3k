@@ -92,7 +92,7 @@
     },
     {
       "path": "scripts/docs/exports-manifest.json",
-      "basis": "referenced-by:scripts/docs/generate-exports.py"
+      "basis": "referenced-by:scripts/docs/check-site.py"
     },
     {
       "path": "scripts/docs/generate-exports.py",

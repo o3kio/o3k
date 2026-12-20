@@ -51,11 +51,17 @@ the DOCS.0 audit discoverable without creating another top-level hierarchy.
   - tests/scripts classification manifest and guard
     (`docs/maintainability/test-script-classification.json`,
     `scripts/check-test-script-classification.py`).
-- **Not changed by DOCS.0:** no accepted ADR/SPEC is rewritten, no existing
-  file is moved, no framework dependency or site is added, no `llms.txt` or
-  `docs-index.json` is generated, and no CI workflow is modified. DOCS.0
-  creates only the six planning child issues listed above and updates epic
-  #944; it does not start their implementation.
-- **Later phases:** DOCS.1–DOCS.6 remain future child issues. The wording in
-  this directory must not be cited as evidence that those phases, the
-  documentation site, or the LLM export exist.
+- **Not changed by DOCS.0 (historical baseline scope):** the DOCS.0 baseline
+  itself did not rewrite an accepted ADR/SPEC, move an existing file, add a
+  framework dependency or site, generate `llms.txt` or `docs-index.json`, or
+  modify CI. DOCS.0 created only the six planning child issues listed above
+  and updated epic #944; implementation happened in the later child issues.
+- **Current implementation status:** DOCS.1–DOCS.5 now provide the checked
+  static site and deterministic generated exports described in
+  [Documentation site scaffold and checks](site.md#docs5-generated-exports-and-staging-hook).
+  The reviewed projection is committed under `docs/generated/` and regenerated
+  after metadata or allowlist changes with
+  `python3 scripts/docs/generate-exports.py --output-dir docs/generated`, then
+  verified with `python3 scripts/docs/generate-exports.py --check`. DOCS.6
+  convergence remains future work; the historical DOCS.0 scope bullets above
+  are not current absence claims.

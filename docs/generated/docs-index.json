@@ -7,6 +7,7 @@
       ],
       "authority": "governance",
       "canonical_path": "AGENTS.md",
+      "canonical_site_path": "AGENTS/index.html",
       "claim_scope": "current",
       "domain": [
         "cloud-kernel",
@@ -54,6 +55,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "contracts/execution-boundaries.md",
+      "canonical_site_path": "contracts/execution-boundaries/index.html",
       "claim_scope": "future",
       "domain": [
         "cloud-kernel",
@@ -96,6 +98,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/ARCHITECTURE.md",
+      "canonical_site_path": "docs/ARCHITECTURE/index.html",
       "claim_scope": "future",
       "domain": [
         "cloud-kernel",
@@ -148,6 +151,7 @@
       ],
       "authority": "governance",
       "canonical_path": "docs/CLEAN_IMPLEMENTATION.md",
+      "canonical_site_path": "docs/CLEAN_IMPLEMENTATION/index.html",
       "claim_scope": "current",
       "domain": [
         "governance"
@@ -181,6 +185,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/INSTALLER.md",
+      "canonical_site_path": "docs/INSTALLER/index.html",
       "claim_scope": "current",
       "domain": [
         "deployment",
@@ -223,6 +228,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/LLM_DEVELOPMENT.md",
+      "canonical_site_path": "docs/LLM_DEVELOPMENT/index.html",
       "claim_scope": "current",
       "domain": [
         "governance"
@@ -260,6 +266,7 @@
       ],
       "authority": "governance",
       "canonical_path": "docs/NORMATIVE_SOURCES.md",
+      "canonical_site_path": "docs/NORMATIVE_SOURCES/index.html",
       "claim_scope": "current",
       "domain": [
         "cloud-kernel",
@@ -306,6 +313,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/PROJECT_CHARTER.md",
+      "canonical_site_path": "docs/PROJECT_CHARTER/index.html",
       "claim_scope": "current",
       "domain": [
         "cloud-kernel",
@@ -345,6 +353,7 @@
       ],
       "authority": "governance",
       "canonical_path": "docs/PROVENANCE.md",
+      "canonical_site_path": "docs/PROVENANCE/index.html",
       "claim_scope": "current",
       "domain": [
         "governance"
@@ -384,6 +393,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/README.md",
+      "canonical_site_path": "docs/index.html",
       "claim_scope": "current",
       "domain": [
         "cloud-kernel",
@@ -434,6 +444,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/ROADMAP.md",
+      "canonical_site_path": "docs/ROADMAP/index.html",
       "claim_scope": "future",
       "domain": [
         "compatibility",
@@ -477,6 +488,7 @@
       ],
       "authority": "governance",
       "canonical_path": "docs/TEST_STRATEGY.md",
+      "canonical_site_path": "docs/TEST_STRATEGY/index.html",
       "claim_scope": "current",
       "domain": [
         "deployment",
@@ -520,6 +532,7 @@
       ],
       "authority": "normative",
       "canonical_path": "docs/adr/ADR-0160-service-topology-and-execution-boundaries.md",
+      "canonical_site_path": "docs/adr/ADR-0160-service-topology-and-execution-boundaries/index.html",
       "claim_scope": "current",
       "domain": [
         "cloud-kernel",
@@ -563,6 +576,7 @@
       ],
       "authority": "normative",
       "canonical_path": "docs/adr/ADR-0163-product-profiles-and-deployment-posture.md",
+      "canonical_site_path": "docs/adr/ADR-0163-product-profiles-and-deployment-posture/index.html",
       "claim_scope": "current",
       "domain": [
         "compatibility",
@@ -605,6 +619,7 @@
       ],
       "authority": "normative",
       "canonical_path": "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel.md",
+      "canonical_site_path": "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel/index.html",
       "claim_scope": "current",
       "domain": [
         "cloud-kernel",
@@ -650,6 +665,7 @@
       ],
       "authority": "normative",
       "canonical_path": "docs/adr/ADR-0166-o3k-iam-and-keystone-compatibility-boundary.md",
+      "canonical_site_path": "docs/adr/ADR-0166-o3k-iam-and-keystone-compatibility-boundary/index.html",
       "claim_scope": "current",
       "domain": [
         "compatibility",
@@ -692,6 +708,7 @@
       ],
       "authority": "normative",
       "canonical_path": "docs/adr/ADR-0167-kubernetes-native-control-plane-deployment.md",
+      "canonical_site_path": "docs/adr/ADR-0167-kubernetes-native-control-plane-deployment/index.html",
       "claim_scope": "current",
       "domain": [
         "cloud-kernel",
@@ -732,6 +749,7 @@
       ],
       "authority": "normative",
       "canonical_path": "docs/adr/ADR-0174-service-manifest-and-resource-provider-controller.md",
+      "canonical_site_path": "docs/adr/ADR-0174-service-manifest-and-resource-provider-controller/index.html",
       "claim_scope": "current",
       "domain": [
         "governance",
@@ -774,6 +792,7 @@
       ],
       "authority": "normative",
       "canonical_path": "docs/adr/ADR-0182-edge-to-datacenter-building-block-cloud-os.md",
+      "canonical_site_path": "docs/adr/ADR-0182-edge-to-datacenter-building-block-cloud-os/index.html",
       "claim_scope": "current",
       "domain": [
         "compatibility",
@@ -816,6 +835,7 @@
       ],
       "authority": "normative",
       "canonical_path": "docs/adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md",
+      "canonical_site_path": "docs/adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust/index.html",
       "claim_scope": "current",
       "domain": [
         "deployment",
@@ -856,6 +876,7 @@
       ],
       "authority": "normative",
       "canonical_path": "docs/adr/ADR-0196-owner-directed-ea-security-review-gate-removal.md",
+      "canonical_site_path": "docs/adr/ADR-0196-owner-directed-ea-security-review-gate-removal/index.html",
       "claim_scope": "current",
       "domain": [
         "deployment",
@@ -891,6 +912,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/adr/ADR-0197-libvirt-guest-cpu-and-machine-abi.md",
+      "canonical_site_path": "docs/adr/ADR-0197-libvirt-guest-cpu-and-machine-abi/index.html",
       "claim_scope": "future",
       "domain": [
         "compute",
@@ -930,6 +952,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/adr/ADR-0199-proposed-bounded-o3kd-process-metrics-surface.md",
+      "canonical_site_path": "docs/adr/ADR-0199-proposed-bounded-o3kd-process-metrics-surface/index.html",
       "claim_scope": "future",
       "domain": [
         "cloud-kernel",
@@ -974,6 +997,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/architecture/O3K_CLOUD_OS_SUMMARY.md",
+      "canonical_site_path": "docs/architecture/O3K_CLOUD_OS_SUMMARY/index.html",
       "claim_scope": "current",
       "domain": [
         "cloud-kernel",
@@ -1030,6 +1054,7 @@
       ],
       "authority": "historical",
       "canonical_path": "docs/architecture/p15-0-post-araf-current-state-audit.md",
+      "canonical_site_path": "docs/architecture/p15-0-post-araf-current-state-audit/index.html",
       "claim_scope": "evidence",
       "domain": [
         "cloud-kernel",
@@ -1071,6 +1096,7 @@
       ],
       "authority": "historical",
       "canonical_path": "docs/architecture/p15-e2d-gap-register.md",
+      "canonical_site_path": "docs/architecture/p15-e2d-gap-register/index.html",
       "claim_scope": "evidence",
       "domain": [
         "cloud-kernel",
@@ -1117,6 +1143,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/concepts/README.md",
+      "canonical_site_path": "docs/concepts/index.html",
       "claim_scope": "current",
       "domain": [
         "governance"
@@ -1163,6 +1190,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/concepts/authority-modes.md",
+      "canonical_site_path": "docs/concepts/authority-modes/index.html",
       "claim_scope": "future",
       "domain": [
         "deployment",
@@ -1210,6 +1238,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/concepts/cloud-kernel-reuse-invariants.md",
+      "canonical_site_path": "docs/concepts/cloud-kernel-reuse-invariants/index.html",
       "claim_scope": "future",
       "domain": [
         "cloud-kernel",
@@ -1263,6 +1292,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/concepts/cloud-os-and-cloud-kernel.md",
+      "canonical_site_path": "docs/concepts/cloud-os-and-cloud-kernel/index.html",
       "claim_scope": "future",
       "domain": [
         "cloud-kernel",
@@ -1310,6 +1340,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/concepts/iam-and-keystone-boundary.md",
+      "canonical_site_path": "docs/concepts/iam-and-keystone-boundary/index.html",
       "claim_scope": "future",
       "domain": [
         "governance",
@@ -1358,6 +1389,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/concepts/profiles-and-evidence.md",
+      "canonical_site_path": "docs/concepts/profiles-and-evidence/index.html",
       "claim_scope": "current",
       "domain": [
         "compatibility",
@@ -1409,6 +1441,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/concepts/service-catalog-and-composability.md",
+      "canonical_site_path": "docs/concepts/service-catalog-and-composability/index.html",
       "claim_scope": "future",
       "domain": [
         "deployment",
@@ -1456,6 +1489,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/documentation/journeys/agent.md",
+      "canonical_site_path": "docs/documentation/journeys/agent/index.html",
       "claim_scope": "current",
       "domain": [
         "cloud-kernel",
@@ -1503,6 +1537,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/documentation/journeys/build-service.md",
+      "canonical_site_path": "docs/documentation/journeys/build-service/index.html",
       "claim_scope": "future",
       "domain": [
         "cloud-kernel",
@@ -1562,6 +1597,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/documentation/journeys/contribute.md",
+      "canonical_site_path": "docs/documentation/journeys/contribute/index.html",
       "claim_scope": "current",
       "domain": [
         "cloud-kernel",
@@ -1606,6 +1642,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/documentation/journeys/operate.md",
+      "canonical_site_path": "docs/documentation/journeys/operate/index.html",
       "claim_scope": "current",
       "domain": [
         "deployment",
@@ -1653,6 +1690,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/documentation/journeys/review.md",
+      "canonical_site_path": "docs/documentation/journeys/review/index.html",
       "claim_scope": "current",
       "domain": [
         "cloud-kernel",
@@ -1701,6 +1739,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/documentation/journeys/use-o3k.md",
+      "canonical_site_path": "docs/documentation/journeys/use-o3k/index.html",
       "claim_scope": "current",
       "domain": [
         "compatibility",
@@ -1755,6 +1794,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/documentation/site-home.md",
+      "canonical_site_path": "index.html",
       "claim_scope": "current",
       "domain": [
         "cloud-kernel",
@@ -1806,6 +1846,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/documentation/site.md",
+      "canonical_site_path": "docs/documentation/site/index.html",
       "claim_scope": "current",
       "domain": [
         "deployment",
@@ -1844,6 +1885,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/operator/DIAGNOSTICS_AND_CAPACITY.md",
+      "canonical_site_path": "docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html",
       "claim_scope": "current",
       "domain": [
         "deployment",
@@ -1885,6 +1927,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/operator/EARLY_ACCESS.md",
+      "canonical_site_path": "docs/operator/EARLY_ACCESS/index.html",
       "claim_scope": "current",
       "domain": [
         "deployment",
@@ -1927,6 +1970,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/operator/INSTALLATION_AND_HEALTH.md",
+      "canonical_site_path": "docs/operator/INSTALLATION_AND_HEALTH/index.html",
       "claim_scope": "current",
       "domain": [
         "deployment",
@@ -1969,6 +2013,7 @@
       ],
       "authority": "normative",
       "canonical_path": "docs/specs/SPEC-0020-keystone-trust-catalog-and-auth-context.md",
+      "canonical_site_path": "docs/specs/SPEC-0020-keystone-trust-catalog-and-auth-context/index.html",
       "claim_scope": "current",
       "domain": [
         "compatibility",
@@ -2013,6 +2058,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/specs/SPEC-0021-cross-service-workflows-and-compensation.md",
+      "canonical_site_path": "docs/specs/SPEC-0021-cross-service-workflows-and-compensation/index.html",
       "claim_scope": "future",
       "domain": [
         "cloud-kernel",
@@ -2053,6 +2099,7 @@
       ],
       "authority": "normative",
       "canonical_path": "docs/specs/SPEC-0024-product-profiles-and-claims.md",
+      "canonical_site_path": "docs/specs/SPEC-0024-product-profiles-and-claims/index.html",
       "claim_scope": "current",
       "domain": [
         "compatibility",
@@ -2096,6 +2143,7 @@
       ],
       "authority": "normative",
       "canonical_path": "docs/specs/SPEC-0025-rust-rewrite-and-architecture-convergence.md",
+      "canonical_site_path": "docs/specs/SPEC-0025-rust-rewrite-and-architecture-convergence/index.html",
       "claim_scope": "current",
       "domain": [
         "cloud-kernel",
@@ -2138,6 +2186,7 @@
       ],
       "authority": "normative",
       "canonical_path": "docs/specs/SPEC-0039-edge-to-datacenter-building-block-cloud.md",
+      "canonical_site_path": "docs/specs/SPEC-0039-edge-to-datacenter-building-block-cloud/index.html",
       "claim_scope": "current",
       "domain": [
         "compatibility",
@@ -2178,6 +2227,7 @@
       ],
       "authority": "normative",
       "canonical_path": "docs/specs/SPEC-0052-early-access-profile-and-acceptance.md",
+      "canonical_site_path": "docs/specs/SPEC-0052-early-access-profile-and-acceptance/index.html",
       "claim_scope": "current",
       "domain": [
         "deployment",
@@ -2219,6 +2269,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/specs/SPEC-0053-bounded-o3kd-process-metrics-v1.md",
+      "canonical_site_path": "docs/specs/SPEC-0053-bounded-o3kd-process-metrics-v1/index.html",
       "claim_scope": "future",
       "domain": [
         "cloud-kernel",
@@ -2260,6 +2311,7 @@
       ],
       "authority": "explanatory",
       "canonical_path": "docs/specs/index.md",
+      "canonical_site_path": "docs/specs/index.html",
       "claim_scope": "current",
       "domain": [
         "cloud-kernel",

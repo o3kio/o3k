@@ -54,6 +54,7 @@ rm -rf target/docs-site target/docs-site-repro target/docs-site-base \
   target/docs-site-negative-diagnostics-claim \
   target/docs-site-negative-prompt-body target/docs-site-negative-prompt-search \
   target/docs-site-negative-generated-export \
+  target/docs-site-negative-generated-link \
   target/docs-site-path-guard target/docs-site-symlink \
   target/docs-site-temp-overlap target/docs-site-genlink-out \
   target/docs-generated target/docs-generated-test \
@@ -154,14 +155,41 @@ grep -Eq '^[0-9a-f]{64}  [^/]' target/docs-site.sha256 \
   || fail "digest manifest is not in relative sha256sum format"
 
 # DOCS.5 generated outputs are published at the static-site root through the
-# DOCS.1 hook and preserve their projection/classification contract.
-for generated in docs-index.json llms.txt llms-full.txt; do
-  cmp "target/docs-generated/${generated}" "target/docs-site/${generated}" \
-    || fail "DOCS.5 generated output was not published byte-for-byte: ${generated}"
-done
+# DOCS.1 hook. docs-index.json is copied unchanged; Markdown/text exports keep
+# source-valid links in docs/generated/ and their staged copies are rewritten
+# to deterministic site-root-relative published links.
+cmp "target/docs-generated/docs-index.json" "target/docs-site/docs-index.json" \
+  || fail "DOCS.5 docs-index.json was not published byte-for-byte"
 "$PYTHON_BIN" - <<'PY'
+import importlib.util
 import json
 import pathlib
+import sys
+
+sys.path.insert(0, "scripts/docs")
+spec = importlib.util.spec_from_file_location(
+    "docs_exports_for_site_test", "scripts/docs/generate-exports.py"
+)
+exports = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(exports)
+for generated in ("llms.txt", "llms-full.txt"):
+    source = pathlib.Path("target/docs-generated", generated).read_bytes()
+    expected = exports.rewrite_generated_export_for_published_site(
+        generated, source
+    )
+    actual = pathlib.Path("target/docs-site", generated).read_bytes()
+    if actual != expected:
+        raise SystemExit(
+            f"DOCS.5 staged published output does not match deterministic rewrite: {generated}"
+        )
+    if source == actual:
+        raise SystemExit(
+            f"DOCS.5 generated source links were not rewritten for publication: {generated}"
+        )
+    if b"](../" in actual:
+        raise SystemExit(
+            f"DOCS.5 published output retained source-relative links: {generated}"
+        )
 
 site = pathlib.Path("target/docs-site")
 index = json.loads((site / "docs-index.json").read_text(encoding="utf-8"))
@@ -173,6 +201,8 @@ if "generated projection" not in warning or "not normative authority" not in war
 required_fields = {
     "title",
     "canonical_path",
+    "source_path",
+    "canonical_site_path",
     "audience",
     "type",
     "authority",
@@ -183,6 +213,7 @@ required_fields = {
     "service",
     "domain",
     "claim_scope",
+    "profile",
     "provenance",
 }
 entries = index["entries"]
@@ -194,6 +225,11 @@ for entry in entries:
         )
     if "audience_type" in entry:
         raise SystemExit("docs-index.json emits deprecated audience_type alias")
+    canonical_site_path = entry["canonical_site_path"]
+    if not (site / canonical_site_path).is_file():
+        raise SystemExit(
+            f"docs-index.json canonical_site_path missing in built site: {canonical_site_path}"
+        )
 by_path = {entry["canonical_path"]: entry for entry in entries}
 for rel in (
     "docs/adr/ADR-0197-libvirt-guest-cpu-and-machine-abi.md",
@@ -328,11 +364,30 @@ cp docs/generated/llms-full.txt target/docs-generated-test/llms-full.txt
   --output target/docs-site-hook \
   --generated-dir target/docs-generated-test \
   --digest-manifest target/docs-site-hook.sha256
-for generated in docs-index.json llms.txt llms-full.txt; do
-  cmp "target/docs-generated-test/${generated}" \
-    "target/docs-site-hook/${generated}" \
-    || fail "DOCS.5 hook did not copy allowlisted output byte-for-byte: ${generated}"
-done
+cmp target/docs-generated-test/docs-index.json target/docs-site-hook/docs-index.json \
+  || fail "DOCS.5 hook did not copy allowlisted docs-index.json byte-for-byte"
+"$PYTHON_BIN" - <<'PY'
+import importlib.util
+import pathlib
+import sys
+
+sys.path.insert(0, "scripts/docs")
+spec = importlib.util.spec_from_file_location(
+    "docs_exports_for_hook_test", "scripts/docs/generate-exports.py"
+)
+exports = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(exports)
+for generated in ("llms.txt", "llms-full.txt"):
+    source = pathlib.Path("target/docs-generated-test", generated).read_bytes()
+    expected = exports.rewrite_generated_export_for_published_site(
+        generated, source
+    )
+    actual = pathlib.Path("target/docs-site-hook", generated).read_bytes()
+    if actual != expected:
+        raise SystemExit(
+            f"DOCS.5 hook did not deterministically rewrite published links: {generated}"
+        )
+PY
 "$PYTHON_BIN" scripts/docs/check-site.py --site target/docs-site-hook
 
 mkdir -p target/docs-generated-invalid
@@ -649,6 +704,20 @@ fi
 grep -q "invalid generated DOCS.5 export" \
   "$TMP_DIR/negative-generated-export.log" \
   || fail "seeded generated-export secret failure did not identify invalid export"
+
+# Negative test: a seeded broken link in a published generated export must
+# fail closed in the built-site checker.
+cp -a target/docs-site target/docs-site-negative-generated-link
+printf '\n- [Broken](docs/concepts/missing/index.html)\n' \
+  >> target/docs-site-negative-generated-link/llms.txt
+if "$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-negative-generated-link \
+  >"$TMP_DIR/negative-generated-link.log" 2>&1; then
+  fail "built-site checker accepted a seeded broken link in generated exports"
+fi
+grep -q "llms.txt broken local link" \
+  "$TMP_DIR/negative-generated-link.log" \
+  || fail "seeded generated-export broken link failure did not identify llms.txt link"
 
 # Negative test: output outside target/ or a temp dir must be refused without
 # deleting an existing sibling victim directory.

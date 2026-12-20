@@ -99,12 +99,17 @@ Return to the [repository documentation map](../../README.md) or the
   user-data, unredacted provider payloads, chain-of-thought, or raw evidence in
   documentation, PRs, prompts, or artifacts.
 
-## 4. Generated surfaces deferred to DOCS.5
+## 4. Generated surfaces (DOCS.5)
 
-The static site scaffold provides only a deterministic staging hook for
-`/docs-index.json`, `/llms.txt`, and optional `/llms-full.txt`; it does not
-generate those files or claim they exist. Generated outputs, when DOCS.5 adds
-them, must carry an explicit generated-projection warning and canonical source
-pointers and must exclude `docs/prompts/**` bodies, evidence logs, secrets, and
-unsafe payloads. See
-[site scaffold and checks](../site.md#docs5-generated-exports-and-staging-hook).
+DOCS.5 provides deterministic generated projections at the static-site root:
+`/docs-index.json`, `/llms.txt`, and, when enabled by the allowlist manifest,
+`/llms-full.txt`. They carry an explicit generated-projection non-authority
+warning and canonical authorization pointers to `AGENTS.md` and
+`docs/NORMATIVE_SOURCES.md`. The reviewed projection is committed under
+`docs/generated/` and must not be hand-edited or treated as a second
+authority. Generated outputs exclude `docs/prompts/**` bodies, evidence logs,
+and forbidden content classes, and links are published as valid site paths.
+Regenerate after metadata or allowlist changes with
+`python3 scripts/docs/generate-exports.py --output-dir docs/generated`, and
+verify with `python3 scripts/docs/generate-exports.py --check`. See
+[generated exports and staging hook](../site.md#docs5-generated-exports-and-staging-hook).

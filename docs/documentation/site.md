@@ -389,20 +389,33 @@ DOCS.1 staging hook:
   `llms-full.txt`. It uses only the Python standard library and never fetches
   network resources or calls an external SaaS, model, or embedding service.
 - `docs-index.json` is a sorted, source-linked metadata projection. Every
-  entry carries `title`, `canonical_path`, controlled `audience` values from
-  [`audit.md`](audit.md) §1, canonical `type` (no `audience_type` alias),
-  `authority`, `lifecycle`, `claim_scope` (`current`/`future`/`evidence`),
-  `related_adrs`, `related_specs`, `related_contracts` (all resolving in the
-  repository), `domain`, `service`, profile scope where applicable, and
+  entry carries `title`, canonical/source path, `canonical_site_path`
+  (site-root-relative published file path for the entry), controlled
+  `audience` values from [`audit.md`](audit.md) §1, canonical `type` (no
+  `audience_type` alias), `authority`, `lifecycle`, `claim_scope`
+  (`current`/`future`/`evidence`), `related_adrs`, `related_specs`,
+  `related_contracts` (ADR/SPEC tokens and normalized paths must resolve in
+  the repository), `domain`, `service`, profile scope where applicable, and
   provenance fields. Proposed ADRs/specs such as ADR-0197, ADR-0199,
   SPEC-0053, SPEC-0021, and the proposed `contracts/execution-boundaries.md`
   are classified `explanatory`/`proposed`/`future`; only sources whose own
   accepted status authorizes them may be marked `normative`. Missing or
   unknown metadata, unlisted Page metadata pages, invalid normative promotion,
-  and unresolved related paths fail closed.
+  and unresolved related paths fail closed. Both the generator and the
+  built-site checker enforce strict allowlists for top-level, entry, and
+  provenance fields, `canonical_site_path` equality, presence parity for the
+  `docs-index.json`/`llms.txt` pair whenever any export exists, and manifest
+  byte/entry budgets.
 - `llms.txt` is a concise curated index with explicit pointers to
   `AGENTS.md` and `docs/NORMATIVE_SOURCES.md`, a generated-projection warning,
-  and a hard byte/entry budget.
+  and a hard byte/entry budget. Its committed source links are repository
+  source-relative from `docs/generated/` (for example `../AGENTS.md` and
+  `../docs/...`); when staged into the built site, links are rewritten to
+  site-root-relative published paths (for example `AGENTS/index.html` and
+  `docs/.../index.html`) so they resolve under both `/` and configured base
+  paths without changing the committed source projection bytes.
+  `llms-full.txt` uses the same source-to-published link rewrite for local
+  Markdown links in allowlisted page bodies.
 - `llms-full.txt` is optional and enabled by the manifest. When enabled it is
   a hard-budgeted concatenation of explicitly allowlisted public stable
   (`explanatory`, `current` lifecycle/claim scope) pages only, with the same
@@ -412,10 +425,21 @@ DOCS.1 staging hook:
   fails closed if entries are left configured.
 - All outputs are checked for forbidden content classes: prompt bodies under
   `docs/prompts/**` (only the four labeled landing pages may be indexed, never
-  concatenated), chain-of-thought/reasoning traces, credentials/tokens/private
-  keys/admin-openrc/clouds.yaml content, absolute local paths, private
-  hostnames/loopback addresses, personal data, and raw evidence/provider-log
-  dumps. Raw evidence/release/archive paths are not exportable bodies.
+  concatenated), chain-of-thought/reasoning traces (including Markdown
+  emphasis/heading variants), credentials/tokens/private keys/admin-openrc/
+  clouds.yaml content (including inline assignments and case/whitespace
+  variants), absolute local paths, private hostnames/loopback addresses (IPv4
+  and IPv6), personal data, and raw evidence/provider-log dumps. Scanning runs
+  on the raw text and normalized variants that decode percent/HTML encodings,
+  apply NFKC/case folding, strip Markdown/zero-width/control syntax, unify
+  slashes and whitespace, and collapse repeated slashes; patterns targeting
+  private key markers, bearer tokens, credential assignments, prompt paths,
+  loopback endpoints, absolute host paths, and raw log lines are broadened
+  accordingly. This is a fail-closed guard for the documented classes, not a
+  general-purpose DLP or secret scanner, and does not prove absence of every
+  possible encoding or secret type. Raw evidence/release/archive paths are not
+  exportable bodies; `llms-full.txt` is bounded by explicit allowlist and hard
+  byte budget.
 - The reviewed projection is committed under `docs/generated/` so stale
   generation is detectable. It is generated output and must not be hand-edited
   or treated as authority. `docs/documentation/audit.md`, `AGENTS.md`,
@@ -447,8 +471,14 @@ The staging hook accepts generated files from a staging directory (default
 directory itself must be under repository `target/` or a safe temporary
 directory and must not traverse a symlinked path component. `build-site.py`
 accepts only regular files named `docs-index.json`, `llms.txt`, or
-`llms-full.txt` (no symlinks or unexpected names) and copies them byte-for-byte
-to the static-site root after the MkDocs build. If the directory is absent, the
-hook is a no-op; unsupported entries fail closed. `check-site.py` validates
-generated exports when present in a built site using the same schema, warning,
-pointer, and forbidden-content rules as the generator.
+`llms-full.txt` (no symlinks or unexpected names), copies `docs-index.json`
+byte-for-byte, and stages `llms.txt`/`llms-full.txt` after deterministically
+rewriting their source-relative local links to published site-root-relative
+paths at the static-site root after the MkDocs build. If the directory is
+absent, the hook is a no-op; unsupported entries or unstaged invalid links fail
+closed. `check-site.py` validates generated exports when present in a built
+site using the same schema, strict allowlists, warning, pointer, budget,
+forbidden-content, and related-path rules as the generator, and checks that
+`canonical_site_path` targets exist and that published local links (and
+anchors) in `llms.txt` and `llms-full.txt` resolve for the effective base
+path.
