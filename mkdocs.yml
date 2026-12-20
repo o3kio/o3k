@@ -54,6 +54,14 @@ nav:
       - Build a service: docs/documentation/journeys/build-service.md
       - Review authority: docs/documentation/journeys/review.md
       - Agent / LLM: docs/documentation/journeys/agent.md
+  - Operator and tenant guides:
+      - Early Access operator guide: docs/operator/EARLY_ACCESS.md
+      - Installation and health: docs/operator/INSTALLATION_AND_HEALTH.md
+      - Diagnostics and capacity: docs/operator/DIAGNOSTICS_AND_CAPACITY.md
+      - PP.5 planned host maintenance: docs/operations/pp5-host-maintenance.md
+      - Installer and packaging: docs/INSTALLER.md
+      - Compatibility profiles and manifests: docs/compatibility/README.md
+      - CirrOS public-API walkthrough: docs/cirros-walkthrough.md
   - Concepts and architecture:
       - Human concepts and architecture journey: docs/concepts/README.md
       - Cloud OS and Cloud Kernel: docs/concepts/cloud-os-and-cloud-kernel.md

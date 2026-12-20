@@ -1,54 +1,64 @@
 # Installation and service health
 
-This runbook covers the O3K TestLab one-line installation path and the
-read-only health checks provided by the installed services. It applies to the
-`libvirt` profile on Ubuntu 24.04 or Debian 12, x86_64. These are the supported
-platform boundaries documented by the installer; other distributions,
-architectures, and deployment profiles are outside this runbook.
+!!! warning "Profile, lifecycle, and evidence scope"
+    - **Current qualification candidate — `o3k-early-access-v1`** (parent
+      `o3k-small-edge-v1`): maturity
+      `accepted-contract-evidence-pending`, evidence state `not-run`.
+      `v0.4.1-rc.2` is a qualification-only candidate; customer deployment is
+      prohibited until the exact-artifact SPEC-0052 gate, protected
+      review/CI, and owner release GO pass. There is no current supported
+      public release. The current Early Access profile selects Ubuntu 24.04
+      LTS x86_64, one active controller, PostgreSQL 16, KVM/libvirt, and one
+      to three hypervisors (local-host enrollment only).
+    - **Historical TestLab / `v0.2.0` / `o3k-demo-v1` scope:** the
+      `get.o3k.io` one-line installer and Ubuntu 24.04/Debian 12 libvirt
+      TestLab material below is historical/test-use context, not the current
+      Early Access installation procedure. `v0.2.0-alpha.2` is superseded and
+      test-use-only; the PP.2 `o3k-demo-v1` fresh-host evidence on
+      `v0.4.0-rc.5` is a historical observation, not a current Early Access
+      claim.
+    - **Governed claim sources:** [product
+      profiles](../../compatibility/product-profiles.yaml) and
+      [current state](../status/current-state.yaml). This runbook explains and
+      links; it does not copy or replace mutable claim records.
 
-The installer is the published `install.sh` release asset. It verifies the
-release before extracting it, installs the control plane and compute agent,
-waits for service readiness, and runs `o3k doctor`. Follow
-[`docs/INSTALLER.md`](../INSTALLER.md) for the exact release verification and
-bootstrap sequence.
+See the [Early Access operator guide](EARLY_ACCESS.md) and
+[SPEC-0052](../specs/SPEC-0052-early-access-profile-and-acceptance.md) for the
+current profile-scoped installation flow, exact-artifact verification, and
+operator procedures. The [installer guide](../INSTALLER.md) documents shared
+packaging/verification boundaries and clearly labeled historical TestLab
+material.
 
-## Install
+## Current Early Access guidance
 
-On a clean supported host, run the published installer as root:
+The `o3k-early-access-v1` profile targets Ubuntu 24.04 LTS x86_64, one active
+controller, PostgreSQL 16, and KVM/libvirt, with an initial one-to-three
+hypervisor envelope and local-host enrollment only. It is a qualification
+candidate only until the exact-artifact acceptance gate passes and the owner
+records GO. Remote host enrollment, restore activation, and profile transition
+remain unsupported as described in the
+[Early Access operator guide](EARLY_ACCESS.md) and
+[SPEC-0052](../specs/SPEC-0052-early-access-profile-and-acceptance.md).
 
-```sh
-curl -sfL https://get.o3k.io | sudo sh -
-```
+Use only an exact authenticated release artifact and verify its identity as
+described in the
+[Early Access guide](EARLY_ACCESS.md#release-status-and-installation). The
+installer is pinned to one release: it does not select a moving `latest`
+channel or fall back to a source checkout. Record the installed release
+identity printed by the installer and the selected profile/trust mode from the
+authenticated manifest.
 
-This default path is not itself evidenced for the currently pinned release.
-The fresh-host evidence recorded in
-[`docs/status/current-state.yaml`](../status/current-state.yaml) covers PP.2
-on the published `v0.4.0-rc.5` release assets (Ubuntu 24.04 and Debian 12,
-`o3k-demo-v1` single-host scope). Later pinned release candidates are not yet
-evidenced by a fresh-host campaign.
+After installation, generated operator files such as `/etc/o3k/admin-openrc`
+and `/etc/o3k/clouds.yaml` are private. Source one only in the shell that needs
+the client credentials. Do not paste their contents into logs, support
+reports, or issue comments.
 
-The installer is pinned to one release. It does not select a moving `latest`
-channel or fall back to a source checkout. For a reproducible installation,
-use the release-specific URL and record the installed release identity printed
-by the installer.
-
-After installation, the generated operator files are private:
-
-```text
-/etc/o3k/admin-openrc
-/etc/o3k/clouds.yaml
-```
-
-Source one of these files only in the shell that needs the client credentials.
-Do not paste their contents into logs, support reports, or issue comments.
-
-## Check service health
+### Check service health
 
 The service units and endpoints are local, read-only observations:
 
 ```sh
-sudo systemctl is-active o3kd.service
-sudo systemctl is-active o3k-compute.service
+sudo systemctl is-active postgresql o3kd.service o3k-compute.service
 curl -fsS http://127.0.0.1:18080/healthz
 curl -fsS http://127.0.0.1:18080/readyz
 curl -fsS http://127.0.0.1:9100/readyz
@@ -58,9 +68,9 @@ sudo -u o3k o3k doctor
 Run `o3k doctor` as the `o3k` service account, not as root; root does not hold
 the service-owned store access or PostgreSQL peer identity. `healthz` reports
 process health. `readyz` reports whether the control plane or compute agent is
-ready. `o3k doctor` combines read-only host, service,
-database, identity, compute, libvirt, network, cloud, security, and release
-checks. Its machine-readable shape is defined by
+ready. `o3k doctor` combines read-only host, service, database, identity,
+compute, libvirt, network, cloud, security, and release checks. Its
+machine-readable shape is defined by
 [`contracts/o3k-doctor-output.schema.json`](../../contracts/o3k-doctor-output.schema.json).
 
 The doctor command never repairs the installation. It uses read-only database
@@ -69,7 +79,7 @@ warning or unhealthy result; status `2` means a usage or internal error.
 Inspect the reported check ID, summary, and recommended action before taking
 an administrative action.
 
-## First checks when a service is unavailable
+### First checks when a service is unavailable
 
 Collect only bounded observations and review/redact them before sharing. In
 particular, `systemctl status` includes recent journal lines, so its output
@@ -91,19 +101,54 @@ unavailable while the control plane is healthy, inspect the compute unit and
 the agent readiness check; do not recreate guests or modify provider state as
 a first response.
 
+## Historical TestLab one-line installation (superseded for current installation)
+
+> **Historical only — not the current Early Access procedure.** The material
+> in this section describes the historical TestLab `get.o3k.io` one-line path
+> on Ubuntu 24.04 or Debian 12 x86_64 under the libvirt TestLab profile. It is
+> retained as labeled history and must not be used as a current Early Access
+> installation instruction or support claim. Use the
+> [Early Access operator guide](EARLY_ACCESS.md) for the current
+> `o3k-early-access-v1` flow.
+
+The historical installer was the published `install.sh` release asset. It
+verified the release before extracting it, installed the control plane and
+compute agent, waited for service readiness, and ran `o3k doctor`. The
+historical one-line convenience command was:
+
+```sh
+curl -sfL https://get.o3k.io | sudo sh -
+```
+
+That default path is not evidenced for the currently pinned release. The
+fresh-host evidence recorded in
+[`docs/status/current-state.yaml`](../status/current-state.yaml) covers PP.2
+on the published `v0.4.0-rc.5` release assets (Ubuntu 24.04 and Debian 12,
+`o3k-demo-v1` single-host scope). Later release candidates are not yet
+evidenced by a fresh-host campaign.
+
+Historical TestLab material and broader feature descriptions in
+[`docs/INSTALLER.md`](../INSTALLER.md) are retained with their own
+historical/test-use labels. Other distributions, architectures, and deployment
+profiles are outside those historical runbook boundaries.
+
 ## Scope and limitations
 
-This runbook documents the bounded libvirt TestLab installation and its
-read-only health checks. It does not establish a production, HA, PostgreSQL,
-Kubernetes, multi-region, or fixed-scale support claim. Control-plane backup
-and restore, certificate lifecycle operations, and generalized upgrade or
+This runbook documents the bounded read-only health checks and links to the
+current profile-scoped guidance. It does not establish a production, HA,
+PostgreSQL restore, Kubernetes, multi-region, or fixed-scale support claim,
+and it does not promote the 1–20 hypervisor `o3k-small-edge-v1` hardening
+target to proven support. Control-plane backup/restore beyond the documented
+boundaries, certificate lifecycle operations, and generalized upgrade or
 rollback procedures require their own accepted contracts and evidence and are
 therefore not procedural steps here.
 
 The authoritative sources for architecture and claims remain
 [`AGENTS.md`](../../AGENTS.md), [`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md),
-the product profile, the installer contract, and the doctor output contract.
-This page is explanatory documentation and does not change those authorities.
+[`compatibility/product-profiles.yaml`](../../compatibility/product-profiles.yaml),
+[`docs/status/current-state.yaml`](../status/current-state.yaml), the product
+profile, the installer contract, and the doctor output contract. This page is
+explanatory documentation and does not change those authorities.
 
 ## Online Early Access health
 

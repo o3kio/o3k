@@ -16,8 +16,10 @@
     - profile: publication tooling; not a product profile or support claim
 
 Status: non-normative publication tooling description for issues
-[#1387](https://github.com/o3kio/o3k/issues/1387) (DOCS.1) and
-[#1388](https://github.com/o3kio/o3k/issues/1388) (DOCS.2). This describes a
+[#1387](https://github.com/o3kio/o3k/issues/1387) (DOCS.1),
+[#1388](https://github.com/o3kio/o3k/issues/1388) (DOCS.2),
+[#1389](https://github.com/o3kio/o3k/issues/1389) (DOCS.3), and
+[#1390](https://github.com/o3kio/o3k/issues/1390) (DOCS.4). This describes a
 derived static-site projection of the repository Markdown sources. It is not a
 deployed site, a public support claim, or a second authority hierarchy.
 [`AGENTS.md`](../../AGENTS.md), [`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md),
@@ -95,8 +97,9 @@ for compatibility users); and LLM/coding agents in
 [Agent / LLM](journeys/agent.md).
 
 These journey pages are bounded navigation and task-pointer routes. They link
-to existing authority sources and explicitly mark remaining placeholders;
-content convergence belongs to DOCS.2–DOCS.6. DOCS.2 adds the explanatory
+to existing authority sources and explicitly state profile/lifecycle/evidence
+scope rather than duplicating mutable claims; final convergence belongs to
+DOCS.6. DOCS.2 adds the explanatory
 [concepts and architecture journey](../concepts/README.md) to site navigation,
 the site home, the repository map, and the Reviewer journey, together with the
 non-normative [specification index](../specs/index.md). DOCS.4 makes
@@ -117,8 +120,17 @@ listed in `docs/NORMATIVE_SOURCES.md`) as a bounded follow-up without
 changing that authority map. The Reviewer journey reaches
 authority and governed claim state in bounded steps, while API/Terraform/OpenStack compatibility users
 retain the [Use O3K](journeys/use-o3k.md) primary entry and can reach the
-Reviewer/contracts path and compatibility manifests without duplication. The
-home page also carries the normative/governance/explanatory/evidence/historical
+Reviewer/contracts path and compatibility manifests without duplication.
+DOCS.3 makes [Operate](journeys/operate.md) a profile/lifecycle-scoped
+operator/admin and deployer/SRE journey (profile/release selection, exact
+artifact verification, installation/health, diagnostics/capacity, planned
+maintenance, backup/recovery where supported, and cleanup) and
+[Use O3K](journeys/use-o3k.md) a tenant/compatibility journey (authenticate,
+catalog/advertised-profile check, public-API/Terraform/OpenStack workflow,
+operations/cleanup, and unsupported boundaries). Both display explicit
+profile/lifecycle/evidence scope, link governed claim state and profile-scoped
+guides, and keep historical TestLab and qualification-only material labeled.
+The home page also carries the normative/governance/explanatory/evidence/historical
 source legend and links directly to [`AGENTS.md`](../../AGENTS.md) and
 [`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md). Navigation never
 promotes an explanatory page or generated projection to authority.
@@ -239,8 +251,17 @@ built site:
 - the concepts landing and topic pages link to authority/claim-state records,
   the Reviewer journey links authority, specification index, concepts, and
   governed claim state (product profiles and current state), and the Use O3K
-  journey links the Reviewer fallback, compatibility/contract boundaries, and
-  governed claim state;
+  journey links the Reviewer fallback, compatibility/contract boundaries,
+  governed claim state, profile-scoped guides, and required profile/lifecycle/
+  evidence scope markers; the Operate journey links operator/installer/health/
+  diagnostics/maintenance targets and governed claim state with the same
+  fail-closed scope markers. Both journey assertions and the scoped operator
+  guide page checks (Early Access, diagnostics/capacity, installer,
+  installation/health, PP.5 maintenance, and CirrOS walkthrough) are scoped to
+  the built `<article>` content, and their required profile/lifecycle/evidence
+  markers and governed claim-state links must appear in the single
+  `Profile, lifecycle, and evidence scope` warning admonition itself, not in
+  unrelated article body text;
 - the Contributor journey links canonical mandatory-reading, authority,
   test/check, maintainability/tests-classification, provenance, and local
   TestLab/SQLite versus EA/PostgreSQL runbook targets; the Service-developer
@@ -282,7 +303,12 @@ legacy `thead`/`tbody`/`tfoot` background attributes, SVG presentation URL
 attributes and gradient/pattern `href` references, malformed base paths,
 missing persona journey/links, missing concepts/specification-index home
 links, missing concepts pages, missing reviewer claim-state or use-O3K
-compatibility/reviewer links, missing contributor/service-developer/agent
+compatibility/reviewer links, missing Operate/Use O3K or scoped operator-guide
+profile/lifecycle/evidence scope markers or required profile-scoped guide
+links/claim-state links (including an unscoped profile banner, markers or
+claim links satisfied only outside the profile-scope warning admonition, and a
+fixture mirroring the real duplicate body marker), missing
+contributor/service-developer/agent
 journey canonical targets or service-developer invariant label/row links,
 including removing one duplicate source from its own row while leaving it
 elsewhere in the article, stripping all source links from one row, removing a
@@ -301,9 +327,11 @@ token values, mixed `srcset` data/local candidates, fragment/local SVG resource
 references, percent-encoded base paths, and configured base-path builds.
 `tests/docs-site.sh` also verifies the real built site has only the four
 labeled prompt landing pages and no prompt body/location in the offline search
-index, seeds a broken link into a real built site, and seeds both a prompt body
-HTML page and a prompt body search-index location to prove the live checker
-fails.
+index, seeds a broken link into a real built site, seeds both a prompt body HTML
+page and a prompt body search-index location, and seeds unscoped profile
+banner markers and missing banner claim-state links for the real Operate
+journey, Early Access guide, and diagnostics/capacity guide in the built site
+to prove the live checker fails closed.
 
 Source Markdown checking remains
 [`scripts/check-markdown-links.py`](../../scripts/check-markdown-links.py); it

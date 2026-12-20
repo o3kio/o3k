@@ -1,5 +1,25 @@
 # Early Access operator guide
 
+!!! warning "Profile, lifecycle, and evidence scope"
+    - **Current qualification candidate — `o3k-early-access-v1`** (parent
+      `o3k-small-edge-v1`): maturity `accepted-contract-evidence-pending`,
+      evidence state `not-run`. `v0.4.1-rc.2` is qualification-only; customer
+      deployment is prohibited until the exact-artifact
+      [SPEC-0052](../specs/SPEC-0052-early-access-profile-and-acceptance.md)
+      gate, protected review/CI, and owner release GO pass. There is no
+      current supported public release.
+    - **Small-edge target:** `o3k-small-edge-v1` is a frozen contract and
+      hardening target; its 1–20 hypervisor envelope is unproven and is not a
+      support claim. Early Access initially targets one to three hypervisors
+      with one active controller and local-host enrollment only.
+    - **Governed claim sources:** [product
+      profiles](../../compatibility/product-profiles.yaml) and
+      [current state](../status/current-state.yaml). Compatibility claims
+      follow the selected [compatibility profiles and
+      manifests](../compatibility/README.md), including the [compatibility
+      target manifest](../../compatibility/openstack-targets.yaml); this guide
+      explains the profile-scoped flow and does not replace governed records.
+
 This guide is for isolated qualification and, after the release gate, the
 bounded O3K Early Access profile. The target is Ubuntu 24.04 LTS x86_64, one
 active controller, PostgreSQL 16, KVM/libvirt, and one to three hypervisors.
