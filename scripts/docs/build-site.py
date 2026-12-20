@@ -32,6 +32,8 @@ import sys
 import tempfile
 import urllib.parse
 
+from site_paths import normalize_base_path
+
 EXCLUDED_PARTS = {
     ".git",
     ".worktrees",
@@ -650,13 +652,6 @@ def generate_directory_indexes(
     return generated
 
 
-def normalize_base_path(raw: str) -> str:
-    path = raw.strip()
-    if not path or path == "/":
-        return "/"
-    return "/" + path.strip("/") + "/"
-
-
 def build_site_url(origin: str, base_path: str) -> str:
     origin = origin.rstrip("/")
     if base_path == "/":
@@ -782,18 +777,26 @@ def main() -> int:
         label="DOCS.5 generated-output directory",
     )
 
-    if args.base_path is not None:
-        base_path = normalize_base_path(args.base_path)
-        site_url = build_site_url(args.site_origin, base_path)
-    else:
-        raw_site_url = os.environ.get("O3K_DOCS_SITE_URL")
-        if raw_site_url:
-            site_url = raw_site_url
-            parsed = urllib.parse.urlparse(site_url)
-            base_path = normalize_base_path(parsed.path or "/")
-        else:
-            base_path = "/"
+    try:
+        if args.base_path is not None:
+            base_path = normalize_base_path(args.base_path)
             site_url = build_site_url(args.site_origin, base_path)
+        else:
+            raw_site_url = os.environ.get("O3K_DOCS_SITE_URL")
+            if raw_site_url:
+                site_url = raw_site_url
+                parsed = urllib.parse.urlparse(site_url)
+                if parsed.query or parsed.fragment:
+                    raise ValueError(
+                        "site URL must not include a query string or fragment"
+                    )
+                base_path = normalize_base_path(parsed.path or "/")
+            else:
+                base_path = "/"
+                site_url = build_site_url(args.site_origin, base_path)
+    except ValueError as error:
+        print(f"Invalid documentation site base path: {error}", file=sys.stderr)
+        return 1
     if not site_url.endswith("/"):
         site_url += "/"
 

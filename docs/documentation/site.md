@@ -133,8 +133,13 @@ python3 scripts/docs/build-site.py \
 `--base-path`/`--site-origin` (or the `O3K_DOCS_SITE_URL` environment
 variable) set MkDocs `site_url` including the subpath; MkDocs emits relative
 asset/navigation links so the same static tree is suitable for GitHub Pages or
-another static host at that configured base path. Publishing or deployment is
-not wired in DOCS.1 and remains a separate reviewed step.
+another static host at that configured base path. Base paths are validated and
+normalized by the shared build/check helper before use: `.`/`..` segments,
+empty segments, control characters/whitespace, backslashes, query strings, and
+fragments (including percent-encoded traversal) are rejected. Root-relative
+HTML links/resources and CSS URLs must remain inside that configured base path.
+Publishing or deployment is not wired in DOCS.1 and remains a separate reviewed
+step.
 
 The digest manifest is a sorted `sha256sum`-compatible listing of every built
 file using output-relative paths. The CI test
@@ -149,16 +154,21 @@ Locally, activate the pinned virtual environment or pass
 built site:
 
 - every local `href`/`src` (including directory/index and asset targets) and
-  every local fragment/anchor resolves in the built tree;
+  every local fragment/anchor resolves in the built tree, and root-relative
+  HTML links/resources must stay inside the configured base path;
 - no remote resource-loading references appear in generated HTML/CSS, no
   analytics/remote-font URLs are configured, all required assets are local, and
   the built-in offline search index (`search/search_index.json`) is present;
-  CSS `url(...)` and `@import` references in stylesheets, inline `<style>`
-  blocks, and `style=` attributes are resolved against the containing
-  stylesheet or page, with root-relative paths resolved against the configured
-  site base path, and must remain local and inside the site root; quoted
-  values, escaped quotes/identifiers, and whitespace/comments in import syntax
-  are parsed fail-closed, including malformed imports or `url(...)` constructs;
+  CSS `url(...)`, `@import`, and resource-bearing function string arguments
+  (`image-set`, `-webkit-image-set`, `cross-fade`, `-webkit-cross-fade`,
+  `image`, including nested `var()` fallbacks and custom-property definitions)
+  in stylesheets, inline `<style>` blocks, and `style=` attributes are resolved
+  against the containing stylesheet or page, with root-relative paths resolved
+  against the configured site base path, and must remain local and inside the
+  site root; quoted values, escaped quotes/identifiers, and
+  whitespace/comments in import syntax are parsed fail-closed, including
+  malformed imports or `url(...)` constructs, and the `data:` scheme is handled
+  case-insensitively;
 - the a11y/mobile smoke checks find a page language, responsive viewport meta,
   a working skip link and focus styling, main/header/navigation landmarks,
   a page heading, image alt attributes, responsive navigation toggle and CSS
@@ -173,9 +183,11 @@ link, broken anchor, missing alt/skip-link/landmark/viewport, insufficient
 contrast, remote resource/CSS URL, CSS `@import`/URL root escape (including
 quoted-whitespace, apostrophe/escaped-quote, escaped-identifier, no-space, and
 comment forms), malformed imports/`url(...)` constructs, remote or escaping
-inline `<style>`/`style=` references, and missing persona journey link;
-positive self-tests cover root-relative local CSS URLs/imports and configured
-base-path builds.
+inline `<style>`/`style=` references, remote/missing-local `image-set`/
+`cross-fade`/nested/custom-property targets, malformed base paths, and missing
+persona journey link; positive self-tests cover root-relative local CSS
+URLs/imports, uppercase/lowercase `data:` URLs, HTML root-relative links inside
+the configured base path, and configured base-path builds.
 `tests/docs-site.sh` also seeds a broken link into a real built site and proves
 the live checker fails.
 
@@ -205,10 +217,16 @@ existing source Markdown link checker and test-script classification
 self-tests/live checks; the existing rust job likewise keeps them mandatory.
 `tests/ci-workflow.sh` structurally guards the exact ordered `docs-site` step
 set, pinned checkout action, read-only workflow permissions, read-only
-permissions (without `pages`/`id-token`) on every job, recursively scans job
-keys and all job/step string values (including `env` and `with`) for
-Pages/publish/deploy markers, restricts non-`docs-site` reusable workflows and
-actions to explicit read/build/test allowlists, and rejects extra step keys.
+permissions (without `pages`/`id-token`) on every job, pins every
+non-`docs-site` job's non-permission structure to an explicit reviewed
+signature allowlist (so adding, removing, or changing any other job or step
+fails until the allowlist is intentionally updated), recursively scans job keys
+and all job/step string
+values (including `env` and `with`) for Pages/publish/deploy markers, restricts
+non-`docs-site` reusable workflows and actions to explicit read/build/test
+allowlists, and rejects extra step keys. Regression tests cover shell-obfuscated
+publication commands (split variables, base64/printf decoding, matrix/anchor
+splits) and allowlisted artifact uploads targeting the built site.
 Any failure in build, link, a11y/mobile, or unclassified script/test fails CI.
 The job produces the built static site under `target/` for validation only; it
 does not upload, deploy, or publish the site.

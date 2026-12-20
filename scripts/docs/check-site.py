@@ -32,6 +32,8 @@ import sys
 import tempfile
 import urllib.parse
 
+from site_paths import normalize_base_path, root_relative_site_path
+
 REQUIRED_JOURNEYS = {
     "docs/documentation/journeys/operate/index.html",
     "docs/documentation/journeys/use-o3k/index.html",
@@ -315,11 +317,10 @@ def resolve_local_path(
     if not path_part:
         candidate = source_file.resolve()
     elif path_part.startswith("/"):
-        raw_path = path_part
-        normalized_base = "/" + base_path.strip("/") + "/" if base_path.strip("/") else "/"
-        if normalized_base != "/" and raw_path.startswith(normalized_base):
-            raw_path = "/" + raw_path[len(normalized_base):]
-        candidate = (root / raw_path.lstrip("/")).resolve()
+        relative_path = root_relative_site_path(path_part, base_path)
+        if relative_path is None:
+            return None, fragment, f"outside configured base path: {raw}"
+        candidate = (root / relative_path).resolve()
     else:
         candidate = (source_file.parent / path_part).resolve()
     try:
@@ -437,6 +438,16 @@ def contrast_ratio(
 
 CSS_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 CSS_WHITESPACE = " \t\r\n\f"
+RESOURCE_STRING_FUNCTIONS = frozenset(
+    (
+        "image",
+        "image-set",
+        "-webkit-image-set",
+        "cross-fade",
+        "-webkit-cross-fade",
+    )
+)
+RESOURCE_CONTEXT_INHERIT_FUNCTIONS = frozenset(("var",))
 
 
 def is_css_name_char(char: str) -> bool:
@@ -655,10 +666,12 @@ def validate_css_target(
     base_path: str,
 ) -> None:
     url = url.strip()
-    if kind == "resource":
-        if not url or url.startswith(("data:", "#")):
-            return
-    elif not url or url.startswith("data:"):
+    if not url:
+        return
+    if kind == "resource" and url.startswith("#"):
+        return
+    parsed_url = urllib.parse.urlsplit(url)
+    if parsed_url.scheme.lower() == "data":
         return
     if is_remote_url(url):
         if kind == "resource":
@@ -666,24 +679,18 @@ def validate_css_target(
         else:
             errors.append(f"{label}: remote {prefix} @import {url}")
         return
-    path_only = urllib.parse.urlsplit(url).path
+    path_only = parsed_url.path
     if not path_only:
         return
     decoded_path = urllib.parse.unquote(path_only)
-    normalized_base = (
-        "/" + base_path.strip("/") + "/" if base_path.strip("/") else "/"
-    )
     outside_base = False
     if decoded_path.startswith("/"):
-        if normalized_base != "/":
-            if not decoded_path.startswith(normalized_base):
-                outside_base = True
-                target = site_resolved
-            else:
-                decoded_path = "/" + decoded_path[len(normalized_base) :]
-                target = (site_resolved / decoded_path.lstrip("/")).resolve()
+        relative_path = root_relative_site_path(decoded_path, base_path)
+        if relative_path is None:
+            outside_base = True
+            target = site_resolved
         else:
-            target = (site_resolved / decoded_path.lstrip("/")).resolve()
+            target = (site_resolved / relative_path).resolve()
     else:
         target = (base_dir / decoded_path).resolve()
     if outside_base or (
@@ -700,6 +707,84 @@ def validate_css_target(
             errors.append(f"{label}: missing local {prefix} @import target: {url}")
 
 
+def collect_css_custom_property_values(text: str) -> dict[str, str]:
+    """Collect raw CSS custom-property declaration values fail-closed."""
+    properties: dict[str, str] = {}
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char.isspace() or char in "{};":
+            index += 1
+            continue
+        if text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            if end == -1:
+                break
+            index = end + 2
+            continue
+        if char in ("'", '"'):
+            _value, end, _valid = read_css_string(text, index)
+            index = max(end, index + 1)
+            continue
+        if char == "@":
+            _name, end, _valid = read_css_ident(text, index + 1)
+            index = max(end, index + 2)
+            continue
+        name, ident_end, valid = read_css_ident(text, index)
+        if not valid:
+            index = max(ident_end, index + 1)
+            continue
+        if name.startswith("--"):
+            colon, malformed_comment = skip_css_ws_comments(text, ident_end)
+            if not malformed_comment and colon < length and text[colon] == ":":
+                value_start = colon + 1
+                cursor = value_start
+                parens = 0
+                brackets = 0
+                braces = 0
+                while cursor < length:
+                    current = text[cursor]
+                    if text.startswith("/*", cursor):
+                        close = text.find("*/", cursor + 2)
+                        if close == -1:
+                            cursor = length
+                            break
+                        cursor = close + 2
+                        continue
+                    if current in ("'", '"'):
+                        _value, end, _valid = read_css_string(text, cursor)
+                        cursor = max(end, cursor + 1)
+                        continue
+                    if current == "(":
+                        parens += 1
+                    elif current == ")":
+                        parens = max(0, parens - 1)
+                    elif current == "[":
+                        brackets += 1
+                    elif current == "]":
+                        brackets = max(0, brackets - 1)
+                    elif current == "{":
+                        braces += 1
+                    elif current == "}":
+                        if parens == 0 and brackets == 0 and braces == 0:
+                            break
+                        braces = max(0, braces - 1)
+                    elif (
+                        current == ";"
+                        and parens == 0
+                        and brackets == 0
+                        and braces == 0
+                    ):
+                        break
+                    cursor += 1
+                properties[name] = text[value_start:cursor]
+                index = max(cursor + 1, ident_end)
+                continue
+        index = max(ident_end, index + 1)
+    return properties
+
+
 def validate_css_references(
     errors: list[str],
     *,
@@ -709,122 +794,230 @@ def validate_css_references(
     base_dir: pathlib.Path,
     site_resolved: pathlib.Path,
     base_path: str,
+    _resource_context: bool = False,
+    _custom_properties: dict[str, str] | None = None,
+    _active_custom_properties: set[str] | None = None,
+    _depth: int = 0,
 ) -> None:
-    index = 0
     length = len(text)
-    while index < length:
-        char = text[index]
-        if char.isspace():
-            index += 1
-            continue
-        if text.startswith("/*", index):
-            end = text.find("*/", index + 2)
-            if end == -1:
-                errors.append(f"{label}: malformed CSS comment")
-                break
-            index = end + 2
-            continue
-        if char in ("'", '"'):
-            _value, end, valid = read_css_string(text, index)
-            if not valid:
-                errors.append(f"{label}: malformed CSS string literal")
-            index = max(end, index + 1)
-            continue
-        if char == "@":
-            at_name, at_end, at_valid = read_css_ident(text, index + 1)
-            if not at_valid:
-                errors.append(f"{label}: malformed CSS at-rule")
-                index = max(at_end, index + 2)
+    custom_properties = (
+        collect_css_custom_property_values(text)
+        if _custom_properties is None
+        else _custom_properties
+    )
+    active_custom_properties = (
+        set() if _active_custom_properties is None else _active_custom_properties
+    )
+
+    def scan(
+        index: int,
+        *,
+        stop_at_closing_paren: bool,
+        resource_strings: bool,
+    ) -> tuple[int, bool]:
+        while index < length:
+            char = text[index]
+            if char.isspace():
+                index += 1
                 continue
-            if at_name.lower() != "import":
-                index = max(at_end, index + 1)
+            if text.startswith("/*", index):
+                end = text.find("*/", index + 2)
+                if end == -1:
+                    errors.append(f"{label}: malformed CSS comment")
+                    return length, not stop_at_closing_paren
+                index = end + 2
                 continue
-            target_index, malformed_comment = skip_css_ws_comments(
-                text, at_end
-            )
-            if malformed_comment:
-                errors.append(f"{label}: malformed CSS @import")
-                index = length
-                continue
-            if target_index < length and text[target_index] in ("'", '"'):
-                url, end, valid = read_css_string(text, target_index)
+            if char in ("'", '"'):
+                value, end, valid = read_css_string(text, index)
                 if not valid:
-                    errors.append(f"{label}: malformed CSS @import")
-                    index = max(end, target_index + 1)
+                    errors.append(f"{label}: malformed CSS string literal")
+                    index = max(end, index + 1)
                     continue
-                validate_css_target(
-                    errors,
-                    label=label,
-                    prefix=prefix,
-                    kind="import",
-                    url=url or "",
-                    base_dir=base_dir,
-                    site_resolved=site_resolved,
-                    base_path=base_path,
-                )
+                if resource_strings:
+                    validate_css_target(
+                        errors,
+                        label=label,
+                        prefix=prefix,
+                        kind="resource",
+                        url=value or "",
+                        base_dir=base_dir,
+                        site_resolved=site_resolved,
+                        base_path=base_path,
+                    )
                 index = end
                 continue
-            url_name, url_name_end, url_name_valid = read_css_ident(
-                text, target_index
-            )
-            if not url_name_valid:
-                errors.append(f"{label}: malformed CSS @import")
-                index = max(url_name_end, target_index + 1)
+            if char == ")":
+                if stop_at_closing_paren:
+                    return index + 1, True
+                index += 1
                 continue
-            if (
-                url_name.lower() == "url"
-                and url_name_end < length
-                and text[url_name_end] == "("
-            ):
-                url, end, valid = read_css_url_function(
-                    text, url_name_end
+            if char == "(":
+                next_index, closed = scan(
+                    index + 1,
+                    stop_at_closing_paren=True,
+                    resource_strings=resource_strings,
                 )
-                if not valid:
-                    errors.append(f"{label}: malformed CSS @import")
-                    index = max(end, url_name_end + 1)
+                if not closed:
+                    errors.append(f"{label}: malformed CSS parenthesized value")
+                    return length, False
+                index = next_index
+                continue
+            if char == "@":
+                at_name, at_end, at_valid = read_css_ident(text, index + 1)
+                if not at_valid:
+                    errors.append(f"{label}: malformed CSS at-rule")
+                    index = max(at_end, index + 2)
                     continue
-                validate_css_target(
-                    errors,
-                    label=label,
-                    prefix=prefix,
-                    kind="import",
-                    url=url or "",
-                    base_dir=base_dir,
-                    site_resolved=site_resolved,
-                    base_path=base_path,
+                if at_name.lower() != "import":
+                    index = max(at_end, index + 1)
+                    continue
+                target_index, malformed_comment = skip_css_ws_comments(
+                    text, at_end
                 )
-                index = end
+                if malformed_comment:
+                    errors.append(f"{label}: malformed CSS @import")
+                    index = length
+                    continue
+                if target_index < length and text[target_index] in ("'", '"'):
+                    url, end, valid = read_css_string(text, target_index)
+                    if not valid:
+                        errors.append(f"{label}: malformed CSS @import")
+                        index = max(end, target_index + 1)
+                        continue
+                    validate_css_target(
+                        errors,
+                        label=label,
+                        prefix=prefix,
+                        kind="import",
+                        url=url or "",
+                        base_dir=base_dir,
+                        site_resolved=site_resolved,
+                        base_path=base_path,
+                    )
+                    index = end
+                    continue
+                url_name, url_name_end, url_name_valid = read_css_ident(
+                    text, target_index
+                )
+                if not url_name_valid:
+                    errors.append(f"{label}: malformed CSS @import")
+                    index = max(url_name_end, target_index + 1)
+                    continue
+                if (
+                    url_name.lower() == "url"
+                    and url_name_end < length
+                    and text[url_name_end] == "("
+                ):
+                    url, end, valid = read_css_url_function(
+                        text, url_name_end
+                    )
+                    if not valid:
+                        errors.append(f"{label}: malformed CSS @import")
+                        index = max(end, url_name_end + 1)
+                        continue
+                    validate_css_target(
+                        errors,
+                        label=label,
+                        prefix=prefix,
+                        kind="import",
+                        url=url or "",
+                        base_dir=base_dir,
+                        site_resolved=site_resolved,
+                        base_path=base_path,
+                    )
+                    index = end
+                    continue
+                errors.append(f"{label}: malformed CSS @import")
+                index = max(target_index, index + 1)
                 continue
-            errors.append(f"{label}: malformed CSS @import")
-            index = max(target_index, index + 1)
-            continue
-        ident_name, ident_end, ident_valid = read_css_ident(text, index)
-        if not ident_valid:
+            ident_name, ident_end, ident_valid = read_css_ident(text, index)
+            if not ident_valid:
+                index = max(ident_end, index + 1)
+                continue
+            if ident_end < length and text[ident_end] == "(":
+                lowered = ident_name.lower()
+                if lowered == "url":
+                    url, end, valid = read_css_url_function(text, ident_end)
+                    if not valid:
+                        errors.append(f"{label}: malformed CSS url(...)")
+                        index = max(end, ident_end + 1)
+                        continue
+                    validate_css_target(
+                        errors,
+                        label=label,
+                        prefix=prefix,
+                        kind="resource",
+                        url=url or "",
+                        base_dir=base_dir,
+                        site_resolved=site_resolved,
+                        base_path=base_path,
+                    )
+                    index = end
+                    continue
+                if (
+                    lowered == "var"
+                    and resource_strings
+                    and _depth < 8
+                ):
+                    var_index, malformed_var_comment = skip_css_ws_comments(
+                        text, ident_end + 1
+                    )
+                    if not malformed_var_comment:
+                        var_name, _var_end, var_valid = read_css_ident(
+                            text, var_index
+                        )
+                        if var_valid and var_name.startswith("--"):
+                            custom_value = custom_properties.get(var_name)
+                            if (
+                                custom_value is not None
+                                and var_name not in active_custom_properties
+                            ):
+                                active_custom_properties.add(var_name)
+                                try:
+                                    validate_css_references(
+                                        errors,
+                                        label=label,
+                                        prefix=prefix,
+                                        text=custom_value,
+                                        base_dir=base_dir,
+                                        site_resolved=site_resolved,
+                                        base_path=base_path,
+                                        _resource_context=True,
+                                        _custom_properties=custom_properties,
+                                        _active_custom_properties=active_custom_properties,
+                                        _depth=_depth + 1,
+                                    )
+                                finally:
+                                    active_custom_properties.remove(var_name)
+                child_resource_strings = (
+                    lowered in RESOURCE_STRING_FUNCTIONS
+                    or (
+                        resource_strings
+                        and lowered in RESOURCE_CONTEXT_INHERIT_FUNCTIONS
+                    )
+                )
+                next_index, closed = scan(
+                    ident_end + 1,
+                    stop_at_closing_paren=True,
+                    resource_strings=child_resource_strings,
+                )
+                if not closed:
+                    errors.append(
+                        f"{label}: malformed CSS {ident_name}(...) function"
+                    )
+                    return length, False
+                index = next_index
+                continue
             index = max(ident_end, index + 1)
-            continue
-        if (
-            ident_name.lower() == "url"
-            and ident_end < length
-            and text[ident_end] == "("
-        ):
-            url, end, valid = read_css_url_function(text, ident_end)
-            if not valid:
-                errors.append(f"{label}: malformed CSS url(...)")
-                index = max(end, ident_end + 1)
-                continue
-            validate_css_target(
-                errors,
-                label=label,
-                prefix=prefix,
-                kind="resource",
-                url=url or "",
-                base_dir=base_dir,
-                site_resolved=site_resolved,
-                base_path=base_path,
-            )
-            index = end
-            continue
-        index = max(ident_end, index + 1)
+        return index, not stop_at_closing_paren
+
+    _end, closed = scan(
+        0,
+        stop_at_closing_paren=False,
+        resource_strings=_resource_context,
+    )
+    if not closed:
+        errors.append(f"{label}: malformed CSS block")
 
 
 def check_css(
@@ -928,6 +1121,10 @@ def check_css(
 
 
 def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
+    try:
+        base_path = normalize_base_path(base_path)
+    except ValueError as error:
+        return [f"invalid base path: {error}"]
     site_root = site_root.resolve()
     if not site_root.is_dir():
         return [f"built site directory not found: {site_root}"]
@@ -977,14 +1174,16 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
                 values = parse_srcset(resource.value)
             for value in values:
                 value = value.strip()
-                if not value or value.startswith(("data:", "#")):
+                if not value or value.startswith("#"):
+                    continue
+                parsed = urllib.parse.urlsplit(value)
+                if parsed.scheme.lower() == "data":
                     continue
                 if is_remote_url(value):
                     errors.append(
                         f"{page.rel}: remote resource reference in <{resource.tag} {resource.attr}>: {value}"
                     )
                     continue
-                parsed = urllib.parse.urlsplit(value)
                 if parsed.scheme and parsed.scheme.lower() not in EXTERNAL_SCHEMES:
                     errors.append(
                         f"{page.rel}: unsupported resource scheme in <{resource.tag} {resource.attr}>: {value}"
@@ -1260,8 +1459,20 @@ def run_self_test() -> int:
             "a", encoding="utf-8"
         ).write(
             '\n@import "/assets/imported.css";\n'
+            '\n@import "DATA:text/css,.imported { color: inherit; }";\n'
+            '\n@import "data:text/css,.imported-lower { color: inherit; }";\n'
             '\n.root-probe { background: url("/assets/pixel.svg"); }\n'
             '\n.escaped-space { background: url(space\\ pixel.svg); }\n'
+            '\n.data-probe { background: url("DATA:image/png;base64,AAAA"); }\n'
+            '\n.data-probe-lower { background: url("data:image/png;base64,AAAA"); }\n'
+            '\n.data-image-set { background-image: image-set("DATA:image/png;base64,AAAA" 1x); }\n'
+            '\n.local-image-set { background-image: image-set("pixel.svg" 1x); }\n'
+            '\n.local-var-image-set { --img: image-set("pixel.svg" 1x); '
+            'background-image: image-set(var(--img, "pixel.svg") 1x); }\n'
+            '\n.local-custom-prop-image-set { --asset: "pixel.svg"; --alias: var(--asset); '
+            'background-image: image-set(var(--alias) 1x); }\n'
+            '\n.local-cross-fade { background-image: '
+            'cross-fade("pixel.svg" 50%, url(pixel.svg) 50%); }\n'
         )
         replace_in(
             root_relative_valid / index,
@@ -1296,12 +1507,14 @@ def run_self_test() -> int:
         replace_in(
             base_path_valid / index,
             "</main>",
+            '<a href="/docs-test/AGENTS/index.html">agents</a>'
+            '<img src="/docs-test/assets/pixel.svg" alt="root">'
             '<div style="background:url(\'/docs-test/assets/pixel.svg\')"></div></main>',
         )
         errors = collect_errors(base_path_valid, "/docs-test/")
         if errors:
             raise AssertionError(
-                f"base-path root-relative CSS references unexpectedly failed: {errors[:5]}"
+                f"base-path root-relative CSS/HTML references unexpectedly failed: {errors[:5]}"
             )
 
         base_path_outside = pathlib.Path(tmp) / "base-path-outside"
@@ -1315,6 +1528,48 @@ def run_self_test() -> int:
                 "root-relative CSS reference outside configured base path did not fail: "
                 f"{errors[:5]}"
             )
+
+        for label, snippet, fragment in (
+            (
+                "link",
+                '<a href="/AGENTS/index.html">outside-base</a>',
+                "broken local link",
+            ),
+            (
+                "resource",
+                '<img src="/assets/pixel.svg" alt="outside-base">',
+                "broken local resource",
+            ),
+        ):
+            outside_html = pathlib.Path(tmp) / f"base-path-outside-html-{label}"
+            shutil.copytree(base, outside_html)
+            replace_in(outside_html / index, "</main>", snippet + "</main>")
+            errors = collect_errors(outside_html, "/docs-test/")
+            if not any("outside configured base path" in error for error in errors):
+                raise AssertionError(
+                    f"root-relative HTML {label} outside configured base path did not fail: "
+                    f"{errors[:5]}"
+                )
+            if not any(fragment in error for error in errors):
+                raise AssertionError(
+                    f"root-relative HTML {label} rejection lacked {fragment!r}: {errors[:5]}"
+                )
+
+        for invalid_base_path in (
+            "/../",
+            "/docs?x=1/",
+            "/docs#fragment/",
+            "/docs\\evil/",
+            "//docs//",
+            "/./",
+            "/docs/%2e%2e/",
+            "/docs/%ZZ/",
+        ):
+            errors = collect_errors(base, invalid_base_path)
+            if not any("invalid base path" in error for error in errors):
+                raise AssertionError(
+                    f"invalid base path {invalid_base_path!r} was not rejected: {errors[:5]}"
+                )
 
         assert_mutation_fails(
             "broken-link",
@@ -1519,6 +1774,106 @@ def run_self_test() -> int:
                 '<div style="@import \'https://example.com/x.css\';"></div></main>',
             ),
             "remote style-attribute @import",
+        )
+        for label, snippet, expected in (
+            (
+                "css-image-set-remote",
+                '\n.x { background-image: image-set("https://example.com/x.png" 1x); }\n',
+                "remote CSS resource",
+            ),
+            (
+                "css-image-set-uppercase-remote",
+                '\n.x { background-image: IMAGE-SET("https://example.com/x.png" 1x); }\n',
+                "remote CSS resource",
+            ),
+            (
+                "css-webkit-image-set-remote",
+                '\n.x { background-image: -webkit-image-set("https://example.com/x.png" 1x); }\n',
+                "remote CSS resource",
+            ),
+            (
+                "css-cross-fade-remote",
+                '\n.x { background-image: cross-fade("https://example.com/x.png" 50%, url(pixel.svg) 50%); }\n',
+                "remote CSS resource",
+            ),
+            (
+                "css-image-set-missing-local",
+                '\n.x { background-image: image-set("missing.png" 1x); }\n',
+                "missing local CSS resource",
+            ),
+            (
+                "css-image-set-custom-property-missing-local",
+                '\n.x { --img: image-set("missing.png" 1x); background-image: var(--img); }\n',
+                "missing local CSS resource",
+            ),
+            (
+                "css-image-set-var-fallback-remote",
+                '\n.x { background-image: image-set(var(--unused, "https://example.com/nested.png") 1x); }\n',
+                "remote CSS resource",
+            ),
+            (
+                "css-image-set-custom-property-string-remote",
+                '\n.x { --asset: "https://example.com/x.png"; background-image: image-set(var(--asset) 1x); }\n',
+                "remote CSS resource",
+            ),
+            (
+                "css-image-set-custom-property-string-missing-local",
+                '\n.x { --asset: "missing.png"; background-image: image-set(var(--asset) 1x); }\n',
+                "missing local CSS resource",
+            ),
+            (
+                "css-image-set-nested-custom-property-string-remote",
+                '\n.x { --asset: "https://example.com/nested.png"; --alias: var(--asset); background-image: image-set(var(--alias) 1x); }\n',
+                "remote CSS resource",
+            ),
+            (
+                "css-cross-fade-nested-image-remote",
+                '\n.x { background-image: cross-fade(image("https://example.com/nested.png") 50%, url(pixel.svg) 50%); }\n',
+                "remote CSS resource",
+            ),
+        ):
+            assert_mutation_fails(
+                label,
+                lambda root, snippet=snippet: (root / "assets/main.css").open(
+                    "a", encoding="utf-8"
+                ).write(snippet),
+                expected,
+            )
+        assert_mutation_fails(
+            "inline-style-image-set-remote",
+            lambda root: replace_in(
+                root / index,
+                "</head>",
+                '<style>.p { background-image: image-set("https://example.com/x.png" 1x); }</style></head>',
+            ),
+            "remote inline-style resource",
+        )
+        assert_mutation_fails(
+            "inline-style-image-set-missing-local",
+            lambda root: replace_in(
+                root / index,
+                "</head>",
+                '<style>.p { background-image: image-set("missing.png" 1x); }</style></head>',
+            ),
+            "missing local inline-style resource",
+        )
+        assert_mutation_fails(
+            "style-attribute-image-set-remote",
+            lambda root: replace_in(
+                root / index,
+                "</main>",
+                "<div style=\"background-image: image-set('https://example.com/x.png' 1x)\"></div></main>",
+            ),
+            "remote style-attribute resource",
+        )
+        assert_mutation_fails(
+            "style-attribute-image-set-missing-local",
+            lambda root: replace_in(
+                root / index,
+                "</main>",
+                "<div style=\"background-image: image-set('missing.png' 1x)\"></div></main>",
+            ),
+            "missing local style-attribute resource",
         )
         assert_mutation_fails(
             "css-import-remote-apostrophe",

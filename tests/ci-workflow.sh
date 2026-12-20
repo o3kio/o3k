@@ -6,6 +6,7 @@ WORKFLOW="${ROOT_DIR}/.github/workflows/ci.yml"
 
 python3 - "${WORKFLOW}" <<'PY'
 import copy
+import hashlib
 import pathlib
 import json
 import os
@@ -233,6 +234,69 @@ ALLOWED_NON_DOCS_SITE_ACTIONS = frozenset(
     )
 )
 ALLOWED_NON_DOCS_SITE_REUSABLE_WORKFLOWS: frozenset[str] = frozenset()
+# Every non-docs-site job is pinned to its reviewed read/build/test structure
+# (excluding job-level permissions, which are validated read-only separately).
+# Adding or changing any non-docs-site job or step requires an explicit,
+# reviewed update to this signature allowlist.
+NON_DOCS_SITE_JOB_SIGNATURES = {
+    "postgres-wal-pressure": "a38f3776ab24aa9adf86a44f6d8f9fe780bedfeb052161126722330a2c257c32",
+    "rust": "7e354f5ed80142cf91986f246deddbbb35e475cabc14f29a31e0f5a884fc01b5",
+    "ea-check12-operator-bootstrap": "bc7b2fea86e0eae91cb098eadec32a5c661828546862332a5875c3ebbd19c135",
+    "macos-check": "93f690ed371857301cea0d89fbee86b88c6da064fb9c59f64b78a27938a50b7f",
+    "cargo-test": "d3e3a177bd8dfc3cdc8a11314a52a60cb4636e6536bbc4ae3c5b0e21922d0776",
+    "araf-p2-convergence": "bc6e5373380f8bd9cd630e2acc08ce8ad28f76498ac9802d07e4b7c4c4a06fbe",
+    "installer-negative": "3ee5c67b0e66e2143b86dc66df65fd23c0ece67dbbe04daec574716d63546114",
+    "oci-identity-smoke": "bdb2d2dad348a605f0cf6ad1b63cada11e456bc4dadfb9a02456b1b9a050fcce",
+    "supply-chain": "ab1fa20e10f8c73e7dd540010be21ad7eee54986db9b4f6fc5aa642eac33f1e1",
+    "tempest-preflight": "22027c873f6f8b7ed461353604ab7182e1031732616929d5533b4c273a71acac",
+}
+
+
+def non_docs_site_job_signature(job: dict) -> str:
+    filtered = {key: value for key, value in job.items() if key != "permissions"}
+    try:
+        payload = json.dumps(
+            filtered,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as error:
+        raise AssertionError(
+            f"non-docs-site job is not a canonical structural mapping: {error}"
+        ) from error
+    return hashlib.sha256(payload).hexdigest()
+
+
+def validate_non_docs_site_job_signatures(jobs: dict) -> None:
+    expected_names = set(NON_DOCS_SITE_JOB_SIGNATURES)
+    observed_names = {
+        name for name in jobs if isinstance(name, str) and name != "docs-site"
+    }
+    unexpected = sorted(observed_names - expected_names)
+    assert not unexpected, (
+        "CI workflow has unapproved job(s) missing from the reviewed structural "
+        "signature allowlist: "
+        f"{', '.join(unexpected)}; update NON_DOCS_SITE_JOB_SIGNATURES in "
+        "tests/ci-workflow.sh only as part of a reviewed CI change"
+    )
+    missing = sorted(expected_names - observed_names)
+    assert not missing, (
+        "CI workflow is missing reviewed structural signature job(s): "
+        f"{', '.join(missing)}; update NON_DOCS_SITE_JOB_SIGNATURES in "
+        "tests/ci-workflow.sh only as part of a reviewed CI change"
+    )
+    for name in sorted(expected_names):
+        job = jobs[name]
+        assert isinstance(job, dict), f"job {name!r} must be a mapping"
+        actual = non_docs_site_job_signature(job)
+        assert actual == NON_DOCS_SITE_JOB_SIGNATURES[name], (
+            f"job {name!r} differs from its reviewed read/build/test structural "
+            f"signature {NON_DOCS_SITE_JOB_SIGNATURES[name]}; observed {actual}; "
+            "update NON_DOCS_SITE_JOB_SIGNATURES in tests/ci-workflow.sh only "
+            "as part of a reviewed CI change"
+        )
 
 
 def assert_no_publication_text(value: str, *, location: str) -> None:
@@ -269,6 +333,7 @@ def validate_no_publication_strings(value, *, location: str) -> None:
 def validate_workflow_publication_guards(document: dict) -> None:
     jobs = document.get("jobs")
     assert isinstance(jobs, dict), "CI workflow jobs mapping missing"
+    validate_non_docs_site_job_signatures(jobs)
     for job_name, job in jobs.items():
         assert isinstance(job_name, str), f"job name must be a string: {job_name!r}"
         assert isinstance(job, dict), f"job {job_name!r} must be a mapping"
@@ -569,13 +634,38 @@ def assert_docs_site_mutation_rejected(label: str, mutate) -> None:
     raise AssertionError(f"docs-site mutation unexpectedly passed guards: {label}")
 
 
-def assert_docs_site_workflow_mutation_rejected(label: str, mutate) -> None:
+def assert_docs_site_workflow_mutation_rejected(
+    label: str, mutate, expected_fragment: str | None = None
+) -> None:
     candidate = copy.deepcopy(workflow)
     mutate(candidate)
     dumped = yaml.safe_dump(candidate, sort_keys=False)
     try:
         validate_docs_site_guards(dumped)
-    except AssertionError:
+    except AssertionError as error:
+        if expected_fragment is not None:
+            assert expected_fragment in str(error), (
+                f"docs-site workflow mutation {label!r} failed without "
+                f"expected {expected_fragment!r}: {error}"
+            )
+        return
+    raise AssertionError(
+        f"docs-site workflow mutation unexpectedly passed guards: {label}"
+    )
+
+
+def assert_docs_site_workflow_text_mutation_rejected(
+    label: str, mutated: str, expected_fragment: str | None = None
+) -> None:
+    assert mutated != text, f"{label} mutation did not apply"
+    try:
+        validate_docs_site_guards(mutated)
+    except AssertionError as error:
+        if expected_fragment is not None:
+            assert expected_fragment in str(error), (
+                f"docs-site workflow mutation {label!r} failed without "
+                f"expected {expected_fragment!r}: {error}"
+            )
         return
     raise AssertionError(
         f"docs-site workflow mutation unexpectedly passed guards: {label}"
@@ -972,6 +1062,166 @@ assert_docs_site_workflow_mutation_rejected(
             ],
         },
     ),
+)
+
+obfuscated_publication_jobs = (
+    (
+        "helper env split gh/pages publication command",
+        {
+            "runs-on": "ubuntu-24.04",
+            "env": {"A": "gh", "B": "pages"},
+            "steps": [
+                {"uses": DOCS_SITE_CHECKOUT_USES},
+                {"run": 'bash -c "$A-$B --dist target/docs-site"'},
+            ],
+        },
+    ),
+    (
+        "helper base64 decoded gh-pages publication command",
+        {
+            "runs-on": "ubuntu-24.04",
+            "env": {"PUB": "Z2gtcGFnZXM="},
+            "steps": [
+                {"uses": DOCS_SITE_CHECKOUT_USES},
+                {
+                    "run": 'bash -c "$(echo "$PUB" | base64 -d) --dist target/docs-site"'
+                },
+            ],
+        },
+    ),
+    (
+        "helper printf hex gh-pages publication command",
+        {
+            "runs-on": "ubuntu-24.04",
+            "steps": [
+                {"uses": DOCS_SITE_CHECKOUT_USES},
+                {
+                    "run": r'''bash -c "$(printf '\x67\x68\x2d\x70\x61\x67\x65\x73') --dist target/docs-site"'''
+                },
+            ],
+        },
+    ),
+    (
+        "helper inline assignment gh-pages publication command",
+        {
+            "runs-on": "ubuntu-24.04",
+            "steps": [
+                {"uses": DOCS_SITE_CHECKOUT_USES},
+                {"run": 'a=gh; b=pages; "$a-$b" --dist target/docs-site'},
+            ],
+        },
+    ),
+    (
+        "helper matrix-split gh-pages publication command",
+        {
+            "runs-on": "ubuntu-24.04",
+            "strategy": {"matrix": {"prefix": ["gh"], "suffix": ["pages"]}},
+            "steps": [
+                {"uses": DOCS_SITE_CHECKOUT_USES},
+                {
+                    "name": "Validate documentation",
+                    "run": '"${{ matrix.prefix }}-${{ matrix.suffix }}" --dist target/docs-site',
+                },
+            ],
+        },
+    ),
+    (
+        "helper clean-name split-variable publication command",
+        {
+            "name": "Validate documentation",
+            "runs-on": "ubuntu-24.04",
+            "env": {"A": "gh", "B": "pages"},
+            "steps": [
+                {"uses": DOCS_SITE_CHECKOUT_USES},
+                {
+                    "name": "Validate documentation",
+                    "run": 'bash -c "$A-$B --dist target/docs-site"',
+                },
+            ],
+        },
+    ),
+    (
+        "helper allowlisted upload-artifact on target/docs-site",
+        {
+            "runs-on": "ubuntu-24.04",
+            "steps": [
+                {"uses": DOCS_SITE_CHECKOUT_USES},
+                {
+                    "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+                    "with": {"path": "target/docs-site"},
+                },
+            ],
+        },
+    ),
+)
+for label, job in obfuscated_publication_jobs:
+    assert_docs_site_workflow_mutation_rejected(
+        label,
+        lambda document, job=job: document["jobs"].__setitem__("helper", job),
+        expected_fragment="structural signature",
+    )
+shared_split_env = {"A": "gh", "B": "pages"}
+assert_docs_site_workflow_mutation_rejected(
+    "helper YAML-anchor split-variable publication command",
+    lambda document: document["jobs"].__setitem__(
+        "helper-anchor",
+        {
+            "runs-on": "ubuntu-24.04",
+            "env": shared_split_env,
+            "steps": [
+                {"uses": DOCS_SITE_CHECKOUT_USES},
+                {
+                    "env": shared_split_env,
+                    "run": 'bash -c "$A-$B --dist target/docs-site"',
+                },
+            ],
+        },
+    ),
+    expected_fragment="structural signature",
+)
+yaml_anchor_mutation = (
+    text.rstrip()
+    + "\n"
+    + "  helper-anchor:\n"
+    + "    runs-on: ubuntu-24.04\n"
+    + "    env: &split_pub_env\n"
+    + "      A: gh\n"
+    + "      B: pages\n"
+    + "    steps:\n"
+    + "      - uses: " + DOCS_SITE_CHECKOUT_USES + "\n"
+    + "      - env: *split_pub_env\n"
+    + '        run: bash -c "$A-$B --dist target/docs-site"\n'
+)
+assert_docs_site_workflow_text_mutation_rejected(
+    "helper explicit YAML-anchor split-variable publication command",
+    yaml_anchor_mutation,
+    expected_fragment="structural signature",
+)
+assert_docs_site_workflow_mutation_rejected(
+    "existing rust job split-variable publication command",
+    lambda document: document["jobs"]["rust"]["steps"].append(
+        {
+            "name": "Validate documentation",
+            "env": {"A": "gh", "B": "pages"},
+            "run": 'bash -c "$A-$B --dist target/docs-site"',
+        }
+    ),
+    expected_fragment="structural signature",
+)
+assert_docs_site_workflow_mutation_rejected(
+    "added benign clean-name job requires signature allowlist update",
+    lambda document: document["jobs"].__setitem__(
+        "helper",
+        {
+            "name": "Validate documentation",
+            "runs-on": "ubuntu-24.04",
+            "steps": [
+                {"uses": DOCS_SITE_CHECKOUT_USES},
+                {"run": "echo helper"},
+            ],
+        },
+    ),
+    expected_fragment="structural signature",
 )
 
 read_only_permissions_workflow = copy.deepcopy(workflow)

@@ -91,6 +91,10 @@
       "basis": "referenced-by:tests/docs-site.sh"
     },
     {
+      "path": "scripts/docs/site_paths.py",
+      "basis": "referenced-by:scripts/docs/build-site.py"
+    },
+    {
       "path": "scripts/emit-build-manifest.py",
       "basis": "workflow:.github/workflows/ci.yml"
     },

@@ -93,6 +93,20 @@ if grep -RIl 'https://docs.example.invalid/docs-test/' target/docs-site-base >/d
 else
   fail "base-path build did not emit configured site_url/base path"
 fi
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --base-path /../ \
+  --output target/docs-site-base >"$TMP_DIR/invalid-base-path-build.log" 2>&1; then
+  fail "build-site.py accepted malformed --base-path /../"
+fi
+grep -q "Invalid documentation site base path" \
+  "$TMP_DIR/invalid-base-path-build.log" \
+  || fail "build-site.py malformed base-path rejection did not explain the rejected path"
+if "$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site --base-path /../ >"$TMP_DIR/invalid-base-path-check.log" 2>&1; then
+  fail "check-site.py accepted malformed --base-path /../"
+fi
+grep -q "invalid base path" "$TMP_DIR/invalid-base-path-check.log" \
+  || fail "check-site.py malformed base-path rejection did not explain the rejected path"
 
 # DOCS.5 staging hook accepts only allowlisted regular files.
 mkdir -p target/docs-generated-test
