@@ -49,6 +49,13 @@ sources. For each build it:
   paths, and fails closed if lexical staging path inspection encounters a
   symlinked source path or component (including linked file/directory symlink
   targets);
+- excludes prompt body Markdown pages under `docs/prompts/` from the staged
+  site, built HTML, navigation, and search index while retaining the labeled
+  prompt-set directory landing pages (`docs/prompts/README.md` and
+  `docs/prompts/{p12-iam,p14,p15}/README.md`); links from other staged pages to
+  an excluded prompt body are rewritten only in the staged copy to that prompt
+  set's labeled landing page so repository sources remain unchanged and no
+  prompt body page is built or indexed;
 - generates temporary, clearly marked directory index pages for collection
   directories that are linked and have neither `README.md` nor `index.md`;
 - rewrites only the staged copy's mapped/re-based links and directory-form
@@ -101,8 +108,14 @@ and makes [Agent / LLM](journeys/agent.md) a canonical-pointer route to
 [`docs/LLM_DEVELOPMENT.md`](../LLM_DEVELOPMENT.md) remains explanatory and
 defers to them. Active [prompt sets](../prompts/README.md) are labeled
 process/implementation inputs rather than public standalone architecture or
-LLM export payloads. The Reviewer journey reaches authority and governed claim
-state in bounded steps, while API/Terraform/OpenStack compatibility users
+LLM export payloads; only their labeled directory landing pages are published
+in the static site, and prompt body pages are excluded from staged sources,
+built HTML, navigation, and the search index. The Build a service journey
+also records the pre-existing authority-map/status-header inconsistency
+(for example proposed `SPEC-0021` and `contracts/execution-boundaries.md`
+listed in `docs/NORMATIVE_SOURCES.md`) as a bounded follow-up without
+changing that authority map. The Reviewer journey reaches
+authority and governed claim state in bounded steps, while API/Terraform/OpenStack compatibility users
 retain the [Use O3K](journeys/use-o3k.md) primary entry and can reach the
 Reviewer/contracts path and compatibility manifests without duplication. The
 home page also carries the normative/governance/explanatory/evidence/historical
@@ -231,17 +244,27 @@ built site:
 - the Contributor journey links canonical mandatory-reading, authority,
   test/check, maintainability/tests-classification, provenance, and local
   TestLab/SQLite versus EA/PostgreSQL runbook targets; the Service-developer
-  journey links accepted ADR-0165/0166/0167/0160 sources, contracts/specs, and
-  every reusable kernel invariant to its accepted source; the Agent / LLM
-  journey links canonical agent/authority pointers and required checks;
-  `docs/LLM_DEVELOPMENT` links and explicitly defers to
+  journey links accepted ADR-0165/0166/0167/0160 sources and contracts/specs,
+  and its reuse checklist table verifies the expected header and each invariant
+  row independently: the accepted/normative/governed column must link that
+  row's own accepted sources, the related column must link that row's own
+  proposed or status-unconfirmed sources, proposed/status-unconfirmed sources
+  are rejected in the accepted column (and accepted sources in the related
+  column), and links elsewhere in the article or in another row cannot satisfy
+  a row. The Agent / LLM journey links canonical agent/authority pointers and
+  required checks; `docs/LLM_DEVELOPMENT` links and explicitly defers to
   `AGENTS.md`/`docs/NORMATIVE_SOURCES.md`; prompt directory pages carry the
-  process/implementation-input and no-LLM-export labels with canonical
-  pointers; and the repository map plus maintainability README expose the
+  process/implementation-input and no-LLM-export labels with both canonical
+  `AGENTS.md`/`docs/NORMATIVE_SOURCES.md` pointers; built HTML contains no
+  prompt body pages under `docs/prompts/` outside the four labeled directory
+  landing pages, and the offline search index contains no `docs/prompts/`
+  locations outside those landing pages (including their landing-page
+  fragments); and the repository map plus maintainability README expose the
   required provenance, deployment, measurements, governance/baseline, prompt,
   decision, and `governance.md` links. These home/journey/concept/page content
-  assertions are scoped to the built `<article>` element, so links in the
-  global theme navigation cannot satisfy them.
+  and checklist-row/table-cell assertions are scoped to the built `<article>`
+  element and parsed table rows, so links in the global theme navigation,
+  sibling prose, or other rows cannot satisfy them.
 
 The checker has a `--self-test` with negative fixtures for a seeded broken
 link, broken anchor, missing alt/skip-link/landmark/viewport, insufficient
@@ -260,17 +283,27 @@ attributes and gradient/pattern `href` references, malformed base paths,
 missing persona journey/links, missing concepts/specification-index home
 links, missing concepts pages, missing reviewer claim-state or use-O3K
 compatibility/reviewer links, missing contributor/service-developer/agent
-journey canonical targets or service-developer invariant source/label links,
-missing LLM-development deference link/marker, missing prompt-input label or
-canonical pointer, missing repository-map discoverability or maintainability
-`governance.md` links, and concepts pages without authority/claim-state
-links; positive self-tests cover root-relative local CSS
+journey canonical targets or service-developer invariant label/row links,
+including removing one duplicate source from its own row while leaving it
+elsewhere in the article, stripping all source links from one row, removing a
+related source from its own row, moving a proposed source into the accepted
+column, or changing the table header; missing LLM-development deference
+link/marker, missing prompt-input label, separately missing either the
+`AGENTS.md` or `docs/NORMATIVE_SOURCES.md` canonical pointer on a prompt
+landing page, a published prompt body HTML page, an offline search-index
+prompt body location, malformed search-index JSON, missing repository-map
+discoverability or maintainability `governance.md` links, and concepts pages
+without authority/claim-state links; positive self-tests cover root-relative
+local CSS
 URLs/imports, uppercase/lowercase `data:` URLs, HTML root-relative links inside
 the configured base path, cross-file local custom properties, comment-delimited
 token values, mixed `srcset` data/local candidates, fragment/local SVG resource
 references, percent-encoded base paths, and configured base-path builds.
-`tests/docs-site.sh` also seeds a broken link into a real built site and proves
-the live checker fails.
+`tests/docs-site.sh` also verifies the real built site has only the four
+labeled prompt landing pages and no prompt body/location in the offline search
+index, seeds a broken link into a real built site, and seeds both a prompt body
+HTML page and a prompt body search-index location to prove the live checker
+fails.
 
 Source Markdown checking remains
 [`scripts/check-markdown-links.py`](../../scripts/check-markdown-links.py); it
@@ -293,7 +326,8 @@ That test runs the build/link/a11y/determinism/base-path/DOCS.5-hook checks
 and negative tests, including refusal of unsafe output/manifest paths, paths
 in repository sources even when `TMPDIR` overlaps the checkout, symlinked
 outputs/generated directories, non-empty external output directories,
-symlinked linked-source targets, and source symlinks. The job also runs the
+symlinked linked-source targets, and source symlinks, plus prompt-body
+exclusion/search-index and seeded live built-site negative checks. The job also runs the
 existing source Markdown link checker and test-script classification
 self-tests/live checks; the existing rust job likewise keeps them mandatory.
 `tests/ci-workflow.sh` structurally guards the exact ordered `docs-site` step

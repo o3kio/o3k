@@ -99,20 +99,23 @@ authority:
   operator runbooks.
 - **Service developer:** docs home -> [Build a service journey](journeys/build-service.md)
   -> [Cloud Kernel reuse invariants](../concepts/cloud-kernel-reuse-invariants.md)
-  and the accepted kernel sources
+  and the accepted/normative/governed kernel sources
   ([ADR-0165](../adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel.md),
   [ADR-0166](../adr/ADR-0166-o3k-iam-and-keystone-compatibility-boundary.md),
   [ADR-0167](../adr/ADR-0167-kubernetes-native-control-plane-deployment.md),
   [ADR-0160](../adr/ADR-0160-service-topology-and-execution-boundaries.md))
-  and public contracts/specs -> profile evidence, required checks, and
-  local TestLab/SQLite versus EA/PostgreSQL path.
+  and public contracts/specs -> per-row separated accepted/normative/governed versus
+  related proposed/status-unconfirmed sources, profile evidence, required
+  checks, and local TestLab/SQLite versus EA/PostgreSQL path.
 - **Agent / LLM / coding agent:** docs home -> [Agent / LLM journey](journeys/agent.md)
   -> canonical [`AGENTS.md`](../../AGENTS.md) and
   [normative source ownership](../NORMATIVE_SOURCES.md) -> explanatory
   [LLM development guidance](../LLM_DEVELOPMENT.md) (defers to canonical
   sources) -> owning sources and required checks. Active
   [prompt sets](../prompts/README.md) are process/implementation inputs, not
-  public standalone architecture or LLM export payloads.
+  public standalone architecture or LLM export payloads; only their labeled
+  directory landing pages are published in the static site, while prompt
+  bodies are excluded from the built site and search index.
 
 ## Repository and site references
 

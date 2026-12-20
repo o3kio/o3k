@@ -87,7 +87,10 @@ Return to the [repository documentation map](../../README.md) or the
 - [Active prompt sets](../../prompts/README.md) under `docs/prompts/` are
   process/implementation inputs, not public standalone architecture or LLM
   export payloads. Their prompt bodies are not normative authority and must
-  not be exported as LLM documentation bodies or treated as public docs.
+  not be exported as LLM documentation bodies or treated as public docs. In the
+  static-site projection only the labeled prompt-set directory landing pages
+  are published; prompt body pages are excluded from the staged site, built
+  HTML, and search index.
 - Accepted architecture and rules live only in accepted ADRs, normative specs,
   public contracts/protos, governed compatibility/product profiles, and
   machine-checked state records; link those sources instead of copying prompt

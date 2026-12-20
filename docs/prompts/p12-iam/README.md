@@ -4,7 +4,9 @@
 > process/implementation inputs, not public standalone architecture or LLM
 > export payloads. Canonical authority remains [`AGENTS.md`](../../../AGENTS.md)
 > and [`docs/NORMATIVE_SOURCES.md`](../../NORMATIVE_SOURCES.md); accepted
-> ADRs, specs, and contracts own architecture rules.
+> ADRs, specs, and contracts own architecture rules. The static-site projection
+> publishes only this labeled directory landing page; prompt body pages in this
+> directory are excluded from the built site and search index.
 
 This directory is the implementation source for the **P12-IAM — Production IAM, OIDC Federation & Console Identity** convergence round.
 

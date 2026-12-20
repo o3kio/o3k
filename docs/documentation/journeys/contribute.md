@@ -204,7 +204,10 @@ PostgreSQL profiles.
   PostgreSQL behavior.
 - Run the bounded fake-provider acceptance workflow with `tests/testlab.sh`
   as described in the [TestLab workflow](../../TESTLAB.md); it writes
-  machine-readable artifacts and redacted daemon logs.
+  machine-readable results plus daemon stdout/stderr logs under the artifact
+  directory. The runner does not scrub daemon logs, so review artifacts and
+  apply the redaction review required before sharing or uploading them (see
+  [real-libvirt testing](../../real-libvirt-testing.md)).
 - A real-libvirt run is explicit, opt-in, and governed by
   [real-libvirt testing](../../real-libvirt-testing.md). A skipped result is
   not coverage or a pass. Preserve profile scope and evidence redaction.

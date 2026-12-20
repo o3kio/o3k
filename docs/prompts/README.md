@@ -13,6 +13,16 @@ and governed profile/claim records own all architectural and compatibility
 rules. A prompt is task input under that authority only; link to the owning
 accepted source instead of restating a prompt as architecture.
 
+## Static site projection
+
+The offline static-site projection publishes only these labeled prompt-set
+directory landing pages. Prompt body pages under `docs/prompts/` are excluded
+from the staged site, built HTML, navigation, and search index rather than
+being published as unlabeled public docs. Links from other staged pages to a
+prompt body are rewritten in the staged copy to the owning prompt-set landing
+page; repository sources stay unchanged. Read prompt bodies in the repository
+checkout at their repository paths when actually executing the bounded task.
+
 ## Prompt directories
 
 - [P12-IAM prompt set](p12-iam/) — production IAM, OIDC federation, and
