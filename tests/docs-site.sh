@@ -47,6 +47,10 @@ rm -rf target/docs-site target/docs-site-repro target/docs-site-base \
   target/docs-site-hook target/docs-site-negative-link \
   target/docs-site-negative-a11y target/docs-site-negative-symlink \
   target/docs-site-negative-journey-scope \
+  target/docs-site-negative-early-access-banner \
+  target/docs-site-negative-early-access-claim \
+  target/docs-site-negative-diagnostics-banner \
+  target/docs-site-negative-diagnostics-claim \
   target/docs-site-negative-prompt-body target/docs-site-negative-prompt-search \
   target/docs-site-path-guard target/docs-site-symlink \
   target/docs-site-temp-overlap target/docs-site-genlink-out \
@@ -353,6 +357,138 @@ fi
 grep -q "journey docs/documentation/journeys/operate/index.html missing profile/lifecycle/evidence scope marker 'qualification-only'" \
   "$TMP_DIR/negative-journey-scope.log" \
   || fail "unscoped Operate journey profile banner failure did not identify the scope marker"
+
+# Negative test: mutating only the Early Access profile-scope banner marker
+# must fail even though the article body retains another qualification-only
+# mention.
+cp -a target/docs-site target/docs-site-negative-early-access-banner
+"$PYTHON_BIN" - "$ROOT_DIR/target/docs-site-negative-early-access-banner/docs/operator/EARLY_ACCESS/index.html" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+start = text.index("<article")
+end = text.index("</article>", start)
+article = text[start:end]
+needle = "qualification-only"
+assert article.count(needle) >= 2, "expected duplicate qualification-only marker in real article"
+article = article.replace(needle, "qualification candidate", 1)
+assert needle in article, "body qualification-only marker must remain after banner mutation"
+text = text[:start] + article + text[end:]
+path.write_text(text, encoding="utf-8")
+PY
+if "$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-negative-early-access-banner \
+  >"$TMP_DIR/negative-early-access-banner.log" 2>&1; then
+  fail "built-site checker accepted an unscoped Early Access profile banner"
+fi
+grep -q "operator guide docs/operator/EARLY_ACCESS/index.html missing profile/lifecycle/evidence scope marker 'qualification-only'" \
+  "$TMP_DIR/negative-early-access-banner.log" \
+  || fail "unscoped Early Access banner failure did not identify the banner marker"
+
+# Negative test: removing a governed claim-state link from only the Early
+# Access profile-scope banner must fail even when the article still links both
+# governed records elsewhere.
+cp -a target/docs-site target/docs-site-negative-early-access-claim
+"$PYTHON_BIN" - "$ROOT_DIR/target/docs-site-negative-early-access-claim/docs/operator/EARLY_ACCESS/index.html" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+start = text.index("<article")
+end = text.index("</article>", start)
+article = text[start:end]
+banner_start = article.index('<div class="admonition warning">')
+banner_end = article.index("</div>", banner_start) + len("</div>")
+banner = article[banner_start:banner_end]
+old = 'href="../../../compatibility/product-profiles.yaml"'
+assert old in banner
+mutated_banner = banner.replace(old, 'href="../../status/current-state.yaml"', 1)
+body_duplicate = '<p><a href="../../../compatibility/product-profiles.yaml">body duplicate</a></p>'
+article = (
+    article[:banner_start] + mutated_banner + body_duplicate + article[banner_end:]
+)
+text = text[:start] + article + text[end:]
+path.write_text(text, encoding="utf-8")
+PY
+if "$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-negative-early-access-claim \
+  >"$TMP_DIR/negative-early-access-claim.log" 2>&1; then
+  fail "built-site checker accepted a missing Early Access banner claim-state link"
+fi
+grep -q "operator guide docs/operator/EARLY_ACCESS/index.html profile-scope warning admonition missing governed claim-state link(s): compatibility/product-profiles.yaml" \
+  "$TMP_DIR/negative-early-access-claim.log" \
+  || fail "missing Early Access banner claim-state link failure did not identify the banner link"
+
+# Negative test: mutating only the diagnostics/capacity profile-scope banner
+# marker must fail even when a body marker remains outside the banner.
+cp -a target/docs-site target/docs-site-negative-diagnostics-banner
+"$PYTHON_BIN" - "$ROOT_DIR/target/docs-site-negative-diagnostics-banner/docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+start = text.index("<article")
+end = text.index("</article>", start)
+article = text[start:end]
+banner_start = article.index('<div class="admonition warning">')
+banner_end = article.index("</div>", banner_start) + len("</div>")
+banner = article[banner_start:banner_end]
+assert "not-run" in banner
+mutated_banner = banner.replace("not-run", "not-executed", 1)
+body_duplicate = "<p>Body prose outside the banner still mentions not-run.</p>"
+article = (
+    article[:banner_start] + mutated_banner + body_duplicate + article[banner_end:]
+)
+text = text[:start] + article + text[end:]
+path.write_text(text, encoding="utf-8")
+PY
+if "$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-negative-diagnostics-banner \
+  >"$TMP_DIR/negative-diagnostics-banner.log" 2>&1; then
+  fail "built-site checker accepted an unscoped diagnostics/capacity profile banner"
+fi
+grep -q "operator guide docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html missing profile/lifecycle/evidence scope marker 'not-run'" \
+  "$TMP_DIR/negative-diagnostics-banner.log" \
+  || fail "unscoped diagnostics/capacity banner failure did not identify the banner marker"
+
+# Negative test: removing a governed claim-state link from only the
+# diagnostics/capacity profile-scope banner must fail even when the article
+# still links both governed records elsewhere.
+cp -a target/docs-site target/docs-site-negative-diagnostics-claim
+"$PYTHON_BIN" - "$ROOT_DIR/target/docs-site-negative-diagnostics-claim/docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+start = text.index("<article")
+end = text.index("</article>", start)
+article = text[start:end]
+banner_start = article.index('<div class="admonition warning">')
+banner_end = article.index("</div>", banner_start) + len("</div>")
+banner = article[banner_start:banner_end]
+old = 'href="../../../compatibility/product-profiles.yaml"'
+assert old in banner
+mutated_banner = banner.replace(old, 'href="../../status/current-state.yaml"', 1)
+body_duplicate = '<p><a href="../../../compatibility/product-profiles.yaml">body duplicate</a></p>'
+article = (
+    article[:banner_start] + mutated_banner + body_duplicate + article[banner_end:]
+)
+text = text[:start] + article + text[end:]
+path.write_text(text, encoding="utf-8")
+PY
+if "$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-negative-diagnostics-claim \
+  >"$TMP_DIR/negative-diagnostics-claim.log" 2>&1; then
+  fail "built-site checker accepted a missing diagnostics/capacity banner claim-state link"
+fi
+grep -q "operator guide docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html profile-scope warning admonition missing governed claim-state link(s): compatibility/product-profiles.yaml" \
+  "$TMP_DIR/negative-diagnostics-claim.log" \
+  || fail "missing diagnostics/capacity banner claim-state link failure did not identify the banner link"
 
 # Negative test: a seeded prompt body page in a real built site must fail.
 cp -a target/docs-site target/docs-site-negative-prompt-body

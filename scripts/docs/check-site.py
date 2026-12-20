@@ -133,6 +133,7 @@ PROFILE_LIFECYCLE_SCOPE_MARKERS = (
     "customer deployment is prohibited",
     "profile, lifecycle, and evidence scope",
 )
+PROFILE_SCOPE_ADMONITION_TITLE = "profile, lifecycle, and evidence scope"
 JOURNEY_TASK_MARKERS = {
     OPERATE_JOURNEY_TARGET: (
         "verify the exact artifact",
@@ -488,6 +489,14 @@ class TableCell:
 
 
 @dataclasses.dataclass
+class Admonition:
+    classes: tuple[str, ...]
+    title: str
+    text: str
+    links: list[LinkRef]
+
+
+@dataclasses.dataclass
 class Page:
     path: pathlib.Path
     rel: str
@@ -513,6 +522,7 @@ class Page:
     parse_errors: list[str]
     svg_url_attrs: list[ResourceRef]
     content_rows: list[list[TableCell]]
+    content_admonitions: list[Admonition]
 
 
 class PageParser(html.parser.HTMLParser):
@@ -549,6 +559,13 @@ class PageParser(html.parser.HTMLParser):
         self._cell_tag: str | None = None
         self._cell_text_parts: list[str] | None = None
         self._cell_links: list[str] | None = None
+        self.content_admonitions: list[Admonition] = []
+        self._admonition_depth = 0
+        self._admonition_classes: tuple[str, ...] = ()
+        self._admonition_parts: list[str] | None = None
+        self._admonition_title_parts: list[str] | None = None
+        self._admonition_links: list[LinkRef] | None = None
+        self._in_admonition_title = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self._handle_open(tag, attrs, self_closing=False)
@@ -570,8 +587,29 @@ class PageParser(html.parser.HTMLParser):
                 continue
             attrs_map[lowered_key] = value if value is not None else ""
         self.tag_names.add(tag)
+        class_tokens = tuple(attrs_map.get("class", "").split())
         if tag == "article" and not self_closing:
             self.article_depth += 1
+        if tag == "div" and not self_closing:
+            if self._admonition_depth > 0:
+                self._admonition_depth += 1
+            elif (
+                self.article_depth > 0
+                and "admonition" in class_tokens
+                and "warning" in class_tokens
+            ):
+                self._admonition_depth = 1
+                self._admonition_classes = class_tokens
+                self._admonition_parts = []
+                self._admonition_title_parts = []
+                self._admonition_links = []
+        if (
+            tag == "p"
+            and not self_closing
+            and self._admonition_depth > 0
+            and "admonition-title" in class_tokens
+        ):
+            self._in_admonition_title = True
         for svg_attr in SVG_URL_ATTRS:
             if svg_attr in attrs_map and attrs_map[svg_attr].strip():
                 self.svg_url_attrs.append(
@@ -649,6 +687,11 @@ class PageParser(html.parser.HTMLParser):
                 self.links.append(link_ref)
             if self.article_depth > 0:
                 self.content_links.append(link_ref)
+            if (
+                self._admonition_depth > 0
+                and self._admonition_links is not None
+            ):
+                self._admonition_links.append(link_ref)
         if tag == "link":
             rel_tokens = set(attrs_map.get("rel", "").lower().split())
             href = attrs_map.get("href")
@@ -682,6 +725,27 @@ class PageParser(html.parser.HTMLParser):
                 self._row_cells = None
             elif tag == "table":
                 self.table_depth -= 1
+        if tag == "div" and self._admonition_depth > 0:
+            self._admonition_depth -= 1
+            if self._admonition_depth == 0:
+                assert self._admonition_parts is not None
+                assert self._admonition_title_parts is not None
+                assert self._admonition_links is not None
+                self.content_admonitions.append(
+                    Admonition(
+                        classes=self._admonition_classes,
+                        title="".join(self._admonition_title_parts),
+                        text="".join(self._admonition_parts),
+                        links=list(self._admonition_links),
+                    )
+                )
+                self._admonition_classes = ()
+                self._admonition_parts = None
+                self._admonition_title_parts = None
+                self._admonition_links = None
+                self._in_admonition_title = False
+        if tag == "p":
+            self._in_admonition_title = False
         if tag == "article" and self.article_depth > 0:
             self.article_depth -= 1
         if tag == "title":
@@ -695,6 +759,13 @@ class PageParser(html.parser.HTMLParser):
         self.text_parts.append(data)
         if self.article_depth > 0:
             self.content_text_parts.append(data)
+        if self._admonition_parts is not None:
+            self._admonition_parts.append(data)
+            if (
+                self._in_admonition_title
+                and self._admonition_title_parts is not None
+            ):
+                self._admonition_title_parts.append(data)
         if self._cell_text_parts is not None:
             self._cell_text_parts.append(data)
         if self.in_title:
@@ -741,6 +812,7 @@ def parse_page(site_root: pathlib.Path, path: pathlib.Path) -> Page:
         parse_errors=parser.parse_errors,
         svg_url_attrs=parser.svg_url_attrs,
         content_rows=parser.content_rows,
+        content_admonitions=parser.content_admonitions,
     )
 
 
@@ -1908,6 +1980,28 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
         """Resolve links from article content only, excluding global navigation."""
         return resolved_href_targets(page, [link.value for link in page.content_links])
 
+    def profile_scope_admonition(page: Page, label: str) -> Admonition | None:
+        """Return the single profile-scope warning admonition, or fail closed."""
+        matches = [
+            admonition
+            for admonition in page.content_admonitions
+            if re.sub(r"\s+", " ", admonition.title).strip().lower()
+            == PROFILE_SCOPE_ADMONITION_TITLE
+        ]
+        if not matches:
+            errors.append(
+                f"{label} missing profile-scope warning admonition titled "
+                f"'{PROFILE_SCOPE_ADMONITION_TITLE}'"
+            )
+            return None
+        if len(matches) > 1:
+            errors.append(
+                f"{label} has multiple profile-scope warning admonitions titled "
+                f"'{PROFILE_SCOPE_ADMONITION_TITLE}'"
+            )
+            return None
+        return matches[0]
+
     home_targets = resolved_content_targets(home)
     for journey in sorted(REQUIRED_JOURNEYS):
         if journey not in home_targets:
@@ -1990,10 +2084,28 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
                 )
         if journey_rel in (OPERATE_JOURNEY_TARGET, USE_O3K_JOURNEY_TARGET):
             journey_text = re.sub(r"\s+", " ", journey_page.content_text).lower()
-            for marker in PROFILE_LIFECYCLE_SCOPE_MARKERS:
-                if marker not in journey_text:
+            scope_admonition = profile_scope_admonition(
+                journey_page, f"journey {journey_rel}"
+            )
+            if scope_admonition is not None:
+                scope_text = re.sub(
+                    r"\s+", " ", scope_admonition.text
+                ).strip().lower()
+                for marker in PROFILE_LIFECYCLE_SCOPE_MARKERS:
+                    if marker not in scope_text:
+                        errors.append(
+                            f"journey {journey_rel} missing profile/lifecycle/evidence scope marker '{marker}'"
+                        )
+                scope_targets = resolved_href_targets(
+                    journey_page, [link.value for link in scope_admonition.links]
+                )
+                missing_scope_claim_state = sorted(
+                    CLAIM_STATE_TARGETS - scope_targets
+                )
+                if missing_scope_claim_state:
                     errors.append(
-                        f"journey {journey_rel} missing profile/lifecycle/evidence scope marker '{marker}'"
+                        f"journey {journey_rel} profile-scope warning admonition missing governed claim-state link(s): "
+                        + ", ".join(missing_scope_claim_state)
                     )
             for marker in JOURNEY_TASK_MARKERS[journey_rel]:
                 if marker not in journey_text:
@@ -2145,12 +2257,29 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
                 f"operator guide {guide_rel} missing governed claim-state link(s): "
                 + ", ".join(missing_claim_state)
             )
-        guide_text = re.sub(r"\s+", " ", guide_page.content_text).lower()
-        for marker in PROFILE_LIFECYCLE_SCOPE_MARKERS:
-            if marker not in guide_text:
+        scope_admonition = profile_scope_admonition(
+            guide_page, f"operator guide {guide_rel}"
+        )
+        if scope_admonition is not None:
+            scope_targets = resolved_href_targets(
+                guide_page, [link.value for link in scope_admonition.links]
+            )
+            missing_scope_claim_state = sorted(
+                CLAIM_STATE_TARGETS - scope_targets
+            )
+            if missing_scope_claim_state:
                 errors.append(
-                    f"operator guide {guide_rel} missing profile/lifecycle/evidence scope marker '{marker}'"
+                    f"operator guide {guide_rel} profile-scope warning admonition missing governed claim-state link(s): "
+                    + ", ".join(missing_scope_claim_state)
                 )
+            guide_scope_text = re.sub(
+                r"\s+", " ", scope_admonition.text
+            ).strip().lower()
+            for marker in PROFILE_LIFECYCLE_SCOPE_MARKERS:
+                if marker not in guide_scope_text:
+                    errors.append(
+                        f"operator guide {guide_rel} missing profile/lifecycle/evidence scope marker '{marker}'"
+                    )
     llm_page = pages_by_rel.get(LLM_DEVELOPMENT_TARGET)
     if llm_page is None:
         errors.append(f"missing LLM development guidance page {LLM_DEVELOPMENT_TARGET}")
@@ -2376,6 +2505,8 @@ def write_fixture(root: pathlib.Path) -> None:
             )
         elif rel == OPERATE_JOURNEY_TARGET:
             content += (
+                '<div class="admonition warning">'
+                '<p class="admonition-title">Profile, lifecycle, and evidence scope</p>'
                 "<p>Profile, lifecycle, and evidence scope: o3k-early-access-v1 "
                 "has maturity accepted-contract-evidence-pending and evidence state "
                 "not-run; v0.4.1-rc.2 is qualification-only and customer deployment "
@@ -2383,6 +2514,11 @@ def write_fixture(root: pathlib.Path) -> None:
                 "Verify the exact artifact, diagnostics and capacity, planned "
                 "maintenance, backup, recovery, cleanup, unsupported and "
                 "out-of-scope boundaries.</p>"
+                f'<p><a href="{prefix}docs/status/current-state.yaml">current-state</a>'
+                f'<a href="{prefix}compatibility/product-profiles.yaml">product-profiles</a></p>'
+                "</div>"
+                "<p>Body prose outside the banner also mentions qualification-only "
+                "and not-run.</p>"
             )
             content += "".join(
                 f'<a href="{prefix}{target}">{target}</a>'
@@ -2399,6 +2535,8 @@ def write_fixture(root: pathlib.Path) -> None:
                 f'<a href="{prefix}contracts/iac-openstack-profile-v1.yaml">iac</a>'
                 f'<a href="{prefix}docs/operator/EARLY_ACCESS/index.html">early-access</a>'
                 f'<a href="{prefix}docs/cirros-walkthrough/index.html">cirros</a>'
+                '<div class="admonition warning">'
+                '<p class="admonition-title">Profile, lifecycle, and evidence scope</p>'
                 "<p>Profile, lifecycle, and evidence scope: o3k-early-access-v1 "
                 "has maturity accepted-contract-evidence-pending and evidence state "
                 "not-run; v0.4.1-rc.2 is qualification-only and customer deployment "
@@ -2407,6 +2545,14 @@ def write_fixture(root: pathlib.Path) -> None:
                 "shared-port catalog overrides via installation-generated client "
                 "configuration; public API, Terraform, OpenStack, operate and clean "
                 "up, unsupported and out-of-scope boundaries.</p>"
+                f'<p><a href="{prefix}docs/status/current-state.yaml">current-state</a>'
+                f'<a href="{prefix}compatibility/product-profiles.yaml">product-profiles</a></p>'
+                "</div>"
+                "<p>For OpenStack-style clients on installations using the "
+                "shared-port catalog, use the documented client endpoint overrides "
+                "in the installer guide.</p>"
+                "<p>Body prose outside the banner also mentions qualification-only "
+                "and not-run.</p>"
             )
         elif rel == CONTRIBUTE_JOURNEY_TARGET:
             content += "".join(
@@ -2530,12 +2676,19 @@ def write_fixture(root: pathlib.Path) -> None:
             depth = len(pathlib.PurePosixPath(rel).parts) - 1
             prefix = "../" * depth
             content = (
+                '<div class="admonition warning">'
+                '<p class="admonition-title">Profile, lifecycle, and evidence scope</p>'
                 "<p>Profile, lifecycle, and evidence scope: o3k-early-access-v1 "
                 "has maturity accepted-contract-evidence-pending and evidence state "
                 "not-run; v0.4.1-rc.2 is qualification-only and customer deployment "
                 "is prohibited. o3k-small-edge-v1 is a frozen hardening target.</p>"
-                f'<a href="{prefix}docs/status/current-state.yaml">current-state</a>'
-                f'<a href="{prefix}compatibility/product-profiles.yaml">product-profiles</a>'
+                f'<p><a href="{prefix}docs/status/current-state.yaml">current-state</a>'
+                f'<a href="{prefix}compatibility/product-profiles.yaml">product-profiles</a></p>'
+                "</div>"
+                "<p>Body prose outside the banner also mentions qualification-only, "
+                "not-run, and customer deployment is prohibited.</p>"
+                f'<p><a href="{prefix}docs/status/current-state.yaml">current-state</a>'
+                f'<a href="{prefix}compatibility/product-profiles.yaml">product-profiles</a></p>'
             )
             write_page(rel, title, content)
         else:
@@ -2989,7 +3142,7 @@ def run_self_test() -> int:
                 'href="../../../../docs/status/current-state.yaml"',
                 'href="../../../../compatibility/product-profiles.yaml"',
             ),
-            "operate journey missing governed claim-state link(s): docs/status/current-state.yaml",
+            "journey docs/documentation/journeys/operate/index.html profile-scope warning admonition missing governed claim-state link(s): docs/status/current-state.yaml",
         )
         assert_mutation_fails(
             "missing-operate-guide-target",
@@ -3025,7 +3178,7 @@ def run_self_test() -> int:
                 'href="../../docs/status/current-state.yaml"',
                 'href="../../compatibility/product-profiles.yaml"',
             ),
-            "operator guide docs/INSTALLER/index.html missing governed claim-state link(s): docs/status/current-state.yaml",
+            "operator guide docs/INSTALLER/index.html profile-scope warning admonition missing governed claim-state link(s): docs/status/current-state.yaml",
         )
         assert_mutation_fails(
             "unscoped-early-access-guide-banner",
@@ -3043,7 +3196,7 @@ def run_self_test() -> int:
                 'href="../../../docs/status/current-state.yaml"',
                 'href="../../../compatibility/product-profiles.yaml"',
             ),
-            "operator guide docs/operator/EARLY_ACCESS/index.html missing governed claim-state link(s): docs/status/current-state.yaml",
+            "operator guide docs/operator/EARLY_ACCESS/index.html profile-scope warning admonition missing governed claim-state link(s): docs/status/current-state.yaml",
         )
         assert_mutation_fails(
             "unscoped-diagnostics-guide-banner",
@@ -3061,14 +3214,14 @@ def run_self_test() -> int:
                 'href="../../../docs/status/current-state.yaml"',
                 'href="../../../compatibility/product-profiles.yaml"',
             ),
-            "operator guide docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html missing governed claim-state link(s): docs/status/current-state.yaml",
+            "operator guide docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html profile-scope warning admonition missing governed claim-state link(s): docs/status/current-state.yaml",
         )
         assert_mutation_fails(
             "historical-shared-port-override-mislabel",
             lambda root: replace_in_article(
                 root / "docs/documentation/journeys/use-o3k/index.html",
-                "Authenticate, check the advertised compatibility profile",
-                "Historical shared-port TestLab installations authenticate, check the advertised compatibility profile",
+                "For OpenStack-style clients on installations using the shared-port catalog",
+                "For OpenStack-style clients on historical shared-port TestLab installations",
             ),
             "journey docs/documentation/journeys/use-o3k/index.html contains forbidden mislabeled marker 'historical shared-port testlab'",
         )

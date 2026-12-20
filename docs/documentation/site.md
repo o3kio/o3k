@@ -258,7 +258,10 @@ built site:
   fail-closed scope markers. Both journey assertions and the scoped operator
   guide page checks (Early Access, diagnostics/capacity, installer,
   installation/health, PP.5 maintenance, and CirrOS walkthrough) are scoped to
-  the built `<article>` content;
+  the built `<article>` content, and their required profile/lifecycle/evidence
+  markers and governed claim-state links must appear in the single
+  `Profile, lifecycle, and evidence scope` warning admonition itself, not in
+  unrelated article body text;
 - the Contributor journey links canonical mandatory-reading, authority,
   test/check, maintainability/tests-classification, provenance, and local
   TestLab/SQLite versus EA/PostgreSQL runbook targets; the Service-developer
@@ -302,7 +305,9 @@ missing persona journey/links, missing concepts/specification-index home
 links, missing concepts pages, missing reviewer claim-state or use-O3K
 compatibility/reviewer links, missing Operate/Use O3K or scoped operator-guide
 profile/lifecycle/evidence scope markers or required profile-scoped guide
-links/claim-state links (including an unscoped profile banner), missing
+links/claim-state links (including an unscoped profile banner, markers or
+claim links satisfied only outside the profile-scope warning admonition, and a
+fixture mirroring the real duplicate body marker), missing
 contributor/service-developer/agent
 journey canonical targets or service-developer invariant label/row links,
 including removing one duplicate source from its own row while leaving it
@@ -323,9 +328,10 @@ references, percent-encoded base paths, and configured base-path builds.
 `tests/docs-site.sh` also verifies the real built site has only the four
 labeled prompt landing pages and no prompt body/location in the offline search
 index, seeds a broken link into a real built site, seeds both a prompt body HTML
-page and a prompt body search-index location, and seeds an unscoped
-Operate-journey profile banner in the real built site to prove the live
-checker fails closed.
+page and a prompt body search-index location, and seeds unscoped profile
+banner markers and missing banner claim-state links for the real Operate
+journey, Early Access guide, and diagnostics/capacity guide in the built site
+to prove the live checker fails closed.
 
 Source Markdown checking remains
 [`scripts/check-markdown-links.py`](../../scripts/check-markdown-links.py); it
