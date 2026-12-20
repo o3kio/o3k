@@ -100,6 +100,7 @@ RESOURCE_ATTRS = {
     "textpath": ("href", "xlink:href"),
     "mpath": ("href", "xlink:href"),
     "animate": ("href", "xlink:href"),
+    "animatecolor": ("href", "xlink:href"),
     "animatemotion": ("href", "xlink:href"),
     "animatetransform": ("href", "xlink:href"),
     "set": ("href", "xlink:href"),
@@ -2326,6 +2327,26 @@ def run_self_test() -> int:
                     "</pattern></svg></main>",
                 ),
                 "remote resource reference in <pattern xlink:href>",
+            ),
+            (
+                "svg-animatecolor-href-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<svg><animateColor href="https://example.com/x.svg#g">'
+                    "</animateColor></svg></main>",
+                ),
+                "remote resource reference in <animatecolor href>",
+            ),
+            (
+                "svg-animatecolor-xlink-href-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<svg><animateColor xlink:href="https://example.com/x.svg#g">'
+                    "</animateColor></svg></main>",
+                ),
+                "remote resource reference in <animatecolor xlink:href>",
             ),
         )
         for label, mutation, expected in resource_surface_mutations:
