@@ -83,20 +83,6 @@ EXTERNAL_SCHEMES = {"http", "https", "mailto", "tel", "ftp", "ftps", "data", "ja
 FOCUS_RE = re.compile(r":focus(?:-visible|-within)?\b")
 SKIP_FOCUS_RE = re.compile(r"\.md-skip[^{}]*:focus(?:-visible)?")
 RESPONSIVE_RE = re.compile(r"@media[^{}]*max-width\s*:\s*[^;{}]+")
-CSS_URL_RE = re.compile(
-    r"url\(\s*(?:"
-    r"(?P<url_quote>['\"])(?P<url_quoted>[^'\"]*)(?P=url_quote)"
-    r"|(?P<url_bare>[^'\")\s]+)"
-    r")\s*\)",
-    re.IGNORECASE,
-)
-CSS_IMPORT_RE = re.compile(
-    r"@import\s+(?:url\(\s*)?(?:"
-    r"(?P<quote>['\"])(?P<quoted>[^'\"]*)(?P=quote)"
-    r"|(?P<bare>[^'\");\s]+)"
-    r")",
-    re.IGNORECASE,
-)
 SCHEME_SELECTOR_RE = re.compile(
     r"(?:\[data-md-color-scheme=['\"]?default['\"]?\]|:root)\s*\{([^{}]*)\}",
     re.DOTALL,
@@ -449,18 +435,269 @@ def contrast_ratio(
     return (lighter + 0.05) / (darker + 0.05)
 
 
-def css_url(match: re.Match[str]) -> str:
-    quoted = match.group("url_quoted")
-    if quoted is not None:
-        return quoted.strip()
-    return (match.group("url_bare") or "").strip()
+CSS_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+CSS_WHITESPACE = " \t\r\n\f"
 
 
-def css_import_url(match: re.Match[str]) -> str:
-    quoted = match.group("quoted")
-    if quoted is not None:
-        return quoted.strip()
-    return (match.group("bare") or "").strip()
+def is_css_name_char(char: str) -> bool:
+    return char.isalnum() or char in "_-" or ord(char) >= 0x80
+
+
+def read_css_escape(text: str, start: int) -> tuple[str | None, int, bool]:
+    """Read one CSS escape sequence starting at a backslash."""
+    if start + 1 >= len(text):
+        return None, len(text), False
+    index = start + 1
+    char = text[index]
+    if char in "\r\n\f":
+        return None, index + 1, False
+    if char not in CSS_HEX_DIGITS:
+        return char, index + 1, True
+    end = index
+    while end < len(text) and end - index < 6 and text[end] in CSS_HEX_DIGITS:
+        end += 1
+    codepoint = int(text[index:end], 16)
+    if end < len(text) and text[end] in CSS_WHITESPACE:
+        if (
+            text[end] == "\r"
+            and end + 1 < len(text)
+            and text[end + 1] == "\n"
+        ):
+            end += 2
+        else:
+            end += 1
+    if (
+        codepoint == 0
+        or codepoint > 0x10FFFF
+        or 0xD800 <= codepoint <= 0xDFFF
+    ):
+        decoded = "\ufffd"
+    else:
+        decoded = chr(codepoint)
+    return decoded, end, True
+
+
+def read_css_ident(text: str, start: int) -> tuple[str, int, bool]:
+    """Read a CSS identifier, decoding escapes in its name."""
+    parts: list[str] = []
+    index = start
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            decoded, end, valid = read_css_escape(text, index)
+            if not valid:
+                return "".join(parts), max(end, index + 1), False
+            parts.append(decoded or "")
+            index = end
+            continue
+        if is_css_name_char(char):
+            parts.append(char)
+            index += 1
+            continue
+        break
+    return "".join(parts), index, True
+
+
+def decode_css_escapes(raw: str) -> str:
+    """Decode CSS escapes inside a string or unquoted URL token."""
+    result: list[str] = []
+    index = 0
+    while index < len(raw):
+        char = raw[index]
+        if char != "\\":
+            result.append(char)
+            index += 1
+            continue
+        index += 1
+        if index >= len(raw):
+            break
+        escaped = raw[index]
+        if escaped == "\r":
+            index += 1
+            if index < len(raw) and raw[index] == "\n":
+                index += 1
+            continue
+        if escaped in "\n\f":
+            index += 1
+            continue
+        if escaped in CSS_HEX_DIGITS:
+            end = index
+            while (
+                end < len(raw)
+                and end - index < 6
+                and raw[end] in CSS_HEX_DIGITS
+            ):
+                end += 1
+            codepoint = int(raw[index:end], 16)
+            if end < len(raw) and raw[end] in " \t\r\n\f":
+                if (
+                    raw[end] == "\r"
+                    and end + 1 < len(raw)
+                    and raw[end + 1] == "\n"
+                ):
+                    end += 2
+                else:
+                    end += 1
+            if (
+                codepoint == 0
+                or codepoint > 0x10FFFF
+                or 0xD800 <= codepoint <= 0xDFFF
+            ):
+                result.append("\ufffd")
+            else:
+                result.append(chr(codepoint))
+            index = end
+            continue
+        result.append(escaped)
+        index += 1
+    return "".join(result)
+
+
+def read_css_string(text: str, start: int) -> tuple[str | None, int, bool]:
+    """Read a quoted CSS string, honoring escaped quotes and continuations."""
+    quote = text[start]
+    parts: list[str] = []
+    index = start + 1
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            if index + 1 >= len(text):
+                return None, len(text), False
+            if (
+                text[index + 1] == "\r"
+                and index + 2 < len(text)
+                and text[index + 2] == "\n"
+            ):
+                parts.append(text[index : index + 3])
+                index += 3
+                continue
+            parts.append(text[index : index + 2])
+            index += 2
+            continue
+        if char == quote:
+            return decode_css_escapes("".join(parts)), index + 1, True
+        if char in "\r\n\f":
+            return None, index, False
+        parts.append(char)
+        index += 1
+    return None, len(text), False
+
+
+def skip_css_ws_comments(text: str, index: int) -> tuple[int, bool]:
+    """Skip CSS whitespace/comments, returning (index, malformed_comment)."""
+    while index < len(text):
+        if text[index].isspace():
+            index += 1
+            continue
+        if text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            if end == -1:
+                return len(text), True
+            index = end + 2
+            continue
+        break
+    return index, False
+
+
+def read_css_url_function(
+    text: str, open_paren: int
+) -> tuple[str | None, int, bool]:
+    """Read a CSS url(...) function and return (value, end_index, valid)."""
+    index, malformed_comment = skip_css_ws_comments(text, open_paren + 1)
+    if malformed_comment or index >= len(text):
+        return None, len(text), False
+    if text[index] in ("'", '"'):
+        value, end, valid = read_css_string(text, index)
+        if not valid:
+            return None, max(end, index + 1), False
+        index, malformed_comment = skip_css_ws_comments(text, end)
+        if malformed_comment or index >= len(text) or text[index] != ")":
+            return None, max(index, end), False
+        return (value or "").strip(), index + 1, True
+    parts: list[str] = []
+    pending_whitespace = False
+    while index < len(text):
+        char = text[index]
+        if char == ")":
+            return decode_css_escapes("".join(parts)).strip(), index + 1, True
+        if char == "\\":
+            _decoded, end, valid = read_css_escape(text, index)
+            if not valid:
+                return None, max(end, index + 1), False
+            if pending_whitespace:
+                return None, index, False
+            parts.append(text[index:end])
+            index = end
+            continue
+        if char in CSS_WHITESPACE:
+            pending_whitespace = True
+            parts.append(char)
+            index += 1
+            continue
+        if char in "'\"" or text.startswith("/*", index):
+            return None, max(index, open_paren + 1), False
+        if pending_whitespace:
+            return None, index, False
+        parts.append(char)
+        index += 1
+    return None, len(text), False
+
+
+def validate_css_target(
+    errors: list[str],
+    *,
+    label: str,
+    prefix: str,
+    kind: str,
+    url: str,
+    base_dir: pathlib.Path,
+    site_resolved: pathlib.Path,
+    base_path: str,
+) -> None:
+    url = url.strip()
+    if kind == "resource":
+        if not url or url.startswith(("data:", "#")):
+            return
+    elif not url or url.startswith("data:"):
+        return
+    if is_remote_url(url):
+        if kind == "resource":
+            errors.append(f"{label}: remote {prefix} resource url({url})")
+        else:
+            errors.append(f"{label}: remote {prefix} @import {url}")
+        return
+    path_only = urllib.parse.urlsplit(url).path
+    if not path_only:
+        return
+    decoded_path = urllib.parse.unquote(path_only)
+    normalized_base = (
+        "/" + base_path.strip("/") + "/" if base_path.strip("/") else "/"
+    )
+    outside_base = False
+    if decoded_path.startswith("/"):
+        if normalized_base != "/":
+            if not decoded_path.startswith(normalized_base):
+                outside_base = True
+                target = site_resolved
+            else:
+                decoded_path = "/" + decoded_path[len(normalized_base) :]
+                target = (site_resolved / decoded_path.lstrip("/")).resolve()
+        else:
+            target = (site_resolved / decoded_path.lstrip("/")).resolve()
+    else:
+        target = (base_dir / decoded_path).resolve()
+    if outside_base or (
+        target != site_resolved and site_resolved not in target.parents
+    ):
+        if kind == "resource":
+            errors.append(f"{label}: {prefix} resource escapes site root: {url}")
+        else:
+            errors.append(f"{label}: {prefix} @import escapes site root: {url}")
+    elif not target.is_file():
+        if kind == "resource":
+            errors.append(f"{label}: missing local {prefix} resource: {url}")
+        else:
+            errors.append(f"{label}: missing local {prefix} @import target: {url}")
 
 
 def validate_css_references(
@@ -471,40 +708,128 @@ def validate_css_references(
     text: str,
     base_dir: pathlib.Path,
     site_resolved: pathlib.Path,
+    base_path: str,
 ) -> None:
-    for match in CSS_URL_RE.finditer(text):
-        url = css_url(match)
-        if not url or url.startswith(("data:", "#")):
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char.isspace():
+            index += 1
             continue
-        if is_remote_url(url):
-            errors.append(f"{label}: remote {prefix} resource url({url})")
+        if text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            if end == -1:
+                errors.append(f"{label}: malformed CSS comment")
+                break
+            index = end + 2
             continue
-        path_only = urllib.parse.urlsplit(url).path
-        if not path_only:
+        if char in ("'", '"'):
+            _value, end, valid = read_css_string(text, index)
+            if not valid:
+                errors.append(f"{label}: malformed CSS string literal")
+            index = max(end, index + 1)
             continue
-        target = (base_dir / urllib.parse.unquote(path_only)).resolve()
-        if target != site_resolved and site_resolved not in target.parents:
-            errors.append(f"{label}: {prefix} resource escapes site root: {url}")
-        elif not target.is_file():
-            errors.append(f"{label}: missing local {prefix} resource: {url}")
-    for match in CSS_IMPORT_RE.finditer(text):
-        url = css_import_url(match)
-        if not url or url.startswith("data:"):
+        if char == "@":
+            at_name, at_end, at_valid = read_css_ident(text, index + 1)
+            if not at_valid:
+                errors.append(f"{label}: malformed CSS at-rule")
+                index = max(at_end, index + 2)
+                continue
+            if at_name.lower() != "import":
+                index = max(at_end, index + 1)
+                continue
+            target_index, malformed_comment = skip_css_ws_comments(
+                text, at_end
+            )
+            if malformed_comment:
+                errors.append(f"{label}: malformed CSS @import")
+                index = length
+                continue
+            if target_index < length and text[target_index] in ("'", '"'):
+                url, end, valid = read_css_string(text, target_index)
+                if not valid:
+                    errors.append(f"{label}: malformed CSS @import")
+                    index = max(end, target_index + 1)
+                    continue
+                validate_css_target(
+                    errors,
+                    label=label,
+                    prefix=prefix,
+                    kind="import",
+                    url=url or "",
+                    base_dir=base_dir,
+                    site_resolved=site_resolved,
+                    base_path=base_path,
+                )
+                index = end
+                continue
+            url_name, url_name_end, url_name_valid = read_css_ident(
+                text, target_index
+            )
+            if not url_name_valid:
+                errors.append(f"{label}: malformed CSS @import")
+                index = max(url_name_end, target_index + 1)
+                continue
+            if (
+                url_name.lower() == "url"
+                and url_name_end < length
+                and text[url_name_end] == "("
+            ):
+                url, end, valid = read_css_url_function(
+                    text, url_name_end
+                )
+                if not valid:
+                    errors.append(f"{label}: malformed CSS @import")
+                    index = max(end, url_name_end + 1)
+                    continue
+                validate_css_target(
+                    errors,
+                    label=label,
+                    prefix=prefix,
+                    kind="import",
+                    url=url or "",
+                    base_dir=base_dir,
+                    site_resolved=site_resolved,
+                    base_path=base_path,
+                )
+                index = end
+                continue
+            errors.append(f"{label}: malformed CSS @import")
+            index = max(target_index, index + 1)
             continue
-        if is_remote_url(url):
-            errors.append(f"{label}: remote {prefix} @import {url}")
+        ident_name, ident_end, ident_valid = read_css_ident(text, index)
+        if not ident_valid:
+            index = max(ident_end, index + 1)
             continue
-        path_only = urllib.parse.urlsplit(url).path
-        if not path_only:
+        if (
+            ident_name.lower() == "url"
+            and ident_end < length
+            and text[ident_end] == "("
+        ):
+            url, end, valid = read_css_url_function(text, ident_end)
+            if not valid:
+                errors.append(f"{label}: malformed CSS url(...)")
+                index = max(end, ident_end + 1)
+                continue
+            validate_css_target(
+                errors,
+                label=label,
+                prefix=prefix,
+                kind="resource",
+                url=url or "",
+                base_dir=base_dir,
+                site_resolved=site_resolved,
+                base_path=base_path,
+            )
+            index = end
             continue
-        target = (base_dir / urllib.parse.unquote(path_only)).resolve()
-        if target != site_resolved and site_resolved not in target.parents:
-            errors.append(f"{label}: {prefix} @import escapes site root: {url}")
-        elif not target.is_file():
-            errors.append(f"{label}: missing local {prefix} @import target: {url}")
+        index = max(ident_end, index + 1)
 
 
-def check_css(site_root: pathlib.Path, pages: list[Page]) -> tuple[list[str], str]:
+def check_css(
+    site_root: pathlib.Path, pages: list[Page], base_path: str = "/"
+) -> tuple[list[str], str]:
     errors: list[str] = []
     css_parts: list[str] = []
     site_resolved = site_root.resolve()
@@ -523,6 +848,7 @@ def check_css(site_root: pathlib.Path, pages: list[Page]) -> tuple[list[str], st
             text=text,
             base_dir=css_file.parent,
             site_resolved=site_resolved,
+            base_path=base_path,
         )
     for page in pages:
         if page.style_text:
@@ -536,6 +862,7 @@ def check_css(site_root: pathlib.Path, pages: list[Page]) -> tuple[list[str], st
                 text=page.style_text,
                 base_dir=page.path.parent,
                 site_resolved=site_resolved,
+                base_path=base_path,
             )
         for style_attr in page.inline_style_attrs:
             for host in FORBIDDEN_REMOTE_HOSTS:
@@ -550,6 +877,7 @@ def check_css(site_root: pathlib.Path, pages: list[Page]) -> tuple[list[str], st
                 text=style_attr,
                 base_dir=page.path.parent,
                 site_resolved=site_resolved,
+                base_path=base_path,
             )
     combined = "\n".join(css_parts)
     if not css_files:
@@ -608,7 +936,7 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
         return ["built site has no HTML files"]
     pages = [parse_page(site_root, path) for path in html_files]
     pages_by_rel = {page.rel: page for page in pages}
-    errors, _css = check_css(site_root, pages)
+    errors, _css = check_css(site_root, pages, base_path)
     if not (site_root / "search" / "search_index.json").is_file():
         errors.append(
             "built site missing offline search index search/search_index.json"
@@ -919,6 +1247,75 @@ def run_self_test() -> int:
             assert old in text, (path, old)
             path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
+        root_relative_valid = pathlib.Path(tmp) / "root-relative-valid"
+        shutil.copytree(base, root_relative_valid)
+        (root_relative_valid / "assets/imported.css").write_text(
+            ".imported { color: inherit; }\n", encoding="utf-8"
+        )
+        (root_relative_valid / "assets/space pixel.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>\n',
+            encoding="utf-8",
+        )
+        (root_relative_valid / "assets/main.css").open(
+            "a", encoding="utf-8"
+        ).write(
+            '\n@import "/assets/imported.css";\n'
+            '\n.root-probe { background: url("/assets/pixel.svg"); }\n'
+            '\n.escaped-space { background: url(space\\ pixel.svg); }\n'
+        )
+        replace_in(
+            root_relative_valid / index,
+            "</head>",
+            '<style>.root-inline { background: url("/assets/pixel.svg"); }</style></head>',
+        )
+        replace_in(
+            root_relative_valid / index,
+            "</main>",
+            '<div style="background:url(\'/assets/pixel.svg\')"></div></main>',
+        )
+        errors = collect_errors(root_relative_valid)
+        if errors:
+            raise AssertionError(
+                f"root-relative local CSS references unexpectedly failed: {errors[:5]}"
+            )
+
+        base_path_valid = pathlib.Path(tmp) / "base-path-valid"
+        shutil.copytree(base, base_path_valid)
+        (base_path_valid / "assets/imported.css").write_text(
+            ".imported { color: inherit; }\n", encoding="utf-8"
+        )
+        (base_path_valid / "assets/main.css").open("a", encoding="utf-8").write(
+            '\n@import "/docs-test/assets/imported.css";\n'
+            '\n.base-path-probe { background: url("/docs-test/assets/pixel.svg"); }\n'
+        )
+        replace_in(
+            base_path_valid / index,
+            "</head>",
+            '<style>.base-path-inline { background: url("/docs-test/assets/pixel.svg"); }</style></head>',
+        )
+        replace_in(
+            base_path_valid / index,
+            "</main>",
+            '<div style="background:url(\'/docs-test/assets/pixel.svg\')"></div></main>',
+        )
+        errors = collect_errors(base_path_valid, "/docs-test/")
+        if errors:
+            raise AssertionError(
+                f"base-path root-relative CSS references unexpectedly failed: {errors[:5]}"
+            )
+
+        base_path_outside = pathlib.Path(tmp) / "base-path-outside"
+        shutil.copytree(base, base_path_outside)
+        (base_path_outside / "assets/main.css").open(
+            "a", encoding="utf-8"
+        ).write('\n.outside-base { background: url("/assets/pixel.svg"); }\n')
+        errors = collect_errors(base_path_outside, "/docs-test/")
+        if not any("CSS resource escapes site root" in error for error in errors):
+            raise AssertionError(
+                "root-relative CSS reference outside configured base path did not fail: "
+                f"{errors[:5]}"
+            )
+
         assert_mutation_fails(
             "broken-link",
             lambda root: replace_in(
@@ -1122,6 +1519,110 @@ def run_self_test() -> int:
                 '<div style="@import \'https://example.com/x.css\';"></div></main>',
             ),
             "remote style-attribute @import",
+        )
+        assert_mutation_fails(
+            "css-import-remote-apostrophe",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                '\n@import "https://example.com/it\'s.css";\n'
+            ),
+            "remote CSS @import",
+        )
+        assert_mutation_fails(
+            "css-import-remote-double-quote",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                "\n@import 'https://example.com/it\"s.css';\n"
+            ),
+            "remote CSS @import",
+        )
+        assert_mutation_fails(
+            "css-url-remote-apostrophe",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                '\n.x { background: url("https://example.com/it\'s.png"); }\n'
+            ),
+            "remote CSS resource url",
+        )
+        assert_mutation_fails(
+            "css-url-remote-escaped-quote",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                '\n.x { background: url("https://example.com/a\\"b.png"); }\n'
+            ),
+            "remote CSS resource url",
+        )
+        assert_mutation_fails(
+            "inline-style-url-remote-apostrophe",
+            lambda root: replace_in(
+                root / index,
+                "</head>",
+                '<style>.p { background: url("https://example.com/it\'s.png"); }</style></head>',
+            ),
+            "remote inline-style resource url",
+        )
+        assert_mutation_fails(
+            "css-import-no-space-remote",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                '\n@import"https://example.com/x.css";\n'
+            ),
+            "remote CSS @import",
+        )
+        assert_mutation_fails(
+            "css-import-comment-remote",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                '\n@import/*x*/"https://example.com/x.css";\n'
+            ),
+            "remote CSS @import",
+        )
+        assert_mutation_fails(
+            "inline-style-import-comment-remote",
+            lambda root: replace_in(
+                root / index,
+                "</head>",
+                '<style>@import/*x*/"https://example.com/x.css";</style></head>',
+            ),
+            "remote inline-style @import",
+        )
+        assert_mutation_fails(
+            "css-escaped-import-name-remote",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                '\n@\\69 mport "https://example.com/x.css";\n'
+            ),
+            "remote CSS @import",
+        )
+        assert_mutation_fails(
+            "css-escaped-url-name-remote",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                '\n.x { background: \\75 rl("https://example.com/x.png"); }\n'
+            ),
+            "remote CSS resource url",
+        )
+        assert_mutation_fails(
+            "inline-style-escaped-url-name-remote",
+            lambda root: replace_in(
+                root / index,
+                "</head>",
+                '<style>.p { background: \\75 rl("https://example.com/x.png"); }</style></head>',
+            ),
+            "remote inline-style resource url",
+        )
+        assert_mutation_fails(
+            "css-import-malformed-unclosed-url",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                '\n@import url("https://example.com/x.css";\n'
+            ),
+            "malformed CSS @import",
+        )
+        assert_mutation_fails(
+            "css-import-missing-target",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                "\n@import ;\n"
+            ),
+            "malformed CSS @import",
+        )
+        assert_mutation_fails(
+            "css-url-malformed-unclosed",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                '\n.x { background: url("https://example.com/x.png"; }\n'
+            ),
+            "malformed CSS url(...)",
         )
         assert_mutation_fails(
             "missing-search-index",

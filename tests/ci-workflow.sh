@@ -204,18 +204,66 @@ FORBIDDEN_PAGES_ACTION_MARKERS = (
     "configure-pages",
     "github-pages",
     "gh-pages",
+    "upload_pages_artifact",
+    "deploy_pages",
+    "configure_pages",
+    "github_pages",
+    "gh_pages",
 )
 FORBIDDEN_PUBLICATION_RE = re.compile(
     r"(?:"
-    r"upload-pages-artifact|deploy-pages|configure-pages|"
-    r"github-pages|gh-pages|gh\s+deploy|mkdocs\s+gh-deploy|"
-    r"pages\s+(?:deploy|publish|upload|artifact)|"
+    r"upload[-_\s]?pages[-_\s]?artifact|deploy[-_\s]?pages|"
+    r"configure[-_\s]?pages|github[-_\s]?pages|gh[-_\s]?pages|"
+    r"gh\s+deploy|mkdocs\s+gh[-_\s]?deploy|"
+    r"pages[-_\s]+(?:deploy|publish|upload|artifact)|"
     r"(?:deploy|publish|upload)[-_\s]+(?:the[-_\s]+)?"
     r"(?:docs?|documentation|site|pages?)|"
     r"(?:docs?|documentation|site|pages?)[-_\s]+(?:deploy|publish|upload)"
     r")",
     re.IGNORECASE,
 )
+ALLOWED_NON_DOCS_SITE_ACTIONS = frozenset(
+    (
+        DOCS_SITE_CHECKOUT_USES,
+        "dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4",
+        "Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32",
+        "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+        "bufbuild/buf-setup-action@a47c93e0b1648d5651a065437926377d060baa99",
+        "EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25",
+    )
+)
+ALLOWED_NON_DOCS_SITE_REUSABLE_WORKFLOWS: frozenset[str] = frozenset()
+
+
+def assert_no_publication_text(value: str, *, location: str) -> None:
+    lowered = value.lower()
+    for marker in FORBIDDEN_PAGES_ACTION_MARKERS:
+        assert marker not in lowered, (
+            f"{location} must not reference forbidden Pages/publish marker "
+            f"{marker!r}: {value!r}"
+        )
+    assert not FORBIDDEN_PUBLICATION_RE.search(value), (
+        f"{location} must not upload/deploy/publish documentation: {value!r}"
+    )
+
+
+def validate_no_publication_strings(value, *, location: str) -> None:
+    if isinstance(value, str):
+        assert_no_publication_text(value, location=location)
+        return
+    if isinstance(value, dict):
+        for key, nested in value.items():
+            key_text = str(key)
+            assert_no_publication_text(key_text, location=f"{location} key")
+            validate_no_publication_strings(
+                nested, location=f"{location}.{key_text}"
+            )
+        return
+    if isinstance(value, list):
+        for index, nested in enumerate(value):
+            validate_no_publication_strings(
+                nested, location=f"{location}[{index}]"
+            )
 
 
 def validate_workflow_publication_guards(document: dict) -> None:
@@ -224,6 +272,8 @@ def validate_workflow_publication_guards(document: dict) -> None:
     for job_name, job in jobs.items():
         assert isinstance(job_name, str), f"job name must be a string: {job_name!r}"
         assert isinstance(job, dict), f"job {job_name!r} must be a mapping"
+        assert_no_publication_text(job_name, location="job key")
+        validate_no_publication_strings(job, location=f"job {job_name!r}")
         if "permissions" in job:
             permissions = job["permissions"]
             assert isinstance(permissions, dict), (
@@ -243,13 +293,15 @@ def validate_workflow_publication_guards(document: dict) -> None:
                 )
         if job_name == "docs-site":
             continue
-        for key in ("name", "uses"):
-            value = job.get(key)
-            if isinstance(value, str):
-                assert not FORBIDDEN_PUBLICATION_RE.search(value), (
-                    f"job {job_name!r} {key} must not publish/deploy "
-                    f"documentation: {value!r}"
-                )
+        if "uses" in job:
+            job_uses = job["uses"]
+            assert isinstance(job_uses, str), (
+                f"job {job_name!r} reusable workflow uses must be a string"
+            )
+            assert job_uses in ALLOWED_NON_DOCS_SITE_REUSABLE_WORKFLOWS, (
+                f"job {job_name!r} uses an unapproved reusable workflow: "
+                f"{job_uses!r}"
+            )
         steps = job.get("steps")
         if steps is None:
             continue
@@ -258,25 +310,15 @@ def validate_workflow_publication_guards(document: dict) -> None:
             assert isinstance(step, dict), (
                 f"job {job_name!r} step {index} must be a mapping"
             )
-            uses = step.get("uses")
-            if isinstance(uses, str):
-                lowered_uses = uses.lower()
-                for marker in FORBIDDEN_PAGES_ACTION_MARKERS:
-                    assert marker not in lowered_uses, (
-                        f"job {job_name!r} step {index} must not use Pages "
-                        f"action: {uses}"
-                    )
-                assert not FORBIDDEN_PUBLICATION_RE.search(uses), (
-                    f"job {job_name!r} step {index} must not use Pages/publish "
-                    f"action: {uses}"
+            if "uses" in step:
+                uses = step["uses"]
+                assert isinstance(uses, str), (
+                    f"job {job_name!r} step {index} uses must be a string"
                 )
-            for key in ("name", "run"):
-                value = step.get(key)
-                if isinstance(value, str):
-                    assert not FORBIDDEN_PUBLICATION_RE.search(value), (
-                        f"job {job_name!r} step {index} {key} must not "
-                        f"upload/deploy/publish Pages output: {value!r}"
-                    )
+                assert uses in ALLOWED_NON_DOCS_SITE_ACTIONS, (
+                    f"job {job_name!r} step {index} uses an action outside the "
+                    f"approved read/build/test allowlist: {uses!r}"
+                )
 
 
 def validate_docs_site_guards(workflow_text: str) -> None:
@@ -868,6 +910,67 @@ assert_docs_site_workflow_mutation_rejected(
             "name": "Publish documentation",
             "run": "gh-pages --dist target/docs-site",
         }
+    ),
+)
+assert_docs_site_workflow_mutation_rejected(
+    "added benign-key job with job-level env gh-pages command",
+    lambda document: document["jobs"].__setitem__(
+        "release-helper",
+        {
+            "runs-on": "ubuntu-24.04",
+            "env": {"PUBLISH_CMD": "gh-pages --dist target/docs-site"},
+            "steps": [
+                {"uses": DOCS_SITE_CHECKOUT_USES},
+                {"run": 'bash -c "$PUBLISH_CMD"'},
+            ],
+        },
+    ),
+)
+assert_docs_site_workflow_mutation_rejected(
+    "existing rust job step-level env mkdocs gh-deploy command",
+    lambda document: document["jobs"]["rust"]["steps"].append(
+        {
+            "name": "Innocent helper",
+            "env": {"PUBLISH_CMD": "mkdocs gh-deploy --force"},
+            "run": 'bash -c "$PUBLISH_CMD"',
+        }
+    ),
+)
+assert_docs_site_workflow_mutation_rejected(
+    "added benign-key job with with-value gh-pages reference",
+    lambda document: document["jobs"].__setitem__(
+        "checkout-helper",
+        {
+            "runs-on": "ubuntu-24.04",
+            "steps": [
+                {
+                    "uses": DOCS_SITE_CHECKOUT_USES,
+                    "with": {"ref": "gh-pages"},
+                }
+            ],
+        },
+    ),
+)
+assert_docs_site_workflow_mutation_rejected(
+    "added misleading docs-publish job key with benign step",
+    lambda document: document["jobs"].__setitem__(
+        "docs-publish",
+        {
+            "runs-on": "ubuntu-24.04",
+            "steps": [{"uses": DOCS_SITE_CHECKOUT_USES}],
+        },
+    ),
+)
+assert_docs_site_workflow_mutation_rejected(
+    "added benign-key job with unapproved third-party action",
+    lambda document: document["jobs"].__setitem__(
+        "helper",
+        {
+            "runs-on": "ubuntu-24.04",
+            "steps": [
+                {"uses": "example/workflow-helper@0123456789abcdef0123456789abcdef01234567"}
+            ],
+        },
     ),
 )
 

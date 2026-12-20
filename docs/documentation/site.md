@@ -155,7 +155,10 @@ built site:
   the built-in offline search index (`search/search_index.json`) is present;
   CSS `url(...)` and `@import` references in stylesheets, inline `<style>`
   blocks, and `style=` attributes are resolved against the containing
-  stylesheet or page and must remain local and inside the site root;
+  stylesheet or page, with root-relative paths resolved against the configured
+  site base path, and must remain local and inside the site root; quoted
+  values, escaped quotes/identifiers, and whitespace/comments in import syntax
+  are parsed fail-closed, including malformed imports or `url(...)` constructs;
 - the a11y/mobile smoke checks find a page language, responsive viewport meta,
   a working skip link and focus styling, main/header/navigation landmarks,
   a page heading, image alt attributes, responsive navigation toggle and CSS
@@ -168,9 +171,13 @@ built site:
 The checker has a `--self-test` with negative fixtures for a seeded broken
 link, broken anchor, missing alt/skip-link/landmark/viewport, insufficient
 contrast, remote resource/CSS URL, CSS `@import`/URL root escape (including
-quoted-whitespace imports), remote or escaping inline `<style>`/`style=`
-references, and missing persona journey link. `tests/docs-site.sh` also seeds a
-broken link into a real built site and proves the live checker fails.
+quoted-whitespace, apostrophe/escaped-quote, escaped-identifier, no-space, and
+comment forms), malformed imports/`url(...)` constructs, remote or escaping
+inline `<style>`/`style=` references, and missing persona journey link;
+positive self-tests cover root-relative local CSS URLs/imports and configured
+base-path builds.
+`tests/docs-site.sh` also seeds a broken link into a real built site and proves
+the live checker fails.
 
 Source Markdown checking remains
 [`scripts/check-markdown-links.py`](../../scripts/check-markdown-links.py); it
@@ -198,12 +205,13 @@ existing source Markdown link checker and test-script classification
 self-tests/live checks; the existing rust job likewise keeps them mandatory.
 `tests/ci-workflow.sh` structurally guards the exact ordered `docs-site` step
 set, pinned checkout action, read-only workflow permissions, read-only
-permissions (without `pages`/`id-token`) on every job, and absence of Pages
-upload/deploy/publish actions or steps outside the exact `docs-site` job and
-absence of extra step keys. Any failure in build, link, a11y/mobile, or
-unclassified script/test fails CI. The job produces the built static site
-under `target/` for validation only; it does not upload, deploy, or publish
-the site.
+permissions (without `pages`/`id-token`) on every job, recursively scans job
+keys and all job/step string values (including `env` and `with`) for
+Pages/publish/deploy markers, restricts non-`docs-site` reusable workflows and
+actions to explicit read/build/test allowlists, and rejects extra step keys.
+Any failure in build, link, a11y/mobile, or unclassified script/test fails CI.
+The job produces the built static site under `target/` for validation only; it
+does not upload, deploy, or publish the site.
 
 ## DOCS.5 generated-output staging hook
 
