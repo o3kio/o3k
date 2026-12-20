@@ -1,5 +1,25 @@
 # Operator diagnostics and capacity
 
+!!! warning "Profile, lifecycle, and evidence scope"
+    - **Current qualification candidate — `o3k-early-access-v1`** (parent
+      `o3k-small-edge-v1`): maturity `accepted-contract-evidence-pending`,
+      evidence state `not-run`. `v0.4.1-rc.2` is qualification-only; customer
+      deployment is prohibited until the exact-artifact SPEC-0052 gate,
+      protected review/CI, and owner release GO pass. There is no current
+      supported public release.
+    - **Applicability:** this read-only diagnostics/capacity projection is
+      scoped by the selected product profile and evidence; it is not an HA,
+      scale, production, or 1–20 hypervisor support claim.
+      `o3k-small-edge-v1` remains a frozen/hardening target whose 1–20
+      hypervisor envelope is unproven.
+    - **Governed claim sources:** [product
+      profiles](../../compatibility/product-profiles.yaml) and
+      [current state](../status/current-state.yaml). The runbook contract is
+      [SPEC-0045](../specs/SPEC-0045-native-operator-diagnostics-v1.md) with
+      the public schema in
+      [`contracts/native-diagnostics-v1.schema.json`](../../contracts/native-diagnostics-v1.schema.json);
+      this page does not replace governed records.
+
 This runbook describes the read-only operator diagnostics projection currently
 implemented by `o3kd`. The contract is [SPEC-0045 — Native Operator diagnostics
 v1](../specs/SPEC-0045-native-operator-diagnostics-v1.md), with the public

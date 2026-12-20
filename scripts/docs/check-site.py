@@ -20,8 +20,9 @@ Python standard library. It checks:
 - the Operate and Use O3K journeys carry fail-closed article-scoped
   profile/lifecycle/evidence scope markers, task markers, and links to their
   required profile-scoped operator/tenant guides, and the scoped operator
-  guide pages carry the same claim-state links and profile/lifecycle/evidence
-  scope markers, with negative self-tests for an unscoped profile banner;
+  guide pages (including Early Access and diagnostics/capacity) carry the same
+  claim-state links and profile/lifecycle/evidence scope markers, with negative
+  self-tests for an unscoped profile banner and mislabeled shared-port guidance;
 - contributor, service-developer, and agent journeys link their canonical
   rules/checks/contracts; the service-developer checklist table header and
   each invariant row independently link the expected accepted/normative/
@@ -116,7 +117,9 @@ USE_O3K_REQUIRED_TARGETS = {
 }
 SCOPED_OPERATOR_GUIDE_TARGETS = {
     "docs/INSTALLER/index.html",
+    "docs/operator/EARLY_ACCESS/index.html",
     "docs/operator/INSTALLATION_AND_HEALTH/index.html",
+    "docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html",
     "docs/operations/pp5-host-maintenance/index.html",
     "docs/cirros-walkthrough/index.html",
 }
@@ -142,12 +145,17 @@ JOURNEY_TASK_MARKERS = {
     USE_O3K_JOURNEY_TARGET: (
         "authenticate",
         "advertised compatibility profile",
+        "shared-port catalog",
+        "installation-generated client configuration",
         "public api",
         "terraform",
         "openstack",
         "operate and clean up",
         "unsupported and out-of-scope boundaries",
     ),
+}
+JOURNEY_FORBIDDEN_MARKERS = {
+    USE_O3K_JOURNEY_TARGET: ("historical shared-port testlab",),
 }
 CONTRIBUTOR_REQUIRED_TARGETS = {
     "AGENTS/index.html",
@@ -1992,6 +2000,11 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
                     errors.append(
                         f"journey {journey_rel} missing required task marker '{marker}'"
                     )
+            for marker in JOURNEY_FORBIDDEN_MARKERS.get(journey_rel, ()):
+                if marker in journey_text:
+                    errors.append(
+                        f"journey {journey_rel} contains forbidden mislabeled marker '{marker}'"
+                    )
         if journey_rel == CONTRIBUTE_JOURNEY_TARGET:
             missing = sorted(CONTRIBUTOR_REQUIRED_TARGETS - journey_targets)
             if missing:
@@ -2390,9 +2403,10 @@ def write_fixture(root: pathlib.Path) -> None:
                 "has maturity accepted-contract-evidence-pending and evidence state "
                 "not-run; v0.4.1-rc.2 is qualification-only and customer deployment "
                 "is prohibited. o3k-small-edge-v1 is a frozen hardening target. "
-                "Authenticate, check the advertised compatibility profile, public "
-                "API, Terraform, OpenStack, operate and clean up, unsupported and "
-                "out-of-scope boundaries.</p>"
+                "Authenticate, check the advertised compatibility profile and "
+                "shared-port catalog overrides via installation-generated client "
+                "configuration; public API, Terraform, OpenStack, operate and clean "
+                "up, unsupported and out-of-scope boundaries.</p>"
             )
         elif rel == CONTRIBUTE_JOURNEY_TARGET:
             content += "".join(
@@ -3012,6 +3026,51 @@ def run_self_test() -> int:
                 'href="../../compatibility/product-profiles.yaml"',
             ),
             "operator guide docs/INSTALLER/index.html missing governed claim-state link(s): docs/status/current-state.yaml",
+        )
+        assert_mutation_fails(
+            "unscoped-early-access-guide-banner",
+            lambda root: replace_in_article(
+                root / "docs/operator/EARLY_ACCESS/index.html",
+                "qualification-only",
+                "qualification candidate",
+            ),
+            "operator guide docs/operator/EARLY_ACCESS/index.html missing profile/lifecycle/evidence scope marker 'qualification-only'",
+        )
+        assert_mutation_fails(
+            "missing-early-access-guide-claim-state",
+            lambda root: replace_in_article(
+                root / "docs/operator/EARLY_ACCESS/index.html",
+                'href="../../../docs/status/current-state.yaml"',
+                'href="../../../compatibility/product-profiles.yaml"',
+            ),
+            "operator guide docs/operator/EARLY_ACCESS/index.html missing governed claim-state link(s): docs/status/current-state.yaml",
+        )
+        assert_mutation_fails(
+            "unscoped-diagnostics-guide-banner",
+            lambda root: replace_in_article(
+                root / "docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html",
+                "not-run",
+                "not-executed",
+            ),
+            "operator guide docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html missing profile/lifecycle/evidence scope marker 'not-run'",
+        )
+        assert_mutation_fails(
+            "missing-diagnostics-guide-claim-state",
+            lambda root: replace_in_article(
+                root / "docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html",
+                'href="../../../docs/status/current-state.yaml"',
+                'href="../../../compatibility/product-profiles.yaml"',
+            ),
+            "operator guide docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html missing governed claim-state link(s): docs/status/current-state.yaml",
+        )
+        assert_mutation_fails(
+            "historical-shared-port-override-mislabel",
+            lambda root: replace_in_article(
+                root / "docs/documentation/journeys/use-o3k/index.html",
+                "Authenticate, check the advertised compatibility profile",
+                "Historical shared-port TestLab installations authenticate, check the advertised compatibility profile",
+            ),
+            "journey docs/documentation/journeys/use-o3k/index.html contains forbidden mislabeled marker 'historical shared-port testlab'",
         )
         assert_mutation_fails(
             "missing-use-o3k-tenant-guide-target",

@@ -256,8 +256,9 @@ built site:
   evidence scope markers; the Operate journey links operator/installer/health/
   diagnostics/maintenance targets and governed claim state with the same
   fail-closed scope markers. Both journey assertions and the scoped operator
-  guide page checks (installer, installation/health, PP.5 maintenance, and
-  CirrOS walkthrough) are scoped to the built `<article>` content;
+  guide page checks (Early Access, diagnostics/capacity, installer,
+  installation/health, PP.5 maintenance, and CirrOS walkthrough) are scoped to
+  the built `<article>` content;
 - the Contributor journey links canonical mandatory-reading, authority,
   test/check, maintainability/tests-classification, provenance, and local
   TestLab/SQLite versus EA/PostgreSQL runbook targets; the Service-developer

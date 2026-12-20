@@ -104,10 +104,13 @@ Before calling an operation, verify it is advertised for the selected profile:
   operations through its service catalog/API discovery. A matching document,
   binary, or route does not by itself make an unadvertised operation part of
   the profile.
-- For OpenStack-style clients on historical shared-port TestLab installations,
-  use the client endpoint overrides described in the
-  [installer guide](../../INSTALLER.md); do not treat a client workaround as a
-  second endpoint authority.
+- For OpenStack-style clients on installations using the shared-port catalog
+  (including the current Early Access profile), use the documented client
+  endpoint overrides in the
+  [installer guide](../../INSTALLER.md#shared-port-catalog-and-client-endpoint-overrides);
+  the installation-generated client configuration already pins the versioned
+  image and network service roots. Do not treat a client override as a second
+  endpoint authority.
 
 ## 3. Use the public API, Terraform/OpenTofu, or OpenStack workflow
 
