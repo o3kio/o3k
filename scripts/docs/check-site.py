@@ -83,9 +83,19 @@ EXTERNAL_SCHEMES = {"http", "https", "mailto", "tel", "ftp", "ftps", "data", "ja
 FOCUS_RE = re.compile(r":focus(?:-visible|-within)?\b")
 SKIP_FOCUS_RE = re.compile(r"\.md-skip[^{}]*:focus(?:-visible)?")
 RESPONSIVE_RE = re.compile(r"@media[^{}]*max-width\s*:\s*[^;{}]+")
-CSS_URL_RE = re.compile(r"url\(\s*(['\"]?)([^'\")]+)\1\s*\)", re.IGNORECASE)
+CSS_URL_RE = re.compile(
+    r"url\(\s*(?:"
+    r"(?P<url_quote>['\"])(?P<url_quoted>[^'\"]*)(?P=url_quote)"
+    r"|(?P<url_bare>[^'\")\s]+)"
+    r")\s*\)",
+    re.IGNORECASE,
+)
 CSS_IMPORT_RE = re.compile(
-    r"@import\s+(?:url\(\s*)?(['\"]?)([^'\");\s]+)\1", re.IGNORECASE
+    r"@import\s+(?:url\(\s*)?(?:"
+    r"(?P<quote>['\"])(?P<quoted>[^'\"]*)(?P=quote)"
+    r"|(?P<bare>[^'\");\s]+)"
+    r")",
+    re.IGNORECASE,
 )
 SCHEME_SELECTOR_RE = re.compile(
     r"(?:\[data-md-color-scheme=['\"]?default['\"]?\]|:root)\s*\{([^{}]*)\}",
@@ -439,6 +449,61 @@ def contrast_ratio(
     return (lighter + 0.05) / (darker + 0.05)
 
 
+def css_url(match: re.Match[str]) -> str:
+    quoted = match.group("url_quoted")
+    if quoted is not None:
+        return quoted.strip()
+    return (match.group("url_bare") or "").strip()
+
+
+def css_import_url(match: re.Match[str]) -> str:
+    quoted = match.group("quoted")
+    if quoted is not None:
+        return quoted.strip()
+    return (match.group("bare") or "").strip()
+
+
+def validate_css_references(
+    errors: list[str],
+    *,
+    label: str,
+    prefix: str,
+    text: str,
+    base_dir: pathlib.Path,
+    site_resolved: pathlib.Path,
+) -> None:
+    for match in CSS_URL_RE.finditer(text):
+        url = css_url(match)
+        if not url or url.startswith(("data:", "#")):
+            continue
+        if is_remote_url(url):
+            errors.append(f"{label}: remote {prefix} resource url({url})")
+            continue
+        path_only = urllib.parse.urlsplit(url).path
+        if not path_only:
+            continue
+        target = (base_dir / urllib.parse.unquote(path_only)).resolve()
+        if target != site_resolved and site_resolved not in target.parents:
+            errors.append(f"{label}: {prefix} resource escapes site root: {url}")
+        elif not target.is_file():
+            errors.append(f"{label}: missing local {prefix} resource: {url}")
+    for match in CSS_IMPORT_RE.finditer(text):
+        url = css_import_url(match)
+        if not url or url.startswith("data:"):
+            continue
+        if is_remote_url(url):
+            errors.append(f"{label}: remote {prefix} @import {url}")
+            continue
+        path_only = urllib.parse.urlsplit(url).path
+        if not path_only:
+            continue
+        target = (base_dir / urllib.parse.unquote(path_only)).resolve()
+        if target != site_resolved and site_resolved not in target.parents:
+            errors.append(f"{label}: {prefix} @import escapes site root: {url}")
+        elif not target.is_file():
+            errors.append(f"{label}: missing local {prefix} @import target: {url}")
+
+
 def check_css(site_root: pathlib.Path, pages: list[Page]) -> tuple[list[str], str]:
     errors: list[str] = []
     css_parts: list[str] = []
@@ -451,47 +516,41 @@ def check_css(site_root: pathlib.Path, pages: list[Page]) -> tuple[list[str], st
         for host in FORBIDDEN_REMOTE_HOSTS:
             if host in text.lower():
                 errors.append(f"{rel}: forbidden remote/SaaS host '{host}' in CSS")
-        for match in CSS_URL_RE.finditer(text):
-            url = match.group(2).strip()
-            if not url or url.startswith(("data:", "#")):
-                continue
-            if is_remote_url(url):
-                errors.append(f"{rel}: remote CSS resource url({url})")
-                continue
-            path_only = urllib.parse.urlsplit(url).path
-            if not path_only:
-                continue
-            target = (css_file.parent / urllib.parse.unquote(path_only)).resolve()
-            if target != site_resolved and site_resolved not in target.parents:
-                errors.append(f"{rel}: CSS resource escapes site root: {url}")
-            elif not target.is_file():
-                errors.append(f"{rel}: missing local CSS resource: {url}")
-        for match in CSS_IMPORT_RE.finditer(text):
-            url = match.group(2).strip()
-            if is_remote_url(url):
-                errors.append(f"{rel}: remote CSS @import {url}")
-            elif not url.startswith("data:"):
-                path_only = urllib.parse.urlsplit(url).path
-                if path_only:
-                    target = (css_file.parent / urllib.parse.unquote(path_only)).resolve()
-                    if target != site_resolved and site_resolved not in target.parents:
-                        errors.append(f"{rel}: CSS @import escapes site root: {url}")
-                    elif not target.is_file():
-                        errors.append(f"{rel}: missing local CSS @import target: {url}")
+        validate_css_references(
+            errors,
+            label=rel,
+            prefix="CSS",
+            text=text,
+            base_dir=css_file.parent,
+            site_resolved=site_resolved,
+        )
     for page in pages:
         if page.style_text:
             for host in FORBIDDEN_REMOTE_HOSTS:
                 if host in page.style_text.lower():
                     errors.append(f"{page.rel}: forbidden remote/SaaS host '{host}' in inline style")
-            for match in CSS_URL_RE.finditer(page.style_text):
-                url = match.group(2).strip()
-                if url and not url.startswith(("data:", "#")) and is_remote_url(url):
-                    errors.append(f"{page.rel}: remote inline-style resource url({url})")
+            validate_css_references(
+                errors,
+                label=page.rel,
+                prefix="inline-style",
+                text=page.style_text,
+                base_dir=page.path.parent,
+                site_resolved=site_resolved,
+            )
         for style_attr in page.inline_style_attrs:
-            for match in CSS_URL_RE.finditer(style_attr):
-                url = match.group(2).strip()
-                if url and not url.startswith(("data:", "#")) and is_remote_url(url):
-                    errors.append(f"{page.rel}: remote style-attribute resource url({url})")
+            for host in FORBIDDEN_REMOTE_HOSTS:
+                if host in style_attr.lower():
+                    errors.append(
+                        f"{page.rel}: forbidden remote/SaaS host '{host}' in style attribute"
+                    )
+            validate_css_references(
+                errors,
+                label=page.rel,
+                prefix="style-attribute",
+                text=style_attr,
+                base_dir=page.path.parent,
+                site_resolved=site_resolved,
+            )
     combined = "\n".join(css_parts)
     if not css_files:
         errors.append("built site has no CSS files")
@@ -811,9 +870,12 @@ def write_fixture(root: pathlib.Path) -> None:
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         depth = len(pathlib.PurePosixPath(rel).parts) - 1
+        prefix = "../" * depth
         content = (
-            f'<a href="{"../" * depth}AGENTS/">AGENTS.md</a>'
-            f'<a href="{"../" * depth}docs/NORMATIVE_SOURCES/">docs/NORMATIVE_SOURCES.md</a>'
+            f'<style>.inline-probe {{ background: url("{prefix}assets/pixel.svg"); }}</style>'
+            f'<div style="background: url(\'{prefix}assets/pixel.svg\')"></div>'
+            f'<a href="{prefix}AGENTS/">AGENTS.md</a>'
+            f'<a href="{prefix}docs/NORMATIVE_SOURCES/">docs/NORMATIVE_SOURCES.md</a>'
         )
         path.write_text(page_html(title, content, depth, ""), encoding="utf-8")
     for rel, title in {
@@ -998,6 +1060,68 @@ def run_self_test() -> int:
                 ),
             ),
             "CSS resource escapes site root",
+        )
+        assert_mutation_fails(
+            "css-import-quoted-whitespace-escape",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                '\n@import " ../../outside-quoted.css";\n'
+            ),
+            "CSS @import escapes site root",
+        )
+        assert_mutation_fails(
+            "inline-style-remote-import",
+            lambda root: replace_in(
+                root / index,
+                "</head>",
+                '<style>@import "https://example.com/x.css";</style></head>',
+            ),
+            "remote inline-style @import",
+        )
+        assert_mutation_fails(
+            "inline-style-url-escape",
+            lambda root: replace_in(
+                root / index,
+                "</head>",
+                '<style>.x { background: url("../../outside-inline.png"); }</style></head>',
+            ),
+            "inline-style resource escapes site root",
+        )
+        assert_mutation_fails(
+            "inline-style-import-escape",
+            lambda root: replace_in(
+                root / index,
+                "</head>",
+                '<style>@import " ../../outside-inline.css";</style></head>',
+            ),
+            "inline-style @import escapes site root",
+        )
+        assert_mutation_fails(
+            "nested-inline-style-import-escape",
+            lambda root: replace_in(
+                root
+                / "docs/documentation/journeys/operate/index.html",
+                "</head>",
+                '<style>@import " ../../../../../../outside-nested.css";</style></head>',
+            ),
+            "inline-style @import escapes site root",
+        )
+        assert_mutation_fails(
+            "style-attribute-url-escape",
+            lambda root: replace_in(
+                root / index,
+                "</main>",
+                '<div style="background:url(../../outside-attribute.png)"></div></main>',
+            ),
+            "style-attribute resource escapes site root",
+        )
+        assert_mutation_fails(
+            "style-attribute-remote-import",
+            lambda root: replace_in(
+                root / index,
+                "</main>",
+                '<div style="@import \'https://example.com/x.css\';"></div></main>',
+            ),
+            "remote style-attribute @import",
         )
         assert_mutation_fails(
             "missing-search-index",

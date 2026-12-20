@@ -196,6 +196,89 @@ DOCS_SITE_CHECKOUT_USES = (
 )
 
 
+READ_ONLY_PERMISSION_LEVELS = {"read", "none"}
+FORBIDDEN_JOB_PERMISSION_SCOPES = {"pages", "id-token"}
+FORBIDDEN_PAGES_ACTION_MARKERS = (
+    "upload-pages-artifact",
+    "deploy-pages",
+    "configure-pages",
+    "github-pages",
+    "gh-pages",
+)
+FORBIDDEN_PUBLICATION_RE = re.compile(
+    r"(?:"
+    r"upload-pages-artifact|deploy-pages|configure-pages|"
+    r"github-pages|gh-pages|gh\s+deploy|mkdocs\s+gh-deploy|"
+    r"pages\s+(?:deploy|publish|upload|artifact)|"
+    r"(?:deploy|publish|upload)[-_\s]+(?:the[-_\s]+)?"
+    r"(?:docs?|documentation|site|pages?)|"
+    r"(?:docs?|documentation|site|pages?)[-_\s]+(?:deploy|publish|upload)"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def validate_workflow_publication_guards(document: dict) -> None:
+    jobs = document.get("jobs")
+    assert isinstance(jobs, dict), "CI workflow jobs mapping missing"
+    for job_name, job in jobs.items():
+        assert isinstance(job_name, str), f"job name must be a string: {job_name!r}"
+        assert isinstance(job, dict), f"job {job_name!r} must be a mapping"
+        if "permissions" in job:
+            permissions = job["permissions"]
+            assert isinstance(permissions, dict), (
+                f"job {job_name!r} permissions must be a read-only mapping"
+            )
+            for scope, level in permissions.items():
+                assert isinstance(scope, str) and scope, (
+                    f"job {job_name!r} permission scope must be a non-empty string"
+                )
+                assert scope.lower() not in FORBIDDEN_JOB_PERMISSION_SCOPES, (
+                    f"job {job_name!r} must not request Pages or OIDC permission: "
+                    f"{scope}: {level!r}"
+                )
+                assert isinstance(level, str) and level in READ_ONLY_PERMISSION_LEVELS, (
+                    f"job {job_name!r} must not request write permission: "
+                    f"{scope}: {level!r}"
+                )
+        if job_name == "docs-site":
+            continue
+        for key in ("name", "uses"):
+            value = job.get(key)
+            if isinstance(value, str):
+                assert not FORBIDDEN_PUBLICATION_RE.search(value), (
+                    f"job {job_name!r} {key} must not publish/deploy "
+                    f"documentation: {value!r}"
+                )
+        steps = job.get("steps")
+        if steps is None:
+            continue
+        assert isinstance(steps, list), f"job {job_name!r} steps must be a list"
+        for index, step in enumerate(steps):
+            assert isinstance(step, dict), (
+                f"job {job_name!r} step {index} must be a mapping"
+            )
+            uses = step.get("uses")
+            if isinstance(uses, str):
+                lowered_uses = uses.lower()
+                for marker in FORBIDDEN_PAGES_ACTION_MARKERS:
+                    assert marker not in lowered_uses, (
+                        f"job {job_name!r} step {index} must not use Pages "
+                        f"action: {uses}"
+                    )
+                assert not FORBIDDEN_PUBLICATION_RE.search(uses), (
+                    f"job {job_name!r} step {index} must not use Pages/publish "
+                    f"action: {uses}"
+                )
+            for key in ("name", "run"):
+                value = step.get(key)
+                if isinstance(value, str):
+                    assert not FORBIDDEN_PUBLICATION_RE.search(value), (
+                        f"job {job_name!r} step {index} {key} must not "
+                        f"upload/deploy/publish Pages output: {value!r}"
+                    )
+
+
 def validate_docs_site_guards(workflow_text: str) -> None:
     document = yaml.safe_load(workflow_text)
     assert isinstance(document, dict), "CI workflow must parse as a YAML mapping"
@@ -219,6 +302,7 @@ def validate_docs_site_guards(workflow_text: str) -> None:
     )
     jobs = document.get("jobs")
     assert isinstance(jobs, dict), "CI workflow jobs mapping missing"
+    validate_workflow_publication_guards(document)
     job = jobs.get("docs-site")
     assert isinstance(job, dict), "docs-site job missing"
     allowed_job_keys = {"name", "runs-on", "timeout-minutes", "steps"}
@@ -681,6 +765,118 @@ assert_docs_site_workflow_mutation_rejected(
     "docs-site workflow unexpected top-level key",
     lambda document: document.__setitem__("env", {"O3K_DOCS_SITE_URL": "https://x.invalid/"}),
 )
+assert_docs_site_workflow_mutation_rejected(
+    "added docs-publish job with pages write and Pages actions",
+    lambda document: document["jobs"].__setitem__(
+        "docs-publish",
+        {
+            "runs-on": "ubuntu-24.04",
+            "permissions": {
+                "contents": "read",
+                "pages": "write",
+                "id-token": "write",
+            },
+            "steps": [
+                {"uses": DOCS_SITE_CHECKOUT_USES},
+                {
+                    "uses": "actions/upload-pages-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+                    "with": {"path": "target/docs-site"},
+                },
+                {
+                    "uses": "actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e",
+                },
+            ],
+        },
+    ),
+)
+assert_docs_site_workflow_mutation_rejected(
+    "added publish job with gh-pages deploy step",
+    lambda document: document["jobs"].__setitem__(
+        "docs-publish",
+        {
+            "runs-on": "ubuntu-24.04",
+            "steps": [
+                {"uses": DOCS_SITE_CHECKOUT_USES},
+                {
+                    "name": "Deploy documentation",
+                    "run": "npx gh-pages --dist target/docs-site",
+                },
+            ],
+        },
+    ),
+)
+assert_docs_site_workflow_mutation_rejected(
+    "added job with deploy-pages action and read-only permissions",
+    lambda document: document["jobs"].__setitem__(
+        "docs-publish",
+        {
+            "runs-on": "ubuntu-24.04",
+            "permissions": {"contents": "read"},
+            "steps": [
+                {
+                    "uses": "actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e",
+                }
+            ],
+        },
+    ),
+)
+assert_docs_site_workflow_mutation_rejected(
+    "existing rust job pages write permission escalation",
+    lambda document: document["jobs"]["rust"].__setitem__(
+        "permissions",
+        {"contents": "read", "pages": "write", "id-token": "write"},
+    ),
+)
+assert_docs_site_workflow_mutation_rejected(
+    "existing rust job write-all permission escalation",
+    lambda document: document["jobs"]["rust"].__setitem__("permissions", "write-all"),
+)
+assert_docs_site_workflow_mutation_rejected(
+    "existing rust job pages read permission",
+    lambda document: document["jobs"]["rust"].__setitem__(
+        "permissions", {"contents": "read", "pages": "read"}
+    ),
+)
+assert_docs_site_workflow_mutation_rejected(
+    "existing rust job id-token write permission escalation",
+    lambda document: document["jobs"]["rust"].__setitem__(
+        "permissions", {"contents": "read", "id-token": "write"}
+    ),
+)
+assert_docs_site_workflow_mutation_rejected(
+    "added publish job via reusable workflow uses",
+    lambda document: document["jobs"].__setitem__(
+        "docs-publish",
+        {
+            "uses": ".github/workflows/publish-docs.yml",
+        },
+    ),
+)
+assert_docs_site_workflow_mutation_rejected(
+    "existing rust job upload-pages-artifact step",
+    lambda document: document["jobs"]["rust"]["steps"].append(
+        {
+            "uses": "actions/upload-pages-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+            "with": {"path": "target/docs-site"},
+        }
+    ),
+)
+assert_docs_site_workflow_mutation_rejected(
+    "existing rust job publish run step",
+    lambda document: document["jobs"]["rust"]["steps"].append(
+        {
+            "name": "Publish documentation",
+            "run": "gh-pages --dist target/docs-site",
+        }
+    ),
+)
+
+read_only_permissions_workflow = copy.deepcopy(workflow)
+read_only_permissions_workflow["jobs"]["rust"]["permissions"] = {
+    "contents": "read",
+    "actions": "read",
+}
+validate_docs_site_guards(yaml.safe_dump(read_only_permissions_workflow, sort_keys=False))
 
 maint_steps = [
     step

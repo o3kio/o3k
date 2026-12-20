@@ -111,7 +111,11 @@ def is_external(destination: str) -> bool:
 def resolve_repository_target(
     root: pathlib.Path, source_rel: str, destination: str
 ) -> tuple[str, bool] | None:
-    """Resolve a local Markdown destination to (repo-relative path, is_dir)."""
+    """Resolve a local Markdown destination to (repo-relative path, is_dir).
+
+    Path containment and symlink checks run on the lexical path before any
+    resolution so a symlinked link target cannot be dereferenced silently.
+    """
     destination = strip_angle(destination)
     if not destination or destination.startswith("#") or is_external(destination):
         return None
@@ -120,14 +124,36 @@ def resolve_repository_target(
     path_part = urllib.parse.unquote(path_part)
     if not path_part:
         return None
-    if path_part.startswith("/"):
-        candidate = (root / path_part.lstrip("/")).resolve()
-    else:
-        candidate = (root / source_rel).parent.joinpath(path_part).resolve()
     root_resolved = root.resolve()
-    if candidate != root_resolved and root_resolved not in candidate.parents:
-        return None
-    target_rel = candidate.relative_to(root_resolved).as_posix()
+    stack: list[str] = []
+    if not path_part.startswith("/"):
+        for part in pathlib.PurePosixPath(source_rel).parent.parts:
+            if part in ("", "."):
+                continue
+            stack.append(part)
+            current = root_resolved.joinpath(*stack)
+            if current.is_symlink():
+                raise SystemExit(
+                    "Refusing to stage source symlink: "
+                    f"{pathlib.PurePosixPath(*stack).as_posix()}"
+                )
+    for part in path_part.lstrip("/").split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not stack:
+                return None
+            stack.pop()
+            continue
+        stack.append(part)
+        current = root_resolved.joinpath(*stack)
+        if current.is_symlink():
+            raise SystemExit(
+                "Refusing to stage source symlink: "
+                f"{pathlib.PurePosixPath(*stack).as_posix()}"
+            )
+    candidate = root_resolved.joinpath(*stack)
+    target_rel = pathlib.PurePosixPath(*stack).as_posix() if stack else ""
     if any(part in EXCLUDED_PARTS for part in pathlib.PurePosixPath(target_rel).parts):
         return None
     return target_rel, candidate.is_dir()
@@ -162,6 +188,18 @@ def iter_markdown_destinations(checker, text: str):
             yield value
 
 
+def find_symlink_component(
+    root: pathlib.Path, relative: pathlib.PurePath | pathlib.Path
+) -> str | None:
+    """Return the repo-relative path of the first symlink component, if any."""
+    current = root
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            return current.relative_to(root).as_posix()
+    return None
+
+
 def path_has_symlink(path: pathlib.Path) -> bool:
     """Return True if path or any existing ancestor component is a symlink."""
     try:
@@ -181,7 +219,8 @@ def validate_safe_destination(
 
     Returns ``(resolved_path, under_repository_target)``. Symlinked components
     are refused rather than followed so callers can make deletion/overwrite
-    decisions against the exact validated path.
+    decisions against the exact validated path. Paths inside the repository
+    tree must remain under target/ even when TMPDIR overlaps the checkout.
     """
     candidate = raw_path if raw_path.is_absolute() else root / raw_path
     lexical = pathlib.Path(os.path.normpath(str(candidate)))
@@ -193,6 +232,11 @@ def validate_safe_destination(
     temp_root = pathlib.Path(tempfile.gettempdir()).resolve()
     under_target = target_root in resolved.parents
     under_temp = temp_root in resolved.parents
+    inside_repo = resolved == root_resolved or root_resolved in resolved.parents
+    if inside_repo and not under_target:
+        raise SystemExit(
+            f"Refusing {label} inside repository tree outside target/: {resolved}"
+        )
     if not (under_target or under_temp):
         raise SystemExit(
             f"Refusing {label} outside repository target/ or temporary "
@@ -228,19 +272,15 @@ def prepare_output_directory(output: pathlib.Path, *, under_target: bool) -> Non
 
 def ensure_safe_source_file(root: pathlib.Path, source_rel: str) -> pathlib.Path:
     """Return a regular in-repository source path, refusing any symlink."""
+    root_resolved = root.resolve()
     relative = pathlib.PurePosixPath(source_rel)
-    current = root
-    for part in relative.parts:
-        current = current / part
-        if current.is_symlink():
-            raise SystemExit(
-                f"Refusing to stage source symlink: {relative.as_posix()}"
-            )
-    source = root / source_rel
+    symlink_rel = find_symlink_component(root_resolved, relative)
+    if symlink_rel is not None:
+        raise SystemExit(f"Refusing to stage source symlink: {symlink_rel}")
+    source = root_resolved / source_rel
     if not source.is_file():
         return source
     resolved = source.resolve()
-    root_resolved = root.resolve()
     if resolved != source or root_resolved not in resolved.parents:
         raise SystemExit(
             f"Refusing to stage source outside repository: {relative.as_posix()}"
@@ -736,10 +776,11 @@ def main() -> int:
         manifest_path = validate_digest_manifest(
             pathlib.Path(args.digest_manifest), root=root, output=output
         )
-    generated_dir = pathlib.Path(args.generated_dir)
-    if not generated_dir.is_absolute():
-        generated_dir = root / generated_dir
-    generated_dir = generated_dir.resolve()
+    generated_dir, _ = validate_safe_destination(
+        pathlib.Path(args.generated_dir),
+        root=root,
+        label="DOCS.5 generated-output directory",
+    )
 
     if args.base_path is not None:
         base_path = normalize_base_path(args.base_path)

@@ -30,7 +30,9 @@ sources. For each build it:
 - follows local links from staged Markdown to include referenced files outside
   those trees (for example scripts, tests, deployment manifests, and workflow
   files needed by existing source links) without modifying their repository
-  paths, and fails closed if staging encounters a symlinked source path;
+  paths, and fails closed if lexical staging path inspection encounters a
+  symlinked source path or component (including linked file/directory symlink
+  targets);
 - generates temporary, clearly marked directory index pages for collection
   directories that are linked and have neither `README.md` nor `index.md`;
 - rewrites only the staged copy's mapped/re-based links and directory-form
@@ -44,15 +46,17 @@ sources. For each build it:
   normal page processing.
 
 Build output goes under `target/` by default and is not committed. The build
-script refuses symlinked output/manifest paths, refuses output or digest
-manifest paths outside the repository `target/` tree or an explicitly safe
-temporary directory, refuses digest manifests inside the output site, and
-refuses to delete non-empty external temporary directories. Only
-repository-`target/` outputs are replaced recursively; an existing empty
-external temporary output directory may be removed before the build. Digest
-manifests must also be regular files under an allowed location and cannot
-overwrite repository sources. No accepted ADR, SPEC, contract, compatibility
-manifest, or claim record is rewritten or moved.
+script refuses symlinked output, digest-manifest, and DOCS.5 generated-output
+paths (including any symlinked path component), and refuses any path inside
+the repository tree that is outside `target/` even when `TMPDIR` points into
+the checkout. Output and digest-manifest paths outside `target/` are accepted
+only under an explicitly safe temporary directory; digest manifests inside the
+output site are refused, and non-empty external temporary output directories
+are refused rather than deleted. Only repository-`target/` outputs are
+replaced recursively; an existing empty external temporary output directory may
+be removed before the build. Digest manifests must also be regular files under
+an allowed location and cannot overwrite repository sources. No accepted ADR,
+SPEC, contract, compatibility manifest, or claim record is rewritten or moved.
 
 ## Persona navigation and authority legend
 
@@ -96,7 +100,8 @@ Existing diagrams stay local SVG files. Mermaid is not enabled, so no Mermaid
 runtime or remote CDN asset is requested. Bundled MkDocs Material JavaScript
 contains dormant Mermaid CDN fallback strings that are not loaded for this
 site; the built-site checker scans generated HTML/CSS (including inline
-styles) for remote resource-loading references and does not treat dormant
+`<style>`/`style=` CSS and `url(...)`/`@import` references) for remote or
+escaping resource-loading references and does not treat dormant
 JavaScript fallback strings as enabled features. If a later issue enables
 Mermaid, it must vendor/pin the runtime assets offline and extend the
 built-site checker to guard the emitted JavaScript/runtime references before
@@ -148,6 +153,9 @@ built site:
 - no remote resource-loading references appear in generated HTML/CSS, no
   analytics/remote-font URLs are configured, all required assets are local, and
   the built-in offline search index (`search/search_index.json`) is present;
+  CSS `url(...)` and `@import` references in stylesheets, inline `<style>`
+  blocks, and `style=` attributes are resolved against the containing
+  stylesheet or page and must remain local and inside the site root;
 - the a11y/mobile smoke checks find a page language, responsive viewport meta,
   a working skip link and focus styling, main/header/navigation landmarks,
   a page heading, image alt attributes, responsive navigation toggle and CSS
@@ -159,9 +167,10 @@ built site:
 
 The checker has a `--self-test` with negative fixtures for a seeded broken
 link, broken anchor, missing alt/skip-link/landmark/viewport, insufficient
-contrast, remote resource/CSS URL, CSS `@import`/URL root escape, and missing
-persona journey link. `tests/docs-site.sh` also seeds a broken link into a real
-built site and proves the live checker fails.
+contrast, remote resource/CSS URL, CSS `@import`/URL root escape (including
+quoted-whitespace imports), remote or escaping inline `<style>`/`style=`
+references, and missing persona journey link. `tests/docs-site.sh` also seeds a
+broken link into a real built site and proves the live checker fails.
 
 Source Markdown checking remains
 [`scripts/check-markdown-links.py`](../../scripts/check-markdown-links.py); it
@@ -181,16 +190,20 @@ bash tests/docs-site.sh
 ```
 
 That test runs the build/link/a11y/determinism/base-path/DOCS.5-hook checks
-and negative tests, including refusal of unsafe output/manifest paths,
-symlinked outputs, non-empty external output directories, and source symlinks.
-The job also runs the existing source Markdown link checker and test-script
-classification self-tests/live checks; the existing rust job likewise keeps
-them mandatory. `tests/ci-workflow.sh` structurally guards the exact ordered
-`docs-site` step set, pinned checkout action, read-only workflow permissions,
-and absence of publish/upload steps or extra step keys. Any failure in build,
-link, a11y/mobile, or unclassified script/test fails CI. The job produces the
-built static site under `target/` for validation only; it does not upload,
-deploy, or publish the site.
+and negative tests, including refusal of unsafe output/manifest paths, paths
+in repository sources even when `TMPDIR` overlaps the checkout, symlinked
+outputs/generated directories, non-empty external output directories,
+symlinked linked-source targets, and source symlinks. The job also runs the
+existing source Markdown link checker and test-script classification
+self-tests/live checks; the existing rust job likewise keeps them mandatory.
+`tests/ci-workflow.sh` structurally guards the exact ordered `docs-site` step
+set, pinned checkout action, read-only workflow permissions, read-only
+permissions (without `pages`/`id-token`) on every job, and absence of Pages
+upload/deploy/publish actions or steps outside the exact `docs-site` job and
+absence of extra step keys. Any failure in build, link, a11y/mobile, or
+unclassified script/test fails CI. The job produces the built static site
+under `target/` for validation only; it does not upload, deploy, or publish
+the site.
 
 ## DOCS.5 generated-output staging hook
 
@@ -198,7 +211,9 @@ DOCS.1 does not generate `/docs-index.json`, `/llms.txt`, or
 `/llms-full.txt`. It provides only a deterministic pre-publication hook:
 
 - DOCS.5 generators write allowlisted outputs to a staging directory
-  (default `target/docs-generated/` or an explicit `--generated-dir`).
+  (default `target/docs-generated/` or an explicit `--generated-dir`); the
+  generated directory itself must be under repository `target/` or a safe
+  temporary directory and must not traverse a symlinked path component.
 - `build-site.py` accepts only regular files named `docs-index.json`,
   `llms.txt`, or `llms-full.txt` (no symlinks or unexpected names) and copies
   them byte-for-byte to the static-site root after the MkDocs build.

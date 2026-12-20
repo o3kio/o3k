@@ -9,8 +9,23 @@ PYTHON_BIN="${O3K_DOCS_PYTHON:-python3}"
 TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/o3k-docs-site-test.XXXXXX")
 SOURCE_SYMLINK_PROBE="docs/DOCS1_SYMLINK_PROBE.md"
 SIBLING_VICTIM=""
+PROBE_PATHS=(
+  "$SOURCE_SYMLINK_PROBE"
+  "docs/DOCS1_LINKED_PAGE.md"
+  "docs/DOCS1_EMPTY_OUTPUT_PROBE"
+  "docs/DOCS1_NEW_MANIFEST_PROBE.txt"
+  "scripts/DOCS1_LINKED_FILE_EXT.md"
+  "scripts/DOCS1_LINKED_ALIAS.md"
+  "scripts/DOCS1_LINKED_DIR_EXT"
+  "scripts/DOCS1_LINKED_DIR_ALIAS"
+  "scripts/DOCS1_LINKED_REAL_DIR"
+  "target/docs-site-symlink"
+  "target/docs-site-genlink"
+)
 cleanup() {
-  rm -f "$SOURCE_SYMLINK_PROBE"
+  for path in "${PROBE_PATHS[@]}"; do
+    rm -rf -- "$path"
+  done
   if [[ -n "$SIBLING_VICTIM" ]]; then
     rm -rf "$SIBLING_VICTIM"
   fi
@@ -29,6 +44,7 @@ rm -rf target/docs-site target/docs-site-repro target/docs-site-base \
   target/docs-site-hook target/docs-site-negative-link \
   target/docs-site-negative-a11y target/docs-site-negative-symlink \
   target/docs-site-path-guard target/docs-site-symlink \
+  target/docs-site-temp-overlap target/docs-site-genlink-out \
   target/docs-generated-test target/docs-generated-invalid \
   target/docs-generated-symlink
 rm -f target/docs-site.sha256 target/docs-site-repro.sha256 \
@@ -120,6 +136,34 @@ if [[ -e target/docs-site-hook/llms.txt ]]; then
   fail "DOCS.5 hook copied a symlink"
 fi
 
+# Negative test: the generated-dir path itself must not traverse a symlink.
+mkdir -p "$TMP_DIR/external-generated"
+printf '{"schema":"external-generated"}\n' > "$TMP_DIR/external-generated/docs-index.json"
+ln -s "$TMP_DIR/external-generated" target/docs-site-genlink
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-genlink-out \
+  --generated-dir target/docs-site-genlink >"$TMP_DIR/genlink.log" 2>&1; then
+  fail "DOCS.5 hook accepted a symlinked generated-dir path"
+fi
+grep -q "Refusing DOCS.5 generated-output directory with symlinked path" \
+  "$TMP_DIR/genlink.log" \
+  || fail "symlinked generated-dir refusal did not explain the rejected path"
+if [[ -e target/docs-site-genlink-out/docs-index.json ]]; then
+  fail "DOCS.5 hook copied output from a symlinked generated-dir"
+fi
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-genlink-out \
+  --generated-dir target/docs-site-genlink/nested >"$TMP_DIR/genlink-component.log" 2>&1; then
+  fail "DOCS.5 hook accepted a symlinked generated-dir parent component"
+fi
+grep -q "Refusing DOCS.5 generated-output directory with symlinked path" \
+  "$TMP_DIR/genlink-component.log" \
+  || fail "symlinked generated-dir component refusal did not explain the rejected path"
+if [[ -e target/docs-site-genlink-out/docs-index.json ]]; then
+  fail "DOCS.5 hook copied output through a symlinked generated-dir component"
+fi
+rm -f target/docs-site-genlink
+
 # Negative test: a seeded broken link in a real built site must fail.
 cp -a target/docs-site target/docs-site-negative-link
 "$PYTHON_BIN" - "$ROOT_DIR/target/docs-site-negative-link/index.html" <<'PY'
@@ -176,11 +220,62 @@ if "$PYTHON_BIN" scripts/docs/build-site.py \
   --output "../$(basename "$SIBLING_VICTIM")" >"$TMP_DIR/sibling-victim.log" 2>&1; then
   fail "build-site.py accepted an output path outside target/ and temp dirs"
 fi
-grep -q "Refusing site output outside repository target/ or temporary directory" \
-  "$TMP_DIR/sibling-victim.log" \
+sibling_in_temp=$("$PYTHON_BIN" - "$SIBLING_VICTIM" <<'PY'
+import pathlib
+import sys
+import tempfile
+
+victim = pathlib.Path(sys.argv[1]).resolve()
+temp = pathlib.Path(tempfile.gettempdir()).resolve()
+print("1" if temp in victim.parents else "0")
+PY
+)
+if [[ "$sibling_in_temp" == "1" ]]; then
+  sibling_expected="Refusing to delete non-empty external site output directory"
+else
+  sibling_expected="Refusing site output outside repository target/ or temporary directory"
+fi
+grep -q "$sibling_expected" "$TMP_DIR/sibling-victim.log" \
   || fail "sibling victim output refusal did not explain the rejected path"
 [[ "$(cat "$SIBLING_VICTIM/important.txt")" == "do not delete" ]] \
   || fail "sibling victim path was modified or deleted"
+
+# Negative test: TMPDIR overlapping the repository must not make source paths
+# eligible as temporary output or manifest locations.
+mkdir -p docs/DOCS1_EMPTY_OUTPUT_PROBE
+if TMPDIR="$ROOT_DIR" "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output docs/DOCS1_EMPTY_OUTPUT_PROBE >"$TMP_DIR/temp-overlap-output.log" 2>&1; then
+  fail "build-site.py accepted an empty source directory as output when TMPDIR overlaps repo"
+fi
+grep -q "Refusing site output inside repository tree outside target/" \
+  "$TMP_DIR/temp-overlap-output.log" \
+  || fail "TMPDIR-overlap output refusal did not explain the repository-tree path"
+[[ -d docs/DOCS1_EMPTY_OUTPUT_PROBE ]] \
+  || fail "TMPDIR-overlap refusal removed an existing source directory"
+rmdir docs/DOCS1_EMPTY_OUTPUT_PROBE
+
+if TMPDIR="$ROOT_DIR" "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-temp-overlap \
+  --digest-manifest docs/DOCS1_NEW_MANIFEST_PROBE.txt \
+  >"$TMP_DIR/temp-overlap-manifest.log" 2>&1; then
+  fail "build-site.py wrote a new manifest into repository sources when TMPDIR overlaps repo"
+fi
+grep -q "Refusing digest manifest inside repository tree outside target/" \
+  "$TMP_DIR/temp-overlap-manifest.log" \
+  || fail "TMPDIR-overlap manifest refusal did not explain the repository-tree path"
+if [[ -e docs/DOCS1_NEW_MANIFEST_PROBE.txt ]]; then
+  fail "TMPDIR-overlap refusal created a manifest inside repository sources"
+fi
+
+if TMPDIR="$ROOT_DIR" "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-temp-overlap \
+  --generated-dir docs \
+  >"$TMP_DIR/temp-overlap-generated.log" 2>&1; then
+  fail "build-site.py accepted a generated-dir inside repository sources when TMPDIR overlaps repo"
+fi
+grep -q "Refusing DOCS.5 generated-output directory inside repository tree outside target/" \
+  "$TMP_DIR/temp-overlap-generated.log" \
+  || fail "TMPDIR-overlap generated-dir refusal did not explain the repository-tree path"
 
 # Negative test: digest manifest must not overwrite repository source files.
 readme_before=$(sha256sum README.md | cut -d' ' -f1)
@@ -189,7 +284,7 @@ if "$PYTHON_BIN" scripts/docs/build-site.py \
   --digest-manifest README.md >"$TMP_DIR/readme-manifest.log" 2>&1; then
   fail "build-site.py accepted a source file as the digest manifest"
 fi
-grep -q "Refusing digest manifest outside repository target/ or temporary directory" \
+grep -q "Refusing digest manifest inside repository tree outside target/" \
   "$TMP_DIR/readme-manifest.log" \
   || fail "README digest-manifest refusal did not explain the rejected path"
 readme_after=$(sha256sum README.md | cut -d' ' -f1)
@@ -273,4 +368,69 @@ if grep -Rq "OUTSIDE_REPOSITORY_SECRET_MARKER" target/docs-site-negative-symlink
 fi
 rm -f "$SOURCE_SYMLINK_PROBE"
 
-echo "Documentation site build, deterministic, link, a11y/mobile, base-path, hook, and path/symlink safety tests passed"
+# Negative test: Markdown-linked file and directory symlinks, both external
+# and in-repository aliases, must be refused before dereferencing/staging.
+mkdir -p "$TMP_DIR/linked-external-dir" scripts/DOCS1_LINKED_REAL_DIR
+printf 'OUTSIDE_LINKED_DIR_SECRET_MARKER\n' > "$TMP_DIR/linked-external-dir/leak.md"
+printf 'OUTSIDE_LINKED_FILE_SECRET_MARKER\n' > "$TMP_DIR/linked-external-file.md"
+printf '# linked real\n' > scripts/DOCS1_LINKED_REAL_DIR/real.md
+ln -s "$TMP_DIR/linked-external-file.md" scripts/DOCS1_LINKED_FILE_EXT.md
+ln -s ../README.md scripts/DOCS1_LINKED_ALIAS.md
+ln -s "$TMP_DIR/linked-external-dir" scripts/DOCS1_LINKED_DIR_EXT
+ln -s DOCS1_LINKED_REAL_DIR scripts/DOCS1_LINKED_DIR_ALIAS
+
+check_linked_symlink_rejected() {
+  local label="$1"
+  local destination="$2"
+  local expected="$3"
+  local marker="${4:-}"
+  printf '# linked source symlink probe\n\n[probe](%s)\n' "$destination" \
+    > docs/DOCS1_LINKED_PAGE.md
+  if "$PYTHON_BIN" scripts/docs/build-site.py \
+    --output target/docs-site-negative-symlink \
+    >"$TMP_DIR/linked-${label}.log" 2>&1; then
+    fail "build-site.py accepted linked ${label} source symlink"
+  fi
+  grep -Fq "Refusing to stage source symlink: ${expected}" \
+    "$TMP_DIR/linked-${label}.log" \
+    || fail "linked ${label} symlink refusal did not identify ${expected}"
+  if [[ -n "$marker" ]] && grep -Rq "$marker" target/docs-site-negative-symlink 2>/dev/null; then
+    fail "linked ${label} external content leaked into the built site"
+  fi
+  rm -f docs/DOCS1_LINKED_PAGE.md
+}
+
+check_linked_symlink_rejected \
+  "file-external" \
+  "../scripts/DOCS1_LINKED_FILE_EXT.md" \
+  "scripts/DOCS1_LINKED_FILE_EXT.md" \
+  "OUTSIDE_LINKED_FILE_SECRET_MARKER"
+check_linked_symlink_rejected \
+  "file-inrepo" \
+  "../scripts/DOCS1_LINKED_ALIAS.md" \
+  "scripts/DOCS1_LINKED_ALIAS.md"
+check_linked_symlink_rejected \
+  "dir-external" \
+  "../scripts/DOCS1_LINKED_DIR_EXT/leak.md" \
+  "scripts/DOCS1_LINKED_DIR_EXT" \
+  "OUTSIDE_LINKED_DIR_SECRET_MARKER"
+check_linked_symlink_rejected \
+  "dir-inrepo" \
+  "../scripts/DOCS1_LINKED_DIR_ALIAS/real.md" \
+  "scripts/DOCS1_LINKED_DIR_ALIAS"
+
+# A symlink component remains rejected even when followed by `..` in the
+# lexical link destination.
+printf '# linked source symlink traversal probe\n\n[probe](../scripts/DOCS1_LINKED_DIR_ALIAS/../DOCS1_LINKED_ALIAS.md)\n' \
+  > docs/DOCS1_LINKED_PAGE.md
+if "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-negative-symlink \
+  >"$TMP_DIR/linked-dotdot.log" 2>&1; then
+  fail "build-site.py accepted a linked symlink component followed by .."
+fi
+grep -Fq "Refusing to stage source symlink: scripts/DOCS1_LINKED_DIR_ALIAS" \
+  "$TMP_DIR/linked-dotdot.log" \
+  || fail "linked dotdot symlink refusal did not identify scripts/DOCS1_LINKED_DIR_ALIAS"
+rm -f docs/DOCS1_LINKED_PAGE.md
+
+echo "Documentation site build, deterministic, link, a11y/mobile, base-path, hook, repository-tree, generated-dir, and linked-symlink safety tests passed"
