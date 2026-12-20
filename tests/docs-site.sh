@@ -41,6 +41,7 @@ fail() {
 "$PYTHON_BIN" scripts/docs/check-site.py --self-test
 
 rm -rf target/docs-site target/docs-site-repro target/docs-site-base \
+  target/docs-site-base-encoded target/docs-site-base-encoded-utf8 \
   target/docs-site-hook target/docs-site-negative-link \
   target/docs-site-negative-a11y target/docs-site-negative-symlink \
   target/docs-site-path-guard target/docs-site-symlink \
@@ -48,7 +49,8 @@ rm -rf target/docs-site target/docs-site-repro target/docs-site-base \
   target/docs-generated-test target/docs-generated-invalid \
   target/docs-generated-symlink
 rm -f target/docs-site.sha256 target/docs-site-repro.sha256 \
-  target/docs-site-base.sha256 target/docs-site-hook.sha256
+  target/docs-site-base.sha256 target/docs-site-base-encoded.sha256 \
+  target/docs-site-base-encoded-utf8.sha256 target/docs-site-hook.sha256
 
 # Two clean builds must be byte-for-byte deterministic.
 "$PYTHON_BIN" scripts/docs/build-site.py \
@@ -93,6 +95,26 @@ if grep -RIl 'https://docs.example.invalid/docs-test/' target/docs-site-base >/d
 else
   fail "base-path build did not emit configured site_url/base path"
 fi
+# Percent-encoded base paths are canonicalized consistently for site_url and
+# decoded containment checks against MkDocs-generated links.
+"$PYTHON_BIN" scripts/docs/build-site.py \
+  --base-path /docs%2Dtest/ \
+  --site-origin https://docs.example.invalid \
+  --output target/docs-site-base-encoded \
+  --digest-manifest target/docs-site-base-encoded.sha256
+"$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-base-encoded --base-path /docs%2Dtest/
+grep -RIl 'https://docs.example.invalid/docs-test/' target/docs-site-base-encoded >/dev/null \
+  || fail "percent-encoded base path was not canonicalized in site_url"
+"$PYTHON_BIN" scripts/docs/build-site.py \
+  --base-path /docs/%C3%A9/ \
+  --site-origin https://docs.example.invalid \
+  --output target/docs-site-base-encoded-utf8 \
+  --digest-manifest target/docs-site-base-encoded-utf8.sha256
+"$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-base-encoded-utf8 --base-path /docs/%C3%A9/
+grep -RIl 'https://docs.example.invalid/docs/%C3%A9/' target/docs-site-base-encoded-utf8 >/dev/null \
+  || fail "encoded UTF-8 base path was not preserved in site_url"
 if "$PYTHON_BIN" scripts/docs/build-site.py \
   --base-path /../ \
   --output target/docs-site-base >"$TMP_DIR/invalid-base-path-build.log" 2>&1; then

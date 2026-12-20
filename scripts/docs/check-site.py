@@ -335,14 +335,37 @@ def resolve_local_path(
 
 
 def parse_srcset(raw: str) -> list[str]:
-    if raw.strip().lower().startswith("data:"):
-        return []
+    """Extract every srcset candidate URL, including commas inside data URLs."""
     urls: list[str] = []
-    for candidate in raw.split(","):
-        candidate = candidate.strip()
-        if not candidate:
+    index = 0
+    length = len(raw)
+    while index < length:
+        while index < length and (raw[index].isspace() or raw[index] == ","):
+            index += 1
+        if index >= length:
+            break
+        start = index
+        while index < length and not raw[index].isspace():
+            index += 1
+        url = raw[start:index]
+        if url.endswith(","):
+            url = url.rstrip(",")
+            if url:
+                urls.append(url)
             continue
-        urls.append(candidate.split()[0])
+        if url:
+            urls.append(url)
+        paren_depth = 0
+        while index < length:
+            char = raw[index]
+            if char == "(":
+                paren_depth += 1
+            elif char == ")" and paren_depth:
+                paren_depth -= 1
+            elif char == "," and paren_depth == 0:
+                index += 1
+                break
+            index += 1
     return urls
 
 
@@ -707,9 +730,9 @@ def validate_css_target(
             errors.append(f"{label}: missing local {prefix} @import target: {url}")
 
 
-def collect_css_custom_property_values(text: str) -> dict[str, str]:
-    """Collect raw CSS custom-property declaration values fail-closed."""
-    properties: dict[str, str] = {}
+def collect_css_custom_property_values(text: str) -> dict[str, list[str]]:
+    """Collect every raw CSS custom-property declaration value fail-closed."""
+    properties: dict[str, list[str]] = {}
     index = 0
     length = len(text)
     while index < length:
@@ -778,11 +801,22 @@ def collect_css_custom_property_values(text: str) -> dict[str, str]:
                     ):
                         break
                     cursor += 1
-                properties[name] = text[value_start:cursor]
+                properties.setdefault(name, []).append(text[value_start:cursor])
                 index = max(cursor + 1, ident_end)
                 continue
         index = max(ident_end, index + 1)
     return properties
+
+
+def merge_css_custom_properties(
+    definitions: dict[str, list[tuple[str, pathlib.Path]]],
+    text: str,
+    base_dir: pathlib.Path,
+) -> None:
+    for name, values in collect_css_custom_property_values(text).items():
+        bucket = definitions.setdefault(name, [])
+        for value in values:
+            bucket.append((value, base_dir))
 
 
 def validate_css_references(
@@ -795,16 +829,16 @@ def validate_css_references(
     site_resolved: pathlib.Path,
     base_path: str,
     _resource_context: bool = False,
-    _custom_properties: dict[str, str] | None = None,
+    _custom_properties: dict[str, list[tuple[str, pathlib.Path]]] | None = None,
     _active_custom_properties: set[str] | None = None,
     _depth: int = 0,
 ) -> None:
     length = len(text)
-    custom_properties = (
-        collect_css_custom_property_values(text)
-        if _custom_properties is None
-        else _custom_properties
-    )
+    if _custom_properties is None:
+        custom_properties: dict[str, list[tuple[str, pathlib.Path]]] = {}
+        merge_css_custom_properties(custom_properties, text, base_dir)
+    else:
+        custom_properties = _custom_properties
     active_custom_properties = (
         set() if _active_custom_properties is None else _active_custom_properties
     )
@@ -954,39 +988,61 @@ def validate_css_references(
                     )
                     index = end
                     continue
-                if (
-                    lowered == "var"
-                    and resource_strings
-                    and _depth < 8
-                ):
+                if lowered == "var" and resource_strings:
                     var_index, malformed_var_comment = skip_css_ws_comments(
                         text, ident_end + 1
                     )
-                    if not malformed_var_comment:
+                    if malformed_var_comment:
+                        errors.append(
+                            f"{label}: malformed CSS var(...) in {prefix} resource context"
+                        )
+                    else:
                         var_name, _var_end, var_valid = read_css_ident(
                             text, var_index
                         )
-                        if var_valid and var_name.startswith("--"):
-                            custom_value = custom_properties.get(var_name)
-                            if (
-                                custom_value is not None
-                                and var_name not in active_custom_properties
-                            ):
+                        if not var_valid or not var_name.startswith("--"):
+                            errors.append(
+                                f"{label}: malformed CSS var(...) in {prefix} resource context"
+                            )
+                        else:
+                            definitions = custom_properties.get(var_name)
+                            if not definitions:
+                                errors.append(
+                                    f"{label}: unresolved CSS custom property var({var_name}) in {prefix} resource context"
+                                )
+                            elif var_name in active_custom_properties:
+                                errors.append(
+                                    f"{label}: cyclic CSS custom property var({var_name}) in {prefix} resource context"
+                                )
+                            elif _depth >= 64:
+                                errors.append(
+                                    f"{label}: CSS custom property nesting limit exceeded resolving var({var_name}) in {prefix} resource context"
+                                )
+                            else:
                                 active_custom_properties.add(var_name)
                                 try:
-                                    validate_css_references(
-                                        errors,
-                                        label=label,
-                                        prefix=prefix,
-                                        text=custom_value,
-                                        base_dir=base_dir,
-                                        site_resolved=site_resolved,
-                                        base_path=base_path,
-                                        _resource_context=True,
-                                        _custom_properties=custom_properties,
-                                        _active_custom_properties=active_custom_properties,
-                                        _depth=_depth + 1,
-                                    )
+                                    for (
+                                        custom_value,
+                                        definition_base_dir,
+                                    ) in definitions:
+                                        if not custom_value.strip():
+                                            errors.append(
+                                                f"{label}: empty CSS custom property var({var_name}) in {prefix} resource context"
+                                            )
+                                            continue
+                                        validate_css_references(
+                                            errors,
+                                            label=label,
+                                            prefix=prefix,
+                                            text=custom_value,
+                                            base_dir=definition_base_dir,
+                                            site_resolved=site_resolved,
+                                            base_path=base_path,
+                                            _resource_context=True,
+                                            _custom_properties=custom_properties,
+                                            _active_custom_properties=active_custom_properties,
+                                            _depth=_depth + 1,
+                                        )
                                 finally:
                                     active_custom_properties.remove(var_name)
                 child_resource_strings = (
@@ -1027,13 +1083,28 @@ def check_css(
     css_parts: list[str] = []
     site_resolved = site_root.resolve()
     css_files = sorted(site_root.rglob("*.css"), key=lambda p: p.relative_to(site_root).as_posix())
+    custom_properties: dict[str, list[tuple[str, pathlib.Path]]] = {}
+    css_texts: list[tuple[pathlib.Path, str]] = []
     for css_file in css_files:
         rel = css_file.relative_to(site_root).as_posix()
         text = css_file.read_text(encoding="utf-8", errors="replace")
         css_parts.append(text)
+        css_texts.append((css_file, text))
+        merge_css_custom_properties(custom_properties, text, css_file.parent)
         for host in FORBIDDEN_REMOTE_HOSTS:
             if host in text.lower():
                 errors.append(f"{rel}: forbidden remote/SaaS host '{host}' in CSS")
+    for page in pages:
+        if page.style_text:
+            merge_css_custom_properties(
+                custom_properties, page.style_text, page.path.parent
+            )
+        for style_attr in page.inline_style_attrs:
+            merge_css_custom_properties(
+                custom_properties, style_attr, page.path.parent
+            )
+    for css_file, text in css_texts:
+        rel = css_file.relative_to(site_root).as_posix()
         validate_css_references(
             errors,
             label=rel,
@@ -1042,6 +1113,7 @@ def check_css(
             base_dir=css_file.parent,
             site_resolved=site_resolved,
             base_path=base_path,
+            _custom_properties=custom_properties,
         )
     for page in pages:
         if page.style_text:
@@ -1056,6 +1128,7 @@ def check_css(
                 base_dir=page.path.parent,
                 site_resolved=site_resolved,
                 base_path=base_path,
+                _custom_properties=custom_properties,
             )
         for style_attr in page.inline_style_attrs:
             for host in FORBIDDEN_REMOTE_HOSTS:
@@ -1071,6 +1144,7 @@ def check_css(
                 base_dir=page.path.parent,
                 site_resolved=site_resolved,
                 base_path=base_path,
+                _custom_properties=custom_properties,
             )
     combined = "\n".join(css_parts)
     if not css_files:
@@ -1482,12 +1556,31 @@ def run_self_test() -> int:
         replace_in(
             root_relative_valid / index,
             "</main>",
-            '<div style="background:url(\'/assets/pixel.svg\')"></div></main>',
+            '<div style="background:url(\'/assets/pixel.svg\')"></div>'
+            '<img src="assets/pixel.svg" '
+            'srcset="DATA:image/png;base64,AAAA 1x, assets/pixel.svg 2x" '
+            'alt="mixed srcset"></main>',
         )
         errors = collect_errors(root_relative_valid)
         if errors:
             raise AssertionError(
                 f"root-relative local CSS references unexpectedly failed: {errors[:5]}"
+            )
+
+        cross_file_valid = pathlib.Path(tmp) / "cross-file-valid"
+        shutil.copytree(base, cross_file_valid)
+        (cross_file_valid / "assets/main.css").open("a", encoding="utf-8").write(
+            '\n:root { --cross-file-asset: "pixel.svg"; }\n'
+        )
+        replace_in(
+            cross_file_valid / index,
+            "</main>",
+            '<div style="background-image: image-set(var(--cross-file-asset) 1x)"></div></main>',
+        )
+        errors = collect_errors(cross_file_valid)
+        if errors:
+            raise AssertionError(
+                f"cross-file local CSS custom-property reference unexpectedly failed: {errors[:5]}"
             )
 
         base_path_valid = pathlib.Path(tmp) / "base-path-valid"
@@ -1515,6 +1608,27 @@ def run_self_test() -> int:
         if errors:
             raise AssertionError(
                 f"base-path root-relative CSS/HTML references unexpectedly failed: {errors[:5]}"
+            )
+        errors = collect_errors(base_path_valid, "/docs%2Dtest/")
+        if errors:
+            raise AssertionError(
+                f"percent-encoded base-path containment unexpectedly failed: {errors[:5]}"
+            )
+
+        encoded_utf8_base = pathlib.Path(tmp) / "base-path-encoded-utf8"
+        shutil.copytree(base, encoded_utf8_base)
+        (encoded_utf8_base / "assets/main.css").open("a", encoding="utf-8").write(
+            '\n.encoded-utf8 { background: url("/docs/%C3%A9/assets/pixel.svg"); }\n'
+        )
+        replace_in(
+            encoded_utf8_base / index,
+            "</main>",
+            '<img src="/docs/%C3%A9/assets/pixel.svg" alt="encoded utf8 base"></main>',
+        )
+        errors = collect_errors(encoded_utf8_base, "/docs/%C3%A9/")
+        if errors:
+            raise AssertionError(
+                f"encoded UTF-8 base-path containment unexpectedly failed: {errors[:5]}"
             )
 
         base_path_outside = pathlib.Path(tmp) / "base-path-outside"
@@ -1831,6 +1945,32 @@ def run_self_test() -> int:
                 '\n.x { background-image: cross-fade(image("https://example.com/nested.png") 50%, url(pixel.svg) 50%); }\n',
                 "remote CSS resource",
             ),
+            (
+                "css-custom-property-duplicate-selector-remote",
+                '\n.a { --asset: "https://example.com/x.png"; background-image: image-set(var(--asset) 1x); }\n'
+                '.b { --asset: "pixel.svg"; }\n',
+                "remote CSS resource",
+            ),
+            (
+                "css-custom-property-long-chain-remote",
+                '\n.chain { --a0: var(--a1); --a1: var(--a2); --a2: var(--a3); '
+                '--a3: var(--a4); --a4: var(--a5); --a5: var(--a6); '
+                '--a6: var(--a7); --a7: var(--a8); --a8: var(--a9); '
+                '--a9: "https://example.com/x.png"; '
+                'background-image: image-set(var(--a0) 1x); }\n',
+                "remote CSS resource",
+            ),
+            (
+                "css-custom-property-cycle",
+                '\n.cycle { --a: var(--b); --b: var(--a); '
+                'background-image: image-set(var(--a) 1x); }\n',
+                "cyclic CSS custom property",
+            ),
+            (
+                "css-custom-property-unresolved",
+                '\n.missing { background-image: image-set(var(--missing) 1x); }\n',
+                "unresolved CSS custom property",
+            ),
         ):
             assert_mutation_fails(
                 label,
@@ -1838,6 +1978,46 @@ def run_self_test() -> int:
                     "a", encoding="utf-8"
                 ).write(snippet),
                 expected,
+            )
+        assert_mutation_fails(
+            "cross-file-custom-property-inline-style-remote",
+            lambda root: (
+                (root / "assets/main.css").open("a", encoding="utf-8").write(
+                    '\n:root { --asset: "https://example.com/x.png"; }\n'
+                ),
+                replace_in(
+                    root / index,
+                    "</main>",
+                    '<div style="background-image: image-set(var(--asset) 1x)"></div></main>',
+                ),
+            ),
+            "remote style-attribute resource",
+        )
+        assert_mutation_fails(
+            "css-custom-property-nesting-limit",
+            lambda root: (root / "assets/main.css").open("a", encoding="utf-8").write(
+                "\n.limit { "
+                + " ".join(
+                    f"--p{index}: var(--p{index + 1});" for index in range(70)
+                )
+                + ' --p70: "https://example.com/x.png"; '
+                "background-image: image-set(var(--p0) 1x); }\n"
+            ),
+            "CSS custom property nesting limit exceeded",
+        )
+        for srcset_label, data_scheme in (
+            ("mixed-srcset-uppercase-data-remote", "DATA:"),
+            ("mixed-srcset-lowercase-data-remote", "data:"),
+        ):
+            assert_mutation_fails(
+                srcset_label,
+                lambda root, data_scheme=data_scheme: replace_in(
+                    root / index,
+                    'src="assets/pixel.svg"',
+                    'src="assets/pixel.svg" srcset="'
+                    f'{data_scheme}image/png;base64,AAAA 1x, https://example.com/x.png 2x"',
+                ),
+                "remote resource reference in <img srcset>",
             )
         assert_mutation_fails(
             "inline-style-image-set-remote",

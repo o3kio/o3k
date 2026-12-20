@@ -46,8 +46,17 @@ def _valid_base_path_segment(segment: str) -> bool:
     return True
 
 
+BASE_PATH_SAFE = "-._~"
+
+
 def normalize_base_path(raw: str) -> str:
-    """Validate and normalize a static-hosting base path to ``/path/`` form."""
+    """Validate and normalize a static-hosting base path to ``/path/`` form.
+
+    Each validated path segment is decoded for canonical validation and then
+    re-encoded with RFC 3986 unreserved characters only, so the returned path is
+    safe to embed in a ``site_url`` while matching decoded URL paths during
+    built-site containment checks.
+    """
     if not isinstance(raw, str):
         raise ValueError("base path must be a string")
     if any(ord(char) < 0x20 or ord(char) == 0x7F for char in raw):
@@ -66,10 +75,33 @@ def normalize_base_path(raw: str) -> str:
     if path.endswith("/"):
         path = path[:-1]
     segments = path[1:].split("/")
+    canonical_segments: list[str] = []
     for segment in segments:
         if not _valid_base_path_segment(segment):
             raise ValueError(f"invalid base path segment: {segment!r}")
-    return "/" + "/".join(segments) + "/"
+        decoded = urllib.parse.unquote(segment, errors="strict")
+        canonical_segments.append(
+            urllib.parse.quote(decoded, safe=BASE_PATH_SAFE, encoding="utf-8")
+        )
+    return "/" + "/".join(canonical_segments) + "/"
+
+
+def _decoded_base_path(base_path: str) -> str:
+    if base_path == "/":
+        return "/"
+    if not base_path.startswith("/") or not base_path.endswith("/"):
+        raise ValueError("base path must be normalized before resolution")
+    segments = base_path[1:-1].split("/")
+    decoded_segments: list[str] = []
+    for segment in segments:
+        if not _valid_base_path_segment(segment):
+            raise ValueError(f"invalid base path segment: {segment!r}")
+        try:
+            decoded = urllib.parse.unquote(segment, errors="strict")
+        except UnicodeDecodeError as error:
+            raise ValueError(f"invalid base path segment: {segment!r}") from error
+        decoded_segments.append(decoded)
+    return "/" + "/".join(decoded_segments) + "/"
 
 
 def root_relative_site_path(decoded_path: str, base_path: str) -> str | None:
@@ -77,16 +109,14 @@ def root_relative_site_path(decoded_path: str, base_path: str) -> str | None:
 
     Returns a site-root-relative path (possibly empty) or ``None`` when the URL
     path is outside the configured base path. ``base_path`` must already be
-    normalized by :func:`normalize_base_path`.
+    normalized by :func:`normalize_base_path`; its percent-encoded segments are
+    decoded before comparison with the already-decoded URL path.
     """
     if not decoded_path.startswith("/"):
         raise ValueError("root-relative URL path must start with '/'")
-    if base_path != "/" and (
-        not base_path.startswith("/") or not base_path.endswith("/")
-    ):
-        raise ValueError("base path must be normalized before resolution")
-    if base_path == "/":
+    decoded_base = _decoded_base_path(base_path)
+    if decoded_base == "/":
         return decoded_path.lstrip("/")
-    if not decoded_path.startswith(base_path):
+    if not decoded_path.startswith(decoded_base):
         return None
-    return decoded_path[len(base_path) :].lstrip("/")
+    return decoded_path[len(decoded_base) :].lstrip("/")

@@ -136,10 +136,11 @@ asset/navigation links so the same static tree is suitable for GitHub Pages or
 another static host at that configured base path. Base paths are validated and
 normalized by the shared build/check helper before use: `.`/`..` segments,
 empty segments, control characters/whitespace, backslashes, query strings, and
-fragments (including percent-encoded traversal) are rejected. Root-relative
-HTML links/resources and CSS URLs must remain inside that configured base path.
-Publishing or deployment is not wired in DOCS.1 and remains a separate reviewed
-step.
+fragments (including percent-encoded traversal) are rejected, while validated
+percent-encoded segments are canonicalized in the site URL and decoded
+consistently for containment checks. Root-relative HTML links/resources and
+CSS URLs must remain inside that configured base path. Publishing or deployment
+is not wired in DOCS.1 and remains a separate reviewed step.
 
 The digest manifest is a sorted `sha256sum`-compatible listing of every built
 file using output-relative paths. The CI test
@@ -161,14 +162,18 @@ built site:
   the built-in offline search index (`search/search_index.json`) is present;
   CSS `url(...)`, `@import`, and resource-bearing function string arguments
   (`image-set`, `-webkit-image-set`, `cross-fade`, `-webkit-cross-fade`,
-  `image`, including nested `var()` fallbacks and custom-property definitions)
-  in stylesheets, inline `<style>` blocks, and `style=` attributes are resolved
-  against the containing stylesheet or page, with root-relative paths resolved
-  against the configured site base path, and must remain local and inside the
-  site root; quoted values, escaped quotes/identifiers, and
-  whitespace/comments in import syntax are parsed fail-closed, including
-  malformed imports or `url(...)` constructs, and the `data:` scheme is handled
-  case-insensitively;
+  `image`) in stylesheets, inline `<style>` blocks, and `style=` attributes are
+  resolved against the containing stylesheet or page, with root-relative paths
+  resolved against the configured site base path, and must remain local and
+  inside the site root. Every `srcset` candidate is checked, including mixed
+  data-URL and remote/local candidates; the `data:` scheme is matched
+  case-insensitively. `var()` references inside resource-bearing functions are
+  resolved fail-closed against all collected custom-property definitions across
+  all stylesheets and inline styles (not selector-flattened), validating every
+  reachable definition; unresolved references, cycles, and excessive nesting are
+  rejected. Quoted values, escaped quotes/identifiers, and whitespace/comments
+  in import syntax are parsed fail-closed, including malformed imports or
+  `url(...)` constructs;
 - the a11y/mobile smoke checks find a page language, responsive viewport meta,
   a working skip link and focus styling, main/header/navigation landmarks,
   a page heading, image alt attributes, responsive navigation toggle and CSS
@@ -184,12 +189,15 @@ contrast, remote resource/CSS URL, CSS `@import`/URL root escape (including
 quoted-whitespace, apostrophe/escaped-quote, escaped-identifier, no-space, and
 comment forms), malformed imports/`url(...)` constructs, remote or escaping
 inline `<style>`/`style=` references, remote/missing-local `image-set`/
-`cross-fade`/nested/custom-property targets, malformed base paths, and missing
-persona journey link; positive self-tests cover root-relative local CSS
-URLs/imports, uppercase/lowercase `data:` URLs, HTML root-relative links inside
-the configured base path, and configured base-path builds.
-`tests/docs-site.sh` also seeds a broken link into a real built site and proves
-the live checker fails.
+`cross-fade`/nested/custom-property targets (including cross-file inline use,
+duplicate selectors, chains longer than eight, cycles, unresolved names, and
+nesting limits), mixed `srcset` data/remote candidates, malformed base paths,
+and missing persona journey link; positive self-tests cover root-relative local
+CSS URLs/imports, uppercase/lowercase `data:` URLs, HTML root-relative links
+inside the configured base path, cross-file local custom properties, mixed
+`srcset` data/local candidates, percent-encoded base paths, and configured
+base-path builds. `tests/docs-site.sh` also seeds a broken link into a real
+built site and proves the live checker fails.
 
 Source Markdown checking remains
 [`scripts/check-markdown-links.py`](../../scripts/check-markdown-links.py); it
