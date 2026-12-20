@@ -16,7 +16,9 @@ Python standard library. It checks:
   landing, authority pointers, specification index, and the required persona
   labels/authority legend are present;
 - the concepts pages and reviewer/use-O3K journeys provide bounded links to
-  authority, governed claim state, and compatibility/contract boundaries.
+  authority, governed claim state, and compatibility/contract boundaries;
+  home/journey/concept content assertions are scoped to the built `<article>`
+  element so global theme navigation cannot satisfy them.
 
 Usage:
     python3 scripts/docs/check-site.py --site target/docs-site [--base-path /]
@@ -200,6 +202,8 @@ class Page:
     roles: set[str]
     anchors_list: list[Anchor]
     links: list[LinkRef]
+    content_links: list[LinkRef]
+    content_text: str
     resources: list[ResourceRef]
     images: list[dict[str, str]]
     h1_count: int
@@ -224,6 +228,9 @@ class PageParser(html.parser.HTMLParser):
         self.roles: set[str] = set()
         self.anchors_list: list[Anchor] = []
         self.links: list[LinkRef] = []
+        self.content_links: list[LinkRef] = []
+        self.article_depth = 0
+        self.content_text_parts: list[str] = []
         self.resources: list[ResourceRef] = []
         self.images: list[dict[str, str]] = []
         self.h1_count = 0
@@ -261,6 +268,8 @@ class PageParser(html.parser.HTMLParser):
                 continue
             attrs_map[lowered_key] = value if value is not None else ""
         self.tag_names.add(tag)
+        if tag == "article" and not self_closing:
+            self.article_depth += 1
         for svg_attr in SVG_URL_ATTRS:
             if svg_attr in attrs_map and attrs_map[svg_attr].strip():
                 self.svg_url_attrs.append(
@@ -313,8 +322,11 @@ class PageParser(html.parser.HTMLParser):
             if not self_closing:
                 self.open_anchors.append(anchor)
         if tag in {"a", "area"} and attrs_map.get("href") is not None:
+            link_ref = LinkRef(tag, "href", attrs_map["href"])
             if tag != "a":
-                self.links.append(LinkRef(tag, "href", attrs_map["href"]))
+                self.links.append(link_ref)
+            if self.article_depth > 0:
+                self.content_links.append(link_ref)
         if tag == "link":
             rel_tokens = set(attrs_map.get("rel", "").lower().split())
             href = attrs_map.get("href")
@@ -328,6 +340,8 @@ class PageParser(html.parser.HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         tag = tag.lower()
+        if tag == "article" and self.article_depth > 0:
+            self.article_depth -= 1
         if tag == "title":
             self.in_title = False
         if tag == "style":
@@ -337,6 +351,8 @@ class PageParser(html.parser.HTMLParser):
 
     def handle_data(self, data: str) -> None:
         self.text_parts.append(data)
+        if self.article_depth > 0:
+            self.content_text_parts.append(data)
         if self.in_title:
             self.title_parts.append(data)
         if self.in_style:
@@ -365,6 +381,8 @@ def parse_page(site_root: pathlib.Path, path: pathlib.Path) -> Page:
         roles=parser.roles,
         anchors_list=parser.anchors_list,
         links=links,
+        content_links=parser.content_links,
+        content_text=" ".join(parser.content_text_parts),
         resources=parser.resources,
         images=parser.images,
         h1_count=parser.h1_count,
@@ -1480,9 +1498,10 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
         errors.append("built site missing home index.html")
         return errors
 
-    def resolved_targets(page: Page) -> set[str]:
+    def resolved_content_targets(page: Page) -> set[str]:
+        """Resolve links from article content only, excluding global navigation."""
         targets: set[str] = set()
-        for link in page.links:
+        for link in page.content_links:
             value = link.value.strip()
             if not value or value.startswith("#") or is_external_link(value):
                 continue
@@ -1494,7 +1513,7 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
             targets.add(target.relative_to(site_root).as_posix())
         return targets
 
-    home_targets = resolved_targets(home)
+    home_targets = resolved_content_targets(home)
     for journey in sorted(REQUIRED_JOURNEYS):
         if journey not in home_targets:
             errors.append(f"site home missing persona journey link to {journey}")
@@ -1509,7 +1528,7 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
         )
     if SPEC_INDEX_TARGET not in home_targets:
         errors.append(f"site home missing specification index link to {SPEC_INDEX_TARGET}")
-    home_text = re.sub(r"\s+", " ", home.text).lower()
+    home_text = re.sub(r"\s+", " ", home.content_text).lower()
     for marker in REQUIRED_PERSONAS:
         if marker not in home_text:
             errors.append(f"site home missing persona label '{marker}'")
@@ -1521,7 +1540,7 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
         if journey_page is None:
             errors.append(f"missing persona journey page {journey_rel}")
             continue
-        journey_targets = resolved_targets(journey_page)
+        journey_targets = resolved_content_targets(journey_page)
         if not journey_targets.intersection(AUTHORITY_TARGETS):
             errors.append(
                 f"persona journey {journey_rel} does not link AGENTS.md or docs/NORMATIVE_SOURCES.md"
@@ -1561,7 +1580,7 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
         if concept_page is None:
             errors.append(f"missing concepts/architecture page {concept_rel}")
             continue
-        concept_targets = resolved_targets(concept_page)
+        concept_targets = resolved_content_targets(concept_page)
         if concept_rel == CONCEPTS_LANDING_TARGET:
             if not concept_targets.intersection(AUTHORITY_TARGETS):
                 errors.append(
@@ -1643,8 +1662,25 @@ def write_fixture(root: pathlib.Path) -> None:
         "docs/concepts/cloud-kernel-reuse-invariants/index.html": "Cloud Kernel reuse invariants",
     }
 
+    nav_targets = [
+        ("index.html", "Home"),
+        *[(rel, title) for rel, title in journey_pages.items()],
+        *[(rel, title) for rel, title in concept_pages.items()],
+        ("docs/specs/", "Specification collection"),
+        ("docs/contracts/", "Contract governance"),
+        ("docs/compatibility/", "Compatibility profiles"),
+        ("docs/adr/", "ADR index"),
+        ("AGENTS/", "Agent contract"),
+        ("docs/NORMATIVE_SOURCES/", "Normative source ownership"),
+        ("docs/", "Repository documentation map"),
+    ]
+
     def page_html(title: str, content: str, depth: int, rel_prefix: str) -> str:
         prefix = "../" * depth
+        nav_html = "".join(
+            f'<a href="{prefix}{target}">{label}</a>'
+            for target, label in nav_targets
+        )
         return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -1654,10 +1690,10 @@ def write_fixture(root: pathlib.Path) -> None:
 </head>
 <body>
 <a class="md-skip" href="#main">Skip to content</a>
-<header><nav class="md-nav" aria-label="Primary"><a href="{prefix}index.html">Home</a></nav></header>
+<header><nav class="md-nav" aria-label="Primary">{nav_html}</nav></header>
 <input type="checkbox" id="__drawer" class="md-toggle" aria-label="Toggle navigation">
 <label for="__drawer">Menu</label>
-<main id="main"><h1>{title}</h1>{content}</main>
+<main id="main"><article class="md-content__inner md-typeset"><h1>{title}</h1>{content}</article></main>
 <footer><p>Non-normative projection.</p></footer>
 </body>
 </html>
@@ -1738,6 +1774,7 @@ def write_fixture(root: pathlib.Path) -> None:
         "AGENTS/index.html": "AGENTS",
         "docs/NORMATIVE_SOURCES/index.html": "NORMATIVE_SOURCES",
         "docs/index.html": "README",
+        "docs/adr/index.html": "ADR index",
         "docs/specs/index.html": "Specification collection index",
         "docs/contracts/index.html": "Contract governance",
         "docs/compatibility/index.html": "Compatibility profiles",
@@ -1786,6 +1823,19 @@ def run_self_test() -> int:
             text = path.read_text(encoding="utf-8")
             assert old in text, (path, old)
             path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+        def replace_in_article(path: pathlib.Path, old: str, new: str) -> None:
+            text = path.read_text(encoding="utf-8")
+            assert "<article" in text, (path, "<article>")
+            assert "</article>" in text, (path, "</article>")
+            start = text.index("<article")
+            end = text.index("</article>", start)
+            article = text[start:end]
+            assert old in article, (path, old)
+            path.write_text(
+                text[:start] + article.replace(old, new, 1) + text[end:],
+                encoding="utf-8",
+            )
 
         root_relative_valid = pathlib.Path(tmp) / "root-relative-valid"
         shutil.copytree(base, root_relative_valid)
@@ -2032,7 +2082,7 @@ def run_self_test() -> int:
         )
         assert_mutation_fails(
             "missing-journey-link",
-            lambda root: replace_in(
+            lambda root: replace_in_article(
                 root / index,
                 'href="docs/documentation/journeys/operate/index.html"',
                 'href="docs/documentation/journeys/contribute/index.html"',
@@ -2041,14 +2091,14 @@ def run_self_test() -> int:
         )
         assert_mutation_fails(
             "missing-concepts-home-link",
-            lambda root: replace_in(
+            lambda root: replace_in_article(
                 root / index, 'href="docs/concepts/"', 'href="docs/"'
             ),
             "site home missing concepts/architecture journey link",
         )
         assert_mutation_fails(
             "missing-spec-index-home-link",
-            lambda root: replace_in(
+            lambda root: replace_in_article(
                 root / index, 'href="docs/specs/"', 'href="docs/"'
             ),
             "site home missing specification index link",
@@ -2062,7 +2112,7 @@ def run_self_test() -> int:
         )
         assert_mutation_fails(
             "missing-reviewer-claim-state",
-            lambda root: replace_in(
+            lambda root: replace_in_article(
                 root / "docs/documentation/journeys/review/index.html",
                 'href="../../../../docs/status/current-state.yaml"',
                 'href="../../../../compatibility/product-profiles.yaml"',
@@ -2070,8 +2120,26 @@ def run_self_test() -> int:
             "reviewer journey missing governed claim-state link",
         )
         assert_mutation_fails(
+            "missing-reviewer-spec-index",
+            lambda root: replace_in_article(
+                root / "docs/documentation/journeys/review/index.html",
+                'href="../../../../docs/specs/"',
+                'href="../../../../AGENTS/"',
+            ),
+            "reviewer journey missing specification index link",
+        )
+        assert_mutation_fails(
+            "missing-reviewer-concepts-landing",
+            lambda root: replace_in_article(
+                root / "docs/documentation/journeys/review/index.html",
+                'href="../../../../docs/concepts/"',
+                'href="../../../../AGENTS/"',
+            ),
+            "reviewer journey missing concepts landing link",
+        )
+        assert_mutation_fails(
             "missing-use-o3k-review-fallback",
-            lambda root: replace_in(
+            lambda root: replace_in_article(
                 root / "docs/documentation/journeys/use-o3k/index.html",
                 'href="../../../../docs/documentation/journeys/review/"',
                 'href="../../../../AGENTS/"',
@@ -2080,7 +2148,7 @@ def run_self_test() -> int:
         )
         assert_mutation_fails(
             "missing-use-o3k-compat-target",
-            lambda root: replace_in(
+            lambda root: replace_in_article(
                 root / "docs/documentation/journeys/use-o3k/index.html",
                 'href="../../../../compatibility/openstack-targets.yaml"',
                 'href="../../../../docs/compatibility/"',
@@ -2089,7 +2157,7 @@ def run_self_test() -> int:
         )
         assert_mutation_fails(
             "concepts-page-without-authority",
-            lambda root: replace_in(
+            lambda root: replace_in_article(
                 root / "docs/concepts/cloud-os-and-cloud-kernel/index.html",
                 'href="../../../docs/NORMATIVE_SOURCES/"',
                 'href="../../../docs/concepts/"',
@@ -2098,14 +2166,14 @@ def run_self_test() -> int:
         )
         assert_mutation_fails(
             "missing-persona-label",
-            lambda root: replace_in(
+            lambda root: replace_in_article(
                 root / index, "Deployer / SRE", "Deployers"
             ),
             "missing persona label",
         )
         assert_mutation_fails(
             "missing-authority-pointer",
-            lambda root: replace_in(
+            lambda root: replace_in_article(
                 root / index, 'href="AGENTS/"', 'href="docs/NORMATIVE_SOURCES/"'
             ),
             "missing authority pointer",

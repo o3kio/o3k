@@ -140,8 +140,10 @@ governed claim state.
   in `AGENTS.md`) and [`docs/PROVENANCE.md`](PROVENANCE.md) from its authority
   map. This map links both for discoverability, but no authority relationship
   has been silently changed. A reviewer-confirmed wording amendment to
-  `docs/NORMATIVE_SOURCES.md` remains an explicit follow-up coordinated with
-  issue [#1355](https://github.com/o3kio/o3k/issues/1355).
+  `docs/NORMATIVE_SOURCES.md` remains an explicit follow-up owned by
+  [DOCS.6 / issue #1392](https://github.com/o3kio/o3k/issues/1392), which owns
+  final documentation convergence and consistency of that authority map; it is
+  not part of this discoverability-only fix.
 - **Missing specification status metadata (D8):**
   [`SPEC-0040`](specs/SPEC-0040-native-resource-action-schemas.md) and
   [`SPEC-0043`](specs/SPEC-0043-native-quota-v1.md) lack a declared `Status:`

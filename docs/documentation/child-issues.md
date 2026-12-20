@@ -126,7 +126,8 @@ generated LLM/reference output (DOCS.5), moving archive/plan/historical files
 
 **Depends on:** DOCS.0 baseline; DOCS.1 site scaffold/nav interface (content
 work may start after DOCS.0, merge after DOCS.1). Coordinate claims with #433
-and coordinate #1355 for `docs/NORMATIVE_SOURCES.md` edits.
+and file contention with #1355 for `docs/NORMATIVE_SOURCES.md` edits; DOCS.6
+(#1392) owns the reviewer-confirmed authority-map follow-up.
 
 **Proposed body:**
 

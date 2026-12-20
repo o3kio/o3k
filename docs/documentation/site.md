@@ -219,7 +219,9 @@ built site:
   the Reviewer journey links authority, specification index, concepts, and
   governed claim state (product profiles and current state), and the Use O3K
   journey links the Reviewer fallback, compatibility/contract boundaries, and
-  governed claim state.
+  governed claim state. These home/journey/concept content assertions are
+  scoped to the built `<article>` element, so links in the global theme
+  navigation cannot satisfy them.
 
 The checker has a `--self-test` with negative fixtures for a seeded broken
 link, broken anchor, missing alt/skip-link/landmark/viewport, insufficient
