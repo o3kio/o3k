@@ -42,6 +42,7 @@ fail() {
 
 rm -rf target/docs-site target/docs-site-repro target/docs-site-base \
   target/docs-site-base-encoded target/docs-site-base-encoded-utf8 \
+  target/docs-site-base-env-encoded \
   target/docs-site-hook target/docs-site-negative-link \
   target/docs-site-negative-a11y target/docs-site-negative-symlink \
   target/docs-site-path-guard target/docs-site-symlink \
@@ -115,6 +116,16 @@ grep -RIl 'https://docs.example.invalid/docs-test/' target/docs-site-base-encode
   --site target/docs-site-base-encoded-utf8 --base-path /docs/%C3%A9/
 grep -RIl 'https://docs.example.invalid/docs/%C3%A9/' target/docs-site-base-encoded-utf8 >/dev/null \
   || fail "encoded UTF-8 base path was not preserved in site_url"
+O3K_DOCS_SITE_URL='https://docs.example.invalid/docs%2Dtest/' \
+  "$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-base-env-encoded
+"$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-base-env-encoded --base-path /docs%2Dtest/
+grep -RIl --include='*.html' 'https://docs.example.invalid/docs-test/' target/docs-site-base-env-encoded >/dev/null \
+  || fail "environment site URL percent-encoded base path was not canonicalized"
+if grep -RIl --include='*.html' 'https://docs.example.invalid/docs%2Dtest/' target/docs-site-base-env-encoded >/dev/null; then
+  fail "environment site URL emitted uncanonicalized percent-encoded base path"
+fi
 if "$PYTHON_BIN" scripts/docs/build-site.py \
   --base-path /../ \
   --output target/docs-site-base >"$TMP_DIR/invalid-base-path-build.log" 2>&1; then

@@ -155,8 +155,9 @@ Locally, activate the pinned virtual environment or pass
 built site:
 
 - every local `href`/`src` (including directory/index and asset targets) and
-  every local fragment/anchor resolves in the built tree, and root-relative
-  HTML links/resources must stay inside the configured base path;
+  every local fragment/anchor resolves in the built tree, root-relative HTML
+  links/resources must stay inside the configured base path, and duplicate
+  HTML attribute names are rejected fail-closed;
 - no remote resource-loading references appear in generated HTML/CSS, no
   analytics/remote-font URLs are configured, all required assets are local, and
   the built-in offline search index (`search/search_index.json`) is present;
@@ -190,13 +191,15 @@ quoted-whitespace, apostrophe/escaped-quote, escaped-identifier, no-space, and
 comment forms), malformed imports/`url(...)` constructs, remote or escaping
 inline `<style>`/`style=` references, remote/missing-local `image-set`/
 `cross-fade`/nested/custom-property targets (including cross-file inline use,
-duplicate selectors, chains longer than eight, cycles, unresolved names, and
-nesting limits), mixed `srcset` data/remote candidates, malformed base paths,
-and missing persona journey link; positive self-tests cover root-relative local
+duplicate selectors, chains longer than eight, cycles, unresolved names,
+comment-only values, and nesting limits), mixed `srcset` data/remote candidates,
+duplicate HTML attributes (`src`, `srcset`, `href`, `style`, including
+case-insensitive duplicates), malformed base paths, and missing persona journey
+link; positive self-tests cover root-relative local
 CSS URLs/imports, uppercase/lowercase `data:` URLs, HTML root-relative links
-inside the configured base path, cross-file local custom properties, mixed
-`srcset` data/local candidates, percent-encoded base paths, and configured
-base-path builds. `tests/docs-site.sh` also seeds a broken link into a real
+inside the configured base path, cross-file local custom properties,
+comment-delimited token values, mixed `srcset` data/local candidates,
+percent-encoded base paths, and configured base-path builds. `tests/docs-site.sh` also seeds a broken link into a real
 built site and proves the live checker fails.
 
 Source Markdown checking remains

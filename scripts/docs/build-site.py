@@ -784,13 +784,22 @@ def main() -> int:
         else:
             raw_site_url = os.environ.get("O3K_DOCS_SITE_URL")
             if raw_site_url:
-                site_url = raw_site_url
-                parsed = urllib.parse.urlparse(site_url)
+                parsed = urllib.parse.urlparse(raw_site_url)
                 if parsed.query or parsed.fragment:
                     raise ValueError(
                         "site URL must not include a query string or fragment"
                     )
                 base_path = normalize_base_path(parsed.path or "/")
+                site_url = urllib.parse.urlunparse(
+                    (
+                        parsed.scheme,
+                        parsed.netloc,
+                        base_path,
+                        parsed.params,
+                        "",
+                        "",
+                    )
+                )
             else:
                 base_path = "/"
                 site_url = build_site_url(args.site_origin, base_path)

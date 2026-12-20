@@ -136,6 +136,7 @@ class Page:
     tabindex_values: list[str]
     input_ids: set[str]
     label_fors: set[str]
+    parse_errors: list[str]
 
 
 class PageParser(html.parser.HTMLParser):
@@ -160,6 +161,7 @@ class PageParser(html.parser.HTMLParser):
         self.tabindex_values: list[str] = []
         self.input_ids: set[str] = set()
         self.label_fors: set[str] = set()
+        self.parse_errors: list[str] = []
         self.open_anchors: list[Anchor] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -172,7 +174,15 @@ class PageParser(html.parser.HTMLParser):
         self, tag: str, attrs: list[tuple[str, str | None]], *, self_closing: bool
     ) -> None:
         tag = tag.lower()
-        attrs_map = {key.lower(): (value if value is not None else "") for key, value in attrs}
+        attrs_map: dict[str, str] = {}
+        for key, value in attrs:
+            lowered_key = key.lower()
+            if lowered_key in attrs_map:
+                self.parse_errors.append(
+                    f"duplicate HTML attribute '{lowered_key}' on <{tag}>"
+                )
+                continue
+            attrs_map[lowered_key] = value if value is not None else ""
         self.tag_names.add(tag)
         if tag == "html":
             self.html_attrs = attrs_map
@@ -273,6 +283,7 @@ def parse_page(site_root: pathlib.Path, path: pathlib.Path) -> Page:
         tabindex_values=parser.tabindex_values,
         input_ids=parser.input_ids,
         label_fors=parser.label_fors,
+        parse_errors=parser.parse_errors,
     )
 
 
@@ -819,6 +830,26 @@ def merge_css_custom_properties(
             bucket.append((value, base_dir))
 
 
+def css_value_has_tokens(value: str) -> bool:
+    """Return whether a custom-property value has non-whitespace/comment tokens."""
+    index = 0
+    length = len(value)
+    while index < length:
+        char = value[index]
+        if char.isspace():
+            index += 1
+            continue
+        if value.startswith("/*", index):
+            end = value.find("*/", index + 2)
+            if end == -1:
+                # Leave malformed comments to the fail-closed CSS scanner.
+                return True
+            index = end + 2
+            continue
+        return True
+    return False
+
+
 def validate_css_references(
     errors: list[str],
     *,
@@ -1025,7 +1056,7 @@ def validate_css_references(
                                         custom_value,
                                         definition_base_dir,
                                     ) in definitions:
-                                        if not custom_value.strip():
+                                        if not css_value_has_tokens(custom_value):
                                             errors.append(
                                                 f"{label}: empty CSS custom property var({var_name}) in {prefix} resource context"
                                             )
@@ -1208,6 +1239,9 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
     pages = [parse_page(site_root, path) for path in html_files]
     pages_by_rel = {page.rel: page for page in pages}
     errors, _css = check_css(site_root, pages, base_path)
+    for page in pages:
+        for parse_error in page.parse_errors:
+            errors.append(f"{page.rel}: {parse_error}")
     if not (site_root / "search" / "search_index.json").is_file():
         errors.append(
             "built site missing offline search index search/search_index.json"
@@ -1545,6 +1579,8 @@ def run_self_test() -> int:
             'background-image: image-set(var(--img, "pixel.svg") 1x); }\n'
             '\n.local-custom-prop-image-set { --asset: "pixel.svg"; --alias: var(--asset); '
             'background-image: image-set(var(--alias) 1x); }\n'
+            '\n.local-comment-token-image-set { --asset: /* comment */ "pixel.svg"; '
+            'background-image: image-set(var(--asset) 1x); }\n'
             '\n.local-cross-fade { background-image: '
             'cross-fade("pixel.svg" 50%, url(pixel.svg) 50%); }\n'
         )
@@ -1971,6 +2007,11 @@ def run_self_test() -> int:
                 '\n.missing { background-image: image-set(var(--missing) 1x); }\n',
                 "unresolved CSS custom property",
             ),
+            (
+                "css-custom-property-comment-only",
+                '\n.x { --a: /**/; background-image: image-set(var(--a) 1x); }\n',
+                "empty CSS custom property",
+            ),
         ):
             assert_mutation_fails(
                 label,
@@ -2018,6 +2059,69 @@ def run_self_test() -> int:
                     f'{data_scheme}image/png;base64,AAAA 1x, https://example.com/x.png 2x"',
                 ),
                 "remote resource reference in <img srcset>",
+            )
+        duplicate_attribute_mutations = (
+            (
+                "duplicate-src-attribute",
+                lambda root: replace_in(
+                    root / index,
+                    'src="assets/pixel.svg"',
+                    'src="https://example.com/x.png" src="assets/pixel.svg"',
+                ),
+            ),
+            (
+                "duplicate-srcset-attribute",
+                lambda root: replace_in(
+                    root / index,
+                    'src="assets/pixel.svg"',
+                    'src="assets/pixel.svg" '
+                    'srcset="https://example.com/x.png 1x" srcset="assets/pixel.svg 1x"',
+                ),
+            ),
+            (
+                "duplicate-link-href-attribute",
+                lambda root: replace_in(
+                    root / index,
+                    "</head>",
+                    '<link rel="stylesheet" '
+                    'href="https://example.com/x.css" href="assets/main.css"></head>',
+                ),
+            ),
+            (
+                "duplicate-style-attribute-remote-url",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<div style="background: url(https://example.com/x.png)" '
+                    'style="background: url(assets/pixel.svg)"></div></main>',
+                ),
+            ),
+            (
+                "duplicate-style-attribute-custom-property",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    "<div style=\"--asset: 'https://example.com/x.png'; "
+                    "background-image: image-set(var(--asset) 1x)\" "
+                    "style=\"--asset: 'assets/pixel.svg'; "
+                    'background-image: image-set(var(--asset) 1x)"></div></main>',
+                ),
+            ),
+            (
+                "duplicate-style-attribute-case-insensitive",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<div STYLE="background: url(https://example.com/x.png)" '
+                    'style="background: url(assets/pixel.svg)"></div></main>',
+                ),
+            ),
+        )
+        for label, mutation in duplicate_attribute_mutations:
+            assert_mutation_fails(
+                label,
+                mutation,
+                "duplicate HTML attribute",
             )
         assert_mutation_fails(
             "inline-style-image-set-remote",
