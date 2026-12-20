@@ -164,8 +164,11 @@ built site:
   analytics/remote-font URLs are configured, all required assets are local, and
   the built-in offline search index (`search/search_index.json`) is present;
   resource attributes cover `src`/`href`/`srcset`/`imagesrcset`, `poster`,
-  `data`, form `action`/`formaction`, SVG references, and legacy `background`
-  attributes in addition to scripts, stylesheets, media, and frames; CSS
+  `data`, form `action`/`formaction`, SVG `href`/`xlink:href` elements and
+  URL-bearing SVG presentation attributes (`fill`, `stroke`, `filter`,
+  `clip-path`, `mask`, marker, and cursor attributes), and legacy `background`
+  attributes (`body`/`table`/`thead`/`tbody`/`tfoot`/`tr`/`td`/`th`) in
+  addition to scripts, stylesheets, media, and frames; CSS
   `url(...)`, `@import`, and resource-bearing function string arguments
   (`image-set`, `-webkit-image-set`, `cross-fade`, `-webkit-cross-fade`,
   `image`) in stylesheets, inline `<style>` blocks, and `style=` attributes are
@@ -201,11 +204,13 @@ comment-only values, and nesting limits), mixed `srcset` data/remote candidates,
 duplicate HTML attributes (`src`, `srcset`, `href`, `style`, including
 case-insensitive duplicates), mixed canonical/resource `rel` tokens, `<base href>`,
 `<iframe srcdoc>`, meta refresh, `imagesrcset`, form/action surfaces, `ping`,
-malformed base paths, and missing persona journey link; positive self-tests
-cover root-relative local CSS URLs/imports, uppercase/lowercase `data:` URLs,
-HTML root-relative links inside the configured base path, cross-file local
-custom properties, comment-delimited token values, mixed `srcset` data/local
-candidates, percent-encoded base paths, and configured base-path builds.
+legacy `thead`/`tbody`/`tfoot` background attributes, SVG presentation URL
+attributes and gradient/pattern `href` references, malformed base paths, and
+missing persona journey link; positive self-tests cover root-relative local CSS
+URLs/imports, uppercase/lowercase `data:` URLs, HTML root-relative links inside
+the configured base path, cross-file local custom properties, comment-delimited
+token values, mixed `srcset` data/local candidates, fragment/local SVG resource
+references, percent-encoded base paths, and configured base-path builds.
 `tests/docs-site.sh` also seeds a broken link into a real built site and proves
 the live checker fails.
 

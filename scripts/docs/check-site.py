@@ -76,6 +76,9 @@ RESOURCE_ATTRS = {
     "frame": ("src",),
     "body": ("background",),
     "table": ("background",),
+    "thead": ("background",),
+    "tbody": ("background",),
+    "tfoot": ("background",),
     "tr": ("background",),
     "td": ("background",),
     "th": ("background",),
@@ -90,8 +93,42 @@ RESOURCE_ATTRS = {
     "image": ("href", "xlink:href"),
     "use": ("href", "xlink:href"),
     "feimage": ("href", "xlink:href"),
+    "lineargradient": ("href", "xlink:href"),
+    "radialgradient": ("href", "xlink:href"),
+    "pattern": ("href", "xlink:href"),
+    "filter": ("href", "xlink:href"),
+    "textpath": ("href", "xlink:href"),
+    "mpath": ("href", "xlink:href"),
+    "animate": ("href", "xlink:href"),
+    "animatemotion": ("href", "xlink:href"),
+    "animatetransform": ("href", "xlink:href"),
+    "set": ("href", "xlink:href"),
+    "discard": ("href", "xlink:href"),
+    "cursor": ("href", "xlink:href"),
+    "color-profile": ("href", "xlink:href"),
+    "font-face-uri": ("href", "xlink:href"),
+    "glyphref": ("href", "xlink:href"),
+    "tref": ("href", "xlink:href"),
+    "altglyph": ("href", "xlink:href"),
     "html": ("manifest",),
 }
+SVG_URL_ATTRS = frozenset(
+    (
+        "fill",
+        "stroke",
+        "filter",
+        "clip-path",
+        "mask",
+        "marker",
+        "marker-start",
+        "marker-mid",
+        "marker-end",
+        "cursor",
+        "color-profile",
+        "shape-inside",
+        "shape-subtract",
+    )
+)
 EXTERNAL_SCHEMES = {"http", "https", "mailto", "tel", "ftp", "ftps", "data", "javascript"}
 FOCUS_RE = re.compile(r":focus(?:-visible|-within)?\b")
 SKIP_FOCUS_RE = re.compile(r"\.md-skip[^{}]*:focus(?:-visible)?")
@@ -148,6 +185,7 @@ class Page:
     input_ids: set[str]
     label_fors: set[str]
     parse_errors: list[str]
+    svg_url_attrs: list[ResourceRef]
 
 
 class PageParser(html.parser.HTMLParser):
@@ -173,6 +211,7 @@ class PageParser(html.parser.HTMLParser):
         self.input_ids: set[str] = set()
         self.label_fors: set[str] = set()
         self.parse_errors: list[str] = []
+        self.svg_url_attrs: list[ResourceRef] = []
         self.open_anchors: list[Anchor] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -195,6 +234,11 @@ class PageParser(html.parser.HTMLParser):
                 continue
             attrs_map[lowered_key] = value if value is not None else ""
         self.tag_names.add(tag)
+        for svg_attr in SVG_URL_ATTRS:
+            if svg_attr in attrs_map and attrs_map[svg_attr].strip():
+                self.svg_url_attrs.append(
+                    ResourceRef(tag, svg_attr, attrs_map[svg_attr])
+                )
         if tag == "html":
             self.html_attrs = attrs_map
         if attrs_map.get("id"):
@@ -306,6 +350,7 @@ def parse_page(site_root: pathlib.Path, path: pathlib.Path) -> Page:
         input_ids=parser.input_ids,
         label_fors=parser.label_fors,
         parse_errors=parser.parse_errors,
+        svg_url_attrs=parser.svg_url_attrs,
     )
 
 
@@ -1199,6 +1244,17 @@ def check_css(
                 base_path=base_path,
                 _custom_properties=custom_properties,
             )
+        for svg_attr in page.svg_url_attrs:
+            validate_css_references(
+                errors,
+                label=page.rel,
+                prefix=f"SVG {svg_attr.attr}",
+                text=svg_attr.value,
+                base_dir=page.path.parent,
+                site_resolved=site_resolved,
+                base_path=base_path,
+                _custom_properties=custom_properties,
+            )
     combined = "\n".join(css_parts)
     if not css_files:
         errors.append("built site has no CSS files")
@@ -1617,7 +1673,11 @@ def run_self_test() -> int:
             '<div style="background:url(\'/assets/pixel.svg\')"></div>'
             '<img src="assets/pixel.svg" '
             'srcset="DATA:image/png;base64,AAAA 1x, assets/pixel.svg 2x" '
-            'alt="mixed srcset"></main>',
+            'alt="mixed srcset">'
+            '<svg aria-hidden="true"><defs><linearGradient id="g">'
+            '</linearGradient></defs><rect width="1" height="1" '
+            'fill="currentColor" stroke="url(#g)" '
+            'filter="url(assets/pixel.svg#f)"></rect></svg></main>',
         )
         errors = collect_errors(root_relative_valid)
         if errors:
@@ -2215,9 +2275,83 @@ def run_self_test() -> int:
                 ),
                 "remote resource reference in <body background>",
             ),
+            (
+                "thead-background-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<table><thead background="https://example.com/evil.png">'
+                    "</thead></table></main>",
+                ),
+                "remote resource reference in <thead background>",
+            ),
+            (
+                "tbody-background-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<table><tbody background="https://example.com/evil.png">'
+                    "</tbody></table></main>",
+                ),
+                "remote resource reference in <tbody background>",
+            ),
+            (
+                "tfoot-background-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<table><tfoot background="https://example.com/evil.png">'
+                    "</tfoot></table></main>",
+                ),
+                "remote resource reference in <tfoot background>",
+            ),
+            (
+                "svg-linear-gradient-href-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<svg><linearGradient id="g" '
+                    'href="https://example.com/paint.svg#g2">'
+                    "</linearGradient></svg></main>",
+                ),
+                "remote resource reference in <lineargradient href>",
+            ),
+            (
+                "svg-pattern-xlink-href-remote",
+                lambda root: replace_in(
+                    root / index,
+                    "</main>",
+                    '<svg><pattern id="p" '
+                    'xlink:href="https://example.com/paint.svg#p2">'
+                    "</pattern></svg></main>",
+                ),
+                "remote resource reference in <pattern xlink:href>",
+            ),
         )
         for label, mutation, expected in resource_surface_mutations:
             assert_mutation_fails(label, mutation, expected)
+        for svg_attr in (
+            "fill",
+            "stroke",
+            "filter",
+            "clip-path",
+            "mask",
+            "marker-start",
+            "marker-mid",
+            "marker-end",
+            "cursor",
+        ):
+            assert_mutation_fails(
+                f"svg-{svg_attr}-remote",
+                lambda root, svg_attr=svg_attr: replace_in(
+                    root / index,
+                    "</main>",
+                    f'<svg><rect width="1" height="1" '
+                    f'{svg_attr}="url(https://example.com/paint.svg#g)">'
+                    "</rect></svg></main>",
+                ),
+                f"remote SVG {svg_attr} resource",
+            )
         duplicate_attribute_mutations = (
             (
                 "duplicate-src-attribute",
