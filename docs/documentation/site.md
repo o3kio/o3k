@@ -1,7 +1,23 @@
 # Documentation site scaffold and checks
 
-Status: non-normative publication tooling description for issue
-[#1387](https://github.com/o3kio/o3k/issues/1387) (DOCS.1). This describes a
+!!! info "Page metadata"
+    - title: Documentation site scaffold and checks
+    - canonical_path: docs/documentation/site.md
+    - authority: explanatory
+    - lifecycle: current
+    - claim_scope: current
+    - audience: contributor, architect/security-reviewer, deployer/SRE, agent/LLM
+    - type: guide
+    - domain: governance, deployment
+    - service: cloud-kernel
+    - related_adrs: ADR-0154, ADR-0165
+    - related_specs: SPEC-0024
+    - related_contracts: contracts/execution-boundaries.md
+    - profile: publication tooling; not a product profile or support claim
+
+Status: non-normative publication tooling description for issues
+[#1387](https://github.com/o3kio/o3k/issues/1387) (DOCS.1) and
+[#1388](https://github.com/o3kio/o3k/issues/1388) (DOCS.2). This describes a
 derived static-site projection of the repository Markdown sources. It is not a
 deployed site, a public support claim, or a second authority hierarchy.
 [`AGENTS.md`](../../AGENTS.md), [`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md),
@@ -73,7 +89,14 @@ for compatibility users); and LLM/coding agents in
 
 These journey pages are DOCS.1 scaffold navigation routes. They link to
 existing authority sources and explicitly mark placeholders; content
-convergence belongs to DOCS.2–DOCS.6. The home page also carries the
+convergence belongs to DOCS.2–DOCS.6. DOCS.2 adds the explanatory
+[concepts and architecture journey](../concepts/README.md) to site navigation,
+the site home, the repository map, and the Reviewer journey, together with the
+non-normative [specification index](../specs/index.md). The Reviewer journey
+reaches authority and governed claim state in bounded steps, while API/
+Terraform/OpenStack compatibility users retain the [Use O3K](journeys/use-o3k.md)
+primary entry and can reach the Reviewer/contracts path and compatibility
+manifests without duplication. The home page also carries the
 normative/governance/explanatory/evidence/historical source legend and links
 directly to [`AGENTS.md`](../../AGENTS.md) and
 [`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md). Navigation never
@@ -188,9 +211,17 @@ built site:
   a page heading, image alt attributes, responsive navigation toggle and CSS
   breakpoint rules, and default light-theme foreground/background/link color
   contrast of at least 4.5:1;
-- the site home links the six persona journeys, all required functional
-  persona labels are present, the authority legend is present, and the links
-  to `AGENTS.md` and `docs/NORMATIVE_SOURCES.md` exist and resolve.
+- the site home links the six persona journeys, the concepts/architecture
+  landing page, the specification index, all required functional persona
+  labels are present, the authority legend is present, and the links to
+  `AGENTS.md` and `docs/NORMATIVE_SOURCES.md` exist and resolve;
+- the concepts landing and topic pages link to authority/claim-state records,
+  the Reviewer journey links authority, specification index, concepts, and
+  governed claim state (product profiles and current state), and the Use O3K
+  journey links the Reviewer fallback, compatibility/contract boundaries, and
+  governed claim state. These home/journey/concept content assertions are
+  scoped to the built `<article>` element, so links in the global theme
+  navigation cannot satisfy them.
 
 The checker has a `--self-test` with negative fixtures for a seeded broken
 link, broken anchor, missing alt/skip-link/landmark/viewport, insufficient
@@ -205,8 +236,11 @@ duplicate HTML attributes (`src`, `srcset`, `href`, `style`, including
 case-insensitive duplicates), mixed canonical/resource `rel` tokens, `<base href>`,
 `<iframe srcdoc>`, meta refresh, `imagesrcset`, form/action surfaces, `ping`,
 legacy `thead`/`tbody`/`tfoot` background attributes, SVG presentation URL
-attributes and gradient/pattern `href` references, malformed base paths, and
-missing persona journey link; positive self-tests cover root-relative local CSS
+attributes and gradient/pattern `href` references, malformed base paths,
+missing persona journey/links, missing concepts/specification-index home
+links, missing concepts pages, missing reviewer claim-state or use-O3K
+compatibility/reviewer links, and concepts pages without authority/claim-state
+links; positive self-tests cover root-relative local CSS
 URLs/imports, uppercase/lowercase `data:` URLs, HTML root-relative links inside
 the configured base path, cross-file local custom properties, comment-delimited
 token values, mixed `srcset` data/local candidates, fragment/local SVG resource

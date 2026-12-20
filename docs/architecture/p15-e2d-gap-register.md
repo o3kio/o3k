@@ -1,5 +1,36 @@
 # P15 — E2D gap register
 
+!!! info "Page metadata"
+    - title: P15 — E2D gap register
+    - canonical_path: docs/architecture/p15-e2d-gap-register.md
+    - authority: historical
+    - lifecycle: historical
+    - claim_scope: evidence
+    - audience: architect/security-reviewer, contributor, operator/admin
+    - type: historical-record
+    - domain: governance, cloud-kernel
+    - service: cloud-kernel
+    - related_adrs: ADR-0182, ADR-0184
+    - related_specs: SPEC-0039, SPEC-0047
+    - related_contracts: contracts/execution-boundaries.md, contracts/core-architecture-boundaries.toml
+    - profile: repository snapshot at baseline 21fe687c; not a current profile claim
+
+!!! warning "Historical snapshot — not current claim authority"
+    This register records the E2D classification at baseline
+    `21fe687c387a04f107b6e87fac04060b1c28e449` dated 2026-09-12. It is a
+    historical snapshot and planning input, not current claim authority.
+    Current governed state, including
+    `claim_reconciliation.status: not-executed`, is recorded in
+    [`docs/status/current-state.yaml`](../status/current-state.yaml); profile
+    and compatibility posture are in
+    [`compatibility/product-profiles.yaml`](../../compatibility/product-profiles.yaml)
+    and [`docs/compatibility/README.md`](../compatibility/README.md). The
+    classifications below preserve the snapshot vocabulary and do not amend
+    [ADR-0182](../adr/ADR-0182-edge-to-datacenter-building-block-cloud-os.md),
+    [SPEC-0039](../specs/SPEC-0039-edge-to-datacenter-building-block-cloud.md),
+    [ADR-0184](../adr/ADR-0184-p15-scale-and-composition-foundation.md), or
+    [SPEC-0047](../specs/SPEC-0047-p15-scale-and-composition-foundation.md).
+
 Updated classification of the ADR-0182 gap register (E2D-01 through E2D-18)
 against the P15 re-baseline. This register is the planning input for
 [ADR-0184](../adr/ADR-0184-p15-scale-and-composition-foundation.md) and

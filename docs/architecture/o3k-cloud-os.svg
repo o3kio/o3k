@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="980" viewBox="0 0 1600 980" role="img" aria-labelledby="title desc">
   <title id="title">O3K Cloud Operating System architecture</title>
-  <desc id="desc">Layered O3K architecture showing northbound OpenStack and O3K APIs, the integrated o3kd control plane and Cloud Kernel primitives, domain services, typed execution contracts, and infrastructure providers.</desc>
+  <desc id="desc">Explanatory layered O3K architecture showing northbound OpenStack and O3K native APIs, the integrated o3kd control plane and Cloud Kernel primitives, domain services including Volume, typed execution contracts, and infrastructure providers. Accepted authority and profile-scoped current claims remain in ADRs, specs, product profiles, and current state.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#08111f"/>
@@ -51,7 +51,7 @@
   <rect x="545" y="205" width="330" height="100" rx="18" class="card" filter="url(#shadow)"/>
   <text x="570" y="237" class="eyebrow">NORTHBOUND</text>
   <text x="570" y="269" class="h3">O3K-native APIs</text>
-  <text x="570" y="292" class="small">future native UX and automation</text>
+  <text x="570" y="292" class="small">native resource APIs and automation</text>
 
   <rect x="910" y="205" width="610" height="100" rx="18" fill="#101a2c" stroke="#334155" stroke-width="1.2"/>
   <text x="935" y="237" class="eyebrow">COMPATIBILITY CONTRACTS</text>
@@ -104,7 +104,7 @@
   <text x="1196" y="651" class="mono">o3k-placement · o3k-scheduler</text>
   <text x="1196" y="679" class="small">inventory, allocation, host choice</text>
 
-  <text x="110" y="744" class="small">Volume is a first-class domain; native persistent volumes are a later milestone; external Cinder is a separate testbed path.</text>
+  <text x="110" y="744" class="small">Volume is a first-class domain; native persistent storage and external Cinder are profile-scoped and evidence-gated, not universal claims.</text>
 
   <path d="M800 775 V813" class="line"/>
   <rect x="315" y="814" width="970" height="56" rx="15" fill="#101d2a" stroke="#22d3ee" stroke-width="1.7"/>

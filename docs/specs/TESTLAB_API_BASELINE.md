@@ -3,6 +3,20 @@
 Status: Normative. Release: `v0.2.0-alpha.1`. OpenStack primary target:
 `2026.1 Gazpacho`; backward-compatibility profile: `2025.2 Flamingo`.
 
+> **Lifecycle and scope note (non-normative clarification):** This document is
+> the frozen `v0.2.0-alpha.1` TestLab OpenStack-compatibility baseline retained
+> as the normative operation classification for that legacy release profile and
+> as a machine-readable contract consumed by repository tooling and tests. It
+> is not the current O3K release objective, does not establish a current
+> customer-support claim or general Early Access compatibility, and does not
+> promote profile-specific evidence. Current profile, compatibility
+> advertisement, and claim state remain governed by
+> [`compatibility/product-profiles.yaml`](../../compatibility/product-profiles.yaml),
+> [`docs/compatibility/README.md`](../compatibility/README.md),
+> [`docs/compatibility/matrix.yaml`](../compatibility/matrix.yaml), and
+> [`docs/status/current-state.yaml`](../status/current-state.yaml). The linked
+> JSON carries the same lifecycle/scope note in `lifecycle_scope_note`.
+
 This document freezes the OpenStack-facing contract for the TestLab vertical
 slice. The machine-readable source is
 [`testlab-api-baseline.json`](testlab-api-baseline.json). A capability is not

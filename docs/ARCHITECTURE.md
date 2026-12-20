@@ -1,5 +1,30 @@
 # Architecture
 
+!!! info "Page metadata"
+    - title: Architecture
+    - canonical_path: docs/ARCHITECTURE.md
+    - authority: explanatory
+    - lifecycle: current
+    - claim_scope: future
+    - audience: architect/security-reviewer, contributor, service-developer, operator/admin, deployer/SRE
+    - type: architecture-summary
+    - domain: governance, cloud-kernel
+    - service: cloud-kernel
+    - related_adrs: ADR-0160, ADR-0163, ADR-0165, ADR-0166, ADR-0167, ADR-0182, ADR-0191, ADR-0196
+    - related_specs: SPEC-0020, SPEC-0021, SPEC-0022, SPEC-0024, SPEC-0025, SPEC-0039, SPEC-0052
+    - related_contracts: contracts/execution-boundaries.md, contracts/core-architecture-boundaries.toml
+    - profile: architecture direction across profiles; governed claims live in compatibility/product-profiles.yaml and docs/status/current-state.yaml
+
+!!! note "Explanatory architecture summary — accepted sources and governed state win"
+    This page explains accepted architecture direction and bounded posture. It
+    is not normative authority and does not establish a support claim.
+    Subject ownership starts with
+    [`docs/NORMATIVE_SOURCES.md`](NORMATIVE_SOURCES.md); accepted ADRs/specs/
+    contracts and the governed state in
+    [`compatibility/product-profiles.yaml`](../compatibility/product-profiles.yaml)
+    and [`docs/status/current-state.yaml`](status/current-state.yaml) own
+    normative rules, profile maturity, and evidence status.
+
 ## Architectural direction
 
 O3K is a lightweight, open, Rust-native **Cloud Operating System**.
@@ -38,8 +63,16 @@ Architecture is direction. Release support remains evidence-gated.
 
 ![O3K Cloud OS architecture](architecture/o3k-cloud-os.svg)
 
+_Source: [`architecture/o3k-cloud-os.svg`](architecture/o3k-cloud-os.svg).
+Explanatory architecture diagram; accepted authority is
+[ADR-0165](adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel.md), and it
+establishes no support claim._
+
 A short visual explanation is available in
 [`docs/architecture/O3K_CLOUD_OS_SUMMARY.md`](architecture/O3K_CLOUD_OS_SUMMARY.md).
+The [human concepts and architecture journey](concepts/README.md) provides
+current-versus-target orientation with links to owning authority and governed
+claim state.
 
 ## Normative ownership
 

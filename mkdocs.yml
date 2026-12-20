@@ -54,6 +54,14 @@ nav:
       - Build a service: docs/documentation/journeys/build-service.md
       - Review authority: docs/documentation/journeys/review.md
       - Agent / LLM: docs/documentation/journeys/agent.md
+  - Concepts and architecture:
+      - Human concepts and architecture journey: docs/concepts/README.md
+      - Cloud OS and Cloud Kernel: docs/concepts/cloud-os-and-cloud-kernel.md
+      - IAM and Keystone compatibility boundary: docs/concepts/iam-and-keystone-boundary.md
+      - Authority modes: docs/concepts/authority-modes.md
+      - Profiles and evidence posture: docs/concepts/profiles-and-evidence.md
+      - Service catalog and composability: docs/concepts/service-catalog-and-composability.md
+      - Cloud Kernel reuse invariants: docs/concepts/cloud-kernel-reuse-invariants.md
   - Authority and repository map:
       - Repository documentation map: docs/README.md
       - Normative source ownership: docs/NORMATIVE_SOURCES.md

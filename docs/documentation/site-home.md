@@ -1,5 +1,20 @@
 # O3K documentation
 
+!!! info "Page metadata"
+    - title: O3K documentation
+    - canonical_path: docs/documentation/site-home.md
+    - authority: explanatory
+    - lifecycle: current
+    - claim_scope: current
+    - audience: tenant, operator/admin, deployer/SRE, contributor, service-developer, architect/security-reviewer, api-terraform-openstack-compatibility-user, agent/LLM
+    - type: index/projection
+    - domain: governance, cloud-kernel, identity, deployment, compatibility
+    - service: cloud-kernel
+    - related_adrs: ADR-0154, ADR-0163, ADR-0165, ADR-0166, ADR-0182
+    - related_specs: SPEC-0020, SPEC-0022, SPEC-0024, SPEC-0039, SPEC-0052
+    - related_contracts: contracts/execution-boundaries.md, contracts/iac-openstack-profile-v1.yaml
+    - profile: all profiles; governed claims remain compatibility/product-profiles.yaml and docs/status/current-state.yaml
+
 This is a deterministic, offline static-site publication projection of the
 repository Markdown sources. It is not a second authority hierarchy, a
 deployed public site, or a support claim. The repository documentation map
@@ -32,7 +47,9 @@ described in [DOCS.0 planning](README.md).
 The six bounded journeys below are the site navigation entrypoints. They cover
 all required functional personas mapped in the
 [documentation audit](audit.md) and route to existing authority or clearly
-marked scaffold placeholders; content convergence belongs to DOCS.2–DOCS.6.
+marked scaffold placeholders. The [concepts and architecture journey](../concepts/README.md)
+below supplies the DOCS.2 human concepts route; remaining task content
+convergence belongs to DOCS.3–DOCS.6.
 
 | Persona journey | Functional personas | Start here |
 |---|---|---|
@@ -43,11 +60,45 @@ marked scaffold placeholders; content convergence belongs to DOCS.2–DOCS.6.
 | **Review authority** | Architect / security reviewer; contract-review fallback for compatibility users | [Review authority journey](journeys/review.md) |
 | **Agent / LLM** | LLM / coding agent | [Agent / LLM journey](journeys/agent.md) |
 
+## Concepts and architecture journey
+
+Start at [Human concepts and architecture journey](../concepts/README.md) for
+explanatory current-versus-target orientation. Its pages link to the owning
+accepted ADR/SPEC/contract and governed state rather than defining independent
+authority:
+
+- [Cloud OS and Cloud Kernel](../concepts/cloud-os-and-cloud-kernel.md)
+- [IAM and Keystone compatibility boundary](../concepts/iam-and-keystone-boundary.md)
+- [Authority modes](../concepts/authority-modes.md)
+- [Profiles and evidence posture](../concepts/profiles-and-evidence.md)
+- [Service catalog and composability](../concepts/service-catalog-and-composability.md)
+- [Cloud Kernel reuse invariants](../concepts/cloud-kernel-reuse-invariants.md)
+
+## Bounded authority and compatibility routes
+
+- **Architect / security reviewer:** docs home ->
+  [Review authority journey](journeys/review.md) -> [Normative source ownership](../NORMATIVE_SOURCES.md)
+  and [specification index](../specs/index.md) -> owning ADR/SPEC/contract ->
+  governed claim state in [product profiles](../../compatibility/product-profiles.yaml)
+  and [current state](../status/current-state.yaml). The
+  [concepts landing](../concepts/README.md) is optional orientation and never
+  replaces an owning source.
+- **API / Terraform / OpenStack compatibility user:** docs home ->
+  [Use O3K journey](journeys/use-o3k.md) -> [compatibility profiles and manifests](../compatibility/README.md)
+  with the [compatibility target manifest](../../compatibility/openstack-targets.yaml),
+  [product profiles](../../compatibility/product-profiles.yaml), and
+  [IaC compatibility contract](../../contracts/iac-openstack-profile-v1.yaml).
+  Contract-review questions use the [Review authority journey](journeys/review.md)
+  and [contract governance](../contracts/README.md).
+
 ## Repository and site references
 
 - [Repository documentation map](../README.md)
 - [Normative source ownership](../NORMATIVE_SOURCES.md)
 - [Repository agent contract](../../AGENTS.md)
+- [Specification collection index](../specs/index.md)
+- [Current state and claim records](../status/current-state.yaml)
+- [Product profiles](../../compatibility/product-profiles.yaml)
 - [Site scaffold, build, and CI checks](site.md)
 - [Site dependency and supply-chain review](site-dependencies.md)
 - [Documentation framework decision](framework-decision.md)

@@ -1,5 +1,34 @@
 # P15.0 — Post-Araf current-state audit
 
+!!! info "Page metadata"
+    - title: P15.0 — Post-Araf current-state audit
+    - canonical_path: docs/architecture/p15-0-post-araf-current-state-audit.md
+    - authority: historical
+    - lifecycle: historical
+    - claim_scope: evidence
+    - audience: architect/security-reviewer, contributor, operator/admin
+    - type: historical-record
+    - domain: governance, cloud-kernel
+    - service: cloud-kernel
+    - related_adrs: ADR-0182, ADR-0184
+    - related_specs: SPEC-0039, SPEC-0047
+    - related_contracts: contracts/execution-boundaries.md, contracts/core-architecture-boundaries.toml
+    - profile: repository snapshot at baseline 21fe687c; not a current profile claim
+
+!!! warning "Historical snapshot — not current claim authority"
+    This audit records the repository at baseline
+    `21fe687c387a04f107b6e87fac04060b1c28e449`, verified on 2026-09-12.
+    Statements such as "no newer protected commits exist" and references to
+    DRAFT or pending evidence describe that snapshot time only. Current
+    implementation, profile, compatibility, and claim state is governed by
+    [`docs/status/current-state.yaml`](../status/current-state.yaml),
+    [`compatibility/product-profiles.yaml`](../../compatibility/product-profiles.yaml),
+    and [`docs/compatibility/README.md`](../compatibility/README.md). Statuses
+    below are historical observations and do not supersede those governed
+    records. Owning architecture authority remains
+    [ADR-0184](../adr/ADR-0184-p15-scale-and-composition-foundation.md) and
+    [SPEC-0047](../specs/SPEC-0047-p15-scale-and-composition-foundation.md).
+
 Repository-backed statement of what exists at the P15 re-baseline. This report
 is the ground truth input for
 [ADR-0184](../adr/ADR-0184-p15-scale-and-composition-foundation.md) and
