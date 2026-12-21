@@ -218,7 +218,9 @@ o3k_publication_target_posture_safe() {
 }
 
 o3k_publication_target_snapshot() {
-  local target="$1"
+  local target="$1" info
+  local dev ino uid gid mode size mtime_epoch mtime_human ctime_epoch ctime_human
+  local mtime_fraction ctime_fraction
   if [[ -L "$target" ]]; then
     return 1
   fi
@@ -226,7 +228,27 @@ o3k_publication_target_snapshot() {
     printf 'absent'
     return 0
   fi
-  stat -c '%d:%i:%u:%g:%f:%s:%.9Y:%.9Z' -- "$target"
+  # Fractional epoch formats (%.9Y/%.9Z) are not nanosecond-exact on every
+  # supported userland: uutils coreutils 0.10 (Ubuntu 26.04) emits only seven
+  # meaningful fractional digits, while the installer's Python snapshot uses
+  # all nine. Build the same epoch.nanoseconds token from integer seconds and
+  # the exact fraction in the human-readable timestamp instead.
+  info="$(LC_ALL=C stat -c '%d|%i|%u|%g|%f|%s|%Y|%y|%Z|%z' -- "$target")" || return 1
+  IFS='|' read -r dev ino uid gid mode size mtime_epoch mtime_human \
+    ctime_epoch ctime_human <<<"$info"
+  [[ "$dev" =~ ^[0-9]+$ && "$ino" =~ ^[0-9]+$ && "$uid" =~ ^[0-9]+$ \
+    && "$gid" =~ ^[0-9]+$ && "$mode" =~ ^[0-9a-fA-F]+$ \
+    && "$size" =~ ^[0-9]+$ && "$mtime_epoch" =~ ^-?[0-9]+$ \
+    && "$ctime_epoch" =~ ^-?[0-9]+$ ]] || return 1
+  [[ "$mtime_human" == *.* && "$ctime_human" == *.* ]] || return 1
+  mtime_fraction="${mtime_human#*.}"
+  mtime_fraction="${mtime_fraction%% *}"
+  ctime_fraction="${ctime_human#*.}"
+  ctime_fraction="${ctime_fraction%% *}"
+  [[ "$mtime_fraction" =~ ^[0-9]{9}$ && "$ctime_fraction" =~ ^[0-9]{9}$ ]] || return 1
+  printf '%s:%s:%s:%s:%s:%s:%s.%s:%s.%s' \
+    "$dev" "$ino" "$uid" "$gid" "$mode" "$size" \
+    "$mtime_epoch" "$mtime_fraction" "$ctime_epoch" "$ctime_fraction"
 }
 
 o3k_revalidate_publication_target() {

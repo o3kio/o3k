@@ -882,10 +882,11 @@ PY
 o3k_install_fault payload-core-complete
 # Release-bundle provenance files (issue #617): manifest.json and SHA256SUMS
 # sit at the release bundle root (packaging/make-release.sh writes them next
-# to bin/) and let `o3k doctor` verify the installed release. Repo-tree/dev
-# installs have no release bundle, so the two files are installed and tracked
-# in the ownership manifest only when the bundle sources exist.
-if [[ -f "$ROOT_DIR/manifest.json" ]]; then
+# to bin/) and let `o3k doctor` verify the installed release. Publish them only
+# when the complete two-file bundle is present. A later repo-tree/partial rerun
+# preserves prior ledger ownership without republishing; a lone source file is
+# not a bundle and must not become unowned installed state.
+if [[ "$RELEASE_BUNDLE" == 1 ]]; then
   if [[ "$EA_INSTALL" == 1 ]]; then
     o3k_require_publication_parent_chain_safe "$PREFIX/share/o3k/release-manifest.json" || {
       echo "refusing unsafe installation target parent: $PREFIX/share/o3k/release-manifest.json" >&2
@@ -969,7 +970,7 @@ if [[ -f "$ROOT_DIR/manifest.json" ]]; then
   o3k_install_fault release-manifest-publication-after
   :
 fi
-if [[ -f "$ROOT_DIR/SHA256SUMS" ]]; then
+if [[ "$RELEASE_BUNDLE" == 1 ]]; then
   install_owned_file "$ROOT_DIR/SHA256SUMS" "$PREFIX/share/o3k/SHA256SUMS" \
     share/o3k/SHA256SUMS 0644
   :

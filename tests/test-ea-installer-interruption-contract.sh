@@ -206,11 +206,14 @@ setup_case() { # case_dir storage_enabled
   DATA_DIR="$case_dir/data"
   LOG_DIR="$case_dir/log"
   EA_INSTALL=1
+  # EA admission is bundle-backed; keep the derived ownership set aligned
+  # with the installer's complete-bundle provenance contract.
+  RELEASE_BUNDLE=1
   PROFILE=libvirt
   STORAGE_ENABLED="$storage_enabled"
   export O3K_TRANSACTION_TESTING=1
   O3K_INSTALLER_TEST_SYSTEM_PREFIX="$case_dir/system"
-  unset O3K_LVM_VOLUME_GROUP O3K_LVM_THIN_POOL || true
+  unset O3K_LVM_VOLUME_GROUP O3K_LVM_THIN_POOL
   if [[ "$storage_enabled" == 1 ]]; then
     O3K_LVM_VOLUME_GROUP=vg-a
     O3K_LVM_THIN_POOL=pool-a
