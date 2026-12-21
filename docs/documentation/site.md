@@ -464,9 +464,12 @@ DOCS.1 staging hook:
   and raw log lines are broadened accordingly. Prompt paths under
   `docs/prompts/` reject body-extension continuations (including uppercase,
   `_`, alphanumeric, dot, dash, punctuation, and subpath continuations) rather
-  than relying on a word boundary. Labeled prompt-set `README.md` landing paths
-  remain exempt only when followed by end/whitespace or trailing sentence or
-  Markdown punctuation/ellipsis without further path or extension text.
+  than relying on a word boundary. `README.md` landing paths remain exempt only
+  for simple prompt-set directory segments (no traversal, body-extension or
+  README continuation, or Markdown delimiter) and only when followed by
+  end/whitespace or trailing sentence or Markdown punctuation/ellipsis without
+  further path or extension text; the full path token is validated before that
+  exemption.
   Bracketed and bare IPv6 literals are parsed with `ipaddress`, including
   compressed forms ending in `::`, zone-scoped link-local forms, the
   unspecified `::` address, expanded forms, and IPv4-mapped loopback/private

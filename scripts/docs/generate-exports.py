@@ -236,7 +236,7 @@ _PROMPT_PATH_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 _PROMPT_README_LANDING_RE = re.compile(
-    r"^(?P<prefix>(?:[^/`\"'<>]+/)*README\.md)(?P<tail>.*)$",
+    r"^(?P<prefix>(?:[A-Za-z0-9][A-Za-z0-9_-]*/)*)README\.md(?P<tail>.*)$",
     re.IGNORECASE,
 )
 _PROMPT_BODY_EXTENSION_RE = re.compile(
@@ -1201,6 +1201,12 @@ def find_forbidden_ip_literal(text: str) -> str | None:
 def _is_prompt_readme_landing(rest: str) -> bool:
     match = _PROMPT_README_LANDING_RE.match(rest)
     if match is None:
+        return False
+    prefix = match.group("prefix")
+    if _PROMPT_BODY_EXTENSION_RE.search(prefix):
+        return False
+    segments = [segment for segment in prefix.split("/") if segment]
+    if any(segment.casefold() == "readme" for segment in segments):
         return False
     return all(
         char in _README_LANDING_TAIL_PUNCTUATION
@@ -2974,6 +2980,54 @@ def run_self_test() -> int:
                 "docs/prompts/p14/README.MD1",
             ),
             (
+                "prompt body segment before landing README",
+                "docs/prompts/p14/body.md/README.md",
+            ),
+            (
+                "prompt README segment before body segment and landing README",
+                "docs/prompts/p14/README.md/body.md/README.md",
+            ),
+            (
+                "prompt README continuation before body and landing README",
+                "docs/prompts/p14/README.md./body.md/README.md",
+            ),
+            (
+                "prompt README digit continuation before landing README",
+                "docs/prompts/p14/README.md1/README.md",
+            ),
+            (
+                "prompt body traversal before landing README",
+                "docs/prompts/p14/body.md/../README.md",
+            ),
+            (
+                "prompt traversal before landing README",
+                "docs/prompts/p14/../README.md",
+            ),
+            (
+                "prompt JSON body segment before landing README",
+                "docs/prompts/p14/body.json/README.md",
+            ),
+            (
+                "prompt README underscore segment before landing README",
+                "docs/prompts/p14/README.md_foo/README.md",
+            ),
+            (
+                "prompt README directory segment before landing README",
+                "docs/prompts/p14/README/README.md",
+            ),
+            (
+                "spaced prompt body segment before landing README",
+                "docs / prompts / p14 / body.md / README.md",
+            ),
+            (
+                "markdown link prompt body label before relative landing",
+                "[docs/prompts/p14/body.md](p14/README.md)",
+            ),
+            (
+                "markdown link prompt landing label before relative body",
+                "[docs/prompts/p14/README.md](p14/body.md)",
+            ),
+            (
                 "html-encoded reasoning tag",
                 "&lt;think&gt;hidden reasoning&lt;/think&gt;",
             ),
@@ -3006,7 +3060,9 @@ def run_self_test() -> int:
 
         for safe_text in (
             "docs/prompts/README.md",
+            "docs/prompts/p12-iam/README.md",
             "docs/prompts/p14/README.md",
+            "docs/prompts/p15/README.md",
             "docs/prompts/README.md.",
             "docs/prompts/p14/README.md.",
             "docs/prompts/README.md…",
@@ -3037,11 +3093,23 @@ def run_self_test() -> int:
             "docs/prompts/p14/body.md1",
             "docs/prompts/p14/body.json1",
             "docs/prompts/p14/body.MD1",
+            "docs/prompts/p14/body.md/README.md",
+            "docs/prompts/p14/README.md/body.md/README.md",
+            "docs/prompts/p14/README.md./body.md/README.md",
+            "docs/prompts/p14/README.md1/README.md",
+            "docs/prompts/p14/body.md/../README.md",
+            "docs/prompts/p14/../README.md",
+            "[docs/prompts/p14/body.md](p14/README.md)",
+            "[docs/prompts/p14/README.md](p14/body.md)",
         ):
             assert find_forbidden_prompt_path(forbidden_prompt_text) is not None, (
                 f"forbidden prompt path not detected: {forbidden_prompt_text!r}"
             )
         for safe_prompt_text in (
+            "docs/prompts/README.md",
+            "docs/prompts/p12-iam/README.md",
+            "docs/prompts/p14/README.md",
+            "docs/prompts/p15/README.md",
             "See docs/prompts/README.md.",
             "See docs/prompts/p14/README.md…",
             "See `docs/prompts/p14/README.md`.",
