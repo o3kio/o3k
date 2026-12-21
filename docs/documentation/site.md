@@ -461,19 +461,23 @@ DOCS.1 staging hook:
   `sk-proj-` token variants, prompt paths with spaced separators, `<wbr>`
   splits, or filenames outside the basic alphanumeric/dot/dash/underscore
   class (for example `body(1).md`), loopback endpoints, absolute host paths,
-  and raw log lines are broadened accordingly. Labeled prompt-set `README.md`
-  landing paths remain exempt with trailing sentence punctuation or ellipsis,
-  while continuation suffixes (including `_`, alphanumeric, and slash-separated
-  subpaths) remain forbidden. Bracketed and bare IPv6 literals are parsed with
-  `ipaddress`, including compressed forms ending in `::`, zone-scoped
-  link-local forms, the unspecified `::` address, expanded forms, and
-  IPv4-mapped loopback/private forms; bare candidates also recognize
-  sentence-ending periods (even when followed immediately by text) and leading
-  or label-separator colons without splitting longer hex/colon tokens. This is a fail-closed guard for the documented classes,
-  not a general-purpose DLP or secret scanner, and does not prove absence of
-  every possible encoding or secret type. Raw evidence/release/archive paths are
-  not exportable bodies; `llms-full.txt` is bounded by explicit allowlist and
-  hard byte budget.
+  and raw log lines are broadened accordingly. Prompt paths under
+  `docs/prompts/` reject body-extension continuations (including uppercase,
+  `_`, alphanumeric, dot, dash, punctuation, and subpath continuations) rather
+  than relying on a word boundary. Labeled prompt-set `README.md` landing paths
+  remain exempt only when followed by end/whitespace or trailing sentence or
+  Markdown punctuation/ellipsis without further path or extension text.
+  Bracketed and bare IPv6 literals are parsed with `ipaddress`, including
+  compressed forms ending in `::`, zone-scoped link-local forms, the
+  unspecified `::` address, expanded forms, and IPv4-mapped loopback/private
+  forms; bare candidates also recognize trailing sentence punctuation including
+  periods followed immediately by words or digits, leading or label-separator
+  colons, and extra trailing punctuation, while preserving longest-token
+  handling for public and longer IPv6 forms. This is a fail-closed guard for
+  the documented classes, not a general-purpose DLP or secret scanner, and does
+  not prove absence of every possible encoding or secret type. Raw
+  evidence/release/archive paths are not exportable bodies; `llms-full.txt` is
+  bounded by explicit allowlist and hard byte budget.
 - The reviewed projection is committed under `docs/generated/` so stale
   generation is detectable. It is generated output and must not be hand-edited
   or treated as authority. `docs/documentation/audit.md`, `AGENTS.md`,
