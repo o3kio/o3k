@@ -6,6 +6,9 @@ SCRIPT="${ROOT_DIR}/scripts/real-libvirt-guest-abi-gate.sh"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/o3k-libvirt-abi-selftest.XXXXXX")"
 MOCK_BIN="${WORK_DIR}/bin"
 mkdir -p "${MOCK_BIN}"
+# Model a host state-base parent that the unprivileged QEMU identity can
+# traverse (the production state base lives below /var/lib).
+chmod 0711 "${WORK_DIR}"
 trap 'rm -rf -- "${WORK_DIR}"' EXIT
 
 test -f "${SCRIPT}"
@@ -21,9 +24,160 @@ test -x "${HELPER}"
 
 DEFAULT_RUN_ATTEMPT=1
 DEFAULT_SOURCE_SHA="selftest-source-sha"
-SELFTEST_QEMU_USER="$(id -un)"
-SELFTEST_QEMU_GROUP="$(id -gn)"
+# Model the unprivileged libvirt QEMU account explicitly instead of assuming
+# the gate user is QEMU. A root self-test uses a synthetic identity distinct
+# from root so permission checks cannot pass through owner/root privileges. An
+# unprivileged self-test is already a non-root identity, so it uses its own
+# UID/GID; that lets the real (non-mocked) lstat/chown path verify ownership
+# without requiring CAP_CHOWN in CI.
+SELFTEST_QEMU_USER="o3k-qemu-selftest"
+SELFTEST_QEMU_GROUP="o3k-qemu-selftest"
+if [[ "${EUID}" -eq 0 ]]; then
+    SELFTEST_QEMU_UID=64055
+    SELFTEST_QEMU_GID=993
+else
+    SELFTEST_QEMU_UID="${EUID}"
+    SELFTEST_QEMU_GID="$(id -g)"
+fi
+# A second, deliberately foreign identity is used for negative traversal and
+# ownership cases in both privileged and unprivileged self-test runs.
+TRAVERSAL_QEMU_UID=64055
+TRAVERSAL_QEMU_GID=993
+if [[ "${TRAVERSAL_QEMU_UID}" -eq "${EUID}" \
+    || "${TRAVERSAL_QEMU_UID}" -eq "${SELFTEST_QEMU_UID}" ]]; then
+    TRAVERSAL_QEMU_UID=64056
+fi
+if [[ "${TRAVERSAL_QEMU_GID}" -eq "$(id -g)" \
+    || "${TRAVERSAL_QEMU_GID}" -eq "${SELFTEST_QEMU_GID}" ]]; then
+    TRAVERSAL_QEMU_GID=994
+fi
 
+cat >"${MOCK_BIN}/id" <<'SH'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+original=("$@")
+name="${!#}"
+if [[ "${name}" == "${O3K_FAKE_QEMU_USER:?}" ]]; then
+  if [[ "${O3K_FAKE_ID_UNKNOWN_USER:-false}" == true ]]; then
+    exit 1
+  fi
+  case " ${original[*]} " in
+    *" -u "*)
+      printf '%s\n' "${O3K_FAKE_QEMU_UID:?}"
+      ;;
+    *" -g "*)
+      if [[ "${O3K_FAKE_ID_NO_GROUP:-false}" == true ]]; then
+        exit 1
+      fi
+      printf '%s\n' "${O3K_FAKE_QEMU_GID:?}"
+      ;;
+    *" -G "*)
+      if [[ "${O3K_FAKE_ID_NO_GROUP:-false}" == true ]]; then
+        exit 1
+      fi
+      printf '%s\n' "${O3K_FAKE_QEMU_SUPPLEMENTARY_GIDS:-${O3K_FAKE_QEMU_GID:?}}"
+      ;;
+    *" -gn "*)
+      if [[ "${O3K_FAKE_ID_NO_GROUP:-false}" == true ]]; then
+        exit 1
+      fi
+      printf '%s\n' "${O3K_FAKE_QEMU_GROUP:?}"
+      ;;
+    *" -un "*)
+      printf '%s\n' "${O3K_FAKE_QEMU_USER:?}"
+      ;;
+    *)
+      if [[ "${O3K_FAKE_ID_NO_GROUP:-false}" == true ]]; then
+        printf 'uid=%s(%s)\n' "${O3K_FAKE_QEMU_UID}" "${O3K_FAKE_QEMU_USER}"
+      else
+        printf 'uid=%s(%s) gid=%s(%s) groups=%s(%s)\n' \
+          "${O3K_FAKE_QEMU_UID}" "${O3K_FAKE_QEMU_USER}" \
+          "${O3K_FAKE_QEMU_GID}" "${O3K_FAKE_QEMU_GROUP}" \
+          "${O3K_FAKE_QEMU_GID}" "${O3K_FAKE_QEMU_GROUP}"
+      fi
+      ;;
+  esac
+  exit 0
+fi
+exec /usr/bin/id "${original[@]}"
+SH
+cat >"${MOCK_BIN}/chown" <<'SH'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+printf '%s\n' "$*" >>"${O3K_FAKE_CHOWN_LOG:?}"
+for argument in "$@"; do
+  case "${argument}" in
+    -R|-r|--recursive)
+      echo "recursive chown is forbidden in the guest ABI gate" >&2
+      exit 1
+      ;;
+  esac
+done
+# Accept only the explicit no-dereference form used for the exact console
+# directory. Reject any other option rather than silently following a symlink.
+while [[ "$#" -gt 0 ]]; do
+  case "$1" in
+    --no-dereference|-h)
+      shift
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "unexpected chown option: $1" >&2
+      exit 1
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+[[ "$#" -eq 2 ]] || {
+  echo "unexpected chown argument count: $#" >&2
+  exit 1
+}
+[[ "$1" == "${O3K_FAKE_QEMU_UID:?}:${O3K_FAKE_QEMU_GID:?}" ]] || {
+  echo "unexpected chown owner request: $*" >&2
+  exit 1
+}
+[[ "$2" == "${O3K_FAKE_CONSOLE_DIR:?}" ]] || {
+  echo "unexpected chown target: $*" >&2
+  exit 1
+}
+if [[ "${EUID}" -eq 0 ]]; then
+  exec /usr/bin/chown --no-dereference -- "$1" "$2"
+fi
+# Unprivileged CI cannot chown to a different account. The non-root self-test
+# uses its own UID/GID as the QEMU identity, so the real ownership already
+# matches; this branch only verifies the exact requested transition.
+exit 0
+SH
+cat >"${MOCK_BIN}/setpriv" <<'SH'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+if [[ -n "${O3K_FAKE_SETPRIV_LOG:-}" ]]; then
+  printf '%s\n' "$*" >>"${O3K_FAKE_SETPRIV_LOG}"
+fi
+if [[ "${O3K_FAKE_SETPRIV_FAIL:-false}" == true ]]; then
+  exit 1
+fi
+exec /usr/bin/setpriv "$@"
+SH
+cat >"${MOCK_BIN}/flock" <<'SH'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+if [[ -n "${O3K_FAKE_FLOCK_LOG:-}" ]]; then
+  printf '%s\n' "$*" >>"${O3K_FAKE_FLOCK_LOG}"
+fi
+if [[ "${O3K_FAKE_FLOCK_FAIL:-false}" == true ]]; then
+  exit 1
+fi
+if [[ -n "${O3K_FAKE_FLOCK_REMOVE_PATH:-}" ]]; then
+  rmdir -- "${O3K_FAKE_FLOCK_REMOVE_PATH}"
+fi
+exec /usr/bin/flock "$@"
+SH
 cat >"${MOCK_BIN}/virsh" <<'SH'
 #!/usr/bin/env bash
 set -Eeuo pipefail
@@ -65,8 +219,22 @@ case "$*" in
     fi
     [[ -f "${state}/domain.xml" ]] || exit 1
     : >"${state}/started"
+    if [[ -n "${O3K_FAKE_CONSOLE_STAT:-}" ]]; then
+      stat -c '%a %u %g' "${O3K_FAKE_CONSOLE_DIR:?}" >"${O3K_FAKE_CONSOLE_STAT}"
+    fi
+    if [[ -n "${O3K_FAKE_STATE_STAT:-}" ]]; then
+      stat -c '%n %a %u %g' \
+        "${O3K_FAKE_STATE_BASE:?}" \
+        "${O3K_FAKE_RUN_STATE_ROOT:?}" \
+        "${O3K_FAKE_STATE_ROOT:?}" >"${O3K_FAKE_STATE_STAT}"
+    fi
     if [[ -n "${O3K_FAKE_SERIAL_LOG:-}" ]]; then
       printf 'Linux version 6.8.0-mock o3k-abi-selftest\n' >"${O3K_FAKE_SERIAL_LOG}"
+      if [[ "${EUID}" -eq 0 ]]; then
+        # Real QEMU creates the serial log as the resolved QEMU account.
+        /usr/bin/chown "${O3K_FAKE_QEMU_UID:?}:${O3K_FAKE_QEMU_GID:?}" \
+          "${O3K_FAKE_SERIAL_LOG:?}"
+      fi
     fi
     ;;
   *" dumpxml "*)
@@ -86,8 +254,14 @@ case "$*" in
     printf ' Expiry Time   MAC address         Protocol   IP address         Hostname\n'
     ;;
   *" destroy "*)
+    if [[ "${O3K_FAKE_VIRSH_DESTROY_FAIL:-false}" == true ]]; then
+      exit 1
+    fi
     ;;
   *" undefine "*)
+    if [[ "${O3K_FAKE_VIRSH_UNDEFINE_FAIL:-false}" == true ]]; then
+      exit 1
+    fi
     rm -f -- "${state}/domain.xml" "${state}/started"
     ;;
   *" domstate "*)
@@ -327,10 +501,19 @@ domain_for() {
 run_gate() {
     local root="$1" run_id="$2" kind="$3" user="$4"
     shift 4
-    local slug domain serial
+    local slug domain serial state_base argument
     slug="$(printf '%s' "${run_id}" | tr -cd '[:alnum:]' | head -c 24)"
     domain="$(domain_for "${run_id}" "${kind}")"
-    serial="${root}/statebase/console/${domain}.log"
+    state_base=""
+    for argument in "$@"; do
+        case "${argument}" in
+            O3K_SELFTEST_STATE_BASE=*)
+                state_base="${argument#*=}"
+                ;;
+        esac
+    done
+    state_base="${state_base:-${root}/statebase}"
+    serial="${state_base}/console/${domain}.log"
     env PATH="${MOCK_BIN}:${PATH}" \
         O3K_LIBVIRT_ABI_RUN_ID="${run_id}" \
         O3K_LIBVIRT_ABI_RUN_ATTEMPT="${DEFAULT_RUN_ATTEMPT}" \
@@ -339,7 +522,7 @@ run_gate() {
         O3K_LIBVIRT_ABI_IMAGE_PATH="${root}/image.img" \
         O3K_LIBVIRT_ABI_SSH_PRIVATE_KEY="${root}/id.key" \
         O3K_LIBVIRT_ABI_SSH_USER="${user}" \
-        O3K_LIBVIRT_ABI_STATE_BASE="${root}/statebase" \
+        O3K_LIBVIRT_ABI_STATE_BASE="${state_base}" \
         O3K_LIBVIRT_ABI_ARTIFACT_DIR="${root}/artifacts" \
         O3K_LIBVIRT_ABI_KVM_PATH="${root}/kvm" \
         O3K_LIBVIRT_ABI_DOMAIN_HELPER="${HELPER}" \
@@ -358,6 +541,18 @@ run_gate() {
         O3K_FAKE_SERIAL_LOG="${serial}" \
         O3K_FAKE_USER_DATA_COPY="${root}/observed-user-data" \
         O3K_FAKE_META_DATA_COPY="${root}/observed-meta-data" \
+        O3K_FAKE_QEMU_USER="${SELFTEST_QEMU_USER}" \
+        O3K_FAKE_QEMU_GROUP="${SELFTEST_QEMU_GROUP}" \
+        O3K_FAKE_QEMU_UID="${SELFTEST_QEMU_UID}" \
+        O3K_FAKE_QEMU_GID="${SELFTEST_QEMU_GID}" \
+        O3K_FAKE_CHOWN_LOG="${root}/fake/chown.log" \
+        O3K_FAKE_SETPRIV_LOG="${root}/fake/setpriv.log" \
+        O3K_FAKE_CONSOLE_DIR="${state_base}/console" \
+        O3K_FAKE_CONSOLE_STAT="${root}/fake/console.stat" \
+        O3K_FAKE_STATE_BASE="${state_base}" \
+        O3K_FAKE_RUN_STATE_ROOT="${state_base}/${slug}" \
+        O3K_FAKE_STATE_ROOT="${state_base}/${slug}/${kind}" \
+        O3K_FAKE_STATE_STAT="${root}/fake/state.stat" \
         "$@" \
         bash "${SCRIPT}"
 }
@@ -373,10 +568,19 @@ run_cleanup() {
         O3K_LIBVIRT_ABI_STATE_BASE="${root}/statebase" \
         O3K_LIBVIRT_ABI_ARTIFACT_DIR="${root}/artifacts" \
         O3K_LIBVIRT_ABI_DOMAIN_HELPER="${HELPER}" \
+        O3K_LIBVIRT_ABI_QEMU_USER="${SELFTEST_QEMU_USER}" \
+        O3K_LIBVIRT_ABI_QEMU_GROUP="${SELFTEST_QEMU_GROUP}" \
         O3K_FAKE_VIRSH_STATE="${root}/fake" \
         O3K_FAKE_VIRSH_LOG="${root}/fake/virsh.log" \
         O3K_FAKE_IP_STATE="${root}/fake/ip" \
         O3K_FAKE_IP_LOG="${root}/fake/ip.log" \
+        O3K_FAKE_QEMU_USER="${SELFTEST_QEMU_USER}" \
+        O3K_FAKE_QEMU_GROUP="${SELFTEST_QEMU_GROUP}" \
+        O3K_FAKE_QEMU_UID="${SELFTEST_QEMU_UID}" \
+        O3K_FAKE_QEMU_GID="${SELFTEST_QEMU_GID}" \
+        O3K_FAKE_CHOWN_LOG="${root}/fake/chown.log" \
+        O3K_FAKE_SETPRIV_LOG="${root}/fake/setpriv.log" \
+        O3K_FAKE_CONSOLE_DIR="${root}/statebase/console" \
         "$@" \
         bash "${SCRIPT}" cleanup
 }
@@ -498,6 +702,7 @@ for kind in cirros ubuntu; do
     test ! -e "${root}/fake/domain.xml"
     test ! -e "${root}/fake/ip/$(tap_name_for "${run_id}" "${kind}")"
     test ! -e "${root}/statebase/console/${domain}.log"
+    test ! -e "${root}/statebase/console"
     test -f "${root}/observed-user-data"
     if [[ "${kind}" == "cirros" ]]; then
         grep -Fq '#!/bin/sh' "${root}/observed-user-data"
@@ -531,6 +736,678 @@ YAML_CHECK
         O3K_LIBVIRT_ABI_SOURCE_SHA="${source_sha}"
     assert_result "${artifact}" passed passed "${kind}" "${run_id}" "${attempt}" "${source_sha}"
 done
+
+# The console directory must be owned by the resolved unprivileged QEMU
+# identity and grant that identity access without world permissions. Parent
+# state directories must remain traversable. The fake virsh records the mode
+# at domain start; the chown log records the ownership transition (simulated
+# only when this self-test itself runs unprivileged).
+root="${WORK_DIR}/console-qemu-permissions"
+run_id="runconsoleperm"
+prepare_happy_case "${root}" "${run_id}" cirros
+run_gate "${root}" "${run_id}" cirros cirros \
+    O3K_FAKE_QEMU_SUPPLEMENTARY_GIDS="${SELFTEST_QEMU_GID} 44 55"
+python3 - "${root}/fake/console.stat" "${root}/fake/chown.log" \
+    "${root}/fake/state.stat" "${root}/statebase/console" \
+    "${SELFTEST_QEMU_UID}" "${SELFTEST_QEMU_GID}" \
+    "${root}/statebase" "${root}/statebase/${run_id}" \
+    "${root}/statebase/${run_id}/cirros" <<'PY'
+import os
+import pathlib
+import sys
+
+(
+    stat_path,
+    chown_log,
+    state_stat_path,
+    console_dir,
+    qemu_uid,
+    qemu_gid,
+    *parent_paths,
+) = sys.argv[1:]
+recorded_state = {}
+for line in pathlib.Path(state_stat_path).read_text(encoding="utf-8").splitlines():
+    path, mode_text, owner_text, group_text = line.split()
+    recorded_state[path] = (int(mode_text, 8), int(owner_text), int(group_text))
+qemu_uid = int(qemu_uid)
+qemu_gid = int(qemu_gid)
+mode_text, owner_text, group_text = pathlib.Path(stat_path).read_text(
+    encoding="utf-8"
+).split()
+mode = int(mode_text, 8)
+owner = int(owner_text)
+group = int(group_text)
+requested = None
+safe_no_dereference = False
+log_path = pathlib.Path(chown_log)
+if log_path.exists():
+    for line in log_path.read_text(encoding="utf-8").splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[-1] == console_dir:
+            requested = fields[-2]
+            safe_no_dereference = "--no-dereference" in fields or "-h" in fields
+assert requested == f"{qemu_uid}:{qemu_gid}", (
+    "console directory ownership was not set to the resolved QEMU identity",
+    requested,
+    qemu_uid,
+    qemu_gid,
+)
+assert safe_no_dereference, "console chown did not use no-dereference semantics"
+assert (owner, group) == (qemu_uid, qemu_gid), (
+    "console directory ownership was not applied",
+    owner,
+    group,
+    qemu_uid,
+    qemu_gid,
+)
+assert mode == 0o700, f"console directory mode is not exactly 0700: {mode:o}"
+
+
+def grants(mode_value, owner_uid, owner_gid, uid, gid, mask):
+    if uid == owner_uid:
+        bits = (mode_value >> 6) & 0o7
+    elif gid == owner_gid:
+        bits = (mode_value >> 3) & 0o7
+    else:
+        bits = mode_value & 0o7
+    return bits & mask == mask
+
+
+# The legacy root:root 2730 directory denied the unprivileged QEMU identity;
+# keep this negative model check so the regression test has teeth.
+assert not grants(0o2730, 0, 0, qemu_uid, qemu_gid, 0o7), (
+    "permission model does not reject the legacy root-owned console directory"
+)
+assert grants(mode, qemu_uid, qemu_gid, qemu_uid, qemu_gid, 0o7), (
+    "QEMU cannot traverse/write the console directory",
+    oct(mode),
+)
+for path in parent_paths:
+    current = "/"
+    for component in pathlib.PurePosixPath(path).parts[1:]:
+        current = os.path.join(current, component)
+        if current in recorded_state:
+            parent_mode, parent_uid, parent_gid = recorded_state[current]
+        else:
+            info = os.stat(current)
+            parent_mode, parent_uid, parent_gid = (
+                info.st_mode,
+                info.st_uid,
+                info.st_gid,
+            )
+        assert grants(
+            parent_mode, parent_uid, parent_gid, qemu_uid, qemu_gid, 0o1
+        ), f"QEMU cannot traverse parent directory {current}"
+print("console permission model ok")
+PY
+if [[ "${EUID}" -eq 0 ]]; then
+    # Root exercises the real setpriv DAC path. Supplementary groups must be
+    # forwarded, not just the primary GID.
+    grep -F -- "--groups=${SELFTEST_QEMU_GID},44,55" \
+        "${root}/fake/setpriv.log" >/dev/null
+fi
+
+# Existing state-base and run-state directories are trust boundaries. They
+# must be owned by the gate EUID and must not be group/other writable; the gate
+# must fail before chmod/chown rather than silently adopting an unsafe path.
+root="${WORK_DIR}/unsafe-state-base-mode"
+run_id="runstatebasemode"
+prepare_case "${root}"
+mkdir -p "${root}/statebase"
+chmod 0777 "${root}/statebase"
+write_stale_artifact "${root}/artifacts/libvirt-abi-cirros-result.json" cirros
+if run_gate "${root}" "${run_id}" cirros cirros; then
+    echo "gate accepted a group/other-writable STATE_BASE" >&2
+    exit 1
+fi
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    unsafe_state_base_permissions cirros "${run_id}" \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}" failed
+[[ "$(stat -c '%a' "${root}/statebase")" == "777" ]]
+test ! -e "${root}/statebase/${run_id}"
+
+if [[ "${EUID}" -eq 0 ]]; then
+    root="${WORK_DIR}/unsafe-state-base-owner"
+    run_id="runstatebaseowner"
+    prepare_case "${root}"
+    mkdir -p "${root}/statebase"
+    chown "${TRAVERSAL_QEMU_UID}:${TRAVERSAL_QEMU_GID}" "${root}/statebase"
+    chmod 0711 "${root}/statebase"
+    write_stale_artifact "${root}/artifacts/libvirt-abi-cirros-result.json" cirros
+    if run_gate "${root}" "${run_id}" cirros cirros; then
+        echo "gate accepted a foreign-owned STATE_BASE" >&2
+        exit 1
+    fi
+    assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+        unsafe_state_base_permissions cirros "${run_id}" \
+        "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}" failed
+    [[ "$(stat -c '%u' "${root}/statebase")" == "${TRAVERSAL_QEMU_UID}" ]]
+fi
+
+# A root-run gate must not trust a state base whose parent is controlled by an
+# unprivileged account: that account could rename/replace the state base after
+# validation. This case needs root to create the foreign parent ownership.
+if [[ "${EUID}" -eq 0 ]]; then
+    root="${WORK_DIR}/unsafe-state-parent-owner"
+    run_id="runstateparentowner"
+    prepare_happy_case "${root}" "${run_id}" cirros
+    mkdir -p "${root}/user-parent"
+    chown "${TRAVERSAL_QEMU_UID}:${TRAVERSAL_QEMU_GID}" \
+        "${root}/user-parent"
+    chmod 0755 "${root}/user-parent"
+    write_stale_artifact "${root}/artifacts/libvirt-abi-cirros-result.json" cirros
+    if run_gate "${root}" "${run_id}" cirros cirros \
+        O3K_SELFTEST_STATE_BASE="${root}/user-parent/state"; then
+        echo "gate accepted a user-controlled STATE_BASE parent" >&2
+        exit 1
+    fi
+    assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+        unsafe_state_base_permissions cirros "${run_id}" \
+        "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}" failed
+    [[ "$(stat -c '%u' "${root}/user-parent")" \
+        == "${TRAVERSAL_QEMU_UID}" ]]
+    test ! -e "${root}/user-parent/state"
+fi
+
+# Group/other-writable ancestors are unsafe even when the leaf itself does not
+# exist yet. The gate must reject before creating STATE_BASE below the parent.
+root="${WORK_DIR}/unsafe-state-parent-mode"
+run_id="runstateparentmode"
+prepare_happy_case "${root}" "${run_id}" cirros
+mkdir -p "${root}/unsafe-parent"
+chmod 0777 "${root}/unsafe-parent"
+write_stale_artifact "${root}/artifacts/libvirt-abi-cirros-result.json" cirros
+if run_gate "${root}" "${run_id}" cirros cirros \
+    O3K_SELFTEST_STATE_BASE="${root}/unsafe-parent/state"; then
+    echo "gate accepted a group/other-writable STATE_BASE parent" >&2
+    exit 1
+fi
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    unsafe_state_base_permissions cirros "${run_id}" \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}" failed
+[[ "$(stat -c '%a' "${root}/unsafe-parent")" == "777" ]]
+test ! -e "${root}/unsafe-parent/state"
+
+# Positive coverage for the selftest's safe layout: /tmp is a sticky
+# world-writable ancestor, but the next component and every deeper directory
+# are owned by the gate EUID and not writable by group/other.
+root="${WORK_DIR}/safe-state-parent"
+run_id="runsafestateparent"
+prepare_happy_case "${root}" "${run_id}" cirros
+mkdir -p "${root}/safe-parent"
+chmod 0711 "${root}/safe-parent"
+run_gate "${root}" "${run_id}" cirros cirros \
+    O3K_SELFTEST_STATE_BASE="${root}/safe-parent/state"
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" passed passed \
+    cirros "${run_id}" "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}"
+test ! -e "${root}/safe-parent/state/console"
+
+# A missing child directly below a sticky world-writable ancestor is not a
+# safe place to create STATE_BASE: a local account could win the creation race
+# and turn the gate's subsequent ownership/mode changes into a symlink attack.
+root="${WORK_DIR}/sticky-state-parent-missing"
+run_id="runstickymissing"
+prepare_case "${root}"
+mkdir -p "${root}/sticky-parent"
+chmod 1777 "${root}/sticky-parent"
+write_stale_artifact "${root}/artifacts/libvirt-abi-cirros-result.json" cirros
+if run_gate "${root}" "${run_id}" cirros cirros \
+    O3K_SELFTEST_STATE_BASE="${root}/sticky-parent/state"; then
+    echo "gate created STATE_BASE below a sticky world-writable missing child" >&2
+    exit 1
+fi
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    unsafe_state_base_permissions cirros "${run_id}" \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}" failed
+test ! -e "${root}/sticky-parent/state"
+[[ "$(stat -c '%a' "${root}/sticky-parent")" == "1777" ]]
+
+# A symlink planted at the would-be STATE_BASE path must be rejected without
+# following it or changing the target's mode.
+root="${WORK_DIR}/sticky-state-parent-symlink"
+run_id="runstickysymlink"
+prepare_case "${root}"
+mkdir -p "${root}/sticky-parent" "${root}/victim"
+chmod 1777 "${root}/sticky-parent"
+chmod 0755 "${root}/victim"
+ln -s "${root}/victim" "${root}/sticky-parent/state"
+write_stale_artifact "${root}/artifacts/libvirt-abi-cirros-result.json" cirros
+if run_gate "${root}" "${run_id}" cirros cirros \
+    O3K_SELFTEST_STATE_BASE="${root}/sticky-parent/state"; then
+    echo "gate accepted a symlinked STATE_BASE below sticky parent" >&2
+    exit 1
+fi
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    unsafe_state_base cirros "${run_id}" \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}" failed
+test -L "${root}/sticky-parent/state"
+[[ "$(stat -c '%a' "${root}/victim")" == "755" ]]
+
+root="${WORK_DIR}/unsafe-run-state-mode"
+run_id="runrunstatemode"
+slug="${run_id}"
+prepare_case "${root}"
+mkdir -p "${root}/statebase/${slug}"
+chmod 0711 "${root}/statebase"
+chmod 0777 "${root}/statebase/${slug}"
+write_stale_artifact "${root}/artifacts/libvirt-abi-cirros-result.json" cirros
+if run_gate "${root}" "${run_id}" cirros cirros; then
+    echo "gate accepted a group/other-writable run-state root" >&2
+    exit 1
+fi
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    unsafe_state_root_permissions cirros "${run_id}" \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}" failed
+[[ "$(stat -c '%a' "${root}/statebase/${slug}")" == "777" ]]
+
+# A second gate must not adopt the same state base while another gate holds
+# the per-state-base lock.
+root="${WORK_DIR}/state-base-lock"
+run_id="runstatebaselock"
+prepare_case "${root}"
+mkdir -p "${root}/statebase"
+chmod 0711 "${root}/statebase"
+exec {state_lock_fd}<"${root}/statebase"
+flock -n "${state_lock_fd}"
+if run_gate "${root}" "${run_id}" cirros cirros; then
+    echo "gate ignored the per-state-base lock" >&2
+    flock -u "${state_lock_fd}"
+    exec {state_lock_fd}<&-
+    exit 1
+fi
+flock -u "${state_lock_fd}"
+exec {state_lock_fd}<&-
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    state_base_busy cirros "${run_id}" \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}"
+test ! -e "${root}/statebase/${run_id}"
+
+# The lock must still name the state-base path after flock returns. If a
+# concurrent cleanup removes the directory between open and flock, a lock on
+# the now-unlinked inode is not a valid state-base lock.
+root="${WORK_DIR}/state-base-lock-inode-recheck"
+run_id="runstatelockinode"
+prepare_case "${root}"
+write_stale_artifact "${root}/artifacts/libvirt-abi-cirros-result.json" cirros
+if run_gate "${root}" "${run_id}" cirros cirros \
+    O3K_FAKE_FLOCK_REMOVE_PATH="${root}/statebase"; then
+    echo "gate accepted a lock on an unlinked state-base inode" >&2
+    exit 1
+fi
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    state_base_busy cirros "${run_id}" \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}"
+test ! -e "${root}/statebase"
+
+# Standalone cleanup must synchronize with a concurrent gate even when the
+# state base does not exist at the initial check. It creates and locks the
+# base, and removes the base again when it created it and cleanup is done.
+# If locking fails, the base must be left in place: another process may have
+# won the lock and be using that inode.
+root="${WORK_DIR}/cleanup-state-base-lock-created"
+run_id="runcleanupbaselock"
+prepare_case "${root}"
+write_stale_artifact "${root}/artifacts/libvirt-abi-cirros-result.json" cirros
+if run_cleanup "${root}" "${run_id}" cirros \
+    O3K_FAKE_FLOCK_FAIL=true \
+    O3K_FAKE_FLOCK_LOG="${root}/fake/flock.log"; then
+    echo "cleanup did not lock a state base it created" >&2
+    exit 1
+fi
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    state_base_busy cirros "${run_id}" \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}" failed
+test -s "${root}/fake/flock.log"
+test -d "${root}/statebase"
+
+# A cleanup that did not create the state base must never remove it, even when
+# it cannot acquire the lock because a concurrent gate/cleanup owns it.
+root="${WORK_DIR}/cleanup-state-base-lock-existing"
+run_id="runcleanupbaseexisting"
+prepare_case "${root}"
+mkdir -p "${root}/statebase"
+chmod 0711 "${root}/statebase"
+write_stale_artifact "${root}/artifacts/libvirt-abi-cirros-result.json" cirros
+exec {state_lock_fd}<"${root}/statebase"
+flock -n "${state_lock_fd}"
+if run_cleanup "${root}" "${run_id}" cirros; then
+    echo "cleanup acquired a state base locked by another process" >&2
+    flock -u "${state_lock_fd}"
+    exec {state_lock_fd}<&-
+    exit 1
+fi
+flock -u "${state_lock_fd}"
+exec {state_lock_fd}<&-
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    state_base_busy cirros "${run_id}" \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}" failed
+test -d "${root}/statebase"
+
+root="${WORK_DIR}/cleanup-state-base-lock-absent"
+run_id="runcleanupbaseabsent"
+prepare_case "${root}"
+run_cleanup "${root}" "${run_id}" cirros \
+    O3K_FAKE_FLOCK_LOG="${root}/fake/flock.log"
+test -s "${root}/fake/flock.log"
+test ! -e "${root}/statebase"
+
+# Ancestors of the state base are not required to be non-writable (the
+# self-test itself lives under /tmp), but QEMU must still be able to traverse
+# them. Use a non-traversable case parent and a foreign QEMU identity.
+root="${WORK_DIR}/qemu-state-traversal"
+run_id="runqemutraverse"
+prepare_case "${root}"
+chmod 0700 "${root}"
+if run_gate "${root}" "${run_id}" cirros cirros \
+    O3K_FAKE_QEMU_UID="${TRAVERSAL_QEMU_UID}" \
+    O3K_FAKE_QEMU_GID="${TRAVERSAL_QEMU_GID}" \
+    O3K_FAKE_QEMU_SUPPLEMENTARY_GIDS="${TRAVERSAL_QEMU_GID}"; then
+    echo "gate accepted a state path QEMU cannot traverse" >&2
+    exit 1
+fi
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    libvirt_qemu_state_traversal_unavailable cirros "${run_id}" \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}"
+test ! -e "${root}/statebase/${run_id}/cirros"
+test ! -e "${root}/statebase/console"
+
+# A symlinked console directory must be rejected without touching its target.
+root="${WORK_DIR}/console-symlink"
+run_id="runconsolesymlink"
+prepare_case "${root}"
+mkdir -p "${root}/statebase" "${root}/real-console"
+printf 'sentinel\n' >"${root}/real-console/sentinel"
+ln -s "${root}/real-console" "${root}/statebase/console"
+write_stale_artifact "${root}/artifacts/libvirt-abi-cirros-result.json" cirros
+if run_gate "${root}" "${run_id}" cirros cirros; then
+    echo "gate accepted a symlinked console directory" >&2
+    exit 1
+fi
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    unsafe_console_path cirros "${run_id}" \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}" failed
+test -L "${root}/statebase/console"
+grep -Fqx 'sentinel' "${root}/real-console/sentinel"
+
+# A non-empty console directory may contain another run's log. Refuse adoption
+# before chown and make the failed cleanup visible instead of silently leaving
+# a QEMU-owned directory behind.
+root="${WORK_DIR}/console-nonempty"
+run_id="runconsolenonempty"
+prepare_case "${root}"
+mkdir -p "${root}/statebase/console"
+printf 'foreign log\n' >"${root}/statebase/console/foreign.log"
+chmod 0700 "${root}/statebase/console"
+if [[ "${EUID}" -eq 0 ]]; then
+    chown "${SELFTEST_QEMU_UID}:${SELFTEST_QEMU_GID}" \
+        "${root}/statebase/console"
+fi
+if run_gate "${root}" "${run_id}" cirros cirros \
+    >"${root}/gate.log" 2>&1; then
+    echo "gate adopted a non-empty console directory" >&2
+    exit 1
+fi
+grep -Fq 'console directory was not adopted' "${root}/gate.log"
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    console_directory_unavailable cirros "${run_id}" \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}" failed
+test -f "${root}/statebase/console/foreign.log"
+[[ "$(stat -c '%u:%g:%a' "${root}/statebase/console")" \
+    == "${SELFTEST_QEMU_UID}:${SELFTEST_QEMU_GID}:700" ]]
+if [[ -f "${root}/fake/chown.log" ]] \
+    && grep -Fq "${root}/statebase/console" "${root}/fake/chown.log"; then
+    echo "gate chowned a non-empty console directory before rejecting it" >&2
+    exit 1
+fi
+
+# An empty console directory owned by an unrelated account is also foreign and
+# must not be adopted. This case needs root to create the foreign ownership.
+if [[ "${EUID}" -eq 0 ]]; then
+    root="${WORK_DIR}/console-foreign-owner"
+    run_id="runconsoleforeign"
+    prepare_case "${root}"
+    mkdir -p "${root}/statebase/console"
+    chown "${TRAVERSAL_QEMU_UID}:${TRAVERSAL_QEMU_GID}" \
+        "${root}/statebase/console"
+    chmod 0700 "${root}/statebase/console"
+    if run_gate "${root}" "${run_id}" cirros cirros; then
+        echo "gate adopted a foreign-owned console directory" >&2
+        exit 1
+    fi
+    assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+        console_directory_unavailable cirros "${run_id}" \
+        "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}" failed
+    [[ "$(stat -c '%u:%g:%a' "${root}/statebase/console")" \
+        == "${TRAVERSAL_QEMU_UID}:${TRAVERSAL_QEMU_GID}:700" ]]
+    if [[ -f "${root}/fake/chown.log" ]] \
+        && grep -Fq "${root}/statebase/console" "${root}/fake/chown.log"; then
+        echo "gate chowned a foreign console directory before rejecting it" >&2
+        exit 1
+    fi
+fi
+
+# Standalone cleanup must report a non-empty QEMU-owned console directory
+# rather than ignoring the rmdir failure. Even the current run's deterministic
+# log must be preserved when another entry makes the directory non-empty.
+root="${WORK_DIR}/cleanup-nonempty-console"
+run_id="runcleanupconsole"
+prepare_case "${root}"
+domain="$(domain_for "${run_id}" cirros)"
+mkdir -p "${root}/statebase/console"
+printf 'foreign log\n' >"${root}/statebase/console/foreign.log"
+printf 'current log\n' >"${root}/statebase/console/${domain}.log"
+chmod 0700 "${root}/statebase/console"
+if [[ "${EUID}" -eq 0 ]]; then
+    chown "${SELFTEST_QEMU_UID}:${SELFTEST_QEMU_GID}" \
+        "${root}/statebase/console"
+    chown "${SELFTEST_QEMU_UID}:${SELFTEST_QEMU_GID}" \
+        "${root}/statebase/console/foreign.log" \
+        "${root}/statebase/console/${domain}.log"
+fi
+if run_cleanup "${root}" "${run_id}" cirros; then
+    echo "cleanup accepted a non-empty console directory" >&2
+    exit 1
+fi
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    guest_state_cleanup_failed cirros "${run_id}" \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}" failed
+test -f "${root}/statebase/console/foreign.log"
+grep -Fqx 'current log' "${root}/statebase/console/${domain}.log"
+
+# A console directory that is foreign to the expected QEMU identity must not
+# have even the current run's deterministic log name unlinked. The directory
+# and its contents must survive cleanup for inspection.
+root="${WORK_DIR}/cleanup-foreign-console-current-log"
+run_id="runcleanupconsolelog"
+prepare_case "${root}"
+domain="$(domain_for "${run_id}" cirros)"
+mkdir -p "${root}/statebase/console"
+printf 'foreign current log\n' >"${root}/statebase/console/${domain}.log"
+chmod 0700 "${root}/statebase/console"
+cleanup_identity_overrides=()
+if [[ "${EUID}" -eq 0 ]]; then
+    chown "${TRAVERSAL_QEMU_UID}:${TRAVERSAL_QEMU_GID}" \
+        "${root}/statebase/console"
+else
+    # Unprivileged CI cannot chown to a foreign account. Make the expected
+    # QEMU identity foreign relative to the EUID-owned console directory.
+    cleanup_identity_overrides=(
+        O3K_FAKE_QEMU_UID="${TRAVERSAL_QEMU_UID}"
+        O3K_FAKE_QEMU_GID="${TRAVERSAL_QEMU_GID}"
+        O3K_FAKE_QEMU_SUPPLEMENTARY_GIDS="${TRAVERSAL_QEMU_GID}"
+    )
+fi
+if run_cleanup "${root}" "${run_id}" cirros \
+    "${cleanup_identity_overrides[@]}"; then
+    echo "cleanup accepted a foreign console directory" >&2
+    exit 1
+fi
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    guest_state_cleanup_failed cirros "${run_id}" \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}" failed
+test -f "${root}/statebase/console/${domain}.log"
+grep -Fqx 'foreign current log' \
+    "${root}/statebase/console/${domain}.log"
+test -d "${root}/statebase/console"
+
+# STATE_ROOT is a deletion boundary too. Unsafe ownership/mode must preserve
+# matching-named state files and prevent rmdir of the state directory.
+root="${WORK_DIR}/cleanup-unsafe-state-root"
+run_id="runcleanupstateroot"
+prepare_case "${root}"
+state_root="${root}/statebase/${run_id}/cirros"
+mkdir -p "${state_root}"
+printf 'foreign overlay\n' >"${state_root}/overlay.qcow2"
+printf 'foreign user-data\n' >"${state_root}/user-data"
+if [[ "${EUID}" -eq 0 ]]; then
+    chown "${TRAVERSAL_QEMU_UID}:${TRAVERSAL_QEMU_GID}" "${state_root}"
+    chmod 0700 "${state_root}"
+else
+    chmod 0777 "${state_root}"
+fi
+if run_cleanup "${root}" "${run_id}" cirros; then
+    echo "cleanup accepted an unsafe STATE_ROOT" >&2
+    exit 1
+fi
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    guest_state_cleanup_failed cirros "${run_id}" \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}" failed
+grep -Fqx 'foreign overlay' "${state_root}/overlay.qcow2"
+grep -Fqx 'foreign user-data' "${state_root}/user-data"
+test -d "${state_root}"
+
+# A safe STATE_ROOT does not make a foreign-owned matching-named file safe to
+# unlink. This case needs root to create the foreign file ownership.
+if [[ "${EUID}" -eq 0 ]]; then
+    root="${WORK_DIR}/cleanup-foreign-state-file"
+    run_id="runcleanupstatefile"
+    prepare_case "${root}"
+    state_root="${root}/statebase/${run_id}/cirros"
+    mkdir -p "${state_root}"
+    printf 'foreign overlay\n' >"${state_root}/overlay.qcow2"
+    chown "${TRAVERSAL_QEMU_UID}:${TRAVERSAL_QEMU_GID}" \
+        "${state_root}/overlay.qcow2"
+    chmod 0711 "${state_root}"
+    if run_cleanup "${root}" "${run_id}" cirros; then
+        echo "cleanup unlinked a foreign-owned state file" >&2
+        exit 1
+    fi
+    assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+        guest_state_cleanup_failed cirros "${run_id}" \
+        "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}" failed
+    grep -Fqx 'foreign overlay' "${state_root}/overlay.qcow2"
+    test -d "${state_root}"
+fi
+
+# A run-state root is a deletion boundary too. Unsafe ownership/mode must
+# prevent both the state root and its matching files from being touched.
+root="${WORK_DIR}/cleanup-unsafe-run-state-root"
+run_id="runcleanuprunstateroot"
+prepare_case "${root}"
+run_state_root="${root}/statebase/${run_id}"
+state_root="${run_state_root}/cirros"
+mkdir -p "${state_root}"
+printf 'foreign overlay\n' >"${state_root}/overlay.qcow2"
+if [[ "${EUID}" -eq 0 ]]; then
+    chown "${TRAVERSAL_QEMU_UID}:${TRAVERSAL_QEMU_GID}" "${run_state_root}"
+    chmod 0700 "${run_state_root}"
+else
+    chmod 0777 "${run_state_root}"
+fi
+write_stale_artifact "${root}/artifacts/libvirt-abi-cirros-result.json" cirros
+if run_cleanup "${root}" "${run_id}" cirros; then
+    echo "cleanup accepted an unsafe run-state root" >&2
+    exit 1
+fi
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    guest_cleanup_input_invalid cirros "${run_id}" \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}" failed
+grep -Fqx 'foreign overlay' "${state_root}/overlay.qcow2"
+test -d "${state_root}"
+
+# Legitimate standalone cleanup must still remove gate-owned state files and
+# the QEMU-owned serial log only after all containing directories pass their
+# ownership/mode checks.
+root="${WORK_DIR}/cleanup-safe-state-root"
+run_id="runcleanupsafe"
+prepare_case "${root}"
+domain="$(domain_for "${run_id}" cirros)"
+run_state_root="${root}/statebase/${run_id}"
+state_root="${run_state_root}/cirros"
+mkdir -p "${state_root}" "${root}/statebase/console"
+printf 'owned overlay\n' >"${state_root}/overlay.qcow2"
+printf 'owned user-data\n' >"${state_root}/user-data"
+printf 'owned console\n' >"${root}/statebase/console/${domain}.log"
+chmod 0711 "${root}/statebase" "${run_state_root}" "${state_root}"
+chmod 0700 "${root}/statebase/console"
+if [[ "${EUID}" -eq 0 ]]; then
+    chown "${SELFTEST_QEMU_UID}:${SELFTEST_QEMU_GID}" \
+        "${root}/statebase/console" \
+        "${root}/statebase/console/${domain}.log"
+fi
+if ! run_cleanup "${root}" "${run_id}" cirros; then
+    echo "cleanup rejected a safe state/console layout" >&2
+    exit 1
+fi
+test ! -e "${state_root}"
+test ! -e "${run_state_root}"
+test ! -e "${root}/statebase/console/${domain}.log"
+test ! -e "${root}/statebase/console"
+# The state base existed before this cleanup, so it is not ours to remove.
+test -d "${root}/statebase"
+
+# A configured TAP group override must resolve even though it is independent
+# of the QEMU process primary group.
+root="${WORK_DIR}/fail-qemu-group-override"
+prepare_case "${root}"
+if run_gate "${root}" runquegroupoverride cirros cirros \
+    O3K_LIBVIRT_ABI_QEMU_GROUP=o3k-missing-qemu-group; then
+    echo "gate accepted an unavailable QEMU_GROUP override" >&2
+    exit 1
+fi
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    libvirt_qemu_group_unavailable cirros runquegroupoverride \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}"
+
+# Fail closed with a clear reason when the QEMU account or its primary group
+# cannot be resolved; never fall back to assuming root is QEMU.
+root="${WORK_DIR}/fail-qemu-account"
+prepare_case "${root}"
+if run_gate "${root}" runqemuaccount cirros cirros \
+    O3K_FAKE_ID_UNKNOWN_USER=true; then
+    echo "gate accepted an unavailable QEMU account" >&2
+    exit 1
+fi
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    libvirt_qemu_account_unavailable cirros runqemuaccount \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}"
+test ! -e "${root}/statebase/runqemuaccount/cirros"
+
+# A resolved QEMU identity of root is not supported: it would collapse the
+# unprivileged permission model and must fail closed.
+root="${WORK_DIR}/fail-qemu-root"
+prepare_case "${root}"
+if run_gate "${root}" runqemuRoot cirros cirros \
+    O3K_FAKE_QEMU_UID=0; then
+    echo "gate accepted root as the QEMU identity" >&2
+    exit 1
+fi
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    libvirt_qemu_account_unavailable cirros runqemuRoot \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}"
+test ! -e "${root}/statebase/runqemuRoot/cirros"
+
+root="${WORK_DIR}/fail-qemu-group"
+prepare_case "${root}"
+if run_gate "${root}" runquegroup cirros cirros \
+    O3K_FAKE_ID_NO_GROUP=true; then
+    echo "gate accepted an unavailable QEMU primary group" >&2
+    exit 1
+fi
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    libvirt_qemu_group_unavailable cirros runquegroup \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}"
+test ! -e "${root}/statebase/runquegroup/cirros"
 
 # Fail closed when host capabilities report no versioned q35 machine type.
 root="${WORK_DIR}/fail-machine"
@@ -879,6 +1756,52 @@ assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
 test -f "${root}/fake/domain.xml"
 if grep -Eq 'destroy|undefine' "${root}/fake/virsh.log"; then
     echo "cleanup attempted to destroy/undefine unowned domain" >&2
+    exit 1
+fi
+
+# If an owned domain cannot be stopped/undefined, its backing files, console
+# log, and TAP may still be in use and must be preserved as evidence.
+root="${WORK_DIR}/cleanup-owned-domain-failure"
+run_id="runowneddomainfail"
+prepare_case "${root}"
+slug="$(printf '%s' "${run_id}" | tr -cd '[:alnum:]' | head -c 24)"
+domain="$(domain_for "${run_id}" cirros)"
+state_root="${root}/statebase/${slug}/cirros"
+mkdir -p "${state_root}" "${root}/statebase/console"
+cat >"${root}/fake/domain.xml" <<XML
+<domain type='kvm'><name>${domain}</name><metadata><o3k:domain xmlns:o3k='urn:o3k:compute:domain' server_id='o3k-abi-server-${slug}-cirros' project_id='o3k-abi-project' generation='1' operation_id='o3k-abi-operation-${slug}-cirros' managed_by='o3k-compute' /></metadata></domain>
+XML
+printf 'overlay\n' >"${state_root}/overlay.qcow2"
+printf 'base\n' >"${state_root}/cirros-base.img"
+printf 'seed\n' >"${state_root}/seed.iso"
+printf 'user-data\n' >"${state_root}/user-data"
+printf 'console\n' >"${root}/statebase/console/${domain}.log"
+chmod 0700 "${root}/statebase/console"
+if [[ "${EUID}" -eq 0 ]]; then
+    chown "${SELFTEST_QEMU_UID}:${SELFTEST_QEMU_GID}" \
+        "${root}/statebase/console" \
+        "${root}/statebase/console/${domain}.log"
+fi
+tap_name="$(tap_name_for "${run_id}" cirros)"
+printf '52:54:00:00:00:01\n' >"${root}/fake/ip/${tap_name}"
+if run_cleanup "${root}" "${run_id}" cirros \
+    O3K_FAKE_VIRSH_UNDEFINE_FAIL=true; then
+    echo "cleanup accepted an owned domain that could not be undefined" >&2
+    exit 1
+fi
+assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+    guest_state_cleanup_failed cirros "${run_id}" \
+    "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}" failed
+test -f "${root}/fake/domain.xml"
+test -f "${state_root}/overlay.qcow2"
+test -f "${state_root}/cirros-base.img"
+test -f "${state_root}/seed.iso"
+test -f "${state_root}/user-data"
+test -f "${root}/statebase/console/${domain}.log"
+test -f "${root}/fake/ip/${tap_name}"
+if [[ -f "${root}/fake/ip.log" ]] \
+    && grep -Fq "link del dev ${tap_name}" "${root}/fake/ip.log"; then
+    echo "cleanup deleted the TAP while the owned domain remained" >&2
     exit 1
 fi
 

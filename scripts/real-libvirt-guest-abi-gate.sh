@@ -41,9 +41,21 @@ KVM_PATH="${O3K_LIBVIRT_ABI_KVM_PATH:-/dev/kvm}"
 NETWORK="${O3K_LIBVIRT_ABI_NETWORK:-default}"
 QEMU_USER="${O3K_LIBVIRT_ABI_QEMU_USER:-libvirt-qemu}"
 QEMU_GROUP="${O3K_LIBVIRT_ABI_QEMU_GROUP:-}"
-if [[ -z "${QEMU_GROUP}" ]]; then
-    QEMU_GROUP="$(id -gn "${QEMU_USER}" 2>/dev/null || true)"
-fi
+QEMU_UID=""
+QEMU_GID=""
+QEMU_GROUP_IDS=""
+QEMU_ACCOUNT_GROUP=""
+QEMU_IDENTITY_ERROR=""
+QEMU_IDENTITY_READY=false
+STATE_LOCK_FD=""
+STATE_BASE_CREATED_FOR_CLEANUP=false
+STATE_BASE_LOCK_HELD_FOR_CLEANUP=false
+ENSURE_TRUSTED_STATE_DIRECTORY_ERROR=""
+ENSURE_TRUSTED_STATE_DIRECTORY_CREATED=false
+CONSOLE_DIR_CREATED=false
+CONSOLE_DIR_MUTATION_ATTEMPTED=false
+CONSOLE_DIR_ADOPTED=false
+CONSOLE_DIR_REJECTED=false
 DOMAIN_HELPER="${O3K_LIBVIRT_ABI_DOMAIN_HELPER:-${ROOT_DIR}/target/debug/examples/guest-abi-domain}"
 SERVER_ID="o3k-abi-server-${RUN_SLUG}-${IMAGE_KIND}"
 PROJECT_ID="o3k-abi-project"
@@ -113,6 +125,566 @@ die() {
 die_validation() {
     echo "libvirt guest ABI gate: $1" >&2
     exit 1
+}
+
+qemu_identity_failure() {
+    QEMU_IDENTITY_ERROR="$1"
+    return 1
+}
+
+resolve_qemu_identity() {
+    QEMU_IDENTITY_ERROR=""
+    QEMU_IDENTITY_READY=false
+    [[ "${QEMU_USER}" =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]] \
+        || { qemu_identity_failure libvirt_qemu_account_unavailable; return 1; }
+    QEMU_UID="$(id -u -- "${QEMU_USER}" 2>/dev/null)" \
+        || { qemu_identity_failure libvirt_qemu_account_unavailable; return 1; }
+    [[ "${QEMU_UID}" =~ ^[0-9]+$ ]] \
+        || { qemu_identity_failure libvirt_qemu_account_unavailable; return 1; }
+    # QEMU must run as an unprivileged account. Root is not a supported
+    # resolved identity and would invalidate the permission model below.
+    [[ "${QEMU_UID}" -ne 0 ]] \
+        || { qemu_identity_failure libvirt_qemu_account_unavailable; return 1; }
+    QEMU_GID="$(id -g -- "${QEMU_USER}" 2>/dev/null)" \
+        || { qemu_identity_failure libvirt_qemu_group_unavailable; return 1; }
+    [[ "${QEMU_GID}" =~ ^[0-9]+$ ]] \
+        || { qemu_identity_failure libvirt_qemu_group_unavailable; return 1; }
+    QEMU_GROUP_IDS="$(id -G -- "${QEMU_USER}" 2>/dev/null)" \
+        || { qemu_identity_failure libvirt_qemu_group_unavailable; return 1; }
+    [[ "${QEMU_GROUP_IDS}" =~ ^[0-9]+([[:space:]]+[0-9]+)*$ ]] \
+        || { qemu_identity_failure libvirt_qemu_group_unavailable; return 1; }
+    QEMU_ACCOUNT_GROUP="$(id -gn -- "${QEMU_USER}" 2>/dev/null)" \
+        || { qemu_identity_failure libvirt_qemu_group_unavailable; return 1; }
+    [[ "${QEMU_ACCOUNT_GROUP}" =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]] \
+        || { qemu_identity_failure libvirt_qemu_group_unavailable; return 1; }
+    if [[ -z "${QEMU_GROUP}" ]]; then
+        QEMU_GROUP="${QEMU_ACCOUNT_GROUP}"
+    fi
+    [[ "${QEMU_GROUP}" =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]] \
+        || { qemu_identity_failure libvirt_qemu_group_unavailable; return 1; }
+    if [[ "${QEMU_GROUP}" != "${QEMU_ACCOUNT_GROUP}" ]]; then
+        # The TAP group override is independent of the QEMU process primary
+        # group. Resolve it explicitly so an unavailable group fails closed.
+        python3 - "${QEMU_GROUP}" >/dev/null 2>&1 <<'PY' \
+            || { qemu_identity_failure libvirt_qemu_group_unavailable; return 1; }
+import grp
+import sys
+
+try:
+    grp.getgrnam(sys.argv[1])
+except KeyError:
+    raise SystemExit(1)
+PY
+    fi
+    QEMU_IDENTITY_READY=true
+    return 0
+}
+
+require_qemu_identity() {
+    resolve_qemu_identity \
+        || die "${QEMU_IDENTITY_ERROR:-libvirt_qemu_account_unavailable}"
+}
+
+# Existing state directories are trust boundaries. They must be owned by the
+# gate EUID and must not be writable by group/other. Do not "repair" an unsafe
+# pre-existing directory with chmod/chown: fail before mutation instead.
+validate_trusted_directory_if_exists() {
+    local path="$1" failure="$2"
+    if [[ -L "${path}" ]]; then
+        validation_failure "${failure}"
+        return 1
+    fi
+    if [[ -e "${path}" && ! -d "${path}" ]]; then
+        validation_failure "${failure}"
+        return 1
+    fi
+    [[ -e "${path}" ]] || return 0
+    python3 - "${path}" "${EUID}" <<'PY' \
+        || { validation_failure "${failure}"; return 1; }
+import os
+import stat
+import sys
+
+path, euid = sys.argv[1], int(sys.argv[2])
+try:
+    info = os.lstat(path)
+except OSError:
+    raise SystemExit(1)
+if not stat.S_ISDIR(info.st_mode):
+    raise SystemExit(1)
+if info.st_uid != euid:
+    raise SystemExit(1)
+if info.st_mode & 0o022:
+    raise SystemExit(1)
+raise SystemExit(0)
+PY
+}
+
+# Validate every existing component of a state path, not just its leaf. A
+# root-run gate must not trust a user-controlled parent, and an unprivileged
+# gate must not trust another user's directory. Sticky world-writable ancestors
+# such as /tmp are safe only when the next existing component is owned by the
+# gate EUID, so another user cannot rename/replace the path below it.
+validate_trusted_path_ancestors() {
+    local path="$1" failure="$2"
+    python3 - "${path}" "${EUID}" <<'PY' \
+        || { validation_failure "${failure}"; return 1; }
+import os
+import stat
+import sys
+
+path, euid = sys.argv[1], int(sys.argv[2])
+components = [component for component in path.split("/") if component]
+current = "/"
+for index, component in enumerate(components):
+    current = os.path.join(current, component)
+    try:
+        info = os.lstat(current)
+    except FileNotFoundError:
+        # The remaining suffix does not exist yet. The caller must create it
+        # and re-run this validation before mutating or trusting it.
+        break
+    except OSError:
+        raise SystemExit(1)
+    if not stat.S_ISDIR(info.st_mode):
+        raise SystemExit(1)
+    if info.st_uid not in (euid, 0):
+        raise SystemExit(1)
+    is_leaf = index == len(components) - 1
+    mode = info.st_mode
+    # Non-sticky group/other-writable ancestors are never trusted: a member
+    # could rename the next path component. Standard /tmp is 1777, so a sticky
+    # world-writable non-leaf ancestor is the explicit exception; the sticky
+    # bit prevents other users from replacing the EUID-owned next component.
+    if mode & 0o022:
+        sticky_world_writable = bool(mode & 0o1000) and bool(mode & 0o002)
+        if is_leaf or not sticky_world_writable:
+            raise SystemExit(1)
+        if index + 1 >= len(components):
+            raise SystemExit(1)
+        next_path = os.path.join(current, components[index + 1])
+        try:
+            next_info = os.lstat(next_path)
+        except FileNotFoundError:
+            # Do not recursively create a child below a sticky
+            # world-writable directory: a local account could win the
+            # creation race and redirect the gate's later chmod/chown.
+            raise SystemExit(1)
+        except OSError:
+            raise SystemExit(1)
+        if not stat.S_ISDIR(next_info.st_mode):
+            raise SystemExit(1)
+        if next_info.st_uid != euid:
+            raise SystemExit(1)
+raise SystemExit(0)
+PY
+}
+
+validate_state_base_chain_for_cleanup() {
+    validate_trusted_path_ancestors \
+        "${STATE_BASE}" unsafe_state_base_permissions || return 1
+    validate_trusted_directory_if_exists \
+        "${STATE_BASE}" unsafe_state_base_permissions || return 1
+}
+
+validate_run_state_root_for_cleanup() {
+    local run_state_root="${STATE_ROOT%/*}"
+    validate_state_base_chain_for_cleanup || return 1
+    validate_trusted_path_ancestors \
+        "${run_state_root}" unsafe_state_root_permissions || return 1
+    validate_trusted_directory_if_exists \
+        "${run_state_root}" unsafe_state_root_permissions || return 1
+}
+
+validate_state_root_for_cleanup() {
+    validate_run_state_root_for_cleanup || return 1
+    validate_trusted_path_ancestors \
+        "${STATE_ROOT}" unsafe_state_root_permissions || return 1
+    validate_trusted_directory_if_exists \
+        "${STATE_ROOT}" unsafe_state_root_permissions || return 1
+}
+
+validate_console_parent_for_cleanup() {
+    validate_state_base_chain_for_cleanup
+}
+
+try_ensure_trusted_state_directory() {
+    local path="$1" unavailable="$2" unsafe="$3" created
+    ENSURE_TRUSTED_STATE_DIRECTORY_ERROR=""
+    ENSURE_TRUSTED_STATE_DIRECTORY_CREATED=false
+    if ! validate_trusted_path_ancestors "${path}" "${unsafe}"; then
+        ENSURE_TRUSTED_STATE_DIRECTORY_ERROR="${unsafe}"
+        return 1
+    fi
+    if ! validate_trusted_directory_if_exists "${path}" "${unsafe}"; then
+        ENSURE_TRUSTED_STATE_DIRECTORY_ERROR="${unsafe}"
+        return 1
+    fi
+    # Create the leaf without following a symlink and apply the traversal mode to
+    # the opened inode, never to a path that could be swapped after validation.
+    # Report whether this invocation actually created the leaf so cleanup never
+    # mistakes a concurrent creator's directory for its own.
+    created="$(python3 - "${path}" "${EUID}" <<'PY'
+import os
+import stat
+import sys
+
+path, euid = sys.argv[1], int(sys.argv[2])
+created = False
+try:
+    os.mkdir(path, 0o700)
+    created = True
+except FileExistsError:
+    pass
+except OSError:
+    raise SystemExit(1)
+flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+try:
+    fd = os.open(path, flags)
+except OSError:
+    raise SystemExit(1)
+try:
+    info = os.fstat(fd)
+    if not stat.S_ISDIR(info.st_mode):
+        raise SystemExit(1)
+    if info.st_uid != euid:
+        raise SystemExit(1)
+    if info.st_mode & 0o022:
+        raise SystemExit(1)
+    os.fchmod(fd, 0o711)
+    info = os.fstat(fd)
+    if info.st_uid != euid:
+        raise SystemExit(1)
+    if stat.S_IMODE(info.st_mode) != 0o711:
+        raise SystemExit(1)
+    path_info = os.lstat(path)
+    if not stat.S_ISDIR(path_info.st_mode):
+        raise SystemExit(1)
+    if (path_info.st_dev, path_info.st_ino) != (info.st_dev, info.st_ino):
+        raise SystemExit(1)
+    if path_info.st_uid != euid:
+        raise SystemExit(1)
+    if stat.S_IMODE(path_info.st_mode) != 0o711:
+        raise SystemExit(1)
+finally:
+    os.close(fd)
+print("created" if created else "existing")
+PY
+    )" || {
+        ENSURE_TRUSTED_STATE_DIRECTORY_ERROR="${unavailable}"
+        return 1
+    }
+    case "${created}" in
+        created)
+            ENSURE_TRUSTED_STATE_DIRECTORY_CREATED=true
+            ;;
+        existing)
+            ;;
+        *)
+            ENSURE_TRUSTED_STATE_DIRECTORY_ERROR="${unavailable}"
+            return 1
+            ;;
+    esac
+    if ! validate_trusted_path_ancestors "${path}" "${unsafe}"; then
+        ENSURE_TRUSTED_STATE_DIRECTORY_ERROR="${unsafe}"
+        return 1
+    fi
+    if ! validate_trusted_directory_if_exists "${path}" "${unsafe}"; then
+        ENSURE_TRUSTED_STATE_DIRECTORY_ERROR="${unsafe}"
+        return 1
+    fi
+    return 0
+}
+
+ensure_trusted_state_directory() {
+    try_ensure_trusted_state_directory "$@" \
+        || die "${ENSURE_TRUSTED_STATE_DIRECTORY_ERROR:-$2}"
+}
+
+# Serialize gate runs that share a state base. The lock is on the trusted
+# state-base directory itself, so no lock file is left behind. After locking,
+# prove the path still names the locked inode: a concurrent cleanup may have
+# removed or replaced the directory between open and flock.
+acquire_state_base_lock() {
+    [[ -d "${STATE_BASE}" && ! -L "${STATE_BASE}" ]] || return 1
+    exec {STATE_LOCK_FD}<"${STATE_BASE}" || return 1
+    if ! flock -n "${STATE_LOCK_FD}"; then
+        exec {STATE_LOCK_FD}<&-
+        STATE_LOCK_FD=""
+        return 1
+    fi
+    if ! python3 - "${STATE_BASE}" "${STATE_LOCK_FD}" <<'PY'
+import os
+import stat
+import sys
+
+path, fd = sys.argv[1], int(sys.argv[2])
+try:
+    path_info = os.lstat(path)
+    fd_info = os.fstat(fd)
+except OSError:
+    raise SystemExit(1)
+if not stat.S_ISDIR(path_info.st_mode):
+    raise SystemExit(1)
+if not stat.S_ISDIR(fd_info.st_mode):
+    raise SystemExit(1)
+if (path_info.st_dev, path_info.st_ino) != (fd_info.st_dev, fd_info.st_ino):
+    raise SystemExit(1)
+PY
+    then
+        exec {STATE_LOCK_FD}<&-
+        STATE_LOCK_FD=""
+        return 1
+    fi
+    return 0
+}
+
+# Standalone cleanup must synchronize with the gate even when the state base
+# does not exist at the initial check. Create the same lock target the gate
+# would create, then hold it for the whole cleanup. If this process created
+# the base, remove it afterwards while still holding the lock, and only if the
+# lock was actually acquired.
+acquire_cleanup_state_base_lock() {
+    if [[ -L "${STATE_BASE}" ]]; then
+        return 1
+    fi
+    if [[ ! -e "${STATE_BASE}" ]]; then
+        if ! try_ensure_trusted_state_directory "${STATE_BASE}" \
+            state_base_unavailable unsafe_state_base_permissions; then
+            return 1
+        fi
+        STATE_BASE_CREATED_FOR_CLEANUP="${ENSURE_TRUSTED_STATE_DIRECTORY_CREATED}"
+    fi
+    acquire_state_base_lock || return 1
+    STATE_BASE_LOCK_HELD_FOR_CLEANUP=true
+    validate_state_base_chain_for_cleanup || return 1
+    return 0
+}
+
+release_cleanup_state_base() {
+    if [[ "${STATE_BASE_LOCK_HELD_FOR_CLEANUP}" == true \
+        && "${STATE_BASE_CREATED_FOR_CLEANUP}" == true ]]; then
+        # Remove the lock directory while the lock is still held. A concurrent
+        # opener that already holds an fd will fail flock while we hold the
+        # lock, or fail the post-lock inode check after we remove it.
+        if [[ -e "${STATE_BASE}" || -L "${STATE_BASE}" ]]; then
+            if ! rmdir -- "${STATE_BASE}" 2>/dev/null; then
+                CLEANUP_FAILED=true
+                CLEANUP_STATUS=failed
+            fi
+        fi
+    fi
+    if [[ -n "${STATE_LOCK_FD}" ]]; then
+        exec {STATE_LOCK_FD}<&-
+        STATE_LOCK_FD=""
+    fi
+    STATE_BASE_CREATED_FOR_CLEANUP=false
+    STATE_BASE_LOCK_HELD_FOR_CLEANUP=false
+}
+
+# Verify the QEMU identity can traverse every component of a state path. The
+# gate never recursively changes host directory permissions to make this true.
+qemu_path_access_model() {
+    local path="$1" required_mask="$2"
+    python3 - "${path}" "${QEMU_UID}" "${QEMU_GROUP_IDS}" "${required_mask}" <<'PY'
+import os
+import stat
+import sys
+
+path, uid = sys.argv[1], int(sys.argv[2])
+gids = {int(value) for value in sys.argv[3].split()}
+required_mask = int(sys.argv[4], 8)
+current = "/"
+components = [component for component in path.split("/") if component]
+for index, component in enumerate(components):
+    current = os.path.join(current, component)
+    try:
+        info = os.lstat(current)
+    except OSError:
+        raise SystemExit(1)
+    if not stat.S_ISDIR(info.st_mode):
+        raise SystemExit(1)
+    if uid == info.st_uid:
+        bits = (info.st_mode >> 6) & 0o7
+    elif info.st_gid in gids:
+        bits = (info.st_mode >> 3) & 0o7
+    else:
+        bits = info.st_mode & 0o7
+    required = required_mask if index == len(components) - 1 else 0o1
+    if bits & required != required:
+        raise SystemExit(1)
+raise SystemExit(0)
+PY
+}
+
+qemu_can_traverse() {
+    local path="$1"
+    if [[ "${EUID}" -eq "${QEMU_UID}" ]]; then
+        [[ -x "${path}" ]]
+        return
+    fi
+    if [[ "${EUID}" -eq 0 ]]; then
+        # Root must prove access as the QEMU identity; mode-only checks are
+        # not sufficient when setpriv is unavailable.
+        command -v setpriv >/dev/null 2>&1 || return 1
+        setpriv --reuid="${QEMU_UID}" --regid="${QEMU_GID}" \
+            --groups="${QEMU_GROUP_IDS// /,}" \
+            test -x "${path}" >/dev/null 2>&1
+        return
+    fi
+    qemu_path_access_model "${path}" 1
+}
+
+verify_console_directory_access() {
+    # lstat, never stat: a symlink is not a console directory even if its
+    # target has the expected owner/mode.
+    python3 - "${CONSOLE_DIR}" "${QEMU_UID}" "${QEMU_GID}" <<'PY' \
+        || die libvirt_qemu_console_access_unavailable
+import os
+import stat
+import sys
+
+path, uid, gid = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+try:
+    info = os.lstat(path)
+except OSError:
+    raise SystemExit(1)
+if not stat.S_ISDIR(info.st_mode):
+    raise SystemExit(1)
+if (info.st_uid, info.st_gid) != (uid, gid):
+    raise SystemExit(1)
+if stat.S_IMODE(info.st_mode) != 0o700:
+    raise SystemExit(1)
+raise SystemExit(0)
+PY
+    if [[ "${EUID}" -eq "${QEMU_UID}" ]]; then
+        [[ -x "${CONSOLE_DIR}" && -w "${CONSOLE_DIR}" ]] \
+            || die libvirt_qemu_console_access_unavailable
+    elif [[ "${EUID}" -eq 0 ]]; then
+        command -v setpriv >/dev/null 2>&1 \
+            || die libvirt_qemu_console_access_unavailable
+        setpriv --reuid="${QEMU_UID}" --regid="${QEMU_GID}" \
+            --groups="${QEMU_GROUP_IDS// /,}" \
+            test -x "${CONSOLE_DIR}" >/dev/null 2>&1 \
+            || die libvirt_qemu_console_access_unavailable
+        setpriv --reuid="${QEMU_UID}" --regid="${QEMU_GID}" \
+            --groups="${QEMU_GROUP_IDS// /,}" \
+            test -w "${CONSOLE_DIR}" >/dev/null 2>&1 \
+            || die libvirt_qemu_console_access_unavailable
+    else
+        # Unprivileged CI cannot setuid. Evaluate the complete path with the
+        # resolved QEMU UID/supplementary GIDs instead of trusting mode bits
+        # alone, and require the exact QEMU-owned 0700 directory above.
+        qemu_path_access_model "${CONSOLE_DIR}" 7 \
+            || die libvirt_qemu_console_access_unavailable
+    fi
+}
+
+prepare_console_directory() {
+    if [[ -L "${CONSOLE_DIR}" \
+        || ( -e "${CONSOLE_DIR}" && ! -d "${CONSOLE_DIR}" ) ]]; then
+        CONSOLE_DIR_REJECTED=true
+        die console_directory_unavailable
+    fi
+    if [[ ! -e "${CONSOLE_DIR}" ]]; then
+        mkdir -m 0700 -- "${CONSOLE_DIR}" || die console_directory_unavailable
+        CONSOLE_DIR_CREATED=true
+    fi
+    # Adopt only an empty console directory owned by this gate or by the
+    # resolved QEMU identity. A non-empty directory may hold another run's
+    # log, and a foreign-owned directory is not ours to chown/chmod.
+    python3 - "${CONSOLE_DIR}" "${QEMU_UID}" "${QEMU_GID}" \
+        "${EUID}" "$(id -g)" <<'PY' || {
+import os
+import stat
+import sys
+
+path, qemu_uid, qemu_gid, euid, egid = (
+    sys.argv[1],
+    int(sys.argv[2]),
+    int(sys.argv[3]),
+    int(sys.argv[4]),
+    int(sys.argv[5]),
+)
+flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+try:
+    fd = os.open(path, flags)
+except OSError:
+    raise SystemExit(1)
+try:
+    info = os.fstat(fd)
+    if not stat.S_ISDIR(info.st_mode):
+        raise SystemExit(1)
+    if info.st_uid not in (euid, qemu_uid):
+        raise SystemExit(1)
+    if info.st_gid not in (egid, qemu_gid):
+        raise SystemExit(1)
+    # Other-writable directories are never safe. Group write is tolerated
+    # only for the gate's own primary group (the legacy root:root 2730 case),
+    # and is removed by the exact fchmod below before QEMU use.
+    if info.st_mode & 0o002:
+        raise SystemExit(1)
+    if info.st_mode & 0o020 and not (
+        info.st_uid == euid and info.st_gid == egid
+    ):
+        raise SystemExit(1)
+    if os.listdir(fd):
+        raise SystemExit(1)
+finally:
+    os.close(fd)
+raise SystemExit(0)
+PY
+        CONSOLE_DIR_REJECTED=true
+        die console_directory_unavailable
+    }
+    # QEMU creates the run-scoped serial log in this shared console directory.
+    # Use no-dereference chown and an fd-relative fchmod so a symlink cannot
+    # redirect the operation. The trusted state-base parent prevents a local
+    # owner from swapping the directory between these operations.
+    CONSOLE_DIR_MUTATION_ATTEMPTED=true
+    chown --no-dereference -- "${QEMU_UID}:${QEMU_GID}" "${CONSOLE_DIR}" \
+        || die console_directory_unavailable
+    python3 - "${CONSOLE_DIR}" "${QEMU_UID}" "${QEMU_GID}" <<'PY' \
+        || die console_directory_unavailable
+import os
+import stat
+import sys
+
+path, uid, gid = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+try:
+    fd = os.open(path, flags)
+except OSError:
+    raise SystemExit(1)
+try:
+    info = os.fstat(fd)
+    if not stat.S_ISDIR(info.st_mode):
+        raise SystemExit(1)
+    if (info.st_uid, info.st_gid) != (uid, gid):
+        raise SystemExit(1)
+    os.fchmod(fd, 0o700)
+    info = os.fstat(fd)
+    if (info.st_uid, info.st_gid) != (uid, gid):
+        raise SystemExit(1)
+    if stat.S_IMODE(info.st_mode) != 0o700:
+        raise SystemExit(1)
+    if os.listdir(fd):
+        raise SystemExit(1)
+    path_info = os.lstat(path)
+    if not stat.S_ISDIR(path_info.st_mode):
+        raise SystemExit(1)
+    if (path_info.st_dev, path_info.st_ino) != (info.st_dev, info.st_ino):
+        raise SystemExit(1)
+    if (path_info.st_uid, path_info.st_gid) != (uid, gid):
+        raise SystemExit(1)
+    if stat.S_IMODE(path_info.st_mode) != 0o700:
+        raise SystemExit(1)
+finally:
+    os.close(fd)
+raise SystemExit(0)
+PY
+    CONSOLE_DIR_ADOPTED=true
+    verify_console_directory_access
 }
 
 validate_abs_path_syntax() {
@@ -214,6 +786,13 @@ validate_paths_and_identity() {
     [[ "${STATE_BASE}" != *"/" ]] || { validation_failure unsafe_state_base; return 1; }
     [[ "${STATE_ROOT}" == "${EXPECTED_STATE_ROOT}" ]] || { validation_failure unsafe_state_root; return 1; }
     validate_dir_path_components "${STATE_ROOT}" || { validation_failure unsafe_state_root; return 1; }
+    local run_state_root="${STATE_ROOT%/*}"
+    validate_trusted_directory_if_exists \
+        "${STATE_BASE}" unsafe_state_base_permissions || return 1
+    validate_trusted_path_ancestors \
+        "${STATE_BASE}" unsafe_state_base_permissions || return 1
+    validate_trusted_directory_if_exists \
+        "${run_state_root}" unsafe_state_root_permissions || return 1
     validate_dir_path_components "${CONSOLE_DIR}" || { validation_failure unsafe_console_path; return 1; }
     validate_existing_file_path "${DOMAIN_HELPER}" || { validation_failure domain_helper_unavailable; return 1; }
     [[ -x "${DOMAIN_HELPER}" ]] || { validation_failure domain_helper_unavailable; return 1; }
@@ -231,7 +810,7 @@ validate_paths_and_identity() {
 require_tools() {
     local tool
     for tool in virsh qemu-img genisoimage ip ssh ssh-keyscan ssh-keygen \
-        sha256sum python3 timeout; do
+        sha256sum python3 timeout flock; do
         command -v "${tool}" >/dev/null 2>&1 || die "missing_tool_${tool}"
     done
     [[ -e "${KVM_PATH}" && -r "${KVM_PATH}" ]] || die kvm_unavailable
@@ -239,7 +818,7 @@ require_tools() {
 
 require_cleanup_tools() {
     local tool
-    for tool in virsh ip sha256sum python3; do
+    for tool in virsh ip sha256sum python3 flock; do
         command -v "${tool}" >/dev/null 2>&1 \
             || { validation_failure missing_tool_${tool}; return 1; }
     done
@@ -256,33 +835,40 @@ require_inputs() {
     [[ "${CONFIG_DRIVE_ATTEMPTS}" =~ ^[1-9][0-9]*$ ]] || die invalid_config_drive_attempts
     [[ "${CONFIG_DRIVE_INTERVAL}" =~ ^[0-9]+$ ]] || die invalid_config_drive_interval
     [[ "${SERIAL_ATTEMPTS}" =~ ^[1-9][0-9]*$ ]] || die invalid_serial_attempts
-    id "${QEMU_USER}" >/dev/null 2>&1 || die libvirt_qemu_account_unavailable
-    [[ "${QEMU_GROUP}" =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]] \
-        || die libvirt_qemu_group_unavailable
+    require_qemu_identity
+    if [[ -e "${STATE_ROOT}" || -L "${STATE_ROOT}" ]]; then
+        die state_root_already_exists
+    fi
+    ensure_trusted_state_directory \
+        "${STATE_BASE}" state_base_unavailable unsafe_state_base_permissions
+    acquire_state_base_lock || die state_base_busy
+    # Recheck after taking the per-state-base lock so two concurrent gate runs
+    # cannot both adopt the same run-scoped paths.
     if [[ -e "${STATE_ROOT}" || -L "${STATE_ROOT}" ]]; then
         die state_root_already_exists
     fi
     local run_state_root="${STATE_ROOT%/*}"
-    if [[ -e "${run_state_root}" && ! -d "${run_state_root}" ]]; then
-        die unsafe_state_root
+    if [[ "${run_state_root}" != "${STATE_BASE}" ]]; then
+        ensure_trusted_state_directory \
+            "${run_state_root}" state_root_unavailable unsafe_state_root_permissions
     fi
-    install -m 0700 -d "${STATE_BASE}" || die state_base_unavailable
     # libvirt-qemu must traverse the disposable state path to open the
     # overlay and config-drive seed. Keep listing/read access denied.
-    chmod 0711 "${STATE_BASE}" || die state_base_unavailable
-    if [[ "${run_state_root}" != "${STATE_BASE}" && ! -d "${run_state_root}" ]]; then
-        install -m 0700 -d "${run_state_root}" || die state_root_unavailable
-    fi
+    qemu_can_traverse "${STATE_BASE}" \
+        || die libvirt_qemu_state_traversal_unavailable
     if [[ "${run_state_root}" != "${STATE_BASE}" ]]; then
-        chmod 0711 "${run_state_root}" || die state_root_unavailable
+        qemu_can_traverse "${run_state_root}" \
+            || die libvirt_qemu_state_traversal_unavailable
     fi
-    install -m 0700 -d "${STATE_ROOT}" || die state_root_unavailable
+    mkdir -m 0700 -- "${STATE_ROOT}" || die state_root_unavailable
     STATE_ROOT_OWNED=true
     chmod 0711 "${STATE_ROOT}" || die state_root_unavailable
-    if [[ ! -d "${CONSOLE_DIR}" ]]; then
-        install -m 0700 -d "${CONSOLE_DIR}" || die console_directory_unavailable
-    fi
-    chmod 2730 "${CONSOLE_DIR}" || die console_directory_unavailable
+    validate_trusted_directory_if_exists \
+        "${STATE_ROOT}" unsafe_state_root_permissions \
+        || die state_root_unavailable
+    qemu_can_traverse "${STATE_ROOT}" \
+        || die libvirt_qemu_state_traversal_unavailable
+    prepare_console_directory
     install -m 0644 "${IMAGE_SOURCE}" "${BASE_IMAGE}" || die guest_image_copy_failed
     chmod 0600 "${SSH_KEY}" || die guest_key_unavailable
     local public_key
@@ -822,6 +1408,11 @@ PY
 
 safe_remove_file() {
     local path="$1"
+    shift
+    local -a allowed_uids=("$@")
+    if [[ "${#allowed_uids[@]}" -eq 0 ]]; then
+        allowed_uids=("${EUID}")
+    fi
     if [[ -L "${path}" ]]; then
         echo "refusing cleanup of symlink path ${path}" >&2
         CLEANUP_FAILED=true
@@ -833,6 +1424,37 @@ safe_remove_file() {
         return 0
     fi
     if [[ -e "${path}" ]]; then
+        local owner
+        owner="$(python3 - "${path}" <<'PY'
+import os
+import stat
+import sys
+
+try:
+    info = os.lstat(sys.argv[1])
+except OSError:
+    raise SystemExit(1)
+if not stat.S_ISREG(info.st_mode):
+    raise SystemExit(1)
+print(info.st_uid)
+PY
+)" || {
+            echo "refusing cleanup of unverifiable path ${path}" >&2
+            CLEANUP_FAILED=true
+            return 0
+        }
+        local uid allowed=false
+        for uid in "${allowed_uids[@]}"; do
+            if [[ "${owner}" == "${uid}" ]]; then
+                allowed=true
+                break
+            fi
+        done
+        if [[ "${allowed}" != true ]]; then
+            echo "refusing cleanup of foreign-owned path ${path}" >&2
+            CLEANUP_FAILED=true
+            return 0
+        fi
         rm -f -- "${path}" || CLEANUP_FAILED=true
     fi
 }
@@ -858,6 +1480,139 @@ cleanup_tap() {
     fi
 }
 
+console_directory_info() {
+    python3 - "${CONSOLE_DIR}" <<'PY'
+import os
+import stat
+import sys
+
+path = sys.argv[1]
+flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+try:
+    fd = os.open(path, flags)
+except OSError:
+    raise SystemExit(1)
+try:
+    info = os.fstat(fd)
+    if not stat.S_ISDIR(info.st_mode):
+        raise SystemExit(1)
+    entries = len(os.listdir(fd))
+finally:
+    os.close(fd)
+print(
+    info.st_uid,
+    info.st_gid,
+    format(stat.S_IMODE(info.st_mode), "04o"),
+    entries,
+)
+PY
+}
+
+# The only entry that may be unlinked is this run's deterministic console log.
+# Any other entry means the directory belongs to a wider/foreign context and
+# must be preserved wholesale.
+console_directory_contains_only_expected_file() {
+    python3 - "${CONSOLE_DIR}" "${CONSOLE_PATH##*/}" <<'PY'
+import os
+import stat
+import sys
+
+path, expected = sys.argv[1], sys.argv[2]
+flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+try:
+    fd = os.open(path, flags)
+except OSError:
+    raise SystemExit(1)
+try:
+    info = os.fstat(fd)
+    if not stat.S_ISDIR(info.st_mode):
+        raise SystemExit(1)
+    entries = os.listdir(fd)
+finally:
+    os.close(fd)
+if any(entry != expected for entry in entries):
+    raise SystemExit(1)
+raise SystemExit(0)
+PY
+}
+
+# File unlinking is allowed only after the containing console directory has
+# the expected gate/QEMU ownership and an exact non-writable mode. This keeps
+# a foreign or unsafe directory's contents intact for inspection.
+console_directory_allows_file_cleanup() {
+    local info owner group mode entries
+    validate_console_parent_for_cleanup || return 1
+    info="$(console_directory_info)" || return 1
+    read -r owner group mode entries <<<"${info}"
+    [[ "${QEMU_IDENTITY_READY}" == true ]] || return 1
+    [[ "${entries}" =~ ^[0-9]+$ ]] || return 1
+    if [[ "${owner}" -eq "${EUID}" \
+        && "${CONSOLE_DIR_CREATED}" == true ]]; then
+        [[ "${mode}" == "0700" ]] || return 1
+    elif [[ "${owner}" -eq "${QEMU_UID}" \
+        && "${group}" -eq "${QEMU_GID}" \
+        && "${mode}" == "0700" ]]; then
+        :
+    else
+        return 1
+    fi
+    # A second entry, or a single entry with a foreign name, means the
+    # directory is not exclusively this run's console state. Preserve every
+    # entry for inspection instead of unlinking the deterministic log and only
+    # then discovering the directory is non-empty.
+    console_directory_contains_only_expected_file
+}
+
+cleanup_console_directory() {
+    local info owner group mode entries
+    if [[ -L "${CONSOLE_DIR}" ]]; then
+        echo "refusing cleanup of symlink console directory ${CONSOLE_DIR}" >&2
+        CLEANUP_FAILED=true
+        return 0
+    fi
+    [[ -e "${CONSOLE_DIR}" ]] || return 0
+    if [[ ! -d "${CONSOLE_DIR}" ]]; then
+        echo "refusing cleanup of non-directory console path ${CONSOLE_DIR}" >&2
+        CLEANUP_FAILED=true
+        return 0
+    fi
+    if ! validate_console_parent_for_cleanup; then
+        echo "refusing cleanup of console directory with unsafe state base ${STATE_BASE}" >&2
+        CLEANUP_FAILED=true
+        return 0
+    fi
+    info="$(console_directory_info)" || {
+        echo "refusing cleanup of unverifiable console directory ${CONSOLE_DIR}" >&2
+        CLEANUP_FAILED=true
+        return 0
+    }
+    read -r owner group mode entries <<<"${info}"
+    if [[ "${QEMU_IDENTITY_READY}" != true ]]; then
+        echo "refusing cleanup of console directory without QEMU identity" >&2
+        CLEANUP_FAILED=true
+        return 0
+    fi
+    if [[ "${entries}" -ne 0 ]]; then
+        echo "refusing cleanup of non-empty console directory ${CONSOLE_DIR}" >&2
+        CLEANUP_FAILED=true
+        return 0
+    fi
+    if [[ "${owner}" -eq "${EUID}" && "${CONSOLE_DIR_CREATED}" == true ]]; then
+        # This process created the directory but failed before or during the
+        # ownership transition. It is still ours to remove.
+        :
+    elif [[ "${owner}" -ne "${QEMU_UID}" || "${group}" -ne "${QEMU_GID}" \
+        || "${mode}" != "0700" ]]; then
+        echo "refusing cleanup of foreign console directory ${CONSOLE_DIR}" >&2
+        CLEANUP_FAILED=true
+        return 0
+    fi
+    if ! rmdir -- "${CONSOLE_DIR}"; then
+        echo "failed to remove console directory ${CONSOLE_DIR}" >&2
+        CLEANUP_FAILED=true
+    fi
+}
+
 cleanup_resources() {
     set +e
     if [[ "${PATHS_VALIDATED}" != true ]]; then
@@ -867,18 +1622,28 @@ cleanup_resources() {
         set -e
         return 0
     fi
-    local ownership_refused=false
+    if [[ ( -e "${CONSOLE_DIR}" || -L "${CONSOLE_DIR}" ) \
+        && "${QEMU_IDENTITY_READY}" != true ]]; then
+        # Standalone cleanup may encounter a QEMU-owned console left by a
+        # prior run. Resolve the configured account before deciding whether
+        # the exact directory is safe to remove.
+        resolve_qemu_identity || CLEANUP_FAILED=true
+    fi
+    local ownership_refused=false domain_cleanup_incomplete=false
     if [[ -n "${DOMAIN}" ]] && virsh -c qemu:///system dominfo "${DOMAIN}" >/dev/null 2>&1; then
         local xml
         if xml="$(virsh -c qemu:///system dumpxml "${DOMAIN}" 2>/dev/null)"; then
             if domain_is_owned_xml "${xml}"; then
                 virsh -c qemu:///system destroy "${DOMAIN}" >/dev/null 2>&1 || true
                 if ! virsh -c qemu:///system undefine "${DOMAIN}" --nvram >/dev/null 2>&1; then
-                    virsh -c qemu:///system undefine "${DOMAIN}" >/dev/null 2>&1 \
-                        || CLEANUP_FAILED=true
+                    if ! virsh -c qemu:///system undefine "${DOMAIN}" >/dev/null 2>&1; then
+                        CLEANUP_FAILED=true
+                        domain_cleanup_incomplete=true
+                    fi
                 fi
                 if virsh -c qemu:///system dominfo "${DOMAIN}" >/dev/null 2>&1; then
                     CLEANUP_FAILED=true
+                    domain_cleanup_incomplete=true
                 fi
             else
                 echo "refusing cleanup of unowned domain ${DOMAIN}" >&2
@@ -895,31 +1660,82 @@ cleanup_resources() {
         set -e
         return 0
     fi
+    if [[ "${domain_cleanup_incomplete}" == true ]]; then
+        # The owned domain is still defined/active. Its backing files, console
+        # log, and TAP are evidence and may still be in use; preserve them.
+        echo "refusing cleanup while owned domain ${DOMAIN} remains defined" >&2
+        CLEANUP_STATUS=failed
+        set -e
+        return 0
+    fi
     cleanup_tap
     if [[ "${CLEANUP_MODE}" == true || "${STATE_ROOT_OWNED}" == true ]]; then
-        safe_remove_file "${OVERLAY}"
-        safe_remove_file "${BASE_IMAGE}"
-        safe_remove_file "${SEED_ISO}"
-        safe_remove_file "${USER_DATA}"
-        safe_remove_file "${META_DATA}"
-        safe_remove_file "${DOMAIN_XML}"
-        safe_remove_file "${DUMP_XML}"
-        safe_remove_file "${CAPS_XML}"
-        safe_remove_file "${DOMAIN_CAPS_XML}"
-        safe_remove_file "${GUEST_CPUINFO}"
-        safe_remove_file "${KNOWN_HOSTS}"
-        safe_remove_file "${CANDIDATE_KNOWN_HOSTS}"
-        safe_remove_file "${CONSOLE_PATH}"
-        if [[ -d "${STATE_ROOT}" ]] && ! rmdir -- "${STATE_ROOT}"; then
+        local state_root_cleanup_safe=false state_root_present=false
+        if [[ -e "${STATE_ROOT}" || -L "${STATE_ROOT}" ]]; then
+            state_root_present=true
+        fi
+        if validate_state_root_for_cleanup; then
+            state_root_cleanup_safe=true
+        else
+            echo "refusing cleanup of unsafe state directory ${STATE_ROOT}" >&2
             CLEANUP_FAILED=true
         fi
-        local run_state_root="${STATE_ROOT%/*}"
-        if [[ -d "${run_state_root}" && "${run_state_root}" == "${STATE_BASE}/"* ]]; then
-            rmdir -- "${run_state_root}" 2>/dev/null || true
+        if [[ "${state_root_cleanup_safe}" == true \
+            && "${state_root_present}" == true ]]; then
+            safe_remove_file "${OVERLAY}"
+            safe_remove_file "${BASE_IMAGE}"
+            safe_remove_file "${SEED_ISO}"
+            safe_remove_file "${USER_DATA}"
+            safe_remove_file "${META_DATA}"
+            safe_remove_file "${DOMAIN_XML}"
+            safe_remove_file "${DUMP_XML}"
+            safe_remove_file "${CAPS_XML}"
+            safe_remove_file "${DOMAIN_CAPS_XML}"
+            safe_remove_file "${GUEST_CPUINFO}"
+            safe_remove_file "${KNOWN_HOSTS}"
+            safe_remove_file "${CANDIDATE_KNOWN_HOSTS}"
         fi
-        if [[ -d "${CONSOLE_DIR}" ]]; then
-            rmdir -- "${CONSOLE_DIR}" 2>/dev/null || true
+        if [[ "${CLEANUP_MODE}" == true \
+            || "${CONSOLE_DIR_CREATED}" == true \
+            || "${CONSOLE_DIR_ADOPTED}" == true ]]; then
+            if [[ ! -e "${CONSOLE_DIR}" && ! -L "${CONSOLE_DIR}" ]]; then
+                :
+            elif console_directory_allows_file_cleanup; then
+                # The console directory is safe and QEMU-owned. The serial log
+                # itself must also be QEMU-owned before it can be unlinked.
+                safe_remove_file "${CONSOLE_PATH}" "${QEMU_UID}"
+            else
+                echo "refusing file cleanup in unsafe console directory ${CONSOLE_DIR}" >&2
+                CLEANUP_FAILED=true
+            fi
         fi
+        if [[ "${state_root_cleanup_safe}" == true ]]; then
+            if [[ -d "${STATE_ROOT}" ]] && ! rmdir -- "${STATE_ROOT}"; then
+                CLEANUP_FAILED=true
+            fi
+            local run_state_root="${STATE_ROOT%/*}"
+            if [[ ! -e "${STATE_ROOT}" && ! -L "${STATE_ROOT}" \
+                && -d "${run_state_root}" \
+                && "${run_state_root}" == "${STATE_BASE}/"* ]]; then
+                if ! rmdir -- "${run_state_root}"; then
+                    echo "refusing cleanup of non-empty run-state root ${run_state_root}" >&2
+                    CLEANUP_FAILED=true
+                fi
+            fi
+        fi
+    fi
+    if [[ "${CONSOLE_DIR_REJECTED}" == true ]]; then
+        # The gate refused adoption (for example a non-empty or foreign
+        # console directory). Leave it untouched but never report cleanup as
+        # successful while that QEMU-writable directory remains.
+        echo "console directory was not adopted: ${CONSOLE_DIR}" >&2
+        CLEANUP_FAILED=true
+    elif [[ "${CLEANUP_MODE}" == true ]]; then
+        cleanup_console_directory
+    elif [[ "${CONSOLE_DIR_CREATED}" == true \
+        || "${CONSOLE_DIR_MUTATION_ATTEMPTED}" == true \
+        || "${CONSOLE_DIR_ADOPTED}" == true ]]; then
+        cleanup_console_directory
     fi
     if [[ "${CLEANUP_FAILED}" == true ]]; then
         CLEANUP_STATUS=failed
@@ -1168,8 +1984,15 @@ if [[ "${1:-}" == "cleanup" ]]; then
         echo "libvirt guest ABI gate cleanup: ${VALIDATION_ERROR:-invalid cleanup input}" >&2
         exit 1
     fi
+    if ! acquire_cleanup_state_base_lock; then
+        release_cleanup_state_base
+        invalidate_unverified_artifact_if_safe state_base_busy || true
+        echo "libvirt guest ABI gate cleanup: state_base_busy" >&2
+        exit 1
+    fi
     derive_tap_identity
     cleanup_resources
+    release_cleanup_state_base
     reconcile_artifact_after_cleanup
     [[ "${CLEANUP_FAILED}" == false && "${ARTIFACT_INTEGRITY_FAILED}" == false ]]
     exit
