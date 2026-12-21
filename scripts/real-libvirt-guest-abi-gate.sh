@@ -1055,7 +1055,11 @@ create_domain() {
 }
 
 verify_domain_xml_abi() {
-    virsh -c qemu:///system dumpxml "${DOMAIN}" >"${DUMP_XML}" 2>/dev/null \
+    # Verify the persistent O3K-defined ABI. Libvirt expands live
+    # `<cpu mode='host-model'/>` into `<cpu mode='custom' match='exact'>` in
+    # plain `virsh dumpxml`; --inactive preserves the configured CPU mode and
+    # exact machine type. Live dumpxml remains in use for ownership/cleanup.
+    virsh -c qemu:///system dumpxml --inactive "${DOMAIN}" >"${DUMP_XML}" 2>/dev/null \
         || die domain_dump_failed
     local xml_selection
     xml_selection="$(python3 - "${DUMP_XML}" "${DOMAIN}" "${MACHINE_TYPE}" \
@@ -1682,9 +1686,17 @@ cleanup_resources() {
         fi
         if [[ "${state_root_cleanup_safe}" == true \
             && "${state_root_present}" == true ]]; then
-            safe_remove_file "${OVERLAY}"
-            safe_remove_file "${BASE_IMAGE}"
-            safe_remove_file "${SEED_ISO}"
+            # libvirt chowns the backing chain and config drive to QEMU at
+            # start and may leave base/seed QEMU-owned after undefine. Only
+            # these libvirt-managed file identities may have QEMU ownership;
+            # all gate-authored state remains EUID-only.
+            local -a libvirt_file_uids=("${EUID}")
+            if [[ "${QEMU_IDENTITY_READY}" == true ]]; then
+                libvirt_file_uids+=("${QEMU_UID}")
+            fi
+            safe_remove_file "${OVERLAY}" "${libvirt_file_uids[@]}"
+            safe_remove_file "${BASE_IMAGE}" "${libvirt_file_uids[@]}"
+            safe_remove_file "${SEED_ISO}" "${libvirt_file_uids[@]}"
             safe_remove_file "${USER_DATA}"
             safe_remove_file "${META_DATA}"
             safe_remove_file "${DOMAIN_XML}"
@@ -1701,9 +1713,10 @@ cleanup_resources() {
             if [[ ! -e "${CONSOLE_DIR}" && ! -L "${CONSOLE_DIR}" ]]; then
                 :
             elif console_directory_allows_file_cleanup; then
-                # The console directory is safe and QEMU-owned. The serial log
-                # itself must also be QEMU-owned before it can be unlinked.
-                safe_remove_file "${CONSOLE_PATH}" "${QEMU_UID}"
+                # The console directory is safe and QEMU-owned. libvirt may
+                # create the serial log as the gate EUID (root for a system
+                # gate) or leave it QEMU-owned; accept exactly those owners.
+                safe_remove_file "${CONSOLE_PATH}" "${EUID}" "${QEMU_UID}"
             else
                 echo "refusing file cleanup in unsafe console directory ${CONSOLE_DIR}" >&2
                 CLEANUP_FAILED=true

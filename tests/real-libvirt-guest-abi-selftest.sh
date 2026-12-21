@@ -219,6 +219,14 @@ case "$*" in
     fi
     [[ -f "${state}/domain.xml" ]] || exit 1
     : >"${state}/started"
+    if [[ "${EUID}" -eq 0 ]]; then
+      # Real libvirt changes ownership of the disk backing chain and config
+      # drive to the QEMU account before starting the guest.
+      /usr/bin/chown "${O3K_FAKE_QEMU_UID:?}:${O3K_FAKE_QEMU_GID:?}" \
+        "${O3K_FAKE_STATE_ROOT:?}/${O3K_LIBVIRT_ABI_IMAGE_KIND:?}-base.img" \
+        "${O3K_FAKE_STATE_ROOT:?}/overlay.qcow2" \
+        "${O3K_FAKE_STATE_ROOT:?}/seed.iso"
+    fi
     if [[ -n "${O3K_FAKE_CONSOLE_STAT:-}" ]]; then
       stat -c '%a %u %g' "${O3K_FAKE_CONSOLE_DIR:?}" >"${O3K_FAKE_CONSOLE_STAT}"
     fi
@@ -229,17 +237,40 @@ case "$*" in
         "${O3K_FAKE_STATE_ROOT:?}" >"${O3K_FAKE_STATE_STAT}"
     fi
     if [[ -n "${O3K_FAKE_SERIAL_LOG:-}" ]]; then
+      # libvirt creates the serial log as the gate EUID, not as QEMU. Real
+      # libvirt uses mode 0600 for this file.
       printf 'Linux version 6.8.0-mock o3k-abi-selftest\n' >"${O3K_FAKE_SERIAL_LOG}"
-      if [[ "${EUID}" -eq 0 ]]; then
-        # Real QEMU creates the serial log as the resolved QEMU account.
-        /usr/bin/chown "${O3K_FAKE_QEMU_UID:?}:${O3K_FAKE_QEMU_GID:?}" \
-          "${O3K_FAKE_SERIAL_LOG:?}"
-      fi
+      chmod 0600 "${O3K_FAKE_SERIAL_LOG}"
+    fi
+    if [[ -n "${O3K_FAKE_START_FILE_STAT:-}" ]]; then
+      stat -c '%n %u %g %a' \
+        "${O3K_FAKE_STATE_ROOT:?}/${O3K_LIBVIRT_ABI_IMAGE_KIND:?}-base.img" \
+        "${O3K_FAKE_STATE_ROOT:?}/overlay.qcow2" \
+        "${O3K_FAKE_STATE_ROOT:?}/seed.iso" \
+        "${O3K_FAKE_SERIAL_LOG:?}" >"${O3K_FAKE_START_FILE_STAT}"
     fi
     ;;
-  *" dumpxml "*)
+  *" dumpxml --inactive "*)
+    # Persistent XML retains the O3K-defined host-model CPU.
     [[ -f "${state}/domain.xml" ]] || exit 1
     cat "${state}/domain.xml"
+    ;;
+  *" dumpxml "*)
+    # Live libvirt expands host-model into a concrete custom CPU. Keep the
+    # rest of the defined XML intact for ownership/cleanup checks.
+    [[ -f "${state}/domain.xml" ]] || exit 1
+    python3 - "${state}/domain.xml" <<'PY'
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+live_cpu = (
+    '<cpu mode="custom" match="exact">'
+    '<model fallback="forbid">Mock Host Model</model>'
+    '</cpu>'
+)
+text = text.replace('<cpu mode="host-model" />', live_cpu)
+sys.stdout.write(text)
+PY
     ;;
   *" domifaddr "*)
     [[ -f "${state}/started" ]] || exit 1
@@ -261,6 +292,14 @@ case "$*" in
   *" undefine "*)
     if [[ "${O3K_FAKE_VIRSH_UNDEFINE_FAIL:-false}" == true ]]; then
       exit 1
+    fi
+    if [[ "${EUID}" -eq 0 && -n "${O3K_FAKE_STATE_ROOT:-}" ]]; then
+      # Real libvirt restores the overlay to the gate account on undefine,
+      # while leaving the backing image and seed owned by QEMU.
+      overlay="${O3K_FAKE_STATE_ROOT}/overlay.qcow2"
+      if [[ -f "${overlay}" ]]; then
+        /usr/bin/chown "${EUID}:$(/usr/bin/id -g)" "${overlay}"
+      fi
     fi
     rm -f -- "${state}/domain.xml" "${state}/started"
     ;;
@@ -553,6 +592,7 @@ run_gate() {
         O3K_FAKE_RUN_STATE_ROOT="${state_base}/${slug}" \
         O3K_FAKE_STATE_ROOT="${state_base}/${slug}/${kind}" \
         O3K_FAKE_STATE_STAT="${root}/fake/state.stat" \
+        O3K_FAKE_START_FILE_STAT="${root}/fake/start-files.stat" \
         "$@" \
         bash "${SCRIPT}"
 }
@@ -581,6 +621,7 @@ run_cleanup() {
         O3K_FAKE_CHOWN_LOG="${root}/fake/chown.log" \
         O3K_FAKE_SETPRIV_LOG="${root}/fake/setpriv.log" \
         O3K_FAKE_CONSOLE_DIR="${root}/statebase/console" \
+        O3K_FAKE_STATE_ROOT="${root}/statebase/${run_id}/${kind}" \
         "$@" \
         bash "${SCRIPT}" cleanup
 }
@@ -698,6 +739,43 @@ for kind in cirros ubuntu; do
     assert_result "${artifact}" passed passed "${kind}" "${run_id}" "${attempt}" "${source_sha}"
     state_root="${root}/statebase/${run_id}/${kind}"
     domain="$(domain_for "${run_id}" "${kind}")"
+    # ABI verification must inspect the persistent (--inactive) XML, while
+    # ownership/cleanup checks use live dumpxml. Real libvirt expands the
+    # latter's host-model CPU to a concrete custom CPU.
+    grep -Fq -- "dumpxml --inactive ${domain}" "${root}/fake/virsh.log"
+    grep -Fq -- "dumpxml ${domain}" "${root}/fake/virsh.log"
+    # Real libvirt leaves base/seed QEMU-owned and the serial log EUID-owned
+    # (root:root 0600 for a root gate). The happy path must clean both.
+    python3 - "${root}/fake/start-files.stat" \
+        "${state_root}/${kind}-base.img" \
+        "${SELFTEST_QEMU_UID}:${SELFTEST_QEMU_GID}" \
+        "${state_root}/overlay.qcow2" \
+        "${SELFTEST_QEMU_UID}:${SELFTEST_QEMU_GID}" \
+        "${state_root}/seed.iso" \
+        "${SELFTEST_QEMU_UID}:${SELFTEST_QEMU_GID}" \
+        "${root}/statebase/console/${domain}.log" \
+        "${EUID}:$(id -g)" <<'PY'
+import os
+import sys
+
+stat_path, *arguments = sys.argv[1:]
+assert len(arguments) % 2 == 0, arguments
+expected = dict(zip(arguments[::2], arguments[1::2]))
+observed = {}
+with open(stat_path, encoding="utf-8") as source:
+    for line in source:
+        path, uid, gid, mode = line.rstrip("\n").rsplit(" ", 3)
+        observed[path] = (uid, gid, mode)
+assert set(observed) == set(expected), (observed, expected)
+for path, owner in expected.items():
+    uid, gid, mode = observed[path]
+    assert f"{uid}:{gid}" == owner, (path, observed[path], owner)
+serial_path = arguments[-2]
+assert observed[serial_path][2] == "600", observed[serial_path]
+if os.geteuid() == 0:
+    assert int(expected[arguments[0]].split(":")[0]) != 0
+    assert observed[serial_path][0] == "0"
+PY
     test ! -e "${state_root}"
     test ! -e "${root}/fake/domain.xml"
     test ! -e "${root}/fake/ip/$(tap_name_for "${run_id}" "${kind}")"
@@ -1297,6 +1375,29 @@ if [[ "${EUID}" -eq 0 ]]; then
         "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}" failed
     grep -Fqx 'foreign overlay' "${state_root}/overlay.qcow2"
     test -d "${state_root}"
+
+    # QEMU ownership is allowed only for files libvirt itself manages. A
+    # QEMU-owned gate-authored user-data file must remain EUID-only even when
+    # the QEMU identity is otherwise valid and trusted.
+    root="${WORK_DIR}/cleanup-qemu-owned-user-data"
+    run_id="runcleanupqemuuserdata"
+    prepare_case "${root}"
+    state_root="${root}/statebase/${run_id}/cirros"
+    mkdir -p "${state_root}" "${root}/statebase/console"
+    printf 'qemu-owned user-data\n' >"${state_root}/user-data"
+    chmod 0711 "${state_root}"
+    chmod 0700 "${root}/statebase/console"
+    chown "${SELFTEST_QEMU_UID}:${SELFTEST_QEMU_GID}" \
+        "${state_root}/user-data" "${root}/statebase/console"
+    if run_cleanup "${root}" "${run_id}" cirros; then
+        echo "cleanup unlinked QEMU-owned gate-authored user-data" >&2
+        exit 1
+    fi
+    assert_result "${root}/artifacts/libvirt-abi-cirros-result.json" failed \
+        guest_state_cleanup_failed cirros "${run_id}" \
+        "${DEFAULT_RUN_ATTEMPT}" "${DEFAULT_SOURCE_SHA}" failed
+    grep -Fqx 'qemu-owned user-data' "${state_root}/user-data"
+    test -d "${state_root}"
 fi
 
 # A run-state root is a deletion boundary too. Unsafe ownership/mode must
@@ -1326,8 +1427,8 @@ grep -Fqx 'foreign overlay' "${state_root}/overlay.qcow2"
 test -d "${state_root}"
 
 # Legitimate standalone cleanup must still remove gate-owned state files and
-# the QEMU-owned serial log only after all containing directories pass their
-# ownership/mode checks.
+# files libvirt leaves QEMU-owned (the backing chain, seed, and in this case
+# the serial log) only after all containing directories pass their checks.
 root="${WORK_DIR}/cleanup-safe-state-root"
 run_id="runcleanupsafe"
 prepare_case "${root}"
@@ -1336,12 +1437,17 @@ run_state_root="${root}/statebase/${run_id}"
 state_root="${run_state_root}/cirros"
 mkdir -p "${state_root}" "${root}/statebase/console"
 printf 'owned overlay\n' >"${state_root}/overlay.qcow2"
+printf 'owned base\n' >"${state_root}/cirros-base.img"
+printf 'owned seed\n' >"${state_root}/seed.iso"
 printf 'owned user-data\n' >"${state_root}/user-data"
 printf 'owned console\n' >"${root}/statebase/console/${domain}.log"
 chmod 0711 "${root}/statebase" "${run_state_root}" "${state_root}"
 chmod 0700 "${root}/statebase/console"
 if [[ "${EUID}" -eq 0 ]]; then
     chown "${SELFTEST_QEMU_UID}:${SELFTEST_QEMU_GID}" \
+        "${state_root}/overlay.qcow2" \
+        "${state_root}/cirros-base.img" \
+        "${state_root}/seed.iso" \
         "${root}/statebase/console" \
         "${root}/statebase/console/${domain}.log"
 fi
