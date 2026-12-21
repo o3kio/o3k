@@ -461,15 +461,18 @@ DOCS.1 staging hook:
   `sk-proj-` token variants, prompt paths with spaced separators, `<wbr>`
   splits, or filenames outside the basic alphanumeric/dot/dash/underscore
   class (for example `body(1).md`), loopback endpoints, absolute host paths,
-  and raw log lines are broadened accordingly. Bracketed and bare IPv6 literals
-  are parsed with `ipaddress`, including compressed forms ending in `::`,
-  zone-scoped link-local forms, the unspecified `::` address, expanded forms,
-  and IPv4-mapped loopback/private forms. This is a fail-closed guard for the
-  documented classes, not a general-purpose DLP or secret scanner, and does
-  not prove absence of every
-  possible encoding or secret type. Raw evidence/release/archive paths are not
-  exportable bodies; `llms-full.txt` is bounded by explicit allowlist and hard
-  byte budget.
+  and raw log lines are broadened accordingly. Labeled prompt-set `README.md`
+  landing paths remain exempt with trailing sentence punctuation or ellipsis,
+  while extra path-continuation suffixes remain forbidden. Bracketed and bare
+  IPv6 literals are parsed with `ipaddress`, including compressed forms ending
+  in `::`, zone-scoped link-local forms, the unspecified `::` address, expanded
+  forms, and IPv4-mapped loopback/private forms; bare candidates also recognize
+  sentence-ending periods and label-separator colons without splitting longer
+  hex/colon/dot tokens. This is a fail-closed guard for the documented classes,
+  not a general-purpose DLP or secret scanner, and does not prove absence of
+  every possible encoding or secret type. Raw evidence/release/archive paths are
+  not exportable bodies; `llms-full.txt` is bounded by explicit allowlist and
+  hard byte budget.
 - The reviewed projection is committed under `docs/generated/` so stale
   generation is detectable. It is generated output and must not be hand-edited
   or treated as authority. `docs/documentation/audit.md`, `AGENTS.md`,

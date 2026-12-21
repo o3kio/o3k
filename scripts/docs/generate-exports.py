@@ -231,6 +231,7 @@ LIMIT_FIELDS = frozenset(
 )
 PAGE_METADATA_HEADER = '!!! info "Page metadata"'
 CHINESE_COLON = "\uff1a"
+_README_PATH_CONTINUATION = r"(?:[A-Za-z0-9]|[._-]+[A-Za-z0-9])"
 
 FORBIDDEN_CONTENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
@@ -338,8 +339,12 @@ FORBIDDEN_CONTENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "prompt body path",
         re.compile(
-            r"docs/prompts/(?!README\.md(?![A-Za-z0-9_.-]))"
-            r"(?![^\s/`\"'<>]+/README\.md(?![A-Za-z0-9_.-]))"
+            r"docs/prompts/(?!README\.md(?!"
+            + _README_PATH_CONTINUATION
+            + r"))"
+            r"(?![^\s/`\"'<>]+/README\.md(?!"
+            + _README_PATH_CONTINUATION
+            + r"))"
             r"(?:[^\s/`\"'<>]+/)*[^\s/`\"'<>]+\.(?:md|txt|json|ya?ml)\b",
             re.IGNORECASE,
         ),
@@ -437,8 +442,12 @@ FORBIDDEN_CONTENT_PATTERNS += (
         "prompt body path variant",
         re.compile(
             r"docs[ \t]*/[ \t]*prompts[ \t]*/[ \t]*"
-            r"(?!README\.md(?![A-Za-z0-9_.-]))"
-            r"(?![^\s/`\"'<>]+[ \t]*/[ \t]*README\.md(?![A-Za-z0-9_.-]))"
+            r"(?!README\.md(?!"
+            + _README_PATH_CONTINUATION
+            + r"))"
+            r"(?![^\s/`\"'<>]+[ \t]*/[ \t]*README\.md(?!"
+            + _README_PATH_CONTINUATION
+            + r"))"
             r"(?:[^\s/`\"'<>]+[ \t]*/[ \t]*)*"
             r"[^\s/`\"'<>]+\.(?:md|txt|json|ya?ml)\b",
             re.IGNORECASE,
@@ -1131,8 +1140,8 @@ _IPV6_BARE = (
 )
 _IPV6_CANDIDATE_RE = re.compile(
     rf"\[(?P<bracket>[0-9A-Fa-f:.]+(?:{_IPV6_ZONE})?)\]|"
-    rf"(?<![0-9A-Za-z:.])(?P<bare>{_IPV6_BARE}(?:{_IPV6_ZONE})?)"
-    rf"(?![0-9A-Za-z:.])"
+    rf"(?<![0-9A-Za-z.])(?P<bare>{_IPV6_BARE}(?:{_IPV6_ZONE})?)"
+    rf"(?![0-9A-Za-z:]|\.+(?=[0-9A-Za-z]))"
 )
 
 
@@ -1170,11 +1179,29 @@ def _forbidden_ip_literal(candidate: str) -> str | None:
     return None
 
 
+def _bare_ipv6_preceded_by_token(text: str, start: int) -> bool:
+    if start <= 0 or text[start - 1] != ":":
+        return False
+    index = start - 2
+    while index >= 0 and (text[index].isalnum() or text[index] in "_.-"):
+        index -= 1
+    prefix = text[index + 1 : start - 1]
+    if not prefix:
+        return True
+    return all(char in "0123456789abcdefABCDEF." for char in prefix)
+
+
 def find_forbidden_ip_literal(text: str) -> str | None:
     for match in _IPV6_CANDIDATE_RE.finditer(text):
-        candidate = match.group("bracket") or match.group("bare")
-        if not candidate:
-            continue
+        bracket = match.group("bracket")
+        if bracket is not None:
+            candidate = bracket
+        else:
+            candidate = match.group("bare")
+            if candidate is None:
+                continue
+            if _bare_ipv6_preceded_by_token(text, match.start("bare")):
+                continue
         forbidden = _forbidden_ip_literal(candidate)
         if forbidden is not None:
             return forbidden
@@ -2796,6 +2823,20 @@ def run_self_test() -> int:
                 "bracketed scoped fe80 literal",
                 "connect [fe80::%eth0] now",
             ),
+            (
+                "bare fe80 literal before sentence period",
+                "The link-local prefix is fe80::.",
+            ),
+            (
+                "bare fec0 literal before sentence period",
+                "The fixed prefix is fec0::.",
+            ),
+            ("bare unspecified literal before sentence period", "Bind to ::."),
+            ("label separator before bare fe80 literal", "IPv6:fe80::"),
+            (
+                "label separator before bare fe80 literal with period",
+                "IPv6:fe80::.",
+            ),
             ("bearer header", "Authorization: Bearer fixture-token-value"),
             (
                 "alphabetic bearer token",
@@ -2828,6 +2869,14 @@ def run_self_test() -> int:
             (
                 "spaced prompt path with parenthesized filename",
                 "docs / prompts / p14 / body(1).md",
+            ),
+            (
+                "prompt body path with sentence period",
+                "See docs/prompts/p14/body(1).md.",
+            ),
+            (
+                "prompt README path continuation is still body-like",
+                "docs/prompts/p14/README.md.bak.",
             ),
             (
                 "html-encoded reasoning tag",
@@ -2863,8 +2912,16 @@ def run_self_test() -> int:
         for safe_text in (
             "docs/prompts/README.md",
             "docs/prompts/p14/README.md",
+            "docs/prompts/README.md.",
+            "docs/prompts/p14/README.md.",
+            "docs/prompts/README.md…",
+            "docs/prompts/p14/README.md…",
+            "See docs/prompts/README.md...",
+            "See `docs/prompts/p14/README.md`.",
             "Use docs / concepts / overview.md geometry",
             "http://[2001:db8::1]/",
+            "The token 1:fe80:: is another address",
+            "The global address dead:beef::1 is documentation-only",
             "Time 12:34:56",
             "Bearer token guidance",
             "password policy guidance",
@@ -2878,6 +2935,11 @@ def run_self_test() -> int:
             "x :: y",
             "x [::] y",
             "x [fe80::%eth0] y",
+            "The link-local prefix is fe80::.",
+            "The fixed prefix is fec0::.",
+            "Bind to ::.",
+            "IPv6:fe80::",
+            "IPv6:fe80::.",
         ):
             assert find_forbidden_ip_literal(forbidden_ip_text) is not None, (
                 f"forbidden IPv6 literal not detected: {forbidden_ip_text!r}"
@@ -2885,6 +2947,8 @@ def run_self_test() -> int:
         for safe_ip_text in (
             "http://[2001:db8::1]/",
             "Time 12:34:56",
+            "x 1:fe80:: y",
+            "x dead:beef::1 y",
         ):
             assert find_forbidden_ip_literal(safe_ip_text) is None, (
                 f"safe IP-like text rejected: {safe_ip_text!r}"
