@@ -463,12 +463,13 @@ DOCS.1 staging hook:
   class (for example `body(1).md`), loopback endpoints, absolute host paths,
   and raw log lines are broadened accordingly. Labeled prompt-set `README.md`
   landing paths remain exempt with trailing sentence punctuation or ellipsis,
-  while extra path-continuation suffixes remain forbidden. Bracketed and bare
-  IPv6 literals are parsed with `ipaddress`, including compressed forms ending
-  in `::`, zone-scoped link-local forms, the unspecified `::` address, expanded
-  forms, and IPv4-mapped loopback/private forms; bare candidates also recognize
-  sentence-ending periods and label-separator colons without splitting longer
-  hex/colon/dot tokens. This is a fail-closed guard for the documented classes,
+  while continuation suffixes (including `_`, alphanumeric, and slash-separated
+  subpaths) remain forbidden. Bracketed and bare IPv6 literals are parsed with
+  `ipaddress`, including compressed forms ending in `::`, zone-scoped
+  link-local forms, the unspecified `::` address, expanded forms, and
+  IPv4-mapped loopback/private forms; bare candidates also recognize
+  sentence-ending periods (even when followed immediately by text) and leading
+  or label-separator colons without splitting longer hex/colon tokens. This is a fail-closed guard for the documented classes,
   not a general-purpose DLP or secret scanner, and does not prove absence of
   every possible encoding or secret type. Raw evidence/release/archive paths are
   not exportable bodies; `llms-full.txt` is bounded by explicit allowlist and
