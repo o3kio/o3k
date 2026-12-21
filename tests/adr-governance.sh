@@ -103,7 +103,75 @@ for summary_doc in AGENTS.md docs/TEST_STRATEGY.md docs/PROJECT_CHARTER.md; do
     mv "${temp_dir}/${summary_doc}.valid" "${temp_dir}/${summary_doc}"
 done
 
-# 1b. Reciprocal supersession metadata is valid and must not be reported as a
+# 1b. Proposed-source heading/table shape is fail-closed: a missing heading,
+# missing table, or row whose cell count differs from the header must never
+# silently drop related-summary coverage. A contradictory summary claim is
+# included to prove the old silent-skip behavior is gone.
+norm_sources="${temp_dir}/docs/NORMATIVE_SOURCES.md"
+cp "${norm_sources}" "${norm_sources}.valid"
+cp "${temp_dir}/AGENTS.md" "${temp_dir}/AGENTS.md.valid"
+printf '\nPostgreSQL is supported broadly.\n' >> "${temp_dir}/AGENTS.md"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+assert "## Proposed sources" in s
+p.write_text(s.replace("## Proposed sources — non-normative until human approval", "## Proposed things"))
+PY
+if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null 2>&1; then
+    echo "ERROR: Validator skipped missing ## Proposed sources section" >&2
+    exit 1
+fi
+mv "${norm_sources}.valid" "${norm_sources}"
+mv "${temp_dir}/AGENTS.md.valid" "${temp_dir}/AGENTS.md"
+
+cp "${norm_sources}" "${norm_sources}.valid"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md` |"
+new = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) |"
+assert old in s
+p.write_text(s.replace(old, new))
+PY
+if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null 2>&1; then
+    echo "ERROR: Validator accepted proposed-sources row with missing columns" >&2
+    exit 1
+fi
+mv "${norm_sources}.valid" "${norm_sources}"
+
+cp "${norm_sources}" "${norm_sources}.valid"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md` |"
+new = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | — | `docs/TEST_STRATEGY.md` |"
+assert old in s
+p.write_text(s.replace(old, new))
+PY
+if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null 2>&1; then
+    echo "ERROR: Validator accepted proposed-sources row with extra column" >&2
+    exit 1
+fi
+mv "${norm_sources}.valid" "${norm_sources}"
+
+cp "${norm_sources}" "${norm_sources}.valid"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+start = s.index("## Proposed sources")
+p.write_text(s[:start] + "## Proposed sources — non-normative until human approval\n\nNo table here.\n")
+PY
+if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null 2>&1; then
+    echo "ERROR: Validator skipped missing proposed-sources table" >&2
+    exit 1
+fi
+mv "${norm_sources}.valid" "${norm_sources}"
+
+# 1c. Reciprocal supersession metadata is valid and must not be reported as a
 # cycle: the forward edge is recorded by the successor and the reverse edge
 # by the predecessor.
 sed -i 's/Supersedes: none/Supersedes: ADR-0001/' "${temp_dir}/docs/adr/ADR-0002-test-two.md"
@@ -163,11 +231,68 @@ for annotation in \
     "(accepted; superseded by ADR-0002)" \
     "(accepted, superseded by ADR-0002)" \
     "(accepted; note; superseded by ADR-0002)" \
-    "(accepted; supersedes ADR-0002)"; do
+    "(accepted; supersedes ADR-0002)" \
+    "(accepted; supersedes accepted ADR-0002)" \
+    "(accepted; superseded-by ADR-0002)"; do
     cp "${temp_dir}/docs/adr/README.md" "${temp_dir}/docs/adr/README.md.valid"
     printf -- '- [ADR-0001](ADR-0001-test-one.md) %s\n' "${annotation}" >> "${temp_dir}/docs/adr/README.md"
     if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null 2>&1; then
         echo "ERROR: Validator accepted ADR index annotation contradicting metadata: ${annotation}" >&2
+        exit 1
+    fi
+    mv "${temp_dir}/docs/adr/README.md.valid" "${temp_dir}/docs/adr/README.md"
+done
+
+# 7a. Table status cells undergo the same lifecycle/supersession validation
+# as bullet annotations and cannot bypass it.
+cp "${temp_dir}/docs/adr/README.md" "${temp_dir}/docs/adr/README.md.valid"
+python3 - "${temp_dir}/docs/adr/README.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| [ADR-0001](ADR-0001-test-one.md) | Test One | Accepted | compute |"
+new = "| [ADR-0001](ADR-0001-test-one.md) | Test One | Accepted; superseded by ADR-0002 | compute |"
+assert old in s
+p.write_text(s.replace(old, new))
+PY
+if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null 2>&1; then
+    echo "ERROR: Validator accepted contradictory ADR table status cell" >&2
+    exit 1
+fi
+mv "${temp_dir}/docs/adr/README.md.valid" "${temp_dir}/docs/adr/README.md"
+
+# 7b. Multi-target supersession claims require every named target to match
+# metadata; positive multi-clause annotation passes, while extra targets and
+# unqualified natural variants fail.
+cat <<'EOF' > "${temp_dir}/docs/adr/ADR-0003-test-three.md"
+# ADR-0003 — Test Three
+
+Status: Superseded
+Date: 2026-08-01
+Supersedes: ADR-0001
+Superseded-by: ADR-0002
+Affected-services: compute
+EOF
+printf -- '- [ADR-0003](ADR-0003-test-three.md) (superseded by ADR-0002; supersedes ADR-0001)\n' >> "${temp_dir}/docs/adr/README.md"
+python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
+
+for annotation in \
+    "(superseded by ADR-0002, ADR-0001)" \
+    "(superseded by ADR-0002; ADR-0001)" \
+    "(superseded by ADR-0002 and ADR-0001)" \
+    "(superseded by ADR-0002; supersedes ADR-0001 and ADR-0004)" \
+    "(superseded by ADR-0002; supersedes ADR-0001, ADR-0004)"; do
+    cp "${temp_dir}/docs/adr/README.md" "${temp_dir}/docs/adr/README.md.valid"
+    python3 - "${temp_dir}/docs/adr/README.md" "${annotation}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "- [ADR-0003](ADR-0003-test-three.md) (superseded by ADR-0002; supersedes ADR-0001)"
+assert old in s
+p.write_text(s.replace(old, "- [ADR-0003](ADR-0003-test-three.md) " + sys.argv[2]))
+PY
+    if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null 2>&1; then
+        echo "ERROR: Validator accepted multi-target ADR annotation contradicting metadata: ${annotation}" >&2
         exit 1
     fi
     mv "${temp_dir}/docs/adr/README.md.valid" "${temp_dir}/docs/adr/README.md"

@@ -279,7 +279,10 @@ projections, not source Markdown. Updated observations:
   authority map, preserving their `Status: Proposed` headers and all links;
   its structured related-summary column keeps `AGENTS.md`,
   `docs/TEST_STRATEGY.md`, and `docs/PROJECT_CHARTER.md` under the validator's
-  contradictory-claim checks rather than silently dropping their coverage;
+  contradictory-claim checks rather than silently dropping their coverage; the
+  validator fails closed when the proposed-sources heading/table is missing,
+  when table columns do not match the three-column header, or when extra
+  columns would hide summary paths;
 - the historical Early Access roadmap-reset plan is archived with provenance
   rather than remaining in the active plan directory.
 
@@ -399,7 +402,7 @@ were not edited. Specifically:
 | D6 | Resolved by archive move with provenance and updated links; original path recorded in the archive index. |
 | D7 | Resolved by historical snapshot labels and authority pointers; #433 retains claim reconciliation. |
 | D8 | Partially resolved: specification collection index exists and records `SPEC-0040`/`SPEC-0043` as undeclared without inventing status. Declaring their status, normalizing mixed status vocabulary, and adding a spec metadata validator remain residual specification-governance follow-ups owned by [@senolcolak](https://github.com/senolcolak) and tracked by issue [#1404](https://github.com/o3kio/o3k/issues/1404); no normative spec text was bulk-edited. |
-| D9 | Index/validator fixed: `docs/adr/README.md` mirrors ADR-0170 declared metadata and records the predecessor discrepancy; `scripts/validate-adr-index.py` parses all annotation clauses and rejects contradictory lifecycle/supersession/supersedes clauses (including after comma/semicolon separators), with negative regression coverage in `tests/adr-governance.sh`. Correcting accepted ADR-0170 metadata (without rewriting accepted substance/history) remains a residual ADR-governance follow-up owned by [@senolcolak](https://github.com/senolcolak) and tracked by issue [#1402](https://github.com/o3kio/o3k/issues/1402). |
+| D9 | Index/validator fixed: `docs/adr/README.md` mirrors ADR-0170 declared metadata and records the predecessor discrepancy; `scripts/validate-adr-index.py` scans full bullet annotations and table status cells for lifecycle and supersession claims, validates every named `superseded by`/`supersedes` target (including comma/`and`/semicolon target lists, qualifiers, and hyphenated `superseded-by` forms) against metadata rather than only the first match, and rejects contradictory clauses after separators. Positive and negative regressions live in `tests/adr-governance.sh`. Correcting accepted ADR-0170 metadata (without rewriting accepted substance/history) remains a residual ADR-governance follow-up owned by [@senolcolak](https://github.com/senolcolak) and tracked by issue [#1402](https://github.com/o3kio/o3k/issues/1402). |
 | D10 | Resolved: `NORMATIVE_SOURCES.md` governance/process pointers for clean implementation/provenance and proposed-source placement; `docs/README.md` direct links restored. #1355 contention was respected; no governed claim or accepted source changed. |
 | D11 | Resolved where DOCS.6 owns it: maintainability README lists `governance.md`, docs map links subdocuments, snapshot is labeled historical. The module-size wording conflict remains owned by issue [#1357](https://github.com/o3kio/o3k/issues/1357) and was not rewritten. |
 | D12 | Partially resolved: archive/README and docs/README state the evidence boundary (preserved observations, never current claim authority), and LLM exports exclude raw evidence/allowlist bodies. An exhaustive evidence index remains a bounded documentation follow-up owned by [@senolcolak](https://github.com/senolcolak) and tracked by issue [#1403](https://github.com/o3kio/o3k/issues/1403); no raw evidence was added to exports. |
@@ -451,9 +454,11 @@ exports before commit):
   check (new helper classified/wired);
 - `python3 scripts/validate-adr-index.py --root .`,
   `python3 scripts/validate-profile-state.py`, and
-  `bash tests/adr-governance.sh` (including compound D9 contradictory-clause
-  annotations and related-summary contradictory-claim checks for `AGENTS.md`,
-  `docs/TEST_STRATEGY.md`, and `docs/PROJECT_CHARTER.md`);
+  `bash tests/adr-governance.sh` (including compound/multi-target D9
+  contradictory annotations, table status-cell contradictions, fail-closed
+  malformed/missing proposed-source tables, and related-summary
+  contradictory-claim checks for `AGENTS.md`, `docs/TEST_STRATEGY.md`, and
+  `docs/PROJECT_CHARTER.md`);
 - `bash tests/ci-workflow.sh`, `bash tests/release-gate.sh`,
   `bash tests/release-claims.sh`, `bash tests/operational-outcomes.sh`, plus
   release workflow/signing/installer contract tests affected by the
@@ -472,11 +477,16 @@ Review follow-up on the same branch hardened exact JSON integer
 parsing, structured proposed-source related-summary validation, and linked
 follow-up issue/owner references (#1402/#1403/#1404), with deterministic
 positive/negative regressions in `tests/release-gate.sh` and
-`tests/adr-governance.sh`. The documentation, link/site, classification,
-profile/ADR-governance, release-gate/claim, signing, and formatting checks
-above were rerun on the final tree; the review follow-up changes no Rust code,
-so the recorded `cargo fmt`/Clippy/workspace-test results for the DOCS.6
-implementation commit apply unchanged, including the root-uid-0 test caveat.
+`tests/adr-governance.sh`. A second review follow-up made every named
+supersession target and table status cell checked (not only the first target or
+first word), accepted qualifier/hyphenated natural forms, and made
+proposed-source heading/table/row-shape validation fail closed; deterministic
+positive/negative regressions were added to `tests/adr-governance.sh`. The
+documentation, link/site, classification, profile/ADR-governance,
+release-gate/claim, signing, and formatting checks above were rerun on the
+final tree; these review follow-ups change no Rust code, so the recorded
+`cargo fmt`/Clippy/workspace-test results for the DOCS.6 implementation commit
+apply unchanged, including the root-uid-0 test caveat.
 
 Residual follow-ups remain explicit above and now have dedicated linked
 issues and assigned owners: D8 specification status/metadata validator
