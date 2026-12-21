@@ -63,8 +63,8 @@ def extract(name, start_marker, end_marker):
 
 extract(
     'release-manifest-block.sh',
-    'if [[ -f "$ROOT_DIR/manifest.json" ]]; then\n  if [[ "$EA_INSTALL" == 1 ]]; then',
-    '\nif [[ -f "$ROOT_DIR/SHA256SUMS" ]]; then',
+    'if [[ "$RELEASE_BUNDLE" == 1 ]]; then\n  if [[ "$EA_INSTALL" == 1 ]]; then',
+    '\nif [[ "$RELEASE_BUNDLE" == 1 ]]; then',
 )
 extract(
     'installed-manifest-block.sh',
@@ -418,6 +418,7 @@ RELEASE_ARTIFACT_SHA256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 INSTALL_TRANSACTION="$PREFIX/share/o3k/.o3k-install-transaction"
 INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
 printf '{"profile_id":"o3k-early-access-v1"}\n' >"$ROOT_DIR/manifest.json"
+RELEASE_BUNDLE=1
 source "$BLOCKS/release-manifest-block.sh"
 [[ -z "$AUGMENTED_MANIFEST" ]] || rm -f -- "$AUGMENTED_MANIFEST"
 EOF
@@ -443,6 +444,7 @@ INSTALL_TRANSACTION="$PREFIX/share/o3k/.o3k-install-transaction"
 INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
 printf '{"profile_id":"o3k-early-access-v1"}\n' >"$ROOT_DIR/manifest.json"
 printf 'foreign-manifest\n' >"$PREFIX/share/o3k/release-manifest.json"
+RELEASE_BUNDLE=1
 source "$BLOCKS/release-manifest-block.sh"
 EOF
 run_failure "$case_dir" "$case_dir/run.sh" 'refusing to overwrite foreign installation file'
@@ -464,6 +466,7 @@ INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
 printf '{"profile_id":"o3k-early-access-v1"}\n' >"$ROOT_DIR/manifest.json"
 printf 'outside\n' >"$CASE/outside"
 ln -s "$CASE/outside" "$PREFIX/share/o3k/release-manifest.json"
+RELEASE_BUNDLE=1
 source "$BLOCKS/release-manifest-block.sh"
 EOF
 run_failure "$case_dir" "$case_dir/run.sh" 'refusing symlink installation target'
@@ -487,6 +490,7 @@ INSTALL_MANIFEST="$PREFIX/share/o3k/.o3k-installed"
 printf 'share/o3k/release-manifest.json\n' >"$INSTALL_MANIFEST"
 printf '{"profile_id":"o3k-early-access-v1"}\n' >"$ROOT_DIR/manifest.json"
 printf 'old-manifest\n' >"$PREFIX/share/o3k/release-manifest.json"
+RELEASE_BUNDLE=1
 source "$BLOCKS/release-manifest-block.sh"
 EOF
   O3K_INSTALL_FAULT_INJECTION=1 O3K_INSTALL_FAULT_PHASE="$phase" \
@@ -1030,6 +1034,7 @@ RELEASE_ARTIFACT_SHA256=
 INSTALL_TRANSACTION="$PREFIX/real-share/o3k/.o3k-install-transaction"
 INSTALL_MANIFEST="$PREFIX/real-share/o3k/.o3k-installed"
 printf '{"profile_id":"o3k-early-access-v1"}\n' >"$ROOT_DIR/manifest.json"
+RELEASE_BUNDLE=1
 source "$BLOCKS/release-manifest-block.sh"
 EOF
 run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe installation target parent'
@@ -1051,6 +1056,7 @@ printf 'share/o3k/release-manifest.json\n' >"$INSTALL_MANIFEST"
 printf '{"profile_id":"o3k-early-access-v1"}\n' >"$ROOT_DIR/manifest.json"
 printf 'old-manifest\n' >"$PREFIX/share/o3k/release-manifest.json"
 chmod 0666 "$PREFIX/share/o3k/release-manifest.json"
+RELEASE_BUNDLE=1
 source "$BLOCKS/release-manifest-block.sh"
 EOF
 run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe release manifest target'
@@ -1076,6 +1082,7 @@ o3k_install_fault() {
     printf 'intruder\n' >"$PREFIX/share/o3k/release-manifest.json"
   fi
 }
+RELEASE_BUNDLE=1
 source "$BLOCKS/release-manifest-block.sh"
 EOF
 run_failure "$case_dir" "$case_dir/run.sh" 'refusing unsafe release manifest target'

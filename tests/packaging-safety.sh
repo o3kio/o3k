@@ -45,9 +45,150 @@ fi
 # anchored to the production TLS/config entry points and all three canonical
 # authorities so an unintended listener cannot pass through a stale negative
 # grep, while the accepted composition wiring remains valid.
-! grep -Fq 'O3K_API_TLS_LISTEN_ADDR=0.0.0.0:50051' "$ROOT_DIR/packaging/install.sh"
+#
+# Current transport contract (ADR-0194): the installer may configure the
+# loopback local-enrollment listener, while the remote management listener is
+# written only by the explicit O3K_EA_REMOTE_ENROLLMENT opt-in branch below.
+# The privileged API TLS listener is not installer-managed exposure, so any
+# reintroduction is rejected instead of matching one stale address literal.
+if grep -Fq 'O3K_API_TLS_LISTEN_ADDR' "$ROOT_DIR/packaging/install.sh"; then
+  echo "install.sh exposes the privileged API TLS listener; remote enrollment must use the explicitly gated transport" >&2
+  exit 1
+fi
+if ! grep -Fq 'O3K_ENROLLMENT_LISTEN_ADDR=127.0.0.1:19443' "$ROOT_DIR/packaging/install.sh"; then
+  echo "install.sh does not keep the local enrollment listener on loopback" >&2
+  exit 1
+fi
 grep -Fq 'remote authenticated listener remains disabled' "$ROOT_DIR/packaging/install.sh"
-! grep -Fq 'O3K_EA_REMOTE_ENROLLMENT=1' "$ROOT_DIR/packaging/install.sh"
+# Default-off/explicit-opt-in wiring: anchor the complete guard line, require
+# the only opt-in assignment (value 1, quoted or not) inside that branch, and
+# reject any assignment/default of the variable outside it.
+if ! python3 - "$ROOT_DIR/packaging/install.sh" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+local_guard = '  if [[ "$EA_INSTALL" == 1 ]]; then'
+local_comment = (
+    '  # Only authenticated EA installs have the root-owned issuer socket. C1\n'
+    '  # must never inherit these listener settings from a shared environment.\n'
+)
+local_signer = (
+    '    O3K_ENROLLMENT_SIGNER='
+    '"${O3K_ENROLLMENT_SIGNER:-/run/o3k/enrollment-issuer.sock}"'
+)
+local_listener = 'O3K_ENROLLMENT_LISTEN_ADDR=127.0.0.1:19443'
+local_block_error = (
+    "local enrollment listener is not inside the uniquely identified "
+    "local-enrollment block"
+)
+
+
+def validate(installer):
+    lines = installer.splitlines()
+
+    guard_line = '  if [[ "$EA_INSTALL" == 1 && "${O3K_EA_REMOTE_ENROLLMENT:-0}" == 1 ]]; then'
+    assert lines.count(guard_line) == 1, \
+        "explicit EA remote-enrollment guard is missing or ambiguous"
+    remote_branch = installer.index(guard_line + '\n')
+    branch_end = installer.index('\n  fi\n', remote_branch)
+    branch_body = installer[remote_branch:branch_end]
+    outside_branch = installer[:remote_branch] + installer[branch_end:]
+
+    assignments = list(re.finditer(
+        r'O3K_EA_REMOTE_ENROLLMENT\s*=\s*([^\s"\\]+)', installer))
+    assert len(assignments) == 1, \
+        "unexpected O3K_EA_REMOTE_ENROLLMENT assignment(s)"
+    assert assignments[0].group(1) == '1', \
+        "opt-in assignment does not enable remote enrollment"
+    assert remote_branch < assignments[0].start() < branch_end, \
+        "remote-enrollment opt-in assignment escaped the explicit opt-in branch"
+    assert not re.search(r'O3K_EA_REMOTE_ENROLLMENT\s*=', outside_branch), \
+        "O3K_EA_REMOTE_ENROLLMENT is assigned outside the explicit opt-in branch"
+    assert not re.search(r'\$\{O3K_EA_REMOTE_ENROLLMENT:[-+?=]', outside_branch), \
+        "O3K_EA_REMOTE_ENROLLMENT has a default outside the explicit opt-in branch"
+
+    assert installer.count('O3K_ENROLLMENT_LISTEN_ADDR') == 1, \
+        "local enrollment listener setting is missing or ambiguous"
+    assert installer.count(local_listener) == 1, \
+        "local enrollment listener is not the loopback transport"
+    listener_pos = installer.index(local_listener)
+    assert listener_pos < remote_branch, \
+        "local enrollment listener escaped its local-enrollment block"
+
+    # Identify the local-enrollment block by its unique authenticated-issuer
+    # comment and signer default, not by whichever generic EA_INSTALL guard
+    # happens to be nearest to the listener.
+    assert installer.count(local_comment) == 1, \
+        "unique local-enrollment comment is missing or ambiguous"
+    assert installer.count(local_signer) == 1, \
+        "unique local-enrollment signer default is missing or ambiguous"
+    signer_pos = installer.index(local_signer)
+    local_guards = [m.start() for m in re.finditer(
+        r'^' + re.escape(local_guard) + r'$', installer, re.M)]
+    assert local_guards, "local EA enrollment block guard is missing"
+    local_start = max(p for p in local_guards if p < signer_pos)
+    local_end = installer.index('\n  fi\n', local_start)
+    assert local_start < signer_pos < local_end, \
+        "local-enrollment signer is not inside its EA local-enrollment block"
+    assert installer[:local_start].endswith(local_comment), \
+        "local-enrollment signer block is not anchored to the unique local comment"
+    local_block = installer[local_start:local_end]
+    assert local_signer in local_block, \
+        "local-enrollment signer is not in the uniquely identified block"
+    assert local_start < listener_pos < local_end, local_block_error
+    assert local_listener in local_block, local_block_error
+    outside_local_block = installer[:local_start] + installer[local_end:]
+    assert 'O3K_ENROLLMENT_LISTEN_ADDR' not in outside_local_block, \
+        "O3K_ENROLLMENT_LISTEN_ADDR is configured outside the EA local-enrollment block"
+    assert 'O3K_ENROLLMENT_LISTEN_ADDR' not in branch_body, \
+        "remote opt-in branch unexpectedly reconfigures the local enrollment listener"
+
+    assert 'O3K_REMOTE_ENROLLMENT_LISTEN_ADDR' in branch_body, \
+        "remote-enrollment listener is not wired by the explicit opt-in branch"
+    for setting in ('O3K_REMOTE_ENROLLMENT_LISTEN_ADDR', 'O3K_API_TLS_LISTEN_ADDR'):
+        assert setting not in outside_branch, \
+            f"{setting} is configured outside the explicit remote-enrollment branch"
+
+
+validate(Path(sys.argv[1]).read_text())
+
+# Mutation check: relocating only the loopback listener into an earlier generic
+# EA_INSTALL block (the release-provenance block) must fail the unique-block
+# anchor above rather than passing against the nearest generic guard.
+mutated_lines = Path(sys.argv[1]).read_text().splitlines(keepends=True)
+signer_index = next(
+    index for index, line in enumerate(mutated_lines)
+    if local_signer in line
+)
+guard_indexes = [
+    index for index, line in enumerate(mutated_lines)
+    if line.rstrip('\n') == local_guard
+]
+local_guard_index = max(index for index in guard_indexes if index < signer_index)
+earlier_guards = [index for index in guard_indexes if index < local_guard_index]
+assert earlier_guards, "mutation fixture has no earlier generic EA_INSTALL block"
+listener_index = next(
+    index for index, line in enumerate(mutated_lines)
+    if local_listener in line
+)
+listener_line = mutated_lines.pop(listener_index)
+mutated_lines.insert(earlier_guards[-1] + 1, listener_line)
+try:
+    validate(''.join(mutated_lines))
+except AssertionError as error:
+    assert str(error) == local_block_error, (
+        f"relocated listener failed for the wrong reason: {error}"
+    )
+else:
+    raise AssertionError(
+        "relocating the local listener to an earlier EA_INSTALL block was not rejected"
+    )
+PY
+then
+  echo "install.sh does not keep EA remote enrollment default-off/explicit-opt-in" >&2
+  exit 1
+fi
 grep -Fq 'tls_configurations_from_environment' "$ROOT_DIR/bins/o3kd/src/main.rs"
 grep -Fq 'remote_listener::serve' "$ROOT_DIR/bins/o3kd/src/main.rs"
 grep -Fq 'remote_enrollment_opted_in' "$ROOT_DIR/bins/o3kd/src/remote_listener.rs"
@@ -192,12 +333,24 @@ bash "$ROOT_DIR/packaging/install.sh" \
 grep -Fqx "o3k-installed-v1 prefix=$WORK_DIR/prefix" "$WORK_DIR/prefix/share/o3k/.o3k-installed"
 grep -Fqx 'bin/o3kd' "$WORK_DIR/prefix/share/o3k/.o3k-installed"
 grep -Fqx 'bin/o3k' "$WORK_DIR/prefix/share/o3k/.o3k-installed"
-! grep -Fqx 'bin/o3k-enrollment-issuer' "$WORK_DIR/prefix/share/o3k/.o3k-installed"
+if grep -Fqx 'bin/o3k-enrollment-issuer' "$WORK_DIR/prefix/share/o3k/.o3k-installed"; then
+  echo "non-EA install unexpectedly records the EA enrollment issuer in its ownership manifest" >&2
+  exit 1
+fi
 [[ -x "$WORK_DIR/prefix/bin/o3k" ]]
 # Repo-tree installs have no release bundle: the bundle-root provenance files
 # (manifest.json, SHA256SUMS) are bundle-only and must not be invented here.
-! grep -Fqx 'share/o3k/release-manifest.json' "$WORK_DIR/prefix/share/o3k/.o3k-installed"
-! grep -Fqx 'share/o3k/SHA256SUMS' "$WORK_DIR/prefix/share/o3k/.o3k-installed"
+# They must be absent from both the ownership manifest and the installed tree:
+# a ledger entry would let a later operator file at the same path be treated as
+# installer-owned.
+if grep -Fqx 'share/o3k/release-manifest.json' "$WORK_DIR/prefix/share/o3k/.o3k-installed"; then
+  echo "repo-tree ownership manifest claims bundle provenance file: share/o3k/release-manifest.json" >&2
+  exit 1
+fi
+if grep -Fqx 'share/o3k/SHA256SUMS' "$WORK_DIR/prefix/share/o3k/.o3k-installed"; then
+  echo "repo-tree ownership manifest claims bundle provenance file: share/o3k/SHA256SUMS" >&2
+  exit 1
+fi
 [[ ! -e "$WORK_DIR/prefix/share/o3k/release-manifest.json" && ! -e "$WORK_DIR/prefix/share/o3k/SHA256SUMS" ]]
 # The fake profile keeps the configuration default: the generated daemon env
 # must not override O3K_PROVIDER (config default `fake`,

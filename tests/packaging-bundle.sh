@@ -106,6 +106,187 @@ grep -Fqx 'share/o3k/SHA256SUMS' "$PREFIX/share/o3k/.o3k-installed"
 grep -Fqx 'share/o3k/backup-trust.example.json' "$PREFIX/share/o3k/.o3k-installed"
 [[ ! -e "$WORK_DIR/cargo-invoked" ]]
 
+# A release bundle is defined by manifest.json and SHA256SUMS together. A
+# lone provenance file in a repo tree is not a bundle: it must be neither
+# published nor claimed in the ownership manifest, otherwise uninstall would
+# leave it behind and a rerun would treat it as foreign state.
+for partial in manifest-only sums-only; do
+  PARTIAL_BUNDLE="$WORK_DIR/partial-$partial-bundle"
+  cp -a "$BUNDLE_DIR" "$PARTIAL_BUNDLE"
+  if [[ "$partial" == manifest-only ]]; then
+    rm -f -- "$PARTIAL_BUNDLE/SHA256SUMS"
+  else
+    rm -f -- "$PARTIAL_BUNDLE/manifest.json"
+  fi
+  PARTIAL_PREFIX="$WORK_DIR/partial-$partial-prefix"
+  for _ in first rerun; do
+    CARGO_MARKER="$WORK_DIR/partial-$partial-cargo" PATH="$CARGO_DIR:$PATH" \
+      bash "$PARTIAL_BUNDLE/packaging/install.sh" \
+      --profile fake --noninteractive \
+      --binary "$PARTIAL_BUNDLE/bin/o3kd" --o3k-binary "$PARTIAL_BUNDLE/bin/o3k" \
+      --prefix "$PARTIAL_PREFIX" --data-dir "$WORK_DIR/partial-$partial-data" \
+      --config-dir "$WORK_DIR/partial-$partial-config" \
+      --log-dir "$WORK_DIR/partial-$partial-log"
+  done
+  [[ ! -e "$PARTIAL_PREFIX/share/o3k/release-manifest.json" \
+    && ! -e "$PARTIAL_PREFIX/share/o3k/SHA256SUMS" ]] \
+    || { echo "partial $partial provenance was published" >&2; exit 1; }
+  if grep -Fqx 'share/o3k/release-manifest.json' "$PARTIAL_PREFIX/share/o3k/.o3k-installed" \
+    || grep -Fqx 'share/o3k/SHA256SUMS' "$PARTIAL_PREFIX/share/o3k/.o3k-installed"; then
+    echo "partial $partial provenance was claimed in the ownership manifest" >&2
+    exit 1
+  fi
+  [[ ! -e "$WORK_DIR/partial-$partial-cargo" ]] \
+    || { echo "partial $partial bundle fell back to cargo" >&2; exit 1; }
+done
+# A repo-tree/partial rerun must not drop ownership of provenance files that a
+# completed full-bundle install already owns. Exercise both direct uninstall
+# after the partial rerun and a subsequent full-bundle rerun, then uninstall.
+install_fake_bundle() { # source prefix data config log marker
+  local source_dir="$1" prefix="$2" data_dir="$3" config_dir="$4" log_dir="$5" marker="$6"
+  CARGO_MARKER="$marker" PATH="$CARGO_DIR:$PATH" \
+    bash "$source_dir/packaging/install.sh" \
+    --profile fake --noninteractive \
+    --binary "$source_dir/bin/o3kd" --o3k-binary "$source_dir/bin/o3k" \
+    --prefix "$prefix" --data-dir "$data_dir" \
+    --config-dir "$config_dir" --log-dir "$log_dir"
+}
+
+for rerun_mode in partial-uninstall full-rerun-uninstall repo-tree-uninstall; do
+  CASE_DIR="$WORK_DIR/provenance-$rerun_mode"
+  CASE_PREFIX="$CASE_DIR/prefix"
+  CASE_DATA="$CASE_DIR/data"
+  CASE_CONFIG="$CASE_DIR/config"
+  CASE_LOG="$CASE_DIR/log"
+  mkdir -p "$CASE_DIR"
+
+  install_fake_bundle "$BUNDLE_DIR" "$CASE_PREFIX" "$CASE_DATA" "$CASE_CONFIG" "$CASE_LOG" \
+    "$CASE_DIR/full-cargo"
+  for relative in share/o3k/release-manifest.json share/o3k/SHA256SUMS; do
+    grep -Fqx "$relative" "$CASE_PREFIX/share/o3k/.o3k-installed" \
+      || { echo "$rerun_mode full install did not own $relative" >&2; exit 1; }
+  done
+
+  # Replace the published bytes with safe regular sentinel content. The
+  # non-bundle rerun must preserve ownership without republishing/overwriting
+  # either file from its partial/repo-tree source.
+  printf '{"sentinel":"operator-safe manifest"}\n' >"$CASE_PREFIX/share/o3k/release-manifest.json"
+  printf 'operator-safe sums sentinel\n' >"$CASE_PREFIX/share/o3k/SHA256SUMS"
+  chmod 0644 "$CASE_PREFIX/share/o3k/release-manifest.json" "$CASE_PREFIX/share/o3k/SHA256SUMS"
+  PARTIAL_RERUN_SOURCE="$CASE_DIR/partial-source"
+  cp -a "$BUNDLE_DIR" "$PARTIAL_RERUN_SOURCE"
+  if [[ "$rerun_mode" == repo-tree-uninstall ]]; then
+    # A repo-tree/dev source has neither bundle-root provenance file.
+    rm -f -- "$PARTIAL_RERUN_SOURCE/manifest.json" "$PARTIAL_RERUN_SOURCE/SHA256SUMS"
+  else
+    rm -f -- "$PARTIAL_RERUN_SOURCE/SHA256SUMS"
+    printf '{"version":"partial-source-must-not-publish"}\n' >"$PARTIAL_RERUN_SOURCE/manifest.json"
+  fi
+
+  # Repeated partial reruns must keep the same ownership proof; they must not
+  # normalize the ledger or republish provenance.
+  for partial_rerun in first second; do
+    install_fake_bundle "$PARTIAL_RERUN_SOURCE" "$CASE_PREFIX" "$CASE_DATA" "$CASE_CONFIG" "$CASE_LOG" \
+      "$CASE_DIR/partial-cargo-$partial_rerun"
+    [[ "$(cat "$CASE_PREFIX/share/o3k/release-manifest.json")" == '{"sentinel":"operator-safe manifest"}' \
+      && "$(cat "$CASE_PREFIX/share/o3k/SHA256SUMS")" == 'operator-safe sums sentinel' ]] \
+      || { echo "$rerun_mode $partial_rerun partial rerun republished provenance" >&2; exit 1; }
+    for relative in share/o3k/release-manifest.json share/o3k/SHA256SUMS; do
+      grep -Fqx "$relative" "$CASE_PREFIX/share/o3k/.o3k-installed" \
+        || { echo "$rerun_mode $partial_rerun partial rerun dropped ownership of $relative" >&2; exit 1; }
+    done
+  done
+
+  if [[ "$rerun_mode" == full-rerun-uninstall ]]; then
+    # The preserved ledger is still authoritative: a later full bundle may
+    # replace the exact provenance files and keep them owned.
+    install_fake_bundle "$BUNDLE_DIR" "$CASE_PREFIX" "$CASE_DATA" "$CASE_CONFIG" "$CASE_LOG" \
+      "$CASE_DIR/full-rerun-cargo"
+    cmp -s "$BUNDLE_DIR/manifest.json" "$CASE_PREFIX/share/o3k/release-manifest.json" \
+      || { echo "full rerun did not restore the bundle manifest" >&2; exit 1; }
+    cmp -s "$BUNDLE_DIR/SHA256SUMS" "$CASE_PREFIX/share/o3k/SHA256SUMS" \
+      || { echo "full rerun did not restore SHA256SUMS" >&2; exit 1; }
+    for relative in share/o3k/release-manifest.json share/o3k/SHA256SUMS; do
+      grep -Fqx "$relative" "$CASE_PREFIX/share/o3k/.o3k-installed" \
+        || { echo "full rerun dropped ownership of $relative" >&2; exit 1; }
+    done
+  fi
+
+  bash "$BUNDLE_DIR/packaging/uninstall.sh" --yes \
+    --prefix "$CASE_PREFIX" --data-dir "$CASE_DATA" \
+    --config-dir "$CASE_CONFIG" --log-dir "$CASE_LOG" \
+    >"$CASE_DIR/uninstall.log" 2>&1
+  [[ ! -e "$CASE_PREFIX/share/o3k/release-manifest.json" \
+    && ! -e "$CASE_PREFIX/share/o3k/SHA256SUMS" \
+    && ! -e "$CASE_PREFIX/share/o3k/.o3k-installed" ]] \
+    || { echo "$rerun_mode uninstall left provenance behind" >&2; exit 1; }
+done
+
+# A non-bundle rerun must fail closed when the prior ledger claims provenance
+# but one installed provenance file is missing. It must not rewrite the ledger
+# without provenance, strand the surviving file, or make a later full-bundle
+# rerun fail on a foreign file.
+CASE_DIR="$WORK_DIR/provenance-missing-fails-closed"
+CASE_PREFIX="$CASE_DIR/prefix"
+mkdir -p "$CASE_DIR"
+install_fake_bundle "$BUNDLE_DIR" "$CASE_PREFIX" "$CASE_DIR/data" "$CASE_DIR/config" \
+  "$CASE_DIR/log" "$CASE_DIR/full-cargo"
+rm -- "$CASE_PREFIX/share/o3k/SHA256SUMS"
+ledger_before="$(cat "$CASE_PREFIX/share/o3k/.o3k-installed")"
+manifest_before="$(cat "$CASE_PREFIX/share/o3k/release-manifest.json")"
+REPO_TREE_SOURCE="$CASE_DIR/repo-tree-source"
+cp -a "$BUNDLE_DIR" "$REPO_TREE_SOURCE"
+rm -f -- "$REPO_TREE_SOURCE/manifest.json" "$REPO_TREE_SOURCE/SHA256SUMS"
+if install_fake_bundle "$REPO_TREE_SOURCE" "$CASE_PREFIX" "$CASE_DIR/data" \
+    "$CASE_DIR/config" "$CASE_DIR/log" "$CASE_DIR/repo-tree-cargo" \
+    2>"$CASE_DIR/rerun.err"; then
+  echo "non-bundle rerun silently dropped missing provenance ownership" >&2
+  exit 1
+fi
+grep -Fq 'refusing to relinquish release provenance ownership' "$CASE_DIR/rerun.err" \
+  || { echo "missing provenance failed for the wrong reason: $(cat "$CASE_DIR/rerun.err")" >&2; exit 1; }
+[[ "$(cat "$CASE_PREFIX/share/o3k/.o3k-installed")" == "$ledger_before" ]] \
+  || { echo "failed non-bundle rerun rewrote the ownership ledger" >&2; exit 1; }
+[[ "$(cat "$CASE_PREFIX/share/o3k/release-manifest.json")" == "$manifest_before" \
+  && ! -e "$CASE_PREFIX/share/o3k/SHA256SUMS" ]] \
+  || { echo "failed non-bundle rerun mutated provenance files" >&2; exit 1; }
+# The unchanged ledger still authorizes the exact owned paths, so a later
+# complete bundle can repair the missing file instead of seeing a foreign one.
+install_fake_bundle "$BUNDLE_DIR" "$CASE_PREFIX" "$CASE_DIR/data" \
+  "$CASE_DIR/config" "$CASE_DIR/log" "$CASE_DIR/repair-cargo"
+cmp -s "$BUNDLE_DIR/manifest.json" "$CASE_PREFIX/share/o3k/release-manifest.json" \
+  || { echo "full-bundle repair did not restore the release manifest" >&2; exit 1; }
+cmp -s "$BUNDLE_DIR/SHA256SUMS" "$CASE_PREFIX/share/o3k/SHA256SUMS" \
+  || { echo "full-bundle repair did not restore SHA256SUMS" >&2; exit 1; }
+for relative in share/o3k/release-manifest.json share/o3k/SHA256SUMS; do
+  grep -Fqx "$relative" "$CASE_PREFIX/share/o3k/.o3k-installed" \
+    || { echo "full-bundle repair dropped ownership of $relative" >&2; exit 1; }
+done
+
+echo "full-bundle provenance ownership survives partial reruns and uninstalls"
+
+# A non-bundle rerun must not claim provenance-looking operator files when the
+# existing ledger does not already own the complete bundle provenance set.
+for partial in manifest-only sums-only; do
+  PARTIAL_PREFIX="$WORK_DIR/partial-$partial-prefix"
+  printf '{"sentinel":"operator manifest"}\n' >"$PARTIAL_PREFIX/share/o3k/release-manifest.json"
+  printf 'operator sums\n' >"$PARTIAL_PREFIX/share/o3k/SHA256SUMS"
+  chmod 0644 "$PARTIAL_PREFIX/share/o3k/release-manifest.json" "$PARTIAL_PREFIX/share/o3k/SHA256SUMS"
+  PARTIAL_BUNDLE="$WORK_DIR/partial-$partial-bundle"
+  install_fake_bundle "$PARTIAL_BUNDLE" "$PARTIAL_PREFIX" \
+    "$WORK_DIR/partial-$partial-data" "$WORK_DIR/partial-$partial-config" \
+    "$WORK_DIR/partial-$partial-log" "$WORK_DIR/partial-$partial-cargo-operator"
+  [[ "$(cat "$PARTIAL_PREFIX/share/o3k/release-manifest.json")" == '{"sentinel":"operator manifest"}' \
+    && "$(cat "$PARTIAL_PREFIX/share/o3k/SHA256SUMS")" == 'operator sums' ]] \
+    || { echo "partial rerun overwrote operator provenance files" >&2; exit 1; }
+  if grep -Fqx 'share/o3k/release-manifest.json' "$PARTIAL_PREFIX/share/o3k/.o3k-installed" \
+    || grep -Fqx 'share/o3k/SHA256SUMS' "$PARTIAL_PREFIX/share/o3k/.o3k-installed"; then
+    echo "partial rerun claimed operator provenance files" >&2
+    exit 1
+  fi
+done
+echo "operator provenance files remain unclaimed without prior bundle ownership"
+
 # An operator-provided backup trust document is posture-validated at install
 # time and is never created or overwritten by the installer. A 0600 document in
 # a custom TestLab config directory is accepted; 0644 is rejected before any

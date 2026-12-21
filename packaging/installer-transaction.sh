@@ -572,12 +572,74 @@ o3k_install_manifest_validate() {
   return 0
 }
 
+# Return success only when the existing installed-file ledger is a complete,
+# exact record for the provenance-owning layout passed by the caller and both
+# provenance files remain safe regular non-symlinks. This is deliberately
+# read-only and fail-closed: a lone source file, a lone ledger row, an edited
+# or truncated ledger, and a symlink/non-regular provenance target must not
+# turn a repo-tree/partial rerun into a provenance owner.
+o3k_install_existing_bundle_provenance_owned() {
+  local manifest="$1" prefix="$2" index relative destination
+  shift 2
+  local -a expected_files=("$@")
+  local -a manifest_lines=()
+
+  [[ -n "$manifest" && "$prefix" == /* && "$prefix" != / ]] || return 1
+  # Reading the ledger must not follow a symlink or trust an unsafe target.
+  # The publication posture helper also rejects hardlinks and group/world
+  # writable files; the owner may be root or the invoking account.
+  [[ -f "$manifest" && ! -L "$manifest" ]] || return 1
+  o3k_publication_target_posture_safe "$manifest" 2>/dev/null || return 1
+  mapfile -t manifest_lines < "$manifest" || return 1
+  [[ "${#manifest_lines[@]}" == "$((${#expected_files[@]} + 1))" ]] || return 1
+  [[ "${manifest_lines[0]:-}" == "o3k-installed-v1 prefix=$prefix" ]] || return 1
+  for index in "${!expected_files[@]}"; do
+    [[ "${manifest_lines[$((index + 1))]}" == "${expected_files[$index]}" ]] || return 1
+  done
+
+  for relative in share/o3k/release-manifest.json share/o3k/SHA256SUMS; do
+    destination="$prefix/$relative"
+    [[ -f "$destination" && ! -L "$destination" ]] || return 1
+    o3k_publication_target_posture_safe "$destination" 2>/dev/null || return 1
+  done
+  return 0
+}
+
+# Classify an existing installed-file ledger's release-provenance claim
+# without mutating state. Status is 0 when the ledger records either
+# provenance path (including an edited provenance-like row), 1 when a
+# valid-header ledger records neither (including no ledger), and 2 when the
+# ledger exists but cannot be inspected safely or has an unrecognized header
+# without a provenance claim. A claim is ownership authority: callers must
+# prove the exact prior layout and files or fail closed, never normalize the
+# claim away.
+o3k_install_existing_ledger_provenance_state() {
+  local manifest="$1" prefix="$2" line header_matches=0
+  local -a manifest_lines=()
+  [[ -n "$manifest" && "$prefix" == /* && "$prefix" != / ]] || return 2
+  if [[ ! -e "$manifest" && ! -L "$manifest" ]]; then
+    return 1
+  fi
+  [[ -f "$manifest" && ! -L "$manifest" ]] || return 2
+  o3k_publication_target_posture_safe "$manifest" 2>/dev/null || return 2
+  mapfile -t manifest_lines < "$manifest" || return 2
+  [[ "${manifest_lines[0]:-}" == "o3k-installed-v1 prefix=$prefix" ]] \
+    || header_matches=1
+  for line in "${manifest_lines[@]:1}"; do
+    case "$line" in
+      *share/o3k/release-manifest.json*|*share/o3k/SHA256SUMS*) return 0 ;;
+    esac
+  done
+  [[ "$header_matches" == 0 ]] || return 2
+  return 1
+}
+
 # Derive the exact installed-file set and installer-owned transaction paths
 # from the selected profile/storage mode. install.sh and the executable
 # admission contract both call this helper so manifest validation and marker
 # path authority cannot drift from the files the installer actually publishes.
 o3k_install_derive_file_sets() {
-  INSTALLED_FILES=(
+  local -a core_files=(
     bin/o3kd
     bin/o3k
     share/o3k/o3kd.service
@@ -588,25 +650,84 @@ o3k_install_derive_file_sets() {
     share/o3k/bootstrap-certs.sh
     share/o3k/bootstrap-testlab.sh
     share/o3k/generate-passwords.sh
+  )
+  # Preserve the established full-bundle ledger order: provenance precedes
+  # backup-trust.example.json. Existing installs are validated against this
+  # exact order during non-bundle reruns and EA admission.
+  local -a provenance_files=(
     share/o3k/release-manifest.json
     share/o3k/SHA256SUMS
+  )
+  local -a post_provenance_files=(
     share/o3k/backup-trust.example.json
   )
+  local -a profile_files=()
   if [[ "$EA_INSTALL" == 1 ]]; then
-    INSTALLED_FILES+=(
+    profile_files+=(
       bin/o3k-enrollment-issuer
       share/o3k/o3k-enrollment-issuer@.service
       share/o3k/o3k-enrollment-issuer.socket
     )
   fi
   if [[ "$PROFILE" == libvirt ]]; then
-    INSTALLED_FILES+=(
+    profile_files+=(
       bin/o3k-compute share/o3k/o3k-compute.service share/o3k/50-o3k-libvirt.rules
       bin/o3k-network share/o3k/o3k-network.service
     )
   fi
   if [[ "$STORAGE_ENABLED" == 1 ]]; then
-    INSTALLED_FILES+=(bin/o3k-storage-bin share/o3k/o3k-storage.service)
+    profile_files+=(bin/o3k-storage-bin share/o3k/o3k-storage.service)
+  fi
+
+  # A complete bundle publishes provenance and records ownership. A
+  # repo-tree/partial rerun keeps that existing ownership only when the exact
+  # prior ledger proves this is the same provenance-owning layout and both
+  # installed files remain safe. Fresh/partial operator files are not claimed.
+  local owns_provenance=0
+  if [[ "${RELEASE_BUNDLE:-0}" == 1 ]]; then
+    owns_provenance=1
+  elif [[ "$EA_INSTALL" != 1 ]]; then
+    local -a prior_owned_layout=(
+      "${core_files[@]}" "${provenance_files[@]}" \
+      "${post_provenance_files[@]}" "${profile_files[@]}"
+    )
+    local prior_ledger="${PREFIX:-}/share/o3k/.o3k-installed"
+    local provenance_claim=0
+    o3k_install_existing_ledger_provenance_state \
+      "$prior_ledger" "${PREFIX:-}" || provenance_claim=$?
+    case "$provenance_claim" in
+      0)
+        if o3k_install_existing_bundle_provenance_owned \
+          "$prior_ledger" "${PREFIX:-}" "${prior_owned_layout[@]}"; then
+          owns_provenance=1
+        else
+          echo "refusing to relinquish release provenance ownership recorded in $prior_ledger; restore the exact prior profile/layout and safe provenance files, or remove the old installation explicitly" >&2
+          return 2
+        fi
+        ;;
+      1)
+        # No prior provenance claim: fresh/operator files stay unclaimed.
+        # Legacy migration residual: pre-fix repo-tree ledgers may list
+        # provenance even though the files were never published. Such a
+        # ledger is indistinguishable from a legacy bundle ledger; when both
+        # safe files now exist it remains prior ownership, while absent or
+        # unsafe files fail closed above.
+        ;;
+      *)
+        echo "refusing to inspect existing installation ownership ledger for release provenance: $prior_ledger" >&2
+        return 2
+        ;;
+    esac
+  fi
+  if [[ "$owns_provenance" == 1 ]]; then
+    INSTALLED_FILES=(
+      "${core_files[@]}" "${provenance_files[@]}" \
+      "${post_provenance_files[@]}" "${profile_files[@]}"
+    )
+  else
+    INSTALLED_FILES=(
+      "${core_files[@]}" "${post_provenance_files[@]}" "${profile_files[@]}"
+    )
   fi
   O3K_TRANSACTION_ALLOWED_PATHS=("${INSTALLED_FILES[@]}")
   if [[ "$EA_INSTALL" == 1 ]]; then
