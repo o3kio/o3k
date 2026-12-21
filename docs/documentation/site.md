@@ -390,9 +390,11 @@ missing/failed/mismatched or reused evidence, and binds a compact
 [Release verification](../RELEASE.md#release-documentation-verification) and
 [Release evidence schema](../release-evidence-schema.md) for the required
 invocation and schema; `tests/release-gate.sh` covers positive and negative
-cases. This verification proves documentation freshness and consistency for
-the exact source commit; it makes no deployed-site, released-artifact, or
-support claim.
+cases. The gate validates the record's declared type, schema, status, source
+commit, and check fields; it does not rerun the documentation checks or
+authenticate the record. The record therefore documents the verification
+helper's result at that commit; it makes no deployed-site, released-artifact,
+or support claim.
 
 ## CI wiring
 

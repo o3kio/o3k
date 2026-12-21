@@ -40,7 +40,7 @@ The required artifact types are:
 | `--recovery` | `failure-recovery` | `scenarios` object contains every required scenario key, each with `status: passed` |
 | `--benchmark` | `benchmark` | `guest_and_libvirt.status: measured`; `release_eligible: true`; all evaluated targets true; and `raw_sha256` binding the summary to `--benchmark-raw` |
 | `--benchmark-raw` | `benchmark` | `status: measured`; `profile: libvirt`; `redacted: true`; `release_eligible: true`; fresh `finished_at`; non-empty `environment.uname` and `environment.rustc`; positive `samples`; measured `guest_and_libvirt`; and `targets.startup_readiness_ms`, `targets.idle_rss_mib`, `targets.token_p95_ms` |
-| `--documentation` | `release-documentation-verification` | `schema_version: 1`; `status: passed`; `source_commit` matching `--source-commit`/checkout `HEAD`; `site_deployed: false`; and `checks` containing exactly `generated_exports`, `markdown_links`, `site_self_test`, and `documentation_site`, each `passed`. Emitted deterministically by `scripts/docs/verify-release-docs.py`; it has no timestamp/age field and proves documentation consistency for the exact source commit without deploying a site or claiming a release. |
+| `--documentation` | `release-documentation-verification` | `schema_version: 1`; `status: passed`; `source_commit` matching `--source-commit`/checkout `HEAD`; `site_deployed: false`; and `checks` containing exactly `generated_exports`, `markdown_links`, `site_self_test`, and `documentation_site`, each `passed`. Emitted deterministically by `scripts/docs/verify-release-docs.py`; it has no timestamp/age field. The gate validates the record's declared fields and source-commit binding; it does not rerun the checks, authenticate the record, deploy a site, or claim a release. |
 
 The gate also requires `--human-review`, `--source-commit`,
 `--candidate-evidence-manifest`, and `--documentation`. The human
@@ -51,10 +51,13 @@ review path must pass
 the source checkout running the gate; missing or mismatched checkout provenance
 blocks readiness. This is a governance artifact, not host evidence: the gate
 does not establish reviewer identity, judgment, signatures, or publication.
-The documentation artifact is likewise a governance/provenance record, not
-host evidence or a deployment record: missing, malformed, failed, reused, or
+The documentation artifact is likewise a governance record with a declared
+source-commit binding, not host evidence, authenticated provenance, or a
+deployment record: missing, malformed, failed, reused, or
 source-commit-mismatched records block readiness, and the compact record is
-bound under `evidence.documentation` in `release-evidence.json`.
+bound under `evidence.documentation` in `release-evidence.json`. The gate does
+not rerun the documentation checks or authenticate that the declared checks
+ran.
 
 The benchmark summary and raw artifact are separate required inputs. Their
 `artifact_type`, `status`, `profile`, `samples`, `finished_at`, `control_plane`,

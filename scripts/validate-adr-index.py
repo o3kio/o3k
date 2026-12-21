@@ -167,6 +167,51 @@ def generate_adr_index_table(records: dict) -> str:
     return "\n".join(lines)
 
 
+STATUS_WORD_RE = re.compile(
+    r"\b(accepted|proposed|draft|rejected|superseded)\b", re.IGNORECASE
+)
+RELATION_RE = re.compile(r"\b(superseded(?:\s+|-)by|supersedes)\b", re.IGNORECASE)
+NEGATED_LIFECYCLE_PREFIX_RE = re.compile(
+    r"(?:\bnot\b|\bnon\b)(?:[\s-]+[\w-]+){0,2}[\s-]*$", re.IGNORECASE
+)
+INDEX_HEADING_RE = re.compile(r"^##[ \t]+ADR index[ \t]*\r?$", re.MULTILINE)
+NEXT_H2_RE = re.compile(r"^##[ \t]+\S", re.MULTILINE)
+
+
+def _has_negated_lifecycle_prefix(text: str, start: int) -> bool:
+    """Return whether a lifecycle/relation word is explicitly negated.
+
+    Negated status prose is not a canonical lifecycle annotation. Reject it
+    rather than treating ``not accepted`` as either an ``Accepted`` claim or a
+    harmless non-claim; both interpretations are fail-open.
+    """
+    return bool(
+        NEGATED_LIFECYCLE_PREFIX_RE.search(text[max(0, start - 32) : start])
+    )
+
+
+def _adr_index_section(text: str, readme_path: pathlib.Path):
+    """Return the required ``## ADR index`` heading, body, and section end.
+
+    A renamed or missing heading must fail closed: silently skipping the
+    section would disable every index annotation check while the filename
+    presence check could still be satisfied elsewhere in the document.
+    """
+    headings = list(INDEX_HEADING_RE.finditer(text))
+    if not headings:
+        raise ValueError(
+            f"{readme_path}: missing required '## ADR index' section heading"
+        )
+    if len(headings) > 1:
+        raise ValueError(
+            f"{readme_path}: multiple '## ADR index' section headings"
+        )
+    heading = headings[0]
+    next_heading = NEXT_H2_RE.search(text, heading.end())
+    section_end = next_heading.start() if next_heading else len(text)
+    return heading, text[heading.end() : section_end], section_end
+
+
 def _validate_status_and_relation_claims(
     claim_text: str,
     rec: dict,
@@ -176,39 +221,111 @@ def _validate_status_and_relation_claims(
 ):
     """Validate lifecycle and supersession claims across a full index field.
 
-    Status words are checked at the start of every comma/semicolon-separated
-    clause. Relation keywords are scanned across the entire field so all
-    named targets are checked (not only the first target or first clause),
+    Status words are recognized anywhere outside relation expressions, so
+    prefixes such as ``Status:`` or ``Currently`` cannot hide a contradictory
+    lifecycle claim. Relation keywords are scanned across the entire field so
+    all named targets are checked (not only the first target or first clause),
     including qualifier words, comma/``and`` target lists, and hyphenated
     ``superseded-by`` metadata style.
-    """
-    clauses = [clause.strip() for clause in re.split(r"[;,]", claim_text) if clause.strip()]
-    expected_statuses = set()
-    for clause in clauses:
-        status_match = re.match(
-            r"^(accepted|proposed|draft|rejected|superseded)(?=\s|$|[.:])",
-            clause.lower(),
-        )
-        if status_match:
-            expected_statuses.add(status_match.group(1).capitalize())
 
-    relation_re = re.compile(r"\b(superseded(?:\s+|-)by|supersedes)\b", re.IGNORECASE)
-    relation_matches = list(relation_re.finditer(claim_text))
+    Only the two explicit ADR-0170 metadata-description forms are exempt from
+    relation-target requirements. Arbitrary prose beginning with ``metadata``
+    (for example ``superseded by metadata ADR-0002``) remains a real claim and
+    fails against the authoritative ADR metadata.
+    """
+    relation_matches = list(RELATION_RE.finditer(claim_text))
+    relation_spans = []
     for idx, relation_match in enumerate(relation_matches):
-        keyword = relation_match.group(1).lower()
-        span_end = (
+        next_relation_start = (
             relation_matches[idx + 1].start()
             if idx + 1 < len(relation_matches)
             else len(claim_text)
         )
-        remainder = claim_text[relation_match.end() : span_end]
-        remainder_stripped = remainder.lstrip().lower()
-        # Historical/prose notes may describe metadata fields without making
-        # a new relation claim (for example, ADR-0170's note that its
-        # Superseded-by metadata remains none).
-        if re.match(r"^(?:metadata|field|header|status|relation)\b", remainder_stripped):
+        semicolon = claim_text.find(";", relation_match.end())
+        clause_end = next_relation_start
+        if semicolon != -1:
+            clause_end = min(clause_end, semicolon)
+        relation_spans.append(
+            {
+                "match": relation_match,
+                "clause_end": clause_end,
+                "target_span_end": next_relation_start,
+            }
+        )
+
+    # Mask relation keywords and status qualifiers on relation targets before
+    # scanning lifecycle words. A qualifier before a target (``superseded by
+    # accepted ADR-0186``) describes that target, not the record being
+    # validated. Status text after the final target in the clause remains a
+    # lifecycle claim, so ``superseded by ADR-0002, proposed`` cannot hide a
+    # contradictory status behind the relation expression.
+    masked = list(claim_text)
+    for span in relation_spans:
+        relation_match = span["match"]
+        for pos in range(relation_match.start(), relation_match.end()):
+            masked[pos] = " "
+        clause = claim_text[relation_match.end() : span["clause_end"]]
+        clause_targets = list(re.finditer(r"ADR-\d{4}", clause, re.IGNORECASE))
+        if not clause_targets:
             continue
+        last_target_end = relation_match.end() + clause_targets[-1].end()
+        for status_match in STATUS_WORD_RE.finditer(
+            claim_text, relation_match.end(), last_target_end
+        ):
+            for pos in range(status_match.start(), status_match.end()):
+                masked[pos] = " "
+    status_text = "".join(masked)
+    expected_statuses = set()
+    for status_match in STATUS_WORD_RE.finditer(status_text):
+        if _has_negated_lifecycle_prefix(status_text, status_match.start()):
+            raise ValueError(
+                f"{readme_path}: index {label} for {adr_id} uses negated "
+                f"lifecycle wording: {status_match.group(0)!r}"
+            )
+        expected_statuses.add(status_match.group(1).capitalize())
+
+    for span in relation_spans:
+        relation_match = span["match"]
+        if _has_negated_lifecycle_prefix(claim_text, relation_match.start()):
+            raise ValueError(
+                f"{readme_path}: index {label} for {adr_id} uses a negated "
+                "supersession relation"
+            )
+        keyword = relation_match.group(1).lower()
         is_superseded_by = keyword.startswith("superseded")
+        clause_remainder = claim_text[relation_match.end() : span["clause_end"]]
+        clause_remainder_stripped = clause_remainder.strip().lower()
+
+        # ADR-0170's index note describes another record's Supersedes metadata
+        # and its own empty Superseded-by metadata. Match those complete
+        # clauses only; never accept arbitrary prose after a metadata keyword.
+        if not is_superseded_by and re.fullmatch(
+            r"metadata\s+names\s+this\s+record[.\s]*", clause_remainder_stripped
+        ):
+            trailing = claim_text[span["clause_end"] : span["target_span_end"]]
+            if re.search(r"ADR-\d{4}", trailing, re.IGNORECASE):
+                raise ValueError(
+                    f"{readme_path}: index {label} for {adr_id} appends an "
+                    "ADR target to the exempt metadata description"
+                )
+            continue
+        if is_superseded_by and re.fullmatch(
+            r"metadata\s+remains\s+none[.\s]*", clause_remainder_stripped
+        ):
+            if rec["superseded_by"]:
+                raise ValueError(
+                    f"{readme_path}: index {label} for {adr_id} declares Superseded-by metadata remains none but metadata declares {rec['superseded_by']}"
+                )
+            trailing = claim_text[span["clause_end"] : span["target_span_end"]]
+            if re.search(r"ADR-\d{4}", trailing, re.IGNORECASE):
+                raise ValueError(
+                    f"{readme_path}: index {label} for {adr_id} appends an "
+                    "ADR target to the exempt metadata description"
+                )
+            continue
+
+        remainder = claim_text[relation_match.end() : span["target_span_end"]]
+        remainder_stripped = remainder.lstrip().lower()
         targets = [
             target.upper()
             for target in re.findall(r"ADR-\d{4}", remainder, re.IGNORECASE)
@@ -246,51 +363,77 @@ def _validate_status_and_relation_claims(
 
 
 def validate_index_metadata_annotations(text: str, records: dict, readme_path: pathlib.Path):
-    """Fail when index status/supersession annotations contradict ADR metadata."""
-    index_m = re.search(r"^##\s+ADR index\s*$([\s\S]*?)(?=^##\s+|\Z)", text, re.MULTILINE)
-    if not index_m:
-        return
-    index_body = index_m.group(1)
+    """Validate the required ADR index entries and their annotations.
+
+    Every ADR must have a canonical index entry inside the ``## ADR index``
+    section. A filename mention in another section (or in index prose) is not
+    an index entry and must not satisfy coverage. Bullet and table entries are
+    both checked so neither form can bypass lifecycle/supersession validation.
+    """
+    _, index_body, _ = _adr_index_section(text, readme_path)
+    indexed_entries = {}
     for line in index_body.splitlines():
         if line.lstrip().startswith("|"):
             cells = [
                 cell.strip()
                 for cell in re.split(r"(?<!\\)\|", line.strip().strip("|"))
             ]
-            table_m = re.match(r"^\[(ADR-\d{4})\]\(([^)]+)\)$", cells[0]) if cells else None
-            if table_m:
-                adr_id, filename = table_m.group(1), table_m.group(2).strip()
-                rec = records.get(adr_id)
-                if rec is None:
-                    continue
-                if len(cells) != 4:
-                    raise ValueError(
-                        f"{readme_path}: index table row for {adr_id} has {len(cells)} columns, expected 4"
-                    )
-                if filename != rec["filename"]:
-                    raise ValueError(
-                        f"{readme_path}: index link for {adr_id} targets {filename}, expected {rec['filename']}"
-                    )
-                status_text = cells[2]
-                if not status_text:
-                    raise ValueError(
-                        f"{readme_path}: index table row for {adr_id} has an empty Status cell"
-                    )
-                _validate_status_and_relation_claims(
-                    status_text, rec, readme_path, adr_id, "status cell"
-                )
+            if not cells:
                 continue
+            first_cell = cells[0]
+            if not re.search(r"ADR-\d{4}", first_cell, re.IGNORECASE):
+                continue
+            table_m = re.fullmatch(
+                r"\[(ADR-\d{4})\]\(([^)]+)\)", first_cell, re.IGNORECASE
+            )
+            if not table_m:
+                raise ValueError(
+                    f"{readme_path}: index table row must use the canonical "
+                    f"[ADR-XXXX](filename) link in its first cell: {first_cell!r}"
+                )
+            adr_id = table_m.group(1).upper()
+            filename = table_m.group(2).strip()
+            rec = records.get(adr_id)
+            if rec is None:
+                continue
+            if len(cells) != 4:
+                raise ValueError(
+                    f"{readme_path}: index table row for {adr_id} has {len(cells)} columns, expected 4"
+                )
+            if filename != rec["filename"]:
+                raise ValueError(
+                    f"{readme_path}: index link for {adr_id} targets {filename}, expected {rec['filename']}"
+                )
+            indexed_entries.setdefault(adr_id, []).append(filename)
+            status_text = cells[2]
+            if not status_text:
+                raise ValueError(
+                    f"{readme_path}: index table row for {adr_id} has an empty Status cell"
+                )
+            _validate_status_and_relation_claims(
+                status_text, rec, readme_path, adr_id, "status cell"
+            )
+            continue
+
         bullet_m = re.match(
-            r"^\s*-\s*\[(ADR-\d{4})\]\(([^)]+)\)(?:\s+\((.*)\))?\s*$",
+            r"^\s*-\s*\[(ADR-\d{4})\]\(([^)]+)\)(.*)$",
             line,
+            re.IGNORECASE,
         )
         if not bullet_m:
+            if re.match(r"^\s*-\s+", line) and re.search(
+                r"ADR-\d{4}", line, re.IGNORECASE
+            ):
+                raise ValueError(
+                    f"{readme_path}: malformed ADR index bullet entry: {line.strip()!r}"
+                )
             continue
-        adr_id, filename, annotation = (
-            bullet_m.group(1),
-            bullet_m.group(2).strip(),
-            (bullet_m.group(3) or "").strip(),
-        )
+        adr_id = bullet_m.group(1).upper()
+        filename = bullet_m.group(2).strip()
+        annotation = bullet_m.group(3).strip()
+        annotation = re.sub(r"^(?:[—–-]\s*|:\s*)", "", annotation).strip()
+        if annotation.startswith("(") and annotation.endswith(")"):
+            annotation = annotation[1:-1].strip()
         rec = records.get(adr_id)
         if rec is None:
             continue
@@ -298,11 +441,19 @@ def validate_index_metadata_annotations(text: str, records: dict, readme_path: p
             raise ValueError(
                 f"{readme_path}: index link for {adr_id} targets {filename}, expected {rec['filename']}"
             )
+        indexed_entries.setdefault(adr_id, []).append(filename)
         if not annotation:
             continue
         _validate_status_and_relation_claims(
             annotation, rec, readme_path, adr_id, "annotation"
         )
+
+    for adr_id, rec in records.items():
+        if rec["filename"] not in indexed_entries.get(adr_id, []):
+            raise ValueError(
+                f"{readme_path}: ADR file '{rec['filename']}' ({adr_id}) has no "
+                "canonical entry in the ## ADR index section"
+            )
 
 
 def validate_or_update_index_file(repo_root: pathlib.Path, records: dict, update: bool = False):
@@ -313,33 +464,18 @@ def validate_or_update_index_file(repo_root: pathlib.Path, records: dict, update
     text = readme_path.read_text(encoding="utf-8")
     new_table = generate_adr_index_table(records)
 
-    # Replace or append ## ADR index section
-    if "## ADR index" in text:
-        prefix, rest = text.split("## ADR index", 1)
-        next_sec_m = re.search(r"^(##\s+[^\n]+)", rest, re.MULTILINE)
-        if next_sec_m:
-            sec_body, suffix = rest[: next_sec_m.start()], rest[next_sec_m.start() :]
-        else:
-            sec_body, suffix = rest, ""
-        updated_text = prefix.rstrip() + "\n\n" + new_table + "\n\n" + suffix.lstrip()
-    elif "## Governance entrypoints" in text:
-        prefix, rest = text.split("## Governance entrypoints", 1)
-        next_sec_m = re.search(r"^(##\s+[^\n]+)", rest, re.MULTILINE)
-        if next_sec_m:
-            sec_body, suffix = rest[: next_sec_m.start()], rest[next_sec_m.start() :]
-        else:
-            sec_body, suffix = rest, ""
-        updated_text = prefix.rstrip() + "\n\n" + new_table + "\n\n" + suffix.lstrip()
-    else:
-        updated_text = text.rstrip() + "\n\n" + new_table + "\n"
-
+    # Require the canonical heading in both modes. In update mode a renamed or
+    # missing heading must fail rather than append a second table and leave a
+    # contradictory section that validation would otherwise ignore.
+    heading, _, section_end = _adr_index_section(text, readme_path)
     if update:
+        prefix = text[: heading.start()].rstrip()
+        suffix = text[section_end:].lstrip()
+        sections = [section for section in (prefix, new_table, suffix) if section]
+        updated_text = "\n\n".join(sections) + "\n"
         readme_path.write_text(updated_text, encoding="utf-8")
         print(f"Updated ADR index table in {readme_path}")
     else:
-        for adr_id, rec in records.items():
-            if rec["filename"] not in text:
-                raise ValueError(f"{readme_path}: ADR file '{rec['filename']}' ({adr_id}) is not referenced in the ADR index")
         validate_index_metadata_annotations(text, records, readme_path)
 
 
@@ -430,20 +566,22 @@ def validate_normative_sources(repo_root: pathlib.Path):
     # documents remain subject to the same contradictory-claim checks. Derive
     # those paths from the structured proposed-sources table as well so moving
     # a proposed source out of the authority map never silently drops coverage.
+    proposed_heading_re = re.compile(
+        r"^##\s+Proposed sources\b[^\n]*$", re.MULTILINE
+    )
+    proposed_headings = list(proposed_heading_re.finditer(text))
+    if not proposed_headings:
+        raise ValueError(f"{ns_file}: Missing ## Proposed sources section")
+    if len(proposed_headings) > 1:
+        raise ValueError(f"{ns_file}: Multiple ## Proposed sources sections")
     proposed_section_m = re.search(
         r"^##\s+Proposed sources\b[^\n]*\n([\s\S]*?)(?=^##\s+|\Z)",
         text,
         re.MULTILINE,
     )
     if not proposed_section_m:
-        raise ValueError(f"{ns_file}: Missing ## Proposed sources section")
-    proposed_table_m = re.search(
-        r"^(\|[^\n]+\|)\s*\n(\|[^\n]+\|)\s*\n([\s\S]*?)(?=\n\s*\n|\Z)",
-        proposed_section_m.group(1),
-        re.MULTILINE,
-    )
-    if not proposed_table_m:
-        raise ValueError(f"{ns_file}: Failed to parse ## Proposed sources table")
+        raise ValueError(f"{ns_file}: Failed to parse ## Proposed sources section")
+    proposed_section = proposed_section_m.group(1)
 
     def split_table_row(line: str):
         stripped = line.strip()
@@ -456,62 +594,149 @@ def validate_normative_sources(repo_root: pathlib.Path):
             for cell in re.split(r"(?<!\\)\|", stripped[1:-1])
         ]
 
-    proposed_header = split_table_row(proposed_table_m.group(1))
-    if len(proposed_header) != 3:
-        raise ValueError(
-            f"{ns_file}: Proposed sources table header has {len(proposed_header)} columns, expected 3"
-        )
-    if not re.fullmatch(r"\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?", proposed_table_m.group(2).strip()):
-        raise ValueError(f"{ns_file}: Proposed sources table separator row is malformed")
+    # Parse every Markdown table in the section. Looking only at the first
+    # contiguous table lets a later table silently remove its related summary
+    # documents from contradictory-claim coverage.
+    table_blocks = []
+    current_block = []
+    for line in proposed_section.splitlines():
+        if line.strip().startswith("|"):
+            current_block.append(line)
+        elif current_block:
+            table_blocks.append(current_block)
+            current_block = []
+    if current_block:
+        table_blocks.append(current_block)
+    if not table_blocks:
+        raise ValueError(f"{ns_file}: Failed to parse ## Proposed sources table")
 
-    proposed_rows = [line for line in proposed_table_m.group(3).splitlines() if line.strip()]
-    if not proposed_rows:
-        raise ValueError(f"{ns_file}: Proposed sources table has no rows")
-    proposed_subjects_seen = set()
-    for row in proposed_rows:
-        parts = split_table_row(row)
-        if len(parts) != len(proposed_header):
-            raise ValueError(
-                f"{ns_file}: Proposed sources table row has {len(parts)} columns, expected {len(proposed_header)}: {row!r}"
-            )
-        subject, proposed_srcs, summary_docs = parts
-        if not subject:
-            raise ValueError(f"{ns_file}: Proposed sources table row has an empty Subject cell")
-        if subject in proposed_subjects_seen:
-            raise ValueError(
-                f"{ns_file}: Duplicate subject in proposed sources table: '{subject}'"
-            )
-        proposed_subjects_seen.add(subject)
+    expected_proposed_header = [
+        "Subject",
+        "Proposed source",
+        "Related summary-only documents",
+    ]
 
-        proposed_files = re.findall(r"`([^`]+)`", proposed_srcs)
-        sum_files = re.findall(r"`([^`]+)`", summary_docs)
+    def parse_summary_cell(cell: str, subject: str):
+        if cell in {"—", "–", "-"}:
+            return []
+        if not cell:
+            raise ValueError(
+                f"{ns_file}: Proposed source row '{subject}' has an empty "
+                "related-summary cell; use — for none"
+            )
+        summary_files = []
+        for token in (part.strip() for part in cell.split(",")):
+            token_m = re.fullmatch(r"`([^`]+)`", token)
+            if not token_m:
+                raise ValueError(
+                    f"{ns_file}: Proposed source row '{subject}' has malformed "
+                    f"related-summary token {token!r} (expected a backticked path or —)"
+                )
+            summary_files.append(token_m.group(1))
+        return summary_files
+
+    def parse_proposed_source_cell(cell: str, subject: str):
+        proposed_files = re.findall(r"`([^`]+)`", cell)
         if not proposed_files:
             raise ValueError(
                 f"{ns_file}: Proposed source row '{subject}' has no source file"
             )
-        for pf in proposed_files:
-            target = repo_root / pf
-            if not target.exists():
-                raise ValueError(
-                    f"{ns_file}: Proposed source file not found: '{pf}'"
-                )
-            if pf in normative_files_found:
-                raise ValueError(
-                    f"{ns_file}: File '{pf}' is listed as both normative and proposed"
-                )
-        for sf in sum_files:
-            target = repo_root / sf
-            if not target.exists():
-                raise ValueError(
-                    f"{ns_file}: Related summary document file not found: '{sf}'"
-                )
-            summary_docs_found.add(sf)
 
-        overlap = set(proposed_files).intersection(set(sum_files))
-        if overlap:
+        # Source cells allow backticked paths joined by "and" plus
+        # parenthesized status annotations. Reject comma-separated path lists
+        # or other prose here: moving summary paths into the source column
+        # must not silently remove them from contradictory-claim coverage.
+        without_code = re.sub(r"`[^`]*`", "", cell)
+        without_annotations = re.sub(r"\([^()]*\)", "", without_code)
+        unexpected = [
+            token
+            for token in without_annotations.split()
+            if token.lower() != "and"
+        ]
+        if unexpected:
             raise ValueError(
-                f"{ns_file}: File(s) listed as both proposed source and related summary for subject '{subject}': {overlap}"
+                f"{ns_file}: Proposed source row '{subject}' has malformed "
+                f"source-cell text {unexpected}; expected backticked paths, "
+                "'and', and parenthesized annotations"
             )
+        return proposed_files
+
+    proposed_subjects_seen = set()
+    proposed_row_count = 0
+    for table_number, block in enumerate(table_blocks, start=1):
+        if len(block) < 2:
+            raise ValueError(
+                f"{ns_file}: Proposed sources table {table_number} is missing its separator row"
+            )
+        proposed_header = split_table_row(block[0])
+        separator = split_table_row(block[1])
+        if proposed_header != expected_proposed_header:
+            raise ValueError(
+                f"{ns_file}: Proposed sources table {table_number} header must "
+                f"be {expected_proposed_header}, got {proposed_header}"
+            )
+        if len(separator) != len(proposed_header):
+            raise ValueError(
+                f"{ns_file}: Proposed sources table {table_number} separator has "
+                f"{len(separator)} columns, expected {len(proposed_header)}"
+            )
+        if any(not re.fullmatch(r":?-{3,}:?", cell) for cell in separator):
+            raise ValueError(
+                f"{ns_file}: Proposed sources table {table_number} separator row is malformed"
+            )
+        proposed_rows = [line for line in block[2:] if line.strip()]
+        if not proposed_rows:
+            raise ValueError(
+                f"{ns_file}: Proposed sources table {table_number} has no rows"
+            )
+
+        for row in proposed_rows:
+            proposed_row_count += 1
+            parts = split_table_row(row)
+            if len(parts) != len(proposed_header):
+                raise ValueError(
+                    f"{ns_file}: Proposed sources table {table_number} row has "
+                    f"{len(parts)} columns, expected {len(proposed_header)}: {row!r}"
+                )
+            subject, proposed_srcs, summary_docs = parts
+            if not subject:
+                raise ValueError(
+                    f"{ns_file}: Proposed sources table {table_number} row has an empty Subject cell"
+                )
+            if subject in proposed_subjects_seen:
+                raise ValueError(
+                    f"{ns_file}: Duplicate subject in proposed sources table: '{subject}'"
+                )
+            proposed_subjects_seen.add(subject)
+
+            proposed_files = parse_proposed_source_cell(proposed_srcs, subject)
+            sum_files = parse_summary_cell(summary_docs, subject)
+            for pf in proposed_files:
+                target = repo_root / pf
+                if not target.exists():
+                    raise ValueError(
+                        f"{ns_file}: Proposed source file not found: '{pf}'"
+                    )
+                if pf in normative_files_found:
+                    raise ValueError(
+                        f"{ns_file}: File '{pf}' is listed as both normative and proposed"
+                    )
+            for sf in sum_files:
+                target = repo_root / sf
+                if not target.exists():
+                    raise ValueError(
+                        f"{ns_file}: Related summary document file not found: '{sf}'"
+                    )
+                summary_docs_found.add(sf)
+
+            overlap = set(proposed_files).intersection(set(sum_files))
+            if overlap:
+                raise ValueError(
+                    f"{ns_file}: File(s) listed as both proposed source and related summary for subject '{subject}': {overlap}"
+                )
+
+    if proposed_row_count == 0:
+        raise ValueError(f"{ns_file}: Proposed sources table has no rows")
 
     return summary_docs_found
 

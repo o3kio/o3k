@@ -65,9 +65,12 @@ published documentation site.
 (see [Release evidence schema](release-evidence-schema.md)). Missing,
 malformed, failed, reused, or source-commit-mismatched documentation
 verification blocks gate readiness, and the compact `documentation` record is
-bound into `release-evidence.json` for the exact source commit. This check
-proves documentation consistency at that commit; it does not make a deployed
-site, release qualification, or support claim.
+bound into `release-evidence.json` for the exact source commit. The gate
+validates the record's declared type/schema/status/source-commit/check fields;
+it does not rerun the documentation checks or authenticate the record's origin.
+The record therefore documents the verification helper's result at that commit;
+it does not by itself prove documentation consistency, a deployed site,
+release qualification, or support.
 
 ## Build baseline
 
@@ -242,5 +245,6 @@ with `validate-human-review.sh --require-approved` and its `reviewed_commit`
 must match the source commit. The documentation record must report
 `status: passed` with all required checks passed and the same `source_commit`
 and `site_deployed: false`; missing, failed, reused, or mismatched evidence
-blocks the gate. This check records a requirement; it does not create or
-authenticate a human review or deploy a documentation site.
+blocks the gate. This check records declared documentation/review results; it
+does not create or authenticate a human review, rerun or authenticate the
+documentation checks, or deploy a documentation site.

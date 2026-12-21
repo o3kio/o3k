@@ -341,6 +341,110 @@ PY
         "${ARTIFACT_DIR}/schema-${schema_kind}-documentation.json"
 done
 
+cp "${DOCUMENTATION}" "${ARTIFACT_DIR}/documentation-wrong-type.json"
+python3 - "${ARTIFACT_DIR}/documentation-wrong-type.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+value = json.loads(open(path, encoding="utf-8").read())
+value["artifact_type"] = "generic-passed"
+open(path, "w", encoding="utf-8").write(json.dumps(value))
+PY
+if bash "${ROOT_DIR}/packaging/release-gate.sh" "${GATE_ARGS[@]}" \
+    --documentation "${ARTIFACT_DIR}/documentation-wrong-type.json" \
+    --output "${ARTIFACT_DIR}/wrong-type-documentation.json"; then
+    echo "release gate accepted documentation with the wrong artifact_type" >&2
+    exit 1
+fi
+grep -q "documentation: artifact_type must be 'release-documentation-verification'" \
+    "${ARTIFACT_DIR}/wrong-type-documentation.json"
+
+for site_deployed_kind in missing true integer string; do
+    doc_path="${ARTIFACT_DIR}/documentation-site-deployed-${site_deployed_kind}.json"
+    cp "${DOCUMENTATION}" "${doc_path}"
+    python3 - "${doc_path}" "${site_deployed_kind}" <<'PY'
+import json, sys
+path, kind = sys.argv[1], sys.argv[2]
+value = json.loads(open(path, encoding="utf-8").read())
+if kind == "missing":
+    del value["site_deployed"]
+else:
+    value["site_deployed"] = {"true": True, "integer": 1, "string": "false"}[kind]
+open(path, "w", encoding="utf-8").write(json.dumps(value))
+PY
+    if bash "${ROOT_DIR}/packaging/release-gate.sh" "${GATE_ARGS[@]}" \
+        --documentation "${doc_path}" \
+        --output "${ARTIFACT_DIR}/site-deployed-${site_deployed_kind}-documentation.json"; then
+        echo "release gate accepted documentation site_deployed=${site_deployed_kind}" >&2
+        exit 1
+    fi
+    grep -q 'documentation: site_deployed must be false' \
+        "${ARTIFACT_DIR}/site-deployed-${site_deployed_kind}-documentation.json"
+done
+
+for checks_kind in missing-one extra failed non-object; do
+    doc_path="${ARTIFACT_DIR}/documentation-checks-${checks_kind}.json"
+    cp "${DOCUMENTATION}" "${doc_path}"
+    python3 - "${doc_path}" "${checks_kind}" <<'PY'
+import json, sys
+path, kind = sys.argv[1], sys.argv[2]
+value = json.loads(open(path, encoding="utf-8").read())
+if kind == "missing-one":
+    del value["checks"]["markdown_links"]
+elif kind == "extra":
+    value["checks"]["unexpected_check"] = "passed"
+elif kind == "failed":
+    value["checks"]["site_self_test"] = "failed"
+elif kind == "non-object":
+    value["checks"] = []
+open(path, "w", encoding="utf-8").write(json.dumps(value))
+PY
+    if bash "${ROOT_DIR}/packaging/release-gate.sh" "${GATE_ARGS[@]}" \
+        --documentation "${doc_path}" \
+        --output "${ARTIFACT_DIR}/checks-${checks_kind}-documentation.json"; then
+        echo "release gate accepted documentation checks=${checks_kind}" >&2
+        exit 1
+    fi
+    grep -q 'documentation: checks must record passed for generated_exports, markdown_links, site_self_test, documentation_site' \
+        "${ARTIFACT_DIR}/checks-${checks_kind}-documentation.json"
+done
+
+printf '{not valid JSON\n' >"${ARTIFACT_DIR}/documentation-malformed.json"
+if bash "${ROOT_DIR}/packaging/release-gate.sh" "${GATE_ARGS[@]}" \
+    --documentation "${ARTIFACT_DIR}/documentation-malformed.json" \
+    --output "${ARTIFACT_DIR}/malformed-documentation.json"; then
+    echo "release gate accepted malformed documentation JSON" >&2
+    exit 1
+fi
+grep -q 'documentation: cannot read JSON artifact' \
+    "${ARTIFACT_DIR}/malformed-documentation.json"
+
+for root_kind in array null string; do
+    doc_path="${ARTIFACT_DIR}/documentation-root-${root_kind}.json"
+    python3 - "${doc_path}" "${root_kind}" <<'PY'
+import json, sys
+path, kind = sys.argv[1], sys.argv[2]
+value = {"array": [], "null": None, "string": "passed"}[kind]
+open(path, "w", encoding="utf-8").write(json.dumps(value))
+PY
+    if bash "${ROOT_DIR}/packaging/release-gate.sh" "${GATE_ARGS[@]}" \
+        --documentation "${doc_path}" \
+        --output "${ARTIFACT_DIR}/root-${root_kind}-documentation.json"; then
+        echo "release gate accepted documentation JSON root ${root_kind}" >&2
+        exit 1
+    fi
+    grep -q 'documentation: artifact root must be an object' \
+        "${ARTIFACT_DIR}/root-${root_kind}-documentation.json"
+done
+
+if bash "${ROOT_DIR}/packaging/release-gate.sh" "${GATE_ARGS[@]}" \
+    --documentation "${HUMAN_REVIEW}" \
+    --output "${ARTIFACT_DIR}/reused-documentation.json"; then
+    echo "release gate accepted documentation reusing the human-review input" >&2
+    exit 1
+fi
+grep -q 'documentation: artifact reuses human_review; each gate input must be distinct' \
+    "${ARTIFACT_DIR}/reused-documentation.json"
+
 # Provenance regressions: a structurally valid artifact with missing or stale
 # binding must never become ready merely because human review is present.
 cp "${ARTIFACT_DIR}/e2e.json" "${ARTIFACT_DIR}/e2e-unbound.json"
