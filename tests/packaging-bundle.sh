@@ -110,6 +110,30 @@ grep -Fqx 'share/o3k/backup-trust.example.json' "$PREFIX/share/o3k/.o3k-installe
 # lone provenance file in a repo tree is not a bundle: it must be neither
 # published nor claimed in the ownership manifest, otherwise uninstall would
 # leave it behind and a rerun would treat it as foreign state.
+# Ubuntu 26.04's uutils coreutils formats fractional epoch timestamps with
+# only seven meaningful fractional digits. Reproduce that lossy external stat
+# on the second install, when doctor-profile.json exists, so snapshot
+# serialization cannot reintroduce a false "changed during staging" failure.
+LOSSY_STAT_DIR="$WORK_DIR/lossy-stat"
+REAL_STAT="$(command -v stat)"
+mkdir -p "$LOSSY_STAT_DIR"
+cat >"$LOSSY_STAT_DIR/stat" <<'SH'
+#!/usr/bin/env bash
+args=()
+while (($#)); do
+  if [[ "$1" == "-c" && $# -gt 1 ]]; then
+    format="${2//%.9Y/%.7Y}"
+    format="${format//%.9Z/%.7Z}"
+    args+=("$1" "$format")
+    shift 2
+  else
+    args+=("$1")
+    shift
+  fi
+done
+exec "$O3K_TEST_REAL_STAT" "${args[@]}"
+SH
+chmod 0755 "$LOSSY_STAT_DIR/stat"
 for partial in manifest-only sums-only; do
   PARTIAL_BUNDLE="$WORK_DIR/partial-$partial-bundle"
   cp -a "$BUNDLE_DIR" "$PARTIAL_BUNDLE"
@@ -119,8 +143,13 @@ for partial in manifest-only sums-only; do
     rm -f -- "$PARTIAL_BUNDLE/manifest.json"
   fi
   PARTIAL_PREFIX="$WORK_DIR/partial-$partial-prefix"
-  for _ in first rerun; do
-    CARGO_MARKER="$WORK_DIR/partial-$partial-cargo" PATH="$CARGO_DIR:$PATH" \
+  for run in first rerun; do
+    path_prefix="$CARGO_DIR:$PATH"
+    if [[ "$run" == rerun ]]; then
+      path_prefix="$LOSSY_STAT_DIR:$path_prefix"
+    fi
+    CARGO_MARKER="$WORK_DIR/partial-$partial-cargo" PATH="$path_prefix" \
+      O3K_TEST_REAL_STAT="$REAL_STAT" \
       bash "$PARTIAL_BUNDLE/packaging/install.sh" \
       --profile fake --noninteractive \
       --binary "$PARTIAL_BUNDLE/bin/o3kd" --o3k-binary "$PARTIAL_BUNDLE/bin/o3k" \
