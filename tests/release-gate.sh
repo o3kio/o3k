@@ -319,6 +319,28 @@ fi
 grep -q 'documentation: source_commit must match source_commit' \
     "${ARTIFACT_DIR}/mismatched-documentation.json"
 
+# JSON true/1.0 coerce to 1 in Python equality and must never satisfy the
+# documentation schema_version contract; only exact integer 1 is valid.
+for schema_kind in bool float string; do
+    doc_path="${ARTIFACT_DIR}/documentation-schema-${schema_kind}.json"
+    cp "${DOCUMENTATION}" "${doc_path}"
+    python3 - "${doc_path}" "${schema_kind}" <<'PY'
+import json, sys
+path, kind = sys.argv[1], sys.argv[2]
+value = json.loads(open(path, encoding="utf-8").read())
+value["schema_version"] = {"bool": True, "float": 1.0, "string": "1"}[kind]
+open(path, "w", encoding="utf-8").write(json.dumps(value))
+PY
+    if bash "${ROOT_DIR}/packaging/release-gate.sh" "${GATE_ARGS[@]}" \
+        --documentation "${doc_path}" \
+        --output "${ARTIFACT_DIR}/schema-${schema_kind}-documentation.json"; then
+        echo "release gate accepted documentation schema_version ${schema_kind}" >&2
+        exit 1
+    fi
+    grep -q 'documentation: schema_version must be 1' \
+        "${ARTIFACT_DIR}/schema-${schema_kind}-documentation.json"
+done
+
 # Provenance regressions: a structurally valid artifact with missing or stale
 # binding must never become ready merely because human review is present.
 cp "${ARTIFACT_DIR}/e2e.json" "${ARTIFACT_DIR}/e2e-unbound.json"

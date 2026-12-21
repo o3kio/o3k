@@ -223,7 +223,10 @@ else:
             errors.append(
                 "documentation: artifact_type must be 'release-documentation-verification'"
             )
-        if documentation.get("schema_version") != 1:
+        # JSON booleans and floats compare equal to the integer 1 in Python;
+        # require the exact JSON integer type and value to fail closed.
+        schema_version = documentation.get("schema_version")
+        if type(schema_version) is not int or schema_version != 1:
             errors.append("documentation: schema_version must be 1")
         if documentation.get("status") != "passed":
             errors.append(

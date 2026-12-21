@@ -110,13 +110,13 @@ The following documents are proposed architecture/contracts for issue work and
 are not normative authority until accepted. They are recorded here so summary
 documents do not silently outrun their status.
 
-| Subject | Proposed source |
-|---|---|
-| Bounded O3K process metrics surface and listener/redaction rules | `docs/adr/ADR-0199-proposed-bounded-o3kd-process-metrics-surface.md` and `docs/specs/SPEC-0053-bounded-o3kd-process-metrics-v1.md` (Proposed; local implementation/process evidence only, pending human approval) |
-| Cross-service workflows and compensation | `docs/specs/SPEC-0021-cross-service-workflows-and-compensation.md` (Proposed; related summaries: `docs/ARCHITECTURE.md`, `docs/TEST_STRATEGY.md`) |
-| OpenStack compatibility and evidence gates | `docs/specs/SPEC-0022-service-api-baseline-and-evidence-gates.md` (Proposed; related summaries: `README.md`, `docs/ROADMAP.md`) |
-| External OpenStack service-under-test profile | `docs/specs/SPEC-0023-external-cinder-service-under-test.md` (Proposed; related summaries: `README.md`, `docs/ARCHITECTURE.md`, `docs/PROJECT_CHARTER.md`, `docs/ROADMAP.md`) |
-| Execution authority and protocol invariants | `contracts/execution-boundaries.md` (Proposed; related summaries: `docs/ARCHITECTURE.md`, `AGENTS.md`) |
+| Subject | Proposed source | Related summary-only documents |
+|---|---|---|
+| Bounded O3K process metrics surface and listener/redaction rules | `docs/adr/ADR-0199-proposed-bounded-o3kd-process-metrics-surface.md` and `docs/specs/SPEC-0053-bounded-o3kd-process-metrics-v1.md` (Proposed; local implementation/process evidence only, pending human approval) | — |
+| Cross-service workflows and compensation | `docs/specs/SPEC-0021-cross-service-workflows-and-compensation.md` (Proposed) | `docs/ARCHITECTURE.md`, `docs/TEST_STRATEGY.md` |
+| OpenStack compatibility and evidence gates | `docs/specs/SPEC-0022-service-api-baseline-and-evidence-gates.md` (Proposed) | `README.md`, `docs/ROADMAP.md` |
+| External OpenStack service-under-test profile | `docs/specs/SPEC-0023-external-cinder-service-under-test.md` (Proposed) | `README.md`, `docs/ARCHITECTURE.md`, `docs/PROJECT_CHARTER.md`, `docs/ROADMAP.md` |
+| Execution authority and protocol invariants | `contracts/execution-boundaries.md` (Proposed) | `docs/ARCHITECTURE.md`, `AGENTS.md` |
 
 ## Core rules
 

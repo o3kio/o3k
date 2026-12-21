@@ -217,30 +217,36 @@ def validate_index_metadata_annotations(text: str, records: dict, readme_path: p
             )
         if not annotation:
             continue
-        annotation_lower = annotation.lower()
-        if re.match(r"^accepted(?:\b|$)", annotation_lower):
-            expected_status = "Accepted"
-        elif re.match(r"^proposed(?:\b|$)", annotation_lower):
-            expected_status = "Proposed"
-        elif re.match(r"^draft(?:\b|$)", annotation_lower):
-            expected_status = "Draft"
-        elif re.match(r"^rejected(?:\b|$)", annotation_lower):
-            expected_status = "Rejected"
-        elif re.match(r"^superseded(?:\b|$)", annotation_lower):
-            expected_status = "Superseded"
-        else:
-            expected_status = None
-        if expected_status is not None and rec["status"] != expected_status:
-            raise ValueError(
-                f"{readme_path}: index annotation for {adr_id} declares {expected_status!r} but metadata declares {rec['status']!r}"
+        # Parse every comma/semicolon-separated clause, not only the first
+        # token: compound annotations such as
+        # "(accepted; superseded by ADR-0002)" must still be checked against
+        # the ADR metadata.
+        clauses = [clause.strip() for clause in re.split(r"[;,]", annotation) if clause.strip()]
+        expected_statuses = set()
+        for clause in clauses:
+            status_match = re.match(
+                r"^(accepted|proposed|draft|rejected|superseded)(?=\s|$|[.:])",
+                clause.lower(),
             )
-        if re.match(r"^superseded\s+by\b", annotation_lower):
-            targets = re.findall(r"ADR-\d{4}", annotation)
+            if status_match:
+                expected_statuses.add(status_match.group(1).capitalize())
+        for superseded_match in re.finditer(
+            r"\bsuperseded\s+by\b([^;,)]*)", annotation, re.IGNORECASE
+        ):
+            expected_statuses.add("Superseded")
+            targets = re.findall(r"ADR-\d{4}", superseded_match.group(1))
             if not targets or not any(target in rec["superseded_by"] for target in targets):
                 raise ValueError(
                     f"{readme_path}: index annotation for {adr_id} declares supersession by {targets or 'unknown'} but Superseded-by metadata is {rec['superseded_by'] or 'empty'}"
                 )
-        for target in re.findall(r"(?:^|;\s*)supersedes\s+(ADR-\d{4})\b", annotation_lower):
+        for expected_status in sorted(expected_statuses):
+            if rec["status"] != expected_status:
+                raise ValueError(
+                    f"{readme_path}: index annotation for {adr_id} declares {expected_status!r} but metadata declares {rec['status']!r}"
+                )
+        for target in re.findall(
+            r"\bsupersedes\s+(ADR-\d{4})\b", annotation, re.IGNORECASE
+        ):
             if target not in rec["supersedes"]:
                 raise ValueError(
                     f"{readme_path}: index annotation for {adr_id} declares Supersedes {target} but metadata declares {rec['supersedes'] or 'none'}"
@@ -338,6 +344,7 @@ def validate_normative_sources(repo_root: pathlib.Path):
     rows = table_m.group(1).strip().splitlines()
     subjects_seen = set()
     summary_docs_found = set()
+    normative_files_found = set()
 
     for row in rows:
         parts = [p.strip() for p in row.split("|")[1:-1]]
@@ -356,6 +363,7 @@ def validate_normative_sources(repo_root: pathlib.Path):
             target = repo_root / nf
             if not target.exists():
                 raise ValueError(f"{ns_file}: Normative source file not found: '{nf}'")
+            normative_files_found.add(nf)
         for sf in sum_files:
             target = repo_root / sf
             if not target.exists():
@@ -365,6 +373,65 @@ def validate_normative_sources(repo_root: pathlib.Path):
         overlap = set(norm_files).intersection(set(sum_files))
         if overlap:
             raise ValueError(f"{ns_file}: File(s) listed as both normative and summary for subject '{subject}': {overlap}")
+
+    # Proposed sources are non-normative, but their related summary-only
+    # documents remain subject to the same contradictory-claim checks. Derive
+    # those paths from the structured proposed-sources table as well so moving
+    # a proposed source out of the authority map never silently drops coverage.
+    proposed_section_m = re.search(
+        r"^##\s+Proposed sources\b[^\n]*\n([\s\S]*?)(?=^##\s+|\Z)",
+        text,
+        re.MULTILINE,
+    )
+    if proposed_section_m:
+        proposed_table_m = re.search(
+            r"^\|\s*Subject\s*\|[^\n]*\|\s*\n\|[^\n]+\|\s*\n([\s\S]*?)(?=\n\s*\n|\Z)",
+            proposed_section_m.group(1),
+            re.MULTILINE,
+        )
+        if not proposed_table_m:
+            raise ValueError(f"{ns_file}: Failed to parse ## Proposed sources table")
+        proposed_subjects_seen = set()
+        for row in proposed_table_m.group(1).strip().splitlines():
+            parts = [p.strip() for p in row.split("|")[1:-1]]
+            if len(parts) < 3:
+                continue
+            subject, proposed_srcs, summary_docs = parts[0], parts[1], parts[2]
+            if subject in proposed_subjects_seen:
+                raise ValueError(
+                    f"{ns_file}: Duplicate subject in proposed sources table: '{subject}'"
+                )
+            proposed_subjects_seen.add(subject)
+
+            proposed_files = re.findall(r"`([^`]+)`", proposed_srcs)
+            sum_files = re.findall(r"`([^`]+)`", summary_docs)
+            if not proposed_files:
+                raise ValueError(
+                    f"{ns_file}: Proposed source row '{subject}' has no source file"
+                )
+            for pf in proposed_files:
+                target = repo_root / pf
+                if not target.exists():
+                    raise ValueError(
+                        f"{ns_file}: Proposed source file not found: '{pf}'"
+                    )
+                if pf in normative_files_found:
+                    raise ValueError(
+                        f"{ns_file}: File '{pf}' is listed as both normative and proposed"
+                    )
+            for sf in sum_files:
+                target = repo_root / sf
+                if not target.exists():
+                    raise ValueError(
+                        f"{ns_file}: Related summary document file not found: '{sf}'"
+                    )
+                summary_docs_found.add(sf)
+
+            overlap = set(proposed_files).intersection(set(sum_files))
+            if overlap:
+                raise ValueError(
+                    f"{ns_file}: File(s) listed as both proposed source and related summary for subject '{subject}': {overlap}"
+                )
 
     return summary_docs_found
 

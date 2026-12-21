@@ -136,7 +136,9 @@ governed claim state.
   committed evidence does not by itself prove current candidate claims. This is
   an unindexed historical observation collection, not current claim authority;
   raw evidence is excluded from LLM exports. An exhaustive evidence index
-  remains a bounded documentation follow-up recorded in the
+  remains a bounded documentation follow-up tracked by issue
+  [#1403](https://github.com/o3kio/o3k/issues/1403) (owner: @senolcolak) and
+  recorded in the
   [DOCS.6 audit](documentation/audit.md#docs6-convergence-and-acceptance) (D12).
 - [Human review schema](human-review-schema.md) and
   [release evidence schema](release-evidence-schema.md) — governance schemas
@@ -172,23 +174,38 @@ governed claim state.
   [`SPEC-0023`](specs/SPEC-0023-external-cinder-service-under-test.md), and
   [`contracts/execution-boundaries.md`](../contracts/execution-boundaries.md))
   in its non-normative proposed-sources section rather than the authority map.
-  No source status header or acceptance decision was changed.
+  The proposed-sources table keeps structured related-summary rows so the
+  ADR/normative validator continues checking `AGENTS.md`,
+  `docs/TEST_STRATEGY.md`, and `docs/PROJECT_CHARTER.md` for contradictory
+  claims. No source status header or acceptance decision was changed.
 - **Missing specification status metadata (D8):**
   [`SPEC-0040`](specs/SPEC-0040-native-resource-action-schemas.md) and
   [`SPEC-0043`](specs/SPEC-0043-native-quota-v1.md) lack a declared `Status:`
   field. The [specification collection index](specs/index.md) marks them as
   undeclared and does not infer acceptance status. Declaring their
   lifecycle/status remains an explicit specification-governance follow-up
-  (owner: specification owners under normal spec governance) tracked in the
-  [DOCS.6 audit](documentation/audit.md#docs6-convergence-and-acceptance) (D8);
-  it is not silently resolved here and requires the owning spec review.
+  owned by the assigned governance owner [@senolcolak](https://github.com/senolcolak)
+  and tracked by issue [#1404](https://github.com/o3kio/o3k/issues/1404) and
+  the [DOCS.6 audit](documentation/audit.md#docs6-convergence-and-acceptance)
+  (D8); it is not silently resolved here and requires the owning spec review.
 - **ADR predecessor metadata (D9):** the [ADR index](adr/README.md) mirrors
   declared metadata, while ADR-0170's declared `Superseded-by: none` still
   differs from ADR-0171's historical `Supersedes: ADR-0170` relation. The
-  index validator now rejects contradictory annotations; correcting accepted
-  ADR metadata remains a separate ADR-governance follow-up recorded in the
+  index validator now rejects contradictory annotations, including
+  contradictory clauses after separators; correcting accepted ADR metadata
+  remains a separate ADR-governance follow-up owned by
+  [@senolcolak](https://github.com/senolcolak) and tracked by issue
+  [#1402](https://github.com/o3kio/o3k/issues/1402) and the
   [DOCS.6 audit](documentation/audit.md#docs6-convergence-and-acceptance) (D9),
   without rewriting accepted decision history.
+- **Evidence collection index (D12):** [`docs/evidence/`](evidence/) remains a
+  preserved, unindexed historical observation collection rather than current
+  claim authority. An exhaustive evidence index and boundary record remain an
+  explicit bounded documentation follow-up owned by
+  [@senolcolak](https://github.com/senolcolak) and tracked by issue
+  [#1403](https://github.com/o3kio/o3k/issues/1403) and the
+  [DOCS.6 audit](documentation/audit.md#docs6-convergence-and-acceptance) (D12);
+  no raw evidence is added to LLM exports.
 - **Claim reconciliation:** `docs/status/current-state.yaml` records
   `claim_reconciliation.status: not-executed`; mechanical claim cross-check
   remains owned by issue [#433](https://github.com/o3kio/o3k/issues/433). No

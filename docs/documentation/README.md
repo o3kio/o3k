@@ -40,7 +40,10 @@ the DOCS.0 audit discoverable without creating another top-level hierarchy.
   residual follow-ups, and same-commit release documentation verification.
   Epic [#944](https://github.com/o3kio/o3k/issues/944) closure is proposed for
   maintainer/epic review after protected checks; it is not closed by this
-  documentation change.
+  documentation change, and the linked residual follow-up issues
+  [#1404](https://github.com/o3kio/o3k/issues/1404) (D8),
+  [#1402](https://github.com/o3kio/o3k/issues/1402) (D9), and
+  [#1403](https://github.com/o3kio/o3k/issues/1403) (D12) remain open.
 - **Base:** DOCS.0 baseline `dea18048` had 506 Markdown files repo-wide and 474
   under `docs/` (the original #1360 snapshot at `9e512f2a` had 503/471). The
   final DOCS.6 refresh measures **528 Markdown files repo-wide and 496 under
@@ -72,5 +75,8 @@ the DOCS.0 audit discoverable without creating another top-level hierarchy.
   `python3 scripts/docs/generate-exports.py --output-dir docs/generated`, then
   verified with `python3 scripts/docs/generate-exports.py --check`. Residual
   specification/ADR metadata and evidence-index follow-ups are recorded in the
-  [DOCS.6 audit](audit.md#docs6-convergence-and-acceptance); the historical
+  [DOCS.6 audit](audit.md#docs6-convergence-and-acceptance) and tracked by
+  linked issues [#1404](https://github.com/o3kio/o3k/issues/1404) (D8),
+  [#1402](https://github.com/o3kio/o3k/issues/1402) (D9), and
+  [#1403](https://github.com/o3kio/o3k/issues/1403) (D12); the historical
   DOCS.0 scope bullets above are not current absence claims.

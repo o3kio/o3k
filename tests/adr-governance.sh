@@ -58,14 +58,50 @@ cat <<'EOF' > "${temp_dir}/docs/NORMATIVE_SOURCES.md"
 | Subject | Normative source | Summary-only documents |
 |---|---|---|
 | Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |
+
+## Proposed sources — non-normative until human approval
+
+| Subject | Proposed source | Related summary-only documents |
+|---|---|---|
+| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md` |
+EOF
+
+cat <<'EOF' > "${temp_dir}/docs/specs/SPEC-0001-test.md"
+# SPEC-0001 — Test
+
+Status: Proposed
 EOF
 
 cat <<'EOF' > "${temp_dir}/README.md"
 # Summary doc
 EOF
 
+cat <<'EOF' > "${temp_dir}/AGENTS.md"
+# Agent contract summary
+EOF
+
+cat <<'EOF' > "${temp_dir}/docs/TEST_STRATEGY.md"
+# Test strategy summary
+EOF
+
+cat <<'EOF' > "${temp_dir}/docs/PROJECT_CHARTER.md"
+# Project charter summary
+EOF
+
 # 1. Verify valid mock passes
 python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
+
+# 1a. Summary documents related to proposed (non-normative) sources must keep
+# contradictory-claim validation coverage even after leaving the authority map.
+for summary_doc in AGENTS.md docs/TEST_STRATEGY.md docs/PROJECT_CHARTER.md; do
+    cp "${temp_dir}/${summary_doc}" "${temp_dir}/${summary_doc}.valid"
+    printf '\nPostgreSQL is supported broadly.\n' >> "${temp_dir}/${summary_doc}"
+    if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null 2>&1; then
+        echo "ERROR: Validator accepted contradictory claim in related summary document ${summary_doc}" >&2
+        exit 1
+    fi
+    mv "${temp_dir}/${summary_doc}.valid" "${temp_dir}/${summary_doc}"
+done
 
 # 1b. Reciprocal supersession metadata is valid and must not be reported as a
 # cycle: the forward edge is recorded by the successor and the reverse edge
@@ -109,6 +145,7 @@ fi
 rm "${temp_dir}/docs/adr/ADR-0001-dup.md"
 
 # 6. Test broken link fails
+cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
 cat <<'EOF' >> "${temp_dir}/docs/adr/ADR-0001-test-one.md"
 [Broken Link](non-existent-file.md)
 EOF
@@ -116,16 +153,24 @@ if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/d
     echo "ERROR: Validator accepted broken markdown link" >&2
     exit 1
 fi
+mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
 
-# 7. Test index lifecycle/supersession annotation mismatch fails (DOCS.6 D9 regression)
-cp "${temp_dir}/docs/adr/README.md" "${temp_dir}/docs/adr/README.md.valid"
-cat <<'EOF' >> "${temp_dir}/docs/adr/README.md"
-- [ADR-0001](ADR-0001-test-one.md) (superseded by accepted ADR-0002)
-EOF
-if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null 2>&1; then
-    echo "ERROR: Validator accepted ADR index annotation contradicting metadata" >&2
-    exit 1
-fi
-mv "${temp_dir}/docs/adr/README.md.valid" "${temp_dir}/docs/adr/README.md"
+# 7. Test index lifecycle/supersession annotation mismatch fails (DOCS.6 D9
+# regression), including contradictory clauses after comma/semicolon
+# separators and later-clause supersession claims.
+for annotation in \
+    "(superseded by accepted ADR-0002)" \
+    "(accepted; superseded by ADR-0002)" \
+    "(accepted, superseded by ADR-0002)" \
+    "(accepted; note; superseded by ADR-0002)" \
+    "(accepted; supersedes ADR-0002)"; do
+    cp "${temp_dir}/docs/adr/README.md" "${temp_dir}/docs/adr/README.md.valid"
+    printf -- '- [ADR-0001](ADR-0001-test-one.md) %s\n' "${annotation}" >> "${temp_dir}/docs/adr/README.md"
+    if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null 2>&1; then
+        echo "ERROR: Validator accepted ADR index annotation contradicting metadata: ${annotation}" >&2
+        exit 1
+    fi
+    mv "${temp_dir}/docs/adr/README.md.valid" "${temp_dir}/docs/adr/README.md"
+done
 
 echo "All ADR governance, architecture-boundary, and negative validation checks passed successfully!"
