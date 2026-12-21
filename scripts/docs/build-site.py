@@ -61,6 +61,13 @@ GENERATED_OUTPUT_ALLOWLIST = (
     "llms.txt",
     "llms-full.txt",
 )
+GENERATED_SOURCE_DIR = "docs/generated"
+
+
+def is_generated_source_path(rel: str) -> bool:
+    return rel == GENERATED_SOURCE_DIR or rel.startswith(
+        GENERATED_SOURCE_DIR + "/"
+    )
 REMOTE_IMG_TAG_RE = re.compile(
     r"<img\b(?P<attrs>[^>]*)\bsrc=(?P<quote>[\"'])https?://[^>]*>",
     re.IGNORECASE,
@@ -707,13 +714,33 @@ def build_site_url(origin: str, base_path: str) -> str:
     return origin + base_path
 
 
-def stage_docs5_outputs(generated_dir: pathlib.Path, output: pathlib.Path) -> list[str]:
+def load_generated_export_module(root: pathlib.Path):
+    module_path = root / "scripts" / "docs" / "generate-exports.py"
+    spec = importlib.util.spec_from_file_location(
+        "o3k_generate_exports_build_site", module_path
+    )
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"Unable to load {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def stage_docs5_outputs(
+    generated_dir: pathlib.Path,
+    output: pathlib.Path,
+    *,
+    root: pathlib.Path | None = None,
+) -> list[str]:
     if not generated_dir.exists():
         return []
     if not generated_dir.is_dir():
         raise SystemExit(
             f"DOCS.5 generated-output hook path is not a directory: {generated_dir}"
         )
+    if root is None:
+        root = pathlib.Path(__file__).resolve().parents[2]
+    export_module = None
     staged: list[str] = []
     for entry in sorted(generated_dir.iterdir(), key=lambda p: p.name):
         if entry.is_symlink() or not entry.is_file():
@@ -725,7 +752,25 @@ def stage_docs5_outputs(generated_dir: pathlib.Path, output: pathlib.Path) -> li
                 "DOCS.5 generated-output hook rejected unexpected file "
                 f"'{entry.name}'; allowed: {', '.join(GENERATED_OUTPUT_ALLOWLIST)}"
             )
-        shutil.copyfile(entry, output / entry.name)
+        target = output / entry.name
+        if target.is_symlink() or (target.exists() and not target.is_file()):
+            raise SystemExit(
+                f"DOCS.5 generated-output hook target is not a regular file: {entry.name}"
+            )
+        if entry.name in {"llms.txt", "llms-full.txt"}:
+            if export_module is None:
+                export_module = load_generated_export_module(root)
+            try:
+                published = export_module.rewrite_generated_export_for_published_site(
+                    entry.name, entry.read_bytes()
+                )
+            except (OSError, ValueError) as error:
+                raise SystemExit(
+                    f"DOCS.5 generated-output hook refused {entry.name}: {error}"
+                )
+            target.write_bytes(published)
+        else:
+            shutil.copyfile(entry, target)
         staged.append(entry.name)
     return staged
 
@@ -874,6 +919,11 @@ def main() -> int:
         queue: list[tuple[str, str]] = []  # (source_rel, staged_rel)
 
         def copy_mapped(source_rel: str) -> None:
+            if is_generated_source_path(source_rel):
+                raise SystemExit(
+                    "Refusing to stage generated DOCS.5 source path directly: "
+                    f"{source_rel}; generated exports are staged at the site root"
+                )
             source = ensure_safe_source_file(root, source_rel)
             if not source.is_file():
                 return
@@ -906,6 +956,8 @@ def main() -> int:
                 if not path.is_file():
                     continue
                 relative = path.relative_to(root).as_posix()
+                if is_generated_source_path(relative):
+                    continue
                 if any(part in EXCLUDED_PARTS for part in relative.split("/")):
                     continue
                 copy_mapped(relative)
@@ -945,6 +997,8 @@ def main() -> int:
                         if not child.is_file():
                             continue
                         child_rel = child.relative_to(root).as_posix()
+                        if is_generated_source_path(child_rel):
+                            continue
                         if any(
                             part in EXCLUDED_PARTS
                             for part in child_rel.split("/")
@@ -1033,7 +1087,9 @@ def main() -> int:
             shutil.copy2(source, destination)
 
         try:
-            generated_outputs = stage_docs5_outputs(generated_dir, output)
+            generated_outputs = stage_docs5_outputs(
+                generated_dir, output, root=root
+            )
         except SystemExit as error:
             print(str(error), file=sys.stderr)
             return 1

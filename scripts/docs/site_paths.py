@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pathlib
 import urllib.parse
 
 HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
@@ -120,3 +121,35 @@ def root_relative_site_path(decoded_path: str, base_path: str) -> str | None:
     if not decoded_path.startswith(decoded_base):
         return None
     return decoded_path[len(decoded_base) :].lstrip("/")
+
+
+ROOT_README_SOURCE = "README.md"
+ROOT_README_STAGED = "repository-README.md"
+HOME_SOURCE = "docs/documentation/site-home.md"
+
+
+def published_site_path_for_source(rel: str) -> str:
+    """Return the deterministic published site-root-relative path for a source.
+
+    Markdown sources follow build-site.py's MkDocs directory-URL mapping;
+    non-Markdown sources are published at their repository-relative path.
+    """
+    if rel == ROOT_README_SOURCE:
+        staged = ROOT_README_STAGED
+    elif rel == HOME_SOURCE:
+        staged = "index.md"
+    else:
+        staged = rel
+    if not staged.endswith(".md"):
+        return staged
+    pure = pathlib.PurePosixPath(staged)
+    if pure.name.lower() == "readme.md" or pure.name == "index.md":
+        parent = pure.parent.as_posix()
+        return "index.html" if parent == "." else f"{parent}/index.html"
+    return pure.with_suffix("").as_posix() + "/index.html"
+
+
+def published_site_path_for_directory(rel: str) -> str:
+    """Return the published site-root-relative index path for a source directory."""
+    normalized = rel.strip("/")
+    return "index.html" if not normalized else f"{normalized}/index.html"

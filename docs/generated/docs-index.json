@@ -1,0 +1,2374 @@
+{
+  "entries": [
+    {
+      "audience": [
+        "agent/LLM",
+        "contributor"
+      ],
+      "authority": "governance",
+      "canonical_path": "AGENTS.md",
+      "canonical_site_path": "AGENTS/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "cloud-kernel",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all profiles; governed claims remain compatibility/product-profiles.yaml and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "manifest-explicit",
+        "metadata_source": "exports-manifest",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0154",
+        "ADR-0160",
+        "ADR-0163",
+        "ADR-0165",
+        "ADR-0166",
+        "ADR-0167"
+      ],
+      "related_contracts": [
+        "contracts/core-architecture-boundaries.toml",
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0020",
+        "SPEC-0022",
+        "SPEC-0024",
+        "SPEC-0025"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "AGENTS.md",
+      "title": "AGENTS.md — mandatory instructions for coding agents",
+      "type": "contract"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "contributor",
+        "service-developer"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "contracts/execution-boundaries.md",
+      "canonical_site_path": "contracts/execution-boundaries/index.html",
+      "claim_scope": "future",
+      "domain": [
+        "cloud-kernel",
+        "governance"
+      ],
+      "lifecycle": "proposed",
+      "profile": "proposed contract text; source Status is Proposed and is not promoted to normative authority",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "source-status-proposed-not-normative",
+        "metadata_source": "exports-manifest",
+        "source_kind": "contract",
+        "source_status": "Proposed"
+      },
+      "related_adrs": [
+        "ADR-0160",
+        "ADR-0166"
+      ],
+      "related_contracts": [
+        "contracts/core-architecture-boundaries.toml"
+      ],
+      "related_specs": [
+        "SPEC-0021",
+        "SPEC-0025"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "contracts/execution-boundaries.md",
+      "title": "O3K execution-boundary contract",
+      "type": "contract"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "contributor",
+        "deployer/SRE",
+        "operator/admin",
+        "service-developer"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/ARCHITECTURE.md",
+      "canonical_site_path": "docs/ARCHITECTURE/index.html",
+      "claim_scope": "future",
+      "domain": [
+        "cloud-kernel",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "architecture direction across profiles; governed claims live in compatibility/product-profiles.yaml and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "page-metadata",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0160",
+        "ADR-0163",
+        "ADR-0165",
+        "ADR-0166",
+        "ADR-0167",
+        "ADR-0182",
+        "ADR-0191",
+        "ADR-0196"
+      ],
+      "related_contracts": [
+        "contracts/core-architecture-boundaries.toml",
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0020",
+        "SPEC-0021",
+        "SPEC-0022",
+        "SPEC-0024",
+        "SPEC-0025",
+        "SPEC-0039",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/ARCHITECTURE.md",
+      "title": "Architecture",
+      "type": "architecture-summary"
+    },
+    {
+      "audience": [
+        "agent/LLM",
+        "architect/security-reviewer",
+        "contributor"
+      ],
+      "authority": "governance",
+      "canonical_path": "docs/CLEAN_IMPLEMENTATION.md",
+      "canonical_site_path": "docs/CLEAN_IMPLEMENTATION/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all repository work; not a product profile",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "manifest-explicit",
+        "metadata_source": "exports-manifest",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0151",
+        "ADR-0154"
+      ],
+      "related_contracts": [],
+      "related_specs": [],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/CLEAN_IMPLEMENTATION.md",
+      "title": "Clean Implementation and Provenance Policy",
+      "type": "guide"
+    },
+    {
+      "audience": [
+        "deployer/SRE",
+        "operator/admin"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/INSTALLER.md",
+      "canonical_site_path": "docs/INSTALLER/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "deployment",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "profile-scoped guidance; governed claims remain compatibility/product-profiles.yaml and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "manifest-explicit",
+        "metadata_source": "exports-manifest",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0191",
+        "ADR-0193",
+        "ADR-0194",
+        "ADR-0196"
+      ],
+      "related_contracts": [
+        "contracts/installer-v1.yaml"
+      ],
+      "related_specs": [
+        "SPEC-0045",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel",
+        "installer"
+      ],
+      "source_path": "docs/INSTALLER.md",
+      "title": "O3K installer and packaging guide",
+      "type": "guide"
+    },
+    {
+      "audience": [
+        "agent/LLM",
+        "contributor"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/LLM_DEVELOPMENT.md",
+      "canonical_site_path": "docs/LLM_DEVELOPMENT/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all repository work; explanatory guidance defers to AGENTS.md and docs/NORMATIVE_SOURCES.md",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "manifest-explicit",
+        "metadata_source": "exports-manifest",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0154",
+        "ADR-0165"
+      ],
+      "related_contracts": [],
+      "related_specs": [
+        "SPEC-0024"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/LLM_DEVELOPMENT.md",
+      "title": "LLM-First Development Process",
+      "type": "guide"
+    },
+    {
+      "audience": [
+        "agent/LLM",
+        "architect/security-reviewer",
+        "contributor",
+        "service-developer"
+      ],
+      "authority": "governance",
+      "canonical_path": "docs/NORMATIVE_SOURCES.md",
+      "canonical_site_path": "docs/NORMATIVE_SOURCES/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "cloud-kernel",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all profiles; this map does not itself create normative authority",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "manifest-explicit",
+        "metadata_source": "exports-manifest",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0163",
+        "ADR-0165",
+        "ADR-0166",
+        "ADR-0167",
+        "ADR-0182"
+      ],
+      "related_contracts": [
+        "contracts/core-architecture-boundaries.toml",
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0020",
+        "SPEC-0024",
+        "SPEC-0025",
+        "SPEC-0039",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/NORMATIVE_SOURCES.md",
+      "title": "Normative source ownership",
+      "type": "index/projection"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "contributor"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/PROJECT_CHARTER.md",
+      "canonical_site_path": "docs/PROJECT_CHARTER/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "cloud-kernel",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all profiles; governed claims remain compatibility/product-profiles.yaml and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "manifest-explicit",
+        "metadata_source": "exports-manifest",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0163",
+        "ADR-0165",
+        "ADR-0182"
+      ],
+      "related_contracts": [],
+      "related_specs": [
+        "SPEC-0024",
+        "SPEC-0039"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/PROJECT_CHARTER.md",
+      "title": "Project Charter",
+      "type": "concept"
+    },
+    {
+      "audience": [
+        "agent/LLM",
+        "architect/security-reviewer",
+        "contributor"
+      ],
+      "authority": "governance",
+      "canonical_path": "docs/PROVENANCE.md",
+      "canonical_site_path": "docs/PROVENANCE/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all repository work; metadata only, never credentials or private data",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "manifest-explicit",
+        "metadata_source": "exports-manifest",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0151",
+        "ADR-0154"
+      ],
+      "related_contracts": [],
+      "related_specs": [],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/PROVENANCE.md",
+      "title": "Provenance record format",
+      "type": "guide"
+    },
+    {
+      "audience": [
+        "agent/LLM",
+        "api-terraform-openstack-compatibility-user",
+        "architect/security-reviewer",
+        "contributor",
+        "deployer/SRE",
+        "operator/admin",
+        "service-developer",
+        "tenant"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/README.md",
+      "canonical_site_path": "docs/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "cloud-kernel",
+        "compatibility",
+        "deployment",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all profiles; governed claims remain compatibility/product-profiles.yaml and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "page-metadata",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0154",
+        "ADR-0163",
+        "ADR-0165",
+        "ADR-0166",
+        "ADR-0182"
+      ],
+      "related_contracts": [
+        "contracts/core-architecture-boundaries.toml",
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0020",
+        "SPEC-0022",
+        "SPEC-0024",
+        "SPEC-0039",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/README.md",
+      "title": "O3K documentation map",
+      "type": "index/projection"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "contributor",
+        "deployer/SRE",
+        "operator/admin"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/ROADMAP.md",
+      "canonical_site_path": "docs/ROADMAP/index.html",
+      "claim_scope": "future",
+      "domain": [
+        "compatibility",
+        "deployment",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all profiles; roadmap direction is not a support claim",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "manifest-explicit",
+        "metadata_source": "exports-manifest",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0163",
+        "ADR-0165",
+        "ADR-0182",
+        "ADR-0191",
+        "ADR-0196"
+      ],
+      "related_contracts": [],
+      "related_specs": [
+        "SPEC-0024",
+        "SPEC-0039",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/ROADMAP.md",
+      "title": "Roadmap",
+      "type": "architecture-summary"
+    },
+    {
+      "audience": [
+        "agent/LLM",
+        "contributor",
+        "service-developer"
+      ],
+      "authority": "governance",
+      "canonical_path": "docs/TEST_STRATEGY.md",
+      "canonical_site_path": "docs/TEST_STRATEGY/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "deployment",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all profiles; evidence claims remain profile-specific",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "manifest-explicit",
+        "metadata_source": "exports-manifest",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0162",
+        "ADR-0163",
+        "ADR-0165"
+      ],
+      "related_contracts": [
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0022",
+        "SPEC-0024",
+        "SPEC-0025"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/TEST_STRATEGY.md",
+      "title": "Test Strategy",
+      "type": "guide"
+    },
+    {
+      "audience": [
+        "agent/LLM",
+        "architect/security-reviewer",
+        "contributor",
+        "service-developer"
+      ],
+      "authority": "normative",
+      "canonical_path": "docs/adr/ADR-0160-service-topology-and-execution-boundaries.md",
+      "canonical_site_path": "docs/adr/ADR-0160-service-topology-and-execution-boundaries/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "cloud-kernel",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all first-class O3K services; implementation evidence remains profile-scoped",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "accepted-authority-record",
+        "metadata_source": "exports-manifest",
+        "source_kind": "adr",
+        "source_status": "Accepted"
+      },
+      "related_adrs": [
+        "ADR-0165",
+        "ADR-0166",
+        "ADR-0174"
+      ],
+      "related_contracts": [
+        "contracts/core-architecture-boundaries.toml",
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0021",
+        "SPEC-0025"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/adr/ADR-0160-service-topology-and-execution-boundaries.md",
+      "title": "ADR-0160 — Service topology and execution boundaries",
+      "type": "decision-record"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "contributor",
+        "deployer/SRE",
+        "operator/admin"
+      ],
+      "authority": "normative",
+      "canonical_path": "docs/adr/ADR-0163-product-profiles-and-deployment-posture.md",
+      "canonical_site_path": "docs/adr/ADR-0163-product-profiles-and-deployment-posture/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "compatibility",
+        "deployment",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all profiles; governed claims remain compatibility/product-profiles.yaml and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "accepted-authority-record",
+        "metadata_source": "exports-manifest",
+        "source_kind": "adr",
+        "source_status": "Accepted"
+      },
+      "related_adrs": [
+        "ADR-0165",
+        "ADR-0182"
+      ],
+      "related_contracts": [],
+      "related_specs": [
+        "SPEC-0022",
+        "SPEC-0024",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/adr/ADR-0163-product-profiles-and-deployment-posture.md",
+      "title": "ADR-0163 — Product profiles and deployment posture",
+      "type": "decision-record"
+    },
+    {
+      "audience": [
+        "agent/LLM",
+        "api-terraform-openstack-compatibility-user",
+        "architect/security-reviewer",
+        "contributor",
+        "service-developer"
+      ],
+      "authority": "normative",
+      "canonical_path": "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel.md",
+      "canonical_site_path": "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "cloud-kernel",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all profiles; architecture direction is not a runtime support claim",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "accepted-authority-record",
+        "metadata_source": "exports-manifest",
+        "source_kind": "adr",
+        "source_status": "Accepted"
+      },
+      "related_adrs": [
+        "ADR-0160",
+        "ADR-0166",
+        "ADR-0167",
+        "ADR-0182"
+      ],
+      "related_contracts": [
+        "contracts/core-architecture-boundaries.toml"
+      ],
+      "related_specs": [
+        "SPEC-0020",
+        "SPEC-0024",
+        "SPEC-0025",
+        "SPEC-0039"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel.md",
+      "title": "ADR-0165 — O3K as a Cloud Operating System with a shared Cloud Kernel",
+      "type": "decision-record"
+    },
+    {
+      "audience": [
+        "api-terraform-openstack-compatibility-user",
+        "architect/security-reviewer",
+        "contributor",
+        "service-developer"
+      ],
+      "authority": "normative",
+      "canonical_path": "docs/adr/ADR-0166-o3k-iam-and-keystone-compatibility-boundary.md",
+      "canonical_site_path": "docs/adr/ADR-0166-o3k-iam-and-keystone-compatibility-boundary/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "compatibility",
+        "governance",
+        "identity"
+      ],
+      "lifecycle": "current",
+      "profile": "profiles selecting Keystone compatibility; governed claims remain profile-scoped",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "accepted-authority-record",
+        "metadata_source": "exports-manifest",
+        "source_kind": "adr",
+        "source_status": "Accepted"
+      },
+      "related_adrs": [
+        "ADR-0165"
+      ],
+      "related_contracts": [
+        "contracts/cloud-kernel-actions.yaml",
+        "contracts/cloud-kernel-services.yaml"
+      ],
+      "related_specs": [
+        "SPEC-0020",
+        "SPEC-0022"
+      ],
+      "service": [
+        "identity"
+      ],
+      "source_path": "docs/adr/ADR-0166-o3k-iam-and-keystone-compatibility-boundary.md",
+      "title": "ADR-0166 — O3K IAM and the Keystone compatibility boundary",
+      "type": "decision-record"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "contributor",
+        "deployer/SRE",
+        "service-developer"
+      ],
+      "authority": "normative",
+      "canonical_path": "docs/adr/ADR-0167-kubernetes-native-control-plane-deployment.md",
+      "canonical_site_path": "docs/adr/ADR-0167-kubernetes-native-control-plane-deployment/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "cloud-kernel",
+        "deployment"
+      ],
+      "lifecycle": "current",
+      "profile": "control-plane deployment target; no Kubernetes HA claim before PostgreSQL and fencing evidence",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "accepted-authority-record",
+        "metadata_source": "exports-manifest",
+        "source_kind": "adr",
+        "source_status": "Accepted"
+      },
+      "related_adrs": [
+        "ADR-0165"
+      ],
+      "related_contracts": [
+        "contracts/core-architecture-boundaries.toml"
+      ],
+      "related_specs": [
+        "SPEC-0024",
+        "SPEC-0025"
+      ],
+      "service": [
+        "cloud-kernel",
+        "control-plane"
+      ],
+      "source_path": "docs/adr/ADR-0167-kubernetes-native-control-plane-deployment.md",
+      "title": "ADR-0167 — Kubernetes-native control-plane deployment",
+      "type": "decision-record"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "contributor",
+        "service-developer"
+      ],
+      "authority": "normative",
+      "canonical_path": "docs/adr/ADR-0174-service-manifest-and-resource-provider-controller.md",
+      "canonical_site_path": "docs/adr/ADR-0174-service-manifest-and-resource-provider-controller/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "governance",
+        "service-registry"
+      ],
+      "lifecycle": "current",
+      "profile": "all first-class O3K services; runtime evidence remains profile-scoped",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "accepted-authority-record",
+        "metadata_source": "exports-manifest",
+        "source_kind": "adr",
+        "source_status": "Accepted"
+      },
+      "related_adrs": [
+        "ADR-0160",
+        "ADR-0165"
+      ],
+      "related_contracts": [
+        "contracts/controller-protocol-v1.md",
+        "contracts/service-manifest-v1.schema.json"
+      ],
+      "related_specs": [
+        "SPEC-0030",
+        "SPEC-0031"
+      ],
+      "service": [
+        "service-registry"
+      ],
+      "source_path": "docs/adr/ADR-0174-service-manifest-and-resource-provider-controller.md",
+      "title": "ADR-0174 — O3K Service Manifest and Resource Provider/Controller Architecture",
+      "type": "decision-record"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "contributor",
+        "deployer/SRE",
+        "operator/admin"
+      ],
+      "authority": "normative",
+      "canonical_path": "docs/adr/ADR-0182-edge-to-datacenter-building-block-cloud-os.md",
+      "canonical_site_path": "docs/adr/ADR-0182-edge-to-datacenter-building-block-cloud-os/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "compatibility",
+        "deployment",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all profiles; scale continuity direction does not promote untested scale claims",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "accepted-authority-record",
+        "metadata_source": "exports-manifest",
+        "source_kind": "adr",
+        "source_status": "Accepted"
+      },
+      "related_adrs": [
+        "ADR-0163",
+        "ADR-0165"
+      ],
+      "related_contracts": [
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0024",
+        "SPEC-0025",
+        "SPEC-0039"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/adr/ADR-0182-edge-to-datacenter-building-block-cloud-os.md",
+      "title": "ADR-0182 — End-to-end edge-to-datacenter building-block Cloud OS",
+      "type": "decision-record"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "deployer/SRE",
+        "operator/admin"
+      ],
+      "authority": "normative",
+      "canonical_path": "docs/adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md",
+      "canonical_site_path": "docs/adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "deployment",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "owner-directed EA objective; bounded profile and evidence gates remain authoritative",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "accepted-authority-record",
+        "metadata_source": "exports-manifest",
+        "source_kind": "adr",
+        "source_status": "Accepted — owner-directed decision; implementation, protected review and release evidence remain gated (independent-review prerequisite removed by ADR-0196)"
+      },
+      "related_adrs": [
+        "ADR-0163",
+        "ADR-0196"
+      ],
+      "related_contracts": [
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0024",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md",
+      "title": "ADR-0191 — Owner-directed Early Access adoption and installation trust",
+      "type": "decision-record"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "deployer/SRE",
+        "operator/admin"
+      ],
+      "authority": "normative",
+      "canonical_path": "docs/adr/ADR-0196-owner-directed-ea-security-review-gate-removal.md",
+      "canonical_site_path": "docs/adr/ADR-0196-owner-directed-ea-security-review-gate-removal/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "deployment",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "owner-directed EA review-gate amendment; protected review, evidence, and release GO remain required",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "accepted-authority-record",
+        "metadata_source": "exports-manifest",
+        "source_kind": "adr",
+        "source_status": "Accepted — explicit project-owner decision; effective after protected integration"
+      },
+      "related_adrs": [
+        "ADR-0191"
+      ],
+      "related_contracts": [],
+      "related_specs": [
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/adr/ADR-0196-owner-directed-ea-security-review-gate-removal.md",
+      "title": "ADR-0196 — Owner-directed removal of the EA independent security-review gate",
+      "type": "decision-record"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "service-developer"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/adr/ADR-0197-libvirt-guest-cpu-and-machine-abi.md",
+      "canonical_site_path": "docs/adr/ADR-0197-libvirt-guest-cpu-and-machine-abi/index.html",
+      "claim_scope": "future",
+      "domain": [
+        "compute",
+        "governance"
+      ],
+      "lifecycle": "proposed",
+      "profile": "proposed non-normative ADR pending human ADR-governance acceptance",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "source-status-proposed-not-normative",
+        "metadata_source": "exports-manifest",
+        "source_kind": "adr",
+        "source_status": "Proposed"
+      },
+      "related_adrs": [
+        "ADR-0160",
+        "ADR-0162"
+      ],
+      "related_contracts": [
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0025"
+      ],
+      "service": [
+        "compute"
+      ],
+      "source_path": "docs/adr/ADR-0197-libvirt-guest-cpu-and-machine-abi.md",
+      "title": "ADR-0197 — Explicit libvirt guest CPU and machine-type ABI",
+      "type": "decision-record"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "operator/admin",
+        "service-developer"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/adr/ADR-0199-proposed-bounded-o3kd-process-metrics-surface.md",
+      "canonical_site_path": "docs/adr/ADR-0199-proposed-bounded-o3kd-process-metrics-surface/index.html",
+      "claim_scope": "future",
+      "domain": [
+        "cloud-kernel",
+        "governance"
+      ],
+      "lifecycle": "proposed",
+      "profile": "proposed non-normative metrics surface pending human approval",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "source-status-proposed-not-normative",
+        "metadata_source": "exports-manifest",
+        "source_kind": "adr",
+        "source_status": "Proposed — local implementation baseline recorded for #1355; not accepted or normative until human approval"
+      },
+      "related_adrs": [
+        "ADR-0160",
+        "ADR-0165"
+      ],
+      "related_contracts": [
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0045",
+        "SPEC-0053"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/adr/ADR-0199-proposed-bounded-o3kd-process-metrics-surface.md",
+      "title": "ADR-0199 — Bounded O3K process metrics surface",
+      "type": "decision-record"
+    },
+    {
+      "audience": [
+        "api-terraform-openstack-compatibility-user",
+        "architect/security-reviewer",
+        "contributor",
+        "deployer/SRE",
+        "operator/admin",
+        "service-developer",
+        "tenant"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/architecture/O3K_CLOUD_OS_SUMMARY.md",
+      "canonical_site_path": "docs/architecture/O3K_CLOUD_OS_SUMMARY/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "cloud-kernel",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "architecture summary across profiles; governed claims live in compatibility/product-profiles.yaml and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "page-metadata",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0160",
+        "ADR-0163",
+        "ADR-0165",
+        "ADR-0166",
+        "ADR-0167",
+        "ADR-0168",
+        "ADR-0169",
+        "ADR-0182",
+        "ADR-0191",
+        "ADR-0196"
+      ],
+      "related_contracts": [
+        "contracts/core-architecture-boundaries.toml",
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0020",
+        "SPEC-0021",
+        "SPEC-0023",
+        "SPEC-0024",
+        "SPEC-0025",
+        "SPEC-0026",
+        "SPEC-0027",
+        "SPEC-0039",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/architecture/O3K_CLOUD_OS_SUMMARY.md",
+      "title": "O3K Cloud OS — Architecture Summary",
+      "type": "architecture-summary"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "contributor",
+        "operator/admin"
+      ],
+      "authority": "historical",
+      "canonical_path": "docs/architecture/p15-0-post-araf-current-state-audit.md",
+      "canonical_site_path": "docs/architecture/p15-0-post-araf-current-state-audit/index.html",
+      "claim_scope": "evidence",
+      "domain": [
+        "cloud-kernel",
+        "governance"
+      ],
+      "lifecycle": "historical",
+      "profile": "repository snapshot at baseline 21fe687c; not a current profile claim",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "historical-or-evidence-class",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0182",
+        "ADR-0184"
+      ],
+      "related_contracts": [
+        "contracts/core-architecture-boundaries.toml",
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0039",
+        "SPEC-0047"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/architecture/p15-0-post-araf-current-state-audit.md",
+      "title": "P15.0 — Post-Araf current-state audit",
+      "type": "historical-record"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "contributor",
+        "operator/admin"
+      ],
+      "authority": "historical",
+      "canonical_path": "docs/architecture/p15-e2d-gap-register.md",
+      "canonical_site_path": "docs/architecture/p15-e2d-gap-register/index.html",
+      "claim_scope": "evidence",
+      "domain": [
+        "cloud-kernel",
+        "governance"
+      ],
+      "lifecycle": "historical",
+      "profile": "repository snapshot at baseline 21fe687c; not a current profile claim",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "historical-or-evidence-class",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0182",
+        "ADR-0184"
+      ],
+      "related_contracts": [
+        "contracts/core-architecture-boundaries.toml",
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0039",
+        "SPEC-0047"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/architecture/p15-e2d-gap-register.md",
+      "title": "P15 — E2D gap register",
+      "type": "historical-record"
+    },
+    {
+      "audience": [
+        "agent/LLM",
+        "api-terraform-openstack-compatibility-user",
+        "architect/security-reviewer",
+        "contributor",
+        "deployer/SRE",
+        "operator/admin",
+        "service-developer",
+        "tenant"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/concepts/README.md",
+      "canonical_site_path": "docs/concepts/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all profiles; current governed claims live in compatibility/product-profiles.yaml and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "page-metadata",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0163",
+        "ADR-0165",
+        "ADR-0166",
+        "ADR-0182"
+      ],
+      "related_contracts": [
+        "contracts/core-architecture-boundaries.toml",
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0020",
+        "SPEC-0024",
+        "SPEC-0039",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/concepts/README.md",
+      "title": "Human concepts and architecture journey",
+      "type": "index/projection"
+    },
+    {
+      "audience": [
+        "api-terraform-openstack-compatibility-user",
+        "architect/security-reviewer",
+        "contributor",
+        "operator/admin",
+        "service-developer"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/concepts/authority-modes.md",
+      "canonical_site_path": "docs/concepts/authority-modes/index.html",
+      "claim_scope": "future",
+      "domain": [
+        "deployment",
+        "governance",
+        "service-registry"
+      ],
+      "lifecycle": "current",
+      "profile": "all profiles; mode selection is governed by compatibility/product-profiles.yaml and service-manifest/catalog contracts",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "page-metadata",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0160",
+        "ADR-0163",
+        "ADR-0165",
+        "ADR-0174",
+        "ADR-0182"
+      ],
+      "related_contracts": [
+        "contracts/controller-protocol-v1.md",
+        "contracts/execution-boundaries.md",
+        "contracts/service-manifest-v1.schema.json"
+      ],
+      "related_specs": [
+        "SPEC-0023",
+        "SPEC-0031",
+        "SPEC-0039"
+      ],
+      "service": [
+        "service-registry"
+      ],
+      "source_path": "docs/concepts/authority-modes.md",
+      "title": "Authority modes",
+      "type": "concept"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "contributor",
+        "service-developer"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/concepts/cloud-kernel-reuse-invariants.md",
+      "canonical_site_path": "docs/concepts/cloud-kernel-reuse-invariants/index.html",
+      "claim_scope": "future",
+      "domain": [
+        "cloud-kernel",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all first-class O3K services; implementation/evidence remain profile-scoped in docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "page-metadata",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0160",
+        "ADR-0165",
+        "ADR-0166",
+        "ADR-0174",
+        "ADR-0182"
+      ],
+      "related_contracts": [
+        "contracts/cloud-kernel-actions.yaml",
+        "contracts/cloud-kernel-services.yaml",
+        "contracts/core-architecture-boundaries.toml",
+        "contracts/execution-boundaries.md",
+        "contracts/service-manifest-v1.schema.json"
+      ],
+      "related_specs": [
+        "SPEC-0020",
+        "SPEC-0021",
+        "SPEC-0025",
+        "SPEC-0030",
+        "SPEC-0031",
+        "SPEC-0039"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/concepts/cloud-kernel-reuse-invariants.md",
+      "title": "Cloud Kernel reuse invariants",
+      "type": "concept"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "contributor",
+        "deployer/SRE",
+        "operator/admin",
+        "service-developer"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/concepts/cloud-os-and-cloud-kernel.md",
+      "canonical_site_path": "docs/concepts/cloud-os-and-cloud-kernel/index.html",
+      "claim_scope": "future",
+      "domain": [
+        "cloud-kernel",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "architecture direction across profiles; current support is governed by docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "page-metadata",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0160",
+        "ADR-0165",
+        "ADR-0167",
+        "ADR-0182"
+      ],
+      "related_contracts": [
+        "contracts/cloud-kernel-services.yaml",
+        "contracts/core-architecture-boundaries.toml",
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0025",
+        "SPEC-0039",
+        "SPEC-0047",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/concepts/cloud-os-and-cloud-kernel.md",
+      "title": "Cloud OS and Cloud Kernel",
+      "type": "concept"
+    },
+    {
+      "audience": [
+        "api-terraform-openstack-compatibility-user",
+        "architect/security-reviewer",
+        "contributor",
+        "service-developer"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/concepts/iam-and-keystone-boundary.md",
+      "canonical_site_path": "docs/concepts/iam-and-keystone-boundary/index.html",
+      "claim_scope": "future",
+      "domain": [
+        "governance",
+        "identity"
+      ],
+      "lifecycle": "current",
+      "profile": "all profiles that select Keystone compatibility; current claims are profile-scoped in compatibility/product-profiles.yaml and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "page-metadata",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0165",
+        "ADR-0166",
+        "ADR-0179"
+      ],
+      "related_contracts": [
+        "contracts/cloud-kernel-actions.yaml",
+        "contracts/cloud-kernel-services.yaml",
+        "contracts/openstack-compatibility-projection-v1.schema.json"
+      ],
+      "related_specs": [
+        "SPEC-0020",
+        "SPEC-0022",
+        "SPEC-0036"
+      ],
+      "service": [
+        "cloud-kernel",
+        "identity"
+      ],
+      "source_path": "docs/concepts/iam-and-keystone-boundary.md",
+      "title": "IAM and Keystone compatibility boundary",
+      "type": "concept"
+    },
+    {
+      "audience": [
+        "api-terraform-openstack-compatibility-user",
+        "architect/security-reviewer",
+        "contributor",
+        "deployer/SRE",
+        "operator/admin",
+        "tenant"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/concepts/profiles-and-evidence.md",
+      "canonical_site_path": "docs/concepts/profiles-and-evidence/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "compatibility",
+        "deployment",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "governed by compatibility/product-profiles.yaml and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "page-metadata",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0163",
+        "ADR-0182",
+        "ADR-0184",
+        "ADR-0191",
+        "ADR-0196"
+      ],
+      "related_contracts": [
+        "contracts/execution-boundaries.md",
+        "contracts/iac-openstack-profile-v1.yaml"
+      ],
+      "related_specs": [
+        "SPEC-0022",
+        "SPEC-0024",
+        "SPEC-0039",
+        "SPEC-0047",
+        "SPEC-0048",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/concepts/profiles-and-evidence.md",
+      "title": "Profiles and evidence posture",
+      "type": "concept"
+    },
+    {
+      "audience": [
+        "api-terraform-openstack-compatibility-user",
+        "architect/security-reviewer",
+        "contributor",
+        "operator/admin",
+        "service-developer"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/concepts/service-catalog-and-composability.md",
+      "canonical_site_path": "docs/concepts/service-catalog-and-composability/index.html",
+      "claim_scope": "future",
+      "domain": [
+        "deployment",
+        "governance",
+        "service-registry"
+      ],
+      "lifecycle": "current",
+      "profile": "composable per profile; catalog advertisement and support are governed by compatibility manifests and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "page-metadata",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0165",
+        "ADR-0166",
+        "ADR-0174",
+        "ADR-0182"
+      ],
+      "related_contracts": [
+        "contracts/cloud-kernel-services.yaml",
+        "contracts/controller-protocol-v1.md",
+        "contracts/openstack-compatibility-projection-v1.schema.json",
+        "contracts/service-manifest-v1.schema.json"
+      ],
+      "related_specs": [
+        "SPEC-0020",
+        "SPEC-0022",
+        "SPEC-0031",
+        "SPEC-0039"
+      ],
+      "service": [
+        "service-registry"
+      ],
+      "source_path": "docs/concepts/service-catalog-and-composability.md",
+      "title": "Service catalog and composability",
+      "type": "concept"
+    },
+    {
+      "audience": [
+        "agent/LLM",
+        "contributor"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/documentation/journeys/agent.md",
+      "canonical_site_path": "docs/documentation/journeys/agent/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "cloud-kernel",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all profiles; governed claims remain compatibility/product-profiles.yaml and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "page-metadata",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0154",
+        "ADR-0160",
+        "ADR-0165",
+        "ADR-0166",
+        "ADR-0167"
+      ],
+      "related_contracts": [
+        "contracts/core-architecture-boundaries.toml",
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0020",
+        "SPEC-0021",
+        "SPEC-0022",
+        "SPEC-0024",
+        "SPEC-0025"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/documentation/journeys/agent.md",
+      "title": "Agent / LLM — Coding-agent pointer journey",
+      "type": "guide"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "contributor",
+        "service-developer"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/documentation/journeys/build-service.md",
+      "canonical_site_path": "docs/documentation/journeys/build-service/index.html",
+      "claim_scope": "future",
+      "domain": [
+        "cloud-kernel",
+        "governance",
+        "identity"
+      ],
+      "lifecycle": "current",
+      "profile": "all first-class O3K services; implementation/evidence remain profile-scoped in docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "page-metadata",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0160",
+        "ADR-0163",
+        "ADR-0165",
+        "ADR-0166",
+        "ADR-0167",
+        "ADR-0173",
+        "ADR-0174",
+        "ADR-0181",
+        "ADR-0183"
+      ],
+      "related_contracts": [
+        "contracts/cloud-kernel-actions.yaml",
+        "contracts/core-architecture-boundaries.toml",
+        "contracts/execution-boundaries.md",
+        "contracts/service-manifest-v1.schema.json"
+      ],
+      "related_specs": [
+        "SPEC-0020",
+        "SPEC-0021",
+        "SPEC-0024",
+        "SPEC-0025",
+        "SPEC-0030",
+        "SPEC-0031",
+        "SPEC-0038",
+        "SPEC-0039",
+        "SPEC-0042",
+        "SPEC-0043",
+        "SPEC-0046"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/documentation/journeys/build-service.md",
+      "title": "Build a service — Service-developer journey",
+      "type": "guide"
+    },
+    {
+      "audience": [
+        "agent/LLM",
+        "contributor"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/documentation/journeys/contribute.md",
+      "canonical_site_path": "docs/documentation/journeys/contribute/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "cloud-kernel",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all contribution work; product/deployment claims remain governed by compatibility/product-profiles.yaml and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "page-metadata",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0154",
+        "ADR-0163",
+        "ADR-0165",
+        "ADR-0166"
+      ],
+      "related_contracts": [
+        "contracts/core-architecture-boundaries.toml",
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0017",
+        "SPEC-0018",
+        "SPEC-0024",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/documentation/journeys/contribute.md",
+      "title": "Contribute — Contributor journey",
+      "type": "guide"
+    },
+    {
+      "audience": [
+        "deployer/SRE",
+        "operator/admin"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/documentation/journeys/operate.md",
+      "canonical_site_path": "docs/documentation/journeys/operate/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "deployment",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "selected per task; governed claims remain compatibility/product-profiles.yaml and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "page-metadata",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0163",
+        "ADR-0182",
+        "ADR-0191",
+        "ADR-0193",
+        "ADR-0194",
+        "ADR-0196"
+      ],
+      "related_contracts": [
+        "contracts/execution-boundaries.md",
+        "contracts/installer-v1.yaml",
+        "contracts/o3k-doctor-output.schema.json"
+      ],
+      "related_specs": [
+        "SPEC-0024",
+        "SPEC-0045",
+        "SPEC-0048",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/documentation/journeys/operate.md",
+      "title": "Operate — Operator and deployer journey",
+      "type": "guide"
+    },
+    {
+      "audience": [
+        "api-terraform-openstack-compatibility-user",
+        "architect/security-reviewer"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/documentation/journeys/review.md",
+      "canonical_site_path": "docs/documentation/journeys/review/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "cloud-kernel",
+        "compatibility",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all profiles; governed claims remain compatibility/product-profiles.yaml and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "page-metadata",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0154",
+        "ADR-0163",
+        "ADR-0165",
+        "ADR-0166",
+        "ADR-0175"
+      ],
+      "related_contracts": [
+        "contracts/execution-boundaries.md",
+        "contracts/iac-openstack-profile-v1.yaml"
+      ],
+      "related_specs": [
+        "SPEC-0020",
+        "SPEC-0022",
+        "SPEC-0024",
+        "SPEC-0032",
+        "SPEC-0039",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/documentation/journeys/review.md",
+      "title": "Review authority — Architect / security reviewer",
+      "type": "index/projection"
+    },
+    {
+      "audience": [
+        "api-terraform-openstack-compatibility-user",
+        "tenant"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/documentation/journeys/use-o3k.md",
+      "canonical_site_path": "docs/documentation/journeys/use-o3k/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "compatibility",
+        "deployment",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "selected per task; governed claims remain compatibility/product-profiles.yaml and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "page-metadata",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0163",
+        "ADR-0175",
+        "ADR-0182",
+        "ADR-0191",
+        "ADR-0196"
+      ],
+      "related_contracts": [
+        "contracts/execution-boundaries.md",
+        "contracts/iac-openstack-profile-v1.yaml"
+      ],
+      "related_specs": [
+        "SPEC-0022",
+        "SPEC-0023",
+        "SPEC-0024",
+        "SPEC-0032",
+        "SPEC-0039",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/documentation/journeys/use-o3k.md",
+      "title": "Use O3K — Tenant and compatibility journey",
+      "type": "guide"
+    },
+    {
+      "audience": [
+        "agent/LLM",
+        "api-terraform-openstack-compatibility-user",
+        "architect/security-reviewer",
+        "contributor",
+        "deployer/SRE",
+        "operator/admin",
+        "service-developer",
+        "tenant"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/documentation/site-home.md",
+      "canonical_site_path": "index.html",
+      "claim_scope": "current",
+      "domain": [
+        "cloud-kernel",
+        "compatibility",
+        "deployment",
+        "governance",
+        "identity"
+      ],
+      "lifecycle": "current",
+      "profile": "all profiles; governed claims remain compatibility/product-profiles.yaml and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "page-metadata",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0154",
+        "ADR-0163",
+        "ADR-0165",
+        "ADR-0166",
+        "ADR-0182"
+      ],
+      "related_contracts": [
+        "contracts/execution-boundaries.md",
+        "contracts/iac-openstack-profile-v1.yaml"
+      ],
+      "related_specs": [
+        "SPEC-0020",
+        "SPEC-0022",
+        "SPEC-0024",
+        "SPEC-0039",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/documentation/site-home.md",
+      "title": "O3K documentation",
+      "type": "index/projection"
+    },
+    {
+      "audience": [
+        "agent/LLM",
+        "architect/security-reviewer",
+        "contributor",
+        "deployer/SRE"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/documentation/site.md",
+      "canonical_site_path": "docs/documentation/site/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "deployment",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "publication tooling; not a product profile or support claim",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "page-metadata",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0154",
+        "ADR-0165"
+      ],
+      "related_contracts": [
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0024"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/documentation/site.md",
+      "title": "Documentation site scaffold and checks",
+      "type": "guide"
+    },
+    {
+      "audience": [
+        "deployer/SRE",
+        "operator/admin"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/operator/DIAGNOSTICS_AND_CAPACITY.md",
+      "canonical_site_path": "docs/operator/DIAGNOSTICS_AND_CAPACITY/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "deployment",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "profile-scoped diagnostics guidance; governed claims remain compatibility/product-profiles.yaml and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "manifest-explicit",
+        "metadata_source": "exports-manifest",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0163",
+        "ADR-0191",
+        "ADR-0196"
+      ],
+      "related_contracts": [
+        "contracts/o3k-doctor-output.schema.json"
+      ],
+      "related_specs": [
+        "SPEC-0045",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel",
+        "operations"
+      ],
+      "source_path": "docs/operator/DIAGNOSTICS_AND_CAPACITY.md",
+      "title": "Operator diagnostics and capacity",
+      "type": "guide"
+    },
+    {
+      "audience": [
+        "deployer/SRE",
+        "operator/admin"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/operator/EARLY_ACCESS.md",
+      "canonical_site_path": "docs/operator/EARLY_ACCESS/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "deployment",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "selected o3k-early-access-v1 qualification candidate; no current supported public release",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "manifest-explicit",
+        "metadata_source": "exports-manifest",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0191",
+        "ADR-0193",
+        "ADR-0194",
+        "ADR-0196"
+      ],
+      "related_contracts": [
+        "contracts/installer-v1.yaml"
+      ],
+      "related_specs": [
+        "SPEC-0024",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel",
+        "operations"
+      ],
+      "source_path": "docs/operator/EARLY_ACCESS.md",
+      "title": "Early Access operator guide",
+      "type": "guide"
+    },
+    {
+      "audience": [
+        "deployer/SRE",
+        "operator/admin"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/operator/INSTALLATION_AND_HEALTH.md",
+      "canonical_site_path": "docs/operator/INSTALLATION_AND_HEALTH/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "deployment",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "profile-scoped installation guidance; historical TestLab material remains labeled history",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "manifest-explicit",
+        "metadata_source": "exports-manifest",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0191",
+        "ADR-0196"
+      ],
+      "related_contracts": [
+        "contracts/installer-v1.yaml",
+        "contracts/o3k-doctor-output.schema.json"
+      ],
+      "related_specs": [
+        "SPEC-0045",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel",
+        "operations"
+      ],
+      "source_path": "docs/operator/INSTALLATION_AND_HEALTH.md",
+      "title": "Installation and service health",
+      "type": "guide"
+    },
+    {
+      "audience": [
+        "api-terraform-openstack-compatibility-user",
+        "architect/security-reviewer",
+        "service-developer"
+      ],
+      "authority": "normative",
+      "canonical_path": "docs/specs/SPEC-0020-keystone-trust-catalog-and-auth-context.md",
+      "canonical_site_path": "docs/specs/SPEC-0020-keystone-trust-catalog-and-auth-context/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "compatibility",
+        "governance",
+        "identity"
+      ],
+      "lifecycle": "current",
+      "profile": "profiles selecting Keystone compatibility; advertisement remains evidence-gated",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "accepted-authority-record",
+        "metadata_source": "exports-manifest",
+        "source_kind": "spec",
+        "source_status": "Accepted"
+      },
+      "related_adrs": [
+        "ADR-0165",
+        "ADR-0166",
+        "ADR-0179"
+      ],
+      "related_contracts": [
+        "contracts/cloud-kernel-actions.yaml",
+        "contracts/cloud-kernel-services.yaml",
+        "contracts/openstack-compatibility-projection-v1.schema.json"
+      ],
+      "related_specs": [
+        "SPEC-0022",
+        "SPEC-0036"
+      ],
+      "service": [
+        "identity"
+      ],
+      "source_path": "docs/specs/SPEC-0020-keystone-trust-catalog-and-auth-context.md",
+      "title": "SPEC-0020 — O3K IAM, Keystone compatibility, catalog, and authorization context",
+      "type": "spec"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "contributor",
+        "service-developer"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/specs/SPEC-0021-cross-service-workflows-and-compensation.md",
+      "canonical_site_path": "docs/specs/SPEC-0021-cross-service-workflows-and-compensation/index.html",
+      "claim_scope": "future",
+      "domain": [
+        "cloud-kernel",
+        "governance"
+      ],
+      "lifecycle": "proposed",
+      "profile": "source Status is Proposed; non-normative despite authority-map listing (no silent promotion)",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "source-status-proposed-not-normative",
+        "metadata_source": "exports-manifest",
+        "source_kind": "spec",
+        "source_status": "Proposed"
+      },
+      "related_adrs": [
+        "ADR-0160",
+        "ADR-0166"
+      ],
+      "related_contracts": [
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0020",
+        "SPEC-0025"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/specs/SPEC-0021-cross-service-workflows-and-compensation.md",
+      "title": "SPEC-0021 — Cross-service workflows and compensation",
+      "type": "spec"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "deployer/SRE",
+        "operator/admin"
+      ],
+      "authority": "normative",
+      "canonical_path": "docs/specs/SPEC-0024-product-profiles-and-claims.md",
+      "canonical_site_path": "docs/specs/SPEC-0024-product-profiles-and-claims/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "compatibility",
+        "deployment",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all profiles; governed claims remain compatibility/product-profiles.yaml and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "accepted-authority-record",
+        "metadata_source": "exports-manifest",
+        "source_kind": "spec",
+        "source_status": "Accepted; profile and release-maturity claims amended by owner-directed ADR-0191 and SPEC-0052"
+      },
+      "related_adrs": [
+        "ADR-0163",
+        "ADR-0165",
+        "ADR-0182",
+        "ADR-0191",
+        "ADR-0196"
+      ],
+      "related_contracts": [],
+      "related_specs": [
+        "SPEC-0022",
+        "SPEC-0039",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/specs/SPEC-0024-product-profiles-and-claims.md",
+      "title": "SPEC-0024 — Product profiles and claims",
+      "type": "spec"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "contributor",
+        "service-developer"
+      ],
+      "authority": "normative",
+      "canonical_path": "docs/specs/SPEC-0025-rust-rewrite-and-architecture-convergence.md",
+      "canonical_site_path": "docs/specs/SPEC-0025-rust-rewrite-and-architecture-convergence/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "cloud-kernel",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all profiles; convergence direction does not imply legacy parity claims",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "accepted-authority-record",
+        "metadata_source": "exports-manifest",
+        "source_kind": "spec",
+        "source_status": "Accepted"
+      },
+      "related_adrs": [
+        "ADR-0160",
+        "ADR-0162",
+        "ADR-0165"
+      ],
+      "related_contracts": [
+        "contracts/core-architecture-boundaries.toml"
+      ],
+      "related_specs": [
+        "SPEC-0021",
+        "SPEC-0022",
+        "SPEC-0030"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/specs/SPEC-0025-rust-rewrite-and-architecture-convergence.md",
+      "title": "SPEC-0025 — Rust rewrite and architecture convergence",
+      "type": "spec"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "deployer/SRE",
+        "service-developer"
+      ],
+      "authority": "normative",
+      "canonical_path": "docs/specs/SPEC-0039-edge-to-datacenter-building-block-cloud.md",
+      "canonical_site_path": "docs/specs/SPEC-0039-edge-to-datacenter-building-block-cloud/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "compatibility",
+        "deployment",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all profiles; scale evidence remains profile-specific",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "accepted-authority-record",
+        "metadata_source": "exports-manifest",
+        "source_kind": "spec",
+        "source_status": "Normative"
+      },
+      "related_adrs": [
+        "ADR-0165",
+        "ADR-0182",
+        "ADR-0184"
+      ],
+      "related_contracts": [],
+      "related_specs": [
+        "SPEC-0024",
+        "SPEC-0047"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/specs/SPEC-0039-edge-to-datacenter-building-block-cloud.md",
+      "title": "SPEC-0039 — Edge-to-datacenter building-block cloud",
+      "type": "spec"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "deployer/SRE",
+        "operator/admin"
+      ],
+      "authority": "normative",
+      "canonical_path": "docs/specs/SPEC-0052-early-access-profile-and-acceptance.md",
+      "canonical_site_path": "docs/specs/SPEC-0052-early-access-profile-and-acceptance/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "deployment",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "o3k-early-access-v1 bounded profile; implementation and release evidence remain gated",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "accepted-authority-record",
+        "metadata_source": "exports-manifest",
+        "source_kind": "spec",
+        "source_status": "Accepted owner-directed profile contract; implementation and release evidence remain gated (independent-review prerequisite removed by ADR-0196)"
+      },
+      "related_adrs": [
+        "ADR-0191",
+        "ADR-0196"
+      ],
+      "related_contracts": [
+        "contracts/installer-v1.yaml"
+      ],
+      "related_specs": [
+        "SPEC-0024",
+        "SPEC-0045",
+        "SPEC-0048"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/specs/SPEC-0052-early-access-profile-and-acceptance.md",
+      "title": "SPEC-0052 — O3K Early Access profile and acceptance",
+      "type": "spec"
+    },
+    {
+      "audience": [
+        "architect/security-reviewer",
+        "operator/admin",
+        "service-developer"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/specs/SPEC-0053-bounded-o3kd-process-metrics-v1.md",
+      "canonical_site_path": "docs/specs/SPEC-0053-bounded-o3kd-process-metrics-v1/index.html",
+      "claim_scope": "future",
+      "domain": [
+        "cloud-kernel",
+        "governance"
+      ],
+      "lifecycle": "proposed",
+      "profile": "proposed non-normative metrics specification pending human approval",
+      "provenance": {
+        "authority_map_listing": "listed",
+        "classification_basis": "source-status-proposed-not-normative",
+        "metadata_source": "exports-manifest",
+        "source_kind": "spec",
+        "source_status": "Proposed — not normative until human approval"
+      },
+      "related_adrs": [
+        "ADR-0160",
+        "ADR-0165",
+        "ADR-0199"
+      ],
+      "related_contracts": [
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0045"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/specs/SPEC-0053-bounded-o3kd-process-metrics-v1.md",
+      "title": "SPEC-0053 — Bounded O3K process metrics v1",
+      "type": "spec"
+    },
+    {
+      "audience": [
+        "api-terraform-openstack-compatibility-user",
+        "architect/security-reviewer",
+        "contributor",
+        "service-developer"
+      ],
+      "authority": "explanatory",
+      "canonical_path": "docs/specs/index.md",
+      "canonical_site_path": "docs/specs/index.html",
+      "claim_scope": "current",
+      "domain": [
+        "cloud-kernel",
+        "governance"
+      ],
+      "lifecycle": "current",
+      "profile": "all profiles; governed claim state is in compatibility/product-profiles.yaml and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "page-metadata",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0154",
+        "ADR-0163",
+        "ADR-0165",
+        "ADR-0166",
+        "ADR-0167",
+        "ADR-0182"
+      ],
+      "related_contracts": [
+        "contracts/core-architecture-boundaries.toml",
+        "contracts/execution-boundaries.md",
+        "docs/specs/testlab-api-baseline.json"
+      ],
+      "related_specs": [
+        "SPEC-0016",
+        "SPEC-0017",
+        "SPEC-0018",
+        "SPEC-0020",
+        "SPEC-0022",
+        "SPEC-0024",
+        "SPEC-0025",
+        "SPEC-0030",
+        "SPEC-0031",
+        "SPEC-0032",
+        "SPEC-0039",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/specs/index.md",
+      "title": "Specification collection index",
+      "type": "index/projection"
+    }
+  ],
+  "entry_count": 52,
+  "generated_projection": true,
+  "generator": "scripts/docs/generate-exports.py",
+  "manifest": "scripts/docs/exports-manifest.json",
+  "schema": "o3k.docs-index.v1",
+  "source_of_truth": {
+    "agent_contract": "AGENTS.md",
+    "normative_sources": "docs/NORMATIVE_SOURCES.md"
+  },
+  "warning": "Generated projection of repository Markdown sources for discovery and bounded LLM use. It is not normative authority and must not be hand-edited. Canonical pointers: AGENTS.md (mandatory agent contract) and docs/NORMATIVE_SOURCES.md (normative source ownership). Regenerate with scripts/docs/generate-exports.py."
+}
