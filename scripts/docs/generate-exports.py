@@ -26,8 +26,10 @@ from __future__ import annotations
 import argparse
 import html
 import importlib.util
+import ipaddress
 import json
 import pathlib
+import posixpath
 import re
 import shutil
 import sys
@@ -253,15 +255,18 @@ FORBIDDEN_CONTENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "credential assignment",
         re.compile(
             r"\b(?:password|passwd|secret|token|private[_-]?key|auth[_-]?token|"
-            r"api[_-]?key|access[_-]?key)\s*[:=]\s*[\"']?[^\s]{3,}",
+            r"api[_-]?key|access[_-]?key)\s*(?:\s*:\s*=|\s*:=|\s*=|\s*:)\s*"
+            r"[\"']?[^\s]{3,}",
             re.IGNORECASE,
         ),
     ),
     (
         "access token marker",
         re.compile(
-            r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|"
-            r"xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9]{20,})\b",
+            r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+            r"glpat-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|"
+            r"xox[baprs]-[A-Za-z0-9-]{10,}|"
+            r"sk-(?:proj-)?[A-Za-z0-9_-]{20,})\b",
             re.IGNORECASE,
         ),
     ),
@@ -275,9 +280,7 @@ FORBIDDEN_CONTENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "bearer token marker",
         re.compile(
-            r"\bbearer\s+(?=[A-Za-z0-9._~+/=-]{20,}\b)"
-            r"(?=[A-Za-z0-9._~+/=-]*[0-9._~+/=-])"
-            r"[A-Za-z0-9._~+/=-]+",
+            r"\bbearer\s+[A-Za-z0-9._~+/=-]{20,}\b",
             re.IGNORECASE,
         ),
     ),
@@ -433,9 +436,11 @@ FORBIDDEN_CONTENT_PATTERNS += (
     (
         "prompt body path variant",
         re.compile(
-            r"docs[ \t]*/[ \t]*prompts/(?!README\.md(?![A-Za-z0-9_.-]))"
-            r"(?![A-Za-z0-9_.-]+/README\.md(?![A-Za-z0-9_.-]))"
-            r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:md|txt|json|ya?ml)\b",
+            r"docs[ \t]*/[ \t]*prompts[ \t]*/[ \t]*"
+            r"(?!README\.md(?![A-Za-z0-9_.-]))"
+            r"(?![A-Za-z0-9_.-]+[ \t]*/[ \t]*README\.md(?![A-Za-z0-9_.-]))"
+            r"(?:[A-Za-z0-9_.-]+[ \t]*/[ \t]*)*"
+            r"[A-Za-z0-9_.-]+\.(?:md|txt|json|ya?ml)\b",
             re.IGNORECASE,
         ),
     ),
@@ -997,7 +1002,8 @@ EXTERNAL_LINK_PREFIXES = (
     "javascript:",
 )
 _MARKDOWN_CHECKER: Any = None
-GENERATED_SOURCE_LINK_PREFIX = "../"
+GENERATED_SOURCE_DIR = "docs/generated"
+GENERATED_DOCUMENT_REL = "docs/generated/llms.txt"
 
 
 def load_markdown_checker():
@@ -1042,16 +1048,17 @@ def split_link_destination(destination: str) -> tuple[str, str, str, str, str]:
     return path_part, query_mark, query, hash_mark, fragment
 
 
-def normalize_scan_text(text: str) -> tuple[str, str]:
-    """Return lower-cased Markdown/URL-normalized variants for scanning.
+def normalize_scan_text(text: str) -> tuple[str, str, str]:
+    """Return decoded, Markdown/URL-normalized, and aggressive scan variants.
 
     Normalization decodes percent/HTML encodings, applies Unicode NFKC, removes
-    zero-width/format characters, unifies backslashes, strips common Markdown
-    emphasis/code/heading syntax while preserving line boundaries, collapses
-    repeated slashes and horizontal whitespace, and produces an aggressive
-    variant that treats underscores as spaces so underscore-obfuscated words
-    still match. Raw text is scanned separately so patterns that rely on
-    original syntax remain effective.
+    zero-width/format characters, unifies backslashes, removes inline HTML tags
+    (so tag-split tokens rejoin), strips common Markdown emphasis/code/heading
+    syntax while preserving line boundaries, removes whitespace around path
+    separators, collapses repeated slashes and horizontal whitespace, and
+    produces an aggressive variant that treats underscores as spaces. The
+    decoded pre-tag-stripping variant is also returned so reasoning-tag markers
+    such as HTML-encoded ``<think>`` are not erased before scanning.
     """
     value = text
     for _ in range(3):
@@ -1064,6 +1071,7 @@ def normalize_scan_text(text: str) -> tuple[str, str]:
         char for char in value if unicodedata.category(char) != "Cf"
     )
     value = value.replace("\\", "/")
+    decoded_pre_tag = value.casefold()
 
     def normalize_line(line: str) -> str:
         stripped = line.lstrip()
@@ -1072,9 +1080,10 @@ def normalize_scan_text(text: str) -> tuple[str, str]:
         line = re.sub(r"^[ \t]*(?:>[ \t]?)+", "", line)
         line = re.sub(r"^[ \t]*(?:[-+*]|\d+\.)[ \t]+", "", line)
         line = line.casefold()
-        line = re.sub(r"<[^<>\n]+>", " ", line)
+        line = re.sub(r"<[^<>\n]+>", "", line)
         line = line.replace("`", "").replace("*", "").replace("~", "")
         line = re.sub(r"[ \t]+", " ", line)
+        line = re.sub(r"[ \t]*/[ \t]*", "/", line)
         line = re.sub(r"/{2,}", "/", line)
         return line.strip()
 
@@ -1084,7 +1093,69 @@ def normalize_scan_text(text: str) -> tuple[str, str]:
         re.sub(r"[ \t]+", " ", line.replace("_", " ")).strip()
         for line in normalized_lines
     )
-    return normalized, aggressive
+    return decoded_pre_tag, normalized, aggressive
+
+
+_IPV4_PRIVATE_NETWORKS = tuple(
+    ipaddress.ip_network(network)
+    for network in (
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+    )
+)
+_IPV6_PRIVATE_NETWORKS = tuple(
+    ipaddress.ip_network(network)
+    for network in ("fc00::/7", "fe80::/10", "fec0::/10")
+)
+_IPV6_CANDIDATE_RE = re.compile(
+    r"\[(?P<bracket>[0-9A-Fa-f:.]+)\]|"
+    r"(?<![0-9A-Za-z:.])(?P<bare>(?:[0-9A-Fa-f]{0,4}:){2,}"
+    r"[0-9A-Fa-f:.]*[0-9A-Fa-f])(?![0-9A-Za-z:.])"
+)
+
+
+def _forbidden_ip_literal(candidate: str) -> str | None:
+    try:
+        address = ipaddress.ip_address(candidate)
+    except ValueError:
+        return None
+    if isinstance(address, ipaddress.IPv4Address):
+        if (
+            address.is_loopback
+            or address.is_link_local
+            or address.is_unspecified
+            or any(address in network for network in _IPV4_PRIVATE_NETWORKS)
+        ):
+            return str(address)
+        return None
+    mapped = address.ipv4_mapped
+    if mapped is not None:
+        if (
+            mapped.is_loopback
+            or mapped.is_link_local
+            or mapped.is_unspecified
+            or any(mapped in network for network in _IPV4_PRIVATE_NETWORKS)
+        ):
+            return str(address)
+    if address.is_loopback or address.is_link_local:
+        return str(address)
+    if any(address in network for network in _IPV6_PRIVATE_NETWORKS):
+        return str(address)
+    return None
+
+
+def find_forbidden_ip_literal(text: str) -> str | None:
+    for match in _IPV6_CANDIDATE_RE.finditer(text):
+        candidate = match.group("bracket") or match.group("bare")
+        if not candidate:
+            continue
+        forbidden = _forbidden_ip_literal(candidate)
+        if forbidden is not None:
+            return forbidden
+    return None
+
 
 def scan_forbidden_variants(name: str, text: str) -> None:
     variants = (text, *normalize_scan_text(text))
@@ -1096,7 +1167,12 @@ def scan_forbidden_variants(name: str, text: str) -> None:
                     f"{name} contains forbidden content ({label}): "
                     f"{match.group(0).strip()[:80]!r}"
                 )
-
+        forbidden_ip = find_forbidden_ip_literal(candidate)
+        if forbidden_ip is not None:
+            fail(
+                f"{name} contains forbidden content (private or loopback "
+                f"address): {forbidden_ip!r}"
+            )
 
 def resolve_repository_link(
     root: pathlib.Path,
@@ -1207,6 +1283,29 @@ def canonical_source_link_target(
     return target_rel
 
 
+def generated_source_relative_link(target_rel: str, *, is_dir: bool) -> str:
+    """Return a link target relative to the committed docs/generated files."""
+    normalized = target_rel.strip("/")
+    if not normalized:
+        fail("generated export link target must not be repository root")
+    parts = normalized.split("/")
+    if (
+        normalized.startswith("/")
+        or any(part in ("", ".", "..") for part in parts)
+    ):
+        fail(f"generated export link target is not normalized: {target_rel!r}")
+    if normalized == GENERATED_SOURCE_DIR or normalized.startswith(
+        GENERATED_SOURCE_DIR + "/"
+    ):
+        fail(f"generated export link target must not target docs/generated: {target_rel!r}")
+    relative = posixpath.relpath(normalized, GENERATED_SOURCE_DIR)
+    if relative in {".", ".."} and not is_dir:
+        fail(f"generated export link target escapes or equals docs/generated: {target_rel!r}")
+    if relative == ".":
+        fail(f"generated export link target equals docs/generated: {target_rel!r}")
+    return relative.rstrip("/") + ("/" if is_dir else "")
+
+
 def normalize_source_link_destination(
     root: pathlib.Path,
     source_rel: str,
@@ -1229,14 +1328,20 @@ def normalize_source_link_destination(
     canonical = canonical_source_link_target(
         source_rel, target_rel, is_dir, stripped
     )
+    linked_dir = canonical.endswith("/")
+    link_target = generated_source_relative_link(
+        canonical.rstrip("/"), is_dir=linked_dir
+    )
     return (
-        f"{GENERATED_SOURCE_LINK_PREFIX}{canonical}"
-        f"{query_mark}{query}{hash_mark}{fragment}"
+        f"{link_target}{query_mark}{query}{hash_mark}{fragment}"
     )
 
 
 def committed_source_link_for_entry(rel: str) -> str:
-    return f"{GENERATED_SOURCE_LINK_PREFIX}{canonical_source_link_target(rel, rel, False, rel)}"
+    canonical = canonical_source_link_target(rel, rel, False, rel)
+    return generated_source_relative_link(
+        canonical.rstrip("/"), is_dir=canonical.endswith("/")
+    )
 
 
 def replace_markdown_destination(line: str, old: str, new: str) -> str:
@@ -1311,7 +1416,7 @@ def rewrite_markdown_destinations(text: str, transform) -> str:
 
 
 def published_site_destination(destination: str) -> str | None:
-    """Rewrite a generated source-relative link to its published site path."""
+    """Rewrite a docs/generated-relative link to its published site path."""
     stripped = strip_angle_destination(destination)
     if not stripped or is_external_destination(stripped) or stripped.startswith("#"):
         return None
@@ -1319,26 +1424,33 @@ def published_site_destination(destination: str) -> str | None:
         stripped
     )
     decoded_path = urllib.parse.unquote(path_part)
-    if not decoded_path.startswith(GENERATED_SOURCE_LINK_PREFIX):
+    if not decoded_path or decoded_path.startswith("/"):
         fail(
-            "generated export local link is not a docs/generated "
-            f"source-relative link: {stripped!r}"
-        )
-    rel_part = decoded_path[len(GENERATED_SOURCE_LINK_PREFIX) :]
-    if not rel_part:
-        fail(
-            "generated export local link targets repository root directory: "
+            "generated export local link must be relative to docs/generated: "
             f"{stripped!r}"
         )
-    is_dir = rel_part.endswith("/")
-    normalized = rel_part.rstrip("/")
-    parts = normalized.split("/")
+    if decoded_path.startswith("#"):
+        fail(f"generated export local link has no target path: {stripped!r}")
+    is_dir = decoded_path.endswith("/")
+    normalized = posixpath.normpath(
+        posixpath.join(GENERATED_SOURCE_DIR, decoded_path)
+    )
     if (
-        not normalized
+        normalized in {".", ".."}
+        or normalized.startswith("../")
         or normalized.startswith("/")
-        or any(part in ("", ".", "..") for part in parts)
     ):
-        fail(f"generated export local link path is not normalized: {stripped!r}")
+        fail(
+            "generated export local link escapes the repository from "
+            f"docs/generated: {stripped!r}"
+        )
+    if normalized == GENERATED_SOURCE_DIR or normalized.startswith(
+        GENERATED_SOURCE_DIR + "/"
+    ):
+        fail(
+            "generated export local link must not target docs/generated: "
+            f"{stripped!r}"
+        )
     if is_dir:
         published = published_site_path_for_directory(normalized)
     else:
@@ -1405,7 +1517,6 @@ def validate_source_export_links(
     outputs: dict[str, bytes],
     root: pathlib.Path,
 ) -> None:
-    root_resolved = root.resolve()
     for name in ("llms.txt", "llms-full.txt"):
         if name not in outputs:
             continue
@@ -1419,81 +1530,48 @@ def validate_source_export_links(
                     f"{name} contains unresolved same-document link: "
                     f"{stripped!r}"
                 )
-            (
-                path_part,
-                _query_mark,
-                _query,
-                _hash_mark,
-                _fragment,
-            ) = split_link_destination(stripped)
-            if not path_part.startswith(GENERATED_SOURCE_LINK_PREFIX):
-                fail(
-                    f"{name} local link is not a docs/generated "
-                    f"source-relative link: {stripped!r}"
-                )
-            rel_part = urllib.parse.unquote(
-                path_part[len(GENERATED_SOURCE_LINK_PREFIX):]
+            path_part, _query_mark, _query, _hash_mark, _fragment = (
+                split_link_destination(stripped)
             )
-            if not rel_part:
+            if path_part.startswith("/"):
+                fail(
+                    f"{name} local link must be relative to docs/generated: "
+                    f"{stripped!r}"
+                )
+            try:
+                (
+                    target_rel,
+                    is_dir,
+                    _query_mark,
+                    _query,
+                    _hash_mark,
+                    _fragment,
+                ) = resolve_repository_link(
+                    root, GENERATED_DOCUMENT_REL, stripped
+                )
+            except ValueError as error:
+                fail(
+                    f"{name} local link does not resolve from docs/generated: "
+                    f"{stripped!r} ({error})"
+                )
+            if not target_rel:
                 fail(
                     f"{name} local link targets repository root directory: "
                     f"{stripped!r}"
                 )
-            is_dir = rel_part.endswith("/")
-            normalized = rel_part.rstrip("/")
-            if any(
-                part in ("", ".", "..") for part in normalized.split("/")
-            ) or normalized.startswith("/"):
-                fail(
-                    f"{name} local link path is not normalized: {stripped!r}"
-                )
-            target = root_resolved / normalized
-            current = root_resolved
-            for part in pathlib.PurePosixPath(normalized).parts:
-                current = current / part
-                if current.is_symlink():
-                    fail(
-                        f"{name} local link traverses symlink: {stripped!r}"
-                    )
-            if is_dir:
-                if not target.is_dir():
-                    fail(
-                        f"{name} local link directory does not resolve: "
-                        f"{stripped!r}"
-                    )
-            else:
-                if not target.is_file():
-                    fail(
-                        f"{name} local link file does not resolve: "
-                        f"{stripped!r}"
-                    )
-                if normalized.startswith("docs/prompts/") and normalized not in PROMPT_LANDING_PAGES:
-                    fail(
-                        f"{name} links to forbidden prompt body: "
-                        f"{stripped!r}"
-                    )
-            if is_dir and normalized.startswith("docs/prompts/"):
-                if f"{normalized}/README.md" not in PROMPT_LANDING_PAGES:
-                    fail(
-                        f"{name} links to forbidden prompt body directory: "
-                        f"{stripped!r}"
-                    )
-
+            validate_link_target_not_prompt_body(
+                GENERATED_DOCUMENT_REL, target_rel, is_dir, stripped
+            )
 
 def scan_forbidden_content(name: str, text: str) -> None:
     scan_forbidden_variants(name, text)
 
 
-def build_outputs(
+def build_index_entries(
     root: pathlib.Path,
-    manifest_path: pathlib.Path,
-) -> dict[str, bytes]:
-    root = root.resolve()
-    if not manifest_path.is_absolute():
-        manifest_path = root / manifest_path
-    manifest = load_manifest(root, manifest_path)
+    manifest: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
     normative_map_paths = load_normative_map_paths(root)
-
     index_obj = manifest["index"]
     entries_by_path: dict[str, dict[str, Any]] = {}
     metadata_page_paths: list[str] = []
@@ -1571,7 +1649,13 @@ def build_outputs(
             "source page(s) carry Page metadata but are not listed in the "
             "exports manifest: " + ", ".join(unlisted)
         )
+    return entries_by_path
 
+
+def select_llms_entries(
+    manifest: dict[str, Any],
+    entries_by_path: dict[str, dict[str, Any]],
+) -> tuple[list[str], list[str], bool]:
     llms_txt_paths: list[str] = []
     for index, raw_path in enumerate(manifest["llms_txt"]["entries"]):
         rel = normalize_rel_path(raw_path, f"manifest.llms_txt.entries[{index}]")
@@ -1610,7 +1694,19 @@ def build_outputs(
                 f"{entry['claim_scope']}: {rel}"
             )
         llms_full_paths.append(rel)
+    return llms_txt_paths, llms_full_paths, llms_full_enabled
 
+
+def render_generated_outputs(
+    root: pathlib.Path,
+    manifest: dict[str, Any],
+    entries_by_path: dict[str, dict[str, Any]],
+    llms_txt_paths: list[str],
+    llms_full_paths: list[str],
+    llms_full_enabled: bool,
+    *,
+    link_layout: str = "source",
+) -> dict[str, bytes]:
     entries = [entries_by_path[path] for path in sorted(entries_by_path)]
     warning = manifest["projection_warning"]
 
@@ -1716,6 +1812,40 @@ def build_outputs(
             )
         outputs["llms-full.txt"] = "\n".join(full_lines).encode("utf-8")
 
+    if link_layout == "published":
+        outputs["llms.txt"] = rewrite_generated_export_for_published_site(
+            "llms.txt", outputs["llms.txt"]
+        )
+        if "llms-full.txt" in outputs:
+            outputs["llms-full.txt"] = rewrite_generated_export_for_published_site(
+                "llms-full.txt", outputs["llms-full.txt"]
+            )
+    elif link_layout != "source":
+        fail(f"unknown generated export link layout: {link_layout}")
+    return outputs
+
+
+def build_outputs(
+    root: pathlib.Path,
+    manifest_path: pathlib.Path,
+) -> dict[str, bytes]:
+    root = root.resolve()
+    if not manifest_path.is_absolute():
+        manifest_path = root / manifest_path
+    manifest = load_manifest(root, manifest_path)
+    entries_by_path = build_index_entries(root, manifest)
+    llms_txt_paths, llms_full_paths, llms_full_enabled = select_llms_entries(
+        manifest, entries_by_path
+    )
+    outputs = render_generated_outputs(
+        root,
+        manifest,
+        entries_by_path,
+        llms_txt_paths,
+        llms_full_paths,
+        llms_full_enabled,
+    )
+
     limits = manifest["limits"]
     if len(outputs["llms.txt"]) > limits["llms_txt_max_bytes"]:
         fail(
@@ -1739,6 +1869,7 @@ def build_outputs(
         limits=limits,
         root=root,
         llms_full_enabled=llms_full_enabled,
+        manifest=manifest,
     )
     return outputs
 
@@ -1777,6 +1908,92 @@ def _expected_source_kind(canonical_path: str) -> str:
     return "markdown"
 
 
+def _validate_manifest_truth(
+    *,
+    root: pathlib.Path,
+    manifest: dict[str, Any],
+    payloads: dict[str, bytes],
+    payload_entries: dict[str, dict[str, Any]],
+    llms_full_enabled: bool | None,
+    link_layout: str,
+) -> None:
+    expected_entries = build_index_entries(root, manifest)
+    llms_txt_paths, llms_full_paths, manifest_full_enabled = select_llms_entries(
+        manifest, expected_entries
+    )
+    if llms_full_enabled is not None and llms_full_enabled != manifest_full_enabled:
+        fail("generated export llms-full enabled state does not match manifest")
+
+    expected_paths = set(expected_entries)
+    payload_paths = set(payload_entries)
+    missing = sorted(expected_paths - payload_paths)
+    if missing:
+        fail(
+            "docs-index.json is missing committed manifest/source allowlisted "
+            "entry(ies): " + ", ".join(missing)
+        )
+    extra = sorted(payload_paths - expected_paths)
+    if extra:
+        fail(
+            "docs-index.json contains entry(ies) not in the committed "
+            "manifest/source allowlist: " + ", ".join(extra)
+        )
+
+    for canonical in sorted(payload_paths):
+        entry = payload_entries[canonical]
+        expected = expected_entries[canonical]
+        validate_authority_classification(
+            root=root,
+            rel=canonical,
+            metadata={
+                "canonical_path": canonical,
+                "authority": entry["authority"],
+                "lifecycle": entry["lifecycle"],
+                "claim_scope": entry["claim_scope"],
+                "type": entry["type"],
+                "metadata_source": entry["provenance"]["metadata_source"],
+            },
+        )
+        differing = [
+            field
+            for field in sorted(INDEX_ENTRY_FIELDS)
+            if entry.get(field) != expected.get(field)
+        ]
+        if differing:
+            fail(
+                f"docs-index.json entry {canonical!r} does not match committed "
+                "manifest/source truth (fields: " + ", ".join(differing) + ")"
+            )
+        if entry != expected:
+            fail(
+                f"docs-index.json entry {canonical!r} does not match committed "
+                "manifest/source truth"
+            )
+
+    expected_outputs = render_generated_outputs(
+        root,
+        manifest,
+        expected_entries,
+        llms_txt_paths,
+        llms_full_paths,
+        manifest_full_enabled,
+        link_layout=link_layout,
+    )
+    if payloads["llms.txt"] != expected_outputs["llms.txt"]:
+        fail(
+            "llms.txt does not match committed manifest/source allowlist and "
+            "docs-index.json entries"
+        )
+    if manifest_full_enabled:
+        if "llms-full.txt" not in payloads:
+            fail("llms-full is enabled but llms-full.txt is missing")
+        if payloads["llms-full.txt"] != expected_outputs["llms-full.txt"]:
+            fail(
+                "llms-full.txt does not match committed manifest/source "
+                "allowlist"
+            )
+
+
 def validate_generated_outputs(
     payloads: dict[str, bytes],
     *,
@@ -1784,6 +2001,8 @@ def validate_generated_outputs(
     root: pathlib.Path | None = None,
     llms_full_enabled: bool | None = None,
     link_layout: str = "source",
+    manifest: dict[str, Any] | None = None,
+    manifest_path: pathlib.Path | None = None,
 ) -> None:
     """Validate generated output files independently of repository sources.
 
@@ -1794,9 +2013,30 @@ def validate_generated_outputs(
     links must be repository-source-relative; built-site checks use
     ``published`` layout and resolve rewritten site paths against the built
     site separately.
+
+    When a repository ``root`` or explicit manifest context is supplied, every
+    index entry is verified against the committed manifest allowlist and
+    source metadata/authority truth, and ``llms.txt``/``llms-full.txt`` are
+    verified against the manifest selections and deterministic rendered bytes.
     """
     if link_layout not in {"source", "published"}:
         fail(f"unknown generated export link layout: {link_layout}")
+    if manifest is None and root is not None:
+        resolved_manifest_path = (
+            manifest_path
+            if manifest_path is not None
+            else root / MANIFEST_REL
+        )
+        if not resolved_manifest_path.is_absolute():
+            resolved_manifest_path = root / resolved_manifest_path
+        manifest = load_manifest(root, resolved_manifest_path)
+    if manifest is not None:
+        manifest_enabled = manifest["llms_full"]["enabled"]
+        if llms_full_enabled is None:
+            llms_full_enabled = manifest_enabled
+        elif llms_full_enabled != manifest_enabled:
+            fail("generated export llms-full enabled state does not match manifest")
+
     unknown = sorted(set(payloads) - set(OUTPUT_NAMES))
     if unknown:
         fail(f"generated outputs contain unexpected file(s): {', '.join(unknown)}")
@@ -1850,6 +2090,7 @@ def validate_generated_outputs(
                 f"{checked_limits['llms_full_max_bytes']}"
             )
 
+    parsed_entries_by_path: dict[str, dict[str, Any]] | None = None
     if "docs-index.json" in decoded:
         try:
             index = json.loads(decoded["docs-index.json"])
@@ -1899,6 +2140,7 @@ def validate_generated_outputs(
             fail("docs-index.json entry_count does not match entries length")
 
         paths: list[str] = []
+        parsed_entries_by_path = {}
         for position, entry in enumerate(entries):
             label = f"docs-index.json entries[{position}]"
             if not isinstance(entry, dict):
@@ -2031,6 +2273,7 @@ def validate_generated_outputs(
                         "claim_scope=future"
                     )
             paths.append(canonical)
+            parsed_entries_by_path[canonical] = entry
         if paths != sorted(paths) or len(set(paths)) != len(paths):
             fail("docs-index.json entries must be uniquely sorted by canonical_path")
 
@@ -2047,6 +2290,36 @@ def validate_generated_outputs(
 
     if link_layout == "source" and root is not None:
         validate_source_export_links(payloads, root)
+    if (
+        root is not None
+        and manifest is not None
+        and parsed_entries_by_path is not None
+    ):
+        _validate_manifest_truth(
+            root=root,
+            manifest=manifest,
+            payloads=payloads,
+            payload_entries=parsed_entries_by_path,
+            llms_full_enabled=llms_full_enabled,
+            link_layout=link_layout,
+        )
+
+def _reject_unexpected_output_entries(
+    directory: pathlib.Path,
+    *,
+    label: str,
+) -> None:
+    if not directory.is_dir():
+        return
+    for entry in sorted(directory.iterdir(), key=lambda p: p.name):
+        if entry.name not in OUTPUT_NAMES:
+            fail(
+                f"{label} contains unexpected generated output entry: "
+                f"{entry.name}"
+            )
+        if entry.is_symlink() or not entry.is_file():
+            fail(f"{label} entry is not a regular file: {entry.name}")
+
 
 def write_outputs(
     output_dir: pathlib.Path,
@@ -2058,6 +2331,7 @@ def write_outputs(
     if resolved.is_symlink():
         fail(f"refusing symlinked output directory: {resolved}")
     resolved.mkdir(parents=True, exist_ok=True)
+    _reject_unexpected_output_entries(resolved, label="generated output directory")
     for name in OUTPUT_NAMES:
         target = resolved / name
         if name in outputs:
@@ -2083,6 +2357,7 @@ def check_outputs(
     resolved = compare_dir if compare_dir.is_absolute() else pathlib.Path.cwd() / compare_dir
     if resolved.is_symlink() or not resolved.is_dir():
         fail(f"{label} directory is missing or not a directory: {resolved}")
+    _reject_unexpected_output_entries(resolved, label=label)
     for name in OUTPUT_NAMES:
         path = resolved / name
         if name in outputs:
@@ -2280,8 +2555,10 @@ def run_self_test() -> int:
         assert by_path["docs/concepts/safe.md"]["canonical_site_path"] == (
             "docs/concepts/safe/index.html"
         )
-        assert "(../AGENTS.md)" in first["llms.txt"].decode("utf-8")
-        assert "(../AGENTS.md)" in first["llms-full.txt"].decode("utf-8")
+        assert "(../../AGENTS.md)" in first["llms.txt"].decode("utf-8")
+        assert "(../../AGENTS.md)" in first["llms-full.txt"].decode("utf-8")
+        assert "(../concepts/safe.md)" in first["llms.txt"].decode("utf-8")
+        assert "(../specs/SPEC-0001-accepted.md)" in first["llms.txt"].decode("utf-8")
         published_llms = rewrite_generated_export_for_published_site(
             "llms.txt", first["llms.txt"]
         )
@@ -2333,6 +2610,23 @@ def run_self_test() -> int:
         )
         write_outputs(out_dir, disabled_outputs, llms_full_enabled=False)
         assert not (out_dir / "llms-full.txt").exists()
+        check_outputs(out_dir, disabled_outputs, llms_full_enabled=False)
+        extra_output = out_dir / "unexpected.txt"
+        extra_output.write_text("stale\n", encoding="utf-8")
+        expect_failure(
+            "unexpected generated output entry check",
+            lambda: check_outputs(
+                out_dir, disabled_outputs, llms_full_enabled=False
+            ),
+        )
+        expect_failure(
+            "unexpected generated output entry write",
+            lambda: write_outputs(
+                out_dir, disabled_outputs, llms_full_enabled=False
+            ),
+        )
+        assert extra_output.exists()
+        extra_output.unlink()
         check_outputs(out_dir, disabled_outputs, llms_full_enabled=False)
 
         def mutate_manifest(label: str, mutate) -> None:
@@ -2458,7 +2752,45 @@ def run_self_test() -> int:
             ("workspace absolute path", "/workspace/project/private"),
             ("usr local absolute path", "/usr/local/bin/o3k"),
             ("ipv6 loopback url", "http://[::1]:5000/v3"),
+            ("ipv6 compressed loopback url", "http://[0::1]:5000/v3"),
+            (
+                "ipv6 expanded loopback url",
+                "http://[0000:0000:0000:0000:0000:0000:0000:0001]:5000/v3",
+            ),
+            ("ipv6 ipv4-mapped loopback url", "http://[::ffff:7f00:1]:5000/v3"),
             ("bearer header", "Authorization: Bearer fixture-token-value"),
+            (
+                "alphabetic bearer token",
+                "Bearer abcdefghijklmnopqrstuvwxyz",
+            ),
+            (
+                "github fine-grained token",
+                "github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz",
+            ),
+            ("gitlab personal access token", "glpat-abcdefghijklmnopqrst"),
+            ("openai project token", "sk-proj-abcdefghijklmnopqrstuvwxyz"),
+            ("colon-equals password assignment", "password := hunter2"),
+            (
+                "spaced prompt path leading separator",
+                "docs / prompts / p14 / body.md",
+            ),
+            (
+                "spaced prompt path middle separator",
+                "docs/prompts / p14/body.md",
+            ),
+            (
+                "spaced prompt path final separator",
+                "docs/prompts/p14 / body.md",
+            ),
+            ("wbr split prompt path", "docs/pr<wbr>ompts/p14/body.md"),
+            (
+                "html-encoded reasoning tag",
+                "&lt;think&gt;hidden reasoning&lt;/think&gt;",
+            ),
+            (
+                "numeric-encoded reasoning tag",
+                "&#60;think&#62;hidden reasoning&#60;/think&#62;",
+            ),
             (
                 "raw log line",
                 "2026-01-02T03:04:05Z INFO request completed",
@@ -2481,6 +2813,17 @@ def run_self_test() -> int:
                 f"forbidden content variant: {variant_label}",
                 forbidden_variant,
             )
+
+        for safe_text in (
+            "docs/prompts/README.md",
+            "docs/prompts/p14/README.md",
+            "Use docs / concepts / overview.md geometry",
+            "http://[2001:db8::1]/",
+            "Time 12:34:56",
+            "Bearer token guidance",
+            "password policy guidance",
+        ):
+            scan_forbidden_content("fixture safe content", safe_text)
 
         def missing_page_metadata(manifest, root):
             page = root / "docs/concepts/safe.md"
@@ -2649,6 +2992,102 @@ def run_self_test() -> int:
 
         expect_payload_failure(
             "validator broken source link", broken_source_link
+        )
+
+        def promote_proposed_spec(data):
+            for entry in data["entries"]:
+                if entry["canonical_path"] == "docs/specs/SPEC-0002-proposed.md":
+                    entry["authority"] = "normative"
+                    entry["lifecycle"] = "current"
+                    entry["claim_scope"] = "current"
+
+        expect_payload_failure(
+            "validator promoted proposed SPEC",
+            mutate_index_payload(promote_proposed_spec),
+        )
+
+        def promote_non_authority_page(data):
+            for entry in data["entries"]:
+                if entry["canonical_path"] == "docs/concepts/safe.md":
+                    entry["authority"] = "normative"
+                    entry["type"] = "decision-record"
+
+        expect_payload_failure(
+            "validator promoted non-authority page",
+            mutate_index_payload(promote_non_authority_page),
+        )
+
+        def normative_provenance_mismatch(data):
+            for entry in data["entries"]:
+                if entry["canonical_path"] == "docs/specs/SPEC-0001-accepted.md":
+                    entry["provenance"]["metadata_source"] = "page-metadata"
+                    entry["provenance"]["source_status"] = None
+                    entry["provenance"]["authority_map_listing"] = "not-listed"
+
+        expect_payload_failure(
+            "validator normative provenance mismatch",
+            mutate_index_payload(normative_provenance_mismatch),
+        )
+
+        def drop_index_entry(data):
+            data["entries"] = [
+                entry
+                for entry in data["entries"]
+                if entry["canonical_path"] != "docs/concepts/safe.md"
+            ]
+            data["entry_count"] = len(data["entries"])
+
+        expect_payload_failure(
+            "validator dropped index entry with unchanged llms",
+            mutate_index_payload(drop_index_entry),
+        )
+
+        def truncated_llms(payloads):
+            payloads["llms.txt"] = (
+                "# O3K documentation index for LLM and coding agents\n\n"
+                "> Generated projection of fixture sources. Not normative "
+                "authority. Canonical pointers: AGENTS.md and "
+                "docs/NORMATIVE_SOURCES.md.\n\n"
+                "## Canonical pointers\n\n"
+                "- `AGENTS.md` — mandatory fixture agent contract\n"
+                "- `docs/NORMATIVE_SOURCES.md` — fixture normative source ownership\n\n"
+                "## Curated documentation index\n"
+            ).encode("utf-8")
+
+        expect_payload_failure(
+            "validator truncated llms warning and pointers only", truncated_llms
+        )
+
+        for field, fabricated_value in (
+            ("title", "Fabricated fixture title"),
+            ("audience", ["agent/LLM"]),
+            ("domain", ["deployment"]),
+            ("service", ["installer"]),
+            ("claim_scope", "future"),
+        ):
+            def fabricated_metadata(
+                data,
+                *,
+                field=field,
+                fabricated_value=fabricated_value,
+            ):
+                data["entries"][0][field] = fabricated_value
+
+            expect_payload_failure(
+                f"validator fabricated metadata field {field}",
+                mutate_index_payload(fabricated_metadata),
+            )
+
+        def substitute_readme_entry(data):
+            entry = data["entries"][0]
+            entry["canonical_path"] = "README.md"
+            entry["source_path"] = "README.md"
+            entry["canonical_site_path"] = "repository-README/index.html"
+            entry["title"] = "README"
+
+        expect_payload_failure(
+            "validator non-allowlisted README substitution",
+            mutate_index_payload(substitute_readme_entry),
         )
 
     print("generate-exports.py self-test passed")

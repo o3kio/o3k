@@ -1873,6 +1873,7 @@ def check_generated_exports(
     site_root: pathlib.Path,
     base_path: str = "/",
     repo_root: pathlib.Path | None = None,
+    manifest_path: pathlib.Path | None = None,
 ) -> list[str]:
     names = ("docs-index.json", "llms.txt", "llms-full.txt")
     payloads: dict[str, bytes] = {}
@@ -1896,8 +1897,13 @@ def check_generated_exports(
         repo_root = pathlib.Path(__file__).resolve().parents[2]
     try:
         module = load_generated_export_module()
-        manifest = module.load_manifest(
-            repo_root, repo_root / module.MANIFEST_REL
+        if manifest_path is None:
+            manifest_path = repo_root / module.MANIFEST_REL
+        elif not manifest_path.is_absolute():
+            manifest_path = repo_root / manifest_path
+        manifest = module.load_manifest(repo_root, manifest_path)
+        errors.extend(
+            check_generated_export_targets(site_root, payloads, base_path, module)
         )
         module.validate_generated_outputs(
             payloads,
@@ -1905,15 +1911,19 @@ def check_generated_exports(
             root=repo_root,
             llms_full_enabled=manifest["llms_full"]["enabled"],
             link_layout="published",
-        )
-        errors.extend(
-            check_generated_export_targets(site_root, payloads, base_path, module)
+            manifest=manifest,
         )
     except (OSError, RuntimeError, ValueError) as error:
         errors.append(f"invalid generated DOCS.5 export: {error}")
     return errors
 
-def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
+def collect_errors(
+    site_root: pathlib.Path,
+    base_path: str = "/",
+    *,
+    repo_root: pathlib.Path | None = None,
+    manifest_path: pathlib.Path | None = None,
+) -> list[str]:
     try:
         base_path = normalize_base_path(base_path)
     except ValueError as error:
@@ -2525,7 +2535,19 @@ def collect_errors(site_root: pathlib.Path, base_path: str = "/") -> list[str]:
                 )
     if HOME_MAP_TARGET not in pages_by_rel:
         errors.append(f"repository documentation map page missing: {HOME_MAP_TARGET}")
-    errors.extend(check_generated_exports(site_root, base_path))
+    if (site_root / "docs" / "generated").exists():
+        errors.append(
+            "built site unexpectedly publishes duplicate generated DOCS.5 "
+            "path under docs/generated/"
+        )
+    errors.extend(
+        check_generated_exports(
+            site_root,
+            base_path,
+            repo_root=repo_root,
+            manifest_path=manifest_path,
+        )
+    )
     return errors
 
 
@@ -2911,83 +2933,218 @@ def write_fixture(root: pathlib.Path) -> None:
         "Generated projection of fixture sources. It is not normative authority. "
         "Canonical pointers: AGENTS.md and docs/NORMATIVE_SOURCES.md."
     )
-    generated_index = {
-        "schema": "o3k.docs-index.v1",
-        "generated_projection": True,
-        "warning": generated_warning,
-        "source_of_truth": {
-            "agent_contract": "AGENTS.md",
-            "normative_sources": "docs/NORMATIVE_SOURCES.md",
-        },
-        "generator": "scripts/docs/generate-exports.py",
-        "manifest": "scripts/docs/exports-manifest.json",
-        "entry_count": 1,
-        "entries": [
-            {
-                "title": "Fixture generated page",
-                "canonical_path": "docs/concepts/fixture.md",
-                "source_path": "docs/concepts/fixture.md",
-                "canonical_site_path": "docs/concepts/fixture/index.html",
-                "audience": ["agent/LLM"],
-                "type": "concept",
-                "authority": "explanatory",
-                "lifecycle": "current",
-                "claim_scope": "current",
-                "domain": ["governance"],
-                "service": ["cloud-kernel"],
-                "related_adrs": [],
-                "related_specs": [],
-                "related_contracts": [],
-                "profile": "fixture",
-                "provenance": {
-                    "metadata_source": "exports-manifest",
-                    "classification_basis": "manifest-explicit",
-                    "source_status": None,
-                    "authority_map_listing": "not-listed",
-                    "source_kind": "markdown",
-                },
-            }
-        ],
-    }
-    (root / "docs-index.json").write_text(
-        json.dumps(generated_index, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    (root / "llms.txt").write_text(
-        "# Fixture documentation index\n\n"
-        f"> {generated_warning}\n\n"
-        "## Canonical pointers\n\n"
-        "- `AGENTS.md` — mandatory fixture agent contract\n"
-        "- `docs/NORMATIVE_SOURCES.md` — fixture normative sources\n\n"
-        "## Curated documentation index\n\n"
-        "- [Fixture generated page](docs/concepts/fixture/index.html) — fixture\n",
-        encoding="utf-8",
-    )
-    (root / "llms-full.txt").write_text(
-        "# Fixture bounded documentation projection\n\n"
-        f"> {generated_warning}\n\n"
-        "Fixture explanatory body with "
-        "[fixture page](docs/concepts/fixture/index.html).\n",
-        encoding="utf-8",
-    )
 
+    fixture_sources = {
+        "AGENTS.md": "# AGENTS fixture\n\nMandatory agent contract.\n",
+        "README.md": "# Fixture README\n\nFixture README body.\n",
+        "docs/NORMATIVE_SOURCES.md": (
+            "# Fixture normative sources\n\n"
+            "| Subject | Source |\n| --- | --- |\n"
+            "| Fixture authority | `docs/specs/SPEC-0001-accepted.md` |\n"
+        ),
+        "docs/concepts/fixture.md": (
+            "# Fixture generated page\n\n"
+            "Fixture explanatory body with [AGENTS](../../AGENTS.md).\n"
+        ),
+        "docs/specs/SPEC-0001-accepted.md": (
+            "# SPEC-0001 — Accepted fixture specification\n\n"
+            "Status: Accepted\n\nSpecification body.\n"
+        ),
+        "docs/specs/SPEC-0002-proposed.md": (
+            "# SPEC-0002 — Proposed fixture specification\n\n"
+            "Status: Proposed — not normative until approval\n\nProposed body.\n"
+        ),
+    }
+    for rel, text in fixture_sources.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    write_page("docs/specs/SPEC-0001-accepted/index.html", "SPEC-0001")
+    write_page("docs/specs/SPEC-0002-proposed/index.html", "SPEC-0002")
+    write_page("repository-README/index.html", "README")
+
+    fixture_manifest = {
+        "schema": "o3k.docs-exports-manifest.v1",
+        "projection_warning": generated_warning,
+        "required_pointers": [
+            {
+                "path": "AGENTS.md",
+                "description": "mandatory fixture agent contract",
+            },
+            {
+                "path": "docs/NORMATIVE_SOURCES.md",
+                "description": "fixture normative source ownership",
+            },
+        ],
+        "limits": {
+            "llms_txt_max_bytes": 20000,
+            "llms_txt_max_entries": 30,
+            "llms_full_max_bytes": 20000,
+        },
+        "index": {
+            "metadata_pages": [],
+            "manifest_entries": [
+                {
+                    "canonical_path": "AGENTS.md",
+                    "title": "AGENTS fixture",
+                    "audience": ["agent/LLM", "contributor"],
+                    "type": "contract",
+                    "authority": "governance",
+                    "lifecycle": "current",
+                    "claim_scope": "current",
+                    "domain": ["governance"],
+                    "service": ["cloud-kernel"],
+                    "related_adrs": [],
+                    "related_specs": [],
+                    "related_contracts": [],
+                    "profile": "all profiles",
+                },
+                {
+                    "canonical_path": "docs/concepts/fixture.md",
+                    "title": "Fixture generated page",
+                    "audience": ["agent/LLM"],
+                    "type": "concept",
+                    "authority": "explanatory",
+                    "lifecycle": "current",
+                    "claim_scope": "current",
+                    "domain": ["governance"],
+                    "service": ["cloud-kernel"],
+                    "related_adrs": [],
+                    "related_specs": [],
+                    "related_contracts": [],
+                    "profile": "fixture",
+                },
+                {
+                    "canonical_path": "docs/specs/SPEC-0001-accepted.md",
+                    "title": "SPEC-0001 — Accepted fixture specification",
+                    "audience": ["architect/security-reviewer"],
+                    "type": "spec",
+                    "authority": "normative",
+                    "lifecycle": "current",
+                    "claim_scope": "current",
+                    "domain": ["governance"],
+                    "service": ["cloud-kernel"],
+                    "related_adrs": [],
+                    "related_specs": [],
+                    "related_contracts": [],
+                    "profile": "all profiles",
+                },
+                {
+                    "canonical_path": "docs/specs/SPEC-0002-proposed.md",
+                    "title": "SPEC-0002 — Proposed fixture specification",
+                    "audience": ["architect/security-reviewer"],
+                    "type": "spec",
+                    "authority": "explanatory",
+                    "lifecycle": "proposed",
+                    "claim_scope": "future",
+                    "domain": ["governance"],
+                    "service": ["cloud-kernel"],
+                    "related_adrs": [],
+                    "related_specs": [],
+                    "related_contracts": [],
+                    "profile": "all profiles",
+                },
+            ],
+        },
+        "llms_txt": {
+            "entries": [
+                "AGENTS.md",
+                "docs/concepts/fixture.md",
+                "docs/specs/SPEC-0001-accepted.md",
+            ]
+        },
+        "llms_full": {
+            "enabled": True,
+            "entries": ["docs/concepts/fixture.md"],
+        },
+    }
+    manifest_path = root / "scripts" / "docs" / "exports-manifest.json"
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(
+        json.dumps(fixture_manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    module = load_generated_export_module()
+    outputs = module.build_outputs(root, manifest_path)
+    for name, payload in sorted(outputs.items()):
+        if name == "docs-index.json":
+            published = payload
+        else:
+            published = module.rewrite_generated_export_for_published_site(
+                name, payload
+            )
+        (root / name).write_bytes(published)
 
 def run_self_test() -> int:
     with tempfile.TemporaryDirectory(prefix="o3k-check-site-") as tmp:
         base = pathlib.Path(tmp) / "fixture"
         write_fixture(base)
-        errors = collect_errors(base)
+
+        def collect_fixture(
+            site_root: pathlib.Path,
+            base_path: str = "/",
+        ) -> list[str]:
+            return collect_errors(
+                site_root,
+                base_path,
+                repo_root=site_root,
+                manifest_path=site_root
+                / "scripts"
+                / "docs"
+                / "exports-manifest.json",
+            )
+
+        errors = collect_fixture(base)
         if errors:
             print("self-test fixture unexpectedly failed:", file=sys.stderr)
             for error in errors:
                 print(f"  {error}", file=sys.stderr)
             return 1
 
+        # Fixture validation must use the fixture manifest context and remain
+        # independent of a mutable repository manifest configuration.
+        poison_root = pathlib.Path(tmp) / "poison-repo"
+        shutil.copytree(base, poison_root)
+        poison_manifest_path = (
+            poison_root / "scripts" / "docs" / "exports-manifest.json"
+        )
+        poison_manifest = json.loads(
+            poison_manifest_path.read_text(encoding="utf-8")
+        )
+        poison_manifest["llms_full"] = {"enabled": False, "entries": []}
+        poison_manifest_path.write_text(
+            json.dumps(poison_manifest, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        poisoned_default = check_generated_exports(
+            base, "/", repo_root=poison_root
+        )
+        if not poisoned_default:
+            raise AssertionError(
+                "disabled/empty repository manifest unexpectedly accepted "
+                "enabled fixture outputs"
+            )
+        poison_errors = check_generated_exports(
+            base,
+            "/",
+            repo_root=poison_root,
+            manifest_path=base
+            / "scripts"
+            / "docs"
+            / "exports-manifest.json",
+        )
+        if poison_errors:
+            raise AssertionError(
+                "fixture generated exports depended on mutable repository "
+                f"manifest config: {poison_errors[:5]}"
+            )
+
         def assert_mutation_fails(label: str, mutation, expected_fragment: str) -> None:
             mutated = pathlib.Path(tmp) / f"mutated-{label}"
             shutil.copytree(base, mutated)
             mutation(mutated)
-            result = collect_errors(mutated)
+            result = collect_fixture(mutated)
             if not result:
                 raise AssertionError(f"mutation did not fail: {label}")
             if not any(expected_fragment in error for error in result):
@@ -3084,7 +3241,7 @@ def run_self_test() -> int:
             'fill="currentColor" stroke="url(#g)" '
             'filter="url(assets/pixel.svg#f)"></rect></svg></main>',
         )
-        errors = collect_errors(root_relative_valid)
+        errors = collect_fixture(root_relative_valid)
         if errors:
             raise AssertionError(
                 f"root-relative local CSS references unexpectedly failed: {errors[:5]}"
@@ -3100,7 +3257,7 @@ def run_self_test() -> int:
             "</main>",
             '<div style="background-image: image-set(var(--cross-file-asset) 1x)"></div></main>',
         )
-        errors = collect_errors(cross_file_valid)
+        errors = collect_fixture(cross_file_valid)
         if errors:
             raise AssertionError(
                 f"cross-file local CSS custom-property reference unexpectedly failed: {errors[:5]}"
@@ -3127,12 +3284,12 @@ def run_self_test() -> int:
             '<img src="/docs-test/assets/pixel.svg" alt="root">'
             '<div style="background:url(\'/docs-test/assets/pixel.svg\')"></div></main>',
         )
-        errors = collect_errors(base_path_valid, "/docs-test/")
+        errors = collect_fixture(base_path_valid, "/docs-test/")
         if errors:
             raise AssertionError(
                 f"base-path root-relative CSS/HTML references unexpectedly failed: {errors[:5]}"
             )
-        errors = collect_errors(base_path_valid, "/docs%2Dtest/")
+        errors = collect_fixture(base_path_valid, "/docs%2Dtest/")
         if errors:
             raise AssertionError(
                 f"percent-encoded base-path containment unexpectedly failed: {errors[:5]}"
@@ -3148,7 +3305,7 @@ def run_self_test() -> int:
             "</main>",
             '<img src="/docs/%C3%A9/assets/pixel.svg" alt="encoded utf8 base"></main>',
         )
-        errors = collect_errors(encoded_utf8_base, "/docs/%C3%A9/")
+        errors = collect_fixture(encoded_utf8_base, "/docs/%C3%A9/")
         if errors:
             raise AssertionError(
                 f"encoded UTF-8 base-path containment unexpectedly failed: {errors[:5]}"
@@ -3159,7 +3316,7 @@ def run_self_test() -> int:
         (base_path_outside / "assets/main.css").open(
             "a", encoding="utf-8"
         ).write('\n.outside-base { background: url("/assets/pixel.svg"); }\n')
-        errors = collect_errors(base_path_outside, "/docs-test/")
+        errors = collect_fixture(base_path_outside, "/docs-test/")
         if not any("CSS resource escapes site root" in error for error in errors):
             raise AssertionError(
                 "root-relative CSS reference outside configured base path did not fail: "
@@ -3181,7 +3338,7 @@ def run_self_test() -> int:
             outside_html = pathlib.Path(tmp) / f"base-path-outside-html-{label}"
             shutil.copytree(base, outside_html)
             replace_in(outside_html / index, "</main>", snippet + "</main>")
-            errors = collect_errors(outside_html, "/docs-test/")
+            errors = collect_fixture(outside_html, "/docs-test/")
             if not any("outside configured base path" in error for error in errors):
                 raise AssertionError(
                     f"root-relative HTML {label} outside configured base path did not fail: "
@@ -3202,7 +3359,7 @@ def run_self_test() -> int:
             "/docs/%2e%2e/",
             "/docs/%ZZ/",
         ):
-            errors = collect_errors(base, invalid_base_path)
+            errors = collect_fixture(base, invalid_base_path)
             if not any("invalid base path" in error for error in errors):
                 raise AssertionError(
                     f"invalid base path {invalid_base_path!r} was not rejected: {errors[:5]}"
@@ -4512,6 +4669,126 @@ def run_self_test() -> int:
             "generated-export-missing-canonical-target",
             remove_generated_canonical_target,
             "canonical_site_path does not resolve to a built file",
+        )
+
+        def promote_fixture_proposed_spec(data) -> None:
+            for entry in data["entries"]:
+                if (
+                    entry["canonical_path"]
+                    == "docs/specs/SPEC-0002-proposed.md"
+                ):
+                    entry["authority"] = "normative"
+                    entry["lifecycle"] = "current"
+                    entry["claim_scope"] = "current"
+
+        mutate_generated_index(
+            "generated-export-promoted-proposed-spec",
+            promote_fixture_proposed_spec,
+        )
+
+        def promote_fixture_non_authority(data) -> None:
+            for entry in data["entries"]:
+                if entry["canonical_path"] == "docs/concepts/fixture.md":
+                    entry["authority"] = "normative"
+                    entry["type"] = "decision-record"
+
+        mutate_generated_index(
+            "generated-export-promoted-non-authority-page",
+            promote_fixture_non_authority,
+        )
+
+        def mismatch_normative_provenance(data) -> None:
+            for entry in data["entries"]:
+                if (
+                    entry["canonical_path"]
+                    == "docs/specs/SPEC-0001-accepted.md"
+                ):
+                    entry["provenance"]["metadata_source"] = "page-metadata"
+                    entry["provenance"]["source_status"] = None
+                    entry["provenance"]["authority_map_listing"] = "not-listed"
+
+        mutate_generated_index(
+            "generated-export-normative-provenance-mismatch",
+            mismatch_normative_provenance,
+        )
+
+        def drop_fixture_index_entry(data) -> None:
+            data["entries"] = [
+                entry
+                for entry in data["entries"]
+                if entry["canonical_path"] != "docs/concepts/fixture.md"
+            ]
+            data["entry_count"] = len(data["entries"])
+
+        mutate_generated_index(
+            "generated-export-dropped-index-entry",
+            drop_fixture_index_entry,
+        )
+
+        for field, fabricated in (
+            ("title", "Fabricated fixture title"),
+            ("audience", ["contributor"]),
+            ("domain", ["deployment"]),
+            ("service", ["installer"]),
+            ("claim_scope", "future"),
+        ):
+            def fabricate_fixture_metadata(
+                data,
+                *,
+                field=field,
+                fabricated=fabricated,
+            ) -> None:
+                for entry in data["entries"]:
+                    if entry["canonical_path"] == "docs/concepts/fixture.md":
+                        entry[field] = fabricated
+
+            mutate_generated_index(
+                f"generated-export-fabricated-{field}",
+                fabricate_fixture_metadata,
+            )
+
+        def substitute_fixture_readme(data) -> None:
+            for entry in data["entries"]:
+                if entry["canonical_path"] == "docs/concepts/fixture.md":
+                    entry["canonical_path"] = "README.md"
+                    entry["source_path"] = "README.md"
+                    entry["canonical_site_path"] = (
+                        "repository-README/index.html"
+                    )
+                    entry["title"] = "README"
+
+        mutate_generated_index(
+            "generated-export-readme-substitution",
+            substitute_fixture_readme,
+        )
+
+        def truncate_fixture_llms(root: pathlib.Path) -> None:
+            path = root / "llms.txt"
+            text = path.read_text(encoding="utf-8")
+            marker = "## Curated documentation index\n"
+            assert marker in text
+            path.write_text(
+                text[: text.index(marker) + len(marker)],
+                encoding="utf-8",
+            )
+
+        assert_mutation_fails(
+            "generated-export-truncated-llms",
+            truncate_fixture_llms,
+            "invalid generated DOCS.5 export",
+        )
+
+        def seed_duplicate_generated_copy(root: pathlib.Path) -> None:
+            duplicate = root / "docs" / "generated" / "llms.txt"
+            duplicate.parent.mkdir(parents=True, exist_ok=True)
+            duplicate.write_text(
+                "- [Broken](../AGENTS.md)\n", encoding="utf-8"
+            )
+
+        assert_mutation_fails(
+            "generated-export-duplicate-docs-generated",
+            seed_duplicate_generated_copy,
+            "built site unexpectedly publishes duplicate generated DOCS.5 path",
         )
 
     print("check-site.py self-test passed")

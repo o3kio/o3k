@@ -61,6 +61,13 @@ GENERATED_OUTPUT_ALLOWLIST = (
     "llms.txt",
     "llms-full.txt",
 )
+GENERATED_SOURCE_DIR = "docs/generated"
+
+
+def is_generated_source_path(rel: str) -> bool:
+    return rel == GENERATED_SOURCE_DIR or rel.startswith(
+        GENERATED_SOURCE_DIR + "/"
+    )
 REMOTE_IMG_TAG_RE = re.compile(
     r"<img\b(?P<attrs>[^>]*)\bsrc=(?P<quote>[\"'])https?://[^>]*>",
     re.IGNORECASE,
@@ -912,6 +919,11 @@ def main() -> int:
         queue: list[tuple[str, str]] = []  # (source_rel, staged_rel)
 
         def copy_mapped(source_rel: str) -> None:
+            if is_generated_source_path(source_rel):
+                raise SystemExit(
+                    "Refusing to stage generated DOCS.5 source path directly: "
+                    f"{source_rel}; generated exports are staged at the site root"
+                )
             source = ensure_safe_source_file(root, source_rel)
             if not source.is_file():
                 return
@@ -944,6 +956,8 @@ def main() -> int:
                 if not path.is_file():
                     continue
                 relative = path.relative_to(root).as_posix()
+                if is_generated_source_path(relative):
+                    continue
                 if any(part in EXCLUDED_PARTS for part in relative.split("/")):
                     continue
                 copy_mapped(relative)
@@ -983,6 +997,8 @@ def main() -> int:
                         if not child.is_file():
                             continue
                         child_rel = child.relative_to(root).as_posix()
+                        if is_generated_source_path(child_rel):
+                            continue
                         if any(
                             part in EXCLUDED_PARTS
                             for part in child_rel.split("/")

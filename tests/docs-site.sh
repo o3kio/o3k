@@ -88,6 +88,26 @@ if "$PYTHON_BIN" scripts/docs/generate-exports.py \
 fi
 grep -q "stale generated output llms.txt" "$TMP_DIR/stale-generated.log" \
   || fail "DOCS.5 stale-generation failure did not identify llms.txt"
+cp -a "$GENERATED_FRESH" "$TMP_DIR/docs-generated-extra"
+printf 'unexpected\n' > "$TMP_DIR/docs-generated-extra/unexpected.txt"
+if "$PYTHON_BIN" scripts/docs/generate-exports.py \
+  --check --compare-dir "$TMP_DIR/docs-generated-extra" \
+  >"$TMP_DIR/extra-generated.log" 2>&1; then
+  fail "DOCS.5 checker accepted an unexpected extra generated file"
+fi
+grep -q "unexpected generated output entry: unexpected.txt" \
+  "$TMP_DIR/extra-generated.log" \
+  || fail "DOCS.5 unexpected-file failure did not identify unexpected.txt"
+cp -a "$GENERATED_FRESH" "$TMP_DIR/docs-generated-write-extra"
+printf 'unexpected\n' > "$TMP_DIR/docs-generated-write-extra/unexpected.txt"
+if "$PYTHON_BIN" scripts/docs/generate-exports.py \
+  --output-dir "$TMP_DIR/docs-generated-write-extra" \
+  >"$TMP_DIR/write-extra-generated.log" 2>&1; then
+  fail "DOCS.5 writer accepted an unexpected extra generated file"
+fi
+grep -q "unexpected generated output entry: unexpected.txt" \
+  "$TMP_DIR/write-extra-generated.log" \
+  || fail "DOCS.5 writer unexpected-file failure did not identify unexpected.txt"
 
 # Two clean builds must be byte-for-byte deterministic.
 "$PYTHON_BIN" scripts/docs/build-site.py \
@@ -155,9 +175,14 @@ grep -Eq '^[0-9a-f]{64}  [^/]' target/docs-site.sha256 \
   || fail "digest manifest is not in relative sha256sum format"
 
 # DOCS.5 generated outputs are published at the static-site root through the
-# DOCS.1 hook. docs-index.json is copied unchanged; Markdown/text exports keep
-# source-valid links in docs/generated/ and their staged copies are rewritten
-# to deterministic site-root-relative published links.
+# DOCS.1 hook. docs-index.json is copied unchanged; committed Markdown/text
+# exports keep valid links relative to docs/generated/ and their published
+# copies are rewritten to deterministic site-root-relative links. The
+# repository docs/generated/ directory itself is excluded from the staged
+# MkDocs tree so no unvalidated duplicate copy is published.
+if [[ -e target/docs-site/docs/generated ]]; then
+  fail "built site published a duplicate unvalidated docs/generated copy"
+fi
 cmp "target/docs-generated/docs-index.json" "target/docs-site/docs-index.json" \
   || fail "DOCS.5 docs-index.json was not published byte-for-byte"
 "$PYTHON_BIN" - <<'PY'
@@ -190,6 +215,13 @@ for generated in ("llms.txt", "llms-full.txt"):
         raise SystemExit(
             f"DOCS.5 published output retained source-relative links: {generated}"
         )
+source_llms = pathlib.Path("target/docs-generated/llms.txt").read_text(
+    encoding="utf-8"
+)
+if "](../../AGENTS.md)" not in source_llms or "](../ARCHITECTURE.md)" not in source_llms:
+    raise SystemExit(
+        "DOCS.5 committed source links are not valid relative to docs/generated"
+    )
 
 site = pathlib.Path("target/docs-site")
 index = json.loads((site / "docs-index.json").read_text(encoding="utf-8"))
@@ -718,6 +750,154 @@ fi
 grep -q "llms.txt broken local link" \
   "$TMP_DIR/negative-generated-link.log" \
   || fail "seeded generated-export broken link failure did not identify llms.txt link"
+
+# Negative tests: built-site validation must fail closed when docs-index or
+# llms exports diverge from the committed manifest, source metadata truth,
+# authority classification, or allowlist (including promotion/drop/substitution
+# strategies reported in independent review).
+cat > "$TMP_DIR/assert-generated-truth.py" <<'PY'
+import json
+import pathlib
+import shutil
+import subprocess
+import sys
+
+base_site, work_root, mutation_name = sys.argv[1:4]
+source = pathlib.Path(base_site)
+target = pathlib.Path(work_root) / mutation_name
+if target.exists():
+    shutil.rmtree(target)
+shutil.copytree(source, target)
+
+
+def mutate_index(mutation):
+    path = target / "docs-index.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    mutation(data)
+    path.write_text(
+        json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+
+def update_entry(data, canonical, mutation):
+    for entry in data["entries"]:
+        if entry["canonical_path"] == canonical:
+            mutation(entry)
+            return
+    raise AssertionError(f"fixture entry missing: {canonical}")
+
+
+def promote(canonical):
+    def apply(data):
+        def change(entry):
+            entry["authority"] = "normative"
+            entry["lifecycle"] = "current"
+            entry["claim_scope"] = "current"
+        update_entry(data, canonical, change)
+    mutate_index(apply)
+
+
+if mutation_name == "spec-0021-promotion":
+    promote("docs/specs/SPEC-0021-cross-service-workflows-and-compensation.md")
+elif mutation_name == "adr-0197-promotion":
+    promote("docs/adr/ADR-0197-libvirt-guest-cpu-and-machine-abi.md")
+elif mutation_name == "authority-modes-normative":
+    def apply(data):
+        def change(entry):
+            entry["authority"] = "normative"
+            entry["type"] = "decision-record"
+        update_entry(data, "docs/concepts/authority-modes.md", change)
+    mutate_index(apply)
+elif mutation_name == "drop-index-entry":
+    def apply(data):
+        data["entries"] = [
+            entry
+            for entry in data["entries"]
+            if entry["canonical_path"] != "docs/documentation/site.md"
+        ]
+        data["entry_count"] = len(data["entries"])
+    mutate_index(apply)
+elif mutation_name == "truncated-llms":
+    path = target / "llms.txt"
+    text = path.read_text(encoding="utf-8")
+    marker = "## Curated documentation index\n"
+    assert marker in text
+    path.write_text(text[: text.index(marker) + len(marker)], encoding="utf-8")
+elif mutation_name.startswith("fabricated-"):
+    field = mutation_name.split("-", 1)[1]
+    fabricated = {
+        "title": "Fabricated title",
+        "audience": ["contributor"],
+        "domain": ["deployment"],
+        "service": ["installer"],
+        "claim_scope": "evidence",
+    }[field]
+    def apply(data):
+        def change(entry):
+            entry[field] = fabricated
+        update_entry(data, "docs/concepts/authority-modes.md", change)
+    mutate_index(apply)
+elif mutation_name == "readme-substitution":
+    def apply(data):
+        entry = data["entries"][0]
+        entry["canonical_path"] = "README.md"
+        entry["source_path"] = "README.md"
+        entry["canonical_site_path"] = "repository-README/index.html"
+        entry["title"] = "README"
+    mutate_index(apply)
+elif mutation_name == "normative-provenance-mismatch":
+    def apply(data):
+        def change(entry):
+            entry["provenance"]["metadata_source"] = "page-metadata"
+            entry["provenance"]["source_status"] = None
+            entry["provenance"]["authority_map_listing"] = "not-listed"
+        update_entry(
+            data,
+            "docs/adr/ADR-0160-service-topology-and-execution-boundaries.md",
+            change,
+        )
+    mutate_index(apply)
+elif mutation_name == "duplicate-docs-generated":
+    duplicate = target / "docs" / "generated" / "llms.txt"
+    duplicate.parent.mkdir(parents=True, exist_ok=True)
+    duplicate.write_text("- [Broken](../AGENTS.md)\n", encoding="utf-8")
+else:
+    raise AssertionError(f"unknown mutation: {mutation_name}")
+
+result = subprocess.run(
+    [
+        sys.executable,
+        "scripts/docs/check-site.py",
+        "--site",
+        str(target),
+    ],
+    capture_output=True,
+    text=True,
+    check=False,
+)
+if result.returncode == 0:
+    raise AssertionError(f"built-site checker accepted mutation: {mutation_name}")
+expected = (
+    "duplicate generated DOCS.5 path"
+    if mutation_name == "duplicate-docs-generated"
+    else "invalid generated DOCS.5 export"
+)
+if expected not in result.stderr:
+    raise AssertionError(
+        f"mutation {mutation_name} failed without {expected!r}: "
+        + result.stderr[:1000]
+    )
+PY
+for mutation in spec-0021-promotion adr-0197-promotion \
+  authority-modes-normative drop-index-entry truncated-llms \
+  fabricated-title fabricated-audience fabricated-domain \
+  fabricated-service fabricated-claim_scope readme-substitution \
+  normative-provenance-mismatch duplicate-docs-generated; do
+  "$PYTHON_BIN" "$TMP_DIR/assert-generated-truth.py" \
+    "$ROOT_DIR/target/docs-site" "$TMP_DIR/generated-truth-negative" \
+    "$mutation" || fail "built-site generated export truth mutation was accepted or misreported: $mutation"
+done
 
 # Negative test: output outside target/ or a temp dir must be refused without
 # deleting an existing sibling victim directory.
