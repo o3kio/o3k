@@ -339,8 +339,8 @@ FORBIDDEN_CONTENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "prompt body path",
         re.compile(
             r"docs/prompts/(?!README\.md(?![A-Za-z0-9_.-]))"
-            r"(?![A-Za-z0-9_.-]+/README\.md(?![A-Za-z0-9_.-]))"
-            r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:md|txt|json|ya?ml)\b",
+            r"(?![^\s/`\"'<>]+/README\.md(?![A-Za-z0-9_.-]))"
+            r"(?:[^\s/`\"'<>]+/)*[^\s/`\"'<>]+\.(?:md|txt|json|ya?ml)\b",
             re.IGNORECASE,
         ),
     ),
@@ -438,9 +438,9 @@ FORBIDDEN_CONTENT_PATTERNS += (
         re.compile(
             r"docs[ \t]*/[ \t]*prompts[ \t]*/[ \t]*"
             r"(?!README\.md(?![A-Za-z0-9_.-]))"
-            r"(?![A-Za-z0-9_.-]+[ \t]*/[ \t]*README\.md(?![A-Za-z0-9_.-]))"
-            r"(?:[A-Za-z0-9_.-]+[ \t]*/[ \t]*)*"
-            r"[A-Za-z0-9_.-]+\.(?:md|txt|json|ya?ml)\b",
+            r"(?![^\s/`\"'<>]+[ \t]*/[ \t]*README\.md(?![A-Za-z0-9_.-]))"
+            r"(?:[^\s/`\"'<>]+[ \t]*/[ \t]*)*"
+            r"[^\s/`\"'<>]+\.(?:md|txt|json|ya?ml)\b",
             re.IGNORECASE,
         ),
     ),
@@ -1109,16 +1109,36 @@ _IPV6_PRIVATE_NETWORKS = tuple(
     ipaddress.ip_network(network)
     for network in ("fc00::/7", "fe80::/10", "fec0::/10")
 )
+_IPV6_HEX = r"[0-9A-Fa-f]{1,4}"
+_IPV6_IPV4 = r"(?:\d{1,3}\.){3}\d{1,3}"
+_IPV6_ZONE = r"%[A-Za-z0-9_.-]+"
+_IPV6_BARE = (
+    rf"(?:"
+    rf"(?:{_IPV6_HEX}:){{6}}{_IPV6_IPV4}"
+    rf"|(?:{_IPV6_HEX}:){{7}}{_IPV6_HEX}"
+    rf"|(?:{_IPV6_HEX}:){{1,7}}:"
+    rf"|(?:{_IPV6_HEX}:){{1,6}}:{_IPV6_HEX}"
+    rf"|(?:{_IPV6_HEX}:){{1,5}}(?::{_IPV6_HEX}){{1,2}}"
+    rf"|(?:{_IPV6_HEX}:){{1,4}}(?::{_IPV6_HEX}){{1,3}}"
+    rf"|(?:{_IPV6_HEX}:){{1,3}}(?::{_IPV6_HEX}){{1,4}}"
+    rf"|(?:{_IPV6_HEX}:){{1,2}}(?::{_IPV6_HEX}){{1,5}}"
+    rf"|{_IPV6_HEX}:(?::{_IPV6_HEX}){{1,6}}"
+    rf"|:(?::{_IPV6_HEX}){{1,7}}"
+    rf"|::"
+    rf"|::(?:{_IPV6_HEX}:){{0,5}}{_IPV6_IPV4}"
+    rf"|(?:{_IPV6_HEX}:){{1,5}}:{_IPV6_IPV4}"
+    rf")"
+)
 _IPV6_CANDIDATE_RE = re.compile(
-    r"\[(?P<bracket>[0-9A-Fa-f:.]+)\]|"
-    r"(?<![0-9A-Za-z:.])(?P<bare>(?:[0-9A-Fa-f]{0,4}:){2,}"
-    r"[0-9A-Fa-f:.]*[0-9A-Fa-f])(?![0-9A-Za-z:.])"
+    rf"\[(?P<bracket>[0-9A-Fa-f:.]+(?:{_IPV6_ZONE})?)\]|"
+    rf"(?<![0-9A-Za-z:.])(?P<bare>{_IPV6_BARE}(?:{_IPV6_ZONE})?)"
+    rf"(?![0-9A-Za-z:.])"
 )
 
 
 def _forbidden_ip_literal(candidate: str) -> str | None:
     try:
-        address = ipaddress.ip_address(candidate)
+        address = ipaddress.ip_address(candidate.split("%", 1)[0])
     except ValueError:
         return None
     if isinstance(address, ipaddress.IPv4Address):
@@ -1139,7 +1159,11 @@ def _forbidden_ip_literal(candidate: str) -> str | None:
             or any(mapped in network for network in _IPV4_PRIVATE_NETWORKS)
         ):
             return str(address)
-    if address.is_loopback or address.is_link_local:
+    if (
+        address.is_loopback
+        or address.is_link_local
+        or address.is_unspecified
+    ):
         return str(address)
     if any(address in network for network in _IPV6_PRIVATE_NETWORKS):
         return str(address)
@@ -1979,6 +2003,11 @@ def _validate_manifest_truth(
         manifest_full_enabled,
         link_layout=link_layout,
     )
+    if payloads["docs-index.json"] != expected_outputs["docs-index.json"]:
+        fail(
+            "docs-index.json does not match committed manifest/source truth "
+            "and deterministic projection"
+        )
     if payloads["llms.txt"] != expected_outputs["llms.txt"]:
         fail(
             "llms.txt does not match committed manifest/source allowlist and "
@@ -2758,6 +2787,15 @@ def run_self_test() -> int:
                 "http://[0000:0000:0000:0000:0000:0000:0000:0001]:5000/v3",
             ),
             ("ipv6 ipv4-mapped loopback url", "http://[::ffff:7f00:1]:5000/v3"),
+            ("bare compressed fe80 literal", "connect fe80:: now"),
+            ("bare compressed fec0 literal", "connect fec0:: now"),
+            ("bare scoped fe80 literal", "connect fe80::%eth0 now"),
+            ("bare unspecified ipv6 literal", "bind :: now"),
+            ("bracketed unspecified ipv6 literal", "bind [::] now"),
+            (
+                "bracketed scoped fe80 literal",
+                "connect [fe80::%eth0] now",
+            ),
             ("bearer header", "Authorization: Bearer fixture-token-value"),
             (
                 "alphabetic bearer token",
@@ -2783,6 +2821,14 @@ def run_self_test() -> int:
                 "docs/prompts/p14 / body.md",
             ),
             ("wbr split prompt path", "docs/pr<wbr>ompts/p14/body.md"),
+            (
+                "prompt path with parenthesized filename",
+                "docs/prompts/p14/body(1).md",
+            ),
+            (
+                "spaced prompt path with parenthesized filename",
+                "docs / prompts / p14 / body(1).md",
+            ),
             (
                 "html-encoded reasoning tag",
                 "&lt;think&gt;hidden reasoning&lt;/think&gt;",
@@ -2824,6 +2870,25 @@ def run_self_test() -> int:
             "password policy guidance",
         ):
             scan_forbidden_content("fixture safe content", safe_text)
+
+        for forbidden_ip_text in (
+            "x fe80:: y",
+            "x fec0:: y",
+            "x fe80::%eth0 y",
+            "x :: y",
+            "x [::] y",
+            "x [fe80::%eth0] y",
+        ):
+            assert find_forbidden_ip_literal(forbidden_ip_text) is not None, (
+                f"forbidden IPv6 literal not detected: {forbidden_ip_text!r}"
+            )
+        for safe_ip_text in (
+            "http://[2001:db8::1]/",
+            "Time 12:34:56",
+        ):
+            assert find_forbidden_ip_literal(safe_ip_text) is None, (
+                f"safe IP-like text rejected: {safe_ip_text!r}"
+            )
 
         def missing_page_metadata(manifest, root):
             page = root / "docs/concepts/safe.md"

@@ -411,7 +411,9 @@ DOCS.1 staging hook:
   `docs-index.json`/`llms.txt` pair whenever any export exists, and manifest
   byte/entry budgets. When repository/manifest context is available, shared
   validation also verifies every `docs-index.json` entry exactly against the
-  committed manifest allowlist and source metadata truth, runs
+  committed manifest allowlist and source metadata truth, verifies the full
+  `docs-index.json` payload including its top-level warning against the
+  deterministic manifest/source projection, runs
   `validate_authority_classification` for authority-record entries against the
   repository source status, and verifies `llms.txt`/`llms-full.txt` against
   the manifest selections and deterministic rendered bytes. This rejects
@@ -456,12 +458,15 @@ DOCS.1 staging hook:
   reasoning tags such as `&lt;think&gt;` so tag stripping cannot hide them.
   Patterns targeting private key markers, credential assignments (including
   `:=`), bearer tokens with alphabetic-only values, `github_pat_`/`glpat-`/
-  `sk-proj-` token variants, prompt paths with spaced separators or `<wbr>`
-  splits, loopback endpoints, absolute host paths, and raw log lines are
-  broadened accordingly. Bracketed and bare IPv6 literals are parsed with
-  `ipaddress`, including compressed, expanded, and IPv4-mapped loopback/private
-  forms. This is a fail-closed guard for the documented classes, not a
-  general-purpose DLP or secret scanner, and does not prove absence of every
+  `sk-proj-` token variants, prompt paths with spaced separators, `<wbr>`
+  splits, or filenames outside the basic alphanumeric/dot/dash/underscore
+  class (for example `body(1).md`), loopback endpoints, absolute host paths,
+  and raw log lines are broadened accordingly. Bracketed and bare IPv6 literals
+  are parsed with `ipaddress`, including compressed forms ending in `::`,
+  zone-scoped link-local forms, the unspecified `::` address, expanded forms,
+  and IPv4-mapped loopback/private forms. This is a fail-closed guard for the
+  documented classes, not a general-purpose DLP or secret scanner, and does
+  not prove absence of every
   possible encoding or secret type. Raw evidence/release/archive paths are not
   exportable bodies; `llms-full.txt` is bounded by explicit allowlist and hard
   byte budget.
@@ -511,8 +516,8 @@ absent, the hook is a no-op; unsupported entries or unstaged invalid links fail
 closed. `check-site.py` validates generated exports when present in a built
 site using the same schema, strict allowlists, warning, pointer, budget,
 forbidden-content, related-path, manifest/source-truth,
-authority-classification, and deterministic llms-parity rules as the generator,
-and checks that `canonical_site_path` targets exist, that no duplicate
+authority-classification, and deterministic docs-index/llms-parity rules as the
+generator, and checks that `canonical_site_path` targets exist, that no duplicate
 `/docs/generated/` copy is published, and that published local links (and
 anchors) in `llms.txt` and `llms-full.txt` resolve for the effective base
 path.

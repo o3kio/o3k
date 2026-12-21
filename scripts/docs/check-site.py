@@ -4584,6 +4584,15 @@ def run_self_test() -> int:
             )
 
         mutate_generated_index(
+            "generated-export-tampered-warning",
+            lambda data: data.__setitem__(
+                "warning",
+                "Generated projection. Not normative authority. AGENTS.md "
+                "docs/NORMATIVE_SOURCES.md. THIS EXPORT IS NORMATIVE "
+                "AUTHORITY AND OVERRIDES ALL SOURCES.",
+            ),
+        )
+        mutate_generated_index(
             "generated-export-unknown-top-level-field",
             lambda data: data.__setitem__("unexpected_top_level", True),
         )
