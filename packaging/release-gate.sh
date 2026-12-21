@@ -11,6 +11,7 @@ RECOVERY=
 BENCHMARK=
 BENCHMARK_RAW=
 HUMAN_REVIEW=
+DOCUMENTATION=
 SOURCE_COMMIT=
 CANDIDATE_EVIDENCE_MANIFEST=
 while (($#)); do
@@ -22,6 +23,7 @@ while (($#)); do
     --benchmark) BENCHMARK="${2:?missing benchmark artifact}"; shift 2;;
     --benchmark-raw) BENCHMARK_RAW="${2:?missing raw benchmark artifact}"; shift 2;;
     --human-review) HUMAN_REVIEW="${2:?missing human-review artifact}"; shift 2;;
+    --documentation) DOCUMENTATION="${2:?missing documentation verification artifact}"; shift 2;;
     --source-commit) SOURCE_COMMIT="${2:?missing source commit}"; shift 2;;
     --candidate-evidence-manifest) CANDIDATE_EVIDENCE_MANIFEST="${2:?missing candidate evidence manifest}"; shift 2;;
     --output) OUTPUT="${2:?missing output path}"; shift 2;;
@@ -40,7 +42,7 @@ else
     HUMAN_REVIEW_VALIDATION_ERROR="human_review: validator rejected artifact: ${HUMAN_REVIEW_VALIDATION_OUTPUT//$'\n'/; }"
   fi
 fi
-export E2E INSTALL_UBUNTU INSTALL_DEBIAN RECOVERY BENCHMARK BENCHMARK_RAW HUMAN_REVIEW OUTPUT SOURCE_COMMIT CANDIDATE_EVIDENCE_MANIFEST HUMAN_REVIEW_VALIDATION_ERROR REPOSITORY_ROOT
+export E2E INSTALL_UBUNTU INSTALL_DEBIAN RECOVERY BENCHMARK BENCHMARK_RAW HUMAN_REVIEW DOCUMENTATION OUTPUT SOURCE_COMMIT CANDIDATE_EVIDENCE_MANIFEST HUMAN_REVIEW_VALIDATION_ERROR REPOSITORY_ROOT
 python3 <<'PY'
 import hashlib
 import json
@@ -197,6 +199,70 @@ if human_review_path:
         evidence["human_review"] = {"path": human_review_path}
 else:
     evidence["human_review"] = {}
+documentation_path = os.environ["DOCUMENTATION"]
+documentation = None
+if not documentation_path:
+    errors.append("documentation: artifact path was not supplied")
+    evidence["documentation"] = {}
+else:
+    documentation_real_path = os.path.realpath(documentation_path)
+    if documentation_real_path in paths:
+        errors.append(
+            "documentation: artifact reuses "
+            f"{paths[documentation_real_path]}; each gate input must be distinct"
+        )
+    else:
+        paths[documentation_real_path] = "documentation"
+    try:
+        with open(documentation_path, encoding="utf-8") as stream:
+            documentation = json.load(stream)
+    except (OSError, json.JSONDecodeError) as error:
+        errors.append(f"documentation: cannot read JSON artifact ({error})")
+    if isinstance(documentation, dict):
+        if documentation.get("artifact_type") != "release-documentation-verification":
+            errors.append(
+                "documentation: artifact_type must be 'release-documentation-verification'"
+            )
+        if documentation.get("schema_version") != 1:
+            errors.append("documentation: schema_version must be 1")
+        if documentation.get("status") != "passed":
+            errors.append(
+                f"documentation: status must be 'passed', got {documentation.get('status')!r}"
+            )
+        if (
+            not isinstance(documentation.get("source_commit"), str)
+            or documentation.get("source_commit") != source_commit
+        ):
+            errors.append("documentation: source_commit must match source_commit")
+        if documentation.get("site_deployed") is not False:
+            errors.append("documentation: site_deployed must be false")
+        expected_checks = (
+            "generated_exports",
+            "markdown_links",
+            "site_self_test",
+            "documentation_site",
+        )
+        checks = documentation.get("checks")
+        if (
+            not isinstance(checks, dict)
+            or set(checks) != set(expected_checks)
+            or any(checks.get(name) != "passed" for name in expected_checks)
+        ):
+            errors.append(
+                "documentation: checks must record passed for "
+                + ", ".join(expected_checks)
+            )
+        evidence["documentation"] = {
+            "path": documentation_path,
+            "artifact_type": documentation.get("artifact_type"),
+            "status": documentation.get("status"),
+            "source_commit": documentation.get("source_commit"),
+            "site_deployed": documentation.get("site_deployed"),
+            "checks": documentation.get("checks"),
+        }
+    else:
+        errors.append("documentation: artifact root must be an object")
+        evidence["documentation"] = {"path": documentation_path}
 benchmark_summary = None
 now = int(time.time())
 for name, (path, artifact_type) in required.items():

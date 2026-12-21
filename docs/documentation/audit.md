@@ -1,54 +1,57 @@
 # DOCS.0 documentation audit and target information architecture
 
-Status: non-normative DOCS.0 planning baseline for issue
-[#944](https://github.com/o3kio/o3k/issues/944), based on the merged #1360
-archive/map/link-classification work and refreshed on main at `dea18048`
-(which includes #1355, #1384, and #1394). This audit does not amend any
-authority record and is not itself a documentation-system specification. The
-binding product authority order remains [`AGENTS.md`](../../AGENTS.md), and
-source ownership remains [`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md).
+Status: non-normative DOCS.0 planning baseline and DOCS.6 convergence/closure
+record for issue [#944](https://github.com/o3kio/o3k/issues/944) and child
+[#1392](https://github.com/o3kio/o3k/issues/1392), based on the merged #1360
+archive/map/link-classification work and refreshed at DOCS.6 after the merged
+DOCS.0–DOCS.5 and other documentation work (including #1355, #1384, #1394, and
+#1360). This audit does not amend any authority record and is not itself a
+documentation-system specification. The binding product authority order remains
+[`AGENTS.md`](../../AGENTS.md), and source ownership remains
+[`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md). The final section records
+DOCS.6 acceptance, claim review, dispositions, follow-ups, and checks.
 
 ## 1. Baseline snapshot
 
-At the refreshed baseline commit (`dea18048`), the repository contains **506
-Markdown files**, of which **474 are under `docs/`**. Counts and observations in
-this table use `dea18048` as the baseline except the explicitly marked
-`docs/documentation/` post-baseline row; the DOCS.0 branch has **510 Markdown
-files** repo-wide and **478 under `docs/`** after adding the four DOCS.0
-planning files (the original #1360 audit snapshot at `9e512f2a` had 503/471
-before the later merged branches). Refresh these counts and observations again
-at DOCS.6 if other docs branches merge first. The #1360 work already
-provides the archive provenance index
-([`docs/archive/README.md`](../archive/README.md)), the collection-oriented map
-([`docs/README.md`](../README.md)), deterministic Markdown link/anchor
-checking, and tests/scripts classification. DOCS.1–DOCS.6 must build on those
-checks and must not recreate them.
+Historical baseline at the merged #1360 snapshot (`9e512f2a`): **503
+Markdown files** repo-wide and **471 under `docs/`**. The DOCS.0 reference
+baseline at `dea18048` contained **506 Markdown files** repo-wide and **474
+under `docs/`**; the DOCS.0 branch added four planning files for 510/478. The
+final DOCS.6 refresh on the converged source tree measures **528 Markdown files
+repo-wide and 496 under `docs/`** (including the archive relocation of the
+roadmap-reset plan; no count claims are made for intermediate branches). The
+table below reflects that final refresh, retaining historical context only
+where it explains a disposition. The #1360 work already provides the archive
+provenance index ([`docs/archive/README.md`](../archive/README.md)), the
+collection-oriented map ([`docs/README.md`](../README.md)), deterministic
+Markdown link/anchor checking, and tests/scripts classification. DOCS.1–DOCS.6
+build on those checks and do not recreate them.
 
 ### Inventory and classification
 
 | Collection | Snapshot size | Primary classification / lifecycle | Observations |
 |---|---:|---|---|
 | Root entrypoints | 6 Markdown files (`README.md`, `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `SECURITY.md`, `brand/README.md`) | Mixed: agent contract, contributor/security entrypoints, explanatory summary | `AGENTS.md` is the mandatory agent contract; root `README.md` is explanatory and explicitly defers claim truth to governed state. |
-| `docs/` top-level | 23 Markdown files | Mixed: active guides, summaries, schemas, historical material in place | `PROVENANCE.md`, `cirros-walkthrough.md`, `kubernetes-deployment.md`, and `measurements.md` are not directly linked from `docs/README.md`. `docs/README.md` is the repository documentation map. |
-| `docs/adr/` | 193 Markdown files = 192 ADRs + index README | 184 accepted, 6 proposed, 2 superseded (`ADR-0161`, `ADR-0171`) | Metadata/index/supersession/link validator exists (`scripts/validate-adr-index.py`). Accepted ADRs are immutable authority; do not bulk-rewrite. |
-| `docs/specs/` | 46 Markdown files + `testlab-api-baseline.json` | Mixed status vocabulary; 2 files lack a `Status:` field (`SPEC-0040`, `SPEC-0043`) | No spec index or spec-level validator equivalent to ADR governance. `TESTLAB_API_BASELINE.md` declares legacy `v0.2.0-alpha.1` normative scope and links `testlab-api-baseline.json`, whose machine-readable contract is consumed by tooling/tests. |
+| `docs/` top-level | 23 Markdown files | Mixed: active guides, summaries, schemas, historical material in place | DOCS.2/DOCS.4/DOCS.6 added direct links from `docs/README.md` for `PROVENANCE.md`, `cirros-walkthrough.md`, `kubernetes-deployment.md`, `measurements.md`, maintainability subdocuments, and architecture records (D10 resolved). `docs/README.md` remains the repository documentation map. |
+| `docs/adr/` | 194 Markdown files = 193 ADRs + index README | 184 accepted, 7 proposed, 2 superseded (`ADR-0161`, `ADR-0171`) | Metadata/index/supersession/link validator exists (`scripts/validate-adr-index.py`) and now rejects contradictory index annotations. Accepted ADRs remain immutable authority; ADR-0170 predecessor metadata residual is recorded as D9 follow-up. |
+| `docs/specs/` | 48 Markdown files (46 `SPEC-*` + `index.md` + `TESTLAB_API_BASELINE.md`) + `testlab-api-baseline.json` | Mixed status vocabulary; 2 files lack a `Status:` field (`SPEC-0040`, `SPEC-0043`) | The non-normative specification collection index exists (`docs/specs/index.md`); no spec-level metadata validator exists and no status was invented. `TESTLAB_API_BASELINE.md` declares legacy `v0.2.0-alpha.1` normative scope and links `testlab-api-baseline.json`, whose machine-readable contract is consumed by tooling/tests. D8 residual follow-up recorded below. |
 | `contracts/` | 38 files (6 Markdown) | Normative public contracts, schemas, execution boundaries | Root contracts are normative by authority class; contract governance is [`docs/contracts/README.md`](../contracts/README.md). |
 | `proto/` | 3 files | Normative protocol definitions | Referenced as public contracts in the authority order. |
 | `compatibility/` + `docs/compatibility/` | Root manifests + 57 files (7 Markdown) in `docs/compatibility/` | Profile/claim registry plus machine-generated compatibility projections | [`compatibility/product-profiles.yaml`](../../compatibility/product-profiles.yaml) is a claim registry; [`openstack-targets.yaml`](../../compatibility/openstack-targets.yaml) pins compatibility targets. `matrix.yaml` has 27 entries and generated capability inventory files are projections. |
 | `docs/architecture/` | 7 files (4 Markdown, 3 SVG) | Non-normative summaries, diagrams, audit snapshots | Explanatory only; summaries must defer to accepted ADR/SPEC/contract. Contains current-vs-target drift (see §2). |
-| `docs/operator/` + `docs/operations/` | 4 Markdown + 2 files (1 Markdown) | Operator guidance and runbooks; profile-specific claims | Current EA guide exists, but adjacent runbook/walkthrough/maintenance pages carry historical or broader-profile language without consistently scoped labels. |
-| `docs/plan/` + `docs/plans/` | 4 + 2 Markdown | Non-normative design and implementation plans | `docs/plan/early-access-roadmap-reset.md` is historical but remains under the active `plan/` directory. |
-| `docs/prompts/` | 35 Markdown files in `p12-iam/`, `p14/`, `p15/` | Active process/implementation prompt sets referenced by the authority map | Process inputs, not public documentation or LLM-export payloads. Must not be included in LLM export bodies. |
+| `docs/operator/` + `docs/operations/` | 4 Markdown + 2 files (1 Markdown) | Operator guidance and runbooks; profile-specific claims | Current EA guide and adjacent runbook/walkthrough/maintenance pages now carry explicit profile/lifecycle/evidence scope banners and governed-claim links (D3/D4/D5 resolved; #433 mechanical claim reconciliation remains separate). |
+| `docs/plan/` + `docs/plans/` | 3 + 2 Markdown | Non-normative design and implementation plans | DOCS.6 archived the historical `early-access-roadmap-reset.md` to `docs/archive/plan/` with provenance (D6 resolved); remaining plans stay active. |
+| `docs/prompts/` | 36 Markdown files (root landing plus `p12-iam/`, `p14/`, `p15/` sets) | Active process/implementation prompt sets referenced by the authority map | Process inputs, not public documentation or LLM-export payloads. Prompt bodies are excluded from static site/search and LLM export bodies; only labeled landing pages are published. |
 | `docs/releases/` | 16 Markdown files | Immutable per-release notes and limitations | No directory index; `v0.4.1-rc.2.md` is qualification-only and explicitly not a customer release. |
-| `docs/evidence/` | 165 files (37 Markdown; also txt/json/log/artifacts) | Immutable run-bound/host/qualification evidence records | Evidence records are not current claim authority and do not by themselves prove current candidate claims. No index; should not be treated as narrative docs or dumped into LLM export. |
-| `docs/archive/` | 84 Markdown files (83 records + provenance index README) | Historical/superseded records with provenance | Indexed by #1360; a few archived paths are still cross-checked by maintenance/validation scripts and must keep stable paths (for example `archive/notes/release-tracker.md`). |
+| `docs/evidence/` | 166 files (38 Markdown; also txt/json/log/artifacts) | Preserved run-bound/host/qualification evidence observations | Evidence records are not current claim authority and do not by themselves prove current candidate claims. No exhaustive directory index; raw evidence is excluded from LLM exports and the evidence boundary is stated in `docs/README.md`; index follow-up tracked under D12. |
+| `docs/archive/` | 85 Markdown files (84 records + provenance index README) | Historical/superseded records with provenance | Indexed by #1360 plus the DOCS.6 roadmap-reset provenance row; a few archived paths are still cross-checked by maintenance/validation scripts and must keep stable paths (for example `archive/notes/release-tracker.md`). |
 | `docs/decisions/` | 3 Markdown files | Governed PP.6 decision records retained outside archive | Indexed by [`docs/decisions/README.md`](../decisions/README.md). |
-| `docs/maintainability/` | 13 files (5 Markdown) | Contributor governance, architecture baselines, test/script classification manifest | README omits `governance.md`; `architecture-baseline.md` is a generated snapshot from an older SHA. Issue #1357 owns the module-size wording conflict. |
-| `docs/roadmap/` | 5 Markdown files | EA traceability and review packages | Linked from authority map; not all linked from `docs/README.md`. |
+| `docs/maintainability/` | 14 files (5 Markdown) | Contributor governance, architecture baselines, test/script classification manifest | README now lists `governance.md` and links from docs map; `architecture-baseline.md` remains a clearly labeled historical generated snapshot. Issue #1357 retains ownership of the module-size wording conflict; no DOCS.6 rewrite of #1357 scope. |
+| `docs/roadmap/` | 5 Markdown files | EA traceability and review packages | Linked from authority map and persona operator/compatibility journeys; not all individually linked from `docs/README.md`. |
 | `docs/status/` | 1 YAML file | Authoritative machine-checked current-state/claim record | [`docs/status/current-state.yaml`](../status/current-state.yaml) records `claim_reconciliation.status: not-executed`; issue #433 owns mechanical claim cross-validation. |
 | `docs/ci/`, `docs/supply-chain/` | 1 Markdown + 1 YAML | CI tooling notes, advisory exceptions | Utility/supporting records, not architecture authority. |
 | `brand/` | 61 files (2 Markdown) | Visual identity assets and README | Assets used by README/docs; licensing attribution must be preserved when published. |
-| `docs/documentation/` (post-baseline DOCS.0 addition) | 4 Markdown files added by DOCS.0 (not part of the 506/474 baseline counts; DOCS.0 branch total 510/478) | Non-normative DOCS planning baseline | Not product authority; not a site section replacement for `docs/README.md`. |
+| `docs/documentation/` | 14 files (13 Markdown plus pinned `requirements-site.txt`) | Non-normative DOCS planning/site/closure records | Not product authority; not a site section replacement for `docs/README.md`. Includes the DOCS.6 acceptance/claim-review record and publication tooling description. |
 
 ### Authority classes used by this audit
 
@@ -106,7 +109,7 @@ not rewrite normative sources, resolve #433/#1357 ownership, or move files.
 | D3 | [`docs/operator/INSTALLATION_AND_HEALTH.md`](../operator/INSTALLATION_AND_HEALTH.md) presents the TestLab `get.o3k.io` one-line path on Ubuntu 24.04/Debian 12 as the supported boundary, while [`TEST_STRATEGY.md`](../TEST_STRATEGY.md) says new qualification uses Debian 13/Ubuntu 24.04, [`INSTALLER.md`](../INSTALLER.md) mixes current EA and historical sections, and [`EARLY_ACCESS.md`](../operator/EARLY_ACCESS.md) is Ubuntu 24.04/PostgreSQL 16 profile-scoped. | DOCS.3 (profile-scoped operator guides, historical labeling/archiving with provenance, no new support claim). |
 | D4 | [`docs/cirros-walkthrough.md`](../cirros-walkthrough.md) presents the `get.o3k.io` one-line installer as the current automator without a historical/qualification warning. | DOCS.3 (label/scope or archive candidate; keep public-API steps accurate for the selected profile). |
 | D5 | [`docs/operations/pp5-host-maintenance.md`](../operations/pp5-host-maintenance.md) calls itself an “accepted operational contract” for `o3k-small-edge-v1` at 1–20 hypervisors, while [`docs/status/current-state.yaml`](../status/current-state.yaml) describes `o3k-small-edge-v1` as a frozen/hardening-target profile with the 1–20 envelope explicitly unproven and EA limited to one to three hosts. | DOCS.3/DOCS.6 (claim-boundary review with #433; clarify operations contract scope without silently amending SPEC-0048/0052). |
-| D6 | [`docs/plan/early-access-roadmap-reset.md`](../plan/early-access-roadmap-reset.md) is historical/superseded by ADR-0191 and SPEC-0052 but sits in the active `docs/plan/` directory; `docs/README.md` labels it historical only in prose. | DOCS.6 lifecycle label or archive-with-provenance; do not break links silently. |
+| D6 | [`docs/plan/early-access-roadmap-reset.md`](../archive/plan/early-access-roadmap-reset.md) (now archived; original path preserved in [`docs/archive/README.md`](../archive/README.md)) is historical/superseded by ADR-0191 and SPEC-0052. | DOCS.6 resolved by archive-with-provenance and updated links; no accepted ADR/SPEC/contract moved. |
 | D7 | [`docs/architecture/p15-0-post-araf-current-state-audit.md`](../architecture/p15-0-post-araf-current-state-audit.md) is a snapshot at an older SHA with stale “no newer protected commits” wording/DRAFT placeholders; [`p15-e2d-gap-register.md`](../architecture/p15-e2d-gap-register.md) statuses exist while current-state claim reconciliation is not executed. | DOCS.2 lifecycle banner/snapshot labeling and source pointers; DOCS.6 claim review. |
 | D8 | Specs have non-uniform `Status:` values (accepted variants, draft, implemented subsets, normative variants), two missing status fields (`SPEC-0040`, `SPEC-0043`), no `docs/specs/README.md`, and no spec index/metadata validator; [`TESTLAB_API_BASELINE.md`](../specs/TESTLAB_API_BASELINE.md) declares legacy `v0.2.0-alpha.1` normative scope and links `testlab-api-baseline.json`, whose machine-readable contract is consumed by tooling/tests. | DOCS.2/DOCS.5 metadata normalization without changing meaning; dedicated follow-up/spec index check in DOCS.6 (do not bulk-edit normative text). |
 | D9 | ADR index annotation for ADR-0170 says “(superseded by accepted ADR-0171)” while [`ADR-0170-namespaced-routed-edge-fabric.md`](../adr/ADR-0170-namespaced-routed-edge-fabric.md) says `Status: Accepted` / `Superseded-by: none`, and [`ADR-0171-addressrealm-encapsulated-edge-fabric.md`](../adr/ADR-0171-addressrealm-encapsulated-edge-fabric.md) says `Supersedes: ADR-0170`. The existing validator passes, so this is an uncaught metadata/index consistency gap. | DOCS.1/DOCS.6 governance fix coordinated with ADR index validator; do not rewrite accepted architecture in DOCS.0. |
@@ -243,3 +246,225 @@ planning constraints, not a new product-governance ADR.
     documentation work. Lifecycle labels, navigation, and generated
     projections come first; any archive/label change preserves old paths or
     provides verified redirects and updates validators/links atomically.
+
+## DOCS.6 convergence and acceptance
+
+Status: non-normative DOCS.6 convergence/closure record for issue
+[#1392](https://github.com/o3kio/o3k/issues/1392). It records the final
+documentation audit refresh, persona journey acceptance, adversarial claim
+review, dead/duplicate reconciliation, residual follow-ups, and same-commit
+release documentation verification. It does not amend any accepted ADR, SPEC,
+contract, compatibility manifest, product profile, or claim record, and it does
+not close epic [#944](https://github.com/o3kio/o3k/issues/944).
+
+### 5.1 Refreshed counts and resolved audit observations
+
+The converged tree contains **528 Markdown files repo-wide and 496 under
+`docs/`** (historical #1360 `9e512f2a`: 503/471; DOCS.0 `dea18048`: 506/474).
+The count was re-measured after the archive relocation and all DOCS.6
+documentation edits; generated projections under `docs/generated/` are
+projections, not source Markdown. Updated observations:
+
+- all previously unlinked top-level docs and maintainability subdocuments are
+  directly linked from [`docs/README.md`](../README.md);
+- [`docs/maintainability/README.md`](../maintainability/README.md) lists
+  `governance.md`; the #1357-owned module-size wording conflict remains
+  untouched;
+- [`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md) now has a concise
+  governance/process pointers section for `CLEAN_IMPLEMENTATION.md` and
+  `PROVENANCE.md`, without making them product or architecture authority;
+- proposed sources (`SPEC-0021`, `SPEC-0022`, `SPEC-0023`, and
+  `contracts/execution-boundaries.md`) now appear in the non-normative
+  proposed-sources section of `docs/NORMATIVE_SOURCES.md` instead of the
+  authority map, preserving their `Status: Proposed` headers and all links;
+- the historical Early Access roadmap-reset plan is archived with provenance
+  rather than remaining in the active plan directory.
+
+### 5.2 Persona journey acceptance
+
+All six journey pages are linked directly from [`docs/README.md`](../README.md),
+[`docs/documentation/site-home.md`](site-home.md), and the static-site home.
+The repository map built-site check now requires all six journey targets and
+its negative self-test `missing-repository-map-journey-target` fails if one is
+removed. Acceptance was executed against the source and real built site using
+`scripts/check-markdown-links.py` and `tests/docs-site.sh` (including
+`scripts/docs/check-site.py` scoped article/row assertions).
+
+| Journey / functional personas | Entry and bounded path (from docs home/README) | Required authority and scope pointers verified | Result |
+|---|---|---|---|
+| [Operate](journeys/operate.md) — operator/admin, deployer/SRE | docs home/README → Operate → profile/release choice, exact-artifact verification, installation/health, diagnostics/capacity, maintenance, backup/recovery boundary, cleanup (journey target reached in 2 clicks; each task in ≤3) | Product profiles, current state, ADR-0191/0196, SPEC-0052, Early Access/installation/diagnostics/PP.5 runbooks, installer anchors, explicit profile/lifecycle/evidence scope and unsupported boundaries | Pass |
+| [Use O3K](journeys/use-o3k.md) — tenant/cloud user, API/Terraform/OpenStack compatibility user | docs home/README → Use O3K → authenticate, catalog/advertised-profile check, public API/Terraform/OpenStack workflow, cleanup, unsupported boundaries (2 clicks; contract-review fallback via Review authority in ≤3) | Compatibility README/matrix/manifests, IaC contract, product profiles/current state, SPEC-0023/0032/0052, Early Access/CirrOS anchors, scope banner and no-credential rule | Pass |
+| [Contribute](journeys/contribute.md) — contributor | docs home/README → Contribute → mandatory reading/authority order → ADR/spec/contract/test/check workflow → local TestLab/SQLite versus EA/PostgreSQL boundary (2–3 clicks) | `AGENTS.md`, `NORMATIVE_SOURCES.md`, clean implementation/provenance, test strategy, ADR/spec indexes, classification, governance | Pass |
+| [Build a service](journeys/build-service.md) — service developer | docs home/README → Build a service → Cloud Kernel reuse invariants/concept → accepted/governed kernel ADRs, contracts and specs → separated proposed/status-unconfirmed sources → local loop (2–3 clicks) | ADR-0160/0165/0166/0167, accepted/proposed/status-unconfirmed separation per row, SPEC-0021/0043 labels, products/current state, audit follow-up anchor | Pass |
+| [Review authority](journeys/review.md) — architect/security reviewer, compatibility contract-review fallback | docs home/README → Review authority → subject ownership/ADR/spec index → owning ADR/SPEC/contract → governed profile/current state → evidence boundary (2–3 clicks) | `NORMATIVE_SOURCES.md`, ADR and specification indexes, contract governance, profiles/current state, concepts orientation, historical snapshot labels | Pass |
+| [Agent / LLM](journeys/agent.md) — LLM/coding agent | docs home/README or `/llms.txt` → Agent / LLM → canonical `AGENTS.md`/`NORMATIVE_SOURCES.md` → owning source/required checks; generated exports carry canonical pointers (2–3 clicks) | `AGENTS.md`, `NORMATIVE_SOURCES.md`, explanatory `LLM_DEVELOPMENT.md` deference, required checks, prompt/export boundary, generated-projection warning | Pass |
+
+Checked anchors include
+`audit.md#docs6-convergence-and-acceptance`,
+`README.md#known-documentation-follow-ups`,
+`EARLY_ACCESS.md#release-status-and-installation`,
+`EARLY_ACCESS.md#first-vm-networking-and-storage`,
+`EARLY_ACCESS.md#workload-data-and-clean-rebuild`,
+`INSTALLER.md#shared-port-catalog-and-client-endpoint-overrides`,
+`INSTALLER.md#upgrade-and-rollback`,
+`INSTALLER.md#backup-and-recovery-boundary`,
+`INSTALLER.md#uninstall-reset-purge`,
+`site.md#docs5-generated-exports-and-staging-hook`, and
+`site.md#same-commit-release-documentation-verification`. Source link/anchor
+checking and built-site link/anchor checking cover every local link and
+fragment on the final tree; no dead end or duplicate authority page was found.
+
+### 5.3 Adversarial claim review
+
+Scope: public repository docs, the six journeys, site home/navigation/docs
+site pages, and generated projections (`docs/generated/docs-index.json`,
+`llms.txt`, `llms-full.txt`) were compared adversarially against
+[`compatibility/product-profiles.yaml`](../../compatibility/product-profiles.yaml),
+[`docs/status/current-state.yaml`](../status/current-state.yaml),
+[`compatibility/openstack-targets.yaml`](../../compatibility/openstack-targets.yaml),
+[`docs/compatibility/matrix.yaml`](../compatibility/matrix.yaml),
+[`docs/compatibility/README.md`](../compatibility/README.md), current release
+notes (especially [`v0.4.1-rc.2.md`](../releases/v0.4.1-rc.2.md)), ADR-0191/
+ADR-0196/SPEC-0052, and the historical/qualification source labels.
+
+Result: no unresolved public-doc claim contradiction or hidden overclaim was
+found on the final tree. Governed claim records and accepted authority records
+were not edited. Specifically:
+
+- `o3k-early-access-v1` / `v0.4.1-rc.2` is consistently labeled a
+  qualification-only candidate with no supported public release and customer
+  deployment prohibited; historical TestLab/`v0.2.0`/`v0.4.0-rc.5`/Debian 12
+  and `get.o3k.io` material is labeled historical/test-use only;
+- `o3k-small-edge-v1` remains a frozen/hardening target; its unproven 1–20
+  hypervisor envelope is not promoted to support, and Early Access remains one
+  to three hypervisors with one active controller;
+- no HA, automatic evacuation, live migration, general disaster recovery,
+  PostgreSQL restore/activation, Kubernetes HA, enterprise SLA, broad
+  OpenStack parity, or fixed ~50 MB footprint claim is promoted; E2D-18
+  remains `PARTIAL` in the governed record;
+- PP.6 (#975) and owner-directed Early Access (#1241) material is presented
+  only as conditioned guidance where accepted and evidenced; #944 remains the
+  sole documentation-system authority;
+- generated exports are explicit non-authority projections with canonical
+  `AGENTS.md`/`NORMATIVE_SOURCES.md` pointers, controller `type`/`audience`
+  metadata, no `audience_type` alias, no prompt bodies/CoT/secrets/raw
+  evidence, and no proposed-source promotion;
+- the only stale explanatory claim found during review was in
+  [`docs/kubernetes-deployment.md`](../kubernetes-deployment.md), which still
+  showed the older `0.4.0-rc.5` image/application version and P6/P7 HA-deferral
+  wording. DOCS.6 aligned it to the current `0.4.1-rc.2` workspace/chart
+  version and stated the ADR-0167 single-controller/no-HA-claim boundary
+  without changing deployment code;
+- [`docs/INSTALLER.md`](../INSTALLER.md) historical sections were retained in
+  place with explicit historical labels to preserve existing anchors and links
+  rather than silently moving them; the stale "DOCS.6 candidates" wording was
+  updated to record that retention decision;
+- [`docs/archive/README.md`](../archive/README.md) now distinguishes
+  `docs/evidence/` as preserved historical observations rather than normative/
+  governing authority, and `docs/README.md` states the same evidence boundary;
+- `claim_reconciliation.status` remains `not-executed` in governed state. This
+  audit records only a documentation-scoped claim review; mechanical claim
+  reconciliation remains owned by issue [#433](https://github.com/o3kio/o3k/issues/433).
+
+### 5.4 Dead/duplicate reconciliation
+
+- Archived `docs/plan/early-access-roadmap-reset.md` to
+  [`docs/archive/plan/early-access-roadmap-reset.md`](../archive/plan/early-access-roadmap-reset.md)
+  with a provenance row in [`docs/archive/README.md`](../archive/README.md),
+  and updated its references in `docs/README.md` and regenerated exports. No
+  accepted ADR/SPEC/contract was moved and no cross-checked archive path was
+  altered.
+- Historical installer, installation/health, CirrOS, PP.5 maintenance, and
+  P15 snapshot material remains in place with accurate scope/lifecycle labels
+  and authority links rather than creating duplicate replacement pages.
+- No exact duplicate top-level Markdown titles were found. Overlapping
+  summaries/guides continue to defer to the same authority pointers; no
+  competing truth page was introduced.
+- The archive provenance index and existing #1360 Markdown link checker,
+  test/script classification, and ADR validator were reused/extended rather
+  than duplicated.
+
+### 5.5 Finding dispositions (D1–D14)
+
+| ID | DOCS.6 disposition / owner |
+|---|---|
+| D1 | Resolved by DOCS.2 current-vs-target labeling and authority links in the Cloud OS summary; no accepted authority edited. |
+| D2 | Open and explicitly owned by issue [#433](https://github.com/o3kio/o3k/issues/433) mechanical claim reconciliation; docs state governed claim state only and do not compete with it. |
+| D3 | Resolved by explicit profile/lifecycle/evidence scope banners in installer, installation/health, diagnostics, and Early Access guides; no new support claim. |
+| D4 | Resolved by explicit historical/qualification scope and selected-profile boundary in the CirrOS walkthrough; public-API steps remain reference material, not a support claim. |
+| D5 | Resolved by PP.5 maintenance scope boundary labeling `o3k-small-edge-v1` as frozen/hardening target and disclaiming the 1–20 envelope/HA; #433 retains claim reconciliation. |
+| D6 | Resolved by archive move with provenance and updated links; original path recorded in the archive index. |
+| D7 | Resolved by historical snapshot labels and authority pointers; #433 retains claim reconciliation. |
+| D8 | Partially resolved: specification collection index exists and records `SPEC-0040`/`SPEC-0043` as undeclared without inventing status. Declaring their status, normalizing mixed status vocabulary, and adding a spec metadata validator remain residual specification-governance follow-ups owned by specification owners/reviewers, tracked from [#944](https://github.com/o3kio/o3k/issues/944); no normative spec text was bulk-edited. |
+| D9 | Index/validator fixed: `docs/adr/README.md` mirrors ADR-0170 declared metadata and records the predecessor discrepancy; `scripts/validate-adr-index.py` rejects contradictory lifecycle/supersession annotations with negative regression coverage in `tests/adr-governance.sh`. Correcting accepted ADR-0170 metadata (without rewriting accepted substance/history) remains a residual ADR-governance follow-up owned by architecture/ADR maintainers and tracked from [#944](https://github.com/o3kio/o3k/issues/944). |
+| D10 | Resolved: `NORMATIVE_SOURCES.md` governance/process pointers for clean implementation/provenance and proposed-source placement; `docs/README.md` direct links restored. #1355 contention was respected; no governed claim or accepted source changed. |
+| D11 | Resolved where DOCS.6 owns it: maintainability README lists `governance.md`, docs map links subdocuments, snapshot is labeled historical. The module-size wording conflict remains owned by issue [#1357](https://github.com/o3kio/o3k/issues/1357) and was not rewritten. |
+| D12 | Partially resolved: archive/README and docs/README state the evidence boundary (preserved observations, never current claim authority), and LLM exports exclude raw evidence/allowlist bodies. An exhaustive evidence index remains a bounded documentation follow-up owned by documentation maintainers and tracked from [#944](https://github.com/o3kio/o3k/issues/944); no raw evidence was added to exports. |
+| D13 | Resolved: `AGENTS.md` remains canonical, `LLM_DEVELOPMENT.md` explicitly defers, and both pointers are exported. |
+| D14 | Preserved: cross-checked archive paths remain stable; the new archive move updated its links/provenance atomically and was checked by source/built links and repository validation. |
+
+Related ownership boundaries were preserved: #1264 shared EA/installer docs
+were only minimally relabeled where required for the DOCS.6 retention
+decision, #1355 proposed-metrics/NORMATIVE_SOURCES scope was not reopened,
+#1356 store parity was untouched, #1357 maintainability wording conflict was
+not rewritten, and #1268 rebuild-contract scope was untouched.
+
+### 5.6 Same-commit release documentation verification
+
+DOCS.6 adds [`scripts/docs/verify-release-docs.py`](../../scripts/docs/verify-release-docs.py)
+(reusing `generate-exports.py --check`, `check-markdown-links.py --root`,
+`check-site.py --self-test`, and `tests/docs-site.sh`) with exact `HEAD` /
+`--source-commit` checking and deterministic record emission. It is wired into
+`.github/workflows/release.yml` after tag/source identity verification and
+before build/publish, and `packaging/release-gate.sh` now requires
+`--documentation`, rejects missing/malformed/failed/reused/mismatched records,
+and binds the compact `documentation` record into `release-evidence.json`.
+`tests/release-gate.sh` covers positive and negative cases. The record
+includes `site_deployed: false`, adds no release asset, and makes no deployed
+site/release claim. Details are documented in
+[`docs/RELEASE.md`](../RELEASE.md#release-documentation-verification),
+[`docs/release-evidence-schema.md`](../release-evidence-schema.md), and
+[`docs/documentation/site.md`](site.md#same-commit-release-documentation-verification).
+
+### 5.7 Executed validation evidence
+
+Executed on the converged DOCS.6 source tree (and repeated after regenerating
+exports before commit):
+
+- `python3 scripts/docs/generate-exports.py --self-test` and
+  `/tmp/o3k-docs-venv/bin/python scripts/docs/generate-exports.py --check`
+  (fresh committed `docs/generated/`; no stale/forbidden content, no prompts/
+  CoT/secrets/raw evidence, no proposed promotion);
+- `/tmp/o3k-docs-venv/bin/python scripts/docs/check-site.py --self-test`
+  (including `missing-repository-map-journey-target`);
+- `O3K_DOCS_PYTHON=/tmp/o3k-docs-venv/bin/python bash tests/docs-site.sh`
+  (two clean deterministic offline builds, source/built links and anchors,
+  a11y/search/generated-export checks, prompt exclusion, negative fixtures);
+- `/tmp/o3k-docs-venv/bin/python scripts/check-markdown-links.py --self-test`
+  and live check;
+- `python3 scripts/check-test-script-classification.py --self-test` and live
+  check (new helper classified/wired);
+- `python3 scripts/validate-adr-index.py --root .`,
+  `python3 scripts/validate-profile-state.py`, and
+  `bash tests/adr-governance.sh` (including D9 contradictory-annotation
+  regression);
+- `bash tests/ci-workflow.sh`, `bash tests/release-gate.sh`,
+  `bash tests/release-claims.sh`, `bash tests/operational-outcomes.sh`, plus
+  release workflow/signing/installer contract tests affected by the
+  `release.yml` documentation step;
+- `cargo fmt --all -- --check` and
+  `cargo clippy --workspace --all-targets --all-features -- -D warnings`
+  passed; `cargo test --workspace --all-features` built and ran on the final
+  tree with 517 passed, 8 ignored, and 3 failures in untouched root-uid-0
+  owner/group posture tests under `bins/o3k` (`backup_data_dir` and
+  `backup_trust`). DOCS.6 changes no Rust code; these environment-specific
+  failures require re-running the workspace tests as a normal non-root user/CI
+  environment and are not represented as passing here.
+
+Residual follow-ups remain explicit above (D8 specification status/metadata
+validator, D9 accepted ADR metadata correction, D12 exhaustive evidence index,
+#433 mechanical claim reconciliation, and untouched #1264/#1355/#1356/#1357/
+#1268 ownership boundaries). With the applicable checks above passing—and the
+root-uid-0 workspace-test caveat explicitly noted rather than hidden—DOCS.6
+proposes epic [#944](https://github.com/o3kio/o3k/issues/944) closure for
+maintainer/epic review; it does not close it.

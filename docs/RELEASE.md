@@ -32,6 +32,43 @@ an SPDX 2.3 SBOM, a manifest, and `SHA256SUMS`. The SBOM
 and manifest record the source commit and workflow name; local path sources are
 represented as `NOASSERTION` so private filesystem paths are not published.
 
+## Release documentation verification
+
+The protected release workflow verifies the repository documentation against
+the exact release source commit before building or publishing artifacts.
+After the tag/source-identity check, it installs the pinned hashed site
+requirements into an isolated environment and runs:
+
+```bash
+"$venv/bin/python" scripts/docs/verify-release-docs.py \
+  --python "$venv/bin/python" \
+  --source-commit "$RELEASE_SHA" \
+  --output target/release-documentation-verification.json
+```
+
+`verify-release-docs.py` resolves the checkout `HEAD`, requires any supplied
+`--source-commit` to match that exact commit (the release workflow always
+supplies `RELEASE_SHA`; a malformed or different value fails closed), and reuses
+the existing checks:
+`scripts/docs/generate-exports.py --check`,
+`scripts/check-markdown-links.py --root <root>`,
+`scripts/docs/check-site.py --self-test`, and `bash tests/docs-site.sh`. It
+writes a deterministic JSON record with
+`artifact_type: "release-documentation-verification"`, `schema_version: 1`, the
+exact `source_commit`, fixed check statuses, `status` (`passed` only when all
+four checks pass), and `site_deployed: false`. No timestamp, host path, or
+console output is recorded. The record is local release evidence; it is not
+uploaded as a new release asset, and this step neither deploys nor claims a
+published documentation site.
+
+`packaging/release-gate.sh` requires this record through `--documentation`
+(see [Release evidence schema](release-evidence-schema.md)). Missing,
+malformed, failed, reused, or source-commit-mismatched documentation
+verification blocks gate readiness, and the compact `documentation` record is
+bound into `release-evidence.json` for the exact source commit. This check
+proves documentation consistency at that commit; it does not make a deployed
+site, release qualification, or support claim.
+
 ## Build baseline
 
 Release binaries are built on the **Debian 12 (bookworm, glibc 2.36) baseline**
@@ -198,10 +235,12 @@ self-digest.
 The libvirt alpha also requires `packaging/release-gate.sh` to report
 `status: ready` from real E2E, recovery, clean Ubuntu/Debian installation,
 and benchmark artifacts. The invocation must supply `--source-commit`,
-`--candidate-evidence-manifest`, and `--human-review`; the manifest must be
-generated for the exact candidate and bind every machine artifact to the
-candidate binaries and bundle. The latter is checked with
-`validate-human-review.sh --require-approved` and its `reviewed_commit` must
-match the source commit. Missing, skipped, stale, or unapproved evidence
+`--candidate-evidence-manifest`, `--human-review`, and `--documentation`; the
+manifest must be generated for the exact candidate and bind every machine
+artifact to the candidate binaries and bundle. The human review is checked
+with `validate-human-review.sh --require-approved` and its `reviewed_commit`
+must match the source commit. The documentation record must report
+`status: passed` with all required checks passed and the same `source_commit`
+and `site_deployed: false`; missing, failed, reused, or mismatched evidence
 blocks the gate. This check records a requirement; it does not create or
-authenticate a human review.
+authenticate a human review or deploy a documentation site.

@@ -15,10 +15,11 @@ the DOCS.0 audit discoverable without creating another top-level hierarchy.
 
 ## Contents
 
-- [DOCS.0 audit and target information architecture](audit.md) — inventory and
+- [DOCS.0 audit and DOCS.6 convergence record](audit.md) — inventory and
   classification of current documentation sources, contradictions/duplicates/
-  drift/gaps, target persona navigation, LLM-surface rules, and binding
-  projection/authority rules.
+  drift/gaps and final dispositions, target persona navigation, DOCS.6 persona
+  acceptance and adversarial claim review, LLM-surface rules, release
+  documentation verification, and binding projection/authority rules.
 - [Documentation framework decision](framework-decision.md) — bounded
   comparison of Docusaurus, MkDocs Material, and mdBook against issue #944
   criteria, with the selected framework and implementation constraints.
@@ -33,15 +34,19 @@ the DOCS.0 audit discoverable without creating another top-level hierarchy.
 
 ## Status and boundaries
 
-- **Status:** DOCS.0 baseline ready for review/merge. The framework decision
-  selects MkDocs Material for DOCS.1 implementation; no site, dependency, or
-  CI behavior is implemented by DOCS.0.
-- **Base:** `feat/944-docs-system-baseline`, rebased onto main at `dea18048`
-  (including merged #1360 archive/map/link-classification work, #1355, #1384,
-  and #1394). Audit inventory counts and observations use `dea18048` as the
-  refreshed baseline (506 Markdown files repo-wide and 474 under `docs/`); the
-  DOCS.0 branch totals 510/478 after adding the four planning files. Refresh
-  them again at DOCS.6 if later docs branches merge first.
+- **Status:** DOCS.0 baseline delivered; DOCS.1–DOCS.5 implemented the site,
+  journeys, labels, and generated exports; DOCS.6 ([#1392](https://github.com/o3kio/o3k/issues/1392))
+  records final convergence, persona acceptance, adversarial claim review,
+  residual follow-ups, and same-commit release documentation verification.
+  Epic [#944](https://github.com/o3kio/o3k/issues/944) closure is proposed for
+  maintainer/epic review after protected checks; it is not closed by this
+  documentation change.
+- **Base:** DOCS.0 baseline `dea18048` had 506 Markdown files repo-wide and 474
+  under `docs/` (the original #1360 snapshot at `9e512f2a` had 503/471). The
+  final DOCS.6 refresh measures **528 Markdown files repo-wide and 496 under
+  `docs/`** on the converged source tree, including the archive relocation of
+  the roadmap-reset plan. The historical baseline observations remain in the
+  audit with their DOCS.6 dispositions.
 - **Already delivered by #1360 (do not duplicate):**
   - historical relocation and provenance index in
     [`docs/archive/README.md`](../archive/README.md);
@@ -56,12 +61,16 @@ the DOCS.0 audit discoverable without creating another top-level hierarchy.
   framework dependency or site, generate `llms.txt` or `docs-index.json`, or
   modify CI. DOCS.0 created only the six planning child issues listed above
   and updated epic #944; implementation happened in the later child issues.
-- **Current implementation status:** DOCS.1–DOCS.5 now provide the checked
-  static site and deterministic generated exports described in
-  [Documentation site scaffold and checks](site.md#docs5-generated-exports-and-staging-hook).
+- **Current implementation status:** DOCS.1–DOCS.5 provide the checked static
+  site and deterministic generated exports described in
+  [Documentation site scaffold and checks](site.md#docs5-generated-exports-and-staging-hook),
+  and DOCS.6 adds final convergence/claim-review records and same-commit
+  release documentation verification described in
+  [same-commit release documentation verification](site.md#same-commit-release-documentation-verification).
   The reviewed projection is committed under `docs/generated/` and regenerated
   after metadata or allowlist changes with
   `python3 scripts/docs/generate-exports.py --output-dir docs/generated`, then
-  verified with `python3 scripts/docs/generate-exports.py --check`. DOCS.6
-  convergence remains future work; the historical DOCS.0 scope bullets above
-  are not current absence claims.
+  verified with `python3 scripts/docs/generate-exports.py --check`. Residual
+  specification/ADR metadata and evidence-index follow-ups are recorded in the
+  [DOCS.6 audit](audit.md#docs6-convergence-and-acceptance); the historical
+  DOCS.0 scope bullets above are not current absence claims.

@@ -159,7 +159,7 @@
       "lifecycle": "current",
       "profile": "all repository work; not a product profile",
       "provenance": {
-        "authority_map_listing": "not-listed",
+        "authority_map_listing": "listed",
         "classification_basis": "manifest-explicit",
         "metadata_source": "exports-manifest",
         "source_kind": "markdown",
@@ -361,7 +361,7 @@
       "lifecycle": "current",
       "profile": "all repository work; metadata only, never credentials or private data",
       "provenance": {
-        "authority_map_listing": "not-listed",
+        "authority_map_listing": "listed",
         "classification_basis": "manifest-explicit",
         "metadata_source": "exports-manifest",
         "source_kind": "markdown",

@@ -118,9 +118,26 @@ summary["raw_sha256"] = hashlib.sha256(json.dumps(raw, sort_keys=True, separator
 summary_path.write_text(json.dumps(summary), encoding="utf-8")
 manifest["artifacts"]["benchmark"]["artifact_sha256"] = hashlib.sha256(summary_path.read_bytes()).hexdigest()
 (root / "candidate-evidence-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+documentation = {
+    "artifact_type": "release-documentation-verification",
+    "schema_version": 1,
+    "source_commit": source,
+    "status": "passed",
+    "site_deployed": False,
+    "checks": {
+        "generated_exports": "passed",
+        "markdown_links": "passed",
+        "site_self_test": "passed",
+        "documentation_site": "passed",
+    },
+}
+(root / "documentation.json").write_text(
+    json.dumps(documentation, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+)
 PY
 
 HUMAN_REVIEW="${ARTIFACT_DIR}/human-review.json"
+DOCUMENTATION="${ARTIFACT_DIR}/documentation.json"
 OUTPUT="${ARTIFACT_DIR}/valid-release.json"
 
 # The remediation work starts from the permanently rejected historical
@@ -137,6 +154,7 @@ if [[ "${SOURCE_COMMIT}" == "952dcf9c4a1ae958996e4ae9444763e5524eddc5" ]]; then
         --benchmark "${ARTIFACT_DIR}/benchmark.json" \
         --benchmark-raw "${ARTIFACT_DIR}/benchmark-raw.json" \
         --human-review "${HUMAN_REVIEW}" \
+        --documentation "${DOCUMENTATION}" \
         --source-commit "${SOURCE_COMMIT}" \
         --candidate-evidence-manifest "${ARTIFACT_DIR}/candidate-evidence-manifest.json" \
         --output "${OUTPUT}"; then
@@ -156,10 +174,13 @@ bash "${ROOT_DIR}/packaging/release-gate.sh" \
     --benchmark "${ARTIFACT_DIR}/benchmark.json" \
     --benchmark-raw "${ARTIFACT_DIR}/benchmark-raw.json" \
     --human-review "${HUMAN_REVIEW}" \
+    --documentation "${DOCUMENTATION}" \
     --source-commit "${SOURCE_COMMIT}" \
     --candidate-evidence-manifest "${ARTIFACT_DIR}/candidate-evidence-manifest.json" \
     --output "${OUTPUT}"
 grep -q '"status": "ready"' "${OUTPUT}"
+grep -q '"documentation"' "${OUTPUT}"
+grep -q '"site_deployed": false' "${OUTPUT}"
 EXPECTED_RELEASE="v$(sed -n 's/^version = "\([^"]*\)"$/\1/p' "${ROOT_DIR}/Cargo.toml" | head -1)"
 EXPECTED_INSTALLER_PIN="$(sed -n 's/^O3K_INSTALLER_VERSION="\([^"]*\)"$/\1/p' "${ROOT_DIR}/packaging/get-o3k.sh")"
 [[ "${EXPECTED_INSTALLER_PIN}" == "${EXPECTED_RELEASE}" ]]
@@ -183,6 +204,7 @@ if bash "${MALFORMED_ROOT}/packaging/release-gate.sh" \
     --benchmark "${ARTIFACT_DIR}/benchmark.json" \
     --benchmark-raw "${ARTIFACT_DIR}/benchmark-raw.json" \
     --human-review "${HUMAN_REVIEW}" \
+    --documentation "${DOCUMENTATION}" \
     --source-commit "${SOURCE_COMMIT}" \
     --candidate-evidence-manifest "${ARTIFACT_DIR}/candidate-evidence-manifest.json" \
     --output "${ARTIFACT_DIR}/malformed-workspace-release.json"; then
@@ -208,6 +230,7 @@ if bash "${ROOT_DIR}/packaging/release-gate.sh" \
     --recovery "${ARTIFACT_DIR}/recovery.json" \
     --benchmark "${ARTIFACT_DIR}/benchmark.json" \
     --benchmark-raw "${ARTIFACT_DIR}/benchmark-raw.json" \
+    --documentation "${DOCUMENTATION}" \
     --source-commit "${SOURCE_COMMIT}" \
     --candidate-evidence-manifest "${ARTIFACT_DIR}/candidate-evidence-manifest.json" \
     --output "${ARTIFACT_DIR}/missing-human-review.json"; then
@@ -223,6 +246,7 @@ if bash "${ROOT_DIR}/packaging/release-gate.sh" \
     --recovery "${ARTIFACT_DIR}/recovery.json" \
     --benchmark-raw "${ARTIFACT_DIR}/benchmark-raw.json" \
     --human-review "${HUMAN_REVIEW}" \
+    --documentation "${DOCUMENTATION}" \
     --source-commit "${SOURCE_COMMIT}" \
     --candidate-evidence-manifest "${ARTIFACT_DIR}/candidate-evidence-manifest.json" \
     --output "${ARTIFACT_DIR}/missing-benchmark.json"; then
@@ -239,9 +263,61 @@ GATE_ARGS=(
     --benchmark "${ARTIFACT_DIR}/benchmark.json"
     --benchmark-raw "${ARTIFACT_DIR}/benchmark-raw.json"
     --human-review "${HUMAN_REVIEW}"
+    --documentation "${DOCUMENTATION}"
     --source-commit "${SOURCE_COMMIT}"
     --candidate-evidence-manifest "${ARTIFACT_DIR}/candidate-evidence-manifest.json"
 )
+
+if bash "${ROOT_DIR}/packaging/release-gate.sh" \
+    --e2e "${ARTIFACT_DIR}/e2e.json" \
+    --install-ubuntu "${ARTIFACT_DIR}/ubuntu.json" \
+    --install-debian "${ARTIFACT_DIR}/debian.json" \
+    --recovery "${ARTIFACT_DIR}/recovery.json" \
+    --benchmark "${ARTIFACT_DIR}/benchmark.json" \
+    --benchmark-raw "${ARTIFACT_DIR}/benchmark-raw.json" \
+    --human-review "${HUMAN_REVIEW}" \
+    --source-commit "${SOURCE_COMMIT}" \
+    --candidate-evidence-manifest "${ARTIFACT_DIR}/candidate-evidence-manifest.json" \
+    --output "${ARTIFACT_DIR}/missing-documentation.json"; then
+    echo "release gate accepted missing documentation verification" >&2
+    exit 1
+fi
+grep -q 'documentation: artifact path was not supplied' \
+    "${ARTIFACT_DIR}/missing-documentation.json"
+
+cp "${DOCUMENTATION}" "${ARTIFACT_DIR}/documentation-failed.json"
+python3 - "${ARTIFACT_DIR}/documentation-failed.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+value = json.loads(open(path, encoding="utf-8").read())
+value["status"] = "failed"
+open(path, "w", encoding="utf-8").write(json.dumps(value))
+PY
+if bash "${ROOT_DIR}/packaging/release-gate.sh" "${GATE_ARGS[@]}" \
+    --documentation "${ARTIFACT_DIR}/documentation-failed.json" \
+    --output "${ARTIFACT_DIR}/failed-documentation.json"; then
+    echo "release gate accepted failed documentation verification" >&2
+    exit 1
+fi
+grep -q "documentation: status must be 'passed'" \
+    "${ARTIFACT_DIR}/failed-documentation.json"
+
+cp "${DOCUMENTATION}" "${ARTIFACT_DIR}/documentation-mismatched-commit.json"
+python3 - "${ARTIFACT_DIR}/documentation-mismatched-commit.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+value = json.loads(open(path, encoding="utf-8").read())
+value["source_commit"] = "fedcba9876543210fedcba9876543210fedcba98"
+open(path, "w", encoding="utf-8").write(json.dumps(value))
+PY
+if bash "${ROOT_DIR}/packaging/release-gate.sh" "${GATE_ARGS[@]}" \
+    --documentation "${ARTIFACT_DIR}/documentation-mismatched-commit.json" \
+    --output "${ARTIFACT_DIR}/mismatched-documentation.json"; then
+    echo "release gate accepted documentation verification for a different commit" >&2
+    exit 1
+fi
+grep -q 'documentation: source_commit must match source_commit' \
+    "${ARTIFACT_DIR}/mismatched-documentation.json"
 
 # Provenance regressions: a structurally valid artifact with missing or stale
 # binding must never become ready merely because human review is present.
@@ -376,6 +452,7 @@ if bash "${ROOT_DIR}/packaging/release-gate.sh" \
     --benchmark "${ARTIFACT_DIR}/benchmark.json" \
     --benchmark-raw "${ARTIFACT_DIR}/benchmark-raw.json" \
     --human-review "${HUMAN_REVIEW}" \
+    --documentation "${DOCUMENTATION}" \
     --source-commit "${SOURCE_COMMIT}" \
     --candidate-evidence-manifest "${ARTIFACT_DIR}/candidate-evidence-manifest.json" \
     --output "${ARTIFACT_DIR}/missing-recovery-evidence.json"; then

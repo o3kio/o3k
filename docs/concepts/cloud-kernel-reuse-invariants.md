@@ -56,10 +56,11 @@ Status note: [SPEC-0021](../specs/SPEC-0021-cross-service-workflows-and-compensa
 and [`execution-boundaries.md`](../../contracts/execution-boundaries.md) declare
 `Status: Proposed`; this concept page does not present them as accepted. The
 [Build a service journey](../documentation/journeys/build-service.md) separates
-accepted/governed sources from proposed/status-unconfirmed sources, and the
-pre-existing [authority-map/status-header inconsistency](../README.md#known-documentation-follow-ups)
-is recorded there as a DOCS.6 follow-up without changing
-[`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md).
+accepted/governed sources from proposed/status-unconfirmed sources. DOCS.6 moved
+these proposed sources into the non-normative proposed-sources section of
+[`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md) without changing their
+status headers; see the [documentation map follow-ups](../README.md#known-documentation-follow-ups)
+and the [DOCS.6 audit record](../documentation/audit.md#docs6-convergence-and-acceptance).
 
 ## Current versus target
 

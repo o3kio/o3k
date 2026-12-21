@@ -15,15 +15,16 @@
     - related_contracts: contracts/execution-boundaries.md, contracts/iac-openstack-profile-v1.yaml
     - profile: all profiles; governed claims remain compatibility/product-profiles.yaml and docs/status/current-state.yaml
 
-!!! note "DOCS.1/DOCS.2 bounded journey"
+!!! note "Bounded journey — status-labeled sources own every claim"
     This is a bounded navigation landing page for the Reviewer / architect /
     security reviewer journey and the contract-review fallback for
     API/Terraform/OpenStack compatibility users. The DOCS.2 concepts and
     architecture orientation is available at the
     [concepts and architecture journey](../../concepts/README.md); final
-    documentation convergence belongs to DOCS.6
-    ([#1392](https://github.com/o3kio/o3k/issues/1392)). This page routes to
-    existing sources and invents no claim.
+    documentation convergence, scoped claim review, and residual follow-ups
+    are recorded in the non-normative
+    [DOCS.6 audit record](../audit.md#docs6-convergence-and-acceptance). This
+    page routes to existing sources and invents no claim.
 
 ## Persona
 

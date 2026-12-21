@@ -117,4 +117,15 @@ if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/d
     exit 1
 fi
 
+# 7. Test index lifecycle/supersession annotation mismatch fails (DOCS.6 D9 regression)
+cp "${temp_dir}/docs/adr/README.md" "${temp_dir}/docs/adr/README.md.valid"
+cat <<'EOF' >> "${temp_dir}/docs/adr/README.md"
+- [ADR-0001](ADR-0001-test-one.md) (superseded by accepted ADR-0002)
+EOF
+if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null 2>&1; then
+    echo "ERROR: Validator accepted ADR index annotation contradicting metadata" >&2
+    exit 1
+fi
+mv "${temp_dir}/docs/adr/README.md.valid" "${temp_dir}/docs/adr/README.md"
+
 echo "All ADR governance, architecture-boundary, and negative validation checks passed successfully!"

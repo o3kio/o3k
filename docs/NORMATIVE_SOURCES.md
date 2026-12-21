@@ -22,12 +22,20 @@ product rules. Summaries explain these decisions but do not override them.
 | Owner-accepted authenticated remote EA compute enrollment and installation-scoped agent identity | `docs/adr/ADR-0194-authenticated-remote-ea-host-enrollment.md` and `contracts/openapi/remote-enrollment.yaml`, as amended by ADR-0196; protected acceptance, required CI, and SPEC-0052 evidence remain activation gates | `docs/INSTALLER.md`, `docs/specs/SPEC-0052-early-access-profile-and-acceptance.md` |
 | C1 recovery-qualified installation trust | `docs/adr/ADR-0189-pp6-control-plane-backup-and-restore.md`, `docs/specs/SPEC-0050-pp6-control-plane-backup-restore.md` (recovery-qualified profile only; EA separation per ADR-0191/SPEC-0052) | PP.6 summaries and recovery operator docs |
 | Service topology, persistence authority, process/crate extraction | `docs/adr/ADR-0160-service-topology-and-execution-boundaries.md`, `docs/specs/SPEC-0025-rust-rewrite-and-architecture-convergence.md`, and `contracts/core-architecture-boundaries.toml` | `README.md`, `docs/ARCHITECTURE.md` |
-| Cross-service workflows and compensation | `docs/specs/SPEC-0021-cross-service-workflows-and-compensation.md` | `docs/ARCHITECTURE.md`, `docs/TEST_STRATEGY.md` |
-| OpenStack compatibility and evidence gates | `docs/specs/SPEC-0022-service-api-baseline-and-evidence-gates.md` | `README.md`, `docs/ROADMAP.md` |
-| External OpenStack service-under-test profile | `docs/specs/SPEC-0023-external-cinder-service-under-test.md` | `README.md`, `docs/ARCHITECTURE.md`, `docs/PROJECT_CHARTER.md`, `docs/ROADMAP.md` |
 | Federated OIDC identity ingress, external subject binding, scope exchange and browser/BFF boundary | `docs/adr/ADR-0179-o3k-federated-identity-ingress.md` and `docs/specs/SPEC-0036-federated-identity-ingress-v1.md` | `docs/plan/p12-iam-production-federation-plan.md`, `docs/prompts/p12-iam/README.md` |
-| Execution authority and protocol invariants | `contracts/execution-boundaries.md` | `docs/ARCHITECTURE.md`, `AGENTS.md` |
 | Native persistent Volume/Attachment/Snapshot authority and storage execution | `docs/adr/ADR-0169-native-persistent-storage-and-o3k-storage-boundary.md` and `docs/specs/SPEC-0027-native-persistent-storage-v1.md` | `docs/ROADMAP.md`, `docs/PRODUCT_REQUIREMENTS.md` |
+
+## Governance and process pointers
+
+The following repository policies are mandatory for how work is performed and
+recorded, not product or architecture authority. They are listed here for
+discoverability without creating a new normative subject row.
+
+- [`docs/CLEAN_IMPLEMENTATION.md`](CLEAN_IMPLEMENTATION.md) — clean
+  implementation and provenance policy required by
+  [`AGENTS.md`](../AGENTS.md).
+- [`docs/PROVENANCE.md`](PROVENANCE.md) — metadata-only provenance record
+  format and required `secrets_included: false` assertion.
 
 ## Accepted P12 sources — active architecture authority
 
@@ -105,6 +113,10 @@ documents do not silently outrun their status.
 | Subject | Proposed source |
 |---|---|
 | Bounded O3K process metrics surface and listener/redaction rules | `docs/adr/ADR-0199-proposed-bounded-o3kd-process-metrics-surface.md` and `docs/specs/SPEC-0053-bounded-o3kd-process-metrics-v1.md` (Proposed; local implementation/process evidence only, pending human approval) |
+| Cross-service workflows and compensation | `docs/specs/SPEC-0021-cross-service-workflows-and-compensation.md` (Proposed; related summaries: `docs/ARCHITECTURE.md`, `docs/TEST_STRATEGY.md`) |
+| OpenStack compatibility and evidence gates | `docs/specs/SPEC-0022-service-api-baseline-and-evidence-gates.md` (Proposed; related summaries: `README.md`, `docs/ROADMAP.md`) |
+| External OpenStack service-under-test profile | `docs/specs/SPEC-0023-external-cinder-service-under-test.md` (Proposed; related summaries: `README.md`, `docs/ARCHITECTURE.md`, `docs/PROJECT_CHARTER.md`, `docs/ROADMAP.md`) |
+| Execution authority and protocol invariants | `contracts/execution-boundaries.md` (Proposed; related summaries: `docs/ARCHITECTURE.md`, `AGENTS.md`) |
 
 ## Core rules
 

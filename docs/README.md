@@ -70,10 +70,15 @@ governed claim state.
 
 ## Operator and contributor entrypoints
 
-- **Operator and tenant journeys:** [Operate journey](documentation/journeys/operate.md)
-  (operator/admin + deployer/SRE) and [Use O3K journey](documentation/journeys/use-o3k.md)
-  (tenant/cloud user + API/Terraform/OpenStack compatibility), with explicit
-  profile, lifecycle, and evidence scope. Governed claims remain in
+- **Persona journeys:** [Operate](documentation/journeys/operate.md)
+  (operator/admin + deployer/SRE), [Use O3K](documentation/journeys/use-o3k.md)
+  (tenant/cloud user + API/Terraform/OpenStack compatibility),
+  [Contribute](documentation/journeys/contribute.md) (contributor),
+  [Build a service](documentation/journeys/build-service.md) (service
+  developer), [Review authority](documentation/journeys/review.md)
+  (architect/security reviewer + contract-review fallback), and
+  [Agent / LLM](documentation/journeys/agent.md) (agent/LLM), each with
+  explicit profile, lifecycle, and evidence scope. Governed claims remain in
   [product profiles](../compatibility/product-profiles.yaml) and
   [current state](status/current-state.yaml).
 - [Early Access operator guide](operator/EARLY_ACCESS.md) — bounded EA
@@ -106,9 +111,10 @@ governed claim state.
 - [LLM development guidance](LLM_DEVELOPMENT.md) (explanatory; defers to the
   canonical repository [agent contract](../AGENTS.md) and
   [normative source ownership](NORMATIVE_SOURCES.md)).
-- [Documentation system planning (DOCS.0)](documentation/README.md) —
-  non-normative audit, framework decision, and proposed DOCS.1–DOCS.6 drafts
-  for issue [#944](https://github.com/o3kio/o3k/issues/944).
+- [Documentation system planning and closure record](documentation/README.md) —
+  non-normative audit, framework decision, DOCS.1–DOCS.6 records, final
+  convergence/claim-review evidence, and residual follow-ups for issue
+  [#944](https://github.com/o3kio/o3k/issues/944).
 - [Documentation site scaffold and checks](documentation/site.md) — DOCS.1
   deterministic offline MkDocs Material projection, persona journeys,
   dependency review, and CI checks for
@@ -127,7 +133,11 @@ governed claim state.
 
 - [Release notes](releases/) — preserved per-release records and limitations.
 - [Evidence records](evidence/) — preserved issue/host/qualification evidence;
-  committed evidence does not by itself prove current candidate claims.
+  committed evidence does not by itself prove current candidate claims. This is
+  an unindexed historical observation collection, not current claim authority;
+  raw evidence is excluded from LLM exports. An exhaustive evidence index
+  remains a bounded documentation follow-up recorded in the
+  [DOCS.6 audit](documentation/audit.md#docs6-convergence-and-acceptance) (D12).
 - [Human review schema](human-review-schema.md) and
   [release evidence schema](release-evidence-schema.md) — governance schemas
   consumed by repository checks.
@@ -144,44 +154,44 @@ governed claim state.
   for `o3k doctor`, `o3k upgrade`, and P12-IAM production federation
   ([o3k-doctor.md](plan/o3k-doctor.md), [o3k-upgrade.md](plan/o3k-upgrade.md),
   [p12-iam-production-federation-plan.md](plan/p12-iam-production-federation-plan.md)).
-- [Early Access roadmap-reset implementation record](plan/early-access-roadmap-reset.md) —
-  historical initial EA adoption plan, superseded by ADR-0191 and SPEC-0052.
+- [Early Access roadmap-reset implementation record](archive/plan/early-access-roadmap-reset.md) —
+  archived historical initial EA adoption plan, superseded by ADR-0191 and
+  SPEC-0052; original path and provenance are recorded in the
+  [archive index](archive/README.md).
 - [Issue-scoped implementation plans](plans/) — in-progress, non-normative
   `#1241` EA compute-role and fabric-v3 lifecycle integration plans.
 
 ## Known documentation follow-ups
 
-- **Authority-map discoverability gap (D10):**
-  [`docs/NORMATIVE_SOURCES.md`](NORMATIVE_SOURCES.md) currently omits
-  [`docs/CLEAN_IMPLEMENTATION.md`](CLEAN_IMPLEMENTATION.md) (mandatory reading
-  in `AGENTS.md`) and [`docs/PROVENANCE.md`](PROVENANCE.md) from its authority
-  map. This map links both for discoverability, but no authority relationship
-  has been silently changed. A reviewer-confirmed wording amendment to
-  `docs/NORMATIVE_SOURCES.md` remains an explicit follow-up owned by
-  [DOCS.6 / issue #1392](https://github.com/o3kio/o3k/issues/1392), which owns
-  final documentation convergence and consistency of that authority map; it is
-  not part of this discoverability-only fix.
-- **Authority-map/status-header inconsistency:** [`docs/NORMATIVE_SOURCES.md`](NORMATIVE_SOURCES.md)
-  currently lists sources such as [`SPEC-0021`](specs/SPEC-0021-cross-service-workflows-and-compensation.md),
-  [`SPEC-0022`](specs/SPEC-0022-service-api-baseline-and-evidence-gates.md), and
-  [`contracts/execution-boundaries.md`](../contracts/execution-boundaries.md) in its
-  authority map even though their own headers declare `Status: Proposed`. This
-  is a pre-existing authority-status conflict: no authority wording or source
-  status is changed here. The [Build a service journey](documentation/journeys/build-service.md)
-  therefore labels these as related proposed sources instead of accepted
-  sources, and records `SPEC-0043` plus `contracts/native-quota-v1.schema.json`
-  as status-unconfirmed. Reconciling the authority map with source status
-  headers remains an explicit bounded follow-up owned by
-  [DOCS.6 / issue #1392](https://github.com/o3kio/o3k/issues/1392); it must not
-  be silently resolved by claiming acceptance.
+- **Resolved by DOCS.6 / #1392:** [`docs/NORMATIVE_SOURCES.md`](NORMATIVE_SOURCES.md)
+  now records [`docs/CLEAN_IMPLEMENTATION.md`](CLEAN_IMPLEMENTATION.md) and
+  [`docs/PROVENANCE.md`](PROVENANCE.md) as governance/process pointers without
+  making them product or architecture authority (D10), and lists proposed
+  sources ([`SPEC-0021`](specs/SPEC-0021-cross-service-workflows-and-compensation.md),
+  [`SPEC-0022`](specs/SPEC-0022-service-api-baseline-and-evidence-gates.md),
+  [`SPEC-0023`](specs/SPEC-0023-external-cinder-service-under-test.md), and
+  [`contracts/execution-boundaries.md`](../contracts/execution-boundaries.md))
+  in its non-normative proposed-sources section rather than the authority map.
+  No source status header or acceptance decision was changed.
 - **Missing specification status metadata (D8):**
   [`SPEC-0040`](specs/SPEC-0040-native-resource-action-schemas.md) and
   [`SPEC-0043`](specs/SPEC-0043-native-quota-v1.md) lack a declared `Status:`
   field. The [specification collection index](specs/index.md) marks them as
   undeclared and does not infer acceptance status. Declaring their
-  lifecycle/status is a bounded specification-governance follow-up; broad spec
-  status normalization and a spec metadata validator belong to DOCS.6.
+  lifecycle/status remains an explicit specification-governance follow-up
+  (owner: specification owners under normal spec governance) tracked in the
+  [DOCS.6 audit](documentation/audit.md#docs6-convergence-and-acceptance) (D8);
+  it is not silently resolved here and requires the owning spec review.
+- **ADR predecessor metadata (D9):** the [ADR index](adr/README.md) mirrors
+  declared metadata, while ADR-0170's declared `Superseded-by: none` still
+  differs from ADR-0171's historical `Supersedes: ADR-0170` relation. The
+  index validator now rejects contradictory annotations; correcting accepted
+  ADR metadata remains a separate ADR-governance follow-up recorded in the
+  [DOCS.6 audit](documentation/audit.md#docs6-convergence-and-acceptance) (D9),
+  without rewriting accepted decision history.
 - **Claim reconciliation:** `docs/status/current-state.yaml` records
   `claim_reconciliation.status: not-executed`; mechanical claim cross-check
   remains owned by issue [#433](https://github.com/o3kio/o3k/issues/433). No
-  page in this map replaces that governed state record.
+  page in this map replaces that governed state record. DOCS.6 records only a
+  documentation-scoped adversarial claim review in the
+  [audit](documentation/audit.md), not governed claim reconciliation.

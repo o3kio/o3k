@@ -167,6 +167,86 @@ def generate_adr_index_table(records: dict) -> str:
     return "\n".join(lines)
 
 
+def validate_index_metadata_annotations(text: str, records: dict, readme_path: pathlib.Path):
+    """Fail when index status/supersession annotations contradict ADR metadata."""
+    index_m = re.search(r"^##\s+ADR index\s*$([\s\S]*?)(?=^##\s+|\Z)", text, re.MULTILINE)
+    if not index_m:
+        return
+    index_body = index_m.group(1)
+    for line in index_body.splitlines():
+        table_m = re.match(
+            r"^\|\s*\[(ADR-\d{4})\]\(([^)]+)\)\s*\|\s*[^|]*\|\s*([^|]+)\|",
+            line,
+        )
+        if table_m:
+            adr_id, filename, status_text = (
+                table_m.group(1),
+                table_m.group(2).strip(),
+                table_m.group(3).strip(),
+            )
+            rec = records.get(adr_id)
+            if rec is None:
+                continue
+            if filename != rec["filename"]:
+                raise ValueError(
+                    f"{readme_path}: index link for {adr_id} targets {filename}, expected {rec['filename']}"
+                )
+            status_word = status_text.split()[0].rstrip(".").lower() if status_text else ""
+            if status_word in ALLOWED_STATUSES and status_word.capitalize() != rec["status"]:
+                raise ValueError(
+                    f"{readme_path}: index status for {adr_id} is {status_text!r} but metadata declares {rec['status']!r}"
+                )
+            continue
+        bullet_m = re.match(
+            r"^\s*-\s*\[(ADR-\d{4})\]\(([^)]+)\)(?:\s+\((.*)\))?\s*$",
+            line,
+        )
+        if not bullet_m:
+            continue
+        adr_id, filename, annotation = (
+            bullet_m.group(1),
+            bullet_m.group(2).strip(),
+            (bullet_m.group(3) or "").strip(),
+        )
+        rec = records.get(adr_id)
+        if rec is None:
+            continue
+        if filename != rec["filename"]:
+            raise ValueError(
+                f"{readme_path}: index link for {adr_id} targets {filename}, expected {rec['filename']}"
+            )
+        if not annotation:
+            continue
+        annotation_lower = annotation.lower()
+        if re.match(r"^accepted(?:\b|$)", annotation_lower):
+            expected_status = "Accepted"
+        elif re.match(r"^proposed(?:\b|$)", annotation_lower):
+            expected_status = "Proposed"
+        elif re.match(r"^draft(?:\b|$)", annotation_lower):
+            expected_status = "Draft"
+        elif re.match(r"^rejected(?:\b|$)", annotation_lower):
+            expected_status = "Rejected"
+        elif re.match(r"^superseded(?:\b|$)", annotation_lower):
+            expected_status = "Superseded"
+        else:
+            expected_status = None
+        if expected_status is not None and rec["status"] != expected_status:
+            raise ValueError(
+                f"{readme_path}: index annotation for {adr_id} declares {expected_status!r} but metadata declares {rec['status']!r}"
+            )
+        if re.match(r"^superseded\s+by\b", annotation_lower):
+            targets = re.findall(r"ADR-\d{4}", annotation)
+            if not targets or not any(target in rec["superseded_by"] for target in targets):
+                raise ValueError(
+                    f"{readme_path}: index annotation for {adr_id} declares supersession by {targets or 'unknown'} but Superseded-by metadata is {rec['superseded_by'] or 'empty'}"
+                )
+        for target in re.findall(r"(?:^|;\s*)supersedes\s+(ADR-\d{4})\b", annotation_lower):
+            if target not in rec["supersedes"]:
+                raise ValueError(
+                    f"{readme_path}: index annotation for {adr_id} declares Supersedes {target} but metadata declares {rec['supersedes'] or 'none'}"
+                )
+
+
 def validate_or_update_index_file(repo_root: pathlib.Path, records: dict, update: bool = False):
     readme_path = repo_root / "docs" / "adr" / "README.md"
     if not readme_path.exists():
@@ -202,6 +282,7 @@ def validate_or_update_index_file(repo_root: pathlib.Path, records: dict, update
         for adr_id, rec in records.items():
             if rec["filename"] not in text:
                 raise ValueError(f"{readme_path}: ADR file '{rec['filename']}' ({adr_id}) is not referenced in the ADR index")
+        validate_index_metadata_annotations(text, records, readme_path)
 
 
 def validate_broken_links(repo_root: pathlib.Path):

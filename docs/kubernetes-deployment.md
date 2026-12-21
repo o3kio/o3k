@@ -44,9 +44,12 @@ to [ADR-0167](adr/ADR-0167-kubernetes-native-control-plane-deployment.md) and
    - Kubernetes CRDs must NOT be created for O3K tenant resources (VMs, networks, ports, images).
    - Kubernetes API dependencies are hard-forbidden in Cloud Kernel crates (`crates/o3k-core`, `crates/o3k-store`, etc.).
 2. **Single-Controller Invariant (`replicaCount: 1`)**:
-   - P6 supports single-controller deployments only (`strategy: Recreate`).
+   - The Kubernetes deployment supports single-controller deployments only
+     (`strategy: Recreate`).
    - `values.schema.json` and Helm template assertions strictly reject `replicaCount > 1`.
-   - Multi-controller HA with lease fencing is deferred to P7.
+   - Multi-controller HA with durable work-ownership/fencing is not claimed
+     until PostgreSQL plus the required HA evidence in ADR-0167/SPEC-0052 pass;
+     this guide makes no Kubernetes HA claim.
 3. **Database Invariant**:
    - PostgreSQL 16 is the required database backend.
    - SQLite is rejected at startup with `ConfigError::KubernetesRequiresPostgres`.
@@ -62,7 +65,7 @@ The container image packages `o3kd` (Cloud Kernel daemon) and `o3k` (diagnostic 
 
 - **Source Dockerfile**: [`deployments/docker/Dockerfile.o3kd`](../deployments/docker/Dockerfile.o3kd)
 - **Local build Dockerfile**: [`deployments/docker/Dockerfile.o3kd-local`](../deployments/docker/Dockerfile.o3kd-local)
-- **Image Name**: `ghcr.io/o3kio/o3kd:0.4.0-rc.5` (matching Cargo workspace version)
+- **Image Name**: `ghcr.io/o3kio/o3kd:0.4.1-rc.2` (matching Cargo workspace version)
 - **Security Posture**:
   - Base: Ubuntu 24.04 (matching host glibc)
   - Non-root user: `o3k:o3k` (UID/GID `10001`)
@@ -74,7 +77,7 @@ The container image packages `o3kd` (Cloud Kernel daemon) and `o3k` (diagnostic 
 ## Versioning and Artifact Consistency Policy
 
 To prevent configuration drift and guarantee source-bound artifact integrity:
-1. **Application Version Authority**: The Cargo workspace version in `Cargo.toml` (`[workspace.package].version`) is the canonical source of truth for the O3K application version (`0.4.0-rc.5`).
+1. **Application Version Authority**: The Cargo workspace version in `Cargo.toml` (`[workspace.package].version`) is the canonical source of truth for the O3K application version (`0.4.1-rc.2`); this guide is explanatory and does not make a release or support claim.
 2. **Helm `appVersion`**: The Helm chart `appVersion` in [`deployments/helm/o3k/Chart.yaml`](../deployments/helm/o3k/Chart.yaml) strictly mirrors the Cargo workspace version.
 3. **Helm `version`**: The Helm chart `version` (e.g. `0.1.0`) tracks chart packaging revisions independently from `appVersion` to allow packaging-only improvements without bumping application semver.
 4. **OCI Image Tags**: The default image tag in `values.yaml` defaults to `.Chart.AppVersion`.

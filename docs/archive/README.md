@@ -9,11 +9,12 @@ current implementation, compatibility, deployment, or release claim. Use
 Current normative and governing sources remain outside this archive:
 `docs/adr/`, `docs/specs/`, `contracts/`, `compatibility/`,
 `docs/compatibility/` (including manifests and compatibility evidence JSON),
-`docs/evidence/`, and `docs/decisions/`. The archive instead retains historical
-records that were superseded or completed, including historical notes that
-happened to record evidence or audits; archiving such a note does not mean the
-corresponding current normative record or evidence directory was deleted or
-moved.
+and `docs/decisions/`. The separate `docs/evidence/` collection remains in
+place as preserved historical observations, not current claim authority. The
+archive retains historical records that were superseded or completed,
+including historical notes that happened to record evidence or audits;
+archiving such a note does not mean the corresponding current normative record
+or evidence directory was deleted or moved.
 
 Two accepted PP.6 decision records originated under `docs/pp/` and were
 temporarily listed under `docs/archive/pp/` during the initial documentation
@@ -129,3 +130,4 @@ governed paths are recorded here for provenance:
 | `docs/plan/pp5-postgres-preflight-hardening.md` | [plan/pp5-postgres-preflight-hardening.md](plan/pp5-postgres-preflight-hardening.md) |
 | `docs/plan/pp5-runner-isolation.md` | [plan/pp5-runner-isolation.md](plan/pp5-runner-isolation.md) |
 | `docs/plan/pp6-restore-preflight.md` | [plan/pp6-restore-preflight.md](plan/pp6-restore-preflight.md) |
+| `docs/plan/early-access-roadmap-reset.md` | [plan/early-access-roadmap-reset.md](plan/early-access-roadmap-reset.md) |
