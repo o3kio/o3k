@@ -152,6 +152,25 @@ async fn production_composition_serves_remote_enrollment_routes() {
             .await?;
         assert_eq!(join.status(), reqwest::StatusCode::UNAUTHORIZED);
 
+        // The dedicated remote listener exposes exactly the remote enrollment
+        // contract; the local-only credential authority is not reachable.
+        for path in [
+            "/o3k/v1/bootstrap/credentials",
+            "/o3k/v1/bootstrap/credentials/rotate",
+            "/o3k/v1/bootstrap/credentials/revoke",
+        ] {
+            let response = remote
+                .post(format!("{remote_base}{path}"))
+                .json(&json!({}))
+                .send()
+                .await?;
+            assert_eq!(
+                response.status(),
+                reqwest::StatusCode::NOT_FOUND,
+                "remote route {path}"
+            );
+        }
+
         let token = client
             .post(format!("{base}/v3/auth/tokens"))
             .json(&json!({

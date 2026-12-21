@@ -119,7 +119,11 @@ fn fail(error: BootstrapFailure) -> Response {
     ProblemDetails::new(code).into_response()
 }
 
-pub async fn init(State(state): State<NativeApiState>, request: Request) -> Response {
+pub async fn init(
+    _local_peer: crate::LocalBootstrapPeer,
+    State(state): State<NativeApiState>,
+    request: Request,
+) -> Response {
     let Some(workflow) = state.bootstrap_workflow.as_ref() else {
         return fail(BootstrapFailure::Unavailable);
     };
@@ -147,6 +151,7 @@ pub async fn init(State(state): State<NativeApiState>, request: Request) -> Resp
 }
 
 pub async fn join(
+    _local_peer: crate::LocalBootstrapPeer,
     State(state): State<NativeApiState>,
     request_id: crate::auth::RequestId,
     Json(request): Json<JoinRequest>,
@@ -200,14 +205,27 @@ mod tests {
         .map(|state| state.with_bootstrap_workflow(Arc::new(TestWorkflow)))
     }
 
+    fn with_peer(
+        mut request: Request<Body>,
+        peer: &str,
+    ) -> Result<Request<Body>, Box<dyn std::error::Error>> {
+        request.extensions_mut().insert(axum::extract::ConnectInfo(
+            peer.parse::<std::net::SocketAddr>()?,
+        ));
+        Ok(request)
+    }
+
+    fn join_body() -> Body {
+        Body::from("{\"agent_id\":\"a\",\"agent_epoch\":\"e\",\"certificate\":\"c\"}")
+    }
+
     #[tokio::test]
     async fn init_requires_bootstrap_secret() -> Result<(), Box<dyn std::error::Error>> {
+        let request = Request::post("/bootstrap/init")
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))?;
         let response = crate::router(state()?)
-            .oneshot(
-                Request::post("/bootstrap/init")
-                    .header("content-type", "application/json")
-                    .body(Body::from("{}"))?,
-            )
+            .oneshot(with_peer(request, "127.0.0.1:443")?)
             .await?;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         Ok(())
@@ -216,15 +234,89 @@ mod tests {
     #[tokio::test]
     async fn init_does_not_expose_secret_or_accept_malformed_json()
     -> Result<(), Box<dyn std::error::Error>> {
+        let request = Request::post("/bootstrap/init")
+            .header("x-o3k-bootstrap-secret", "secret")
+            .header("content-type", "application/json")
+            .body(Body::from("not-json"))?;
         let response = crate::router(state()?)
-            .oneshot(
-                Request::post("/bootstrap/init")
-                    .header("x-o3k-bootstrap-secret", "secret")
-                    .header("content-type", "application/json")
-                    .body(Body::from("not-json"))?,
-            )
+            .oneshot(with_peer(request, "127.0.0.1:443")?)
             .await?;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn init_rejects_non_loopback_transport_peer() -> Result<(), Box<dyn std::error::Error>> {
+        // A non-loopback peer is refused before secret or body processing.
+        let request = Request::post("/bootstrap/init")
+            .header("content-type", "application/json")
+            .body(Body::from("not-json"))?;
+        let response = crate::router(state()?)
+            .oneshot(with_peer(request, "192.0.2.10:443")?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn init_rejects_missing_transport_peer() -> Result<(), Box<dyn std::error::Error>> {
+        // Even a valid secret and body cannot bypass the transport check.
+        let request = Request::post("/bootstrap/init")
+            .header("x-o3k-bootstrap-secret", "secret")
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))?;
+        let response = crate::router(state()?).oneshot(request).await?;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn join_rejects_non_loopback_transport_peer() -> Result<(), Box<dyn std::error::Error>> {
+        // The guard precedes JSON extraction.
+        let request = Request::post("/bootstrap/join")
+            .header("content-type", "application/json")
+            .body(Body::from("not-json"))?;
+        let response = crate::router(state()?)
+            .oneshot(with_peer(request, "192.0.2.10:443")?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn join_rejects_missing_transport_peer() -> Result<(), Box<dyn std::error::Error>> {
+        let request = Request::post("/bootstrap/join")
+            .header("content-type", "application/json")
+            .body(join_body())?;
+        let response = crate::router(state()?).oneshot(request).await?;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn join_allows_loopback_transport_peer() -> Result<(), Box<dyn std::error::Error>> {
+        let request = Request::post("/bootstrap/join")
+            .header("content-type", "application/json")
+            .body(join_body())?;
+        let response = crate::router(state()?)
+            .oneshot(with_peer(request, "[::1]:443")?)
+            .await?;
+        // Loopback reaches the workflow, which rejects this test join.
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn join_allows_ipv4_mapped_loopback_transport_peer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let request = Request::post("/bootstrap/join")
+            .header("content-type", "application/json")
+            .body(join_body())?;
+        let response = crate::router(state()?)
+            .oneshot(with_peer(request, "[::ffff:127.0.0.1]:443")?)
+            .await?;
+        // Dual-stack listeners report IPv4 loopback peers in mapped form.
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         Ok(())
     }
 }

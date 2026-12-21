@@ -1189,3 +1189,201 @@ mod backup_admission_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod local_bootstrap_transport_tests {
+    use super::{AppState, router_with_state};
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use o3k_native_api::{
+        NativeApiState,
+        bootstrap::{
+            BootstrapFailure, BootstrapWorkflow, InitRequest, InitResponse, JoinRequest,
+            JoinResponse,
+        },
+        installation::InstallationContext,
+        remote_enrollment::{
+            CredentialCreateRequest, CredentialCreatedView, CredentialRevokeRequest,
+            CredentialRotateRequest, CredentialView, RemoteCredentialAuthority,
+            RemoteEnrollmentFailure,
+        },
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use tower::ServiceExt;
+
+    #[derive(Default)]
+    struct RecordingBootstrap(AtomicBool);
+
+    #[async_trait::async_trait]
+    impl BootstrapWorkflow for RecordingBootstrap {
+        async fn init(
+            &self,
+            _request: InitRequest,
+            _bootstrap_secret: Option<&str>,
+        ) -> Result<InitResponse, BootstrapFailure> {
+            self.0.store(true, Ordering::SeqCst);
+            Err(BootstrapFailure::Internal)
+        }
+
+        async fn join(&self, _request: JoinRequest) -> Result<JoinResponse, BootstrapFailure> {
+            self.0.store(true, Ordering::SeqCst);
+            Err(BootstrapFailure::Internal)
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingCredentials(AtomicBool);
+
+    #[async_trait::async_trait]
+    impl RemoteCredentialAuthority for RecordingCredentials {
+        async fn create(
+            &self,
+            _bootstrap_secret: Option<&str>,
+            _request: CredentialCreateRequest,
+            _now_unix_ms: u64,
+        ) -> Result<CredentialCreatedView, RemoteEnrollmentFailure> {
+            self.0.store(true, Ordering::SeqCst);
+            Err(RemoteEnrollmentFailure::Internal)
+        }
+
+        async fn rotate(
+            &self,
+            _bootstrap_secret: Option<&str>,
+            _request: CredentialRotateRequest,
+            _now_unix_ms: u64,
+        ) -> Result<CredentialCreatedView, RemoteEnrollmentFailure> {
+            self.0.store(true, Ordering::SeqCst);
+            Err(RemoteEnrollmentFailure::Internal)
+        }
+
+        async fn revoke(
+            &self,
+            _bootstrap_secret: Option<&str>,
+            _request: CredentialRevokeRequest,
+            _now_unix_ms: u64,
+        ) -> Result<CredentialView, RemoteEnrollmentFailure> {
+            self.0.store(true, Ordering::SeqCst);
+            Err(RemoteEnrollmentFailure::Internal)
+        }
+    }
+
+    struct Fixture {
+        router: axum::Router,
+        bootstrap_called: Arc<RecordingBootstrap>,
+        credentials_called: Arc<RecordingCredentials>,
+    }
+
+    fn fixture() -> Fixture {
+        let bootstrap_called = Arc::new(RecordingBootstrap::default());
+        let credentials_called = Arc::new(RecordingCredentials::default());
+        let native = NativeApiState::new(
+            None,
+            o3k_native_api::pagination::CursorConfig::default(),
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("native state")
+        .with_bootstrap_workflow(bootstrap_called.clone())
+        .with_remote_credential_authority(credentials_called.clone())
+        .with_installation(InstallationContext::UnverifiedEarlyAccess);
+        Fixture {
+            router: router_with_state(AppState::new().with_native_api(native)),
+            bootstrap_called,
+            credentials_called,
+        }
+    }
+
+    fn with_peer(mut request: Request<Body>, peer: &str) -> Request<Body> {
+        request.extensions_mut().insert(axum::extract::ConnectInfo(
+            peer.parse::<std::net::SocketAddr>()
+                .expect("valid test peer"),
+        ));
+        request
+    }
+
+    fn local_requests() -> [(&'static str, &'static str); 5] {
+        [
+            ("/o3k/v1/bootstrap/init", "{}"),
+            (
+                "/o3k/v1/bootstrap/join",
+                "{\"agent_id\":\"a\",\"agent_epoch\":\"e\",\"certificate\":\"c\"}",
+            ),
+            ("/o3k/v1/bootstrap/credentials", "{}"),
+            (
+                "/o3k/v1/bootstrap/credentials/rotate",
+                "{\"agent_id\":\"a\",\"agent_epoch\":\"e\"}",
+            ),
+            (
+                "/o3k/v1/bootstrap/credentials/revoke",
+                "{\"credential_id\":\"c\"}",
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn production_router_rejects_non_loopback_local_bootstrap_and_credentials() {
+        let fixture = fixture();
+        for (path, body) in local_requests() {
+            let request = Request::post(path)
+                .header("content-type", "application/json")
+                .header("x-o3k-bootstrap-secret", "secret")
+                .body(Body::from(body))
+                .expect("request");
+            let response = fixture
+                .router
+                .clone()
+                .oneshot(with_peer(request, "192.0.2.10:443"))
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "path {path}");
+        }
+        assert!(!fixture.bootstrap_called.0.load(Ordering::SeqCst));
+        assert!(!fixture.credentials_called.0.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn production_router_rejects_missing_local_transport_peer() {
+        let fixture = fixture();
+        for (path, body) in local_requests() {
+            let request = Request::post(path)
+                .header("content-type", "application/json")
+                .header("x-o3k-bootstrap-secret", "secret")
+                .body(Body::from(body))
+                .expect("request");
+            let response = fixture
+                .router
+                .clone()
+                .oneshot(request)
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "path {path}");
+        }
+        assert!(!fixture.bootstrap_called.0.load(Ordering::SeqCst));
+        assert!(!fixture.credentials_called.0.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn bootstrap_operator_is_not_caught_by_the_local_transport_guard() {
+        let fixture = fixture();
+        let request = Request::post("/o3k/v1/bootstrap/operator")
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .expect("request");
+        let response = fixture
+            .router
+            .oneshot(with_peer(request, "192.0.2.10:443"))
+            .await
+            .expect("response");
+        // The operator route reaches its own installation gate (503 for an
+        // unverified EA context) rather than the local-channel guard (403).
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+}
