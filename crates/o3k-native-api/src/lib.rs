@@ -6,20 +6,68 @@
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, State},
-    http::StatusCode,
-    response::IntoResponse,
+    extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, State},
+    http::{StatusCode, request::Parts},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use o3k_kernel::{ManifestRegistry, ServiceManifest};
 use serde::Serialize;
-use std::sync::{Arc, RwLock};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, RwLock},
+};
 
 /// Identity established by the controller's mTLS transport. This is an
 /// internal request extension; callers cannot supply it in JSON or headers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedPeerIdentity {
     pub certificate_fingerprint: String,
+}
+
+/// Transport-locality proof for the controller's local bootstrap channel.
+///
+/// Local bootstrap `init`/`join` and installer credential create/rotate/revoke
+/// are mounted on the general API listener, so network reachability alone must
+/// not expose them. The serving transport must attach
+/// `ConnectInfo<SocketAddr>` (o3kd uses
+/// `into_make_service_with_connect_info`) and the peer must be loopback. A
+/// missing extension or a non-loopback peer is rejected with 403 before any
+/// workflow/authority invocation or body/secret processing.
+#[derive(Debug, Clone, Copy)]
+pub struct LocalBootstrapPeer;
+
+fn is_loopback_peer(peer: &SocketAddr) -> bool {
+    match peer.ip() {
+        std::net::IpAddr::V4(ip) => ip.is_loopback(),
+        // A dual-stack listener reports an IPv4 loopback client as an
+        // IPv4-mapped IPv6 address; `Ipv6Addr::is_loopback` alone is false.
+        std::net::IpAddr::V6(ip) => {
+            ip.is_loopback()
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|mapped| mapped.is_loopback())
+        }
+    }
+}
+
+impl<S> FromRequestParts<S> for LocalBootstrapPeer
+where
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let loopback = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .is_some_and(|ConnectInfo(peer)| is_loopback_peer(peer));
+        if loopback {
+            Ok(Self)
+        } else {
+            Err(error::ProblemDetails::new(error::ErrorCode::Forbidden).into_response())
+        }
+    }
 }
 
 pub mod audit;
