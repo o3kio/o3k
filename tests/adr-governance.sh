@@ -367,10 +367,84 @@ mv "${norm_sources}.valid" "${norm_sources}"
 # cycle: the forward edge is recorded by the successor and the reverse edge
 # by the predecessor.
 sed -i 's/Supersedes: none/Supersedes: ADR-0001/' "${temp_dir}/docs/adr/ADR-0002-test-two.md"
-sed -i 's/Superseded-by: none/Superseded-by: ADR-0002/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+sed -i 's/Superseded-by: none/Superseded-by: ADR-0002 for the test boundary/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
 python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
 sed -i 's/Supersedes: ADR-0001/Supersedes: none/' "${temp_dir}/docs/adr/ADR-0002-test-two.md"
-sed -i 's/Superseded-by: ADR-0002/Superseded-by: none/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+sed -i 's/Superseded-by: ADR-0002 for the test boundary/Superseded-by: none/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+
+# 1d. Reciprocal supersession metadata and index claims must agree on both
+# sides. Each negative case below was accepted by the pre-fix validator.
+adr1_meta="${temp_dir}/docs/adr/ADR-0001-test-one.md"
+adr2_meta="${temp_dir}/docs/adr/ADR-0002-test-two.md"
+adr_index="${temp_dir}/docs/adr/README.md"
+
+# A successor declaring Supersedes requires the predecessor to declare
+# Superseded-by (and vice versa).
+cp "${adr2_meta}" "${adr2_meta}.valid"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001/' "${adr2_meta}"
+if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null 2>&1; then
+    echo "ERROR: Validator accepted Supersedes without reciprocal predecessor Superseded-by" >&2
+    exit 1
+fi
+mv "${adr2_meta}.valid" "${adr2_meta}"
+
+cp "${adr1_meta}" "${adr1_meta}.valid"
+cp "${adr_index}" "${adr_index}.valid"
+sed -i 's/^Status: Accepted$/Status: Superseded/' "${adr1_meta}"
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002/' "${adr1_meta}"
+python3 - "${adr_index}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| [ADR-0001](ADR-0001-test-one.md) | Test One | Accepted | compute |"
+new = "| [ADR-0001](ADR-0001-test-one.md) | Test One | Superseded | compute |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null 2>&1; then
+    echo "ERROR: Validator accepted Superseded-by without reciprocal successor Supersedes" >&2
+    exit 1
+fi
+mv "${adr1_meta}.valid" "${adr1_meta}"
+mv "${adr_index}.valid" "${adr_index}"
+
+# Even reciprocal relation metadata cannot declare a current Accepted record
+# superseded by another record unless the Status value is Superseded or
+# explicitly qualifies the partial supersession.
+cp "${adr1_meta}" "${adr1_meta}.valid"
+cp "${adr2_meta}" "${adr2_meta}.valid"
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002/' "${adr1_meta}"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001/' "${adr2_meta}"
+if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null 2>&1; then
+    echo "ERROR: Validator accepted accepted Status with reciprocal Superseded-by metadata" >&2
+    exit 1
+fi
+mv "${adr1_meta}.valid" "${adr1_meta}"
+mv "${adr2_meta}.valid" "${adr2_meta}"
+
+# An index annotation naming a supersession pair must also agree with the
+# referenced ADR's reciprocal metadata, not only this record's own field.
+cp "${adr1_meta}" "${adr1_meta}.valid"
+cp "${adr_index}" "${adr_index}.valid"
+sed -i 's/^Status: Accepted$/Status: Superseded/' "${adr1_meta}"
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002/' "${adr1_meta}"
+python3 - "${adr_index}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| [ADR-0001](ADR-0001-test-one.md) | Test One | Accepted | compute |"
+new = "| [ADR-0001](ADR-0001-test-one.md) | Test One | Superseded | compute |"
+assert old in s
+s = s.replace(old, new, 1)
+s += "\n- [ADR-0001](ADR-0001-test-one.md) (superseded by ADR-0002)\n"
+p.write_text(s)
+PY
+if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null 2>&1; then
+    echo "ERROR: Validator accepted index supersession claim without reciprocal successor metadata" >&2
+    exit 1
+fi
+mv "${adr1_meta}.valid" "${adr1_meta}"
+mv "${adr_index}.valid" "${adr_index}"
 
 # 2. Test invalid status fails
 sed -i 's/Status: Accepted/Status: InvalidStatus/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
@@ -461,19 +535,20 @@ if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/d
 fi
 mv "${temp_dir}/docs/adr/README.md.valid" "${temp_dir}/docs/adr/README.md"
 
-# The narrow ADR-0170 metadata-description exemption remains valid only when
-# the named target really declares the reciprocal Supersedes relation. An
-# ADR-0002 with Supersedes: none must not qualify for the exemption.
+# The obsolete ADR-0170 metadata-description wording is not an exemption now
+# that reciprocal supersession metadata is enforced: an annotation must name
+# supersession targets directly and agree with both records' metadata.
 sed -i 's/^Supersedes: none$/Supersedes: ADR-0001/' "${temp_dir}/docs/adr/ADR-0002-test-two.md"
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test boundary/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
 cp "${temp_dir}/docs/adr/README.md" "${temp_dir}/docs/adr/README.md.valid"
 printf -- '- [ADR-0001](ADR-0001-test-one.md) (accepted; predecessor of ADR-0002, whose Supersedes metadata names this record; Superseded-by metadata remains none)\n' >> "${temp_dir}/docs/adr/README.md"
-python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
-sed -i 's/^Supersedes: ADR-0001$/Supersedes: none/' "${temp_dir}/docs/adr/ADR-0002-test-two.md"
 if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null 2>&1; then
-    echo "ERROR: Validator accepted metadata-description exemption without the declared Supersedes relation" >&2
+    echo "ERROR: Validator accepted obsolete metadata-description exemption wording" >&2
     exit 1
 fi
 mv "${temp_dir}/docs/adr/README.md.valid" "${temp_dir}/docs/adr/README.md"
+sed -i 's/^Supersedes: ADR-0001$/Supersedes: none/' "${temp_dir}/docs/adr/ADR-0002-test-two.md"
+sed -i 's/^Superseded-by: ADR-0002 for the test boundary$/Superseded-by: none/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
 
 # 7a. Table status cells undergo the same lifecycle/supersession validation
 # as bullet annotations and cannot bypass it, including prefixed Status text
@@ -512,6 +587,8 @@ Supersedes: ADR-0001
 Superseded-by: ADR-0002
 Affected-services: compute
 EOF
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0003 for the test boundary/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0003/' "${temp_dir}/docs/adr/ADR-0002-test-two.md"
 printf -- '- [ADR-0003](ADR-0003-test-three.md) (superseded by ADR-0002; supersedes ADR-0001)\n' >> "${temp_dir}/docs/adr/README.md"
 python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
 
@@ -606,7 +683,7 @@ mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0
 for header_case in \
     "Status: Accepted|  Status: Accepted" \
     "Supersedes: none|  Supersedes: none" \
-    "Superseded-by: none|  Superseded-by: none"; do
+    "Superseded-by: ADR-0003 for the test boundary|  Superseded-by: ADR-0003 for the test boundary"; do
     old_header="${header_case%%|*}"
     new_header="${header_case#*|}"
     cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
@@ -1317,8 +1394,12 @@ for metadata_line in \
     'Supersedes: none and ADR-0002' \
     'Superseded-by: none and ADR-0002' \
     'Supersedes: none; superseded-by none and ADR-0002'; do
-    cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
-    python3 - "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${metadata_line}" <<'PY'
+    metadata_target="${temp_dir}/docs/adr/ADR-0001-test-one.md"
+    if [[ "${metadata_line}" == Superseded-by:* ]]; then
+        metadata_target="${temp_dir}/docs/adr/ADR-0002-test-two.md"
+    fi
+    cp "${metadata_target}" "${metadata_target}.valid"
+    python3 - "${metadata_target}" "${metadata_line}" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text()
@@ -1328,21 +1409,21 @@ assert old in s
 p.write_text(s.replace(old, sys.argv[2], 1))
 PY
     review_reject "metadata combining none with ADR targets: ${metadata_line}"
-    mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+    mv "${metadata_target}.valid" "${metadata_target}"
 done
 
-cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
-python3 - "${temp_dir}/docs/adr/ADR-0001-test-one.md" <<'PY'
+cp "${temp_dir}/docs/adr/ADR-0003-test-three.md" "${temp_dir}/docs/adr/ADR-0003-test-three.md.valid"
+python3 - "${temp_dir}/docs/adr/ADR-0003-test-three.md" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text()
-old = "Supersedes: none"
-new = "Supersedes: none; superseded-by ADR-0002 for Early Access"
+old = "Supersedes: ADR-0001\nSuperseded-by: ADR-0002"
+new = "Supersedes: ADR-0001; superseded-by ADR-0002"
 assert old in s
 p.write_text(s.replace(old, new, 1))
 PY
 review_accept "an explicit opposite-relation metadata clause"
-mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+mv "${temp_dir}/docs/adr/ADR-0003-test-three.md.valid" "${temp_dir}/docs/adr/ADR-0003-test-three.md"
 
 # Hyphenated negation and additional literal escape forms cannot hide a
 # contradictory lifecycle word.
@@ -1376,7 +1457,7 @@ for alias_line in \
 done
 
 cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
-sed -i 's/^Superseded-by: none$/Superseded_by: ADR-0002/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+sed -i 's/^Superseded-by: ADR-0003 for the test boundary$/Superseded_by: ADR-0003 for the test boundary/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
 review_accept "a single underscore Superseded_by metadata alias"
 mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
 
@@ -1385,18 +1466,18 @@ sed -i 's/^Superseded-by: ADR-0002$/Superseded by: ADR-0002/' "${temp_dir}/docs/
 review_accept "a single space-separated Superseded by metadata alias"
 mv "${temp_dir}/docs/adr/ADR-0003-test-three.md.valid" "${temp_dir}/docs/adr/ADR-0003-test-three.md"
 
-cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
-python3 - "${temp_dir}/docs/adr/ADR-0001-test-one.md" <<'PY'
+cp "${temp_dir}/docs/adr/ADR-0002-test-two.md" "${temp_dir}/docs/adr/ADR-0002-test-two.md.valid"
+python3 - "${temp_dir}/docs/adr/ADR-0002-test-two.md" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text()
 old = "Superseded-by: none"
-new = "Superseded_by: none\nSuperseded by: ADR-0002"
+new = "Superseded_by: none\nSuperseded by: ADR-0001"
 assert old in s
 p.write_text(s.replace(old, new, 1))
 PY
 review_reject "two alias forms of the same Superseded-by key"
-mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+mv "${temp_dir}/docs/adr/ADR-0002-test-two.md.valid" "${temp_dir}/docs/adr/ADR-0002-test-two.md"
 
 # Fenced examples, blockquotes, and indented code are not lifecycle
 # declarations. The same structures must not hide live conflicting metadata
@@ -2878,11 +2959,11 @@ ab_reject "Reviewer A self-referential prose lifecycle declaration"
 # Reviewer A: HTML character references in relation metadata must resolve
 # before graph construction, while the literal cycle remains a control.
 ab_edit docs/adr/ADR-0001-test-one.md 'Supersedes: none' 'Supersedes: ADR-0002'
-ab_edit docs/adr/ADR-0002-test-two.md 'Supersedes: none' 'Supersedes: ADR-0001'
+ab_edit docs/adr/ADR-0002-test-two.md 'Superseded-by: none' 'Superseded-by: ADR-0001 for the test boundary'
 ab_reject "Reviewer A literal reciprocal supersession cycle control"
 ab_restore
 ab_edit docs/adr/ADR-0001-test-one.md 'Supersedes: none' 'Supersedes: ADR&#45;0002'
-ab_edit docs/adr/ADR-0002-test-two.md 'Supersedes: none' 'Supersedes: ADR&#45;0001'
+ab_edit docs/adr/ADR-0002-test-two.md 'Superseded-by: none' 'Superseded-by: ADR&#45;0001 for the test boundary'
 ab_reject "Reviewer A entity-encoded reciprocal supersession cycle"
 
 # Reviewer A: extended negation forms cannot turn an index annotation into a
@@ -4324,17 +4405,13 @@ ${ab_line}"
 done
 # Active ``has superseded`` is a relation predicate, not an assertion that
 # this record itself entered the Superseded lifecycle state.
-ab_edit docs/adr/ADR-0001-test-one.md \
-    'Supersedes: none' 'Supersedes: ADR-0002'
-ab_append docs/adr/ADR-0001-test-one.md '## Notes
+ab_append docs/adr/ADR-0002-test-two.md '## Notes
 
-This decision has superseded ADR-0002.'
+This decision has superseded ADR-0003.'
 ab_accept "round-4 active relation does not assert the Superseded state"
-ab_edit docs/adr/ADR-0001-test-one.md \
-    'Supersedes: none' 'Supersedes: ADR-0002'
-ab_append docs/adr/ADR-0001-test-one.md '## Notes
+ab_append docs/adr/ADR-0002-test-two.md '## Notes
 
-This decision does supersede ADR-0002.'
+This decision does supersede ADR-0003.'
 ab_accept "round-4 emphatic active relation consistent with metadata"
 for ab_text in \
     '> Superseded by ADR-0002' \

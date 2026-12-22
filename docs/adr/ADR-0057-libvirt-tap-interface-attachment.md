@@ -3,7 +3,7 @@
 Status: Accepted for the libvirt XML boundary.
 Date: 2026-08-01
 Supersedes: none
-Superseded-by: none
+Superseded-by: ADR-0187 for the TAP ownership and MAC identity at the libvirt boundary
 Affected-services: compute, network, placement, governance
 
 ## Context

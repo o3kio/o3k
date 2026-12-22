@@ -1678,6 +1678,9 @@ def _reject_conflicting_bare_relation_declarations(
         probe = _strip_declaration_wrappers(normalized).strip()
         if not probe:
             continue
+        canonical_metadata = RELATION_METADATA_LINE_RE.match(line)
+        if canonical_metadata and not canonical_metadata.group(1):
+            continue
         bare_relation = BARE_RELATION_START_RE.match(probe)
         self_relation = SELF_RELATION_ASSERTION_RE.search(probe)
         if not bare_relation and not self_relation:
@@ -1817,12 +1820,12 @@ def _parse_relation_metadata(text: str, context: str):
     """Parse Supersedes/Superseded-by metadata with normalized aliases.
 
     Explicit opposite-relation clauses (for example ``Supersedes: none;
-    superseded-by ADR-0191``) preserve the historical extraction behavior but
-    do not count as combining ``none`` with targets for the named field.
-    Unicode format characters and compatibility/escape variants fail closed.
-    HTML character references are decoded before the safe-subset checks, and
-    the declaration view keeps live list-item relations while excluding
-    fenced/quoted examples.
+    superseded-by ADR-0191``) are routed to the relation they name so the
+    supersession graph reflects the declared direction; they do not count as
+    combining ``none`` with targets for the named field. Unicode format
+    characters and compatibility/escape variants fail closed. HTML character
+    references are decoded before the safe-subset checks, and the declaration
+    view keeps live list-item relations while excluding fenced/quoted examples.
     """
     text = html.unescape(text)
     _reject_unicode_format_characters(text, context)
@@ -1832,6 +1835,7 @@ def _parse_relation_metadata(text: str, context: str):
     _reject_decorated_relation_metadata(text, context)
     text = _normalize_metadata_text(text)
     values = {"supersedes": [], "superseded_by": []}
+    qualifiers = {"supersedes": {}, "superseded_by": {}}
     counts = {"supersedes": 0, "superseded_by": 0}
     for match in RELATION_METADATA_LINE_RE.finditer(text):
         indent, raw_key, raw_value = match.groups()
@@ -1853,10 +1857,6 @@ def _parse_relation_metadata(text: str, context: str):
         if not value:
             raise ValueError(f"{context}: Empty {raw_key} metadata header")
 
-        all_targets = [
-            target.upper()
-            for target in re.findall(r"ADR-\d{4}", value, re.IGNORECASE)
-        ]
         field_has_none = False
         field_targets = []
         for clause in value.split(";"):
@@ -1889,12 +1889,34 @@ def _parse_relation_metadata(text: str, context: str):
                 if clause_has_none:
                     field_has_none = True
                 field_targets.extend(clause_targets)
+            residual = re.sub(
+                r"^(?:superseded(?:[ \t_\-\u2010-\u2015]+)by|supersedes)\b",
+                " ",
+                clause,
+                flags=re.IGNORECASE,
+            )
+            residual = re.sub(
+                r"ADR-\d{4}", " ", residual, flags=re.IGNORECASE
+            )
+            residual = re.sub(r"\bnone\b", " ", residual, flags=re.IGNORECASE)
+            qualifier_words = [
+                word
+                for word in re.findall(r"[^\W_]+", residual, re.UNICODE)
+                if word.casefold() not in {"and", "or", "then", "also", "plus"}
+            ]
+            has_qualifier = bool(qualifier_words)
+            for target in clause_targets:
+                qualifiers[clause_relation][target] = (
+                    qualifiers[clause_relation].get(target, False)
+                    or has_qualifier
+                )
+            values[clause_relation].extend(clause_targets)
         if field_has_none and field_targets:
             raise ValueError(
                 f"{context}: {raw_key} metadata combines 'none' with ADR "
                 f"targets: {value!r}"
             )
-        values[key] = all_targets
+    values["qualifiers"] = qualifiers
     return values
 
 
@@ -3741,6 +3763,7 @@ def parse_adr_file(path: pathlib.Path):
     relation_values = _parse_relation_metadata(text, filename)
     supersedes = relation_values["supersedes"]
     superseded_by = relation_values["superseded_by"]
+    relation_qualifiers = relation_values["qualifiers"]
 
     # Affected services check
     aff_m = re.search(r"^(Affected services?|Affected-services?|Services?|Components?|Scope):\s*(.+)$", syntax_text, re.MULTILINE | re.IGNORECASE)
@@ -3759,6 +3782,7 @@ def parse_adr_file(path: pathlib.Path):
         "date": date,
         "supersedes": supersedes,
         "superseded_by": superseded_by,
+        "relation_qualifiers": relation_qualifiers,
         "affected_services": affected_services,
         "text": text,
     }
@@ -3798,11 +3822,59 @@ def validate_adr_dir(adr_dir: pathlib.Path):
         if rec["status"] == "Superseded" and not rec["superseded_by"]:
             raise ValueError(f"{rec['filename']}: Status is Superseded but Superseded-by metadata is empty")
 
+        if rec["superseded_by"] and rec["status"] != "Superseded":
+            # A qualified partial supersession may retain the first Status word
+            # (for example ADR-0190's historical EA governance disposition or
+            # ADR-0057's scope-limited libvirt boundary), but it must explicitly
+            # account for every declared successor. Either the Status prose
+            # names every successor with supersession wording, or both Status
+            # and each Superseded-by scope qualifier state the partial scope.
+            status_lower = rec["status_raw"].strip().lower()
+            status_qualifies_supersession = bool(
+                re.search(r"\bsupersed(?:ed|es|ing)?\b", status_lower)
+            )
+            status_names_all = status_qualifies_supersession and all(
+                target.lower() in status_lower
+                for target in rec["superseded_by"]
+            )
+            scoped_partial = all(
+                rec["relation_qualifiers"]["superseded_by"].get(target)
+                for target in rec["superseded_by"]
+            )
+            if not (status_names_all or scoped_partial):
+                raise ValueError(
+                    f"{rec['filename']}: Superseded-by metadata declares "
+                    f"{rec['superseded_by']} but Status is {rec['status']!r} "
+                    "without qualified partial-supersession scope naming the "
+                    "successor(s)"
+                )
+
+    # Supersession declarations are reciprocal: a successor's Supersedes
+    # target must point back through the predecessor's Superseded-by field,
+    # and every Superseded-by target must declare the forward Supersedes edge.
+    # Fail closed instead of allowing either side to silently drift.
+    for adr_id, rec in records.items():
+        for target in rec["supersedes"]:
+            target_rec = records[target]
+            if adr_id not in target_rec["superseded_by"]:
+                raise ValueError(
+                    f"{rec['filename']}: Supersedes {target} but "
+                    f"{target_rec['filename']} Superseded-by metadata is "
+                    f"{target_rec['superseded_by'] or 'none'}"
+                )
+        for target in rec["superseded_by"]:
+            target_rec = records[target]
+            if adr_id not in target_rec["supersedes"]:
+                raise ValueError(
+                    f"{rec['filename']}: Superseded-by {target} but "
+                    f"{target_rec['filename']} Supersedes metadata is "
+                    f"{target_rec['supersedes'] or 'none'}"
+                )
+
     # Cycle detection follows the canonical forward relation only.  The
-    # metadata is intentionally bidirectional: a successor may declare
-    # ``Supersedes: ADR-xxxx`` while the predecessor records the reciprocal
-    # ``Superseded-by: ADR-yyyy``.  Traversing both fields treats every valid
-    # reciprocal pair as a false cycle.
+    # metadata is reciprocal: a successor declares ``Supersedes: ADR-xxxx``
+    # while the predecessor records ``Superseded-by: ADR-yyyy``.  Traversing
+    # both fields treats every valid reciprocal pair as a false cycle.
     visited = set()
 
     def visit(adr_id, stack):
@@ -5212,12 +5284,8 @@ def _validate_status_and_relation_claims(
     ``superseded_by``/``superseded - by`` variants, and hyphenated
     ``superseded-by`` metadata style.
 
-    Only the two explicit ADR-0170 metadata-description forms are exempt from
-    relation-target requirements. The ``Supersedes metadata names this record``
-    exemption is valid only when the ADR named earlier in that clause actually
-    declares this record in its ``Supersedes`` metadata. Arbitrary prose
-    beginning with ``metadata`` remains a real claim and fails against the
-    authoritative ADR metadata.
+    Every named relation target must match both this record's declared
+    metadata and the referenced record's reciprocal relation metadata.
 
     ``allow_negated`` is used for self/subject prose in ADR bodies.  Index
     annotations reject negated wording as ambiguous; ordinary prose may deny a
@@ -5301,60 +5369,6 @@ def _validate_status_and_relation_claims(
             )
         keyword = span["keyword"]
         is_superseded_by = span["is_superseded_by"]
-        clause_remainder = claim_text[relation_match.end() : span["clause_end"]]
-        clause_remainder_stripped = clause_remainder.strip().lower()
-
-        # ADR-0170's index note describes another record's Supersedes metadata
-        # and its own empty Superseded-by metadata. Match those complete
-        # clauses only; never accept arbitrary prose after a metadata keyword.
-        if not is_superseded_by and re.fullmatch(
-            r"metadata\s+names\s+this\s+record[.\s]*", clause_remainder_stripped
-        ):
-            clause_start = claim_text.rfind(";", 0, relation_match.start()) + 1
-            clause_prefix = claim_text[clause_start : relation_match.start()]
-            named_targets = [
-                target.upper()
-                for target in re.findall(
-                    r"ADR-\d{4}", clause_prefix, re.IGNORECASE
-                )
-            ]
-            if not named_targets:
-                raise ValueError(
-                    f"{readme_path}: index {label} for {adr_id} uses the "
-                    "metadata-description exemption without naming the ADR "
-                    "whose Supersedes metadata is described"
-                )
-            for target in named_targets:
-                target_rec = records.get(target)
-                if target_rec is None or adr_id not in target_rec["supersedes"]:
-                    raise ValueError(
-                        f"{readme_path}: index {label} for {adr_id} claims "
-                        f"{target} Supersedes metadata names this record, but "
-                        f"{target} metadata declares "
-                        f"{target_rec['supersedes'] if target_rec else 'a missing ADR'}"
-                    )
-            trailing = claim_text[span["clause_end"] : span["target_span_end"]]
-            if re.search(r"ADR-\d{4}", trailing, re.IGNORECASE):
-                raise ValueError(
-                    f"{readme_path}: index {label} for {adr_id} appends an "
-                    "ADR target to the exempt metadata description"
-                )
-            continue
-        if is_superseded_by and re.fullmatch(
-            r"metadata\s+remains\s+none[.\s]*", clause_remainder_stripped
-        ):
-            if rec["superseded_by"]:
-                raise ValueError(
-                    f"{readme_path}: index {label} for {adr_id} declares Superseded-by metadata remains none but metadata declares {rec['superseded_by']}"
-                )
-            trailing = claim_text[span["clause_end"] : span["target_span_end"]]
-            if re.search(r"ADR-\d{4}", trailing, re.IGNORECASE):
-                raise ValueError(
-                    f"{readme_path}: index {label} for {adr_id} appends an "
-                    "ADR target to the exempt metadata description"
-                )
-            continue
-
         remainder = claim_text[relation_match.end() : span["target_span_end"]]
         remainder_stripped = remainder.lstrip().lower()
         targets = [
@@ -5391,6 +5405,27 @@ def _validate_status_and_relation_claims(
             raise ValueError(
                 f"{readme_path}: index {label} for {adr_id} declares Supersedes {targets} but metadata declares {rec['supersedes'] or 'none'}"
             )
+        for target in targets:
+            target_rec = records.get(target)
+            if target_rec is None:
+                raise ValueError(
+                    f"{readme_path}: index {label} for {adr_id} names "
+                    f"missing reciprocal ADR target {target}"
+                )
+            if is_superseded_by:
+                if adr_id not in target_rec["supersedes"]:
+                    raise ValueError(
+                        f"{readme_path}: index {label} for {adr_id} declares "
+                        f"supersession by {target} but {target} Supersedes "
+                        f"metadata is "
+                        f"{target_rec['supersedes'] or 'none'}"
+                    )
+            elif adr_id not in target_rec["superseded_by"]:
+                raise ValueError(
+                    f"{readme_path}: index {label} for {adr_id} declares "
+                    f"Supersedes {target} but {target} Superseded-by "
+                    f"metadata is {target_rec['superseded_by'] or 'none'}"
+                )
 
     for expected_status in sorted(expected_statuses):
         if rec["status"] != expected_status:

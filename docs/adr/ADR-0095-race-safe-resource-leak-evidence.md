@@ -1,9 +1,9 @@
 # ADR-0095 — Require stable, redacted resource-leak evidence
 
-Status: Accepted
+Status: Superseded
 Date: 2026-08-01
 Supersedes: none
-Superseded-by: none
+Superseded-by: ADR-0164
 Affected-services: compute, network, placement, governance
 
 ## Context
