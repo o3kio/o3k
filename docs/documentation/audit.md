@@ -46,7 +46,7 @@ build on those checks and do not recreate them.
 | `docs/plan/` + `docs/plans/` | 3 + 2 Markdown | Non-normative design and implementation plans | DOCS.6 archived the historical `early-access-roadmap-reset.md` to `docs/archive/plan/` with provenance (D6 resolved); remaining plans stay active. |
 | `docs/prompts/` | 36 Markdown files (root landing plus `p12-iam/`, `p14/`, `p15/` sets) | Active process/implementation prompt sets referenced by the authority map | Process inputs, not public documentation or LLM-export payloads. Prompt bodies are excluded from static site/search and LLM export bodies; only labeled landing pages are published. |
 | `docs/releases/` | 16 Markdown files | Immutable per-release notes and limitations | No directory index; `v0.4.1-rc.2.md` is qualification-only and explicitly not a customer release. |
-| `docs/evidence/` | 167 files (39 Markdown; also txt/json/log/artifacts) | Preserved source-only/historical run-bound/host/qualification evidence observations | Evidence records are not current claim authority and do not by themselves prove current candidate claims. [`docs/evidence/README.md`](../evidence/README.md) records the D12 boundary, provenance/run-binding rules, non-exhaustive discovery guidance, and LLM-export exclusion (no exhaustive file index; raw evidence stays out of exports); issue [#1403](https://github.com/o3kio/o3k/issues/1403) tracks review/closure. |
+| `docs/evidence/` | 167 files (39 Markdown; also txt/json/log/artifacts; 166 files at the `2fb42887` base before this README) | Preserved non-authoritative observations, active plans/reviews, and historical run-bound/host/qualification evidence | Evidence records are not current claim authority and do not by themselves prove current candidate claims. [`docs/evidence/README.md`](../evidence/README.md) records the D12 boundary, run-binding provenance where recorded, active-plan/review distinctions, non-exhaustive discovery guidance, LLM-export exclusion, and static-site raw-evidence exclusion (no exhaustive file index; only the boundary landing page is published); issue [#1403](https://github.com/o3kio/o3k/issues/1403) tracks review/closure. |
 | `docs/archive/` | 85 Markdown files (84 records + provenance index README) | Historical/superseded records with provenance | Indexed by #1360 plus the DOCS.6 roadmap-reset provenance row; a few archived paths are still cross-checked by maintenance/validation scripts and must keep stable paths (for example `archive/notes/release-tracker.md`). |
 | `docs/decisions/` | 3 Markdown files | Governed PP.6 decision records retained outside archive | Indexed by [`docs/decisions/README.md`](../decisions/README.md). |
 | `docs/maintainability/` | 14 files (5 Markdown) | Contributor governance, architecture baselines, test/script classification manifest | README now lists `governance.md` and links from docs map; `architecture-baseline.md` remains a clearly labeled historical generated snapshot. Issue #1357 retains ownership of the module-size wording conflict; no DOCS.6 rewrite of #1357 scope. |
@@ -118,7 +118,7 @@ not rewrite normative sources, resolve #433/#1357 ownership, or move files.
 | D9 | ADR index annotation for ADR-0170 says “(superseded by accepted ADR-0171)” while [`ADR-0170-namespaced-routed-edge-fabric.md`](../adr/ADR-0170-namespaced-routed-edge-fabric.md) says `Status: Accepted` / `Superseded-by: none`, and [`ADR-0171-addressrealm-encapsulated-edge-fabric.md`](../adr/ADR-0171-addressrealm-encapsulated-edge-fabric.md) says `Supersedes: ADR-0170`. The existing validator passes, so this is an uncaught metadata/index consistency gap. | DOCS.1/DOCS.6 governance fix coordinated with ADR index validator; do not rewrite accepted architecture in DOCS.0. |
 | D10 | [`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md) omits `CLEAN_IMPLEMENTATION.md` (mandatory reading in `AGENTS.md`) and the currently unreferenced `PROVENANCE.md` from the authority map; `docs/README.md` omits direct links to `PROVENANCE.md`, `kubernetes-deployment.md`, `measurements.md`, `cirros-walkthrough.md`, maintainability subdocuments, and architecture summary/gap records. | DOCS.2/DOCS.4 discoverability fixes; authority-map amendment only if a reviewer confirms it is needed (no silent authority change). |
 | D11 | [`docs/maintainability/README.md`](../maintainability/README.md) omits `governance.md` from its contents table, and `architecture-baseline.md` is an old generated snapshot; the README text mentions `target/generated-maintainability/responsibility-inventory.json` outside its listed output block. Issue #1357 owns module-size wording conflict. | DOCS.4 navigation/accuracy checks; coordinate #1357, do not resolve its wording conflict in DOCS.0. |
-| D12 | Evidence boundary is ambiguous in places: `docs/README.md` correctly says committed evidence does not prove current candidate claims, while `docs/archive/README.md` calls some evidence “governing”; `docs/evidence/` (165 files at baseline) has no index and mixes qualification plans, run logs, and artifacts. | Addressed by #1403: [`docs/evidence/README.md`](../evidence/README.md) records an explicit source-only/historical boundary without an exhaustive index; never treat evidence as current claim truth or dump raw evidence into generated LLM exports. |
+| D12 | Evidence boundary was ambiguous at baseline: `docs/evidence/` (166 files in base `2fb42887`, before this branch adds `README.md`; an earlier draft miscounted 165) had no boundary note and mixed active plans/reviews, qualification records, run logs, and raw artifacts. The earlier statement that `docs/archive/README.md` calls evidence “governing” is stale: that README now distinguishes governing sources outside the archive from the separate non-authoritative evidence collection. | Resolved by #1403: [`docs/evidence/README.md`](../evidence/README.md) records the boundary without an exhaustive index; never treat evidence as current claim truth, publish raw evidence pages/assets/search entries in the static site (only the landing page is published), or dump raw evidence into generated LLM exports. |
 | D13 | [`docs/LLM_DEVELOPMENT.md`](../LLM_DEVELOPMENT.md) overlaps `AGENTS.md`, `PROJECT_CHARTER.md`, and `TEST_STRATEGY.md`; `AGENTS.md` is mandatory but root/README discoverability is partial. | DOCS.4 make `AGENTS.md` canonical agent pointer and `LLM_DEVELOPMENT.md` explanatory; DOCS.5 exports both pointers. |
 | D14 | Archive paths are occasionally still referenced by validators/scripts (for example `archive/notes/release-tracker.md`, `archive/notes/P13_IMPLEMENTATION_PLAN.md`, `archive/notes/audit-publication-inventory.md`). | Preserve existing archive paths; any future archive cleanup must update validators/tests in the same change. #1360 must not be duplicated. |
 
@@ -273,9 +273,11 @@ not source Markdown. Updated observations:
 - all previously unlinked top-level docs and maintainability subdocuments are
   directly linked from [`docs/README.md`](../README.md);
 - [`docs/evidence/README.md`](../evidence/README.md) records the D12 evidence
-  boundary: preserved source-only/historical observations, never current claim
-  authority, with no exhaustive index, explicit provenance/run-binding rules,
-  and exclusion from generated LLM exports;
+  boundary: non-authoritative observations, plans, and reviews, never current
+  claim authority, with no exhaustive index, run-binding provenance where
+  recorded, active-plan/review distinctions, exclusion from generated LLM
+  exports, and static-site raw-evidence exclusion (only the boundary landing
+  page is published);
 - [`docs/maintainability/README.md`](../maintainability/README.md) lists
   `governance.md`; the #1357-owned module-size wording conflict remains
   untouched;
@@ -374,12 +376,13 @@ were not edited. Specifically:
   place with explicit historical labels to preserve existing anchors and links
   rather than silently moving them; the stale "DOCS.6 candidates" wording was
   updated to record that retention decision;
-- [`docs/archive/README.md`](../archive/README.md) now distinguishes
-  `docs/evidence/` as preserved historical observations rather than normative/
-  governing authority, `docs/README.md` states the same evidence boundary, and
+- [`docs/archive/README.md`](../archive/README.md) distinguishes governing
+  sources outside the archive from the separate `docs/evidence/` collection of
+  non-authoritative observations, plans, and reviews, `docs/README.md` states
+  the same evidence boundary, and
   [`docs/evidence/README.md`](../evidence/README.md) records the D12 scope,
-  provenance/run-binding, export-exclusion, and non-exhaustive discovery
-  boundary;
+  run-binding provenance where recorded, LLM-export and static-site
+  raw-evidence exclusions, and non-exhaustive discovery boundary;
 - `claim_reconciliation.status` remains `not-executed` in governed state. This
   audit records only a documentation-scoped claim review; mechanical claim
   reconciliation remains owned by issue [#433](https://github.com/o3kio/o3k/issues/433).
@@ -417,7 +420,7 @@ were not edited. Specifically:
 | D9 | Index/validator fixed: `docs/adr/README.md` mirrors ADR-0170 declared metadata and records the predecessor discrepancy; `scripts/validate-adr-index.py` scans full bullet annotations and table status cells for lifecycle and supersession claims, validates every named `superseded by`/`supersedes` target (including comma/`and`/semicolon target lists, qualifiers, and hyphenated `superseded-by` forms) against metadata rather than only the first match, and rejects contradictory clauses after separators. Positive and negative regressions live in `tests/adr-governance.sh`. Correcting accepted ADR-0170 metadata (without rewriting accepted substance/history) remains a residual ADR-governance follow-up owned by [@senolcolak](https://github.com/senolcolak) and tracked by issue [#1402](https://github.com/o3kio/o3k/issues/1402). |
 | D10 | Resolved: `NORMATIVE_SOURCES.md` governance/process pointers for clean implementation/provenance and proposed-source placement; `docs/README.md` direct links restored. #1355 contention was respected; no governed claim or accepted source changed. |
 | D11 | Resolved where DOCS.6 owns it: maintainability README lists `governance.md`, docs map links subdocuments, snapshot is labeled historical. The module-size wording conflict remains owned by issue [#1357](https://github.com/o3kio/o3k/issues/1357) and was not rewritten. |
-| D12 | Resolved by the issue [#1403](https://github.com/o3kio/o3k/issues/1403) follow-up for [@senolcolak](https://github.com/senolcolak): [`docs/evidence/README.md`](../evidence/README.md) records the source-only/historical observation boundary, provenance/run-binding expectations, non-exhaustive discovery guidance, and LLM-export exclusion; `docs/README.md` and `docs/archive/README.md` point to it. No exhaustive index was added, no evidence record was promoted or rewritten, and no raw evidence was added to generated LLM exports. Issue #1403 remains open for review/closure. |
+| D12 | Resolved by the issue [#1403](https://github.com/o3kio/o3k/issues/1403) follow-up for [@senolcolak](https://github.com/senolcolak): [`docs/evidence/README.md`](../evidence/README.md) records the non-authoritative observation/plan/review boundary, run-binding provenance where recorded, non-exhaustive discovery guidance, LLM-export exclusion, and static-site raw-evidence exclusion (only the boundary landing page is published; raw pages/assets/search entries are excluded); `docs/README.md` and `docs/archive/README.md` point to it. No exhaustive index was added, no evidence record was promoted or rewritten, and no raw evidence entered generated LLM exports or the built static site. Issue #1403 remains open for review/closure. |
 | D13 | Resolved: `AGENTS.md` remains canonical, `LLM_DEVELOPMENT.md` explicitly defers, and both pointers are exported. |
 | D14 | Preserved: cross-checked archive paths remain stable; the new archive move updated its links/provenance atomically and was checked by source/built links and repository validation. |
 
@@ -504,11 +507,12 @@ Residual follow-ups remain explicit above and have dedicated linked
 issues and assigned owners: D8 specification status/metadata validator
 ([#1404](https://github.com/o3kio/o3k/issues/1404)) and D9 accepted ADR-0170
 metadata correction ([#1402](https://github.com/o3kio/o3k/issues/1402)), both
-owned by [@senolcolak](https://github.com/senolcolak). D12 is addressed by the
+owned by [@senolcolak](https://github.com/senolcolak). D12 is resolved by the
 [#1403](https://github.com/o3kio/o3k/issues/1403) evidence-boundary follow-up
 recorded in [`docs/evidence/README.md`](../evidence/README.md) (explicit
-historical boundary, no exhaustive index; issue #1403 remains open for
-review/closure), also owned by
+non-authoritative boundary, no exhaustive index, LLM-export and static-site
+raw-evidence exclusions; issue #1403 remains open for review/closure), also
+owned by
 [@senolcolak](https://github.com/senolcolak). Issue #433 retains mechanical
 claim reconciliation, and #1264/#1355/#1356/#1357/#1268 ownership boundaries
 remain untouched. With the applicable checks above passing—and the

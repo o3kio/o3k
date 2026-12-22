@@ -44,8 +44,9 @@ the DOCS.0 audit discoverable without creating another top-level hierarchy.
   [#1404](https://github.com/o3kio/o3k/issues/1404) (D8) and
   [#1402](https://github.com/o3kio/o3k/issues/1402) (D9) remain open; the
   [#1403](https://github.com/o3kio/o3k/issues/1403) (D12) evidence boundary
-  follow-up is recorded in [`docs/evidence/README.md`](../evidence/README.md)
-  and remains open for review/closure.
+  follow-up is resolved by [`docs/evidence/README.md`](../evidence/README.md),
+  including LLM-export and static-site raw-evidence exclusions, and issue #1403
+  remains open for review/closure.
 - **Base:** DOCS.0 baseline `dea18048` had 506 Markdown files repo-wide and 474
   under `docs/` (the original #1360 snapshot at `9e512f2a` had 503/471). The
   final DOCS.6 refresh measured **528 Markdown files repo-wide and 496 under
@@ -83,7 +84,8 @@ the DOCS.0 audit discoverable without creating another top-level hierarchy.
   linked issues [#1404](https://github.com/o3kio/o3k/issues/1404) (D8) and
   [#1402](https://github.com/o3kio/o3k/issues/1402) (D9). The D12 evidence
   boundary follow-up is recorded in
-  [`docs/evidence/README.md`](../evidence/README.md); issue
+  [`docs/evidence/README.md`](../evidence/README.md), with raw evidence
+  excluded from LLM exports and the static docs site; issue
   [#1403](https://github.com/o3kio/o3k/issues/1403) remains open for
   review/closure. The historical DOCS.0 scope bullets above are not current
   absence claims.
