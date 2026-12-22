@@ -675,6 +675,10 @@
       "basis": "referenced-by:tests/fabric-v3-dhcp-teardown-evidence-test.py"
     },
     {
+      "path": "tests/fixtures/profile-state-footprint-measurement.json",
+      "basis": "referenced-by:tests/profile-state.sh"
+    },
+    {
       "path": "tests/helm-lint-and-template.sh",
       "basis": "workflow:.github/workflows/ci.yml"
     },

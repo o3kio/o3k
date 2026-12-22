@@ -112,7 +112,7 @@ profiles:
     database:
       default: sqlite
       production_target: postgres
-      postgres_support: supported-production-backend
+      postgres_support: planned
     execution_boundaries:
       - o3k-compute
       - o3k-storage
@@ -141,7 +141,7 @@ profiles:
     database:
       default_for_single_controller: sqlite-with-documented-limits
       production_target: postgres
-      postgres_support: supported-production-backend
+      postgres_support: planned
     execution_boundaries:
       - o3k-compute
       - o3k-network
@@ -334,7 +334,7 @@ profiles:
     database:
       default: sqlite-with-documented-limits
       production_target: postgres
-      postgres_support: supported-production-backend
+      postgres_support: planned
     compute_provider: libvirt-kvm-via-o3k-compute-agent
     network_profile: bounded-declared-network-profile
     storage_profile: bounded-declared-storage-profile

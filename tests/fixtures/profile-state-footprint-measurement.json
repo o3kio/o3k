@@ -1,0 +1,9 @@
+{
+  "artifact_type": "o3k-profile-state-test-footprint-measurement",
+  "measurement": "maximum RSS 42 MB",
+  "budget": "50 MB",
+  "metric": "max_rss",
+  "limit": 50,
+  "unit": "MB",
+  "note": "Synthetic validator fixture only; not real-host evidence."
+}

@@ -189,7 +189,7 @@ current gaps are:
 | E2D-15 | HIGH | Verified host-local image materialization exists, but large-fleet image/content distribution and cache hierarchy are not proven. |
 | E2D-16 | MEDIUM | Storage locality is proven for current profiles, but general rack/AZ/failure-domain storage topology and movement need Placement/block integration. |
 | E2D-17 | HIGH | Real scale evidence stops at the bounded edge rung; larger cage/rack/DC profiles need their own real load/failure/upgrade evidence. |
-| E2D-18 | HIGH-governance | README/roadmap/profile/current-state/release material still has historical truth drift; product claim state needs one mechanically cross-validated source. A post-#928 re-baseline gap register now exists (`docs/architecture/p15-e2d-gap-register.md`); P15 plans the mechanical cross-check (#433). |
+| E2D-18 | HIGH-governance | README/roadmap/profile/current-state/release material still has historical truth drift; product claim state needs one mechanically cross-validated source. A post-#928 re-baseline gap register now exists (`docs/architecture/p15-e2d-gap-register.md`); the #433 validator now mechanically cross-checks the claim families and public projections in CI and release generation, while E2D-18 remains PARTIAL until all status tables are derived or equivalently validated. |
 
 These gaps do not invalidate P11/P13/P14. They define what must be closed before
 O3K can honestly market the **end-to-end edge-to-datacenter** claim as a proven

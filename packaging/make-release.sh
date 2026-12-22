@@ -35,6 +35,9 @@ if [[ -n "$(git -C "$ROOT_DIR" status --porcelain --untracked-files=all)" ]]; th
   echo "release source tree must be clean before packaging" >&2
   exit 2
 fi
+# Release generation fails closed on claim/profile drift using the same #433
+# validator that runs in CI, before any build or output mutation.
+python3 "$ROOT_DIR/scripts/validate-profile-state.py" --root "$ROOT_DIR"
 # schema_version: the maximum numeric migration prefix under
 # crates/o3k-store/migrations/ at build time (e.g. 0017_placement.sql -> 17).
 # This is the single migration authority: the release declares the schema
