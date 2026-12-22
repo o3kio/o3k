@@ -10,9 +10,12 @@ info:
   title: O3K Remote Enrollment API
   version: 1.0.0
   description: >-
-    Proposed installation-scoped enrollment for explicitly enabled Early
-    Access hypervisors. This contract remains non-normative until ADR-0194 is
-    accepted. It does not expose the local issuer Unix socket.
+    Installation-scoped enrollment contract for explicitly enabled Early
+    Access hypervisors. ADR-0194 is accepted as an owner decision, but
+    activation and implementation remain gated on protected integration,
+    required CI, and SPEC-0052 evidence. This contract remains non-normative
+    and remote enrollment remains disabled until those activation gates pass.
+    It does not expose the local issuer Unix socket.
 x-o3k-issuer-journal:
   status: required-before-remote-enrollment-enable
   authority: root-owned local issuer process

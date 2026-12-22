@@ -1492,6 +1492,10 @@
       "classification": "evidence-only",
       "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
     },
+    "tests/ea-qualification/test-acceptance-matrix-rc2.py": {
+      "classification": "evidence-only",
+      "reason": "EA qualification acceptance-record invariant guard; runnable locally and not referenced by CI."
+    },
     "tests/ea-qualification/test-capacity-admission.sh": {
       "classification": "evidence-only",
       "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
