@@ -1,0 +1,128 @@
+{
+  "spec": "SPEC-0052 §8",
+  "record": "RC2 acceptance record",
+  "campaign": "RC2 three-domain qualification (one active controller plus two distinct compute hypervisors); not started",
+  "candidate": "v0.4.1-rc.2 (provisional; identity pending)",
+  "candidate_identity_status": "PENDING",
+  "candidate_identity": {
+    "status": "PENDING",
+    "tag": null,
+    "source_sha": null,
+    "artifact_sha256": null,
+    "installer_sha256": null,
+    "authenticated": false,
+    "note": "No RC2 tag, source-bound artifact, installer digest, or authenticated release identity is claimed. Candidate identity is provisional pending publication and authentication."
+  },
+  "status": "NOT_RUN",
+  "authenticated_release_acceptance_passed": false,
+  "owner_go_recorded": false,
+  "historical_evidence_promoted": false,
+  "evidence_policy": "All sixteen SPEC-0052 §8 checks require source-bound evidence for the exact authenticated RC2 candidate. No historical development, RC1, or other-profile evidence is promoted to RC2.",
+  "topology": {
+    "total_domains": 3,
+    "controller_domains": 1,
+    "compute_hypervisors": 2,
+    "description": "One active controller plus two distinct compute hypervisors",
+    "check_6": "Two-hypervisor placement: prove placement across both eligible compute hypervisors; no three-hypervisor placement claim.",
+    "check_11": "Host identity lifecycle: join, drain, remove, and re-enroll a compute identity on one of those two existing domains; no replacement of a third VM or physical host."
+  },
+  "historical_rc1_matrix": "tests/ea-qualification/acceptance-matrix.json remains the unchanged historical RC1 single-host attempt and is not promoted to RC2.",
+  "checks": [
+    {
+      "id": 1,
+      "requirement": "Release authentication",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 2,
+      "requirement": "Fresh install",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 3,
+      "requirement": "PostgreSQL",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 4,
+      "requirement": "Services",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 5,
+      "requirement": "Single-host VM lifecycle",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 6,
+      "requirement": "Two-hypervisor placement (three-domain RC2 topology)",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 7,
+      "requirement": "Networking",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 8,
+      "requirement": "Storage",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 9,
+      "requirement": "Restart/reconciliation",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 10,
+      "requirement": "Database outage",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 11,
+      "requirement": "Host identity lifecycle",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 12,
+      "requirement": "Negative security",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 13,
+      "requirement": "Cross-profile security",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 14,
+      "requirement": "Authority/leaks",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 15,
+      "requirement": "Diagnostics/docs",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 16,
+      "requirement": "Rebuild/data protection",
+      "status": "NOT_RUN",
+      "evidence": []
+    }
+  ]
+}
