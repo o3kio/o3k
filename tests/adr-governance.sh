@@ -72,6 +72,12 @@ cat <<'EOF' > "${temp_dir}/docs/specs/SPEC-0001-test.md"
 Status: Proposed
 EOF
 
+cat <<'EOF' > "${temp_dir}/docs/specs/SPEC-0002-extra.md"
+# SPEC-0002 — Extra proposed source
+
+Status: Proposed
+EOF
+
 cat <<'EOF' > "${temp_dir}/README.md"
 # Summary doc
 EOF
@@ -431,7 +437,11 @@ for annotation in \
     "(not accepted)" \
     "(non-accepted)" \
     "(non accepted)" \
-    "(not currently accepted)"; do
+    "(not currently accepted)" \
+    "(accepted\nsuperseded)" \
+    "(accepted\rsuperseded)" \
+    "(accepted\tsuperseded)" \
+    "(accepted; superseded\nby ADR-0002)"; do
     cp "${temp_dir}/docs/adr/README.md" "${temp_dir}/docs/adr/README.md.valid"
     printf -- '- [ADR-0001](ADR-0001-test-one.md) %s\n' "${annotation}" >> "${temp_dir}/docs/adr/README.md"
     if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null 2>&1; then
@@ -441,11 +451,28 @@ for annotation in \
     mv "${temp_dir}/docs/adr/README.md.valid" "${temp_dir}/docs/adr/README.md"
 done
 
-# The narrow ADR-0170 metadata-description exemption remains valid, but only
-# for the two complete historical clauses; extra target prose is not exempt.
+# 7a. A GFM lazy-continuation line is part of the preceding list item and
+# cannot hide a second lifecycle claim from the physical-line parser.
+cp "${temp_dir}/docs/adr/README.md" "${temp_dir}/docs/adr/README.md.valid"
+printf -- '- [ADR-0001](ADR-0001-test-one.md) (accepted\nsuperseded)\n' >> "${temp_dir}/docs/adr/README.md"
+if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null 2>&1; then
+    echo "ERROR: Validator accepted lifecycle claim on a GFM lazy-continuation line" >&2
+    exit 1
+fi
+mv "${temp_dir}/docs/adr/README.md.valid" "${temp_dir}/docs/adr/README.md"
+
+# The narrow ADR-0170 metadata-description exemption remains valid only when
+# the named target really declares the reciprocal Supersedes relation. An
+# ADR-0002 with Supersedes: none must not qualify for the exemption.
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001/' "${temp_dir}/docs/adr/ADR-0002-test-two.md"
 cp "${temp_dir}/docs/adr/README.md" "${temp_dir}/docs/adr/README.md.valid"
 printf -- '- [ADR-0001](ADR-0001-test-one.md) (accepted; predecessor of ADR-0002, whose Supersedes metadata names this record; Superseded-by metadata remains none)\n' >> "${temp_dir}/docs/adr/README.md"
 python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
+sed -i 's/^Supersedes: ADR-0001$/Supersedes: none/' "${temp_dir}/docs/adr/ADR-0002-test-two.md"
+if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null 2>&1; then
+    echo "ERROR: Validator accepted metadata-description exemption without the declared Supersedes relation" >&2
+    exit 1
+fi
 mv "${temp_dir}/docs/adr/README.md.valid" "${temp_dir}/docs/adr/README.md"
 
 # 7a. Table status cells undergo the same lifecycle/supersession validation
@@ -527,5 +554,4291 @@ PY
     fi
     mv "${temp_dir}/docs/adr/README.md.valid" "${temp_dir}/docs/adr/README.md"
 done
+
+echo "Testing additional fail-closed governance regressions..."
+
+validator="${O3K_ADR_VALIDATOR:-${repo_root}/scripts/validate-adr-index.py}"
+readme_file="${temp_dir}/docs/adr/README.md"
+norm_sources="${temp_dir}/docs/NORMATIVE_SOURCES.md"
+
+expect_validator_accept() {
+    local description="$1"
+    if ! python3 "${validator}" --root "${temp_dir}" >/dev/null 2>&1; then
+        echo "ERROR: Validator rejected ${description}" >&2
+        exit 1
+    fi
+}
+
+expect_validator_reject() {
+    local description="$1"
+    if python3 "${validator}" --root "${temp_dir}" >/dev/null 2>&1; then
+        echo "ERROR: Validator accepted ${description}" >&2
+        exit 1
+    fi
+}
+
+# --- ADR lifecycle/supersession metadata is unambiguous -------------------
+# Repeated, indented, empty, or mixed header/section forms must fail closed
+# instead of silently using the first match while a conflicting declaration
+# remains in the document.
+for duplicate_line in \
+    "Supersedes: none" \
+    "Superseded-by: none" \
+    "Status: Accepted" \
+    "Status: Superseded" \
+    "Status:" \
+    "Supersedes:" \
+    "Superseded-by:" \
+    "  Status: Superseded" \
+    "  Supersedes: ADR-0002" \
+    "  Superseded-by: ADR-0002"; do
+    cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
+    printf '\n%s\n' "${duplicate_line}" >> "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+    expect_validator_reject "repeated/indented/empty ADR metadata: ${duplicate_line}"
+    mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+done
+
+cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
+printf '\n## Status\n\nSuperseded\n' >> "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+expect_validator_reject "mixed Status header and ## Status section"
+mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+
+for header_case in \
+    "Status: Accepted|  Status: Accepted" \
+    "Supersedes: none|  Supersedes: none" \
+    "Superseded-by: none|  Superseded-by: none"; do
+    old_header="${header_case%%|*}"
+    new_header="${header_case#*|}"
+    cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
+    python3 - "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${old_header}" "${new_header}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+assert sys.argv[2] in s
+p.write_text(s.replace(sys.argv[2], sys.argv[3], 1))
+PY
+    expect_validator_reject "indented ADR metadata header: ${new_header}"
+    mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+done
+
+# A single ## Status section remains a supported alternate metadata form.
+cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
+python3 - "${temp_dir}/docs/adr/ADR-0001-test-one.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "Status: Accepted\n"
+assert old in s
+p.write_text(s.replace(old, "## Status\n\nAccepted\n", 1))
+PY
+expect_validator_accept "a single ## Status metadata section"
+mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+
+# --- GFM pipe-less tables -------------------------------------------------
+# GFM permits optional outer pipes. Valid pipe-less proposed-source and ADR
+# index tables must be parsed (not rejected, and not silently ignored).
+cp "${norm_sources}" "${norm_sources}.valid"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = """| Subject | Proposed source | Related summary-only documents |
+|---|---|---|
+| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md` |"""
+new = """Subject | Proposed source | Related summary-only documents
+--- | --- | ---
+Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md`"""
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+expect_validator_accept "a valid pipe-less proposed-sources table"
+cp "${temp_dir}/AGENTS.md" "${temp_dir}/AGENTS.md.valid"
+printf '\nPostgreSQL is supported broadly.\n' >> "${temp_dir}/AGENTS.md"
+expect_validator_reject "a contradictory claim hidden by dropping a pipe-less proposed table"
+mv "${temp_dir}/AGENTS.md.valid" "${temp_dir}/AGENTS.md"
+# A pipe-less row with the wrong width is malformed, not a new table.
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md`"
+new = "Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed)"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+expect_validator_reject "a pipe-less proposed-sources row with missing columns"
+mv "${norm_sources}.valid" "${norm_sources}"
+
+cp "${readme_file}" "${readme_file}.valid"
+python3 - "${readme_file}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+s = s.replace(
+    "| [ADR-0001](ADR-0001-test-one.md) | Test One | Accepted | compute |",
+    "[ADR-0001](ADR-0001-test-one.md) | Test One | Accepted | compute",
+)
+s = s.replace(
+    "| [ADR-0002](ADR-0002-test-two.md) | Test Two | Accepted | network |",
+    "[ADR-0002](ADR-0002-test-two.md) | Test Two | Accepted | network",
+)
+p.write_text(s)
+PY
+expect_validator_accept "a valid pipe-less ADR index table"
+python3 - "${readme_file}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+row = "[ADR-0001](ADR-0001-test-one.md) | Test One | Accepted | compute"
+assert row in s
+s = s.replace(
+    row,
+    row + "\n[ADR-0001](ADR-0001-test-one.md) | Test One | Accepted; superseded by ADR-0002 | compute",
+    1,
+)
+p.write_text(s)
+PY
+expect_validator_reject "a contradictory pipe-less ADR index row"
+python3 - "${readme_file}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+row = "[ADR-0001](ADR-0001-test-one.md) | Test One | Accepted | compute"
+assert row in s
+s = s.replace(row, "[ADR-0001](ADR-0001-test-one.md) | Test One | Accepted", 1)
+p.write_text(s)
+PY
+expect_validator_reject "a malformed pipe-less ADR index row"
+mv "${readme_file}.valid" "${readme_file}"
+
+# --- Proposed-source grammar, canonical paths, and real status ------------
+# A valid `and` join of two genuine Proposed sources must remain accepted so
+# the malformed-separator cases below prove structural rejection rather than
+# rejection by the independent real-status check.
+cp "${norm_sources}" "${norm_sources}.valid"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md` |"
+new = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) and `docs/specs/SPEC-0002-extra.md` (Proposed) | — |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+expect_validator_accept "multiple proposed sources joined by and"
+mv "${norm_sources}.valid" "${norm_sources}"
+
+for source_cell in \
+    '`docs/specs/SPEC-0001-test.md` (Proposed), `docs/specs/SPEC-0002-extra.md` (Proposed)' \
+    '`docs/specs/SPEC-0001-test.md` (Proposed); `docs/specs/SPEC-0002-extra.md` (Proposed)' \
+    '`docs/specs/SPEC-0001-test.md` (Proposed) or `docs/specs/SPEC-0002-extra.md` (Proposed)' \
+    '`docs/specs/SPEC-0001-test.md` (Proposed; related `docs/specs/SPEC-0002-extra.md`)' \
+    '`docs/specs/SPEC-0001-test.md` (Proposed; see docs/specs/SPEC-0002-extra.md)' \
+    '`docs/specs/SPEC-0001-test.md` (Proposed; see [extra](docs/specs/SPEC-0002-extra.md))' \
+    '`docs/specs/SPEC-0001-test.md` `docs/specs/SPEC-0002-extra.md`' \
+    '`docs/specs/SPEC-0001-test.md` (Proposed) and'
+ do
+    cp "${norm_sources}" "${norm_sources}.valid"
+    python3 - "${norm_sources}" "${source_cell}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md` |"
+new = f"| Proposed test | {sys.argv[2]} | — |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+    expect_validator_reject "malformed proposed-source cell: ${source_cell}"
+    mv "${norm_sources}.valid" "${norm_sources}"
+done
+
+# A summary-only document cannot be absorbed into the source column to drop
+# contradictory-claim coverage. The `and` grammar is valid here, so this
+# specifically exercises the independent real-status defense.
+cp "${norm_sources}" "${norm_sources}.valid"
+cp "${temp_dir}/AGENTS.md" "${temp_dir}/AGENTS.md.valid"
+python3 - "${norm_sources}" "${temp_dir}/AGENTS.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md` |"
+new = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) and `AGENTS.md` | — |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+with open(sys.argv[2], "a", encoding="utf-8") as stream:
+    stream.write("\nPostgreSQL is supported broadly.\n")
+PY
+expect_validator_reject "summary document absorbed into proposed-source cell"
+mv "${norm_sources}.valid" "${norm_sources}"
+mv "${temp_dir}/AGENTS.md.valid" "${temp_dir}/AGENTS.md"
+
+# A ./ alias is normalized, and the normalized path retains claim coverage.
+cp "${norm_sources}" "${norm_sources}.valid"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md` |"
+new = "| Proposed test | `./docs/specs/SPEC-0001-test.md` (Proposed) | `./AGENTS.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+expect_validator_accept "normalized ./ aliases in proposed-source and summary cells"
+cp "${temp_dir}/AGENTS.md" "${temp_dir}/AGENTS.md.valid"
+printf '\nPostgreSQL is supported broadly.\n' >> "${temp_dir}/AGENTS.md"
+expect_validator_reject "claim coverage lost through a ./ summary alias"
+mv "${temp_dir}/AGENTS.md.valid" "${temp_dir}/AGENTS.md"
+mv "${norm_sources}.valid" "${norm_sources}"
+
+# Proposed paths must be canonical, contained regular files with real
+# "Status: Proposed" metadata, not directories, traversal, or symlinks.
+for bad_path in 'docs/specs' '../outside.md' '/etc/passwd'; do
+    cp "${norm_sources}" "${norm_sources}.valid"
+    python3 - "${norm_sources}" "${bad_path}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md` |"
+new = f"| Proposed test | `{sys.argv[2]}` (Proposed) | `AGENTS.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+    expect_validator_reject "non-canonical/non-file proposed source ${bad_path}"
+    mv "${norm_sources}.valid" "${norm_sources}"
+done
+
+ln -s SPEC-0001-test.md "${temp_dir}/docs/specs/SPEC-link.md"
+cp "${norm_sources}" "${norm_sources}.valid"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md` |"
+new = "| Proposed test | `docs/specs/SPEC-link.md` (Proposed) | `AGENTS.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+expect_validator_reject "a symlinked proposed source"
+mv "${norm_sources}.valid" "${norm_sources}"
+rm "${temp_dir}/docs/specs/SPEC-link.md"
+
+cat <<'EOF' > "${temp_dir}/docs/specs/SPEC-accepted.md"
+# SPEC-accepted — Not proposed
+
+Status: Accepted
+EOF
+cp "${norm_sources}" "${norm_sources}.valid"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md` |"
+new = "| Proposed test | `docs/specs/SPEC-accepted.md` (Proposed) | `AGENTS.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+expect_validator_reject "a proposed source whose real status is not Proposed"
+mv "${norm_sources}.valid" "${norm_sources}"
+rm "${temp_dir}/docs/specs/SPEC-accepted.md"
+
+# Proposed sources must be disjoint from normative and summary documents
+# across the whole file, not only within one row.
+cp "${norm_sources}" "${norm_sources}.valid"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md` |"
+new = "| Proposed test | `docs/adr/ADR-0001-test-one.md` (Proposed) | `AGENTS.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+expect_validator_reject "a normative document listed as proposed"
+mv "${norm_sources}.valid" "${norm_sources}"
+
+cat <<'EOF' > "${temp_dir}/docs/specs/SPEC-shared.md"
+# SPEC-shared — Shared
+
+Status: Proposed
+EOF
+cp "${norm_sources}" "${norm_sources}.valid"
+cat <<'EOF' >> "${norm_sources}"
+
+| Subject | Proposed source | Related summary-only documents |
+|---|---|---|
+| Shared proposed | `docs/specs/SPEC-shared.md` (Proposed) | — |
+| Shared summary | `docs/specs/SPEC-0001-test.md` (Proposed) | `docs/specs/SPEC-shared.md` |
+EOF
+expect_validator_reject "a proposed source also listed as a related summary in another row"
+mv "${norm_sources}.valid" "${norm_sources}"
+rm "${temp_dir}/docs/specs/SPEC-shared.md"
+
+# --- Authority-map rows and summary cells ---------------------------------
+cp "${norm_sources}" "${norm_sources}.valid"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md`"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+expect_validator_accept "a valid pipe-less authority-map table"
+# Unbackticked paths in summary cells must not silently drop claim coverage.
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md`"
+new = "Test subject | `docs/adr/ADR-0001-test-one.md` | README.md"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+cp "${temp_dir}/README.md" "${temp_dir}/README.md.valid"
+printf '\nPostgreSQL is supported broadly.\n' >> "${temp_dir}/README.md"
+expect_validator_reject "an unbackticked authority-map summary path"
+mv "${temp_dir}/README.md.valid" "${temp_dir}/README.md"
+# A row with too few cells is malformed, not a reason to skip coverage.
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "Test subject | `docs/adr/ADR-0001-test-one.md` | README.md"
+new = "Test subject | `docs/adr/ADR-0001-test-one.md`"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+expect_validator_reject "a malformed two-column authority-map row"
+# Unbackticked normative paths and unmatched backticks fail closed.
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "Test subject | `docs/adr/ADR-0001-test-one.md`"
+new = "Test subject | docs/adr/ADR-0001-test-one.md"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+expect_validator_reject "an unbackticked authority-map normative path"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "Test subject | docs/adr/ADR-0001-test-one.md"
+new = "Test subject | `docs/adr/ADR-0001-test-one.md | `README.md`"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+expect_validator_reject "an unmatched backtick in the authority map"
+mv "${norm_sources}.valid" "${norm_sources}"
+
+# --- Lifecycle wording, relation normalization, and all GFM list forms ----
+for annotation in \
+    "(no longer accepted)" \
+    "(never accepted)" \
+    "(isn't accepted)" \
+    "(formerly accepted)" \
+    "(previously accepted)" \
+    "(Accepted; superseded_by ADR-0002)"
+ do
+    cp "${readme_file}" "${readme_file}.valid"
+    printf -- '- [ADR-0001](ADR-0001-test-one.md) %s\n' "${annotation}" >> "${readme_file}"
+    expect_validator_reject "ADR index annotation with ${annotation}"
+    mv "${readme_file}.valid" "${readme_file}"
+done
+
+# The underscore relation form is normalized and then checked against the
+# same metadata as the canonical hyphenated form.
+cp "${readme_file}" "${readme_file}.valid"
+python3 - "${readme_file}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "- [ADR-0003](ADR-0003-test-three.md) (superseded by ADR-0002; supersedes ADR-0001)"
+new = "- [ADR-0003](ADR-0003-test-three.md) (superseded_by ADR-0002; supersedes ADR-0001)"
+assert old in s
+p.write_text(s.replace(old, new))
+PY
+expect_validator_accept "normalized superseded_by relation matching metadata"
+mv "${readme_file}.valid" "${readme_file}"
+
+for bullet in '*' '+' '1.'; do
+    cp "${readme_file}" "${readme_file}.valid"
+    printf -- '%s [ADR-0001](ADR-0001-test-one.md) (accepted; superseded by ADR-0002)\n' "${bullet}" >> "${readme_file}"
+    expect_validator_reject "contradictory ${bullet} list-form ADR index entry"
+    mv "${readme_file}.valid" "${readme_file}"
+done
+# A marker without the required following space is not a valid GFM list item
+# and must fail closed as an ADR-like non-canonical entry.
+cp "${readme_file}" "${readme_file}.valid"
+printf -- '*[ADR-0001](ADR-0001-test-one.md) (accepted; superseded by ADR-0002)\n' >> "${readme_file}"
+expect_validator_reject "an ADR-like entry outside canonical list/table forms"
+mv "${readme_file}.valid" "${readme_file}"
+# Valid non-dash GFM list forms are accepted and validated.
+cp "${readme_file}" "${readme_file}.valid"
+printf -- '* [ADR-0001](ADR-0001-test-one.md) (accepted)\n+ [ADR-0002](ADR-0002-test-two.md) (accepted)\n1. [ADR-0001](ADR-0001-test-one.md) (accepted)\n' >> "${readme_file}"
+expect_validator_accept "valid star, plus, and ordered GFM list entries"
+mv "${readme_file}.valid" "${readme_file}"
+
+# Subject and Affected Services cells are claims too, not unvalidated text.
+cp "${readme_file}" "${readme_file}.valid"
+python3 - "${readme_file}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| [ADR-0001](ADR-0001-test-one.md) | Test One | Accepted | compute |"
+new = "| [ADR-0001](ADR-0001-test-one.md) | Test One; superseded by ADR-0002 | Accepted | compute |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+expect_validator_reject "a contradictory Subject cell"
+mv "${readme_file}.valid" "${readme_file}"
+cp "${readme_file}" "${readme_file}.valid"
+python3 - "${readme_file}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| [ADR-0001](ADR-0001-test-one.md) | Test One | Accepted | compute |"
+new = "| [ADR-0001](ADR-0001-test-one.md) | Test One | Accepted | compute; superseded by ADR-0002 |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+expect_validator_reject "a contradictory Affected Services cell"
+mv "${readme_file}.valid" "${readme_file}"
+
+# Governed entry documents themselves must be canonical regular files.
+mv "${readme_file}" "${readme_file}.real"
+ln -s README.md.real "${readme_file}"
+expect_validator_reject "a symlinked ADR index document"
+rm "${readme_file}"
+mv "${readme_file}.real" "${readme_file}"
+mv "${norm_sources}" "${norm_sources}.real"
+ln -s NORMATIVE_SOURCES.md.real "${norm_sources}"
+expect_validator_reject "a symlinked normative-sources document"
+rm "${norm_sources}"
+mv "${norm_sources}.real" "${norm_sources}"
+
+# --- Independent review regressions (supplementary + primary) ------------
+# These tests are intentionally accumulated so a fail-before run reports every
+# reproduced bypass instead of stopping at the first one.
+review_failures=0
+review_reject() {
+    local description="$1"
+    if python3 "${validator}" --root "${temp_dir}" >/dev/null 2>&1; then
+        echo "REVIEW FAIL (accepted): ${description}" >&2
+        review_failures=$((review_failures + 1))
+    fi
+}
+review_accept() {
+    local description="$1"
+    if ! python3 "${validator}" --root "${temp_dir}" >/dev/null 2>&1; then
+        echo "REVIEW FAIL (rejected): ${description}" >&2
+        review_failures=$((review_failures + 1))
+    fi
+}
+
+# Complete Markdown list-item blocks, noncanonical table rows, and prose must
+# not hide lifecycle/supersession claims in the ADR index section.
+index_payloads=(
+    $'- [ADR-0001](ADR-0001-test-one.md) (accepted\nfoo | superseded)\n'
+    $'- [ADR-0001](ADR-0001-test-one.md) (accepted\n| superseded)\n'
+    $'- [ADR-0001](ADR-0001-test-one.md) (accepted)\n\n  (superseded)\n'
+    $'- [ADR-0001](ADR-0001-test-one.md) (accepted\n# superseded by ADR-0002)\n'
+    $'- [ADR-0001](ADR-0001-test-one.md) (accepted\n| Note | superseded by ADR-0002 |\n'
+    $'\n| Note | Claim |\n| --- | --- |\n| Background | ADR-0001 is superseded by ADR-0002 |\n'
+    $'\nADR-0001 is superseded by ADR-0002.\n'
+    $'\n# Superseded\n'
+    $'\nNote: accepted\n'
+    $'\nThis decision is now superseded.\n'
+)
+for payload in "${index_payloads[@]}"; do
+    cp "${readme_file}" "${readme_file}.valid"
+    printf '%s' "${payload}" >> "${readme_file}"
+    review_reject "noncanonical ADR index lifecycle content: ${payload}"
+    mv "${readme_file}.valid" "${readme_file}"
+done
+cp "${readme_file}" "${readme_file}.valid"
+printf '%s' $'- [ADR-0001](ADR-0001-test-one.md) (accepted\n  for the test scope)\n' >> "${readme_file}"
+review_accept "a wrapped qualified ADR index annotation"
+mv "${readme_file}.valid" "${readme_file}"
+
+cp "${readme_file}" "${readme_file}.valid"
+printf '\nThe index preserves accepted decision history.\n' >> "${readme_file}"
+review_accept "ordinary index prose using accepted adjectivally"
+mv "${readme_file}.valid" "${readme_file}"
+
+# Status metadata must have exactly one declaration. Empty/duplicate Status
+# headings, additional bare status lines, and repeated Status labels fail
+# closed, while qualified lifecycle prose remains valid.
+cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
+python3 - "${temp_dir}/docs/adr/ADR-0001-test-one.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+assert "Status: Accepted\n" in s
+p.write_text(s.replace("Status: Accepted\n", "## Status\n\nAccepted\nSuperseded\n", 1))
+PY
+review_reject "a ## Status section with a second bare lifecycle line"
+mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+
+cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
+printf '\n## Status\n\n' >> "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+review_reject "an empty duplicate ## Status section"
+mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+
+cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
+python3 - "${temp_dir}/docs/adr/ADR-0001-test-one.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+assert "Status: Accepted\n" in s
+p.write_text(s.replace("Status: Accepted\n", "Status: Accepted\nSuperseded\n", 1))
+PY
+review_reject "a Status header followed by a second bare lifecycle line"
+mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+
+for status_value in \
+    "Status: Accepted; Status: Superseded" \
+    "Status: Accepted Superseded" \
+    "Status: Accepted; Superseded"; do
+    cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
+    python3 - "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${status_value}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+assert "Status: Accepted" in s
+p.write_text(s.replace("Status: Accepted", sys.argv[2], 1))
+PY
+    review_reject "multiple lifecycle declarations on one Status line: ${status_value}"
+    mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+done
+
+cp "${temp_dir}/docs/specs/SPEC-0001-test.md" "${temp_dir}/docs/specs/SPEC-0001-test.md.valid"
+printf 'Accepted\n' >> "${temp_dir}/docs/specs/SPEC-0001-test.md"
+review_reject "a Proposed source document with a second bare lifecycle line"
+mv "${temp_dir}/docs/specs/SPEC-0001-test.md.valid" "${temp_dir}/docs/specs/SPEC-0001-test.md"
+
+cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
+python3 - "${temp_dir}/docs/adr/ADR-0001-test-one.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "Status: Accepted\n"
+new = "## Status\n\nAccepted for the portable lifecycle foundation; provider-agent\ndispatch and dependent-resource cleanup remain separate issue work.\n"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_accept "qualified multi-line ## Status prose"
+mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+
+cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
+python3 - "${temp_dir}/docs/adr/ADR-0001-test-one.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "Status: Accepted\n"
+new = "Status: Accepted for the durable fake/provider lifecycle foundation; provider-agent\ndispatch and dependent-resource cleanup remain separate issue work.\n"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_accept "qualified Status header continuation prose"
+mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+
+cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
+python3 - "${temp_dir}/docs/adr/ADR-0001-test-one.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "Status: Accepted"
+new = "Status: Accepted historical governance decision; superseded for Early Access governance by ADR-0002"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_accept "qualified superseded lifecycle prose on the Status line"
+mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+
+# Authority/proposed-source cells must not hide local paths in Markdown link
+# destinations, trailing punctuation, or emphasis.
+cp "${norm_sources}" "${norm_sources}.valid"
+cp "${temp_dir}/README.md" "${temp_dir}/README.md.valid"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md` | [README](README.md) |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+printf '\nPostgreSQL is supported broadly.\n' >> "${temp_dir}/README.md"
+review_reject "a local Markdown-link summary document"
+mv "${temp_dir}/README.md.valid" "${temp_dir}/README.md"
+mv "${norm_sources}.valid" "${norm_sources}"
+
+for summary_cell in 'README.md.' '**README.md**'; do
+    cp "${norm_sources}" "${norm_sources}.valid"
+    cp "${temp_dir}/README.md" "${temp_dir}/README.md.valid"
+    python3 - "${norm_sources}" "${summary_cell}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = f"| Test subject | `docs/adr/ADR-0001-test-one.md` | {sys.argv[2]} |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+    printf '\nPostgreSQL is supported broadly.\n' >> "${temp_dir}/README.md"
+    review_reject "a decorated unbackticked summary path: ${summary_cell}"
+    mv "${temp_dir}/README.md.valid" "${temp_dir}/README.md"
+    mv "${norm_sources}.valid" "${norm_sources}"
+done
+
+cp "${norm_sources}" "${norm_sources}.valid"
+cp "${temp_dir}/AGENTS.md" "${temp_dir}/AGENTS.md.valid"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` (see [other](AGENTS.md)) |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+printf '\nPostgreSQL is supported broadly.\n' >> "${temp_dir}/AGENTS.md"
+review_reject "a local Markdown link hidden in a summary-cell annotation"
+mv "${temp_dir}/AGENTS.md.valid" "${temp_dir}/AGENTS.md"
+mv "${norm_sources}.valid" "${norm_sources}"
+
+for annotation in \
+    '(Proposed; see AGENTS.md.)' \
+    '(Proposed; see **AGENTS.md**)' \
+    '(Proposed; see [AGENTS](AGENTS.md))'; do
+    cp "${norm_sources}" "${norm_sources}.valid"
+    cp "${temp_dir}/AGENTS.md" "${temp_dir}/AGENTS.md.valid"
+    python3 - "${norm_sources}" "${annotation}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md` |"
+new = f"| Proposed test | `docs/specs/SPEC-0001-test.md` {sys.argv[2]} | — |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+    printf '\nPostgreSQL is supported broadly.\n' >> "${temp_dir}/AGENTS.md"
+    review_reject "a local path hidden in a proposed-source annotation: ${annotation}"
+    mv "${temp_dir}/AGENTS.md.valid" "${temp_dir}/AGENTS.md"
+    mv "${norm_sources}.valid" "${norm_sources}"
+done
+
+cp "${norm_sources}" "${norm_sources}.valid"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` (see [upstream](https://example.com/README.md)) |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_accept "an external Markdown link in a summary-cell annotation"
+mv "${norm_sources}.valid" "${norm_sources}"
+
+# Summary documents cannot become proposed sources merely by gaining a
+# mutable Status: Proposed header. Proposed sources are restricted to the
+# architecture/contract domains; summary authorities remain governed.
+cp "${norm_sources}" "${norm_sources}.valid"
+cp "${temp_dir}/AGENTS.md" "${temp_dir}/AGENTS.md.valid"
+python3 - "${norm_sources}" "${temp_dir}/AGENTS.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md` |"
+new = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) and `AGENTS.md` | — |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+with open(sys.argv[2], "a", encoding="utf-8") as stream:
+    stream.write("\nStatus: Proposed\nPostgreSQL is supported broadly.\n")
+PY
+review_reject "a summary authority moved into proposed sources with Status: Proposed"
+mv "${temp_dir}/AGENTS.md.valid" "${temp_dir}/AGENTS.md"
+mv "${norm_sources}.valid" "${norm_sources}"
+
+cp "${norm_sources}" "${norm_sources}.valid"
+cp "${temp_dir}/docs/TEST_STRATEGY.md" "${temp_dir}/docs/TEST_STRATEGY.md.valid"
+python3 - "${norm_sources}" "${temp_dir}/docs/TEST_STRATEGY.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md` |"
+new = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) and `docs/TEST_STRATEGY.md` | `AGENTS.md`, `docs/PROJECT_CHARTER.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+with open(sys.argv[2], "a", encoding="utf-8") as stream:
+    stream.write("\nStatus: Proposed\nPostgreSQL is supported broadly.\n")
+PY
+review_reject "a docs/ summary authority moved into proposed sources"
+mv "${temp_dir}/docs/TEST_STRATEGY.md.valid" "${temp_dir}/docs/TEST_STRATEGY.md"
+mv "${norm_sources}.valid" "${norm_sources}"
+
+mkdir -p "${temp_dir}/contracts"
+cat <<'EOF' > "${temp_dir}/contracts/test-proposed.md"
+# Proposed contract
+
+Status: Proposed
+EOF
+cp "${norm_sources}" "${norm_sources}.valid"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md` |"
+new = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) and `contracts/test-proposed.md` (Proposed) | — |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_accept "a proposed contract source in the contracts domain"
+mv "${norm_sources}.valid" "${norm_sources}"
+rm -rf "${temp_dir}/contracts"
+
+# Relation claims cannot combine `none` with real ADR targets, in index
+# annotations or metadata. Explicit opposite-relation clauses remain valid.
+for annotation in \
+    '(Superseded; superseded by none and ADR-0002)' \
+    '(Superseded; superseded by ADR-0002; supersedes none and ADR-0001)' \
+    '(Superseded; superseded_by none then ADR-0002)'; do
+    cp "${readme_file}" "${readme_file}.valid"
+    printf -- '- [ADR-0003](ADR-0003-test-three.md) %s\n' "${annotation}" >> "${readme_file}"
+    review_reject "a relation claim combining none with ADR targets: ${annotation}"
+    mv "${readme_file}.valid" "${readme_file}"
+done
+
+for metadata_line in \
+    'Supersedes: none and ADR-0002' \
+    'Superseded-by: none and ADR-0002' \
+    'Supersedes: none; superseded-by none and ADR-0002'; do
+    cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
+    python3 - "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${metadata_line}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+key = sys.argv[2].split(":", 1)[0]
+old = f"{key}: none"
+assert old in s
+p.write_text(s.replace(old, sys.argv[2], 1))
+PY
+    review_reject "metadata combining none with ADR targets: ${metadata_line}"
+    mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+done
+
+cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
+python3 - "${temp_dir}/docs/adr/ADR-0001-test-one.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "Supersedes: none"
+new = "Supersedes: none; superseded-by ADR-0002 for Early Access"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_accept "an explicit opposite-relation metadata clause"
+mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+
+# Hyphenated negation and additional literal escape forms cannot hide a
+# contradictory lifecycle word.
+cp "${readme_file}" "${readme_file}.valid"
+printf -- '- [ADR-0001](ADR-0001-test-one.md) (no-longer accepted)\n' >> "${readme_file}"
+review_reject "hyphenated no-longer lifecycle negation"
+mv "${readme_file}.valid" "${readme_file}"
+
+cp "${readme_file}" "${readme_file}.valid"
+python3 - "${readme_file}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+s += '\n- [ADR-0001](ADR-0001-test-one.md) (accepted\\012superseded)\n'
+s += '- [ADR-0001](ADR-0001-test-one.md) (accepted\\U0000000Asuperseded)\n'
+p.write_text(s)
+PY
+review_reject "octal and 8-digit literal escape lifecycle separators"
+mv "${readme_file}.valid" "${readme_file}"
+
+# Superseded_by / Superseded by aliases are the same metadata key, so they
+# cannot hide a duplicate declaration. A single alias remains valid.
+for alias_line in \
+    'Superseded_by: ADR-0002' \
+    'Superseded by: ADR-0002' \
+    'Superseded - by: ADR-0002'; do
+    cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
+    printf '\n%s\n' "${alias_line}" >> "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+    review_reject "duplicate relation metadata through alias: ${alias_line}"
+    mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+done
+
+cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
+sed -i 's/^Superseded-by: none$/Superseded_by: ADR-0002/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+review_accept "a single underscore Superseded_by metadata alias"
+mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+
+cp "${temp_dir}/docs/adr/ADR-0003-test-three.md" "${temp_dir}/docs/adr/ADR-0003-test-three.md.valid"
+sed -i 's/^Superseded-by: ADR-0002$/Superseded by: ADR-0002/' "${temp_dir}/docs/adr/ADR-0003-test-three.md"
+review_accept "a single space-separated Superseded by metadata alias"
+mv "${temp_dir}/docs/adr/ADR-0003-test-three.md.valid" "${temp_dir}/docs/adr/ADR-0003-test-three.md"
+
+cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
+python3 - "${temp_dir}/docs/adr/ADR-0001-test-one.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "Superseded-by: none"
+new = "Superseded_by: none\nSuperseded by: ADR-0002"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_reject "two alias forms of the same Superseded-by key"
+mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+
+# Fenced examples, blockquotes, and indented code are not lifecycle
+# declarations. The same structures must not hide live conflicting metadata
+# when the declaration itself is outside the example.
+adr1_file="${temp_dir}/docs/adr/ADR-0001-test-one.md"
+for fenced_example in \
+    '```yaml
+Status: Superseded
+Superseded-by: ADR-0002
+### Status
+Superseded
+```' \
+    '~~~markdown
+Status: Superseded
+Superseded-by: ADR-0002
+Status
+------
+Superseded
+~~~' \
+    '````markdown
+```
+Status: Superseded
+```
+Superseded-by: ADR-0002
+````' \
+    '> ```yaml
+> Status: Superseded
+> Superseded-by: ADR-0002
+> ```' \
+    '> > ~~~yaml
+> > Status: Superseded
+> > Superseded-by: ADR-0002
+> > ~~~' \
+    '- item
+  ```yaml
+  Status: Superseded
+  Superseded-by: ADR-0002
+  ```'; do
+    cp "${adr1_file}" "${adr1_file}.valid"
+    printf '\n%s\n' "${fenced_example}" >> "${adr1_file}"
+    review_accept "a non-live Markdown example instead of ADR metadata: ${fenced_example%%$'\n'*}"
+    mv "${adr1_file}.valid" "${adr1_file}"
+done
+
+for live_after_example in \
+    '```
+Status: Superseded
+```
+Status: Superseded' \
+    '```
+Status: Superseded
+```
+Superseded-by: ADR-0002' \
+    '```
+Status: Superseded
+```
+### Status
+Superseded' \
+    '> ```
+> example
+Status: Superseded' \
+    '> ```
+> example
+> ```
+Status: Superseded' \
+    '    ```
+Status: Superseded' \
+    '    ~~~
+    code
+Superseded-by: ADR-0002' \
+    '	```
+Status: Superseded'; do
+    cp "${adr1_file}" "${adr1_file}.valid"
+    printf '\n%s\n' "${live_after_example}" >> "${adr1_file}"
+    review_reject "a live ADR metadata declaration outside an example: ${live_after_example%%$'\n'*}"
+    mv "${adr1_file}.valid" "${adr1_file}"
+done
+
+# Fence-opening/closing details follow CommonMark: a backtick in backtick-fence
+# info is not an opening, and a closing marker may not carry trailing text.
+cp "${adr1_file}" "${adr1_file}.valid"
+printf '\n``` foo`bar\nStatus: Superseded\n' >> "${adr1_file}"
+review_reject "a backtick fence with a backtick in its info string"
+mv "${adr1_file}.valid" "${adr1_file}"
+
+cp "${adr1_file}" "${adr1_file}.valid"
+printf '\n```yaml\nStatus: Superseded\n``` trailing\nStatus: Superseded\n```\n' >> "${adr1_file}"
+review_accept "fenced status text before a real closing marker"
+mv "${adr1_file}.valid" "${adr1_file}"
+
+cp "${adr1_file}" "${adr1_file}.valid"
+printf '\n````yaml\nStatus: Superseded\n```\nStatus: Superseded\n````\n' >> "${adr1_file}"
+review_accept "status text inside a longer fence with a shorter inner marker"
+mv "${adr1_file}.valid" "${adr1_file}"
+
+# ADR index headings use the same structural mask. Quoted/fenced examples are
+# not competing index sections; real duplicate forms and setext declarations
+# remain fatal in both validation and update modes.
+for duplicate_heading in \
+    '## ADR index' \
+    '## adr index' \
+    '##   ADR index   ' \
+    '##	ADR index	' \
+    '## ADR index ##' \
+    '## ADR index ###   ' \
+    '   ## ADR index' \
+    'ADR index
+---------'; do
+    cp "${readme_file}" "${readme_file}.valid"
+    # Reset any preceding list context so an indented heading is top-level
+    # rather than a child block of the fixture's final canonical list entry.
+    printf '\n## Notes\n\n%s\n\n- [ADR-0001](ADR-0001-test-one.md) (accepted; superseded by ADR-0002)\n' \
+        "${duplicate_heading}" >> "${readme_file}"
+    review_reject "a duplicate ADR index heading: ${duplicate_heading%%$'\n'*}"
+    cp "${readme_file}" "${readme_file}.before-update"
+    if python3 "${validator}" --root "${temp_dir}" --update-index >/dev/null 2>&1; then
+        echo "REVIEW FAIL (update accepted): duplicate ADR index heading: ${duplicate_heading%%$'\n'*}" >&2
+        review_failures=$((review_failures + 1))
+    fi
+    if ! cmp -s "${readme_file}" "${readme_file}.before-update"; then
+        echo "REVIEW FAIL (update mutated): duplicate ADR index heading: ${duplicate_heading%%$'\n'*}" >&2
+        review_failures=$((review_failures + 1))
+    fi
+    rm -f "${readme_file}.before-update"
+    mv "${readme_file}.valid" "${readme_file}"
+done
+
+for non_live_index in \
+    '```markdown
+## ADR index
+- [ADR-0001](ADR-0001-test-one.md) (accepted; superseded by ADR-0002)
+```' \
+    '~~~markdown
+## ADR index
+- [ADR-0001](ADR-0001-test-one.md) (accepted; superseded by ADR-0002)
+~~~' \
+    '> ## ADR index
+>
+> - [ADR-0001](ADR-0001-test-one.md) (accepted; superseded by ADR-0002)'; do
+    cp "${readme_file}" "${readme_file}.valid"
+    printf '\n%s\n' "${non_live_index}" >> "${readme_file}"
+    review_accept "a fenced/quoted ADR index example: ${non_live_index%%$'\n'*}"
+    mv "${readme_file}.valid" "${readme_file}"
+done
+
+# A fenced index example inside the canonical section is ignored, while the
+# first live row after the closing fence is still validated.
+cp "${readme_file}" "${readme_file}.valid"
+printf '\n```markdown\n| [ADR-0001](ADR-0001-test-one.md) | T | Accepted; superseded by ADR-0002 | x |\n```\n' >> "${readme_file}"
+review_accept "a fenced contradictory index row inside the canonical section"
+mv "${readme_file}.valid" "${readme_file}"
+
+cp "${readme_file}" "${readme_file}.valid"
+printf '\n```markdown\n| [ADR-0001](ADR-0001-test-one.md) | T | Accepted | x |\n```\n| [ADR-0001](ADR-0001-test-one.md) | T | Accepted; superseded by ADR-0002 | x |\n' >> "${readme_file}"
+review_reject "a live contradictory index row after a fenced example"
+mv "${readme_file}.valid" "${readme_file}"
+
+# Real lifecycle claims cannot be moved outside the canonical index as a
+# second list/table entry. Ordinary prose links and non-live examples remain
+# valid outside the governed section.
+for outside_entry in \
+    '- [ADR-0001](ADR-0001-test-one.md) (accepted; superseded by ADR-0002)' \
+    '| [ADR-0001](ADR-0001-test-one.md) | Test One | Accepted; superseded by ADR-0002 | compute |'; do
+    cp "${readme_file}" "${readme_file}.valid"
+    printf '\n## Notes\n\n%s\n' "${outside_entry}" >> "${readme_file}"
+    review_reject "an ADR lifecycle entry outside the canonical index: ${outside_entry%%|*}"
+    mv "${readme_file}.valid" "${readme_file}"
+done
+
+cp "${readme_file}" "${readme_file}.valid"
+printf '\n## Notes\n\nSee [ADR-0001](ADR-0001-test-one.md) for the accepted decision history.\n' >> "${readme_file}"
+review_accept "an ordinary ADR prose link outside the canonical index"
+mv "${readme_file}.valid" "${readme_file}"
+
+cp "${readme_file}" "${readme_file}.valid"
+printf '\n## Notes\n\n```markdown\n- [ADR-0001](ADR-0001-test-one.md) (accepted; superseded by ADR-0002)\n```\n' >> "${readme_file}"
+review_accept "a fenced ADR lifecycle example outside the canonical index"
+mv "${readme_file}.valid" "${readme_file}"
+
+# Non-canonical Status heading forms are still declarations and cannot be
+# hidden after a valid Status header. The canonical ## Status form accepts
+# closing hashes, as GFM does; prose headings are not metadata.
+for status_heading in \
+    '# Status' \
+    '### Status' \
+    '#### Status' \
+    '##### Status' \
+    '###### Status' \
+    '### Status ###' \
+    ' ## Status' \
+    'Status
+------' \
+    'Status: Superseded
+------' \
+    '## Status: Superseded' \
+    '## Status: **Superseded**' \
+    '## Status — Superseded' \
+    '## Status - Accepted' \
+    '## Status Accepted' \
+    '## Status Superseded' \
+    '## **Status**' \
+    '## **Status: Superseded**'; do
+    cp "${adr1_file}" "${adr1_file}.valid"
+    printf '\n%s\n\nSuperseded\n' "${status_heading}" >> "${adr1_file}"
+    review_reject "a conflicting Status heading variant: ${status_heading%%$'\n'*}"
+    mv "${adr1_file}.valid" "${adr1_file}"
+done
+
+cp "${adr1_file}" "${adr1_file}.valid"
+python3 - "${adr1_file}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+assert "Status: Accepted\n" in s
+p.write_text(s.replace("Status: Accepted\n", "## Status ###\n\nAccepted\n", 1))
+PY
+review_accept "a canonical ## Status heading with GFM closing hashes"
+mv "${adr1_file}.valid" "${adr1_file}"
+
+for prose_heading in \
+    '## Status note — historical' \
+    '## Status: historical' \
+    '### Status note — historical'; do
+    cp "${adr1_file}" "${adr1_file}.valid"
+    printf '\n%s\n\nSuperseded prose example.\n' "${prose_heading}" >> "${adr1_file}"
+    review_accept "a prose Status heading with no lifecycle declaration: ${prose_heading}"
+    mv "${adr1_file}.valid" "${adr1_file}"
+done
+
+# Underscores are lifecycle-token separators, including in relation metadata,
+# but are not part of ordinary words such as "unaccepted".
+for underscored_annotation in \
+    '(accepted_superseded)' \
+    '(accepted; superseded_by ADR-0002)' \
+    '(accepted; superseded_by_ADR-0002)' \
+    '(accepted_superseded_by ADR-0002)' \
+    '(accepted__superseded_by__ADR-0002)' \
+    '(superseded_by_ADR-0002)'; do
+    cp "${readme_file}" "${readme_file}.valid"
+    printf -- '- [ADR-0001](ADR-0001-test-one.md) %s\n' "${underscored_annotation}" >> "${readme_file}"
+    review_reject "an underscore-joined lifecycle/relation annotation: ${underscored_annotation}"
+    mv "${readme_file}.valid" "${readme_file}"
+done
+
+for underscored_cell in \
+    'Accepted_superseded' \
+    'Accepted; superseded_by_ADR-0002' \
+    'Accepted_superseded_by ADR-0002' \
+    'Accepted__superseded'; do
+    cp "${readme_file}" "${readme_file}.valid"
+    python3 - "${readme_file}" "${underscored_cell}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| [ADR-0001](ADR-0001-test-one.md) | Test One | Accepted | compute |"
+assert old in s
+p.write_text(s.replace(old, f"| [ADR-0001](ADR-0001-test-one.md) | Test One | {sys.argv[2]} | compute |", 1))
+PY
+    review_reject "an underscore-joined lifecycle table cell: ${underscored_cell}"
+    mv "${readme_file}.valid" "${readme_file}"
+done
+
+cp "${readme_file}" "${readme_file}.valid"
+printf -- '- [ADR-0001](ADR-0001-test-one.md) (accepted; unaccepted and acceptedness are ordinary words)\n' >> "${readme_file}"
+review_accept "lifecycle words embedded in ordinary alphanumeric words"
+mv "${readme_file}.valid" "${readme_file}"
+
+for underscored_status in \
+    'Accepted_Superseded' \
+    'Accepted; superseded_by_ADR-0002'; do
+    cp "${adr1_file}" "${adr1_file}.valid"
+    python3 - "${adr1_file}" "${underscored_status}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+assert "Status: Accepted" in s
+p.write_text(s.replace("Status: Accepted", "Status: " + sys.argv[2], 1))
+PY
+    review_reject "an underscore-joined Status declaration: ${underscored_status}"
+    mv "${adr1_file}.valid" "${adr1_file}"
+done
+
+# Normative-source structure also ignores fenced examples while requiring the
+# real authority/proposed tables to remain present and parseable.
+cp "${norm_sources}" "${norm_sources}.valid"
+cat <<'EOF' >> "${norm_sources}"
+
+```markdown
+## Authority map
+
+| Subject | Normative source | Summary-only documents |
+|---|---|---|
+| Fake | `README.md` | `AGENTS.md` |
+```
+EOF
+review_accept "a fenced Authority map example"
+mv "${norm_sources}.valid" "${norm_sources}"
+
+cp "${norm_sources}" "${norm_sources}.valid"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+start = s.index("## Authority map")
+p.write_text(s[:start] + "```markdown\n## Authority map\n\n| Subject | Normative source | Summary-only documents |\n|---|---|---|\n| Fake | `README.md` | `AGENTS.md` |\n```\n")
+PY
+review_reject "a fenced replacement for the real Authority map"
+mv "${norm_sources}.valid" "${norm_sources}"
+
+for duplicate_authority_heading in \
+    '## authority map' \
+    '## Authority map — duplicate' \
+    '## Authority map ##' \
+    'Authority map
+---'; do
+    cp "${norm_sources}" "${norm_sources}.valid"
+    printf '\n%s\n\n| Subject | Normative source | Summary-only documents |\n|---|---|---|\n| Duplicate | `docs/adr/ADR-0001-test-one.md` | `AGENTS.md` |\n' \
+        "${duplicate_authority_heading}" >> "${norm_sources}"
+    review_reject "a duplicate Authority map heading: ${duplicate_authority_heading%%$'\n'*}"
+    mv "${norm_sources}.valid" "${norm_sources}"
+done
+
+cp "${norm_sources}" "${norm_sources}.valid"
+printf '\n> ## Authority map\n>\n> | Subject | Normative source | Summary-only documents |\n> |---|---|---|\n> | Quoted | `README.md` | `AGENTS.md` |\n' >> "${norm_sources}"
+review_accept "a blockquoted Authority map example"
+mv "${norm_sources}.valid" "${norm_sources}"
+
+cp "${norm_sources}" "${norm_sources}.valid"
+printf '\n## proposed sources — duplicate spelling\n' >> "${norm_sources}"
+review_reject "a case-variant duplicate Proposed sources heading"
+mv "${norm_sources}.valid" "${norm_sources}"
+
+# --- Final hardening regressions: one strict safe subset -------------------
+# Rejection cases are fail-first against the pre-final-hardening validator;
+# acceptance cases guard against over-rejection. They cover Status-section
+# ambiguity, Unicode/format variants, decorated lifecycle claims,
+# outside-index claims, document-wide references, and role retention.
+adr1_file="${temp_dir}/docs/adr/ADR-0001-test-one.md"
+
+for status_value in \
+    $'Status: Accepted\n\nSuperseded' \
+    $'Status: Accepted\n\n\nSuperseded' \
+    'Status: Accepted and Superseded' \
+    'Status: Accepted or Superseded' \
+    'Status: Accepted & Superseded' \
+    'Status: Accepted then Superseded' \
+    'Status: Accepted (Superseded)' \
+    'Status: Accepted — Superseded' \
+    'Status: Accepted_Superseded' \
+    'Ｓｔａｔｕｓ： Ａｃｃｅｐｔｅｄ ａｎｄ Ｓｕｐｅｒｓｅｄｅｄ'; do
+    cp "${adr1_file}" "${adr1_file}.valid"
+    python3 - "${adr1_file}" "${status_value}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+assert "Status: Accepted" in s
+p.write_text(s.replace("Status: Accepted", sys.argv[2], 1))
+PY
+    review_reject "ambiguous Status declaration: ${status_value%%$'\n'*}"
+    mv "${adr1_file}.valid" "${adr1_file}"
+done
+
+for metadata_line in \
+    $'Superseded\u00a0by: ADR-0002' \
+    $'\u00a0Status: Superseded' \
+    $'\u200bStatus: Superseded'; do
+    cp "${adr1_file}" "${adr1_file}.valid"
+    printf '\n%s\n' "${metadata_line}" >>"${adr1_file}"
+    review_reject "Unicode-obfuscated duplicate ADR metadata: ${metadata_line}"
+    mv "${adr1_file}.valid" "${adr1_file}"
+done
+
+cp "${adr1_file}" "${adr1_file}.valid"
+python3 - "${adr1_file}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+assert "Status: Accepted\n" in s
+p.write_text(s.replace("Status: Accepted\n", "## Status\n\nAccepted\n\nSuperseded\n", 1))
+PY
+review_reject "a blank-line-separated second lifecycle in ## Status"
+mv "${adr1_file}.valid" "${adr1_file}"
+
+# Decorated/noncanonical index claims are still lifecycle assertions.
+index_claims=(
+    $'\n| Note | Claim |\n| --- | --- |\n| Background | **superseded** |\n'
+    $'\n| Note | Claim |\n| --- | --- |\n| Background | _superseded_ |\n'
+    $'\n| Note | Claim |\n| --- | --- |\n| Background | `superseded` |\n'
+    $'\n| Note | Claim |\n| --- | --- |\n| Background | **Accepted** |\n'
+    $'\n| Note | Claim |\n| --- | --- |\n| Background | formerly superseded |\n'
+    $'\n| Note | Claim |\n| --- | --- |\n| Background | Status — superseded |\n'
+    $'\n| Note | Claim |\n| --- | --- |\n| Background | ([superseded]) |\n'
+    $'\n**superseded**\n'
+    $'\nformerly superseded\n'
+    $'\nStatus — superseded\n'
+)
+for payload in "${index_claims[@]}"; do
+    cp "${readme_file}" "${readme_file}.valid"
+    printf '%s' "${payload}" >>"${readme_file}"
+    review_reject "decorated/noncanonical index lifecycle claim: ${payload}"
+    mv "${readme_file}.valid" "${readme_file}"
+done
+
+cp "${readme_file}" "${readme_file}.valid"
+printf '%s' '- [ADR-0001](ADR-0001-test-one.md) (accepted; **superseded** by ADR-0002)
+' >>"${readme_file}"
+review_reject "emphasis between a relation keyword and its target"
+mv "${readme_file}.valid" "${readme_file}"
+
+# Outside-index assertions must not depend on the link being the first cell or
+# on the claim being unformatted.
+outside_claims=(
+    $'| Note | [ADR-0001](ADR-0001-test-one.md) |\n| --- | --- |\n| Claim | Accepted |\n'
+    $'| Note | Status |\n| --- | --- |\n| [ADR-0001](ADR-0001-test-one.md) | Accepted |\n'
+    $'See [ADR-0001](ADR-0001-test-one.md). It is superseded.\n'
+    $'- See [ADR-0001](ADR-0001-test-one.md) — **Accepted**\n'
+)
+for payload in "${outside_claims[@]}"; do
+    cp "${readme_file}" "${readme_file}.valid"
+    printf '\n## Notes\n\n%s' "${payload}" >>"${readme_file}"
+    review_reject "outside-index lifecycle claim attached to an ADR link: ${payload}"
+    mv "${readme_file}.valid" "${readme_file}"
+done
+
+# Reference definitions are document-wide for link resolution, including
+# blockquote/list containers. Valid external references remain usable.
+cp "${norm_sources}" "${norm_sources}.valid"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+s = s.replace(
+    "# Normative source ownership\n",
+    "# Normative source ownership\n\n[upstream]: https://example.com/spec\n",
+    1,
+)
+s = s.replace(
+    "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |",
+    "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` (see [upstream][upstream]) |",
+    1,
+)
+p.write_text(s)
+PY
+review_accept "a document-wide external reference in a summary annotation"
+mv "${norm_sources}.valid" "${norm_sources}"
+
+for container in quote list; do
+    cp "${norm_sources}" "${norm_sources}.valid"
+    python3 - "${norm_sources}" "${container}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+definition = (
+    "> [upstream]: https://example.com/spec\n"
+    if sys.argv[2] == "quote"
+    else "- [upstream]: https://example.com/spec\n"
+)
+s = s.rstrip("\n") + "\n\n" + definition
+s = s.replace(
+    "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |",
+    "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` (see [upstream]) |",
+    1,
+)
+p.write_text(s)
+PY
+    review_accept "a ${container}-container reference definition resolves document-wide"
+    mv "${norm_sources}.valid" "${norm_sources}"
+done
+
+cp "${norm_sources}" "${norm_sources}.valid"
+cp "${temp_dir}/README.md" "${temp_dir}/README.md.valid"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+s = s.replace(
+    "# Normative source ownership\n",
+    "# Normative source ownership\n\n[notes-ref]: docs/NOTES.md\n",
+    1,
+)
+s = s.replace(
+    "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |",
+    "| Test subject | `docs/adr/ADR-0001-test-one.md` | [Notes][notes-ref] |",
+    1,
+)
+p.write_text(s)
+(pathlib.Path(sys.argv[1]).parent.parent / "docs" / "NOTES.md").write_text(
+    "# Notes\n\nPostgreSQL is supported broadly.\n", encoding="utf-8"
+)
+PY
+review_reject "a reference-style local summary link cannot drop claim coverage"
+rm -f "${temp_dir}/docs/NOTES.md"
+mv "${temp_dir}/README.md.valid" "${temp_dir}/README.md"
+mv "${norm_sources}.valid" "${norm_sources}"
+
+# Summary authorities keep their role even when moved into another cell or
+# removed from the map; claim coverage does not depend on column placement.
+cp "${norm_sources}" "${norm_sources}.valid"
+cp "${temp_dir}/README.md" "${temp_dir}/README.md.valid"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+s = s.replace(
+    "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |",
+    "| Test subject | `docs/adr/ADR-0001-test-one.md`, `README.md` | — |",
+    1,
+)
+p.write_text(s)
+PY
+printf '\nPostgreSQL is supported broadly.\n' >>"${temp_dir}/README.md"
+review_reject "a summary authority moved into the normative-source cell"
+mv "${temp_dir}/README.md.valid" "${temp_dir}/README.md"
+mv "${norm_sources}.valid" "${norm_sources}"
+
+cp "${norm_sources}" "${norm_sources}.valid"
+cp "${temp_dir}/README.md" "${temp_dir}/README.md.valid"
+python3 - "${norm_sources}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+s = s.replace(
+    "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |",
+    "| Test subject | `docs/adr/ADR-0001-test-one.md` | — |",
+    1,
+)
+p.write_text(s)
+PY
+printf '\nPostgreSQL is supported broadly.\n' >>"${temp_dir}/README.md"
+review_reject "a summary authority removed from every authority-map cell"
+mv "${temp_dir}/README.md.valid" "${temp_dir}/README.md"
+mv "${norm_sources}.valid" "${norm_sources}"
+
+# --- Independent final-review regressions ---------------------------------
+# These cases pin fail-closed behavior for claims outside the canonical index,
+# multiline reference definitions, strict Status grammar, unsafe Unicode and
+# control characters, balanced inline destinations, URI schemes, and
+# normative-source role/authority validation. Acceptance controls protect the
+# repository's existing qualified-prose and external-link forms.
+final_adr1="${temp_dir}/docs/adr/ADR-0001-test-one.md"
+final_adr2="${temp_dir}/docs/adr/ADR-0002-test-two.md"
+final_spec1="${temp_dir}/docs/specs/SPEC-0001-test.md"
+final_readme="${temp_dir}/docs/adr/README.md"
+final_norm="${temp_dir}/docs/NORMATIVE_SOURCES.md"
+
+# Lifecycle assertions outside the ADR index are claims regardless of whether
+# the ADR is a link, a bare identifier, or appears before/after the relation.
+outside_final_claims=(
+    'ADR-0001 is superseded by ADR-0002.'
+    'Status: Accepted for ADR-0001.'
+    'Superseded by ADR-0002: [ADR-0001](ADR-0001-test-one.md)'
+    '- Superseded by ADR-0002: [ADR-0001](ADR-0001-test-one.md)'
+    'This supersedes ADR-0002 for [ADR-0001](ADR-0001-test-one.md).'
+)
+for payload in "${outside_final_claims[@]}"; do
+    cp "${final_readme}" "${final_readme}.valid"
+    printf '\n## Notes\n\n%s\n' "${payload}" >>"${final_readme}"
+    review_reject "final outside-index lifecycle claim: ${payload}"
+    mv "${final_readme}.valid" "${final_readme}"
+done
+
+for payload in \
+    'The lifecycle rules are proposed by ADR-0001.' \
+    'The lifecycle rules are proposed by [ADR-0001](ADR-0001-test-one.md).' \
+    'See ADR-0001 for the accepted decision history.' \
+    'See [ADR-0001](ADR-0001-test-one.md) for the accepted decision history.'; do
+    cp "${final_readme}" "${final_readme}.valid"
+    printf '\n## Notes\n\n%s\n' "${payload}" >>"${final_readme}"
+    review_accept "final ordinary outside-index prose: ${payload}"
+    mv "${final_readme}.valid" "${final_readme}"
+done
+
+# Multiline reference definitions resolve document-wide. The definition's
+# destination is not index content; the resolved lifecycle claim is.
+cp "${final_readme}" "${final_readme}.valid"
+cat <<'EOF' >>"${final_readme}"
+
+[note-adr]:
+  ADR-0001-test-one.md
+
+## Notes
+
+See [ADR-0001][note-adr], which is superseded by ADR-0002.
+EOF
+review_reject "a multiline reference-definition destination resolving a lifecycle claim"
+mv "${final_readme}.valid" "${final_readme}"
+
+cp "${final_readme}" "${final_readme}.valid"
+cat <<'EOF' >>"${final_readme}"
+
+[ADR-0001]:
+  ADR-0001-test-one.md
+
+## Notes
+
+See [ADR-0001][] which is superseded by ADR-0002.
+EOF
+review_reject "a collapsed multiline reference resolving a lifecycle claim"
+mv "${final_readme}.valid" "${final_readme}"
+
+cp "${final_readme}" "${final_readme}.valid"
+cat <<'EOF' >>"${final_readme}"
+
+[note-adr]:
+  ADR-0001-test-one.md
+
+## Notes
+
+See [ADR-0001][note-adr] for the accepted decision history.
+EOF
+review_accept "a multiline reference definition used only by ordinary prose"
+mv "${final_readme}.valid" "${final_readme}"
+
+# Strict Status grammar: qualified prose remains valid, but a second asserted
+# lifecycle state or noncanonical Status label fails closed.
+for status_value in \
+    'Status: Accepted; Status - Superseded' \
+    'Status: Accepted; Status Superseded' \
+    'Status: Accepted and/or Superseded' \
+    'Status: Accepted and then Superseded' \
+    'Status: Accepted but Superseded' \
+    'Status: Accepted yet Superseded' \
+    'Status: Accepted → Superseded' \
+    'Status: Accepted => Superseded' \
+    'Status: Accepted (historical) and Superseded'; do
+    cp "${final_adr1}" "${final_adr1}.valid"
+    python3 - "${final_adr1}" "${status_value}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+assert "Status: Accepted" in s
+p.write_text(s.replace("Status: Accepted", sys.argv[2], 1))
+PY
+    review_reject "final strict Status value: ${status_value}"
+    mv "${final_adr1}.valid" "${final_adr1}"
+done
+
+for status_line in \
+    'Status - Superseded' \
+    'Status Superseded' \
+    $'## Notes\n\nStatus - Superseded' \
+    $'## Notes\n\nStatus Superseded' \
+    $'## Notes\n\nSuperseded'; do
+    cp "${final_adr1}" "${final_adr1}.valid"
+    printf '\n%s\n' "${status_line}" >>"${final_adr1}"
+    review_reject "final additional Status declaration: ${status_line%%$'\n'*}"
+    mv "${final_adr1}.valid" "${final_adr1}"
+done
+
+cp "${final_adr1}" "${final_adr1}.valid"
+python3 - "${final_adr1}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+assert "Supersedes: none" in s
+p.write_text(s.replace("Supersedes: none", "Supersedes: none; Status - Superseded", 1))
+PY
+review_reject "a Status declaration hidden on a relation metadata line"
+mv "${final_adr1}.valid" "${final_adr1}"
+
+cp "${final_adr1}" "${final_adr1}.valid"
+python3 - "${final_adr1}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+assert "Status: Accepted" in s
+p.write_text(s.replace("Status: Accepted", "## Status\n\nAccepted\nStatus - Superseded", 1))
+PY
+review_reject "a noncanonical Status label after the ## Status value"
+mv "${final_adr1}.valid" "${final_adr1}"
+
+for status_value in \
+    'Status: Accepted historical PP.6 governance decision; superseded for Early Access governance by ADR-0002' \
+    'Status: Accepted; profile and release-maturity claims amended by owner-directed ADR-0002' \
+    'Status: Proposed - local baseline recorded in #1361; not accepted or normative until human approval'; do
+    cp "${final_adr1}" "${final_adr1}.valid"
+    cp "${final_readme}" "${final_readme}.valid"
+    cp "${final_norm}" "${final_norm}.valid"
+    python3 - "${final_adr1}" "${status_value}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+assert "Status: Accepted" in s
+p.write_text(s.replace("Status: Accepted", sys.argv[2], 1))
+PY
+    # A Proposed ADR cannot simultaneously be the fixture's normative
+    # authority, and its index row must reflect the lifecycle under test.
+    # Keep this acceptance control focused on the qualified Status grammar.
+    if [[ "${status_value}" == Status:\ Proposed* ]]; then
+        python3 - "${final_readme}" "${final_norm}" <<'PY'
+import pathlib, sys
+index_path, norm_path = map(pathlib.Path, sys.argv[1:])
+index = index_path.read_text()
+old_index = "| [ADR-0001](ADR-0001-test-one.md) | Test One | Accepted | compute |"
+new_index = "| [ADR-0001](ADR-0001-test-one.md) | Test One | Proposed | compute |"
+assert old_index in index
+index_path.write_text(index.replace(old_index, new_index, 1))
+norm = norm_path.read_text()
+old_norm = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new_norm = "| Test subject | `docs/adr/ADR-0002-test-two.md` | `README.md` |"
+assert old_norm in norm
+norm_path.write_text(norm.replace(old_norm, new_norm, 1))
+PY
+    fi
+    review_accept "qualified lifecycle prose remains valid: ${status_value}"
+    mv "${final_adr1}.valid" "${final_adr1}"
+    mv "${final_readme}.valid" "${final_readme}"
+    mv "${final_norm}.valid" "${final_norm}"
+done
+
+cp "${final_adr1}" "${final_adr1}.valid"
+python3 - "${final_adr1}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+assert "Status: Accepted\n" in s
+p.write_text(s.replace("Status: Accepted\n", "Status: Accepted\nAccepted-by: project-requester on 2026-08-27; bounded evidence remains gated\n", 1))
+PY
+review_accept "an Accepted-by metadata line alongside Status"
+mv "${final_adr1}.valid" "${final_adr1}"
+
+# Combining marks, variation selectors, and raw controls cannot hide metadata,
+# relations, or lifecycle claims in governed Markdown.
+for metadata_line in \
+    $'Status\ufe0f: Superseded' \
+    $'Status \ufe0f: Superseded' \
+    $'Superseded\ufe0f by: ADR-0002' \
+    $'Superseded\u034f by: ADR-0002' \
+    $'Status: Accepted\u0307 and Superseded'; do
+    cp "${final_adr1}" "${final_adr1}.valid"
+    printf '\n%s\n' "${metadata_line}" >>"${final_adr1}"
+    review_reject "unsafe Unicode in governed metadata: ${metadata_line}"
+    mv "${final_adr1}.valid" "${final_adr1}"
+done
+
+cp "${final_adr1}" "${final_adr1}.valid"
+printf '\nStatus: Accepted; Status - Superseded\u0307\n' >>"${final_adr1}"
+review_reject "a combining mark hidden in a Status declaration"
+mv "${final_adr1}.valid" "${final_adr1}"
+
+cp "${final_readme}" "${final_readme}.valid"
+printf '\n- [ADR-0001](ADR-0001-test-one.md) (accepted; superseded\ufe0f by ADR-0002)\n' >>"${final_readme}"
+review_reject "a variation selector inside a canonical index relation"
+mv "${final_readme}.valid" "${final_readme}"
+
+cp "${final_readme}" "${final_readme}.valid"
+printf '\n| Note | Claim |\n| --- | --- |\n| Background | superseded\ufe0f |\n' >>"${final_readme}"
+review_reject "a variation selector in a noncanonical index status"
+mv "${final_readme}.valid" "${final_readme}"
+
+# Unsafe raw C0 controls are rejected before they can collide with the
+# validator's internal link markers.
+cp "${final_norm}" "${final_norm}.valid"
+python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md` | \x03README.md\x04 |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_reject "raw control markers in an authority summary cell"
+mv "${final_norm}.valid" "${final_norm}"
+
+cp "${final_norm}" "${final_norm}.valid"
+python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md` |"
+new = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed; see \x03AGENTS.md\x04) | — |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_reject "raw control markers in a proposed-source annotation"
+mv "${final_norm}.valid" "${final_norm}"
+
+# Inline destinations use balanced parentheses rather than stopping at the
+# first ')'. Local paths remain governed; external links remain valid.
+cp "${final_norm}" "${final_norm}.valid"
+cat <<'EOF' >"${temp_dir}/NOTES(1).md"
+# Summary
+
+PostgreSQL is supported broadly.
+EOF
+python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md`, `NOTES(1).md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_reject "the balanced-parentheses local summary claim fixture"
+mv "${final_norm}.valid" "${final_norm}"
+rm -f "${temp_dir}/NOTES(1).md"
+
+cp "${final_norm}" "${final_norm}.valid"
+cat <<'EOF' >"${temp_dir}/NOTES(1).md"
+# Summary
+
+PostgreSQL is supported broadly.
+EOF
+python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md` | [NOTES](NOTES(1).md) |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_reject "a balanced-parentheses local summary link cannot drop coverage"
+mv "${final_norm}.valid" "${final_norm}"
+rm -f "${temp_dir}/NOTES(1).md"
+
+cp "${final_norm}" "${final_norm}.valid"
+cat <<'EOF' >"${temp_dir}/NOTES(1).md"
+# Summary
+
+PostgreSQL is supported broadly.
+EOF
+python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md`, [NOTES](NOTES(1).md) |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_reject "a never-backticked balanced-parentheses summary link"
+mv "${final_norm}.valid" "${final_norm}"
+rm -f "${temp_dir}/NOTES(1).md"
+
+cp "${final_norm}" "${final_norm}.valid"
+python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` (see [upstream](https://example.com/NOTES(1).md) and [mail](mailto:docs@example.com) and [ftp](ftp://example.com/NOTES(1).md)) |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_accept "balanced-parentheses and allowlisted external destinations"
+mv "${final_norm}.valid" "${final_norm}"
+
+# Only explicitly safe external schemes are external. file:, editor, and
+# unknown schemes fail closed instead of dropping local governed coverage.
+for destination in \
+    'file:NOTES.md' \
+    'file:///repo/NOTES.md' \
+    'vscode:NOTES.md' \
+    'unknown+scheme:NOTES.md'; do
+    cp "${final_norm}" "${final_norm}.valid"
+    cat <<'EOF' >"${temp_dir}/NOTES.md"
+# Summary
+
+PostgreSQL is supported broadly.
+EOF
+    python3 - "${final_norm}" "${destination}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md` | [Notes](" + sys.argv[2] + ") |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+    review_reject "non-allowlisted URI scheme in a summary cell: ${destination}"
+    mv "${final_norm}.valid" "${final_norm}"
+    rm -f "${temp_dir}/NOTES.md"
+done
+
+cp "${final_norm}" "${final_norm}.valid"
+cat <<'EOF' >"${temp_dir}/NOTES.md"
+# Summary
+
+PostgreSQL is supported broadly.
+EOF
+python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md` |"
+new = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed; see [Notes](file:NOTES.md)) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_reject "a file: URI in a proposed-source annotation"
+mv "${final_norm}.valid" "${final_norm}"
+rm -f "${temp_dir}/NOTES.md"
+
+# Normative-source role and authority checks. Approved non-ADR authority
+# families remain valid, while arbitrary docs and non-Accepted lifecycle
+# sources fail closed. Effective summary roles stay claim-covered.
+for authority_path in \
+    'contracts/final-contract.md' \
+    'proto/final-authority.proto' \
+    'workflows/final-authority.yaml' \
+    '.github/workflows/final-authority.yml' \
+    'docs/CLEAN_IMPLEMENTATION.md'; do
+    cp "${final_norm}" "${final_norm}.valid"
+    mkdir -p "${temp_dir}/$(dirname "${authority_path}")"
+    case "${authority_path}" in
+        *.md)
+            printf '# Authority\n\nStatus: Accepted\n' >"${temp_dir}/${authority_path}"
+            ;;
+        *.yaml|*.yml)
+            printf 'status: accepted\n' >"${temp_dir}/${authority_path}"
+            ;;
+        *)
+            printf '// authority fixture\n' >"${temp_dir}/${authority_path}"
+            ;;
+    esac
+    python3 - "${final_norm}" "${authority_path}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+row = old + "\n| Additional authority | `" + sys.argv[2] + "` | — |"
+assert old in s
+p.write_text(s.replace(old, row, 1))
+PY
+    review_accept "an approved non-ADR normative authority family: ${authority_path}"
+    mv "${final_norm}.valid" "${final_norm}"
+    rm -f "${temp_dir}/${authority_path}"
+done
+
+cp "${final_norm}" "${final_norm}.valid"
+cat <<'EOF' >"${temp_dir}/docs/SUMMARY.md"
+# Summary
+
+PostgreSQL is supported broadly.
+EOF
+python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md`, `docs/SUMMARY.md` | `README.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_reject "an arbitrary docs/SUMMARY.md as normative authority"
+mv "${final_norm}.valid" "${final_norm}"
+rm -f "${temp_dir}/docs/SUMMARY.md"
+
+cp "${final_norm}" "${final_norm}.valid"
+python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md`, `docs/specs/SPEC-0001-test.md` | `README.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_reject "a Proposed document in a normative-source cell"
+mv "${final_norm}.valid" "${final_norm}"
+
+cp "${final_norm}" "${final_norm}.valid"
+cat <<'EOF' >"${temp_dir}/docs/specs/SPEC-0003-ambiguous.md"
+# SPEC-0003 — Ambiguous
+
+Status: Accepted
+
+## Later
+
+Status - Superseded
+EOF
+python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md`, `docs/specs/SPEC-0003-ambiguous.md` | `README.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_reject "an ambiguous lifecycle declaration in a normative document"
+mv "${final_norm}.valid" "${final_norm}"
+rm -f "${temp_dir}/docs/specs/SPEC-0003-ambiguous.md"
+
+cp "${final_norm}" "${final_norm}.valid"
+cat <<'EOF' >"${temp_dir}/docs/specs/SPEC-0052-early-access-profile-and-acceptance.md"
+# SPEC-0052 — Early Access
+
+Status: Proposed
+EOF
+python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Proposed test | `docs/specs/SPEC-0001-test.md` (Proposed) | `AGENTS.md`, `docs/TEST_STRATEGY.md`, `docs/PROJECT_CHARTER.md` |"
+new = old + "\n| EA source | `docs/specs/SPEC-0052-early-access-profile-and-acceptance.md` (Proposed) | — |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_reject "inherent summary authority SPEC-0052 cannot become proposed"
+mv "${final_norm}.valid" "${final_norm}"
+rm -f "${temp_dir}/docs/specs/SPEC-0052-early-access-profile-and-acceptance.md"
+
+cp "${final_norm}" "${final_norm}.valid"
+cat <<'EOF' >"${temp_dir}/docs/specs/SPEC-0003-cross-role.md"
+# SPEC-0003 — Cross role
+
+Status: Accepted
+
+PostgreSQL is supported broadly.
+EOF
+python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md`, `docs/specs/SPEC-0003-cross-role.md` | `README.md` |\n| Cross-role summary | `docs/adr/ADR-0002-test-two.md` | `docs/specs/SPEC-0003-cross-role.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_reject "a summary document remains claim-checked when also normative"
+mv "${final_norm}.valid" "${final_norm}"
+rm -f "${temp_dir}/docs/specs/SPEC-0003-cross-role.md"
+
+cp "${final_norm}" "${final_norm}.valid"
+cat <<'EOF' >"${temp_dir}/docs/specs/SPEC-0003-cross-role.md"
+# SPEC-0003 — Cross role
+
+Status: Accepted
+EOF
+python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md`, `docs/specs/SPEC-0003-cross-role.md` | `README.md` |\n| Cross-role summary | `docs/adr/ADR-0002-test-two.md` | `docs/specs/SPEC-0003-cross-role.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_accept "a valid Accepted document may be cited as normative and summary"
+mv "${final_norm}.valid" "${final_norm}"
+rm -f "${temp_dir}/docs/specs/SPEC-0003-cross-role.md"
+
+# Focused URI/summary reviewer probes: non-network schemes are invalid in
+# every governed cell, not only summary cells.
+for destination in \
+    'file:///tmp/ADR-0001-test-one.md' \
+    'vscode://file/tmp/test'; do
+    cp "${final_norm}" "${final_norm}.valid"
+    python3 - "${final_norm}" "${destination}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md`, [local](" + sys.argv[2] + ") | `README.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+    review_reject "non-allowlisted URI scheme in a normative cell: ${destination}"
+    mv "${final_norm}.valid" "${final_norm}"
+done
+
+cp "${final_norm}" "${final_norm}.valid"
+cat <<'EOF' >"${temp_dir}/docs/specs/SPEC-0003-proposed.md"
+# SPEC-0003 — Proposed
+
+Status: Proposed
+EOF
+python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md`, `docs/specs/SPEC-0003-proposed.md` | `README.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_reject "a Proposed SPEC outside the proposed table is not normative authority"
+mv "${final_norm}.valid" "${final_norm}"
+rm -f "${temp_dir}/docs/specs/SPEC-0003-proposed.md"
+
+cp "${final_norm}" "${final_norm}.valid"
+cat <<'EOF' >"${temp_dir}/docs/adr/ADR-0003-test-three.md"
+# ADR-0003 — Test Three
+
+Status: Superseded
+Date: 2026-08-01
+Supersedes: ADR-0001
+Superseded-by: ADR-0002
+Affected-services: storage
+EOF
+python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md`, `docs/adr/ADR-0003-test-three.md` | `README.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_reject "a Superseded ADR is not normative authority"
+mv "${final_norm}.valid" "${final_norm}"
+
+cp "${final_norm}" "${final_norm}.valid"
+cat <<'EOF' >"${temp_dir}/docs/specs/SPEC-0052-early-access-profile-and-acceptance.md"
+# SPEC-0052 — Early Access
+
+Status: Accepted
+EOF
+python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |\n| EA authority | `docs/specs/SPEC-0052-early-access-profile-and-acceptance.md` | `AGENTS.md` |\n| EA summary | `docs/adr/ADR-0002-test-two.md` | `docs/specs/SPEC-0052-early-access-profile-and-acceptance.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_accept "inherent SPEC-0052 remains valid as cross-row normative and summary authority"
+mv "${final_norm}.valid" "${final_norm}"
+rm -f "${temp_dir}/docs/specs/SPEC-0052-early-access-profile-and-acceptance.md"
+
+cp "${final_norm}" "${final_norm}.valid"
+python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md`, `README.md` | `README.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_reject "a same-row normative and summary role conflict"
+mv "${final_norm}.valid" "${final_norm}"
+
+# Compound lifecycle lines are additional declarations even when no second
+# ``Status`` label is present. The same strict grammar applies inside and
+# outside the primary Status section.
+for status_line in \
+    'Accepted and Superseded' \
+    'Accepted, Superseded' \
+    'Accepted / Superseded' \
+    'Accepted -> Superseded' \
+    'Accepted; superseded; proposed' \
+    'Superseded and Proposed' \
+    'Normative'; do
+    cp "${final_adr1}" "${final_adr1}.valid"
+    printf '\n%s\n' "${status_line}" >>"${final_adr1}"
+    review_reject "a compound additional Status declaration: ${status_line}"
+    mv "${final_adr1}.valid" "${final_adr1}"
+
+    cp "${final_adr1}" "${final_adr1}.valid"
+    printf '\n## Later lifecycle notes\n\n%s\n' "${status_line}" >>"${final_adr1}"
+    review_reject "a compound Status declaration after the primary section: ${status_line}"
+    mv "${final_adr1}.valid" "${final_adr1}"
+done
+
+# A normative SPEC cannot hide a conflicting lifecycle behind its authority
+# value. Nested ADR/SPEC paths are not approved authority classes.
+for status_value in \
+    'Normative; superseded' \
+    'Normative and Proposed'; do
+    cp "${final_norm}" "${final_norm}.valid"
+    cat <<EOF >"${temp_dir}/docs/specs/SPEC-0003-conflicted.md"
+# SPEC-0003 — Conflicted
+
+Status: ${status_value}
+EOF
+    python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md`, `docs/specs/SPEC-0003-conflicted.md` | `README.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+    review_reject "a normative SPEC with conflicting status: ${status_value}"
+    mv "${final_norm}.valid" "${final_norm}"
+    rm -f "${temp_dir}/docs/specs/SPEC-0003-conflicted.md"
+done
+
+cp "${final_norm}" "${final_norm}.valid"
+cat <<'EOF' >"${temp_dir}/docs/specs/SPEC-0003-qualified.md"
+# SPEC-0003 — Qualified normative authority
+
+Status: Normative; accepted baseline
+EOF
+python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md`, `docs/specs/SPEC-0003-qualified.md` | `README.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_accept "a qualified Normative SPEC authority with compatible lifecycle prose"
+mv "${final_norm}.valid" "${final_norm}"
+rm -f "${temp_dir}/docs/specs/SPEC-0003-qualified.md"
+
+for authority_path in \
+    'docs/adr/ADR-9999-fake/nested.md' \
+    'docs/specs/SPEC-9999-fake/nested.md'; do
+    cp "${final_norm}" "${final_norm}.valid"
+    mkdir -p "${temp_dir}/$(dirname "${authority_path}")"
+    printf '# Nested authority\n\nStatus: Accepted\n' >"${temp_dir}/${authority_path}"
+    python3 - "${final_norm}" "${authority_path}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md`, `" + sys.argv[2] + "` | `README.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+    review_reject "a nested authority path outside the approved classes: ${authority_path}"
+    mv "${final_norm}.valid" "${final_norm}"
+    rm -rf "${temp_dir}/docs/adr/ADR-9999-fake" "${temp_dir}/docs/specs/SPEC-9999-fake"
+done
+
+# Data authorities may not present a denied lifecycle as normative, including
+# after an accepted value. JSON lifecycle keys and duplicate keys are parsed
+# structurally; YAML/TOML use their top-level key grammar.
+for data_case in \
+    'json|contracts/final-status.json|{"status":"superseded"}' \
+    'json-duplicate|contracts/final-status.json|{"status":"accepted","status":"superseded"}' \
+    'yaml|contracts/final-status.yaml|status: accepted and superseded' \
+    'toml|contracts/final-status.toml|status = "accepted; superseded"'; do
+    IFS='|' read -r data_kind data_path data_content <<<"${data_case}"
+    cp "${final_norm}" "${final_norm}.valid"
+    mkdir -p "${temp_dir}/$(dirname "${data_path}")"
+    printf '%s\n' "${data_content}" >"${temp_dir}/${data_path}"
+    python3 - "${final_norm}" "${data_path}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md`, `" + sys.argv[2] + "` | `README.md` |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+    review_reject "a denied or ambiguous ${data_kind} data-authority status"
+    mv "${final_norm}.valid" "${final_norm}"
+    rm -f "${temp_dir}/${data_path}"
+done
+
+# Protocol-relative destinations are not members of the safe external-scheme
+# allowlist. File/editor autolinks and malformed reference-looking lines are
+# likewise not allowed to hide governed paths or lifecycle claims.
+for destination in \
+    '//example.com/NOTES.md' \
+    '<file:NOTES.md>' \
+    '<vscode:NOTES.md>'; do
+    cp "${final_norm}" "${final_norm}.valid"
+    python3 - "${final_norm}" "${destination}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md`, [Notes](" + sys.argv[2] + ") |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+    review_reject "a non-allowlisted destination form: ${destination}"
+    mv "${final_norm}.valid" "${final_norm}"
+done
+
+cp "${final_norm}" "${final_norm}.valid"
+python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md`, <https://example.com/NOTES.md> |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+review_accept "an allowlisted HTTPS autolink in a governed cell"
+mv "${final_norm}.valid" "${final_norm}"
+
+# Duplicate reference definitions must all be external before their label is
+# hidden from local-path coverage. A local path-like label cannot ride along
+# with an external target.
+cp "${final_norm}" "${final_norm}.valid"
+python3 - "${final_norm}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new = "| Test subject | `docs/adr/ADR-0001-test-one.md` | [README.md][duplicate-target] |"
+assert old in s
+s = s.replace(old, new, 1)
+s = s.replace(
+    "# Normative source ownership\n",
+    "# Normative source ownership\n\n"
+    "[duplicate-target]: https://example.com/spec\n"
+    "[duplicate-target]: local-target\n",
+    1,
+)
+p.write_text(s)
+PY
+review_reject "a local path-like label with mixed duplicate reference targets"
+mv "${final_norm}.valid" "${final_norm}"
+
+cp "${final_readme}" "${final_readme}.valid"
+printf '\n[note]: ADR-0001 is superseded\n' >>"${final_readme}"
+review_reject "a malformed reference-looking line hiding an ADR lifecycle claim"
+mv "${final_readme}.valid" "${final_readme}"
+
+# --- Consolidated Reviewer A/B regressions (candidate 4f0cac8a) ----------
+# The pre-fix candidate accepted every ``review_reject`` mutation below (or
+# rejected its positive control); the repaired validator must reject the
+# mutation and preserve the control.  Entity and raw default-ignorable
+# obfuscation are crossed with Status, list, prose, relation, and index forms.
+ab_snapshot="${temp_dir}/.review-ab-baseline"
+rm -rf "${ab_snapshot}"
+mkdir -p "${ab_snapshot}/docs/adr" "${ab_snapshot}/docs/specs"
+for ab_rel in \
+    docs/adr/ADR-0001-test-one.md \
+    docs/adr/ADR-0002-test-two.md \
+    docs/adr/ADR-0003-test-three.md \
+    docs/adr/README.md \
+    docs/NORMATIVE_SOURCES.md \
+    docs/specs/SPEC-0001-test.md \
+    docs/specs/SPEC-0002-extra.md \
+    README.md AGENTS.md docs/TEST_STRATEGY.md docs/PROJECT_CHARTER.md; do
+    cp "${temp_dir}/${ab_rel}" "${ab_snapshot}/${ab_rel}"
+done
+
+ab_restore() {
+    local ab_rel
+    for ab_rel in \
+        docs/adr/ADR-0001-test-one.md \
+        docs/adr/ADR-0002-test-two.md \
+        docs/adr/ADR-0003-test-three.md \
+        docs/adr/README.md \
+        docs/NORMATIVE_SOURCES.md \
+        docs/specs/SPEC-0001-test.md \
+        docs/specs/SPEC-0002-extra.md \
+        README.md AGENTS.md docs/TEST_STRATEGY.md docs/PROJECT_CHARTER.md; do
+        cp "${ab_snapshot}/${ab_rel}" "${temp_dir}/${ab_rel}"
+    done
+    rm -f \
+        "${temp_dir}/NOTES(1).md" "${temp_dir}/NOTES" "${temp_dir}/NOTES.foo" \
+        "${temp_dir}/docs/NOTES(1).md" "${temp_dir}/docs/NOTES" \
+        "${temp_dir}/docs/NOTES.foo" "${temp_dir}/docs/NOTES,1" \
+        "${temp_dir}/contracts/test.yaml" \
+        "${temp_dir}/contracts/test.yml" \
+        "${temp_dir}/contracts/test.toml" \
+        "${temp_dir}/contracts/test.json" \
+        "${temp_dir}/docs/specs/SPEC-0002-proposed.md"
+}
+ab_write() {
+    local ab_path="${temp_dir}/$1"
+    mkdir -p "$(dirname "${ab_path}")"
+    printf '%s' "$2" >"${ab_path}"
+}
+ab_append() {
+    printf '\n%s\n' "$2" >>"${temp_dir}/$1"
+}
+ab_edit() {
+    python3 - "${temp_dir}/$1" "$2" "$3" <<'PY'
+import pathlib, sys
+path = pathlib.Path(sys.argv[1])
+text = path.read_text()
+old, new = sys.argv[2], sys.argv[3]
+assert old in text, (path, old)
+path.write_text(text.replace(old, new, 1))
+PY
+}
+ab_reject() {
+    review_reject "$1"
+    ab_restore
+}
+ab_accept() {
+    review_accept "$1"
+    ab_restore
+}
+ab_chr() {
+    python3 -c 'import sys; print(chr(int(sys.argv[1], 16)), end="")' "$1"
+}
+ab_normative_spec() {
+    local ab_status="$1" ab_body="$2"
+    ab_write docs/specs/SPEC-0001-test.md \
+        "# SPEC-0001 — Test
+
+Status: ${ab_status}
+
+${ab_body}"
+    ab_edit docs/NORMATIVE_SOURCES.md \
+        '`docs/adr/ADR-0001-test-one.md`' \
+        '`docs/specs/SPEC-0001-test.md`'
+    ab_edit docs/NORMATIVE_SOURCES.md \
+        '`docs/specs/SPEC-0001-test.md` (Proposed)' \
+        '`docs/specs/SPEC-0002-extra.md` (Proposed)'
+}
+
+ab_accept "Reviewer A/B consolidated fixture baseline"
+
+# Reviewer A: escaped/multiline reference destinations must not hide a
+# lifecycle claim attached to the resolved local ADR target.
+ab_append docs/adr/README.md '## Notes
+
+See [decision][esc] (Accepted).
+
+[esc]: ADR\-0001\-test\-one.md'
+ab_reject "Reviewer A escaped reference destination lifecycle claim"
+ab_append docs/adr/README.md '## Notes
+
+See [decision][esc] (Accepted).
+
+[esc]: <ADR\-0001\-test\-one.md>'
+ab_reject "Reviewer A escaped angle reference destination lifecycle claim"
+ab_append docs/adr/README.md '## Notes
+
+See [decision][esc] (Accepted).
+
+[esc]:
+  ADR\-0001\-test\-one.md'
+ab_reject "Reviewer A escaped multiline reference destination lifecycle claim"
+ab_append docs/adr/README.md '## Notes
+
+See [decision][esc].
+
+[esc]: ADR\-0001\-test\-one.md'
+ab_accept "Reviewer A escaped reference destination without lifecycle claim"
+
+# Reviewer A/B: function-word connectors and filler between lifecycle values
+# are ambiguous declarations, not qualified single-state prose.
+for ab_value in \
+    'Accepted and currently Superseded' \
+    'Accepted but is also Superseded' \
+    'Accepted while Superseded' \
+    'Accepted; it is superseded' \
+    'Accepted, however, Superseded' \
+    'Accepted and subsequently Superseded' \
+    'Accepted with Superseded'; do
+    ab_edit docs/adr/ADR-0001-test-one.md \
+        'Status: Accepted' "Status: ${ab_value}"
+    ab_reject "ambiguous multi-state Status: ${ab_value}"
+done
+for ab_value in \
+    'Accepted as the project baseline' \
+    'Accepted historical governance decision; superseded for Early Access governance by ADR-0191'; do
+    ab_edit docs/adr/ADR-0001-test-one.md \
+        'Status: Accepted' "Status: ${ab_value}"
+    ab_accept "qualified single-state Status control: ${ab_value}"
+done
+
+# Reviewer A/B: live list-item, ordered-list, Status-section, and
+# self-referential prose declarations remain declarations.
+ab_append docs/adr/ADR-0001-test-one.md '- Status: Superseded'
+ab_reject "Reviewer A/B list-item Status declaration"
+ab_append docs/adr/ADR-0001-test-one.md '- Superseded'
+ab_reject "Reviewer A list-item bare lifecycle declaration"
+ab_append docs/adr/ADR-0001-test-one.md '1. Status: Superseded'
+ab_reject "Reviewer A ordered-list Status declaration"
+ab_append docs/adr/ADR-0001-test-one.md '- Superseded-by: ADR-0002'
+ab_reject "Reviewer B live list-item relation declaration"
+ab_append docs/adr/ADR-0001-test-one.md '## Context
+
+Status - **Superseded**'
+ab_reject "Reviewer B decorated outside-primary Status declaration"
+python3 - "${temp_dir}/docs/adr/ADR-0001-test-one.md" <<'PY'
+import pathlib, sys
+path = pathlib.Path(sys.argv[1])
+text = path.read_text().replace('Status: Accepted\n', '', 1)
+path.write_text(text + '\n## Status\n\nAccepted\n\n- Superseded\n')
+PY
+ab_reject "Reviewer A/B Status-section list-item lifecycle declaration"
+ab_append docs/adr/ADR-0001-test-one.md \
+    'This decision is now superseded by ADR-0002.'
+ab_reject "Reviewer A self-referential prose lifecycle declaration"
+
+# Reviewer A: HTML character references in relation metadata must resolve
+# before graph construction, while the literal cycle remains a control.
+ab_edit docs/adr/ADR-0001-test-one.md 'Supersedes: none' 'Supersedes: ADR-0002'
+ab_edit docs/adr/ADR-0002-test-two.md 'Supersedes: none' 'Supersedes: ADR-0001'
+ab_reject "Reviewer A literal reciprocal supersession cycle control"
+ab_restore
+ab_edit docs/adr/ADR-0001-test-one.md 'Supersedes: none' 'Supersedes: ADR&#45;0002'
+ab_edit docs/adr/ADR-0002-test-two.md 'Supersedes: none' 'Supersedes: ADR&#45;0001'
+ab_reject "Reviewer A entity-encoded reciprocal supersession cycle"
+
+# Reviewer A: extended negation forms cannot turn an index annotation into a
+# contradictory lifecycle assertion.
+for ab_annotation in \
+    'without being accepted' \
+    'cannot be accepted' \
+    "can't be accepted" \
+    'fails to be accepted'; do
+    ab_append docs/adr/README.md \
+        "- [ADR-0001](ADR-0001-test-one.md) (${ab_annotation})"
+    ab_reject "Reviewer A negated index annotation: ${ab_annotation}"
+done
+
+# Reviewer A: qualified lifecycle assertions before linked or bare ADR
+# references outside the index are claims, unlike adjectival prose.
+ab_append docs/adr/README.md \
+    '## Notes
+
+Accepted for production [ADR-0001](ADR-0001-test-one.md)'
+ab_reject "Reviewer A qualified status before ADR link outside index"
+ab_append docs/adr/README.md \
+    '## Notes
+
+Accepted for production ADR-0001'
+ab_reject "Reviewer A qualified status before plain ADR id outside index"
+ab_append docs/adr/README.md \
+    '## Notes
+
+The accepted design is recorded in [ADR-0001](ADR-0001-test-one.md).'
+ab_accept "Reviewer A ordinary adjectival accepted prose control"
+ab_append docs/adr/README.md \
+    '## Notes
+
+This is accepted practice for the project.'
+ab_accept "Reviewer A ordinary prose without an ADR reference control"
+ab_append docs/adr/README.md \
+    '## Notes
+
+Accepted practices are documented in [ADR-0001](ADR-0001-test-one.md).'
+ab_accept "Reviewer A sentence-initial adjectival accepted prose control"
+ab_append docs/adr/README.md \
+    '## Notes
+
+Accepted design decisions are recorded in ADR-0001.'
+ab_accept "Reviewer A sentence-initial adjectival accepted bare-id control"
+
+# Reviewer B: HTML character references are decoded before safe-subset
+# checks in ADR, SPEC, and index surfaces.
+ab_append docs/adr/ADR-0001-test-one.md 'Status&#xfe0f;: Superseded'
+ab_reject "Reviewer B entity variation selector duplicate Status"
+ab_edit docs/adr/ADR-0001-test-one.md \
+    'Status: Accepted' 'Status: Accepted&#xfe0f; and Superseded'
+ab_reject "Reviewer B entity variation selector compound Status"
+ab_append docs/adr/README.md '| Background | super&zwj;seded |'
+ab_reject "Reviewer B entity ZWJ noncanonical index lifecycle"
+ab_normative_spec 'Accepted' 'Status&#xfe0f;: Superseded'
+ab_reject "Reviewer B normative SPEC entity-hidden duplicate Status"
+ab_normative_spec 'Accepted' 'Ordinary implementation notes.'
+ab_accept "Reviewer B valid normative SPEC control"
+ab_normative_spec 'Normative; accepted baseline' 'Ordinary implementation notes.'
+ab_accept "Reviewer B qualified normative SPEC Status control"
+
+# Reviewer B: raw Default_Ignorable_Code_Point characters outside Cf/M/Cc
+# cannot hide metadata keys, index lifecycle values, or relation targets.
+for ab_hex in 3164 115F 1160 FFA0; do
+    ab_char="$(ab_chr "${ab_hex}")"
+    ab_append docs/adr/ADR-0001-test-one.md "Status${ab_char}: Superseded"
+    ab_reject "Reviewer B U+${ab_hex} hides duplicate Status"
+    ab_append docs/adr/ADR-0001-test-one.md "Superseded${ab_char} by: ADR-0002"
+    ab_reject "Reviewer B U+${ab_hex} hides relation metadata"
+    ab_append docs/adr/README.md "| Background | superseded${ab_char} |"
+    ab_reject "Reviewer B U+${ab_hex} hides index lifecycle"
+    ab_append docs/adr/README.md \
+        "- [ADR-0003](ADR-0003-test-three.md) (Superseded; superseded${ab_char} by ADR-0001)"
+    ab_reject "Reviewer B U+${ab_hex} hides annotation relation target"
+done
+
+# Reviewer B: fenced/quoted examples stay non-declarations, while nested
+# images and extensionless/unknown-extension local destinations remain
+# governed. Balanced-parentheses local links remain valid.
+ab_append docs/adr/ADR-0001-test-one.md '> Status: Superseded'
+ab_accept "Reviewer B blockquoted Status example control"
+for ab_filename in 'NOTES(1).md' 'NOTES' 'NOTES.foo'; do
+    ab_claim='# Notes
+
+PostgreSQL is supported broadly.'
+    ab_write "${ab_filename}" "${ab_claim}"
+    ab_write "docs/${ab_filename}" "${ab_claim}"
+    ab_edit docs/NORMATIVE_SOURCES.md \
+        '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |' \
+        "| Test subject | \`docs/adr/ADR-0001-test-one.md\` | [![x](${ab_filename})](https://example.com) |"
+    ab_reject "Reviewer B nested image local destination: ${ab_filename}"
+    ab_write "${ab_filename}" "${ab_claim}"
+    ab_write "docs/${ab_filename}" "${ab_claim}"
+    ab_edit docs/NORMATIVE_SOURCES.md \
+        '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |' \
+        "| Test subject | \`docs/adr/ADR-0001-test-one.md\` | [Notes](${ab_filename}) |"
+    ab_reject "Reviewer B extensionless/unknown local destination: ${ab_filename}"
+done
+ab_edit docs/NORMATIVE_SOURCES.md \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |' \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | [external](https://example.com) |'
+ab_accept "Reviewer B external HTTPS link with ordinary label control"
+ab_write 'NOTES(1).md' '# Notes'
+ab_append docs/specs/SPEC-0001-test.md 'See [notes](../../NOTES(1).md).'
+ab_accept "Reviewer B balanced-parentheses spec link control"
+
+# Cross-product: entity and raw default-ignorable obfuscation in every
+# declaration surface repaired for Reviewers A and B.
+for ab_hex in 3164 115F 1160 FFA0; do
+    ab_char="$(ab_chr "${ab_hex}")"
+    for ab_kind in raw entity; do
+        if [[ "${ab_kind}" == raw ]]; then
+            ab_obf="${ab_char}"
+        else
+            ab_obf="&#x${ab_hex};"
+        fi
+        ab_label="${ab_kind}-U+${ab_hex}"
+
+        ab_edit docs/adr/ADR-0001-test-one.md \
+            'Status: Accepted' "Status: Accepted and Super${ab_obf}seded"
+        ab_reject "cross-product Status value: ${ab_label}"
+
+        ab_append docs/adr/ADR-0001-test-one.md "- Status${ab_obf}: Superseded"
+        ab_reject "cross-product list-item Status declaration: ${ab_label}"
+
+        ab_append docs/adr/ADR-0001-test-one.md \
+            "This decision is now super${ab_obf}seded by ADR-0002."
+        ab_reject "cross-product self-referential prose: ${ab_label}"
+
+        ab_append docs/adr/ADR-0001-test-one.md \
+            "- This decision is now super${ab_obf}seded by ADR-0002."
+        ab_reject "cross-product list-item prose: ${ab_label}"
+
+        ab_append docs/adr/README.md "| Background | super${ab_obf}seded |"
+        ab_reject "cross-product index lifecycle: ${ab_label}"
+
+        ab_append docs/adr/ADR-0001-test-one.md \
+            "Superseded${ab_obf} by: ADR-0002"
+        ab_reject "cross-product relation metadata: ${ab_label}"
+
+        ab_append docs/adr/README.md \
+            "- [ADR-0003](ADR-0003-test-three.md) (Superseded; superseded${ab_obf} by ADR-0001)"
+        ab_reject "cross-product annotation relation target: ${ab_label}"
+    done
+done
+
+# Positive structural controls for the shared declaration view.
+ab_append docs/adr/ADR-0001-test-one.md '- item
+  continued lazily'
+ab_accept "GFM lazy list continuation remains valid"
+ab_append docs/adr/ADR-0001-test-one.md '- ```markdown
+  Status: Superseded
+  ```'
+ab_accept "list-item fenced Status example remains non-declaration"
+ab_append docs/adr/ADR-0001-test-one.md '- > Status: Superseded'
+ab_accept "list-item blockquoted Status example remains non-declaration"
+ab_append docs/adr/ADR-0001-test-one.md '\`Status: Superseded\`'
+ab_reject "escaped single backticks do not hide a live Status declaration"
+ab_append docs/adr/ADR-0001-test-one.md '\``Status: Superseded\``'
+ab_accept "matching escaped backtick runs form a code-span example"
+
+# --- Consolidated Reviewer A2/B2 regressions (candidate ba53a6c9) ----------
+# These cases exercise the final parser-differential surfaces from the second
+# review round. They intentionally include positive controls: the safe
+# subset is fail-closed for ambiguous declarations and complex reference
+# definitions, but ordinary prose and real annotated sections stay valid.
+
+# Decorated, heading, task-list, HTML, and prefixed forms are declarations,
+# not alternative metadata syntax.
+for ab_line in \
+    '**Status**: Superseded' \
+    '**Status: Superseded**' \
+    '**Status:** Superseded' \
+    '`Status`: Superseded' \
+    '[Status](https://example.com): Superseded' \
+    '### **Status**: Superseded' \
+    'Status -> Superseded' \
+    '- [ ] Status: Superseded' \
+    '- [ ] Superseded' \
+    '- [ ] Superseded-by: ADR-0002' \
+    '<b>Status: Superseded</b>' \
+    'Note: Status: Superseded' \
+    'Status: Pending' \
+    'Note: Status: pending review' \
+    '**Status: Pending**' \
+    '`Status`: pending' \
+    '`Superseded-by`: none'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Context
+
+${ab_line}"
+    ab_reject "Reviewer A2/B2 decorated or prefixed extra declaration: ${ab_line}"
+done
+
+# Real qualified bold amendment annotations and whole code-span examples are
+# not standalone lifecycle declarations.
+for ab_line in \
+    '`Status: Superseded`' \
+    '**Status: Accepted contract amendment (2026-12-18).** This subsection is the accepted bounded amendment.' \
+    '**Status: Accepted contract amendment (2026-12-18).** This subsection is the
+accepted bounded amendment for the selected profile.' \
+    '**Normative status:** this ADR and SPEC-0050 are accepted at the recorded revision.' \
+    'Implementation status: green.'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Context
+
+${ab_line}"
+    ab_accept "Reviewer A2/B2 qualified annotation or code example control: ${ab_line}"
+done
+ab_append docs/adr/ADR-0001-test-one.md '## Status: historical'
+ab_accept "Reviewer A2/B2 non-lifecycle Status heading remains prose"
+
+# A terminal second lifecycle value remains ambiguous when arbitrary content
+# words introduce it, not only when a literal connector is present.
+for ab_value in \
+    'Accepted eventually Superseded' \
+    'Accepted later Superseded' \
+    'Accepted despite being Superseded' \
+    'Accepted, and following review, Superseded' \
+    'Accepted after review Superseded' \
+    'Accepted under review Superseded' \
+    'Accepted, per policy, Superseded' \
+    'Accepted pending approval Superseded' \
+    'Accepted pending approval Superseded (formerly).' \
+    'Accepted after review Superseded (old)'; do
+    ab_edit docs/adr/ADR-0001-test-one.md \
+        'Status: Accepted' "Status: ${ab_value}"
+    ab_reject "Reviewer A2/B2 arbitrary-qualifier multi-state Status: ${ab_value}"
+done
+for ab_value in \
+    'Accepted historical governance decision; superseded for Early Access governance by ADR-0191' \
+    'Accepted as the project baseline'; do
+    ab_edit docs/adr/ADR-0001-test-one.md \
+        'Status: Accepted' "Status: ${ab_value}"
+    ab_accept "Reviewer A2/B2 qualified single-state Status control: ${ab_value}"
+done
+
+# Decorated relation metadata must not create a second, parser-dependent
+# supersession graph.
+ab_append docs/adr/ADR-0001-test-one.md '## Notes
+
+**Supersedes: ADR-0002**'
+ab_append docs/adr/ADR-0002-test-two.md '## Notes
+
+**Supersedes: ADR-0001**'
+ab_reject "Reviewer A2/B2 bold reciprocal supersession metadata"
+ab_append docs/adr/ADR-0001-test-one.md '## Notes
+
+<b>Supersedes: ADR-0002</b>'
+ab_append docs/adr/ADR-0002-test-two.md '## Notes
+
+<b>Supersedes: ADR-0001</b>'
+ab_reject "Reviewer A2/B2 HTML reciprocal supersession metadata"
+ab_append docs/adr/ADR-0001-test-one.md '## Notes
+
+- **Superseded-by: ADR-0002**'
+ab_reject "Reviewer A2/B2 decorated list relation metadata"
+
+# Reference definitions are governed only in the explicit safe subset.
+# Complex containers, labels, and indentation fail closed rather than
+# disappearing from lifecycle/path coverage.
+ab_append docs/adr/README.md '## Notes
+
+- See [decision][esc] (Accepted).
+
+  [esc]:
+    ADR\-0001\-test\-one.md'
+ab_reject "Reviewer A2/B2 list multiline reference definition"
+ab_append docs/adr/README.md '## Notes
+
+- - See [decision][esc] (Accepted).
+    [esc]: ADR-0001-test-one.md'
+ab_reject "Reviewer A2/B2 nested-list reference definition"
+ab_append docs/adr/README.md '## Notes
+
+> quoted example
+
+[esc]: ADR-0001-test-one.md
+
+See [decision][esc] (Accepted).'
+ab_reject "Reviewer A2/B2 reference definition after a closed blockquote"
+ab_append docs/adr/README.md '## Notes
+
+See [decision][esc\-label] (Accepted).
+
+[esc\-label]: ADR-0001-test-one.md'
+ab_reject "Reviewer A2/B2 escaped-label reference definition"
+ab_append docs/adr/README.md '## Notes
+
+See [decision][foo\]bar] (Accepted).
+
+[foo\]bar]: ADR-0001-test-one.md'
+ab_reject "Reviewer A2/B2 escaped-bracket reference label"
+ab_append docs/adr/README.md '## Notes
+
+See [decision][foo bar] (Accepted).
+
+[foo
+bar]: ADR-0001-test-one.md'
+ab_reject "Reviewer A2/B2 multiline-label reference definition"
+ab_append docs/adr/README.md '## Notes
+
+-   Example list
+    [esc]: ADR-0001-test-one.md
+
+See [decision][esc] (Accepted).'
+ab_reject "Reviewer A2/B2 indent-four list-continuation reference definition"
+ab_write NOTES '# Notes
+
+PostgreSQL is supported broadly.
+'
+ab_edit docs/NORMATIVE_SOURCES.md \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |' \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | [Notes] |'
+ab_append docs/NORMATIVE_SOURCES.md '- - [Notes]: NOTES'
+ab_reject "Reviewer A2/B2 nested summary-container reference definition"
+
+# Predicate lifecycle claims outside the index are claims; ordinary state and
+# implementation prose without an ADR lifecycle assertion remains valid.
+for ab_line in \
+    'ADR-0001 remains in draft state.' \
+    'ADR-0001 has draft lifecycle status.' \
+    'ADR-0001 is currently in proposed state.' \
+    'ADR-0001 remains in draft today.'; do
+    ab_append docs/adr/README.md "## Notes
+
+${ab_line}"
+    ab_reject "Reviewer A2/B2 predicate lifecycle claim: ${ab_line}"
+done
+for ab_line in \
+    'ADR-0001 remains in production use.' \
+    'ADR-0001 has implementation guidance.' \
+    'The accepted design is recorded in ADR-0001.'; do
+    ab_append docs/adr/README.md "## Notes
+
+${ab_line}"
+    ab_accept "Reviewer A2/B2 predicate prose control: ${ab_line}"
+done
+
+# Extended negation forms cannot turn an index annotation into a conflicting
+# lifecycle assertion.
+for ab_annotation in \
+    'failed to be accepted' \
+    'refuses to be accepted' \
+    'declined to be accepted' \
+    'has yet to be accepted' \
+    'no accepted state'; do
+    ab_append docs/adr/README.md \
+        "- [ADR-0001](ADR-0001-test-one.md) (${ab_annotation})"
+    ab_reject "Reviewer A2/B2 negated index annotation: ${ab_annotation}"
+done
+
+# Summary cells split on commas only outside links and code spans.
+ab_write 'docs/NOTES,1' '# Notes
+
+PostgreSQL is supported broadly.
+'
+ab_edit docs/NORMATIVE_SOURCES.md \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |' \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | [Notes](NOTES,1) |'
+ab_reject "Reviewer A2/B2 local comma-containing summary destination"
+ab_edit docs/NORMATIVE_SOURCES.md \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |' \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` (see [ext](https://example.com/a,b)) |'
+ab_accept "Reviewer A2/B2 external comma-containing URL control"
+
+# A lazy blockquote continuation belongs to the quoted example. Once a blank
+# line ends the quote, the same lifecycle claim is live again.
+ab_append docs/adr/README.md '## Notes
+
+> Quoted example:
+[ADR-0001](ADR-0001-test-one.md) is superseded by ADR-0002.'
+ab_accept "Reviewer A2/B2 lazy blockquote continuation control"
+ab_append docs/adr/README.md '## Notes
+
+> Quoted example:
+
+[ADR-0001](ADR-0001-test-one.md) is superseded by ADR-0002.'
+ab_reject "Reviewer A2/B2 lifecycle claim after a closed blockquote"
+
+# Inline code spans are paragraph-bounded: an unmatched backtick cannot mask
+# a declaration in a later block, while a real multiline span in one
+# paragraph remains an example.
+ab_append docs/adr/ADR-0001-test-one.md '## Context
+
+A literal ` backtick.
+
+Status: Superseded
+
+Another ` backtick.'
+ab_reject "Reviewer A2/B2 cross-paragraph code-span Status declaration"
+ab_append docs/adr/ADR-0001-test-one.md '## Context
+
+A literal ` backtick.
+
+Superseded-by: ADR-0002
+
+Another ` backtick.'
+ab_reject "Reviewer A2/B2 cross-paragraph code-span relation declaration"
+ab_append docs/adr/ADR-0001-test-one.md '## Context
+
+A literal `code
+span` example.'
+ab_accept "Reviewer A2/B2 within-paragraph multiline code-span control"
+ab_append docs/adr/ADR-0001-test-one.md '## Context
+
+`Status: Superseded` is an inline example.'
+ab_accept "Reviewer A2/B2 whole code-span Status example control"
+
+# Data-authority status values receive the same Unicode safety checks as
+# lifecycle metadata in Markdown.
+ab_hangul_filler="$(ab_chr 3164)"
+ab_combining_acute="$(ab_chr 0301)"
+ab_data_status() {
+    local ab_description="$1" ab_content="$2"
+    ab_write contracts/test.yaml "${ab_content}"
+    ab_edit docs/NORMATIVE_SOURCES.md \
+        '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |' \
+        '| Test subject | `contracts/test.yaml` | `README.md` |'
+    ab_reject "${ab_description}"
+}
+ab_data_status_accept() {
+    local ab_description="$1" ab_content="$2"
+    ab_write contracts/test.yaml "${ab_content}"
+    ab_edit docs/NORMATIVE_SOURCES.md \
+        '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |' \
+        '| Test subject | `contracts/test.yaml` | `README.md` |'
+    ab_accept "${ab_description}"
+}
+ab_data_status "Reviewer A2/B2 YAML Hangul-filler status" \
+    "status: accepted and super${ab_hangul_filler}seded"$'\n'
+ab_data_status "Reviewer A2/B2 JSON combining-mark status" \
+    '{"status":"accepted and super'"${ab_combining_acute}"'seded"}'$'\n'
+ab_data_status "Reviewer A2/B2 YAML combining-mark proposed status" \
+    'status: "pro'"${ab_combining_acute}"'posed"'$'\n'
+ab_data_status_accept "Reviewer A2/B2 plain YAML status control" \
+    'status: accepted'$'\n'
+ab_data_status_accept "Reviewer A2/B2 plain JSON status control" \
+    '{"status":"Accepted"}'$'\n'
+
+# Qualified lifecycle assertions before an ADR reference are claims, unlike
+# sentence-initial adjectival prose.
+for ab_line in \
+    'Accepted following review [ADR-0001](ADR-0001-test-one.md)' \
+    'Accepted following review ADR-0001' \
+    'Accepted by the board [ADR-0001](ADR-0001-test-one.md)' \
+    'Accepted pending approval ADR-0001' \
+    'Accepted subject to review ADR-0001'; do
+    ab_append docs/adr/README.md "## Notes
+
+${ab_line}"
+    ab_reject "Reviewer A2/B2 qualified lifecycle claim before ADR: ${ab_line}"
+done
+for ab_line in \
+    'Accepted practices are documented in [ADR-0001](ADR-0001-test-one.md).' \
+    'Accepted practices documented in ADR-0001.' \
+    'Accepted architecture documented in [ADR-0001](ADR-0001-test-one.md).' \
+    'Accepted design decisions are recorded in ADR-0001.' \
+    'The accepted design is recorded in [ADR-0001](ADR-0001-test-one.md).'; do
+    ab_append docs/adr/README.md "## Notes
+
+${ab_line}"
+    ab_accept "Reviewer A2/B2 adjectival lifecycle prose control: ${ab_line}"
+done
+
+# Indented code cannot interrupt a paragraph in CommonMark: the indented
+# line is a lazy paragraph continuation and remains governed. Once a blank
+# line separates it, the same text is a real code example and stays masked.
+for ab_line in \
+    'Status: Superseded' \
+    'Superseded' \
+    'Superseded-by: ADR-0002'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Context
+
+Paragraph text.
+    ${ab_line}"
+    ab_reject "Reviewer A2/B2 top-level indented lazy declaration: ${ab_line}"
+    ab_append docs/adr/ADR-0001-test-one.md "## Context
+
+- ordinary item
+      ${ab_line}"
+    ab_reject "Reviewer A2/B2 list indented lazy declaration: ${ab_line}"
+done
+for ab_line in \
+    'Status: Superseded' \
+    'Superseded' \
+    'Superseded-by: ADR-0002'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Context
+
+Paragraph text.
+
+    ${ab_line}"
+    ab_accept "Reviewer A2/B2 top-level indented code control: ${ab_line}"
+    ab_append docs/adr/ADR-0001-test-one.md "## Context
+
+- ordinary item
+
+      ${ab_line}"
+    ab_accept "Reviewer A2/B2 list indented code control: ${ab_line}"
+done
+
+# Setext underlines close the paragraph they convert into a heading. A
+# standalone underline does not, so its indented continuation is still live.
+ab_append docs/adr/ADR-0001-test-one.md '## Context
+
+Heading
+===
+    Status: Superseded'
+ab_accept "Reviewer A2/B2 Setext heading indented code control"
+ab_append docs/adr/ADR-0001-test-one.md '## Context
+
+- Heading
+  ===
+      Status: Superseded'
+ab_accept "Reviewer A2/B2 list Setext heading indented code control"
+ab_append docs/adr/ADR-0001-test-one.md '## Context
+
+===
+    Status: Superseded'
+ab_reject "Reviewer A2/B2 standalone Setext-looking lazy declaration"
+ab_append docs/adr/ADR-0001-test-one.md '## Context
+
+===
+
+    Status: Superseded'
+ab_accept "Reviewer A2/B2 standalone underline followed by code control"
+
+# The same lazy/code distinction applies to ADR lifecycle claims in the
+# index document.
+ab_append docs/adr/README.md '## Notes
+
+- ordinary item
+      [ADR-0001](ADR-0001-test-one.md) is superseded.'
+ab_reject "Reviewer A2/B2 list lazy ADR lifecycle claim"
+ab_append docs/adr/README.md '## Notes
+
+- ordinary item
+
+      [ADR-0001](ADR-0001-test-one.md) is superseded.'
+ab_accept "Reviewer A2/B2 list indented ADR lifecycle example control"
+ab_append docs/adr/README.md '## Notes
+
+ordinary paragraph
+    [ADR-0001](ADR-0001-test-one.md) is superseded.'
+ab_reject "Reviewer A2/B2 top-level lazy ADR lifecycle claim"
+ab_append docs/adr/README.md '## Notes
+
+ordinary paragraph
+
+    [ADR-0001](ADR-0001-test-one.md) is superseded.'
+ab_accept "Reviewer A2/B2 top-level indented ADR lifecycle example control"
+
+# A definition-looking line cannot interrupt a paragraph and become a
+# document-wide reference definition. Treat it as ambiguous rather than
+# letting its title hide a lifecycle claim or resolve a local target.
+ab_append docs/adr/README.md '## Notes
+
+Ordinary paragraph.
+[x]: https://example.com "ADR-0001 is superseded"'
+ab_reject "Reviewer A2/B2 paragraph-continuation reference definition title claim"
+ab_append docs/adr/README.md '## Notes
+
+- ordinary item
+[x]: https://example.com "ADR-0001 is superseded"'
+ab_reject "Reviewer A2/B2 list-continuation reference definition title claim"
+ab_append docs/adr/README.md '## Notes
+
+See [example][x].
+
+[x]: https://example.com "Example title"'
+ab_accept "Reviewer A2/B2 simple reference definition control"
+
+# Blockquote paragraph state is independent of the top-level paragraph. A
+# definition-looking line after quoted prose (or after list content in a
+# quote) is lazy paragraph text, not a document-wide definition.
+ab_append docs/adr/README.md '## Notes
+
+> ordinary quoted prose
+> [x]: https://example.com "ADR-0001 is superseded"'
+ab_reject "Reviewer A2/B2 blockquote paragraph-continuation definition title claim"
+ab_append docs/adr/README.md '## Notes
+
+> - [y]: https://example.com/spec
+>     code
+> [x]: https://example.com "ADR-0001 is superseded"'
+ab_reject "Reviewer A2/B2 blockquote list-content definition title claim"
+for ab_text in \
+    '> ordinary quoted prose' \
+    '> ## Heading' \
+    '> [x]: https://example.com "Example title"'; do
+    ab_append docs/adr/README.md "## Notes
+
+${ab_text}"
+    ab_accept "Reviewer A2/B2 genuine blockquote definition control: ${ab_text}"
+done
+ab_append docs/adr/README.md '## Notes
+
+> ordinary quoted prose
+>
+> [x]: https://example.com "Example title"'
+ab_accept "Reviewer A2/B2 blockquote definition after blank control"
+
+# A definition cannot open a lazy continuation for an unquoted paragraph.
+# Claims after a quoted definition or Setext heading stay visible.
+ab_append docs/adr/README.md '## Notes
+
+> [x]: https://example.com
+ADR-0001 is superseded'
+ab_reject "Reviewer A2/B2 unquoted claim after blockquote definition"
+ab_append docs/adr/README.md '## Notes
+
+> Heading
+> ===
+ADR-0001 is superseded'
+ab_reject "Reviewer A2/B2 unquoted claim after blockquote Setext heading"
+ab_append docs/adr/README.md '## Notes
+
+> ADR-0001 is superseded'
+ab_accept "Reviewer A2/B2 quoted lifecycle example control"
+
+# HTML blocks do not parse link reference definitions. Blank-terminated
+# block HTML and terminator-delimited HTML must not leak a definition title
+# into lifecycle/path coverage, while real examples and following genuine
+# definitions remain valid.
+for ab_text in \
+    '<div>
+[x]: https://example.com "ADR-0001 is superseded"' \
+    '> <div>
+> [x]: https://example.com "ADR-0001 is superseded"' \
+    '<!-- open
+
+> [x]: https://example.com "ADR-0001 is superseded"' \
+    '<![CDATA[
+
+[x]: https://example.com "ADR-0001 is superseded"' \
+    '<source> inline block
+[x]: https://example.com "ADR-0001 is superseded"' \
+    '<span> inline paragraph
+[x]: https://example.com "ADR-0001 is superseded"' \
+    '<script/> text
+[x]: https://example.com "ADR-0001 is superseded"' \
+    '</div>
+```
+
+```
+[x]: https://example.com "ADR-0001 is superseded"'; do
+    ab_append docs/adr/README.md "## Notes
+
+${ab_text}"
+    ab_reject "Reviewer A2/B2 HTML-block reference definition: ${ab_text}"
+done
+for ab_text in \
+    '<div>
+
+[x]: https://example.com "Example title"' \
+    '> <div>
+>
+> [x]: https://example.com "Example title"' \
+    '```
+<div>
+```
+[x]: https://example.com "Example title"' \
+    '    <div>
+[x]: https://example.com "Example title"' \
+    '<!-- comment -->
+[x]: https://example.com "Example title"' \
+    '<!-->
+[x]: https://example.com "Example title"' \
+    '<?>
+[x]: https://example.com "Example title"'; do
+    ab_append docs/adr/README.md "## Notes
+
+${ab_text}"
+    ab_accept "Reviewer A2/B2 HTML/block-boundary definition control: ${ab_text}"
+done
+
+# Type-7/custom HTML blocks and lazy paragraph state must not expose a
+# definition-looking line to the document-wide reference map.  Complete type-7
+# tags own their nonblank contents; type-7/inline tags cannot interrupt an open
+# paragraph or blockquote paragraph; and an empty list item cannot create a
+# lazy continuation.  A blank line ends the HTML block and restores a real
+# definition.
+for ab_text in \
+    '[y]: https://example.com/spec
+<span>
+> [x]: https://example.com "Example title"' \
+    '[y]: https://example.com/spec
+<span>
+- [x]: https://example.com "Example title"' \
+    '[y]: https://example.com/spec
+</script>
+> [x]: https://example.com "Example title"' \
+    '-
+<span>
+[x]: https://example.com "Example title"' \
+    '> quote
+<search> text
+> [x]: https://example.com "Example title"' \
+    '-
+    <div>
+<manpage> text
+<manpage> text
+[x]: https://example.com "Example title"'; do
+    ab_append docs/adr/README.md "## Notes
+
+${ab_text}"
+    ab_reject "Reviewer A3/B3 type-7/lazy definition boundary: ${ab_text}"
+done
+ab_append docs/adr/README.md '## Notes
+
+<span>
+
+[x]: https://example.com "Example title"'
+ab_accept "Reviewer A3/B3 type-7 block blank-terminated definition control"
+
+# Fuzzed container boundaries: quoted fences/code/list items must not leak
+# their state into a following top-level HTML block, and a type-7/inline tag
+# may lazily continue only a real paragraph.
+ab_append docs/adr/README.md '## Notes
+
+> ```
+> ```
+<source> text
+> > [y]: https://example.com/spec
+   [x]: https://example.com "Example title"'
+ab_reject "Reviewer A3/B3 quoted fence type-6 definition boundary"
+ab_append docs/adr/README.md '## Notes
+
+> ```
+> ```
+<script>
+>   [x]: https://example.com "Example title"'
+ab_reject "Reviewer A3/B3 quoted fence type-1 definition boundary"
+ab_append docs/adr/README.md '## Notes
+
+>     code
+</script>
+    code
+> > [x]: https://example.com "Example title"'
+ab_reject "Reviewer A3/B3 quoted indented code is not lazy"
+ab_append docs/adr/README.md '## Notes
+
+> - item
+> - [y]: https://example.com/spec
+<span>
+- [x]: https://example.com "Example title"'
+ab_reject "Reviewer A3/B3 quoted list definition starts fresh item"
+ab_append docs/adr/README.md '## Notes
+
+> quote
+<span>
+<script>
+
+[x]: https://example.com "Example title"'
+ab_reject "Reviewer A3/B3 lazy inline tag before raw-text HTML"
+ab_append docs/adr/README.md '## Notes
+
+<xmp> text
+    <div>
+===
+</script>
+- [x]: https://example.com "Example title"'
+ab_reject "Reviewer A3/B3 pseudo paragraph Setext then type-7"
+ab_append docs/adr/README.md '## Notes
+
+>     code
+</script >
+> > [x]: https://example.com "Example title"'
+ab_reject "Reviewer A3/B3 quoted code then type-7 closing tag"
+ab_append docs/adr/README.md '## Notes
+
+> ```
+> ```
+
+[x]: https://example.com "Example title"'
+ab_accept "Reviewer A3/B3 quoted fence blank-terminated definition control"
+ab_append docs/adr/README.md '## Notes
+
+>     code
+
+[x]: https://example.com "Example title"'
+ab_accept "Reviewer A3/B3 quoted code blank-terminated definition control"
+ab_append docs/adr/README.md '## Notes
+
+> - item
+> - [y]: https://example.com/spec
+
+[x]: https://example.com "Example title"'
+ab_accept "Reviewer A3/B3 quoted list blank-terminated definition control"
+ab_append docs/adr/README.md '## Notes
+
+- - nested
+    <div>
+  continuation
+[x]: https://example.com "Example title"'
+ab_reject "Reviewer A3/B3 nested list HTML lazy definition boundary"
+ab_append docs/adr/README.md '## Notes
+
+- - nested
+    <div>
+  continuation
+
+[x]: https://example.com "Example title"'
+ab_accept "Reviewer A3/B3 nested list HTML blank-terminated definition control"
+
+# List items that contain only definitions do not create lazy paragraph
+# continuations for following top-level or quoted definitions.
+ab_append docs/adr/README.md '## Notes
+
+- [y]: https://example.com/spec
+[x]: https://example.com "Example title"'
+ab_accept "Reviewer A2/B2 top-level definition after list definition control"
+ab_append docs/adr/README.md '## Notes
+
+> - [y]: https://example.com/spec
+> [x]: https://example.com "Example title"'
+ab_accept "Reviewer A2/B2 quote-root definition after list definition control"
+
+# Negated lifecycle prose remains valid when it does not declare a second
+# lifecycle state; terminal parenthesized second states remain ambiguous.
+for ab_value in \
+    'Accepted; not superseded' \
+    'Accepted — not superseded and not normative until the next review'; do
+    ab_edit docs/adr/ADR-0001-test-one.md \
+        'Status: Accepted' "Status: ${ab_value}"
+    ab_accept "Reviewer A2/B2 negated lifecycle prose control: ${ab_value}"
+done
+
+# --- Consolidated Reviewer A3/B3 regressions (candidate ce78973b) ----------
+# These cases exercise decorated lifecycle annotations, block-bounded inline
+# code spans, arbitrary-length reference labels, decoded data-authority
+# statuses, multi-state Status values, qualified lifecycle claims, negation,
+# noncanonical declaration separators, and escaped-bracket link labels.
+
+ab_data_file() {
+    local ab_description="$1" ab_path="$2" ab_content="$3"
+    ab_write "${ab_path}" "${ab_content}"
+    ab_edit docs/NORMATIVE_SOURCES.md \
+        '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |' \
+        "| Test subject | \`${ab_path}\` | \`README.md\` |"
+    ab_reject "${ab_description}"
+}
+ab_data_file_accept() {
+    local ab_description="$1" ab_path="$2" ab_content="$3"
+    ab_write "${ab_path}" "${ab_content}"
+    ab_edit docs/NORMATIVE_SOURCES.md \
+        '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |' \
+        "| Test subject | \`${ab_path}\` | \`README.md\` |"
+    ab_accept "${ab_description}"
+}
+
+# A qualified bold annotation cannot smuggle a lifecycle state that conflicts
+# with the primary declaration. Same-state annotations and explicitly scoped
+# proposed-amendment annotations remain valid.
+for ab_value in \
+    'Superseded for production' \
+    'Proposed for production' \
+    'Accepted historical governance decision; superseded for Early Access governance by ADR-0191' \
+    'Superseded for production and accepted for legacy'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Context
+
+**Status: ${ab_value}.** This subsection is old."
+    ab_reject "Reviewer A3/B3 conflicting bold annotation: ${ab_value}"
+done
+ab_append docs/adr/ADR-0001-test-one.md '## Context
+
+**Status: Accepted for production.** This subsection remains accepted.'
+ab_accept "Reviewer A3/B3 same-state bold annotation control"
+ab_append docs/adr/ADR-0001-test-one.md '### Proposed amendment A1
+
+**Status: Proposed for owner acceptance (2026-12-16).** This subsection is a proposal.'
+ab_accept "Reviewer A3/B3 proposed-amendment annotation control"
+
+# Inline code spans are bounded by Markdown block structure, not merely by
+# blank lines. Heading and list-item boundaries cannot hide declarations.
+for ab_text in \
+    '## Notes `foo
+Status: Superseded`' \
+    '## Notes `foo
+Superseded-by: ADR-0002`' \
+    '- item `foo
+- Status: Superseded`' \
+    '- item `foo
+- Superseded-by: ADR-0002`' \
+    'Heading `foo
+===
+Status: Superseded'; do
+    ab_append docs/adr/ADR-0001-test-one.md "${ab_text}"
+    ab_reject "Reviewer A3/B3 block-bounded code span: ${ab_text}"
+done
+for ab_text in \
+    'A literal `code
+span` example.' \
+    '- item `code
+  span` example.' \
+    '- item `code
+lazy span` example.'; do
+    ab_append docs/adr/ADR-0001-test-one.md "${ab_text}"
+    ab_accept "Reviewer A3/B3 within-block code-span control: ${ab_text}"
+done
+
+# Fenced code and exact HTML blocks are leaf-block boundaries too.  A closing
+# fence or an HTML terminator cannot lend its backticks to a following live
+# declaration.  Type 1-5/closed HTML blocks end without a blank line, and
+# type-4 content that looks like a blockquote must not capture the next line.
+for ab_text in \
+    '## Notes
+
+```
+code
+```
+Status: Superseded
+Another ``` backtick.' \
+    '## Notes
+
+<script>
+example
+</script> `x
+Status: Superseded`' \
+    '## Notes
+
+<!-- example
+--> `x
+Status: Superseded`' \
+    '## Notes
+
+<? example
+?> `x
+Status: Superseded`' \
+    '## Notes
+
+<!A
+> `x
+Status: Superseded`' \
+    '## Notes
+
+<pre>
+</script>
+Status: Superseded`' \
+    '## Notes
+
+<pre>
+</script> `x
+Status: Superseded`' \
+    '## Notes
+
+<![CDATA[
+]]> `x
+Status: Superseded`' \
+    '## Notes
+
+<!-- `x -->
+Status: Superseded`'; do
+    ab_append docs/adr/ADR-0001-test-one.md "${ab_text}"
+    ab_reject "Reviewer A3/B3 leaf-block code-span boundary: ${ab_text}"
+done
+
+# Preserve exact HTML examples: a type-6 block consumes lines until its
+# blank-line terminator, and inline HTML in a paragraph does not create a
+# block boundary.  A declaration after the block is still live.  Custom/type-7
+# HTML remains an ambiguous safe-subset construct and fails closed rather than
+# silently swallowing a lifecycle declaration.
+for ab_text in \
+    '## Notes
+
+<div>
+Status: Superseded
+</div>' \
+    '## Notes
+
+<script>
+
+Status: Superseded
+</script>' \
+    '## Notes
+
+<!--
+
+Status: Superseded
+-->' \
+    '## Notes
+
+<!a
+> `x
+Status: Superseded`' \
+    '## Notes
+
+<span> `code
+Status: Superseded` example'; do
+    ab_append docs/adr/ADR-0001-test-one.md "${ab_text}"
+    ab_accept "Reviewer A3/B3 HTML example control: ${ab_text}"
+done
+# A blank line terminates a type-6 block, so the declaration after it is live
+# even without a closing tag.
+ab_append docs/adr/ADR-0001-test-one.md '## Notes
+
+<div>
+
+Status: Superseded'
+ab_reject "Reviewer A3/B3 declaration after type-6 blank terminator"
+ab_append docs/adr/ADR-0001-test-one.md '## Notes
+
+<span>
+Status: Superseded'
+ab_reject "Reviewer A3/B3 ambiguous custom/type-7 HTML lifecycle text"
+# CommonMark declarations are uppercase-only.  A lowercase lookalike stays
+# paragraph text, so its following lifecycle line remains live.
+ab_append docs/adr/ADR-0001-test-one.md '## Notes
+
+<!a
+Status: Superseded'
+ab_reject "Reviewer A3/B3 lowercase declaration lookalike lifecycle text"
+ab_append docs/adr/ADR-0001-test-one.md '## Notes
+
+<div>
+</div>
+
+Status: Superseded'
+ab_reject "Reviewer A3/B3 live declaration after an HTML block"
+
+# An HTML block that starts in a list item must not discard the list
+# container.  The following indented paragraph is still a live item
+# declaration, not top-level indented code.
+ab_append docs/adr/ADR-0001-test-one.md '-   <div>
+    `example
+
+    Status: Superseded'
+ab_reject "Reviewer A3/B3 list-container HTML block boundary"
+
+# Long reference labels cannot be silently ignored. The safe subset rejects
+# them whether they are full/shortcut references or point at extensionless
+# summary documents; ordinary simple definitions remain covered above.
+ab_long_label='foo
+bar
+baz
+qux
+quux'
+ab_append docs/adr/README.md "## Notes
+
+See [decision][${ab_long_label}] (Accepted).
+
+[${ab_long_label}]: ADR-0001-test-one.md"
+ab_reject "Reviewer A3/B3 long full-reference definition"
+ab_write NOTES '# Notes
+
+PostgreSQL is supported broadly.
+'
+ab_edit docs/NORMATIVE_SOURCES.md \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |' \
+    "| Test subject | \`docs/adr/ADR-0001-test-one.md\` | [${ab_long_label}] |"
+ab_append docs/NORMATIVE_SOURCES.md "[${ab_long_label}]: NOTES"
+ab_reject "Reviewer A3/B3 long shortcut definition hides summary path"
+ab_append docs/adr/README.md "## Notes
+
+See [example][${ab_long_label}].
+
+[${ab_long_label}]: https://example.com"
+ab_reject "Reviewer A3/B3 long external definition fails closed"
+
+# Data authorities are parsed with their real formats, including escapes,
+# block/flow/multiline scalars, and duplicate-key rejection.
+ab_data_file "Reviewer A3/B3 TOML multiline status" \
+    contracts/test.toml 'title = "test"
+status = """
+superseded
+"""
+'
+ab_data_file "Reviewer A3/B3 TOML escaped superseded status" \
+    contracts/test.toml 'status = "super\u0073eded"
+'
+ab_data_file "Reviewer A3/B3 TOML escaped proposed status" \
+    contracts/test.toml 'status = "\u0070roposed"
+'
+ab_data_file "Reviewer A3/B3 YAML block status" \
+    contracts/test.yaml 'status: >-
+  superseded
+'
+ab_data_file "Reviewer A3/B3 YAML literal status" \
+    contracts/test.yaml 'status: |
+  superseded
+'
+ab_data_file "Reviewer A3/B3 YAML multiline quoted status" \
+    contracts/test.yaml 'status: "accepted and
+  superseded"
+'
+ab_data_file "Reviewer A3/B3 YAML multiline plain status" \
+    contracts/test.yaml 'status: accepted and
+  superseded
+'
+ab_data_file "Reviewer A3/B3 YAML escaped-newline status" \
+    contracts/test.yaml 'status: "super\
+  seded"
+'
+ab_data_file "Reviewer A3/B3 YAML escaped superseded status" \
+    contracts/test.yaml 'status: "\u0073uperseded"
+'
+ab_data_file "Reviewer A3/B3 YAML escaped proposed status" \
+    contracts/test.yaml 'status: "\u0070roposed"
+'
+ab_data_file "Reviewer A3/B3 YAML flow-map status" \
+    contracts/test.yaml '{status: superseded}
+'
+ab_data_file "Reviewer A3/B3 YAML merged status" \
+    contracts/test.yaml 'common: &common
+  status: superseded
+<<: *common
+'
+ab_data_file "Reviewer A3/B3 YAML duplicate status" \
+    contracts/test.yaml 'status: accepted
+status: accepted
+'
+ab_data_file "Reviewer A3/B3 YAML duplicate key" \
+    contracts/test.yaml 'duplicate: one
+duplicate: two
+status: accepted
+'
+ab_data_file "Reviewer A3/B3 JSON duplicate status" \
+    contracts/test.json '{"status":"accepted","status":"accepted"}
+'
+ab_data_file "Reviewer A3/B3 JSON nested duplicate key" \
+    contracts/test.json '{"schema":{"status":"accepted","status":"proposed"}}
+'
+ab_data_file "Reviewer A3/B3 TOML duplicate status" \
+    contracts/test.toml 'status = "accepted"
+status = "accepted"
+'
+ab_data_file "Reviewer A3/B3 YAML sequence status" \
+    contracts/test.yaml 'status: [accepted]
+'
+ab_data_file "Reviewer A3/B3 YAML mapping status" \
+    contracts/test.yaml 'status:
+  state: accepted
+'
+ab_data_file "Reviewer A3/B3 malformed YAML status" \
+    contracts/test.yaml 'status: [accepted
+'
+ab_data_file "Reviewer A3/B3 malformed TOML status" \
+    contracts/test.toml 'status = "accepted
+'
+ab_data_file "Reviewer A3/B3 malformed JSON status" \
+    contracts/test.json '{"status":"accepted"
+'
+ab_data_file_accept "Reviewer A3/B3 YAML accepted control" \
+    contracts/test.yaml 'status: accepted
+'
+ab_data_file_accept "Reviewer A3/B3 YAML quoted accepted control" \
+    contracts/test.yaml 'status: "Accepted"
+'
+ab_data_file_accept "Reviewer A3/B3 TOML accepted control" \
+    contracts/test.toml 'status = "accepted"
+'
+ab_data_file_accept "Reviewer A3/B3 JSON accepted control" \
+    contracts/test.json '{"status":"Accepted"}
+'
+ab_data_file_accept "Reviewer A3/B3 nested status control" \
+    contracts/test.yaml 'schema:
+  status: superseded
+'
+ab_data_file_accept "Reviewer A3/B3 non-lifecycle data status control" \
+    contracts/test.yaml 'status: frozen-contract
+'
+
+# Multiple distinct asserted lifecycle states are invalid regardless of
+# intervening or trailing prose. Explicit authority/historical combinations
+# and negated lifecycle prose remain valid.
+for ab_value in \
+    'Accepted eventually Superseded for production' \
+    'Accepted since then Superseded in production' \
+    'Accepted, and following review, Superseded for release' \
+    'Accepted for legacy deployments and Superseded for new deployments' \
+    'Accepted after review Superseded for implementation'; do
+    ab_edit docs/adr/ADR-0001-test-one.md \
+        'Status: Accepted' "Status: ${ab_value}"
+    ab_reject "Reviewer A3/B3 multi-state Status with trailing prose: ${ab_value}"
+done
+for ab_value in \
+    'Accepted historical governance decision; superseded for Early Access governance by ADR-0191' \
+    'Accepted; not superseded' \
+    'Accepted as the project baseline'; do
+    ab_edit docs/adr/ADR-0001-test-one.md \
+        'Status: Accepted' "Status: ${ab_value}"
+    ab_accept "Reviewer A3/B3 qualified Status control: ${ab_value}"
+done
+
+# Lifecycle claim + qualifier + ADR reference is a claim even when a
+# participle or a mid-sentence subject hides the status-led form.
+for ab_line in \
+    'Accepted based on review ADR-0001' \
+    'Accepted approved by board ADR-0001' \
+    'Accepted unanimously approved [ADR-0001](ADR-0001-test-one.md)' \
+    'The board accepted after review [ADR-0001](ADR-0001-test-one.md)'; do
+    ab_append docs/adr/README.md "## Notes
+
+${ab_line}"
+    ab_reject "Reviewer A3/B3 qualified lifecycle claim: ${ab_line}"
+done
+for ab_line in \
+    'The accepted design is recorded in ADR-0001.' \
+    'ADR-0001 remains in active development.' \
+    'Accepted practices documented in ADR-0001.' \
+    'Accepted design decisions are recorded in ADR-0001.' \
+    'Accepted practices are documented in [ADR-0001](ADR-0001-test-one.md).'; do
+    ab_append docs/adr/README.md "## Notes
+
+${ab_line}"
+    ab_accept "Reviewer A3/B3 adjectival lifecycle control: ${ab_line}"
+done
+
+# Negation and uncertainty forms cannot become positive lifecycle matches.
+for ab_annotation in \
+    "hasn't been accepted" \
+    "hadn't been accepted" \
+    'unable to be accepted' \
+    'unlikely to be accepted' \
+    'incapable of being accepted' \
+    'not any one of these is ever accepted' \
+    'no chance that it will ever be accepted' \
+    'failed repeatedly to be accepted' \
+    'cannot under any circumstances ever be accepted'; do
+    ab_append docs/adr/README.md \
+        "- [ADR-0001](ADR-0001-test-one.md) (${ab_annotation})"
+    ab_reject "Reviewer A3/B3 negated or uncertain annotation: ${ab_annotation}"
+done
+
+# Noncanonical declaration separators are declarations, while prefixed prose,
+# code spans, and quoted examples stay valid.
+for ab_line in \
+    'Status => Superseded' \
+    'Status = Superseded' \
+    'Status/Superseded'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_line}"
+    ab_reject "Reviewer A3/B3 noncanonical Status separator: ${ab_line}"
+done
+for ab_line in \
+    'The status/accepted split is documented in this note.' \
+    'The status = accepted notation is discussed as prose.' \
+    '`Status = Superseded`' \
+    '> Status = Superseded'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_line}"
+    ab_accept "Reviewer A3/B3 declaration-separator control: ${ab_line}"
+done
+
+# Escaped brackets belong to link labels, not to the label/destination
+# delimiter. Scan links before unescaping labels and preserve valid controls.
+ab_write docs/NOTES '# Notes
+
+PostgreSQL is supported broadly.
+'
+ab_edit docs/NORMATIVE_SOURCES.md \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |' \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | [a\]b](NOTES) |'
+ab_reject "Reviewer A3/B3 escaped-bracket summary path"
+ab_append docs/adr/ADR-0001-test-one.md 'See [see\]](missing.md).'
+ab_reject "Reviewer A3/B3 escaped-bracket broken link"
+ab_append docs/adr/ADR-0001-test-one.md 'See [see\]](ADR-0002-test-two.md).'
+ab_accept "Reviewer A3/B3 escaped-bracket existing-link control"
+ab_edit docs/NORMATIVE_SOURCES.md \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |' \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | [a\]b](https://example.com) |'
+ab_accept "Reviewer A3/B3 escaped-bracket external-summary control"
+
+# --- Consolidated Reviewer round-4 regressions (candidate f7b1579d) ---------
+# Negation scope ends at a contrastive ``but``: ``not X but Y`` asserts Y,
+# while ``not X or Y`` remains a safe negated form.
+for ab_value in \
+    'Accepted; not rejected but superseded' \
+    'Accepted; not rejected or superseded' \
+    'Accepted; not rejected'; do
+    ab_edit docs/adr/ADR-0001-test-one.md \
+        'Status: Accepted' "Status: ${ab_value}"
+    case "${ab_value}" in
+        *' but '*) ab_reject "round-4 contrastive Status assertion: ${ab_value}" ;;
+        *) ab_accept "round-4 negated Status control: ${ab_value}" ;;
+    esac
+done
+ab_write docs/specs/SPEC-0003-norm.md '# SPEC-0003 — Norm
+
+Status: Normative; not accepted but superseded
+'
+ab_edit docs/NORMATIVE_SOURCES.md \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |' \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |
+| Spec subject | `docs/specs/SPEC-0003-norm.md` | `README.md` |'
+ab_reject "round-4 contrastive assertion in a cited normative SPEC"
+rm -f "${temp_dir}/docs/specs/SPEC-0003-norm.md"
+ab_write docs/specs/SPEC-0003-norm.md '# SPEC-0003 — Norm
+
+Status: Normative
+'
+ab_edit docs/NORMATIVE_SOURCES.md \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |' \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |
+| Spec subject | `docs/specs/SPEC-0003-norm.md` | `README.md` |'
+ab_accept "round-4 cited normative SPEC control"
+rm -f "${temp_dir}/docs/specs/SPEC-0003-norm.md"
+ab_append docs/adr/README.md '## Notes
+
+**Status: Accepted; not rejected but superseded for release.**'
+ab_reject "round-4 contrastive assertion in a decorated annotation"
+
+# GFM table cells are inline-parsing boundaries. A code span cannot cross a
+# cell or row, while escaped pipes and non-table prose remain valid controls.
+for ab_text in \
+    '## Notes
+
+| a | b |
+|---|---|
+| `x | Status: Superseded` |' \
+    '## Notes
+
+| a | b |
+|---|---|
+| `x | Superseded-by: ADR-0002` |' \
+    '## Notes
+
+| `a | b |
+| --- | --- |
+| Status: Superseded` | c |' \
+    '## Notes
+
+| a \\| b | c |
+| --- | --- | --- |
+| `x | Status: Superseded` | d | e |' \
+    '## Notes
+
+| a \\| b | c |
+| --- | --- | --- |
+| `x | Superseded-by: ADR-0002` | d | e |' \
+    '## Notes
+
+a \\| b
+--- | ---
+`x | Status: Superseded`' \
+    '## Notes
+
+a \\| b
+--- | ---
+`x | Superseded-by: ADR-0002`'; do
+    ab_append docs/adr/ADR-0001-test-one.md "${ab_text}"
+    ab_reject "round-4 table-cell code-span declaration: ${ab_text}"
+done
+ab_append docs/adr/ADR-0001-test-one.md '## Notes
+
+| a \\| b | c |
+| --- | --- | --- |
+| `x \| Status: Superseded` | d | e |'
+ab_accept "round-4 even-backslash table header escaped-pipe control"
+ab_append docs/adr/README.md '## Notes
+
+| `a | b |
+| --- | --- |
+| [ADR-0001](ADR-0001-test-one.md) Status: Superseded` | c |'
+ab_reject "round-4 outside-index table-cell lifecycle claim"
+ab_append docs/adr/README.md '## Notes
+
+| `a | b |
+| --- | --- |
+| [ADR-0001](ADR-0001-test-one.md) superseded by ADR-0002` | c |'
+ab_reject "round-4 outside-index table-cell relation claim"
+ab_append docs/adr/ADR-0001-test-one.md '## Notes
+
+| a | b |
+|---|---|
+| `x \| Status: Superseded` | ok |'
+ab_accept "round-4 escaped-pipe table code-span control"
+ab_append docs/adr/ADR-0001-test-one.md '## Notes
+
+A `code | Status: Superseded` example in ordinary prose.'
+ab_accept "round-4 non-table pipe code-span control"
+
+# Mid-sentence predicate/qualifier lifecycle claims before ADR references are
+# claims; adjectival and passive-agent prose remain valid.
+for ab_line in \
+    'The board accepted, despite review objections, [ADR-0001](ADR-0001-test-one.md).' \
+    'The board accepted despite review objections ADR-0001.' \
+    'The board accepted notwithstanding further discussion [ADR-0001](ADR-0001-test-one.md).' \
+    'The board accepted, citing unresolved risks, [ADR-0001](ADR-0001-test-one.md).' \
+    'The board accepted irrespective of objections ADR-0001.' \
+    'The board accepted regardless of objections [ADR-0001](ADR-0001-test-one.md).' \
+    'The board accepted, based on the review, [ADR-0001](ADR-0001-test-one.md).' \
+    'The board accepted conditionally ADR-0001.'; do
+    ab_append docs/adr/README.md "## Notes
+
+${ab_line}"
+    ab_reject "round-4 mid-sentence predicate lifecycle claim: ${ab_line}"
+done
+for ab_line in \
+    'The accepted design is recorded in ADR-0001.' \
+    'Accepted practices documented in ADR-0001.' \
+    'rules are proposed by [ADR-0154]' \
+    'The board accepted the design recorded in ADR-0001.' \
+    'The board accepted the design proposed by ADR-0001.' \
+    'The board accepted proposed changes in ADR-0001.' \
+    'The board accepted building designs in ADR-0001.' \
+    'The board accepted documented procedures in ADR-0001.'; do
+    ab_append docs/adr/README.md "## Notes
+
+${ab_line}"
+    ab_accept "round-4 adjectival/passive lifecycle control: ${ab_line}"
+done
+
+# Bare relation declarations are live in headings, task items, decorated
+# prose, and ordinary prose. Quoted/fenced examples and explicitly historical
+# prose remain valid, as does a declaration consistent with canonical metadata.
+for ab_line in \
+    '## Superseded by ADR-0002' \
+    '- [ ] Superseded by ADR-0002' \
+    '**Superseded by ADR-0002**' \
+    'The decision is superseded by ADR-0002.' \
+    'The decision supersedes ADR-0002.' \
+    'This ADR hereby supersedes ADR-0002.' \
+    'The decision does supersede ADR-0002.' \
+    'This ADR does hereby supersede ADR-0002.' \
+    'The decision is superseding ADR-0002.'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_line}"
+    ab_reject "round-4 bare relation declaration: ${ab_line}"
+done
+for ab_line in \
+    'This decision has superseded ADR-0002.' \
+    'This decision is superseding ADR-0002.'; do
+    ab_append docs/adr/ADR-0003-test-three.md "## Notes
+
+${ab_line}"
+    ab_reject "round-4 active relation target mismatch: ${ab_line}"
+done
+for ab_line in \
+    'This decision has superseded ADR-0001.' \
+    'This decision is superseding ADR-0001.'; do
+    ab_append docs/adr/ADR-0003-test-three.md "## Notes
+
+${ab_line}"
+    ab_accept "round-4 active relation consistent with metadata: ${ab_line}"
+done
+# Active ``has superseded`` is a relation predicate, not an assertion that
+# this record itself entered the Superseded lifecycle state.
+ab_edit docs/adr/ADR-0001-test-one.md \
+    'Supersedes: none' 'Supersedes: ADR-0002'
+ab_append docs/adr/ADR-0001-test-one.md '## Notes
+
+This decision has superseded ADR-0002.'
+ab_accept "round-4 active relation does not assert the Superseded state"
+ab_edit docs/adr/ADR-0001-test-one.md \
+    'Supersedes: none' 'Supersedes: ADR-0002'
+ab_append docs/adr/ADR-0001-test-one.md '## Notes
+
+This decision does supersede ADR-0002.'
+ab_accept "round-4 emphatic active relation consistent with metadata"
+for ab_text in \
+    '> Superseded by ADR-0002' \
+    '```
+Superseded by ADR-0002
+```' \
+    'The decision was superseded by ADR-0002 in 2026.' \
+    'The decision was superseding ADR-0002 in 2026.' \
+    'The decision does not supersede ADR-0002.' \
+    'The decision does not hereby supersede ADR-0002.' \
+    'The decision did supersede ADR-0002 in 2026.' \
+    'The decision never supersedes ADR-0002.' \
+    'The decision has not superseded ADR-0002.' \
+    'The decision has never superseded ADR-0002.' \
+    'The decision is not superseding ADR-0002.' \
+    'This decision is not superseded by ADR-0002.' \
+    'This decision is accepted, not superseded by ADR-0002.'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_text}"
+    ab_accept "round-4 quoted/historical/negated relation control: ${ab_text}"
+done
+ab_append docs/adr/ADR-0003-test-three.md '## Notes
+
+**Superseded by ADR-0002**'
+ab_accept "round-4 bare relation consistent with canonical metadata"
+
+# Self/subject lifecycle prose covers every asserted state and the documented
+# subject/predicate variants, without rejecting historical or adjectival prose.
+for ab_line in \
+    'This decision is accepted and superseded by ADR-0002.' \
+    'The decision remains in draft state.' \
+    'This specification has draft lifecycle status.'; do
+    ab_append docs/adr/ADR-0001-test-one.md "${ab_line}"
+    ab_reject "round-4 self/subject lifecycle assertion: ${ab_line}"
+done
+for ab_line in \
+    'The decision was accepted in 2025 and superseded in 2026.' \
+    'This decision is accepted and documented in superseded ADR-0002.' \
+    'The decision is accepted and proposed changes are documented.' \
+    'The decision remains in production use.' \
+    'This decision is not superseded.' \
+    'This decision is not rejected or superseded.' \
+    'This decision is accepted, not superseded.'; do
+    ab_append docs/adr/ADR-0001-test-one.md "${ab_line}"
+    ab_accept "round-4 self/subject lifecycle control: ${ab_line}"
+done
+
+# Inline-link labels may contain brackets in code spans and quoted HTML
+# attributes; those brackets do not close the label early.
+for ab_link in \
+    'See [see `]`](missing.md).' \
+    'See [a <b title="x]y">b](missing.md).'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_link}"
+    ab_reject "round-4 bracket-aware inline-link label: ${ab_link}"
+done
+for ab_link in \
+    'See [see `]`](ADR-0002-test-two.md).' \
+    'See [a <b title="x]y">b](ADR-0002-test-two.md).'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_link}"
+    ab_accept "round-4 bracket-aware existing-link control: ${ab_link}"
+done
+
+# Quoted '>' characters in HTML attributes must not truncate tag/link
+# discovery for local summary paths.
+ab_write docs/SUMMARY 'PostgreSQL is supported broadly.
+'
+for ab_tag in \
+    '<a title="x > y" href="docs/SUMMARY">link</a>' \
+    '<img alt="x > y" src="docs/SUMMARY">'; do
+    ab_edit docs/NORMATIVE_SOURCES.md \
+        '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |' \
+        "| Test subject | \`docs/adr/ADR-0001-test-one.md\` | ${ab_tag} |"
+    ab_reject "round-4 quoted-> HTML summary path: ${ab_tag}"
+done
+ab_edit docs/NORMATIVE_SOURCES.md \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |' \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | <a title="x > y" href="https://example.com">link</a> |'
+ab_accept "round-4 quoted-> external HTML control"
+rm -f "${temp_dir}/docs/SUMMARY"
+
+# --- Consolidated Reviewer round-5 regressions (candidate ffc186a2) ---------
+# Negation scope ends at contrast/subordinator boundaries, not only at ``but``.
+# ``yet`` is unambiguously asserted; the remaining forms are ambiguous
+# multi-state values and must fail closed.  ``not X or Y`` remains a safe
+# negated control, and a fresh negator after a boundary governs its own clause.
+for ab_marker in \
+    'yet' 'however' 'instead' 'whereas' 'while' 'although' 'though' \
+    'despite being' 'notwithstanding'; do
+    ab_edit docs/adr/ADR-0001-test-one.md \
+        'Status: Accepted' "Status: Accepted; not rejected ${ab_marker} superseded"
+    ab_reject "round-5 contrast/subordinator Status assertion: ${ab_marker}"
+done
+for ab_value in \
+    'Accepted; not rejected or superseded' \
+    'Accepted; not rejected' \
+    'Accepted; not rejected yet not superseded' \
+    'Accepted; not rejected however not superseded'; do
+    ab_edit docs/adr/ADR-0001-test-one.md \
+        'Status: Accepted' "Status: ${ab_value}"
+    ab_accept "round-5 negated Status control: ${ab_value}"
+done
+
+# The same scope rule applies to a cited normative SPEC's Status declaration.
+for ab_marker in \
+    'yet' 'however' 'instead' 'whereas' 'while' 'although' 'though' \
+    'despite being' 'notwithstanding'; do
+    ab_write docs/specs/SPEC-0003-norm.md "# SPEC-0003 — Norm
+
+Status: Normative; not accepted ${ab_marker} superseded
+"
+    ab_edit docs/NORMATIVE_SOURCES.md \
+        '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |' \
+        '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |
+| Spec subject | `docs/specs/SPEC-0003-norm.md` | `README.md` |'
+    ab_reject "round-5 contrast/subordinator cited-SPEC assertion: ${ab_marker}"
+    rm -f "${temp_dir}/docs/specs/SPEC-0003-norm.md"
+done
+ab_write docs/specs/SPEC-0003-norm.md '# SPEC-0003 — Norm
+
+Status: Normative; not accepted or superseded
+'
+ab_edit docs/NORMATIVE_SOURCES.md \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |' \
+    '| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |
+| Spec subject | `docs/specs/SPEC-0003-norm.md` | `README.md` |'
+ab_accept "round-5 cited-SPEC negated control"
+rm -f "${temp_dir}/docs/specs/SPEC-0003-norm.md"
+
+# Decorated self/subject annotations use the same boundary rule; ordinary
+# negated and freshly negated controls remain valid.
+for ab_marker in \
+    'yet' 'however' 'instead' 'whereas' 'while' 'although' 'though' \
+    'despite being' 'notwithstanding'; do
+    for ab_tail in 'superseded' 'superseded now'; do
+        ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+**This decision is not rejected ${ab_marker} ${ab_tail}.**"
+        ab_reject "round-5 decorated contrast/subordinator assertion: ${ab_marker} ${ab_tail}"
+    done
+done
+for ab_line in \
+    '**This decision is not rejected or superseded.**' \
+    '**This decision is not rejected yet not superseded.**'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_line}"
+    ab_accept "round-5 decorated negated control: ${ab_line}"
+done
+
+# Productive adjective + of/to qualifier phrases in predicate position are
+# lifecycle claims, not just the previously enumerated qualifier words.
+for ab_line in \
+    'The board accepted mindful of objections ADR-0001.' \
+    'The board accepted conscious of objections ADR-0001.' \
+    'The board accepted cognizant of objections ADR-0001.' \
+    'The board accepted aware of objections ADR-0001.' \
+    'The board accepted heedless of objections ADR-0001.' \
+    'The board accepted attentive to objections ADR-0001.' \
+    'The board accepted sensitive to feedback ADR-0001.'; do
+    ab_append docs/adr/README.md "## Notes
+
+${ab_line}"
+    ab_reject "round-5 productive qualifier predicate claim: ${ab_line}"
+done
+for ab_line in \
+    'The board rejected the design in ADR-0001.' \
+    'The board accepted building designs in ADR-0001.' \
+    'The accepted design is recorded in ADR-0001.'; do
+    ab_append docs/adr/README.md "## Notes
+
+${ab_line}"
+    ab_accept "round-5 ordinary/adjectival predicate control: ${ab_line}"
+done
+
+# Escaped backticks are literal text, not code-span delimiters.  The scanner
+# must preserve the escape through normalization and still find the real
+# label close; image and existing local-link forms remain valid controls.
+for ab_link in \
+    'See [a \` b](missing.md) c ` d.' \
+    'See ![a \` b](missing.md) c ` d.'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_link}"
+    ab_reject "round-5 escaped-backtick broken link: ${ab_link}"
+done
+for ab_link in \
+    'See [a \` b](ADR-0002-test-two.md) c ` d.' \
+    'See ![a \` b](ADR-0002-test-two.md) c ` d.' \
+    'See [a \\` b](ADR-0002-test-two.md) c ` d.'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_link}"
+    ab_accept "round-5 escaped-backtick existing-link control: ${ab_link}"
+done
+
+# Odd/even backslash runs before a backtick follow CommonMark: an even run
+# leaves the backtick live, while an odd run escapes it.  An unmatched
+# multi-backtick run is literal as a whole and must not be re-read as shorter
+# delimiter runs.
+for ab_link in \
+    'See [a \\\` b](missing.md) c ` d.' \
+    'See [a `` b](missing.md) c ` d.' \
+    'See [a `` b] c `` d](missing.md).'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_link}"
+    ab_reject "round-5 backslash-run/multi-backtick broken link: ${ab_link}"
+done
+for ab_link in \
+    'See [a \\\` b](ADR-0002-test-two.md) c ` d.' \
+    'See [a `` b](ADR-0002-test-two.md) c ` d.' \
+    'See [a `` b] c `` d](ADR-0002-test-two.md).'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_link}"
+    ab_accept "round-5 backslash-run/multi-backtick existing-link control: ${ab_link}"
+done
+
+# Invalid HTML-looking spans are label text, not raw HTML.  Real raw-HTML tag
+# syntax (including quoted brackets and quoted '>') still suppresses bracket
+# and destination scanning inside the tag.
+for ab_link in \
+    'See [a <b invalid ](missing.md) x > y.' \
+    'See [a <not a tag ](missing.md) later > text.'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_link}"
+    ab_reject "round-5 invalid HTML-looking label broken link: ${ab_link}"
+done
+for ab_link in \
+    'See [a <b invalid ](ADR-0002-test-two.md) x > y.' \
+    'See [a <not a tag ](ADR-0002-test-two.md) later > text.'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_link}"
+    ab_accept "round-5 invalid HTML-looking existing-link control: ${ab_link}"
+done
+for ab_link in \
+    'See [a <b title="x]y">b](missing.md).' \
+    'See [a <b title="x>y">b](missing.md).'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_link}"
+    ab_reject "round-5 valid HTML attribute label broken link: ${ab_link}"
+done
+for ab_link in \
+    'See [a <b title="x]y">b](ADR-0002-test-two.md).' \
+    'See [a <b title="x>y">b](ADR-0002-test-two.md).'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_link}"
+    ab_accept "round-5 valid HTML attribute existing-link control: ${ab_link}"
+done
+
+# --- Consolidated Reviewer round-6 regressions (candidate a717d821) --------
+# Once a code span opens, backslash escapes are literal content.  A closing
+# delimiter is the complete adjacent run of real backticks and private
+# escaped-backtick markers, matched by exact effective length.  Markers never
+# open a span from outside it.
+for ab_link in \
+    'See [a `x\` b](missing.md) c ` d.' \
+    'See [a `x\\` b](missing.md) c ` d.' \
+    'See [a `x]\` b](missing.md) c ` d.' \
+    'See [a ``x\`` b](missing.md) c ` d.' \
+    'See [a `x\` b](missing.md).' \
+    'See [a `x` b](missing.md) c ` d.' \
+    'See [a \`` b](missing.md).' \
+    'See [a `x\`` b](missing.md).' \
+    'See ![a `x\` b](missing.md) c ` d.' \
+    'See [a `x\\\` b](missing.md) c ` d.' \
+    'See [a `x\\\\` b](missing.md) c ` d.' \
+    'See [a ```x\``` b](missing.md) c ` d.' \
+    'See [a `x\``` b](missing.md).'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_link}"
+    ab_reject "round-6 code-span closing-run broken link: ${ab_link}"
+done
+for ab_link in \
+    'See [a `x\` b](ADR-0002-test-two.md) c ` d.' \
+    'See [a `x\`` b](missing.md) c ` d.' \
+    'See [a \`` b](missing.md) c ` d.' \
+    'See ![a `x\` b](ADR-0002-test-two.md) c ` d.' \
+    'See [a `x\\\` b](ADR-0002-test-two.md) c ` d.' \
+    'See [a ```x\``` b](ADR-0002-test-two.md) c ` d.' \
+    'See [a `x\``` b](missing.md) c ` d.' \
+    'See [a ``x\``` b](missing.md) c `` d.'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_link}"
+    ab_accept "round-6 code-span run-length/local control: ${ab_link}"
+done
+
+# Later self/subject lifecycle clauses are analyzed only across explicit
+# clause boundaries and only when a coreferential pronoun (or the ``it's``
+# clitic) reintroduces the same subject.  Explicit subjects keep their existing
+# handling; arbitrary noun phrases do not become coreferential by proximity.
+for ab_line in \
+    'This decision is accepted; it remains in draft state.' \
+    'This decision is accepted; it is now rejected.' \
+    'This decision is accepted; it has draft lifecycle status.' \
+    'This decision is accepted; it remains draft.' \
+    'This decision is accepted. It remains in draft state.' \
+    'This decision is accepted. It is now rejected.' \
+    'This decision is accepted; however, it remains in draft state.' \
+    'This decision is accepted. However, it remains in draft state.' \
+    "This decision is accepted; it's rejected." \
+    "This decision is accepted; it's in draft state." \
+    'This decision is accepted; the record remains in draft state.' \
+    'This decision is accepted and it remains draft.' \
+    'This decision is accepted
+It is now rejected.' \
+    'This decision is accepted
+However, it remains in draft state.' \
+    'This decision is accepted; therefore, it remains in draft state.' \
+    'This decision is accepted; but it is rejected.' \
+    'This decision is accepted; yet it remains draft.' \
+    'This decision is accepted; that is rejected.' \
+    'This decision is accepted; this remains in draft state.' \
+    'This decision is accepted; which is rejected.' \
+    'This decision is accepted; it’s rejected.' \
+    "This decision is accepted; it's now rejected." \
+    'This decision is accepted; it has been rejected.' \
+    "This decision is accepted; it's been rejected." \
+    "This decision is accepted; however, it's rejected."; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_line}"
+    ab_reject "round-6 coreferential lifecycle clause: ${ab_line}"
+done
+for ab_line in \
+    'This decision is accepted; it is not rejected.' \
+    'This decision is accepted; it was reviewed yesterday.' \
+    'This decision is accepted. It is implemented in the next release.' \
+    'This decision is accepted; the proposed state is documented.' \
+    'This decision is accepted; the proposed changes are documented.' \
+    "This decision is accepted; it's not rejected." \
+    "This decision is accepted; it isn't rejected." \
+    'This decision is accepted; it was rejected.' \
+    'This decision is accepted; it had been rejected.' \
+    'This decision is accepted; it has been reviewed.' \
+    'This decision is accepted; this is documented in the next release.' \
+    'This decision is accepted; the status is rejected.' \
+    'This decision is accepted; however, the proposed changes are documented.' \
+    'This decision is accepted. However, it is not rejected.' \
+    'This decision is accepted; it is not superseded by ADR-0002.' \
+    'This decision is accepted; it is not yet rejected.' \
+    "This decision is accepted; it's implemented."; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_line}"
+    ab_accept "round-6 coreferential/non-coreferential control: ${ab_line}"
+done
+
+# --- Consolidated Reviewer round-7 regressions (candidate a776a618) --------
+# Escaped backticks are source-boundary markers.  Once a code span opens, a
+# marker contributes its backtick only to the immediately following real
+# backtick run; a marker after a real run is separated by its literal
+# backslash and starts a new run.  Separately escaped backticks therefore do
+# not merge into one closing delimiter.
+for ab_link in \
+    'See [a `x\`\` b](missing.md) c ` d.' \
+    'See [a `x\`\` b](missing.md).' \
+    'See [a `x`\` b](missing.md) c ` d.' \
+    'See [a `x`\` b](missing.md).' \
+    'See [a ``x\`` b](missing.md) c ` d.' \
+    'See [a ``x\``` b](missing.md) c ` d.' \
+    'See [a `x\\` b](missing.md) c ` d.' \
+    'See [a `x\\\` b](missing.md) c ` d.' \
+    'See [a `x\`` b](missing.md) c `` d.' \
+    'See [a `x\`` b](missing.md).' \
+    'See ![a `x\`\` b](missing.md) c ` d.' \
+    'See ![a `x`\` b](missing.md) c ` d.' \
+    'See ![a ``x\`` b](missing.md) c ` d.'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_link}"
+    ab_reject "round-7 source-boundary closing-run broken link: ${ab_link}"
+done
+for ab_link in \
+    'See [a `x\`\` b](ADR-0002-test-two.md) c ` d.' \
+    'See [a `x`\` b](ADR-0002-test-two.md) c ` d.' \
+    'See [a ``x\`` b](ADR-0002-test-two.md) c ` d.' \
+    'See [a ``x\``` b](ADR-0002-test-two.md) c ` d.' \
+    'See [a `x\\` b](ADR-0002-test-two.md) c ` d.' \
+    'See [a `x\\\` b](ADR-0002-test-two.md) c ` d.' \
+    'See [a `x\`` b](missing.md) c ` d.' \
+    'See [a `x\``` b](missing.md) c ` d.' \
+    'See [a ``x\``` b](missing.md) c `` d.' \
+    'See ![a `x\`\` b](ADR-0002-test-two.md) c ` d.' \
+    'See ![a `x`\` b](ADR-0002-test-two.md) c ` d.' \
+    'See ![a ``x\`` b](ADR-0002-test-two.md) c ` d.'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_link}"
+    ab_accept "round-7 source-boundary run-length/local control: ${ab_link}"
+done
+
+# A historical/auxiliary/progressive prefix does not end the coreferential
+# subject.  A later coordinated current predicate is still a self/subject
+# lifecycle assertion, while a new noun subject or a relative/subordinate
+# clause remains outside that subject's predicate region.
+for ab_line in \
+    'This decision is accepted. It was reviewed and is now rejected.' \
+    'This decision is accepted; it was reviewed and remains in draft state.' \
+    'This decision is accepted. It has been reviewed and is now rejected.' \
+    'This decision is accepted. It has been reviewed and remains draft.' \
+    'This decision is accepted. It is under review and remains draft.' \
+    'This decision is accepted. It is under review and is now rejected.' \
+    'This decision is accepted. It was reviewed and now remains draft.' \
+    'This decision is accepted. It has been reviewed but remains draft.' \
+    'This decision is accepted; it was reviewed and is now rejected.' \
+    'This decision is accepted; it is under review and remains draft.'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_line}"
+    ab_reject "round-7 coreferential coordinated lifecycle clause: ${ab_line}"
+done
+for ab_line in \
+    'This decision is accepted. It was reviewed by the board that is rejected.' \
+    'This decision is accepted. It was reviewed by the board that remains in draft state.' \
+    'This decision is accepted. It was reviewed and the board is rejected.' \
+    'This decision is accepted. It was reviewed because the board is rejected.' \
+    'This decision is accepted. It was reviewed yesterday.' \
+    'This decision is accepted. It has been reviewed.' \
+    'This decision is accepted. It is under review.' \
+    'This decision is accepted. It was reviewed and is not rejected.' \
+    'This decision is accepted. It was reviewed and is implemented.' \
+    'This decision is accepted; it was reviewed and is not rejected.' \
+    'This decision is accepted. It is under review and proposed changes are documented.'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_line}"
+    ab_accept "round-7 coreferential prefix/subordinate control: ${ab_line}"
+done
+
+# --- Consolidated Reviewer round-8 regressions (candidate b31cad93) --------
+# The first clause after an explicit self subject uses the same coordinated
+# predicate-region analysis as later coreferential clauses.  This catches
+# current predicates after historical/auxiliary/progressive material and
+# avoids attributing relative, subordinate, or newly coordinated subjects to
+# the explicit self subject.
+for ab_line in \
+    'This decision has been reviewed and is now rejected.' \
+    'This decision has been reviewed and remains in draft state.' \
+    'This decision is under review and remains draft.' \
+    'This decision is under review and is now rejected.' \
+    'This decision was reviewed and is now rejected.' \
+    'This decision was reviewed and remains draft.' \
+    'This decision has been reviewed but remains draft.' \
+    'This decision was reviewed and now remains draft.' \
+    'The decision is under review and remains draft.' \
+    'This specification has been reviewed and is now rejected.' \
+    'This ADR is under review and remains draft.' \
+    'This decision is accepted and superseded.' \
+    'This decision is accepted and it remains draft.' \
+    'This decision is under review, but it is rejected.' \
+    'This decision is under review and this is rejected.' \
+    'This decision is accepted. It was reviewed and is not rejected yet superseded now.'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_line}"
+    ab_reject "round-8 explicit-subject coordinated lifecycle clause: ${ab_line}"
+done
+for ab_line in \
+    'This decision was reviewed by the board that is rejected.' \
+    'This decision was reviewed by the board that remains in draft state.' \
+    'This decision was reviewed and the board is rejected.' \
+    'This decision was reviewed and the board remains draft.' \
+    'This decision was reviewed because the board is rejected.' \
+    'This decision was reviewed yesterday.' \
+    'This decision has been reviewed.' \
+    'This decision is under review.' \
+    'This decision was reviewed and is not rejected.' \
+    'This decision was reviewed and is implemented.' \
+    'This decision is under review and proposed changes are documented.' \
+    'This decision was accepted and superseded.' \
+    'This decision was accepted and proposed changes are documented.' \
+    'This decision is accepted and it is not rejected.' \
+    'This decision is under review and the board is rejected.' \
+    'This decision is under review because the board is rejected.' \
+    'This decision is under review and this proposal is rejected.' \
+    'This decision is accepted if superseded.' \
+    'This decision is accepted unless superseded.' \
+    'This decision is accepted because superseded.' \
+    'This decision is accepted if the board is rejected.'; do
+    ab_append docs/adr/ADR-0001-test-one.md "## Notes
+
+${ab_line}"
+    ab_accept "round-8 explicit-subject boundary control: ${ab_line}"
+done
+
+ab_restore
+if (( review_failures > 0 )); then
+    echo "ERROR: ${review_failures} independent-review regression(s) failed" >&2
+    exit 1
+fi
+
+# Restore the pristine fixture and prove the complete suite leaves it valid.
+expect_validator_accept "the restored governance fixture"
 
 echo "All ADR governance, architecture-boundary, and negative validation checks passed successfully!"

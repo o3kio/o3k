@@ -360,7 +360,12 @@ DOCS.6 adds a thin deterministic helper,
 [`scripts/docs/verify-release-docs.py`](../../scripts/docs/verify-release-docs.py),
 that reuses the existing checks instead of introducing a duplicate checker. It
 resolves the checkout `HEAD` (`git rev-parse HEAD`), requires any supplied
-`--source-commit` to match that exact 40-character lowercase SHA, and runs:
+`--source-commit` to match that exact 40-character lowercase SHA, requires a
+clean `git status --porcelain` before and after the checks, fails if `HEAD`
+changes while they run, and accepts only side-effect-free output destinations
+outside the checkout or under ignored, untracked `target/` paths without
+symlink components. The record is written atomically after those checks. It
+then runs:
 
 - `scripts/docs/generate-exports.py --check`;
 - `scripts/check-markdown-links.py --root <repository-root>`;
@@ -370,11 +375,11 @@ resolves the checkout `HEAD` (`git rev-parse HEAD`), requires any supplied
   Python interpreter with the pinned site dependencies.
 
 It emits a deterministic JSON record with `artifact_type:
-"release-documentation-verification"`, `schema_version: 1`, the exact
-`source_commit`, fixed check statuses, `status` (`passed` only when every
-check passed), and `site_deployed: false`. The record contains no timestamp,
-host path, or console output, so re-verifying the same source tree produces
-identical bytes. The protected
+"release-documentation-verification"`, `schema_version: 1`, the declared
+`source_commit`, fixed check statuses, `status` (`passed` only when
+every check passed), and `site_deployed: false`. The record contains no
+timestamp, host path, or console output, so the same reported result for the
+same source tree produces identical bytes. The protected
 [`release.yml`](../../.github/workflows/release.yml) workflow runs this step
 after the tag/source-identity check and before building or publishing release
 artifacts, with the pinned hashed site requirements installed into an isolated
@@ -392,9 +397,9 @@ missing/failed/mismatched or reused evidence, and binds a compact
 invocation and schema; `tests/release-gate.sh` covers positive and negative
 cases. The gate validates the record's declared type, schema, status, source
 commit, and check fields; it does not rerun the documentation checks or
-authenticate the record. The record therefore documents the verification
-helper's result at that commit; it makes no deployed-site, released-artifact,
-or support claim.
+authenticate the record. The record therefore reports the verification
+helper's declared result at that commit; it makes no deployed-site,
+released-artifact, or support claim.
 
 ## CI wiring
 

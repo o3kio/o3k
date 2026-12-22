@@ -34,10 +34,11 @@ represented as `NOASSERTION` so private filesystem paths are not published.
 
 ## Release documentation verification
 
-The protected release workflow verifies the repository documentation against
-the exact release source commit before building or publishing artifacts.
-After the tag/source-identity check, it installs the pinned hashed site
-requirements into an isolated environment and runs:
+The protected release workflow runs the repository documentation checks on a
+clean checkout at the release source commit and records the declared result
+before building or publishing artifacts. After the tag/source-identity check,
+it installs the pinned hashed site requirements into an isolated environment
+and runs:
 
 ```bash
 "$venv/bin/python" scripts/docs/verify-release-docs.py \
@@ -48,15 +49,18 @@ requirements into an isolated environment and runs:
 
 `verify-release-docs.py` resolves the checkout `HEAD`, requires any supplied
 `--source-commit` to match that exact commit (the release workflow always
-supplies `RELEASE_SHA`; a malformed or different value fails closed), and reuses
-the existing checks:
+supplies `RELEASE_SHA`; a malformed or different value fails closed), requires
+`git status --porcelain` to be empty before and after the checks, and fails if
+`HEAD` changes while they run. The output path must be outside the checkout or
+an ignored, untracked file under `target/`, must be free of symlink components,
+and is replaced atomically. The helper reuses the existing checks:
 `scripts/docs/generate-exports.py --check`,
 `scripts/check-markdown-links.py --root <root>`,
 `scripts/docs/check-site.py --self-test`, and `bash tests/docs-site.sh`. It
 writes a deterministic JSON record with
 `artifact_type: "release-documentation-verification"`, `schema_version: 1`, the
-exact `source_commit`, fixed check statuses, `status` (`passed` only when all
-four checks pass), and `site_deployed: false`. No timestamp, host path, or
+declared `source_commit`, fixed check statuses, `status` (`passed` only when
+all four checks pass), and `site_deployed: false`. No timestamp, host path, or
 console output is recorded. The record is local release evidence; it is not
 uploaded as a new release asset, and this step neither deploys nor claims a
 published documentation site.
@@ -65,10 +69,10 @@ published documentation site.
 (see [Release evidence schema](release-evidence-schema.md)). Missing,
 malformed, failed, reused, or source-commit-mismatched documentation
 verification blocks gate readiness, and the compact `documentation` record is
-bound into `release-evidence.json` for the exact source commit. The gate
+bound into `release-evidence.json` for the declared source commit. The gate
 validates the record's declared type/schema/status/source-commit/check fields;
 it does not rerun the documentation checks or authenticate the record's origin.
-The record therefore documents the verification helper's result at that commit;
+The record therefore reports the verification helper's result at that commit;
 it does not by itself prove documentation consistency, a deployed site,
 release qualification, or support.
 
