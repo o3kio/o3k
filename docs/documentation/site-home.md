@@ -52,7 +52,9 @@ supplies the DOCS.2 human concepts route; [Operate](journeys/operate.md) and
 [Use O3K](journeys/use-o3k.md) are task-oriented, profile/lifecycle-scoped
 operator and tenant/compatibility journeys under DOCS.3; contributor,
 service-developer, and agent/LLM pointer journeys are task-oriented in DOCS.4.
-Final convergence and generated LLM exports remain DOCS.5–DOCS.6.
+DOCS.5 publishes the deterministic generated LLM exports, and DOCS.6 records
+final convergence, claim review, and same-commit release documentation
+verification in the [DOCS.6 audit record](audit.md#docs6-convergence-and-acceptance).
 
 | Persona journey | Functional personas | Start here |
 |---|---|---|

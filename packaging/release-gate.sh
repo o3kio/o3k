@@ -3,7 +3,12 @@ set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPOSITORY_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-OUTPUT=release-evidence.json
+CHECKOUT_HEAD_AT_START=
+if ! CHECKOUT_HEAD_AT_START="$(git -C "${REPOSITORY_ROOT}" rev-parse HEAD 2>/dev/null)"; then
+  CHECKOUT_HEAD_AT_START=
+fi
+export CHECKOUT_HEAD_AT_START
+OUTPUT="${REPOSITORY_ROOT}/target/release-evidence.json"
 E2E=
 INSTALL_UBUNTU=
 INSTALL_DEBIAN=
@@ -11,6 +16,7 @@ RECOVERY=
 BENCHMARK=
 BENCHMARK_RAW=
 HUMAN_REVIEW=
+DOCUMENTATION=
 SOURCE_COMMIT=
 CANDIDATE_EVIDENCE_MANIFEST=
 while (($#)); do
@@ -22,6 +28,7 @@ while (($#)); do
     --benchmark) BENCHMARK="${2:?missing benchmark artifact}"; shift 2;;
     --benchmark-raw) BENCHMARK_RAW="${2:?missing raw benchmark artifact}"; shift 2;;
     --human-review) HUMAN_REVIEW="${2:?missing human-review artifact}"; shift 2;;
+    --documentation) DOCUMENTATION="${2:?missing documentation verification artifact}"; shift 2;;
     --source-commit) SOURCE_COMMIT="${2:?missing source commit}"; shift 2;;
     --candidate-evidence-manifest) CANDIDATE_EVIDENCE_MANIFEST="${2:?missing candidate evidence manifest}"; shift 2;;
     --output) OUTPUT="${2:?missing output path}"; shift 2;;
@@ -40,14 +47,17 @@ else
     HUMAN_REVIEW_VALIDATION_ERROR="human_review: validator rejected artifact: ${HUMAN_REVIEW_VALIDATION_OUTPUT//$'\n'/; }"
   fi
 fi
-export E2E INSTALL_UBUNTU INSTALL_DEBIAN RECOVERY BENCHMARK BENCHMARK_RAW HUMAN_REVIEW OUTPUT SOURCE_COMMIT CANDIDATE_EVIDENCE_MANIFEST HUMAN_REVIEW_VALIDATION_ERROR REPOSITORY_ROOT
+export E2E INSTALL_UBUNTU INSTALL_DEBIAN RECOVERY BENCHMARK BENCHMARK_RAW HUMAN_REVIEW DOCUMENTATION OUTPUT SOURCE_COMMIT CANDIDATE_EVIDENCE_MANIFEST HUMAN_REVIEW_VALIDATION_ERROR REPOSITORY_ROOT
 python3 <<'PY'
 import hashlib
 import json
 import os
+import pathlib
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 DEFAULT_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
@@ -82,6 +92,178 @@ required = {
 }
 required["benchmark"] = (os.environ["BENCHMARK"], "benchmark")
 errors = []
+
+# Every supplied gate input is reserved against report-output reuse, even when
+# its JSON is malformed or its root is not an object. A parse failure must not
+# turn the input path into an apparently safe output destination.
+output_input_labels = {}
+
+
+def _reserve_output_input(label, raw_path):
+    if not raw_path:
+        return
+    try:
+        canonical = os.path.realpath(raw_path)
+    except (OSError, ValueError):
+        return
+    output_input_labels.setdefault(canonical, label)
+
+
+for input_label, (input_path, _) in required.items():
+    _reserve_output_input(input_label, input_path)
+_reserve_output_input("benchmark_raw", os.environ.get("BENCHMARK_RAW", ""))
+_reserve_output_input("human_review", os.environ.get("HUMAN_REVIEW", ""))
+_reserve_output_input("documentation", os.environ.get("DOCUMENTATION", ""))
+_reserve_output_input(
+    "candidate_evidence_manifest",
+    os.environ.get("CANDIDATE_EVIDENCE_MANIFEST", ""),
+)
+
+
+def _assert_no_symlink_components(path):
+    """Reject a symlink in any existing component of an absolute path."""
+    current = os.sep
+    for component in pathlib.PurePosixPath(path).parts[1:]:
+        current = os.path.join(current, component)
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError:
+            break
+        except OSError as error:
+            raise ValueError(f"cannot inspect output path component {current}: {error}")
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError(f"output path must not contain a symlink: {current}")
+        if current != path and not stat.S_ISDIR(info.st_mode):
+            raise ValueError(
+                f"output path parent component is not a directory: {current}"
+            )
+
+
+def _prepare_output_path(raw_path, repo_root):
+    """Return a safe canonical output path without filesystem side effects.
+
+    Outputs must be outside the checkout or under the ignored ``target/``
+    directory. Existing symlink components and tracked outputs are rejected so
+    the release gate cannot overwrite source or follow a link outside the
+    governed location. Containment, tracked-state, and ignore checks complete
+    before any parent directory is created.
+    """
+    if not raw_path or "\x00" in raw_path:
+        raise ValueError("output path is empty or contains a NUL byte")
+    absolute = os.path.abspath(raw_path)
+    _assert_no_symlink_components(absolute)
+    parent = os.path.dirname(absolute)
+    canonical_parent = os.path.realpath(parent)
+    if canonical_parent != parent:
+        raise ValueError(f"output directory must not contain a symlink: {parent}")
+    canonical = os.path.join(canonical_parent, os.path.basename(absolute))
+    if os.path.lexists(canonical):
+        info = os.lstat(canonical)
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError(f"output path must not be a symlink: {canonical}")
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"output path must be a regular file: {canonical}")
+        if os.path.realpath(canonical) != canonical:
+            raise ValueError(f"output path must not resolve through a symlink: {canonical}")
+
+    repository = os.path.realpath(repo_root)
+    try:
+        inside_checkout = os.path.commonpath([repository, canonical]) == repository
+    except ValueError:
+        inside_checkout = False
+    if inside_checkout:
+        relative = os.path.relpath(canonical, repository)
+        target_prefix = "target" + os.sep
+        if relative == "target" or not relative.startswith(target_prefix):
+            raise ValueError(
+                "output path inside the checkout must be under the ignored "
+                f"target/ directory: {relative}"
+            )
+        try:
+            tracked = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    repository,
+                    "ls-files",
+                    "--error-unmatch",
+                    "--",
+                    relative,
+                ],
+                check=False,
+                capture_output=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ValueError(f"cannot verify output path is untracked: {error}")
+        if tracked.returncode == 0:
+            raise ValueError(f"output path must not be a tracked file: {relative}")
+        try:
+            ignored = subprocess.run(
+                ["git", "-C", repository, "check-ignore", "-q", "--", relative],
+                check=False,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ValueError(f"cannot verify output path is ignored: {error}")
+        if ignored.returncode != 0:
+            raise ValueError(
+                f"output path under target/ is not ignored by git: {relative}"
+            )
+    return canonical
+
+
+def _ensure_output_directory(path, repo_root):
+    """Revalidate, create the output parent, then validate it again."""
+    if _prepare_output_path(path, repo_root) != path:
+        raise ValueError(f"output path changed during release validation: {path}")
+    parent = os.path.dirname(path)
+    try:
+        os.makedirs(parent, exist_ok=True)
+    except OSError as error:
+        raise ValueError(f"cannot create output directory {parent}: {error}")
+    _assert_no_symlink_components(path)
+    if os.path.realpath(parent) != parent:
+        raise ValueError(f"output directory must not contain a symlink: {parent}")
+    if _prepare_output_path(path, repo_root) != path:
+        raise ValueError(f"output path changed while creating its parent: {path}")
+
+
+def _write_json_atomic(path, value):
+    """Write JSON beside the destination and atomically replace it."""
+    directory = os.path.dirname(path)
+    prefix = "." + os.path.basename(path) + "."
+    descriptor = None
+    temporary = None
+    try:
+        descriptor, temporary = tempfile.mkstemp(
+            dir=directory, prefix=prefix, suffix=".tmp"
+        )
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            descriptor = None
+            json.dump(value, stream, indent=2, sort_keys=True)
+            stream.write("\n")
+        os.replace(temporary, path)
+        temporary = None
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
+
+
+output_path = os.environ.get("OUTPUT", "")
+try:
+    output_path = _prepare_output_path(
+        output_path, os.environ["REPOSITORY_ROOT"]
+    )
+except (KeyError, ValueError) as error:
+    print(f"release gate output path is invalid: {error}", file=sys.stderr)
+    sys.exit(2)
+
 try:
     cargo_text = open(os.path.join(os.environ["REPOSITORY_ROOT"], "Cargo.toml"), encoding="utf-8").read()
 except OSError as error:
@@ -146,6 +328,11 @@ human_review_path = os.environ["HUMAN_REVIEW"]
 human_review_validation_error = os.environ["HUMAN_REVIEW_VALIDATION_ERROR"]
 if human_review_validation_error:
     errors.append(human_review_validation_error)
+source_commit_is_valid = bool(
+    source_commit
+    and re.fullmatch(r"[0-9a-f]{40}", source_commit)
+    and source_commit not in REJECTED_SOURCE_COMMITS
+)
 if not source_commit:
     errors.append("source_commit: value was not supplied")
 elif not re.fullmatch(r"[0-9a-f]{40}", source_commit):
@@ -154,21 +341,69 @@ elif source_commit in REJECTED_SOURCE_COMMITS:
     errors.append(
         "source_commit: historical candidate 952dcf9c4a1ae958996e4ae9444763e5524eddc5 is rejected and ineligible"
     )
-else:
-    try:
-        checkout_commit = subprocess.run(
-            ["git", "-C", os.environ["REPOSITORY_ROOT"], "rev-parse", "HEAD"],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        ).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        checkout_commit = ""
-    if not re.fullmatch(r"[0-9a-f]{40}", checkout_commit):
-        errors.append("source_commit: could not verify the repository checkout HEAD")
-    elif source_commit != checkout_commit:
+
+# Provenance is checked independently of artifact validity. The shell captures
+# HEAD before invoking the human-review validator; Python observes HEAD and the
+# worktree now, then repeats both checks after all evidence validation.
+checkout_head_at_start = os.environ.get("CHECKOUT_HEAD_AT_START", "")
+if not re.fullmatch(r"[0-9a-f]{40}", checkout_head_at_start):
+    errors.append(
+        "source_commit: could not verify the repository checkout HEAD at gate start"
+    )
+    checkout_head_at_start = ""
+try:
+    checkout_head_now = subprocess.run(
+        ["git", "-C", os.environ["REPOSITORY_ROOT"], "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    ).stdout.strip()
+except (OSError, subprocess.SubprocessError):
+    checkout_head_now = ""
+if not re.fullmatch(r"[0-9a-f]{40}", checkout_head_now):
+    errors.append("source_commit: could not verify the repository checkout HEAD")
+    checkout_head_now = ""
+head_change_reported = False
+if (
+    checkout_head_at_start
+    and checkout_head_now
+    and checkout_head_now != checkout_head_at_start
+):
+    errors.append(
+        "source_commit: repository HEAD changed during release validation"
+    )
+    head_change_reported = True
+if source_commit_is_valid:
+    expected_head = checkout_head_at_start or checkout_head_now
+    if expected_head and source_commit != expected_head:
         errors.append("source_commit: must match the repository checkout HEAD")
+
+dirty_checkout_reported = False
+try:
+    checkout_status = subprocess.run(
+        [
+            "git",
+            "-C",
+            os.environ["REPOSITORY_ROOT"],
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    ).stdout
+except (OSError, subprocess.SubprocessError):
+    errors.append(
+        "source_commit: could not verify repository checkout cleanliness"
+    )
+else:
+    if checkout_status.strip():
+        errors.append("source_commit: repository checkout is not clean")
+        dirty_checkout_reported = True
+
 human_review = None
 if human_review_path:
     human_review_real_path = os.path.realpath(human_review_path)
@@ -197,6 +432,73 @@ if human_review_path:
         evidence["human_review"] = {"path": human_review_path}
 else:
     evidence["human_review"] = {}
+documentation_path = os.environ["DOCUMENTATION"]
+documentation = None
+if not documentation_path:
+    errors.append("documentation: artifact path was not supplied")
+    evidence["documentation"] = {}
+else:
+    documentation_real_path = os.path.realpath(documentation_path)
+    if documentation_real_path in paths:
+        errors.append(
+            "documentation: artifact reuses "
+            f"{paths[documentation_real_path]}; each gate input must be distinct"
+        )
+    else:
+        paths[documentation_real_path] = "documentation"
+    try:
+        with open(documentation_path, encoding="utf-8") as stream:
+            documentation = json.load(stream)
+    except (OSError, json.JSONDecodeError) as error:
+        errors.append(f"documentation: cannot read JSON artifact ({error})")
+    if isinstance(documentation, dict):
+        if documentation.get("artifact_type") != "release-documentation-verification":
+            errors.append(
+                "documentation: artifact_type must be 'release-documentation-verification'"
+            )
+        # JSON booleans and floats compare equal to the integer 1 in Python;
+        # require the exact JSON integer type and value to fail closed.
+        schema_version = documentation.get("schema_version")
+        if type(schema_version) is not int or schema_version != 1:
+            errors.append("documentation: schema_version must be 1")
+        if documentation.get("status") != "passed":
+            errors.append(
+                f"documentation: status must be 'passed', got {documentation.get('status')!r}"
+            )
+        if (
+            not isinstance(documentation.get("source_commit"), str)
+            or documentation.get("source_commit") != source_commit
+        ):
+            errors.append("documentation: source_commit must match source_commit")
+        if documentation.get("site_deployed") is not False:
+            errors.append("documentation: site_deployed must be false")
+        expected_checks = (
+            "generated_exports",
+            "markdown_links",
+            "site_self_test",
+            "documentation_site",
+        )
+        checks = documentation.get("checks")
+        if (
+            not isinstance(checks, dict)
+            or set(checks) != set(expected_checks)
+            or any(checks.get(name) != "passed" for name in expected_checks)
+        ):
+            errors.append(
+                "documentation: checks must record passed for "
+                + ", ".join(expected_checks)
+            )
+        evidence["documentation"] = {
+            "path": documentation_path,
+            "artifact_type": documentation.get("artifact_type"),
+            "status": documentation.get("status"),
+            "source_commit": documentation.get("source_commit"),
+            "site_deployed": documentation.get("site_deployed"),
+            "checks": documentation.get("checks"),
+        }
+    else:
+        errors.append("documentation: artifact root must be an object")
+        evidence["documentation"] = {"path": documentation_path}
 benchmark_summary = None
 now = int(time.time())
 for name, (path, artifact_type) in required.items():
@@ -537,11 +839,82 @@ if isinstance(benchmark_summary, dict) and isinstance(benchmark_raw, dict):
         elif evaluated != expected or not all(expected.values()):
             errors.append("benchmark: targets_evaluated does not match raw measurements")
 
+try:
+    checkout_head_final = subprocess.run(
+        ["git", "-C", os.environ["REPOSITORY_ROOT"], "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    ).stdout.strip()
+except (OSError, subprocess.SubprocessError):
+    checkout_head_final = ""
+if not re.fullmatch(r"[0-9a-f]{40}", checkout_head_final):
+    errors.append(
+        "source_commit: could not verify the repository checkout HEAD after "
+        "release validation"
+    )
+else:
+    baseline_head = checkout_head_at_start or checkout_head_now
+    if (
+        baseline_head
+        and checkout_head_final != baseline_head
+        and not head_change_reported
+    ):
+        errors.append(
+            "source_commit: repository HEAD changed during release validation"
+        )
+        head_change_reported = True
+
+try:
+    final_checkout_status = subprocess.run(
+        [
+            "git",
+            "-C",
+            os.environ["REPOSITORY_ROOT"],
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    ).stdout
+except (OSError, subprocess.SubprocessError):
+    errors.append(
+        "source_commit: could not verify repository checkout cleanliness after "
+        "release validation"
+    )
+else:
+    if final_checkout_status.strip() and not dirty_checkout_reported:
+        errors.append("source_commit: repository checkout is not clean")
+        dirty_checkout_reported = True
+
+if output_path in output_input_labels:
+    errors.append(
+        "output: release evidence must not overwrite a gate input "
+        f"({output_input_labels[output_path]})"
+    )
 report = {"release": "v" + workspace_version if workspace_version else None, "profile": "libvirt", "source_commit": source_commit, "status": "ready" if not errors else "blocked", "evidence": evidence, "errors": errors, "tag_created": False}
-with open(os.environ["OUTPUT"], "w", encoding="utf-8") as stream:
-    json.dump(report, stream, indent=2, sort_keys=True); stream.write("\n")
+if output_path in output_input_labels:
+    # Refuse to clobber the evidence file that was just validated. There is no
+    # safe destination for the blocked report, so diagnostics stay on stderr.
+    print("release gate blocked; output path reuses a gate input", file=sys.stderr)
+    for error in errors:
+        print("- " + error, file=sys.stderr)
+    sys.exit(1)
+try:
+    # The output was validated as outside the checkout or under ignored
+    # target/. Create the parent only now, after all source-cleanliness checks,
+    # then repeat validation before the atomic write.
+    _ensure_output_directory(output_path, os.environ["REPOSITORY_ROOT"])
+    _write_json_atomic(output_path, report)
+except (OSError, ValueError) as error:
+    print(f"release gate could not write output {output_path}: {error}", file=sys.stderr)
+    sys.exit(1)
 if errors:
-    print("release gate blocked; see " + os.environ["OUTPUT"], file=sys.stderr)
+    print("release gate blocked; see " + output_path, file=sys.stderr)
     for error in errors: print("- " + error, file=sys.stderr)
     sys.exit(1)
 print("release gate passed; tag creation remains an explicit operator action")

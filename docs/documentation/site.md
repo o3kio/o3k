@@ -19,10 +19,12 @@ Status: non-normative publication tooling description for issues
 [#1387](https://github.com/o3kio/o3k/issues/1387) (DOCS.1),
 [#1388](https://github.com/o3kio/o3k/issues/1388) (DOCS.2),
 [#1389](https://github.com/o3kio/o3k/issues/1389) (DOCS.3),
-[#1390](https://github.com/o3kio/o3k/issues/1390) (DOCS.4), and
-[#1391](https://github.com/o3kio/o3k/issues/1391) (DOCS.5). This describes a
+[#1390](https://github.com/o3kio/o3k/issues/1390) (DOCS.4),
+[#1391](https://github.com/o3kio/o3k/issues/1391) (DOCS.5), and
+[#1392](https://github.com/o3kio/o3k/issues/1392) (DOCS.6). This describes a
 derived static-site projection of the repository Markdown sources. It is not a
-deployed site, a public support claim, or a second authority hierarchy.
+deployed site, a public support claim, or a second authority hierarchy; the
+DOCS.6 record explicitly keeps `site_deployed: false`.
 [`AGENTS.md`](../../AGENTS.md), [`docs/NORMATIVE_SOURCES.md`](../NORMATIVE_SOURCES.md),
 accepted ADRs/specs/contracts, and governed profile/claim records remain the
 only authority sources. [`docs/README.md`](../README.md) remains the repository
@@ -103,8 +105,13 @@ for compatibility users); and LLM/coding agents in
 
 These journey pages are bounded navigation and task-pointer routes. They link
 to existing authority sources and explicitly state profile/lifecycle/evidence
-scope rather than duplicating mutable claims; final convergence belongs to
-DOCS.6. DOCS.2 adds the explanatory
+scope rather than duplicating mutable claims. DOCS.6 records the final persona
+acceptance, claim review, residual follow-ups, and same-commit release
+documentation verification in the
+[DOCS.6 audit record](audit.md#docs6-convergence-and-acceptance); all six
+journeys are linked directly from [`docs/README.md`](../README.md) and the
+site home, and the repository-map journey target checks include a negative
+self-test. DOCS.2 adds the explanatory
 [concepts and architecture journey](../concepts/README.md) to site navigation,
 the site home, the repository map, and the Reviewer journey, together with the
 non-normative [specification index](../specs/index.md). DOCS.4 makes
@@ -119,10 +126,11 @@ process/implementation inputs rather than public standalone architecture or
 LLM export payloads; only their labeled directory landing pages are published
 in the static site, and prompt body pages are excluded from staged sources,
 built HTML, navigation, and the search index. The Build a service journey
-also records the pre-existing authority-map/status-header inconsistency
-(for example proposed `SPEC-0021` and `contracts/execution-boundaries.md`
-listed in `docs/NORMATIVE_SOURCES.md`) as a bounded follow-up without
-changing that authority map. The Reviewer journey reaches
+also labels proposed and status-unconfirmed sources without promoting them;
+DOCS.6 resolved the authority-map inconsistency by listing proposed
+`SPEC-0021`/`SPEC-0022`/`SPEC-0023` and `contracts/execution-boundaries.md` in
+the non-normative proposed-sources section of `docs/NORMATIVE_SOURCES.md`
+without changing their status headers. The Reviewer journey reaches
 authority and governed claim state in bounded steps, while API/Terraform/OpenStack compatibility users
 retain the [Use O3K](journeys/use-o3k.md) primary entry and can reach the
 Reviewer/contracts path and compatibility manifests without duplication.
@@ -287,10 +295,11 @@ built site:
   locations outside those landing pages (including their landing-page
   fragments); and the repository map plus maintainability README expose the
   required provenance, deployment, measurements, governance/baseline, prompt,
-  decision, and `governance.md` links. These home/journey/concept/page content
-  and checklist-row/table-cell assertions are scoped to the built `<article>`
-  element and parsed table rows, so links in the global theme navigation,
-  sibling prose, or other rows cannot satisfy them.
+  decision, `governance.md`, and all six persona-journey links. These
+  home/journey/concept/page content and checklist-row/table-cell assertions are
+  scoped to the built `<article>` element and parsed table rows, so links in
+  the global theme navigation, sibling prose, or other rows cannot satisfy
+  them.
 
 The checker has a `--self-test` with negative fixtures for a seeded broken
 link, broken anchor, missing alt/skip-link/landmark/viewport, insufficient
@@ -323,8 +332,10 @@ link/marker, missing prompt-input label, separately missing either the
 `AGENTS.md` or `docs/NORMATIVE_SOURCES.md` canonical pointer on a prompt
 landing page, a published prompt body HTML page, an offline search-index
 prompt body location, malformed search-index JSON, missing repository-map
-discoverability or maintainability `governance.md` links, and concepts pages
-without authority/claim-state links; positive self-tests cover root-relative
+discoverability, a missing repository-map journey target
+(`missing-repository-map-journey-target`), or maintainability `governance.md`
+links, and concepts pages without authority/claim-state links; positive
+self-tests cover root-relative
 local CSS
 URLs/imports, uppercase/lowercase `data:` URLs, HTML root-relative links inside
 the configured base path, cross-file local custom properties, comment-delimited
@@ -342,6 +353,53 @@ Source Markdown checking remains
 [`scripts/check-markdown-links.py`](../../scripts/check-markdown-links.py); it
 is reused rather than duplicated by the site build and is run by CI together
 with its self-test.
+
+## Same-commit release documentation verification
+
+DOCS.6 adds a thin deterministic helper,
+[`scripts/docs/verify-release-docs.py`](../../scripts/docs/verify-release-docs.py),
+that reuses the existing checks instead of introducing a duplicate checker. It
+resolves the checkout `HEAD` (`git rev-parse HEAD`), requires any supplied
+`--source-commit` to match that exact 40-character lowercase SHA, requires a
+clean `git status --porcelain` before and after the checks, fails if `HEAD`
+changes while they run, and accepts only side-effect-free output destinations
+outside the checkout or under ignored, untracked `target/` paths without
+symlink components. The record is written atomically after those checks. It
+then runs:
+
+- `scripts/docs/generate-exports.py --check`;
+- `scripts/check-markdown-links.py --root <repository-root>`;
+- `scripts/docs/check-site.py --self-test`;
+- `bash tests/docs-site.sh` (the full deterministic build, built-site links/
+  anchors, a11y/mobile, generated-export, and negative test suite) using the
+  Python interpreter with the pinned site dependencies.
+
+It emits a deterministic JSON record with `artifact_type:
+"release-documentation-verification"`, `schema_version: 1`, the declared
+`source_commit`, fixed check statuses, `status` (`passed` only when
+every check passed), and `site_deployed: false`. The record contains no
+timestamp, host path, or console output, so the same reported result for the
+same source tree produces identical bytes. The protected
+[`release.yml`](../../.github/workflows/release.yml) workflow runs this step
+after the tag/source-identity check and before building or publishing release
+artifacts, with the pinned hashed site requirements installed into an isolated
+virtual environment. It writes
+`target/release-documentation-verification.json`; no new release asset is
+uploaded and no site is published or deployed.
+
+[`packaging/release-gate.sh`](../../packaging/release-gate.sh) requires a
+distinct `--documentation` artifact, validates its type/schema/status/exact
+`source_commit`/`site_deployed: false`/all four passed checks, rejects
+missing/failed/mismatched or reused evidence, and binds a compact
+`documentation` record into `release-evidence.json`. See
+[Release verification](../RELEASE.md#release-documentation-verification) and
+[Release evidence schema](../release-evidence-schema.md) for the required
+invocation and schema; `tests/release-gate.sh` covers positive and negative
+cases. The gate validates the record's declared type, schema, status, source
+commit, and check fields; it does not rerun the documentation checks or
+authenticate the record. The record therefore reports the verification
+helper's declared result at that commit; it makes no deployed-site,
+released-artifact, or support claim.
 
 ## CI wiring
 
@@ -485,9 +543,12 @@ DOCS.1 staging hook:
   generation is detectable. It is generated output and must not be hand-edited
   or treated as authority. `docs/documentation/audit.md`, `AGENTS.md`,
   `docs/NORMATIVE_SOURCES.md`, and accepted authority records remain
-  authoritative; #944 remains the sole documentation-system authority, and the
-  pre-existing authority-map/status discrepancy for proposed SPEC-0021 and
-  `contracts/execution-boundaries.md` remains an unchanged follow-up.
+  authoritative; #944 remains the sole documentation-system authority. DOCS.6
+  resolved the pre-existing authority-map/status discrepancy by listing
+  proposed sources (including SPEC-0021, SPEC-0022, SPEC-0023, and
+  `contracts/execution-boundaries.md`) in the non-normative proposed-sources
+  section of `docs/NORMATIVE_SOURCES.md` without changing their status headers
+  or acceptance decisions.
 
 Regenerate and review locally:
 

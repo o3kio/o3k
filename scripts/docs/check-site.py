@@ -363,6 +363,12 @@ REPOSITORY_MAP_REQUIRED_TARGETS = {
     "docs/maintainability/baselines/p13-4/baseline.json",
     "docs/decisions/index.html",
     "docs/prompts/index.html",
+    "docs/documentation/journeys/operate/index.html",
+    "docs/documentation/journeys/use-o3k/index.html",
+    "docs/documentation/journeys/contribute/index.html",
+    "docs/documentation/journeys/build-service/index.html",
+    "docs/documentation/journeys/review/index.html",
+    "docs/documentation/journeys/agent/index.html",
 }
 REQUIRED_PERSONAS = (
     "operator / admin",
@@ -3812,6 +3818,15 @@ def run_self_test() -> int:
                 'href="../docs/NORMATIVE_SOURCES/index.html"',
             ),
             "repository documentation map missing discoverability target(s): docs/PROVENANCE/index.html",
+        )
+        assert_mutation_fails(
+            "missing-repository-map-journey-target",
+            lambda root: replace_in_article(
+                root / "docs/index.html",
+                'href="../docs/documentation/journeys/agent/index.html"',
+                'href="../docs/NORMATIVE_SOURCES/index.html"',
+            ),
+            "repository documentation map missing discoverability target(s): docs/documentation/journeys/agent/index.html",
         )
         assert_mutation_fails(
             "missing-maintainability-governance-link",

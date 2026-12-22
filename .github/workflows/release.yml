@@ -42,6 +42,22 @@ jobs:
           test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$RELEASE_SHA"
           test "$(git status --porcelain)" = ""
 
+      - name: Verify same-commit release documentation
+        env:
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          scripts/ci/apt-provision.sh install python3-pip python3-venv
+          venv="${RUNNER_TEMP}/o3k-docs-venv"
+          python3 -m venv "$venv"
+          "$venv/bin/python" -m pip install --disable-pip-version-check \
+            --require-hashes --no-deps \
+            -r docs/documentation/requirements-site.txt
+          "$venv/bin/python" scripts/docs/verify-release-docs.py \
+            --python "$venv/bin/python" \
+            --source-commit "$RELEASE_SHA" \
+            --output target/release-documentation-verification.json
+
       - name: Build Debian 12 release binaries
         run: |
           set -euo pipefail

@@ -48,8 +48,8 @@
 > contract. When this document and the Early Access operator guide differ for
 > installation, the Early Access guide and SPEC-0052 govern.
 >
-> **Guided navigation and DOCS.6 archive-with-provenance candidates
-> (retained in place here to preserve links):**
+> **Guided navigation — labeled historical sections retained in place to
+> preserve links:**
 > [historical TestLab alpha installer](#historical-testlab-alpha-installer-superseded-not-current),
 > [historical alpha supported platforms](#historical-alpha-supported-platforms-superseded),
 > [historical alpha wrapper behavior](#historical-alpha-wrapper-behavior-superseded),
@@ -58,8 +58,9 @@
 > [running it again (historical TestLab alpha idempotency)](#running-it-again-historical-testlab-alpha-idempotency),
 > [troubleshooting (historical TestLab alpha installer)](#troubleshooting-historical-testlab-alpha-installer),
 > and [historical alpha not claimed](#historical-alpha-not-claimed).
-> These historical sections are candidates for later archival with provenance
-> in DOCS.6; no installer behavior or link target is changed here.
+> DOCS.6 reviewed these sections and retained them in place with historical
+> labels to preserve existing anchors and links; no installer behavior or link
+> target was changed.
 
 ## Historical TestLab alpha installer (superseded; not current)
 

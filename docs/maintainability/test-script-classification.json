@@ -88,7 +88,7 @@
     },
     {
       "path": "scripts/docs/check-site.py",
-      "basis": "referenced-by:tests/docs-site.sh"
+      "basis": "referenced-by:scripts/docs/verify-release-docs.py"
     },
     {
       "path": "scripts/docs/exports-manifest.json",
@@ -96,11 +96,15 @@
     },
     {
       "path": "scripts/docs/generate-exports.py",
-      "basis": "referenced-by:tests/docs-site.sh"
+      "basis": "referenced-by:scripts/docs/verify-release-docs.py"
     },
     {
       "path": "scripts/docs/site_paths.py",
       "basis": "referenced-by:scripts/docs/build-site.py"
+    },
+    {
+      "path": "scripts/docs/verify-release-docs.py",
+      "basis": "workflow:.github/workflows/release.yml"
     },
     {
       "path": "scripts/emit-build-manifest.py",

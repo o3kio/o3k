@@ -85,12 +85,17 @@
   `SPEC-0043` have no `Status:` field in their source files as of this index.
   This page records them as **Not declared — bounded metadata follow-up** and
   does not invent an acceptance status. Declaring their lifecycle/status belongs
-  to normal specification governance; a spec metadata validator is a separate
-  DOCS.6 follow-up.
+  to normal specification governance and remains an explicit residual follow-up
+  owned by [@senolcolak](https://github.com/senolcolak) and tracked by issue
+  [#1404](https://github.com/o3kio/o3k/issues/1404), recorded in the
+  [DOCS.6 audit](../documentation/audit.md#docs6-convergence-and-acceptance) D8.
+  A spec metadata validator is also still a residual specification-governance
+  follow-up under that issue; DOCS.6 did not bulk-edit normative spec text.
 - **Status vocabulary normalization:** the `Status:` values above retain the
   varied accepted/draft/implemented-subset/normative wording declared by each
   source file. Normalizing that vocabulary without changing meaning is a
-  bounded follow-up; see the
+  bounded follow-up tracked by issue
+  [#1404](https://github.com/o3kio/o3k/issues/1404); see the
   [documentation audit](../documentation/audit.md) finding D8.
 - **Current claim state:** specification status and compatibility/product
   support are not the same thing. Consult

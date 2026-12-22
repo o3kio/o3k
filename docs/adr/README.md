@@ -16,6 +16,12 @@ governance decisions require human approval before `Accepted`.
 
 ## ADR index
 
+Index parentheticals mirror each ADR's declared metadata and must not assert a
+different lifecycle or supersession relationship. Where historical metadata is
+inconsistent, the index states the declared metadata and records the
+discrepancy as an explicit governance follow-up instead of rewriting accepted
+decision history.
+
 - [ADR-0001](ADR-0001-clean-slate-rust.md)
 - [ADR-0002](ADR-0002-testlab-first.md)
 - [ADR-0003](ADR-0003-cellhv-provider-boundary.md)
@@ -179,7 +185,7 @@ governance decisions require human approval before `Accepted`.
 - [ADR-0167](ADR-0167-kubernetes-native-control-plane-deployment.md)
 - [ADR-0168](ADR-0168-o3k-routed-fabric-and-network-execution.md)
 - [ADR-0169](ADR-0169-native-persistent-storage-and-o3k-storage-boundary.md)
-- [ADR-0170](ADR-0170-namespaced-routed-edge-fabric.md) (superseded by accepted ADR-0171)
+- [ADR-0170](ADR-0170-namespaced-routed-edge-fabric.md) (accepted; predecessor of ADR-0171, whose Supersedes metadata names this record; Superseded-by metadata remains none; tracked governance follow-up #1402 in docs/documentation/audit.md)
 - [ADR-0171](ADR-0171-addressrealm-encapsulated-edge-fabric.md) (superseded by accepted ADR-0186)
 - [ADR-0172](ADR-0172-configurable-edge-fabric-transport-ports.md) (accepted)
 - [ADR-0173](ADR-0173-native-o3k-resource-api-and-resource-model.md) (accepted)

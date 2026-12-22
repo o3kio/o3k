@@ -100,14 +100,16 @@ page:
 - Status-unconfirmed sources: [SPEC-0043](../../specs/SPEC-0043-native-quota-v1.md)
   and [`native-quota-v1.schema.json`](../../../contracts/native-quota-v1.schema.json)
   declare no `Status:`/`status` metadata. The specification index records this
-  as an explicit specification-governance follow-up.
-- [`docs/NORMATIVE_SOURCES.md`](../../NORMATIVE_SOURCES.md) currently lists
-  proposed sources (including SPEC-0021, SPEC-0022, and
-  `contracts/execution-boundaries.md`) in its authority map while their own
-  headers declare `Status: Proposed`. This journey neither rewrites nor
-  silently resolves that pre-existing authority/status inconsistency; it is
-  recorded as a bounded follow-up owned by
-  [DOCS.6 / issue #1392](https://github.com/o3kio/o3k/issues/1392) in the
+  as an explicit specification-governance follow-up tracked by issue
+  [#1404](https://github.com/o3kio/o3k/issues/1404).
+- [`docs/NORMATIVE_SOURCES.md`](../../NORMATIVE_SOURCES.md) now lists proposed
+  sources (including SPEC-0021, SPEC-0022, and `contracts/execution-boundaries.md`)
+  in its non-normative proposed-sources section rather than the authority map,
+  preserving their `Status: Proposed` headers. Status-unconfirmed
+  SPEC-0043/native quota metadata remains an explicit specification-governance
+  follow-up tracked by issue
+  [#1404](https://github.com/o3kio/o3k/issues/1404) and recorded in the
+  [DOCS.6 audit record](../audit.md#docs6-convergence-and-acceptance) and the
   [documentation map follow-ups](../../README.md#known-documentation-follow-ups).
 
 ## 3. Contract-first workflow and deployment boundaries
