@@ -10,10 +10,12 @@ Current normative and governing sources remain outside this archive:
 `docs/adr/`, `docs/specs/`, `contracts/`, `compatibility/`,
 `docs/compatibility/` (including manifests and compatibility evidence JSON),
 and `docs/decisions/`. The separate `docs/evidence/` collection remains in
-place as preserved historical observations, not current claim authority; an
-exhaustive evidence index remains a bounded follow-up owned by
+place as preserved source-only/historical observations, not current claim
+authority; its [boundary note](../evidence/README.md) records scope,
+provenance/run-binding expectations, export exclusion, and discovery guidance
+without claiming an exhaustive index (D12 follow-up owned by
 [@senolcolak](https://github.com/senolcolak) and tracked by issue
-[#1403](https://github.com/o3kio/o3k/issues/1403). The
+[#1403](https://github.com/o3kio/o3k/issues/1403)). The
 archive retains historical records that were superseded or completed,
 including historical notes that happened to record evidence or audits;
 archiving such a note does not mean the corresponding current normative record
