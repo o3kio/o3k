@@ -709,4 +709,230 @@ if [[ $EUID -eq 0 ]]; then
   ! o3k_fresh_target_parent_safe "$fresh_root/foreign/child/file"
 fi
 
+# Release-provenance ownership derivation for non-bundle reruns. A prior
+# ledger that records provenance is an ownership claim: the rerun must either
+# prove the exact same layout and safe files or fail closed. It must never
+# silently rewrite the ledger without provenance and strand installed files.
+provenance_root="$ROOT/provenance-derivation"
+mkdir -p "$provenance_root"
+provenance_case_setup() { # case_dir
+  local case_dir="$1"
+  mkdir -p "$case_dir/prefix/share/o3k" "$case_dir/config"
+  PREFIX="$case_dir/prefix"
+  CONFIG_DIR="$case_dir/config"
+  EA_INSTALL=0
+  RELEASE_BUNDLE=1
+  PROFILE=fake
+  STORAGE_ENABLED=0
+  o3k_install_derive_file_sets
+  PROVENANCE_LAYOUT=("${INSTALLED_FILES[@]}")
+}
+write_provenance_ledger() { # ledger rows...
+  local ledger="$1"
+  shift
+  {
+    printf 'o3k-installed-v1 prefix=%s\n' "$PREFIX"
+    printf '%s\n' "$@"
+  } >"$ledger"
+  chmod 0644 "$ledger"
+}
+write_provenance_files() {
+  mkdir -p "$PREFIX/share/o3k"
+  printf '{"profile_id":"o3k-early-access-v1"}\n' >"$PREFIX/share/o3k/release-manifest.json"
+  printf '0123456789abcdef  manifest.json\n' >"$PREFIX/share/o3k/SHA256SUMS"
+  chmod 0644 "$PREFIX/share/o3k/release-manifest.json" "$PREFIX/share/o3k/SHA256SUMS"
+}
+assert_provenance_derive_rejected() { # label
+  local label="$1" error_file="$provenance_root/error"
+  if ( RELEASE_BUNDLE=0; o3k_install_derive_file_sets ) 2>"$error_file"; then
+    echo "$label unexpectedly derived a provenance-owning file set" >&2
+    exit 1
+  fi
+  grep -Fq 'refusing to relinquish release provenance ownership' "$error_file" || {
+    echo "$label failed for the wrong reason: $(cat "$error_file")" >&2
+    exit 1
+  }
+}
+
+# Exact same-layout safe non-bundle reruns preserve ownership, repeatedly.
+case_dir="$provenance_root/exact-rerun"
+provenance_case_setup "$case_dir"
+ledger="$PREFIX/share/o3k/.o3k-installed"
+write_provenance_ledger "$ledger" "${PROVENANCE_LAYOUT[@]}"
+write_provenance_files
+for rerun in first second third; do
+  RELEASE_BUNDLE=0
+  o3k_install_derive_file_sets
+  [[ " ${INSTALLED_FILES[*]} " == *' share/o3k/release-manifest.json '* \
+    && " ${INSTALLED_FILES[*]} " == *' share/o3k/SHA256SUMS '* ]] || {
+    echo "exact non-bundle $rerun rerun dropped provenance ownership" >&2
+    exit 1
+  }
+  write_provenance_ledger "$ledger" "${INSTALLED_FILES[@]}"
+done
+
+# A prior claim with a missing or unsafe provenance target fails closed.
+for defect in missing symlink hardlink group-writable world-writable; do
+  case_dir="$provenance_root/provenance-$defect"
+  provenance_case_setup "$case_dir"
+  ledger="$PREFIX/share/o3k/.o3k-installed"
+  write_provenance_ledger "$ledger" "${PROVENANCE_LAYOUT[@]}"
+  write_provenance_files
+  case "$defect" in
+    missing)
+      rm -- "$PREFIX/share/o3k/SHA256SUMS"
+      ;;
+    symlink)
+      printf 'outside\n' >"$case_dir/outside"
+      rm -- "$PREFIX/share/o3k/SHA256SUMS"
+      ln -s "$case_dir/outside" "$PREFIX/share/o3k/SHA256SUMS"
+      ;;
+    hardlink)
+      ln -- "$PREFIX/share/o3k/SHA256SUMS" "$case_dir/sums-alias"
+      ;;
+    group-writable)
+      chmod 0664 "$PREFIX/share/o3k/SHA256SUMS"
+      ;;
+    world-writable)
+      chmod 0666 "$PREFIX/share/o3k/SHA256SUMS"
+      ;;
+  esac
+  assert_provenance_derive_rejected "prior-owned $defect provenance"
+  # The failed derivation must not rewrite the ledger or the surviving file.
+  grep -Fqx 'share/o3k/release-manifest.json' "$ledger" || {
+    echo "$defect provenance failure rewrote the ledger" >&2
+    exit 1
+  }
+  [[ -f "$PREFIX/share/o3k/release-manifest.json" && ! -L "$PREFIX/share/o3k/release-manifest.json" ]] || {
+    echo "$defect provenance failure removed the surviving file" >&2
+    exit 1
+  }
+done
+
+if [[ $EUID -eq 0 ]]; then
+  case_dir="$provenance_root/provenance-foreign-owner"
+  provenance_case_setup "$case_dir"
+  ledger="$PREFIX/share/o3k/.o3k-installed"
+  write_provenance_ledger "$ledger" "${PROVENANCE_LAYOUT[@]}"
+  write_provenance_files
+  chown 65534:65534 "$PREFIX/share/o3k/SHA256SUMS"
+  assert_provenance_derive_rejected 'prior-owned foreign-owner provenance'
+fi
+
+# Edited, reordered, truncated, and extra-row ledgers still contain a
+# provenance claim and therefore fail closed instead of being normalized.
+for variant in tampered reordered truncated extra-row tampered-provenance-rows tampered-header; do
+  case_dir="$provenance_root/ledger-$variant"
+  provenance_case_setup "$case_dir"
+  ledger="$PREFIX/share/o3k/.o3k-installed"
+  case "$variant" in
+    tampered)
+      write_provenance_ledger "$ledger" "${PROVENANCE_LAYOUT[@]}"
+      sed -i 's#^share/o3k/o3kd.service$#share/o3k/o3kd.service.tampered#' "$ledger"
+      ;;
+    reordered)
+      write_provenance_ledger "$ledger" \
+        "${PROVENANCE_LAYOUT[1]}" "${PROVENANCE_LAYOUT[0]}" \
+        "${PROVENANCE_LAYOUT[@]:2}"
+      ;;
+    truncated)
+      write_provenance_ledger "$ledger" "${PROVENANCE_LAYOUT[@]}"
+      head -n -1 "$ledger" >"$ledger.tmp"
+      mv -fT -- "$ledger.tmp" "$ledger"
+      chmod 0644 "$ledger"
+      ;;
+    extra-row)
+      write_provenance_ledger "$ledger" "${PROVENANCE_LAYOUT[@]}" 'bin/foreign-extra'
+      ;;
+    tampered-provenance-rows)
+      write_provenance_ledger "$ledger" "${PROVENANCE_LAYOUT[@]}"
+      sed -i \
+        -e 's#^share/o3k/release-manifest.json$#share/o3k/release-manifest.json.tampered#' \
+        -e 's#^share/o3k/SHA256SUMS$#share/o3k/SHA256SUMS.tampered#' "$ledger"
+      ;;
+    tampered-header)
+      write_provenance_ledger "$ledger" "${PROVENANCE_LAYOUT[@]}"
+      sed -i '1s#^o3k-installed-v1 prefix=#o3k-installed-v1 prefix=/wrong/#' "$ledger"
+      ;;
+  esac
+  write_provenance_files
+  ledger_before="$(cat "$ledger")"
+  assert_provenance_derive_rejected "$variant prior ledger"
+  [[ "$(cat "$ledger")" == "$ledger_before" ]] || {
+    echo "$variant ledger was rewritten after rejection" >&2
+    exit 1
+  }
+done
+
+# A profile/layout change cannot silently drop prior provenance ownership.
+case_dir="$provenance_root/profile-change"
+provenance_case_setup "$case_dir"
+ledger="$PREFIX/share/o3k/.o3k-installed"
+write_provenance_ledger "$ledger" "${PROVENANCE_LAYOUT[@]}"
+write_provenance_files
+PROFILE=libvirt
+assert_provenance_derive_rejected 'non-bundle profile/layout change'
+PROFILE=fake
+
+# An unsafe ledger cannot be inspected for a provenance claim; fail closed
+# instead of reading attacker-controlled ownership state.
+case_dir="$provenance_root/unsafe-ledger"
+provenance_case_setup "$case_dir"
+ledger="$PREFIX/share/o3k/.o3k-installed"
+write_provenance_ledger "$ledger" "${PROVENANCE_LAYOUT[@]}"
+write_provenance_files
+chmod 0666 "$ledger"
+if ( RELEASE_BUNDLE=0; o3k_install_derive_file_sets ) 2>"$provenance_root/unsafe-ledger.err"; then
+  echo 'unsafe prior ledger was accepted for provenance derivation' >&2
+  exit 1
+fi
+grep -Fq 'refusing to inspect existing installation ownership ledger' \
+  "$provenance_root/unsafe-ledger.err" || {
+  echo "unsafe ledger failed for the wrong reason: $(cat "$provenance_root/unsafe-ledger.err")" >&2
+  exit 1
+}
+chmod 0644 "$ledger"
+
+# Fresh/operator provenance is not claimed when the prior ledger has no
+# provenance rows, even if both files are safe and a later rerun sees them.
+case_dir="$provenance_root/operator-files"
+provenance_case_setup "$case_dir"
+ledger="$PREFIX/share/o3k/.o3k-installed"
+write_provenance_files
+for rerun in first second; do
+  RELEASE_BUNDLE=0
+  o3k_install_derive_file_sets
+  [[ " ${INSTALLED_FILES[*]} " != *' share/o3k/release-manifest.json '* \
+    && " ${INSTALLED_FILES[*]} " != *' share/o3k/SHA256SUMS '* ]] || {
+    echo "operator provenance was claimed on $rerun non-bundle rerun" >&2
+    exit 1
+  }
+  write_provenance_ledger "$ledger" "${INSTALLED_FILES[@]}"
+done
+[[ "$(cat "$PREFIX/share/o3k/release-manifest.json")" == '{"profile_id":"o3k-early-access-v1"}' \
+  && "$(cat "$PREFIX/share/o3k/SHA256SUMS")" == '0123456789abcdef  manifest.json' ]] || {
+  echo 'operator provenance files were modified' >&2
+  exit 1
+}
+
+# Legacy migration boundary: pre-fix repo-tree ledgers listed provenance even
+# when the files were never published. Such a ledger with absent files now
+# fails closed. If an operator created both safe files before the first fixed
+# rerun, the exact legacy ledger is indistinguishable from a legacy bundle
+# install and remains prior ownership (documented residual behavior); fresh or
+# operator provenance without a ledger claim is never adopted.
+case_dir="$provenance_root/legacy-ledger"
+provenance_case_setup "$case_dir"
+ledger="$PREFIX/share/o3k/.o3k-installed"
+write_provenance_ledger "$ledger" "${PROVENANCE_LAYOUT[@]}"
+assert_provenance_derive_rejected 'legacy ledger with unpublished provenance'
+write_provenance_files
+RELEASE_BUNDLE=0
+o3k_install_derive_file_sets
+[[ " ${INSTALLED_FILES[*]} " == *' share/o3k/release-manifest.json '* \
+  && " ${INSTALLED_FILES[*]} " == *' share/o3k/SHA256SUMS '* ]] || {
+  echo 'exact legacy ledger with both safe files lost prior ownership' >&2
+  exit 1
+}
+
 echo 'EA installer transaction fault-injection: PASS'

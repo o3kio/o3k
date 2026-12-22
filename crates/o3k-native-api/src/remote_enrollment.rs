@@ -445,7 +445,11 @@ fn bootstrap_secret(request: &Request) -> Option<String> {
 
 macro_rules! credential_handler {
     ($name:ident, $trait_method:ident, $payload:ty) => {
-        pub async fn $name(State(state): State<NativeApiState>, request: Request) -> Response {
+        pub async fn $name(
+            _local_peer: crate::LocalBootstrapPeer,
+            State(state): State<NativeApiState>,
+            request: Request,
+        ) -> Response {
             let request_id = request_id();
             let Some(authority) = state.remote_credential_authority.as_ref() else {
                 return fail(&request_id, RemoteEnrollmentFailure::Unavailable);
@@ -611,6 +615,24 @@ mod tests {
         .with_remote_enrollment_workflow(Arc::new(UnavailableWorkflow))
     }
 
+    fn with_peer(mut request: Request<Body>, peer: &str) -> Request<Body> {
+        request.extensions_mut().insert(axum::extract::ConnectInfo(
+            peer.parse::<std::net::SocketAddr>().unwrap(),
+        ));
+        request
+    }
+
+    fn credential_cases() -> [(&'static str, &'static str); 3] {
+        [
+            ("/bootstrap/credentials", "{}"),
+            (
+                "/bootstrap/credentials/rotate",
+                "{\"agent_id\":\"a\",\"agent_epoch\":\"e\"}",
+            ),
+            ("/bootstrap/credentials/revoke", "{\"credential_id\":\"c\"}"),
+        ]
+    }
+
     #[tokio::test]
     async fn remote_init_requires_the_bearer_credential() {
         let response = remote_router(state())
@@ -700,38 +722,80 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn credential_endpoints_are_local_only_and_secret_authorized() {
-        let state = state().with_remote_credential_authority(Arc::new(RecordingAuthority));
-        let router = crate::router(state);
-        for (path, body) in [
-            ("/bootstrap/credentials", "{}"),
-            (
-                "/bootstrap/credentials/rotate",
-                "{\"agent_id\":\"a\",\"agent_epoch\":\"e\"}",
-            ),
-            ("/bootstrap/credentials/revoke", "{\"credential_id\":\"c\"}"),
+    async fn remote_router_does_not_expose_local_credential_routes() {
+        let router = remote_router(state());
+        for path in [
+            "/o3k/v1/bootstrap/credentials",
+            "/o3k/v1/bootstrap/credentials/rotate",
+            "/o3k/v1/bootstrap/credentials/revoke",
         ] {
             let response = router
                 .clone()
                 .oneshot(
                     Request::post(path)
                         .header("content-type", "application/json")
-                        .body(Body::from(body))
+                        .body(Body::from("{}"))
                         .unwrap(),
                 )
                 .await
                 .unwrap();
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "path {path}");
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "route {path}");
+        }
+    }
 
+    #[tokio::test]
+    async fn remote_routes_are_not_subject_to_the_local_transport_guard() {
+        let router = remote_router(state());
+        for (path, body) in [
+            (
+                "/o3k/v1/bootstrap/init",
+                "{\"agent_id\":\"a\",\"agent_epoch\":\"e\",\"csr_pem\":\"c\"}",
+            ),
+            (
+                "/o3k/v1/bootstrap/issue",
+                "{\"grant_id\":\"g\",\"csr_pem\":\"c\"}",
+            ),
+            ("/o3k/v1/bootstrap/join", "{\"grant_id\":\"g\"}"),
+        ] {
+            let request = Request::post(path)
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap();
             let response = router
                 .clone()
-                .oneshot(
-                    Request::post(path)
-                        .header("content-type", "application/json")
-                        .header("x-o3k-bootstrap-secret", "secret")
-                        .body(Body::from(body))
-                        .unwrap(),
-                )
+                .oneshot(with_peer(request, "192.0.2.10:443"))
+                .await
+                .unwrap();
+            // Remote operations have their own transport/auth contract; the
+            // local-only loopback guard must not turn them into 403.
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "route {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn credential_endpoints_are_local_only_and_secret_authorized() {
+        let state = state().with_remote_credential_authority(Arc::new(RecordingAuthority));
+        let router = crate::router(state);
+        for (path, body) in credential_cases() {
+            let request = Request::post(path)
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap();
+            let response = router
+                .clone()
+                .oneshot(with_peer(request, "127.0.0.1:443"))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "path {path}");
+
+            let request = Request::post(path)
+                .header("content-type", "application/json")
+                .header("x-o3k-bootstrap-secret", "secret")
+                .body(Body::from(body))
+                .unwrap();
+            let response = router
+                .clone()
+                .oneshot(with_peer(request, "127.0.0.1:443"))
                 .await
                 .unwrap();
             // The recording authority accepts create/rotate (revoke returns
@@ -743,6 +807,41 @@ mod tests {
                 "path {path} status {:?}",
                 response.status()
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn credential_endpoints_reject_non_loopback_transport_peer() {
+        let state = state().with_remote_credential_authority(Arc::new(RecordingAuthority));
+        let router = crate::router(state);
+        for (path, body) in credential_cases() {
+            let request = Request::post(path)
+                .header("content-type", "application/json")
+                .header("x-o3k-bootstrap-secret", "secret")
+                .body(Body::from(body))
+                .unwrap();
+            let response = router
+                .clone()
+                .oneshot(with_peer(request, "192.0.2.10:443"))
+                .await
+                .unwrap();
+            // The valid secret must never reach the authority.
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "path {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn credential_endpoints_reject_missing_transport_peer() {
+        let state = state().with_remote_credential_authority(Arc::new(RecordingAuthority));
+        let router = crate::router(state);
+        for (path, body) in credential_cases() {
+            let request = Request::post(path)
+                .header("content-type", "application/json")
+                .header("x-o3k-bootstrap-secret", "secret")
+                .body(Body::from(body))
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "path {path}");
         }
     }
 
