@@ -1,5 +1,20 @@
 # #433 release-claim acceptance audit
 
+!!! info "Page metadata"
+    - title: #433 release-claim acceptance audit
+    - canonical_path: docs/architecture/433-release-claim-acceptance-audit.md
+    - authority: historical
+    - lifecycle: historical
+    - claim_scope: evidence
+    - audience: architect/security-reviewer, contributor, operator/admin
+    - type: historical-record
+    - domain: governance, cloud-kernel
+    - service: cloud-kernel
+    - related_adrs: ADR-0182, ADR-0184, ADR-0191, ADR-0196
+    - related_specs: SPEC-0023, SPEC-0024, SPEC-0047, SPEC-0052
+    - related_contracts: contracts/execution-boundaries.md, contracts/core-architecture-boundaries.toml
+    - profile: repository snapshot at merge 2fb42887; governed claims live in compatibility/product-profiles.yaml and docs/status/current-state.yaml
+
 ## Audit identity and scope
 
 - **Issue:** #433 — release-claim validation against compatibility evidence.
@@ -77,8 +92,11 @@ competing evidence vocabulary was introduced.
 - Positive/negative tests: `tests/profile-state.sh:230-541` (baseline pass,
   missing/degraded evidence failure, external-hosted ownership failure,
   native-profile placement failure, negative/pending wording failures), plus
-  alias/API-major and negative-evidence regressions at
-  `tests/profile-state.sh:2224-2476`, `2477-4156`.
+  volumev3-specific regression examples in the mixed cross-family sections
+  `6a-6i` (`tests/profile-state.sh:2224-4156`): split identity/version aliases
+  at `2411-2443`, negative passed evidence at `2624-2655`, split API aliases
+  at `2739-2777`, matrix volume claim at `2853-2869`, and negative-evidence
+  synonyms at `3190-3255`.
 - Governed source: `compatibility/openstack-targets.yaml:39-40,52-53`.
 
 ### 2. Nova advertised microversion range bounded by the verified contiguous range
@@ -182,11 +200,12 @@ planned.**
   prohibition, and known-limitations reconciliation.
 - Entry wiring: `scripts/validate-profile-state.py:3600-3609` calls all #433
   validators from `validate`; CLI/live-run wiring at `3583-3695`.
-- Positive/negative tests: `tests/profile-state.sh:98-228` baseline and
-  fail-closed promotion/empty-YAML cases; cross-check and adversarial
-  release/claim regressions at `tests/profile-state.sh:2224-4156`.
-- CI wiring: `.github/workflows/ci.yml:283-310` runs link checks and
-  `bash tests/profile-state.sh`.
+- Positive/negative tests: `tests/profile-state.sh:98-173` helpers and claim
+  YAML setup, `176-182` governed baseline positive, `183-228` empty-YAML and
+  fail-closed reconciliation/E2D promotion cases; mixed cross-family
+  release/claim sections `6a-6i` at `tests/profile-state.sh:2224-4156`.
+- CI wiring: `.github/workflows/ci.yml:283-287` runs Markdown link checks and
+  `.github/workflows/ci.yml:309-310` runs `bash tests/profile-state.sh`.
 - Residual: README/ROADMAP/E2D prose and tables are still hand-authored and
   protected by mechanical checks, not generated from one source. This is the
   remaining E2D-18 delta documented at
@@ -207,12 +226,12 @@ generation.**
   clean source; lines `45-59` run same-commit release documentation
   verification; lines `61-70` install Python/PyYAML and build binaries; lines
   `72-108` package and verify the bundle. CI runs the full claim harness at
-  `.github/workflows/ci.yml:310`.
+  `.github/workflows/ci.yml:309-310`.
 - Deterministic positive/negative test: `tests/profile-state.sh:4202-4325`
   proves injected README release-claim drift causes `make-release.sh` to fail
   with a validator error before invoking cargo or creating `dist`; a restored
   valid tree proceeds past claim validation to the next gate without invoking
-  cargo. It is covered by the CI harness at `.github/workflows/ci.yml:310`.
+  cargo. It is covered by the CI harness at `.github/workflows/ci.yml:309-310`.
 - Existing but unwired release gate: `packaging/release-gate.sh:22-49` requires
   artifacts including `--e2e`, `--install-ubuntu`, `--install-debian`,
   `--recovery`, `--benchmark`, `--benchmark-raw`, `--source-commit`,
@@ -223,8 +242,13 @@ generation.**
   `packaging/make-release.sh` nor `.github/workflows/release.yml` invokes it
   (search finds only the bundle copy at `packaging/make-release.sh:176`).
   `docs/RELEASE.md:242-254` documents it as a separate libvirt-alpha
-  requirement. Therefore absent candidate evidence or human-review approval
-  does not stop release generation itself.
+  requirement. Because the gate consumes candidate binaries/bundle evidence,
+  its natural insertion point is after packaging/bundle verification (and
+  provenance/signing/self-verification) and before `gh release create`
+  (`.github/workflows/release.yml:135` onward), or it needs an explicit
+  accepted scope-out; the workflow currently goes directly to publication.
+  Therefore absent candidate evidence or human-review approval does not stop
+  release generation itself.
 
 ### 8. Human-readable known limitations derived/reconciled from governed state
 
@@ -253,22 +277,29 @@ generation.**
 
 | Acceptance criterion | Assessment | Evidence |
 |---|---|---|
-| Each claim family has a deterministic positive and negative test. | **Met for the enumerated mechanical families.** The harness uses deterministic `expect_pass`/`expect_fail` over fixture overrides without editing governed inputs. Release-gate artifact absence itself has no positive/negative release-generation test because it is not wired into generation. | `tests/profile-state.sh:98-173` helpers/baseline; families at `230-541` (volumev3), `542-911` (Nova), `912-1384` (metadata), `1385-1766` (PostgreSQL), `1767-2223` (footprint), `2224-4156` (projections/regressions), `4157-4200` (known limitations/P15.7), `4202-4325` (release claim preflight). |
-| README/roadmap/profile/catalog changes that exceed evidence fail CI/release generation. | **Met for governed mechanical claim/projection rules.** Drift is rejected by the same validator in CI and before `make-release.sh` build/output mutation. Unrestricted prose coverage beyond modeled rule families is not claimed. | CI `.github/workflows/ci.yml:310`; release `packaging/make-release.sh:38-40`; validator calls `scripts/validate-profile-state.py:3600-3609`; mutation test `tests/profile-state.sh:4202-4325`. |
+| Each claim family has a deterministic positive and negative test. | **Met for the enumerated mechanical families.** The harness uses deterministic `expect_pass`/`expect_fail` over fixture overrides without editing governed inputs. Release-gate artifact absence itself has no positive/negative release-generation test because it is not wired into generation. | `tests/profile-state.sh:98-173` helpers, `176-182` baseline positive, `183-228` empty/promotion fail-closed cases; families at `230-541` (volumev3), `542-911` (Nova), `912-1384` (metadata), `1385-1766` (PostgreSQL), `1767-2223` (footprint), `2224-4156` (mixed cross-family projections/regressions), `4157-4200` (known limitations/P15.7), `4202-4325` (release claim preflight). |
+| README/roadmap/profile/catalog changes that exceed evidence fail CI/release generation. | **Met for governed mechanical claim/projection rules.** Drift is rejected by the same validator in CI and before `make-release.sh` build/output mutation. Unrestricted prose coverage beyond modeled rule families is not claimed. | CI `.github/workflows/ci.yml:309-310`; release `packaging/make-release.sh:38-40`; validator calls `scripts/validate-profile-state.py:3600-3609`; mutation test `tests/profile-state.sh:4202-4325`. |
 | Missing/stale evidence fails closed rather than silently downgrading to a claim. | **Partially met.** Missing, non-passed, explicitly negative, pending, or unaffirmative evidence fails closed for the claim families. Staleness is not enforced by the validator: `commit_resolves` only checks that a commit exists in history (`scripts/validate-profile-state.py:793-804`, used at `3498-3500` and `2993-3004`), not ancestry/freshness; the separate release gate has age/rejected-commit checks but is not wired into release generation. | Positive/negative claim evidence tests throughout `tests/profile-state.sh:230-4156`; freshness checks only in unwired `packaging/release-gate.sh:63-85,559-562,764-767`. |
 | P15.7 claim changes pass the same mechanism; no special-case bypass for P15. | **Met.** P15.7 evidence downgrade breaks inherited small-edge claim; P15 completion requires protected run URL matched in ROADMAP; known-limitations reconciliation is checked; promotion of `claim_reconciliation`/E2D-18 is rejected. | `scripts/validate-profile-state.py:3195-3229,3410-3429`; tests `tests/profile-state.sh:4180-4200`; status/source requirements `docs/status/current-state.yaml:8-20,88-115`; immutable hard bounds `scripts/validate-profile-state.py:2141-2242` tested at `tests/profile-state.sh:199-228`. |
 | Closure includes an explicit audit mapping every original acceptance item to code/test/evidence. | **Met by this document**, but the audit does **not** prove full closure. Residual gaps remain open. | This document; issue #433. |
 
 ## Residual gaps and corrective direction
 
-1. **Wire the evidence/approval gate into release generation or explicitly
-   scope it out by an accepted authority decision.** The current release path
-   invokes only claim/profile validation plus workflow tag/docs checks. If
-   "release generation fails closed when required evidence/approval is absent"
-   means the candidate E2E/install/recovery/benchmark/human-review/documentation
-   manifest set, release generation must require it (for example by invoking
-   or reusing the existing `packaging/release-gate.sh` checks), with
-   deterministic missing/negative/positive tests. Until then, keep #433 open.
+1. **Wire the evidence/approval gate into the release workflow at the correct
+   stage, or explicitly scope it out by an accepted authority decision.**
+   `packaging/release-gate.sh` consumes candidate binaries/bundle evidence, so
+   it belongs in the protected release workflow after packaging/bundle
+   verification and before `gh release create`
+   (`.github/workflows/release.yml:135` onward), or it needs an explicit
+   accepted scope-out. The current workflow goes from bundle
+   verification/signing directly to publication without invoking the gate,
+   and the current release path invokes only claim/profile validation plus
+   workflow tag/docs checks. If "release generation fails closed when required
+   evidence/approval is absent" means the candidate
+   E2E/install/recovery/benchmark/human-review/documentation manifest set, the
+   workflow must require it at that stage (for example by invoking or reusing
+   the existing `packaging/release-gate.sh` checks), with deterministic
+   missing/negative/positive tests. Until then, keep #433 open.
 2. **Add evidence freshness/source-binding rejection to the claim validator
    (or reuse the release-gate rules).** Require evidence to bind to the
    advertised source commit/current candidate as required by the profile, and
