@@ -190,7 +190,9 @@ vertical_lifecycle:
 # scripts/validate-profile-state.py enforces: the profile set matches the
 # registry, the per-profile field contract, the evidence vocabulary, native
 # alpha isolation (no Cinder/Tempest evidence under native-rust-testlab),
-# source-commit resolvability in this repository's git history, and
+# structured source-commit full-SHA validation (resolvable in this
+# repository's git history, not a rejected historical candidate, and an
+# ancestor of current HEAD), and
 # consistency with docs/archive/notes/release-tracker.md (native full-profile evidence
 # cannot be `passed` and release relevance cannot claim readiness while the
 # tracker remains blocked).
