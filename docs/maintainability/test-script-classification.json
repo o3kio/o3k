@@ -367,6 +367,10 @@
       "basis": "referenced-by:tests/release-e2e-evidence.sh"
     },
     {
+      "path": "scripts/validate-spec-index.py",
+      "basis": "referenced-by:tests/adr-governance.sh"
+    },
+    {
       "path": "scripts/validate-workflows.sh",
       "basis": "workflow:.github/workflows/ci.yml"
     },

@@ -89,8 +89,15 @@
   owned by [@senolcolak](https://github.com/senolcolak) and tracked by issue
   [#1404](https://github.com/o3kio/o3k/issues/1404), recorded in the
   [DOCS.6 audit](../documentation/audit.md#docs6-convergence-and-acceptance) D8.
-  A spec metadata validator is also still a residual specification-governance
-  follow-up under that issue; DOCS.6 did not bulk-edit normative spec text.
+  `scripts/validate-spec-index.py` enforces structured source/index title and
+  declared `Status:` parity plus explicit exception-note checks with bounded
+  natural-language detection (not a proof over arbitrary prose). It fails
+  closed on missing or contradictory future metadata, while the documented
+  `SPEC-0040`/`SPEC-0043` exception remains until specification governance
+  declares their status under issue
+  [#1404](https://github.com/o3kio/o3k/issues/1404). Declaring that status and
+  normalizing the status vocabulary remain residual specification-governance
+  follow-ups; no normative spec text was edited.
 - **Status vocabulary normalization:** the `Status:` values above retain the
   varied accepted/draft/implemented-subset/normative wording declared by each
   source file. Normalizing that vocabulary without changing meaning is a
