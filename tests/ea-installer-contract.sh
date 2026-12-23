@@ -50,6 +50,31 @@ service_start = wrapper.index('systemctl enable --now libvirtd')
 assert integrity < ea_preflight < install_tools < executable_check < service_start
 PY
 grep -Fq 'qualification candidate' "$ROOT/docs/releases/v0.4.1-rc.2.md"
+grep -Fq -- '--prerelease --title "O3K $tag' "$WORKFLOW"
+grep -Fq 'Release-gate scope boundary' "$ROOT/docs/RELEASE.md"
+grep -Fq 'libvirt-alpha candidate evidence and approval gate' "$ROOT/docs/RELEASE.md"
+grep -Fq 'not the Early Access qualification or promotion gate' "$ROOT/docs/RELEASE.md"
+python3 - "$WORKFLOW" <<'PYCHECK'
+from pathlib import Path
+import re
+import sys
+
+invocation = re.compile(
+    r"release-gate\.sh\b|\bpackaging/release-gate\b|\brelease_gate\b"
+)
+offenders = []
+for number, line in enumerate(
+    Path(sys.argv[1]).read_text(encoding="utf-8").splitlines(), 1
+):
+    code = line.split("#", 1)[0]
+    if invocation.search(code):
+        offenders.append(f"{number}: {line.strip()}")
+if offenders:
+    raise SystemExit(
+        "release workflow must not invoke the historical libvirt-alpha "
+        "release gate prepublication:\n" + "\n".join(offenders)
+    )
+PYCHECK
 grep -Fq -- '--draft --title "O3K v0.4.1' "$WORKFLOW"
 grep -Fq 'workflow_dispatch:' "$PROMOTE_WORKFLOW"
 grep -Fq 'packaging/promote-ea-release.sh "$TAG"' "$PROMOTE_WORKFLOW"

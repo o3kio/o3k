@@ -173,12 +173,350 @@ def expect_fail(label, args, needle):
     print(f"negative claim case rejected: {label}")
 
 
-# Baseline positive: all claim families pass on the governed tree.
-expect_pass("governed baseline")
+# Baseline positive: all claim families pass on the governed tree, including
+# historical structured source commits that are ancestors of HEAD.
+expect_pass("governed baseline (historical ancestor evidence)")
 head_commit = subprocess.check_output(
     ["git", "-C", str(root), "rev-parse", "HEAD"], text=True
 ).strip()
 footprint_artifact = "tests/fixtures/profile-state-footprint-measurement.json"
+rejected_historical_commit = "952dcf9c4a1ae958996e4ae9444763e5524eddc5"
+
+
+def set_structured_commits(status_doc, commit):
+    status_doc["source_commit"] = commit
+    milestones = status_doc.get("milestones")
+    if isinstance(milestones, dict):
+        for milestone in milestones.values():
+            if isinstance(milestone, dict) and "source_commit" in milestone:
+                milestone["source_commit"] = commit
+    vertical = status_doc.get("vertical_lifecycle")
+    if isinstance(vertical, dict):
+        if "source_commit" in vertical:
+            vertical["source_commit"] = commit
+        last_run = vertical.get("last_protected_run")
+        if isinstance(last_run, dict) and "commit" in last_run:
+            last_run["commit"] = commit
+        completed = vertical.get("completed")
+        evidence_basis = (
+            completed.get("evidence_basis")
+            if isinstance(completed, dict)
+            else None
+        )
+        if isinstance(evidence_basis, dict) and "commit" in evidence_basis:
+            evidence_basis["commit"] = commit
+    profiles = status_doc.get("profiles")
+    if isinstance(profiles, dict):
+        for profile in profiles.values():
+            if not isinstance(profile, dict):
+                continue
+            if "source_commit" in profile:
+                profile["source_commit"] = commit
+            footprint = profile.get("footprint_evidence")
+            if isinstance(footprint, dict) and "source_commit" in footprint:
+                footprint["source_commit"] = commit
+
+
+def set_registry_footprint_commits(registry_doc, commit):
+    for profile in registry_doc.get("profiles", []) or []:
+        if not isinstance(profile, dict):
+            continue
+        footprint = profile.get("footprint_evidence")
+        if isinstance(footprint, dict) and "source_commit" in footprint:
+            footprint["source_commit"] = commit
+
+
+def anchor_fixture_structured_commits(fixture_root, status_doc, commit):
+    milestones = status_doc.get("milestones", {})
+    roadmap_path = fixture_root / "docs/ROADMAP.md"
+    roadmap_text = roadmap_path.read_text(encoding="utf-8")
+    replacements = []
+    p15_commit = str(
+        (milestones.get("p15") or {}).get("source_commit") or ""
+    )
+    if p15_commit:
+        replacements.append((p15_commit[:8], commit[:8]))
+    p14_commit = str(
+        (milestones.get("p14") or {}).get("source_commit") or ""
+    )
+    if p14_commit:
+        replacements.append((p14_commit[:7], commit[:7]))
+    for previous, replacement in replacements:
+        if previous and previous != replacement:
+            roadmap_text = roadmap_text.replace(previous, replacement)
+    roadmap_path.write_text(roadmap_text, encoding="utf-8")
+    set_structured_commits(status_doc, commit)
+
+# Structured source-commit validation: malformed/short SHAs, the permanently
+# rejected historical candidate, and resolvable non-ancestor commits fail
+# closed across the explicitly validated governed structured commit fields
+# consumed by the validator (top-level source_commit, milestones.*,
+# profiles.*, vertical_lifecycle source/last-protected-run/completed-evidence
+# commits, and footprint_evidence.source_commit). Descriptive frozen-registry
+# provenance such as o3k-demo-v1.fresh_install_evidence.source_commit is
+# outside this validator path.
+rejected_field_mutations = {
+    "top-level": lambda doc: doc.__setitem__(
+        "source_commit", rejected_historical_commit
+    ),
+    "milestone": lambda doc: doc["milestones"]["p15"].__setitem__(
+        "source_commit", rejected_historical_commit
+    ),
+    "profile": lambda doc: doc["profiles"]["native-rust-testlab"].__setitem__(
+        "source_commit", rejected_historical_commit
+    ),
+    "vertical-lifecycle": lambda doc: doc["vertical_lifecycle"].__setitem__(
+        "source_commit", rejected_historical_commit
+    ),
+    "vertical-last-run": lambda doc: doc["vertical_lifecycle"][
+        "last_protected_run"
+    ].__setitem__("commit", rejected_historical_commit),
+    "vertical-completed-evidence": lambda doc: doc["vertical_lifecycle"][
+        "completed"
+    ]["evidence_basis"].__setitem__("commit", rejected_historical_commit),
+}
+for label, mutate_doc in rejected_field_mutations.items():
+    rejected_status = load_yaml(status_path)
+    mutate_doc(rejected_status)
+    rejected_status_path = dump_yaml(
+        f"status-rejected-commit-{label}.yaml", rejected_status
+    )
+    expect_fail(
+        f"rejected historical commit in {label} field",
+        ["--status-file", rejected_status_path],
+        "references rejected source commit",
+    )
+
+malformed_field_mutations = {
+    "top-level-short": (
+        lambda doc: doc.__setitem__("source_commit", "8d5a678f"),
+        "must be a full 40-character lowercase SHA",
+    ),
+    "top-level-null": (
+        lambda doc: doc.__setitem__("source_commit", None),
+        "top-level source_commit is required",
+    ),
+    "top-level-list": (
+        lambda doc: doc.__setitem__("source_commit", []),
+        "top-level source_commit must be a full 40-character lowercase SHA",
+    ),
+    "profile-short": (
+        lambda doc: doc["profiles"]["native-rust-testlab"].__setitem__(
+            "source_commit", "519517e5"
+        ),
+        "must be a full 40-character lowercase SHA",
+    ),
+    "milestone-uppercase": (
+        lambda doc: doc["milestones"]["p15"].__setitem__(
+            "source_commit", "096E46792AAD3AF1E425FB844F449C4DCBFA5DA2"
+        ),
+        "must be a full 40-character lowercase SHA",
+    ),
+    "vertical-lifecycle-null": (
+        lambda doc: doc["vertical_lifecycle"].__setitem__("source_commit", None),
+        "vertical_lifecycle.source_commit must be a full 40-character lowercase SHA",
+    ),
+    "vertical-last-run-malformed": (
+        lambda doc: doc["vertical_lifecycle"]["last_protected_run"].__setitem__(
+            "commit", "not-a-sha"
+        ),
+        "must be a full 40-character lowercase SHA",
+    ),
+    "vertical-completed-evidence-list": (
+        lambda doc: doc["vertical_lifecycle"]["completed"]["evidence_basis"].__setitem__(
+            "commit", []
+        ),
+        "vertical_lifecycle.completed.evidence_basis.commit must be a full "
+        "40-character lowercase SHA",
+    ),
+}
+for label, (mutate_doc, needle) in malformed_field_mutations.items():
+    malformed_status = load_yaml(status_path)
+    mutate_doc(malformed_status)
+    malformed_status_path = dump_yaml(
+        f"status-malformed-commit-{label}.yaml", malformed_status
+    )
+    expect_fail(
+        f"malformed structured commit in {label}",
+        ["--status-file", malformed_status_path],
+        needle,
+    )
+
+# A commit object that resolves in git but is not an ancestor of HEAD must be
+# rejected. Build a disposable repository so no objects are written into the
+# real checkout.
+commit_fixture = work / "commit-ancestry-fixture"
+for relative in (
+    "scripts/validate-profile-state.py",
+    "docs/status/current-state.yaml",
+    "compatibility/product-profiles.yaml",
+    "compatibility/openstack-targets.yaml",
+    "docs/compatibility/matrix.yaml",
+    "README.md",
+    "docs/ROADMAP.md",
+    "docs/architecture/p15-e2d-gap-register.md",
+    "docs/releases/v0.2.0-alpha.1-known-limitations.md",
+    "docs/archive/notes/release-tracker.md",
+    "tests/fixtures/profile-state-footprint-measurement.json",
+):
+    source = root / relative
+    destination = commit_fixture / relative
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, destination)
+
+
+def commit_fixture_git(*args):
+    return subprocess.run(
+        ["git", *args],
+        cwd=commit_fixture,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+commit_fixture_git("init", "-q")
+commit_fixture_git("config", "user.email", "claim-validation@example.invalid")
+commit_fixture_git("config", "user.name", "Claim Validation")
+commit_fixture_git("add", "-A")
+commit_fixture_git("commit", "-qm", "fixture baseline")
+fixture_ancestor = commit_fixture_git("rev-parse", "HEAD")
+fixture_status_path = commit_fixture / "docs/status/current-state.yaml"
+fixture_status_doc = load_yaml(fixture_status_path)
+anchor_fixture_structured_commits(
+    commit_fixture, fixture_status_doc, fixture_ancestor
+)
+fixture_status_path.write_text(
+    yaml.safe_dump(fixture_status_doc, sort_keys=False), encoding="utf-8"
+)
+commit_fixture_git("add", "-A")
+commit_fixture_git("commit", "-qm", "fixture historical anchored commits")
+or_orphan_commit = commit_fixture_git(
+    "commit-tree", "HEAD^{tree}", "-m", "unreferenced future candidate"
+)
+
+# Positive: historical anchored commits remain accepted in the fixture too.
+fixture_positive = subprocess.run(
+    [sys.executable, str(validator), "--root", str(commit_fixture)],
+    capture_output=True,
+    text=True,
+)
+if fixture_positive.returncode != 0:
+    raise SystemExit(
+        "ERROR: validator rejected historical ancestor evidence in fixture:\n"
+        f"{fixture_positive.stdout}{fixture_positive.stderr}"
+    )
+print("positive commit case passed: historical ancestor fixture evidence")
+
+non_ancestor_field_mutations = {
+    "top-level": lambda doc: doc.__setitem__("source_commit", or_orphan_commit),
+    "milestone": lambda doc: doc["milestones"]["p15"].__setitem__(
+        "source_commit", or_orphan_commit
+    ),
+    "profile": lambda doc: doc["profiles"]["native-rust-testlab"].__setitem__(
+        "source_commit", or_orphan_commit
+    ),
+    "vertical-lifecycle": lambda doc: doc["vertical_lifecycle"].__setitem__(
+        "source_commit", or_orphan_commit
+    ),
+    "vertical-last-run": lambda doc: doc["vertical_lifecycle"][
+        "last_protected_run"
+    ].__setitem__("commit", or_orphan_commit),
+    "vertical-completed-evidence": lambda doc: doc["vertical_lifecycle"][
+        "completed"
+    ]["evidence_basis"].__setitem__("commit", or_orphan_commit),
+}
+for label, mutate_doc in non_ancestor_field_mutations.items():
+    non_ancestor_status = load_yaml(fixture_status_path)
+    mutate_doc(non_ancestor_status)
+    non_ancestor_path = dump_yaml(
+        f"status-non-ancestor-commit-{label}.yaml", non_ancestor_status
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(validator),
+            "--root",
+            str(commit_fixture),
+            "--status-file",
+            str(non_ancestor_path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode == 0:
+        raise SystemExit(
+            f"ERROR: validator accepted resolvable non-ancestor commit ({label})"
+        )
+    output = result.stdout + result.stderr
+    if "must be an ancestor of current HEAD" not in output:
+        raise SystemExit(
+            f"ERROR: non-ancestor commit ({label}) failed for an unexpected "
+            f"reason:\n{output}"
+        )
+    print(f"negative commit case rejected: non-ancestor commit in {label}")
+
+fixture_footprint_profiles = load_yaml(
+    commit_fixture / "compatibility/product-profiles.yaml"
+)
+for profile in fixture_footprint_profiles["profiles"]:
+    if profile["id"] == "p13-iac-compatibility-v1":
+        profile["footprint_claim"] = "measured-50mb"
+        profile["footprint_evidence"] = {
+            "artifact": footprint_artifact,
+            "budget": {"metric": "rss", "limit": 50, "unit": "MB"},
+            "source_commit": or_orphan_commit,
+            "evidence": "footprint-measurement-fixture",
+        }
+fixture_footprint_profiles_path = dump_yaml(
+    "profiles-non-ancestor-footprint-source.yaml", fixture_footprint_profiles
+)
+fixture_footprint_status = load_yaml(fixture_status_path)
+fixture_footprint_status["profiles"]["p13-iac-compatibility-v1"][
+    "portable_evidence"
+].append(
+    {
+        "name": "footprint-measurement-fixture",
+        "state": "passed",
+        "note": (
+            "Measured maximum RSS 42 MB against the governed 50 MB budget; "
+            f"artifact {footprint_artifact}."
+        ),
+    }
+)
+fixture_footprint_status_path = dump_yaml(
+    "status-non-ancestor-footprint-source.yaml", fixture_footprint_status
+)
+footprint_non_ancestor = subprocess.run(
+    [
+        sys.executable,
+        str(validator),
+        "--root",
+        str(commit_fixture),
+        "--profiles-file",
+        str(fixture_footprint_profiles_path),
+        "--status-file",
+        str(fixture_footprint_status_path),
+    ],
+    capture_output=True,
+    text=True,
+)
+if footprint_non_ancestor.returncode == 0:
+    raise SystemExit(
+        "ERROR: validator accepted non-ancestor footprint evidence source_commit"
+    )
+footprint_non_ancestor_output = (
+    footprint_non_ancestor.stdout + footprint_non_ancestor.stderr
+)
+if (
+    "footprint evidence source_commit must be an ancestor of current HEAD"
+    not in footprint_non_ancestor_output
+):
+    raise SystemExit(
+        "ERROR: non-ancestor footprint source_commit failed for an unexpected "
+        f"reason:\n{footprint_non_ancestor_output}"
+    )
+print("negative commit case rejected: non-ancestor footprint source_commit")
 
 # Governed YAML inputs must not become optional/fail-open when truncated to an
 # empty or comment-only file.
@@ -1900,6 +2238,62 @@ expect_pass(
         measured_footprint_status_path,
     ],
 )
+rejected_footprint_profiles = load_yaml(measured_footprint_profiles_path)
+for profile in rejected_footprint_profiles["profiles"]:
+    if profile["id"] == "p13-iac-compatibility-v1":
+        profile["footprint_evidence"]["source_commit"] = rejected_historical_commit
+rejected_footprint_profiles_path = dump_yaml(
+    "profiles-measured-rejected-source-commit.yaml", rejected_footprint_profiles
+)
+expect_fail(
+    "measured footprint rejects the rejected historical source commit",
+    [
+        "--profiles-file",
+        rejected_footprint_profiles_path,
+        "--status-file",
+        measured_footprint_status_path,
+    ],
+    "references rejected source commit",
+)
+short_footprint_profiles = load_yaml(measured_footprint_profiles_path)
+for profile in short_footprint_profiles["profiles"]:
+    if profile["id"] == "p13-iac-compatibility-v1":
+        profile["footprint_evidence"]["source_commit"] = "519517e5"
+short_footprint_profiles_path = dump_yaml(
+    "profiles-measured-short-source-commit.yaml", short_footprint_profiles
+)
+expect_fail(
+    "measured footprint rejects a short source commit",
+    [
+        "--profiles-file",
+        short_footprint_profiles_path,
+        "--status-file",
+        measured_footprint_status_path,
+    ],
+    "must be a full 40-character lowercase SHA",
+)
+for label, bad_source_commit in (
+    ("numeric", 1234567890),
+    ("null", None),
+):
+    non_string_footprint_profiles = load_yaml(measured_footprint_profiles_path)
+    for profile in non_string_footprint_profiles["profiles"]:
+        if profile["id"] == "p13-iac-compatibility-v1":
+            profile["footprint_evidence"]["source_commit"] = bad_source_commit
+    non_string_footprint_profiles_path = dump_yaml(
+        f"profiles-measured-{label}-source-commit.yaml",
+        non_string_footprint_profiles,
+    )
+    expect_fail(
+        f"measured footprint rejects {label} source commit",
+        [
+            "--profiles-file",
+            non_string_footprint_profiles_path,
+            "--status-file",
+            measured_footprint_status_path,
+        ],
+        "footprint evidence source_commit must be a full 40-character lowercase SHA",
+    )
 invalid_budget_profiles = load_yaml(profiles_path)
 for profile in invalid_budget_profiles["profiles"]:
     if profile["id"] == "p13-iac-compatibility-v1":
@@ -4239,11 +4633,17 @@ git("commit", "-qm", "fixture baseline")
 first_commit = git("rev-parse", "HEAD")
 release_status = fixture / "docs/status/current-state.yaml"
 fixture_status = yaml.safe_load(release_status.read_text(encoding="utf-8"))
-fixture_status["source_commit"] = first_commit
-for fixture_profile in fixture_status["profiles"].values():
-    fixture_profile["source_commit"] = first_commit
+anchor_fixture_structured_commits(fixture, fixture_status, first_commit)
 release_status.write_text(
     yaml.safe_dump(fixture_status, sort_keys=False), encoding="utf-8"
+)
+fixture_profiles_path = fixture / "compatibility/product-profiles.yaml"
+fixture_registry = yaml.safe_load(
+    fixture_profiles_path.read_text(encoding="utf-8")
+)
+set_registry_footprint_commits(fixture_registry, first_commit)
+fixture_profiles_path.write_text(
+    yaml.safe_dump(fixture_registry, sort_keys=False), encoding="utf-8"
 )
 migrations = fixture / "crates/o3k-store/migrations"
 migrations.mkdir(parents=True, exist_ok=True)

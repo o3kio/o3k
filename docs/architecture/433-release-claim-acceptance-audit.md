@@ -334,6 +334,49 @@ was executed or promoted.
 - `python3 scripts/check-markdown-links.py` — passed after adding this
   document: `Markdown link check passed: 529 Markdown files, 0 broken links.`
 
+## Post-audit bounded follow-up (2026-12-23)
+
+This section is appended after the original audit text above, which is
+preserved as the historical audit record. This bounded follow-up does not close
+#433 and does not promote any claim or evidence status.
+
+- **Structured commit anchoring and rejected-candidate enforcement:**
+  `scripts/validate-profile-state.py` validates the explicitly validated
+  governed structured commit fields consumed by that validator fail-closed
+  (top-level `source_commit`, `milestones.*.source_commit`,
+  `profiles.*.source_commit`, `vertical_lifecycle` source/last-protected-run/
+  completed-evidence-basis commits, and `footprint_evidence.source_commit`).
+  Each value must be a full 40-character lowercase SHA that resolves in git,
+  is not the permanently rejected historical libvirt candidate
+  `952dcf9c4a1ae958996e4ae9444763e5524eddc5`, and is an ancestor of (or equal
+  to) current HEAD. Historical anchored evidence remains accepted when it is a
+  true ancestor. Deterministic positive and negative tests in
+  `tests/profile-state.sh` cover the baseline historical ancestor evidence,
+  rejected-candidate rejection across the validated fields, malformed/short/
+  null/non-string SHAs, and a resolvable non-ancestor commit in a disposable
+  fixture repository (including footprint evidence). Prose mentions of the
+  rejected SHA and unrelated `fabric_v3_neutron_port_status` product/harness
+  SHAs are not treated as governed structured source commits. Fields outside
+  this validator path, including frozen-registry descriptive
+  `o3k-demo-v1.fresh_install_evidence.source_commit` (the historical
+  v0.4.0-rc.5 commit is not resolvable in this clone) and unrelated files such
+  as `contracts/araf-compatibility-v1.yaml`, are intentionally not validated
+  here and would require separate provenance reconciliation if desired.
+- **Explicit release-gate scope boundary:** `docs/RELEASE.md` now states that
+  `packaging/release-gate.sh` remains the historical libvirt-alpha candidate
+  evidence/approval gate and is not the Early Access qualification or
+  promotion gate. `v0.4.1-rc.N` remains qualification-only against published
+  immutable rc artifacts; `v0.4.1` stages a signed draft, and final
+  publication is gated by the protected `promote-ea-release.yml` /
+  `packaging/promote-ea-release.sh` verification chain. Claim drift remains
+  fail-closed before build, and same-commit documentation plus bundle/signature
+  self-verification still precede publication. This documentation does not
+  claim that the historical libvirt-alpha release-gate wiring is complete or
+  required pre-publication for Early Access.
+- **Status boundary unchanged:** `claim_reconciliation.status` remains
+  `not-executed`, E2D-18 remains `PARTIAL`, and the full E2D-18 derivation
+  remains not executed. No release, qualification, or closure claim is added.
+
 ## Non-claims
 
 This audit is documentation only. It does not change runtime, release,

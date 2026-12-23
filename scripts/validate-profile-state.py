@@ -11,7 +11,13 @@ Governance checks (SPEC-0024, SPEC-0047 section 6, issue #433):
 4. native-rust-testlab isolation: no Cinder/Tempest evidence may appear
    under the native profile, so "passed external Cinder" can never be
    interpreted as native alpha readiness;
-5. every source_commit resolves in this repository's git history;
+5. the explicitly validated governed structured source commits consumed by
+   this validator (top-level source_commit, milestones.*.source_commit,
+   profiles.*.source_commit, vertical_lifecycle source/last-protected-run/
+   completed-evidence-basis commits, and footprint_evidence.source_commit)
+   are full 40-character lowercase SHAs that resolve in this repository's git
+   history, are not rejected historical candidates, and are ancestors of
+   (or equal to) current HEAD;
 6. consistency with docs/archive/notes/release-tracker.md: while the tracker remains
    blocked/pending, native-rust-testlab full-profile evidence must not be
    `passed` and its release relevance must not claim readiness;
@@ -104,6 +110,12 @@ RELEASE_READY_CLAIM = re.compile(r"(?i)\brelease[-_ ]?ready\b")
 TRACKER_CONTRACT = re.compile(
     r"<!-- tracker-contract\n(?P<body>.*?)\n-->", re.DOTALL
 )
+
+FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+# Historical v0.2.0-alpha.1 libvirt candidate permanently rejected by issue #92.
+REJECTED_STRUCTURED_COMMITS = {
+    "952dcf9c4a1ae958996e4ae9444763e5524eddc5",
+}
 
 TARGETS_REL = "compatibility/openstack-targets.yaml"
 MATRIX_REL = "docs/compatibility/matrix.yaml"
@@ -791,6 +803,8 @@ def tracker_state(root, errors):
 
 
 def commit_resolves(root, sha):
+    if not isinstance(sha, str) or not FULL_SHA_RE.fullmatch(sha):
+        return False
     try:
         result = subprocess.run(
             ["git", "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}"],
@@ -802,6 +816,74 @@ def commit_resolves(root, sha):
     except OSError:
         return False
     return result.returncode == 0 and result.stdout.strip() == sha
+
+
+def commit_is_ancestor(root, ancestor, descendant):
+    if (
+        not isinstance(ancestor, str)
+        or not isinstance(descendant, str)
+        or not FULL_SHA_RE.fullmatch(ancestor)
+        or not FULL_SHA_RE.fullmatch(descendant)
+    ):
+        return False
+    try:
+        result = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", ancestor, descendant],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return False
+    return result.returncode == 0
+
+
+def current_head_commit(root):
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    head = result.stdout.strip()
+    return head if FULL_SHA_RE.fullmatch(head) else None
+
+
+def validate_structured_commit(root, value, label, errors, head=None, cache=None):
+    if cache is not None and isinstance(value, str) and value in cache:
+        return
+    if not isinstance(value, str) or not FULL_SHA_RE.fullmatch(value):
+        fail(
+            errors,
+            f"{label} must be a full 40-character lowercase SHA: {value!r}",
+        )
+        return
+    if value in REJECTED_STRUCTURED_COMMITS:
+        fail(errors, f"{label} references rejected source commit: {value}")
+        return
+    if not commit_resolves(root, value):
+        fail(errors, f"{label} does not resolve in git: {value!r}")
+        return
+    if head is None:
+        head = current_head_commit(root)
+    if not head:
+        fail(errors, f"{label} cannot be verified: current HEAD does not resolve in git")
+        return
+    if not commit_is_ancestor(root, value, head):
+        fail(
+            errors,
+            f"{label} must be an ancestor of current HEAD ({head}): {value}",
+        )
+        return
+    if cache is not None:
+        cache[value] = True
 
 
 def registry_profiles(registry):
@@ -2900,7 +2982,9 @@ def footprint_has_bounded_value(text):
     return False
 
 
-def validate_footprint_claims(root, registry, status, inputs, errors):
+def validate_footprint_claims(
+    root, registry, status, inputs, errors, head=None, commit_cache=None
+):
     if not isinstance(registry, dict):
         return
     rules = registry.get("claim_rules", {})
@@ -2990,17 +3074,20 @@ def validate_footprint_claims(root, registry, status, inputs, errors):
                 f"profile {profile_id} footprint claim requires a measured budget "
                 f"mapping with metric/limit/unit or a resolvable budget artifact",
             )
-        if not isinstance(source_commit, str) or not source_commit.strip():
+        if "source_commit" not in measurement:
             fail(
                 errors,
                 f"profile {profile_id} footprint claim requires source_commit "
                 f"provenance for its measured artifact/budget",
             )
-        elif not commit_resolves(root, source_commit):
-            fail(
+        else:
+            validate_structured_commit(
+                root,
+                source_commit,
+                f"profile {profile_id} footprint evidence source_commit",
                 errors,
-                f"profile {profile_id} footprint evidence source_commit does not "
-                f"resolve in git: {source_commit!r}",
+                head,
+                commit_cache,
             )
         if not isinstance(evidence_name, str) or not evidence_name.strip():
             fail(
@@ -3444,11 +3531,81 @@ def validate(root, status_file, profiles_file, inputs, errors):
 
     validate_claim_reconciliation(root, status, matrix, inputs, errors)
 
+    head = current_head_commit(root)
+    commit_cache = {}
+    # Structured commit validation scope: only the governed fields validated
+    # below are consumed by this validator. Descriptive historical provenance
+    # fields in frozen registry records (for example
+    # o3k-demo-v1.fresh_install_evidence.source_commit for historical
+    # v0.4.0-rc.5, which is not resolvable in this clone) and unrelated files
+    # such as contracts/araf-compatibility-v1.yaml are intentionally outside
+    # this validator path and require separate provenance reconciliation if
+    # desired.
     top_commit = status.get("source_commit")
-    if not top_commit:
+    if (
+        "source_commit" not in status
+        or top_commit is None
+        or (isinstance(top_commit, str) and not top_commit.strip())
+    ):
         fail(errors, "top-level source_commit is required")
-    elif not commit_resolves(root, top_commit):
-        fail(errors, f"top-level source_commit does not resolve in git: {top_commit!r}")
+    else:
+        validate_structured_commit(
+            root, top_commit, "top-level source_commit", errors, head, commit_cache
+        )
+
+    milestones = status.get("milestones", {})
+    if isinstance(milestones, dict):
+        for milestone_id in sorted(milestones):
+            milestone = milestones[milestone_id]
+            if isinstance(milestone, dict) and "source_commit" in milestone:
+                validate_structured_commit(
+                    root,
+                    milestone.get("source_commit"),
+                    f"milestones.{milestone_id}.source_commit",
+                    errors,
+                    head,
+                    commit_cache,
+                )
+
+    vertical = status.get("vertical_lifecycle")
+    if isinstance(vertical, dict):
+        if "source_commit" in vertical:
+            validate_structured_commit(
+                root,
+                vertical.get("source_commit"),
+                "vertical_lifecycle.source_commit",
+                errors,
+                head,
+                commit_cache,
+            )
+        last_run = vertical.get("last_protected_run")
+        if isinstance(last_run, dict) and "commit" in last_run:
+            validate_structured_commit(
+                root,
+                last_run.get("commit"),
+                "vertical_lifecycle.last_protected_run.commit",
+                errors,
+                head,
+                commit_cache,
+            )
+        completed = vertical.get("completed")
+        evidence_basis = (
+            completed.get("evidence_basis")
+            if isinstance(completed, dict)
+            else None
+        )
+        if (
+            isinstance(evidence_basis, dict)
+            and "commit" in evidence_basis
+        ):
+            validate_structured_commit(
+                root,
+                evidence_basis.get("commit"),
+                "vertical_lifecycle.completed.evidence_basis.commit",
+                errors,
+                head,
+                commit_cache,
+            )
 
     profiles = registry_profiles(registry)
     registry_ids = set(profiles)
@@ -3495,9 +3652,15 @@ def validate(root, status_file, profiles_file, inputs, errors):
                 fail(errors, f"profile {profile_id} is missing required field {field!r}")
                 continue
 
-        commit = record.get("source_commit")
-        if commit and not commit_resolves(root, commit):
-            fail(errors, f"profile {profile_id} source_commit does not resolve in git: {commit!r}")
+        if "source_commit" in record:
+            validate_structured_commit(
+                root,
+                record.get("source_commit"),
+                f"profile {profile_id} source_commit",
+                errors,
+                head,
+                commit_cache,
+            )
 
         for list_name in EVIDENCE_LISTS:
             entries = record.get(list_name)
@@ -3603,7 +3766,9 @@ def validate(root, status_file, profiles_file, inputs, errors):
     validate_microversion_and_metadata_targets(targets, matrix, errors)
     validate_volumev3_gating(targets, status, registry, errors)
     validate_postgresql_claims(root, status, registry, errors)
-    validate_footprint_claims(root, registry, status, inputs, errors)
+    validate_footprint_claims(
+        root, registry, status, inputs, errors, head, commit_cache
+    )
     validate_public_claim_projections(
         root, status, registry, targets, matrix, inputs, errors
     )

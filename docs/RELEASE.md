@@ -26,6 +26,37 @@ then verifies the staged signature, provenance, digest, owner evidence, and
 `ea-final-go` label before publishing the existing draft assets. Promotion
 does not rebuild or replace them.
 
+### Release-gate scope boundary
+
+`packaging/release-gate.sh` remains the historical `v0.2.0-alpha.1`
+libvirt-alpha candidate evidence and approval gate. It consumes exact candidate
+E2E, clean Ubuntu/Debian install, recovery, benchmark, human-review,
+documentation-verification, and candidate-evidence-manifest artifacts and
+rejects missing, malformed, stale, reused, or mismatched candidate evidence.
+It is not the Early Access qualification or promotion gate: it is not wired
+into the `v0.4.1-rc.N` or `v0.4.1` release workflow and is not required before
+publishing an Early Access qualification candidate or staging the final draft.
+The historical libvirt-alpha release-gate wiring is not claimed to be
+complete.
+
+For the Early Access path, `v0.4.1-rc.N` tags publish immutable
+qualification-only prereleases, and qualification evidence is collected
+against those published immutable rc artifacts. The `v0.4.1` tag workflow
+stages a signed draft release; final publication is gated by the protected
+`promote-ea-release.yml` workflow and `packaging/promote-ea-release.sh`, which
+verify the staged signature/provenance, archive digest, owner GO marker,
+`ea-final-go` label, owner-authored evidence comment, and exact draft asset
+snapshot per ADR-0191 and SPEC-0052 before publishing the existing draft
+without rebuilding it.
+
+Claim/profile/version/manifest drift remains fail-closed in
+`packaging/make-release.sh` plus `scripts/validate-profile-state.py` before
+build, and same-commit release documentation verification plus bundle and
+signature self-verification still precede publication. Those pre-publication
+checks validate the staged artifact and governed claims; they are distinct from
+exact-artifact qualification evidence, which is collected against the published
+immutable rc or staged draft assets and recorded before promotion.
+
 Release bundles are built by `packaging/make-release.sh [version] [profile]`.
 The bundle contains `o3kd`, optionally `o3k-compute` for the libvirt profile,
 an SPDX 2.3 SBOM, a manifest, and `SHA256SUMS`. The SBOM
@@ -239,7 +270,8 @@ not the v2 authenticity root. `provenance.json` is generated before the
 digest manifest and is included in that signed manifest, avoiding a circular
 self-digest.
 
-The libvirt alpha also requires `packaging/release-gate.sh` to report
+The historical libvirt-alpha candidate gate requires
+`packaging/release-gate.sh` (see the scope boundary above) to report
 `status: ready` from real E2E, recovery, clean Ubuntu/Debian installation,
 and benchmark artifacts. The invocation must supply `--source-commit`,
 `--candidate-evidence-manifest`, `--human-review`, and `--documentation`; the
