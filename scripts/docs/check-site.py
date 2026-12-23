@@ -54,6 +54,7 @@ import argparse
 import dataclasses
 import html.parser
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -2015,24 +2016,47 @@ def collect_errors(
             continue
         errors.append(f"unexpected prompt body page published: {rel}")
     evidence_dir = site_root / EVIDENCE_ROOT
-    if evidence_dir.exists() or evidence_dir.is_symlink():
-        if evidence_dir.is_symlink() or not evidence_dir.is_dir():
+    if evidence_dir.is_symlink():
+        errors.append(
+            "unexpected evidence symlink published: " + EVIDENCE_ROOT
+        )
+    elif evidence_dir.exists():
+        if not evidence_dir.is_dir():
             errors.append(
                 "unexpected evidence path published: " + EVIDENCE_ROOT
             )
         else:
+            pending_dirs = [evidence_dir]
+            evidence_paths: list[pathlib.Path] = []
+            while pending_dirs:
+                current = pending_dirs.pop()
+                try:
+                    with os.scandir(current) as entries:
+                        for entry in entries:
+                            path = pathlib.Path(entry.path)
+                            evidence_paths.append(path)
+                            if path.is_symlink():
+                                continue
+                            if entry.is_dir(follow_symlinks=False):
+                                pending_dirs.append(path)
+                except OSError as error:
+                    errors.append(
+                        "cannot scan published evidence path "
+                        f"{current.relative_to(site_root).as_posix()}: {error}"
+                    )
             for path in sorted(
-                evidence_dir.rglob("*"),
+                evidence_paths,
                 key=lambda item: item.relative_to(site_root).as_posix(),
             ):
+                rel = path.relative_to(site_root).as_posix()
+                if path.is_symlink():
+                    errors.append(
+                        f"unexpected evidence symlink published: {rel}"
+                    )
+                    continue
                 if path.is_dir():
                     continue
-                rel = path.relative_to(site_root).as_posix()
-                if (
-                    rel == EVIDENCE_LANDING_PAGE
-                    and path.is_file()
-                    and not path.is_symlink()
-                ):
+                if rel == EVIDENCE_LANDING_PAGE and path.is_file():
                     continue
                 if rel.endswith(".html"):
                     errors.append(
@@ -3868,6 +3892,21 @@ def run_self_test() -> int:
                 "seeded raw evidence\n", encoding="utf-8"
             ),
             "unexpected evidence artifact published: docs/evidence/seeded-raw.log",
+        )
+        def seed_evidence_symlink_directory(root: pathlib.Path) -> None:
+            outside = root.parent / "seeded-evidence-outside"
+            outside.mkdir(parents=True, exist_ok=True)
+            (outside / "raw.log").write_text(
+                "seeded raw evidence\n", encoding="utf-8"
+            )
+            (root / "docs/evidence/raw").symlink_to(
+                outside, target_is_directory=True
+            )
+
+        assert_mutation_fails(
+            "published-evidence-symlink-directory",
+            seed_evidence_symlink_directory,
+            "unexpected evidence symlink published: docs/evidence/raw",
         )
         assert_mutation_fails(
             "search-index-evidence-location",
