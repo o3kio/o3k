@@ -20,10 +20,12 @@ under `docs/`**; the DOCS.0 branch added four planning files for 510/478. The
 final DOCS.6 refresh on the converged source tree measured **528 Markdown files
 repo-wide and 496 under `docs/`** (including the archive relocation of the
 roadmap-reset plan; no count claims are made for intermediate branches). The
-#1403 D12 evidence-boundary follow-up adds `docs/evidence/README.md`, bringing
-the current tree to **529 Markdown files repo-wide and 497 under `docs/`**. The
-table below reflects the current tree plus that follow-up, retaining historical
-context only where it explains a disposition. The #1360 work already provides
+#1403 D12 evidence-boundary follow-up adds `docs/evidence/README.md` and the
+#433 acceptance audit adds
+`docs/architecture/433-release-claim-acceptance-audit.md`, bringing the current
+tree to **530 Markdown files repo-wide and 498 under `docs/`**. The table below
+reflects the current tree plus those follow-ups, retaining historical context
+only where it explains a disposition. The #1360 work already provides
 the archive provenance index
 ([`docs/archive/README.md`](../archive/README.md)), the collection-oriented map
 ([`docs/README.md`](../README.md)), deterministic Markdown link/anchor
@@ -41,7 +43,7 @@ build on those checks and do not recreate them.
 | `contracts/` | 38 files (6 Markdown) | Normative public contracts, schemas, execution boundaries | Root contracts are normative by authority class; contract governance is [`docs/contracts/README.md`](../contracts/README.md). |
 | `proto/` | 3 files | Normative protocol definitions | Referenced as public contracts in the authority order. |
 | `compatibility/` + `docs/compatibility/` | Root manifests + 57 files (7 Markdown) in `docs/compatibility/` | Profile/claim registry plus machine-generated compatibility projections | [`compatibility/product-profiles.yaml`](../../compatibility/product-profiles.yaml) is a claim registry; [`openstack-targets.yaml`](../../compatibility/openstack-targets.yaml) pins compatibility targets. `matrix.yaml` has 27 entries and generated capability inventory files are projections. |
-| `docs/architecture/` | 7 files (4 Markdown, 3 SVG) | Non-normative summaries, diagrams, audit snapshots | Explanatory only; summaries must defer to accepted ADR/SPEC/contract. Contains current-vs-target drift (see §2). |
+| `docs/architecture/` | 8 files (5 Markdown, 3 SVG) | Non-normative summaries, diagrams, audit snapshots | Explanatory only; summaries must defer to accepted ADR/SPEC/contract. Contains current-vs-target drift (see §2) and the #433 release-claim acceptance audit. |
 | `docs/operator/` + `docs/operations/` | 4 Markdown + 2 files (1 Markdown) | Operator guidance and runbooks; profile-specific claims | Current EA guide and adjacent runbook/walkthrough/maintenance pages now carry explicit profile/lifecycle/evidence scope banners and governed-claim links (D3/D4/D5 resolved; #433 mechanical claim reconciliation remains separate). |
 | `docs/plan/` + `docs/plans/` | 3 + 2 Markdown | Non-normative design and implementation plans | DOCS.6 archived the historical `early-access-roadmap-reset.md` to `docs/archive/plan/` with provenance (D6 resolved); remaining plans stay active. |
 | `docs/prompts/` | 36 Markdown files (root landing plus `p12-iam/`, `p14/`, `p15/` sets) | Active process/implementation prompt sets referenced by the authority map | Process inputs, not public documentation or LLM-export payloads. Prompt bodies are excluded from static site/search and LLM export bodies; only labeled landing pages are published. |
@@ -264,11 +266,12 @@ not close epic [#944](https://github.com/o3kio/o3k/issues/944).
 
 The converged DOCS.6 tree contained **528 Markdown files repo-wide and 496 under
 `docs/`** (historical #1360 `9e512f2a`: 503/471; DOCS.0 `dea18048`: 506/474).
-The #1403 D12 follow-up adds `docs/evidence/README.md`, so the current tree
-contains **529 Markdown files repo-wide and 497 under `docs/`**; the count was
-re-measured after the archive relocation, all DOCS.6 documentation edits, and
-this follow-up. Generated projections under `docs/generated/` are projections,
-not source Markdown. Updated observations:
+The #1403 D12 follow-up adds `docs/evidence/README.md` and the #433 acceptance
+audit adds `docs/architecture/433-release-claim-acceptance-audit.md`, so the
+current tree contains **530 Markdown files repo-wide and 498 under `docs/`**;
+the count was re-measured after the archive relocation, all DOCS.6
+documentation edits, and these follow-ups. Generated projections under
+`docs/generated/` are projections, not source Markdown. Updated observations:
 
 - all previously unlinked top-level docs and maintainability subdocuments are
   directly linked from [`docs/README.md`](../README.md);

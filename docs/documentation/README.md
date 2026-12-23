@@ -40,21 +40,25 @@ the DOCS.0 audit discoverable without creating another top-level hierarchy.
   residual follow-ups, and same-commit release documentation verification.
   Epic [#944](https://github.com/o3kio/o3k/issues/944) closure is proposed for
   maintainer/epic review after protected checks; it is not closed by this
-  documentation change, and the linked residual follow-up issues
-  [#1404](https://github.com/o3kio/o3k/issues/1404) (D8) and
-  [#1402](https://github.com/o3kio/o3k/issues/1402) (D9) remain open; the
-  [#1403](https://github.com/o3kio/o3k/issues/1403) (D12) evidence boundary
-  follow-up is resolved by [`docs/evidence/README.md`](../evidence/README.md),
-  including LLM-export and static-site raw-evidence exclusions, and issue #1403
-  remains open for review/closure.
+  documentation change, and the linked residual specification follow-up issue
+  [#1404](https://github.com/o3kio/o3k/issues/1404) (D8) remains open. D9 is
+  resolved by issue [#1402](https://github.com/o3kio/o3k/issues/1402) with
+  metadata-only ADR reconciliation and reciprocal fail-closed validation; D12
+  is resolved by the [#1403](https://github.com/o3kio/o3k/issues/1403) evidence
+  boundary follow-up recorded in
+  [`docs/evidence/README.md`](../evidence/README.md), including LLM-export and
+  static-site raw-evidence exclusions. Issues #1402 and #1403 remain open for
+  review/closure.
 - **Base:** DOCS.0 baseline `dea18048` had 506 Markdown files repo-wide and 474
   under `docs/` (the original #1360 snapshot at `9e512f2a` had 503/471). The
   final DOCS.6 refresh measured **528 Markdown files repo-wide and 496 under
   `docs/`** on the converged source tree, including the archive relocation of
   the roadmap-reset plan. The #1403 D12 follow-up adds
-  `docs/evidence/README.md`, so the current tree has **529 Markdown files
-  repo-wide and 497 under `docs/`**. The historical baseline observations
-  remain in the audit with their DOCS.6 dispositions.
+  `docs/evidence/README.md` and the #433 acceptance audit adds
+  `docs/architecture/433-release-claim-acceptance-audit.md`, so the current
+  tree has **530 Markdown files repo-wide and 498 under `docs/`**. The
+  historical baseline observations remain in the audit with their DOCS.6
+  dispositions.
 - **Already delivered by #1360 (do not duplicate):**
   - historical relocation and provenance index in
     [`docs/archive/README.md`](../archive/README.md);
@@ -78,14 +82,13 @@ the DOCS.0 audit discoverable without creating another top-level hierarchy.
   The reviewed projection is committed under `docs/generated/` and regenerated
   after metadata or allowlist changes with
   `python3 scripts/docs/generate-exports.py --output-dir docs/generated`, then
-  verified with `python3 scripts/docs/generate-exports.py --check`. Residual
-  specification/ADR metadata follow-ups are recorded in the
+  verified with `python3 scripts/docs/generate-exports.py --check`. The
+  residual specification metadata follow-up is recorded in the
   [DOCS.6 audit](audit.md#docs6-convergence-and-acceptance) and tracked by
-  linked issues [#1404](https://github.com/o3kio/o3k/issues/1404) (D8) and
-  [#1402](https://github.com/o3kio/o3k/issues/1402) (D9). The D12 evidence
-  boundary follow-up is recorded in
+  linked issue [#1404](https://github.com/o3kio/o3k/issues/1404) (D8). D9 is
+  resolved by [#1402](https://github.com/o3kio/o3k/issues/1402), and the D12
+  evidence boundary follow-up is recorded in
   [`docs/evidence/README.md`](../evidence/README.md), with raw evidence
-  excluded from LLM exports and the static docs site; issue
-  [#1403](https://github.com/o3kio/o3k/issues/1403) remains open for
-  review/closure. The historical DOCS.0 scope bullets above are not current
-  absence claims.
+  excluded from LLM exports and the static docs site; issues #1402 and #1403
+  remain open for review/closure. The historical DOCS.0 scope bullets above
+  are not current absence claims.
