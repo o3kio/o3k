@@ -1,11 +1,11 @@
 # ADR-0170 — Namespaced Routed Edge Fabric for P11
 
-Status: Accepted
+Status: Superseded
 Date: 2026-08-19
 Decision-accepted: explicit acceptance by the task requester, 2026-08-19
 Human-approval: task requester, explicit acceptance recorded in task instruction, 2026-08-19
 Supersedes: none
-Superseded-by: none
+Superseded-by: ADR-0171
 Affected-services: network, compute, placement, scheduler, storage, kernel, edge, governance
 
 Related issue: [#701](https://github.com/o3kio/o3k/issues/701)

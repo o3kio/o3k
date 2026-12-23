@@ -194,17 +194,19 @@ governed claim state.
   and tracked by issue [#1404](https://github.com/o3kio/o3k/issues/1404) and
   the [DOCS.6 audit](documentation/audit.md#docs6-convergence-and-acceptance)
   (D8); it is not silently resolved here and requires the owning spec review.
-- **ADR predecessor metadata (D9):** the [ADR index](adr/README.md) mirrors
-  declared metadata, while ADR-0170's declared `Superseded-by: none` still
-  differs from ADR-0171's historical `Supersedes: ADR-0170` relation. The
-  index validator now rejects contradictory bullet annotations and table status
-  cells across separators, checking every named supersession target and
-  qualifier/hyphenated forms; correcting accepted ADR metadata
-  remains a separate ADR-governance follow-up owned by
-  [@senolcolak](https://github.com/senolcolak) and tracked by issue
-  [#1402](https://github.com/o3kio/o3k/issues/1402) and the
-  [DOCS.6 audit](documentation/audit.md#docs6-convergence-and-acceptance) (D9),
-  without rewriting accepted decision history.
+- **ADR predecessor metadata (D9):** resolved by issue
+  [#1402](https://github.com/o3kio/o3k/issues/1402). The
+  [ADR index](adr/README.md) mirrors declared metadata; ADR-0170 now declares
+  `Status: Superseded` / `Superseded-by: ADR-0171`, matching ADR-0171's
+  `Supersedes: ADR-0170`, and the
+  [DOCS.6 audit](documentation/audit.md#docs6-convergence-and-acceptance)
+  records the disposition. `scripts/validate-adr-index.py` fails closed on
+  reciprocal metadata/index supersession contradictions, negated or
+  meaningless status/relation wording, unrecognized or negated partial-scope
+  qualifiers, conflicting qualified partial-supersession scopes, and
+  contradictory alternate relation verbs, with regression coverage in
+  `tests/adr-governance.sh`.
+  Accepted ADR decision history was not rewritten.
 - **Evidence collection boundary (D12):** resolved by the issue
   [#1403](https://github.com/o3kio/o3k/issues/1403) follow-up for
   [@senolcolak](https://github.com/senolcolak). The
