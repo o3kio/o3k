@@ -32,8 +32,11 @@ Python standard library. It checks:
   AGENTS.md/NORMATIVE_SOURCES.md; prompt directory pages are labeled
   process/implementation inputs excluding LLM export and link both canonical
   pointers; no prompt body HTML page or offline search-index location is
-  published; the repository map and maintainability README expose required
-  discoverability links; home/journey/concept/page content assertions are
+  published; no raw evidence page/artifact or offline search-index location
+  under docs/evidence/ is published except the boundary README landing page
+  (docs/evidence/index.html and docs/evidence/); the repository map and
+  maintainability README expose required discoverability links;
+  home/journey/concept/page content assertions are
   scoped to the built `<article>` element and table cells, so global theme
   navigation or sibling content cannot satisfy them;
 - generated DOCS.5 exports, when present at the site root, are validated
@@ -51,6 +54,7 @@ import argparse
 import dataclasses
 import html.parser
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -335,6 +339,16 @@ PROMPT_LANDING_SEARCH_BASES = {
     "docs/prompts/p14/",
     "docs/prompts/p15/",
 }
+EVIDENCE_ROOT = "docs/evidence"
+EVIDENCE_LANDING_PAGE = "docs/evidence/index.html"
+EVIDENCE_LANDING_SEARCH_BASE = "docs/evidence/"
+
+
+def is_evidence_search_location(location: str) -> bool:
+    base_location = location.split("#", 1)[0]
+    return base_location == EVIDENCE_ROOT or base_location.startswith(
+        EVIDENCE_ROOT + "/"
+    )
 AGENT_REQUIRED_TARGETS = {
     "AGENTS/index.html",
     "docs/NORMATIVE_SOURCES/index.html",
@@ -1982,20 +1996,76 @@ def collect_errors(
                             "entry missing string location"
                         )
                         continue
-                    if not location.startswith("docs/prompts/"):
-                        continue
                     base_location = location.split("#", 1)[0]
-                    if base_location not in PROMPT_LANDING_SEARCH_BASES:
-                        errors.append(
-                            "offline search index exposes prompt body location: "
-                            + location
-                        )
+                    if location.startswith("docs/prompts/"):
+                        if base_location not in PROMPT_LANDING_SEARCH_BASES:
+                            errors.append(
+                                "offline search index exposes prompt body location: "
+                                + location
+                            )
+                    elif is_evidence_search_location(location):
+                        if base_location != EVIDENCE_LANDING_SEARCH_BASE:
+                            errors.append(
+                                "offline search index exposes evidence location: "
+                                + location
+                            )
     for rel in sorted(pages_by_rel):
         if not rel.startswith("docs/prompts/"):
             continue
         if rel in PROMPT_DIRECTORY_TARGETS:
             continue
         errors.append(f"unexpected prompt body page published: {rel}")
+    evidence_dir = site_root / EVIDENCE_ROOT
+    if evidence_dir.is_symlink():
+        errors.append(
+            "unexpected evidence symlink published: " + EVIDENCE_ROOT
+        )
+    elif evidence_dir.exists():
+        if not evidence_dir.is_dir():
+            errors.append(
+                "unexpected evidence path published: " + EVIDENCE_ROOT
+            )
+        else:
+            pending_dirs = [evidence_dir]
+            evidence_paths: list[pathlib.Path] = []
+            while pending_dirs:
+                current = pending_dirs.pop()
+                try:
+                    with os.scandir(current) as entries:
+                        for entry in entries:
+                            path = pathlib.Path(entry.path)
+                            evidence_paths.append(path)
+                            if path.is_symlink():
+                                continue
+                            if entry.is_dir(follow_symlinks=False):
+                                pending_dirs.append(path)
+                except OSError as error:
+                    errors.append(
+                        "cannot scan published evidence path "
+                        f"{current.relative_to(site_root).as_posix()}: {error}"
+                    )
+            for path in sorted(
+                evidence_paths,
+                key=lambda item: item.relative_to(site_root).as_posix(),
+            ):
+                rel = path.relative_to(site_root).as_posix()
+                if path.is_symlink():
+                    errors.append(
+                        f"unexpected evidence symlink published: {rel}"
+                    )
+                    continue
+                if path.is_dir():
+                    continue
+                if rel == EVIDENCE_LANDING_PAGE and path.is_file():
+                    continue
+                if rel.endswith(".html"):
+                    errors.append(
+                        f"unexpected evidence page published: {rel}"
+                    )
+                else:
+                    errors.append(
+                        f"unexpected evidence artifact published: {rel}"
+                    )
 
     for page in pages:
         for link in page.links:
@@ -2582,7 +2652,8 @@ def write_fixture(root: pathlib.Path) -> None:
     search_dir = root / "search"
     search_dir.mkdir(parents=True, exist_ok=True)
     (search_dir / "search_index.json").write_text(
-        '{"config":{},"docs":[],"index":{}}\n', encoding="utf-8"
+        '{"config":{},"docs":[{"location":"docs/evidence/","title":"Evidence boundary","text":"historical evidence boundary"}],"index":{}}\n',
+        encoding="utf-8",
     )
 
     journey_pages = {
@@ -2832,6 +2903,7 @@ def write_fixture(root: pathlib.Path) -> None:
         "docs/maintainability/governance/index.html": "Governance",
         "docs/decisions/index.html": "Governed decisions",
         "docs/documentation/site/index.html": "Site scaffold and checks",
+        "docs/evidence/index.html": "Evidence records boundary",
         "contracts/execution-boundaries/index.html": "Execution boundaries",
         "contracts/controller-protocol-v1/index.html": "Controller protocol",
         "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel/index.html": "ADR-0165",
@@ -3802,6 +3874,47 @@ def run_self_test() -> int:
                 encoding="utf-8",
             ),
             "offline search index exposes prompt body location: docs/prompts/p14/P14_0_ARCHITECTURE/",
+        )
+        assert_mutation_fails(
+            "published-evidence-page",
+            lambda root: (
+                (root / "docs/evidence/ISSUE_RAW").mkdir(parents=True),
+                shutil.copyfile(
+                    root / "docs/evidence/index.html",
+                    root / "docs/evidence/ISSUE_RAW/index.html",
+                ),
+            ),
+            "unexpected evidence page published: docs/evidence/ISSUE_RAW/index.html",
+        )
+        assert_mutation_fails(
+            "published-evidence-artifact",
+            lambda root: (root / "docs/evidence" / "seeded-raw.log").write_text(
+                "seeded raw evidence\n", encoding="utf-8"
+            ),
+            "unexpected evidence artifact published: docs/evidence/seeded-raw.log",
+        )
+        def seed_evidence_symlink_directory(root: pathlib.Path) -> None:
+            outside = root.parent / "seeded-evidence-outside"
+            outside.mkdir(parents=True, exist_ok=True)
+            (outside / "raw.log").write_text(
+                "seeded raw evidence\n", encoding="utf-8"
+            )
+            (root / "docs/evidence/raw").symlink_to(
+                outside, target_is_directory=True
+            )
+
+        assert_mutation_fails(
+            "published-evidence-symlink-directory",
+            seed_evidence_symlink_directory,
+            "unexpected evidence symlink published: docs/evidence/raw",
+        )
+        assert_mutation_fails(
+            "search-index-evidence-location",
+            lambda root: (root / "search" / "search_index.json").write_text(
+                '{"config":{},"docs":[{"location":"docs/evidence/ISSUE_RAW/","title":"raw","text":"raw"}],"index":{}}\n',
+                encoding="utf-8",
+            ),
+            "offline search index exposes evidence location: docs/evidence/ISSUE_RAW/",
         )
         assert_mutation_fails(
             "invalid-search-index-json",

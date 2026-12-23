@@ -132,14 +132,18 @@ governed claim state.
 ## Release, evidence, and historical records
 
 - [Release notes](releases/) — preserved per-release records and limitations.
-- [Evidence records](evidence/) — preserved issue/host/qualification evidence;
-  committed evidence does not by itself prove current candidate claims. This is
-  an unindexed historical observation collection, not current claim authority;
-  raw evidence is excluded from LLM exports. An exhaustive evidence index
-  remains a bounded documentation follow-up tracked by issue
-  [#1403](https://github.com/o3kio/o3k/issues/1403) (owner: @senolcolak) and
+- [Evidence records](evidence/README.md) — preserved collection of
+  non-authoritative observations, plans, and reviews. Committed evidence does
+  not by itself prove current candidate, qualification, release, or support
+  claims and is not current claim authority. The
+  [evidence boundary note](evidence/README.md) records scope, run-binding
+  provenance where recorded, active-plan/review distinctions, exclusions, and
+  discovery guidance (no exhaustive index). Raw evidence is excluded from LLM
+  exports, and the static docs site publishes only the boundary landing page
+  (no raw evidence pages, assets, or search entries). The D12 decision is
   recorded in the
-  [DOCS.6 audit](documentation/audit.md#docs6-convergence-and-acceptance) (D12).
+  [DOCS.6 audit](documentation/audit.md#docs6-convergence-and-acceptance) and
+  tracked by issue [#1403](https://github.com/o3kio/o3k/issues/1403).
 - [Human review schema](human-review-schema.md) and
   [release evidence schema](release-evidence-schema.md) — governance schemas
   consumed by repository checks.
@@ -201,14 +205,18 @@ governed claim state.
   [#1402](https://github.com/o3kio/o3k/issues/1402) and the
   [DOCS.6 audit](documentation/audit.md#docs6-convergence-and-acceptance) (D9),
   without rewriting accepted decision history.
-- **Evidence collection index (D12):** [`docs/evidence/`](evidence/) remains a
-  preserved, unindexed historical observation collection rather than current
-  claim authority. An exhaustive evidence index and boundary record remain an
-  explicit bounded documentation follow-up owned by
-  [@senolcolak](https://github.com/senolcolak) and tracked by issue
-  [#1403](https://github.com/o3kio/o3k/issues/1403) and the
-  [DOCS.6 audit](documentation/audit.md#docs6-convergence-and-acceptance) (D12);
-  no raw evidence is added to LLM exports.
+- **Evidence collection boundary (D12):** resolved by the issue
+  [#1403](https://github.com/o3kio/o3k/issues/1403) follow-up for
+  [@senolcolak](https://github.com/senolcolak). The
+  [evidence boundary note](evidence/README.md) keeps
+  [`docs/evidence/`](evidence/README.md) a preserved non-authoritative
+  observation/plan/review collection rather than current claim authority, makes
+  no exhaustive-index claim, and records run-binding provenance where
+  recorded, active-plan/review distinctions, generated LLM-export exclusion,
+  and static-site raw-evidence exclusion (only the boundary landing page is
+  published; raw evidence pages/assets/search entries are excluded). Recorded
+  in the [DOCS.6 audit](documentation/audit.md#docs6-convergence-and-acceptance)
+  (D12); issue #1403 remains open for review/closure.
 - **Claim reconciliation:** `docs/status/current-state.yaml` records
   `claim_reconciliation.status: not-executed`; mechanical claim cross-check
   remains owned by issue [#433](https://github.com/o3kio/o3k/issues/433). No
