@@ -9,6 +9,9 @@ bash "${repo_root}/tests/architecture-boundaries.sh"
 echo "Running primary ADR governance and normative drift validator..."
 python3 "${repo_root}/scripts/validate-adr-index.py" --root "${repo_root}"
 
+echo "Running specification index metadata validator..."
+python3 "${repo_root}/scripts/validate-spec-index.py" --root "${repo_root}"
+
 echo "Running current release maturity claim regression check..."
 bash "${repo_root}/tests/release-claims.sh"
 
@@ -5334,5 +5337,789 @@ fi
 
 # Restore the pristine fixture and prove the complete suite leaves it valid.
 expect_validator_accept "the restored governance fixture"
+
+# --- Specification index metadata validator positive/negative fixtures -------
+spec_temp_dir="${temp_dir}/spec-index-fixture"
+spec_index="${spec_temp_dir}/docs/specs/index.md"
+
+spec_write_standard_fixture() {
+    rm -rf "${spec_temp_dir}"
+    mkdir -p "${spec_temp_dir}/docs/specs"
+    cat <<'EOF' > "${spec_temp_dir}/docs/specs/SPEC-0001-alpha.md"
+# SPEC-0001 — Alpha
+
+Status: Accepted
+EOF
+    cat <<'EOF' > "${spec_index}"
+# Specification collection index
+
+## Specifications
+
+| Specification | Title | Declared `Status:` in source |
+|---|---|---|
+| [SPEC-0001-alpha.md](SPEC-0001-alpha.md) | SPEC-0001 — Alpha | Accepted |
+EOF
+}
+
+spec_write_exception_fixture() {
+    rm -rf "${spec_temp_dir}"
+    mkdir -p "${spec_temp_dir}/docs/specs"
+    cat <<'EOF' > "${spec_temp_dir}/docs/specs/SPEC-0040-native-resource-action-schemas.md"
+# SPEC-0040 — Native resource and action schemas
+
+No declared status metadata.
+EOF
+    cat <<'EOF' > "${spec_temp_dir}/docs/specs/SPEC-0043-native-quota-v1.md"
+# SPEC-0043 — Native quota contract v1
+
+No declared status metadata.
+EOF
+    cat <<'EOF' > "${spec_index}"
+# Specification collection index
+
+## Specifications
+
+| Specification | Title | Declared `Status:` in source |
+|---|---|---|
+| [SPEC-0040-native-resource-action-schemas.md](SPEC-0040-native-resource-action-schemas.md) | SPEC-0040 — Native resource and action schemas | Not declared — bounded metadata follow-up (see note below) |
+| [SPEC-0043-native-quota-v1.md](SPEC-0043-native-quota-v1.md) | SPEC-0043 — Native quota contract v1 | Not declared — bounded metadata follow-up (see note below) |
+
+## Known metadata follow-ups
+
+- **Missing declared status (no acceptance inferred):** `SPEC-0040` and
+  `SPEC-0043` have no `Status:` field and their status is not declared.
+  Tracked by issue [#1404](https://github.com/o3kio/o3k/issues/1404).
+EOF
+}
+
+expect_spec_validator_accept() {
+    local description="$1"
+    local output
+    if ! output=$(python3 "${repo_root}/scripts/validate-spec-index.py" --root "${spec_temp_dir}" 2>&1); then
+        echo "ERROR: Spec index validator rejected ${description}: ${output}" >&2
+        exit 1
+    fi
+}
+
+expect_spec_validator_reject() {
+    local description="$1"
+    local expected="$2"
+    local output
+    if output=$(python3 "${repo_root}/scripts/validate-spec-index.py" --root "${spec_temp_dir}" 2>&1); then
+        echo "ERROR: Spec index validator accepted ${description}" >&2
+        exit 1
+    fi
+    case "${output}" in
+        *"${expected}"*) ;;
+        *)
+            echo "ERROR: Spec index validator rejected ${description} for the wrong reason." >&2
+            echo "  expected error substring: ${expected}" >&2
+            echo "  actual output: ${output}" >&2
+            exit 1
+            ;;
+    esac
+}
+
+spec_write_exception_with_extra_note() {
+    local extra="$1"
+    spec_write_exception_fixture
+    python3 - "${spec_index}" "${extra}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+extra = sys.argv[2]
+old = "Tracked by issue [#1404](https://github.com/o3kio/o3k/issues/1404)."
+assert old in s
+p.write_text(s.replace(old, old + "\n  " + extra, 1))
+PY
+}
+
+# Positive fixture passes.
+spec_write_standard_fixture
+expect_spec_validator_accept "valid specification index fixture"
+
+# Multi-line Status continuation lines flatten with single spaces to match the index.
+cat <<'EOF' > "${spec_temp_dir}/docs/specs/SPEC-0001-alpha.md"
+# SPEC-0001 — Alpha
+
+Status: Accepted contract;
+with a continued declaration
+Version: 1
+EOF
+cat <<'EOF' > "${spec_index}"
+# Specification collection index
+
+## Specifications
+
+| Specification | Title | Declared `Status:` in source |
+|---|---|---|
+| [SPEC-0001-alpha.md](SPEC-0001-alpha.md) | SPEC-0001 — Alpha | Accepted contract; with a continued declaration |
+EOF
+expect_spec_validator_accept "flattened multi-line Status fixture"
+
+# Bold, indented, prose, and body-heading Status mentions are not metadata.
+cat <<'EOF' > "${spec_temp_dir}/docs/specs/SPEC-0001-alpha.md"
+# SPEC-0001 — Alpha
+
+Status: Accepted
+
+**Status:** Draft
+  Status: Draft
+Status is mentioned in prose without declaring metadata.
+
+## Notes
+
+Status: Draft
+
+```text
+Status: Draft
+```
+
+<!--
+Status: Draft
+-->
+EOF
+cat <<'EOF' > "${spec_index}"
+# Specification collection index
+
+## Specifications
+
+| Specification | Title | Declared `Status:` in source |
+|---|---|---|
+| [SPEC-0001-alpha.md](SPEC-0001-alpha.md) | SPEC-0001 — Alpha | Accepted |
+EOF
+expect_spec_validator_accept "non-canonical Status mentions ignored"
+
+# A fake Status inside a fenced code block is not canonical metadata.
+spec_write_standard_fixture
+cat <<'EOF' > "${spec_temp_dir}/docs/specs/SPEC-0001-alpha.md"
+# SPEC-0001 — Alpha
+
+```text
+Status: Accepted
+```
+EOF
+expect_spec_validator_reject \
+    "fenced code Status is not metadata" \
+    "missing canonical column-0 \`Status:\` metadata header"
+
+# A fake Status inside an HTML comment is not canonical metadata.
+spec_write_standard_fixture
+cat <<'EOF' > "${spec_temp_dir}/docs/specs/SPEC-0001-alpha.md"
+# SPEC-0001 — Alpha
+
+<!--
+Status: Accepted
+-->
+EOF
+expect_spec_validator_reject \
+    "HTML comment Status is not metadata" \
+    "missing canonical column-0 \`Status:\` metadata header"
+
+# A fake Status after column-0 prose before the first heading is not metadata.
+spec_write_standard_fixture
+cat <<'EOF' > "${spec_temp_dir}/docs/specs/SPEC-0001-alpha.md"
+# SPEC-0001 — Alpha
+
+This is column-0 prose before any metadata:
+Status: Accepted
+EOF
+expect_spec_validator_reject \
+    "column-0 prose Status is not metadata" \
+    "missing canonical column-0 \`Status:\` metadata header"
+
+# Status metadata after a leading HTML comment is outside the bounded header.
+spec_write_standard_fixture
+cat <<'EOF' > "${spec_temp_dir}/docs/specs/SPEC-0001-alpha.md"
+# SPEC-0001 — Alpha
+
+<!-- leading note -->
+Status: Accepted
+EOF
+expect_spec_validator_reject \
+    "Status after leading HTML comment" \
+    "missing canonical column-0 \`Status:\` metadata header"
+
+# Status metadata after a leading fenced block is outside the bounded header.
+spec_write_standard_fixture
+cat <<'EOF' > "${spec_temp_dir}/docs/specs/SPEC-0001-alpha.md"
+# SPEC-0001 — Alpha
+
+```text
+leading
+```
+
+Status: Accepted
+EOF
+expect_spec_validator_reject \
+    "Status after leading fence" \
+    "missing canonical column-0 \`Status:\` metadata header"
+
+# Fenced-code closing text cannot leak into flattened Status metadata.
+spec_write_standard_fixture
+cat <<'EOF' > "${spec_temp_dir}/docs/specs/SPEC-0001-alpha.md"
+# SPEC-0001 — Alpha
+
+Status: Accepted
+```
+EOF
+expect_spec_validator_reject \
+    "fence marker in Status continuation" \
+    "ambiguous Status metadata"
+
+# HTML-comment closing text cannot leak into flattened Status metadata.
+spec_write_standard_fixture
+cat <<'EOF' > "${spec_temp_dir}/docs/specs/SPEC-0001-alpha.md"
+# SPEC-0001 — Alpha
+
+Status: Accepted
+-->
+EOF
+expect_spec_validator_reject \
+    "comment marker in Status continuation" \
+    "ambiguous Status metadata"
+
+# Missing Status on a non-allowlisted spec is rejected.
+spec_write_standard_fixture
+python3 - "${spec_temp_dir}/docs/specs/SPEC-0001-alpha.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "Status: Accepted\n"
+assert old in s
+p.write_text(s.replace(old, "", 1))
+PY
+expect_spec_validator_reject \
+    "missing Status on non-allowlisted spec" \
+    "missing canonical column-0 \`Status:\` metadata header"
+
+# Empty Status metadata is rejected.
+spec_write_standard_fixture
+python3 - "${spec_temp_dir}/docs/specs/SPEC-0001-alpha.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+assert "Status: Accepted" in s
+p.write_text(s.replace("Status: Accepted", "Status:   ", 1))
+PY
+expect_spec_validator_reject "empty Status metadata" "empty Status metadata"
+
+# Malformed Status metadata is rejected.
+spec_write_standard_fixture
+python3 - "${spec_temp_dir}/docs/specs/SPEC-0001-alpha.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+assert "Status: Accepted" in s
+p.write_text(s.replace("Status: Accepted", "Status : Accepted", 1))
+PY
+expect_spec_validator_reject "malformed Status metadata" "malformed Status metadata"
+
+# Malformed Status metadata is rejected even alongside a canonical header.
+spec_write_standard_fixture
+python3 - "${spec_temp_dir}/docs/specs/SPEC-0001-alpha.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+assert "Status: Accepted" in s
+p.write_text(s.replace("Status: Accepted", "Status: Accepted\nstatus: Draft", 1))
+PY
+expect_spec_validator_reject \
+    "malformed Status metadata alongside canonical header" \
+    "malformed Status metadata"
+
+# Duplicate canonical Status metadata is rejected.
+spec_write_standard_fixture
+python3 - "${spec_temp_dir}/docs/specs/SPEC-0001-alpha.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+assert "Status: Accepted" in s
+p.write_text(s.replace("Status: Accepted", "Status: Accepted\nStatus: Draft", 1))
+PY
+expect_spec_validator_reject \
+    "duplicate canonical Status metadata" \
+    "multiple canonical column-0 \`Status:\` metadata headers"
+
+# Index/source status mismatch is rejected.
+spec_write_standard_fixture
+python3 - "${spec_index}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| SPEC-0001 — Alpha | Accepted |"
+assert old in s
+p.write_text(s.replace(old, "| SPEC-0001 — Alpha | Proposed |", 1))
+PY
+expect_spec_validator_reject "index/source status mismatch" "source Status is 'Accepted'"
+
+# Stale exception cell for a spec that now declares Status is rejected.
+spec_write_exception_fixture
+python3 - "${spec_temp_dir}/docs/specs/SPEC-0040-native-resource-action-schemas.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+p.write_text(s.replace("No declared status metadata.", "Status: Accepted\n", 1))
+PY
+expect_spec_validator_reject \
+    "stale Not declared exception cell for spec with Status" \
+    "stale exception status cell"
+
+# Alias filenames with an allowlisted numeric prefix are not exception-eligible.
+spec_write_exception_fixture
+python3 - "${spec_temp_dir}" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+specs = root / "docs/specs"
+original = specs / "SPEC-0040-native-resource-action-schemas.md"
+alias = specs / "SPEC-0040-alias.md"
+original.rename(alias)
+index = specs / "index.md"
+text = index.read_text()
+old_link = "[SPEC-0040-native-resource-action-schemas.md](SPEC-0040-native-resource-action-schemas.md)"
+new_link = "[SPEC-0040-alias.md](SPEC-0040-alias.md)"
+assert old_link in text
+index.write_text(text.replace(old_link, new_link, 1))
+PY
+expect_spec_validator_reject \
+    "allowlisted numeric prefix alias filename" \
+    "missing canonical column-0 \`Status:\` metadata header"
+
+# Unindexed spec source file is rejected.
+spec_write_standard_fixture
+cat <<'EOF' > "${spec_temp_dir}/docs/specs/SPEC-0002-extra.md"
+# SPEC-0002 — Extra
+
+Status: Proposed
+EOF
+expect_spec_validator_reject "unindexed spec source file" "is not indexed"
+
+# Index row referencing a missing spec file is rejected.
+spec_write_standard_fixture
+cat <<'EOF' >> "${spec_index}"
+| [SPEC-0002-missing.md](SPEC-0002-missing.md) | SPEC-0002 — Missing | Proposed |
+EOF
+expect_spec_validator_reject \
+    "index row referencing missing spec file" \
+    "references missing or non-regular spec source"
+
+# Duplicate index row/file is rejected.
+spec_write_standard_fixture
+cat <<'EOF' >> "${spec_index}"
+| [SPEC-0001-alpha.md](SPEC-0001-alpha.md) | SPEC-0001 — Alpha | Accepted |
+EOF
+expect_spec_validator_reject "duplicate index row" "duplicate row for SPEC-0001-alpha.md"
+
+# Duplicate numeric SPEC IDs across different filenames are rejected.
+spec_write_standard_fixture
+cat <<'EOF' > "${spec_temp_dir}/docs/specs/SPEC-0001-beta.md"
+# SPEC-0001 — Beta
+
+Status: Proposed
+EOF
+cat <<'EOF' >> "${spec_index}"
+| [SPEC-0001-beta.md](SPEC-0001-beta.md) | SPEC-0001 — Beta | Proposed |
+EOF
+expect_spec_validator_reject \
+    "duplicate numeric SPEC ID" \
+    "duplicate numeric SPEC ID 1"
+
+# Unexpected lowercase Markdown files under docs/specs fail closed.
+spec_write_standard_fixture
+cat <<'EOF' > "${spec_temp_dir}/docs/specs/spec-0099-hidden.md"
+# SPEC-0099 — Hidden
+
+Status: Draft
+EOF
+expect_spec_validator_reject \
+    "lowercase hidden Markdown file" \
+    "unexpected Markdown filename"
+
+# Unexpected root-level non-spec Markdown files fail closed.
+spec_write_standard_fixture
+cat <<'EOF' > "${spec_temp_dir}/docs/specs/README.md"
+# Unexpected collection readme
+EOF
+expect_spec_validator_reject \
+    "unexpected root non-spec Markdown file" \
+    "unexpected Markdown filename"
+
+# Unexpected nested Markdown files under docs/specs fail closed.
+spec_write_standard_fixture
+mkdir -p "${spec_temp_dir}/docs/specs/nested"
+cat <<'EOF' > "${spec_temp_dir}/docs/specs/nested/README.md"
+# Hidden nested notes
+EOF
+expect_spec_validator_reject \
+    "nested Markdown file under docs/specs" \
+    "unexpected Markdown file outside docs/specs root"
+
+# A directory named like Markdown fails closed instead of being traversed.
+spec_write_standard_fixture
+mkdir -p "${spec_temp_dir}/docs/specs/notes.md"
+expect_spec_validator_reject \
+    "Markdown-named directory under docs/specs" \
+    "must be a regular file, not a directory"
+
+# Unexpected non-Markdown symlink directories under docs/specs fail closed.
+spec_write_standard_fixture
+mkdir -p "${spec_temp_dir}/symlink-target"
+ln -s ../../symlink-target "${spec_temp_dir}/docs/specs/linkdir"
+expect_spec_validator_reject \
+    "non-Markdown symlink directory under docs/specs" \
+    "symlink entries are not allowed"
+
+# Unexpected non-Markdown symlink files under docs/specs fail closed.
+spec_write_standard_fixture
+ln -s missing-target.txt "${spec_temp_dir}/docs/specs/notes.txt"
+expect_spec_validator_reject \
+    "non-Markdown symlink file under docs/specs" \
+    "symlink entries are not allowed"
+
+# Known non-spec Markdown files under docs/specs remain allowed.
+spec_write_standard_fixture
+cat <<'EOF' > "${spec_temp_dir}/docs/specs/TESTLAB_API_BASELINE.md"
+# TestLab API baseline
+EOF
+expect_spec_validator_accept "allowed non-spec Markdown file"
+
+# Index/source title mismatch is rejected.
+spec_write_standard_fixture
+python3 - "${spec_index}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| SPEC-0001 — Alpha | Accepted |"
+assert old in s
+p.write_text(s.replace(old, "| SPEC-0001 — Different | Accepted |", 1))
+PY
+expect_spec_validator_reject "index/source title mismatch" "source H1 title is"
+
+# Malformed row cell count is rejected.
+spec_write_standard_fixture
+python3 - "${spec_index}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| [SPEC-0001-alpha.md](SPEC-0001-alpha.md) | SPEC-0001 — Alpha | Accepted |"
+assert old in s
+p.write_text(s.replace(old, "| [SPEC-0001-alpha.md](SPEC-0001-alpha.md) | SPEC-0001 — Alpha |", 1))
+PY
+expect_spec_validator_reject "malformed table row cell count" "expected 3 cells"
+
+# Malformed/non-local spec link targets are rejected.
+for bad_spec_cell in \
+    "[SPEC-0001-alpha.md](https://example.com/SPEC-0001-alpha.md)" \
+    "[SPEC-0001-alpha.md](../SPEC-0001-alpha.md)" \
+    "[SPEC-0001-alpha.md](SPEC-0001-alpha.md) extra"; do
+    spec_write_standard_fixture
+    python3 - "${spec_index}" "${bad_spec_cell}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "[SPEC-0001-alpha.md](SPEC-0001-alpha.md)"
+assert old in s
+p.write_text(s.replace(old, sys.argv[2], 1))
+PY
+    expect_spec_validator_reject \
+        "malformed SPEC link cell: ${bad_spec_cell}" \
+        "specification cell must be exactly one SPEC link"
+done
+
+# Positive documented exception fixture with SPEC-0040/SPEC-0043 and #1404 passes.
+spec_write_exception_fixture
+expect_spec_validator_accept "documented SPEC-0040/SPEC-0043 exception fixture"
+
+# A stale exception note fails after both allowlisted specs declare Status.
+spec_write_exception_fixture
+python3 - "${spec_temp_dir}" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+specs = root / "docs/specs"
+for name in (
+    "SPEC-0040-native-resource-action-schemas.md",
+    "SPEC-0043-native-quota-v1.md",
+):
+    path = specs / name
+    text = path.read_text()
+    old = "No declared status metadata."
+    assert old in text
+    path.write_text(text.replace(old, "Status: Accepted", 1))
+index = specs / "index.md"
+text = index.read_text()
+old_cell = "Not declared — bounded metadata follow-up (see note below)"
+assert text.count(old_cell) == 2
+index.write_text(text.replace(old_cell, "Accepted"))
+PY
+expect_spec_validator_reject \
+    "stale exception note after both specs declare Status" \
+    "stale \`## Known metadata follow-ups\` note claims SPEC-0040 status is not declared"
+
+# A resolved follow-up note passes once both allowlisted specs declare Status
+# and the index rows agree with those declarations.
+spec_write_exception_fixture
+python3 - "${spec_temp_dir}" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+specs = root / "docs/specs"
+for name in (
+    "SPEC-0040-native-resource-action-schemas.md",
+    "SPEC-0043-native-quota-v1.md",
+):
+    path = specs / name
+    text = path.read_text()
+    old = "No declared status metadata."
+    assert old in text
+    path.write_text(text.replace(old, "Status: Accepted", 1))
+index = specs / "index.md"
+text = index.read_text()
+old_cell = "Not declared — bounded metadata follow-up (see note below)"
+assert text.count(old_cell) == 2
+text = text.replace(old_cell, "Accepted")
+old_note = text[text.index("## Known metadata follow-ups"):]
+assert "have no `Status:` field" in old_note
+new_note = (
+    "## Known metadata follow-ups\n\n"
+    "- **Resolved exception:** `SPEC-0040` and `SPEC-0043` now declare\n"
+    "  `Status:` metadata. Tracked by issue "
+    "[#1404](https://github.com/o3kio/o3k/issues/1404).\n"
+)
+index.write_text(text.replace(old_note, new_note, 1))
+PY
+expect_spec_validator_accept \
+    "resolved exception follow-up note after both specs declare Status"
+
+# Each allowlisted spec ID must have its own tied not-declared claim.
+spec_write_exception_fixture
+python3 - "${spec_index}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = (
+    "`SPEC-0040` and\n"
+    "  `SPEC-0043` have no `Status:` field and their status is not declared.\n"
+    "  Tracked by issue [#1404](https://github.com/o3kio/o3k/issues/1404)."
+)
+new = (
+    "`SPEC-0040` has no `Status:` field and its status is not declared.\n"
+    "  `SPEC-0043` is tracked by issue "
+    "[#1404](https://github.com/o3kio/o3k/issues/1404)."
+)
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+expect_spec_validator_reject \
+    "exception note missing tied SPEC-0043 not-declared claim" \
+    "must tie a not-declared status claim to SPEC-0043"
+
+# A not-declared claim for one allowlisted ID cannot satisfy the other ID.
+spec_write_exception_fixture
+python3 - "${spec_index}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = (
+    "`SPEC-0040` and\n"
+    "  `SPEC-0043` have no `Status:` field and their status is not declared.\n"
+    "  Tracked by issue [#1404](https://github.com/o3kio/o3k/issues/1404)."
+)
+new = (
+    "`SPEC-0040` is listed, and\n"
+    "  `SPEC-0043` has no `Status:` field and its status is not declared.\n"
+    "  Tracked by issue [#1404](https://github.com/o3kio/o3k/issues/1404)."
+)
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+expect_spec_validator_reject \
+    "exception note misattaches SPEC-0043 claim to SPEC-0040" \
+    "must tie a not-declared status claim to SPEC-0040"
+
+# Cross-line invented acceptance wording for an allowlisted spec is rejected.
+spec_write_exception_fixture
+python3 - "${spec_index}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "Tracked by issue [#1404](https://github.com/o3kio/o3k/issues/1404)."
+new = (
+    "`SPEC-0040` is\n"
+    "  Accepted.\n"
+    "  Tracked by issue [#1404](https://github.com/o3kio/o3k/issues/1404)."
+)
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+expect_spec_validator_reject \
+    "cross-line invented exception acceptance" \
+    "invents an acceptance status for SPEC-0040"
+
+# Verb-based acceptance claims, including case and cross-line variants, are
+# rejected as invented acceptance for the allowlisted spec.
+spec_write_exception_with_extra_note '`SPEC-0040` has Status: Accepted.'
+expect_spec_validator_reject \
+    "has Status Accepted invented acceptance" \
+    "invents an acceptance status for SPEC-0040"
+
+spec_write_exception_with_extra_note '`SPEC-0040` declares Status: Accepted.'
+expect_spec_validator_reject \
+    "declares Status Accepted invented acceptance" \
+    "invents an acceptance status for SPEC-0040"
+
+spec_write_exception_with_extra_note '`SPEC-0040` contains Status: Accepted.'
+expect_spec_validator_reject \
+    "contains Status Accepted invented acceptance" \
+    "invents an acceptance status for SPEC-0040"
+
+spec_write_exception_with_extra_note '`SPEC-0040` NOW HAS STATUS: NORMATIVE.'
+expect_spec_validator_reject \
+    "uppercase now has Status normative invented acceptance" \
+    "invents an acceptance status for SPEC-0040"
+
+spec_write_exception_with_extra_note '`SPEC-0040` has
+  Status: Approved.'
+expect_spec_validator_reject \
+    "cross-line has Status accepted invented acceptance" \
+    "invents an acceptance status for SPEC-0040"
+
+# Adverbial, article, adjective, and contrast acceptance wording is rejected
+# when tied to an allowlisted spec ID.
+spec_write_exception_with_extra_note '`SPEC-0040` is now accepted.'
+expect_spec_validator_reject \
+    "is now accepted invented acceptance" \
+    "invents an acceptance status for SPEC-0040"
+
+spec_write_exception_with_extra_note '`SPEC-0040` has an accepted status.'
+expect_spec_validator_reject \
+    "has an accepted status invented acceptance" \
+    "invents an acceptance status for SPEC-0040"
+
+spec_write_exception_with_extra_note '`SPEC-0040` is currently accepted.'
+expect_spec_validator_reject \
+    "is currently accepted invented acceptance" \
+    "invents an acceptance status for SPEC-0040"
+
+spec_write_exception_with_extra_note '`SPEC-0040` has no status but is accepted.'
+expect_spec_validator_reject \
+    "has no status but is accepted invented acceptance" \
+    "invents an acceptance status for SPEC-0040"
+
+spec_write_exception_with_extra_note '`SPEC-0040` was recently approved.'
+expect_spec_validator_reject \
+    "was recently approved invented acceptance" \
+    "invents an acceptance status for SPEC-0040"
+
+spec_write_exception_with_extra_note '`SPEC-0040` is marked normative.'
+expect_spec_validator_reject \
+    "is marked normative invented acceptance" \
+    "invents an acceptance status for SPEC-0040"
+
+spec_write_exception_with_extra_note '`SPEC-0040` is
+  currently marked as
+  normative.'
+expect_spec_validator_reject \
+    "cross-line adverb/adjective invented acceptance" \
+    "invents an acceptance status for SPEC-0040"
+
+# Real not-declared note variants with an unrelated Status: assertion remain
+# accepted when the not-declared claims are explicitly tied to each ID.
+spec_write_exception_fixture
+python3 - "${spec_index}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = (
+    "`SPEC-0040` and\n"
+    "  `SPEC-0043` have no `Status:` field and their status is not declared.\n"
+    "  Tracked by issue [#1404](https://github.com/o3kio/o3k/issues/1404)."
+)
+new = (
+    "`SPEC-0040` has no declared `Status:` metadata and `SPEC-0043` lacks a\n"
+    "  `Status:` field, and no `Status: accepted` label is inferred.\n"
+    "  Tracked by issue [#1404](https://github.com/o3kio/o3k/issues/1404)."
+)
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+expect_spec_validator_accept \
+    "real not-declared note variants with unrelated Status assertion"
+
+# A non-ID-scoped Status: mention does not trigger false invented acceptance.
+spec_write_exception_fixture
+python3 - "${spec_index}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "Tracked by issue [#1404](https://github.com/o3kio/o3k/issues/1404)."
+new = (
+    "Tracked by issue [#1404](https://github.com/o3kio/o3k/issues/1404).\n"
+    "  Discussion of a `Status: accepted` label outside this exception is not a\n"
+    "  lifecycle declaration."
+)
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+expect_spec_validator_accept \
+    "non-ID-scoped Status text does not invent acceptance"
+
+# Even in a sentence naming an allowlisted ID, unrelated Status: text is not
+# treated as an acceptance declaration for that ID.
+spec_write_exception_fixture
+python3 - "${spec_index}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "Tracked by issue [#1404](https://github.com/o3kio/o3k/issues/1404)."
+new = (
+    "Tracked by issue [#1404](https://github.com/o3kio/o3k/issues/1404).\n"
+    "  `SPEC-0040` documentation discusses a `Status: accepted` label\n"
+    "  elsewhere as a non-declaration example."
+)
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+expect_spec_validator_accept \
+    "ID-scoped acceptance detection ignores unrelated Status text"
+
+# Exception note missing issue #1404 is rejected.
+spec_write_exception_fixture
+python3 - "${spec_index}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "Tracked by issue [#1404](https://github.com/o3kio/o3k/issues/1404)."
+assert old in s
+p.write_text(s.replace(old, "Tracked as a follow-up.", 1))
+PY
+expect_spec_validator_reject \
+    "exception note missing #1404 reference" \
+    "must reference issue #1404"
+
+# Missing exception note section is rejected.
+spec_write_exception_fixture
+python3 - "${spec_index}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+start = s.index("## Known metadata follow-ups")
+p.write_text(s[:start])
+PY
+expect_spec_validator_reject \
+    "missing Known metadata follow-ups note section" \
+    "expected exactly one \`## Known metadata follow-ups\` section"
+
+# Wrong exception declared-status cell is rejected.
+spec_write_exception_fixture
+python3 - "${spec_index}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "Not declared — bounded metadata follow-up (see note below)"
+assert old in s
+p.write_text(s.replace(old, "Accepted", 1))
+PY
+expect_spec_validator_reject \
+    "wrong exception declared-status cell" \
+    "documented exception spec requires index declared-status cell exactly"
 
 echo "All ADR governance, architecture-boundary, and negative validation checks passed successfully!"
