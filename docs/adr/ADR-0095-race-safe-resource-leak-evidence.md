@@ -1,9 +1,9 @@
 # ADR-0095 — Require stable, redacted resource-leak evidence
 
-Status: Superseded
+Status: Accepted
 Date: 2026-08-01
 Supersedes: none
-Superseded-by: ADR-0164
+Superseded-by: ADR-0164 for the extended schema_version-3 inventory/verifier scope
 Affected-services: compute, network, placement, governance
 
 ## Context

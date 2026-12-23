@@ -4,7 +4,7 @@ Status: Accepted historical PP.6 governance decision; superseded for Early Acces
 Date: 2026-10-18
 Affected-services: governance, deployment, identity
 Parent: PP.6 #975; ADR-0189; SPEC-0050; SPEC-0051
-Supersedes: none; superseded-by ADR-0191 for Early Access
+Supersedes: none; superseded-by ADR-0191 for Early Access governance
 
 ## Context
 
