@@ -12,6 +12,10 @@ SIBLING_VICTIM=""
 PROBE_PATHS=(
   "$SOURCE_SYMLINK_PROBE"
   "docs/DOCS1_LINKED_PAGE.md"
+  "docs/DOCS1_EVIDENCE_PROBE.md"
+  "docs/evidence/DOCS1_RAW_EVIDENCE_PROBE.md"
+  "docs/evidence/DOCS1_RAW_EVIDENCE_PROBE.log"
+  "docs/evidence/DOCS1_RAW_EVIDENCE_PROBE"
   "docs/DOCS1_EMPTY_OUTPUT_PROBE"
   "docs/DOCS1_NEW_MANIFEST_PROBE.txt"
   "scripts/DOCS1_LINKED_FILE_EXT.md"
@@ -21,6 +25,7 @@ PROBE_PATHS=(
   "scripts/DOCS1_LINKED_REAL_DIR"
   "target/docs-site-symlink"
   "target/docs-site-genlink"
+  "target/docs-site-evidence-probe"
 )
 cleanup() {
   for path in "${PROBE_PATHS[@]}"; do
@@ -53,6 +58,8 @@ rm -rf target/docs-site target/docs-site-repro target/docs-site-base \
   target/docs-site-negative-diagnostics-banner \
   target/docs-site-negative-diagnostics-claim \
   target/docs-site-negative-prompt-body target/docs-site-negative-prompt-search \
+  target/docs-site-negative-evidence-page target/docs-site-negative-evidence-search \
+  target/docs-site-negative-evidence-artifact \
   target/docs-site-negative-generated-export \
   target/docs-site-negative-generated-link \
   target/docs-site-path-guard target/docs-site-symlink \
@@ -154,6 +161,38 @@ if not locations or not locations <= allowed_bases:
     raise SystemExit(
         "offline search index exposes unexpected prompt locations: "
         + ", ".join(sorted(locations - allowed_bases))
+    )
+PY
+
+# Raw evidence pages/assets and search-index locations must be excluded from
+# the built site; only the boundary README landing page remains. MkDocs renders
+# docs/evidence/README.md as docs/evidence/index.html.
+"$PYTHON_BIN" - <<'PY'
+import json
+import pathlib
+
+site = pathlib.Path("target/docs-site")
+evidence_files = {
+    path.relative_to(site).as_posix()
+    for path in (site / "docs" / "evidence").rglob("*")
+    if path.is_file()
+}
+allowed_evidence = {"docs/evidence/index.html"}
+if evidence_files != allowed_evidence:
+    raise SystemExit(
+        "unexpected built evidence files (only README landing index.html is allowed): "
+        + ", ".join(sorted(evidence_files ^ allowed_evidence))
+    )
+search = json.loads((site / "search" / "search_index.json").read_text(encoding="utf-8"))
+locations = {
+    entry.get("location", "").split("#", 1)[0]
+    for entry in search.get("docs", [])
+    if entry.get("location", "").startswith("docs/evidence/")
+}
+if locations != {"docs/evidence/"}:
+    raise SystemExit(
+        "offline search index exposes unexpected evidence locations: "
+        + ", ".join(sorted(locations))
     )
 PY
 
@@ -723,6 +762,61 @@ grep -q "offline search index exposes prompt body location: docs/prompts/p14/P14
   "$TMP_DIR/negative-prompt-search.log" \
   || fail "seeded prompt search-index failure did not identify the prompt location"
 
+# Negative test: a seeded raw evidence page in a real built site must fail.
+cp -a target/docs-site target/docs-site-negative-evidence-page
+mkdir -p target/docs-site-negative-evidence-page/docs/evidence/ISSUE_SEEDED_RAW
+cp target/docs-site/docs/evidence/index.html \
+  target/docs-site-negative-evidence-page/docs/evidence/ISSUE_SEEDED_RAW/index.html
+if "$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-negative-evidence-page \
+  >"$TMP_DIR/negative-evidence-page.log" 2>&1; then
+  fail "built-site checker accepted a seeded raw evidence page"
+fi
+grep -q "unexpected evidence page published: docs/evidence/ISSUE_SEEDED_RAW/index.html" \
+  "$TMP_DIR/negative-evidence-page.log" \
+  || fail "seeded raw evidence page failure did not identify the evidence page"
+
+# Negative test: a seeded raw evidence artifact in a real built site must fail.
+cp -a target/docs-site target/docs-site-negative-evidence-artifact
+printf 'seeded raw evidence\n' \
+  > target/docs-site-negative-evidence-artifact/docs/evidence/seeded-raw.log
+if "$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-negative-evidence-artifact \
+  >"$TMP_DIR/negative-evidence-artifact.log" 2>&1; then
+  fail "built-site checker accepted a seeded raw evidence artifact"
+fi
+grep -q "unexpected evidence artifact published: docs/evidence/seeded-raw.log" \
+  "$TMP_DIR/negative-evidence-artifact.log" \
+  || fail "seeded raw evidence artifact failure did not identify the evidence artifact"
+
+# Negative test: a seeded raw evidence location in the real offline search
+# index must fail.
+cp -a target/docs-site target/docs-site-negative-evidence-search
+"$PYTHON_BIN" - "$ROOT_DIR/target/docs-site-negative-evidence-search/search/search_index.json" <<'PY'
+import json
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+search = json.loads(path.read_text(encoding="utf-8"))
+search["docs"].append(
+    {
+        "location": "docs/evidence/ISSUE_SEEDED_RAW/",
+        "title": "seeded raw evidence",
+        "text": "seeded raw evidence",
+    }
+)
+path.write_text(json.dumps(search, sort_keys=True), encoding="utf-8")
+PY
+if "$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-negative-evidence-search \
+  >"$TMP_DIR/negative-evidence-search.log" 2>&1; then
+  fail "built-site checker accepted a seeded raw evidence search-index location"
+fi
+grep -q "offline search index exposes evidence location: docs/evidence/ISSUE_SEEDED_RAW/" \
+  "$TMP_DIR/negative-evidence-search.log" \
+  || fail "seeded raw evidence search-index failure did not identify the evidence location"
+
 # Negative test: a seeded forbidden secret in a built generated export must
 # fail closed through the reused generator exclusion rules.
 cp -a target/docs-site target/docs-site-negative-generated-export
@@ -1128,4 +1222,50 @@ grep -Fq "Refusing to stage source symlink: scripts/DOCS1_LINKED_DIR_ALIAS" \
   || fail "linked dotdot symlink refusal did not identify scripts/DOCS1_LINKED_DIR_ALIAS"
 rm -f docs/DOCS1_LINKED_PAGE.md
 
-echo "Documentation site build, deterministic, link, a11y/mobile, base-path, DOCS.5 generated exports, hook, prompt-exclusion, repository-tree, generated-dir, and linked-symlink safety tests passed"
+# Negative/probe test: raw docs/evidence files and directories linked from a
+# staged page must not be staged or pulled back in through linked-file
+# discovery; only the staged copy's links are rewritten to the evidence
+# boundary landing page while repository links stay unchanged.
+mkdir -p docs/evidence/DOCS1_RAW_EVIDENCE_PROBE
+printf '# raw probe\n' > docs/evidence/DOCS1_RAW_EVIDENCE_PROBE/page.md
+printf 'raw artifact\n' > docs/evidence/DOCS1_RAW_EVIDENCE_PROBE/raw.log
+printf '# raw file probe\n' > docs/evidence/DOCS1_RAW_EVIDENCE_PROBE.md
+printf 'raw standalone artifact\n' > docs/evidence/DOCS1_RAW_EVIDENCE_PROBE.log
+printf '# evidence staging probe\n\n[raw markdown](evidence/DOCS1_RAW_EVIDENCE_PROBE.md)\n[raw directory](evidence/DOCS1_RAW_EVIDENCE_PROBE/)\n[raw nested log](evidence/DOCS1_RAW_EVIDENCE_PROBE/raw.log)\n' \
+  > docs/DOCS1_EVIDENCE_PROBE.md
+"$PYTHON_BIN" scripts/docs/build-site.py \
+  --output target/docs-site-evidence-probe \
+  >"$TMP_DIR/evidence-probe-build.log" 2>&1 \
+  || fail "build-site.py failed while staging a seeded raw evidence probe"
+"$PYTHON_BIN" scripts/docs/check-site.py \
+  --site target/docs-site-evidence-probe \
+  >"$TMP_DIR/evidence-probe-check.log" 2>&1 \
+  || fail "built-site checker rejected the evidence-excluded probe build"
+"$PYTHON_BIN" - <<'PY'
+import pathlib
+
+site = pathlib.Path("target/docs-site-evidence-probe")
+evidence_files = {
+    path.relative_to(site).as_posix()
+    for path in (site / "docs" / "evidence").rglob("*")
+    if path.is_file()
+}
+if evidence_files != {"docs/evidence/index.html"}:
+    raise SystemExit(
+        "seeded raw evidence leaked into built site: "
+        + ", ".join(sorted(evidence_files))
+    )
+probe_html = (
+    site / "docs" / "DOCS1_EVIDENCE_PROBE" / "index.html"
+).read_text(encoding="utf-8")
+if "DOCS1_RAW_EVIDENCE_PROBE" in probe_html:
+    raise SystemExit("staged evidence link was not rewritten to the boundary landing page")
+if 'href="evidence/' not in probe_html and 'href="../evidence/' not in probe_html:
+    raise SystemExit("staged evidence link does not target the evidence landing page")
+PY
+grep -Fq '](evidence/DOCS1_RAW_EVIDENCE_PROBE.md)' docs/DOCS1_EVIDENCE_PROBE.md \
+  || fail "repository evidence link was rewritten instead of only the staged copy"
+rm -rf docs/evidence/DOCS1_RAW_EVIDENCE_PROBE docs/DOCS1_EVIDENCE_PROBE.md \
+  docs/evidence/DOCS1_RAW_EVIDENCE_PROBE.md docs/evidence/DOCS1_RAW_EVIDENCE_PROBE.log
+
+echo "Documentation site build, deterministic, link, a11y/mobile, base-path, DOCS.5 generated exports, hook, prompt-exclusion, evidence-exclusion, repository-tree, generated-dir, and linked-symlink safety tests passed"

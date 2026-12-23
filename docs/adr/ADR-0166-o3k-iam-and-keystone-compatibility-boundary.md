@@ -3,7 +3,7 @@
 Status: Accepted
 Date: 2026-08-12
 Human-approval: Senol Colak, 2026-08-12
-Supersedes: none
+Supersedes: ADR-0161
 Superseded-by: none
 Affected-services: identity, governance, all-first-class-services
 

@@ -24,6 +24,27 @@ implementation, and the applicable SPEC-0052 acceptance checks pass, keep the
 enrollment issuer Unix socket unexposed, the remote listener disabled, and the
 installer and agent roles fail-closed.
 
+### RC2 qualification topology amendment (2026-12-13)
+
+The project owner directed RC2 qualification to use three domains total: one
+active controller plus two distinct compute hypervisors, as recorded in the
+owner-directed amendment to SPEC-0052. This narrows only SPEC-0052 §8 checks 6
+and 11: check 6 proves authenticated placement across both eligible compute
+hypervisors and makes no three-hypervisor placement claim; check 11 proves
+join, drain, removal, fencing, and re-enrollment of a compute identity on one
+of those two existing domains using a new agent ID, epoch, certificate, and
+provider identity, and does not claim replacement of a third VM or physical
+host. The profile's broader one-to-three-hypervisor deployment limit remains
+unchanged. Expanding either acceptance check beyond this RC2 topology requires
+a later protected SPEC-0052 amendment and its own installed evidence.
+
+Pre-amendment references below to three independently identified hosts, three
+enrolled hypervisors, or three-host placement and remote host replacement
+describe the original 2026-12-05 ADR text and are historical. The current RC2
+qualification topology is the amended one-controller/two-compute-domain scope
+above; remote enrollment and activation remain gated by protected integration,
+required CI, implementation, and SPEC-0052 evidence.
+
 ## Transport and bootstrap authority
 
 For a remote host, the controller exposes an explicitly enabled HTTPS
@@ -544,14 +565,20 @@ authenticated durable transition or an observed issuer/provider result; it
 must never infer success from a journal phase, timeout, process exit, or
 missing row.
 
-Installed qualification is mandatory on the exact authenticated EA candidate:
-one controller and three independently identified Ubuntu 24.04 hosts, remote
-join on hosts B and C, then drain with blockers, terminal drain, remove,
+At the time of this ADR (2026-12-05), the installed qualification requirement
+was one controller and three independently identified Ubuntu 24.04 hosts,
+remote join on hosts B and C, then drain with blockers, terminal drain, remove,
 replacement, controller/agent restart, stale certificate/epoch attempts, and
-lost issuer/provider responses. Evidence must bind source SHA, artifact digest,
-host identities, durable generations, provider states, blockers, and audit
-tombstones. Any unrun item is `NOT_RUN`; local-only, mocked, or repository-only
-results cannot satisfy checks 6 or 11.
+lost issuer/provider responses. Under the RC2 qualification topology amendment
+(2026-12-13), installed qualification is mandatory on the exact authenticated
+EA candidate for one active controller plus two distinct compute hypervisors
+(three domains total): check 6 proves placement across both compute
+hypervisors without a three-hypervisor claim, and check 11 proves drain,
+removal, fencing, and re-enrollment on one of those existing domains without
+claiming replacement of a third VM or physical host. Evidence must bind source
+SHA, artifact digest, host identities, durable generations, provider states,
+blockers, and audit tombstones. Any unrun item is `NOT_RUN`; local-only,
+mocked, or repository-only results cannot satisfy checks 6 or 11.
 
 Acceptance requires the companion public contract at
 `contracts/openapi/remote-enrollment.yaml`, installer/agent identity changes
@@ -584,8 +611,9 @@ the binary only after all grants are expired or terminal. Existing local
 rolling upgrade. No migration may delete, retag, adopt, or disable an existing
 provider.
 
-Until accepted, the existing bootstrap workflow remains the only supported
-contract and the feature is not enabled for installation or release profiles.
+Until the activation gates pass, the existing bootstrap workflow remains the
+only supported contract and the feature is not enabled for installation or
+release profiles.
 
 ## EA scope finding and disposition
 
@@ -597,16 +625,22 @@ workflow, or installed multi-host qualification evidence. A URL-shaped
 `O3K_API_URL` and a join CLI command do not establish remote enrollment
 support.
 
-SPEC-0052 currently requires placement across three enrolled hypervisors and
-join/drain/remove/replace of a host. The local-only workflow cannot satisfy
-those acceptance checks. Remote enrollment therefore remains an EA dependency
-for the current profile and checks 6 and 11. This is a scope finding, not
-acceptance of this ADR, security approval, implementation authorization, or
-evidence that remote enrollment has passed. The listener remains disabled and
-remote enrollment remains unsupported until protected contract acceptance,
-implementation, and installed qualification.
+At the time of this ADR (2026-12-05), SPEC-0052 required placement across three
+enrolled hypervisors and join/drain/remove/replace of a host. Under the
+owner-directed RC2 qualification topology amendment (2026-12-13), check 6
+requires placement across two distinct compute hypervisors in the three-domain
+topology (one active controller plus two compute hypervisors), and check 11
+requires join, drain, removal, fencing, and re-enrollment on an existing
+compute domain without claiming replacement of a third VM or physical host.
+The local-only workflow cannot satisfy those acceptance checks. Remote
+enrollment therefore remains an EA dependency for the current profile and
+checks 6 and 11. This is a scope finding; owner acceptance of this ADR is not
+implementation authorization, activation, or evidence that remote enrollment
+has passed. The listener remains disabled and remote enrollment remains
+unsupported until protected integration, required CI, implementation, and
+installed qualification pass.
 
-The minimum implementation sequence after acceptance is:
+The minimum implementation sequence required before activation is:
 
 1. Reconcile this ADR and `contracts/openapi/remote-enrollment.yaml` with the
    bootstrap, installation-identity, storage, and execution boundaries.
@@ -664,7 +698,14 @@ contract, review, and evidence gates pass.
 
 The acceptance scope does not add multiple active controllers, a general
 federation or cross-cloud connector, a public enrollment API, arbitrary
-operator credentials, or remote exposure of local bootstrap authority. If
-the project owner later chooses to defer remote enrollment, a protected
-SPEC-0052 profile change must also replace the three-host placement and remote
-host-replacement checks with explicitly qualified narrower criteria.
+operator credentials, or remote exposure of local bootstrap authority. At the
+time of this ADR (2026-12-05), the text here stated that if the project owner
+later chose to defer remote enrollment, a protected SPEC-0052 profile change
+must also replace the three-host placement and remote host-replacement checks
+with explicitly qualified narrower criteria. That wording is historical: the
+owner-directed RC2 qualification topology amendment (2026-12-13) already
+narrows checks 6 and 11 to one active controller plus two distinct compute
+hypervisors and re-enrollment on an existing domain, while leaving the
+profile's broader one-to-three-hypervisor deployment limit unchanged. Remote
+enrollment remains a dependency for those amended checks and is not activated
+by the amendment.

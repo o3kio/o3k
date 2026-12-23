@@ -987,6 +987,52 @@
     },
     {
       "audience": [
+        "architect/security-reviewer",
+        "contributor",
+        "operator/admin"
+      ],
+      "authority": "historical",
+      "canonical_path": "docs/architecture/433-release-claim-acceptance-audit.md",
+      "canonical_site_path": "docs/architecture/433-release-claim-acceptance-audit/index.html",
+      "claim_scope": "evidence",
+      "domain": [
+        "cloud-kernel",
+        "governance"
+      ],
+      "lifecycle": "historical",
+      "profile": "repository snapshot at merge 2fb42887; governed claims live in compatibility/product-profiles.yaml and docs/status/current-state.yaml",
+      "provenance": {
+        "authority_map_listing": "not-listed",
+        "classification_basis": "historical-or-evidence-class",
+        "metadata_source": "page-metadata",
+        "source_kind": "markdown",
+        "source_status": null
+      },
+      "related_adrs": [
+        "ADR-0182",
+        "ADR-0184",
+        "ADR-0191",
+        "ADR-0196"
+      ],
+      "related_contracts": [
+        "contracts/core-architecture-boundaries.toml",
+        "contracts/execution-boundaries.md"
+      ],
+      "related_specs": [
+        "SPEC-0023",
+        "SPEC-0024",
+        "SPEC-0047",
+        "SPEC-0052"
+      ],
+      "service": [
+        "cloud-kernel"
+      ],
+      "source_path": "docs/architecture/433-release-claim-acceptance-audit.md",
+      "title": "#433 release-claim acceptance audit",
+      "type": "historical-record"
+    },
+    {
+      "audience": [
         "api-terraform-openstack-compatibility-user",
         "architect/security-reviewer",
         "contributor",
@@ -2361,7 +2407,7 @@
       "type": "index/projection"
     }
   ],
-  "entry_count": 52,
+  "entry_count": 53,
   "generated_projection": true,
   "generator": "scripts/docs/generate-exports.py",
   "manifest": "scripts/docs/exports-manifest.json",

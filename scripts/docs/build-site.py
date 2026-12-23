@@ -53,6 +53,8 @@ ROOT_FILES = (
 )
 BASE_DIRECTORIES = ("docs", "contracts", "proto", "compatibility", "brand")
 PROMPT_ROOT = "docs/prompts"
+EVIDENCE_ROOT = "docs/evidence"
+EVIDENCE_LANDING_SOURCE = "docs/evidence/README.md"
 HOME_SOURCE = "docs/documentation/site-home.md"
 ROOT_README = "README.md"
 ROOT_README_STAGED = "repository-README.md"
@@ -327,6 +329,32 @@ def is_prompt_body_source(rel: str) -> bool:
     return not is_prompt_landing_source(rel)
 
 
+def is_evidence_landing_source(rel: str) -> bool:
+    """Return True only for the docs/evidence boundary landing page."""
+    return rel == EVIDENCE_LANDING_SOURCE
+
+
+def is_excluded_evidence_source(rel: str) -> bool:
+    """Return True for raw docs/evidence paths excluded from the static site."""
+    if rel == EVIDENCE_ROOT or rel.startswith(EVIDENCE_ROOT + "/"):
+        return not is_evidence_landing_source(rel)
+    return False
+
+
+def evidence_landing_source_rel(root: pathlib.Path, source_rel: str) -> str:
+    """Map an excluded raw evidence path to the boundary landing page."""
+    relative = pathlib.PurePosixPath(EVIDENCE_LANDING_SOURCE)
+    symlink_rel = find_symlink_component(root.resolve(), relative)
+    if symlink_rel is not None:
+        raise SystemExit(f"Refusing to stage source symlink: {symlink_rel}")
+    if not (root.resolve() / EVIDENCE_LANDING_SOURCE).is_file():
+        raise SystemExit(
+            "Refusing excluded evidence path without boundary landing page: "
+            f"{source_rel}"
+        )
+    return EVIDENCE_LANDING_SOURCE
+
+
 def prompt_landing_source_rel(root: pathlib.Path, source_rel: str) -> str:
     """Map an excluded prompt body to its labeled prompt-set landing page."""
     parts = pathlib.PurePosixPath(source_rel).parts
@@ -386,13 +414,20 @@ def rewrite_markdown(
             return None
         target_rel, is_dir = resolved
         prompt_body = is_prompt_body_source(target_rel)
-        if not rebase_all and target_rel not in mapping and not prompt_body:
+        evidence_excluded = is_excluded_evidence_source(target_rel)
+        if (
+            not rebase_all
+            and target_rel not in mapping
+            and not prompt_body
+            and not evidence_excluded
+        ):
             return None
-        staged_target = (
-            prompt_landing_source_rel(root, target_rel)
-            if prompt_body
-            else staged_path_for(target_rel, mapping)
-        )
+        if prompt_body:
+            staged_target = prompt_landing_source_rel(root, target_rel)
+        elif evidence_excluded:
+            staged_target = evidence_landing_source_rel(root, target_rel)
+        else:
+            staged_target = staged_path_for(target_rel, mapping)
         has_fragment = "#" in destination
         path_part, hash_mark, fragment = destination.partition("#")
         query_mark = "?"
@@ -409,7 +444,12 @@ def rewrite_markdown(
             new_path = "/" + staged_target
         else:
             new_path = posixpath.relpath(staged_target, start=staged_dir or ".")
-            if path_part.endswith("/") and not new_path.endswith("/"):
+            if (
+                path_part.endswith("/")
+                and is_dir
+                and not evidence_excluded
+                and not new_path.endswith("/")
+            ):
                 new_path += "/"
         if staged_target == ".":
             new_path = "./"
@@ -930,6 +970,9 @@ def main() -> int:
             if is_prompt_body_source(source_rel):
                 prompt_landing_source_rel(root, source_rel)
                 return
+            if is_excluded_evidence_source(source_rel):
+                evidence_landing_source_rel(root, source_rel)
+                return
             staged_rel = staged_path_for(source_rel, mapping)
             if source_rel in copied:
                 return
@@ -976,6 +1019,11 @@ def main() -> int:
                 if resolved is None:
                     continue
                 target_rel, is_dir = resolved
+                if is_excluded_evidence_source(target_rel):
+                    # Excluded raw evidence must never be re-added through
+                    # linked-file discovery; staged Markdown links are rewritten
+                    # to the boundary landing page instead.
+                    continue
                 if is_dir:
                     if target_rel == "":
                         linked_dirs.add("")

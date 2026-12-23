@@ -2,7 +2,7 @@
 
 Status: Accepted
 Date: 2026-08-09
-Supersedes: ADR-0095
+Supersedes: ADR-0095 for the extended schema_version-3 inventory/verifier scope
 Superseded-by: none
 Affected-services: compute, network, placement, governance
 

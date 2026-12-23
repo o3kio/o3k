@@ -146,16 +146,22 @@ keep them root-readable and out of logs and support reports.
 
 The accepted profile targets one to three hypervisors, but the currently
 supported installer enrolls only the compute agent local to the installed
-host. Remote enrollment has not passed protected contract acceptance or
-installed qualification. The following remote join command is a future
+host. Remote enrollment remains disabled and unadvertised. ADR-0194 records an
+accepted owner decision for authenticated remote enrollment, but acceptance
+does not activate it: activation requires protected integration, required CI,
+and installed qualification. The following remote join command is a future
 interface sketch, not a supported current procedure; do not use it to claim
-that another host is enrolled. The EA three-host and remote replacement gates
-remain blocked until ADR-0194 is accepted, implemented, and qualified. After
-that gate, the operator procedure must use a host-specific identity and
-mTLS certificate, a single-use join grant in a root-owned mode-0600
-`O3K_ENROLLMENT_TOKEN_FILE` (never `--token`, which exposes it in process
-arguments), and the observed VCPU, memory-MB, and disk-GB inventory. The
-planned command shape is:
+that another host is enrolled. The owner-directed RC2 qualification topology is
+three domains total: one active controller plus two distinct compute
+hypervisors. SPEC-0052 §8 check 6 proves placement across both compute
+hypervisors, and check 11 proves identity join/drain/remove/re-enroll on one of
+those existing compute domains; it does not claim a third VM or physical-host
+replacement. Both gates remain blocked until the ADR-0194 activation and
+installed qualification requirements pass. After activation and qualification,
+the operator procedure must use a host-specific identity and mTLS certificate,
+a single-use join grant in a root-owned mode-0600 `O3K_ENROLLMENT_TOKEN_FILE`
+(never `--token`, which exposes it in process arguments), and the observed
+VCPU, memory-MB, and disk-GB inventory. The planned command shape is:
 
 ```sh
 sudo env \

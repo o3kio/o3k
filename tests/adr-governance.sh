@@ -366,11 +366,468 @@ mv "${norm_sources}.valid" "${norm_sources}"
 # 1c. Reciprocal supersession metadata is valid and must not be reported as a
 # cycle: the forward edge is recorded by the successor and the reverse edge
 # by the predecessor.
-sed -i 's/Supersedes: none/Supersedes: ADR-0001/' "${temp_dir}/docs/adr/ADR-0002-test-two.md"
-sed -i 's/Superseded-by: none/Superseded-by: ADR-0002/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+sed -i 's/Supersedes: none/Supersedes: ADR-0001 for the test boundary/' "${temp_dir}/docs/adr/ADR-0002-test-two.md"
+sed -i 's/Superseded-by: none/Superseded-by: ADR-0002 for the test boundary/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
 python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
-sed -i 's/Supersedes: ADR-0001/Supersedes: none/' "${temp_dir}/docs/adr/ADR-0002-test-two.md"
-sed -i 's/Superseded-by: ADR-0002/Superseded-by: none/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+sed -i 's/Supersedes: ADR-0001 for the test boundary/Supersedes: none/' "${temp_dir}/docs/adr/ADR-0002-test-two.md"
+sed -i 's/Superseded-by: ADR-0002 for the test boundary/Superseded-by: none/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+
+# 1d. Reciprocal supersession metadata, qualified partial scopes, status
+# wording, and index/lifecycle relations must fail closed. The original block
+# 1d cases, the obsolete metadata-description wording case, cross-header none,
+# fully Superseded qualified metadata, and qualified Supersedes index claims
+# were fail-before against the base validator and/or the prior 774a6104
+# revision as recorded during review. The Superseded-by index
+# omitted/conflicting-scope cases passed 774a6104 but already failed the base
+# validator for an older lifecycle-mismatch reason; full-Superseded index
+# claims and the removed Status form already failed both older validators.
+# Those cases remain fail-closed regression guards rather than new
+# fail-before evidence. Later lifecycle-in-scope and conjunction-preservation
+# regressions encode the subsequent review fail-before/after cases.
+adr1_meta="${temp_dir}/docs/adr/ADR-0001-test-one.md"
+adr2_meta="${temp_dir}/docs/adr/ADR-0002-test-two.md"
+adr_index="${temp_dir}/docs/adr/README.md"
+
+expect_validator_reject_containing() {
+    local description="$1"
+    local expected="$2"
+    local output
+    if output=$(python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" 2>&1); then
+        echo "ERROR: Validator accepted ${description}" >&2
+        exit 1
+    fi
+    case "${output}" in
+        *"${expected}"*) ;;
+        *)
+            echo "ERROR: Validator rejected ${description} for the wrong reason." >&2
+            echo "  expected error substring: ${expected}" >&2
+            echo "  actual output: ${output}" >&2
+            exit 1
+            ;;
+    esac
+}
+
+block_1d_snapshot="${temp_dir}/.block-1d-baseline"
+rm -rf "${block_1d_snapshot}"
+mkdir -p "${block_1d_snapshot}"
+cp "${adr1_meta}" "${adr2_meta}" "${adr_index}" \
+    "${temp_dir}/docs/NORMATIVE_SOURCES.md" "${block_1d_snapshot}/"
+restore_block_1d() {
+    cp "${block_1d_snapshot}/ADR-0001-test-one.md" "${adr1_meta}"
+    cp "${block_1d_snapshot}/ADR-0002-test-two.md" "${adr2_meta}"
+    cp "${block_1d_snapshot}/README.md" "${adr_index}"
+    cp "${block_1d_snapshot}/NORMATIVE_SOURCES.md" \
+        "${temp_dir}/docs/NORMATIVE_SOURCES.md"
+}
+replace_status_cell() {
+    local adr_id="$1"
+    local status_cell="$2"
+    python3 - "${adr_index}" "${adr_id}" "${status_cell}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+adr_id = sys.argv[2]
+status = sys.argv[3]
+if adr_id == "ADR-0001":
+    filename, subject, services = "ADR-0001-test-one.md", "Test One", "compute"
+else:
+    filename, subject, services = "ADR-0002-test-two.md", "Test Two", "network"
+old = f"| [{adr_id}]({filename}) | {subject} | Accepted | {services} |"
+new = f"| [{adr_id}]({filename}) | {subject} | {status} | {services} |"
+assert old in s, (old, s)
+p.write_text(s.replace(old, new, 1))
+PY
+}
+
+# A successor declaring Supersedes requires the predecessor to declare
+# Superseded-by (and vice versa), regardless of partial-scope qualifiers.
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001/' "${adr2_meta}"
+expect_validator_reject_containing \
+    "Supersedes without reciprocal predecessor Superseded-by" \
+    "Supersedes ADR-0001 but ADR-0001-test-one.md Superseded-by metadata is none"
+restore_block_1d
+
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test boundary/' "${adr1_meta}"
+expect_validator_reject_containing \
+    "Superseded-by without reciprocal successor Supersedes" \
+    "Superseded-by ADR-0002 but ADR-0002-test-two.md Supersedes metadata is none"
+restore_block_1d
+
+# Even reciprocal relation metadata cannot declare a current Accepted record
+# superseded unless every target has a recognized partial-scope qualifier.
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002/' "${adr1_meta}"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001/' "${adr2_meta}"
+expect_validator_reject_containing \
+    "accepted Status with unqualified reciprocal Superseded-by metadata" \
+    "on an accepted record without recognized partial-supersession scope qualifiers"
+restore_block_1d
+
+# Reciprocal qualifiers are normalized and compared fail-closed.
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test boundary/' "${adr1_meta}"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001 for another boundary/' "${adr2_meta}"
+expect_validator_reject_containing \
+    "conflicting reciprocal partial-supersession qualifiers" \
+    "Supersedes ADR-0001 scope qualifier 'for another boundary' conflicts with ADR-0001-test-one.md Superseded-by scope qualifier 'for the test boundary'"
+restore_block_1d
+
+# Negated Status relation wording contradicts the qualified partial metadata.
+sed -i 's/^Status: Accepted$/Status: Accepted; ADR-0002 is not superseded/' "${adr1_meta}"
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test boundary/' "${adr1_meta}"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001 for the test boundary/' "${adr2_meta}"
+expect_validator_reject_containing \
+    "negated Status supersession wording with reciprocal partial metadata" \
+    "Status metadata contradicts Superseded-by metadata with negated or uncertain supersession wording"
+restore_block_1d
+
+sed -i 's/^Status: Accepted$/Status: Accepted; no superseded ADR-0002/' "${adr1_meta}"
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test boundary/' "${adr1_meta}"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001 for the test boundary/' "${adr2_meta}"
+expect_validator_reject_containing \
+    "meaningless negated Status supersession wording with reciprocal partial metadata" \
+    "Status metadata contradicts Superseded-by metadata with negated or uncertain supersession wording"
+restore_block_1d
+
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test boundary/' "${adr1_meta}"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001 for the test boundary/' "${adr2_meta}"
+sed -i 's/^Status: Accepted$/Status: Accepted historical governance decision; superseded for the test boundary by ADR-9999/' "${adr1_meta}"
+expect_validator_reject_containing \
+    "Status partial-supersession target mismatch" \
+    "Status metadata partial-supersession targets ['ADR-9999'] do not match Superseded-by metadata ['ADR-0002']"
+restore_block_1d
+
+# Arbitrary, negated, and semantically empty metadata qualifiers are not
+# recognized partial scope.
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 pending/' "${adr1_meta}"
+expect_validator_reject_containing \
+    "arbitrary metadata scope qualifier" \
+    "Superseded-by metadata has an unrecognized relation scope qualifier (expected 'for <scope>'): 'pending'"
+restore_block_1d
+
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for not the boundary/' "${adr1_meta}"
+expect_validator_reject_containing \
+    "negated metadata scope qualifier" \
+    "Superseded-by metadata has a negated or contradictory relation scope qualifier: 'for not the boundary'"
+restore_block_1d
+
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the of/' "${adr1_meta}"
+expect_validator_reject_containing \
+    "meaningless metadata scope qualifier" \
+    "Superseded-by metadata has a meaningless relation scope qualifier: 'for the of'"
+restore_block_1d
+
+# An alternate relation verb cannot contradict declared supersession in the
+# ADR body or in the index annotation. Unrelated/negated amendment prose
+# remains valid and is checked as a positive control below.
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test boundary/' "${adr1_meta}"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001 for the test boundary/' "${adr2_meta}"
+printf '\nThis clarifies ADR-0001 only.\n' >> "${adr2_meta}"
+expect_validator_reject_containing \
+    "alternate relation verb in ADR body contradicting supersession metadata" \
+    "ADR body uses alternate relation verb 'clarifies' for ADR-0001, contradicting declared supersession metadata"
+restore_block_1d
+
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test boundary/' "${adr1_meta}"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001 for the test boundary/' "${adr2_meta}"
+printf '\nAmends: ADR-0002\n' >> "${adr1_meta}"
+expect_validator_reject_containing \
+    "Amends metadata contradicting declared supersession" \
+    "ADR body uses alternate relation verb 'Amends' for ADR-0002, contradicting declared supersession metadata"
+restore_block_1d
+
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test boundary/' "${adr1_meta}"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001 for the test boundary/' "${adr2_meta}"
+printf -- '- [ADR-0002](ADR-0002-test-two.md) (accepted; clarifies ADR-0001 for the test boundary)\n' >> "${adr_index}"
+expect_validator_reject_containing \
+    "alternate relation verb in index annotation contradicting supersession metadata" \
+    "index annotation for ADR-0002: annotation uses alternate relation verb 'clarifies' for ADR-0001, contradicting declared supersession metadata"
+restore_block_1d
+
+# Positive controls: an unrelated clarification and a negated amendment do
+# not contradict the declared supersession edge.
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test boundary/' "${adr1_meta}"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001 for the test boundary/' "${adr2_meta}"
+printf '\nThis clarifies ADR-0003 only.\nAdvances (does not amend): ADR-0002.\nAmends: ADR-0003\n' >> "${adr2_meta}"
+python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
+restore_block_1d
+
+# Qualified partial-supersession claims in index annotations and table cells
+# must retain the declared Accepted lifecycle and repeat the metadata scope for
+# every named target (both Superseded-by and Supersedes directions).
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test boundary/' "${adr1_meta}"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001 for the test boundary/' "${adr2_meta}"
+python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
+
+cp "${adr_index}" "${adr_index}.valid"
+printf -- '- [ADR-0001](ADR-0001-test-one.md) (accepted; superseded by ADR-0002 for the test boundary)\n' >> "${adr_index}"
+python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
+mv "${adr_index}.valid" "${adr_index}"
+
+cp "${adr_index}" "${adr_index}.valid"
+python3 - "${adr_index}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| [ADR-0001](ADR-0001-test-one.md) | Test One | Accepted | compute |"
+new = "| [ADR-0001](ADR-0001-test-one.md) | Test One | Accepted; superseded by ADR-0002 for the test boundary | compute |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
+mv "${adr_index}.valid" "${adr_index}"
+
+cp "${adr_index}" "${adr_index}.valid"
+printf -- '- [ADR-0001](ADR-0001-test-one.md) (accepted; superseded by ADR-0002)\n' >> "${adr_index}"
+expect_validator_reject_containing \
+    "qualified partial-supersession index annotation without scope" \
+    "declares superseded by ADR-0002 without the declared partial-supersession scope qualifier 'for the test boundary'"
+mv "${adr_index}.valid" "${adr_index}"
+
+cp "${adr_index}" "${adr_index}.valid"
+printf -- '- [ADR-0001](ADR-0001-test-one.md) (accepted; superseded by ADR-0002 for another boundary)\n' >> "${adr_index}"
+expect_validator_reject_containing \
+    "qualified partial-supersession index annotation with conflicting scope" \
+    "declares superseded by ADR-0002 scope qualifier 'for another boundary' but metadata declares 'for the test boundary'"
+mv "${adr_index}.valid" "${adr_index}"
+
+cp "${adr_index}" "${adr_index}.valid"
+printf -- '- [ADR-0001](ADR-0001-test-one.md) (Superseded; superseded by ADR-0002 for the test boundary)\n' >> "${adr_index}"
+expect_validator_reject_containing \
+    "qualified partial-supersession index annotation claiming full Superseded" \
+    "index annotation for ADR-0001 claims qualified partial supersession but must retain declared lifecycle 'Accepted'"
+mv "${adr_index}.valid" "${adr_index}"
+
+cp "${adr_index}" "${adr_index}.valid"
+printf -- '- [ADR-0001](ADR-0001-test-one.md) (superseded by ADR-0002 for the test boundary)\n' >> "${adr_index}"
+expect_validator_reject_containing \
+    "qualified partial-supersession index annotation omitting its Accepted lifecycle" \
+    "index annotation for ADR-0001 claims qualified partial supersession but must retain declared lifecycle 'Accepted'"
+mv "${adr_index}.valid" "${adr_index}"
+
+for table_cell_case in \
+    "Accepted; superseded by ADR-0002|declares superseded by ADR-0002 without the declared partial-supersession scope qualifier 'for the test boundary'" \
+    "Accepted; superseded by ADR-0002 for another boundary|declares superseded by ADR-0002 scope qualifier 'for another boundary' but metadata declares 'for the test boundary'" \
+    "Superseded by ADR-0002 for the test boundary|index status cell for ADR-0001 claims qualified partial supersession but must retain declared lifecycle 'Accepted'"; do
+    status_cell="${table_cell_case%%|*}"
+    expected_error="${table_cell_case#*|}"
+    cp "${adr_index}" "${adr_index}.valid"
+    python3 - "${adr_index}" "${status_cell}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| [ADR-0001](ADR-0001-test-one.md) | Test One | Accepted | compute |"
+new = f"| [ADR-0001](ADR-0001-test-one.md) | Test One | {sys.argv[2]} | compute |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+    expect_validator_reject_containing \
+        "qualified partial-supersession table status cell: ${status_cell}" \
+        "${expected_error}"
+    mv "${adr_index}.valid" "${adr_index}"
+done
+
+cp "${adr_index}" "${adr_index}.valid"
+printf -- '- [ADR-0002](ADR-0002-test-two.md) (accepted; supersedes ADR-0001 for the test boundary)\n' >> "${adr_index}"
+python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
+mv "${adr_index}.valid" "${adr_index}"
+
+cp "${adr_index}" "${adr_index}.valid"
+printf -- '- [ADR-0002](ADR-0002-test-two.md) (accepted; supersedes ADR-0001)\n' >> "${adr_index}"
+expect_validator_reject_containing \
+    "qualified partial-supersession Supersedes annotation without scope" \
+    "declares supersedes ADR-0001 without the declared partial-supersession scope qualifier 'for the test boundary'"
+mv "${adr_index}.valid" "${adr_index}"
+
+cp "${adr_index}" "${adr_index}.valid"
+printf -- '- [ADR-0002](ADR-0002-test-two.md) (accepted; supersedes ADR-0001 for another boundary)\n' >> "${adr_index}"
+expect_validator_reject_containing \
+    "qualified partial-supersession Supersedes annotation with conflicting scope" \
+    "declares supersedes ADR-0001 scope qualifier 'for another boundary' but metadata declares 'for the test boundary'"
+mv "${adr_index}.valid" "${adr_index}"
+restore_block_1d
+
+# Lifecycle words inside a declared partial-supersession scope are scope prose,
+# not lifecycle claims about the annotated record. Exact scope repetition must
+# be accepted in both relation directions and in bullet/table index forms,
+# while omitting the Accepted lifecycle claim must still fail even when the
+# scope contains "accepted".
+for scope in \
+    "for accepted changes" \
+    "for the proposed boundary" \
+    "for draft records" \
+    "for superseded behavior"; do
+    restore_block_1d
+    sed -i "s/^Superseded-by: none$/Superseded-by: ADR-0002 ${scope}/" "${adr1_meta}"
+    sed -i "s/^Supersedes: none$/Supersedes: ADR-0001 ${scope}/" "${adr2_meta}"
+    python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
+
+    cp "${adr_index}" "${adr_index}.valid"
+    printf -- '- [ADR-0001](ADR-0001-test-one.md) (accepted; superseded by ADR-0002 %s)\n' "${scope}" >> "${adr_index}"
+    python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
+    mv "${adr_index}.valid" "${adr_index}"
+
+    cp "${adr_index}" "${adr_index}.valid"
+    printf -- '- [ADR-0001](ADR-0001-test-one.md) (superseded by ADR-0002 %s)\n' "${scope}" >> "${adr_index}"
+    expect_validator_reject_containing \
+        "qualified partial-supersession annotation omitting Accepted lifecycle with scope: ${scope}" \
+        "index annotation for ADR-0001 claims qualified partial supersession but must retain declared lifecycle 'Accepted'"
+    mv "${adr_index}.valid" "${adr_index}"
+
+    cp "${adr_index}" "${adr_index}.valid"
+    replace_status_cell ADR-0001 "Accepted; superseded by ADR-0002 ${scope}"
+    python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
+    mv "${adr_index}.valid" "${adr_index}"
+
+    cp "${adr_index}" "${adr_index}.valid"
+    replace_status_cell ADR-0001 "superseded by ADR-0002 ${scope}"
+    expect_validator_reject_containing \
+        "qualified partial-supersession table cell omitting Accepted lifecycle with scope: ${scope}" \
+        "index status cell for ADR-0001 claims qualified partial supersession but must retain declared lifecycle 'Accepted'"
+    mv "${adr_index}.valid" "${adr_index}"
+
+    cp "${adr_index}" "${adr_index}.valid"
+    printf -- '- [ADR-0002](ADR-0002-test-two.md) (accepted; supersedes ADR-0001 %s)\n' "${scope}" >> "${adr_index}"
+    python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
+    mv "${adr_index}.valid" "${adr_index}"
+
+    cp "${adr_index}" "${adr_index}.valid"
+    printf -- '- [ADR-0002](ADR-0002-test-two.md) (supersedes ADR-0001 %s)\n' "${scope}" >> "${adr_index}"
+    expect_validator_reject_containing \
+        "qualified partial-supersession Supersedes annotation omitting Accepted lifecycle with scope: ${scope}" \
+        "index annotation for ADR-0002 claims qualified partial supersession but must retain declared lifecycle 'Accepted'"
+    mv "${adr_index}.valid" "${adr_index}"
+
+    cp "${adr_index}" "${adr_index}.valid"
+    replace_status_cell ADR-0002 "Accepted; supersedes ADR-0001 ${scope}"
+    python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
+    mv "${adr_index}.valid" "${adr_index}"
+
+    cp "${adr_index}" "${adr_index}.valid"
+    replace_status_cell ADR-0002 "supersedes ADR-0001 ${scope}"
+    expect_validator_reject_containing \
+        "qualified partial-supersession Supersedes table cell omitting Accepted lifecycle with scope: ${scope}" \
+        "index status cell for ADR-0002 claims qualified partial supersession but must retain declared lifecycle 'Accepted'"
+    mv "${adr_index}.valid" "${adr_index}"
+done
+restore_block_1d
+
+# Conjunctions inside a scope phrase are significant scope content: matching
+# "and"/"or" phrases are accepted, while dropping or changing a conjunction in
+# reciprocal metadata or in an index scope claim is rejected.
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test and release boundary/' "${adr1_meta}"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001 for the test and release boundary/' "${adr2_meta}"
+python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
+cp "${adr_index}" "${adr_index}.valid"
+printf -- '- [ADR-0001](ADR-0001-test-one.md) (accepted; superseded by ADR-0002 for the test and release boundary)\n' >> "${adr_index}"
+python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
+mv "${adr_index}.valid" "${adr_index}"
+restore_block_1d
+
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test or release boundary/' "${adr1_meta}"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001 for the test or release boundary/' "${adr2_meta}"
+python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
+restore_block_1d
+
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test and release boundary/' "${adr1_meta}"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001 for the test release boundary/' "${adr2_meta}"
+expect_validator_reject_containing \
+    "reciprocal scope conjunction 'and' dropped in Supersedes metadata" \
+    "Supersedes ADR-0001 scope qualifier 'for the test release boundary' conflicts with ADR-0001-test-one.md Superseded-by scope qualifier 'for the test and release boundary'"
+restore_block_1d
+
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test or release boundary/' "${adr1_meta}"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001 for the test release boundary/' "${adr2_meta}"
+expect_validator_reject_containing \
+    "reciprocal scope conjunction 'or' dropped in Supersedes metadata" \
+    "Supersedes ADR-0001 scope qualifier 'for the test release boundary' conflicts with ADR-0001-test-one.md Superseded-by scope qualifier 'for the test or release boundary'"
+restore_block_1d
+
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test and release boundary/' "${adr1_meta}"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001 for the test and release boundary/' "${adr2_meta}"
+cp "${adr_index}" "${adr_index}.valid"
+printf -- '- [ADR-0001](ADR-0001-test-one.md) (accepted; superseded by ADR-0002 for the test release boundary)\n' >> "${adr_index}"
+expect_validator_reject_containing \
+    "index scope claim dropping conjunction 'and' from metadata scope" \
+    "declares superseded by ADR-0002 scope qualifier 'for the test release boundary' but metadata declares 'for the test and release boundary'"
+mv "${adr_index}.valid" "${adr_index}"
+restore_block_1d
+
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test release boundary/' "${adr1_meta}"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001 for the test release boundary/' "${adr2_meta}"
+cp "${adr_index}" "${adr_index}.valid"
+printf -- '- [ADR-0001](ADR-0001-test-one.md) (accepted; superseded by ADR-0002 for the test and release boundary)\n' >> "${adr_index}"
+expect_validator_reject_containing \
+    "index scope claim adding conjunction 'and' to metadata scope" \
+    "declares superseded by ADR-0002 scope qualifier 'for the test and release boundary' but metadata declares 'for the test release boundary'"
+mv "${adr_index}.valid" "${adr_index}"
+restore_block_1d
+
+# A relation declared none in one metadata header cannot acquire targets for
+# that same relation through another header or a routed opposite-relation clause.
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test boundary/' "${adr1_meta}"
+python3 - "${adr2_meta}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "Superseded-by: none"
+new = "Superseded-by: none; Supersedes ADR-0001 for the test boundary"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY
+expect_validator_reject_containing \
+    "cross-header none contradiction through routed opposite-relation clause" \
+    "Supersedes metadata declares 'none' but also names ADR targets across metadata headers: ['ADR-0001']"
+restore_block_1d
+
+# A fully Superseded record cannot also declare qualified partial-supersession
+# metadata; its primary lifecycle asserts full supersession.
+sed -i 's/^Status: Accepted$/Status: Superseded/' "${adr1_meta}"
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test boundary/' "${adr1_meta}"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001 for the test boundary/' "${adr2_meta}"
+python3 - "${adr_index}" "${temp_dir}/docs/NORMATIVE_SOURCES.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| [ADR-0001](ADR-0001-test-one.md) | Test One | Accepted | compute |"
+new = "| [ADR-0001](ADR-0001-test-one.md) | Test One | Superseded | compute |"
+assert old in s
+p.write_text(s.replace(old, new, 1))
+n = pathlib.Path(sys.argv[2])
+ns = n.read_text()
+old_norm = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new_norm = "| Test subject | `docs/adr/ADR-0002-test-two.md` | `README.md` |"
+assert old_norm in ns
+n.write_text(ns.replace(old_norm, new_norm, 1))
+PY
+expect_validator_reject_containing \
+    "qualified partial-supersession metadata on a fully Superseded record" \
+    "Status Superseded cannot declare qualified partial-supersession metadata"
+
+# A genuinely contradictory trailing lifecycle status after a relation claim
+# remains a lifecycle claim, including when the relation target is valid.
+sed -i 's/^Superseded-by: ADR-0002 for the test boundary$/Superseded-by: ADR-0002/' "${adr1_meta}"
+sed -i 's/^Supersedes: ADR-0001 for the test boundary$/Supersedes: ADR-0001/' "${adr2_meta}"
+printf -- '- [ADR-0001](ADR-0001-test-one.md) (Superseded; superseded by ADR-0002, proposed)\n' >> "${adr_index}"
+expect_validator_reject_containing \
+    "contradictory trailing lifecycle status after relation claim" \
+    "index annotation for ADR-0001 declares 'Proposed' but metadata declares 'Superseded'"
+restore_block_1d
+
+# The removed 'superseded by ADR-xxxx for <scope>' Status form is rejected by
+# the status grammar itself; the supported 'superseded for <scope> by ADR-xxxx'
+# form remains valid with matching partial metadata.
+sed -i 's/^Status: Accepted$/Status: Accepted; superseded by ADR-0002 for the test boundary/' "${adr1_meta}"
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test boundary/' "${adr1_meta}"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001 for the test boundary/' "${adr2_meta}"
+expect_validator_reject_containing \
+    "unsupported superseded by ADR for scope Status form" \
+    "Supersession relation in Status metadata must use the Supersedes/Superseded-by fields"
+restore_block_1d
+
+sed -i 's/^Status: Accepted$/Status: Accepted historical governance decision; superseded for the test boundary by ADR-0002/' "${adr1_meta}"
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002 for the test boundary/' "${adr1_meta}"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001 for the test boundary/' "${adr2_meta}"
+python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
+restore_block_1d
 
 # 2. Test invalid status fails
 sed -i 's/Status: Accepted/Status: InvalidStatus/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
@@ -461,19 +918,41 @@ if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/d
 fi
 mv "${temp_dir}/docs/adr/README.md.valid" "${temp_dir}/docs/adr/README.md"
 
-# The narrow ADR-0170 metadata-description exemption remains valid only when
-# the named target really declares the reciprocal Supersedes relation. An
-# ADR-0002 with Supersedes: none must not qualify for the exemption.
-sed -i 's/^Supersedes: none$/Supersedes: ADR-0001/' "${temp_dir}/docs/adr/ADR-0002-test-two.md"
+# The obsolete ADR-0170 metadata-description wording is not an exemption now:
+# reciprocal records with valid Superseded/Superseded-by metadata still cannot
+# hide a relation claim behind metadata prose. The pre-fix validator accepted
+# this annotation through its special metadata-description exemption.
+cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
+cp "${temp_dir}/docs/adr/ADR-0002-test-two.md" "${temp_dir}/docs/adr/ADR-0002-test-two.md.valid"
 cp "${temp_dir}/docs/adr/README.md" "${temp_dir}/docs/adr/README.md.valid"
-printf -- '- [ADR-0001](ADR-0001-test-one.md) (accepted; predecessor of ADR-0002, whose Supersedes metadata names this record; Superseded-by metadata remains none)\n' >> "${temp_dir}/docs/adr/README.md"
-python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
-sed -i 's/^Supersedes: ADR-0001$/Supersedes: none/' "${temp_dir}/docs/adr/ADR-0002-test-two.md"
-if python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null 2>&1; then
-    echo "ERROR: Validator accepted metadata-description exemption without the declared Supersedes relation" >&2
-    exit 1
-fi
+cp "${temp_dir}/docs/NORMATIVE_SOURCES.md" "${temp_dir}/docs/NORMATIVE_SOURCES.md.valid"
+sed -i 's/^Status: Accepted$/Status: Superseded/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0002/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0001/' "${temp_dir}/docs/adr/ADR-0002-test-two.md"
+python3 - "${temp_dir}/docs/adr/README.md" "${temp_dir}/docs/NORMATIVE_SOURCES.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = "| [ADR-0001](ADR-0001-test-one.md) | Test One | Accepted | compute |"
+new = "| [ADR-0001](ADR-0001-test-one.md) | Test One | Superseded | compute |"
+assert old in s
+s = s.replace(old, new, 1)
+s += "\n- [ADR-0001](ADR-0001-test-one.md) (Superseded; predecessor of ADR-0002, whose Supersedes metadata names this record)\n"
+p.write_text(s)
+norm = pathlib.Path(sys.argv[2])
+ns = norm.read_text()
+old_norm = "| Test subject | `docs/adr/ADR-0001-test-one.md` | `README.md` |"
+new_norm = "| Test subject | `docs/adr/ADR-0002-test-two.md` | `README.md` |"
+assert old_norm in ns
+norm.write_text(ns.replace(old_norm, new_norm, 1))
+PY
+expect_validator_reject_containing \
+    "obsolete metadata-description exemption wording" \
+    "index annotation for ADR-0001 declares supersedes without an ADR target"
 mv "${temp_dir}/docs/adr/README.md.valid" "${temp_dir}/docs/adr/README.md"
+mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+mv "${temp_dir}/docs/adr/ADR-0002-test-two.md.valid" "${temp_dir}/docs/adr/ADR-0002-test-two.md"
+mv "${temp_dir}/docs/NORMATIVE_SOURCES.md.valid" "${temp_dir}/docs/NORMATIVE_SOURCES.md"
 
 # 7a. Table status cells undergo the same lifecycle/supersession validation
 # as bullet annotations and cannot bypass it, including prefixed Status text
@@ -506,13 +985,15 @@ done
 cat <<'EOF' > "${temp_dir}/docs/adr/ADR-0003-test-three.md"
 # ADR-0003 — Test Three
 
-Status: Superseded
+Status: Accepted
 Date: 2026-08-01
-Supersedes: ADR-0001
-Superseded-by: ADR-0002
+Supersedes: ADR-0001 for the test boundary
+Superseded-by: ADR-0002 for the successor boundary
 Affected-services: compute
 EOF
-printf -- '- [ADR-0003](ADR-0003-test-three.md) (superseded by ADR-0002; supersedes ADR-0001)\n' >> "${temp_dir}/docs/adr/README.md"
+sed -i 's/^Superseded-by: none$/Superseded-by: ADR-0003 for the test boundary/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+sed -i 's/^Supersedes: none$/Supersedes: ADR-0003 for the successor boundary/' "${temp_dir}/docs/adr/ADR-0002-test-two.md"
+printf -- '- [ADR-0003](ADR-0003-test-three.md) (accepted; superseded by ADR-0002 for the successor boundary; supersedes ADR-0001 for the test boundary)\n' >> "${temp_dir}/docs/adr/README.md"
 python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/null
 
 # Lifecycle qualifiers on relation targets do not become claims about the
@@ -522,8 +1003,8 @@ python3 - "${temp_dir}/docs/adr/README.md" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text()
-old = "- [ADR-0003](ADR-0003-test-three.md) (superseded by ADR-0002; supersedes ADR-0001)"
-new = "- [ADR-0003](ADR-0003-test-three.md) (superseded by accepted ADR-0002; supersedes accepted ADR-0001)"
+old = "- [ADR-0003](ADR-0003-test-three.md) (accepted; superseded by ADR-0002 for the successor boundary; supersedes ADR-0001 for the test boundary)"
+new = "- [ADR-0003](ADR-0003-test-three.md) (accepted; superseded by accepted ADR-0002 for the successor boundary; supersedes accepted ADR-0001 for the test boundary)"
 assert old in s
 p.write_text(s.replace(old, new))
 PY
@@ -531,20 +1012,20 @@ python3 "${repo_root}/scripts/validate-adr-index.py" --root "${temp_dir}" >/dev/
 mv "${temp_dir}/docs/adr/README.md.valid" "${temp_dir}/docs/adr/README.md"
 
 for annotation in \
-    "(superseded by ADR-0002, ADR-0001)" \
-    "(superseded by ADR-0002; ADR-0001)" \
-    "(superseded by ADR-0002 and ADR-0001)" \
-    "(superseded by ADR-0002; supersedes ADR-0001 and ADR-0004)" \
-    "(superseded by ADR-0002; supersedes ADR-0001, ADR-0004)" \
-    "(superseded by ADR-0002; supersedes ADR-0001, proposed)" \
-    "(superseded by ADR-0002; accepted; supersedes ADR-0001)" \
-    "(not superseded by ADR-0002; supersedes ADR-0001)"; do
+    "(accepted; superseded by ADR-0002 for the successor boundary, ADR-0001 for the test boundary)" \
+    "(accepted; superseded by ADR-0002 for the successor boundary; ADR-0001 for the test boundary)" \
+    "(accepted; superseded by ADR-0002 for the successor boundary and ADR-0001 for the test boundary)" \
+    "(accepted; superseded by ADR-0002 for the successor boundary; supersedes ADR-0001 for the test boundary and ADR-0004 for extra scope)" \
+    "(accepted; superseded by ADR-0002 for the successor boundary; supersedes ADR-0001 for the test boundary, ADR-0004 for extra scope)" \
+    "(accepted; superseded by ADR-0002 for the successor boundary; supersedes ADR-0001 for the test boundary, proposed)" \
+    "(accepted; superseded by ADR-0002 for the successor boundary; proposed; supersedes ADR-0001 for the test boundary)" \
+    "(not superseded by ADR-0002 for the successor boundary; supersedes ADR-0001 for the test boundary)"; do
     cp "${temp_dir}/docs/adr/README.md" "${temp_dir}/docs/adr/README.md.valid"
     python3 - "${temp_dir}/docs/adr/README.md" "${annotation}" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text()
-old = "- [ADR-0003](ADR-0003-test-three.md) (superseded by ADR-0002; supersedes ADR-0001)"
+old = "- [ADR-0003](ADR-0003-test-three.md) (accepted; superseded by ADR-0002 for the successor boundary; supersedes ADR-0001 for the test boundary)"
 assert old in s
 p.write_text(s.replace(old, "- [ADR-0003](ADR-0003-test-three.md) " + sys.argv[2]))
 PY
@@ -606,7 +1087,7 @@ mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0
 for header_case in \
     "Status: Accepted|  Status: Accepted" \
     "Supersedes: none|  Supersedes: none" \
-    "Superseded-by: none|  Superseded-by: none"; do
+    "Superseded-by: ADR-0003 for the test boundary|  Superseded-by: ADR-0003 for the test boundary"; do
     old_header="${header_case%%|*}"
     new_header="${header_case#*|}"
     cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
@@ -955,8 +1436,8 @@ python3 - "${readme_file}" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text()
-old = "- [ADR-0003](ADR-0003-test-three.md) (superseded by ADR-0002; supersedes ADR-0001)"
-new = "- [ADR-0003](ADR-0003-test-three.md) (superseded_by ADR-0002; supersedes ADR-0001)"
+old = "- [ADR-0003](ADR-0003-test-three.md) (accepted; superseded by ADR-0002 for the successor boundary; supersedes ADR-0001 for the test boundary)"
+new = "- [ADR-0003](ADR-0003-test-three.md) (accepted; superseded_by ADR-0002 for the successor boundary; supersedes ADR-0001 for the test boundary)"
 assert old in s
 p.write_text(s.replace(old, new))
 PY
@@ -1151,7 +1632,7 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text()
 old = "Status: Accepted"
-new = "Status: Accepted historical governance decision; superseded for Early Access governance by ADR-0002"
+new = "Status: Accepted historical governance decision; superseded for the test boundary by ADR-0003"
 assert old in s
 p.write_text(s.replace(old, new, 1))
 PY
@@ -1317,8 +1798,12 @@ for metadata_line in \
     'Supersedes: none and ADR-0002' \
     'Superseded-by: none and ADR-0002' \
     'Supersedes: none; superseded-by none and ADR-0002'; do
-    cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
-    python3 - "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${metadata_line}" <<'PY'
+    metadata_target="${temp_dir}/docs/adr/ADR-0001-test-one.md"
+    if [[ "${metadata_line}" == Superseded-by:* ]]; then
+        metadata_target="${temp_dir}/docs/adr/ADR-0002-test-two.md"
+    fi
+    cp "${metadata_target}" "${metadata_target}.valid"
+    python3 - "${metadata_target}" "${metadata_line}" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text()
@@ -1328,21 +1813,21 @@ assert old in s
 p.write_text(s.replace(old, sys.argv[2], 1))
 PY
     review_reject "metadata combining none with ADR targets: ${metadata_line}"
-    mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+    mv "${metadata_target}.valid" "${metadata_target}"
 done
 
-cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
-python3 - "${temp_dir}/docs/adr/ADR-0001-test-one.md" <<'PY'
+cp "${temp_dir}/docs/adr/ADR-0003-test-three.md" "${temp_dir}/docs/adr/ADR-0003-test-three.md.valid"
+python3 - "${temp_dir}/docs/adr/ADR-0003-test-three.md" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text()
-old = "Supersedes: none"
-new = "Supersedes: none; superseded-by ADR-0002 for Early Access"
+old = "Supersedes: ADR-0001 for the test boundary\nSuperseded-by: ADR-0002 for the successor boundary"
+new = "Supersedes: ADR-0001 for the test boundary; superseded-by ADR-0002 for the successor boundary"
 assert old in s
 p.write_text(s.replace(old, new, 1))
 PY
 review_accept "an explicit opposite-relation metadata clause"
-mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+mv "${temp_dir}/docs/adr/ADR-0003-test-three.md.valid" "${temp_dir}/docs/adr/ADR-0003-test-three.md"
 
 # Hyphenated negation and additional literal escape forms cannot hide a
 # contradictory lifecycle word.
@@ -1376,27 +1861,27 @@ for alias_line in \
 done
 
 cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
-sed -i 's/^Superseded-by: none$/Superseded_by: ADR-0002/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+sed -i 's/^Superseded-by: ADR-0003 for the test boundary$/Superseded_by: ADR-0003 for the test boundary/' "${temp_dir}/docs/adr/ADR-0001-test-one.md"
 review_accept "a single underscore Superseded_by metadata alias"
 mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
 
 cp "${temp_dir}/docs/adr/ADR-0003-test-three.md" "${temp_dir}/docs/adr/ADR-0003-test-three.md.valid"
-sed -i 's/^Superseded-by: ADR-0002$/Superseded by: ADR-0002/' "${temp_dir}/docs/adr/ADR-0003-test-three.md"
+sed -i 's/^Superseded-by: ADR-0002 for the successor boundary$/Superseded by: ADR-0002 for the successor boundary/' "${temp_dir}/docs/adr/ADR-0003-test-three.md"
 review_accept "a single space-separated Superseded by metadata alias"
 mv "${temp_dir}/docs/adr/ADR-0003-test-three.md.valid" "${temp_dir}/docs/adr/ADR-0003-test-three.md"
 
-cp "${temp_dir}/docs/adr/ADR-0001-test-one.md" "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid"
-python3 - "${temp_dir}/docs/adr/ADR-0001-test-one.md" <<'PY'
+cp "${temp_dir}/docs/adr/ADR-0002-test-two.md" "${temp_dir}/docs/adr/ADR-0002-test-two.md.valid"
+python3 - "${temp_dir}/docs/adr/ADR-0002-test-two.md" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text()
 old = "Superseded-by: none"
-new = "Superseded_by: none\nSuperseded by: ADR-0002"
+new = "Superseded_by: none\nSuperseded by: ADR-0001"
 assert old in s
 p.write_text(s.replace(old, new, 1))
 PY
 review_reject "two alias forms of the same Superseded-by key"
-mv "${temp_dir}/docs/adr/ADR-0001-test-one.md.valid" "${temp_dir}/docs/adr/ADR-0001-test-one.md"
+mv "${temp_dir}/docs/adr/ADR-0002-test-two.md.valid" "${temp_dir}/docs/adr/ADR-0002-test-two.md"
 
 # Fenced examples, blockquotes, and indented code are not lifecycle
 # declarations. The same structures must not hide live conflicting metadata
@@ -2069,7 +2554,7 @@ review_reject "a noncanonical Status label after the ## Status value"
 mv "${final_adr1}.valid" "${final_adr1}"
 
 for status_value in \
-    'Status: Accepted historical PP.6 governance decision; superseded for Early Access governance by ADR-0002' \
+    'Status: Accepted historical PP.6 governance decision; superseded for the test boundary by ADR-0003' \
     'Status: Accepted; profile and release-maturity claims amended by owner-directed ADR-0002' \
     'Status: Proposed - local baseline recorded in #1361; not accepted or normative until human approval'; do
     cp "${final_adr1}" "${final_adr1}.valid"
@@ -2482,6 +2967,7 @@ mv "${final_norm}.valid" "${final_norm}"
 rm -f "${temp_dir}/docs/specs/SPEC-0003-proposed.md"
 
 cp "${final_norm}" "${final_norm}.valid"
+cp "${temp_dir}/docs/adr/ADR-0003-test-three.md" "${temp_dir}/docs/adr/ADR-0003-test-three.md.valid"
 cat <<'EOF' >"${temp_dir}/docs/adr/ADR-0003-test-three.md"
 # ADR-0003 — Test Three
 
@@ -2502,6 +2988,7 @@ p.write_text(s.replace(old, new, 1))
 PY
 review_reject "a Superseded ADR is not normative authority"
 mv "${final_norm}.valid" "${final_norm}"
+mv "${temp_dir}/docs/adr/ADR-0003-test-three.md.valid" "${temp_dir}/docs/adr/ADR-0003-test-three.md"
 
 cp "${final_norm}" "${final_norm}.valid"
 cat <<'EOF' >"${temp_dir}/docs/specs/SPEC-0052-early-access-profile-and-acceptance.md"
@@ -2844,7 +3331,7 @@ for ab_value in \
 done
 for ab_value in \
     'Accepted as the project baseline' \
-    'Accepted historical governance decision; superseded for Early Access governance by ADR-0191'; do
+    'Accepted historical governance decision; superseded for the test boundary by ADR-0003'; do
     ab_edit docs/adr/ADR-0001-test-one.md \
         'Status: Accepted' "Status: ${ab_value}"
     ab_accept "qualified single-state Status control: ${ab_value}"
@@ -2878,11 +3365,11 @@ ab_reject "Reviewer A self-referential prose lifecycle declaration"
 # Reviewer A: HTML character references in relation metadata must resolve
 # before graph construction, while the literal cycle remains a control.
 ab_edit docs/adr/ADR-0001-test-one.md 'Supersedes: none' 'Supersedes: ADR-0002'
-ab_edit docs/adr/ADR-0002-test-two.md 'Supersedes: none' 'Supersedes: ADR-0001'
+ab_edit docs/adr/ADR-0002-test-two.md 'Superseded-by: none' 'Superseded-by: ADR-0001 for the test boundary'
 ab_reject "Reviewer A literal reciprocal supersession cycle control"
 ab_restore
 ab_edit docs/adr/ADR-0001-test-one.md 'Supersedes: none' 'Supersedes: ADR&#45;0002'
-ab_edit docs/adr/ADR-0002-test-two.md 'Supersedes: none' 'Supersedes: ADR&#45;0001'
+ab_edit docs/adr/ADR-0002-test-two.md 'Superseded-by: none' 'Superseded-by: ADR&#45;0001 for the test boundary'
 ab_reject "Reviewer A entity-encoded reciprocal supersession cycle"
 
 # Reviewer A: extended negation forms cannot turn an index annotation into a
@@ -3113,7 +3600,7 @@ for ab_value in \
     ab_reject "Reviewer A2/B2 arbitrary-qualifier multi-state Status: ${ab_value}"
 done
 for ab_value in \
-    'Accepted historical governance decision; superseded for Early Access governance by ADR-0191' \
+    'Accepted historical governance decision; superseded for the test boundary by ADR-0003' \
     'Accepted as the project baseline'; do
     ab_edit docs/adr/ADR-0001-test-one.md \
         'Status: Accepted' "Status: ${ab_value}"
@@ -3701,14 +4188,19 @@ ab_append docs/adr/README.md '## Notes
 > [x]: https://example.com "Example title"'
 ab_accept "Reviewer A2/B2 quote-root definition after list definition control"
 
-# Negated lifecycle prose remains valid when it does not declare a second
-# lifecycle state; terminal parenthesized second states remain ambiguous.
+# Negated lifecycle prose remains valid on a record without partial
+# supersession metadata, but it contradicts ADR-0001's qualified
+# Superseded-by metadata and must fail closed there.
 for ab_value in \
     'Accepted; not superseded' \
     'Accepted — not superseded and not normative until the next review'; do
     ab_edit docs/adr/ADR-0001-test-one.md \
         'Status: Accepted' "Status: ${ab_value}"
+    ab_reject "negated Status wording contradicts qualified partial supersession metadata: ${ab_value}"
+    ab_edit docs/adr/ADR-0002-test-two.md \
+        'Status: Accepted' "Status: ${ab_value}"
     ab_accept "Reviewer A2/B2 negated lifecycle prose control: ${ab_value}"
+    ab_restore
 done
 
 # --- Consolidated Reviewer A3/B3 regressions (candidate ce78973b) ----------
@@ -4059,13 +4551,15 @@ for ab_value in \
     ab_reject "Reviewer A3/B3 multi-state Status with trailing prose: ${ab_value}"
 done
 for ab_value in \
-    'Accepted historical governance decision; superseded for Early Access governance by ADR-0191' \
-    'Accepted; not superseded' \
+    'Accepted historical governance decision; superseded for the test boundary by ADR-0003' \
     'Accepted as the project baseline'; do
     ab_edit docs/adr/ADR-0001-test-one.md \
         'Status: Accepted' "Status: ${ab_value}"
     ab_accept "Reviewer A3/B3 qualified Status control: ${ab_value}"
 done
+ab_edit docs/adr/ADR-0001-test-one.md \
+    'Status: Accepted' 'Status: Accepted; not superseded'
+ab_reject "Reviewer A3/B3 negated Status wording contradicts qualified partial supersession metadata"
 
 # Lifecycle claim + qualifier + ADR reference is a claim even when a
 # participle or a mid-sentence subject hides the status-led form.
@@ -4155,11 +4649,15 @@ for ab_value in \
     'Accepted; not rejected but superseded' \
     'Accepted; not rejected or superseded' \
     'Accepted; not rejected'; do
-    ab_edit docs/adr/ADR-0001-test-one.md \
-        'Status: Accepted' "Status: ${ab_value}"
     case "${ab_value}" in
-        *' but '*) ab_reject "round-4 contrastive Status assertion: ${ab_value}" ;;
-        *) ab_accept "round-4 negated Status control: ${ab_value}" ;;
+        *' but '*)
+            ab_edit docs/adr/ADR-0001-test-one.md \
+                'Status: Accepted' "Status: ${ab_value}"
+            ab_reject "round-4 contrastive Status assertion: ${ab_value}" ;;
+        *)
+            ab_edit docs/adr/ADR-0002-test-two.md \
+                'Status: Accepted' "Status: ${ab_value}"
+            ab_accept "round-4 negated Status control: ${ab_value}" ;;
     esac
 done
 ab_write docs/specs/SPEC-0003-norm.md '# SPEC-0003 — Norm
@@ -4324,17 +4822,13 @@ ${ab_line}"
 done
 # Active ``has superseded`` is a relation predicate, not an assertion that
 # this record itself entered the Superseded lifecycle state.
-ab_edit docs/adr/ADR-0001-test-one.md \
-    'Supersedes: none' 'Supersedes: ADR-0002'
-ab_append docs/adr/ADR-0001-test-one.md '## Notes
+ab_append docs/adr/ADR-0002-test-two.md '## Notes
 
-This decision has superseded ADR-0002.'
+This decision has superseded ADR-0003.'
 ab_accept "round-4 active relation does not assert the Superseded state"
-ab_edit docs/adr/ADR-0001-test-one.md \
-    'Supersedes: none' 'Supersedes: ADR-0002'
-ab_append docs/adr/ADR-0001-test-one.md '## Notes
+ab_append docs/adr/ADR-0002-test-two.md '## Notes
 
-This decision does supersede ADR-0002.'
+This decision does supersede ADR-0003.'
 ab_accept "round-4 emphatic active relation consistent with metadata"
 for ab_text in \
     '> Superseded by ADR-0002' \
@@ -4437,7 +4931,7 @@ for ab_value in \
     'Accepted; not rejected' \
     'Accepted; not rejected yet not superseded' \
     'Accepted; not rejected however not superseded'; do
-    ab_edit docs/adr/ADR-0001-test-one.md \
+    ab_edit docs/adr/ADR-0002-test-two.md \
         'Status: Accepted' "Status: ${ab_value}"
     ab_accept "round-5 negated Status control: ${ab_value}"
 done

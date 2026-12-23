@@ -20,6 +20,7 @@
     "metadata_pages": [
       "docs/ARCHITECTURE.md",
       "docs/README.md",
+      "docs/architecture/433-release-claim-acceptance-audit.md",
       "docs/architecture/O3K_CLOUD_OS_SUMMARY.md",
       "docs/architecture/p15-0-post-araf-current-state-audit.md",
       "docs/architecture/p15-e2d-gap-register.md",
@@ -533,6 +534,7 @@
       "docs/adr/ADR-0196-owner-directed-ea-security-review-gate-removal.md",
       "docs/adr/ADR-0197-libvirt-guest-cpu-and-machine-abi.md",
       "docs/adr/ADR-0199-proposed-bounded-o3kd-process-metrics-surface.md",
+      "docs/architecture/433-release-claim-acceptance-audit.md",
       "docs/architecture/O3K_CLOUD_OS_SUMMARY.md",
       "docs/architecture/p15-0-post-araf-current-state-audit.md",
       "docs/architecture/p15-e2d-gap-register.md",

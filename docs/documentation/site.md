@@ -65,6 +65,13 @@ sources. For each build it:
   an excluded prompt body are rewritten only in the staged copy to that prompt
   set's labeled landing page so repository sources remain unchanged and no
   prompt body page is built or indexed;
+- excludes all `docs/evidence/**` raw Markdown/JSON/log/text/YAML/checksum and
+  artifact files (plus assets) from static-site staging, built pages, and the
+  search index while retaining only the boundary landing page
+  `docs/evidence/README.md`; links from other staged pages to excluded evidence
+  files or directories are rewritten only in the staged copy to that landing
+  page, repository links remain intact, and linked-file discovery skips
+  excluded evidence paths so raw evidence cannot be pulled back in;
 - generates temporary, clearly marked directory index pages for collection
   directories that are linked and have neither `README.md` nor `index.md`;
 - rewrites only the staged copy's mapped/re-based links and directory-form
@@ -291,9 +298,12 @@ built site:
   process/implementation-input and no-LLM-export labels with both canonical
   `AGENTS.md`/`docs/NORMATIVE_SOURCES.md` pointers; built HTML contains no
   prompt body pages under `docs/prompts/` outside the four labeled directory
-  landing pages, and the offline search index contains no `docs/prompts/`
+  landing pages, the offline search index contains no `docs/prompts/`
   locations outside those landing pages (including their landing-page
-  fragments); and the repository map plus maintainability README expose the
+  fragments), and the built site publishes no `docs/evidence/` raw page,
+  artifact, or search-index location other than the boundary README landing
+  page (`docs/evidence/index.html` and `docs/evidence/`); and the repository
+  map plus maintainability README expose the
   required provenance, deployment, measurements, governance/baseline, prompt,
   decision, `governance.md`, and all six persona-journey links. These
   home/journey/concept/page content and checklist-row/table-cell assertions are
@@ -331,7 +341,9 @@ column, or changing the table header; missing LLM-development deference
 link/marker, missing prompt-input label, separately missing either the
 `AGENTS.md` or `docs/NORMATIVE_SOURCES.md` canonical pointer on a prompt
 landing page, a published prompt body HTML page, an offline search-index
-prompt body location, malformed search-index JSON, missing repository-map
+prompt body location, a published raw evidence page or artifact, an offline
+search-index evidence location outside the boundary landing page, malformed
+search-index JSON, missing repository-map
 discoverability, a missing repository-map journey target
 (`missing-repository-map-journey-target`), or maintainability `governance.md`
 links, and concepts pages without authority/claim-state links; positive
@@ -343,8 +355,11 @@ token values, mixed `srcset` data/local candidates, fragment/local SVG resource
 references, percent-encoded base paths, and configured base-path builds.
 `tests/docs-site.sh` also verifies the real built site has only the four
 labeled prompt landing pages and no prompt body/location in the offline search
-index, seeds a broken link into a real built site, seeds both a prompt body HTML
-page and a prompt body search-index location, and seeds unscoped profile
+index, verifies it has only the evidence boundary landing page and no raw
+evidence files/paths/search locations, builds a seeded raw-evidence probe to
+confirm linked raw evidence is not staged or discovered while repository links
+stay unchanged, seeds a broken link into a real built site, seeds prompt-body
+and raw-evidence HTML pages/artifacts/search-index locations, and seeds unscoped profile
 banner markers and missing banner claim-state links for the real Operate
 journey, Early Access guide, and diagnostics/capacity guide in the built site
 to prove the live checker fails closed.
@@ -417,8 +432,9 @@ That test runs the build/link/a11y/determinism/base-path/DOCS.5-hook checks
 and negative tests, including refusal of unsafe output/manifest paths, paths
 in repository sources even when `TMPDIR` overlaps the checkout, symlinked
 outputs/generated directories, non-empty external output directories,
-symlinked linked-source targets, and source symlinks, plus prompt-body
-exclusion/search-index and seeded live built-site negative checks. The job also runs the
+symlinked linked-source targets, and source symlinks, plus prompt-body and
+raw-evidence static-site exclusion/search-index checks and seeded live
+built-site negative checks. The job also runs the
 existing source Markdown link checker and test-script classification
 self-tests/live checks; the existing rust job likewise keeps them mandatory.
 `tests/ci-workflow.sh` structurally guards the exact ordered `docs-site` step
