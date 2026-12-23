@@ -399,10 +399,10 @@ def _is_historical_authority_qualification(text: str, words) -> bool:
     The canonical historical example is ADR-0190's ``Accepted historical ...;
     superseded for Early Access governance by ADR-0191``. A general accepted
     partial-supersession clause is also structurally recognized when it uses
-    a ``superseded for <scope> by ADR-xxxx`` or ``superseded by ADR-xxxx for
-    <scope>`` form; scope contents, negation, target matching, and metadata
-    agreement are validated later by the partial-supersession parser.
-    Arbitrary second states with trailing prose remain ambiguous.
+    the ``superseded for <scope> by ADR-xxxx`` form; scope contents, negation,
+    target matching, and metadata agreement are validated later by the
+    partial-supersession parser. Arbitrary second states with trailing prose
+    remain ambiguous.
     """
     if [word for word, _, _ in words] != ["accepted", "superseded"]:
         return False
@@ -1847,7 +1847,7 @@ RELATION_SCOPE_STOPWORDS = frozenset(
 
 
 def _normalize_partial_relation_scope(
-    raw_scope: str, context: str, field: str
+    raw_scope: str, context: str, field: str, *, location: str = "metadata"
 ):
     """Return a normalized recognized partial-supersession scope or ``None``.
 
@@ -1861,24 +1861,43 @@ def _normalize_partial_relation_scope(
         return None
     if RELATION_SCOPE_NEGATION_RE.search(scope):
         raise ValueError(
-            f"{context}: {field} metadata has a negated or contradictory "
+            f"{context}: {field} {location} has a negated or contradictory "
             f"relation scope qualifier: {raw_scope.strip()!r}"
         )
     collapsed = " ".join(scope.split())
     match = re.match(r"^for\s+(.+)$", collapsed, re.IGNORECASE)
     if not match:
         raise ValueError(
-            f"{context}: {field} metadata has an unrecognized relation scope "
+            f"{context}: {field} {location} has an unrecognized relation scope "
             f"qualifier (expected 'for <scope>'): {raw_scope.strip()!r}"
         )
     detail = match.group(1).strip()
     words = re.findall(r"[^\W_]+", detail, re.UNICODE)
     if not any(word.casefold() not in RELATION_SCOPE_STOPWORDS for word in words):
         raise ValueError(
-            f"{context}: {field} metadata has a meaningless relation scope "
+            f"{context}: {field} {location} has a meaningless relation scope "
             f"qualifier: {raw_scope.strip()!r}"
         )
     return " ".join(collapsed.casefold().split())
+
+
+def _strip_relation_target_joins(residual: str) -> str:
+    """Strip join words between ADR targets without rewriting scope prose.
+
+    ``ADR-0001 and ADR-0002 for the test boundary`` still has an ``and``
+    joining the target list before the scope phrase. Words inside the
+    ``for <scope>`` phrase are substantive scope content and must remain
+    significant for conflict detection.
+    """
+    first_for = re.search(r"\bfor\b", residual, re.IGNORECASE)
+    boundary = first_for.start() if first_for else len(residual)
+    prefix = re.sub(
+        r"(?<![^\W_])(?:and|or|then|also|plus)(?![^\W_])",
+        " ",
+        residual[:boundary],
+        flags=re.IGNORECASE,
+    )
+    return prefix + residual[boundary:]
 
 
 def _parse_relation_metadata(text: str, context: str):
@@ -1887,12 +1906,15 @@ def _parse_relation_metadata(text: str, context: str):
     Explicit opposite-relation clauses (for example ``Supersedes: none;
     superseded-by ADR-0191``) are routed to the relation they name so the
     supersession graph reflects the declared direction; they do not count as
-    combining ``none`` with targets for the named field. Partial-supersession
-    qualifiers must be recognized ``for <scope>`` phrases and are stored
-    normalized for reciprocal comparison. Unicode format characters and
-    compatibility/escape variants fail closed. HTML character references are
-    decoded before the safe-subset checks, and the declaration view keeps live
-    list-item relations while excluding fenced/quoted examples.
+    combining ``none`` with targets for the named field. Declaring ``none``
+    for a relation anywhere in the metadata headers forbids naming any ADR
+    target for that same relation anywhere else, including routed
+    opposite-relation clauses. Partial-supersession qualifiers must be
+    recognized ``for <scope>`` phrases and are stored normalized for
+    reciprocal comparison. Unicode format characters and compatibility/escape
+    variants fail closed. HTML character references are decoded before the
+    safe-subset checks, and the declaration view keeps live list-item
+    relations while excluding fenced/quoted examples.
     """
     text = html.unescape(text)
     _reject_unicode_format_characters(text, context)
@@ -1904,6 +1926,7 @@ def _parse_relation_metadata(text: str, context: str):
     values = {"supersedes": [], "superseded_by": []}
     qualifiers = {"supersedes": {}, "superseded_by": {}}
     counts = {"supersedes": 0, "superseded_by": 0}
+    declared_none = {"supersedes": False, "superseded_by": False}
     for match in RELATION_METADATA_LINE_RE.finditer(text):
         indent, raw_key, raw_value = match.groups()
         key = (
@@ -1952,6 +1975,8 @@ def _parse_relation_metadata(text: str, context: str):
                     f"{context}: {raw_key} metadata relation clause combines "
                     f"'none' with ADR targets: {clause!r}"
                 )
+            if clause_has_none:
+                declared_none[clause_relation] = True
             if clause_relation == key:
                 if clause_has_none:
                     field_has_none = True
@@ -1966,12 +1991,7 @@ def _parse_relation_metadata(text: str, context: str):
                 r"ADR-\d{4}", " ", residual, flags=re.IGNORECASE
             )
             residual = re.sub(r"\bnone\b", " ", residual, flags=re.IGNORECASE)
-            residual = re.sub(
-                r"(?<![^\W_])(?:and|or|then|also|plus)(?![^\W_])",
-                " ",
-                residual,
-                flags=re.IGNORECASE,
-            )
+            residual = _strip_relation_target_joins(residual)
             if clause_targets:
                 scope = _normalize_partial_relation_scope(
                     residual, context, raw_key
@@ -1989,6 +2009,16 @@ def _parse_relation_metadata(text: str, context: str):
             raise ValueError(
                 f"{context}: {raw_key} metadata combines 'none' with ADR "
                 f"targets: {value!r}"
+            )
+    for relation, relation_label in (
+        ("supersedes", "Supersedes"),
+        ("superseded_by", "Superseded-by"),
+    ):
+        if declared_none[relation] and values[relation]:
+            raise ValueError(
+                f"{context}: {relation_label} metadata declares 'none' but "
+                "also names ADR targets across metadata headers: "
+                f"{sorted(set(values[relation]))}"
             )
     values["qualifiers"] = qualifiers
     return values
@@ -3867,11 +3897,6 @@ STATUS_PARTIAL_FOR_BY_RE = re.compile(
     r"(?P<target>ADR-\d{4})\b",
     re.IGNORECASE,
 )
-STATUS_PARTIAL_BY_FOR_RE = re.compile(
-    r"superseded\s+by\s+(?P<target>ADR-\d{4})\s+"
-    r"for\s+(?P<scope>[^;,\n]+)",
-    re.IGNORECASE,
-)
 STATUS_SUPERSESSION_WORD_RE = re.compile(
     r"\bsupersed(?:ed|es|ing)\b", re.IGNORECASE
 )
@@ -3885,12 +3910,14 @@ def _parse_status_partial_supersession(status_text: str, context: str):
     """Parse accepted-partial supersession wording from Status metadata.
 
     Accepted partial supersession prose must assert non-negated partial
-    supersession with a recognized scope phrase and explicit successor, for
-    example ``Accepted historical ...; superseded for Early Access governance
-    by ADR-0191`` or ``Accepted; superseded by ADR-0191 for Early Access
-    governance``. A bare ``superseded`` word, a negated occurrence, or a
-    successor without recognized scope wording fails closed. Returns a map of
-    successor ADR id to normalized scope.
+    supersession with a recognized scope phrase and explicit successor using
+    the supported ``superseded for <scope> by ADR-xxxx`` form, for example
+    ``Accepted historical ...; superseded for Early Access governance by
+    ADR-0191``. The ``superseded by`` status form is rejected earlier by the
+    status grammar, which requires relation metadata in the
+    Supersedes/Superseded-by fields. A bare ``superseded`` word, a negated
+    occurrence, or a successor without recognized scope wording fails closed.
+    Returns a map of successor ADR id to normalized scope.
     """
     normalized = _inline_views(status_text, {})["lifecycle"]
     scopes = {}
@@ -3906,17 +3933,14 @@ def _parse_status_partial_supersession(status_text: str, context: str):
                 f"{context}: Status metadata contradicts Superseded-by "
                 "metadata with negated or uncertain supersession wording"
             )
-        matched = None
-        for pattern in (STATUS_PARTIAL_FOR_BY_RE, STATUS_PARTIAL_BY_FOR_RE):
-            candidate = pattern.match(normalized, word_match.start())
-            if candidate:
-                matched = candidate
-                break
+        matched = STATUS_PARTIAL_FOR_BY_RE.match(
+            normalized, word_match.start()
+        )
         if matched is None:
             raise ValueError(
                 f"{context}: Status metadata supersession wording requires "
-                "recognized partial scope ('superseded for <scope> by "
-                "ADR-xxxx' or 'superseded by ADR-xxxx for <scope>')"
+                "recognized partial scope "
+                "('superseded for <scope> by ADR-xxxx')"
             )
         target = matched.group("target").upper()
         tail_start = matched.end()
@@ -4041,6 +4065,33 @@ def validate_adr_dir(adr_dir: pathlib.Path):
 
         if rec["status"] == "Superseded" and not rec["superseded_by"]:
             raise ValueError(f"{rec['filename']}: Status is Superseded but Superseded-by metadata is empty")
+
+        if rec["status"] == "Superseded":
+            # A fully Superseded record cannot simultaneously carry qualified
+            # partial-supersession scope metadata in either relation direction:
+            # its primary lifecycle already states full supersession rather
+            # than a scoped partial supersession.
+            scoped_relations = {
+                relation: {
+                    target: scope
+                    for target, scope in rec["relation_qualifiers"][
+                        relation
+                    ].items()
+                    if scope is not None
+                }
+                for relation in ("supersedes", "superseded_by")
+            }
+            scoped_relations = {
+                relation: scopes
+                for relation, scopes in scoped_relations.items()
+                if scopes
+            }
+            if scoped_relations:
+                raise ValueError(
+                    f"{rec['filename']}: Status Superseded cannot declare "
+                    "qualified partial-supersession metadata: "
+                    f"{scoped_relations}"
+                )
 
         if rec["superseded_by"] and rec["status"] != "Superseded":
             # A qualified partial supersession may retain Accepted status, but
@@ -4195,6 +4246,48 @@ def _relation_match_parts(match):
         False,
         match.start() + match.group(0).lower().rfind(word),
     )
+
+
+def _parse_index_claim_relation_scope(
+    clause: str,
+    context: str,
+    keyword: str,
+    has_declared_scope: bool,
+):
+    """Extract a normalized ``for <scope>`` qualifier from an index claim.
+
+    Target lifecycle qualifiers such as ``accepted ADR-0186`` describe the
+    target and are ignored here, while any scope qualifier is validated with
+    the same recognized/non-negated grammar as metadata.
+    """
+    residual = re.sub(
+        r"(?:(?:currently|formerly|previously)[ \t]+)?"
+        r"(?:(?:accepted|proposed|draft|rejected|superseded)[ \t]+)?"
+        r"ADR-\d{4}",
+        " ",
+        clause,
+        flags=re.IGNORECASE,
+    )
+    residual = re.sub(r"\bnone\b", " ", residual, flags=re.IGNORECASE)
+    residual = _strip_relation_target_joins(residual)
+    residual = residual.strip(" \t,.;:()[]{}")
+    if not residual:
+        return None
+    if not has_declared_scope and not re.match(r"^for\b", residual, re.I):
+        return None
+    field = "Superseded-by" if keyword.startswith("superseded") else "Supersedes"
+    return _normalize_partial_relation_scope(
+        residual, context, field, location="index claim"
+    )
+
+
+def _partial_scope_comparison_key(scope):
+    """Normalize rendered underscore emphasis while comparing scopes."""
+    if scope is None:
+        return None
+    return " ".join(scope.replace("_", " ").casefold().split())
+
+
 NEGATED_LIFECYCLE_PREFIX_RE = re.compile(
     r"(?:"
     r"\bnot\b(?![\s_-]+only\b)|\bnon\b|\bno\b|\bnever\b|"
@@ -5599,6 +5692,7 @@ def _validate_status_and_relation_claims(
             )
         expected_statuses.add(status_match.group(1).capitalize())
 
+    partial_relation_claimed = False
     for span in relation_spans:
         relation_match = span["match"]
         if _has_negated_lifecycle_prefix(
@@ -5619,10 +5713,13 @@ def _validate_status_and_relation_claims(
             for target in re.findall(r"ADR-\d{4}", remainder, re.IGNORECASE)
         ]
         declared_targets = rec["superseded_by"] if is_superseded_by else rec["supersedes"]
+        relation_scope_key = (
+            "superseded_by" if is_superseded_by else "supersedes"
+        )
+        metadata_scopes = rec.get("relation_qualifiers", {}).get(
+            relation_scope_key, {}
+        )
         if is_superseded_by:
-            metadata_scopes = rec.get("relation_qualifiers", {}).get(
-                "superseded_by", {}
-            )
             partial_qualified = (
                 bool(targets)
                 and rec["status"] != "Superseded"
@@ -5657,6 +5754,53 @@ def _validate_status_and_relation_claims(
             raise ValueError(
                 f"{readme_path}: index {label} for {adr_id} declares Supersedes {targets} but metadata declares {rec['supersedes'] or 'none'}"
             )
+
+        any_partial_scope = any(
+            metadata_scopes.get(target) is not None for target in targets
+        )
+        if not allow_negated and (
+            any_partial_scope
+            or re.search(
+                r"\bfor\b",
+                claim_text[relation_match.end() : span["clause_end"]],
+                re.IGNORECASE,
+            )
+        ):
+            claimed_scope = _parse_index_claim_relation_scope(
+                claim_text[relation_match.end() : span["clause_end"]],
+                f"{readme_path}: index {label} for {adr_id}",
+                keyword,
+                any_partial_scope,
+            )
+            if claimed_scope is not None or any_partial_scope:
+                for target in targets:
+                    declared_scope = metadata_scopes.get(target)
+                    claimed_key = _partial_scope_comparison_key(claimed_scope)
+                    declared_key = _partial_scope_comparison_key(declared_scope)
+                    if declared_scope is not None:
+                        if claimed_scope is None:
+                            raise ValueError(
+                                f"{readme_path}: index {label} for {adr_id} "
+                                f"declares {keyword} {target} without the "
+                                "declared partial-supersession scope qualifier "
+                                f"{declared_scope!r}"
+                            )
+                        if claimed_key != declared_key:
+                            raise ValueError(
+                                f"{readme_path}: index {label} for {adr_id} "
+                                f"declares {keyword} {target} scope qualifier "
+                                f"{claimed_scope!r} but metadata declares "
+                                f"{declared_scope!r}"
+                            )
+                    elif claimed_scope is not None:
+                        raise ValueError(
+                            f"{readme_path}: index {label} for {adr_id} "
+                            f"declares {keyword} {target} scope qualifier "
+                            f"{claimed_scope!r} but metadata has no "
+                            "partial-supersession scope for that target"
+                        )
+            if any_partial_scope:
+                partial_relation_claimed = True
         for target in targets:
             target_rec = records.get(target)
             if target_rec is None:
@@ -5678,6 +5822,17 @@ def _validate_status_and_relation_claims(
                     f"Supersedes {target} but {target} Superseded-by "
                     f"metadata is {target_rec['superseded_by'] or 'none'}"
                 )
+
+    if (
+        partial_relation_claimed
+        and rec["status"] != "Superseded"
+        and rec["status"] not in expected_statuses
+    ):
+        raise ValueError(
+            f"{readme_path}: index {label} for {adr_id} claims qualified "
+            f"partial supersession but must retain declared lifecycle "
+            f"{rec['status']!r}"
+        )
 
     for expected_status in sorted(expected_statuses):
         if rec["status"] != expected_status:
