@@ -417,12 +417,9 @@ def _is_historical_authority_qualification(text: str, words) -> bool:
         return True
     return bool(
         re.search(
-            rf"\baccepted\b[^;\n]*;\s*(?:"
+            rf"\baccepted\b[^;\n]*;\s*"
             rf"superseded\s+for\s+[^;\n]+?\s+by\s+"
-            rf"{STATUS_TOKEN_START}ADR-\d{{4}}{STATUS_TOKEN_END}"
-            rf"|superseded\s+by\s+"
-            rf"{STATUS_TOKEN_START}ADR-\d{{4}}{STATUS_TOKEN_END}"
-            rf"\s+for\s+[^;\n]+)",
+            rf"{STATUS_TOKEN_START}ADR-\d{{4}}{STATUS_TOKEN_END}",
             text,
             re.IGNORECASE,
         )
@@ -5659,12 +5656,14 @@ def _validate_status_and_relation_claims(
             }
         )
 
-    # Mask relation keywords and status qualifiers on relation targets before
-    # scanning lifecycle words. A qualifier before a target (``superseded by
-    # accepted ADR-0186``) describes that target, not the record being
-    # validated. Status text after the final target in the clause remains a
-    # lifecycle claim, so ``superseded by ADR-0002, proposed`` cannot hide a
-    # contradictory status behind the relation expression.
+    # Mask relation keywords, status qualifiers on relation targets, and
+    # qualified partial-supersession scope prose before scanning lifecycle
+    # words. A qualifier before a target (``superseded by accepted ADR-0186``)
+    # describes that target, and a scope phrase after the target (``for
+    # accepted changes``) describes the scope; neither is a lifecycle claim
+    # about the record being validated. Status text elsewhere in the clause
+    # remains a lifecycle claim, so ``superseded by ADR-0002, proposed`` cannot
+    # hide a contradictory status behind the relation expression.
     masked = list(claim_text)
     for span in relation_spans:
         relation_match = span["match"]
@@ -5679,6 +5678,12 @@ def _validate_status_and_relation_claims(
             claim_text, relation_match.end(), last_target_end
         ):
             for pos in range(status_match.start(), status_match.end()):
+                masked[pos] = " "
+        scope_tail = claim_text[last_target_end : span["clause_end"]]
+        scope_match = re.search(r"\bfor\b", scope_tail, re.IGNORECASE)
+        if scope_match is not None:
+            scope_start = last_target_end + scope_match.start()
+            for pos in range(scope_start, span["clause_end"]):
                 masked[pos] = " "
     status_text = "".join(masked)
     expected_statuses = set()
