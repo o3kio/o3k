@@ -53,12 +53,25 @@ supported path; an EA simplification must not weaken it.
 
 The authoritative checklist is SPEC-0052 §8. At minimum, tracking must cover
 the authenticated release artifact and manifest; fresh Ubuntu 24.04 install;
-PostgreSQL 16 readiness; controller/compute health; single-host and three-host
-VM lifecycle/placement; tenant network connectivity; storage create/attach/
-detach/delete; restart/reconciliation; PostgreSQL outage/restart; host
-join/drain/remove/replace; IAM/TLS/agent negative tests; EA recovery denial and
-C1 cross-profile preservation; zero owned leaks and foreign mutations; redacted
-diagnostics; and tested clean rebuild/data-protection guidance.
+PostgreSQL 16 readiness; controller/compute health; single-host and
+two-hypervisor VM lifecycle/placement (three-domain RC2 topology); tenant
+network connectivity; storage create/attach/detach/delete;
+restart/reconciliation; PostgreSQL outage/restart; host identity
+join/drain/remove/re-enroll on an existing compute domain; IAM/TLS/agent
+negative tests; EA recovery denial and C1 cross-profile preservation; zero
+owned leaks and foreign mutations; redacted diagnostics; and tested clean
+rebuild/data-protection guidance.
+
+The RC2 acceptance record is
+[`tests/ea-qualification/acceptance-matrix-rc2.json`](../../tests/ea-qualification/acceptance-matrix-rc2.json).
+It records the owner-directed topology of three domains total (one active
+controller plus two distinct compute hypervisors), a provisional/pending
+candidate identity, status `NOT_RUN`, all sixteen SPEC-0052 §8 checks
+`NOT_RUN`, authenticated-release acceptance not passed, and no owner GO
+recorded. No historical development, RC1, or other-profile evidence is
+promoted to RC2. The RC1 single-host attempt at
+[`tests/ea-qualification/acceptance-matrix.json`](../../tests/ea-qualification/acceptance-matrix.json)
+remains historical and unchanged.
 
 Development-package evidence and authenticated-release acceptance are separate
 columns. Development results below refer only to source
@@ -93,12 +106,12 @@ v0.4.1 release artifact has completed §8.
 | 3. PostgreSQL 16 readiness | NOT_RUN | NO | Retry12 installed PostgreSQL 16 and applied migrations; restart persistence, least privilege and unintended cluster/role mutation checks are incomplete. |
 | 4. Services and canonical readiness | FAIL | NO | Retry12 started services and issued an enrollment identity, then authenticated join returned HTTP 409 on provider registration. |
 | 5. Single-host VM lifecycle | PASS | NO | Retry10 archive records CirrOS stop/start/reboot on the pinned historical source. Not evidence for a newer candidate or authenticated release. |
-| 6. Three-host placement/lifecycle | NOT_RUN | NO | No three-host qualification campaign. |
+| 6. Two-hypervisor placement (three-domain RC2 topology) | NOT_RUN | NO | No two-hypervisor RC2 qualification campaign; no three-hypervisor placement claim. |
 | 7. Networking | NOT_RUN | NO | No source-current tenant isolation and connectivity campaign. |
 | 8. Storage lifecycle | PASS | NO | Retry10 archive records native volume attach/delete and cleanup with no remaining logical volumes on the pinned historical source. Not evidence for a newer candidate or authenticated release. |
 | 9. Restart/reconciliation | NOT_RUN | NO | No source-current controller/compute restart and reconciliation campaign. |
 | 10. PostgreSQL outage/restart | NOT_RUN | NO | No EA-bound PostgreSQL outage campaign. |
-| 11. Host lifecycle | NOT_RUN | NO | No qualified join/drain/remove/replace campaign. |
+| 11. Host identity lifecycle | NOT_RUN | NO | No qualified join/drain/remove/re-enroll campaign on an existing RC2 compute domain; no third VM or physical-host replacement claim. |
 | 12. Negative security | NOT_RUN | NO | No complete IAM scope, TLS, agent identity/fencing, stale/revoked identity and secret-redaction campaign. |
 | 13. Cross-profile security | NOT_RUN | NO | No complete EA recovery-denial and C1 non-admission/preservation campaign. |
 | 14. Authority and leaks | NOT_RUN | NO | No complete success/failure/restart campaign proving zero O3K-owned leaks and zero foreign mutations. |

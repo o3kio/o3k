@@ -25,6 +25,23 @@ ordinary install path. It prevents the project from distributing a practical
 Early Access install while adding no recovery qualification to an EA profile
 that explicitly does not support restore activation.
 
+### RC2 qualification topology amendment (2026-12-13)
+
+The project owner directed RC2 qualification to use three domains total: one
+active controller plus two distinct compute hypervisors, as recorded in the
+owner-directed amendment to SPEC-0052. This narrows only SPEC-0052 §8 checks 6
+and 11: check 6 proves placement across both eligible compute hypervisors and
+makes no three-hypervisor placement claim; check 11 proves join, drain,
+removal, fencing, and re-enrollment of a compute identity on one of those two
+existing domains and does not claim replacement of a third VM or physical
+host. The profile's broader one-to-three-hypervisor deployment limit remains
+unchanged. Expanding either acceptance check beyond this RC2 topology requires
+a later protected SPEC-0052 amendment and its own installed evidence.
+
+The three-host acceptance wording in section 5 below is the original
+2026-11-25 ADR text and is historical; the current RC2 acceptance requirement
+is the amended SPEC-0052 §8 check 6.
+
 ## Decision
 
 ### 1. Product objective and bounded profile
@@ -123,14 +140,16 @@ recorded. Their closure is not certification; unexecuted tests remain
 NOT_RUN/PENDING, and unresolved defects remain open in the new or follow-up
 issues.
 
-The minimum EA gate is the sixteen checks enumerated in SPEC-0052: authenticated
-artifact integrity; fresh Ubuntu install; PostgreSQL 16 readiness; service
-health; single-host lifecycle; three-host lifecycle/placement; network
-connectivity; storage lifecycle; restart/reconciliation; PostgreSQL outage and
-restart; host join/drain/remove/replace; IAM/TLS/agent negative tests; EA
-recovery denial and cross-profile tests; zero owned-resource leaks and zero
-foreign-state mutations; redacted diagnostics/operator documentation; and a
-tested clean rebuild plus external workload-data protection guidance.
+At the time of this ADR (2026-11-25), the minimum EA gate was the sixteen
+checks enumerated in SPEC-0052 (historical wording; current RC2 topology
+wording is in the amendment above): authenticated artifact integrity; fresh
+Ubuntu install; PostgreSQL 16 readiness; service health; single-host
+lifecycle; three-host lifecycle/placement; network connectivity; storage
+lifecycle; restart/reconciliation; PostgreSQL outage and restart; host
+join/drain/remove/replace; IAM/TLS/agent negative tests; EA recovery denial
+and cross-profile tests; zero owned-resource leaks and zero foreign-state
+mutations; redacted diagnostics/operator documentation; and a tested clean
+rebuild plus external workload-data protection guidance.
 
 Any unresolved critical security defect, data corruption, failure of a
 mandatory lifecycle scenario, violation of canonical resource ownership, leak,
