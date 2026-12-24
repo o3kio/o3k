@@ -55,14 +55,16 @@ execution-boundary work must read the sources listed there before editing.
 
 ## 2. Reuse checklist mapped to accepted/governed and related sources
 
-Each row names a reusable Cloud Kernel invariant. The accepted/normative/
-governed column links accepted or normative ADR/SPEC/contract sources and
-governed profile/claim records; the last column separately lists related
+Each row names a reusable Cloud Kernel invariant. The owning source column links
+accepted or normative ADR/SPEC/contract sources, governed profile/claim records,
+and specifications with a declared lifecycle status (for example
+`Implemented + evidenced`) treated as governed/declared-status sources rather
+than accepted or normative; the last column separately lists related
 **proposed or status-unconfirmed** sources so no proposed or unconfirmed source
 is presented as accepted. Read the linked source and its declared status before
 applying the item; the "check against" text is a task reminder, not a new rule.
 
-| Invariant | Check against the owning source | Owning accepted, normative, or governed source(s) | Related proposed or status-unconfirmed source(s) |
+| Invariant | Check against the owning source | Owning accepted, normative, governed, or declared-status source(s) | Related proposed or status-unconfirmed source(s) |
 |---|---|---|---|
 | IAM / auth context | Consume the normalized typed `AuthContext`; preserve original actor/scope and authenticated service principal for cross-service work; never parse Keystone wire credentials as domain state. | [ADR-0166](../../adr/ADR-0166-o3k-iam-and-keystone-compatibility-boundary.md), [SPEC-0020](../../specs/SPEC-0020-keystone-trust-catalog-and-auth-context.md) | — |
 | Authorization | Declare resource types, actions, ownership requirements, accepted principal classes, and context semantics; evaluate through shared `Principal × Action × Resource × Context` policy (default deny) before provider mutation. | [ADR-0166](../../adr/ADR-0166-o3k-iam-and-keystone-compatibility-boundary.md), [`cloud-kernel-actions.yaml`](../../../contracts/cloud-kernel-actions.yaml) | — |
@@ -89,9 +91,15 @@ page:
   declares `Status: Normative` and is listed under accepted end-to-end scale
   sources; [SPEC-0042](../../specs/SPEC-0042-durable-audit-v1.md) declares
   `Status: accepted implementation contract for the B0 native northbound
-  closure`; [SPEC-0043](../../specs/SPEC-0043-native-quota-v1.md) declares
-  `Status: Implemented + evidenced`; [product profiles](../../../compatibility/product-profiles.yaml)
-  and [current state](../../status/current-state.yaml) are governed profile and
+  closure`.
+- Governed or declared-status sources:
+  [SPEC-0043](../../specs/SPEC-0043-native-quota-v1.md) declares
+  `Status: Implemented + evidenced` based on recorded implementation evidence;
+  issue [#1404](https://github.com/o3kio/o3k/issues/1404) remains open for
+  owner/spec-governance review and closure. It is listed as a
+  governed/declared-status source, not accepted or normative.
+  [product profiles](../../../compatibility/product-profiles.yaml) and
+  [current state](../../status/current-state.yaml) are governed profile and
   claim records.
 - Related proposed sources: [SPEC-0021](../../specs/SPEC-0021-cross-service-workflows-and-compensation.md)
   and [`execution-boundaries.md`](../../../contracts/execution-boundaries.md)
@@ -106,10 +114,11 @@ page:
   sources (including SPEC-0021, SPEC-0022, and `contracts/execution-boundaries.md`)
   in its non-normative proposed-sources section rather than the authority map,
   preserving their `Status: Proposed` headers. The specification lifecycle
-  status for
-  [SPEC-0043](../../specs/SPEC-0043-native-quota-v1.md) was resolved by issue
-  [#1404](https://github.com/o3kio/o3k/issues/1404) (`Status: Implemented +
-  evidenced`), while
+  status declaration for
+  [SPEC-0043](../../specs/SPEC-0043-native-quota-v1.md) was recorded under
+  issue [#1404](https://github.com/o3kio/o3k/issues/1404) (`Status:
+  Implemented + evidenced`, pending owner/spec-governance review and closure),
+  while
   [`native-quota-v1.schema.json`](../../../contracts/native-quota-v1.schema.json)
   remains status-unconfirmed; recorded in the
   [DOCS.6 audit record](../audit.md#docs6-convergence-and-acceptance) and the

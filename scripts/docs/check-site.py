@@ -25,9 +25,10 @@ Python standard library. It checks:
   self-tests for an unscoped profile banner and mislabeled shared-port guidance;
 - contributor, service-developer, and agent journeys link their canonical
   rules/checks/contracts; the service-developer checklist table header and
-  each invariant row independently link the expected accepted/normative/
-  governed sources and related proposed/status-unconfirmed sources, with no
-  source from another row or the accepted/proposed columns satisfying it;
+  each invariant row independently link the expected owning accepted/normative/
+  governed/declared-status sources and related proposed/status-unconfirmed
+  sources, with no source from another row or the owning/related columns
+  satisfying it;
   LLM development guidance explicitly defers to
   AGENTS.md/NORMATIVE_SOURCES.md; prompt directory pages are labeled
   process/implementation inputs excluding LLM export and link both canonical
@@ -224,7 +225,7 @@ SERVICE_DEVELOPER_REQUIRED_TARGETS = {
 SERVICE_DEVELOPER_TABLE_HEADERS = (
     "Invariant",
     "Check against the owning source",
-    "Owning accepted, normative, or governed source(s)",
+    "Owning accepted, normative, governed, or declared-status source(s)",
     "Related proposed or status-unconfirmed source(s)",
 )
 SERVICE_DEVELOPER_INVARIANTS = {
@@ -2382,17 +2383,17 @@ def collect_errors(
                     "expected columns: "
                     + " | ".join(SERVICE_DEVELOPER_TABLE_HEADERS)
                 )
-            accepted_source_universe = {
+            owning_source_universe = {
                 source
-                for accepted_sources, _related_sources in SERVICE_DEVELOPER_INVARIANTS.values()
-                for source in accepted_sources
+                for owning_sources, _related_sources in SERVICE_DEVELOPER_INVARIANTS.values()
+                for source in owning_sources
             }
             related_source_universe = {
                 source
-                for _accepted_sources, related_sources in SERVICE_DEVELOPER_INVARIANTS.values()
+                for _owning_sources, related_sources in SERVICE_DEVELOPER_INVARIANTS.values()
                 for source in related_sources
             }
-            for invariant, (accepted_sources, related_sources) in sorted(
+            for invariant, (owning_sources, related_sources) in sorted(
                 SERVICE_DEVELOPER_INVARIANTS.items()
             ):
                 if invariant.lower() not in journey_text:
@@ -2418,19 +2419,19 @@ def collect_errors(
                     )
                     continue
                 row = matching_rows[0]
-                accepted_targets = resolved_href_targets(
+                owning_targets = resolved_href_targets(
                     journey_page, row[2].hrefs
                 )
                 related_targets = resolved_href_targets(
                     journey_page, row[3].hrefs
                 )
-                missing_accepted = sorted(
-                    set(accepted_sources) - accepted_targets
+                missing_owning = sorted(
+                    set(owning_sources) - owning_targets
                 )
-                if missing_accepted:
+                if missing_owning:
                     errors.append(
-                        f"service-developer checklist invariant '{invariant}' missing accepted source link(s) in its own row: "
-                        + ", ".join(missing_accepted)
+                        f"service-developer checklist invariant '{invariant}' missing owning source link(s) in its own row: "
+                        + ", ".join(missing_owning)
                     )
                 missing_related = sorted(
                     set(related_sources) - related_targets
@@ -2441,31 +2442,31 @@ def collect_errors(
                         + ", ".join(missing_related)
                     )
                 misclassified = sorted(
-                    (related_source_universe & accepted_targets)
+                    (related_source_universe & owning_targets)
                 )
                 if misclassified:
                     errors.append(
-                        f"service-developer checklist invariant '{invariant}' places proposed/status-unconfirmed source(s) in accepted column: "
+                        f"service-developer checklist invariant '{invariant}' places proposed/status-unconfirmed source(s) in owning column: "
                         + ", ".join(misclassified)
                     )
                 reversed_misclassified = sorted(
-                    (accepted_source_universe & related_targets)
+                    (owning_source_universe & related_targets)
                 )
                 if reversed_misclassified:
                     errors.append(
-                        f"service-developer checklist invariant '{invariant}' places accepted source(s) in related proposed/status-unconfirmed column: "
+                        f"service-developer checklist invariant '{invariant}' places owning source(s) in related proposed/status-unconfirmed column: "
                         + ", ".join(reversed_misclassified)
                     )
-                unexpected_accepted = sorted(
-                    accepted_targets - set(accepted_sources)
+                unexpected_owning = sorted(
+                    owning_targets - set(owning_sources)
                 )
                 unexpected_related = sorted(
                     related_targets - set(related_sources)
                 )
-                if unexpected_accepted:
+                if unexpected_owning:
                     errors.append(
-                        f"service-developer checklist invariant '{invariant}' has unexpected accepted-column source link(s) in its own row: "
-                        + ", ".join(unexpected_accepted)
+                        f"service-developer checklist invariant '{invariant}' has unexpected owning-column source link(s) in its own row: "
+                        + ", ".join(unexpected_owning)
                     )
                 if unexpected_related:
                     errors.append(
@@ -2809,8 +2810,8 @@ def write_fixture(root: pathlib.Path) -> None:
             )
         elif rel == BUILD_SERVICE_JOURNEY_TARGET:
             service_targets = set(SERVICE_DEVELOPER_REQUIRED_TARGETS)
-            for accepted_sources, related_sources in SERVICE_DEVELOPER_INVARIANTS.values():
-                service_targets.update(accepted_sources)
+            for owning_sources, related_sources in SERVICE_DEVELOPER_INVARIANTS.values():
+                service_targets.update(owning_sources)
                 service_targets.update(related_sources)
             content += "".join(
                 f'<a href="{prefix}{target}">{target}</a>'
@@ -2819,12 +2820,12 @@ def write_fixture(root: pathlib.Path) -> None:
             content += "<table><thead><tr>" + "".join(
                 f"<th>{header}</th>" for header in SERVICE_DEVELOPER_TABLE_HEADERS
             ) + "</tr></thead><tbody>"
-            for invariant, (accepted_sources, related_sources) in sorted(
+            for invariant, (owning_sources, related_sources) in sorted(
                 SERVICE_DEVELOPER_INVARIANTS.items()
             ):
                 accepted_html = " ".join(
                     f'<a href="{prefix}{target}">{target}</a>'
-                    for target in accepted_sources
+                    for target in owning_sources
                 )
                 related_html = " ".join(
                     f'<a href="{prefix}{target}">{target}</a>'
@@ -3731,7 +3732,7 @@ def run_self_test() -> int:
                     cells, 2, "contracts/native-metering-v1.schema.json"
                 ),
             ),
-            "service-developer checklist invariant 'Metering / usage' missing accepted source link(s) in its own row: contracts/native-metering-v1.schema.json",
+            "service-developer checklist invariant 'Metering / usage' missing owning source link(s) in its own row: contracts/native-metering-v1.schema.json",
         )
         assert_mutation_fails(
             "strip-all-source-links-from-service-row",
@@ -3743,7 +3744,7 @@ def run_self_test() -> int:
                     for cell in cells
                 ],
             ),
-            "service-developer checklist invariant 'Compensation / reconciliation' missing accepted source link(s) in its own row",
+            "service-developer checklist invariant 'Compensation / reconciliation' missing owning source link(s) in its own row",
         )
         assert_mutation_fails(
             "missing-service-developer-related-source",
@@ -3757,7 +3758,7 @@ def run_self_test() -> int:
             "service-developer checklist invariant 'Compensation / reconciliation' missing related proposed/status-unconfirmed source link(s) in its own row",
         )
         assert_mutation_fails(
-            "proposed-source-in-service-accepted-column",
+            "proposed-source-in-service-owning-column",
             lambda root: mutate_service_row(
                 root / "docs/documentation/journeys/build-service/index.html",
                 "Operations / idempotency",
@@ -3775,10 +3776,10 @@ def run_self_test() -> int:
                     + cells[3:]
                 ),
             ),
-            "service-developer checklist invariant 'Operations / idempotency' places proposed/status-unconfirmed source(s) in accepted column",
+            "service-developer checklist invariant 'Operations / idempotency' places proposed/status-unconfirmed source(s) in owning column",
         )
         assert_mutation_fails(
-            "accepted-source-in-service-related-column",
+            "owning-source-in-service-related-column",
             lambda root: mutate_service_row(
                 root / "docs/documentation/journeys/build-service/index.html",
                 "Quota / limit",
@@ -3803,7 +3804,7 @@ def run_self_test() -> int:
                     ]
                 ),
             ),
-            "service-developer checklist invariant 'Quota / limit' places accepted source(s) in related proposed/status-unconfirmed column: docs/specs/SPEC-0043-native-quota-v1/index.html",
+            "service-developer checklist invariant 'Quota / limit' places owning source(s) in related proposed/status-unconfirmed column: docs/specs/SPEC-0043-native-quota-v1/index.html",
         )
         assert_mutation_fails(
             "missing-service-developer-invariant-label",

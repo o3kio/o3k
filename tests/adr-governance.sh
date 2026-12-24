@@ -5774,7 +5774,7 @@ PY
         "specification cell must be exactly one SPEC link"
 done
 
-# SPEC-0040/SPEC-0043 declare their governance-approved status and match the index.
+# SPEC-0040/SPEC-0043 declare their status and match the index.
 spec_write_lifecycle_fixture
 expect_spec_validator_accept \
     "SPEC-0040/SPEC-0043 declared Status and matching index fixture"
@@ -5797,39 +5797,95 @@ PY
         "missing canonical column-0 \`Status:\` metadata header"
 done
 
-# A stale old exception cell while the source declares Status is rejected.
-spec_write_lifecycle_fixture
-python3 - "${spec_index}" <<'PY'
+# Stale words asserting specs lack declared status are rejected for both named specs.
+for stale_spec in \
+    SPEC-0040-native-resource-action-schemas.md \
+    SPEC-0043-native-quota-v1.md; do
+    for stale_phrase in \
+        "Not declared" \
+        "Missing declared status" \
+        'have no `Status:` field' \
+        'lack a `Status:` field'; do
+        spec_write_lifecycle_fixture
+        python3 - "${spec_index}" "${stale_spec}" "${stale_phrase}" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
-s = p.read_text()
-old = "| Implemented + evidenced |"
-new = "| Not declared — bounded metadata follow-up (see note below) |"
-assert old in s
-p.write_text(s.replace(old, new, 1))
+spec = sys.argv[2]
+phrase = sys.argv[3]
+text = p.read_text()
+text += (
+    "\n## Known metadata follow-ups\n\n"
+    f"- **{phrase}:** `{spec}`.\n"
+)
+p.write_text(text)
 PY
-expect_spec_validator_reject \
-    "stale old exception status cell for a spec with Status" \
-    "source Status is 'Implemented + evidenced'"
+        expect_spec_validator_reject \
+            "stale status prose '${stale_phrase}' for ${stale_spec}" \
+            "stale status wording asserting missing declared status"
+    done
+done
+
+# A stale old exception cell while the source declares Status is rejected for both names.
+for stale_spec in \
+    SPEC-0040-native-resource-action-schemas.md \
+    SPEC-0043-native-quota-v1.md; do
+    spec_write_lifecycle_fixture
+    python3 - "${spec_index}" "${stale_spec}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+spec = sys.argv[2]
+lines = p.read_text().splitlines()
+target = f"[{spec}]({spec})"
+matches = 0
+for index, line in enumerate(lines):
+    if target not in line:
+        continue
+    old = "| Implemented + evidenced |"
+    assert old in line
+    lines[index] = line.replace(
+        old,
+        "| Not declared — bounded metadata follow-up (see note below) |",
+        1,
+    )
+    matches += 1
+assert matches == 1, (spec, matches)
+p.write_text("\n".join(lines) + "\n")
+PY
+    expect_spec_validator_reject \
+        "stale old exception status cell for ${stale_spec} with Status" \
+        "source Status is 'Implemented + evidenced'"
+done
 
 # Old exception-style follow-up prose cannot bypass missing source Status.
-spec_write_lifecycle_fixture
-python3 - "${spec_temp_dir}/docs/specs/SPEC-0040-native-resource-action-schemas.md" "${spec_index}" <<'PY'
+for missing_spec in \
+    SPEC-0040-native-resource-action-schemas.md \
+    SPEC-0043-native-quota-v1.md; do
+    spec_write_lifecycle_fixture
+    python3 - "${spec_temp_dir}/docs/specs/${missing_spec}" "${spec_index}" "${missing_spec}" <<'PY'
 import pathlib, sys
-spec = pathlib.Path(sys.argv[1])
-s = spec.read_text()
+spec_path = pathlib.Path(sys.argv[1])
+spec = sys.argv[3]
+s = spec_path.read_text()
 old = "Status: Implemented + evidenced\n"
 assert old in s
-spec.write_text(s.replace(old, "", 1))
+spec_path.write_text(s.replace(old, "", 1))
 index = pathlib.Path(sys.argv[2])
-text = index.read_text()
-old_cell = "| Implemented + evidenced |"
-assert old_cell in text
-text = text.replace(
-    old_cell,
-    "| Not declared — bounded metadata follow-up (see note below) |",
-    1,
-)
+lines = index.read_text().splitlines()
+target = f"[{spec}]({spec})"
+matches = 0
+for line_index, line in enumerate(lines):
+    if target not in line:
+        continue
+    old_cell = "| Implemented + evidenced |"
+    assert old_cell in line
+    lines[line_index] = line.replace(
+        old_cell,
+        "| Not declared — bounded metadata follow-up (see note below) |",
+        1,
+    )
+    matches += 1
+assert matches == 1, (spec, matches)
+text = "\n".join(lines) + "\n"
 text += (
     "\n## Known metadata follow-ups\n\n"
     "- **Missing declared status (no acceptance inferred):** `SPEC-0040` and\n"
@@ -5838,8 +5894,9 @@ text += (
 )
 index.write_text(text)
 PY
-expect_spec_validator_reject \
-    "old exception-style follow-up prose cannot bypass missing source status" \
-    "missing canonical column-0 \`Status:\` metadata header"
+    expect_spec_validator_reject \
+        "old exception-style follow-up prose cannot bypass missing source status for ${missing_spec}" \
+        "missing canonical column-0 \`Status:\` metadata header"
+done
 
 echo "All ADR governance, architecture-boundary, and negative validation checks passed successfully!"

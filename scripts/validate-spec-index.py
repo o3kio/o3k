@@ -3,9 +3,10 @@
 
 This is a bounded, fail-closed consistency validator for
 ``docs/specs/index.md``. It checks the index table shape, strict per-row
-SPEC links, and exact source/index title and declared ``Status:`` agreement. It
-does not choose or normalize lifecycle statuses and never edits normative spec
-text.
+SPEC links, exact source/index title and declared ``Status:`` agreement, and
+rejects stale index prose/cells that assert specs are not declared or are
+missing declared status. It does not choose or normalize lifecycle statuses and
+never edits normative spec text.
 
 Canonical ``Status:`` metadata is accepted only at the start of a bounded
 header metadata region immediately below the H1 title, outside fenced code
@@ -57,6 +58,17 @@ ALLOWED_NON_SPEC_MARKDOWN = frozenset(
         "index.md",
         "TESTLAB_API_BASELINE.md",
     }
+)
+STALE_MISSING_STATUS_RES = (
+    re.compile(r"\bnot\s+declared\b", re.IGNORECASE),
+    re.compile(r"\bmissing\s+declared\s+status\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:have|has|had)\s+no\s+`?Status:`?\s+field\b", re.IGNORECASE
+    ),
+    re.compile(
+        r"\black(?:s|ed|ing)?\s+(?:a\s+|the\s+)?`?Status:`?\s+field\b",
+        re.IGNORECASE,
+    ),
 )
 
 
@@ -263,6 +275,16 @@ def validate(root: pathlib.Path) -> list[str]:
         return [f"docs/specs/index.md: cannot read file: {error}"]
 
     index_lines = index_text.splitlines()
+    blocked_index_lines = classify_markdown_blocks(index_lines)
+    for line_number, line in enumerate(index_lines, start=1):
+        if blocked_index_lines[line_number - 1]:
+            continue
+        if any(pattern.search(line) for pattern in STALE_MISSING_STATUS_RES):
+            errors.append(
+                "docs/specs/index.md: stale status wording asserting missing "
+                f"declared status at line {line_number}: {line!r}"
+            )
+
     spec_headings = find_heading_indices(index_lines, 2, "Specifications")
     if len(spec_headings) != 1:
         errors.append(

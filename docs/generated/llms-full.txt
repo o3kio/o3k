@@ -371,15 +371,18 @@ governed claim state.
   claims; malformed or missing proposed-source headings, tables, or rows now
   fail closed instead of silently skipping coverage. No source status header or
   acceptance decision was changed.
-- **Specification status metadata (D8):** resolved by issue
-  [#1404](https://github.com/o3kio/o3k/issues/1404).
+- **Specification status metadata (D8):** pending owner/spec-governance review
+  and closure under issue [#1404](https://github.com/o3kio/o3k/issues/1404).
   [`SPEC-0040`](../specs/SPEC-0040-native-resource-action-schemas.md) and
-  [`SPEC-0043`](../specs/SPEC-0043-native-quota-v1.md) now declare
-  `Status: Implemented + evidenced`, mirrored exactly in the
+  [`SPEC-0043`](../specs/SPEC-0043-native-quota-v1.md) declare
+  `Status: Implemented + evidenced`, based on recorded implementation
+  evidence, mirrored exactly in the
   [specification collection index](../specs/).
-  `scripts/validate-spec-index.py` now requires canonical column-0 `Status:`
+  `scripts/validate-spec-index.py` requires canonical column-0 `Status:`
   metadata and exact source/index title and status parity with no per-spec
-  exception. The mixed specification status vocabulary is retained unchanged.
+  exception. D8 is not fully closed: the mixed specification status vocabulary
+  is retained unchanged (normalization remains a separate open follow-up), and
+  `docs/specs/README.md` was not added (remains a separate open follow-up).
   Recorded in the
   [DOCS.6 audit](../documentation/audit.md#docs6-convergence-and-acceptance)
   (D8).
@@ -1382,13 +1385,18 @@ AUTHORITY: explanatory; LIFECYCLE: current; CLAIM_SCOPE: current; TYPE: index/pr
 
 ## Known metadata follow-ups
 
-- **Resolved by [#1404](https://github.com/o3kio/o3k/issues/1404):**
-  `SPEC-0040` and `SPEC-0043` now declare `Status: Implemented + evidenced` in
-  their source headers, mirrored exactly above.
+- **Declared status pending owner/spec-governance review and closure
+  ([#1404](https://github.com/o3kio/o3k/issues/1404)):** `SPEC-0040` and
+  `SPEC-0043` declare `Status: Implemented + evidenced` in their source
+  headers, based on recorded implementation evidence, mirrored exactly above.
   `scripts/validate-spec-index.py` now requires canonical column-0 `Status:`
   metadata in the bounded header region and exact source/index title and status
-  parity with no per-spec exception. The mixed status vocabulary above is
-  retained unchanged; this resolution does not normalize it.
+  parity with no per-spec exception. Issue
+  [#1404](https://github.com/o3kio/o3k/issues/1404) remains open for
+  owner/spec-governance review and closure. D8 is not fully resolved: the mixed
+  status vocabulary above is retained unchanged (normalization remains a
+  separate open follow-up), and `docs/specs/README.md` has not been added
+  (remains a separate open follow-up).
 - **Current claim state:** specification status and compatibility/product
   support are not the same thing. Consult
   [`compatibility/product-profiles.yaml`](../../compatibility/product-profiles.yaml),
