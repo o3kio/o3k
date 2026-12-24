@@ -17,8 +17,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Non-required heavy lanes (postgres-wal-pressure, macos-check,
+  # araf-p2-convergence, oci-identity-smoke) are skipped only on merge_group to
+  # avoid merge-queue contention while still running on pull_request and push.
   postgres-wal-pressure:
     name: PostgreSQL WAL exhaustion and recovery
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -720,6 +724,7 @@ jobs:
   # security/operator boundaries fail closed on non-Linux.
   macos-check:
     name: macOS workspace check (non-Linux portability)
+    if: github.event_name != 'merge_group'
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -801,6 +806,7 @@ jobs:
     # This profile gate is defined against the supported Ubuntu 24.04 target.
     # Keep it pinned so ubuntu-latest drift cannot silently change its APT
     # source layout or run the gate on an unsupported platform.
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -856,6 +862,7 @@ jobs:
       - name: Test v2 release consumer trust negatives
         run: bash tests/release-consumer-trust.sh
   oci-identity-smoke:
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

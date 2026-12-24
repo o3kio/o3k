@@ -4,8 +4,9 @@
 This is a bounded, fail-closed consistency validator for
 ``docs/specs/index.md``. It checks the index table shape, strict per-row
 SPEC links, exact source/index title and declared ``Status:`` agreement, and
-the documented SPEC-0040/SPEC-0043 missing-status exception note. It does not
-choose or normalize lifecycle statuses and never edits normative spec text.
+rejects stale index prose/cells that assert specs are not declared or are
+missing declared status. It does not choose or normalize lifecycle statuses and
+never edits normative spec text.
 
 Canonical ``Status:`` metadata is accepted only at the start of a bounded
 header metadata region immediately below the H1 title, outside fenced code
@@ -52,50 +53,22 @@ METADATA_KEY_RE = re.compile(
 H1_RE = re.compile(r"^#[ \t]+(.+?)[ \t]*$")
 FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
-EXCEPTION_STATUS_CELL = (
-    "Not declared — bounded metadata follow-up (see note below)"
-)
-EXCEPTION_SPEC_FILES = {
-    "SPEC-0040": "SPEC-0040-native-resource-action-schemas.md",
-    "SPEC-0043": "SPEC-0043-native-quota-v1.md",
-}
-EXCEPTION_FILENAME_TO_ID = {
-    filename: spec_id for spec_id, filename in EXCEPTION_SPEC_FILES.items()
-}
 ALLOWED_NON_SPEC_MARKDOWN = frozenset(
     {
         "index.md",
         "TESTLAB_API_BASELINE.md",
     }
 )
-FOLLOW_UP_HEADING_TITLE = "known metadata follow-ups"
-ISSUE_1404_RE = re.compile(r"#1404(?![0-9])|issues/1404(?![0-9])")
-NOT_DECLARED_RE = re.compile(
-    r"\bnot\s+declared\b"
-    r"|\bundeclared\b"
-    r"|\bno\s+(?:declared\s+)?`?status`?(?:\s+(?:field|header|metadata))?\b"
-    r"|\b(?:have|has|had|contains?|declares?|includes?)\s+no\s+"
-    r"(?:declared\s+)?`?status`?(?:\s+(?:field|header|metadata))?\b"
-    r"|\b(?:do|does|did)\s+not\s+(?:have|contain|declare|include)\s+"
-    r"(?:a\s+|an\s+|the\s+|any\s+)?(?:declared\s+)?`?status`?"
-    r"(?:\s+(?:field|header|metadata))?\b"
-    r"|\b(?:don't|doesn't|didn't)\s+(?:have|contain|declare|include)\s+"
-    r"(?:a\s+|an\s+|the\s+|any\s+)?(?:declared\s+)?`?status`?"
-    r"(?:\s+(?:field|header|metadata))?\b"
-    r"|\b(?:have|has|had)\s+not\s+(?:declared|contained|included)\s+"
-    r"(?:a\s+|an\s+|the\s+|any\s+)?(?:declared\s+)?`?status`?"
-    r"(?:\s+(?:field|header|metadata))?\b"
-    r"|\b(?:lack|lacks|lacked|lacking|without)\s+"
-    r"(?:a\s+|an\s+|the\s+|any\s+)?(?:declared\s+)?`?status`?"
-    r"(?:\s+(?:field|header|metadata))?\b"
-    r"|\bstatus\b[^.]{0,60}\b(?:is\s+|are\s+)?"
-    r"(?:not\s+declared|undeclared|missing)\b"
-    r"|\bmissing\s+(?:a\s+|an\s+|the\s+|its\s+|their\s+)?"
-    r"(?:declared\s+)?`?status`?(?:\s+(?:field|header|metadata))?\b",
-    re.IGNORECASE,
-)
-COORDINATED_ID_GAP_RE = re.compile(
-    r"^[*_`]*\s*(?:,|and|or|&)?\s*[*_`]*$", re.IGNORECASE
+STALE_MISSING_STATUS_RES = (
+    re.compile(r"\bnot\s+declared\b", re.IGNORECASE),
+    re.compile(r"\bmissing\s+declared\s+status\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:have|has|had)\s+no\s+`?Status:`?\s+field\b", re.IGNORECASE
+    ),
+    re.compile(
+        r"\black(?:s|ed|ing)?\s+(?:a\s+|the\s+)?`?Status:`?\s+field\b",
+        re.IGNORECASE,
+    ),
 )
 
 
@@ -274,190 +247,6 @@ def parse_status_metadata(
     return " ".join([first_value, *continuation])
 
 
-def spec_id_in_text(text: str, spec_id: str) -> bool:
-    pattern = rf"(?<![A-Za-z0-9]){re.escape(spec_id)}(?![0-9])"
-    return re.search(pattern, text) is not None
-
-
-def note_units(normalized_text: str) -> list[str]:
-    return [
-        unit.strip()
-        for unit in re.split(r"(?<=[.!?])\s+|;\s*", normalized_text)
-        if unit.strip()
-    ]
-
-
-def exception_id_matches(text: str) -> list[tuple[int, int, str]]:
-    joined = "|".join(
-        re.escape(spec_id) for spec_id in sorted(EXCEPTION_SPEC_FILES)
-    )
-    pattern = re.compile(
-        rf"(?<![A-Za-z0-9])(?P<spec_id>{joined})(?![0-9])"
-    )
-    return [
-        (match.start(), match.end(), match.group("spec_id"))
-        for match in pattern.finditer(text)
-    ]
-
-
-def not_declared_scope(
-    unit: str, matches: list[tuple[int, int, str]], position: int
-) -> str:
-    current_end = matches[position][1]
-    next_position = position + 1
-    while next_position < len(matches):
-        next_start = matches[next_position][0]
-        if not COORDINATED_ID_GAP_RE.fullmatch(unit[current_end:next_start]):
-            return unit[current_end:next_start]
-        current_end = matches[next_position][1]
-        next_position += 1
-    return unit[current_end:]
-
-
-def note_has_not_declared_claim(normalized_text: str, spec_id: str) -> bool:
-    for unit in note_units(normalized_text):
-        matches = exception_id_matches(unit)
-        for position, (_, _, matched_id) in enumerate(matches):
-            if matched_id != spec_id:
-                continue
-            if NOT_DECLARED_RE.search(not_declared_scope(unit, matches, position)):
-                return True
-    return False
-
-
-def note_invents_acceptance(normalized_text: str, spec_id: str) -> bool:
-    emphasis = r"[*_`]*"
-    all_ids = "|".join(
-        re.escape(candidate) for candidate in sorted(EXCEPTION_SPEC_FILES)
-    )
-    spec_token = (
-        rf"{emphasis}(?<![A-Za-z0-9]){re.escape(spec_id)}(?![0-9]){emphasis}"
-    )
-    coordinated_id = (
-        rf"{emphasis}(?<![A-Za-z0-9])(?:{all_ids})(?![0-9]){emphasis}"
-    )
-    coordinated = rf"(?:\s*(?:,|and|or|&)\s*{coordinated_id})*"
-    adverb = (
-        r"(?:now|currently|already|formally|recently|officially|"
-        r"explicitly|provisionally)"
-    )
-    modifier = (
-        r"(?:declared|recorded|considered|marked|designated|regarded|"
-        r"treated)"
-    )
-    acceptance_core = r"(?:accepted|normative|approved)"
-    acceptance_word = (
-        rf"{emphasis}(?:(?:a|an|the)\s+)?"
-        rf"(?:{adverb}\s+)?"
-        rf"(?:{modifier}\s+)?"
-        rf"(?:as\s+)?"
-        rf"(?:{adverb}\s+)?"
-        rf"(?:(?:a|an|the)\s+)?"
-        rf"{acceptance_core}{emphasis}(?![A-Za-z0-9_])"
-    )
-    status_object = r"(?:(?:a\s+|an\s+|the\s+)?(?:declared\s+)?status\s*)?"
-    separator = r"(?:[:=\-–—]\s*)?"
-    copula = (
-        r"(?:is|are|was|were|remains?|becomes?|gets?|became|"
-        r"has\s+been|have\s+been)"
-    )
-    assertion_verb = (
-        r"(?:now\s+)?(?:has|have|had|declare[sd]?|contains?|contained|"
-        r"includes?|included)"
-    )
-    pattern = re.compile(
-        spec_token
-        + coordinated
-        + r"(?:"
-        # Direct/possessive/status forms, including copula/as and adverbs.
-        + r"(?:\s*['’]s)?\s*(?:status\s*)?"
-        + r"(?:[:=\-–—]\s*|as\s+|"
-        + copula
-        + r"\s+)"
-        + acceptance_word
-        + r"|"
-        # Verb assertions such as "has Status: Accepted",
-        # "has an accepted status", or "now declares accepted".
-        + r"\s+"
-        + assertion_verb
-        + r"\s+"
-        + status_object
-        + separator
-        + acceptance_word
-        + r"|"
-        # Contrast forms such as "has no status but is accepted".
-        + r"\s+(?:has|have|had|contains?|declares?)\s+no\s+"
-        + r"(?:declared\s+)?`?status`?(?:\s+(?:field|header|metadata))?"
-        + r"\s*,?\s*(?:but|and|yet|however|though|although)\s+"
-        + r"(?:(?:it|they)\s+)?"
-        + copula
-        + r"\s+"
-        + acceptance_word
-        + r")",
-        re.IGNORECASE,
-    )
-    return any(pattern.search(unit) for unit in note_units(normalized_text))
-
-
-def validate_exception_note(
-    index_lines: list[str],
-    allowlisted_declared_ids: set[str],
-    missing_exception_required: bool,
-    errors: list[str],
-) -> None:
-    headings = find_heading_indices(index_lines, 2, FOLLOW_UP_HEADING_TITLE)
-    if len(headings) > 1:
-        errors.append(
-            "docs/specs/index.md: expected exactly one "
-            "`## Known metadata follow-ups` section for the documented "
-            "SPEC-0040/SPEC-0043 status exception"
-        )
-        return
-    if not headings:
-        if missing_exception_required:
-            errors.append(
-                "docs/specs/index.md: expected exactly one "
-                "`## Known metadata follow-ups` section for the documented "
-                "SPEC-0040/SPEC-0043 status exception"
-            )
-        return
-
-    section = "\n".join(line for _, line in section_lines(index_lines, headings[0]))
-    normalized = re.sub(r"\s+", " ", section).strip()
-
-    for spec_id in EXCEPTION_SPEC_FILES:
-        if not spec_id_in_text(normalized, spec_id):
-            errors.append(
-                f"docs/specs/index.md: `## Known metadata follow-ups` must name "
-                f"{spec_id}"
-            )
-    if not ISSUE_1404_RE.search(normalized):
-        errors.append(
-            "docs/specs/index.md: `## Known metadata follow-ups` must reference "
-            "issue #1404"
-        )
-
-    for spec_id in EXCEPTION_SPEC_FILES:
-        has_claim = note_has_not_declared_claim(normalized, spec_id)
-        if spec_id in allowlisted_declared_ids:
-            if has_claim:
-                errors.append(
-                    f"docs/specs/index.md: stale `## Known metadata follow-ups` "
-                    f"note claims {spec_id} status is not declared, but its "
-                    "source declares `Status:` metadata"
-                )
-        elif not has_claim:
-            errors.append(
-                f"docs/specs/index.md: `## Known metadata follow-ups` must tie "
-                f"a not-declared status claim to {spec_id}"
-            )
-        if note_invents_acceptance(normalized, spec_id):
-            errors.append(
-                f"docs/specs/index.md: `## Known metadata follow-ups` invents an "
-                f"acceptance status for {spec_id}"
-            )
-
-
 def walk_specs_entries(directory: pathlib.Path):
     for entry in sorted(directory.iterdir(), key=lambda path: path.name):
         yield entry
@@ -486,6 +275,16 @@ def validate(root: pathlib.Path) -> list[str]:
         return [f"docs/specs/index.md: cannot read file: {error}"]
 
     index_lines = index_text.splitlines()
+    blocked_index_lines = classify_markdown_blocks(index_lines)
+    for line_number, line in enumerate(index_lines, start=1):
+        if blocked_index_lines[line_number - 1]:
+            continue
+        if any(pattern.search(line) for pattern in STALE_MISSING_STATUS_RES):
+            errors.append(
+                "docs/specs/index.md: stale status wording asserting missing "
+                f"declared status at line {line_number}: {line!r}"
+            )
+
     spec_headings = find_heading_indices(index_lines, 2, "Specifications")
     if len(spec_headings) != 1:
         errors.append(
@@ -683,8 +482,6 @@ def validate(root: pathlib.Path) -> list[str]:
             f"missing or non-regular spec source {filename}"
         )
 
-    allowlisted_declared_ids: set[str] = set()
-    allowlisted_missing_ids: set[str] = set()
     for filename in sorted(discovered & indexed):
         row = rows[filename]
         spec_path = specs_dir / filename
@@ -713,46 +510,20 @@ def validate(root: pathlib.Path) -> list[str]:
                 )
 
         source_status = parse_status_metadata(filename, lines, errors)
-        allowlisted_id = EXCEPTION_FILENAME_TO_ID.get(filename)
         index_status = row["status"]
 
         if source_status is None:
-            if allowlisted_id is not None:
-                allowlisted_missing_ids.add(allowlisted_id)
-                if index_status != EXCEPTION_STATUS_CELL:
-                    errors.append(
-                        f"docs/specs/{filename}: missing source Status for "
-                        f"documented exception spec requires index declared-status "
-                        f"cell exactly {EXCEPTION_STATUS_CELL!r} (got "
-                        f"{index_status!r} at line {row['line']})"
-                    )
-            else:
-                errors.append(
-                    f"docs/specs/{filename}: missing canonical column-0 `Status:` "
-                    "metadata header"
-                )
-        else:
-            if allowlisted_id is not None:
-                allowlisted_declared_ids.add(allowlisted_id)
-            if index_status == EXCEPTION_STATUS_CELL:
-                errors.append(
-                    f"docs/specs/{filename}: stale exception status cell at line "
-                    f"{row['line']} ({EXCEPTION_STATUS_CELL!r}) but source declares "
-                    f"Status {source_status!r}"
-                )
-            elif index_status != source_status:
-                errors.append(
-                    f"docs/specs/{filename}: index declared Status at line "
-                    f"{row['line']} is {index_status!r} but source Status is "
-                    f"{source_status!r}"
-                )
+            errors.append(
+                f"docs/specs/{filename}: missing canonical column-0 `Status:` "
+                "metadata header"
+            )
+        elif index_status != source_status:
+            errors.append(
+                f"docs/specs/{filename}: index declared Status at line "
+                f"{row['line']} is {index_status!r} but source Status is "
+                f"{source_status!r}"
+            )
 
-    validate_exception_note(
-        index_lines,
-        allowlisted_declared_ids,
-        bool(allowlisted_missing_ids),
-        errors,
-    )
     return errors
 
 

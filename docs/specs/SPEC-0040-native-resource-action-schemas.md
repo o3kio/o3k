@@ -1,5 +1,7 @@
 # SPEC-0040 — Native resource and action schemas
 
+Status: Implemented + evidenced
+
 The native discovery contract resolves a manifest-declared resource and its
 `schema_version` to a stable schema identity:
 
