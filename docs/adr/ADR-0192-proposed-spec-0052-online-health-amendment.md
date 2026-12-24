@@ -1,13 +1,14 @@
-# ADR-0192 — Proposed SPEC-0052 §8.15 Online Health Amendment
+# ADR-0192 — SPEC-0052 §8.15 Online Health Amendment
 
 Affected-services: diagnostics, o3k-cli, iam, governance
-Status: proposed — not accepted and not normative until owner and independent
-review approval are recorded through the governance process.
+Status: Accepted — owner decision; protected integration, required CI, and SPEC-0052 exact-artifact evidence remain gated (independent-review prerequisite removed by ADR-0196)
 Date: 2026-12-02
+Human decision: O3K project owner, explicit decision supplied 2026-12-24 for #1241
 
+Amends: SPEC-0052
 Related: ADR-0191, SPEC-0045, SPEC-0052
 
-## Decision proposal
+## Decision
 
 Amend SPEC-0052 §8 check 15 to require authenticated, read-only online
 operator-health evidence from the supported Early Access deployment:
@@ -21,7 +22,7 @@ operator-health evidence from the supported Early Access deployment:
 > status for an unhealthy aggregate. Evidence must include the exact source,
 > artifact digest, endpoint configuration, sanitized JSON result and exit status.
 
-This proposal adopts the status vocabulary, component semantics, aggregate
+This decision adopts the status vocabulary, component semantics, aggregate
 precedence, and machine-readable behavior specified by
 `docs/archive/proposals/SPEC-0045-online-health-amendment.md`: component statuses are
 `healthy`, `degraded`, `unavailable`, `stale`, or `unknown`, with bounded
@@ -33,8 +34,11 @@ The CLI returns zero only for an aggregate accepted as healthy (including any
 explicitly documented degraded/advisory result), and returns nonzero for
 unhealthy, unauthorized, unavailable, or unknown aggregates. JSON remains the
 source of the precise distinction; exit status is only the automation gate.
-These mappings are proposed together and must not be implemented as a new
-normative contract until both proposals are accepted.
+These mappings are accepted together for this bounded §8 check 15 contract.
+The archived SPEC-0045 proposal remains non-normative as a separate
+projection-extension proposal; this ADR does not by itself accept a new
+endpoint or schema, and PostgreSQL or storage health may be claimed only when
+represented by supported diagnostic projections.
 
 This amendment does not make `o3k health` an offline diagnostic tool and does
 not alter the accepted D8 semantics. `o3k doctor` remains the mandatory
@@ -52,6 +56,11 @@ reported as unknown rather than inferred healthy.
 
 ## Governance and evidence boundary
 
-This file is a proposal only. The accepted SPEC-0052 text is intentionally
-unchanged pending review. No release acceptance may cite this proposal as an
-approved contract until the amendment is accepted and linked from SPEC-0052.
+This ADR is accepted as the SPEC-0052 §8 check 15 online-health contract and
+is linked from SPEC-0052. Owner acceptance records the contract decision; it
+does not establish implementation, protected integration, exact-artifact
+evidence, check-15 completion, or release acceptance. Exact-artifact evidence
+must record the source, artifact digest, endpoint configuration, sanitized
+JSON result, and exit status. Any unresolved critical security,
+data-integrity, leak, foreign-state mutation, or secret-redaction failure
+remains NO-GO.

@@ -207,7 +207,7 @@ instead of rewriting accepted decision history.
 - [ADR-0189](ADR-0189-pp6-control-plane-backup-and-restore.md) (technical contract accepted at `9ce23ff81218e8e35d917ef6ee4478ae69e8f28e`; implementation and release evidence remain gated)
 - [ADR-0190](ADR-0190-pp6-interim-single-maintainer-review-gate.md) (accepted historical PP.6 governance decision; superseded by ADR-0191 for Early Access governance; durable decision URL and protected integration pending; governance only)
 - [ADR-0191](ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md) (owner-directed EA profile accepted; separate independent-review prerequisite removed by ADR-0196; supersedes ADR-0190 for Early Access governance; implementation and release evidence remain gated)
-- [ADR-0192](ADR-0192-proposed-spec-0052-online-health-amendment.md) (proposed SPEC-0052 online health amendment; non-normative pending governance approval)
+- [ADR-0192](ADR-0192-proposed-spec-0052-online-health-amendment.md) (accepted SPEC-0052 §8.15 online-health amendment; owner accepted 2026-12-24; activation requires protected integration, required CI, and SPEC-0052 evidence)
 - [ADR-0193](ADR-0193-proposed-ea-installer-managed-native-storage.md) (owner-accepted EA installer-managed native-storage transaction; activation requires protected integration, required CI, and SPEC-0052 evidence)
 - [ADR-0194](ADR-0194-authenticated-remote-ea-host-enrollment.md) (owner-accepted authenticated remote EA host-enrollment contract; activation requires protected acceptance, required CI, and SPEC-0052 evidence)
 - [ADR-0195](ADR-0195-ea-testlab-owner-security-disposition.md) (owner-approved #1241 development-lab disposition; source/artifact-bound install authorization and fresh admission remain required)
