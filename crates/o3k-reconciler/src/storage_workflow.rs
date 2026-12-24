@@ -957,7 +957,7 @@ where
             if let Err(error) = validate_attachment_projection(&projection) {
                 tracing::warn!(
                     attachment_id = %projection.id,
-                    %error,
+                    error = ?error,
                     "native volume attachment projection cleanup skipped record"
                 );
                 if first_error.is_none() {
@@ -980,7 +980,7 @@ where
                 Err(error) => {
                     tracing::warn!(
                         attachment_id = %projection.id,
-                        %error,
+                        error = ?error,
                         "native volume attachment projection cleanup skipped record"
                     );
                     if first_error.is_none() {
@@ -1002,7 +1002,7 @@ where
                 Err(error) => {
                     tracing::warn!(
                         attachment_id = %projection.id,
-                        %error,
+                        error = ?error,
                         "native volume attachment projection cleanup skipped record"
                     );
                     if first_error.is_none() {

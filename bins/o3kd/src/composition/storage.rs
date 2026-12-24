@@ -1612,10 +1612,10 @@ impl NativeStorageAttachmentWorkflow {
             .await
         {
             tracing::warn!(
-                %error,
+                error = ?error,
                 "native storage attachment projection cleanup deferred"
             );
-            return Err(error.to_string());
+            return Err(format!("{error:?}"));
         }
         Ok(())
     }
