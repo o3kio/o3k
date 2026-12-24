@@ -307,8 +307,8 @@ printf 'foreign\n' >"$base/prefix/bin/o3kd"
 assert_rejected_untouched "no-manifest/no-transaction refusal" "$base"
 
 # Metadata-only, partial, malformed, duplicate, reordered, foreign, wrong
-# digest/profile/storage/prefix, unreadable, wrong-owner, wrong-mode, and
-# symlink markers must fail closed with no deletion.
+# digest/profile/storage/prefix, CRLF, trailing-blank, extra-path, wrong-owner,
+# wrong-group, and non-0600 mode markers must fail closed with no deletion.
 for variant in metadata-only partial malformed duplicate reordered foreign \
   bad-artifact bad-profile bad-storage wrong-prefix crlf trailing-blank extra-path; do
   base="$WORK/marker-$variant"
@@ -318,7 +318,9 @@ for variant in metadata-only partial malformed duplicate reordered foreign \
   assert_rejected_untouched "marker variant $variant" "$base"
 done
 
-for mode in wrong-owner wrong-group wrong-mode unreadable; do
+# These mode cases run as root, so 0000 is still readable; they are rejected
+# by the strict 0:0:600 marker posture check rather than access denial.
+for mode in wrong-owner wrong-group wrong-mode-0644 wrong-mode-0000; do
   base="$WORK/marker-$mode"
   setup_fixture "$base" 0 1
   write_marker "$base" 0
@@ -326,8 +328,8 @@ for mode in wrong-owner wrong-group wrong-mode unreadable; do
   case "$mode" in
     wrong-owner) chown 65534:65534 "$marker" ;;
     wrong-group) chown 0:65534 "$marker" ;;
-    wrong-mode) chmod 0644 "$marker" ;;
-    unreadable) chmod 0000 "$marker" ;;
+    wrong-mode-0644) chmod 0644 "$marker" ;;
+    wrong-mode-0000) chmod 0000 "$marker" ;;
   esac
   assert_rejected_untouched "marker $mode" "$base"
 done
@@ -370,21 +372,76 @@ for marker_kind in directory fifo; do
 done
 
 # Host system cleanup must stay inside the existing root/system-install,
-# marker-path authority, and content-comparison fences for the pre-manifest
-# branch; custom-prefix runs never invoke those paths (proven at runtime by
-# the fake rm/systemctl guards above).
+# marker-path authority, ordering, and content-comparison fences for the
+# pre-manifest branch; custom-prefix runs never invoke those paths (proven at
+# runtime by the fake rm/systemctl guards above).
 for required_fence in \
   'if [[ $PREMANIFEST_RECOVERY -eq 1 && $SYSTEM_INSTALL -ne 1 ]]; then' \
   'elif ! premanifest_allows_path share/o3k/50-o3k-libvirt.rules; then' \
-  'premanifest_allows_path /usr/local/libexec/o3k-sync-storage-epoch' \
-  'premanifest_allows_path /etc/sudoers.d/o3k-sync-storage-epoch' \
-  'premanifest_allows_path /etc/systemd/system/o3k-storage.service.d/lvm-devices.conf' \
-  'if [[ $PREMANIFEST_RECOVERY -eq 0 ]] || [[ ! -L /etc/systemd/system/o3k-storage.service.d/lvm-devices.conf ]]; then' \
-  'remove_owned_system_file "$PREFIX/share/o3k/o3kd.service" /etc/systemd/system/o3kd.service' \
-  'remove_owned_system_file "$PREFIX/share/o3k/o3k-storage.service" /etc/systemd/system/o3k-storage.service'; do
+  'if premanifest_allows_path /usr/local/libexec/o3k-sync-storage-epoch' \
+  'if premanifest_allows_path /etc/sudoers.d/o3k-sync-storage-epoch' \
+  'if premanifest_allows_path /etc/systemd/system/o3k-storage.service.d/lvm-devices.conf; then' \
+  'if [[ $PREMANIFEST_RECOVERY -eq 0 ]] || [[ ! -L /etc/systemd/system/o3k-storage.service.d/lvm-devices.conf ]]; then'; do
   grep -Fq -- "$required_fence" "$UNINSTALL" \
     || fail "missing pre-manifest system-cleanup fence: $required_fence"
 done
+python3 - "$UNINSTALL" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+
+def index_of(snippet):
+    index = text.find(snippet)
+    assert index >= 0, f"missing uninstall guard: {snippet!r}"
+    return index
+
+marker_validation = index_of('validate_premanifest_marker "$INSTALL_TRANSACTION" || {')
+marker_mode = index_of("PREMANIFEST_RECOVERY=1")
+target_validation = index_of("validate_premanifest_targets || exit 2")
+purge_host_state = index_of("assert_no_owned_host_state || exit 2")
+config_ledger = index_of('CONFIG_FILE_LEDGER="$CONFIG_DIR/.o3k-config-files"')
+config_unverified = index_of('echo "refusing purge while unverified configuration remains" >&2')
+payload_removal = index_of('for relative in "${MANIFEST_FILES[@]}"; do')
+marker_removal = index_of('rm -f -- "$INSTALL_TRANSACTION"')
+assert marker_validation < marker_mode < target_validation < purge_host_state
+assert target_validation < config_ledger
+assert config_unverified < payload_removal < marker_removal
+
+# System cleanup must run before configuration verification (so a refused
+# pre-manifest purge may already have stopped services/removed marker-allowed
+# storage helper/sudoers state), and each action must stay inside its
+# marker-path guard and system-install block.
+system_block = index_of("if [[ $SYSTEM_INSTALL -eq 1 ]]; then")
+assert system_block < config_ledger
+for service in ("o3kd", "o3k-compute", "o3k-storage"):
+    guarded = re.search(
+        rf"if premanifest_allows_path share/o3k/{service}\.service; then\n"
+        rf"\s+command -v systemctl .*systemctl disable --now {service}\.service[^\n]*\n"
+        rf"\s+fi",
+        text,
+    )
+    assert guarded, f"unguarded pre-manifest systemctl cleanup for {service}"
+for unit in ("o3kd", "o3k-compute", "o3k-network", "o3k-storage"):
+    guarded = re.search(
+        rf"if premanifest_allows_path share/o3k/{unit}\.service; then\n"
+        rf'\s+remove_owned_system_file "\$PREFIX/share/o3k/{unit}\.service" '
+        rf"/etc/systemd/system/{unit}\.service\n"
+        rf"\s+fi",
+        text,
+    )
+    assert guarded, f"unguarded pre-manifest unit removal for {unit}"
+for asset, fence in (
+    ("/usr/local/libexec/o3k-sync-storage-epoch", '== "0:755"'),
+    ("/etc/sudoers.d/o3k-sync-storage-epoch", '== "0:440"'),
+):
+    start = index_of(f"if premanifest_allows_path {asset}")
+    end = text.index("fi", start)
+    block = text[start:end]
+    assert fence in block and "rm -f" in block, f"missing fence for {asset}"
+    assert start < config_ledger
+PY
 
 # Unsafe target paths are refused and left untouched before any other
 # recorded path is deleted.
@@ -434,20 +491,38 @@ printf 'ca\n' >"$base/config/ea-target/compute-client-ca.pem"
 ln -s "$base/config/ea-target" "$base/config/ea"
 assert_rejected_untouched "unsafe parent chain" "$base"
 
-# An installed pre-manifest copy without the exact transaction helper refuses
-# closed instead of falling back to an unverified marker parser.
-base="$WORK/missing-helper"
-setup_fixture "$base" 0 1
-write_marker "$base" 0
-cp "$UNINSTALL" "$base/standalone-uninstall.sh"
-before="$(snapshot_tree "$base")"
-if bash "$base/standalone-uninstall.sh" --prefix "$base/prefix" \
-    --data-dir "$base/data" --config-dir "$base/config" --log-dir "$base/log" \
-    >/dev/null 2>&1; then
-  fail "pre-manifest recovery accepted a missing installer transaction helper"
-fi
-after="$(snapshot_tree "$base")"
-[[ "$before" == "$after" ]] || fail "missing-helper refusal mutated state"
+# An installed pre-manifest copy without the exact transaction helper or its
+# adjacent configuration helper refuses closed instead of falling back to an
+# unverified marker parser.
+for helper_case in missing-helper missing-config-env; do
+  base="$WORK/$helper_case"
+  setup_fixture "$base" 0 1
+  write_marker "$base" 0
+  mkdir -p "$base/harness"
+  cp "$UNINSTALL" "$base/harness/uninstall.sh"
+  if [[ "$helper_case" == missing-config-env ]]; then
+    cp "$TRANSACTION_HELPER" "$base/harness/installer-transaction.sh"
+  fi
+  before="$(snapshot_tree "$base")"
+  helper_output="$WORK/$helper_case.out"
+  if bash "$base/harness/uninstall.sh" --prefix "$base/prefix" \
+      --data-dir "$base/data" --config-dir "$base/config" --log-dir "$base/log" \
+      >"$helper_output" 2>&1; then
+    fail "pre-manifest recovery accepted a $helper_case condition"
+  fi
+  case "$helper_case" in
+    missing-helper)
+      grep -Fq 'installer transaction helper is unavailable' "$helper_output" \
+        || { cat "$helper_output" >&2; fail "missing-helper failed for the wrong reason"; }
+      ;;
+    missing-config-env)
+      grep -Fq 'installer configuration helper is unavailable' "$helper_output" \
+        || { cat "$helper_output" >&2; fail "missing-config-env failed for the wrong reason"; }
+      ;;
+  esac
+  after="$(snapshot_tree "$base")"
+  [[ "$before" == "$after" ]] || fail "$helper_case refusal mutated state"
+done
 
 # The marker authorizes paths, not content digests: a same-path regular-file
 # replacement at a recorded installer path is removed as path-owned state.
@@ -475,7 +550,9 @@ assert_positive_payload_removed "$base"
 # digest-verification authority over a recorded but unlodgered config file.
 # Existing purge ordering fails during config cleanup, before payload/marker
 # removal, so the unverified config, recorded payload, and transaction marker
-# remain preserved for explicit follow-up cleanup.
+# remain preserved for explicit follow-up cleanup. This custom-prefix fixture
+# never touches host system paths; the static guard assertions above prove
+# that default-system-layout system cleanup precedes this config check.
 base="$WORK/purge-unverified"
 setup_fixture "$base" 1 0
 write_marker "$base" 1

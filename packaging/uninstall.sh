@@ -76,21 +76,32 @@ premanifest_allows_path() {
   premanifest_marker_has_path "$1"
 }
 validate_premanifest_marker() {
-  local marker="$1" script_dir helper marker_stat
+  local marker="$1" script_dir helper config_helper marker_stat
   [[ -f "$marker" && ! -L "$marker" && -r "$marker" ]] || return 1
   marker_stat="$(stat -c '%u:%g:%a' "$marker")" || return 1
   [[ "$marker_stat" == "0:0:600" ]] || return 1
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
   helper="$script_dir/installer-transaction.sh"
-  if [[ ! -f "$helper" || -L "$helper" ]]; then
+  config_helper="$script_dir/config-env.sh"
+  if [[ ! -f "$helper" || -L "$helper" || ! -r "$helper" ]]; then
     echo "refusing pre-manifest uninstall: installer transaction helper is unavailable: $helper" >&2
+    return 1
+  fi
+  if [[ ! -f "$config_helper" || -L "$config_helper" || ! -r "$config_helper" ]]; then
+    echo "refusing pre-manifest uninstall: installer configuration helper is unavailable: $config_helper" >&2
     return 1
   fi
   # Reuse the installer transaction parser and the exact derived allow-list
   # rather than maintaining a second marker schema here. The pre-manifest
   # branch is only entered when no installation ownership manifest exists.
+  # The adjacent helpers are trusted inputs from an extracted release bundle
+  # or repository tree; this script only enforces their regular, non-symlink
+  # posture before sourcing them.
   # shellcheck source=packaging/installer-transaction.sh
   source "$helper" || return 1
+  declare -F o3k_verify_config_ledger >/dev/null 2>&1 || return 1
+  declare -F o3k_install_derive_file_sets >/dev/null 2>&1 || return 1
+  declare -F o3k_transaction_validate_marker >/dev/null 2>&1 || return 1
   local -a lines=()
   mapfile -t lines < "$marker" || return 1
   # A metadata-only marker is valid as resumable installer state but is not
@@ -123,14 +134,10 @@ validate_premanifest_marker() {
   STORAGE_ENABLED="$storage_enabled"
   o3k_install_derive_file_sets || return 1
   o3k_transaction_validate_marker "$marker" || return 1
-  PREMANIFEST_PATHS=()
-  local index path
-  for ((index = 6; index < ${#lines[@]}; index++)); do
-    path="${lines[$index]#path=}"
-    PREMANIFEST_PATHS+=("$path")
-  done
-  (( ${#PREMANIFEST_PATHS[@]} > 0 \
-    && ${#PREMANIFEST_PATHS[@]} == ${#O3K_TRANSACTION_ALLOWED_PATHS[@]} )) || return 1
+  # Use the helper's validated ordered allow-list rather than rereading the
+  # marker a second time, eliminating any validation/use mismatch window.
+  PREMANIFEST_PATHS=("${O3K_TRANSACTION_ALLOWED_PATHS[@]}")
+  (( ${#PREMANIFEST_PATHS[@]} > 0 )) || return 1
   return 0
 }
 validate_premanifest_targets() {

@@ -673,9 +673,12 @@ bundle (or repository tree) where `packaging/installer-transaction.sh` and
 sudo bash /path/to/extracted-o3k-bundle/packaging/uninstall.sh
 ```
 
-The installed `/usr/local/share/o3k/uninstall.sh` copy has no adjacent
-transaction helper and fails closed for pre-manifest recovery rather than
-reimplementing the marker schema or allow-list. Recovery requires a
+Run recovery only from a trusted, root-owned extracted release bundle or
+repository tree. Both adjacent helper files must exist as regular non-symlink
+files and are trusted inputs from that bundle/tree; the recovery script does not
+independently authenticate them. The installed `/usr/local/share/o3k/uninstall.sh`
+copy has no adjacent helpers and fails closed for pre-manifest recovery rather
+than reimplementing the marker schema or allow-list. Recovery requires a
 root-owned (`0:0`), regular, non-symlink, mode `0600` `.o3k-install-transaction`
 marker with the exact schema, prefix, `o3k-early-access-v1` profile and
 `installation-local` authority, 64-hex artifact digest syntax, consistent
@@ -711,12 +714,17 @@ The marker records path authority, not file content digests: a same-path
 regular-file replacement inside the validated installer path set is removed
 as path-owned state, while unlisted, unsafe, or unverified state is
 preserved. Purge does not gain configuration digest authority from the
-marker. If purge rejects unverified configuration, that configuration remains
-preserved and requires explicit operator cleanup; empty owned data/log roots
-may already have been removed by earlier purge steps, while the recorded
-prefix payload and transaction marker remain because configuration
-verification precedes payload removal. Remove any remaining unverified or
-foreign state manually only after confirming it is intentionally abandoned.
+marker. If pre-manifest purge rejects unverified configuration, that
+unverified configuration remains preserved and requires explicit operator
+cleanup. Earlier purge steps may already have stopped/disabled marker-allowed
+O3K services and, for the default system installation layout only, removed the
+marker-allowed storage epoch helper and sudoers rule under their existing
+ownership/mode/content fences; empty owned data/log roots may also already
+have been removed. Custom-prefix or non-system runs do not touch host system
+paths. The recorded prefix payload and transaction marker remain because
+configuration verification precedes payload/marker removal. Remove any
+remaining unverified or foreign state manually only after confirming it is
+intentionally abandoned.
 
 ## Troubleshooting (historical TestLab alpha installer)
 

@@ -240,7 +240,7 @@ ALLOWED_NON_DOCS_SITE_REUSABLE_WORKFLOWS: frozenset[str] = frozenset()
 # reviewed update to this signature allowlist.
 NON_DOCS_SITE_JOB_SIGNATURES = {
     "postgres-wal-pressure": "a38f3776ab24aa9adf86a44f6d8f9fe780bedfeb052161126722330a2c257c32",
-    "rust": "7e354f5ed80142cf91986f246deddbbb35e475cabc14f29a31e0f5a884fc01b5",
+    "rust": "5a6b759f169f046a907a721c02ae59f59d01053f0175fc195b572ba7784ba51b",
     "ea-check12-operator-bootstrap": "bc7b2fea86e0eae91cb098eadec32a5c661828546862332a5875c3ebbd19c135",
     "macos-check": "93f690ed371857301cea0d89fbee86b88c6da064fb9c59f64b78a27938a50b7f",
     "cargo-test": "d3e3a177bd8dfc3cdc8a11314a52a60cb4636e6536bbc4ae3c5b0e21922d0776",
@@ -1747,6 +1747,8 @@ assert "endpoint_db=o3k_endpoint_test_ci" in text
 assert "O3K_TEST_DATABASE_PURPOSE: endpoint" in text
 assert "o3k_endpoint_test_ci" in text
 assert "run: bash tests/packaging-safety.sh" in text
+assert "name: Test EA pre-manifest uninstall recovery" in text
+assert "run: sudo bash tests/ea-premanifest-uninstall-recovery.sh" in text
 assert "run: bash tests/release-fault-injection-disabled.sh" in text
 assert "run: bash tests/packaging-bundle.sh" in text
 assert "run: bash tests/doctor-process.sh" in text
