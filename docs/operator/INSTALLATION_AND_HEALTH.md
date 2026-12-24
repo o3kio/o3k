@@ -180,3 +180,10 @@ check. Those checks require a supported API or separately reviewed
 contract/interface and remain outside this command. Raw agent epochs remain
 excluded by the SPEC-0045 projection contract; the provider projection does
 expose bounded observation freshness and stale or unavailable status.
+
+The accepted 2026-12-13 installed-doctor database-profile handoff covers the
+bounded doctor database-profile requirement within SPEC-0052 §8 check 15; it
+does not resolve all diagnostics or check-15 requirements. Online
+`o3k health --json` is a separate implemented read-only command and is not
+accepted check-15 evidence; [ADR-0192](../adr/ADR-0192-proposed-spec-0052-online-health-amendment.md)'s
+online-health amendment remains proposed and non-normative.
