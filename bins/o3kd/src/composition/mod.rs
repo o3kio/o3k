@@ -3,6 +3,7 @@ pub mod external_controllers;
 pub mod network;
 pub mod runtime;
 pub mod storage;
+mod storage_recovery;
 
 #[cfg(target_os = "linux")]
 pub mod backup;
@@ -2299,34 +2300,9 @@ pub async fn build_composition_with_guard_and_installation(
             if let Err(error) = workflow.recover_all().await {
                 tracing::warn!(%error, "native storage attachment recovery is incomplete");
             }
-            // Startup can race the previous controller's lease expiry. Keep
-            // command recovery on the existing 5-second retry boundary so a
-            // Busy takeover or in-flight command converges automatically.
-            // Retroactive projection cleanup is a backlog repair that scans
-            // every attachment projection plus its canonical row; running it
-            // every 5 seconds would impose continuous read load for healthy
-            // active attachments. Run it every 12 ticks (60 seconds) instead;
-            // startup already runs it once via recover_all() above.
-            const NATIVE_STORAGE_RECOVERY_INTERVAL: Duration = Duration::from_secs(5);
-            const NATIVE_STORAGE_CLEANUP_EVERY_TICKS: u32 = 12;
-            Some(tokio::spawn(async move {
-                let mut interval = tokio::time::interval(NATIVE_STORAGE_RECOVERY_INTERVAL);
-                interval.tick().await;
-                let mut ticks_until_cleanup = NATIVE_STORAGE_CLEANUP_EVERY_TICKS;
-                loop {
-                    interval.tick().await;
-                    if let Err(error) = workflow.recover_commands().await {
-                        tracing::warn!(%error, "native storage recovery pass deferred");
-                    }
-                    ticks_until_cleanup -= 1;
-                    if ticks_until_cleanup == 0 {
-                        if let Err(error) = workflow.cleanup_stale_projections().await {
-                            tracing::warn!(%error, "native storage projection cleanup deferred");
-                        }
-                        ticks_until_cleanup = NATIVE_STORAGE_CLEANUP_EVERY_TICKS;
-                    }
-                }
-            }))
+            Some(storage_recovery::spawn_native_storage_recovery_task(
+                workflow,
+            ))
         } else {
             None
         };
