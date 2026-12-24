@@ -1257,13 +1257,14 @@ authority:
   operator runbooks.
 - **Service developer:** docs home -> [Build a service journey](../documentation/journeys/build-service.md)
   -> [Cloud Kernel reuse invariants](../concepts/cloud-kernel-reuse-invariants.md)
-  and the accepted/normative/governed kernel sources
+  and the owning accepted/normative/governed/declared-status kernel sources
   ([ADR-0165](../adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel.md),
   [ADR-0166](../adr/ADR-0166-o3k-iam-and-keystone-compatibility-boundary.md),
   [ADR-0167](../adr/ADR-0167-kubernetes-native-control-plane-deployment.md),
   [ADR-0160](../adr/ADR-0160-service-topology-and-execution-boundaries.md))
-  and public contracts/specs -> per-row separated accepted/normative/governed versus
-  related proposed/status-unconfirmed sources, profile evidence, required
+  and public contracts/specs -> per-row separated owning
+  accepted/normative/governed/declared-status versus related
+  proposed/status-unconfirmed sources, profile evidence, required
   checks, and local TestLab/SQLite versus EA/PostgreSQL path.
 - **Agent / LLM / coding agent:** docs home -> [Agent / LLM journey](../documentation/journeys/agent.md)
   -> canonical [`AGENTS.md`](../../AGENTS.md) and
