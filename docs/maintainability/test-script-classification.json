@@ -1448,6 +1448,10 @@
       "classification": "evidence-only",
       "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
     },
+    "tests/ea-premanifest-uninstall-recovery.sh": {
+      "classification": "evidence-only",
+      "reason": "EA installer/storage/admission qualification test or support script; retained for qualification evidence and not referenced by CI."
+    },
     "tests/ea-qualification/README.md": {
       "classification": "evidence-only",
       "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."

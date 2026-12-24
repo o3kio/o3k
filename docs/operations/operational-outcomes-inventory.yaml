@@ -219,7 +219,7 @@
         "packaging/uninstall.sh",
         "tests/packaging-safety.sh"
       ],
-      "gap": "install.sh writes .o3k-owned markers and a .o3k-installed manifest; reset.sh requires --yes and refuses unowned dirs; uninstall.sh refuses without the manifest and removes only owned files; tests/packaging-safety.sh asserts all fences. Purge does not remove the o3k system user (only safe if the installer created it, which needs a manifest record).",
+      "gap": "install.sh writes .o3k-owned markers and a .o3k-installed manifest; reset.sh requires --yes and refuses unowned dirs; uninstall.sh refuses without the manifest unless a validated root-owned .o3k-install-transaction marker and adjacent transaction helper authorizes pre-manifest recovery, and removes only recorded/owned files; tests/packaging-safety.sh asserts all fences. Purge does not remove the o3k system user (only safe if the installer created it, which needs a manifest record).",
       "priority": "useful-later",
       "requires_before_implementation": [
         "installation-manifest extension recording the o3k system user",

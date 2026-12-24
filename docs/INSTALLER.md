@@ -411,9 +411,13 @@ before payload and configuration mutation. If an install is interrupted before
 `.o3k-installed` is published, a retry may resume only when the marker's
 prefix, authenticated artifact digest, profile, authority, and selected
 native-storage VG/thin-pool (including an explicit no-storage selection) match
-exactly. A completed install's `.o3k-installed` ownership rows must match the
-exact file set derived from that same artifact and profile before the installer
-can replace a file. Every installer-managed file publication stages a
+exactly. If the aborted install instead needs explicit removal rather than
+resume, see the fenced pre-manifest recovery path under
+[Uninstall, reset, purge](#uninstall-reset-purge); it requires the transaction
+helper next to the recovery script and does not turn the marker into a general
+ownership manifest. A completed install's `.o3k-installed` ownership rows must
+match the exact file set derived from that same artifact and profile before the
+installer can replace a file. Every installer-managed file publication stages a
 same-directory temporary named `<final>.tmp-<nonce>` with final permissions
 before renaming it into place. This per-file replacement covers the install transaction marker,
 installed-file manifest, release manifest and config ledger, installation
@@ -538,8 +542,10 @@ The supported Early Access installer states are deliberately explicit:
 
 The publication boundaries are therefore either exact-transaction continuation
 (payload, identity, ownership, storage, manifest, activation, and completion)
-or fail-closed rejection with the documented clean-rebuild procedure. A
-transaction marker is removed only at the final completion boundary.
+or fail-closed rejection with the documented clean-rebuild procedure. During
+installation, a transaction marker is removed only at the final completion
+boundary; the pre-manifest uninstall recovery path removes it only after
+validating the complete marker and removing the marker-recorded paths.
 
 Failure recovery: a failure in any phase aborts with no mutation before the
 backup exists, restores the old binaries on a partial switch, or restores the
@@ -649,9 +655,68 @@ sudo /usr/local/share/o3k/uninstall.sh --purge --yes
 ```
 
 Purge fails closed unless every precondition holds: valid ownership
-manifests, no O3K-owned live libvirt domain, no O3K-owned network link, no
+manifests (or a valid transaction marker for the pre-manifest recovery path
+below), no O3K-owned live libvirt domain, no O3K-owned network link, no
 O3K DHCP process, no unclassified foreign state, and digest-verified
 configuration files. Foreign files and foreign state are always preserved.
+
+### Pre-manifest abort recovery
+
+If an Early Access installation aborted after recording the complete derived
+installer path set in `.o3k-install-transaction` but before publishing
+`.o3k-installed`, the normal manifest-only refusal remains in force unless the
+operator explicitly invokes recovery from an extracted authenticated release
+bundle (or repository tree) where `packaging/installer-transaction.sh` and
+`packaging/config-env.sh` are adjacent to `packaging/uninstall.sh`:
+
+```sh
+sudo bash /path/to/extracted-o3k-bundle/packaging/uninstall.sh
+```
+
+The installed `/usr/local/share/o3k/uninstall.sh` copy has no adjacent
+transaction helper and fails closed for pre-manifest recovery rather than
+reimplementing the marker schema or allow-list. Recovery requires a
+root-owned (`0:0`), regular, non-symlink, mode `0600` `.o3k-install-transaction`
+marker with the exact schema, prefix, `o3k-early-access-v1` profile and
+`installation-local` authority, 64-hex artifact digest syntax, consistent
+storage VG/thin-pool selection, and the complete ordered path set derived by
+`packaging/installer-transaction.sh` from the artifact, profile, and storage
+selection. Metadata-only, partial, duplicate, reordered, corrupt, malformed,
+wrong-owner, wrong-mode, unreadable, symlink, or non-regular markers, and
+markers containing any foreign or ambiguous path entry, fail closed with no
+deletion. Every marker-recorded target and every existing parent component is
+validated before any removal; symlink components/targets, non-directory
+parents, and non-regular targets fail closed and preserve all state.
+
+When `.o3k-installed` exists, the existing manifest-based uninstall path is
+used unchanged, even if a transaction marker is also present. A validated
+pre-manifest recovery removes only the marker-recorded prefix payload paths
+(and, for the default system installation layout only, marker-recorded system
+paths under the fences below) and then the transaction marker itself. It
+preserves unlisted files, configuration, data, and logs by default, and it does
+not remove Araf demo material because that material is outside transaction
+marker path authority.
+For the default system installation layout (`/usr/local`, `/var/lib/o3k`,
+`/etc/o3k`, `/var/log/o3k`) only, marker-recorded system units are removed only
+when byte-identical to the recorded installed unit; the storage LVM drop-in is
+removed only as a regular non-symlink file; the storage epoch helper requires
+root-owned mode `0755`; the sudoers rule requires root-owned mode `0440` and the
+exact expected rule; and the polkit rule remains purge-only under its existing
+content-comparison fence. Custom-prefix or non-system pre-manifest runs never
+touch host system paths. Purge retains the existing owned-root,
+live-domain/network/DHCP, configuration-ledger digest, TLS, and exact
+storage-transaction filename rules.
+
+The marker records path authority, not file content digests: a same-path
+regular-file replacement inside the validated installer path set is removed
+as path-owned state, while unlisted, unsafe, or unverified state is
+preserved. Purge does not gain configuration digest authority from the
+marker. If purge rejects unverified configuration, that configuration remains
+preserved and requires explicit operator cleanup; empty owned data/log roots
+may already have been removed by earlier purge steps, while the recorded
+prefix payload and transaction marker remain because configuration
+verification precedes payload removal. Remove any remaining unverified or
+foreign state manually only after confirming it is intentionally abandoned.
 
 ## Troubleshooting (historical TestLab alpha installer)
 
