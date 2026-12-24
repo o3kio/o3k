@@ -69,7 +69,7 @@ applying the item; the "check against" text is a task reminder, not a new rule.
 | Ownership | Store the public O3K ID, resource type, and durable owner/security scope independently of display names or caller-supplied path parameters. | [ADR-0165](../../adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel.md), [ADR-0173](../../adr/ADR-0173-native-o3k-resource-api-and-resource-model.md), [SPEC-0030](../../specs/SPEC-0030-native-o3k-resource-api-v1.md) | — |
 | Operations / idempotency | Persist intent/phase before external side effects where recovery requires it; use deterministic operation/idempotency identity; treat timeout/unknown outcome as unknown and observe before retrying destructive or duplicating mutations. | [ADR-0160](../../adr/ADR-0160-service-topology-and-execution-boundaries.md), [ADR-0165](../../adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel.md), [SPEC-0030](../../specs/SPEC-0030-native-o3k-resource-api-v1.md) | [SPEC-0021](../../specs/SPEC-0021-cross-service-workflows-and-compensation.md) (Proposed), [`execution-boundaries.md`](../../../contracts/execution-boundaries.md) (Proposed) |
 | Compensation / reconciliation | Define compensation for cross-service mutations and reconcile desired versus observed state with durable phase/operation identity; do not lose ownership of unknown outcomes. | [ADR-0160](../../adr/ADR-0160-service-topology-and-execution-boundaries.md), [ADR-0165](../../adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel.md) | [SPEC-0021](../../specs/SPEC-0021-cross-service-workflows-and-compensation.md) (Proposed) |
-| Quota / limit | Reuse the shared quota/limit vocabulary and enforcement hooks where selected instead of inventing service-local quota semantics; keep scope and audit authority in the kernel. | [ADR-0165](../../adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel.md) | [SPEC-0043](../../specs/SPEC-0043-native-quota-v1.md) (Status not declared), [`native-quota-v1.schema.json`](../../../contracts/native-quota-v1.schema.json) (status metadata not declared) |
+| Quota / limit | Reuse the shared quota/limit vocabulary and enforcement hooks where selected instead of inventing service-local quota semantics; keep scope and audit authority in the kernel. | [ADR-0165](../../adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel.md), [SPEC-0043](../../specs/SPEC-0043-native-quota-v1.md) | [`native-quota-v1.schema.json`](../../../contracts/native-quota-v1.schema.json) (status metadata not declared) |
 | Audit / event | Use shared actor/action/resource/request/event identity and durable audit ordering/redaction contracts; never log secrets, tokens, private keys, user-data, or unredacted provider payloads. | [ADR-0165](../../adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel.md), [SPEC-0042](../../specs/SPEC-0042-durable-audit-v1.md) | — |
 | Service registry | Register through the service-manifest/controller contracts and declare ownership mode, API surface, capabilities, resource/action vocabulary, endpoints, and health/readiness. | [ADR-0174](../../adr/ADR-0174-service-manifest-and-resource-provider-controller.md), [SPEC-0031](../../specs/SPEC-0031-service-extension-controller-v1.md), [`service-manifest-v1.schema.json`](../../../contracts/service-manifest-v1.schema.json), [`controller-protocol-v1.md`](../../../contracts/controller-protocol-v1.md), [`cloud-kernel-services.yaml`](../../../contracts/cloud-kernel-services.yaml) | — |
 | Metering / usage | Reuse authoritative bounded usage aggregation/metering contracts where the profile selects them rather than creating a separate accounting truth. | [ADR-0183](../../adr/ADR-0183-authoritative-metering-and-bounded-usage-aggregation.md), [SPEC-0046](../../specs/SPEC-0046-native-metering-v1.md), [`native-metering-v1.schema.json`](../../../contracts/native-metering-v1.schema.json) | — |
@@ -89,7 +89,8 @@ page:
   declares `Status: Normative` and is listed under accepted end-to-end scale
   sources; [SPEC-0042](../../specs/SPEC-0042-durable-audit-v1.md) declares
   `Status: accepted implementation contract for the B0 native northbound
-  closure`; [product profiles](../../../compatibility/product-profiles.yaml)
+  closure`; [SPEC-0043](../../specs/SPEC-0043-native-quota-v1.md) declares
+  `Status: Implemented + evidenced`; [product profiles](../../../compatibility/product-profiles.yaml)
   and [current state](../../status/current-state.yaml) are governed profile and
   claim records.
 - Related proposed sources: [SPEC-0021](../../specs/SPEC-0021-cross-service-workflows-and-compensation.md)
@@ -97,18 +98,20 @@ page:
   both declare `Status: Proposed`.
   [ADR-0162](../../adr/ADR-0162-contract-first-staged-runner-validation.md) is
   also `Status: Proposed` and is not described here as accepted.
-- Status-unconfirmed sources: [SPEC-0043](../../specs/SPEC-0043-native-quota-v1.md)
-  and [`native-quota-v1.schema.json`](../../../contracts/native-quota-v1.schema.json)
-  declare no `Status:`/`status` metadata. The specification index records this
-  as an explicit specification-governance follow-up tracked by issue
-  [#1404](https://github.com/o3kio/o3k/issues/1404).
+- Status-unconfirmed sources:
+  [`native-quota-v1.schema.json`](../../../contracts/native-quota-v1.schema.json)
+  declares no `Status:`/`status` metadata. This contract metadata boundary
+  remains status-unconfirmed.
 - [`docs/NORMATIVE_SOURCES.md`](../../NORMATIVE_SOURCES.md) now lists proposed
   sources (including SPEC-0021, SPEC-0022, and `contracts/execution-boundaries.md`)
   in its non-normative proposed-sources section rather than the authority map,
-  preserving their `Status: Proposed` headers. Status-unconfirmed
-  SPEC-0043/native quota metadata remains an explicit specification-governance
-  follow-up tracked by issue
-  [#1404](https://github.com/o3kio/o3k/issues/1404) and recorded in the
+  preserving their `Status: Proposed` headers. The specification lifecycle
+  status for
+  [SPEC-0043](../../specs/SPEC-0043-native-quota-v1.md) was resolved by issue
+  [#1404](https://github.com/o3kio/o3k/issues/1404) (`Status: Implemented +
+  evidenced`), while
+  [`native-quota-v1.schema.json`](../../../contracts/native-quota-v1.schema.json)
+  remains status-unconfirmed; recorded in the
   [DOCS.6 audit record](../audit.md#docs6-convergence-and-acceptance) and the
   [documentation map follow-ups](../../README.md#known-documentation-follow-ups).
 

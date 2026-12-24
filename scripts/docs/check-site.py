@@ -273,9 +273,9 @@ SERVICE_DEVELOPER_INVARIANTS = {
     "Quota / limit": (
         (
             "docs/adr/ADR-0165-o3k-cloud-operating-system-and-cloud-kernel/index.html",
+            "docs/specs/SPEC-0043-native-quota-v1/index.html",
         ),
         (
-            "docs/specs/SPEC-0043-native-quota-v1/index.html",
             "contracts/native-quota-v1.schema.json",
         ),
     ),
@@ -3776,6 +3776,34 @@ def run_self_test() -> int:
                 ),
             ),
             "service-developer checklist invariant 'Operations / idempotency' places proposed/status-unconfirmed source(s) in accepted column",
+        )
+        assert_mutation_fails(
+            "accepted-source-in-service-related-column",
+            lambda root: mutate_service_row(
+                root / "docs/documentation/journeys/build-service/index.html",
+                "Quota / limit",
+                lambda cells: (
+                    cells[:2]
+                    + [
+                        re.sub(
+                            r'\s*<a\b[^>]*href="[^"]*SPEC-0043-native-quota-v1[^"]*"[^>]*>.*?</a>',
+                            "",
+                            cells[2],
+                            flags=re.DOTALL,
+                        )
+                    ]
+                    + [
+                        cells[3]
+                        + " "
+                        + re.search(
+                            r'<a\b[^>]*href="[^"]*SPEC-0043-native-quota-v1[^"]*"[^>]*>.*?</a>',
+                            cells[2],
+                            re.DOTALL,
+                        ).group(0)
+                    ]
+                ),
+            ),
+            "service-developer checklist invariant 'Quota / limit' places accepted source(s) in related proposed/status-unconfirmed column: docs/specs/SPEC-0043-native-quota-v1/index.html",
         )
         assert_mutation_fails(
             "missing-service-developer-invariant-label",

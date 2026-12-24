@@ -65,9 +65,9 @@
 | [SPEC-0037-openstack-cold-migration-v1.md](SPEC-0037-openstack-cold-migration-v1.md) | SPEC-0037 — OpenStack Cold Migration v1 | Normative after ADR-0180 acceptance |
 | [SPEC-0038-canonical-location-discovery-v1.md](SPEC-0038-canonical-location-discovery-v1.md) | SPEC-0038 — Canonical location discovery v1 | Accepted |
 | [SPEC-0039-edge-to-datacenter-building-block-cloud.md](SPEC-0039-edge-to-datacenter-building-block-cloud.md) | SPEC-0039 — Edge-to-datacenter building-block cloud | Normative |
-| [SPEC-0040-native-resource-action-schemas.md](SPEC-0040-native-resource-action-schemas.md) | SPEC-0040 — Native resource and action schemas | Not declared — bounded metadata follow-up (see note below) |
+| [SPEC-0040-native-resource-action-schemas.md](SPEC-0040-native-resource-action-schemas.md) | SPEC-0040 — Native resource and action schemas | Implemented + evidenced |
 | [SPEC-0042-durable-audit-v1.md](SPEC-0042-durable-audit-v1.md) | SPEC-0042 — Durable Cloud Kernel Audit v1 | accepted implementation contract for the B0 native northbound closure. |
-| [SPEC-0043-native-quota-v1.md](SPEC-0043-native-quota-v1.md) | SPEC-0043 — Native quota contract v1 | Not declared — bounded metadata follow-up (see note below) |
+| [SPEC-0043-native-quota-v1.md](SPEC-0043-native-quota-v1.md) | SPEC-0043 — Native quota contract v1 | Implemented + evidenced |
 | [SPEC-0044-native-iam-governance-v1.md](SPEC-0044-native-iam-governance-v1.md) | SPEC-0044 — Native IAM governance v1 | accepted target contract for #901 (implementation in progress). |
 | [SPEC-0045-native-operator-diagnostics-v1.md](SPEC-0045-native-operator-diagnostics-v1.md) | SPEC-0045 — Native Operator diagnostics v1 | Accepted |
 | [SPEC-0046-native-metering-v1.md](SPEC-0046-native-metering-v1.md) | SPEC-0046 — Native Metering Definitions and Bounded Usage Aggregation v1 | Accepted |
@@ -81,29 +81,13 @@
 
 ## Known metadata follow-ups
 
-- **Missing declared status (no acceptance inferred):** `SPEC-0040` and
-  `SPEC-0043` have no `Status:` field in their source files as of this index.
-  This page records them as **Not declared — bounded metadata follow-up** and
-  does not invent an acceptance status. Declaring their lifecycle/status belongs
-  to normal specification governance and remains an explicit residual follow-up
-  owned by [@senolcolak](https://github.com/senolcolak) and tracked by issue
-  [#1404](https://github.com/o3kio/o3k/issues/1404), recorded in the
-  [DOCS.6 audit](../documentation/audit.md#docs6-convergence-and-acceptance) D8.
-  `scripts/validate-spec-index.py` enforces structured source/index title and
-  declared `Status:` parity plus explicit exception-note checks with bounded
-  natural-language detection (not a proof over arbitrary prose). It fails
-  closed on missing or contradictory future metadata, while the documented
-  `SPEC-0040`/`SPEC-0043` exception remains until specification governance
-  declares their status under issue
-  [#1404](https://github.com/o3kio/o3k/issues/1404). Declaring that status and
-  normalizing the status vocabulary remain residual specification-governance
-  follow-ups; no normative spec text was edited.
-- **Status vocabulary normalization:** the `Status:` values above retain the
-  varied accepted/draft/implemented-subset/normative wording declared by each
-  source file. Normalizing that vocabulary without changing meaning is a
-  bounded follow-up tracked by issue
-  [#1404](https://github.com/o3kio/o3k/issues/1404); see the
-  [documentation audit](../documentation/audit.md) finding D8.
+- **Resolved by [#1404](https://github.com/o3kio/o3k/issues/1404):**
+  `SPEC-0040` and `SPEC-0043` now declare `Status: Implemented + evidenced` in
+  their source headers, mirrored exactly above.
+  `scripts/validate-spec-index.py` now requires canonical column-0 `Status:`
+  metadata in the bounded header region and exact source/index title and status
+  parity with no per-spec exception. The mixed status vocabulary above is
+  retained unchanged; this resolution does not normalize it.
 - **Current claim state:** specification status and compatibility/product
   support are not the same thing. Consult
   [`compatibility/product-profiles.yaml`](../../compatibility/product-profiles.yaml),
