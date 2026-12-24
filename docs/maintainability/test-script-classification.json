@@ -483,6 +483,10 @@
       "basis": "workflow:.github/workflows/ci.yml"
     },
     {
+      "path": "tests/ea-premanifest-uninstall-recovery.sh",
+      "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
       "path": "tests/ea-qualification/acceptance-matrix-rc2.json",
       "basis": "referenced-by:tests/ea-qualification/test-acceptance-matrix-rc2.py"
     },

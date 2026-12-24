@@ -339,6 +339,8 @@ jobs:
         run: bash tests/real-libvirt-guest-abi-selftest.sh
       - name: Test packaging safety
         run: bash tests/packaging-safety.sh
+      - name: Test EA pre-manifest uninstall recovery
+        run: sudo bash tests/ea-premanifest-uninstall-recovery.sh
       - name: Test packaging SBOM
         run: bash tests/packaging-sbom.sh
       - name: Test release bundle installer
