@@ -287,12 +287,13 @@ built site:
   TestLab/SQLite versus EA/PostgreSQL runbook targets; the Service-developer
   journey links accepted ADR-0165/0166/0167/0160 sources and contracts/specs,
   and its reuse checklist table verifies the expected header and each invariant
-  row independently: the accepted/normative/governed column must link that
-  row's own accepted sources, the related column must link that row's own
-  proposed or status-unconfirmed sources, proposed/status-unconfirmed sources
-  are rejected in the accepted column (and accepted sources in the related
-  column), and links elsewhere in the article or in another row cannot satisfy
-  a row. The Agent / LLM journey links canonical agent/authority pointers and
+  row independently: the owning accepted/normative/governed/declared-status
+  column must link that row's own owning sources, the related column must link
+  that row's own proposed or status-unconfirmed sources,
+  proposed/status-unconfirmed sources are rejected in the owning column (and
+  owning sources in the related column), and links elsewhere in the article or
+  in another row cannot satisfy a row. The Agent / LLM journey links canonical
+  agent/authority pointers and
   required checks; `docs/LLM_DEVELOPMENT` links and explicitly defers to
   `AGENTS.md`/`docs/NORMATIVE_SOURCES.md`; prompt directory pages carry the
   process/implementation-input and no-LLM-export labels with both canonical

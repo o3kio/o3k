@@ -40,15 +40,21 @@ the DOCS.0 audit discoverable without creating another top-level hierarchy.
   residual follow-ups, and same-commit release documentation verification.
   Epic [#944](https://github.com/o3kio/o3k/issues/944) closure is proposed for
   maintainer/epic review after protected checks; it is not closed by this
-  documentation change, and the linked residual specification follow-up issue
-  [#1404](https://github.com/o3kio/o3k/issues/1404) (D8) remains open. D9 is
-  resolved by issue [#1402](https://github.com/o3kio/o3k/issues/1402) with
-  metadata-only ADR reconciliation and reciprocal fail-closed validation; D12
-  is resolved by the [#1403](https://github.com/o3kio/o3k/issues/1403) evidence
-  boundary follow-up recorded in
+  documentation change. For D8, `SPEC-0040`/`SPEC-0043` declare
+  `Status: Implemented + evidenced`, based on recorded implementation evidence,
+  and `scripts/validate-spec-index.py` adds fail-closed canonical status/parity
+  validation without a per-spec exception under issue
+  [#1404](https://github.com/o3kio/o3k/issues/1404); issue #1404 remains open
+  for owner/spec-governance review and closure. D8 is not fully closed: mixed
+  status-vocabulary normalization remains unchanged and `docs/specs/README.md`
+  was not added, both open/separate follow-ups. D9 is resolved by issue
+  [#1402](https://github.com/o3kio/o3k/issues/1402) with metadata-only ADR
+  reconciliation and reciprocal fail-closed validation; D12 is resolved by the
+  [#1403](https://github.com/o3kio/o3k/issues/1403) evidence boundary follow-up
+  recorded in
   [`docs/evidence/README.md`](../evidence/README.md), including LLM-export and
-  static-site raw-evidence exclusions. Issues #1402 and #1403 remain open for
-  review/closure.
+  static-site raw-evidence exclusions. Issues #1402, #1403, and #1404 remain
+  open for review/closure.
 - **Base:** DOCS.0 baseline `dea18048` had 506 Markdown files repo-wide and 474
   under `docs/` (the original #1360 snapshot at `9e512f2a` had 503/471). The
   final DOCS.6 refresh measured **528 Markdown files repo-wide and 496 under
@@ -83,12 +89,20 @@ the DOCS.0 audit discoverable without creating another top-level hierarchy.
   after metadata or allowlist changes with
   `python3 scripts/docs/generate-exports.py --output-dir docs/generated`, then
   verified with `python3 scripts/docs/generate-exports.py --check`. The
-  residual specification metadata follow-up is recorded in the
-  [DOCS.6 audit](audit.md#docs6-convergence-and-acceptance) and tracked by
-  linked issue [#1404](https://github.com/o3kio/o3k/issues/1404) (D8). D9 is
-  resolved by [#1402](https://github.com/o3kio/o3k/issues/1402), and the D12
-  evidence boundary follow-up is recorded in
+  specification status metadata follow-up (D8) is pending owner/spec-governance
+  review and closure under linked issue
+  [#1404](https://github.com/o3kio/o3k/issues/1404): `SPEC-0040` and
+  `SPEC-0043` declare `Status: Implemented + evidenced` based on recorded
+  implementation evidence, and `scripts/validate-spec-index.py` requires
+  canonical `Status:` metadata with exact source/index title and status parity
+  and no per-spec exception. D8 is not fully closed: the mixed status
+  vocabulary is retained unchanged (normalization remains a separate open
+  follow-up), and `docs/specs/README.md` was not added (remains a separate open
+  follow-up); the disposition is recorded in the
+  [DOCS.6 audit](audit.md#docs6-convergence-and-acceptance). D9 is resolved by
+  [#1402](https://github.com/o3kio/o3k/issues/1402), and the D12 evidence
+  boundary follow-up is recorded in
   [`docs/evidence/README.md`](../evidence/README.md), with raw evidence
-  excluded from LLM exports and the static docs site; issues #1402 and #1403
-  remain open for review/closure. The historical DOCS.0 scope bullets above
-  are not current absence claims.
+  excluded from LLM exports and the static docs site; issues #1402, #1403, and
+  #1404 remain open for review/closure. The historical DOCS.0 scope bullets
+  above are not current absence claims.

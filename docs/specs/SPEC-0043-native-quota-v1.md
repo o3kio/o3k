@@ -1,5 +1,7 @@
 # SPEC-0043 — Native quota contract v1
 
+Status: Implemented + evidenced
+
 The native quota projection is served by `o3kd` at `/quota` and
 `/quota/{namespace}/{dimension}`. Responses are versioned as `v1` and use the
 canonical `LimitKey`, `LimitValue`, and committed `Usage` authority. Reserved
