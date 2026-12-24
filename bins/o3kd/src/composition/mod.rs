@@ -1955,7 +1955,7 @@ pub async fn build_composition_with_guard_and_installation(
     });
     let storage_intent_epoch = storage_intent_epoch(&controller_epoch);
     let mut storage_fence_for_drain = None;
-    let native_attachment_workflow: Option<Arc<dyn o3k_api::NativeAttachmentWorkflow>> =
+    let native_attachment_workflow_concrete: Option<Arc<NativeStorageAttachmentWorkflow>> =
         native_storage_provider.as_ref().map(|provider| {
             let storage_fence = LocalStorageFence {
                 coordination: coordination_store.clone(),
@@ -1981,8 +1981,12 @@ pub async fn build_composition_with_guard_and_installation(
                 store: store.clone(),
                 controller_epoch: storage_intent_epoch,
                 workflow,
-            }) as Arc<dyn o3k_api::NativeAttachmentWorkflow>
+            })
         });
+    let native_attachment_workflow: Option<Arc<dyn o3k_api::NativeAttachmentWorkflow>> =
+        native_attachment_workflow_concrete
+            .as_ref()
+            .map(|workflow| workflow.clone() as Arc<dyn o3k_api::NativeAttachmentWorkflow>);
     // Server delete releases native volume attachments through the same
     // durable workflow as an explicit detach. The workflow's compute
     // executor captured an earlier clone of the compute service; the
@@ -2289,27 +2293,43 @@ pub async fn build_composition_with_guard_and_installation(
             .map_err(|error| format!("native volume recovery required before startup: {error}"))?;
         state = state.with_native_volume_workflow(workflow);
     }
-    let native_storage_recovery_task = if let Some(workflow) = native_attachment_workflow.clone() {
-        state = state.with_native_attachment_workflow(workflow.clone());
-        if let Err(error) = workflow.recover().await {
-            tracing::warn!(%error, "native storage attachment recovery is incomplete");
-        }
-        // Startup can race the previous controller's lease expiry.  Keep the
-        // existing recovery boundary live so a Busy takeover is retried
-        // automatically without requiring the original client request.
-        Some(tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(5));
-            interval.tick().await;
-            loop {
-                interval.tick().await;
-                if let Err(error) = workflow.recover().await {
-                    tracing::warn!(%error, "native storage recovery pass deferred");
-                }
+    let native_storage_recovery_task =
+        if let Some(workflow) = native_attachment_workflow_concrete.clone() {
+            state = state.with_native_attachment_workflow(workflow.clone());
+            if let Err(error) = workflow.recover_all().await {
+                tracing::warn!(%error, "native storage attachment recovery is incomplete");
             }
-        }))
-    } else {
-        None
-    };
+            // Startup can race the previous controller's lease expiry. Keep
+            // command recovery on the existing 5-second retry boundary so a
+            // Busy takeover or in-flight command converges automatically.
+            // Retroactive projection cleanup is a backlog repair that scans
+            // every attachment projection plus its canonical row; running it
+            // every 5 seconds would impose continuous read load for healthy
+            // active attachments. Run it every 12 ticks (60 seconds) instead;
+            // startup already runs it once via recover_all() above.
+            const NATIVE_STORAGE_RECOVERY_INTERVAL: Duration = Duration::from_secs(5);
+            const NATIVE_STORAGE_CLEANUP_EVERY_TICKS: u32 = 12;
+            Some(tokio::spawn(async move {
+                let mut interval = tokio::time::interval(NATIVE_STORAGE_RECOVERY_INTERVAL);
+                interval.tick().await;
+                let mut ticks_until_cleanup = NATIVE_STORAGE_CLEANUP_EVERY_TICKS;
+                loop {
+                    interval.tick().await;
+                    if let Err(error) = workflow.recover_commands().await {
+                        tracing::warn!(%error, "native storage recovery pass deferred");
+                    }
+                    ticks_until_cleanup -= 1;
+                    if ticks_until_cleanup == 0 {
+                        if let Err(error) = workflow.cleanup_stale_projections().await {
+                            tracing::warn!(%error, "native storage projection cleanup deferred");
+                        }
+                        ticks_until_cleanup = NATIVE_STORAGE_CLEANUP_EVERY_TICKS;
+                    }
+                }
+            }))
+        } else {
+            None
+        };
     if let Some(allocator) = public_allocator {
         state = state.with_public_allocator(allocator);
     }

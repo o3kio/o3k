@@ -928,6 +928,25 @@ where
         if controller_epoch == 0 {
             return Err(StorageWorkflowError::StaleControllerFence);
         }
+        // Always enter/exit the controller fence, including no-op scans, so a
+        // superseded controller cannot report a successful cleanup pass.
+        self.fence.begin(controller_epoch).await?;
+        let result = self
+            .reconcile_deleted_attachment_projections_inner(controller_epoch)
+            .await;
+        let end = self.fence.end(controller_epoch).await;
+        match (result, end) {
+            (Err(error), _) => Err(error),
+            (Ok(_value), Err(error)) => Err(error),
+            (Ok(value), Ok(())) => Ok(value),
+        }
+    }
+
+    async fn reconcile_deleted_attachment_projections_inner(
+        &self,
+        controller_epoch: u64,
+    ) -> Result<(), StorageWorkflowError> {
+        self.fence.assert_current(controller_epoch).await?;
         let projections = self
             .store
             .list_resources_for_reconciliation(NATIVE_VOLUME_ATTACHMENT_KIND)
@@ -935,13 +954,27 @@ where
         let mut candidates = Vec::new();
         let mut first_error = None;
         for projection in projections {
+            if let Err(error) = validate_attachment_projection(&projection) {
+                tracing::warn!(
+                    attachment_id = %projection.id,
+                    %error,
+                    "native volume attachment projection cleanup skipped record"
+                );
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+                continue;
+            }
             if projection.desired_state == "deleted"
                 && projection.observed_state == "deleted"
                 && projection.provider_id.is_none()
             {
                 continue;
             }
-            match self.attachment_projection_needs_cleanup(&projection).await {
+            match self
+                .attachment_projection_canonical_deleted(&projection)
+                .await
+            {
                 Ok(true) => candidates.push(projection),
                 Ok(false) => {}
                 Err(error) => {
@@ -959,30 +992,7 @@ where
         if candidates.is_empty() {
             return first_error.map_or(Ok(()), Err);
         }
-        self.fence.begin(controller_epoch).await?;
-        let result = self
-            .reconcile_deleted_attachment_projections_inner(
-                controller_epoch,
-                &candidates,
-                first_error,
-            )
-            .await;
-        let end = self.fence.end(controller_epoch).await;
-        match (result, end) {
-            (Err(error), _) => Err(error),
-            (Ok(_value), Err(error)) => Err(error),
-            (Ok(value), Ok(())) => Ok(value),
-        }
-    }
-
-    async fn reconcile_deleted_attachment_projections_inner(
-        &self,
-        controller_epoch: u64,
-        candidates: &[ResourceRecord],
-        mut first_error: Option<StorageWorkflowError>,
-    ) -> Result<(), StorageWorkflowError> {
-        self.fence.assert_current(controller_epoch).await?;
-        for projection in candidates {
+        for projection in &candidates {
             match self
                 .reconcile_deleted_attachment_projection(projection, controller_epoch)
                 .await
@@ -1009,7 +1019,11 @@ where
         projection: &ResourceRecord,
         controller_epoch: u64,
     ) -> Result<(), StorageWorkflowError> {
-        if !self.attachment_projection_needs_cleanup(projection).await? {
+        validate_attachment_projection(projection)?;
+        if !self
+            .attachment_projection_canonical_deleted(projection)
+            .await?
+        {
             return Ok(());
         }
         self.fence.assert_current(controller_epoch).await?;
@@ -1017,11 +1031,10 @@ where
             .await
     }
 
-    async fn attachment_projection_needs_cleanup(
+    async fn attachment_projection_canonical_deleted(
         &self,
         projection: &ResourceRecord,
     ) -> Result<bool, StorageWorkflowError> {
-        validate_attachment_projection(projection)?;
         let Some(record) = self.store.get_volume_attachment_v1(projection.id).await? else {
             // The canonical attachment may have been physically removed after
             // a completed detach; an absent canonical row is not corruption.
@@ -6051,7 +6064,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deleted_attachment_cleanup_fails_closed_on_mismatch_or_malformed_projection() {
+    async fn deleted_attachment_cleanup_fails_closed_on_project_mismatch() {
         let store = Arc::new(open_memory().await.unwrap());
         let mismatched_id = Uuid::from_u128(9131);
         store
@@ -6064,7 +6077,27 @@ mod tests {
             .unwrap();
         let mismatched = cleanup_projection(mismatched_id, "project-b", "attached", "reserved");
         store.insert_resource(&mismatched).await.unwrap();
+        let workflow = cleanup_workflow(store.clone());
 
+        let error = workflow
+            .reconcile_deleted_attachment_projections(7)
+            .await
+            .expect_err("a project mismatch must surface as corruption");
+        assert!(
+            matches!(
+                &error,
+                StorageWorkflowError::Store(StoreError::Corrupt(message))
+                    if message.contains(&mismatched_id.to_string())
+                        && message.contains("canonical project identity")
+            ),
+            "{error:?}"
+        );
+        assert_eq!(store.get_resource(mismatched_id).await.unwrap(), mismatched);
+    }
+
+    #[tokio::test]
+    async fn deleted_attachment_cleanup_fails_closed_on_malformed_projection() {
+        let store = Arc::new(open_memory().await.unwrap());
         let malformed_id = Uuid::from_u128(9132);
         store
             .insert_volume_attachment_v1(&cleanup_attachment_record(
@@ -6100,17 +6133,46 @@ mod tests {
         let error = workflow
             .reconcile_deleted_attachment_projections(7)
             .await
-            .expect_err("mismatched and malformed projections must surface as corruption");
-        assert!(matches!(
-            error,
-            StorageWorkflowError::Store(StoreError::Corrupt(_))
-        ));
-        assert_eq!(store.get_resource(mismatched_id).await.unwrap(), mismatched);
+            .expect_err("a malformed projection must surface as corruption");
+        assert!(
+            matches!(
+                &error,
+                StorageWorkflowError::Store(StoreError::Corrupt(message))
+                    if message.contains(&malformed_id.to_string())
+                        && message.contains("malformed fields")
+            ),
+            "{error:?}"
+        );
         assert_eq!(store.get_resource(malformed_id).await.unwrap(), malformed);
         let converged = store.get_resource(recoverable_id).await.unwrap();
         assert_eq!(converged.desired_state, "deleted");
         assert_eq!(converged.observed_state, "deleted");
         assert_eq!(converged.generation, 2);
+    }
+
+    #[tokio::test]
+    async fn deleted_attachment_cleanup_rejects_malformed_terminal_projection() {
+        let store = Arc::new(open_memory().await.unwrap());
+        let malformed_id = Uuid::from_u128(9134);
+        let mut malformed = cleanup_projection(malformed_id, "project-a", "deleted", "deleted");
+        malformed.observed_generation = 0;
+        store.insert_resource(&malformed).await.unwrap();
+        let workflow = cleanup_workflow(store.clone());
+
+        let error = workflow
+            .reconcile_deleted_attachment_projections(7)
+            .await
+            .expect_err("malformed terminal projections must not bypass validation");
+        assert!(
+            matches!(
+                &error,
+                StorageWorkflowError::Store(StoreError::Corrupt(message))
+                    if message.contains(&malformed_id.to_string())
+                        && message.contains("malformed fields")
+            ),
+            "{error:?}"
+        );
+        assert_eq!(store.get_resource(malformed_id).await.unwrap(), malformed);
     }
 
     #[tokio::test]
@@ -6191,6 +6253,43 @@ mod tests {
             Err(StorageWorkflowError::StaleControllerFence)
         ));
         assert_eq!(store.get_resource(attachment_id).await.unwrap(), projection);
+    }
+
+    #[tokio::test]
+    async fn deleted_attachment_cleanup_requires_fence_even_without_candidates() {
+        let store = Arc::new(open_memory().await.unwrap());
+        let workflow = StorageAttachmentWorkflow::new(
+            store.clone(),
+            Arc::new(FakeStorage {
+                prepare_unknown: AtomicBool::new(false),
+                prepare_fail: AtomicBool::new(false),
+                prepare_calls: AtomicUsize::new(0),
+                terminate_calls: AtomicUsize::new(0),
+                terminate_unknown: AtomicBool::new(false),
+                terminate_fail: AtomicBool::new(false),
+                inspect_attached: AtomicBool::new(false),
+            }),
+            Arc::new(FakeCompute {
+                attach_calls: AtomicUsize::new(0),
+                detach_calls: AtomicUsize::new(0),
+                attached: AtomicBool::new(false),
+            }),
+            Arc::new(EpochFence(8)),
+        );
+
+        assert!(matches!(
+            workflow.reconcile_deleted_attachment_projections(7).await,
+            Err(StorageWorkflowError::StaleControllerFence)
+        ));
+
+        let terminal_id = Uuid::from_u128(9161);
+        let terminal = cleanup_projection(terminal_id, "project-a", "deleted", "deleted");
+        store.insert_resource(&terminal).await.unwrap();
+        assert!(matches!(
+            workflow.reconcile_deleted_attachment_projections(7).await,
+            Err(StorageWorkflowError::StaleControllerFence)
+        ));
+        assert_eq!(store.get_resource(terminal_id).await.unwrap(), terminal);
     }
 
     #[tokio::test]
