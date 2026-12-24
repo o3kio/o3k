@@ -1623,6 +1623,19 @@ impl o3k_api::NativeAttachmentWorkflow for NativeStorageAttachmentWorkflow {
                 }
             }
         }
+        if let Err(error) = self
+            .workflow
+            .reconcile_deleted_attachment_projections(self.controller_epoch)
+            .await
+        {
+            tracing::warn!(
+                %error,
+                "native storage attachment projection cleanup deferred"
+            );
+            if first_error.is_none() {
+                first_error = Some(error.to_string());
+            }
+        }
         first_error.map_or(Ok(()), Err)
     }
 }
@@ -5382,6 +5395,48 @@ mod releaser_tests {
             store.get_agent_command(&command_id).await?.state,
             AgentCommandState::Pending
         );
+        assert_eq!(provider.terminate_calls.load(Ordering::SeqCst), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn native_storage_recover_cleans_stale_deleted_projection_without_commands()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (store, provider, _compute_provider, native, _root) = native_recovery_fixture().await?;
+        let server = Uuid::from_u128(7830);
+        let attachment_id = Uuid::from_u128(7831);
+        let volume_id = VolumeId::from_uuid(Uuid::from_u128(7832));
+        store
+            .insert_volume_attachment_v1(&attachment_record(
+                "project-a",
+                volume_id,
+                server,
+                attachment_id,
+                VolumeAttachmentState::Deleted,
+            ))
+            .await?;
+        store
+            .insert_resource(&ResourceRecord {
+                id: attachment_id,
+                kind: "native_volume_attachment".to_owned(),
+                project_id: "project-a".to_owned(),
+                generation: 1,
+                observed_generation: 1,
+                desired_state: "attached".to_owned(),
+                observed_state: "reserved".to_owned(),
+                provider_id: None,
+            })
+            .await?;
+        assert!(store.list_recoverable_agent_commands().await?.is_empty());
+
+        native.recover().await.map_err(std::io::Error::other)?;
+
+        let resource = store.get_resource(attachment_id).await?;
+        assert_eq!(resource.desired_state, "deleted");
+        assert_eq!(resource.observed_state, "deleted");
+        assert_eq!(resource.provider_id, None);
+        assert_eq!(resource.generation, 2);
+        assert_eq!(resource.observed_generation, 2);
         assert_eq!(provider.terminate_calls.load(Ordering::SeqCst), 0);
         Ok(())
     }
