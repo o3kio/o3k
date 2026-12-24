@@ -184,6 +184,11 @@ expose bounded observation freshness and stale or unavailable status.
 The accepted 2026-12-13 installed-doctor database-profile handoff covers the
 bounded doctor database-profile requirement within SPEC-0052 §8 check 15; it
 does not resolve all diagnostics or check-15 requirements. Online
-`o3k health --json` is a separate implemented read-only command and is not
-accepted check-15 evidence; [ADR-0192](../adr/ADR-0192-proposed-spec-0052-online-health-amendment.md)'s
-online-health amendment remains proposed and non-normative.
+`o3k health --json` is a separate implemented read-only command and is the
+online-health evidence path under the accepted 2026-12-24
+[ADR-0192](../adr/ADR-0192-proposed-spec-0052-online-health-amendment.md)
+amendment to SPEC-0052 §8 check 15. Contract acceptance does not establish
+check-15 completion: exact-artifact online-health evidence remains required.
+Native storage readiness remains outside the currently supported diagnostics
+projections, so the CLI continues to report storage as `unknown` and a
+nonzero aggregate rather than inferring storage health.

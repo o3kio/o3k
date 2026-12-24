@@ -1,7 +1,7 @@
 # SPEC-0052 — O3K Early Access profile and acceptance
 
 Status: Accepted owner-directed profile contract; implementation and release evidence remain gated (independent-review prerequisite removed by ADR-0196)
-Authority: [ADR-0191](../adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md), as amended by [ADR-0196](../adr/ADR-0196-owner-directed-ea-security-review-gate-removal.md)
+Authority: [ADR-0191](../adr/ADR-0191-owner-directed-early-access-adoption-and-installation-trust.md), as amended by [ADR-0192](../adr/ADR-0192-proposed-spec-0052-online-health-amendment.md) for §8 check 15 online-health evidence and by [ADR-0196](../adr/ADR-0196-owner-directed-ea-security-review-gate-removal.md)
 Date: 2026-11-25
 Release target: `v0.4.1` (subject to versioning conventions and protected release workflow)
 Parent: new Early Access adoption epic replacing the PP release dependency
@@ -239,7 +239,7 @@ profile, database and test harness. Evidence must be redacted and replayable.
 12. **Negative security:** use two independently provisioned projects and principals through a supported IAM operator workflow to prove cross-project isolation, project-scope denial, TLS validation, agent identity/fencing, supported credential-disable/membership-removal behavior, stale agent fencing, and secret redaction. Do not create test identities directly in the database or use authentication bypasses. Immediate revocation of an already-issued token is not claimed unless an accepted IAM contract explicitly adds it.
 13. **Cross-profile security:** EA restore/activation rejection; missing/altered/corrupt/copied C1 inputs never admit EA; copied recovery state and unsupported profile transitions reject before mutation; C1 recovery tests still pass.
 14. **Authority/leaks:** zero O3K-owned resource leaks and zero foreign-state mutations across success, failure, restart and cleanup scenarios.
-15. **Diagnostics/docs:** operator can diagnose failures from redacted diagnostics without source access; docs accurately state profile, limits, security and escalation path.
+15. **Diagnostics/docs:** operator can diagnose failures from redacted diagnostics without source access; docs accurately state profile, limits, security and escalation path. Online operator diagnostics must satisfy the accepted ADR-0192 §8.15 contract below and record exact-artifact `o3k health --json` evidence including source, artifact digest, endpoint configuration, sanitized JSON result and exit status.
 16. **Rebuild/data protection:** documented, tested clean rebuild; external workload-data protection and recovery limitations explicit; no implication that rebuild restores tenant data.
 
 Any unresolved critical security defect, data corruption, mandatory lifecycle
@@ -1197,3 +1197,47 @@ projection must reach PostgreSQL peer authentication as `o3k`; a protected
 The existing credential-bearing environment file remains root-only. This is
 the minimum accepted handoff contract; profile and failure-path requirements
 remain subject to the exact-artifact acceptance checks above.
+
+### Online operator-health diagnostics (Accepted 2026-12-24)
+
+**Status: Accepted contract amendment (2026-12-24).** The project owner
+accepted [ADR-0192](../adr/ADR-0192-proposed-spec-0052-online-health-amendment.md)
+for SPEC-0052 §8 check 15. Contract acceptance does not make the diagnostics
+check pass; exact-artifact evidence remains mandatory.
+
+Against the exact authenticated release artifact, `o3k health --json` must use
+the configured API endpoint, supported TLS validation and an authorized
+operator credential to report controller, compute, storage/service and
+Placement diagnostic projections. The command must distinguish healthy,
+unhealthy, unauthorized, unavailable and unknown results, redact credentials
+and response secrets, and return a nonzero exit status for an unhealthy
+aggregate. Evidence must include the exact source, artifact digest, endpoint
+configuration, sanitized JSON result and exit status.
+
+Component observations use the accepted diagnostics status vocabulary
+(`healthy`, `degraded`, `unavailable`, `stale`, or `unknown`) with bounded
+reasons; the aggregate follows the documented worst-status precedence.
+Unauthorized authentication is represented in JSON as an `unauthorized` failure
+result, dependency failure as `unavailable`, and an absent or unsupported
+projection as `unknown`; none may be inferred healthy. The CLI returns zero
+only for an aggregate accepted as healthy (including any explicitly documented
+degraded/advisory result), and returns nonzero for unhealthy, unauthorized,
+unavailable, or unknown aggregates. JSON remains the source of the precise
+distinction; exit status is only the automation gate.
+
+This amendment does not make `o3k health` an offline diagnostic tool and does
+not alter the accepted D8 semantics. `o3k doctor` remains the mandatory
+offline, exclusive-store-lock, deep installation diagnostic. Online `o3k
+health` and offline `o3k doctor` are separate checks; neither substitutes for
+the other. A passing doctor result is not online operator-health evidence, and
+a passing health result is not offline installation-integrity evidence.
+
+The operator credential must satisfy the existing diagnostic authorization
+contract, including required system scope and operator role. Project-scoped
+credentials that receive HTTP 401/403 remain negative evidence and must not be
+reinterpreted as healthy. PostgreSQL and storage health may be claimed only
+when represented by supported diagnostic projections; absent projections are
+reported as `unknown` rather than inferred healthy. The archived SPEC-0045
+online-health projection extension remains non-normative; this amendment
+adopts only the bounded check-15 online-health contract recorded in accepted
+ADR-0192.
