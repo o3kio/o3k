@@ -239,14 +239,14 @@ ALLOWED_NON_DOCS_SITE_REUSABLE_WORKFLOWS: frozenset[str] = frozenset()
 # Adding or changing any non-docs-site job or step requires an explicit,
 # reviewed update to this signature allowlist.
 NON_DOCS_SITE_JOB_SIGNATURES = {
-    "postgres-wal-pressure": "a38f3776ab24aa9adf86a44f6d8f9fe780bedfeb052161126722330a2c257c32",
+    "postgres-wal-pressure": "242e48d125788a20faa14f06dd94222422b3902a0110eafbfd6c53205b789df7",
     "rust": "5e6ba3f07b3c0d19e39fbad073021615a513375b74ebf6639fc08e16e4090b9f",
     "ea-check12-operator-bootstrap": "bc7b2fea86e0eae91cb098eadec32a5c661828546862332a5875c3ebbd19c135",
-    "macos-check": "93f690ed371857301cea0d89fbee86b88c6da064fb9c59f64b78a27938a50b7f",
+    "macos-check": "99fa5d5f69b3253f06e29746a8e28507705c6bb2c004e12d4b02ee128402257d",
     "cargo-test": "d3e3a177bd8dfc3cdc8a11314a52a60cb4636e6536bbc4ae3c5b0e21922d0776",
-    "araf-p2-convergence": "bc6e5373380f8bd9cd630e2acc08ce8ad28f76498ac9802d07e4b7c4c4a06fbe",
+    "araf-p2-convergence": "16fd5e518ac0aec33e35ff9e0dfa179ec3d89c5f0613a7bde243a9ce61c2bd14",
     "installer-negative": "3ee5c67b0e66e2143b86dc66df65fd23c0ece67dbbe04daec574716d63546114",
-    "oci-identity-smoke": "bdb2d2dad348a605f0cf6ad1b63cada11e456bc4dadfb9a02456b1b9a050fcce",
+    "oci-identity-smoke": "93e88e147763c28a1b37d85783f7bc11850041a87d2257a4af0b899ce6a39dcb",
     "supply-chain": "ab1fa20e10f8c73e7dd540010be21ad7eee54986db9b4f6fc5aa642eac33f1e1",
     "tempest-preflight": "22027c873f6f8b7ed461353604ab7182e1031732616929d5533b4c273a71acac",
 }
@@ -504,9 +504,76 @@ def validate_docs_site_guards(workflow_text: str) -> None:
             f"docs-site step {name!r} run changed from the fail-closed command block"
         )
 
+MERGE_GROUP_SKIPPED_HEAVY_JOBS = (
+    "postgres-wal-pressure",
+    "macos-check",
+    "araf-p2-convergence",
+    "oci-identity-smoke",
+)
+MERGE_GROUP_REQUIRED_JOBS = (
+    "rust",
+    "cargo-test",
+    "supply-chain",
+    "installer-negative",
+    "tempest-preflight",
+)
+MERGE_GROUP_SKIP_CONDITION = "github.event_name != 'merge_group'"
+
+
+def validate_merge_group_guards(document: dict) -> None:
+    jobs = document.get("jobs")
+    assert isinstance(jobs, dict), "CI workflow jobs mapping missing"
+    for name in MERGE_GROUP_SKIPPED_HEAVY_JOBS:
+        job = jobs.get(name)
+        assert isinstance(job, dict), f"heavy job {name!r} missing"
+        assert job.get("if") == MERGE_GROUP_SKIP_CONDITION, (
+            f"non-required heavy job {name!r} must be skipped only on merge_group "
+            f"with if: {MERGE_GROUP_SKIP_CONDITION!r}, found {job.get('if')!r}"
+        )
+    for name in MERGE_GROUP_REQUIRED_JOBS:
+        job = jobs.get(name)
+        assert isinstance(job, dict), f"required job {name!r} missing"
+        assert "if" not in job, (
+            f"required job {name!r} must not have a job-level if that could skip "
+            f"it on merge_group, found {job.get('if')!r}"
+        )
+
+
 validate_parity_guards(text)
 validate_trait_budget_guards(text)
 validate_docs_site_guards(text)
+validate_merge_group_guards(workflow)
+
+
+def assert_merge_group_mutation_rejected(label: str, mutate) -> None:
+    candidate = copy.deepcopy(workflow)
+    mutate(candidate["jobs"])
+    try:
+        validate_merge_group_guards(candidate)
+    except AssertionError:
+        return
+    raise AssertionError(f"merge_group guard mutation was not rejected: {label}")
+
+
+for name in MERGE_GROUP_SKIPPED_HEAVY_JOBS:
+    assert_merge_group_mutation_rejected(
+        f"{name} skip condition removed",
+        lambda jobs, name=name: jobs[name].pop("if", None),
+    )
+    assert_merge_group_mutation_rejected(
+        f"{name} skip condition changed",
+        lambda jobs, name=name: jobs[name].__setitem__(
+            "if", "github.event_name != 'pull_request'"
+        ),
+    )
+
+for name in MERGE_GROUP_REQUIRED_JOBS:
+    assert_merge_group_mutation_rejected(
+        f"required job {name} gains a job-level if",
+        lambda jobs, name=name: jobs[name].__setitem__(
+            "if", "github.event_name != 'merge_group'"
+        ),
+    )
 
 trait_budget_run_block = (
     "        run: |\n"
@@ -1740,6 +1807,86 @@ for required_check_workflow in ("ci.yml", "component-cinder-mock.yml"):
     assert concurrency, required_check_workflow
     assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in concurrency.group(1), required_check_workflow
     assert "github.event_name == 'pull_request' && github.ref || github.run_id" in concurrency.group(1), required_check_workflow
+
+CINDER_MOCK_REQUIRED_JOB = "cinder-mock"
+CINDER_MOCK_REQUIRED_NAME = (
+    "Mock Cinder Component Test (not a real Cinder deployment)"
+)
+cinder_mock_workflow = yaml.safe_load(
+    (pathlib.Path(sys.argv[1]).parent / "component-cinder-mock.yml").read_text(
+        encoding="utf-8"
+    )
+)
+
+
+def validate_cinder_mock_required_check(document: dict) -> None:
+    jobs = document.get("jobs")
+    assert isinstance(jobs, dict), "component-cinder-mock.yml jobs mapping missing"
+    job = jobs.get(CINDER_MOCK_REQUIRED_JOB)
+    assert isinstance(job, dict), f"required job {CINDER_MOCK_REQUIRED_JOB!r} missing"
+    assert job.get("name") == CINDER_MOCK_REQUIRED_NAME, (
+        f"required job {CINDER_MOCK_REQUIRED_JOB!r} name must be exactly "
+        f"{CINDER_MOCK_REQUIRED_NAME!r}, found {job.get('name')!r}"
+    )
+    for key in ("if", "continue-on-error"):
+        assert key not in job, (
+            f"required job {CINDER_MOCK_REQUIRED_JOB!r} must not set job-level "
+            f"{key}, found {job.get(key)!r}"
+        )
+    steps = job.get("steps")
+    assert isinstance(steps, list) and steps, (
+        f"required job {CINDER_MOCK_REQUIRED_JOB!r} steps missing"
+    )
+    for index, step in enumerate(steps):
+        assert isinstance(step, dict), (
+            f"required job {CINDER_MOCK_REQUIRED_JOB!r} step {index} must be a mapping"
+        )
+        for key in ("if", "continue-on-error"):
+            assert key not in step, (
+                f"required job {CINDER_MOCK_REQUIRED_JOB!r} step {index} must not "
+                f"set {key}, found {step.get(key)!r}"
+            )
+
+
+validate_cinder_mock_required_check(cinder_mock_workflow)
+
+
+def assert_cinder_mock_mutation_rejected(label: str, mutate) -> None:
+    candidate = copy.deepcopy(cinder_mock_workflow)
+    mutate(candidate["jobs"][CINDER_MOCK_REQUIRED_JOB])
+    try:
+        validate_cinder_mock_required_check(candidate)
+    except AssertionError:
+        return
+    raise AssertionError(
+        f"component-cinder-mock.yml guard mutation was not rejected: {label}"
+    )
+
+
+assert_cinder_mock_mutation_rejected(
+    "cinder-mock job-level if",
+    lambda job: job.__setitem__("if", "github.event_name != 'merge_group'"),
+)
+assert_cinder_mock_mutation_rejected(
+    "cinder-mock job-level continue-on-error",
+    lambda job: job.__setitem__("continue-on-error", True),
+)
+assert_cinder_mock_mutation_rejected(
+    "cinder-mock step-level if",
+    lambda job: job["steps"][0].__setitem__("if", "github.event_name != 'merge_group'"),
+)
+assert_cinder_mock_mutation_rejected(
+    "cinder-mock step-level continue-on-error",
+    lambda job: job["steps"][0].__setitem__("continue-on-error", True),
+)
+assert_cinder_mock_mutation_rejected(
+    "cinder-mock display name changed",
+    lambda job: job.__setitem__("name", "Mock Cinder Component Test"),
+)
+assert_cinder_mock_mutation_rejected(
+    "cinder-mock display name removed",
+    lambda job: job.pop("name", None),
+)
 assert "POSTGRES_DB: o3k_workspace_test_ci" in text
 assert "O3K_TEST_DATABASE_PURPOSE: workspace" in text
 assert "Prepare separate endpoint PostgreSQL test database" in text
