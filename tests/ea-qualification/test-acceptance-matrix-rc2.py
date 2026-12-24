@@ -24,6 +24,42 @@ TOPOLOGY = {
     "check_6": "Two-hypervisor placement: prove placement across both eligible compute hypervisors; no three-hypervisor placement claim.",
     "check_11": "Host identity lifecycle: join, drain, remove, and re-enroll a compute identity on one of those two existing domains; no replacement of a third VM or physical host.",
 }
+RECORD_KEYS = {
+    "spec",
+    "record",
+    "campaign",
+    "candidate",
+    "candidate_identity_status",
+    "candidate_identity",
+    "status",
+    "authenticated_release_acceptance_passed",
+    "owner_go_recorded",
+    "historical_evidence_promoted",
+    "evidence_policy",
+    "topology",
+    "historical_rc1_matrix",
+    "checks",
+}
+IDENTITY_KEYS = {
+    "status",
+    "tag",
+    "source_sha",
+    "artifact_sha256",
+    "installer_sha256",
+    "authenticated",
+    "note",
+}
+RECORD = "RC2 acceptance record"
+CANDIDATE = "v0.4.1-rc.2 (provisional; identity pending)"
+HISTORICAL_RC1_MATRIX = (
+    "tests/ea-qualification/acceptance-matrix.json remains the unchanged "
+    "historical RC1 single-host attempt and is not promoted to RC2."
+)
+IDENTITY_NOTE = (
+    "No RC2 tag, source-bound artifact, installer digest, or authenticated "
+    "release identity is claimed. Candidate identity is provisional pending "
+    "publication and authentication."
+)
 EVIDENCE_POLICY = (
     "All sixteen SPEC-0052 §8 checks require source-bound evidence for the exact "
     "authenticated RC2 candidate. No historical development, RC1, or other-profile "
@@ -84,13 +120,22 @@ def parse_spec_section_8_headings(spec_text: str) -> list[str]:
 
 
 def validate_record(rc2: dict, spec_text: str, rc1_bytes: bytes) -> None:
+    check(isinstance(rc2, dict), "RC2 matrix must be a JSON object")
+    check(
+        set(rc2) == RECORD_KEYS,
+        "RC2 matrix must contain exactly the expected top-level keys",
+    )
     check(rc2.get("spec") == "SPEC-0052 §8", "RC2 matrix must bind SPEC-0052 §8")
+    check(rc2.get("record") == RECORD, "RC2 matrix record must remain the RC2 acceptance record")
     check(rc2.get("status") == "NOT_RUN", "RC2 matrix status must be NOT_RUN")
+    check(
+        rc2.get("candidate") == CANDIDATE,
+        "RC2 matrix candidate must remain provisional with pending identity",
+    )
     check(
         "three-domain" in rc2.get("campaign", ""),
         "RC2 campaign must name the three-domain topology",
     )
-
     check(
         rc2.get("candidate_identity_status") == "PENDING",
         "RC2 candidate identity status must be PENDING",
@@ -98,8 +143,16 @@ def validate_record(rc2: dict, spec_text: str, rc1_bytes: bytes) -> None:
     identity = rc2.get("candidate_identity")
     check(isinstance(identity, dict), "RC2 candidate_identity must be an object")
     check(
+        set(identity) == IDENTITY_KEYS,
+        "RC2 candidate_identity must contain exactly the expected keys",
+    )
+    check(
         identity.get("status") == "PENDING",
         "nested candidate identity status must be PENDING",
+    )
+    check(
+        identity.get("note") == IDENTITY_NOTE,
+        "RC2 candidate identity note must not claim authenticated identity",
     )
     for field in ("tag", "source_sha", "artifact_sha256", "installer_sha256"):
         check(field in identity, f"RC2 candidate identity must include {field}")
@@ -136,6 +189,11 @@ def validate_record(rc2: dict, spec_text: str, rc1_bytes: bytes) -> None:
         "RC2 evidence_policy must explicitly forbid historical promotion",
     )
 
+    check(
+        rc2.get("historical_rc1_matrix") == HISTORICAL_RC1_MATRIX,
+        "RC2 historical_rc1_matrix note must retain the RC1 separation claim",
+    )
+
     topology = rc2.get("topology")
     check(isinstance(topology, dict), "RC2 topology must be an object")
     check(
@@ -150,6 +208,8 @@ def validate_record(rc2: dict, spec_text: str, rc1_bytes: bytes) -> None:
         isinstance(checks, list) and len(checks) == 16,
         "RC2 matrix must contain all 16 SPEC-0052 §8 checks",
     )
+    for check_item in checks:
+        check(isinstance(check_item, dict), "each RC2 check must be an object")
     check(
         [check_item.get("id") for check_item in checks] == list(range(1, 17)),
         "RC2 check IDs must be 1..16",
@@ -159,7 +219,6 @@ def validate_record(rc2: dict, spec_text: str, rc1_bytes: bytes) -> None:
         "RC2 check requirements must exactly match the SPEC-0052 §8 numbered headings",
     )
     for check_item in checks:
-        check(isinstance(check_item, dict), "each RC2 check must be an object")
         check(
             set(check_item) == {"id", "requirement", "status", "evidence"},
             f"RC2 check {check_item.get('id')} must contain only id, requirement, status, and evidence",
@@ -304,6 +363,51 @@ def run_self_test() -> None:
     doc_mutation(
         "check extra qualification field",
         lambda doc: doc["checks"][0].__setitem__("qualified", True),
+    )
+    doc_mutation(
+        "non-object check entry",
+        lambda doc: doc["checks"].__setitem__(0, "not-an-object"),
+    )
+    doc_mutation(
+        "unknown top-level key",
+        lambda doc: doc.__setitem__("qualification_status", "PASS"),
+    )
+    doc_mutation(
+        "unknown candidate identity key",
+        lambda doc: doc["candidate_identity"].__setitem__("qualified", True),
+    )
+    doc_mutation(
+        "record narrative rewritten",
+        lambda doc: doc.__setitem__("record", "RC2 qualification acceptance record"),
+    )
+    doc_mutation(
+        "candidate narrative rewritten",
+        lambda doc: doc.__setitem__("candidate", "v0.4.1-rc.2 (authenticated)"),
+    )
+    doc_mutation(
+        "historical RC1 matrix narrative rewritten",
+        lambda doc: doc.__setitem__(
+            "historical_rc1_matrix",
+            "tests/ea-qualification/acceptance-matrix.json is promoted to RC2.",
+        ),
+    )
+    doc_mutation(
+        "candidate identity note rewritten",
+        lambda doc: doc["candidate_identity"].__setitem__(
+            "note", "RC2 candidate identity is authenticated."
+        ),
+    )
+    doc_mutation(
+        "missing candidate identity tag",
+        lambda doc: doc["candidate_identity"].pop("tag"),
+    )
+    doc_mutation(
+        "missing top-level candidate",
+        lambda doc: doc.pop("candidate"),
+    )
+    doc_mutation(
+        "missing top-level checks",
+        lambda doc: doc.pop("checks"),
     )
 
     for label, candidate in doc_mutations.items():

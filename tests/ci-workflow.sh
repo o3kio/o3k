@@ -1776,13 +1776,146 @@ for self_test, live_check in (
     assert text.index(self_test) < text.index(live_check), (
         f"{self_test} must precede its live check"
     )
-# SPEC-0052 §8 RC2 acceptance record guard must remain directly invoked in CI.
-rc2_self_test = "python3 tests/ea-qualification/test-acceptance-matrix-rc2.py --self-test"
-rc2_live_check = "python3 tests/ea-qualification/test-acceptance-matrix-rc2.py\n"
-assert rc2_self_test in text, rc2_self_test
-assert rc2_live_check in text, rc2_live_check
-assert text.index(rc2_self_test) < text.index(rc2_live_check), (
-    "RC2 acceptance record guard self-test must precede its live check"
+# SPEC-0052 §8 RC2 acceptance record guard must remain an unconditional rust-job
+# step with an active self-test followed by the live invocation.
+RC2_GUARD_STEP_NAME = "Validate RC2 acceptance record invariants"
+RC2_GUARD_SELF_TEST = (
+    "python3 tests/ea-qualification/test-acceptance-matrix-rc2.py --self-test"
+)
+RC2_GUARD_LIVE = "python3 tests/ea-qualification/test-acceptance-matrix-rc2.py"
+RC2_GUARD_RUN = "\n".join(
+    ("set -euo pipefail", RC2_GUARD_SELF_TEST, RC2_GUARD_LIVE)
+)
+
+
+def find_rc2_guard_step(rust_job: dict) -> dict:
+    matches = [
+        step
+        for step in rust_job.get("steps", [])
+        if isinstance(step, dict) and step.get("name") == RC2_GUARD_STEP_NAME
+    ]
+    assert len(matches) == 1, "rust job must contain exactly one RC2 acceptance guard step"
+    return matches[0]
+
+
+def validate_rc2_acceptance_guard(document: dict) -> None:
+    jobs = document.get("jobs")
+    assert isinstance(jobs, dict), "workflow jobs missing"
+    rust_job = jobs.get("rust")
+    assert isinstance(rust_job, dict), "rust job missing"
+    steps = rust_job.get("steps")
+    assert isinstance(steps, list), "rust job steps missing"
+    matching_steps = [
+        step
+        for step in steps
+        if isinstance(step, dict) and step.get("name") == RC2_GUARD_STEP_NAME
+    ]
+    assert len(matching_steps) == 1, (
+        "rust job must contain exactly one RC2 acceptance guard step"
+    )
+    step = matching_steps[0]
+    for key in ("if", "continue-on-error"):
+        assert key not in step, f"RC2 acceptance guard step must not set {key}"
+    run = step.get("run")
+    assert isinstance(run, str), "RC2 acceptance guard step must use a shell run block"
+    lines = active_run_lines(run)
+    assert lines.count(RC2_GUARD_SELF_TEST) == 1, (
+        "RC2 acceptance guard step must actively run the guard self-test exactly once"
+    )
+    assert lines.count(RC2_GUARD_LIVE) == 1, (
+        "RC2 acceptance guard step must actively run the live guard exactly once"
+    )
+    assert lines.index(RC2_GUARD_SELF_TEST) < lines.index(RC2_GUARD_LIVE), (
+        "RC2 acceptance guard self-test must precede its live invocation"
+    )
+    assert normalize_run_scalar(run) == RC2_GUARD_RUN, (
+        "RC2 acceptance guard step run must be exactly set -euo pipefail followed "
+        "by the self-test and live guard commands in order"
+    )
+
+
+validate_rc2_acceptance_guard(workflow)
+
+
+def assert_rc2_guard_mutation_rejected(label: str, mutate) -> None:
+    candidate = copy.deepcopy(workflow)
+    mutate(candidate["jobs"]["rust"])
+    try:
+        validate_rc2_acceptance_guard(candidate)
+    except AssertionError:
+        return
+    raise AssertionError(f"RC2 acceptance guard mutation was not rejected: {label}")
+
+
+def _replace_rc2_guard_run(rust_job: dict, run: str) -> None:
+    find_rc2_guard_step(rust_job)["run"] = run
+
+
+assert_rc2_guard_mutation_rejected(
+    "RC2 guard step-level if",
+    lambda rust: find_rc2_guard_step(rust).__setitem__("if", False),
+)
+assert_rc2_guard_mutation_rejected(
+    "RC2 guard step-level continue-on-error",
+    lambda rust: find_rc2_guard_step(rust).__setitem__("continue-on-error", True),
+)
+assert_rc2_guard_mutation_rejected(
+    "RC2 guard live invocation commented out",
+    lambda rust: _replace_rc2_guard_run(
+        rust,
+        f"set -euo pipefail\n{RC2_GUARD_SELF_TEST}\n# {RC2_GUARD_LIVE}\n",
+    ),
+)
+assert_rc2_guard_mutation_rejected(
+    "RC2 guard self-test commented out",
+    lambda rust: _replace_rc2_guard_run(
+        rust,
+        f"set -euo pipefail\n# {RC2_GUARD_SELF_TEST}\n{RC2_GUARD_LIVE}\n",
+    ),
+)
+assert_rc2_guard_mutation_rejected(
+    "RC2 guard live invocation removed",
+    lambda rust: _replace_rc2_guard_run(
+        rust, f"set -euo pipefail\n{RC2_GUARD_SELF_TEST}\n"
+    ),
+)
+assert_rc2_guard_mutation_rejected(
+    "RC2 guard self-test removed",
+    lambda rust: _replace_rc2_guard_run(
+        rust, f"set -euo pipefail\n{RC2_GUARD_LIVE}\n"
+    ),
+)
+assert_rc2_guard_mutation_rejected(
+    "RC2 guard live invocation weakened with || true",
+    lambda rust: _replace_rc2_guard_run(
+        rust,
+        f"set -euo pipefail\n{RC2_GUARD_SELF_TEST}\n{RC2_GUARD_LIVE} || true\n",
+    ),
+)
+assert_rc2_guard_mutation_rejected(
+    "RC2 guard wrapped in if false",
+    lambda rust: _replace_rc2_guard_run(
+        rust,
+        f"set -euo pipefail\nif false; then\n  {RC2_GUARD_SELF_TEST}\n  {RC2_GUARD_LIVE}\nfi\n",
+    ),
+)
+assert_rc2_guard_mutation_rejected(
+    "RC2 guard reversed order",
+    lambda rust: _replace_rc2_guard_run(
+        rust,
+        f"set -euo pipefail\n{RC2_GUARD_LIVE}\n{RC2_GUARD_SELF_TEST}\n",
+    ),
+)
+assert_rc2_guard_mutation_rejected(
+    "RC2 guard step removed",
+    lambda rust: rust.__setitem__(
+        "steps",
+        [
+            step
+            for step in rust["steps"]
+            if not (isinstance(step, dict) and step.get("name") == RC2_GUARD_STEP_NAME)
+        ],
+    ),
 )
 # The installer-negative matrix skip is vacuous on any non-24.04 runner:
 # the dedicated job must stay pinned to ubuntu-24.04.
