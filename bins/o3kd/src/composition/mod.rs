@@ -3,6 +3,7 @@ pub mod external_controllers;
 pub mod network;
 pub mod runtime;
 pub mod storage;
+mod storage_recovery;
 
 #[cfg(target_os = "linux")]
 pub mod backup;
@@ -1955,7 +1956,7 @@ pub async fn build_composition_with_guard_and_installation(
     });
     let storage_intent_epoch = storage_intent_epoch(&controller_epoch);
     let mut storage_fence_for_drain = None;
-    let native_attachment_workflow: Option<Arc<dyn o3k_api::NativeAttachmentWorkflow>> =
+    let native_attachment_workflow_concrete: Option<Arc<NativeStorageAttachmentWorkflow>> =
         native_storage_provider.as_ref().map(|provider| {
             let storage_fence = LocalStorageFence {
                 coordination: coordination_store.clone(),
@@ -1981,8 +1982,12 @@ pub async fn build_composition_with_guard_and_installation(
                 store: store.clone(),
                 controller_epoch: storage_intent_epoch,
                 workflow,
-            }) as Arc<dyn o3k_api::NativeAttachmentWorkflow>
+            })
         });
+    let native_attachment_workflow: Option<Arc<dyn o3k_api::NativeAttachmentWorkflow>> =
+        native_attachment_workflow_concrete
+            .as_ref()
+            .map(|workflow| workflow.clone() as Arc<dyn o3k_api::NativeAttachmentWorkflow>);
     // Server delete releases native volume attachments through the same
     // durable workflow as an explicit detach. The workflow's compute
     // executor captured an earlier clone of the compute service; the
@@ -2289,27 +2294,18 @@ pub async fn build_composition_with_guard_and_installation(
             .map_err(|error| format!("native volume recovery required before startup: {error}"))?;
         state = state.with_native_volume_workflow(workflow);
     }
-    let native_storage_recovery_task = if let Some(workflow) = native_attachment_workflow.clone() {
-        state = state.with_native_attachment_workflow(workflow.clone());
-        if let Err(error) = workflow.recover().await {
-            tracing::warn!(%error, "native storage attachment recovery is incomplete");
-        }
-        // Startup can race the previous controller's lease expiry.  Keep the
-        // existing recovery boundary live so a Busy takeover is retried
-        // automatically without requiring the original client request.
-        Some(tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(5));
-            interval.tick().await;
-            loop {
-                interval.tick().await;
-                if let Err(error) = workflow.recover().await {
-                    tracing::warn!(%error, "native storage recovery pass deferred");
-                }
+    let native_storage_recovery_task =
+        if let Some(workflow) = native_attachment_workflow_concrete.clone() {
+            state = state.with_native_attachment_workflow(workflow.clone());
+            if let Err(error) = workflow.recover_all().await {
+                tracing::warn!(%error, "native storage attachment recovery is incomplete");
             }
-        }))
-    } else {
-        None
-    };
+            Some(storage_recovery::spawn_native_storage_recovery_task(
+                workflow,
+            ))
+        } else {
+            None
+        };
     if let Some(allocator) = public_allocator {
         state = state.with_public_allocator(allocator);
     }

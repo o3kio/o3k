@@ -487,6 +487,14 @@
       "basis": "workflow:.github/workflows/ci.yml"
     },
     {
+      "path": "tests/ea-qualification/acceptance-matrix-rc2.json",
+      "basis": "referenced-by:tests/ea-qualification/test-acceptance-matrix-rc2.py"
+    },
+    {
+      "path": "tests/ea-qualification/acceptance-matrix.json",
+      "basis": "referenced-by:tests/ea-qualification/test-acceptance-matrix-rc2.py"
+    },
+    {
       "path": "tests/ea-qualification/check-network-cidr.py",
       "basis": "referenced-by:tests/ea-qualification/test-network-cidr-allocator.sh"
     },
@@ -497,6 +505,10 @@
     {
       "path": "tests/ea-qualification/ea-testlab.sh",
       "basis": "referenced-by:tests/ea-qualification/test-network-cidr-allocator.sh"
+    },
+    {
+      "path": "tests/ea-qualification/test-acceptance-matrix-rc2.py",
+      "basis": "workflow:.github/workflows/ci.yml"
     },
     {
       "path": "tests/ea-qualification/test-network-cidr-allocator.sh",
@@ -1460,14 +1472,6 @@
       "classification": "evidence-only",
       "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
     },
-    "tests/ea-qualification/acceptance-matrix-rc2.json": {
-      "classification": "evidence-only",
-      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
-    },
-    "tests/ea-qualification/acceptance-matrix.json": {
-      "classification": "evidence-only",
-      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
-    },
     "tests/ea-qualification/dev-package-guest-install-test.sh": {
       "classification": "evidence-only",
       "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
@@ -1499,10 +1503,6 @@
     "tests/ea-qualification/probes/storage-locality.sh": {
       "classification": "evidence-only",
       "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
-    },
-    "tests/ea-qualification/test-acceptance-matrix-rc2.py": {
-      "classification": "evidence-only",
-      "reason": "EA qualification acceptance-record invariant guard; runnable locally and not referenced by CI."
     },
     "tests/ea-qualification/test-capacity-admission.sh": {
       "classification": "evidence-only",

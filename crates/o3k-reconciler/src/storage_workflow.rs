@@ -19,13 +19,15 @@ use o3k_storage::{
 };
 use o3k_store::{
     AgentCommandRecord, AgentCommandState, DurableStore, OperationRecord, OperationState,
-    StorageRepository, StoreError, VolumeAttachmentRecordV1,
+    ResourceRecord, StorageRepository, StoreError, VolumeAttachmentRecordV1,
 };
 use serde::Serialize;
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
 use uuid::Uuid;
+
+mod storage_projection_cleanup;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StorageAttachmentIntent {
@@ -1532,27 +1534,8 @@ where
     ) -> Result<(), StorageWorkflowError> {
         let resource_id = record.attachment.id.as_uuid();
         let resource = self.store.get_resource(resource_id).await?;
-        if resource.desired_state == desired_state
-            && resource.observed_state == observed_state
-            && resource.provider_id.is_none()
-        {
-            return Ok(());
-        }
-        let observed_generation = resource
-            .generation
-            .checked_add(1)
-            .ok_or(StorageWorkflowError::StaleGeneration)?;
-        self.store
-            .update_resource(
-                resource_id,
-                resource.generation,
-                desired_state,
-                observed_state,
-                observed_generation,
-                None,
-            )
-            .await?;
-        Ok(())
+        self.update_attachment_resource_projection(&resource, desired_state, observed_state)
+            .await
     }
 
     async fn project_volume_state(
@@ -5718,6 +5701,391 @@ mod tests {
         );
         assert_eq!(compute.attach_calls.load(Ordering::SeqCst), 0);
         assert_eq!(provider.prepare_calls.load(Ordering::SeqCst), 0);
+    }
+
+    fn cleanup_attachment_record(
+        id: Uuid,
+        project_id: &str,
+        state: VolumeAttachmentState,
+    ) -> VolumeAttachmentRecordV1 {
+        VolumeAttachmentRecordV1 {
+            attachment: VolumeAttachment {
+                id: VolumeAttachmentId::from_uuid(id),
+                project_id: project_id.to_owned(),
+                volume_id: VolumeId::from_uuid(Uuid::from_u128(20)),
+                server_id: Uuid::from_u128(21),
+                execution_scope: StorageExecutionScope::Host("host-a".to_owned()),
+                access_mode: AttachmentAccessMode::ReadWrite,
+                delete_on_termination: false,
+                state,
+                generation: 1,
+                operation_id: None,
+            },
+            created_at: "now".to_owned(),
+        }
+    }
+
+    fn cleanup_projection(
+        id: Uuid,
+        project_id: &str,
+        desired_state: &str,
+        observed_state: &str,
+    ) -> ResourceRecord {
+        ResourceRecord {
+            id,
+            kind: "native_volume_attachment".to_owned(),
+            project_id: project_id.to_owned(),
+            generation: 1,
+            observed_generation: 1,
+            desired_state: desired_state.to_owned(),
+            observed_state: observed_state.to_owned(),
+            provider_id: None,
+        }
+    }
+
+    fn cleanup_workflow<S>(
+        store: Arc<S>,
+    ) -> StorageAttachmentWorkflow<S, FakeStorage, FakeCompute, AcceptFence>
+    where
+        S: DurableStore + StorageRepository + Send + Sync + 'static,
+    {
+        StorageAttachmentWorkflow::new(
+            store,
+            Arc::new(FakeStorage {
+                prepare_unknown: AtomicBool::new(false),
+                prepare_fail: AtomicBool::new(false),
+                prepare_calls: AtomicUsize::new(0),
+                terminate_calls: AtomicUsize::new(0),
+                terminate_unknown: AtomicBool::new(false),
+                terminate_fail: AtomicBool::new(false),
+                inspect_attached: AtomicBool::new(false),
+            }),
+            Arc::new(FakeCompute {
+                attach_calls: AtomicUsize::new(0),
+                detach_calls: AtomicUsize::new(0),
+                attached: AtomicBool::new(false),
+            }),
+            Arc::new(AcceptFence),
+        )
+    }
+
+    #[tokio::test]
+    async fn deleted_attachment_cleanup_converges_stale_projection_once() {
+        let store = Arc::new(open_memory().await.unwrap());
+        let attachment_id = Uuid::from_u128(9101);
+        store
+            .insert_volume_attachment_v1(&cleanup_attachment_record(
+                attachment_id,
+                "project-a",
+                VolumeAttachmentState::Deleted,
+            ))
+            .await
+            .unwrap();
+        store
+            .insert_resource(&cleanup_projection(
+                attachment_id,
+                "project-a",
+                "attached",
+                "reserved",
+            ))
+            .await
+            .unwrap();
+        let workflow = cleanup_workflow(store.clone());
+
+        workflow
+            .reconcile_deleted_attachment_projections(7)
+            .await
+            .unwrap();
+
+        let converged = store.get_resource(attachment_id).await.unwrap();
+        assert_eq!(converged.desired_state, "deleted");
+        assert_eq!(converged.observed_state, "deleted");
+        assert_eq!(converged.provider_id, None);
+        assert_eq!(converged.generation, 2);
+        assert_eq!(converged.observed_generation, 2);
+
+        workflow
+            .reconcile_deleted_attachment_projections(7)
+            .await
+            .unwrap();
+        let replay = store.get_resource(attachment_id).await.unwrap();
+        assert_eq!(replay, converged);
+    }
+
+    #[tokio::test]
+    async fn deleted_attachment_cleanup_leaves_nonterminal_attachment_projection_untouched() {
+        let store = Arc::new(open_memory().await.unwrap());
+        let attachment_id = Uuid::from_u128(9111);
+        store
+            .insert_volume_attachment_v1(&cleanup_attachment_record(
+                attachment_id,
+                "project-a",
+                VolumeAttachmentState::Attached,
+            ))
+            .await
+            .unwrap();
+        let projection = cleanup_projection(attachment_id, "project-a", "attached", "reserved");
+        store.insert_resource(&projection).await.unwrap();
+        let workflow = cleanup_workflow(store.clone());
+
+        workflow
+            .reconcile_deleted_attachment_projections(7)
+            .await
+            .unwrap();
+
+        assert_eq!(store.get_resource(attachment_id).await.unwrap(), projection);
+    }
+
+    #[tokio::test]
+    async fn deleted_attachment_cleanup_leaves_absent_canonical_projection_untouched() {
+        let store = Arc::new(open_memory().await.unwrap());
+        let attachment_id = Uuid::from_u128(9121);
+        let projection = cleanup_projection(attachment_id, "project-a", "attached", "reserved");
+        store.insert_resource(&projection).await.unwrap();
+        let workflow = cleanup_workflow(store.clone());
+
+        workflow
+            .reconcile_deleted_attachment_projections(7)
+            .await
+            .unwrap();
+
+        assert_eq!(store.get_resource(attachment_id).await.unwrap(), projection);
+        assert!(
+            store
+                .get_volume_attachment_v1(attachment_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn deleted_attachment_cleanup_fails_closed_on_project_mismatch() {
+        let store = Arc::new(open_memory().await.unwrap());
+        let mismatched_id = Uuid::from_u128(9131);
+        store
+            .insert_volume_attachment_v1(&cleanup_attachment_record(
+                mismatched_id,
+                "project-a",
+                VolumeAttachmentState::Deleted,
+            ))
+            .await
+            .unwrap();
+        let mismatched = cleanup_projection(mismatched_id, "project-b", "attached", "reserved");
+        store.insert_resource(&mismatched).await.unwrap();
+        let workflow = cleanup_workflow(store.clone());
+
+        let error = workflow
+            .reconcile_deleted_attachment_projections(7)
+            .await
+            .expect_err("a project mismatch must surface as corruption");
+        assert!(
+            matches!(
+                &error,
+                StorageWorkflowError::Store(StoreError::Corrupt(message))
+                    if message.contains(&mismatched_id.to_string())
+                        && message.contains("canonical project identity")
+            ),
+            "{error:?}"
+        );
+        assert_eq!(store.get_resource(mismatched_id).await.unwrap(), mismatched);
+    }
+
+    #[tokio::test]
+    async fn deleted_attachment_cleanup_fails_closed_on_malformed_projection() {
+        let store = Arc::new(open_memory().await.unwrap());
+        let malformed_id = Uuid::from_u128(9132);
+        store
+            .insert_volume_attachment_v1(&cleanup_attachment_record(
+                malformed_id,
+                "project-a",
+                VolumeAttachmentState::Deleted,
+            ))
+            .await
+            .unwrap();
+        let malformed = cleanup_projection(malformed_id, "project-a", "not-a-state", "reserved");
+        store.insert_resource(&malformed).await.unwrap();
+
+        let recoverable_id = Uuid::from_u128(9133);
+        store
+            .insert_volume_attachment_v1(&cleanup_attachment_record(
+                recoverable_id,
+                "project-a",
+                VolumeAttachmentState::Deleted,
+            ))
+            .await
+            .unwrap();
+        store
+            .insert_resource(&cleanup_projection(
+                recoverable_id,
+                "project-a",
+                "attached",
+                "reserved",
+            ))
+            .await
+            .unwrap();
+        let workflow = cleanup_workflow(store.clone());
+
+        let error = workflow
+            .reconcile_deleted_attachment_projections(7)
+            .await
+            .expect_err("a malformed projection must surface as corruption");
+        assert!(
+            matches!(
+                &error,
+                StorageWorkflowError::Store(StoreError::Corrupt(message))
+                    if message.contains(&malformed_id.to_string())
+                        && message.contains("malformed fields")
+            ),
+            "{error:?}"
+        );
+        assert_eq!(store.get_resource(malformed_id).await.unwrap(), malformed);
+        let converged = store.get_resource(recoverable_id).await.unwrap();
+        assert_eq!(converged.desired_state, "deleted");
+        assert_eq!(converged.observed_state, "deleted");
+        assert_eq!(converged.generation, 2);
+    }
+
+    #[tokio::test]
+    async fn deleted_attachment_cleanup_rejects_malformed_terminal_projection() {
+        let store = Arc::new(open_memory().await.unwrap());
+        let malformed_id = Uuid::from_u128(9134);
+        let mut malformed = cleanup_projection(malformed_id, "project-a", "deleted", "deleted");
+        malformed.observed_generation = 0;
+        store.insert_resource(&malformed).await.unwrap();
+        let workflow = cleanup_workflow(store.clone());
+
+        let error = workflow
+            .reconcile_deleted_attachment_projections(7)
+            .await
+            .expect_err("malformed terminal projections must not bypass validation");
+        assert!(
+            matches!(
+                &error,
+                StorageWorkflowError::Store(StoreError::Corrupt(message))
+                    if message.contains(&malformed_id.to_string())
+                        && message.contains("malformed fields")
+            ),
+            "{error:?}"
+        );
+        assert_eq!(store.get_resource(malformed_id).await.unwrap(), malformed);
+    }
+
+    #[tokio::test]
+    async fn deleted_attachment_cleanup_generation_conflict_preserves_concurrent_update() {
+        let inner = Arc::new(open_memory().await.unwrap());
+        let attachment_id = Uuid::from_u128(9141);
+        inner
+            .insert_volume_attachment_v1(&cleanup_attachment_record(
+                attachment_id,
+                "project-a",
+                VolumeAttachmentState::Deleted,
+            ))
+            .await
+            .unwrap();
+        inner
+            .insert_resource(&cleanup_projection(
+                attachment_id,
+                "project-a",
+                "attached",
+                "reserved",
+            ))
+            .await
+            .unwrap();
+        let faulting = Arc::new(FaultInjectingStore::new(inner));
+        let workflow = cleanup_workflow(faulting.clone());
+        faulting.arm_concurrent_resource_update_before_update();
+
+        let error = workflow
+            .reconcile_deleted_attachment_projections(7)
+            .await
+            .expect_err("a stale generation must not overwrite concurrent work");
+        assert!(matches!(
+            error,
+            StorageWorkflowError::Store(StoreError::StaleGeneration)
+        ));
+        assert_eq!(faulting.injected_resource_update_conflicts(), 1);
+        let preserved = faulting.get_resource(attachment_id).await.unwrap();
+        assert_eq!(preserved.desired_state, "attached");
+        assert_eq!(preserved.observed_state, "attached");
+        assert_eq!(preserved.generation, 2);
+    }
+
+    #[tokio::test]
+    async fn deleted_attachment_cleanup_requires_current_controller_fence() {
+        let store = Arc::new(open_memory().await.unwrap());
+        let attachment_id = Uuid::from_u128(9151);
+        store
+            .insert_volume_attachment_v1(&cleanup_attachment_record(
+                attachment_id,
+                "project-a",
+                VolumeAttachmentState::Deleted,
+            ))
+            .await
+            .unwrap();
+        let projection = cleanup_projection(attachment_id, "project-a", "attached", "reserved");
+        store.insert_resource(&projection).await.unwrap();
+        let workflow = StorageAttachmentWorkflow::new(
+            store.clone(),
+            Arc::new(FakeStorage {
+                prepare_unknown: AtomicBool::new(false),
+                prepare_fail: AtomicBool::new(false),
+                prepare_calls: AtomicUsize::new(0),
+                terminate_calls: AtomicUsize::new(0),
+                terminate_unknown: AtomicBool::new(false),
+                terminate_fail: AtomicBool::new(false),
+                inspect_attached: AtomicBool::new(false),
+            }),
+            Arc::new(FakeCompute {
+                attach_calls: AtomicUsize::new(0),
+                detach_calls: AtomicUsize::new(0),
+                attached: AtomicBool::new(false),
+            }),
+            Arc::new(EpochFence(8)),
+        );
+
+        assert!(matches!(
+            workflow.reconcile_deleted_attachment_projections(7).await,
+            Err(StorageWorkflowError::StaleControllerFence)
+        ));
+        assert_eq!(store.get_resource(attachment_id).await.unwrap(), projection);
+    }
+
+    #[tokio::test]
+    async fn deleted_attachment_cleanup_requires_fence_even_without_candidates() {
+        let store = Arc::new(open_memory().await.unwrap());
+        let workflow = StorageAttachmentWorkflow::new(
+            store.clone(),
+            Arc::new(FakeStorage {
+                prepare_unknown: AtomicBool::new(false),
+                prepare_fail: AtomicBool::new(false),
+                prepare_calls: AtomicUsize::new(0),
+                terminate_calls: AtomicUsize::new(0),
+                terminate_unknown: AtomicBool::new(false),
+                terminate_fail: AtomicBool::new(false),
+                inspect_attached: AtomicBool::new(false),
+            }),
+            Arc::new(FakeCompute {
+                attach_calls: AtomicUsize::new(0),
+                detach_calls: AtomicUsize::new(0),
+                attached: AtomicBool::new(false),
+            }),
+            Arc::new(EpochFence(8)),
+        );
+
+        assert!(matches!(
+            workflow.reconcile_deleted_attachment_projections(7).await,
+            Err(StorageWorkflowError::StaleControllerFence)
+        ));
+
+        let terminal_id = Uuid::from_u128(9161);
+        let terminal = cleanup_projection(terminal_id, "project-a", "deleted", "deleted");
+        store.insert_resource(&terminal).await.unwrap();
+        assert!(matches!(
+            workflow.reconcile_deleted_attachment_projections(7).await,
+            Err(StorageWorkflowError::StaleControllerFence)
+        ));
+        assert_eq!(store.get_resource(terminal_id).await.unwrap(), terminal);
     }
 
     #[tokio::test]

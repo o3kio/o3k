@@ -1565,65 +1565,7 @@ impl o3k_api::NativeAttachmentWorkflow for NativeStorageAttachmentWorkflow {
     }
 
     async fn recover(&self) -> Result<(), String> {
-        let mut first_error = None;
-        for command in self
-            .store
-            .list_recoverable_agent_commands()
-            .await
-            .map_err(|error| error.to_string())?
-        {
-            if let Err(error) =
-                o3k_reconciler::storage_workflow::decode_command_envelope(&command.payload)
-            {
-                // Never silently skip a durable recoverable command with an
-                // undecodable payload: surface it in observability and in the
-                // recovery result while continuing to converge unrelated
-                // commands in this pass.
-                tracing::warn!(
-                    command_id = %command.command_id,
-                    %error,
-                    "native storage command payload decode failed during recovery"
-                );
-                if first_error.is_none() {
-                    first_error = Some(format!(
-                        "native storage command {} has invalid stored payload: {error:?}",
-                        command.command_id
-                    ));
-                }
-                continue;
-            }
-            if self
-                .store
-                .get_volume_attachment_v1(command.resource_id)
-                .await
-                .map_err(|error| error.to_string())?
-                .is_none()
-            {
-                continue;
-            }
-            // The envelope epoch is immutable request provenance.  Recovery
-            // is executed by the current controller session after the
-            // storage work lease has authorized a takeover.
-            if let Err(error) = self
-                .workflow
-                .reconcile(&command.command_id, self.controller_epoch)
-                .await
-            {
-                // Recovery is per command.  A busy/unknown/provider-failed
-                // attachment must not head-of-line block unrelated durable
-                // commands in the same startup pass; the next scheduled pass
-                // retries the unresolved command automatically.
-                tracing::warn!(
-                    command_id = %command.command_id,
-                    %error,
-                    "native storage command recovery deferred"
-                );
-                if first_error.is_none() {
-                    first_error = Some(error.to_string());
-                }
-            }
-        }
-        first_error.map_or(Ok(()), Err)
+        self.recover_all().await
     }
 }
 
@@ -4940,7 +4882,10 @@ mod releaser_tests {
         Ok(())
     }
 
-    async fn native_recovery_fixture() -> Result<
+    async fn native_recovery_fixture_for_store(
+        store: Arc<O3kStore>,
+        root: tempfile::TempDir,
+    ) -> Result<
         (
             Arc<O3kStore>,
             Arc<FakeStorage>,
@@ -4950,10 +4895,8 @@ mod releaser_tests {
         ),
         Box<dyn std::error::Error>,
     > {
-        let store = Arc::new(O3kStore::connect_sqlite_memory().await?);
         let provider = Arc::new(FakeStorage::default());
         let compute_provider = Arc::new(FakeComputeProvider::new());
-        let root = tempfile::tempdir()?;
         let controller_epoch_value = ControllerEpoch::new("pre-transition-recovery-epoch");
         let controller_epoch = storage_intent_epoch(&controller_epoch_value);
         let fence = LocalStorageFence {
@@ -4987,6 +4930,37 @@ mod releaser_tests {
             workflow,
         };
         Ok((store, provider, compute_provider, native, root))
+    }
+
+    async fn native_recovery_fixture() -> Result<
+        (
+            Arc<O3kStore>,
+            Arc<FakeStorage>,
+            Arc<FakeComputeProvider>,
+            NativeStorageAttachmentWorkflow,
+            tempfile::TempDir,
+        ),
+        Box<dyn std::error::Error>,
+    > {
+        let store = Arc::new(O3kStore::connect_sqlite_memory().await?);
+        let root = tempfile::tempdir()?;
+        native_recovery_fixture_for_store(store, root).await
+    }
+
+    async fn native_recovery_file_fixture() -> Result<
+        (
+            Arc<O3kStore>,
+            Arc<FakeStorage>,
+            Arc<FakeComputeProvider>,
+            NativeStorageAttachmentWorkflow,
+            tempfile::TempDir,
+        ),
+        Box<dyn std::error::Error>,
+    > {
+        let root = tempfile::tempdir()?;
+        let database_path = root.path().join("o3k.sqlite");
+        let store = Arc::new(O3kStore::connect_sqlite_file(&database_path).await?);
+        native_recovery_fixture_for_store(store, root).await
     }
 
     #[tokio::test]
@@ -5383,6 +5357,220 @@ mod releaser_tests {
             AgentCommandState::Pending
         );
         assert_eq!(provider.terminate_calls.load(Ordering::SeqCst), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn native_storage_recover_cleans_stale_deleted_projection_without_commands()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (store, provider, _compute_provider, native, _root) = native_recovery_fixture().await?;
+        let server = Uuid::from_u128(7830);
+        let attachment_id = Uuid::from_u128(7831);
+        let volume_id = VolumeId::from_uuid(Uuid::from_u128(7832));
+        store
+            .insert_volume_attachment_v1(&attachment_record(
+                "project-a",
+                volume_id,
+                server,
+                attachment_id,
+                VolumeAttachmentState::Deleted,
+            ))
+            .await?;
+        store
+            .insert_resource(&ResourceRecord {
+                id: attachment_id,
+                kind: "native_volume_attachment".to_owned(),
+                project_id: "project-a".to_owned(),
+                generation: 1,
+                observed_generation: 1,
+                desired_state: "attached".to_owned(),
+                observed_state: "reserved".to_owned(),
+                provider_id: None,
+            })
+            .await?;
+        assert!(store.list_recoverable_agent_commands().await?.is_empty());
+
+        native.recover().await.map_err(std::io::Error::other)?;
+
+        let resource = store.get_resource(attachment_id).await?;
+        assert_eq!(resource.desired_state, "deleted");
+        assert_eq!(resource.observed_state, "deleted");
+        assert_eq!(resource.provider_id, None);
+        assert_eq!(resource.generation, 2);
+        assert_eq!(resource.observed_generation, 2);
+        assert_eq!(provider.terminate_calls.load(Ordering::SeqCst), 0);
+        Ok(())
+    }
+    #[tokio::test]
+    async fn native_storage_recover_continues_then_cleans_after_command_lookup_error()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use sqlx::Connection as _;
+
+        let (store, _provider, _compute_provider, native, root) =
+            native_recovery_file_fixture().await?;
+        let database_path = root.path().join("o3k.sqlite");
+
+        // Corrupt canonical attachment for one recoverable command so its
+        // per-command lookup returns StoreError::Corrupt.
+        let corrupt_attachment_id = Uuid::from_u128(7840);
+        let corrupt_volume_id = VolumeId::from_uuid(Uuid::from_u128(7841));
+        store
+            .insert_volume_attachment_v1(&attachment_record(
+                "project-a",
+                corrupt_volume_id,
+                Uuid::from_u128(7842),
+                corrupt_attachment_id,
+                VolumeAttachmentState::Reserved,
+            ))
+            .await?;
+        store
+            .insert_resource(&ResourceRecord {
+                id: corrupt_attachment_id,
+                kind: "native_volume_attachment".to_owned(),
+                project_id: "project-a".to_owned(),
+                generation: 1,
+                observed_generation: 1,
+                desired_state: "attached".to_owned(),
+                observed_state: "reserved".to_owned(),
+                provider_id: None,
+            })
+            .await?;
+        let corrupt_attachment = store
+            .get_volume_attachment_v1(corrupt_attachment_id)
+            .await?
+            .expect("corrupt attachment")
+            .attachment;
+        let corrupt_intent =
+            super::native_storage_intent(&corrupt_attachment, "attach", native.controller_epoch)
+                .map_err(std::io::Error::other)?;
+        let corrupt_envelope = corrupt_intent
+            .envelope(
+                StorageAction::PrepareAttachment,
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                1,
+            )
+            .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
+        let corrupt_payload = serde_json::to_vec(&StorageCommandRecord {
+            envelope: corrupt_envelope.clone(),
+            payload: corrupt_intent.payload(1),
+        })?;
+        let corrupt_command_id = insert_recoverable_storage_command(
+            &store,
+            &corrupt_attachment,
+            "corrupt-attachment-lookup",
+            corrupt_envelope.clone(),
+            corrupt_payload,
+            corrupt_envelope.canonical_payload_fingerprint,
+            "storage:attach",
+        )
+        .await?;
+        let mut connection =
+            sqlx::SqliteConnection::connect(&format!("sqlite://{}", database_path.display()))
+                .await?;
+        sqlx::query("UPDATE native_volume_attachments SET payload = ? WHERE id = ?")
+            .bind("{not-json")
+            .bind(corrupt_attachment_id.to_string())
+            .execute(&mut connection)
+            .await?;
+        drop(connection);
+
+        // A second recoverable command must still converge after the lookup
+        // error above, even before projection cleanup runs.
+        let recoverable_attachment_id = Uuid::from_u128(7850);
+        let recoverable_volume_id = VolumeId::from_uuid(Uuid::from_u128(7851));
+        let mut recoverable_volume = volume("project-a", recoverable_volume_id.as_uuid());
+        recoverable_volume.state = VolumeState::InUse;
+        store
+            .insert_volume(&VolumeRecord {
+                volume: recoverable_volume,
+                created_at: "now".to_owned(),
+            })
+            .await?;
+        store
+            .insert_volume_attachment_v1(&attachment_record(
+                "project-a",
+                recoverable_volume_id,
+                Uuid::from_u128(7852),
+                recoverable_attachment_id,
+                VolumeAttachmentState::Deleted,
+            ))
+            .await?;
+        store
+            .insert_resource(&ResourceRecord {
+                id: recoverable_attachment_id,
+                kind: "native_volume_attachment".to_owned(),
+                project_id: "project-a".to_owned(),
+                generation: 1,
+                observed_generation: 1,
+                desired_state: "attached".to_owned(),
+                observed_state: "attached".to_owned(),
+                provider_id: None,
+            })
+            .await?;
+        let recoverable_attachment = store
+            .get_volume_attachment_v1(recoverable_attachment_id)
+            .await?
+            .expect("recoverable attachment");
+        let (recoverable_command_id, _, _) = seed_attachment_command(
+            &store,
+            &recoverable_attachment.attachment,
+            StorageAction::TerminateAttachment,
+            native.controller_epoch,
+            AgentCommandState::Running,
+        )
+        .await?;
+
+        // A third Deleted attachment has only a stale projection and no
+        // command, proving cleanup still runs in the same recover pass.
+        let cleanup_attachment_id = Uuid::from_u128(7860);
+        let cleanup_volume_id = VolumeId::from_uuid(Uuid::from_u128(7861));
+        store
+            .insert_volume_attachment_v1(&attachment_record(
+                "project-a",
+                cleanup_volume_id,
+                Uuid::from_u128(7862),
+                cleanup_attachment_id,
+                VolumeAttachmentState::Deleted,
+            ))
+            .await?;
+        store
+            .insert_resource(&ResourceRecord {
+                id: cleanup_attachment_id,
+                kind: "native_volume_attachment".to_owned(),
+                project_id: "project-a".to_owned(),
+                generation: 1,
+                observed_generation: 1,
+                desired_state: "attached".to_owned(),
+                observed_state: "reserved".to_owned(),
+                provider_id: None,
+            })
+            .await?;
+
+        let error = native
+            .recover()
+            .await
+            .expect_err("corrupt per-command lookup must surface in the result");
+        assert!(error.contains(&corrupt_command_id));
+        assert!(error.contains("attachment lookup failed"));
+        assert_eq!(
+            store.get_agent_command(&corrupt_command_id).await?.state,
+            AgentCommandState::Pending
+        );
+        assert_eq!(
+            store
+                .get_agent_command(&recoverable_command_id)
+                .await?
+                .state,
+            AgentCommandState::Succeeded
+        );
+        let recoverable_resource = store.get_resource(recoverable_attachment_id).await?;
+        assert_eq!(recoverable_resource.desired_state, "deleted");
+        assert_eq!(recoverable_resource.observed_state, "deleted");
+        let cleanup_resource = store.get_resource(cleanup_attachment_id).await?;
+        assert_eq!(cleanup_resource.desired_state, "deleted");
+        assert_eq!(cleanup_resource.observed_state, "deleted");
+        assert_eq!(cleanup_resource.generation, 2);
         Ok(())
     }
 }

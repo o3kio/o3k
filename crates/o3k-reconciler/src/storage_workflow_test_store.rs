@@ -31,11 +31,13 @@ pub(crate) struct FaultInjectingStore {
     fail_failed_command_update_before_commit: AtomicBool,
     fail_operation_update_after_commit: AtomicBool,
     skip_next_command_lookup: AtomicBool,
+    concurrent_resource_update_before_update: AtomicBool,
     injected_attachment_update_failures: AtomicUsize,
     injected_insert_operation_failures: AtomicUsize,
     injected_insert_agent_command_failures: AtomicUsize,
     injected_command_update_failures: AtomicUsize,
     injected_operation_update_failures: AtomicUsize,
+    injected_resource_update_conflicts: AtomicUsize,
 }
 
 impl FaultInjectingStore {
@@ -50,11 +52,13 @@ impl FaultInjectingStore {
             fail_failed_command_update_before_commit: AtomicBool::new(false),
             fail_operation_update_after_commit: AtomicBool::new(false),
             skip_next_command_lookup: AtomicBool::new(false),
+            concurrent_resource_update_before_update: AtomicBool::new(false),
             injected_attachment_update_failures: AtomicUsize::new(0),
             injected_insert_operation_failures: AtomicUsize::new(0),
             injected_insert_agent_command_failures: AtomicUsize::new(0),
             injected_command_update_failures: AtomicUsize::new(0),
             injected_operation_update_failures: AtomicUsize::new(0),
+            injected_resource_update_conflicts: AtomicUsize::new(0),
         }
     }
 
@@ -102,6 +106,13 @@ impl FaultInjectingStore {
         self.skip_next_command_lookup.store(true, Ordering::SeqCst);
     }
 
+    /// Simulate a concurrent writer advancing a resource projection between
+    /// the cleanup pass's read and its generation-checked update.
+    pub(crate) fn arm_concurrent_resource_update_before_update(&self) {
+        self.concurrent_resource_update_before_update
+            .store(true, Ordering::SeqCst);
+    }
+
     pub(crate) fn injected_attachment_update_failures(&self) -> usize {
         self.injected_attachment_update_failures
             .load(Ordering::SeqCst)
@@ -123,6 +134,11 @@ impl FaultInjectingStore {
 
     pub(crate) fn injected_operation_update_failures(&self) -> usize {
         self.injected_operation_update_failures
+            .load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn injected_resource_update_conflicts(&self) -> usize {
+        self.injected_resource_update_conflicts
             .load(Ordering::SeqCst)
     }
 }
@@ -287,6 +303,28 @@ impl ResourceRepository for FaultInjectingStore {
         observed_generation: i64,
         provider_id: Option<&str>,
     ) -> Result<ResourceRecord, StoreError> {
+        if self
+            .concurrent_resource_update_before_update
+            .swap(false, Ordering::SeqCst)
+        {
+            let current = self.inner.get_resource(id).await?;
+            let next_generation = current
+                .generation
+                .checked_add(1)
+                .ok_or(StoreError::StaleGeneration)?;
+            self.inner
+                .update_resource(
+                    id,
+                    current.generation,
+                    "attached",
+                    "attached",
+                    next_generation,
+                    None,
+                )
+                .await?;
+            self.injected_resource_update_conflicts
+                .fetch_add(1, Ordering::SeqCst);
+        }
         self.inner
             .update_resource(
                 id,
