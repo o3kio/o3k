@@ -3,6 +3,13 @@ set -euo pipefail
 
 # Deterministic real-provider evidence for P12-IAM.7. Keycloak is a reference
 # provider only; no Keycloak types or claims enter canonical O3K IAM.
+keycloak_ready_timeout="${O3K_P12_7_KEYCLOAK_READY_TIMEOUT_SECONDS-300}"
+if [[ ! "${keycloak_ready_timeout}" =~ ^[1-9][0-9]*$ ]] \
+  || (( ${#keycloak_ready_timeout} > 3 )) \
+  || (( 10#${keycloak_ready_timeout} > 600 )); then
+  echo "P12-IAM.7: O3K_P12_7_KEYCLOAK_READY_TIMEOUT_SECONDS must be an integer between 1 and 600 (got '${keycloak_ready_timeout}')" >&2
+  exit 2
+fi
 command -v docker >/dev/null || { echo "docker is required" >&2; exit 2; }
 command -v curl >/dev/null || { echo "curl is required" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "python3 is required" >&2; exit 2; }
@@ -73,16 +80,43 @@ docker run -d --name "${container}" --network host \
   "${keycloak_image}" start-dev --http-port="${port}" --import-realm \
   >/dev/null
 
-for _ in $(seq 1 90); do
-  if curl -fsS "http://127.0.0.1:${port}/realms/o3k-p12-7/.well-known/openid-configuration" \
-    -o "${workdir}/discovery.json" 2>/dev/null; then
+now_microseconds() {
+  local stamp="${EPOCHREALTIME}"
+  printf '%s%s' "${stamp%%[.,]*}" "${stamp#*[.,]}"
+}
+discovery_file="${workdir}/discovery.json"
+ready=false
+ready_deadline_us=$(( $(now_microseconds) + keycloak_ready_timeout * 1000000 ))
+while :; do
+  remaining_us=$(( ready_deadline_us - $(now_microseconds) ))
+  (( remaining_us > 0 )) || break
+  # Never accept a stale/partial discovery document from an earlier probe.
+  rm -f -- "${discovery_file}"
+  remaining_ms=$(( (remaining_us + 999) / 1000 ))
+  probe_ms=$(( remaining_ms < 5000 ? remaining_ms : 5000 ))
+  connect_ms=$(( remaining_ms < 2000 ? remaining_ms : 2000 ))
+  printf -v probe_max_time '%d.%03d' "$(( probe_ms / 1000 ))" "$(( probe_ms % 1000 ))"
+  printf -v connect_timeout '%d.%03d' "$(( connect_ms / 1000 ))" "$(( connect_ms % 1000 ))"
+  if curl -fsS --connect-timeout "${connect_timeout}" --max-time "${probe_max_time}" \
+    "http://127.0.0.1:${port}/realms/o3k-p12-7/.well-known/openid-configuration" \
+    -o "${discovery_file}" 2>/dev/null \
+    && [[ -s "${discovery_file}" ]]; then
+    ready=true
     break
   fi
-  sleep 1
+  remaining_us=$(( ready_deadline_us - $(now_microseconds) ))
+  (( remaining_us > 0 )) || break
+  sleep_us=$(( remaining_us < 1000000 ? remaining_us : 1000000 ))
+  sleep_ms=$(( (sleep_us + 999) / 1000 ))
+  printf -v sleep_seconds '%d.%03d' "$(( sleep_ms / 1000 ))" "$(( sleep_ms % 1000 ))"
+  sleep "${sleep_seconds}"
 done
-test -s "${workdir}/discovery.json"
+if [[ "${ready}" != true || ! -s "${discovery_file}" ]]; then
+  echo "P12-IAM.7: Keycloak OIDC discovery unavailable after ${keycloak_ready_timeout}s (container ${container})" >&2
+  exit 1
+fi
 
-issuer="$(python3 - "${workdir}/discovery.json" <<'PY'
+issuer="$(python3 - "${discovery_file}" <<'PY'
 import json, sys
 print(json.load(open(sys.argv[1]))["issuer"])
 PY
