@@ -50,6 +50,10 @@ IDENTITY_KEYS = {
     "note",
 }
 RECORD = "RC2 acceptance record"
+CAMPAIGN = (
+    "RC2 three-domain qualification (one active controller plus two distinct "
+    "compute hypervisors); not started"
+)
 CANDIDATE = "v0.4.1-rc.2 (provisional; identity pending)"
 HISTORICAL_RC1_MATRIX = (
     "tests/ea-qualification/acceptance-matrix.json remains the unchanged "
@@ -132,9 +136,11 @@ def validate_record(rc2: dict, spec_text: str, rc1_bytes: bytes) -> None:
         rc2.get("candidate") == CANDIDATE,
         "RC2 matrix candidate must remain provisional with pending identity",
     )
+    campaign = rc2.get("campaign")
+    check(isinstance(campaign, str), "RC2 campaign must be a string")
     check(
-        "three-domain" in rc2.get("campaign", ""),
-        "RC2 campaign must name the three-domain topology",
+        campaign == CAMPAIGN,
+        "RC2 campaign must remain the not-started three-domain RC2 qualification",
     )
     check(
         rc2.get("candidate_identity_status") == "PENDING",
@@ -351,6 +357,17 @@ def run_self_test() -> None:
     doc_mutation(
         "matrix status claimed",
         lambda doc: doc.__setitem__("status", "PASS"),
+    )
+    doc_mutation(
+        "campaign rewritten as completed PASS claim",
+        lambda doc: doc.__setitem__(
+            "campaign",
+            "RC2 three-domain qualification (one active controller plus two distinct compute hypervisors); PASS",
+        ),
+    )
+    doc_mutation(
+        "campaign non-string type",
+        lambda doc: doc.__setitem__("campaign", ["RC2", "not started"]),
     )
     doc_mutation(
         "check status claimed",
