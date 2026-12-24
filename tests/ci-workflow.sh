@@ -240,7 +240,7 @@ ALLOWED_NON_DOCS_SITE_REUSABLE_WORKFLOWS: frozenset[str] = frozenset()
 # reviewed update to this signature allowlist.
 NON_DOCS_SITE_JOB_SIGNATURES = {
     "postgres-wal-pressure": "a38f3776ab24aa9adf86a44f6d8f9fe780bedfeb052161126722330a2c257c32",
-    "rust": "7e354f5ed80142cf91986f246deddbbb35e475cabc14f29a31e0f5a884fc01b5",
+    "rust": "5e6ba3f07b3c0d19e39fbad073021615a513375b74ebf6639fc08e16e4090b9f",
     "ea-check12-operator-bootstrap": "bc7b2fea86e0eae91cb098eadec32a5c661828546862332a5875c3ebbd19c135",
     "macos-check": "93f690ed371857301cea0d89fbee86b88c6da064fb9c59f64b78a27938a50b7f",
     "cargo-test": "d3e3a177bd8dfc3cdc8a11314a52a60cb4636e6536bbc4ae3c5b0e21922d0776",
@@ -1776,6 +1776,14 @@ for self_test, live_check in (
     assert text.index(self_test) < text.index(live_check), (
         f"{self_test} must precede its live check"
     )
+# SPEC-0052 §8 RC2 acceptance record guard must remain directly invoked in CI.
+rc2_self_test = "python3 tests/ea-qualification/test-acceptance-matrix-rc2.py --self-test"
+rc2_live_check = "python3 tests/ea-qualification/test-acceptance-matrix-rc2.py\n"
+assert rc2_self_test in text, rc2_self_test
+assert rc2_live_check in text, rc2_live_check
+assert text.index(rc2_self_test) < text.index(rc2_live_check), (
+    "RC2 acceptance record guard self-test must precede its live check"
+)
 # The installer-negative matrix skip is vacuous on any non-24.04 runner:
 # the dedicated job must stay pinned to ubuntu-24.04.
 assert re.search(r"^  installer-negative:\s*\n\s+runs-on: ubuntu-24\.04", text, re.MULTILINE) is not None

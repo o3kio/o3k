@@ -290,6 +290,11 @@ jobs:
           set -euo pipefail
           python3 scripts/check-test-script-classification.py --self-test
           python3 scripts/check-test-script-classification.py
+      - name: Validate RC2 acceptance record invariants
+        run: |
+          set -euo pipefail
+          python3 tests/ea-qualification/test-acceptance-matrix-rc2.py --self-test
+          python3 tests/ea-qualification/test-acceptance-matrix-rc2.py
       - name: Test reproducible toolchain evidence
         run: bash tests/toolchain-evidence.sh
       - name: Test real-host capability probe
