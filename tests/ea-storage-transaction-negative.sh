@@ -252,6 +252,7 @@ vgs() {
     esac
   done
   [[ -z "${FAKE_VGS_RC:-}" ]] || return "$FAKE_VGS_RC"
+  [[ -z "${FAKE_VGS_MALFORMED:-}" ]] || { printf 'garbage-not-a-report\n;;;\n'; return 0; }
   local vg_uuid
   vg_uuid="$(cat "$FAKE_STATE/vg-uuid")"
   [[ -n "$vg_uuid" ]] || { fake_json_rows vg "$opts"; return 0; }
@@ -280,6 +281,7 @@ lvs() {
     esac
   done
   [[ -z "${FAKE_LVS_RC:-}" ]] || return "$FAKE_LVS_RC"
+  [[ -z "${FAKE_LVS_MALFORMED:-}" ]] || { printf 'garbage-not-a-report\n;;;\n'; return 0; }
   if [[ "$opts" == "lv_name,lv_active" ]]; then
     [[ -z "${FAKE_LVS_ACTIVE_RC:-}" ]] || return "$FAKE_LVS_ACTIVE_RC"
     [[ -z "${FAKE_LVS_ACTIVE_MALFORMED:-}" ]] || { printf 'garbage-not-a-report\n;;;\n'; return 0; }
@@ -523,6 +525,7 @@ reset_fake() {
   : >"$FAKE_LOG"
   unset FAKE_PVCREATE FAKE_VGCREATE FAKE_LVCREATE FAKE_PVS_RC FAKE_VGS_RC FAKE_LVS_RC \
     FAKE_PVS_MALFORMED FAKE_PVS_DUP FAKE_DUP_SERIAL FAKE_READLINK_TARGET FAKE_FAULT_AT \
+    FAKE_VGS_MALFORMED FAKE_LVS_MALFORMED \
     FAKE_VGCHANGE_DEACTIVATE_NOOP FAKE_LVS_ACTIVE_RC FAKE_LVS_ACTIVE_MALFORMED \
     FAKE_LVS_ACTIVE_OVERRIDE FAKE_LVS_ACTIVE_DUP FAKE_LVS_ACTIVE_EXTRA || true
   write_udev_data
@@ -795,6 +798,18 @@ FAKE_PVS_MALFORMED=1
 assert_rc "malformed pvs" "$(run_execute fresh)" 2
 assert_no_mutations "malformed pvs"
 
+# Failed or unparseable vgs/lvs inspection during an owned/interrupted resume
+# is unknown state: fail closed before any LVM mutation and preserve state.
+for spec in FAKE_VGS_RC=7 FAKE_VGS_MALFORMED=1 FAKE_LVS_RC=9 FAKE_LVS_MALFORMED=1; do
+  reset_fake; fresh_config
+  assert_rc "inspection setup $spec" "$(run_execute fresh)" 0
+  snapshot_state "$WORK/.snap-inspect"
+  : >"$FAKE_LOG"
+  assert_rc "failed resume inspection $spec" "$( ( export "$spec"; run_execute interrupted ) )" 2
+  assert_no_mutations "failed resume inspection $spec"
+  assert_state_preserved "failed resume inspection $spec" "$WORK/.snap-inspect"
+done
+
 # Duplicate rows are ambiguous, never empty.
 reset_fake; fresh_config
 printf 'i00001-0001-0001-0001-0001-000001' >"$FAKE_STATE/pv-uuid"
@@ -998,6 +1013,34 @@ assert_rc "wrong pv uuid resume" "$(run_execute interrupted)" 2
 assert_no_mutations "wrong pv uuid resume"
 sed -i "s/^pv_uuid=.*/pv_uuid=$pv_uuid_orig/" "$(tx_file)"
 
+# Live native object replacement: tags, names, and transaction record stay
+# valid, but the observed PV/VG/thin-pool UUID differs from the recorded UUID.
+alt_live_uuid='i77777-7777-7777-7777-7777-7777-777777'
+for uuid_file in pv-uuid vg-uuid lv-uuid; do
+  reset_fake; fresh_config
+  assert_rc "live uuid setup $uuid_file" "$(run_execute fresh)" 0
+  : >"$FAKE_LOG"
+  printf '%s\n' "$alt_live_uuid" >"$FAKE_STATE/$uuid_file"
+  snapshot_state "$WORK/.snap-live-$uuid_file"
+  assert_rc "live $uuid_file mismatch resume" "$(run_execute interrupted)" 2
+  assert_no_mutations "live $uuid_file mismatch resume"
+  assert_state_preserved "live $uuid_file mismatch resume" "$WORK/.snap-live-$uuid_file"
+done
+
+# Durable transaction UUID fields for VG and thin pool are likewise bound to
+# the live native objects (pv_uuid record tamper is covered above).
+alt_tx_uuid='i88888-8888-8888-8888-8888-8888-888888'
+for field in vg_uuid pool_uuid; do
+  reset_fake; fresh_config
+  assert_rc "record uuid setup $field" "$(run_execute fresh)" 0
+  : >"$FAKE_LOG"
+  sed -i "s/^${field}=.*/${field}=$alt_tx_uuid/" "$(tx_file)"
+  snapshot_state "$WORK/.snap-rec-$field"
+  assert_rc "record $field mismatch resume" "$(run_execute interrupted)" 2
+  assert_no_mutations "record $field mismatch resume"
+  assert_state_preserved "record $field mismatch resume" "$WORK/.snap-rec-$field"
+done
+
 reset_fake; fresh_config
 assert_rc "artifact setup" "$(run_execute fresh)" 0
 : >"$FAKE_LOG"
@@ -1076,6 +1119,18 @@ assert_rc "busy lock helper" "$(run_execute fresh)" 3
 o3k_storage_transaction_release
 assert_rc "lock busy release" "$(run_execute fresh)" 0
 assert_grep_count "lock busy release" "$FAKE_LOG" "pvcreate " 1
+
+# Ownership-tag and scope-tag helpers serialize on the same exclusive lock:
+# a held lock yields busy (3) before any LVM inspection or mutation.
+lock_path="$CONFIG_DIR/storage/.transaction/o3k-storage-transaction.lock"
+reset_fake; fresh_config
+assert_rc "own busy setup" "$(run_execute fresh)" 0
+: >"$FAKE_LOG"
+o3k_storage_transaction_lock_acquire "$lock_path" existing || fail_case "own busy acquire"
+assert_rc "busy transaction own" "$( ( unset O3K_STORAGE_LOCK_IN O3K_STORAGE_LOCK_OUT O3K_STORAGE_LOCK_PID; run_own ) )" 3
+assert_rc "busy apply scope tags" "$( ( unset O3K_STORAGE_LOCK_IN O3K_STORAGE_LOCK_OUT O3K_STORAGE_LOCK_PID; run_apply_scope_tags ) )" 3
+o3k_storage_transaction_release
+assert_no_mutations "busy ownership helpers"
 
 # --- §4.7 transaction directory type, mode, parent chain, and root posture ---
 
