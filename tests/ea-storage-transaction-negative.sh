@@ -70,6 +70,14 @@ assert_state_preserved() { # name snap
   snapshot_state "$now"
   cmp -s "$2" "$now" || fail_case "$1: foreign state changed"
 }
+snapshot_config_state() {
+  (cd "$CONFIG_DIR" && { find . -type f -print0 | sort -z | xargs -0 -r sha256sum; find . -type l -printf '%p -> %l\n' | sort; }) >"$1"
+}
+assert_config_state_preserved() { # name snap
+  local now="$WORK/.snap-config-now"
+  snapshot_config_state "$now"
+  cmp -s "$2" "$now" || fail_case "$1: on-disk config/transaction state changed"
+}
 assert_no_mutations() { [[ ! -s "$FAKE_LOG" ]] || fail_case "$1: unexpected mutations: $(tr '\n' ' ' <"$FAKE_LOG")"; }
 
 # --- stateful command-boundary fake -----------------------------------------
@@ -804,10 +812,12 @@ for spec in FAKE_VGS_RC=7 FAKE_VGS_MALFORMED=1 FAKE_LVS_RC=9 FAKE_LVS_MALFORMED=
   reset_fake; fresh_config
   assert_rc "inspection setup $spec" "$(run_execute fresh)" 0
   snapshot_state "$WORK/.snap-inspect"
+  snapshot_config_state "$WORK/.snap-config-inspect"
   : >"$FAKE_LOG"
   assert_rc "failed resume inspection $spec" "$( ( export "$spec"; run_execute interrupted ) )" 2
   assert_no_mutations "failed resume inspection $spec"
   assert_state_preserved "failed resume inspection $spec" "$WORK/.snap-inspect"
+  assert_config_state_preserved "failed resume inspection $spec" "$WORK/.snap-config-inspect"
 done
 
 # Duplicate rows are ambiguous, never empty.
@@ -1022,9 +1032,11 @@ for uuid_file in pv-uuid vg-uuid lv-uuid; do
   : >"$FAKE_LOG"
   printf '%s\n' "$alt_live_uuid" >"$FAKE_STATE/$uuid_file"
   snapshot_state "$WORK/.snap-live-$uuid_file"
+  snapshot_config_state "$WORK/.snap-config-live-$uuid_file"
   assert_rc "live $uuid_file mismatch resume" "$(run_execute interrupted)" 2
   assert_no_mutations "live $uuid_file mismatch resume"
   assert_state_preserved "live $uuid_file mismatch resume" "$WORK/.snap-live-$uuid_file"
+  assert_config_state_preserved "live $uuid_file mismatch resume" "$WORK/.snap-config-live-$uuid_file"
 done
 
 # Durable transaction UUID fields for VG and thin pool are likewise bound to
@@ -1036,9 +1048,11 @@ for field in vg_uuid pool_uuid; do
   : >"$FAKE_LOG"
   sed -i "s/^${field}=.*/${field}=$alt_tx_uuid/" "$(tx_file)"
   snapshot_state "$WORK/.snap-rec-$field"
+  snapshot_config_state "$WORK/.snap-config-rec-$field"
   assert_rc "record $field mismatch resume" "$(run_execute interrupted)" 2
   assert_no_mutations "record $field mismatch resume"
   assert_state_preserved "record $field mismatch resume" "$WORK/.snap-rec-$field"
+  assert_config_state_preserved "record $field mismatch resume" "$WORK/.snap-config-rec-$field"
 done
 
 reset_fake; fresh_config
@@ -1127,10 +1141,12 @@ reset_fake; fresh_config
 assert_rc "own busy setup" "$(run_execute fresh)" 0
 : >"$FAKE_LOG"
 o3k_storage_transaction_lock_acquire "$lock_path" existing || fail_case "own busy acquire"
+snapshot_config_state "$WORK/.snap-config-busy"
 assert_rc "busy transaction own" "$( ( unset O3K_STORAGE_LOCK_IN O3K_STORAGE_LOCK_OUT O3K_STORAGE_LOCK_PID; run_own ) )" 3
 assert_rc "busy apply scope tags" "$( ( unset O3K_STORAGE_LOCK_IN O3K_STORAGE_LOCK_OUT O3K_STORAGE_LOCK_PID; run_apply_scope_tags ) )" 3
 o3k_storage_transaction_release
 assert_no_mutations "busy ownership helpers"
+assert_config_state_preserved "busy ownership helpers" "$WORK/.snap-config-busy"
 
 # --- §4.7 transaction directory type, mode, parent chain, and root posture ---
 
