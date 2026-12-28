@@ -78,8 +78,12 @@ try:
 except ValueError:
     labels = host.split(".")
     label_re = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
-    if len(host) > 253 or not all(label_re.fullmatch(label) for label in labels):
-        fail("host must be a valid IPv4/IPv6 address or DNS name without empty labels")
+    hex_or_dec = r"(?:0[xX][0-9A-Fa-f]*|[0-9]+)"
+    ipv4_lookalike = re.fullmatch(rf"{hex_or_dec}(?:\.{hex_or_dec})*", host) is not None
+    has_hex_label = any(l.lower().startswith("0x") for l in labels)
+    if len(host) > 253 or not all(label_re.fullmatch(label) for label in labels) \
+        or ipv4_lookalike or has_hex_label or not re.search(r"[A-Za-z]", labels[-1]):
+        fail("host must be a DNS name (non-numeric TLD, no hex/octal IPv4 lookalikes) or canonical IP literal")
 if require_port:
     tail = netloc.rsplit(":", 1)[-1]
     if ":" not in netloc or not tail.isascii() or not tail.isdigit():
@@ -303,6 +307,24 @@ o3k_rc_check_consistency() {
   return 0
 }
 
+# True only when the fsync-persisted client stdout JSON from a completed
+# enroll-remote exit-0 run is a safe regular file with a grant_id and a
+# non-pending state. Local key/cert/CSR files alone never satisfy this check.
+o3k_rc_valid_client_result() {
+  local path="$1"
+  [[ -f "$path" && ! -L "$path" ]] || return 1
+  python3 - "$path" <<'PY' >/dev/null 2>&1
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    raise SystemExit(1)
+ok = isinstance(data.get("grant_id"), str) and bool(data["grant_id"]) \
+    and data.get("state") not in ("pending", "unknown", "provider_pending")
+raise SystemExit(0 if ok else 1)
+PY
+}
+
 o3k_rc_preflight() {
   local config_dir="$1" data_dir="$2" endpoint="$3" control_ep="$4" control_ca_file="$5" server_name="$6" agent_id="$7" ca_file="$8" token_file="$9" requested_epoch="${10}" expected_uid="${11:-0}"
   local state_dir="$data_dir/remote-enrollment"
@@ -356,22 +378,21 @@ PY
     O3K_RC_ALREADY_DONE=0
   fi
   if [[ "$O3K_RC_ALREADY_DONE" != 1 ]]; then
+    local durable_proof=0
+    if o3k_rc_valid_client_result "$state_dir/last-client-result.json"; then durable_proof=1; fi
     if [[ -n "$token_file" && ( -e "$token_file" || -L "$token_file" ) ]]; then
       o3k_rc_validate_token_file "$token_file" "$expected_uid" || return 2
       O3K_RC_RECOVER_ONLY=0
+    elif [[ "$durable_proof" == 1 ]]; then
+      # Tokenless recovery is permitted ONLY on durable exit-0 client proof
+      # persisted before interpretation. Local cert/key alone is NEVER proof.
+      O3K_RC_RECOVER_ONLY=1
+    elif [[ -n "$token_file" ]]; then
+      o3k_rc_fail "enrollment token file does not exist and durable join completion is unproven; re-present the original operator credential via a fresh mode-0600 token file (existing key/CSR/epoch preserved)"
+      return 2
     else
-      # Credential was erased by the canonical client after 2xx join, or a
-      # crash left no token; allow recovery path only when bound evidence exists.
-      local work="$state_dir/identity"
-      if [[ ( -f "$state_dir/last-client-result.json" && ! -L "$state_dir/last-client-result.json" ) \
-        || ( -f "$work/enrollment-key.pem" && ! -L "$work/enrollment-key.pem" \
-          && -f "$work/enrollment-cert.pem" && ! -L "$work/enrollment-cert.pem" \
-          && -f "$work/enrollment-request.pem" && ! -L "$work/enrollment-request.pem" ) ]]; then
-        O3K_RC_RECOVER_ONLY=1
-      else
-        o3k_rc_fail "--enrollment-token-file is required before remote join completes (and no recoverable bound identity exists)"
-        return 2
-      fi
+      o3k_rc_fail "remote join completion is unproven (local certificate files alone are not join proof); re-present the original operator credential via a fresh mode-0600 --enrollment-token-file (existing key/CSR/epoch preserved)"
+      return 2
     fi
   fi
   return 0
@@ -514,16 +535,15 @@ o3k_rc_enroll() {
   }
   chmod 0700 "$state_dir" "$work_dir"
   if [[ "$O3K_RC_RECOVER_ONLY" == 1 ]]; then
-    # Token already erased after 2xx join (or crash in the erase/stdout window).
-    # Never re-run init without a bearer credential and never invent a token.
+    # Reached ONLY when last-client-result.json proved a durable exit-0 client
+    # run (which erased the token after HTTP 2xx join). Cross-check local
+    # identity consistency on top of that proof; never treat identity alone
+    # as completion and never invent a token or re-run init unauthenticated.
     o3k_rc_verify_local_identity "$work_dir" "$agent_id" "$epoch" || return 2
-    local recovery_tag=verified-local-identity-after-erased-credential src_json=-
-    if [[ -f "$state_dir/last-client-result.json" && ! -L "$state_dir/last-client-result.json" ]]; then
-      src_json="$state_dir/last-client-result.json"
-      recovery_tag=client-result-after-erased-credential
-    fi
-    if ! o3k_rc_write_result "$state_dir" "$src_json" "$recovery_tag" "$agent_id" "$epoch" "$endpoint" "$ca_sha" "$control_ep" "$control_ca_sha" "$server_name" "$O3K_RC_CERT_SHA256"; then
-      o3k_rc_fail "recovery completion record could not be verified; bound identity files are preserved"
+    if ! o3k_rc_write_result "$state_dir" "$state_dir/last-client-result.json" \
+        client-result-after-erased-credential "$agent_id" "$epoch" "$endpoint" "$ca_sha" \
+        "$control_ep" "$control_ca_sha" "$server_name" "$O3K_RC_CERT_SHA256"; then
+      o3k_rc_fail "durable client result did not match local identity; completion remains unproven and identity files are preserved"
       return 1
     fi
     rm -f -- "$state_dir/last-error.log"

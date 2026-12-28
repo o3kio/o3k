@@ -218,13 +218,18 @@ for bad_ep in "http://controller.example.test:9443" "controller.example.test:944
   "https://-bad.example.com:9443" "https://bad-.example.com:9443" "https://exa mple.com:9443" \
   "https://[::gg]:9443" "https://[::1]:9443/" "https://controller.example.test:9443/path" \
   "https://controller.example.test:9443?q=1" "https://controller.example.test:9443#frag" \
-  "https://controller.example.test:9443:" "https://controller.example.test:0" "https://controller.example.test:70000"; do
+  "https://controller.example.test:9443:" "https://controller.example.test:0" "https://controller.example.test:70000" \
+  "https://999.1.1.1:9443" "https://0x7f000001:9443" "https://0x7f.1:9443" "https://123:9443" "https://example.123:9443"; do
   expect_fail "bootstrap endpoint $bad_ep rejected" "" o3k_rc_validate_endpoint "$bad_ep"
 done
 o3k_rc_validate_endpoint "$ENDPOINT"
+o3k_rc_validate_endpoint "https://controller.example.com:9443"
+o3k_rc_validate_endpoint "https://host1:9443"
 o3k_rc_validate_endpoint "https://[2001:db8::10]:9443"
 for bad_cep in "https://controller.example.test" "https://controller.example.test:50051/" \
-  "https://u@controller.example.test:50051" "https://example.com.:50051" "http://h:50051" "https://h:0"; do
+  "https://u@controller.example.test:50051" "https://example.com.:50051" "http://h:50051" "https://h:0" \
+  "https://999.1.1.1:50051" "https://0x7f000001:50051" "https://0x7f.1:50051" "https://123:50051" \
+  "https://0x7f.0x7f:50051" "https://host.123:50051"; do
   expect_fail "control endpoint $bad_cep rejected" "" o3k_rc_validate_control_endpoint "$bad_cep"
 done
 o3k_rc_validate_control_endpoint "$CONTROL_EP"
@@ -297,6 +302,15 @@ sha256sum "$out_dir/enrollment-request.pem" | awk '{print $1}' >>"$MOCK_STATE/cs
 mode="$(cat "$MOCK_STATE/mode")"
 if [[ "$mode" == fail-first && "$count" == 1 ]]; then
   echo "simulated lost join response (canary diagnostic)" >&2
+  exit 1
+fi
+if [[ "$mode" == cert-then-fail && "$count" == 1 ]]; then
+  openssl x509 -req -in "$out_dir/enrollment-request.pem" \
+    -CA "$MOCK_FIXTURE_CA" -CAkey "$MOCK_FIXTURE_KEY" -CAserial "$MOCK_STATE/ca.srl" -CAcreateserial \
+    -days 1 -sha256 -out "$out_dir/enrollment-cert.pem" \
+    -extfile <(printf 'subjectAltName=URI:urn:o3k:compute:agent:%s,URI:urn:o3k:compute:epoch:%s\n' "$agent_id" "$agent_epoch") >/dev/null 2>&1
+  chmod 0644 "$out_dir/enrollment-cert.pem"
+  echo "simulated network loss during mTLS join after certificate issue" >&2
   exit 1
 fi
 if [[ "$mode" == pending-first && "$count" == 1 ]]; then
@@ -406,42 +420,99 @@ rc_enroll_dir "$DA" "" >/dev/null
 [[ "$(cat "$DA/mock/calls")" == "$calls_a" ]] || { echo "FAIL: window (a) recovery re-ran client" >&2; exit 1; }
 pass "M5 window (a): token erased + last-client-result.json persisted recovers exact provider/grant IDs without token or client re-run"
 
-# 3e. M5 fault window (b): crash in erase->stdout/persist window leaving ONLY
-# identity files + params (no token, no last-client-result.json, no result.json).
-DB="$WORK/fault-window-b"
+# 3e. Required (a): token ABSENT + valid key/cert/CSR but NO durable exit-0
+# last-client-result.json -> NEVER completed. This is exactly the dangerous
+# state after remote_enrollment_cli writes enrollment-cert.pem BEFORE join.
+DB="$WORK/no-false-completed"
 init_case ok "$DB"
 rc_enroll_dir "$DB" "$DB/token" >/dev/null
 st="$DB/data/remote-enrollment"
 rm -f -- "$st/result.json" "$st/last-client-result.json"
-[[ ! -e "$DB/token" && ! -e "$st/last-client-result.json" && -f "$st/identity/enrollment-cert.pem" ]] || { echo "FAIL: setup for window (b) wrong" >&2; exit 1; }
+# Remove token to represent post-join/lost-token operator state without client exit-0 proof.
+rm -f -- "$DB/token"
+key_before="$(sha256sum "$st/identity/enrollment-key.pem")"
+cert_before="$(sha256sum "$st/identity/enrollment-cert.pem")"
+csr_before="$(sha256sum "$st/identity/enrollment-request.pem")"
 calls_b="$(cat "$DB/mock/calls")"
-rc_enroll_dir "$DB" "" >/dev/null
-[[ "$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["provider_id"], r["recovery"])' "$st/result.json")" == "None verified-local-identity-after-erased-credential" ]] || {
-  echo "FAIL: window (b) must record null provider_id (never fabricated) with explicit recovery tag" >&2; exit 1;
+err_a="$(rc_enroll_dir "$DB" "" 2>&1)" && { echo "FAIL: bare identity + absent token falsely completed" >&2; exit 1; }
+[[ "$err_a" == *"unproven"* && "$err_a" == *"fresh mode-0600"* ]] || { echo "FAIL: bare identity refusal lacks explicit credential guidance: $err_a" >&2; exit 1; }
+[[ ! -e "$st/result.json" ]] || { echo "FAIL: result.json written without join proof" >&2; exit 1; }
+[[ "$(sha256sum "$st/identity/enrollment-key.pem")" == "$key_before" \
+  && "$(sha256sum "$st/identity/enrollment-cert.pem")" == "$cert_before" \
+  && "$(sha256sum "$st/identity/enrollment-request.pem")" == "$csr_before" ]] || {
+  echo "FAIL: non-destructive refusal mutated key/CSR/cert" >&2; exit 1;
 }
-[[ "$(cat "$DB/mock/calls")" == "$calls_b" ]] || { echo "FAIL: window (b) recovery invoked client without credential" >&2; exit 1; }
-# Subsequent completed retry converges idempotently.
-rc_enroll_dir "$DB" "$DB/token-still-absent" >/dev/null
-pass "M5 window (b): identity-only recovery verifies key/cert/CSR/validity/SANs, records null provider_id (never fabricated), and converges"
+[[ "$(cat "$DB/mock/calls")" == "$calls_b" ]] || { echo "FAIL: tokenless bare-identity path invoked client" >&2; exit 1; }
+pass "round-3 (a): bare key/cert/CSR + absent token + no client exit-0 proof never writes completed and preserves identity"
 
-# 3f. Non-matching identity (swapped cert) with missing token fails closed and non-destructively.
-DC="$WORK/fault-corrupt"
-init_case ok "$DC"
-rc_enroll_dir "$DC" "$DC/token" >/dev/null
-st="$DC/data/remote-enrollment"
-rm -f -- "$st/result.json" "$st/last-client-result.json"
-openssl req -x509 -newkey rsa:2048 -nodes -keyout "$DC/other.key" -out "$DC/other.pem" -days 1 -subj "/CN=other" >/dev/null 2>&1
-cp "$DC/other.pem" "$st/identity/enrollment-cert.pem"
-before_sha="$(sha256sum "$st/identity/enrollment-cert.pem")"
-expect_fail "mismatched cert/key recovery fails closed" "do not correspond" rc_enroll_dir "$DC" ""
-[[ ! -e "$st/result.json" && -f "$st/identity/enrollment-key.pem" ]] || { echo "FAIL: failed recovery deleted or fabricated state" >&2; exit 1; }
-[[ "$(sha256sum "$st/identity/enrollment-cert.pem")" == "$before_sha" ]] || { echo "FAIL: failed recovery mutated identity files" >&2; exit 1; }
-# Fresh missing token with NO durable identity or client output fails closed requiring token.
+# 3f. Required (b): EXPLICIT nonexistent --enrollment-token-file path + bare
+# identity -> nonzero refusal (token path only accepted as missing on
+# already-proven durable join completion / durable exit-0 client result).
+err_b="$(rc_enroll_dir "$DB" "$DB/explicit-nonexistent-token" 2>&1)" && { echo "FAIL: explicit nonexistent token path accepted" >&2; exit 1; }
+[[ "$err_b" == *"enrollment token file does not exist and durable join completion is unproven"* ]] || {
+  echo "FAIL: explicit missing token refusal message unclear: $err_b" >&2; exit 1;
+}
+[[ ! -e "$st/result.json" && "$(cat "$DB/mock/calls")" == "$calls_b" ]] || { echo "FAIL: case (b) wrote state or called client" >&2; exit 1; }
+
+# Exact reviewer reproduction: cert issued (enrollment-cert.pem written by
+# client), network-fail during mTLS join -> wrapper exits nonzero and writes
+# NO result.json / NO last-client-result.json; token file lost/removed by
+# operator or explicit nonexistent path must NOT produce completed. Then a
+# FRESH mode-0600 token file re-presented by the operator resumes with the
+# SAME key/CSR/epoch and server replay converges.
+DR="$WORK/repro-issue-then-netfail"
+init_case cert-then-fail "$DR"
+expect_fail "attempt-1 post-issue join network failure" "" rc_enroll_dir "$DR" "$DR/token"
+st="$DR/data/remote-enrollment"
+[[ -f "$st/identity/enrollment-cert.pem" && ! -e "$st/result.json" && ! -e "$st/last-client-result.json" ]] || {
+  echo "FAIL: post-issue pre-join failure setup wrong" >&2; exit 1;
+}
+rm -f -- "$DR/token"
+expect_fail "post-issue network-fail + absent token never completes" "unproven" rc_enroll_dir "$DR" ""
+expect_fail "post-issue network-fail + nonexistent token path never completes" "does not exist" rc_enroll_dir "$DR" "$DR/missing"
+[[ ! -e "$st/result.json" ]] || { echo "FAIL: unproven join marked completed in reviewer repro" >&2; exit 1; }
+# Operator obtains a fresh credential for the SAME host enrollment into a new 0600 file.
+printf '%s\n' "$TOKEN_SECRET" >"$DR/fresh-token"
+chmod 0600 "$DR/fresh-token"
+rc_enroll_dir "$DR" "$DR/fresh-token" >/dev/null
+[[ -f "$st/result.json" && ! -e "$DR/fresh-token" ]] || { echo "FAIL: fresh credential did not converge" >&2; exit 1; }
+[[ "$(uniq "$DR/mock/epochs" | wc -l)" -eq 1 ]] || { echo "FAIL: resumed enrollment changed epoch" >&2; exit 1; }
+[[ "$(uniq "$DR/mock/csr-sha256s" | wc -l)" -eq 1 ]] || { echo "FAIL: resumed enrollment changed CSR" >&2; exit 1; }
+pass "round-3 reviewer repro: issued-but-unjoined cert never completes; fresh credential resumes identical epoch/CSR to completed join"
+
+# Required (c): token ABSENT (or explicitly nonexistent path) + valid
+# fsync-persisted last-client-result.json + matching identity -> tokenless
+# recovery succeeds using durable exit-0 proof (also covered by window (a)).
+cc_calls_before="$(cat "$DA/mock/calls")"
+rm -f -- "$DA/data/remote-enrollment/result.json"
+rc_enroll_dir "$DA" "$DA/nonexistent-after-erase" >/dev/null
+[[ -f "$DA/data/remote-enrollment/result.json" ]] || { echo "FAIL: explicit nonexistent token + valid client exit-0 proof did not recover" >&2; exit 1; }
+[[ "$(cat "$DA/mock/calls")" == "$cc_calls_before" ]] || { echo "FAIL: valid tokenless recovery re-ran client" >&2; exit 1; }
+pass "round-3 (c): token absent or nonexistent path + valid durable last-client-result.json recovers successfully"
+
+# Cross-check negative: durable exit-0 last-client-result.json exists but
+# local identity was substituted/corrupted -> cross-check fails closed without
+# rewriting completion and without mutating identity.
+DD="$WORK/recovery-crosscheck-mismatch"
+init_case ok "$DD"
+rc_enroll_dir "$DD" "$DD/token" >/dev/null
+st="$DD/data/remote-enrollment"
+rm -f -- "$st/result.json"
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$DD/other.key" -out "$DD/other.pem" -days 1 -subj "/CN=other" >/dev/null 2>&1
+cp "$DD/other.pem" "$st/identity/enrollment-cert.pem"
+expect_fail "tokenless recovery rejects mismatched local cert vs client result" "do not correspond" rc_enroll_dir "$DD" ""
+[[ ! -e "$st/result.json" ]] || { echo "FAIL: mismatched cross-check wrote completed result.json" >&2; exit 1; }
+if grep -R -Fq 'verified-local-identity-after-erased-credential' "$ROOT_DIR/packaging" "$st"; then
+  echo "FAIL: misleading identity-only recovery label still exists" >&2; exit 1
+fi
+pass "tokenless recovery cross-checks identity against durable client proof and never emits identity-only label"
+
+# Fresh missing token with NO durable identity or client output fails closed.
 DN="$WORK/fault-no-evidence"
 mkdir -p "$DN/cfg" "$DN/data"
-expect_fail "missing token with no recoverable evidence rejected" "--enrollment-token-file is required" \
+expect_fail "missing token with no recoverable evidence rejected" "unproven" \
   rc_enroll_dir "$DN" "$DN/missing-token"
-pass "unrecoverable/corrupt missing-token states fail closed non-destructively without instructing identity deletion"
+pass "fresh missing-token state without proof fails closed with credential re-presentation guidance"
 
 # ── 4. H5 runtime directories & polkit rule (both non-root/mock and source-checked root modes) ──
 RT_DATA="$WORK/rt-data"
@@ -553,6 +624,101 @@ for required in 'O3K_COMPUTE_CONTROL_ENDPOINT=%q' 'O3K_COMPUTE_SERVER_NAME=%q' '
 done
 grep -Fq '"O3K_COMPUTE_CONTROL_ENDPOINT=$CONTROLLER_ENDPOINT"' "$ROOT_DIR/packaging/install.sh"
 pass "C2/C3 compute branch wires gRPC control CA/endpoint/server-name separately and touches no controller-local trust"
+
+# ── 8. REGRESSION (round 3 item 1 class): execute REAL staged install.sh past
+# preflight THROUGH enrollment/publish/service-decision boundary and exit 0.
+# Catches unbound variables like `--memory-mb "$memory_mb"` under `set -u`.
+STAGE="$WORK/full-stage"
+mkdir -p "$STAGE/packaging" "$STAGE/scripts" "$STAGE/bin"
+for f in install.sh remote-compute-enrollment.sh installer-transaction.sh ea-storage-admission.sh \
+  config-env.sh reset.sh uninstall.sh diagnose.sh bootstrap-certs.sh bootstrap-testlab.sh \
+  o3kd.service o3k-compute.service 50-o3k-libvirt.rules backup-trust.example.json; do
+  cp "$ROOT_DIR/packaging/$f" "$STAGE/packaging/$f"
+done
+# Stub only preflight.sh (KVM/libvirt host gate) in the staged tree; install.sh and all helpers are real.
+printf '#!/usr/bin/env bash\nexit 0\n' >"$STAGE/packaging/preflight.sh"
+chmod 0755 "$STAGE/packaging/preflight.sh"
+cp "$ROOT_DIR/scripts/generate-passwords.sh" "$STAGE/scripts/generate-passwords.sh"
+chmod 0755 "$STAGE/scripts/generate-passwords.sh"
+for b in o3kd-stub o3k-compute-stub; do
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$STAGE/bin/$b"
+  chmod 0755 "$STAGE/bin/$b"
+done
+# Test-only fixture CA files must be readable by the unprivileged sandbox uid.
+chmod 0644 "$WORK/ca.key" "$WORK/ca-src.pem"
+FULL_RUN="$WORK/full-run"
+mkdir -p "$FULL_RUN"
+chmod 0711 "$WORK"
+install -m 0444 "$WORK/ca-src.pem" "$FULL_RUN/bootstrap-ca.pem"
+install -m 0644 "$WORK/grpc-ca-src.pem" "$FULL_RUN/control-ca.pem"
+printf '%s\n' "$TOKEN_SECRET" >"$FULL_RUN/token"
+chmod 0600 "$FULL_RUN/token"
+FULL_MOCK_STATE="$FULL_RUN/mock-state"
+mkdir -p "$FULL_MOCK_STATE"
+printf 'ok' >"$FULL_MOCK_STATE/mode"
+chmod -R a+rwX "$FULL_MOCK_STATE"
+
+MOCK_SYSTEMCTL_DIR="$WORK/mock-systemctl-bin"
+mkdir -p "$MOCK_SYSTEMCTL_DIR"
+cat >"$MOCK_SYSTEMCTL_DIR/systemctl" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${SYSTEMCTL_LOG_FILE:-/dev/null}"
+exit 0
+SH
+chmod 0755 "$MOCK_SYSTEMCTL_DIR/systemctl"
+
+run_full_installer() {
+  local args=(
+    "$STAGE/packaging/install.sh"
+    --role compute --profile libvirt --noninteractive
+    --prefix "$FULL_RUN/prefix" --data-dir "$FULL_RUN/data"
+    --config-dir "$FULL_RUN/config" --log-dir "$FULL_RUN/log"
+    --binary "$STAGE/bin/o3kd-stub" --compute-binary "$STAGE/bin/o3k-compute-stub"
+    --o3k-binary "$MOCK_BIN"
+    --agent-id compute-full --agent-epoch epoch-full-1
+    --controller-endpoint "$ENDPOINT" --controller-ca "$FULL_RUN/bootstrap-ca.pem"
+    --compute-control-endpoint "$CONTROL_EP" --compute-control-ca "$FULL_RUN/control-ca.pem"
+    --compute-server-name "$SERVER_NAME" --enrollment-token-file "$FULL_RUN/token"
+  )
+  local envs=(
+    "MOCK_STATE=$FULL_MOCK_STATE" "MOCK_FIXTURE_CA=$MOCK_FIXTURE_CA"
+    "MOCK_FIXTURE_KEY=$MOCK_FIXTURE_KEY" "PATH=$MOCK_SYSTEMCTL_DIR:$PATH"
+    "SYSTEMCTL_LOG_FILE=$FULL_RUN/systemctl.log"
+  )
+  if [[ $EUID -eq 0 ]]; then
+    # Run the non-root custom-path install as unprivileged nobody so no host
+    # users/chown/systemd/polkit paths are touched; chown fixture tree to nobody.
+    chown -R 65534:65534 "$FULL_RUN" "$STAGE"
+    chmod 0755 "$STAGE" "$STAGE/packaging" "$STAGE/scripts"
+    setpriv --reuid=65534 --regid=65534 --clear-groups env "${envs[@]}" bash -u "${args[@]}"
+  else
+    env "${envs[@]}" bash -u "${args[@]}"
+  fi
+}
+full_out="$(run_full_installer 2>&1)" || {
+  echo "FAIL: real staged install.sh --role compute did not exit 0:" >&2
+  printf '%s\n' "$full_out" >&2
+  exit 1
+}
+FC="$FULL_RUN/config"
+FD="$FULL_RUN/data"
+grep -Fq "O3K_COMPUTE_CONTROL_ENDPOINT=$CONTROL_EP" "$FC/o3k-compute.env" || { echo "FAIL: env missing O3K_COMPUTE_CONTROL_ENDPOINT" >&2; exit 1; }
+grep -Fq "O3K_COMPUTE_SERVER_NAME=$SERVER_NAME" "$FC/o3k-compute.env" || { echo "FAIL: env missing O3K_COMPUTE_SERVER_NAME" >&2; exit 1; }
+cmp -s "$FC/tls/ca.pem" "$FULL_RUN/control-ca.pem" || { echo "FAIL: tls/ca.pem is not byte-identical to --compute-control-ca" >&2; exit 1; }
+if cmp -s "$FC/tls/ca.pem" "$FULL_RUN/bootstrap-ca.pem"; then
+  echo "FAIL: tls/ca.pem wrongly equals --controller-ca bootstrap CA" >&2
+  exit 1
+fi
+o3k_verify_config_ledger "$FC" || { echo "FAIL: full install config ledger failed verification" >&2; exit 1; }
+[[ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$FD/remote-enrollment/result.json")" == completed ]] || {
+  echo "FAIL: full install result.json state is not completed" >&2; exit 1;
+}
+[[ "$(cat "$FD/compute/agent-id")" == compute-full ]] || { echo "FAIL: COMPUTE_DATA_DIR/agent-id mismatch" >&2; exit 1; }
+if [[ -s "$FULL_RUN/systemctl.log" ]] && grep -Eq 'o3kd\.service|enrollment-issuer' "$FULL_RUN/systemctl.log"; then
+  echo "FAIL: full compute install touched o3kd or issuer services" >&2
+  exit 1
+fi
+pass "round-3 regression: real staged install.sh --role compute under bash -u exits 0 through enrollment/publish with correct CA, env, and ledger"
 
 bash -n "$ROOT_DIR/packaging/install.sh"
 bash -n "$ROOT_DIR/packaging/remote-compute-enrollment.sh"

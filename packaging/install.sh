@@ -241,10 +241,10 @@ source "$ROOT_DIR/packaging/installer-transaction.sh"
 source "$ROOT_DIR/packaging/remote-compute-enrollment.sh"
 if [[ "$ROLE" == compute ]]; then
   # Fail closed on admission before preflight, account creation, or payload
-  # publication. A remote compute host never uses controller-local trust or
-  # accepts a bearer credential outside a root-owned mode-0600 file.
-  if [[ $EUID -ne 0 ]]; then
-    echo "compute role requires root ownership for its mode-0600 enrollment credential" >&2
+  # publication. System installs require root-owned 0600 credentials; non-root
+  # custom-path installs (never SYSTEM_INSTALL) require invoking-user 0600.
+  if [[ $EUID -ne 0 && "$SYSTEM_INSTALL" == 1 ]]; then
+    echo "system compute role requires root ownership for its mode-0600 enrollment credential" >&2
     exit 2
   fi
   if [[ "$CONTROLLER_ENDPOINT_EXPLICIT" != 1 ]]; then
@@ -258,7 +258,7 @@ if [[ "$ROLE" == compute ]]; then
   fi
   if ! o3k_rc_preflight "$CONFIG_DIR" "$DATA_DIR" "$CONTROLLER_ENDPOINT" \
       "$COMPUTE_CONTROL_ENDPOINT" "$COMPUTE_CONTROL_CA" "$COMPUTE_SERVER_NAME" \
-      "$AGENT_ID" "$CONTROLLER_CA" "$ENROLLMENT_TOKEN_FILE" "$AGENT_EPOCH" 0; then
+      "$AGENT_ID" "$CONTROLLER_CA" "$ENROLLMENT_TOKEN_FILE" "$AGENT_EPOCH" "$([[ $EUID -eq 0 ]] && echo 0 || echo "$EUID")"; then
     exit 2
   fi
 fi
@@ -1174,9 +1174,9 @@ if [[ "$ROLE" == compute ]]; then
       --token-file "$ENROLLMENT_TOKEN_FILE" \
       --agent-id "$AGENT_ID" \
       --agent-epoch "$AGENT_EPOCH" \
-      --expected-uid 0 \
+      --expected-uid "$([[ $EUID -eq 0 ]] && echo 0 || echo "$EUID")" \
       --vcpus "$compute_vcpus" \
-      --memory-mb "$memory_mb" \
+      --memory-mb "$compute_memory_mb" \
       --disk-gb "$compute_disk_gb"; then
     echo "remote compute join did not complete; re-run with the same enrollment bindings to resume or recover" >&2
     exit 1
@@ -1207,6 +1207,8 @@ if [[ "$ROLE" == compute ]]; then
   if [[ $EUID -eq 0 ]]; then
     chown root:o3k-compute "$TLS_DIR/agent-key.pem"
     install -m 0640 -o o3k-compute -g o3k-compute "$TLS_DIR/agent-id" "$COMPUTE_DATA_DIR/agent-id"
+  else
+    install -m 0640 "$TLS_DIR/agent-id" "$COMPUTE_DATA_DIR/agent-id"
   fi
   umask 077
   {
@@ -1228,7 +1230,7 @@ if [[ "$ROLE" == compute ]]; then
   o3k_rc_prepare_runtime "$DATA_DIR" "$runtime_owner_mode" || exit 2
   o3k_rc_write_compute_ledger "$CONFIG_DIR" || { echo "cannot record compute configuration ledger" >&2; exit 2; }
   o3k_verify_config_ledger "$CONFIG_DIR" || { echo "compute configuration ledger verification failed" >&2; exit 2; }
-  if [[ $EUID -eq 0 ]]; then
+  if [[ $EUID -eq 0 && "$SYSTEM_INSTALL" == 1 ]]; then
     o3k_rc_install_polkit_rule "$ROOT_DIR/packaging/50-o3k-libvirt.rules" \
       /etc/polkit-1/rules.d/50-o3k-libvirt.rules || { echo "cannot install libvirt polkit rule" >&2; exit 2; }
     systemctl reload polkitd 2>/dev/null || systemctl reload polkit 2>/dev/null || true
