@@ -211,4 +211,68 @@ fi
 [[ -f "$unknown_tx/config/storage/.transaction/unknown-entry" ]]
 [[ -d "$unknown_tx/config/storage/.transaction" ]]
 
+run_purge_case() { # base log
+  bash "$ROOT/packaging/uninstall.sh" --purge --yes \
+    --prefix "$1/prefix" --data-dir "$1/data" \
+    --config-dir "$1/config" --log-dir "$1/log" >"$2" 2>&1
+}
+
+# A .o3k-owned marker copied from another directory names the wrong path and
+# must fail the exact path= check before any state root is removed.
+copied_marker="$WORK/copied-marker"
+make_install copied-marker
+printf 'o3k-owned-v1 path=%s\n' "$WORK/copied-marker-source/data" >"$copied_marker/data/.o3k-owned"
+marker_before="$(cat "$copied_marker/data/.o3k-owned")"
+if run_purge_case "$copied_marker" "$WORK/copied-marker.out"; then
+  echo 'purge accepted a copied .o3k-owned marker' >&2
+  exit 1
+fi
+grep -Fq "refusing purge of unowned path: $copied_marker/data" "$WORK/copied-marker.out"
+[[ "$(cat "$copied_marker/data/.o3k-owned")" == "$marker_before" && -d "$copied_marker/data" ]]
+
+# A corrupt .o3k-owned marker is equally non-authoritative and preserved.
+corrupt_marker="$WORK/corrupt-marker"
+make_install corrupt-marker
+printf 'o3k-owned-v1 path=\ncorrupt\n' >"$corrupt_marker/data/.o3k-owned"
+if run_purge_case "$corrupt_marker" "$WORK/corrupt-marker.out"; then
+  echo 'purge accepted a corrupt .o3k-owned marker' >&2
+  exit 1
+fi
+grep -Fq "refusing purge of unowned path: $corrupt_marker/data" "$WORK/corrupt-marker.out"
+grep -Fqx 'corrupt' "$corrupt_marker/data/.o3k-owned"
+
+# Foreign PostgreSQL or LVM state placed under a data root has no independent
+# installer ledger: purge must refuse and stop before touching config identity.
+foreign_data="$WORK/foreign-data"
+make_install foreign-data
+prepare_config "$foreign_data"
+mkdir -p "$foreign_data/data/postgresql/16/main" "$foreign_data/data/lvm-foreign"
+printf 'pg-foreign-sentinel\n' >"$foreign_data/data/postgresql/16/main/PG_VERSION"
+printf 'lvm-foreign-sentinel\n' >"$foreign_data/data/lvm-foreign/pv-foreign"
+identity_before="$(sha256sum "$foreign_data/config/installation-identity.json")"
+if run_purge_case "$foreign_data" "$WORK/foreign-data.out"; then
+  echo 'purge accepted foreign PostgreSQL/LVM data state' >&2
+  exit 1
+fi
+grep -Fq "refusing purge of non-empty state root with unclassified entries: $foreign_data/data" "$WORK/foreign-data.out"
+grep -Fqx 'pg-foreign-sentinel' "$foreign_data/data/postgresql/16/main/PG_VERSION"
+grep -Fqx 'lvm-foreign-sentinel' "$foreign_data/data/lvm-foreign/pv-foreign"
+[[ "$(sha256sum "$foreign_data/config/installation-identity.json")" == "$identity_before" ]]
+
+# A copied or tampered installation identity whose bytes no longer match the
+# digest ledger is preserved and forces a non-zero purge result.
+foreign_identity="$WORK/foreign-identity"
+make_install foreign-identity
+prepare_config "$foreign_identity"
+printf '{"schema":"foreign-copied-installation"}\n' >"$foreign_identity/config/installation-identity.json"
+identity_copy_before="$(sha256sum "$foreign_identity/config/installation-identity.json")"
+if run_purge_case "$foreign_identity" "$WORK/foreign-identity.out"; then
+  echo 'purge accepted a tampered installation identity' >&2
+  exit 1
+fi
+grep -Fq "preserving unverified config file: $foreign_identity/config/installation-identity.json" "$WORK/foreign-identity.out"
+grep -Fq 'refusing purge while unverified configuration remains' "$WORK/foreign-identity.out"
+[[ "$(sha256sum "$foreign_identity/config/installation-identity.json")" == "$identity_copy_before" ]]
+[[ -f "$foreign_identity/config/.o3k-owned" && -f "$foreign_identity/config/.o3k-config-files" ]]
+
 echo 'EA storage purge safety: PASS'
