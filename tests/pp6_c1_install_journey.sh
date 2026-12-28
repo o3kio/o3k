@@ -232,6 +232,7 @@ cp "$ROOT_DIR/packaging/preflight.sh" "$GATE_BUNDLE/packaging/preflight.sh"
 cp "$ROOT_DIR/packaging/ea-storage-admission.sh" "$GATE_BUNDLE/packaging/ea-storage-admission.sh"
 cp "$ROOT_DIR/packaging/installer-transaction.sh" "$GATE_BUNDLE/packaging/installer-transaction.sh"
 cp "$ROOT_DIR/packaging/config-env.sh" "$GATE_BUNDLE/packaging/config-env.sh"
+cp "$ROOT_DIR/packaging/remote-compute-enrollment.sh" "$GATE_BUNDLE/packaging/remote-compute-enrollment.sh"
 cat >"$GATE_BUNDLE/manifest.json" <<'JSON'
 {"version":"v0.4.0-rc.5","profile_id":"o3k-demo-v1","source_commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","release_artifact_sha256":"1111111111111111111111111111111111111111111111111111111111111111","schema_version":"1","installation_policy_authority":{"key_id":"policy-key-1","ed25519_public_key":"2222222222222222222222222222222222222222222222222222222222222222"}}
 JSON
