@@ -14,6 +14,11 @@ classified as historical-only archive material.
   signing-mode decisions, and proposed amendment history referenced by ADR-0189
   and SPEC-0050. Its own status distinguishes historical proposal state from
   the later accepted technical contract.
+- [EA Phase 0 decision record — issue #1241](EA_PHASE0_DECISIONS_1241.md) —
+  owner-approved Phase 0 claim-boundary, 4-host supplemental lab, Horizon
+  witness, deferred-enhancement, and orchestration tracking decisions;
+  records no release acceptance or support status and is linked from the EA
+  roadmap traceability document.
 
 These records originated under `docs/pp/` and were temporarily placed under
 `docs/archive/pp/` during the initial documentation cleanup. They were moved

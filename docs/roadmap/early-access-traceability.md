@@ -118,6 +118,26 @@ v0.4.1 release artifact has completed §8.
 | 15. Diagnostics and docs | FAIL | NO | Retry10 `doctor` ran as `o3k` without installed endpoint configuration, defaulted to port 8080 instead of configured 18080, and could not read root-only admin credentials or access privileged libvirt/DHCP probes. `o3kd.env` also lacked the authorized-agent list. This historical retry10 development evidence remains historical for the pinned source only. The accepted 2026-12-13 installed-doctor database-profile handoff (`/etc/o3k/doctor-profile.json`, `o3k-doctor-profile-v1`) resolves the installed-doctor database-profile contract boundary within check 15 (implemented in PRs #1302/#1303/#1323); contract acceptance does not establish check-15 completion. Exact-candidate installed-doctor evidence remains NOT_RUN/absent, including positive/negative projection failure-path coverage. Online `o3k health --json` is a separate implemented read-only command; ADR-0192's online-health amendment is accepted for check 15 (owner acceptance 2026-12-24), but exact-candidate online-health evidence remains NOT_RUN/absent and does not establish check-15 completion. |
 | 16. Rebuild and data protection | NOT_RUN | NO | No tested clean rebuild and workload-data protection guidance bound to the candidate. |
 
+## Phase 0 owner decisions and supplemental records (#1241)
+
+Owner-approved Phase 0 decisions for #1241 are recorded in
+[`docs/decisions/EA_PHASE0_DECISIONS_1241.md`](../decisions/EA_PHASE0_DECISIONS_1241.md):
+bounded compatibility-claim wording (no full parity or "100% OpenStack
+compliant"), 4-host topology restricted to a supplemental test-lab target
+(#1426; no advertised 4-host claim within the 1–3 hypervisor EA envelope), the
+pinned unmodified Horizon witness as external release-adjacent evidence only
+(#1427; not a Cloud Kernel dependency, not a 17th §8 check, and SPEC-0052
+normative text unchanged), deferral of unmerged #1355/#1358 past EA, closed
+#433 (claim validation via `python3 scripts/validate-profile-state.py`), and
+ADR-0194 compute-role installer orchestration tracked in #1425.
+
+The supplemental 4-domain matrix template
+[`docs/decisions/supplemental-matrix-4domain-template.json`](../decisions/supplemental-matrix-4domain-template.json)
+(`supplemental: true`, `advertised_claim: false`) keeps candidate identity
+`PENDING` and every status `NOT_RUN`. It grants no PASS, closure, or support
+claim; SPEC-0052 §8 and `acceptance-matrix-rc2.json` remain authoritative for
+EA release acceptance.
+
 ## Adoption and follow-up milestones
 
 1. **EA blockers:** implementation, authenticated artifact, bounded SPEC-0052
