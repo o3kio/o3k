@@ -36,10 +36,14 @@ if bash "$ROOT_DIR/packaging/install.sh" --role compute --profile libvirt \
   --agent-id compute-a --controller-ca "$WORK_DIR/missing-ca.pem" \
   --prefix "$WORK_DIR/compute-prefix" --data-dir "$WORK_DIR/compute-data" \
   --config-dir "$WORK_DIR/compute-config" --log-dir "$WORK_DIR/compute-log"; then
-  echo "installer accepted unsupported compute role" >&2
+  echo "installer accepted compute role without a controller CA and enrollment token file" >&2
   exit 1
 fi
 [[ ! -e "$WORK_DIR/compute-prefix" && ! -e "$WORK_DIR/compute-data" && ! -e "$WORK_DIR/compute-config" ]]
+
+# Remote compute enrollment admission, secret hygiene, and idempotent retry
+# orchestration (issue #1425 / ADR-0194). Runs before cargo binary builds.
+bash "$ROOT_DIR/tests/remote-compute-installer.sh"
 
 # Reviewed remote-enrollment wiring is explicit and opt-in. Keep the guard
 # anchored to the production TLS/config entry points and all three canonical

@@ -48,26 +48,36 @@ installer_semantics:
       services: [o3kd]
       canonical_bootstrap: [init, join]
     compute:
-      status: unsupported-until-enrollment-transaction
-      services: []
-      requires: [libvirt, authenticated_remote_controller_endpoint, controller_ca, unique_agent_identity, authorized_client_certificate]
-      must_not_start: [o3kd, o3k-compute]
+      status: orchestration-implemented-activation-gated
+      services: [o3k-compute]
+      requires:
+        - libvirt
+        - explicit_canonical_https_bootstrap_endpoint_and_root_0444_controller_ca
+        - explicit_https_grpc_compute_control_endpoint_and_root_nonwritable_compute_control_ca
+        - compute_server_name_matching_controller_server_san
+        - root_owned_non_symlink_mode_0600_enrollment_token_file
+        - unique_agent_identity
+      must_not_start: [o3kd, o3k-enrollment-issuer.socket]
     rules:
       - role is explicit; it is never inferred from missing files or reachability
-      - compute endpoint must use HTTPS and remain configurable per host
-      - compute hosts join the single controller through the existing authenticated join contract
+      - three distinct inputs stay separate; (a) HTTPS bootstrap endpoint and --controller-ca pin init/issue/join via `o3k enroll-remote`, while (b) `--compute-control-endpoint`, `--compute-control-ca`, and `--compute-server-name` configure o3k-compute gRPC mTLS (`O3K_COMPUTE_CONTROL_ENDPOINT`, `O3K_COMPUTE_SERVER_NAME`, and `tls/ca.pem`)
+      - on the controller the gRPC server CA is bootstrap-certs `/etc/o3k/tls/ca.pem` (default server name `o3k-control-plane`), whereas `--controller-ca` pins the remote HTTPS bootstrap listener server certificate and is staged as a read-only 0444 copy for `enroll-remote --server-ca-file`
+      - the per-attempt bootstrap credential is accepted only from an absolute, root-owned, non-symlink mode-0600 file and is never placed in argv, environment, or logs; the client erases it after a completed join
+      - retry reuses the persisted agent epoch, key, CSR, and bound endpoints/CAs in `<data-dir>/remote-enrollment`; a crash after client credential erasure recovers without a new token ONLY from the fsync-persisted `last-client-result.json` written on a verified exit-0 `o3k enroll-remote` run (cross-checked against local key/cert/CSR/SAN bindings); local certificate/key/CSR files alone are never join proof (the client writes `enrollment-cert.pem` before mTLS join), and absent durable client exit-0 proof a missing token requires re-presenting the original operator credential via a fresh mode-0600 file with existing key/CSR/epoch preserved
+      - durable enrollment key/CSR/completion state under `<data-dir>/remote-enrollment` is preserved on uninstall/purge (like other non-recursively-purged data-root state) and never deleted or reset by purge; `o3k-compute.env` and `tls/*` are tracked in `.o3k-config-files` with controller-compatible v2/v1 digests and removed by purge only when digests match
+      - common bundle payload may install the `o3kd` binary and unit files on disk, but compute role never configures controller PostgreSQL, never writes `o3kd.env`, never provisions controller-local installation identity/keys (`installation-local.key`/`installation-identity.json`), never starts the local issuer socket, and never starts `o3kd.service`
+      - controller gRPC listener defaults to loopback `127.0.0.1:50051` (O3K_COMPUTE_CONTROL_ADDR default); non-loopback binding is operator opt-in via `O3K_COMPUTE_CONTROL_ADDR=<ip>:<port>` with `O3K_EA_REMOTE_COMPUTE=1`, remains mandatory mTLS (`WebPkiClientVerifier` client certs chaining to `O3K_COMPUTE_CLIENT_CA`), and requires operator firewall/reachability restriction to enrolled compute management addresses
       - this does not add HA, evacuation, migration, shared storage, or a new authority
     remote_enrollment_gap:
-      status: implementation-blocker
+      status: activation-and-installed-qualification-gated
       detail: >-
-        The existing issuer and `o3k join` interfaces support authenticated
-        enrollment, but the release installer only wires local init/join. A
-        supported three-host path still requires an operator-safe orchestration
-        layer that places a unique agent ID, controller CA, enrollment token,
-        and host-local private key on each compute host without exposing
-        credentials, then invokes join against the controller API. Until that
-        layer is implemented and exercised, compute-role installs are not a
-        three-host qualification claim.
+        The installer orchestrates `--role compute` through `o3k enroll-remote`
+        (issue #1425). The controller remote HTTPS management listener remains
+        disabled by default and opt-in (`O3K_EA_REMOTE_ENROLLMENT`), and remote
+        enrollment remains unsupported for release profiles until the ADR-0194
+        activation gates, protected CI, and SPEC-0052 installed multi-host
+        qualification (checks 6 and 11) pass. Installer shell tests and mocked
+        join convergence are not three-host qualification evidence.
   phases:
     - preflight (supported OS/hardware, disk, /dev/kvm, libvirt)
     - verify_release_artifact_integrity (sha256, bundle preflight)

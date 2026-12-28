@@ -1131,6 +1131,10 @@
       "basis": "workflow:.github/workflows/ci.yml"
     },
     {
+      "path": "tests/remote-compute-installer.sh",
+      "basis": "referenced-by:tests/packaging-safety.sh"
+    },
+    {
       "path": "tests/review-diff-package.sh",
       "basis": "workflow:.github/workflows/ci.yml"
     },
