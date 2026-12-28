@@ -36,7 +36,7 @@
     },
     "description": "Supplemental four-domain lab topology: controller a plus compute hypervisors b, c, d",
     "check_6": "Check 6 remains the 3-domain RC2 two-hypervisor placement gate; the supplemental matrix separately observes 3-hypervisor placement across compute b, c, and d without changing check 6 or advertising 3-hypervisor/4-host support.",
-    "check_11": "Host identity lifecycle on this supplemental topology, if exercised, stays NOT_RUN until executed on exact-candidate enrolled compute domains and does not expand the EA RC2 check-11 gate."
+    "check_11": "Host identity lifecycle check modeled from SPEC-0052 check 11 on this supplemental topology; no result is recorded and it does not expand or replace the EA RC2 check-11 gate."
   },
   "checks": [
     {
@@ -71,7 +71,7 @@
     },
     {
       "id": 6,
-      "requirement": "Two-hypervisor placement (SPEC-0052 three-domain RC2 gate); supplemental three-hypervisor placement observation",
+      "requirement": "Two-hypervisor placement (three-domain RC2 topology)",
       "status": "NOT_RUN",
       "evidence": [],
       "supplemental_note": "SPEC-0052 \u00a78 check 6 remains the two-hypervisor placement gate on the 3-domain RC2 topology (controller a plus compute b/c; no three-hypervisor placement claim). On this supplemental 4-domain lab topology (a=controller, b/c/d=compute), any placement observation across b, c, and d is a separate supplemental 3-hypervisor placement check only, is NOT_RUN until executed, and does not satisfy or expand check 6 or create an advertised 4-host claim."

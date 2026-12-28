@@ -18,12 +18,21 @@ OpenStack clients acting only as external compatibility clients/witnesses.
 
 ## 1. Public compatibility claim wording and claim boundaries
 
-Owner-approved wording (the maximum bounded formulation, usable publicly only
-to the extent its listed evidence has been produced for the exact candidate):
+**Owner-approved target post-evidence wording only — NOT a current release claim:**
 
 > Verified operation-level compatibility with the selected OpenStack 2026.1 profile for the resources and operations listed in `compatibility/openstack-targets.yaml`, `docs/compatibility/matrix.yaml`, and the applicable compatibility contracts; verified with OpenTofu/Terraform and a bounded unmodified Horizon witness. Not full OpenStack parity.
 
-Claim boundaries that govern interpretation of that wording:
+As of this record, the Horizon EA-candidate witness (#1427) is **OPEN /
+`NOT_RUN`** and the verified IaC run on an EA candidate has **not yet been
+executed**. This wording therefore **must not be published publicly as a
+current claim** until every listed evidence family exists for the exact
+authenticated candidate. In particular, for `docs/compatibility/matrix.yaml`,
+only the **`verified` operation subset** (the 13 `verified` entries) may be
+claimed as verified: "listed operations" for any verified claim means the
+`verified` entries of that matrix, and the 14 `implemented` entries are **not**
+`verified` and must not be implied by the claim.
+
+Claim boundaries that govern interpretation of that target wording:
 
 - `compatibility/openstack-targets.yaml` defines **2 target profiles**:
   `gazpacho-2026.1` (primary, OpenStack 2026.1 Gazpacho) and `flamingo-2025.2`
@@ -62,7 +71,7 @@ Claim boundaries that govern interpretation of that wording:
 - The 4-host topology (domain `a` = controller; domains `b`, `c`, `d` =
   compute) is a **supplemental test-lab qualification target only**, tracked
   in **#1426** and prepared in
-  `tests/ea-qualification/supplemental-matrix-4domain-template.json`.
+  `docs/decisions/supplemental-matrix-4domain-template.json`.
 - Harness: `tests/ea-qualification/ea-testlab.sh provision 4`. That command
   provisions disposable Ubuntu guests only; it does not enroll O3K compute
   nodes or establish O3K qualification.

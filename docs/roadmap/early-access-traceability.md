@@ -132,7 +132,7 @@ normative text unchanged), deferral of unmerged #1355/#1358 past EA, closed
 ADR-0194 compute-role installer orchestration tracked in #1425.
 
 The supplemental 4-domain matrix template
-[`tests/ea-qualification/supplemental-matrix-4domain-template.json`](../../tests/ea-qualification/supplemental-matrix-4domain-template.json)
+[`docs/decisions/supplemental-matrix-4domain-template.json`](../decisions/supplemental-matrix-4domain-template.json)
 (`supplemental: true`, `advertised_claim: false`) keeps candidate identity
 `PENDING` and every status `NOT_RUN`. It grants no PASS, closure, or support
 claim; SPEC-0052 §8 and `acceptance-matrix-rc2.json` remain authoritative for
