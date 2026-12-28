@@ -1,0 +1,141 @@
+{
+  "supplemental": true,
+  "advertised_claim": false,
+  "tracking_issue": "#1426",
+  "decision_record": "docs/decisions/EA_PHASE0_DECISIONS_1241.md",
+  "spec": "SPEC-0052 \u00a78 (modeled on RC2 schema; supplemental only, not the SPEC-0052 release gate record)",
+  "record": "Supplemental 4-domain test-lab qualification matrix template",
+  "campaign": "Supplemental 4-domain test-lab qualification (one controller domain a plus three compute hypervisor domains b, c, d); not started; not an advertised EA topology",
+  "candidate": "PENDING",
+  "candidate_identity_status": "PENDING",
+  "candidate_identity": {
+    "status": "PENDING",
+    "tag": null,
+    "source_sha": null,
+    "artifact_sha256": null,
+    "installer_sha256": null,
+    "authenticated": false,
+    "note": "Candidate identity is PENDING. No tag, source SHA, artifact digest, installer digest, or authenticated release identity is claimed. Immutable v0.4.0 and v0.4.1-rc.2 identities remain untouched."
+  },
+  "status": "NOT_RUN",
+  "authenticated_release_acceptance_passed": false,
+  "owner_go_recorded": false,
+  "historical_evidence_promoted": false,
+  "product_envelope": "EA advertised hypervisor envelope remains 1-3 hypervisors (SPEC-0052). This 4-domain (1 controller + 3 compute) topology is a supplemental test-lab qualification target under issue #1426 only; no advertised 4-host support claim without an explicit owner claim decision.",
+  "harness": "tests/ea-qualification/ea-testlab.sh provision 4 (provisions disposable Ubuntu guests only; does not by itself qualify O3K compute enrollment)",
+  "evidence_policy": "Supplemental template only. All 16 modeled checks are NOT_RUN with empty evidence. No historical, development, RC1, RC2, or other-profile evidence is promoted. Passing supplemental runs would still require a separate explicit owner claim decision before any 4-host support claim.",
+  "topology": {
+    "total_domains": 4,
+    "controller_domains": 1,
+    "compute_hypervisors": 3,
+    "domains": {
+      "a": "controller",
+      "b": "compute",
+      "c": "compute",
+      "d": "compute"
+    },
+    "description": "Supplemental four-domain lab topology: controller a plus compute hypervisors b, c, d",
+    "check_6": "Check 6 remains the 3-domain RC2 two-hypervisor placement gate; the supplemental matrix separately observes 3-hypervisor placement across compute b, c, and d without changing check 6 or advertising 3-hypervisor/4-host support.",
+    "check_11": "Host identity lifecycle on this supplemental topology, if exercised, stays NOT_RUN until executed on exact-candidate enrolled compute domains and does not expand the EA RC2 check-11 gate."
+  },
+  "checks": [
+    {
+      "id": 1,
+      "requirement": "Release authentication",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 2,
+      "requirement": "Fresh install",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 3,
+      "requirement": "PostgreSQL",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 4,
+      "requirement": "Services",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 5,
+      "requirement": "Single-host VM lifecycle",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 6,
+      "requirement": "Two-hypervisor placement (SPEC-0052 three-domain RC2 gate); supplemental three-hypervisor placement observation",
+      "status": "NOT_RUN",
+      "evidence": [],
+      "supplemental_note": "SPEC-0052 \u00a78 check 6 remains the two-hypervisor placement gate on the 3-domain RC2 topology (controller a plus compute b/c; no three-hypervisor placement claim). On this supplemental 4-domain lab topology (a=controller, b/c/d=compute), any placement observation across b, c, and d is a separate supplemental 3-hypervisor placement check only, is NOT_RUN until executed, and does not satisfy or expand check 6 or create an advertised 4-host claim."
+    },
+    {
+      "id": 7,
+      "requirement": "Networking",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 8,
+      "requirement": "Storage",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 9,
+      "requirement": "Restart/reconciliation",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 10,
+      "requirement": "Database outage",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 11,
+      "requirement": "Host identity lifecycle",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 12,
+      "requirement": "Negative security",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 13,
+      "requirement": "Cross-profile security",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 14,
+      "requirement": "Authority/leaks",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 15,
+      "requirement": "Diagnostics/docs",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": 16,
+      "requirement": "Rebuild/data protection",
+      "status": "NOT_RUN",
+      "evidence": []
+    }
+  ],
+  "historical_rc1_matrix": "tests/ea-qualification/acceptance-matrix.json remains the unchanged historical RC1 single-host attempt and is not promoted to RC2."
+}
