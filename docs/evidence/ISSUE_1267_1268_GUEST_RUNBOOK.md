@@ -949,9 +949,14 @@ agree):
    **Safe failed-inspection execution inside a private mount namespace**
    (run as root ONLY inside a disposable guest or disposable loop-profile test
    VM — never alter host `/usr/sbin` outside a private namespace): bind-mount
-   a temporary stub file over `/usr/sbin/lvs` (and in separate runs
-   `/usr/sbin/vgs` and `/usr/sbin/pvs`) inside `unshare --mount --propagation private`
-   so the change exists only for that child process tree and vanishes on exit.
+   ONE dispatcher script over `/usr/sbin/lvm` inside `unshare --mount
+   --propagation private` — on Ubuntu 24.04 `/usr/sbin/pvs`, `/usr/sbin/vgs`,
+   and `/usr/sbin/lvs` are all symlinks to `/usr/sbin/lvm`, so three separate
+   `mount --bind` calls would stack on the SAME inode and every invocation
+   would run only the last-mounted stub. Binding one dispatcher over the
+   shared target `/usr/sbin/lvm` works because the kernel passes the invoked
+   path in `$0`, so `basename "$0"` is `pvs`, `vgs`, or `lvs` respectively
+   (verified locally on this host).
    Take the real `pvs/vgs/lvs --readonly` snapshots **outside** the namespace
    before and after each run:
 
@@ -1002,13 +1007,31 @@ raise SystemExit(0 if ok else 1)
 PYEOF
    }
 
-   stub_dir="$(mktemp -d)"; chmod 0700 "$stub_dir"
-   real_dir="$stub_dir/real"; stub_bin_dir="$stub_dir/stubs"
-   mkdir -m 0755 "$real_dir" "$stub_bin_dir"
+   stub_dir="$(mktemp -d)"; chmod 0755 "$stub_dir"
+   real_dir="$stub_dir/real"
+   mkdir -m 0755 "$real_dir"
    bin="$(realpath -e -- "$PWD/target/debug/examples/lvm-provider-volume")"
-   # Copy real binaries before mounting stubs so non-target tools pass through to REAL LVM:
-   for t in pvs vgs lvs; do cp -L --preserve=mode "/usr/sbin/$t" "$real_dir/real-$t"; done
-   export STUB_REAL_DIR="$real_dir" STUB_STUB_DIR="$stub_bin_dir"
+
+   # ONE dispatcher bound over /usr/sbin/lvm (the shared symlink target of pvs/vgs/lvs).
+   # Uses basename "$0" to know which tool was invoked and dispatches on STUB_TARGET_TOOL.
+   stub_dispatch="$stub_dir/dispatch"
+   cat > "$stub_dispatch" <<'EOF'
+#!/bin/sh
+t="$(basename "$0")"
+if [ "$t" = "$STUB_TARGET_TOOL" ]; then
+  echo "STUB_FAIL $t mode=$STUB_MODE $*" >> "$STUB_HIT_LOG"
+  if [ "$STUB_MODE" = nonzero ]; then exit 7; fi
+  printf 'garbage-not-a-report\n'
+  exit 0
+fi
+echo "exec $t $*" >> "$STUB_HIT_LOG"
+exec "$STUB_REAL_DIR/$t" "$@"
+EOF
+   chmod 0755 "$stub_dispatch"
+   # Real LVM is one multipurpose binary dispatching on argv[0] basename, so copies
+   # MUST be named exactly pvs/vgs/lvs (a name like real-pvs fails rc=2 'No such command').
+   for t in pvs vgs lvs; do cp -L --preserve=mode "/usr/sbin/$t" "$real_dir/$t"; done
+   export STUB_REAL_DIR="$real_dir" STUB_DISPATCH="$stub_dispatch"
 
    evidence_parent="${INSPECT_EVIDENCE_DIR:-$PWD/inspect-failure-evidence}"
    mkdir -m 0700 -p "$evidence_parent"
@@ -1019,21 +1042,7 @@ PYEOF
    for target in /usr/sbin/pvs /usr/sbin/vgs /usr/sbin/lvs; do
      tool="${target##*/}"
      for mode in nonzero malformed; do
-       # Build all three stubs per case: non-target tools log "exec <tool>" and run real binary;
-       # target tool logs "STUB_FAIL <tool> mode=<mode>" and fails (never executes real binary).
-       for t in pvs vgs lvs; do
-         stub="$stub_bin_dir/$t"
-         if [[ "$t" == "$tool" ]]; then
-           if [[ "$mode" == nonzero ]]; then
-             printf '#!/bin/sh\necho "STUB_FAIL %s mode=%s $*" >> "$STUB_HIT_LOG"\nexit 7\n' "$t" "$mode" > "$stub"
-           else
-             printf '#!/bin/sh\necho "STUB_FAIL %s mode=%s $*" >> "$STUB_HIT_LOG"\nprintf "garbage-not-a-report\\n"\nexit 0\n' "$t" "$mode" > "$stub"
-           fi
-         else
-           printf '#!/bin/sh\necho "exec %s $*" >> "$STUB_HIT_LOG"\nexec "$STUB_REAL_DIR/real-%s" "$@"\n' "$t" "$t" > "$stub"
-         fi
-         chmod 0755 "$stub"
-       done
+       export STUB_TARGET_TOOL="$tool" STUB_MODE="$mode"
        for action in inspect-foreign create delete; do
          expected_cat="foreign_resource"   # valid startup value for inspect-foreign; command_failed fails validation either way
          hit_log="$stub_dir/hit-${tool}-${mode}-${action}.log"; : > "$hit_log"
@@ -1046,7 +1055,7 @@ PYEOF
 
          rc=0
          unshare --mount --propagation private bash -c '
-           for t in pvs vgs lvs; do mount --bind "$STUB_STUB_DIR/$t" "/usr/sbin/$t" || exit 97; done
+           mount --bind "$STUB_DISPATCH" /usr/sbin/lvm || exit 97
            exec env O3K_LVM_PROVIDER_ACTION="$1" O3K_LVM_EXPECTED_CATEGORY="$2" "$3"
          ' _ "$action" "$expected_cat" "$bin" >"$out_file" 2>"$err_file" || rc=$?
 
@@ -1065,10 +1074,6 @@ PYEOF
          case_ok=1
          [[ "$snap_ok" == "1" && "$target_hit" == "1" && "$non_target_hit" == "1" && "$rc" != "0" ]] || case_ok=0
          if [[ "$action" == inspect-foreign ]]; then
-           # For command_failed mapping inspect-foreign exits 1 with EMPTY stdout and the exact
-           # Rust Termination stderr line. Keep this authoritative; only if an unexpected rc==0
-           # path occurred, let check_inspect_result validate JSON (and still fail our case_ok
-           # expectation above unless a reviewed non-command_failed mapping applies).
            if [[ "$rc" != "0" ]]; then
              [[ ! -s "$out_file" ]] || case_ok=0
              grep -Fxq 'Error: "foreign falsification returned disallowed category: command_failed"' "$err_file" || case_ok=0
@@ -1086,9 +1091,12 @@ PYEOF
      done
    done
 
-   # Persist ALL evidence BEFORE deleting any temporary stub directory:
+   # Persist ALL evidence BEFORE deleting any temporary stub directory, and hash
+   # every file EXCEPT SHA256SUMS itself (-r keeps an empty dir from reading stdin;
+   # in normal runs results.tsv plus per-case logs are always present):
    cp "$stub_dir"/results.tsv "$stub_dir"/err-*.log "$stub_dir"/out-*.out "$stub_dir"/hit-*.log "$evidence_run/"
-   (cd "$evidence_run" && sha256sum * > SHA256SUMS)
+   (cd "$evidence_run" && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%P\0' | sort -z | xargs -0 -r sha256sum > SHA256SUMS)
+   (cd "$evidence_run" && if [[ -s SHA256SUMS ]]; then sha256sum -c SHA256SUMS > /dev/null; fi)
    rm -rf -- "$stub_dir"
    echo "failed-inspection evidence preserved at $evidence_run; fail_count=$fail_count"
    (( fail_count == 0 ))
@@ -1104,14 +1112,22 @@ PYEOF
      are logged before `STUB_FAIL lvs`; for a `pvs` target failure
      `STUB_FAIL pvs` itself is logged. The failing command exits 7 or prints
      garbage and NEVER execs the real binary, so it cannot silently succeed.
-   - Non-target stubs log `exec <tool>` to the per-case hit log and `exec` a
-     pre-copied real binary from `$STUB_REAL_DIR` (also inside the bind-mounted
-     stub namespace; host `/usr/sbin` is never modified on disk — all three
-     `mount --bind` operations are private to the child mount namespace and
-     vanish when `unshare` exits). Run this as root on a disposable loop-profile
-     host or VM with no concurrent LVM calls outside the namespace from your
-     own test commands; the real system binaries outside the namespace are
-     untouched at all times.
+   - On Ubuntu 24.04 `pvs`, `vgs`, and `lvs` are all symlinks to `lvm`
+     (`/usr/sbin/lvm`), and `lvm` is a multipurpose binary that dispatches on
+     its `argv[0]` basename. Binding ONE dispatcher over `/usr/sbin/lvm` inside
+     `unshare --mount --propagation private` makes `/usr/sbin/pvs`, `vgs`, and
+     `lvs` all execute that dispatcher with `$0` equal to the invoked symlink
+     path (so `basename "$0"` is `pvs`, `vgs`, `lvs` respectively — verified
+     empirically with `pvs`/`vgs`/`lvs` invocations in a private namespace).
+     Exporting `STUB_TARGET_TOOL="$tool"` and `STUB_MODE="$mode"` per case makes
+     only the target tool emit `STUB_FAIL` and fail; non-target invocations log
+     `exec <tool>` and `exec "$STUB_REAL_DIR/$t"` (outside `/usr/sbin/lvm`, so no
+     recursion) into pre-copied real binaries named exactly `pvs`, `vgs`, `lvs`
+     (copying as `real-pvs` fails rc=2 `No such command` — verified empirically;
+     basename-preserved `pvs` returns normal `rc=0` read-only JSON). The single
+     `mount --bind` is private to the child mount namespace and vanishes when
+     `unshare` exits; host `/usr/sbin` on disk is never modified. Run this as
+     root on a disposable loop-profile host or VM.
    - Distinct `err-${tool}-${mode}-${action}.log` and `out-...` files are kept per
      case (never overwritten across cases), and `results.tsv` plus every stderr,
      stdout, and hit-log file plus `SHA256SUMS` are copied to `$evidence_run`
