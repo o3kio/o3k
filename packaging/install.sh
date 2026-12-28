@@ -22,6 +22,9 @@ ROLE=controller
 CONTROLLER_ENDPOINT=https://127.0.0.1:50051
 AGENT_ID=
 CONTROLLER_CA=
+ENROLLMENT_TOKEN_FILE=
+AGENT_EPOCH=
+CONTROLLER_ENDPOINT_EXPLICIT=0
 AUTHORIZED_AGENTS=()
 NONINTERACTIVE=0
 # The digest of the release tarball that the outer installer verified before
@@ -72,9 +75,11 @@ while (($#)); do
     --storage-binary) STORAGE_BINARY="$2"; shift 2;;
     --profile) PROFILE="$2"; shift 2;;
     --role) ROLE="$2"; shift 2;;
-    --controller-endpoint) CONTROLLER_ENDPOINT="$2"; shift 2;;
+    --controller-endpoint) CONTROLLER_ENDPOINT="$2"; CONTROLLER_ENDPOINT_EXPLICIT=1; shift 2;;
     --agent-id) AGENT_ID="$2"; shift 2;;
     --controller-ca) CONTROLLER_CA="$2"; shift 2;;
+    --enrollment-token-file) ENROLLMENT_TOKEN_FILE="$2"; shift 2;;
+    --agent-epoch) AGENT_EPOCH="$2"; shift 2;;
     --authorized-agent) AUTHORIZED_AGENTS+=("$2"); shift 2;;
     --release-artifact-sha256) RELEASE_ARTIFACT_SHA256="$2"; shift 2;;
     --noninteractive) NONINTERACTIVE=1; shift;;
@@ -88,10 +93,6 @@ if [[ "$ROLE" == compute && "$PROFILE" != libvirt ]]; then
   echo "compute role requires the libvirt profile" >&2
   exit 2
 fi
-if [[ "$ROLE" == compute ]]; then
-  echo "compute role is unavailable: authenticated remote enrollment (ADR-0194) requires the operator-managed init/issue/join flow; the installer orchestration for a remote compute role remains disabled by default" >&2
-  exit 2
-fi
 if [[ ! "$CONTROLLER_ENDPOINT" =~ ^https://([^/:]+|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?(/[^[:space:]]*)?$ ]]; then
   echo "controller endpoint must be an https URL" >&2
   exit 2
@@ -102,6 +103,10 @@ if [[ "$CONTROLLER_ENDPOINT" =~ :([0-9]{1,5})(/|$) ]] && ((10#${BASH_REMATCH[1]}
 fi
 if [[ -n "$AGENT_ID" && ! "$AGENT_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]]; then
   echo "agent id is invalid" >&2
+  exit 2
+fi
+if [[ -n "$AGENT_EPOCH" && ! "$AGENT_EPOCH" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+  echo "agent epoch is invalid" >&2
   exit 2
 fi
 if [[ "$ROLE" == compute && -z "$AGENT_ID" ]]; then
@@ -166,6 +171,24 @@ if [[ "$PREFIX" == /usr/local && "$DATA_DIR" == /var/lib/o3k && "$CONFIG_DIR" ==
 if [[ $EUID -ne 0 && ( "$PREFIX" == /usr/* || "$DATA_DIR" == /var/* || "$CONFIG_DIR" == /etc/* ) ]]; then echo "system paths require root; use sudo or explicit user paths" >&2; exit 2; fi
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT_DIR/packaging/installer-transaction.sh"
+source "$ROOT_DIR/packaging/remote-compute-enrollment.sh"
+if [[ "$ROLE" == compute ]]; then
+  # Fail closed on admission before preflight, account creation, or payload
+  # publication. A remote compute host never uses controller-local trust or
+  # accepts a bearer credential outside a root-owned mode-0600 file.
+  if [[ $EUID -ne 0 ]]; then
+    echo "compute role requires root ownership for its mode-0600 enrollment credential" >&2
+    exit 2
+  fi
+  if [[ "$CONTROLLER_ENDPOINT_EXPLICIT" != 1 ]]; then
+    echo "--controller-endpoint is required for compute role" >&2
+    exit 2
+  fi
+  if ! o3k_rc_preflight "$CONFIG_DIR" "$DATA_DIR" "$CONTROLLER_ENDPOINT" "$AGENT_ID" \
+      "$CONTROLLER_CA" "$ENROLLMENT_TOKEN_FILE" "$AGENT_EPOCH" 0; then
+    exit 2
+  fi
+fi
 # Release-bundle detection: a release bundle carries manifest.json and
 # SHA256SUMS at its root (packaging/make-release.sh). Inside a release bundle
 # the installer must NEVER compile on the target host: a missing required
@@ -179,7 +202,7 @@ fi
 # installed-file set and transaction path authority are known before any
 # manifest or marker is validated.
 STORAGE_ENABLED=0
-if [[ "$EA_INSTALL" == 1 && "$PROFILE" == libvirt && -n "${O3K_LVM_VOLUME_GROUP:-}" && -n "${O3K_LVM_THIN_POOL:-}" ]]; then
+if [[ "$ROLE" == controller && "$EA_INSTALL" == 1 && "$PROFILE" == libvirt && -n "${O3K_LVM_VOLUME_GROUP:-}" && -n "${O3K_LVM_THIN_POOL:-}" ]]; then
   STORAGE_ENABLED=1
   [[ "$O3K_LVM_VOLUME_GROUP" =~ ^[A-Za-z0-9_.+~-]+$ && "$O3K_LVM_THIN_POOL" =~ ^[A-Za-z0-9_.+~-]+$ ]] || {
     echo "O3K_LVM_VOLUME_GROUP/O3K_LVM_THIN_POOL must name a dedicated VG and thin pool using supported characters" >&2
@@ -361,7 +384,7 @@ if [[ "$STORAGE_ENABLED" == 1 ]]; then
   fi
 fi
 TLS_DIR="$CONFIG_DIR/tls"
-if [[ "$PROFILE" == libvirt ]]; then
+if [[ "$PROFILE" == libvirt && "$ROLE" == controller ]]; then
   [[ -d "$TLS_DIR" && ! -L "$TLS_DIR" ]] || { echo "libvirt TLS directory is missing or unsafe: $TLS_DIR" >&2; exit 2; }
   for file in ca.pem server.pem server-key.pem agent.pem agent-key.pem agent-id agent-fingerprint; do
     [[ -f "$TLS_DIR/$file" && ! -L "$TLS_DIR/$file" && -s "$TLS_DIR/$file" ]] || {
@@ -1047,6 +1070,90 @@ if [[ "$PROFILE" == libvirt ]]; then
   o3k_install_fault compute-network-payload-complete
 fi
 o3k_test_fault_boundary payload
+if [[ "$ROLE" == compute ]]; then
+  # Remote EA compute role (ADR-0194): enroll against the controller's
+  # explicitly enabled HTTPS management listener via `o3k enroll-remote`
+  # (bearer init/issue, installation-local mTLS join), install only the
+  # issued host identity and pinned public CA, and start only the bounded
+  # compute agent. Controller-local installation identity/keys, PostgreSQL,
+  # local issuer socket, and o3kd.service are never provisioned or started.
+  compute_vcpus="$(nproc 2>/dev/null || printf '1')"
+  compute_memory_mb="$(awk '/^MemTotal:/ {print int($2 / 1024); exit}' /proc/meminfo 2>/dev/null || true)"
+  [[ "$compute_memory_mb" =~ ^[0-9]+$ ]] || compute_memory_mb=1024
+  compute_disk_gb="${O3K_COMPUTE_MAX_DISK_GB:-30}"
+  [[ "$compute_vcpus" =~ ^[0-9]+$ ]] || compute_vcpus=1
+  [[ "$compute_disk_gb" =~ ^[0-9]+$ ]] || { echo "O3K_COMPUTE_MAX_DISK_GB must be a positive integer" >&2; exit 2; }
+  if ! o3k_rc_enroll \
+      --o3k-binary "$PREFIX/bin/o3k" \
+      --config-dir "$CONFIG_DIR" \
+      --data-dir "$DATA_DIR" \
+      --endpoint "$CONTROLLER_ENDPOINT" \
+      --ca-file "$CONTROLLER_CA" \
+      --token-file "$ENROLLMENT_TOKEN_FILE" \
+      --agent-id "$AGENT_ID" \
+      --agent-epoch "$AGENT_EPOCH" \
+      --expected-uid 0 \
+      --vcpus "$compute_vcpus" \
+      --memory-mb "$compute_memory_mb" \
+      --disk-gb "$compute_disk_gb"; then
+    echo "remote compute join did not complete; re-run the same command to resume the durable enrollment" >&2
+    exit 1
+  fi
+  remote_state="$DATA_DIR/remote-enrollment"
+  remote_work="$remote_state/identity"
+  remote_epoch="$(<"$remote_state/agent-epoch")"
+  [[ ! -L "$TLS_DIR" && ( ! -e "$TLS_DIR" || -d "$TLS_DIR" ) ]] || { echo "unsafe libvirt TLS directory: $TLS_DIR" >&2; exit 2; }
+  install -d -m 0755 "$TLS_DIR"
+  for pair in \
+    "$remote_work/enrollment-cert.pem:agent.pem:0644" \
+    "$remote_work/enrollment-key.pem:agent-key.pem:0640" \
+    "$CONTROLLER_CA:ca.pem:0644"; do
+    src="${pair%%:*}"; rest="${pair#*:}"; name="${rest%%:*}"; mode="${rest##*:}"
+    [[ -f "$src" && ! -L "$src" && -s "$src" ]] || { echo "enrolled compute identity file missing: $src" >&2; exit 1; }
+    [[ ! -L "$TLS_DIR/$name" ]] || { echo "refusing symlink compute TLS target: $TLS_DIR/$name" >&2; exit 2; }
+    install -m "$mode" "$src" "$TLS_DIR/$name.tmp" && mv -fT -- "$TLS_DIR/$name.tmp" "$TLS_DIR/$name" || {
+      echo "cannot publish compute TLS identity file: $TLS_DIR/$name" >&2; exit 2;
+    }
+  done
+  printf '%s\n' "$AGENT_ID" >"$TLS_DIR/agent-id.tmp" && mv -fT -- "$TLS_DIR/agent-id.tmp" "$TLS_DIR/agent-id"
+  openssl x509 -in "$TLS_DIR/agent.pem" -outform DER 2>/dev/null | sha256sum | awk '{print $1}' >"$TLS_DIR/agent-fingerprint.tmp" \
+    && mv -fT -- "$TLS_DIR/agent-fingerprint.tmp" "$TLS_DIR/agent-fingerprint"
+  chmod 0644 "$TLS_DIR/ca.pem" "$TLS_DIR/agent.pem" "$TLS_DIR/agent-id" "$TLS_DIR/agent-fingerprint"
+  chmod 0640 "$TLS_DIR/agent-key.pem"
+  if [[ $EUID -eq 0 ]]; then
+    chown root:o3k-compute "$TLS_DIR/agent-key.pem"
+    install -m 0640 -o o3k-compute -g o3k-compute "$TLS_DIR/agent-id" "$COMPUTE_DATA_DIR/agent-id"
+  fi
+  umask 077
+  {
+    printf 'O3K_COMPUTE_DATA_DIR=%q\n' "$COMPUTE_DATA_DIR"
+    printf 'O3K_COMPUTE_PROFILE=libvirt\n'
+    printf 'O3K_COMPUTE_TLS_DIR=%q\n' "$TLS_DIR"
+    printf 'O3K_INSTALL_ROLE=compute\n'
+    printf 'O3K_CONTROLLER_ENDPOINT=%q\n' "$CONTROLLER_ENDPOINT"
+    printf 'O3K_COMPUTE_AGENT_EPOCH=%q\n' "$remote_epoch"
+    printf 'O3K_COMPUTE_MAX_DISK_GB=%s\n' "$compute_disk_gb"
+  } | o3k_publish_stdin_atomic "$CONFIG_DIR/o3k-compute.env" 0600 || {
+    echo "unable to publish compute environment: $CONFIG_DIR/o3k-compute.env" >&2
+    exit 2
+  }
+  MANIFEST_TEMP="$(mktemp "$INSTALL_MANIFEST.tmp-XXXXXX")"
+  {
+    printf 'o3k-installed-v1 prefix=%s\n' "$PREFIX"
+    printf '%s\n' "${INSTALLED_FILES[@]}"
+  } >"$MANIFEST_TEMP"
+  chmod 0644 "$MANIFEST_TEMP"
+  mv -fT -- "$MANIFEST_TEMP" "$INSTALL_MANIFEST"
+  if [[ $EUID -eq 0 && "$SYSTEM_INSTALL" == 1 ]]; then
+    install_owned_system_file "$ROOT_DIR/packaging/o3k-compute.service" \
+      /etc/systemd/system/o3k-compute.service 0644
+    systemctl daemon-reload
+    systemctl enable --now o3k-compute.service
+  fi
+  o3k_transaction_complete
+  echo "installed remote compute agent role=$ROLE profile=$PROFILE agent_id=$AGENT_ID controller=$CONTROLLER_ENDPOINT (o3kd and local issuer not started)"
+  exit 0
+fi
 if [[ "$EA_INSTALL" == 1 && "$EA_INSTALL_STATE" == fresh ]]; then
   "$PREFIX/bin/o3k" installation-local-provision --data-root "$DATA_DIR" \
     || { echo "Early Access installation-local trust provisioning failed before storage scope admission" >&2; exit 1; }
@@ -1692,10 +1799,11 @@ if [[ "$PROFILE" == libvirt ]]; then
     "O3K_COMPUTE_AUTHORIZED_AGENTS=$agent_authorization"; do
     o3k_upsert_env_setting "$ENV_FILE" "$setting"
   done
-  # The remote authenticated listener remains disabled until the enrollment
-  # transport amendment is accepted and its orchestration is implemented.
-  # Do not expose the full control-plane router on a new network port merely
-  # because this controller is an Early Access installation.
+  # The remote authenticated listener remains disabled by default; only the
+  # explicit ADR-0194 operator opt-in flag below (with TLS and management
+  # network policy) may expose it. Do not expose the full control-plane
+  # router on a new network port merely because this controller is an Early
+  # Access installation.
   if [[ "$STORAGE_ENABLED" == 1 ]]; then
     for setting in \
       "O3K_STORAGE_ENDPOINT=https://127.0.0.1:9444" \
