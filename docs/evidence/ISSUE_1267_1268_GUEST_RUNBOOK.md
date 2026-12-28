@@ -551,28 +551,150 @@ confirmation is inside `IFS= read -r confirmation` (line 354).
    `cmp -s /root/pre-term-audits-before.txt /root/pre-term-audits-after.txt` (NO
    new `started`/`completed` or any other audit record written).
 
-   **4b. Deterministic post-confirmation `interrupted`/`failed` audit evidence
-   (two supported ways):**
+   **4b. Post-confirmation interruption and expiry `failed` audit evidence
+   (FRESH guest / fresh audit directory per sub-case):**
 
-   - *Deterministic post-confirmation expiry (recommended, no signal race):*
-     create a copy payload with `expiry_unix = $(date +%s) + 15`, then feed
-     confirmation on stdin after a 25-second delay so initial expiry (line 217)
-     passes but post-confirmation expiry (line 371) fails:
+   Each destructive-audit sub-case below must run on its **own fresh disposable
+   guest** with a clean `phase=owned` transaction and **ZERO pre-existing
+   `rebuild-audit-*.json` files** in `/etc/o3k/storage/.transaction/` (the only
+   allowed sharing is running 4b-1 SIGTERM-after-started on the guest that just
+   passed 4a pre-confirmation SIGTERM, because 4a leaves LVM and audit files
+   completely untouched — and 4b-1's own zero-audit precondition verifies it).
+   **Never hand-delete `rebuild-audit-*.json` files on an existing guest to
+   force this state.** Reusing an already-audited guest for a new `started`
+   attempt (for example running SIGTERM-after-started AFTER the expiry case)
+   creates a second `started` record for the same `transaction_id` and triggers
+   `fail("multiple started audit records")` in `cmd_rebuild_audit_state`
+   (`packaging/ea-storage-admission.sh:1526`); `cleanup_rebuild` in
+   `packaging/o3k-storage-disposable-rebuild.sh` then hits its `! state=$(audit_state)`
+   branch (lines 30–33) setting `final_rc=2` and exits **rc=2** (lines 50–52),
+   NOT 143. Any run with pre-existing audits (or any `rc != 143` from this
+   recipe) must be REJECTED, never accepted as a PASS. Run the SIGTERM-after-started
+   case BEFORE the expiry case below.
+
+   - *4b-1. SIGTERM after THIS run's `started` audit record is on disk (FRESH
+     guest, run BEFORE expiry and positive rebuild):* use an unexpired payload
+     (`expiry_unix` >= now+300) matching `/root/canonical.txt` for the current
+     `transaction_id`:
+
      ```bash
      set -Eeuo pipefail
      rebuild=/home/eaoperator/o3k-ea-1268/bundle/packaging/o3k-storage-disposable-rebuild.sh
-     # Regenerate /root/rebuild-exp.json from current live fields with expiry_unix = now + 15:
-     python3 - /root/rebuild-payload.json /root/rebuild-exp.json <<'PY'
-     import json, sys, time
-     v = json.load(open(sys.argv[1]))
-     v["expiry_unix"] = int(time.time()) + 15
-     open(sys.argv[2], "w").write(json.dumps(v, separators=(",", ":")) + "\n")
-     PY
+     tx_file=/etc/o3k/storage/.transaction/o3k-storage-transaction
+     tx_id="$(sed -n 's/^transaction_id=//p' "$tx_file")"
+     [[ "$tx_id" =~ ^[0-9a-f]{64}$ ]]
+     audit_count_before="$(find /etc/o3k/storage/.transaction -maxdepth 1 -type f -name 'rebuild-audit-*.json' | wc -l)"
+     if [[ "$audit_count_before" != "0" ]]; then
+       echo "REFUSE: $audit_count_before pre-existing audit files; use a fresh guest (never delete audit files by hand)" >&2
+       exit 1
+     fi
+     payload_tx="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["transaction_id"])' /root/rebuild-payload.json)"
+     [[ "$payload_tx" == "$tx_id" ]]
+     # Canonical confirmation must equal canonical JSON of this payload:
+     python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); assert open(sys.argv[2]).read().rstrip("\n")==json.dumps(v,sort_keys=True,separators=(",",":"))' /root/rebuild-payload.json /root/canonical.txt
+     lvs --reportformat json > /root/sig2-lvs-before.json
+     bash "$rebuild" --payload /root/rebuild-payload.json < /root/canonical.txt > /root/sig2.out 2>&1 & rp=$!
+     seen=0
+     for _ in $(seq 1 2000); do
+       poll_rc=0
+       python3 - "$tx_id" 1 <<'PYEOF' || poll_rc=$?
+import glob, json, sys
+tx, want = sys.argv[1], int(sys.argv[2])
+started = 0
+for path in glob.glob("/etc/o3k/storage/.transaction/rebuild-audit-*.json"):
+    try:
+        with open(path) as fh:
+            r = json.load(fh)
+    except Exception:
+        continue
+    if r.get("transaction_id") == tx and r.get("result") == "started":
+        started += 1
+sys.exit(0 if started == want else (2 if started > want else 1))
+PYEOF
+       if (( poll_rc == 0 )); then seen=1; break; fi
+       (( poll_rc == 2 )) && break
+       sleep 0.01
+     done
+     if [[ "$seen" != "1" ]]; then
+       kill -TERM "$rp" 2>/dev/null || true
+       rc0=0; wait "$rp" || rc0=$?
+       echo "FAIL: no exact single fresh started record (poll_rc=$poll_rc, child_rc=$rc0)" >&2
+       exit 1
+     fi
+     signal_sent=0
+     if kill -0 "$rp" 2>/dev/null; then
+       if kill -TERM "$rp" 2>/dev/null; then signal_sent=1; fi
+     fi
+     rc=0; wait "$rp" || rc=$?
+     lvs --reportformat json > /root/sig2-lvs-after.json
+     sample_ok=0
+     if [[ "$signal_sent" == "1" && "$rc" == "143" ]]; then
+       audit_rc=0
+       python3 - "$tx_id" <<'PYEOF' || audit_rc=$?
+import glob, json, sys
+tx = sys.argv[1]
+recs = []
+for p in glob.glob("/etc/o3k/storage/.transaction/rebuild-audit-*.json"):
+    with open(p) as fh:
+        r = json.load(fh)
+    if r.get("transaction_id") == tx:
+        recs.append(r)
+started = [r for r in recs if r.get("result") == "started"]
+term = [r for r in recs if r.get("result") in ("completed", "failed")]
+sys.exit(0 if len(recs) == 2 and len(started) == 1 and len(term) == 1 and term[0].get("result") == "failed" and term[0].get("phase") == "interrupted" else 1)
+PYEOF
+       if [[ "$audit_rc" == "0" ]]; then
+         if cmp -s /root/sig2-lvs-before.json /root/sig2-lvs-after.json; then
+           sample_ok=1
+         fi
+       fi
+     fi
+     printf 'post_started_sigterm signal_sent=%s rc=%s sample_ok=%s\n' "$signal_sent" "$rc" "$sample_ok"
+     (( sample_ok == 1 ))
+     ```
+     Acceptance for 4b-1 (all enforced by the block): `signal_sent=1` (`kill -0`
+     and `kill -TERM` both succeeded while child was still alive) AND **`rc=143`**
+     (never masked with `|| true`; reaped via `rc=0; wait "$rp" || rc=$?`) AND
+     exactly 2 audit records for this `transaction_id`: one `started` and one
+     terminal record with **`.result == "failed"` and `.phase == "interrupted"`**
+     (`cleanup_rebuild` calls `audit_write failed "interrupted"` at line 35), AND
+     `sig2-lvs-before.json` / `sig2-lvs-after.json` byte-identical (`sample_ok=1`).
+     If `kill -0` fails before signaling, the child already exited (raced
+     completion): sample is discarded (`sample_ok=0`), never counted as PASS.
+     If `rc=0` (child finished before signal was handled — completed-before-signal
+     race), or any `rc != 143` (including `rc=2` from `multiple started audit records`
+     on an already-audited guest or early-failure exit), the sample is **discarded
+     and must NOT be accepted**; verify LVM/audit state and rerun on a FRESH guest.
+     Because `lvremove` could theoretically be in flight if signal handling raced
+     past `started`, the zero-LVM-mutation proof is claimed ONLY when
+     `cmp -s` on the LVM snapshots passes (`sample_ok=1`); otherwise record the
+     observed LVM state and audit chain, classify the sample as a raced in-flight
+     outcome, and rerun on a fresh guest for clean pre-mutation proof.
+
+   - *4b-2. Deterministic post-confirmation expiry on its OWN fresh guest:*
+     use another fresh disposable guest with `phase=owned` LVM and zero
+     pre-existing `rebuild-audit-*.json` files (create a copy payload with
+     `expiry_unix = $(date +%s) + 15`), then feed confirmation on stdin after a
+     25-second delay so initial expiry (line 217) passes but post-confirmation
+     expiry (line 371) fails. Confirm stdin matches the regenerated payload's
+     canonical JSON (recompute `canonical` from `/root/rebuild-exp.json`):
+
+     ```bash
+     set -Eeuo pipefail
+     rebuild=/home/eaoperator/o3k-ea-1268/bundle/packaging/o3k-storage-disposable-rebuild.sh
+     python3 - /root/rebuild-payload.json /root/rebuild-exp.json <<'PYEOF'
+import json, sys, time
+v = json.load(open(sys.argv[1]))
+v["expiry_unix"] = int(time.time()) + 15
+open(sys.argv[2], "w").write(json.dumps(v, separators=(",", ":")) + "\n")
+PYEOF
      chmod 0600 /root/rebuild-exp.json; chown root:root /root/rebuild-exp.json
+     audit_count_before="$(find /etc/o3k/storage/.transaction -maxdepth 1 -type f -name 'rebuild-audit-*.json' | wc -l)"
+     [[ "$audit_count_before" == "0" ]]
      lvs --reportformat json > /root/exp-lvs-before.json
+     exp_rc=0
      ( sleep 25; python3 -c 'import json; print(json.dumps(json.load(open("/root/rebuild-exp.json")), sort_keys=True, separators=(",",":")))' ) \
        | bash "$rebuild" --payload /root/rebuild-exp.json > /root/exp.out 2>&1 || exp_rc=$?
-     exp_rc=${exp_rc:-0}
      lvs --reportformat json > /root/exp-lvs-after.json
      echo "exp_rc=$exp_rc"
      ```
@@ -581,45 +703,16 @@ confirmation is inside `IFS= read -r confirmation` (line 354).
      one `result="started", phase="proof-verified"` record and one terminal
      `result="failed", phase="expiry-recheck"` record (`audit_state` ->
      `failed`, so EXIT cleanup does not duplicate the terminal record). This
-     proves audit-chain `failed` handling; phase is `expiry-recheck`, while
-     signal-driven interruption below produces phase `interrupted`.
-   - *SIGTERM after the `started` audit record is on disk:* run a separate
-     fresh disposable attempt (use unexpired `expiry_unix` >= now+300 payload and
-     `/root/canonical.txt`), start the rebuild in background as root, and poll
-     for the on-disk `started` record before sending SIGTERM:
-     ```bash
-     set -Eeuo pipefail
-     rebuild=/home/eaoperator/o3k-ea-1268/bundle/packaging/o3k-storage-disposable-rebuild.sh
-     lvs --reportformat json > /root/sig2-lvs-before.json
-     bash "$rebuild" --payload /root/rebuild-payload.json < /root/canonical.txt > /root/sig2.out 2>&1 & rp=$!
-     seen=0
-     for _ in $(seq 1 2000); do
-       if python3 -c 'import glob,json,sys; sys.exit(0 if any(json.load(open(f)).get("result")=="started" for f in glob.glob("/etc/o3k/storage/.transaction/rebuild-audit-*.json")) else 1)' 2>/dev/null
-       then seen=1; break; fi
-       sleep 0.01
-     done
-     [[ "$seen" == 1 ]]
-     kill -TERM "$rp" 2>/dev/null || true
-     rc=0; wait "$rp" || rc=$?
-     lvs --reportformat json > /root/sig2-lvs-after.json
-     echo "post_started_sigterm_rc=$rc seen_started=$seen"
-     ```
-     Acceptance: `seen_started=1` and `post_started_sigterm_rc=143`. In
-     `cleanup_rebuild`, `audit_state` is `started` so it writes a terminal audit
-     record with **`.result == "failed"` and `.phase == "interrupted"`**
-     (`audit_write failed "interrupted"`, line 35 — the `result` field is
-     `"failed"`, NOT `"interrupted"`, and `phase` is `"interrupted"`). Because
-     signal delivery can race a fast LVM command between `started` and
-     completion, compare `sig2-lvs-before.json` and `sig2-lvs-after.json`: only
-     claim zero-LVM-mutation interruption if they are identical and no
-     `lvremove` ran; otherwise record the exact observed LVM state and audit
-     chain and classify that sample as raced (rerun on another disposable
-     guest if clean pre-mutation proof is required).
+     proves audit-chain `failed` handling with phase `expiry-recheck`; 4b-1
+     proved `phase="interrupted"`.
 
-   Then run the **positive rebuild** from step 4 once (on an unmodified,
-   `phase=owned` owned LVM set with fresh unexpired payload — if 4a left LVM
-   intact and no started record, it is still valid; otherwise re-provision a
-   clean guest for the positive run).
+   Then run the **positive rebuild** from step 4 on **another fresh disposable
+   guest** with `phase=owned` LVM and an empty `rebuild-audit-*.json` set (never
+   on a guest that already recorded a failed/interrupted rebuild attempt, which
+   would make `started`/`completed` audit-chain validation fail with multiple
+   `started` or conflicting terminal audit records). Never run manual
+   `wipefs`/`pvremove` or delete audit files to reuse a guest.
+
 5. Positive rebuild acceptance:
    - exit 0 and a root-owned `0600` `rebuild-audit-*.json` record with schema
      `o3k-disposable-rebuild-audit-v1` and `result` `completed` (and matching
@@ -862,89 +955,197 @@ agree):
    Take the real `pvs/vgs/lvs --readonly` snapshots **outside** the namespace
    before and after each run:
 
+   After loading the profile `env` in the current shell (step 1 `eval`), also
+   explicitly export `O3K_LVM_VOLUME_ID` and `O3K_LVM_PROJECT_ID` — `emit_env`
+   (`scripts/lvm-testlab-profile.sh` lines 457–475) does **not** export either
+   one, and without them `lvm-provider-volume.rs:84–85` exits 1 at startup
+   before any LVM command runs. Use fresh canonical UUIDs that do not name an
+   existing LV (profile creates only VG and thin pool, no volume LVs):
+
    ```bash
-   # Run as root on the disposable loop-profile host/VM after loading profile env:
    set -Eeuo pipefail
-   stub_dir="$(mktemp -d)"; chmod 0755 "$stub_dir"
-   bin="$PWD/target/debug/examples/lvm-provider-volume"
+   export O3K_LVM_VOLUME_ID="11111111-1111-4111-8111-111111111111"
+   export O3K_LVM_PROJECT_ID="33333333-3333-4333-8333-333333333333"
+   [[ "$O3K_LVM_VOLUME_ID" =~ ^[0-9a-f-]{36}$ && "$O3K_LVM_PROJECT_ID" =~ ^[0-9a-f-]{36}$ ]]
+   : "${O3K_LVM_VOLUME_GROUP:?load profile env first}" "${O3K_LVM_SCOPE_FILE:?load profile env first}" "${O3K_LVM_OWNERSHIP_SECRET:?load profile env first}"
+
+   # Standalone strict validator for exit-0 JSON rejection shape ONLY:
+   # CLI contract: exactly 3 args (path, rc, expected_category).
+   #   exit 2: wrong argc (including unset/omitted rc), non-numeric rc, or invalid expected category
+   #   exit 0: rc == 0 AND existing non-empty file parses as JSON with result.action=inspect-foreign,
+   #           result.status=passed, result.rejected=true, result.category == expected
+   #   exit 1: rc != 0 (never a silent pass), missing/empty/malformed file, or JSON/field mismatch
+   check_inspect_result() {
+     if (( $# != 3 )); then
+       echo "usage: check_inspect_result <path> <rc> <expected_category>" >&2
+       return 2
+     fi
+     python3 - "$1" "$2" "$3" <<'PYEOF'
+import json, os, sys
+path, rc_raw, expected = sys.argv[1:4]
+if not rc_raw.isdigit() or expected not in ("foreign_resource", "conflict", "unavailable"):
+    raise SystemExit(2)
+if int(rc_raw) != 0:
+    raise SystemExit(1)
+if not os.path.isfile(path) or os.path.getsize(path) == 0:
+    raise SystemExit(1)
+try:
+    with open(path, encoding="utf-8") as fh:
+        v = json.load(fh)
+except Exception:
+    raise SystemExit(1)
+r = v.get("result") if isinstance(v, dict) else None
+ok = (isinstance(r, dict) and r.get("action") == "inspect-foreign"
+      and r.get("status") == "passed" and r.get("rejected") is True
+      and r.get("category") == expected)
+raise SystemExit(0 if ok else 1)
+PYEOF
+   }
+
+   stub_dir="$(mktemp -d)"; chmod 0700 "$stub_dir"
+   real_dir="$stub_dir/real"; stub_bin_dir="$stub_dir/stubs"
+   mkdir -m 0755 "$real_dir" "$stub_bin_dir"
+   bin="$(realpath -e -- "$PWD/target/debug/examples/lvm-provider-volume")"
+   # Copy real binaries before mounting stubs so non-target tools pass through to REAL LVM:
+   for t in pvs vgs lvs; do cp -L --preserve=mode "/usr/sbin/$t" "$real_dir/real-$t"; done
+   export STUB_REAL_DIR="$real_dir" STUB_STUB_DIR="$stub_bin_dir"
+
+   evidence_parent="${INSPECT_EVIDENCE_DIR:-$PWD/inspect-failure-evidence}"
+   mkdir -m 0700 -p "$evidence_parent"
+   evidence_run="$(mktemp -d "$evidence_parent/run-XXXXXX")"
+   : > "$stub_dir/results.tsv"
+
+   fail_count=0
    for target in /usr/sbin/pvs /usr/sbin/vgs /usr/sbin/lvs; do
      tool="${target##*/}"
      for mode in nonzero malformed; do
-       stub="$stub_dir/$tool"
-       if [[ "$mode" == nonzero ]]; then
-         printf '#!/bin/sh\nexit 7\n' > "$stub"
-       else
-         printf '#!/bin/sh\nprintf "garbage-not-a-report\\n"\nexit 0\n' > "$stub"
-       fi
-       chmod 0755 "$stub"
-       /usr/sbin/pvs --readonly --reportformat json > "$stub_dir/before.json"
-       /usr/sbin/vgs --readonly --reportformat json >> "$stub_dir/before.json"
-       /usr/sbin/lvs --readonly --reportformat json >> "$stub_dir/before.json"
-       for action in inspect-foreign create delete; do
-         expected_cat="foreign_resource"  # required to be valid for inspect-foreign startup; command_failed rejects either way
-               set +e
-         out="$(unshare --mount --propagation private \
-             bash -c 'mount --bind "$1" "$2" && exec env O3K_LVM_PROVIDER_ACTION="$3" O3K_LVM_EXPECTED_CATEGORY="$4" "$5"' \
-             _ "$stub" "$target" "$action" "$expected_cat" "$bin" 2>"$stub_dir/err.log")"
-         rc=$?
-         set -e
-         # For create/delete no O3K_LVM_EXPECTED_CATEGORY is needed; passing it is harmless.
-         printf 'target=%s mode=%s action=%s rc=%s\n' "$tool" "$mode" "$action" "$rc" >> "$stub_dir/results.tsv"
-         [[ -n "$out" ]] && printf '%s\n' "$out" > "$stub_dir/last-${tool}-${mode}-${action}.json"
+       # Build all three stubs per case: non-target tools log "exec <tool>" and run real binary;
+       # target tool logs "STUB_FAIL <tool> mode=<mode>" and fails (never executes real binary).
+       for t in pvs vgs lvs; do
+         stub="$stub_bin_dir/$t"
+         if [[ "$t" == "$tool" ]]; then
+           if [[ "$mode" == nonzero ]]; then
+             printf '#!/bin/sh\necho "STUB_FAIL %s mode=%s $*" >> "$STUB_HIT_LOG"\nexit 7\n' "$t" "$mode" > "$stub"
+           else
+             printf '#!/bin/sh\necho "STUB_FAIL %s mode=%s $*" >> "$STUB_HIT_LOG"\nprintf "garbage-not-a-report\\n"\nexit 0\n' "$t" "$mode" > "$stub"
+           fi
+         else
+           printf '#!/bin/sh\necho "exec %s $*" >> "$STUB_HIT_LOG"\nexec "$STUB_REAL_DIR/real-%s" "$@"\n' "$t" "$t" > "$stub"
+         fi
+         chmod 0755 "$stub"
        done
-       /usr/sbin/pvs --readonly --reportformat json > "$stub_dir/after.json"
-       /usr/sbin/vgs --readonly --reportformat json >> "$stub_dir/after.json"
-       /usr/sbin/lvs --readonly --reportformat json >> "$stub_dir/after.json"
-       cmp -s "$stub_dir/before.json" "$stub_dir/after.json" || { echo "LVM changed during $tool $mode"; exit 1; }
+       for action in inspect-foreign create delete; do
+         expected_cat="foreign_resource"   # valid startup value for inspect-foreign; command_failed fails validation either way
+         hit_log="$stub_dir/hit-${tool}-${mode}-${action}.log"; : > "$hit_log"
+         out_file="$stub_dir/out-${tool}-${mode}-${action}.out"
+         err_file="$stub_dir/err-${tool}-${mode}-${action}.log"
+         export STUB_HIT_LOG="$hit_log"
+
+         # External real snapshots BEFORE (absolute /usr/sbin paths outside namespace):
+         { /usr/sbin/pvs --readonly --reportformat json; /usr/sbin/vgs --readonly --reportformat json; /usr/sbin/lvs --readonly --reportformat json; } > "$stub_dir/before.json"
+
+         rc=0
+         unshare --mount --propagation private bash -c '
+           for t in pvs vgs lvs; do mount --bind "$STUB_STUB_DIR/$t" "/usr/sbin/$t" || exit 97; done
+           exec env O3K_LVM_PROVIDER_ACTION="$1" O3K_LVM_EXPECTED_CATEGORY="$2" "$3"
+         ' _ "$action" "$expected_cat" "$bin" >"$out_file" 2>"$err_file" || rc=$?
+
+         { /usr/sbin/pvs --readonly --reportformat json; /usr/sbin/vgs --readonly --reportformat json; /usr/sbin/lvs --readonly --reportformat json; } > "$stub_dir/after.json"
+         snap_ok=1; cmp -s "$stub_dir/before.json" "$stub_dir/after.json" || snap_ok=0
+         target_hit=0; grep -Fq "STUB_FAIL $tool mode=$mode" "$hit_log" && target_hit=1
+         non_target_hit=0
+         if [[ "$tool" == pvs ]]; then
+           non_target_hit=1   # pvs is the first scope probe; for pvs target itself target_hit proves execution
+         elif [[ "$tool" == vgs ]]; then
+           grep -Fq "exec pvs " "$hit_log" && non_target_hit=1
+         else
+           if grep -Fq "exec pvs " "$hit_log" && grep -Fq "exec vgs " "$hit_log"; then non_target_hit=1; fi
+         fi
+
+         case_ok=1
+         [[ "$snap_ok" == "1" && "$target_hit" == "1" && "$non_target_hit" == "1" && "$rc" != "0" ]] || case_ok=0
+         if [[ "$action" == inspect-foreign ]]; then
+           # For command_failed mapping inspect-foreign exits 1 with EMPTY stdout and the exact
+           # Rust Termination stderr line. Keep this authoritative; only if an unexpected rc==0
+           # path occurred, let check_inspect_result validate JSON (and still fail our case_ok
+           # expectation above unless a reviewed non-command_failed mapping applies).
+           if [[ "$rc" != "0" ]]; then
+             [[ ! -s "$out_file" ]] || case_ok=0
+             grep -Fxq 'Error: "foreign falsification returned disallowed category: command_failed"' "$err_file" || case_ok=0
+           else
+             check_inspect_result "$out_file" "$rc" "$expected_cat" || case_ok=0
+           fi
+         else
+           # create/delete fail before printing success JSON:
+           [[ ! -s "$out_file" ]] || case_ok=0
+         fi
+         (( case_ok == 1 )) || fail_count=$((fail_count + 1))
+         printf 'tool=%s\tmode=%s\taction=%s\trc=%s\tstub_hit=%s\tnon_target_passthrough=%s\tsnapshot_unchanged=%s\tcase_ok=%s\n' \
+           "$tool" "$mode" "$action" "$rc" "$target_hit" "$non_target_hit" "$snap_ok" "$case_ok" >> "$stub_dir/results.tsv"
+       done
      done
    done
+
+   # Persist ALL evidence BEFORE deleting any temporary stub directory:
+   cp "$stub_dir"/results.tsv "$stub_dir"/err-*.log "$stub_dir"/out-*.out "$stub_dir"/hit-*.log "$evidence_run/"
+   (cd "$evidence_run" && sha256sum * > SHA256SUMS)
    rm -rf -- "$stub_dir"
+   echo "failed-inspection evidence preserved at $evidence_run; fail_count=$fail_count"
+   (( fail_count == 0 ))
    ```
-   The inner `bash -c` receives `_` as `$0` and then `$1` = stub file, `$2` =
-   target `/usr/sbin/<tool>`, `$3` = action, `$4` = expected category, `$5` =
-   binary path. Profile env vars (`O3K_LVM_VOLUME_GROUP`,
-   `O3K_LVM_OWNERSHIP_SECRET`, `O3K_LVM_SCOPE_FILE`, etc.) exported by
-   `emit_env` are inherited across `unshare`/`env` (running as root, the
-   scope file is readable). Run as root on a disposable loop-profile host or
-   VM only: although `--propagation private` confines the bind mount to the
-   child namespace and leaves host `/usr/sbin` untouched, do not run test
-   harnesses concurrently on a shared host's `/usr/sbin/lvs` path during the
-   namespace lifetime to avoid operator confusion.
+   Notes on how the block guarantees non-vacuous execution:
+   - `O3K_LVM_VOLUME_ID` and `O3K_LVM_PROJECT_ID` are exported explicitly, so
+     the binary passes startup env parsing (`lvm-provider-volume.rs:84–85`)
+     and `LvmStorageProvider::new` (which only reads the local scope file and
+     validates bindings, running no LVM commands). `verify_scope` probes `pvs`
+     first (`lib.rs:2403–2406`), then `vgs` (line 2434), then `lvs` inside scope
+     checks: for a `vgs` target failure `exec pvs` is in the hit log before
+     `STUB_FAIL vgs`; for an `lvs` target failure both `exec pvs` and `exec vgs`
+     are logged before `STUB_FAIL lvs`; for a `pvs` target failure
+     `STUB_FAIL pvs` itself is logged. The failing command exits 7 or prints
+     garbage and NEVER execs the real binary, so it cannot silently succeed.
+   - Non-target stubs log `exec <tool>` to the per-case hit log and `exec` a
+     pre-copied real binary from `$STUB_REAL_DIR` (also inside the bind-mounted
+     stub namespace; host `/usr/sbin` is never modified on disk — all three
+     `mount --bind` operations are private to the child mount namespace and
+     vanish when `unshare` exits). Run this as root on a disposable loop-profile
+     host or VM with no concurrent LVM calls outside the namespace from your
+     own test commands; the real system binaries outside the namespace are
+     untouched at all times.
+   - Distinct `err-${tool}-${mode}-${action}.log` and `out-...` files are kept per
+     case (never overwritten across cases), and `results.tsv` plus every stderr,
+     stdout, and hit-log file plus `SHA256SUMS` are copied to `$evidence_run`
+     BEFORE `rm -rf -- "$stub_dir"`.
 
-   Pass criteria for every `(tool, mode)` combination above:
-   - For `create` and `delete`: `rc != 0` (nonzero fail-closed exit), no `result.status`
-     `passed`/`created` output file written, and external real `pvs`/`vgs`/`lvs`
-     snapshots before and after are byte-identical (`cmp -s`).
-   - For `inspect-foreign` with nonzero exit from LVM or malformed JSON
-     (`command_failed` mapping): expected result is **`rc != 0`** (nonzero
-     fail-closed exit from `validate_falsification_category`) with external
-     LVM snapshots unchanged. The general accepted pass rule for
-     `inspect-foreign` is EITHER that nonzero fail-closed exit with unchanged
-     LVM snapshots OR `rc == 0` with a rejection JSON on stdout (which only
-     occurs when the error mapped into one of the three allowed categories):
-     `.result.status == "passed"`, `.result.rejected == true`, and
-     `.result.category == O3K_LVM_EXPECTED_CATEGORY`. Save each `inspect-foreign`
-     run's stdout to `$result_json` and check it with executable validation:
+   Real stderr format verified from Rust std and `lvm-provider-volume.rs`:
+   `main() -> Result<(), Box<dyn std::error::Error>>` returns the boxed
+   `format!(...)` `String` from `validate_falsification_category` (line 51:
+   `"foreign falsification returned disallowed category: {actual}"` with
+   `actual = "command_failed"`). Rust `Termination for Result` prints
+   `format_args_nl!("Error: {err:?}")` (`library/std/src/process.rs:2456`) and
+   exits with `ExitCode::FAILURE` (1); for a `String` converted into
+   `Box<dyn Error>`, std's `StringError` `Debug` calls `fmt::Debug::fmt(&self.0, f)`
+   on the inner `String` (`library/alloc/src/boxed/convert.rs:628–631`), which
+   wraps it in double quotes. Therefore the verbatim stderr line is:
 
-     ```bash
-     set -Eeuo pipefail
-     result_json="${result_json:-$PWD/last-inspect-foreign.json}"
-     rc="${rc:-1}"
-     expected_cat="${expected_cat:-foreign_resource}"
-     python3 - "$result_json" "$rc" "$expected_cat" <<'PY'
-import json, sys
-path, rc, expected = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-if rc != 0:
-    print(f"inspect-foreign fail-closed nonzero exit rc={rc}; verify external LVM snapshots unchanged")
-    raise SystemExit(0)
-v = json.load(open(path))
-r = v.get("result", {})
-assert r.get("action") == "inspect-foreign" and r.get("status") == "passed" and r.get("rejected") is True, v
-assert r.get("category") == expected, (r.get("category"), expected)
-print("inspect-foreign explicit rejection JSON matched expected category", expected)
-PY
-     ```
-     Record which of those two shapes occurred for each run.
+   ```text
+   Error: "foreign falsification returned disallowed category: command_failed"
+   ```
+
+   Pass criteria for every `(tool, mode, action)` row in `results.tsv`:
+   - `case_ok=1` and `fail_count=0` for the whole run.
+   - For `inspect-foreign` in this `command_failed` test matrix: `rc != 0`,
+     empty stdout (`! -s`), exact full-line stderr match via `grep -Fxq` on
+     the verbatim `Error: "foreign falsification returned disallowed category: command_failed"`
+     line above, `target_hit=1` (that specific `vgs`/`lvs`/`pvs` stub logged
+     `STUB_FAIL`), non-target pass-through hit checks per probe order, and
+     `snapshot_unchanged=1` (`cmp -s` on external real `pvs`/`vgs`/`lvs`
+     snapshots). An `inspect-foreign` `rc == 0` JSON rejection is not expected
+     for `command_failed` (since `command_failed` is disallowed); if an operator
+     separately exercises a case whose error DOES map into an allowed category,
+     `check_inspect_result <path> <rc> <expected_category>` is the standalone
+     validator for that JSON shape and never treats `rc != 0` or unset `rc` as
+     success.
    - The JSON field `"foreign_mutations": 0` in `lvm-provider-volume` output is a
      **constant literal** hardcoded in `emit_result` (`lvm-provider-volume.rs`
      line 73) — it is NEVER evidence of zero mutation. The real mutation proof
@@ -1053,10 +1254,11 @@ protected review and required CI green:
   proof);
 - deterministic clean-rebuild guest evidence (§4.4) proves the typed
   operator-only rebuild action, fail-closed payload/confirmation refusals
-  (exit 143 and zero new audit records for pre-confirmation SIGTERM; exit 2
-  with `failed`/`expiry-recheck` audit record or exit 143 with `failed`/`interrupted`
-  for post-`started` interruptions), untouched foreign PostgreSQL/LVM/identity
-  state, and subsequent clean convergence on a clean-baseline guest attached
+  (exit 143 and zero new audit records for pre-confirmation SIGTERM; exit 143
+  with `failed`/`interrupted` audit record and unchanged LVM for post-`started`
+  SIGTERM on a fresh zero-audit guest, and exit 2 with `failed`/`expiry-recheck`
+  audit record for post-confirmation expiry on its own fresh guest), untouched
+  foreign PostgreSQL/LVM/identity state, and subsequent clean convergence on a clean-baseline guest attached
   to the rebuilt storage device with explicit LVM env and without test-mode
   overrides;
 - pre-manifest interruption and corrupt/copied ownership-file refusal evidence
