@@ -49,6 +49,10 @@ bash "$ROOT_DIR/tests/remote-compute-installer.sh"
 # evidence contracts with mocked transport (issue #1432). Runs before cargo.
 bash "$ROOT_DIR/tests/ea-qualification/test-remote-campaign-install.sh"
 
+# Candidate acceptance matrix generator/verifier invariants (issue #1433).
+# Pure Python/bash; runs before any cargo binary builds.
+bash "$ROOT_DIR/tests/ea-qualification/test-candidate-acceptance-matrix.sh"
+
 # Reviewed remote-enrollment wiring is explicit and opt-in. Keep the guard
 # anchored to the production TLS/config entry points and all three canonical
 # authorities so an unintended listener cannot pass through a stale negative
