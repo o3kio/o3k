@@ -371,7 +371,10 @@ def verify_matrix(
         require(type(matrix[flag]) is bool, f"{flag} must be a boolean")
     require(matrix["historical_evidence_promoted"] is False, "historical_evidence_promoted must be false")
     status_top = matrix["status"]
-    require(status_top in ALLOWED_STATUSES, f"invalid top-level status {status_top!r}")
+    require(
+        isinstance(status_top, str) and status_top in ALLOWED_STATUSES,
+        f"invalid top-level status {status_top!r}",
+    )
 
     headings = rc2_guard.parse_spec_section_8_headings(
         rc2_guard.SPEC_PATH.read_text(encoding="utf-8")
@@ -484,6 +487,9 @@ def run_self_test() -> None:
         require(stat.S_IMODE(out.stat().st_mode) & 0o002 == 0, "published file must not be world-writable")
         expect_fail("overwrite existing output", lambda: write_exclusive(out, raw, []))
         verify_matrix(load_matrix(str(out)))
+        list_status = json.loads(json.dumps(matrix))
+        list_status["status"] = []
+        expect_fail("list top-level status", lambda: verify_matrix(list_status))
 
         fail_out = tmp_path / "fail-sim.json"
         with mock.patch("os.link", side_effect=OSError("simulated link failure")):
