@@ -8,7 +8,7 @@ set -Eeuo pipefail
 umask 077
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-ORCH="$ROOT_DIR/tests/ea-qualification/ea-remote-campaign-install.sh"
+ORCH="${ORCH_OVERRIDE:-$ROOT_DIR/tests/ea-qualification/ea-remote-campaign-install.sh}"
 bash -n "$ORCH"
 [[ -x "$ORCH" ]] || chmod +x "$ORCH"
 
@@ -198,8 +198,8 @@ INSTALLER_SHA=$(sha256sum "$BUNDLE_SRC/packaging/install.sh" | awk '{print $1}')
 cat >"$WORK/storage-verifier.sh" <<'SH'
 #!/usr/bin/env bash
 set -Eeuo pipefail
-printf '%s %s\n' "$1" "$2" >>"${MOCK_STORAGE_LOG:?}"
-[[ "$2" == /dev/vdb ]] || exit 1
+printf '%s %s %s\n' "${LIBVIRT_DEFAULT_URI:-unset}" "$1" "$2" >>"${MOCK_STORAGE_LOG:?}"
+[[ "$2" == /dev/vdb && -z "${MOCK_VERIFIER_FAIL:-}" ]] || exit 1
 SH
 chmod 0755 "$WORK/storage-verifier.sh"
 
@@ -312,10 +312,10 @@ EA_HOSTS=3
 EOF
 cat >"$POOL_ROOT/.ea-owned" <<'EOF'
 o3k-ea-qualification-owned-v2
-host_a=dom-a|controller|11111111-1111-1111-1111-111111111111|d|s|l
-host_b=dom-b|compute|22222222-2222-2222-2222-222222222222|d|s|l
-host_c=dom-c|compute|33333333-3333-3333-3333-333333333333|d|s|l
-host_d=dom-d|compute|44444444-4444-4444-4444-444444444444|d|s|l
+host_a=o3k-test-a|controller|11111111-1111-1111-1111-111111111111|d|s|l
+host_b=o3k-test-b|compute|22222222-2222-2222-2222-222222222222|d|s|l
+host_c=o3k-test-c|compute|33333333-3333-3333-3333-333333333333|d|s|l
+host_d=o3k-test-d|compute|44444444-4444-4444-4444-444444444444|d|s|l
 EOF
 
 HTTPS_CA_SHA=$(sha256sum "$CERTS/https-ca.pem" | awk '{print $1}')
@@ -381,12 +381,78 @@ expect_preflight_fail 'four hosts without explicit opt-in' --hosts a,b,c,d
 expect_preflight_fail 'duplicate agent IDs' EA_AGENT_ID_C=o3k-ea-compute-b
 expect_preflight_fail 'relative controller CA path' EA_TLS_CLIENT_CA=relative/ca.pem
 
+# HIGH PoC regressions: single-quote / shell-metacharacter / whitespace paths and
+# malicious domain prefix must fail locally with zero SSH and zero marker file.
+INJ_MARKER="$WORK/pwned-marker"
+for bad_path in "/etc/o3k/x' ; touch $INJ_MARKER ; echo '" "/etc/o3k/has space/cert.pem"; do
+  expect_preflight_fail "unsafe TLS server cert path $bad_path" EA_TLS_SERVER_CERT="$bad_path"
+  inj_ev="$WORK/ev-inj-$(printf '%s' "$bad_path" | sha256sum | cut -c1-12)"
+  if env "${COMMON_ENV[@]}" EA_ALLOW_MUTATION=1 EA_EVIDENCE_DIR="$inj_ev" EA_TLS_SERVER_CERT="$bad_path" \
+    bash "$ORCH" install >/dev/null 2>&1; then
+    fail 'install accepted unsafe TLS server cert path'
+  fi
+  [[ ! -e "$inj_ev" ]] || fail 'unsafe path created evidence dir before failing preflight'
+done
+expect_preflight_fail 'quote injection in client CA path' "EA_TLS_CLIENT_CA=/etc/o3k/ca';\$()"
+expect_preflight_fail 'quote injection in remote gRPC CA path' "EA_COMPUTE_CONTROL_CA_REMOTE=/etc/o3k/ca';id"
+expect_preflight_fail 'metacharacters in compute server name' 'EA_COMPUTE_SERVER_NAME=bad;id'
+expect_preflight_fail 'quote in VG selector' EA_CONTROLLER_STORAGE_DEVICE=/dev/vdb "EA_CONTROLLER_STORAGE_VG=vg'x" EA_CONTROLLER_STORAGE_POOL=pool
+[[ ! -e "$INJ_MARKER" ]] || fail 'injection marker file was created'
+
+CFG_NOPREFIX="$WORK/cfg-noprefix.env"
+grep -v '^EA_DOMAIN_PREFIX=' "$CONFIG_FILE" >"$CFG_NOPREFIX"
+for bad_prefix in "evil' ; touch $INJ_MARKER ; #" 'bad prefix' 'prefix-$()'; do
+  if env "${COMMON_ENV[@]}" EA_CONFIG_FILE="$CFG_NOPREFIX" EA_DOMAIN_PREFIX="$bad_prefix" \
+    bash "$ORCH" preflight >/dev/null 2>&1; then
+    fail "preflight accepted malicious EA_DOMAIN_PREFIX: $bad_prefix"
+  fi
+  if env "${COMMON_ENV[@]}" EA_CONFIG_FILE="$CFG_NOPREFIX" EA_DOMAIN_PREFIX="$bad_prefix" \
+    EA_ALLOW_MUTATION=1 EA_EVIDENCE_DIR="$WORK/ev-bad-prefix" bash "$ORCH" install >/dev/null 2>&1; then
+    fail "install accepted malicious EA_DOMAIN_PREFIX: $bad_prefix"
+  fi
+done
+# Valid-charset typo in prefix still mismatches ownership-record domain names.
+expect_preflight_fail 'domain prefix mismatches ownership domains' EA_CONFIG_FILE="$CFG_NOPREFIX" EA_DOMAIN_PREFIX=typo-
+[[ ! -e "$INJ_MARKER" && ! -s "$LOGS/transport-argv.jsonl" ]] || fail 'prefix injection reached marker or SSH transport'
+
+# Storage requirement flag: fail closed unless device+VG+pool all supplied.
+expect_preflight_fail 'require-spec-storage without storage env' EA_REQUIRE_SPEC_STORAGE=1
+expect_preflight_fail 'require-spec-storage flag without storage' --require-spec-storage
+expect_preflight_fail 'require-spec-storage with only device' EA_REQUIRE_SPEC_STORAGE=1 EA_CONTROLLER_STORAGE_DEVICE=/dev/vdb
+st_plan=$(env "${COMMON_ENV[@]}" EA_CONTROLLER_STORAGE_DEVICE=/dev/vdb EA_CONTROLLER_STORAGE_VG=o3kvg EA_CONTROLLER_STORAGE_POOL=o3lpool \
+  EA_COMPUTE_SOURCE_IPS=10.253.240.21,10.253.240.22 bash "$ORCH" preflight --require-spec-storage)
+python3 - "$st_plan" <<'PY'
+import json, sys
+p = json.loads(sys.argv[1])
+assert p['controller_storage_enabled'] is True and p['spec_0052_storage_checks_ready'] is True
+assert p['compute_source_ips'] == ['10.253.240.21', '10.253.240.22']
+assert p['compute_source_ips_policy'] == 'consistency-only (not a firewall/ACL)'
+assert 'TCP 9443' in p['firewall_action_item'] and 'TCP 50051' in p['firewall_action_item']
+PY
+expect_preflight_fail 'compute source IP outside CIDR' EA_COMPUTE_SOURCE_IPS=10.253.241.20
+bash "$ORCH" -h >/dev/null
+help_out=$(bash "$ORCH" --help)
+grep -Fq 'SPEC-0052 checks 5 and 8' <<<"$help_out"
+grep -Fq 'consistency-only (not a firewall/ACL)' <<<"$help_out"
+
+# Missing ownership record fails both preflight and install before any SSH or mkdir.
+mv "$POOL_ROOT/.ea-owned" "$WORK/.ea-owned.saved"
+set +e
+env "${COMMON_ENV[@]}" bash "$ORCH" preflight >/dev/null 2>&1
+miss_pre_rc=$?
+env "${COMMON_ENV[@]}" EA_ALLOW_MUTATION=1 EA_EVIDENCE_DIR="$WORK/ev-missing-owned" bash "$ORCH" install >/dev/null 2>&1
+miss_inst_rc=$?
+set -e
+mv "$WORK/.ea-owned.saved" "$POOL_ROOT/.ea-owned"
+[[ "$miss_pre_rc" -ne 0 && "$miss_inst_rc" -ne 0 ]] || fail 'missing .ea-owned was not rejected'
+[[ ! -e "$WORK/ev-missing-owned" && ! -s "$LOGS/transport-argv.jsonl" ]] || fail 'missing ownership record caused mutation/SSH'
+
 mkdir -p "$WORK/reused-evidence"
 expect_preflight_fail 'reused existing EA_EVIDENCE_DIR' EA_EVIDENCE_DIR="$WORK/reused-evidence"
 
 # Valid preflight emits redacted plan JSON on stdout and creates neither dir nor SSH calls.
 plan_out=$(env "${COMMON_ENV[@]}" bash "$ORCH" preflight)
-python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["redacted"] is True and d["hosts"]==["a","b","c"]; assert "TOKEN" not in sys.argv[1]' "$plan_out"
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["redacted"] is True and d["hosts"]==["a","b","c"]; assert d["controller_storage_enabled"] is False and d["spec_0052_storage_checks_ready"] is False; assert d["compute_source_ips_policy"]=="consistency-only (not a firewall/ACL)"; assert "TOKEN" not in sys.argv[1]' "$plan_out"
 four_plan=$(env "${COMMON_ENV[@]}" bash "$ORCH" preflight --hosts a,b,c,d --allow-supplemental-fourth)
 python3 -c 'import json,sys; assert json.loads(sys.argv[1])["hosts"]==["a","b","c","d"]' "$four_plan"
 [[ ! -e "$WORK/reused-evidence/remote-campaign-install.json" ]] || fail 'preflight wrote into evidence dir'
@@ -403,6 +469,27 @@ fi
 [[ ! -e "$no_confirm_ev" ]] || fail 'missing mutation confirm created evidence dir'
 pass 'install refuses without EA_ALLOW_MUTATION=1 before transport or evidence creation'
 
+# Controller storage verifier failure must abort before controller install.sh
+# (no halfway mutation after an unowned/unsafe disk check).
+rm -f "$LOGS/storage-verifier.log"
+st_fail_ev="$WORK/ev-storage-precheck-fail"
+if env "${COMMON_ENV[@]}" EA_ALLOW_MUTATION=1 MOCK_VERIFIER_FAIL=1 \
+  EA_CONTROLLER_STORAGE_DEVICE=/dev/vdb EA_CONTROLLER_STORAGE_VG=o3kvg EA_CONTROLLER_STORAGE_POOL=o3lpool \
+  EA_EVIDENCE_DIR="$st_fail_ev" bash "$ORCH" install >/dev/null 2>&1; then
+  fail 'controller storage precheck failure was ignored'
+fi
+[[ ! -e "$SANDBOXES/a/controller-installed.marker" && ! -e "$SANDBOXES/a/install.jsonl" ]] || fail 'controller install.sh ran despite failed storage precheck'
+python3 - "$st_fail_ev/remote-campaign-install.json" "$LOGS/storage-verifier.log" <<'PY'
+import json, sys
+ev = json.load(open(sys.argv[1]))
+assert ev['status'] == 'partial' and ev['failed_letter'] == 'a', ev['failed_letter']
+assert ev['controller_storage_enabled'] is True
+lines = open(sys.argv[2]).read().splitlines()
+assert len(lines) == 1 and lines[0].startswith('qemu:///system '), lines
+PY
+rm -f "$LOGS/transport-argv.jsonl"
+pass 'controller storage precheck fails before controller install.sh with failed_letter=a and qemu:///system'
+
 # Remote SAN mismatch on controller must abort before install.sh and before any compute SSH.
 rm -rf -- "$SANDBOXES/a/etc/o3k/remote-tls/server.pem"
 cp "$CERTS/server-wrong.pem" "$SANDBOXES/a/etc/o3k/remote-tls/server.pem"
@@ -411,6 +498,11 @@ if env "${COMMON_ENV[@]}" EA_ALLOW_MUTATION=1 EA_LOCAL_SERVER_CERT_FILE= EA_EVID
   fail 'install proceeded past wrong-SAN controller certificate'
 fi
 [[ ! -e "$SANDBOXES/a/controller-installed.marker" ]] || fail 'controller install ran despite SAN mismatch'
+python3 - "$mismatch_ev/remote-campaign-install.json" <<'PY'
+import json, sys
+ev = json.load(open(sys.argv[1]))
+assert ev['status'] == 'partial' and ev['failed_letter'] == 'a' and ev['qualified'] is False, ev
+PY
 python3 - "$LOGS/transport-argv.jsonl" <<'PY' || fail 'compute hosts were contacted on SAN mismatch'
 import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1])]
@@ -424,8 +516,11 @@ pass 'install checks controller server SAN before guest installer/compute mutati
 HAPPY_EV="$WORK/ev-happy"
 HAPPY_TMP="$WORK/tmp-happy"
 mkdir -p "$HAPPY_TMP"
+rm -f "$LOGS/storage-verifier.log"
 env "${COMMON_ENV[@]}" EA_ALLOW_MUTATION=1 EA_EVIDENCE_DIR="$HAPPY_EV" TMPDIR="$HAPPY_TMP" \
   bash -x "$ORCH" install >"$LOGS/happy.stdout" 2>"$LOGS/happy.xtrace"
+grep -Fq 'WARNING: native storage is disabled; SPEC-0052 checks 5 and 8 cannot be executed or passed' "$LOGS/happy.xtrace" || \
+  fail 'default install did not emit native-storage-disabled SPEC-0052 warning'
 
 python3 - "$LOGS/transport-argv.jsonl" "$LOGS/happy.xtrace" "$HAPPY_EV" "$SANDBOXES" "$HTTPS_CA_SHA" "$GRPC_CA_SHA" <<'PY'
 import hashlib, json, os, pathlib, stat, sys
@@ -445,6 +540,8 @@ mode = stat.S_IMODE(os.stat(ev_dir).st_mode)
 assert mode == 0o700, oct(mode)
 ev = json.loads(pathlib.Path(ev_dir, 'remote-campaign-install.json').read_text())
 assert ev['status'] == 'completed' and ev['qualified'] is False and ev['spec_0052_qualified'] is False
+assert ev['controller_storage_enabled'] is False and ev['spec_0052_storage_checks_ready'] is False
+assert ev['compute_source_ips_policy'] == 'consistency-only (not a firewall/ACL)' and 'firewall_action_item' in ev
 assert set(ev['gate_topology']['domains']) == {'a', 'b', 'c'}
 assert ev['supplemental_fourth'] is None
 
@@ -492,6 +589,7 @@ PY
 
 [[ -z "$(ls -A "$HAPPY_TMP")" ]] || fail 'happy-path local temp directory not cleaned'
 [[ "$(grep -c . "$LOGS/storage-verifier.log")" == 2 ]] || fail 'expected compute /dev/vdb storage verifier checks for b and c'
+grep -Eq '^qemu:///system o3k-test-[bc] /dev/vdb$' "$LOGS/storage-verifier.log" || fail 'storage verifier not pinned to qemu:///system'
 pass 'happy-path install: remote env, per-agent mint/stream/erase, 0444 vs gRPC CA separation, evidence JSON, zero token persistence'
 
 # Failure on compute b: partial non-qualified evidence, trap cleanup of local

@@ -11,13 +11,23 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 die() { echo "ea-remote-campaign-install: $*" >&2; exit 1; }
 
 usage() {
-  cat >&2 <<EOF
-usage: $0 preflight|install [options]
+  cat <<EOF
+usage: $0 preflight|install [options] (-h|--help)
+
+SPEC-0052 STORAGE REQUIREMENT: by default native controller storage is disabled,
+so SPEC-0052 checks 5 and 8 CANNOT be executed or passed. Pass
+--require-spec-storage (or EA_REQUIRE_SPEC_STORAGE=1) with all three of
+EA_CONTROLLER_STORAGE_DEVICE=/dev/vdb, EA_CONTROLLER_STORAGE_VG, and
+EA_CONTROLLER_STORAGE_POOL to fail closed unless native controller storage is
+selected. plan/evidence JSON always reports controller_storage_enabled and
+spec_0052_storage_checks_ready honestly.
 
 options:
   --hosts a,b,c|a,b,c,d   guest letters (default a,b,c; four hosts require
                           --allow-supplemental-fourth)
   --allow-supplemental-fourth
+  --require-spec-storage  fail unless controller storage device/VG/pool are all set
+                          (also EA_REQUIRE_SPEC_STORAGE=1)
   --evidence-dir DIR      fresh, unused absolute path (EA_EVIDENCE_DIR)
 
 required configuration (flags or environment):
@@ -29,28 +39,36 @@ required configuration (flags or environment):
   --management-cidr CIDR        EA_MANAGEMENT_CIDR (non-loopback management CIDR)
   --controller-bind-ip IP       EA_CONTROLLER_BIND_IP (non-loopback controller IP literal)
 
-controller TLS material paths on controller a (absolute, non-symlink):
+controller TLS material paths on controller a (absolute safe-charset, non-symlink):
   EA_TLS_SERVER_CERT, EA_TLS_SERVER_KEY, EA_TLS_CLIENT_CA
 optional local checks / trust inputs:
   EA_LOCAL_SERVER_CERT_FILE     local copy of listener server cert for preflight openssl SAN check
   EA_CONTROLLER_CA_FILE         local PEM of HTTPS listener CA pinned by compute --controller-ca
-  EA_COMPUTE_SERVER_NAME        default o3k-control-plane
+  EA_COMPUTE_SERVER_NAME        default o3k-control-plane ([A-Za-z0-9.-] labels)
   EA_AGENT_ID_B / EA_AGENT_ID_C / EA_AGENT_ID_D, EA_AGENT_EPOCH_B / _C / _D
-  EA_COMPUTE_SOURCE_IPS         optional comma-separated compute source IPs inside CIDR
-  EA_CONTROLLER_STORAGE_DEVICE  optional controller-only blank disk (must be /dev/vdb) with
+  EA_COMPUTE_SOURCE_IPS         optional comma-separated compute source IPs inside CIDR:
+                                consistency-only (not a firewall/ACL). Orchestrator does
+                                NOT configure firewall rules; restricting inbound TCP
+                                bootstrap and gRPC ports to management subnet/compute IPs
+                                is a manual operator firewall action item.
+  EA_CONTROLLER_STORAGE_DEVICE  controller-only blank disk (must be /dev/vdb) with
                                 EA_CONTROLLER_STORAGE_VG and EA_CONTROLLER_STORAGE_POOL
-  EA_STORAGE_VERIFIER           default verify-campaign-storage-device.sh
+  EA_STORAGE_VERIFIER           default verify-campaign-storage-device.sh (run with
+                                LIBVIRT_DEFAULT_URI=qemu:///system; caller needs system
+                                libvirt access / libvirt-group or sudo permissions)
   EA_TESTLAB_BIN                default $SCRIPT_DIR/ea-testlab.sh
-  EA_CONFIG_FILE                campaign config (same contract as ea-testlab.sh)
+  EA_CONFIG_FILE                campaign config (same contract as ea-testlab.sh; its
+                                EA_POOL_ROOT/.ea-owned ownership record is REQUIRED)
 mutation gate: install also requires EA_ALLOW_MUTATION=1
 EOF
 }
 
 SUBCOMMAND=${1:-}
-case "$SUBCOMMAND" in preflight|install) shift;; -h|--help) usage; exit 0;; *) usage; exit 2;; esac
+case "$SUBCOMMAND" in preflight|install) shift;; -h|--help) usage; exit 0;; *) usage >&2; exit 2;; esac
 
 hosts_csv=a,b,c
 allow_fourth=0
+require_spec_storage=${EA_REQUIRE_SPEC_STORAGE:-0}
 evidence_dir=${EA_EVIDENCE_DIR:-}
 bundle_archive=${EA_BUNDLE_ARCHIVE:-}
 bundle_sha=${EA_BUNDLE_SHA256:-}
@@ -64,6 +82,7 @@ while (($#)); do
   case "$1" in
     --hosts) hosts_csv=${2:?}; shift 2;;
     --allow-supplemental-fourth) allow_fourth=1; shift;;
+    --require-spec-storage) require_spec_storage=1; shift;;
     --evidence-dir) evidence_dir=${2:?}; shift 2;;
     --bundle-archive) bundle_archive=${2:?}; shift 2;;
     --bundle-sha256) bundle_sha=${2:?}; shift 2;;
@@ -72,9 +91,28 @@ while (($#)); do
     --compute-control-endpoint) control_endpoint=${2:?}; shift 2;;
     --management-cidr) mgmt_cidr=${2:?}; shift 2;;
     --controller-bind-ip) controller_bind_ip=${2:?}; shift 2;;
-    *) usage;;
+    *) usage >&2; exit 2;;
   esac
 done
+
+sq() { printf '%q' "$1"; }
+
+# Build remote root command with every value %q-quoted as a separate argv word;
+# strict allowlists below also exclude every shell metacharacter.
+remote_sudo_bash_cmd() {
+  local out='sudo -n bash -s --' item quoted
+  for item in "$@"; do
+    printf -v quoted '%q' "$item"
+    out+=" $quoted"
+  done
+  printf '%s' "$out"
+}
+
+guest_ssh_root_script() {
+  local letter=$1
+  shift
+  guest_ssh "$letter" "$(remote_sudo_bash_cmd "$@")"
+}
 
 tls_server_cert=${EA_TLS_SERVER_CERT:-}
 tls_server_key=${EA_TLS_SERVER_KEY:-}
@@ -91,8 +129,9 @@ compute_control_ca_remote=${EA_COMPUTE_CONTROL_CA_REMOTE:-/etc/o3k/tls/ca.pem}
 
 validate_abs_path() {
   local label=$1 value=$2
-  [[ -n "$value" && "$value" == /* && "$value" != / && "$value" != *'/../'* \
-    && "$value" != */.. && "$value" != *'//'* && "$value" != *$'\n'* ]] || die "$label must be an absolute canonical non-root path"
+  [[ "$value" =~ ^/[A-Za-z0-9._/-]+$ && "$value" != / && "$value" != */ && "$value" != *'/../'* \
+    && "$value" != */.. && "$value" != *'/./'* && "$value" != */. && "$value" != *'//'* ]] || \
+    die "$label must be an absolute canonical non-root path with safe charset [A-Za-z0-9._/-]"
 }
 
 check_local_inputs() {
@@ -117,9 +156,14 @@ check_local_inputs() {
   [[ -n "$https_ca_file" && -f "$https_ca_file" && ! -L "$https_ca_file" ]] || die 'EA_CONTROLLER_CA_FILE (local HTTPS listener CA PEM) must be a non-symlink regular file'
   openssl x509 -in "$https_ca_file" -noout >/dev/null 2>&1 || die 'EA_CONTROLLER_CA_FILE is not a valid PEM certificate'
 
+  [[ "$require_spec_storage" == 0 || "$require_spec_storage" == 1 ]] || die 'EA_REQUIRE_SPEC_STORAGE must be 0 or 1'
+  if [[ "$require_spec_storage" == 1 ]]; then
+    [[ -n "$storage_device" && -n "$storage_vg" && -n "$storage_pool" ]] || \
+      die '--require-spec-storage (EA_REQUIRE_SPEC_STORAGE=1) requires EA_CONTROLLER_STORAGE_DEVICE, EA_CONTROLLER_STORAGE_VG, and EA_CONTROLLER_STORAGE_POOL'
+  fi
   if [[ -n "$storage_device" || -n "$storage_vg" || -n "$storage_pool" ]]; then
     [[ "$storage_device" == /dev/vdb && -n "$storage_vg" && -n "$storage_pool" ]] || die 'controller storage requires /dev/vdb and both VG and pool names'
-    [[ "$storage_vg" =~ ^[A-Za-z0-9_.+~-]+$ && "$storage_pool" =~ ^[A-Za-z0-9_.+~-]+$ ]] || die 'invalid controller storage VG/pool selector'
+    [[ "$storage_vg" =~ ^[A-Za-z0-9][A-Za-z0-9_.+-]*$ && "$storage_pool" =~ ^[A-Za-z0-9][A-Za-z0-9_.+-]*$ ]] || die 'invalid controller storage VG/pool selector'
   fi
 }
 
@@ -210,6 +254,7 @@ PY
 eval "$url_eval"
 
 validate_server_name() {
+  [[ "$compute_server_name" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || die 'compute server name must use safe DNS label characters [A-Za-z0-9.-]'
   python3 - "$compute_server_name" <<'PY' || die 'invalid compute server name'
 import re, sys
 n = sys.argv[1]
@@ -262,21 +307,22 @@ if [[ -n "${EA_CONFIG_FILE:-}" ]]; then
   campaign_domain_prefix=${EA_DOMAIN_PREFIX:-$campaign_domain_prefix}
   export EA_CONFIG_FILE
 fi
+[[ "$campaign_domain_prefix" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$ ]] || die 'EA_DOMAIN_PREFIX must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$'
 
 check_ownership_record() {
   [[ -n "${EA_POOL_ROOT:-}" ]] || die 'EA_CONFIG_FILE must define EA_POOL_ROOT (or set it in environment)'
   local state="${EA_POOL_ROOT}/.ea-owned"
-  if [[ -e "$state" ]]; then
-    [[ -f "$state" && ! -L "$state" ]] || die 'campaign ownership record is unsafe'
-    local letter expected_role line role
-    for letter in "${host_letters[@]}"; do
-      line=$(sed -n "s/^host_${letter}=//p" "$state" | head -n 1)
-      [[ -n "$line" ]] || die "ownership record is missing host $letter"
-      IFS='|' read -r _domain role _uuid _disk _seed _lvmdisk <<<"$line"
-      expected_role=compute; [[ "$letter" == a ]] && expected_role=controller
-      [[ "$role" == "$expected_role" ]] || die "ownership role mismatch for host $letter"
-    done
-  fi
+  [[ -f "$state" && ! -L "$state" ]] || die 'campaign ownership record .ea-owned is missing or unsafe'
+  local letter expected_role expected_domain line domain role uuid
+  for letter in "${host_letters[@]}"; do
+    line=$(sed -n "s/^host_${letter}=//p" "$state" | head -n 1)
+    [[ -n "$line" ]] || die "ownership record is missing host $letter"
+    IFS='|' read -r domain role uuid _disk _seed _lvmdisk <<<"$line"
+    expected_role=compute; [[ "$letter" == a ]] && expected_role=controller
+    expected_domain="${campaign_domain_prefix}${letter}"
+    [[ "$role" == "$expected_role" ]] || die "ownership role mismatch for host $letter"
+    [[ "$domain" == "$expected_domain" ]] || die "ownership domain $domain does not match EA_DOMAIN_PREFIX expectation $expected_domain"
+  done
 }
 
 check_server_cert_san_local() {
@@ -292,6 +338,8 @@ check_server_cert_san_local() {
 }
 
 preflight_run() {
+  controller_storage_enabled=0
+  [[ -n "$storage_device" ]] && controller_storage_enabled=1
   check_local_inputs
   validate_server_name
   check_ownership_record
@@ -299,20 +347,37 @@ preflight_run() {
   [[ -f "$ea_testlab_bin" && ! -L "$ea_testlab_bin" ]] || die 'EA_TESTLAB_BIN is missing or unsafe'
 }
 
+controller_storage_enabled=0
+compute_source_ips=${EA_COMPUTE_SOURCE_IPS:-}
+
 plan_json() {
   python3 - "$SUBCOMMAND" "$hosts_csv" "$bundle_archive" "$bundle_sha" "$installer_sha" \
     "$controller_endpoint" "$control_endpoint" "$mgmt_cidr" "$controller_bind_ip" \
     "$BIND_ADDR" "$LISTEN_ADDR" "$tls_server_cert" "$tls_server_key" "$tls_client_ca" \
-    "$evidence_dir" "$compute_server_name" "$agent_ids_csv" "$storage_device" <<'PY'
+    "$evidence_dir" "$compute_server_name" "$agent_ids_csv" "$storage_device" \
+    "$controller_storage_enabled" "$compute_source_ips" "$B_PORT" "$C_PORT" <<'PY'
 import json, sys
 keys = ['mode','hosts','bundle_archive','bundle_sha256','installer_sha256','controller_endpoint',
         'compute_control_endpoint','management_cidr','controller_bind_ip','compute_control_bind',
         'remote_listen_addr','tls_server_cert_path','tls_server_key_path','tls_client_ca_path',
         'evidence_dir','compute_server_name','compute_agent_ids','controller_storage_device']
-vals = sys.argv[1:]
+vals = sys.argv[1:19]
 out = dict(zip(keys, vals))
 out['hosts'] = out['hosts'].split(',')
 out['compute_agent_ids'] = out['compute_agent_ids'].split(',')
+st_en = sys.argv[19] == '1'
+src_ips = [x for x in sys.argv[20].split(',') if x]
+bport, cport = sys.argv[21], sys.argv[22]
+out['controller_storage_enabled'] = st_en
+out['spec_0052_storage_checks_ready'] = st_en
+out['compute_source_ips'] = src_ips
+out['compute_source_ips_policy'] = 'consistency-only (not a firewall/ACL)'
+out['compute_source_ips_declaration'] = 'operator-declared consistency inputs only; campaign DHCP lease cross-check not performed offline and firewall setup is a manual host step'
+out['firewall_action_item'] = (
+    f'Manually restrict inbound TCP {bport} (HTTPS bootstrap listener) and TCP {cport} '
+    f'(gRPC ComputeAgent mTLS listener) to management subnet {out["management_cidr"]} '
+    'and compute guest source IPs; this orchestrator does not configure firewall/ACL rules.'
+)
 out['redacted'] = True
 out['mutation_confirmation_required'] = 'EA_ALLOW_MUTATION=1'
 print(json.dumps(out, sort_keys=True, indent=2))
@@ -327,6 +392,9 @@ fi
 
 preflight_run
 [[ "${EA_ALLOW_MUTATION:-0}" == 1 ]] || die 'install requires EA_ALLOW_MUTATION=1 (before any guest contact or mutation)'
+if (( controller_storage_enabled == 0 )); then
+  echo 'WARNING: native storage is disabled; SPEC-0052 checks 5 and 8 cannot be executed or passed' >&2
+fi
 
 mkdir -m 0700 -- "$evidence_dir"
 
@@ -334,7 +402,7 @@ LOCAL_TMP="$(mktemp -d "${TMPDIR:-/tmp}/o3k-ea-remote.XXXXXX")"
 chmod 700 "$LOCAL_TMP"
 : >"$LOCAL_TMP/computes.jsonl"
 declare -a MINTED_TOKEN_PATHS=()
-current_letter=''
+current_letter='a'
 stage_dir_remote='/var/lib/o3k/.campaign-remote'
 
 guest_ssh() {
@@ -359,9 +427,13 @@ CLEAN
 write_evidence() {
   local status=$1 failed_letter=${2:-}
   python3 - "$evidence_dir" "$LOCAL_TMP/computes.jsonl" "$status" "$failed_letter" \
-    "$bundle_sha" "$installer_sha" "$controller_endpoint" "$control_endpoint" "$mgmt_cidr" <<'PY'
+    "$bundle_sha" "$installer_sha" "$controller_endpoint" "$control_endpoint" "$mgmt_cidr" \
+    "$controller_storage_enabled" "$compute_source_ips" "$B_PORT" "$C_PORT" <<'PY'
 import json, pathlib, sys
-ev_dir, lines_path, status, failed_letter, bsha, isha, bep, cep, cidr = sys.argv[1:]
+ev_dir, lines_path, status, failed_letter, bsha, isha, bep, cep, cidr = sys.argv[1:10]
+st_en = sys.argv[10] == '1'
+src_ips = [x for x in sys.argv[11].split(',') if x]
+bport, cport = sys.argv[12], sys.argv[13]
 computes = {}
 if pathlib.Path(lines_path).exists():
     for line in pathlib.Path(lines_path).read_text().splitlines():
@@ -389,6 +461,16 @@ record = {
     'management_cidr': cidr,
     'controller': {'letter': 'a', 'endpoint': bep, 'compute_control_endpoint': cep},
     'failed_letter': failed_letter or None,
+    'controller_storage_enabled': st_en,
+    'spec_0052_storage_checks_ready': st_en,
+    'compute_source_ips': src_ips,
+    'compute_source_ips_policy': 'consistency-only (not a firewall/ACL)',
+    'compute_source_ips_declaration': 'operator-declared consistency inputs only; campaign DHCP lease cross-check not performed offline and firewall setup is a manual host step',
+    'firewall_action_item': (
+        f'Manually restrict inbound TCP {bport} (HTTPS bootstrap listener) and TCP {cport} '
+        f'(gRPC ComputeAgent mTLS listener) to management subnet {cidr} '
+        'and compute guest source IPs; this orchestrator does not configure firewall/ACL rules.'
+    ),
     'expected': {
         'EA_EXPECTED_PROVIDERS': expected_providers if status == 'completed' else None,
         'EA_EXPECTED_HOSTS': None,
@@ -410,7 +492,7 @@ cleanup_trap() {
   trap - EXIT
   cleanup_controller_tokens
   if (( rc != 0 )) && [[ -d "${evidence_dir:-}" ]]; then
-    write_evidence partial "${current_letter:-unknown}" || true
+    write_evidence partial "${current_letter:-a}" || true
   fi
   [[ -z "${LOCAL_TMP:-}" ]] || rm -rf -- "$LOCAL_TMP"
   exit "$rc"
@@ -421,14 +503,14 @@ remote_archive_path="/var/tmp/o3k-ea-bundle-${bundle_sha}.tar.gz"
 
 stage_remote_archive() {
   local letter=$1
-  guest_ssh "$letter" "sudo -n install -d -m 0700 -o root -g root '$stage_dir_remote'" || die "cannot create root staging directory on $letter"
-  guest_ssh "$letter" "sudo -n install -o root -g root -m 0600 /dev/stdin '$remote_archive_path'" <"$bundle_archive"
+  guest_ssh "$letter" "sudo -n install -d -m 0700 -o root -g root -- $(sq "$stage_dir_remote")" || die "cannot create root staging directory on $letter"
+  guest_ssh "$letter" "sudo -n install -o root -g root -m 0600 /dev/stdin $(sq "$remote_archive_path")" <"$bundle_archive"
 }
 
 check_controller_tls_remote() {
   local flag=-checkhost
   [[ "$B_HOST_KIND" == ip ]] && flag=-checkip
-  guest_ssh a "sudo -n bash -s -- '$tls_server_cert' '$tls_server_key' '$tls_client_ca' '$flag' '$B_HOST'" <<'TLSCHK' || die 'controller TLS material or server SAN precheck failed before guest mutation'
+  guest_ssh_root_script a "$tls_server_cert" "$tls_server_key" "$tls_client_ca" "$flag" "$B_HOST" <<'TLSCHK' || die 'controller TLS material or server SAN precheck failed before guest mutation'
 set -Eeuo pipefail
 cert=$1 key=$2 client_ca=$3 san_flag=$4 san_value=$5
 for f in "$cert" "$key" "$client_ca"; do
@@ -444,19 +526,20 @@ b=$(openssl pkey -in "$key" -pubout -outform DER 2>/dev/null | sha256sum)
 TLSCHK
 }
 
+current_letter=a
 check_controller_tls_remote
+
+# Controller storage precheck runs before controller archive staging/install.sh
+# mutation so an unowned/unsafe disk fails before controller guest changes.
+if (( controller_storage_enabled == 1 )); then
+  [[ -x "$storage_verifier" || -f "$storage_verifier" ]] || die 'storage verifier missing'
+  LIBVIRT_DEFAULT_URI=qemu:///system bash "$storage_verifier" "${campaign_domain_prefix}a" "$storage_device" >/dev/null || die 'controller campaign storage verifier failed'
+fi
 
 stage_remote_archive a
 
-controller_storage_enabled=0
-[[ -n "$storage_device" ]] && controller_storage_enabled=1
-if (( controller_storage_enabled == 1 )); then
-  [[ -x "$storage_verifier" || -f "$storage_verifier" ]] || die 'storage verifier missing'
-  bash "$storage_verifier" "${EA_DOMAIN_PREFIX:-o3k-ea}a" "$storage_device" >/dev/null
-fi
-
 current_letter=a
-guest_ssh a "sudo -n bash -s -- '$remote_archive_path' '$bundle_sha' '$installer_sha' '$LISTEN_ADDR' '$tls_server_cert' '$tls_server_key' '$tls_client_ca' '$mgmt_cidr' '$BIND_ADDR' '$compute_server_name' '$controller_storage_enabled' '$storage_device' '$storage_vg' '$storage_pool'" <<'CTRL_INSTALL' || die 'controller install failed'
+guest_ssh_root_script a "$remote_archive_path" "$bundle_sha" "$installer_sha" "$LISTEN_ADDR" "$tls_server_cert" "$tls_server_key" "$tls_client_ca" "$mgmt_cidr" "$BIND_ADDR" "$compute_server_name" "$controller_storage_enabled" "$storage_device" "$storage_vg" "$storage_pool" <<'CTRL_INSTALL' || die 'controller install failed'
 set -Eeuo pipefail
 umask 077
 archive=$1 archive_sha=$2 installer_sha=$3 listen_addr=$4 cert=$5 key=$6 client_ca=$7 cidrs=$8 control_addr=$9 server_name=${10} st_en=${11} st_dev=${12} st_vg=${13} st_pool=${14}
@@ -517,27 +600,27 @@ curl -fsS http://127.0.0.1:18080/healthz >/dev/null || die 'controller local hea
 CTRL_INSTALL
 
 # Fetch gRPC server CA from controller in memory only (public certificate).
-grpc_ca_pem="$(guest_ssh a "sudo -n cat '$compute_control_ca_remote'")" || die 'cannot read controller gRPC CA'
+grpc_ca_pem="$(guest_ssh a "sudo -n cat -- $(sq "$compute_control_ca_remote")")" || die 'cannot read controller gRPC CA'
 [[ -n "$grpc_ca_pem" ]] || die 'controller gRPC CA is empty'
 printf '%s\n' "$grpc_ca_pem" | openssl x509 -noout >/dev/null 2>&1 || die 'controller gRPC CA is not valid PEM'
 https_ca_pem="$(<"$https_ca_file")"
 
-compute_count=0
 for letter in "${compute_letters[@]}"; do
   current_letter=$letter
   aid=$(agent_id_for "$letter")
   epoch=$(epoch_for "$letter")
-  domain_name="${EA_DOMAIN_PREFIX:-o3k-ea}$letter"
+  domain_name="${campaign_domain_prefix}${letter}"
 
-  # Host-side exact campaign vdb ownership check (no host LVM mutation).
+  # Host-side exact campaign vdb ownership check (no host LVM mutation) against
+  # the system libvirt daemon, never the caller's qemu:///session.
   [[ -f "$storage_verifier" ]] || die 'campaign storage verifier missing'
-  bash "$storage_verifier" "$domain_name" /dev/vdb >/dev/null || die "campaign /dev/vdb verification failed for $domain_name"
+  LIBVIRT_DEFAULT_URI=qemu:///system bash "$storage_verifier" "$domain_name" /dev/vdb >/dev/null || die "campaign /dev/vdb verification failed for $domain_name"
 
   stage_remote_archive "$letter"
 
   token_path="$stage_dir_remote/bootstrap-${aid}.token"
   MINTED_TOKEN_PATHS+=("$token_path")
-  guest_ssh a "sudo -n bash -s -- '$aid' '$token_path' '$epoch'" <<'MINT' >/dev/null || die "credential mint failed for $aid"
+  guest_ssh_root_script a "$aid" "$token_path" "$epoch" <<'MINT' >/dev/null || die "credential mint failed for $aid"
 set -Eeuo pipefail
 umask 077
 set -a
@@ -551,15 +634,15 @@ MINT
 
   # Stream token from controller stdout directly into compute stdin; pipefail
   # catches either SSH leg failing. Token bytes never touch orchestrator disk.
-  guest_ssh a "sudo -n cat '$token_path'" | \
-    guest_ssh "$letter" "sudo -n install -o root -g root -m 0600 /dev/stdin '$token_path'" || die "token stream failed for $letter"
-  [[ "$(guest_ssh "$letter" "sudo -n stat -c %a '$token_path'")" == 600 ]] || die 'compute token mode is not 0600'
-  guest_ssh "$letter" "sudo -n test -s '$token_path'" || die 'compute token file is empty'
+  guest_ssh a "sudo -n cat -- $(sq "$token_path")" | \
+    guest_ssh "$letter" "sudo -n install -o root -g root -m 0600 /dev/stdin $(sq "$token_path")" || die "token stream failed for $letter"
+  [[ "$(guest_ssh "$letter" "sudo -n stat -c %a -- $(sq "$token_path")")" == 600 ]] || die 'compute token mode is not 0600'
+  guest_ssh "$letter" "sudo -n test -s $(sq "$token_path")" || die 'compute token file is empty'
 
-  printf '%s\n' "$https_ca_pem" | guest_ssh "$letter" "sudo -n install -o root -g root -m 0444 /dev/stdin '$stage_dir_remote/controller-https-ca.pem'" || die 'HTTPS CA staging failed'
-  printf '%s\n' "$grpc_ca_pem" | guest_ssh "$letter" "sudo -n install -o root -g root -m 0444 /dev/stdin '$stage_dir_remote/controller-grpc-ca.pem'" || die 'gRPC CA staging failed'
+  printf '%s\n' "$https_ca_pem" | guest_ssh "$letter" "sudo -n install -o root -g root -m 0444 /dev/stdin $(sq "$stage_dir_remote/controller-https-ca.pem")" || die 'HTTPS CA staging failed'
+  printf '%s\n' "$grpc_ca_pem" | guest_ssh "$letter" "sudo -n install -o root -g root -m 0444 /dev/stdin $(sq "$stage_dir_remote/controller-grpc-ca.pem")" || die 'gRPC CA staging failed'
 
-  guest_ssh "$letter" "sudo -n bash -s -- '$remote_archive_path' '$bundle_sha' '$installer_sha' '$aid' '$token_path' '$stage_dir_remote/controller-https-ca.pem' '$stage_dir_remote/controller-grpc-ca.pem' '$controller_endpoint' '$control_endpoint' '$compute_server_name' '$epoch' '$domain_name'" <<'COMP_INSTALL' || die "remote compute install failed on $letter"
+  guest_ssh_root_script "$letter" "$remote_archive_path" "$bundle_sha" "$installer_sha" "$aid" "$token_path" "$stage_dir_remote/controller-https-ca.pem" "$stage_dir_remote/controller-grpc-ca.pem" "$controller_endpoint" "$control_endpoint" "$compute_server_name" "$epoch" "$domain_name" <<'COMP_INSTALL' || die "remote compute install failed on $letter"
 set -Eeuo pipefail
 umask 077
 archive=$1 archive_sha=$2 installer_sha=$3 aid=$4 token=$5 ca_https=$6 ca_grpc=$7 bep=$8 cep=$9 sname=${10} epoch=${11} domain_name=${12}
@@ -608,7 +691,7 @@ O3K_RELEASE_ARTIFACT_SHA256="$archive_sha" bash "$bundle/packaging/install.sh" \
   --binary "$bundle/bin/o3kd" --compute-binary "$bundle/bin/o3k-compute" --o3k-binary "$bundle/bin/o3k"
 COMP_INSTALL
 
-  result_json="$(guest_ssh "$letter" "sudo -n cat '/var/lib/o3k/remote-enrollment/result.json'")" || die "missing remote enrollment result.json for $letter"
+  result_json="$(guest_ssh "$letter" 'sudo -n cat /var/lib/o3k/remote-enrollment/result.json')" || die "missing remote enrollment result.json for $letter"
   record="$(python3 - "$letter" "$domain_name" "$aid" "$result_json" <<'PY'
 import json, sys
 letter, domain, aid, raw = sys.argv[1:]
@@ -630,7 +713,6 @@ print(json.dumps({
 PY
 )" || die "cannot parse result.json for $letter"
   printf '%s\n' "$record" >>"$LOCAL_TMP/computes.jsonl"
-  compute_count=$((compute_count + 1))
 done
 
 current_letter=''

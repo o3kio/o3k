@@ -136,11 +136,35 @@ transport by default (`EA_TESTLAB_BIN` allows dependency injection in tests). It
 does not run on the campaign controller host itself as a guest target and never
 qualifies SPEC-0052 by itself.
 
+**Native storage and SPEC-0052 checks 5 and 8:** by default this orchestrator
+leaves controller native storage disabled, which means SPEC-0052 checks 5 and 8
+cannot be executed or passed. `install` prints a prominent stderr warning in that
+mode (`WARNING: native storage is disabled; SPEC-0052 checks 5 and 8 cannot be
+executed or passed`), and both plan and evidence JSON record
+`controller_storage_enabled: false` and `spec_0052_storage_checks_ready: false`
+(never fabricating storage readiness). To fail closed unless native controller
+storage is explicitly selected, pass `--require-spec-storage` (or
+`EA_REQUIRE_SPEC_STORAGE=1`) together with all three of
+`EA_CONTROLLER_STORAGE_DEVICE=/dev/vdb`, `EA_CONTROLLER_STORAGE_VG`, and
+`EA_CONTROLLER_STORAGE_POOL` — `preflight` and `install` reject missing or partial
+values before any SSH or directory creation. Run
+`bash tests/ea-qualification/ea-remote-campaign-install.sh --help` for full flags.
+
 `preflight` is local-only and non-mutating: it validates digests, topology, URL
-and port rules, management CIDR and bind IP, distinct agent IDs, ownership-record
-roles when `$EA_POOL_ROOT/.ea-owned` exists, and `EA_EVIDENCE_DIR` freshness, and
+and port rules, management CIDR and bind IP, distinct agent IDs, required
+ownership-record binding, and `EA_EVIDENCE_DIR` freshness, and
 prints a redacted plan JSON to stdout without creating the evidence directory or
-contacting SSH. If `EA_LOCAL_SERVER_CERT_FILE` is supplied (a local copy of the
+contacting SSH. The ownership record `$EA_POOL_ROOT/.ea-owned` is REQUIRED (for
+both `preflight` and `install`): it must be a regular non-symlink file containing
+every requested `host_<letter>` with the expected role and a recorded domain name
+exactly equal to `${EA_DOMAIN_PREFIX}<letter>`, so a domain-prefix typo fails
+before controller installation. `EA_DOMAIN_PREFIX` must match
+`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`. Remote path inputs (`EA_TLS_SERVER_CERT`,
+`EA_TLS_SERVER_KEY`, `EA_TLS_CLIENT_CA`, `EA_COMPUTE_CONTROL_CA_REMOTE`) must match
+strict `^/[A-Za-z0-9._/-]+$` with no dot segments, doubled slashes, or trailing
+slash — spaces, quotes, and shell metacharacters are rejected locally with zero
+SSH calls. Remote command arguments are additionally `%q`-quoted and passed as
+`bash -s --` positional parameters into quoted (`<<'EOF'`) heredoc bodies. If `EA_LOCAL_SERVER_CERT_FILE` is supplied (a local copy of the
 listener server certificate), `preflight` also checks its SAN with
 `openssl x509 -checkhost` / `-checkip`.
 
@@ -174,8 +198,16 @@ URLs (no userinfo, path, query, fragment, or trailing-dot host) with distinct
 explicit ports. `EA_COMPUTE_CONTROL_ENDPOINT` must use `EA_CONTROLLER_BIND_IP` as
 its IP-literal host, and `O3K_COMPUTE_CONTROL_ADDR` is built from that bind IP and
 the gRPC port. `EA_MANAGEMENT_CIDR` must be a non-loopback network containing the
-controller bind IP; optional `EA_COMPUTE_SOURCE_IPS` further asserts compute
-source addresses fall inside it. Before running the controller installer, `install`
+controller bind IP; optional `EA_COMPUTE_SOURCE_IPS` asserts declared compute
+source addresses fall inside it. `EA_COMPUTE_SOURCE_IPS` is **consistency-only
+(not a firewall/ACL)**: values are operator-declared consistency inputs (no
+offline DHCP lease cross-check is claimed), and the orchestrator never configures
+firewall rules. Plan and evidence JSON emit the explicit
+`compute_source_ips_policy: "consistency-only (not a firewall/ACL)"` label and a
+`firewall_action_item` for the operator: manually restrict inbound TCP
+`bootstrap_port` (from the HTTPS listener / 9443) and TCP `gRPC_port` (from
+`O3K_COMPUTE_CONTROL_ADDR` / control endpoint, e.g. 50051) to the management
+subnet and compute guest IPs. Before running the controller installer, `install`
 verifies over pinned SSH that the controller TLS files are non-symlink PEM files,
 the server key matches the certificate, the client CA is valid PEM, and
 `openssl x509 -checkhost`/`-checkip` confirms the server certificate SAN covers
@@ -200,13 +232,20 @@ Blank-disk checks preserve the campaign contract: compute `/dev/vdb` ownership a
 standalone-disk mapping are checked on the campaign host with
 `verify-campaign-storage-device.sh` (overridable only as `EA_STORAGE_VERIFIER` for
 mock tests), and each compute guest runs `o3k_check_raw_storage_device /dev/vdb`
-from bundle `ea-storage-admission.sh`. `install.sh` compute role never enables LVM
-storage (`STORAGE_ENABLED` is controller-only in `install.sh`), so compute
-`O3K_LVM_*` variables are unset and the compute disk is not initialized by this
-orchestrator. Controller storage is likewise off unless
-`EA_CONTROLLER_STORAGE_DEVICE=/dev/vdb`, `EA_CONTROLLER_STORAGE_VG`, and
-`EA_CONTROLLER_STORAGE_POOL` are all explicitly supplied (which also runs the
-host ownership verifier for `a`).
+from bundle `ea-storage-admission.sh`. The orchestrator always invokes that host
+verifier with `LIBVIRT_DEFAULT_URI=qemu:///system` so its bare `virsh` calls reach
+the system libvirt daemon (matching `ea-testlab.sh`) rather than the calling
+user's `qemu:///session`; the invoking user therefore needs system libvirt
+access (for example `libvirt` group membership or appropriate `sudo` setup).
+`install.sh` compute role never enables LVM storage (`STORAGE_ENABLED` is
+controller-only in `install.sh`), so compute `O3K_LVM_*` variables are unset and
+the compute disk is not initialized by this orchestrator. Controller storage is
+likewise off unless `EA_CONTROLLER_STORAGE_DEVICE=/dev/vdb`,
+`EA_CONTROLLER_STORAGE_VG`, and `EA_CONTROLLER_STORAGE_POOL` are all explicitly
+supplied. When controller storage is enabled, its host ownership verifier check
+for `a` runs BEFORE controller archive staging and controller `install.sh`, so a
+failed disk-ownership check aborts with partial evidence (`failed_letter: "a"`)
+before controller installer mutation.
 
 Token lifecycle and CA separation on computes:
 
@@ -250,9 +289,14 @@ because it must be the canonical Placement/compute-service provider names from
 endpoints are set (its RC2 gate still requires exactly two compute providers, so a
 four-host lab cannot be presented to the SPEC-0052 two-compute gate).
 
-On compute failure, the trap removes local temp files and controller minted
-credentials and writes `status: "partial"` with `failed_letter` and
-`qualified: false`. This script produces installation evidence only:
+On failure after evidence-directory creation, the trap removes local temp files
+and controller minted credentials and writes `status: "partial"` with
+`failed_letter` (`"a"` for controller TLS precheck, staging, or controller install
+failures; the compute letter for compute failures — never `"unknown"`) and
+`qualified: false`. Both plan and evidence JSON include
+`controller_storage_enabled`, `spec_0052_storage_checks_ready`,
+`compute_source_ips_policy` (`consistency-only (not a firewall/ACL)`), and the
+manual `firewall_action_item`. This script produces installation evidence only:
 `qualified` and `spec_0052_qualified` are always `false`. Results are development
 evidence until run on disposable guests with an authenticated release-candidate
 bundle and followed by the full three-domain qualification collector and campaign
