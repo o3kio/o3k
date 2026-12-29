@@ -41,3 +41,10 @@ Out of scope are three-hypervisor placement, physical/VM host replacement, HA,
 live migration, automatic evacuation, shared storage, general DR, PostgreSQL
 outage injection, and any scenario whose supported API or authorized
 disposable infrastructure is absent.
+
+Multi-guest ADR-0194 installation of the bundle across `a`, `b`, and `c` is
+orchestrated separately by `ea-remote-campaign-install.sh`; see
+[README.md](README.md) ("ADR-0194 remote multi-guest bundle installation").
+That installer emits redacted `provider_id`/`agent_id` observations and
+`EA_EXPECTED_PROVIDERS` candidates only; it does not replace the read-only
+qualification collector above or claim SPEC-0052 qualification.

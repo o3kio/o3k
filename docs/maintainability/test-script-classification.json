@@ -503,6 +503,10 @@
       "basis": "referenced-by:tests/ea-qualification/ea-testlab.sh"
     },
     {
+      "path": "tests/ea-qualification/ea-remote-campaign-install.sh",
+      "basis": "referenced-by:tests/ea-qualification/test-remote-campaign-install.sh"
+    },
+    {
       "path": "tests/ea-qualification/ea-testlab.sh",
       "basis": "referenced-by:tests/ea-qualification/test-network-cidr-allocator.sh"
     },
@@ -517,6 +521,14 @@
     {
       "path": "tests/ea-qualification/test-pool-reuse-contract.sh",
       "basis": "workflow:.github/workflows/ci.yml"
+    },
+    {
+      "path": "tests/ea-qualification/test-remote-campaign-install.sh",
+      "basis": "referenced-by:tests/packaging-safety.sh"
+    },
+    {
+      "path": "tests/ea-qualification/verify-campaign-storage-device.sh",
+      "basis": "referenced-by:tests/ea-qualification/ea-remote-campaign-install.sh"
     },
     {
       "path": "tests/ea-storage-admission-fence.sh",
@@ -1565,10 +1577,6 @@
       "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
     },
     "tests/ea-qualification/test-verify-ea-admission.py": {
-      "classification": "evidence-only",
-      "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
-    },
-    "tests/ea-qualification/verify-campaign-storage-device.sh": {
       "classification": "evidence-only",
       "reason": "EA qualification harness, test, or evidence input; host qualification only and not referenced by CI."
     },

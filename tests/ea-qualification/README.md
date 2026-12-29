@@ -125,3 +125,136 @@ are explicitly recorded as `NOT_RUN` until a workload and supported evidence
 source cover those assertions. The harness does not claim unsupported HA,
 evacuation, migration, DR, or shared-storage behavior. See
 `THREE-HOST-PLAN.md` for scope and host-gated scenarios.
+
+### ADR-0194 remote multi-guest bundle installation (issue #1432)
+
+`ea-remote-campaign-install.sh` orchestrates a digest-pinned release bundle across
+the campaign controller guest `a` and remote compute guests `b` and `c` (or `d` as
+an explicitly opted-in supplemental fourth compute). It uses `ea-testlab.sh ssh
+<letter> ...` with its pinned `known_hosts` and `StrictHostKeyChecking=yes`
+transport by default (`EA_TESTLAB_BIN` allows dependency injection in tests). It
+does not run on the campaign controller host itself as a guest target and never
+qualifies SPEC-0052 by itself.
+
+`preflight` is local-only and non-mutating: it validates digests, topology, URL
+and port rules, management CIDR and bind IP, distinct agent IDs, ownership-record
+roles when `$EA_POOL_ROOT/.ea-owned` exists, and `EA_EVIDENCE_DIR` freshness, and
+prints a redacted plan JSON to stdout without creating the evidence directory or
+contacting SSH. If `EA_LOCAL_SERVER_CERT_FILE` is supplied (a local copy of the
+listener server certificate), `preflight` also checks its SAN with
+`openssl x509 -checkhost` / `-checkip`.
+
+`install` runs `preflight` and additionally requires `EA_ALLOW_MUTATION=1`
+(matching `ea-three-host-campaign.sh`) before any SSH contact. A typical run:
+
+```sh
+export EA_CONFIG_FILE="$PWD/tests/ea-qualification/ea-config.env"
+export EA_BUNDLE_ARCHIVE=/absolute/path/o3k-bundle.tar.gz
+export EA_BUNDLE_SHA256=REPLACE_WITH_64_HEX_BUNDLE_SHA256
+export EA_INSTALLER_SHA256=REPLACE_WITH_64_HEX_PACKAGING_INSTALL_SH_SHA256
+export EA_CONTROLLER_ENDPOINT=https://10.253.240.10:9443
+export EA_COMPUTE_CONTROL_ENDPOINT=https://10.253.240.10:50051
+export EA_MANAGEMENT_CIDR=10.253.240.0/24
+export EA_CONTROLLER_BIND_IP=10.253.240.10
+# Absolute paths on controller guest a (non-symlink, non-empty PEM; cert/key
+# pair checked, readable by the o3kd service user for runtime):
+export EA_TLS_SERVER_CERT=/etc/o3k/remote-tls/server.pem
+export EA_TLS_SERVER_KEY=/etc/o3k/remote-tls/server-key.pem
+export EA_TLS_CLIENT_CA=/etc/o3k/remote-tls/client-ca.pem
+# Local PEM of the CA that pins the HTTPS listener server cert (never the gRPC CA):
+export EA_CONTROLLER_CA_FILE=/absolute/path/https-listener-ca.pem
+export EA_LOCAL_SERVER_CERT_FILE=/absolute/path/listener-server-cert.pem # optional
+export EA_EVIDENCE_DIR=/absolute/new/evidence/path                        # must not exist
+bash tests/ea-qualification/ea-remote-campaign-install.sh preflight
+EA_ALLOW_MUTATION=1 bash tests/ea-qualification/ea-remote-campaign-install.sh install
+```
+
+The HTTPS bootstrap URL and gRPC control URL must be canonical `https://host:port`
+URLs (no userinfo, path, query, fragment, or trailing-dot host) with distinct
+explicit ports. `EA_COMPUTE_CONTROL_ENDPOINT` must use `EA_CONTROLLER_BIND_IP` as
+its IP-literal host, and `O3K_COMPUTE_CONTROL_ADDR` is built from that bind IP and
+the gRPC port. `EA_MANAGEMENT_CIDR` must be a non-loopback network containing the
+controller bind IP; optional `EA_COMPUTE_SOURCE_IPS` further asserts compute
+source addresses fall inside it. Before running the controller installer, `install`
+verifies over pinned SSH that the controller TLS files are non-symlink PEM files,
+the server key matches the certificate, the client CA is valid PEM, and
+`openssl x509 -checkhost`/`-checkip` confirms the server certificate SAN covers
+the bootstrap endpoint host (`openssl x509` exits 0 on SAN mismatch, so the
+verdict text itself is checked). Listener TLS paths are operator-supplied files
+already staged on controller `a`; o3kd runs as `User=o3k`, so the operator must
+also ensure its key/certificate permissions permit o3kd to read them.
+
+Each guest receives the bundle archive over SSH stdin (mode `0600`), verifies the
+archive SHA-256 and safe tar member layout, runs `verify-release-bundle.sh` (both
+`--integrity-only` and full verification), and checks the `packaging/install.sh`
+SHA-256 pin and Early Access manifest identity before invoking `install.sh`.
+Controller installation uses `--role controller --profile libvirt
+--installation-security-profile early-access-v1 --noninteractive
+--defer-compute-start`, bootstraps `/etc/o3k/tls` with `bootstrap-certs.sh`, and
+enables `O3K_EA_REMOTE_ENROLLMENT=1`, the HTTPS listener TLS variables, explicit
+`O3K_REMOTE_ENROLLMENT_MANAGEMENT_CIDRS`, and `O3K_EA_REMOTE_COMPUTE=1` plus
+`O3K_COMPUTE_CONTROL_ADDR` (default listener address `<bind-IP>:<bootstrap-port>`).
+Default install prefix is `/usr/local` (`/usr/local/bin/o3k` for credential minting).
+
+Blank-disk checks preserve the campaign contract: compute `/dev/vdb` ownership and
+standalone-disk mapping are checked on the campaign host with
+`verify-campaign-storage-device.sh` (overridable only as `EA_STORAGE_VERIFIER` for
+mock tests), and each compute guest runs `o3k_check_raw_storage_device /dev/vdb`
+from bundle `ea-storage-admission.sh`. `install.sh` compute role never enables LVM
+storage (`STORAGE_ENABLED` is controller-only in `install.sh`), so compute
+`O3K_LVM_*` variables are unset and the compute disk is not initialized by this
+orchestrator. Controller storage is likewise off unless
+`EA_CONTROLLER_STORAGE_DEVICE=/dev/vdb`, `EA_CONTROLLER_STORAGE_VG`, and
+`EA_CONTROLLER_STORAGE_POOL` are all explicitly supplied (which also runs the
+host ownership verifier for `a`).
+
+Token lifecycle and CA separation on computes:
+
+- For each compute letter, `install` mints a dedicated credential ON controller
+  `a` with `sudo -n /usr/local/bin/o3k enrollment-credential create --agent-id ...`
+  (sourcing `O3K_BOOTSTRAP_SECRET` from `/etc/o3k/o3kd.env` inside the remote root
+  shell, never placing it in argv) into a mode-`0600` file under root-only
+  `/var/lib/o3k/.campaign-remote/`. Optional `EA_AGENT_EPOCH_B` / `_C` / `_D`
+  values are passed identically to both minting and compute `install.sh`; by
+  default epoch binding is omitted and `install.sh` generates/persists it.
+- The token is piped straight from `ssh a sudo cat` into `ssh <letter> sudo
+  install -m 0600 /dev/stdin ...` under `set -o pipefail`. Token bytes exist only
+  in SSH/pipe memory on the orchestrator: never local files, never argv, and
+  never logged or traced. Compute copies are verified mode `0600` and non-empty.
+- The controller HTTPS listener CA is staged on each compute as mode `0444` for
+  `--controller-ca`, while the controller gRPC server CA (`/etc/o3k/tls/ca.pem`,
+  fetched in memory over SSH and PEM-validated) is staged separately for
+  `--compute-control-ca`. Compute `install.sh` is invoked with `--role compute
+  --profile libvirt --noninteractive --release-artifact-sha256`, both distinct
+  endpoints, `--compute-server-name` (default `o3k-control-plane`), and the token
+  file. `--installation-security-profile early-access-v1` is a controller
+  installation-local provisioning flag and is not passed to compute.
+- `enroll-remote` erases each compute's credential file after a completed join.
+  After all compute targets finish (and from the `EXIT` trap on failure), the
+  controller source token files are removed with `shred -u` (falling back to
+  `rm -f`).
+
+Evidence is written to fresh mode-`0700` `EA_EVIDENCE_DIR` in
+`remote-campaign-install.json` (mode `0600` under default `umask 077`). It records
+`bundle_sha256`, `installer_sha256`, the `a`/`b`/`c` domain mapping (with any
+supplemental `d` recorded separately under `supplemental_fourth` and never in the
+three-domain gate map), per-compute `agent_id`, endpoint pair, certificate
+fingerprint, and `provider_id` read from each compute's completed
+`/var/lib/o3k/remote-enrollment/result.json` (never fabricated). When both
+compute `provider_id` values are present on a completed run, `EA_EXPECTED_PROVIDERS`
+is populated in `expected`; `EA_EXPECTED_HOSTS` is deliberately `null` with a note
+because it must be the canonical Placement/compute-service provider names from
+`openstack compute service list` / Placement inventory, not a guessed `agent_id`.
+`EA_EXPECTED_PROVIDERS` and `EA_EXPECTED_HOSTS` then feed
+`ea-three-host-qualification.sh` once operator OpenStack credentials and API
+endpoints are set (its RC2 gate still requires exactly two compute providers, so a
+four-host lab cannot be presented to the SPEC-0052 two-compute gate).
+
+On compute failure, the trap removes local temp files and controller minted
+credentials and writes `status: "partial"` with `failed_letter` and
+`qualified: false`. This script produces installation evidence only:
+`qualified` and `spec_0052_qualified` are always `false`. Results are development
+evidence until run on disposable guests with an authenticated release-candidate
+bundle and followed by the full three-domain qualification collector and campaign
+runner. Run unit coverage with
+`bash tests/ea-qualification/test-remote-campaign-install.sh`.
