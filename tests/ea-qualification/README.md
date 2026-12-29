@@ -302,3 +302,68 @@ evidence until run on disposable guests with an authenticated release-candidate
 bundle and followed by the full three-domain qualification collector and campaign
 runner. Run unit coverage with
 `bash tests/ea-qualification/test-remote-campaign-install.sh`.
+
+## Successor candidate acceptance matrices (three-domain SPEC-0052 gate)
+
+`build-candidate-acceptance-matrix.py` (Python stdlib only) creates and verifies
+successor candidate acceptance records for the three-domain SPEC-0052 §8 gate
+(one controller plus two distinct compute hypervisors). It never modifies or
+overwrites `acceptance-matrix.json` (RC1) or `acceptance-matrix-rc2.json` (RC2),
+never weakens `test-acceptance-matrix-rc2.py`, and always writes a brand-new file
+atomically (`O_CREAT|O_EXCL`) to an absolute path outside the historical matrix
+names. Four-domain supplemental records (`advertised_claim: false`) are out of
+scope for this tool and must never be mixed with the three-domain gate.
+
+Generated records are **schema-identical** to RC2: exact `RECORD_KEYS`, exact
+seven `candidate_identity` keys, exact check item keys
+`{id, requirement, status, evidence}`, and the exact three-domain topology. All
+16 check `id`/`requirement` pairs are copied from RC2 and cross-checked against
+SPEC-0052 §8 headings on `verify`. `tree_sha`, `manifest_sha256`, and the optional
+bundle signature digest are bound inside `candidate_identity.note` because
+`candidate_identity` has a fixed key set.
+
+- **BOUND vs authenticated:** `generate` binds operator-supplied digests with
+  `candidate_identity.status` and `candidate_identity_status` set to `BOUND` and
+  `candidate_identity.authenticated: false`. `BOUND` means digests are recorded,
+  not that release signatures were verified. Digests are operator-supplied
+  unless `--verify-local-git` is passed, which requires `<tag>^{commit}` and
+  `<tag>^{tree}` to equal `--source-sha` and `--tree-sha`. Release
+  authentication is proven only by check 1 (`Release authentication`) reaching
+  `PASS` with non-empty evidence; `authenticated_release_acceptance_passed: true`
+  is accepted by `verify` only when top-level `status` is `PASS`, all 16 checks
+  are `PASS`, and identity is bound. `owner_go_recorded: true` is additionally
+  accepted only when `verify` is given `--owner-go-record` and
+  `--owner-go-sha256` matching the owner-GO file bytes. Tags `v0.4.0*`,
+  `v0.4.1-rc.1`, and `v0.4.1-rc.2` are refused.
+
+```sh
+# Campaign-time generation (NOT_RUN starter; parent directory must exist):
+python3 tests/ea-qualification/build-candidate-acceptance-matrix.py generate \
+  --output /absolute/path/to/campaign/acceptance-matrix-rc3.json \
+  --tag v0.4.1-rc.3 \
+  --source-sha <40-lowercase-hex-commit> \
+  --tree-sha <40-lowercase-hex-tree> \
+  --artifact-sha256 <64-lowercase-hex> \
+  --installer-sha256 <64-lowercase-hex> \
+  --manifest-sha256 <64-lowercase-hex> \
+  --verify-local-git
+
+# Verify structure and re-hash every referenced evidence file:
+python3 tests/ea-qualification/build-candidate-acceptance-matrix.py verify \
+  --matrix /absolute/path/to/campaign/acceptance-matrix-rc3.json \
+  --expect-tag v0.4.1-rc.3 \
+  --evidence-root /absolute/path/to/campaign
+```
+
+Evidence items have exact shape
+`{"path": "<relative POSIX path>", "sha256": "<64 lowercase hex>"}`; `..`
+traversal, absolute paths, symlinks, and any reference to RC1/RC2 matrix files
+are rejected. With `--evidence-root`, each file is re-hashed; without it,
+`verify` validates structure only and prints a warning on stderr. `PASS` checks
+require non-empty evidence; check statuses are restricted to `NOT_RUN`,
+`BLOCKED`, `FAIL`, and `PASS`.
+
+Do not commit a static `acceptance-matrix-rc3.json` before a real campaign and
+candidate digests exist, and never commit a matrix marked `PASS` without real,
+hashed evidence artifacts. Fresh campaign starters belong in the campaign
+evidence directory (or an explicitly reviewed candidate-bound commit).
